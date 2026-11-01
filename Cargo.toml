@@ -1,0 +1,15 @@
+[package]
+name = "uran"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Uran System CLI: run AI agents in a sandboxed container environment"
+publish = false
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
