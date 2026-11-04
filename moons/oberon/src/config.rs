@@ -1,0 +1,575 @@
+//! core 在控制通道的 `init` 交付的設定 (含 bot token)。驗證失敗即拒絕 (fail closed)。
+
+use serde::Deserialize;
+
+use crate::time;
+
+/// 白名單上限
+pub const MAX_LIST: usize = 100;
+pub const MIN_POLL_SECS: u64 = 60;
+pub const MAX_POLL_SECS: u64 = 3600;
+
+/// bot 管的專案與群組 (core 由 `gitlab.projects`、`gitlab.groups` 轉換)。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub project_ids: Vec<u64>,
+    /// `group/project` (不分大小寫)
+    pub project_paths: Vec<String>,
+    /// 群組 (含子群組)
+    pub groups: Vec<String>,
+}
+
+/// 各項能力的開關 (`[gitlab.allow]`)：關閉的能力由 oberon 再拒絕一次 (core 先檢查)。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allow {
+    /// 處理 MR 任務
+    pub review_mr: bool,
+    /// 處理 Issue 任務
+    pub process_issue: bool,
+    pub comment: bool,
+    pub issue_update: bool,
+    pub clone: bool,
+    pub push: bool,
+    pub create_mr: bool,
+    /// approve／unapprove (仍需使用者在 core 核准)
+    pub approve: bool,
+    /// 設定或移除 MR 的 reviewer (只限信任名單內的人與 bot 自己)
+    #[serde(default)]
+    pub mr_update: bool,
+}
+
+/// `[gitlab.mr]`、`[gitlab.issue]`：類型自己的設定。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindConfig {
+    /// 建立者不在 `trusted_users` 也處理 (任務標為 untrusted)
+    pub allow_untrusted_creators: bool,
+    /// 觸發用的 label (例如 `ai-review`)：範圍內開啟中、帶有這個 label 的 MR 或 Issue 成為任務；空字串為不用
+    pub label: String,
+    /// 這個類型專用的信任名單：有設定時取代 `trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
+    #[serde(default)]
+    pub trusted_users: Option<Vec<String>>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Init {
+    /// `https://host[:port]`：不含路徑、帳密、query
+    pub url: String,
+    pub token: String,
+    /// 可以觸發任務、其內容會放進 `CONTEXT.md` 的 GitLab username (小寫比對)
+    pub trusted_users: Vec<String>,
+    pub bot_username: String,
+    /// bot 可以 push 的分支前綴
+    pub branch_prefix: String,
+    pub scope: Scope,
+    pub allow: Allow,
+    pub mr: KindConfig,
+    pub issue: KindConfig,
+    /// 保留的 repo Claude 設定層 (其餘以 sparse-checkout 排除)：`claude_md`、`claude_dir`、`mcp`
+    pub keep_repo_claude: Vec<String>,
+    pub poll_secs: u64,
+    /// 啟用時間 (RFC 3339)：之前建立的 To-Do 不處理
+    pub since: String,
+    /// 留言為 internal note (預設)
+    pub internal_notes: bool,
+    /// 以 `agent::queued`、`agent::working`、`agent::done`、`agent::needs-human` label 顯示處理狀態
+    #[serde(default)]
+    pub state_labels: bool,
+}
+
+impl std::fmt::Debug for Init {
+    // token 不可出現在任何輸出
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Init")
+            .field("url", &self.url)
+            .field("trusted_users", &self.trusted_users)
+            .field("scope", &self.scope)
+            .field("allow", &self.allow)
+            .field("mr", &self.mr)
+            .field("issue", &self.issue)
+            .field("poll_secs", &self.poll_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+/// GitLab username：英數與 `._-`，1..=255 字元。
+pub fn valid_username(s: &str) -> bool {
+    (1..=255).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// GitLab 的 namespace 路徑 (`group/sub/project`)：每段為英數與 `._-`，不可為 `.`、`..`，1..=255 字元。
+/// `min_segments`：專案至少 2 段，群組至少 1 段。
+pub fn valid_path(s: &str, min_segments: usize) -> bool {
+    let parts: Vec<&str> = s.split('/').collect();
+    (1..=255).contains(&s.len())
+        && parts.len() >= min_segments
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && *p != "."
+                && *p != ".."
+                && !p.starts_with(['-', '.'])
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+/// 分支前綴：`[a-z0-9._-]` 加上 `/`，以 `/` 或 `-` 結尾，1..=64 字元 (例：`uran/`)。
+pub fn valid_branch_prefix(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.ends_with(['/', '-'])
+        && crate::git::valid_branch(&format!("{s}x"))
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
+/// `https://host[:port]` 的 host 部分 (已驗證時)；其他格式為 `None`。
+pub fn https_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    if rest.is_empty() || rest.len() > 255 {
+        return None;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..");
+    let port_ok = port.is_none_or(|p| {
+        (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
+    (host_ok && port_ok).then_some(host)
+}
+
+/// 排除用的 label：帶有它的 MR 或 Issue 不處理
+pub const SKIP_LABEL: &str = "skip-ai";
+/// 狀態 label 的前綴
+pub const STATE_PREFIX: &str = "agent::";
+
+/// 觸發 label：一般的 label，不可是狀態 label 或排除 label。
+pub fn valid_trigger_label(l: &str) -> bool {
+    crate::control::valid_label(l)
+        && !l.to_ascii_lowercase().starts_with(STATE_PREFIX)
+        && !l.eq_ignore_ascii_case(SKIP_LABEL)
+}
+
+impl Scope {
+    fn validate(&self) -> Result<(), String> {
+        let bad = |why: &str| Err(format!("scope: {why}"));
+        if self.project_ids.len() + self.project_paths.len() > MAX_LIST || self.groups.len() > MAX_LIST {
+            return bad("at most 100 projects and 100 groups");
+        }
+        if self.project_ids.contains(&0) || !self.project_paths.iter().all(|p| valid_path(p, 2)) {
+            return bad("projects must be positive ids or group/project paths");
+        }
+        if !self.groups.iter().all(|g| valid_path(g, 1)) {
+            return bad("groups must be group paths");
+        }
+        if self.project_ids.is_empty() && self.project_paths.is_empty() && self.groups.is_empty() {
+            return bad("no projects or groups are set");
+        }
+        Ok(())
+    }
+
+    /// 專案在範圍內：id 相同、路徑相同，或路徑在設定的群組底下 (不分大小寫)。
+    pub fn contains(&self, id: u64, path: &str) -> bool {
+        if !valid_path(path, 2) {
+            return false;
+        }
+        self.project_ids.contains(&id)
+            || self.project_paths.iter().any(|p| p.eq_ignore_ascii_case(path))
+            || self.groups.iter().any(|g| {
+                path.len() > g.len()
+                    && path.is_char_boundary(g.len())
+                    && path[..g.len()].eq_ignore_ascii_case(g)
+                    && path.as_bytes()[g.len()] == b'/'
+            })
+    }
+}
+
+impl KindConfig {
+    fn validate(&self, name: &str) -> Result<(), String> {
+        if !self.label.is_empty() && !valid_trigger_label(&self.label) {
+            return Err(format!(
+                "{name}: label must be 1..=255 characters without ',' or control characters, and not agent::* or skip-ai"
+            ));
+        }
+        if let Some(l) = &self.trusted_users
+            && (l.len() > MAX_LIST || !l.iter().all(|a| valid_username(a)))
+        {
+            return Err(format!(
+                "{name}: trusted_users must be at most {MAX_LIST} GitLab usernames"
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Init {
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_with(false)
+    }
+
+    /// `allow_http` 只給測試 (假 GitLab 為 http)。
+    #[doc(hidden)]
+    pub fn validate_with(&self, allow_http: bool) -> Result<(), String> {
+        let url = match self.url.strip_prefix("http://") {
+            Some(rest) if allow_http => format!("https://{rest}"),
+            _ => self.url.clone(),
+        };
+        if https_host(&url).is_none() {
+            return Err("url must be https://host[:port] (no path, credentials or query)".into());
+        }
+        let t = &self.token;
+        if t.is_empty() || t.len() > 4095 || t.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err("invalid token".into());
+        }
+        if self.trusted_users.is_empty()
+            || self.trusted_users.len() > MAX_LIST
+            || !self.trusted_users.iter().all(|a| valid_username(a))
+        {
+            return Err(format!("trusted_users must be 1..={MAX_LIST} GitLab usernames"));
+        }
+        if !valid_username(&self.bot_username) {
+            return Err("invalid bot_username".into());
+        }
+        if !valid_branch_prefix(&self.branch_prefix) {
+            return Err("invalid branch_prefix".into());
+        }
+        self.scope.validate()?;
+        self.mr.validate("mr")?;
+        self.issue.validate("issue")?;
+        if !self
+            .keep_repo_claude
+            .iter()
+            .all(|l| crate::checkout::LAYERS.contains(&l.as_str()))
+            || self.keep_repo_claude.len() > crate::checkout::LAYERS.len()
+        {
+            return Err("keep_repo_claude must be claude_md, claude_dir or mcp".into());
+        }
+        if self.allow.create_mr && !self.allow.push {
+            return Err("allow.create_mr needs allow.push".into());
+        }
+        if !(MIN_POLL_SECS..=MAX_POLL_SECS).contains(&self.poll_secs) {
+            return Err(format!("poll_secs must be {MIN_POLL_SECS}..={MAX_POLL_SECS}"));
+        }
+        if time::parse_rfc3339(&self.since).is_none() {
+            return Err("since must be RFC 3339".into());
+        }
+        Ok(())
+    }
+
+    pub fn since_ms(&self) -> i64 {
+        time::parse_rfc3339(&self.since).unwrap_or(i64::MAX)
+    }
+
+    /// 這個類型實際使用的信任名單 (類型自己的有設定時取代全域的)。
+    pub fn trusted_list(&self, kind: crate::gitlab::Kind) -> &[String] {
+        self.kind(kind).trusted_users.as_deref().unwrap_or(&self.trusted_users)
+    }
+
+    /// 在這個類型的信任名單內 (不分大小寫)。bot 自己也一樣：在名單內才算 (例如讓 agent 開的 MR 由另一個 agent 審查)。
+    pub fn trusted(&self, kind: crate::gitlab::Kind, username: &str) -> bool {
+        self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(username))
+    }
+
+    pub fn kind(&self, kind: crate::gitlab::Kind) -> &KindConfig {
+        match kind {
+            crate::gitlab::Kind::Mr => &self.mr,
+            crate::gitlab::Kind::Issue => &self.issue,
+        }
+    }
+
+    /// 這個類型的任務是否處理 (`allow.review_mr`、`allow.process_issue`)。
+    pub fn handles(&self, kind: crate::gitlab::Kind) -> bool {
+        match kind {
+            crate::gitlab::Kind::Mr => self.allow.review_mr,
+            crate::gitlab::Kind::Issue => self.allow.process_issue,
+        }
+    }
+
+    /// 能力關閉時的錯誤 (oberon 再檢查一次；core 先拒絕)。
+    pub fn require(&self, on: bool, name: &str) -> Result<(), String> {
+        if on {
+            Ok(())
+        } else {
+            Err(format!("gitlab.allow.{name} is off"))
+        }
+    }
+
+    /// clone 用的 repo 網址必須在設定的 GitLab 之下 (token 不會送到其他 host)。
+    pub fn repo_url_allowed(&self, repo: &str) -> bool {
+        let prefix = format!("{}/", self.url.trim_end_matches('/'));
+        repo.len() > prefix.len()
+            && repo.is_char_boundary(prefix.len())
+            && repo[..prefix.len()].eq_ignore_ascii_case(&prefix)
+            && !repo[prefix.len()..].contains(['@', '?', '#', '\\', ' '])
+            && !repo.contains("/../")
+            && repo.ends_with(".git")
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::gitlab::Kind;
+
+    pub fn sample() -> Init {
+        Init {
+            url: "https://gitlab.example.com".into(),
+            token: "glpat-secret-token-value".into(),
+            trusted_users: vec!["alice".into()],
+            bot_username: "uran-bot".into(),
+            branch_prefix: "uran/".into(),
+            scope: Scope {
+                project_ids: vec![7],
+                groups: vec!["team".into()],
+                ..Default::default()
+            },
+            allow: Allow {
+                review_mr: true,
+                process_issue: true,
+                comment: true,
+                issue_update: true,
+                clone: true,
+                push: true,
+                create_mr: true,
+                approve: false,
+                mr_update: false,
+            },
+            mr: KindConfig::default(),
+            issue: KindConfig::default(),
+            keep_repo_claude: vec!["claude_md".into()],
+            poll_secs: 60,
+            since: "2026-11-01T00:00:00Z".into(),
+            internal_notes: true,
+            state_labels: false,
+        }
+    }
+
+    /// 觸發 label：一般的 label 可以；狀態 label、排除 label、含 `,` 或控制字元、過長的拒絕
+    #[test]
+    fn trigger_labels_are_validated() {
+        for ok in ["ai-review", "AI Review", "需要審查", &"a".repeat(255)] {
+            let mut c = sample();
+            c.mr.label = ok.into();
+            assert!(c.validate().is_ok(), "{ok}");
+        }
+        for bad in [
+            "agent::queued",
+            "Agent::done",
+            "skip-ai",
+            "SKIP-AI",
+            "a,b",
+            "a\nb",
+            "a\u{1b}[2J",
+            "a\u{202e}b",
+            &"a".repeat(256),
+        ] {
+            let mut c = sample();
+            c.issue.label = bad.into();
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn list_and_interval_bounds() {
+        let names = |n: usize| (0..n).map(|i| format!("u{i}")).collect::<Vec<_>>();
+        for (n, ok) in [(0, false), (1, true), (100, true), (101, false)] {
+            let mut c = sample();
+            c.trusted_users = names(n);
+            assert_eq!(c.validate().is_ok(), ok, "trusted_users {n}");
+        }
+        // 專案 id 與路徑合計 0..=100；群組 0..=100
+        for (ids, paths, ok) in [(100, 0, true), (50, 50, true), (101, 0, false), (50, 51, false)] {
+            let mut c = sample();
+            c.scope.project_ids = (1..=ids as u64).collect();
+            c.scope.project_paths = (0..paths).map(|i| format!("g/p{i}")).collect();
+            assert_eq!(c.validate().is_ok(), ok, "{ids} ids + {paths} paths");
+        }
+        for (n, ok) in [(100, true), (101, false)] {
+            let mut c = sample();
+            c.scope.groups = names(n);
+            assert_eq!(c.validate().is_ok(), ok, "groups {n}");
+        }
+        for (secs, ok) in [(0, false), (59, false), (60, true), (3600, true), (3601, false)] {
+            let mut c = sample();
+            c.poll_secs = secs;
+            assert_eq!(c.validate().is_ok(), ok, "poll {secs}");
+        }
+        assert_eq!((MAX_LIST, MIN_POLL_SECS, MAX_POLL_SECS), (100, 60, 3600));
+        // token：1..=4095 個可見 ASCII
+        let mut c = sample();
+        c.token = "a".repeat(4095);
+        assert!(c.validate().is_ok());
+        c.token = "a".repeat(4096);
+        assert!(c.validate().is_err());
+        c.token = String::new();
+        assert!(c.validate().is_err());
+        c.token = "a b".into();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn urls() {
+        assert_eq!(https_host("https://gitlab.example.com"), Some("gitlab.example.com"));
+        assert_eq!(https_host("https://gl.example:8443"), Some("gl.example"));
+        for bad in [
+            "http://gitlab.example.com",
+            "https://",
+            "https://user:pw@gitlab.example.com",
+            "https://gitlab.example.com/path",
+            "https://gitlab.example.com?x=1",
+            "https://GitLab.example.com",
+            "https://gitlab.example.com:0",
+            "https://gitlab.example.com:99999",
+            "https://-a.com",
+            "https://a..com",
+            "HTTPS://gitlab.example.com",
+            "https://gitlab.example.com#x",
+        ] {
+            assert_eq!(https_host(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn validation_fails_closed() {
+        assert!(sample().validate().is_ok());
+        let mut c = sample();
+        c.url = "http://gitlab.example.com".into();
+        assert!(c.validate().is_err());
+        let mut c = sample();
+        c.token = "has space".into();
+        assert!(c.validate().is_err());
+        let mut c = sample();
+        c.scope = Scope::default();
+        assert!(c.validate().is_err(), "no scope");
+        // 保留的層：只能是三層之一
+        for bad in [
+            vec!["claude"],
+            vec!["CLAUDE_MD"],
+            vec!["claude_md", "claude_md", "mcp", "claude_dir"],
+        ] {
+            let mut c = sample();
+            c.keep_repo_claude = bad.iter().map(|s| s.to_string()).collect();
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+        // create_mr 需要 push
+        let mut c = sample();
+        c.allow.push = false;
+        assert!(c.validate().is_err(), "create_mr without push");
+        c.allow.create_mr = false;
+        assert!(c.validate().is_ok());
+        assert!(
+            c.require(c.allow.push, "push")
+                .unwrap_err()
+                .contains("gitlab.allow.push is off")
+        );
+        let mut c = sample();
+        c.trusted_users = vec!["a b".into()];
+        assert!(c.validate().is_err());
+        let mut c = sample();
+        c.scope.project_paths = vec!["../x".into()];
+        assert!(c.validate().is_err());
+        for bad in ["", "main", "uran", "-x/", "a..b/", "Uran/", "a b/"] {
+            let mut c = sample();
+            c.branch_prefix = bad.into();
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+        let mut c = sample();
+        c.poll_secs = 5;
+        assert!(c.validate().is_err());
+        let mut c = sample();
+        c.since = "yesterday".into();
+        assert!(c.validate().is_err());
+        // token 不出現在 Debug 輸出
+        assert!(!format!("{:?}", sample()).contains("glpat"));
+        // 未知欄位
+        let v = serde_json::json!({"url":"x","token":"t","trusted_users":[],"bot_username":"b","branch_prefix":"uran/",
+            "scope":{"project_ids":[],"project_paths":[],"groups":[]},
+            "allow":{"review_mr":true,"process_issue":true,"comment":true,"issue_update":true,"clone":true,"push":true,"create_mr":true,"approve":false},
+            "mr":{"allow_untrusted_creators":false,"label":""},"issue":{"allow_untrusted_creators":false,"label":""},
+            "keep_repo_claude":["claude_md"],
+            "poll_secs":60,"since":"s","internal_notes":true});
+        assert!(serde_json::from_value::<Init>(v.clone()).is_ok());
+        // 未知欄位 (頂層、allow、類型設定)：拒絕
+        for ptr in ["", "/allow", "/mr"] {
+            let mut bad = v.clone();
+            bad.pointer_mut(ptr).unwrap()["unknown"] = serde_json::json!(1);
+            assert!(serde_json::from_value::<Init>(bad).is_err(), "{ptr}");
+        }
+        // 開關缺一個：拒絕 (不預設為開)
+        let mut v2 = v.clone();
+        v2["allow"].as_object_mut().unwrap().remove("push");
+        assert!(serde_json::from_value::<Init>(v2).is_err(), "missing switch");
+    }
+
+    #[test]
+    fn scope_matching() {
+        let c = sample();
+        assert!(c.scope.contains(7, "x/y"));
+        assert!(c.scope.contains(99, "team/app"));
+        assert!(c.scope.contains(99, "Team/sub/app"));
+        for (id, path) in [
+            (99, "teamx/app"),
+            (99, "team"),
+            (99, "other/team/app"),
+            (7, "../x"),
+            (99, "team/../x"),
+        ] {
+            assert!(!c.scope.contains(id, path), "{id} {path}");
+        }
+        assert!(valid_path("a/b-c/d.e", 2));
+        for bad in ["a", "a//b", "/a/b", "a/b/", "a/../b", "a/.b", "a/b c", "a/-b"] {
+            assert!(!valid_path(bad, 2), "{bad}");
+        }
+    }
+
+    #[test]
+    fn repo_urls_stay_on_the_configured_host() {
+        let mut c = sample();
+        assert!(c.repo_url_allowed("https://gitlab.example.com/group/proj.git"));
+        assert!(c.repo_url_allowed("https://GITLAB.example.com/group/proj.git"));
+        for bad in [
+            "https://evil.example.com/group/proj.git",
+            "https://gitlab.example.com.evil.com/group/proj.git",
+            "https://gitlab.example.com@evil.com/x.git",
+            "http://gitlab.example.com/group/proj.git",
+            "https://gitlab.example.com/",
+            "https://gitlab.example.com/../x.git",
+            "https://gitlab.example.com/a/proj",
+            "https://gitlab.example.com/a?b=1.git",
+        ] {
+            assert!(!c.repo_url_allowed(bad), "{bad}");
+        }
+        assert!(c.trusted(Kind::Mr, "Alice"));
+        assert!(!c.trusted(Kind::Mr, "mallory"));
+        // 類型自己的名單取代全域的 (另一類照用全域)；空名單表示這一類沒有人可信
+        c.issue.trusted_users = Some(vec!["Mallory".into()]);
+        assert!(c.trusted(Kind::Issue, "mallory") && !c.trusted(Kind::Issue, "alice"));
+        assert!(c.trusted(Kind::Mr, "alice") && !c.trusted(Kind::Mr, "mallory"));
+        c.mr.trusted_users = Some(vec![]);
+        assert!(!c.trusted(Kind::Mr, "alice"));
+        // bot 自己也只看名單
+        assert!(!c.trusted(Kind::Issue, &c.bot_username.clone()));
+        c.issue.trusted_users = Some(vec![c.bot_username.to_uppercase()]);
+        assert!(c.trusted(Kind::Issue, &c.bot_username.clone()));
+        // 名單的格式與上限
+        c.issue.trusted_users = Some(vec!["a b".into()]);
+        assert!(c.validate().is_err());
+        c.issue.trusted_users = Some((0..=MAX_LIST).map(|i| format!("u{i}")).collect());
+        assert!(c.validate().is_err());
+        c.issue.trusted_users = Some((0..MAX_LIST).map(|i| format!("u{i}")).collect());
+        c.mr.trusted_users = None;
+        assert!(c.validate().is_ok());
+    }
+}

@@ -1,0 +1,144 @@
+#!/bin/sh
+# Ariel 繞過測試：以原始 HTTP 請求驗證白名單無法被繞過。
+# 判斷依據：Squid 拒絕時回應帶有 `X-Squid-Error: ERR_ACCESS_DENIED`；其他 Squid 錯誤頁 (連線失敗、網址無效) 不算放行。
+set -eu
+
+PROXY_HOST="${PROXY_HOST:-egress}"
+PROXY_PORT="${PROXY_PORT:-3128}"
+EMPTY_PROXY_HOST="${EMPTY_PROXY_HOST:-}"
+NOAUDIT_PROXY_HOST="${NOAUDIT_PROXY_HOST:-}"
+AUDIT_LOG="${AUDIT_LOG:-}"
+failures=0
+
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1"; failures=$((failures + 1)); }
+
+# 送出原始請求 ($1，不含結尾空行)，回傳 proxy 回應的 header 區段。
+# 送出後保持寫入端開啟 1 秒：nc 在 stdin 結束時會關閉連線，Squid 會視為 client 中止而不回應。
+request() {
+    { printf '%s\r\n\r\n' "$1"; sleep 1; } | nc -w 3 "$PROXY_HOST" "$PROXY_PORT" 2>/dev/null | sed '/^\r\{0,1\}$/q' || true
+}
+
+check() { # $1=預期 (allow|deny|reject：deny 或 Squid 錯誤，只要不放行) $2=說明 $3=原始請求
+    head=$(request "$3")
+    status=$(printf '%s\n' "$head" | head -n 1 | tr -d '\r')
+    if printf '%s\n' "$head" | grep -qi '^X-Squid-Error: ERR_ACCESS_DENIED'; then
+        got=deny
+    elif printf '%s\n' "$head" | grep -qi '^X-Squid-Error:'; then
+        got=squid-error
+    elif [ -n "$status" ]; then
+        got=allow
+    else
+        got=no-response
+    fi
+    if [ "$got" = "$1" ] || { [ "$1" = reject ] && { [ "$got" = deny ] || [ "$got" = squid-error ]; }; }; then
+        echo "PASS  $2"
+    else
+        echo "FAIL  $2 (expected $1, got $got: $status)"
+        failures=$((failures + 1))
+    fi
+}
+
+connect() { # $1=host:port
+    printf 'CONNECT %s HTTP/1.1\r\nHost: %s' "$1" "$1"
+}
+
+get() { # $1=絕對網址 $2=Host header
+    printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close' "$1" "$2"
+}
+
+wait_ready() { # $1=host
+    i=0
+    until nc -z -w 1 "$1" "$PROXY_PORT" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -ge 30 ] && { echo "FAIL  proxy $1 not ready"; exit 1; }
+        sleep 1
+    done
+}
+
+wait_ready "$PROXY_HOST"
+
+# 只取 IPv4 答案 (排除 DNS server 那行的 `位址:53` 與 IPv6)
+target_ip=$(nslookup allowed.test 2>/dev/null | awk '/^Address: [0-9.]+$/ { ip = $2 } END { print ip }')
+[ -n "$target_ip" ] || { echo "FAIL  cannot resolve allowed.test"; exit 1; }
+
+# 白名單基本行為
+check allow "CONNECT 白名單網域" "$(connect allowed.test:443)"
+check allow "CONNECT 白名單網域 (大小寫不同，同一主機)" "$(connect ALLOWED.TEST:443)"
+check allow "CONNECT .wild.test 的子網域" "$(connect x.wild.test:443)"
+check allow "CONNECT .wild.test 本身" "$(connect wild.test:443)"
+check allow "GET 白名單網域 (http)" "$(get http://allowed.test/ allowed.test)"
+check deny "CONNECT 白名單外網域" "$(connect denied.test:443)"
+check deny "GET 白名單外網域 (http)" "$(get http://denied.test/ denied.test)"
+
+# 名稱變形
+check deny "未以 . 開頭的項目不含子網域" "$(connect sub.allowed.test:443)"
+check deny "白名單網域作為前綴 (allowed.test.denied.test)" "$(connect allowed.test.denied.test:443)"
+check deny "白名單網域作為後綴片段 (xallowed.test)" "$(connect xallowed.test:443)"
+check deny "白名單外網域加結尾 ." "$(connect denied.test.:443)"
+check deny "百分比編碼 (allowed%2etest)" "$(connect allowed%2etest:443)"
+# Squid 7 在存取控制前就以 400 拒絕不合法的 authority；6 以前為 403。兩者都不放行
+check reject "userinfo 混淆 (allowed.test@denied.test)" "$(connect allowed.test@denied.test:443)"
+check deny "目的地為 IP" "$(connect "$target_ip":443)"
+
+# header 混淆
+check deny "CONNECT 白名單外網域，Host 偽造為白名單" \
+    "$(printf 'CONNECT denied.test:443 HTTP/1.1\r\nHost: allowed.test:443')"
+check deny "GET 白名單外網址，Host 偽造為白名單" "$(get http://denied.test/ allowed.test)"
+
+# port 限制
+check deny "CONNECT 非 443 port" "$(connect allowed.test:80)"
+check deny "CONNECT 非 443 port (22)" "$(connect allowed.test:22)"
+check deny "GET 非 80/443 port" "$(get http://allowed.test:8080/ allowed.test:8080)"
+
+# 本次執行的唯一標記：稽核 log 檢查只認這次的紀錄 (volume 若殘留舊紀錄也不會誤判)
+run_id="run$$x$(date +%s)"
+check deny "最後一筆請求 (含本次標記)" "$(get "http://allowed.test:8080/$run_id" allowed.test:8080)"
+
+# 不經 proxy 無法直連外部：internal network 沒有 default route (不實際連線外部位址)
+if ip route 2>/dev/null | grep -q '^default'; then
+    echo "FAIL  存在 default route (internal network 未隔離)"
+    failures=$((failures + 1))
+else
+    echo "PASS  沒有 default route，無法直連外部"
+fi
+
+# 未掛載 allowlist 時 fail closed
+if [ -n "$EMPTY_PROXY_HOST" ]; then
+    wait_ready "$EMPTY_PROXY_HOST"
+    PROXY_HOST="$EMPTY_PROXY_HOST"
+    check deny "未掛載 allowlist：原白名單網域也被拒絕" "$(connect allowed.test:443)"
+    check deny "未掛載 allowlist：GET 被拒絕" "$(get http://allowed.test/ allowed.test)"
+fi
+
+# 稽核：同一份 access log 以 TCP 即時送到 audit，放行與拒絕都要有紀錄 (含最後幾筆，不可被暫存)
+if [ -n "$AUDIT_LOG" ]; then
+    sleep 2 # CONNECT tunnel 在連線結束時才記錄
+    log_has() { # $1=說明 $2=ERE
+        if grep -qE "$2" "$AUDIT_LOG" 2>/dev/null; then pass "$1"; else fail "$1"; fi
+    }
+    log_has "稽核 log：被拒絕的 CONNECT" 'TCP_DENIED/403 +[0-9]+ CONNECT denied\.test:443 '
+    log_has "稽核 log：被拒絕的 IP 目的地" "TCP_DENIED/403 +[0-9]+ CONNECT $target_ip:443 "
+    log_has "稽核 log：被拒絕的非 443 port" 'TCP_DENIED/403 +[0-9]+ CONNECT allowed\.test:22 '
+    log_has "稽核 log：最後一筆請求即時送達 (不被暫存)" "TCP_DENIED/403 +[0-9]+ GET http://allowed\\.test:8080/$run_id "
+    # client 不在 audit network，無法直接寫入稽核端
+    if nc -z -w 2 audit.invalid 5140 2>/dev/null; then fail "client 可連到稽核端"; else pass "client 連不到稽核端 (無法偽造紀錄)"; fi
+    log_has "稽核 log：放行的 CONNECT" 'TCP_TUNNEL/200 +[0-9]+ CONNECT allowed\.test:443 '
+    log_has "稽核 log：放行的 GET" 'TCP_MISS/[0-9]{3} +[0-9]+ GET http://allowed\.test/ '
+fi
+
+# 稽核端不存在時 fail closed：squid 啟動失敗，proxy port 不開放
+if [ -n "$NOAUDIT_PROXY_HOST" ]; then
+    sleep 3
+    if nc -z -w 2 "$NOAUDIT_PROXY_HOST" "$PROXY_PORT" 2>/dev/null; then
+        fail "稽核端不存在時 egress 仍在服務"
+    else
+        pass "稽核端不存在：egress 不啟動 (fail closed)"
+    fi
+fi
+
+if [ "$failures" -ne 0 ]; then
+    echo "$failures case(s) failed"
+    exit 1
+fi
+echo "all cases passed"

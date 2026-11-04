@@ -1,0 +1,634 @@
+//! `push`：把 agent repo 中的一個分支推到 GitLab (只限 bot 的分支前綴)。
+//!
+//! agent 的 repo 由 agent 控制 (`.git/config`、hooks、alternates 都可能被改寫)，所以 oberon 從不在那裡執行 git：
+//!
+//! 1. 在 oberon 私有的暫存目錄 (tmpfs) 建立新的 repo，以 token fetch GitLab 上的預設分支 (與既有的 bot 分支)
+//! 2. 以 `file://` 從 agent 的 repo **fetch** 該分支：在 agent repo 執行的只有 `git-upload-pack`，它不執行 hook
+//!    (`uploadpack.packObjectsHook` 只讀 protected config)，且我們以 `-c` 傳下的 `core.hooksPath=/dev/null`、
+//!    `core.fsmonitor=false` 等 (command scope) 蓋過 repo 的設定；agent repo 有 alternates、`commondir`、
+//!    gitfile (`.git` 是檔案) 或任何一層是 symlink 時直接拒絕；收到的物件以 `transfer.fsckObjects` 檢查
+//! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff 中沒有秘密或 key 形狀、
+//!    是否改到 CI 設定 (需使用者核准)
+//! 4. 以 token 從暫存 repo push (不帶 `+`，GitLab 也會拒絕非 fast-forward)
+//!
+//! token 只在 fetch／push GitLab 時以環境變數提供給 git (不在參數、不寫入任何 `.git/config`)；
+//! 從 agent repo fetch 時不帶 token。
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::checkout::scoped_project;
+use crate::config::Init;
+use crate::git::{self, Git};
+use crate::gitlab::GitLab;
+use crate::valid_agent;
+
+pub const MAX_COMMITS: u64 = 50;
+pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// 使用者核准後的絕對上限 (超過一般上限或空專案的第一次 push)
+pub const MAX_APPROVED_COMMITS: u64 = 5000;
+pub const MAX_APPROVED_BYTES: u64 = 500 * 1024 * 1024;
+/// git 的空 tree：空專案的第一次 push 以它為比對基準
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// 掃描秘密時讀取 diff 的上限 (超過即拒絕：無法掃完的不 push)
+pub const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
+
+/// core 交給 oberon 的秘密指紋 (oberon 不知道秘密本身)：秘密原文、hex、base64 各自的長度、
+/// 32-bit rolling hash ([`rolling`]，快速篩選) 與 sha256 (確認)。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SecretDigest {
+    pub len: usize,
+    pub rk: u32,
+    pub sha256: String,
+}
+
+/// Rabin–Karp 的 rolling hash (mod 2^32，base 257)；core 以相同的定義計算 `rk`。
+pub const RK_BASE: u32 = 257;
+
+pub fn rolling(b: &[u8]) -> u32 {
+    b.iter()
+        .fold(0u32, |h, &x| h.wrapping_mul(RK_BASE).wrapping_add(x as u32))
+}
+
+pub struct Request<'a> {
+    pub agent: &'a str,
+    pub project: u64,
+    /// agent 資料夾內的相對路徑 (例：`gitlab/7/mr-3/repo`)
+    pub repo: &'a str,
+    pub branch: &'a str,
+    pub digests: &'a [SecretDigest],
+    /// 改到 CI 設定也 push (使用者已核准)
+    pub allow_ci: bool,
+    /// 超過一般上限、或空專案的第一次 push (使用者已核准；仍有絕對上限)
+    pub allow_large: bool,
+    /// 核准時看到的 commit：不同即拒絕 (核准後 agent 又改了分支)
+    pub expect_head: Option<&'a str>,
+}
+
+/// 相對路徑：每段為英數與 `._-`，不可為空、`.`、`..`，不以 `.` 開頭 (避免 `.git` 等)。
+pub fn valid_rel(rel: &str) -> bool {
+    (1..=512).contains(&rel.len())
+        && rel.split('/').all(|p| {
+            !p.is_empty()
+                && !p.starts_with('.')
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+/// `*` 萬用字元比對 (GitLab 的受保護分支 pattern)。
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            ti = st + 1;
+            star = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == b'*')
+}
+
+/// agent 的 repo：每一層都是目錄 (不是 symlink)，`.git` 是目錄，沒有 alternates、`commondir`。
+pub fn agent_repo(root: &Path, agent: &str, rel: &str) -> Result<PathBuf, String> {
+    if !valid_agent(agent) || !valid_rel(rel) {
+        return Err("invalid repository path".into());
+    }
+    let mut dir = root.join(agent);
+    let check = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(format!("{} is not a directory (or is a symlink)", p.display())),
+        Err(_) => Err(format!("{} does not exist", p.display())),
+    };
+    check(&dir)?;
+    for part in rel.split('/') {
+        dir.push(part);
+        check(&dir)?;
+    }
+    let gitdir = dir.join(".git");
+    check(&gitdir).map_err(|_| "the repository must have a .git directory (not a gitfile or symlink)".to_string())?;
+    check(&gitdir.join("objects"))?;
+    for bad in ["objects/info/alternates", "objects/info/http-alternates", "commondir"] {
+        if std::fs::symlink_metadata(gitdir.join(bad)).is_ok() {
+            return Err(format!(".git/{bad} is not allowed"));
+        }
+    }
+    Ok(dir)
+}
+
+/// 判斷 CI 設定用的資訊
+#[derive(Default)]
+pub struct CiRules {
+    /// 專案自訂的 CI 設定檔 (`ci_config_path`，同一個 repo 內的路徑)
+    pub config_path: Option<String>,
+    /// 根 CI 設定 (新或舊版本) 以 `local:` 引用的檔案
+    pub local_includes: Vec<String>,
+    /// 根 CI 設定有 `include`：引用的形式很多 (字串、清單、萬用字元)，任何 YAML 檔都視為 CI 設定 (fail closed)
+    pub has_include: bool,
+}
+
+/// 改到 GitLab CI 的設定：`.gitlab-ci.yml`、`*.gitlab-ci.yml`、`.gitlab/` 底下、自訂的設定檔、`local:` 引用的檔案；
+/// 根設定有 `include` 時，任何 `.yml`／`.yaml`。
+pub fn touches_ci(files: &[String], rules: &CiRules) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| {
+            let name = f.rsplit('/').next().unwrap_or(f);
+            let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+            *f == ".gitlab-ci.yml"
+                || name.ends_with(".gitlab-ci.yml")
+                || name.ends_with(".gitlab-ci.yaml")
+                || f.starts_with(".gitlab/")
+                || rules.config_path.as_deref() == Some(f.as_str())
+                || rules.local_includes.iter().any(|l| l == *f)
+                || (rules.has_include && yaml)
+        })
+        .cloned()
+        .collect()
+}
+
+/// `ci_files` 中的 CI 設定本身：根設定 (`root`，自訂的設定檔或 `.gitlab-ci.yml`) 排第一，其次是 `.gitlab-ci.yml`
+/// 與 `local:` 引用的檔案。core 把它們排在核准摘要的最前面 (agent 可用大量其他檔案把它們擠到後面)。
+pub fn primary_ci(ci_files: &[String], root: &str, rules: &CiRules) -> Vec<String> {
+    let mut out: Vec<String> = ci_files.iter().filter(|f| *f == root).take(1).cloned().collect();
+    for f in ci_files {
+        if (f == ".gitlab-ci.yml" || rules.local_includes.contains(f)) && !out.contains(f) {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
+/// 專案自訂的 CI 設定檔，只取同一個 repo 內的路徑 (`file@group/project` 等外部引用不在這次的 push 內)。
+pub fn config_path(p: Option<&str>) -> Option<String> {
+    let p = p?.trim().trim_start_matches('/');
+    (!p.is_empty() && !p.contains(['@', ':'])).then(|| p.to_string())
+}
+
+/// `.gitlab-ci.yml` 中 `local:` 引用的路徑 (粗略：只認 `local: path` 一行的寫法)。
+pub fn local_includes(ci: &str) -> Vec<String> {
+    ci.lines()
+        .filter_map(|l| {
+            let v = l.trim().trim_start_matches("- ").trim().strip_prefix("local:")?;
+            let v = v.trim().trim_matches(['"', '\'']).trim_start_matches('/');
+            (!v.is_empty()).then(|| v.to_string())
+        })
+        .collect()
+}
+
+pub(crate) fn sha_hex(b: &[u8]) -> String {
+    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 常見 token 與私鑰的形狀 (不需知道秘密本身)。
+fn looks_like_key(t: &str) -> bool {
+    let run = |s: &str, ok: fn(u8) -> bool| s.bytes().take_while(|b| ok(*b)).count();
+    let key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    let shapes: [(&str, usize); 8] = [
+        ("sk-ant-", 20),
+        ("glpat-", 20),
+        ("ghp_", 30),
+        ("gho_", 30),
+        ("ghu_", 30),
+        ("ghs_", 30),
+        ("github_pat_", 22),
+        ("xoxb-", 20),
+    ];
+    shapes
+        .iter()
+        .any(|(p, n)| t.match_indices(p).any(|(i, _)| run(&t[i + p.len()..], key) >= *n))
+        || t.match_indices("AKIA").any(|(i, _)| {
+            t[i + 4..]
+                .bytes()
+                .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                .count()
+                >= 16
+        })
+}
+
+/// diff (`-U0`) 新增的行是否含秘密或 key 形狀。
+///
+/// - 只看 hunk (`@@`) 之內以 `+` 開頭的行：檔頭的 `+++ b/path` 在 hunk 之外，內容是 `++x` 的新增行仍會檢查
+/// - 秘密：每一行每個長度相符的位置先比 rolling hash，相同時再比 sha256 (不切 token，秘密含 `:`、`=` 也找得到)
+pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
+    let mut lengths: Vec<usize> = digests.iter().map(|d| d.len).filter(|l| *l >= 8).collect();
+    lengths.sort_unstable();
+    lengths.dedup();
+    let mut in_hunk = false;
+    for line in diff.split('\n') {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_hunk = true;
+            continue;
+        }
+        let Some(added) = line.strip_prefix('+').filter(|_| in_hunk) else {
+            continue;
+        };
+        if added.contains("PRIVATE KEY-----") || looks_like_key(added) {
+            return true;
+        }
+        let b = added.as_bytes();
+        for &len in lengths.iter().filter(|l| **l <= b.len()) {
+            let pow = (1..len).fold(1u32, |p, _| p.wrapping_mul(RK_BASE));
+            let mut h = rolling(&b[..len]);
+            for start in 0..=b.len() - len {
+                if start > 0 {
+                    h = h
+                        .wrapping_sub((b[start - 1] as u32).wrapping_mul(pow))
+                        .wrapping_mul(RK_BASE)
+                        .wrapping_add(b[start + len - 1] as u32);
+                }
+                let w = &b[start..start + len];
+                if digests
+                    .iter()
+                    .any(|d| d.len == len && d.rk == h && sha_hex(w) == d.sha256)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 分支名稱：bot 前綴、合法的 ref、不是預設分支、不在受保護分支的 pattern 內。
+pub fn branch_allowed(cfg: &Init, branch: &str, default: &str, protected: &[String]) -> Result<(), String> {
+    if !branch.starts_with(&cfg.branch_prefix) || branch.len() <= cfg.branch_prefix.len() || !git::valid_branch(branch)
+    {
+        return Err(format!(
+            "branch must start with {:?} and be a valid name",
+            cfg.branch_prefix
+        ));
+    }
+    if branch == default || protected.iter().any(|p| glob(p, branch)) {
+        return Err("cannot push to the default or a protected branch".into());
+    }
+    Ok(())
+}
+
+pub async fn run(
+    gl: &GitLab,
+    cfg: &Init,
+    git: &Git,
+    root: &Path,
+    stage: &Path,
+    req: &Request<'_>,
+) -> Result<Value, String> {
+    let project = scoped_project(gl, cfg, req.project).await?;
+    let default = project
+        .default_branch
+        .clone()
+        .filter(|b| git::valid_branch(b))
+        .ok_or("project has no valid default branch")?;
+    branch_allowed(cfg, req.branch, &default, &gl.protected_branches(req.project).await?)?;
+    // 空專案 (預設分支還不存在)：第一次 push 的分支會成為預設分支，需要使用者核准
+    let empty = gl.branch_head_opt(req.project, &default).await?.is_none();
+    // 既有的 MR 不是 bot 建立的：不 push 到它的分支
+    for mr in gl.open_mrs_from(req.project, req.branch).await? {
+        if !mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) {
+            return Err(format!(
+                "branch {} belongs to MR !{} not created by the bot",
+                req.branch, mr.iid
+            ));
+        }
+    }
+    let src = agent_repo(root, req.agent, req.repo)?;
+    let ci_config = config_path(project.ci_config_path.as_deref());
+    let existing = gl.branch_head_opt(req.project, req.branch).await?;
+    let work = stage.join(format!(
+        "push-{}-{}-{}",
+        req.agent,
+        req.project,
+        git::short_hash(req.branch)
+    ));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("stage: {e}"))?;
+    let res = async {
+        let header = git::auth_header(gl.token());
+        git.init(&work).await?;
+        let mut refs = Vec::new();
+        if !empty {
+            refs.push(format!("+refs/heads/{default}:refs/remotes/origin/default"));
+        }
+        if existing.is_some() {
+            refs.push(format!("+refs/heads/{}:refs/remotes/origin/branch", req.branch));
+        }
+        if !refs.is_empty() {
+            git.fetch(&work, &project.http_url_to_repo, Some(&header), &refs).await?;
+        }
+        let url = format!("file://{}", src.display());
+        git.fetch_local(&work, &url, &format!("+refs/heads/{}:refs/agent/head", req.branch))
+            .await?;
+        // 檢查與 fetch 之間 agent 可能把路徑換成 symlink 或加入 alternates：fetch 之後再檢查一次
+        if agent_repo(root, req.agent, req.repo)? != src {
+            return Err("the repository changed during the push; retry".into());
+        }
+        let head = git.rev_parse(&work, "refs/agent/head").await?;
+        if let Some(expect) = req.expect_head
+            && expect != head
+        {
+            return Err(format!("the branch changed after approval (now {head}); push again to request a new approval"));
+        }
+        let base = if existing.is_some() {
+            if !git.is_ancestor(&work, "refs/remotes/origin/branch", &head).await? {
+                return Err("not a fast-forward of the existing branch (force push is not allowed)".into());
+            }
+            "refs/remotes/origin/branch"
+        } else if empty {
+            EMPTY_TREE
+        } else {
+            "refs/remotes/origin/default"
+        };
+        // 空專案：所有 commit 都是新的
+        let range = if base == EMPTY_TREE { head.clone() } else { format!("{base}..{head}") };
+        let commits = git.count(&work, &range).await?;
+        let bytes = git.disk_usage(&work, &range).await?;
+        let large = check_size(commits, bytes, req.allow_large)?;
+        let files = git.changed_files(&work, base, &head).await?;
+        // 根 CI 設定 (新舊兩個版本)：引用的檔案、是否有 include
+        let root_ci = ci_config.clone().unwrap_or_else(|| ".gitlab-ci.yml".into());
+        let mut rules = CiRules {
+            config_path: ci_config.clone(),
+            ..Default::default()
+        };
+        for rev in [head.as_str(), base] {
+            let text = git.show(&work, &format!("{rev}:{root_ci}")).await.unwrap_or_default();
+            rules.has_include |= text.contains("include");
+            rules.local_includes.extend(local_includes(&text));
+        }
+        let ci_files = touches_ci(&files, &rules);
+        let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
+        let diff = git.diff(&work, base, &head, MAX_DIFF_BYTES).await?;
+        let digests = req.digests.to_vec();
+        let leaked = tokio::task::spawn_blocking(move || leaks(&diff, &digests))
+            .await
+            .map_err(|_| "secret scan failed".to_string())?;
+        if leaked {
+            return Err("push refused: the changes look like they contain a secret or a key".into());
+        }
+        // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限
+        let mut reasons = Vec::new();
+        if !ci_files.is_empty() && !req.allow_ci {
+            reasons.push("ci");
+        }
+        if empty && !req.allow_large {
+            reasons.push("initial");
+        }
+        if large {
+            reasons.push("large");
+        }
+        if !reasons.is_empty() {
+            return Ok(json!({"needs_approval": true, "reasons": reasons, "head": head, "commits": commits,
+                "bytes": bytes, "ci_files": ci_files, "ci_primary": ci_primary}));
+        }
+        git.push(
+            &work,
+            &project.http_url_to_repo,
+            &header,
+            &format!("{head}:refs/heads/{}", req.branch),
+        )
+        .await?;
+        Ok(json!({"branch": req.branch, "head": head, "commits": commits, "new_branch": existing.is_none(), "ci_files": ci_files}))
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&work);
+    res
+}
+
+/// commit 數與新物件的大小：超過絕對上限 ([`MAX_APPROVED_COMMITS`]、[`MAX_APPROVED_BYTES`]) 為錯誤；
+/// 超過一般上限 ([`MAX_COMMITS`]、[`MAX_BYTES`]，含) 而未核准時回傳 `true` (需要核准)。
+fn check_size(commits: u64, bytes: u64, approved: bool) -> Result<bool, String> {
+    if commits == 0 {
+        return Err("nothing to push".into());
+    }
+    if commits > MAX_APPROVED_COMMITS {
+        return Err(format!("{commits} commits (at most {MAX_APPROVED_COMMITS})"));
+    }
+    if bytes > MAX_APPROVED_BYTES {
+        return Err(format!("{bytes} bytes of new objects (at most {MAX_APPROVED_BYTES})"));
+    }
+    Ok(!approved && (commits > MAX_COMMITS || bytes > MAX_BYTES))
+}
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+
+    #[test]
+    fn commit_and_size_limits_are_exact() {
+        assert!(check_size(0, 0, true).unwrap_err().contains("nothing"));
+        // 一般上限 (含)：不需核准；多 1 需要核准 (核准後放行)
+        assert_eq!(check_size(1, 0, false), Ok(false));
+        assert_eq!(
+            check_size(50, 52_428_800, false),
+            Ok(false),
+            "exactly 50 commits and 50 MiB"
+        );
+        assert_eq!(check_size(51, 0, false), Ok(true));
+        assert_eq!(check_size(1, 52_428_801, false), Ok(true));
+        assert_eq!(check_size(51, 52_428_801, true), Ok(false));
+        // 絕對上限 (含)：核准也不行
+        assert_eq!(check_size(5000, 524_288_000, true), Ok(false));
+        assert!(check_size(5001, 0, true).is_err());
+        assert!(check_size(1, 524_288_001, true).is_err());
+        assert!(check_size(u64::MAX, u64::MAX, true).is_err());
+        assert_eq!((MAX_COMMITS, MAX_BYTES, MAX_DIFF_BYTES), (50, 52_428_800, 67_108_864));
+        assert_eq!((MAX_APPROVED_COMMITS, MAX_APPROVED_BYTES), (5000, 524_288_000));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::sample;
+
+    #[test]
+    fn branches() {
+        let cfg = sample();
+        let p = vec!["main".to_string(), "release/*".to_string(), "uran/locked-*".to_string()];
+        assert!(branch_allowed(&cfg, "uran/fix-1", "main", &p).is_ok());
+        for bad in [
+            "main",
+            "uran/",
+            "fix",
+            "uran/../x",
+            "uran/-x",
+            "release/1",
+            "uran/locked-a",
+            "Uran/x",
+        ] {
+            assert!(branch_allowed(&cfg, bad, "main", &p).is_err(), "{bad}");
+        }
+        assert!(branch_allowed(&cfg, "uran/x", "uran/x", &[]).is_err(), "default branch");
+        assert!(glob("*", "x") && glob("a*c", "abbc") && !glob("a*c", "abd"));
+    }
+
+    #[test]
+    fn ci_detection() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none = CiRules::default();
+        assert_eq!(
+            touches_ci(&f(&["src/a.rs", ".gitlab-ci.yml"]), &none),
+            [".gitlab-ci.yml"]
+        );
+        assert_eq!(touches_ci(&f(&[".gitlab/ci/build.yml"]), &none).len(), 1);
+        assert_eq!(touches_ci(&f(&["ci/deploy.gitlab-ci.yml"]), &none).len(), 1);
+        assert!(touches_ci(&f(&["ci/x.yml", "src/gitlab.rs", "README.md"]), &none).is_empty());
+        let local = CiRules {
+            local_includes: f(&["ci/x.yml"]),
+            ..Default::default()
+        };
+        assert_eq!(touches_ci(&f(&["ci/x.yml"]), &local).len(), 1);
+        // include 的其他寫法 (字串、萬用字元)：任何 YAML 都算 (fail closed)
+        let any = CiRules {
+            has_include: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            touches_ci(&f(&["ci/build.yml", "k8s/deploy.yaml", "src/a.rs"]), &any).len(),
+            2
+        );
+        // 自訂的設定檔路徑
+        let custom = CiRules {
+            config_path: config_path(Some("/ci/pipeline.yml")),
+            ..Default::default()
+        };
+        assert_eq!(touches_ci(&f(&["ci/pipeline.yml"]), &custom).len(), 1);
+        assert_eq!(config_path(Some("ci.yml@group/other")), None);
+        assert_eq!(config_path(Some("https://x/ci.yml")), None);
+        assert_eq!(
+            local_includes("include:\n  - local: '/ci/x.yml'\n  - local: ci/y.yml\n"),
+            ["ci/x.yml", "ci/y.yml"]
+        );
+    }
+
+    #[test]
+    fn primary_ci_comes_first_even_behind_decoys() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // agent 用排序在前的檔名 (`-`、`.gitlab/`) 與大量 `*.gitlab-ci.yml` 把真正的設定擠到後面
+        let mut files: Vec<String> = (0..30).map(|i| format!("-{i:02}.gitlab-ci.yml")).collect();
+        files.extend(f(&[
+            ".gitlab/ci/a.yml",
+            "ci/inc.yml",
+            ".gitlab-ci.yml",
+            "ci/pipeline.yml",
+        ]));
+        let rules = CiRules {
+            config_path: config_path(Some("ci/pipeline.yml")),
+            local_includes: f(&["ci/inc.yml", "ci/absent.yml"]),
+            has_include: true,
+        };
+        let ci = touches_ci(&files, &rules);
+        assert_eq!(ci.len(), 34);
+        // 自訂設定檔排第一；引用的、`.gitlab-ci.yml` 依出現順序；不在這次改動中的引用不列
+        assert_eq!(
+            primary_ci(&ci, "ci/pipeline.yml", &rules),
+            ["ci/pipeline.yml", "ci/inc.yml", ".gitlab-ci.yml"]
+        );
+        assert_eq!(
+            primary_ci(&ci, ".gitlab-ci.yml", &CiRules::default()),
+            [".gitlab-ci.yml"]
+        );
+        assert!(primary_ci(&f(&["-x.gitlab-ci.yml"]), ".gitlab-ci.yml", &CiRules::default()).is_empty());
+    }
+
+    #[test]
+    fn secrets_in_added_lines() {
+        let d = |s: &str| SecretDigest {
+            len: s.len(),
+            rk: rolling(s.as_bytes()),
+            sha256: sha_hex(s.as_bytes()),
+        };
+        let hunk = |body: &str| format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n{body}\n");
+        // 與 core 相同的定義：獨立驗算 "abc" = ((97·257) + 98)·257 + 99
+        assert_eq!(rolling(b"abc"), 6_432_038);
+        let secret = "s3cr3t-value-123456";
+        let digests = [d(secret), d("svc:Pa55word!x"), d("zzzzzzzzzzzzzzzzzzzz")];
+        assert!(leaks(&hunk(&format!("+let token = \"{secret}\";")), &digests));
+        assert!(leaks(&hunk(&format!("+KEY={secret}")), &digests));
+        assert!(
+            leaks(&hunk(&format!("+xx{secret}yy")), &digests),
+            "inside a longer token"
+        );
+        assert!(
+            leaks(&hunk("+DSN=svc:Pa55word!x@db"), &digests),
+            "secret with separators"
+        );
+        // 內容以 `++` 開頭的新增行 (diff 中為 `+++…`) 仍要檢查
+        assert!(leaks(&hunk(&format!("+++ {secret}")), &digests));
+        assert!(leaks(&hunk(&format!("+++glpat-{}", "a".repeat(20))), &[]));
+        assert!(
+            !leaks(&hunk(&format!("-removed {secret}")), &digests),
+            "removed lines are fine"
+        );
+        // hunk 之外的檔頭不算內容
+        assert!(!leaks(&format!("diff --git a/x b/x\n+++ b/{secret}\n"), &digests));
+        assert!(leaks(&hunk("+-----BEGIN OPENSSH PRIVATE KEY-----"), &[]));
+        assert!(leaks(&hunk(&format!("+k = sk-ant-{}", "a".repeat(30))), &[]));
+        assert!(leaks(&hunk(&format!("+t = glpat-{}", "a".repeat(20))), &[]));
+        assert!(leaks(&hunk("+AKIAABCDEFGHIJKLMNOP"), &[]));
+        assert!(!leaks(&hunk("+uses sk-ant- prefix in docs\n+fn ghp_() {}"), &[]));
+        // rolling hash 相同但 sha256 不同的不算 (rolling hash 只用來篩選)
+        let fake = SecretDigest {
+            len: 20,
+            rk: rolling(b"zzzzzzzzzzzzzzzzzzzz"),
+            sha256: "0".repeat(64),
+        };
+        assert!(!leaks(&hunk("+zzzzzzzzzzzzzzzzzzzz"), &[fake]));
+        // 大量內容：每個位置只算 rolling hash
+        let big = format!("+{}", "a".repeat(4 * 1024 * 1024));
+        let start = std::time::Instant::now();
+        assert!(!leaks(&hunk(&big), &digests));
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn relative_paths() {
+        assert!(valid_rel("gitlab/7/mr-3/repo"));
+        for bad in ["", "/abs", "a/../b", "a/./b", ".git", "a/.git", "a//b", "a b", "a\\b"] {
+            assert!(!valid_rel(bad), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_repo_layout_is_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let repo = root.join("main/w/repo");
+        std::fs::create_dir_all(repo.join(".git/objects/info")).unwrap();
+        assert_eq!(agent_repo(root, "main", "w/repo").unwrap(), repo);
+        std::fs::write(repo.join(".git/objects/info/alternates"), "/tmp/stage/x/.git/objects\n").unwrap();
+        assert!(agent_repo(root, "main", "w/repo").unwrap_err().contains("alternates"));
+        std::fs::remove_file(repo.join(".git/objects/info/alternates")).unwrap();
+        std::fs::write(repo.join(".git/commondir"), "/elsewhere").unwrap();
+        assert!(agent_repo(root, "main", "w/repo").is_err());
+        std::fs::remove_file(repo.join(".git/commondir")).unwrap();
+        // symlink 的路徑
+        std::os::unix::fs::symlink(&repo, root.join("main/link")).unwrap();
+        assert!(agent_repo(root, "main", "link").is_err());
+        // gitfile
+        let wt = root.join("main/wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /tmp/stage/other/.git\n").unwrap();
+        assert!(agent_repo(root, "main", "wt").is_err());
+        assert!(agent_repo(root, "../x", "w/repo").is_err());
+    }
+}

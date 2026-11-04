@@ -1,0 +1,28 @@
+# Portia 設定：唯讀掛載到 portia 容器。欄位說明見 moons/portia/docs/configuration.md
+[server]
+listen = "0.0.0.0:8443"
+# agent 容器看到的網址 (internal network 內的 service 名稱)；HTTPS (憑證由 uran 產生，CA 只能簽 portia)
+public_url = "https://portia:8443"
+trust_forwarded = false
+tls_cert = "/etc/portia/tls.crt"
+tls_key = "/etc/portia/tls.key"
+
+[audit]
+stdout = true
+dir = "/var/log/portia"
+# 稽核檔保留 90 天 (含今天)，與 Prospero 的 collector 一致
+retention_days = 90
+
+# enforce (預設，fail closed)：不在 allow 白名單的套件回 403；record：只記錄、全部放行。
+# 填入需要的套件後重啟 portia，例如 allow = ["react", "@types/*"]；支援 *，版本全放行
+[npm]
+mode = "enforce"
+allow = []
+
+[nuget]
+mode = "enforce"
+allow = []
+
+[pypi]
+mode = "enforce"
+allow = []

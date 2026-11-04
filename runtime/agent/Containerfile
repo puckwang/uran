@@ -1,0 +1,136 @@
+# agent 容器 image：Ubuntu 24.04 + Node + Python + .NET 10 + Playwright/Chromium + Claude Code
+# 由 yado 遷移；主程序為閒置的 sleep，claude 一律由 uran CLI 以 exec 啟動
+# base image 以 digest 鎖定 (tag 可被移動)；升級時同時更新 tag 與 digest
+FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+
+FROM docker.io/library/ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+
+# Claude Code 與 Playwright：latest (預設，建置時取得最新版) 或固定版本 x.y.z。
+# 檢查由 check-versions.sh 執行；實際裝到的版本寫入 /opt/uran/ 供追溯
+ARG URAN_CLAUDE_CODE_VERSION=latest
+ARG URAN_PLAYWRIGHT_VERSION=latest
+# npm 冷卻期 (天，`agent.npm_min_age_days`)：只裝發佈超過這麼多天的版本 (含相依)，避開剛發佈、尚未被發現的惡意版本；0 為不冷卻
+ARG URAN_NPM_MIN_AGE_DAYS=3
+# rtk 每個 Bash 指令都會經過 (PreToolUse hook)，版本與雜湊都鎖定，升級時兩者一起改
+ARG RTK_VERSION=v1.0.0
+# 各架構 tar.gz 的 SHA-256 (建置時依 uname -m 選用)。不在建置時讀 release 附的 checksums.txt：
+# 與 tar 同源，上游被入侵時會一起被換掉
+ARG RTK_SHA256_X86_64=
+ARG RTK_SHA256_AARCH64=
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+# 套件庫暫時連不上時重試 (含 playwright install --with-deps 內部的 apt-get)；只影響重試次數，
+# 來源與簽章驗證不變
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl git ripgrep jq less procps tini \
+      python3 python3-pip python3-venv postgresql-client \
+ && rm -rf /var/lib/apt/lists/*
+
+# .NET SDK 用 Ubuntu 官方套件 (.NET 8 於 2026-11-10 EOL，不安裝)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends dotnet-sdk-10.0 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Node 由官方 image 複製，避免 Ubuntu 套件版本過舊
+COPY --from=node /usr/local/ /usr/local/
+
+# Claude Code + Playwright (Chromium 與系統相依) 裝在 image 層，執行期不需對外下載。
+# 兩者預設 latest (Chromium 版本隨 Playwright：舊版有已知漏洞)，受 npm 冷卻期限制 (Chromium 隨 Playwright 一併冷卻)；裝完後讀 package.json 記下實際版本 (必須是 x.y.z，否則 build 失敗)，
+# 並記下 Chromium 的版本；`uran status` 與 image 過舊提醒顯示它們。
+# --ignore-scripts：任何套件 (含相依) 的 lifecycle script 都不在建置時以 root 執行；Claude Code 的 postinstall
+# (把原生 binary 複製到定位) 改由 install-claude-native.sh 完成。Chromium 由 `playwright install` 從 Playwright 的 CDN 下載
+COPY --chmod=755 check-versions.sh /opt/uran/check-versions.sh
+COPY --chmod=755 install-claude-native.sh /opt/uran/install-claude-native.sh
+RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" "${URAN_PLAYWRIGHT_VERSION}" \
+ && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
+ && npm install -g --ignore-scripts ${before:+"--before=$before"} \
+      "@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}" \
+      "playwright@${URAN_PLAYWRIGHT_VERSION}" \
+ && installed="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/@anthropic-ai/claude-code/package.json")" \
+ && /opt/uran/check-versions.sh --installed "$installed" \
+ && /opt/uran/install-claude-native.sh "$(npm root -g)" "$(uname -m)" \
+ && printf '%s\n' "$installed" > /opt/uran/claude-code-version \
+ && chmod 644 /opt/uran/claude-code-version \
+ && pw="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/playwright/package.json")" \
+ && /opt/uran/check-versions.sh --installed "$pw" \
+ && printf '%s\n' "$pw" > /opt/uran/playwright-version \
+ && playwright install --with-deps chromium \
+ && chmod -R a+rX ${PLAYWRIGHT_BROWSERS_PATH} \
+ && (ls -d ${PLAYWRIGHT_BROWSERS_PATH}/chromium-* | sed 's|.*/chromium-||' | head -n1) > /opt/uran/chromium-build \
+ && chmod 644 /opt/uran/playwright-version /opt/uran/chromium-build \
+ && npm cache clean --force \
+ && rm -rf /var/lib/apt/lists/*
+
+# rtk (https://github.com/rtk-ai/rtk)：壓縮指令輸出以節省 token；下載官方 release 並驗證 SHA-256
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64)  target=x86_64-unknown-linux-musl; sha="${RTK_SHA256_X86_64}" ;; \
+      aarch64) target=aarch64-unknown-linux-gnu; sha="${RTK_SHA256_AARCH64}" ;; \
+      *) echo "unsupported arch for rtk" >&2; exit 1 ;; \
+    esac; \
+    case "${RTK_VERSION}" in \
+      ""|latest) echo "RTK_VERSION must be a fixed version (e.g. v1.0.0), not latest" >&2; exit 1 ;; \
+    esac; \
+    if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{64}$'; then \
+      echo "RTK_SHA256_<arch> missing or malformed (64 lowercase hex; pinned in runtime/compose.yml)" >&2; exit 1; \
+    fi; \
+    tmp="$(mktemp -d)"; cd "$tmp"; \
+    asset="rtk-${target}.tar.gz"; \
+    curl -fsSLO "https://github.com/rtk-ai/rtk/releases/download/${RTK_VERSION}/${asset}"; \
+    echo "$sha  ${asset}" | sha256sum -c -; \
+    if tar -tzf "$asset" | grep -qE '^/|(^|/)\.\.(/|$)'; then echo "unsafe paths in rtk archive" >&2; exit 1; fi; \
+    tar -xzf "$asset"; \
+    install -m 755 rtk /usr/local/bin/rtk; \
+    cd /; rm -rf "$tmp"; \
+    rtk --version
+
+# 使用者指定的額外 Ubuntu 套件 (`uran config set agent.apt_packages`)。ARG 放在最後的步驟前：
+# 清單改變時只重跑這一步。core 與 check-apt-packages.sh 都檢查名稱 (選項、版本、架構、shell 字元一律拒絕)；
+# `set -f` 關閉 glob，`--` 讓名稱不會被當成選項；來源與簽章驗證沿用 Ubuntu 官方套件庫的設定
+ARG URAN_APT_PACKAGES=
+COPY --chmod=755 check-apt-packages.sh /opt/uran/check-apt-packages.sh
+RUN set -euf; \
+    /opt/uran/check-apt-packages.sh "${URAN_APT_PACKAGES}"; \
+    if [ -n "${URAN_APT_PACKAGES}" ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends -- ${URAN_APT_PACKAGES}; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# 不需要的網路工具一律不安裝；若有套件 (含 agent.apt_packages) 順帶裝入則 build 失敗
+RUN for b in nc ncat netcat socat telnet ssh scp sftp rsync ftp tftp dig nslookup host nmap; do \
+      if command -v "$b" >/dev/null 2>&1; then echo "unexpected network tool: $b" >&2; exit 1; fi; \
+    done
+
+# ubuntu:24.04 內建 uid 1000 的 ubuntu 使用者，改為 agent
+RUN userdel -r ubuntu \
+ && groupadd -g 1000 agent \
+ && useradd -m -u 1000 -g 1000 -s /bin/bash agent \
+ && mkdir -p /workspace \
+ && chown agent:agent /workspace
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
+COPY --chmod=755 bin/claude /opt/uran/bin/claude
+COPY --chmod=644 nuget.config /opt/uran/nuget.config
+
+USER agent
+# 安裝套件時不執行套件內的程式碼：npm 不跑 lifecycle script、pip 只裝 wheel (不執行 setup.py)。
+# 用 ENV 而非 /usr/local/etc/npmrc、/etc/pip.conf：設定檔優先順序低於 ~/.npmrc、venv 內的 pip.conf，
+# 而那些 agent 都寫得到；ENV 只能在指令中覆寫，由 managed-settings 的 deny 規則擋下。
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global \
+    NPM_CONFIG_IGNORE_SCRIPTS=true \
+    PIP_ONLY_BINARY=:all: \
+    PATH=/opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:${PATH}
+WORKDIR /workspace
+
+ENTRYPOINT ["tini", "--", "/usr/local/bin/entrypoint.sh"]
+CMD ["sleep", "infinity"]

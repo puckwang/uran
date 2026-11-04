@@ -1,0 +1,103 @@
+# podman compose、docker compose 皆可；用法見 docs/development.md
+name: uran-ariel
+
+x-egress: &egress
+  build:
+    context: .
+    dockerfile: Containerfile
+  image: localhost/uran-ariel:dev
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+
+services:
+  # egress proxy 本體，使用範例白名單；稽核 log 以 TCP 送到 audit.invalid
+  egress:
+    <<: *egress
+    networks: [internal, outbound, audit]
+    depends_on: [audit]
+    volumes:
+      - ./config/allowlist.example.txt:/etc/squid/allowlist.txt:ro
+
+  # 開發與測試用的稽核接收端：把收到的 access log (TCP) 寫入 audit-test volume。
+  # 只接 audit network (client 連不到，無法偽造紀錄)；每次啟動重新開檔，測試不會讀到上次的紀錄
+  # (Squid 維持單一 TCP 連線，busybox nc 即可)
+  audit:
+    image: docker.io/library/busybox:1.36
+    networks:
+      audit:
+        aliases: [audit.invalid]
+    command: ["sh", "-c", "exec nc -lk -p 5140 > /var/log/audit/access.log"]
+    volumes:
+      - audit-test:/var/log/audit
+
+  # 以下為繞過測試 (profile smoke)，全部在 internal network 內進行，不連外
+  egress-test:
+    <<: *egress
+    profiles: [smoke]
+    networks: [internal, audit]
+    depends_on: [audit]
+    volumes:
+      - ./tests/allowlist.txt:/etc/squid/allowlist.txt:ro
+
+  # 未掛載 allowlist：使用 image 內建的空白名單，應全部拒絕
+  egress-empty:
+    <<: *egress
+    profiles: [smoke]
+    networks: [internal-empty]
+    depends_on: [audit-empty]
+
+  audit-empty:
+    image: docker.io/library/busybox:1.36
+    profiles: [smoke]
+    networks:
+      internal-empty:
+        aliases: [audit.invalid]
+    command: ["sh", "-c", "exec nc -lk -p 5140 > /dev/null"]
+
+  # 稽核端不存在：squid 應 FATAL 結束，不提供 egress (fail closed)
+  egress-noaudit:
+    <<: *egress
+    profiles: [smoke]
+    restart: "no"
+    networks: [noaudit]
+
+  # 測試目標：同一容器以多個 alias 代表白名單內外的網域
+  target:
+    profiles: [smoke]
+    image: docker.io/library/busybox:1.36
+    command: ["sh", "-c", "for p in 22 80 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
+    networks:
+      internal:
+        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test]
+
+  smoke:
+    profiles: [smoke]
+    image: docker.io/library/busybox:1.36
+    depends_on: [egress-test, egress-empty, egress-noaudit, target]
+    environment:
+      PROXY_HOST: egress-test
+      EMPTY_PROXY_HOST: egress-empty
+      NOAUDIT_PROXY_HOST: egress-noaudit
+      AUDIT_LOG: /var/log/audit/access.log
+    networks: [internal, internal-empty, noaudit]
+    volumes:
+      - ./tests:/tests:ro
+      - audit-test:/var/log/audit:ro
+    command: ["sh", "/tests/bypass.sh"]
+
+networks:
+  internal:
+    internal: true
+  internal-empty:
+    internal: true
+  noaudit:
+    internal: true
+  # egress → audit 專用；smoke client 不在此網路
+  audit:
+    internal: true
+  outbound:
+
+volumes:
+  audit-test:

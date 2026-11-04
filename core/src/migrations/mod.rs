@@ -1,0 +1,227 @@
+//! 設定檔 (`settings.toml`) 與 Task List (`tasks.db`) 的遷移。
+//!
+//! 每個遷移一個檔案，以 `yyyymmddNN_<名稱>.rs` 命名 (`NN` 為當天的序號)；`id` 必須等於檔名開頭的數字 (有測試檢查)，
+//! 依 `id` 由小到大執行。
+//!
+//! | 目標 | 版本紀錄 | 檔案 |
+//! |---|---|---|
+//! | `settings.toml` | 頂層的 `config_version` | 本目錄 |
+//! | `tasks.db` | SQLite 的 `user_version` | `tasks/` |
+//!
+//! 放寬權限的設定遷移不會自動套用：回傳 [`Outcome::NeedsConfirm`]，停在那一步 (之後的不執行)，
+//! 由遷移自己的 `fail_closed` 把設定改成安全的狀態 (例如停用 GitLab) 供這次讀取使用，不寫回；
+//! 使用者以 `uran config migrate --yes` 確認後才套用。版本比 binary 知道的還新時拒絕 (不猜格式)。
+
+pub mod tasks;
+
+use crate::error::{Error, Result};
+
+#[path = "2026110401_legacy_settings.rs"]
+mod m2026110401;
+#[path = "2026111501_gitlab_scope_by_kind.rs"]
+mod m2026111501;
+#[path = "2026120101_gitlab_single_scope.rs"]
+mod m2026120101;
+
+/// `settings.toml` 記錄版本的欄位
+pub const VERSION_KEY: &str = "config_version";
+
+/// 一個遷移的結果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// 已轉換 (或不需要轉換)
+    Applied,
+    /// 會放寬權限：需要使用者確認 (說明給使用者看)
+    NeedsConfirm(String),
+}
+
+pub struct Migration {
+    pub id: u64,
+    pub name: &'static str,
+    /// 轉換設定；`confirmed` 為使用者已以 `--yes` 確認
+    pub run: fn(&mut toml::Table, confirmed: bool) -> Result<Outcome>,
+    /// 等待確認時，讓這次讀取仍可使用的安全狀態 (例如停用相關功能)
+    pub fail_closed: fn(&mut toml::Table),
+}
+
+/// 所有設定遷移 (依 id 排序)
+pub const SETTINGS: &[Migration] = &[m2026110401::MIGRATION, m2026111501::MIGRATION, m2026120101::MIGRATION];
+
+/// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)
+pub fn latest() -> u64 {
+    SETTINGS.last().map_or(0, |m| m.id)
+}
+
+/// 等待確認的遷移
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub id: u64,
+    pub name: &'static str,
+    pub reason: String,
+}
+
+/// 遷移後的設定。
+#[derive(Debug)]
+pub struct Migrated {
+    pub table: toml::Table,
+    /// 有遷移套用 (需要寫回)
+    pub changed: bool,
+    pub pending: Option<Pending>,
+}
+
+/// 依序執行比 `config_version` 新的遷移。遇到需要確認 (且未確認) 的遷移時停下：
+/// `table` 是已套用部分的結果再經 `fail_closed` (只給這次讀取用，不可寫回)。
+pub fn migrate_settings(table: toml::Table, confirmed: bool) -> Result<Migrated> {
+    migrate_with(SETTINGS, table, confirmed)
+}
+
+fn migrate_with(list: &[Migration], mut table: toml::Table, confirmed: bool) -> Result<Migrated> {
+    let latest = list.last().map_or(0, |m| m.id);
+    let version = match table.get(VERSION_KEY) {
+        None => 0,
+        Some(toml::Value::Integer(n)) if *n >= 0 => *n as u64,
+        Some(_) => return Err(Error::new(format!("settings.toml: {VERSION_KEY} must be a number"))),
+    };
+    if version > latest {
+        return Err(Error::new(format!(
+            "settings.toml: {VERSION_KEY} {version} is newer than this uran ({latest}); update uran"
+        )));
+    }
+    let mut changed = false;
+    for m in list.iter().filter(|m| m.id > version) {
+        let mut next = table.clone();
+        match (m.run)(&mut next, confirmed)? {
+            Outcome::Applied => {
+                next.insert(VERSION_KEY.into(), toml::Value::Integer(m.id as i64));
+                table = next;
+                changed = true;
+            }
+            Outcome::NeedsConfirm(reason) => {
+                let mut safe = table.clone();
+                (m.fail_closed)(&mut safe);
+                return Ok(Migrated {
+                    table: safe,
+                    changed,
+                    pending: Some(Pending {
+                        id: m.id,
+                        name: m.name,
+                        reason,
+                    }),
+                });
+            }
+        }
+    }
+    Ok(Migrated {
+        table,
+        changed,
+        pending: None,
+    })
+}
+
+/// 不會放寬權限的遷移用的 `fail_closed` (不會被呼叫)。
+pub fn no_fail_closed(_: &mut toml::Table) {}
+
+/// 測試：每個遷移的 id 與檔名一致 (`yyyymmddNN`)，且嚴格遞增。
+#[cfg(test)]
+pub(crate) fn check_ids(ids: &[(u64, &str)], dir: &str) {
+    let mut prev = 0;
+    for (id, name) in ids {
+        assert!(*id > prev, "{id} must be greater than {prev}");
+        prev = *id;
+        let file = format!("{dir}/{id}_{name}.rs");
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&file).is_file(),
+            "{file} does not exist"
+        );
+        // yyyymmddNN
+        let s = id.to_string();
+        assert_eq!(s.len(), 10, "{id}");
+        let (month, day) = (&s[4..6], &s[6..8]);
+        assert!(("01"..="12").contains(&month) && ("01"..="31").contains(&day), "{id}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(text: &str) -> toml::Table {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn ids_match_file_names() {
+        let ids: Vec<(u64, &str)> = SETTINGS.iter().map(|m| (m.id, m.name)).collect();
+        check_ids(&ids, "src/migrations");
+    }
+
+    #[test]
+    fn versions_are_recorded_and_newer_files_refused() {
+        let m = migrate_settings(table("[agent]\nmemory = \"4g\""), false).unwrap();
+        assert!(m.changed && m.pending.is_none());
+        assert_eq!(m.table[VERSION_KEY].as_integer(), Some(latest() as i64));
+        // 已是最新：不變
+        let again = migrate_settings(m.table.clone(), false).unwrap();
+        assert!(!again.changed);
+        // 比 binary 新、型別錯誤、負數：拒絕
+        for bad in [
+            format!("{VERSION_KEY} = {}", latest() + 1),
+            format!("{VERSION_KEY} = \"1\""),
+            format!("{VERSION_KEY} = -1"),
+        ] {
+            assert!(migrate_settings(table(&bad), false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn needs_confirm_stops_and_fails_closed() {
+        fn widen(t: &mut toml::Table, confirmed: bool) -> Result<Outcome> {
+            if !confirmed {
+                return Ok(Outcome::NeedsConfirm("widens".into()));
+            }
+            t.insert("x".into(), toml::Value::Boolean(true));
+            Ok(Outcome::Applied)
+        }
+        fn safe(t: &mut toml::Table) {
+            t.insert("x".into(), toml::Value::Boolean(false));
+        }
+        fn rename(t: &mut toml::Table, _: bool) -> Result<Outcome> {
+            t.insert("renamed".into(), toml::Value::Boolean(true));
+            Ok(Outcome::Applied)
+        }
+        let list = [
+            Migration {
+                id: 1,
+                name: "rename",
+                run: rename,
+                fail_closed: no_fail_closed,
+            },
+            Migration {
+                id: 2,
+                name: "widen",
+                run: widen,
+                fail_closed: safe,
+            },
+            Migration {
+                id: 3,
+                name: "later",
+                run: rename,
+                fail_closed: no_fail_closed,
+            },
+        ];
+        // 未確認：1 套用，停在 2 (fail_closed)，3 不執行；版本只到 1
+        let m = migrate_with(&list, toml::Table::new(), false).unwrap();
+        assert!(m.changed);
+        assert_eq!(
+            m.pending.as_ref().map(|p| (p.id, p.reason.as_str())),
+            Some((2, "widens"))
+        );
+        assert_eq!(m.table["x"].as_bool(), Some(false));
+        assert_eq!(m.table[VERSION_KEY].as_integer(), Some(1));
+        // 確認後全部套用
+        let m = migrate_with(&list, m.table, true).unwrap();
+        assert!(m.pending.is_none());
+        assert_eq!(m.table["x"].as_bool(), Some(true));
+        assert_eq!(m.table[VERSION_KEY].as_integer(), Some(3));
+    }
+}

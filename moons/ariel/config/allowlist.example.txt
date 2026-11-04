@@ -1,0 +1,7 @@
+# 一行一個 domain；開頭加 . 代表含所有子網域 (例：.github.com)，不含 . 則只比對該網域本身
+# 掛載到 /etc/squid/allowlist.txt；修改後套用：kill -HUP 1 (squid 為 PID 1)
+# 解析到內網 IP 也會放行：勿加入萬用 DNS (nip.io、sslip.io 等) 或可由他人自訂 DNS 的網域
+
+# Claude Code API
+api.anthropic.com
+platform.claude.com

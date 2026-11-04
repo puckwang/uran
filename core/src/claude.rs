@@ -1,0 +1,675 @@
+//! 使用者層級的 Claude Code 設定 (`~/.uran/claude/`)：由使用者在主機上編輯 (`uran config edit claude`)
+//! 或在編輯容器內修改 (`uran agent --edit-claude`，結束後檢查並確認才套用)，唯讀掛載為 agent 的
+//! `~/.claude/settings.json`、`CLAUDE.md` 與 [`SUBDIRS`]。
+//!
+//! agent 改不到：來源在資料目錄 (agent 與 oberon 都沒有掛載)；容器內的 `~/.claude` 本身是獨立的掛載點
+//! (來源 `~/.uran/agent/claude`，不在 agent home 裡)，不能改名或刪除，所以上面的唯讀掛載也搬不走；
+//! 掛載配置在建立容器後以 mountinfo 驗證 (`services::verify_mounts`)。全域與安全設定屬於 managed 層
+//! (`/etc/claude-code/`)，由 uran 決定，不在這裡。
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
+
+/// 資料目錄下的位置
+pub const DIR: &str = "claude";
+pub const SETTINGS: &str = "settings.json";
+pub const MEMORY: &str = "CLAUDE.md";
+/// 掛載為目錄的部分：規則片段、輸出風格、skill、slash command、subagent、hook 腳本 (settings.json 的 hook
+/// 以 `~/.claude/hooks/…` 參照，agent 改不到)
+pub const SUBDIRS: [&str; 6] = ["rules", "output-styles", "skills", "commands", "agents", "hooks"];
+
+/// 每個檔案、[`SUBDIRS`] 底下的檔案總數、目錄層數 (`SUBDIRS` 本身為第 1 層) 的上限
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+pub const MAX_FILES: usize = 256;
+pub const MAX_DEPTH: usize = 8;
+
+const DEFAULT_SETTINGS: &str = include_str!("../../runtime/claude-defaults/settings.json");
+const DEFAULT_MEMORY: &str = include_str!("../../runtime/claude-defaults/CLAUDE.md");
+
+pub fn dir(home: &Home) -> PathBuf {
+    home.path(DIR)
+}
+
+/// 建立 `~/.uran/claude/` 與缺少的檔案 (內建預設值)；已存在的檔案不覆蓋。回傳目錄並檢查內容 ([`check`])。
+pub fn ensure(home: &Home) -> Result<PathBuf> {
+    let dir = dir(home);
+    recover(home)?;
+    home::ensure_private_dir(&dir)?;
+    for (name, default) in [(SETTINGS, DEFAULT_SETTINGS), (MEMORY, DEFAULT_MEMORY)] {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => home::write_atomic(&path, default.as_bytes())?,
+            Err(e) => return Err(Error::io(path.display(), e)),
+            Ok(_) => {}
+        }
+    }
+    for sub in SUBDIRS {
+        home::create_dirs_nofollow(&dir, Path::new(sub))?;
+    }
+    check(&dir)?;
+    Ok(dir)
+}
+
+/// 內容的雜湊 (agent 容器的 stamp 用：內容改變時重建，讓唯讀掛載指向新的檔案)。先檢查內容。
+pub fn fingerprint(dir: &Path) -> Result<String> {
+    let files = check(dir)?;
+    let mut buf = Vec::new();
+    for (rel, data) in files {
+        buf.extend_from_slice(rel.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(&data);
+        buf.push(0);
+    }
+    Ok(crate::assets::sha256_hex(&buf))
+}
+
+/// 檢查 `~/.uran/claude/`：目錄與每個檔案都不是 symlink、擁有者為目前使用者、group/other 不可寫；
+/// 檔案是 UTF-8 且不超過上限；`settings.json` 必須是 JSON object。回傳 (相對路徑, 內容)，依路徑排序。
+/// 任何一項不符合就拒絕 (fail closed)，不改用預設值。
+pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    check_owned(dir, true)?;
+    let mut files = Vec::new();
+    for name in [SETTINGS, MEMORY] {
+        let path = dir.join(name);
+        files.push((name.to_string(), read_file(&path)?));
+    }
+    for sub in SUBDIRS {
+        walk(dir, &dir.join(sub), 1, &mut files)?;
+    }
+    if files.len() > MAX_FILES + 2 {
+        return Err(Error::new(format!(
+            "{}: at most {MAX_FILES} files under {}",
+            dir.display(),
+            SUBDIRS.join(" and ")
+        )));
+    }
+    check_settings(std::str::from_utf8(&files[0].1).unwrap_or_default())
+        .map_err(|e| Error::new(format!("{}: {}", dir.join(SETTINGS).display(), e.0)))?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// `settings.json` 的格式：JSON object (內容由使用者決定；managed 層的設定一律優先)。
+pub fn check_settings(text: &str) -> Result<()> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Object(_)) => Ok(()),
+        Ok(_) => Err(Error::new("must be a JSON object ({ ... })")),
+        Err(e) => Err(Error::new(format!("invalid JSON: {e}"))),
+    }
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(Error::new(format!(
+            "{}: nested deeper than {MAX_DEPTH} levels",
+            dir.display()
+        )));
+    }
+    check_owned(dir, true)?;
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| Error::io(dir.display(), e))?
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| Error::io(dir.display(), e))?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        let ft = std::fs::symlink_metadata(&path)
+            .map_err(|err| Error::io(path.display(), err))?
+            .file_type();
+        if ft.is_dir() {
+            walk(root, &path, depth + 1, out)?;
+        } else {
+            let rel = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| Error::new(format!("{}: file names must be UTF-8", path.display())))?
+                .to_string();
+            out.push((rel, read_file(&path)?));
+            if out.len() > MAX_FILES + 2 {
+                return Err(Error::new(format!(
+                    "{}: too many files (max {MAX_FILES})",
+                    root.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小與編碼符合。
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    let len = check_owned(path, false)?;
+    if len > MAX_FILE_BYTES {
+        return Err(Error::new(format!(
+            "{}: larger than {} KiB",
+            path.display(),
+            MAX_FILE_BYTES / 1024
+        )));
+    }
+    let data = std::fs::read(path).map_err(|e| Error::io(path.display(), e))?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::new(format!("{}: changed while reading", path.display())));
+    }
+    if std::str::from_utf8(&data).is_err() {
+        return Err(Error::new(format!("{}: must be UTF-8 text", path.display())));
+    }
+    Ok(data)
+}
+
+/// 型別正確、非 symlink、擁有者為目前使用者、group/other 不可寫。內容不是秘密，所以可讀權限不限制。
+/// 回傳大小。
+fn check_owned(path: &Path, is_dir: bool) -> Result<u64> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() || (is_dir && !ft.is_dir()) || (!is_dir && !ft.is_file()) {
+        return Err(Error::new(format!(
+            "{}: must be a {} (not a symlink)",
+            path.display(),
+            if is_dir { "directory" } else { "regular file" }
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != home::current_uid()? {
+            return Err(Error::new(format!("{}: not owned by the current user", path.display())));
+        }
+        // 硬連結：內容可能隨另一個路徑改變 (例如連到別處的檔案)
+        if !is_dir && meta.nlink() > 1 {
+            return Err(Error::new(format!("{}: must not be a hard link", path.display())));
+        }
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(Error::new(format!(
+                "{}: writable by group or others; run `chmod go-w` on it",
+                path.display()
+            )));
+        }
+    }
+    Ok(meta.len())
+}
+
+/// 單一檔案 (`uran config edit` 的暫存檔)：一般檔案、擁有者、權限、大小、UTF-8；`settings.json` 另檢查格式。
+/// 檢查通過才取代原檔。
+/// 主機上要加入的來源 (`uran claude add`)：一個檔案，或一個資料夾 (每一層都檢查 symlink、擁有者、大小、UTF-8、深度與數量)。
+/// 回傳 (相對於來源的路徑, 內容)；檔案時相對路徑為空字串。
+pub fn read_source(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::new(format!("{}: must not be a symlink", path.display())));
+    }
+    if meta.is_file() {
+        return Ok(vec![(String::new(), read_file(path)?)]);
+    }
+    let mut out = Vec::new();
+    walk(path, path, 1, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+pub fn check_file(path: &Path, name: &str) -> Result<Vec<u8>> {
+    let data = read_file(path)?;
+    if name == SETTINGS {
+        check_settings(std::str::from_utf8(&data).unwrap_or_default())?;
+    }
+    Ok(data)
+}
+
+fn sibling(home: &Home, suffix: &str) -> PathBuf {
+    home.path(format!("{DIR}.{suffix}"))
+}
+
+/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。
+fn recover(home: &Home) -> Result<()> {
+    let dir = dir(home);
+    let old = sibling(home, "old");
+    if std::fs::symlink_metadata(&dir).is_err() && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        std::fs::rename(&old, &dir).map_err(|e| Error::io(dir.display(), e))?;
+    }
+    crate::assets::remove_tree(&sibling(home, "new"))?;
+    crate::assets::remove_tree(&old)
+}
+
+/// 以檢查過的內容 ([`check`] 的回傳值) 整個取代 `~/.uran/claude/`：先寫到 `claude.new/` 並再檢查一次，
+/// 再以兩次 rename 交換 (中斷時由 [`ensure`] 復原)。檔案一律重新寫入，不沿用來源的 inode、權限或連結。
+pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
+    recover(home)?;
+    let dir = dir(home);
+    let new = sibling(home, "new");
+    let old = sibling(home, "old");
+    if let Err(e) = write_tree(&new, files).and_then(|()| check(&new).map(|_| ())) {
+        crate::assets::remove_tree(&new)?;
+        return Err(e);
+    }
+    std::fs::rename(&dir, &old).map_err(|e| Error::io(dir.display(), e))?;
+    if let Err(e) = std::fs::rename(&new, &dir) {
+        std::fs::rename(&old, &dir).map_err(|e| Error::io(dir.display(), e))?;
+        return Err(Error::io(dir.display(), e));
+    }
+    crate::assets::remove_tree(&old)
+}
+
+/// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`SUBDIRS`] 一律建立)。相對路徑只接受一般的路徑段。
+pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+    crate::assets::remove_tree(dir)?;
+    home::ensure_private_dir(dir)?;
+    for sub in SUBDIRS {
+        home::create_dirs_nofollow(dir, Path::new(sub))?;
+    }
+    for (rel, data) in files {
+        let rel = Path::new(rel);
+        if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+            home::create_dirs_nofollow(dir, parent)?;
+        }
+        if rel.file_name().is_none() {
+            return Err(Error::new(format!("invalid file name {}", rel.display())));
+        }
+        home::write_atomic(&dir.join(rel), data)?;
+    }
+    Ok(())
+}
+
+/// agent 的 managed 層裡保護使用者層級設定的規則 (一般 agent 容器內這些檔案是唯讀掛載；編輯容器要能改)。
+fn user_level_rule(rule: &str) -> bool {
+    [SETTINGS, MEMORY]
+        .iter()
+        .map(|n| format!("Edit(~/.claude/{n})"))
+        .chain(SUBDIRS.iter().map(|d| format!("Edit(~/.claude/{d}/**)")))
+        .any(|r| r == rule)
+}
+
+/// 編輯容器 (`uran agent --edit-claude`) 的 managed-settings：以 agent 的為基礎，移除保護使用者層級設定的
+/// deny 與 ask 規則 (其他規則、稽核、hook 不變)。`ask` (預設) 時 agent 每次改檔或執行指令都要先問使用者：
+/// `Edit`、`Write`、`NotebookEdit`、`Bash` 加入 ask，預設模式固定為 `default`，並停用 bypass 模式。
+pub fn edit_managed_settings(base: &str, ask: bool) -> Result<String> {
+    use serde_json::Value;
+    let bad = || Error::new("managed-settings.json: unexpected format");
+    let mut v: Value = serde_json::from_str(base).map_err(|_| bad())?;
+    let perms = v
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(bad)?;
+    for key in ["deny", "ask"] {
+        if let Some(list) = perms.get_mut(key).and_then(Value::as_array_mut) {
+            list.retain(|r| !r.as_str().is_some_and(user_level_rule));
+        }
+    }
+    if ask {
+        let list = perms
+            .entry("ask")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(bad)?;
+        for tool in ["Edit", "Write", "NotebookEdit", "Bash"] {
+            if !list.iter().any(|r| r == tool) {
+                list.push(Value::from(tool));
+            }
+        }
+        perms.insert("defaultMode".into(), Value::from("default"));
+        perms.insert("disableBypassPermissionsMode".into(), Value::from("disable"));
+    }
+    serde_json::to_string_pretty(&v).map_err(|_| bad())
+}
+
+/// `settings.json` 中會執行程式或放寬權限的欄位：變更時特別標示，需輸入 `yes` 才套用
+pub const RISKY_SETTINGS: [&str; 15] = [
+    "hooks",
+    "disableAllHooks",
+    "permissions",
+    "statusLine",
+    "fileSuggestion",
+    "env",
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "otelHeadersHelper",
+    "enabledPlugins",
+    "extraKnownMarketplaces",
+    "enableAllProjectMcpServers",
+    "enabledMcpjsonServers",
+    "sandbox",
+];
+
+/// 新舊內容 ([`check`] 的回傳值) 之間需要特別注意的變更：[`RISKY_SETTINGS`] 的欄位、`hooks/` 底下的檔案。
+pub fn risky_changes(old: &[(String, Vec<u8>)], new: &[(String, Vec<u8>)]) -> Vec<String> {
+    let settings = |files: &[(String, Vec<u8>)]| {
+        files
+            .iter()
+            .find(|(n, _)| n == SETTINGS)
+            .and_then(|(_, d)| serde_json::from_slice::<serde_json::Value>(d).ok())
+            .unwrap_or_default()
+    };
+    let (a, b) = (settings(old), settings(new));
+    let mut out: Vec<String> = RISKY_SETTINGS
+        .iter()
+        .filter(|k| a.get(**k) != b.get(**k))
+        .map(|k| format!("{SETTINGS}: {k}"))
+        .collect();
+    let hooks = |files: &[(String, Vec<u8>)]| -> std::collections::BTreeMap<String, Vec<u8>> {
+        files.iter().filter(|(n, _)| n.starts_with("hooks/")).cloned().collect()
+    };
+    let (ha, hb) = (hooks(old), hooks(new));
+    let names: std::collections::BTreeSet<&String> = ha.keys().chain(hb.keys()).collect();
+    out.extend(names.into_iter().filter(|n| ha.get(*n) != hb.get(*n)).cloned());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        (tmp, h)
+    }
+
+    #[test]
+    fn ensure_creates_defaults_once_and_keeps_user_edits() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(SETTINGS)).unwrap(), DEFAULT_SETTINGS);
+        assert_eq!(std::fs::read_to_string(d.join(MEMORY)).unwrap(), DEFAULT_MEMORY);
+        for s in SUBDIRS {
+            assert!(d.join(s).is_dir());
+        }
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        // 使用者改過的內容不覆蓋
+        std::fs::write(d.join(MEMORY), "# Puck\n").unwrap();
+        std::fs::write(d.join(SETTINGS), "{\"effortLevel\":\"high\"}").unwrap();
+        ensure(&h).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(MEMORY)).unwrap(), "# Puck\n");
+        assert!(
+            check_settings(DEFAULT_SETTINGS).is_ok(),
+            "the built-in default is valid"
+        );
+    }
+
+    #[test]
+    fn fingerprint_changes_with_any_file() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let a = fingerprint(&d).unwrap();
+        assert_eq!(fingerprint(&d).unwrap(), a, "stable");
+        std::fs::write(d.join("rules/style.md"), "x").unwrap();
+        let b = fingerprint(&d).unwrap();
+        assert_ne!(a, b);
+        std::fs::write(d.join("rules/style.md"), "y").unwrap();
+        assert_ne!(fingerprint(&d).unwrap(), b);
+        std::fs::remove_file(d.join("rules/style.md")).unwrap();
+        assert_eq!(fingerprint(&d).unwrap(), a);
+        // 檔名移到另一個子目錄也算改變
+        std::fs::write(d.join("output-styles/style.md"), "x").unwrap();
+        assert_ne!(fingerprint(&d).unwrap(), b);
+    }
+
+    /// symlink (檔案、目錄、子目錄內)、非一般檔案、格式錯誤、過大、太深、太多、權限過寬一律拒絕
+    #[test]
+    fn check_rejects_bypasses() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let bad = |what: &str, setup: &dyn Fn(&Path), undo: &dyn Fn(&Path)| {
+            setup(&d);
+            assert!(check(&d).is_err(), "{what}");
+            assert!(fingerprint(&d).is_err(), "{what}");
+            undo(&d);
+            assert!(check(&d).is_ok(), "{what}: restored");
+        };
+        let replace_with_link = |name: &'static str| {
+            move |d: &Path| {
+                std::fs::rename(d.join(name), d.join(format!("{name}.bak"))).unwrap();
+                std::os::unix::fs::symlink("/etc/passwd", d.join(name)).unwrap();
+            }
+        };
+        let restore = |name: &'static str| {
+            move |d: &Path| {
+                std::fs::remove_file(d.join(name)).unwrap();
+                std::fs::rename(d.join(format!("{name}.bak")), d.join(name)).unwrap();
+            }
+        };
+        bad("settings symlink", &replace_with_link(SETTINGS), &restore(SETTINGS));
+        bad("CLAUDE.md symlink", &replace_with_link(MEMORY), &restore(MEMORY));
+        bad(
+            "symlink inside rules",
+            &|d| std::os::unix::fs::symlink("/etc/passwd", d.join("rules/x.md")).unwrap(),
+            &|d| std::fs::remove_file(d.join("rules/x.md")).unwrap(),
+        );
+        bad(
+            "rules dir is a symlink",
+            &|d| {
+                std::fs::rename(d.join("rules"), d.join("rules.bak")).unwrap();
+                std::os::unix::fs::symlink("/etc", d.join("rules")).unwrap();
+            },
+            &|d| {
+                std::fs::remove_file(d.join("rules")).unwrap();
+                std::fs::rename(d.join("rules.bak"), d.join("rules")).unwrap();
+            },
+        );
+        for (what, text) in [
+            ("not JSON", "{effortLevel: high}"),
+            ("JSON array", "[]"),
+            ("JSON string", "\"x\""),
+            ("empty", ""),
+            ("trailing garbage", "{} x"),
+        ] {
+            let orig = std::fs::read(d.join(SETTINGS)).unwrap();
+            bad(what, &|d| std::fs::write(d.join(SETTINGS), text).unwrap(), &|d| {
+                std::fs::write(d.join(SETTINGS), &orig).unwrap()
+            });
+        }
+        let orig = std::fs::read(d.join(MEMORY)).unwrap();
+        bad(
+            "non UTF-8",
+            &|d| std::fs::write(d.join(MEMORY), b"\xff\xfe").unwrap(),
+            &|d| std::fs::write(d.join(MEMORY), &orig).unwrap(),
+        );
+        bad(
+            "too large",
+            &|d| std::fs::write(d.join("rules/big.md"), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap(),
+            &|d| std::fs::remove_file(d.join("rules/big.md")).unwrap(),
+        );
+        // 剛好上限可以
+        std::fs::write(d.join("rules/max.md"), vec![b'a'; MAX_FILE_BYTES as usize]).unwrap();
+        assert!(check(&d).is_ok());
+        std::fs::remove_file(d.join("rules/max.md")).unwrap();
+        bad(
+            "group writable",
+            &|d| std::fs::set_permissions(d.join(MEMORY), std::fs::Permissions::from_mode(0o664)).unwrap(),
+            &|d| std::fs::set_permissions(d.join(MEMORY), std::fs::Permissions::from_mode(0o644)).unwrap(),
+        );
+        bad(
+            "fifo",
+            &|d| {
+                assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(d.join("rules/p"))
+                        .status()
+                        .unwrap()
+                        .success()
+                )
+            },
+            &|d| std::fs::remove_file(d.join("rules/p")).unwrap(),
+        );
+        bad(
+            "missing settings",
+            &|d| std::fs::rename(d.join(SETTINGS), d.join("s.bak")).unwrap(),
+            &|d| std::fs::rename(d.join("s.bak"), d.join(SETTINGS)).unwrap(),
+        );
+        // 深度：MAX_DEPTH 層可以，多一層拒絕
+        let deep = |n: usize| (0..n).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/");
+        std::fs::create_dir_all(d.join("rules").join(deep(MAX_DEPTH - 1))).unwrap();
+        std::fs::write(d.join("rules").join(deep(MAX_DEPTH - 1)).join("a.md"), "a").unwrap();
+        assert!(check(&d).is_ok(), "max depth");
+        bad(
+            "too deep",
+            &|d| std::fs::create_dir_all(d.join("rules").join(deep(MAX_DEPTH))).unwrap(),
+            &|d| std::fs::remove_dir_all(d.join("rules/d0")).unwrap(),
+        );
+        // 檔案數：MAX_FILES 個可以，多一個拒絕
+        for i in 0..MAX_FILES {
+            std::fs::write(d.join(format!("rules/f{i}.md")), "x").unwrap();
+        }
+        assert!(check(&d).is_ok(), "max files");
+        bad(
+            "too many files",
+            &|d| std::fs::write(d.join("output-styles/extra.md"), "x").unwrap(),
+            &|d| std::fs::remove_file(d.join("output-styles/extra.md")).unwrap(),
+        );
+    }
+
+    #[test]
+    fn hard_links_are_rejected() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        std::fs::write(d.join("rules/a.md"), "a").unwrap();
+        std::fs::hard_link(d.join("rules/a.md"), d.join("rules/b.md")).unwrap();
+        assert!(check(&d).is_err());
+        std::fs::remove_file(d.join("rules/b.md")).unwrap();
+        assert!(check(&d).is_ok());
+    }
+
+    /// 單一檔案的檢查 (`uran config edit`)：與目錄檢查相同的條件；settings.json 另檢查格式
+    #[test]
+    fn single_file_check() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let f = d.join(".settings.json.edit");
+        for (text, ok) in [("{}", true), ("[]", false), ("", false), ("{\"a\":1}", true)] {
+            std::fs::write(&f, text).unwrap();
+            assert_eq!(check_file(&f, SETTINGS).is_ok(), ok, "{text:?}");
+        }
+        std::fs::write(&f, "[]").unwrap();
+        assert!(check_file(&f, MEMORY).is_ok(), "CLAUDE.md is not JSON");
+        std::fs::write(&f, vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(check_file(&f, MEMORY).is_err(), "too large");
+        std::fs::write(&f, vec![b'a'; MAX_FILE_BYTES as usize]).unwrap();
+        assert!(check_file(&f, MEMORY).is_ok(), "exactly the limit");
+        std::fs::write(&f, b"\xff").unwrap();
+        assert!(check_file(&f, MEMORY).is_err(), "non UTF-8");
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(d.join(MEMORY), &f).unwrap();
+        assert!(check_file(&f, MEMORY).is_err(), "symlink");
+    }
+
+    /// 整個取代：內容與檢查結果相同，不沿用來源的權限或連結；中斷後由 ensure 復原
+    #[test]
+    fn replace_writes_fresh_files_and_recovers() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let mut files = check(&d).unwrap();
+        files.push(("skills/s/SKILL.md".into(), b"skill".to_vec()));
+        files.push(("hooks/a.sh".into(), b"echo".to_vec()));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        assert!(!h.path("claude.new").exists() && !h.path("claude.old").exists());
+        // 不合法的內容 (settings.json 不是 object)：原本的目錄不變
+        let mut bad = files.clone();
+        bad.iter_mut().find(|(n, _)| n == SETTINGS).unwrap().1 = b"[]".to_vec();
+        assert!(replace(&h, &bad).is_err());
+        assert_eq!(check(&d).unwrap(), files);
+        // 路徑穿越的名稱不寫出
+        for name in ["../x", "/etc/x", "rules/../../x"] {
+            let mut evil = files.clone();
+            evil.push((name.into(), b"x".to_vec()));
+            assert!(replace(&h, &evil).is_err(), "{name}");
+            assert!(!h.path("x").exists() && !h.root.join("../x").exists());
+            assert!(!h.path("claude.new").exists(), "cleaned up");
+        }
+        assert_eq!(check(&d).unwrap(), files);
+        // 兩次 rename 之間中斷：claude/ 不在、claude.old/ 在 → ensure 改回來
+        std::fs::rename(&d, h.path("claude.old")).unwrap();
+        std::fs::create_dir(h.path("claude.new")).unwrap();
+        ensure(&h).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        assert!(!h.path("claude.new").exists() && !h.path("claude.old").exists());
+    }
+
+    /// 編輯容器的 managed-settings：只移除保護使用者層級設定的規則；ask 模式加入 Edit、Write、Bash 等並固定預設模式
+    #[test]
+    fn edit_managed_settings_only_unlocks_user_level_files() {
+        let base = include_str!("../../runtime/config/managed-settings.json");
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let orig = parse(base);
+        let list = |v: &serde_json::Value, k: &str| -> Vec<String> {
+            v["permissions"][k]
+                .as_array()
+                .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+                .unwrap_or_default()
+        };
+        for ask in [true, false] {
+            let v = parse(&edit_managed_settings(base, ask).unwrap());
+            let (deny, asks) = (list(&v, "deny"), list(&v, "ask"));
+            for r in list(&orig, "deny") {
+                assert_eq!(deny.contains(&r), !user_level_rule(&r), "{r}");
+            }
+            for r in [
+                "Edit(~/.claude/CLAUDE.md)",
+                "Edit(~/.claude/rules/**)",
+                "Edit(~/.claude/skills/**)",
+            ] {
+                assert!(!deny.contains(&r.to_string()) && !asks.contains(&r.to_string()), "{r}");
+            }
+            // 其他保護不變：credentials、statusline 腳本、plugin、~/.claude.json、稽核、hook
+            for r in [
+                "Read(~/.claude/.credentials.json)",
+                "Edit(~/.claude/statusline-command.sh)",
+                "Bash(ssh *)",
+            ] {
+                assert!(deny.contains(&r.to_string()), "{r}");
+            }
+            for r in ["Edit(~/.claude/plugins/**)", "Edit(~/.claude.json)"] {
+                assert!(asks.contains(&r.to_string()), "{r}");
+            }
+            assert_eq!(v["env"], orig["env"]);
+            assert_eq!(v["hooks"], orig["hooks"]);
+            for tool in ["Edit", "Write", "NotebookEdit", "Bash"] {
+                assert_eq!(asks.contains(&tool.to_string()), ask, "{tool}");
+            }
+            assert_eq!(v["permissions"]["defaultMode"] == "default", ask);
+            assert_eq!(v["permissions"]["disableBypassPermissionsMode"] == "disable", ask);
+        }
+        assert!(edit_managed_settings("[]", true).is_err());
+        assert!(edit_managed_settings("{}", true).is_err());
+    }
+
+    #[test]
+    fn risky_changes_flag_hooks_and_permissions() {
+        let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());
+        let base = vec![
+            f(SETTINGS, r#"{"language":"zh","permissions":{"allow":[]}}"#),
+            f("hooks/a.sh", "a"),
+        ];
+        assert!(risky_changes(&base, &base).is_empty());
+        // 一般欄位、CLAUDE.md、rules 不算
+        let plain = vec![
+            f(SETTINGS, r#"{"language":"en","permissions":{"allow":[]}}"#),
+            f("hooks/a.sh", "a"),
+            f("rules/x.md", "x"),
+        ];
+        assert!(risky_changes(&base, &plain).is_empty());
+        for key in RISKY_SETTINGS {
+            let new = vec![
+                f(
+                    SETTINGS,
+                    &format!(r#"{{"language":"zh","permissions":{{"allow":[]}},"{key}x":1,"{key}":{{"x":1}}}}"#),
+                ),
+                f("hooks/a.sh", "a"),
+            ];
+            assert_eq!(risky_changes(&base, &new), [format!("{SETTINGS}: {key}")], "{key}");
+        }
+        // hook 腳本的新增、修改、刪除
+        assert_eq!(
+            risky_changes(&base, &[base[0].clone(), f("hooks/a.sh", "b")]),
+            ["hooks/a.sh"]
+        );
+        assert_eq!(risky_changes(&base, &[base[0].clone()]), ["hooks/a.sh"]);
+        assert_eq!(
+            risky_changes(&base, &[base[0].clone(), base[1].clone(), f("hooks/b/c.sh", "c")]),
+            ["hooks/b/c.sh"]
+        );
+    }
+}

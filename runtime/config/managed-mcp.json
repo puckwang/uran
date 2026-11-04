@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "uran": {
+      "type": "http",
+      "url": "http://miranda:8080/mcp",
+      "headers": {
+        "X-Uran-Agent": "${URAN_AGENT}"
+      }
+    }
+  }
+}

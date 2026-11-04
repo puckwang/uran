@@ -1,0 +1,195 @@
+//! `oberon serve`：容器主程序 (控制通道的 unix socket、定期輪詢 GitLab)
+//! `oberon control`：core 以 `exec -i` 執行，把 stdin/stdout 接到控制 socket
+//! `oberon health`：compose healthcheck (image 沒有 shell)
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use oberon::control::Link;
+use oberon::git::Git;
+use oberon::poll;
+
+/// 容器內 `/tmp` 為 tmpfs：socket 與心跳檔不與其他容器共用
+const DEFAULT_SOCKET: &str = "/tmp/oberon/control.sock";
+const HEARTBEAT: &str = "/tmp/oberon/alive";
+const DEFAULT_WORKSPACE: &str = "/workspace";
+/// oberon 私有的 tmpfs：git 在這裡 clone，完成後才複製到 workspace (agent 碰不到)
+const DEFAULT_STAGE: &str = "/tmp/stage";
+
+fn env(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_string())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["serve"] | [] => serve().await,
+        ["control"] => control().await,
+        ["health"] => health(),
+        _ => Err("usage: oberon serve | control | health".to_string()),
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("oberon: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn serve() -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let socket = PathBuf::from(env("OBERON_SOCKET", DEFAULT_SOCKET));
+    // 正式 image 沒有 `insecure-test-transport` feature：一律 https
+    let insecure = oberon::insecure_test_transport(std::env::var(oberon::INSECURE_TEST_TRANSPORT_ENV).ok().as_deref());
+    if insecure {
+        eprintln!("oberon: INSECURE TEST TRANSPORT (http GitLab) — test builds only");
+    }
+    let link = Link::new(
+        PathBuf::from(env("OBERON_WORKSPACE", DEFAULT_WORKSPACE)),
+        PathBuf::from(env("OBERON_STAGE", DEFAULT_STAGE)),
+        if insecure { Git::HTTP_FOR_TESTS } else { Git::HTTPS },
+        insecure,
+    );
+    let dir = socket.parent().ok_or("invalid OBERON_SOCKET")?;
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("{}: {e}", socket.display()))?;
+    {
+        let link = link.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (r, w) = stream.into_split();
+                let link = link.clone();
+                tokio::spawn(async move { link.attach(r, w).await });
+            }
+        });
+    }
+    tokio::spawn(heartbeat());
+    tokio::spawn(poller(link));
+    eprintln!("oberon: waiting for uran core");
+    shutdown().await;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn serve() -> Result<(), String> {
+    Err("serve requires unix sockets".into())
+}
+
+async fn heartbeat() {
+    loop {
+        let _ = std::fs::write(HEARTBEAT, b"ok");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// 連線且初始化後，每 `poll_secs` 查一次 To-Do；core 確認後才把 To-Do 標為 done。
+/// 每次的結果 (成功與否、To-Do 數、新任務、略過的原因) 回報給 core。收到新的 `init` 時重設記憶
+/// (例如換了 token 或權限後，之前因權限不足略過的 To-Do 會重新檢查)。
+async fn poller(link: Arc<Link>) {
+    let mut mem = poll::Memory::default();
+    let mut current: Option<Arc<oberon::control::Ready>> = None;
+    loop {
+        let Some(r) = link.ready().await else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        };
+        if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &r)) {
+            mem = poll::Memory::default();
+            current = Some(r.clone());
+        }
+        let report = match poll::poll_once(&r.gl, &r.cfg, &mut mem).await {
+            Ok(mut out) => {
+                let mut delivered = 0;
+                for t in &out.tasks {
+                    if let Some(a) = link.send_task(t).await {
+                        delivered += 1;
+                        if let Err(e) = r.gl.mark_done(t.todo_id).await {
+                            eprintln!("oberon: {e}");
+                        }
+                        link.after_delivery(&r, t, &a).await;
+                    }
+                }
+                // label 觸發 (設定了 gitlab.<kind>.label 時)
+                let now = oberon::time::now_ms();
+                match poll::poll_labels(&r.gl, &r.cfg, &mut mem, now).await {
+                    Ok((tasks, skipped)) => {
+                        for lt in tasks {
+                            if let Some(a) = link.send_task(&lt.task).await {
+                                delivered += 1;
+                                mem.delivered(lt.key, now);
+                                link.after_delivery(&r, &lt.task, &a).await;
+                            }
+                        }
+                        let room = poll::MAX_SKIPPED_REPORT.saturating_sub(out.skipped.len());
+                        out.skipped.extend(skipped.into_iter().take(room));
+                    }
+                    Err(e) => eprintln!("oberon: label poll: {e}"),
+                }
+                serde_json::json!({
+                    "ok": true, "todos": out.todos, "tasks": delivered, "skipped": out.skipped,
+                })
+            }
+            Err(e) => {
+                eprintln!("oberon: poll: {e}");
+                serde_json::json!({"ok": false, "error": e, "todos": 0, "tasks": 0, "skipped": []})
+            }
+        };
+        link.send_poll_report(&report).await;
+        tokio::time::sleep(Duration::from_secs(r.cfg.poll_secs)).await;
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(unix)]
+async fn control() -> Result<(), String> {
+    let socket = env("OBERON_SOCKET", DEFAULT_SOCKET);
+    let stream = tokio::net::UnixStream::connect(&socket)
+        .await
+        .map_err(|e| format!("{socket}: {e}"))?;
+    let (mut sr, mut sw) = stream.into_split();
+    let mut stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    tokio::select! {
+        r = tokio::io::copy(&mut stdin, &mut sw) => r.map(|_| ()),
+        r = tokio::io::copy(&mut sr, &mut stdout) => r.map(|_| ()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+async fn control() -> Result<(), String> {
+    Err("control requires unix sockets".into())
+}
+
+/// 心跳檔在 30 秒內更新過才算健康。
+fn health() -> Result<(), String> {
+    let modified = std::fs::metadata(HEARTBEAT)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("{HEARTBEAT}: {e}"))?;
+    match modified.elapsed() {
+        Ok(age) if age < Duration::from_secs(30) => Ok(()),
+        _ => Err("unhealthy".into()),
+    }
+}

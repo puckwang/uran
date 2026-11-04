@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# 容器啟動：整理環境變數、初始化 ~/.claude.json、git 與 NuGet 設定，然後執行 CMD (閒置的 sleep)
+set -euo pipefail
+
+# compose 會把未填的變數傳成空字串；空值視同未設定，避免干擾 Claude Code 的 auth 判斷
+for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN GITHUB_TOKEN; do
+  if [[ -z "${!v:-}" ]]; then unset "$v"; fi
+done
+
+if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+  echo "[entrypoint] warn: ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are both unset" >&2
+fi
+if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+  echo "[entrypoint] warn: GITHUB_TOKEN is unset; private repos on github.com will fail (github.com also needs to be in the egress allowlist)" >&2
+fi
+
+# 首次啟動略過互動式 onboarding (無人看守模式需要)
+if [[ ! -f "$HOME/.claude.json" ]]; then
+  echo '{"hasCompletedOnboarding":true}' > "$HOME/.claude.json"
+fi
+
+# Git：credential helper 只對 https://github.com 回傳 GITHUB_TOKEN；github.com 預設不在 egress 白名單 (使用者以 uran network allow 加入)
+# egress 只放行 443，SSH remote 改走 HTTPS
+git config --global credential.helper env
+key="url.https://github.com/.insteadOf"
+git config --global --unset-all "$key" 2>/dev/null || true
+git config --global --add "$key" "git@github.com:"
+git config --global --add "$key" "ssh://git@github.com/"
+
+# NuGet 沒有指定來源的環境變數：以使用者層級設定檔指向 Portia (檔案不存在時才寫入)
+nuget_dir="$HOME/.nuget/NuGet"
+# 舊版的設定 (http://portia:8080) 換成新的 (HTTPS)；使用者自己改過的其他設定不動
+if [[ -f "$nuget_dir/NuGet.Config" ]] && grep -q 'http://portia:8080' "$nuget_dir/NuGet.Config"; then
+  rm -f "$nuget_dir/NuGet.Config"
+fi
+if [[ ! -f "$nuget_dir/NuGet.Config" ]]; then
+  mkdir -p "$nuget_dir"
+  cp /opt/uran/nuget.config "$nuget_dir/NuGet.Config"
+fi
+
+exec "$@"

@@ -1,0 +1,22 @@
+# 開發環境：podman compose、docker compose 皆可
+# 用法見 docs/development.md
+name: uran-oberon
+
+services:
+  # 編譯與測試；原始碼掛載進容器，主機不需安裝 Rust
+  dev:
+    profiles: [dev]
+    image: docker.io/library/rust:1
+    working_dir: /src
+    volumes:
+      - .:/src
+      # 根目錄的共用設定放在 /src 的上一層：rustfmt 與 cargo-deny 會往上層尋找
+      - ../../rustfmt.toml:/rustfmt.toml:ro
+      - ../../deny.toml:/deny.toml:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/src/target
+    command: ["cargo", "test", "--locked"]
+
+volumes:
+  cargo-registry:
+  target:

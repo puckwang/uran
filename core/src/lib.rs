@@ -1,0 +1,23 @@
+//! uran：Uran System 的 CLI，在主機上控制沙箱環境。
+//!
+//! 子指令見 `docs/cli.md`；架構見 `docs/architecture.md`。
+//! binary (`main.rs`) 只負責解析參數與輸出錯誤，邏輯都在這裡，整合測試也可直接呼叫。
+
+pub mod assets;
+pub mod audit;
+pub mod claude;
+pub mod cli;
+pub mod commands;
+pub mod config;
+pub mod engine;
+pub mod error;
+pub mod home;
+pub mod lock;
+pub mod migrations;
+pub mod notices;
+pub mod process;
+pub mod sanitize;
+pub mod secrets;
+pub mod tasks;
+pub mod time;
+pub mod tls;

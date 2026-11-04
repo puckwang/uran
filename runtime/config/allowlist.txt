@@ -1,0 +1,11 @@
+# egress (Ariel) 網域白名單：一行一個 domain；開頭加 . 代表含所有子網域，不含 . 則只比對該網域本身
+# 唯讀掛載到 egress 容器；修改後套用：uran 的容器引擎 exec uran-egress-1 kill -HUP 1
+# 解析到內網 IP 也會放行：勿加入萬用 DNS (nip.io、sslip.io 等) 或可由他人自訂 DNS 的網域
+# 套件 registry 不在此列：npm、NuGet、PyPI 一律經 Portia
+# 預設只放行 Claude 相關網域；GitHub 等其他網域由使用者以 uran network allow 加入 (存在 settings.toml)
+
+# Claude Code API
+api.anthropic.com
+
+# claude.ai 帳號登入 (/login) 的 OAuth token 交換、更新與撤銷
+platform.claude.com

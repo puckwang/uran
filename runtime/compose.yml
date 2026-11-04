@@ -1,0 +1,366 @@
+# 內嵌在 uran binary，執行時寫到 ~/.uran/build；所有 ${...} 由 uran CLI 明確設定
+# Podman 另疊 compose.podman.yml (userns keep-id)。服務說明見 docs/architecture.md
+name: uran
+
+# podman-compose 預設把所有服務放進同一個 pod，pod 內不能各自設 userns_mode；改為不使用 pod
+x-podman:
+  in_pod: false
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  labels:
+    io.uran.home: ${URAN_HOME_ID:-_}    # 哪一個 ~/.uran 的服務：一個容器引擎只服務一個資料目錄
+
+services:
+  # Prospero：稽核 (原始碼內嵌在 uran binary，寫到 build/moons/)。兩個接收端分開：
+  # audit 只收 Squid access log，只接 audit network (agent 連不到，無法偽造網站紀錄)；
+  # telemetry 收 Claude Code OTel 事件，在 agent-net 上。兩者各自一個 volume，都不掛給 agent。
+  audit:
+    <<: *hardened
+    build:
+      context: ./moons/prospero
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-prospero:latest
+    command: ["--config", "/etc/prospero/egress.yaml"]
+    networks:
+      audit:
+        aliases: [audit.invalid]       # Ariel 送往 audit.invalid:5140 (保留網域，不會被外部解析)
+    read_only: true
+    volumes:
+      - audit-egress:/var/log/prospero/egress
+    healthcheck: &prospero-health
+      test: ["CMD", "/prospero", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  telemetry:
+    <<: *hardened
+    image: localhost/uran-prospero:latest
+    command: ["--config", "/etc/prospero/telemetry.yaml"]
+    networks: [agent-net]              # agent 只能連到這個接收端 (agent-net 上的服務名稱即 telemetry)
+    read_only: true
+    volumes:
+      - audit-claude:/var/log/prospero/claude   # 與 audit-egress 分開：agent 可送入的資料影響不到網站紀錄
+    healthcheck: *prospero-health
+
+  # 稽核報表 (uran audit)：唯讀掛載稽核與 Portia volume，沒有網路
+  audit-report:
+    profiles: [report]
+    image: localhost/uran-prospero:latest
+    entrypoint: ["/prospero", "report"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - audit-egress:/var/log/prospero/egress:ro
+      - audit-claude:/var/log/prospero/claude:ro
+      - portia-audit:/var/log/portia:ro
+
+  # Ariel：唯一能對外的 egress proxy，CONNECT hostname 白名單 (原始碼內嵌在 uran binary，寫到 build/moons/)
+  # access log 以 TCP 送到 audit.invalid；解析不到時 squid 不啟動 (fail closed)，並等 audit 健康才啟動
+  egress:
+    <<: *hardened
+    build:
+      context: ./moons/ariel
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, agent-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist.txt:/etc/squid/allowlist.txt:ro
+
+  # Portia：套件 proxy (npm、NuGet、PyPI)，自行連線 registry，不經 egress；稽核 volume 不掛給 agent
+  portia:
+    <<: *hardened
+    build:
+      context: ./moons/portia
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-portia:latest
+    networks: [outbound, agent-net]
+    read_only: true
+    volumes:
+      - ./config/portia.toml:/etc/portia/portia.toml:ro
+      # HTTPS 的憑證與私鑰 (uran 產生；CA 私鑰不在 build 目錄)
+      - ./config/tls/portia.crt:/etc/portia/tls.crt:ro
+      - ./config/tls/portia.key:/etc/portia/tls.key:ro
+      - portia-audit:/var/log/portia
+    environment:
+      RUST_LOG: info
+
+  # Miranda：agent 與 core 之間的訊息轉送 (MCP over HTTP)。只負責傳輸，不持有秘密、不連外；
+  # core 以 `exec -i uran-miranda /miranda control` 接上 (容器內 /tmp 的 unix socket，不經網路)
+  miranda:
+    <<: *hardened
+    build:
+      context: ./moons/miranda
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-miranda:latest
+    container_name: uran-miranda       # core daemon 以此名稱 exec
+    networks: [agent-net]              # internal：只有 agent 連得到
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "/miranda", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Oberon：GitLab connector (選用，gitlab.enabled 且已設定 gitlab-bot-token 時啟動)。唯一持有 bot token 的元件：
+  # token 由 core 在控制通道 (`exec -i uran-oberon /oberon control`) 交付，只在記憶體中，不在環境變數或檔案。
+  # 不在 agent-net：agent 連不到它；對外只經 egress-oberon (只放行設定的 GitLab host)；沒有 port。
+  # 掛載 workspace (可寫，預設 ~/uran-workspace)：把 MR／Issue clone 到 claim 任務的 agent 的資料夾 (與 agent 同 uid)。
+  oberon:
+    <<: *hardened
+    profiles: [gitlab]
+    build:
+      context: ./moons/oberon
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-oberon:latest
+    container_name: uran-oberon        # core daemon 以此名稱 exec
+    networks: [oberon-net]             # internal：只有 egress-oberon 在上面
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    read_only: true
+    # /tmp：控制 socket、心跳與 clone 的暫存區 (git 只在這裡執行，完成後才複製到 workspace；agent 碰不到)
+    tmpfs: ["/tmp:size=2g"]
+    pids_limit: 512
+    mem_limit: 3g
+    depends_on:
+      egress-oberon:
+        condition: service_started
+    environment:
+      HOME: /tmp
+      HTTPS_PROXY: http://egress-oberon:3128
+      https_proxy: http://egress-oberon:3128
+      OBERON_WORKSPACE: /workspace
+      OBERON_STAGE: /tmp/stage
+    volumes:
+      - ${URAN_WORKSPACE:-/nonexistent}:/workspace
+    healthcheck:
+      test: ["CMD", "/oberon", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # oberon 專用的 egress (Ariel)：白名單只有 gitlab.url 的 host，與 agent 的 egress 分開
+  egress-oberon:
+    <<: *hardened
+    profiles: [gitlab]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, oberon-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-oberon.txt:/etc/squid/allowlist.txt:ro
+
+  # PostgreSQL (選用，uran db enable)：只在 internal network，不 publish；agent 只拿到一般 role
+  # agent 不可是 superuser (否則可用 COPY ... PROGRAM 執行指令)；密碼由 uran 自動產生
+  db:
+    <<: *hardened
+    profiles: [db]
+    image: docker.io/library/postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    networks: [agent-net]
+    user: "999:999"
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set by uran}
+      AGENT_DB: agent_db
+      AGENT_DB_USER: agent_db_user
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?set by uran}
+    volumes:
+      - db-data:/var/lib/postgresql/data   # named volume：擁有者為 image 內的 postgres，Docker、Podman 都可寫
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    shm_size: 256m
+
+  # agent 容器：固定一個 (uran-agent)，`uran agent <name>` 以 exec 開 session，工作目錄 /workspace/<name>
+  # URAN_WORKSPACE、URAN_AGENT_HOME 由 CLI 設定 (已檢查路徑：每一層非 symlink、擁有者為目前使用者、不與 ~/.uran 重疊)
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+      args:                            # rtk 隨 uran binary 固定；Claude Code、Playwright 為 latest (`uran start --rebuild` 更新)
+        URAN_CLAUDE_CODE_VERSION: "latest"
+        URAN_PLAYWRIGHT_VERSION: "latest"
+        RTK_VERSION: "v1.0.0"
+        RTK_SHA256_X86_64: "b0b69fbed72f55d8eae18587c0b6bc140a8a8b39d5b7c6e6df33795249940926"
+        RTK_SHA256_AARCH64: "9438c2c99d428fa6fbe7f4d1c01a87babd5feec17ee6d7bb3372a613a21db7d3"
+        URAN_APT_PACKAGES: ${URAN_APT_PACKAGES:-}   # agent.apt_packages (由 CLI 檢查後設定，以空白分隔)
+        URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}   # agent.npm_min_age_days (npm 冷卻期，CLI 設定)
+    image: localhost/uran-agent:latest
+    container_name: uran-agent
+    labels:
+      io.uran.home: ${URAN_HOME_ID:-_}
+    restart: unless-stopped
+    networks: [agent-net]              # internal：無對外路由，只連得到 egress、portia、telemetry、miranda (與啟用時的 db)
+    # 與 agent home 的擁有者相同 (由 CLI 設定，拒絕 root)
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    working_dir: /workspace
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 4096
+    mem_limit: ${URAN_AGENT_MEMORY:-8g}  # 限制資源，避免拖垮主機上的其他服務
+    cpus: ${URAN_AGENT_CPUS:-4}
+    shm_size: 1g                       # Chromium 需要較大的 /dev/shm
+    depends_on:
+      egress:
+        condition: service_started
+      telemetry:
+        condition: service_healthy
+      miranda:
+        condition: service_healthy
+    environment: &agent-env           # agent-edit 共用 (YAML anchor)
+      # Docker 以主機的 uid 執行 (image 沒有這個使用者，HOME 會變成 /)：明確指定為掛載的 agent home
+      HOME: /home/agent
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      HTTPS_PROXY: http://egress:3128
+      HTTP_PROXY: http://egress:3128
+      https_proxy: http://egress:3128
+      http_proxy: http://egress:3128
+      NO_PROXY: localhost,127.0.0.1,::1,db,portia,telemetry,miranda
+      no_proxy: localhost,127.0.0.1,::1,db,portia,telemetry,miranda
+      NODE_USE_ENV_PROXY: "1"
+      DISABLE_AUTOUPDATER: "1"
+      MCP_TOOL_TIMEOUT: "1300000"       # checkout、push 需要等 clone (毫秒；與 miranda 最長的上限相同)
+      # 不用 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC：它連 feature flag 一起關掉，Remote Control 會無法使用。
+      # 改為個別關閉使用統計與錯誤回報 (feature flag 走 api.anthropic.com)
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+      RTK_TELEMETRY_DISABLED: "1"
+      # 套件一律經 Portia；registry 本身不在 egress 白名單，直連會被擋
+      NPM_CONFIG_REGISTRY: https://portia:8443/npm/
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"   # 不查 npm 新版 (會在 Portia 稽核留下雜訊)
+      PIP_INDEX_URL: https://portia:8443/pypi/simple/
+      UV_INDEX_URL: https://portia:8443/pypi/simple/
+      # Portia 的 CA (名稱限制只能簽 portia)：唯讀掛在 /etc/uran/ca。OpenSSL 系 (.NET、git、curl、Python ssl)
+      # 經 SSL_CERT_DIR 另外查這個目錄；node (npm) 附加；pip、uv 只連 Portia
+      SSL_CERT_DIR: /etc/ssl/certs:/etc/uran/ca
+      NODE_EXTRA_CA_CERTS: /etc/uran/ca/portia-ca.crt
+      PIP_CERT: /etc/uran/ca/portia-ca.crt
+      UV_NATIVE_TLS: "true"
+      # Git：token 只在環境變數，由 git-credential-env 僅提供給 https://github.com
+      GITHUB_TOKEN: ${URAN_GITHUB_TOKEN:-}
+      GIT_AUTHOR_NAME: ${GIT_USER_NAME:-Claude Agent}
+      GIT_AUTHOR_EMAIL: ${GIT_USER_EMAIL:-claude-agent@localhost}
+      GIT_COMMITTER_NAME: ${GIT_USER_NAME:-Claude Agent}
+      GIT_COMMITTER_EMAIL: ${GIT_USER_EMAIL:-claude-agent@localhost}
+      # 只傳 agent 的帳密，superuser 密碼不進此容器
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: agent_db
+      PGUSER: agent_db_user
+      PGPASSWORD: ${AGENT_DB_PASSWORD:-}
+      DATABASE_URL: postgresql://agent_db_user:${AGENT_DB_PASSWORD:-}@db:5432/agent_db
+    volumes:
+      - ${URAN_WORKSPACE:-/nonexistent}:/workspace                      # workspace：每個 agent 一個資料夾
+      - ${URAN_AGENT_HOME:-/nonexistent}:/home/agent                    # ~/.uran/agent/home：~/.claude.json、~/.gitconfig
+      # ~/.claude (對話紀錄、登入狀態；~/.uran/agent/claude，不在 agent home 裡，agent 換不掉掛載來源) 是獨立的
+      # 掛載點：容器內不能改名或刪除它，下面的唯讀掛載就搬不走 (否則 agent 可以 `mv ~/.claude` 後重建一份可寫的設定)
+      - ${URAN_AGENT_CLAUDE:-/nonexistent}:/home/agent/.claude
+      # 使用者層級的設定 (~/.uran/claude/：使用者在主機上編輯，`uran config edit claude`、`uran agent --edit-claude`)；
+      # agent 唯讀。建立容器後 uran 以 mountinfo 確認每個掛載點恰好一個且唯讀 (掛載點被換成 symlink 時拒絕)
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/settings.json:/home/agent/.claude/settings.json:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/rules:/home/agent/.claude/rules:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/output-styles:/home/agent/.claude/output-styles:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/skills:/home/agent/.claude/skills:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/commands:/home/agent/.claude/commands:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/agents:/home/agent/.claude/agents:ro
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/hooks:/home/agent/.claude/hooks:ro
+      - ./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro
+      # MCP server 只有 miranda (managed：agent 不能修改或新增 MCP server)
+      - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
+      - ./config/tls/ca:/etc/uran/ca:ro                                 # Portia 的 CA (只有公開憑證)
+      - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro             # 共用規則 (managed memory)，agent 不能改
+      # /workspace 是所有 agent 共同的上層目錄：Claude Code 會載入上層的 CLAUDE.md，以唯讀的空檔佔住，
+      # 避免一個 agent 寫入後影響所有 session (主機端的掛載點由 uran 預先建立)
+      - ./config/empty.md:/workspace/CLAUDE.md:ro
+      - ./config/empty.md:/workspace/CLAUDE.local.md:ro
+      - ./config/empty:/workspace/.claude:ro
+      - ./config/hooks:/opt/uran/hooks:ro
+
+  # 編輯容器 (`uran agent --edit-claude`)：修改使用者層級的 Claude 設定，用完即移除 (`edit` profile，平常不啟動)。
+  # 與 agent 相同的 image、網路、身分與限制；差別只有：~/.claude 底下的使用者設定改掛 staging 複本 (可寫，
+  # 結束後由 uran 檢查、顯示差異並經使用者確認才套用)、workspace 是空的專用目錄、MCP 沒有任何 server、
+  # managed-settings 由 uran 產生 (改檔與執行指令前先詢問；`--no-ask` 時不詢問)。
+  agent-edit:
+    profiles: [edit]
+    image: localhost/uran-agent:latest
+    container_name: uran-agent-edit
+    labels:
+      io.uran.home: ${URAN_HOME_ID:-_}
+    restart: "no"
+    networks: [agent-net]
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    working_dir: /workspace
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 4096
+    mem_limit: ${URAN_AGENT_MEMORY:-8g}
+    cpus: ${URAN_AGENT_CPUS:-4}
+    depends_on:
+      egress:
+        condition: service_started
+      telemetry:
+        condition: service_healthy
+    environment: *agent-env
+    volumes:
+      - ${URAN_CLAUDE_EDIT_WORKSPACE:-/nonexistent}:/workspace          # 空的專用目錄 (每次重建)
+      - ${URAN_AGENT_HOME:-/nonexistent}:/home/agent
+      - ${URAN_AGENT_CLAUDE:-/nonexistent}:/home/agent/.claude
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/settings.json:/home/agent/.claude/settings.json
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/CLAUDE.md:/home/agent/.claude/CLAUDE.md
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/rules:/home/agent/.claude/rules
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/output-styles:/home/agent/.claude/output-styles
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/skills:/home/agent/.claude/skills
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/commands:/home/agent/.claude/commands
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/agents:/home/agent/.claude/agents
+      - ${URAN_CLAUDE_EDIT:-/nonexistent}/hooks:/home/agent/.claude/hooks
+      - ./config/managed-settings.edit.json:/etc/claude-code/managed-settings.json:ro
+      - ./config/managed-mcp.edit.json:/etc/claude-code/managed-mcp.json:ro
+      - ./config/tls/ca:/etc/uran/ca:ro
+      - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro
+      - ./config/empty.md:/workspace/CLAUDE.md:ro
+      - ./config/empty.md:/workspace/CLAUDE.local.md:ro
+      - ./config/empty:/workspace/.claude:ro
+      - ./config/hooks:/opt/uran/hooks:ro
+
+networks:
+  # agent 與它能連的服務 (egress、portia、telemetry、miranda、db)；internal：沒有對外路由
+  agent-net:
+    internal: true
+  outbound: {}
+  # egress → audit (Squid access log)；agent 不在此網路
+  audit:
+    internal: true
+  # oberon 與它的 egress；agent 不在此網路
+  oberon-net:
+    internal: true
+
+volumes:
+  portia-audit:
+  db-data:
+  audit-egress:
+  audit-claude:

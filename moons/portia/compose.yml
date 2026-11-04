@@ -1,0 +1,60 @@
+# 開發環境：podman compose、docker compose 皆可
+# 用法見 docs/development.md
+name: uran-portia
+
+services:
+  # proxy 本體，使用開發用設定
+  portia:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: portia:dev
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config/portia.dev.toml:/etc/portia/portia.toml:ro
+      - audit:/var/log/portia
+    environment:
+      RUST_LOG: info
+
+  # 編譯與測試；原始碼掛載進容器，主機不需安裝 Rust
+  dev:
+    profiles: [dev]
+    image: docker.io/library/rust:1
+    working_dir: /src
+    volumes:
+      - .:/src
+      # 根目錄的共用設定放在 /src 的上一層：rustfmt 與 cargo-deny 會往上層尋找
+      - ../../rustfmt.toml:/rustfmt.toml:ro
+      - ../../deny.toml:/deny.toml:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/src/target
+    command: ["cargo", "test", "--locked"]
+
+  # 冒煙測試：經 portia 實際安裝套件
+  npm:
+    profiles: [smoke]
+    image: docker.io/library/node:22-alpine
+    working_dir: /tmp/smoke
+    command:
+      - sh
+      - -c
+      - npm init -y >/dev/null && npm install lodash --registry http://portia:8080/npm/
+
+  pip:
+    profiles: [smoke]
+    image: docker.io/library/python:3-alpine
+    command:
+      - pip
+      - install
+      - --no-cache-dir
+      - --index-url
+      - http://portia:8080/pypi/simple/
+      - --trusted-host
+      - portia
+      - requests
+
+volumes:
+  audit:
+  cargo-registry:
+  target:

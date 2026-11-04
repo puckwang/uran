@@ -1,0 +1,31 @@
+# Squid access log 接收端：Ariel 以 TCP 送到 audit.invalid:5140 (保留網域，不會被外部解析)，一行一筆
+# 只接在 egress 與 prospero 的 audit network，agent 連不到 (無法偽造網站紀錄)
+# 只掛 egress/ 的 volume，與 agent 可送入的 telemetry 分開 (telemetry 灌資料不會影響這裡)
+extensions:
+  health_check:
+    # 只給容器內的 healthcheck (/prospero health) 使用；agent 連不到
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  tcplog:
+    listen_address: 0.0.0.0:5140
+
+exporters:
+  file:
+    path: /var/log/prospero/egress/egress.jsonl
+    flush_interval: 1s
+    # 依大小輪替；輪替後的備份超過 90 天刪除 (寫入中的檔案在輪替前可能含更早的紀錄)
+    rotation:
+      max_megabytes: 100
+      max_days: 90
+      max_backups: 0
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    logs:
+      receivers: [tcplog]
+      exporters: [file]

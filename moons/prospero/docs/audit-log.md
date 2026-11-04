@@ -1,0 +1,47 @@
+# 稽核紀錄
+
+## 檔案
+
+| 檔案 | 格式 |
+|---|---|
+| `claude/claude*.jsonl` | 每行一個 OTLP `ExportLogsServiceRequest` (JSON)，collector file exporter 輸出 |
+| `egress/egress*.jsonl` | 同上；每筆 log record 的 `body.stringValue` 是一行 Squid access log |
+| Portia `audit-YYYY-MM-DD.jsonl` | 見 [Portia 的 audit-log](../../portia/docs/audit-log.md) |
+| worker 稽核 (stdin) | 以 `--worker-stdin` 傳入；格式見下方 (目前 uran 不傳入) |
+
+## 報表使用的 Claude Code 事件
+
+| 事件 (`event.name`) | 使用欄位 |
+|---|---|
+| `tool_result` | `tool_name`、`success`、`tool_input` (Bash 取 `command`)、`session.id` |
+| `tool_decision` (`decision=reject`) | `tool_name`、`source`、`tool_input` |
+| `user_prompt` | `prompt` |
+
+時間取 `timeUnixNano`，沒有時取 `observedTimeUnixNano`。專案取 resource attribute `uran.project` (uran 經 `OTEL_RESOURCE_ATTRIBUTES` 設定為 agent 名稱)。
+
+## uran worker 稽核
+
+每行一個 JSON 物件，`source` 必須是 `worker`；其他行計入「無法解析」。
+
+| 欄位 | 說明 |
+|---|---|
+| `ts` | RFC 3339 UTC (`…Z`) |
+| `event` | `job_start`、`job_end`、`job_retry`、`job_ignored`、`trigger_ignored`、`trigger_expired`、`action`、`abort`、`container_start_failed`、`gitlab_error` 等 |
+| `job`、`project_id`、`iid` | job ID 與 MR |
+| `result`／`decision`／`end` | 報表的「結果」欄 (依事件取第一個存在的) |
+| `reason`／`error` | 報表的「原因」欄 |
+
+報表略過成功的 `action` 與 `worker_start`／`worker_stop`；摘要的 worker job 以 `job_start` 計數、失敗以 `job_end` 的 `result=failed` 計數。uran 在資料後送出結尾行 `{"source":"uran","event":"end","bytes":N}` (N 為之前的資料 bytes)；沒有結尾行或 bytes 不符時摘要標示「worker (傳輸不完整)」，不會靜默顯示 0 筆。stdin 資料上限 64 MiB (不含結尾行；超過時其餘不讀並標示)，單行上限 64 KiB。tool 參數與 prompt 中的網址只保留 host (路徑、query、userinfo 移除)。
+
+## Squid access log
+
+`squid` logformat：`時間 耗時 client 結果/狀態 bytes method 目的地 …`。`結果` 為 `TCP_DENIED`、`NONE*` 時視為封鎖，其餘為放行；目的地為網址時只取 host。
+
+## 常用查詢
+
+| 目的 | 指令 (在 uran 根目錄) |
+|---|---|
+| 今天的摘要 | `uran audit` |
+| 本週被封鎖的網站 | `uran audit --since week --section denied` |
+| 某日執行的 Bash 指令 | `uran audit --since 2026-11-04 --until 2026-11-04 --section bash --limit 100` |
+| 匯出 JSON | `uran audit --since week --json` |

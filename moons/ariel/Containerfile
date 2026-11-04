@@ -1,0 +1,16 @@
+# base image 以 digest 鎖定 (Alpine 3.23)；squid 來自同一 release 分支的套件庫，取得該分支的安全更新。
+# 不鎖 apk 的確切版本：Alpine 每個分支只保留最新 build，舊版會從套件庫消失、造成 build 失敗。
+# 安裝的版本記錄在 /etc/squid/VERSION (可用 `podman run --rm <image> cat /etc/squid/VERSION` 查詢)。
+FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+
+RUN apk add --no-cache squid \
+ && apk info -v squid > /etc/squid/VERSION
+
+COPY config/squid.conf /etc/squid/squid.conf
+# 內建空白名單：未掛載 allowlist 時全部拒絕 (fail closed)
+RUN : > /etc/squid/allowlist.txt \
+ && squid -k parse -f /etc/squid/squid.conf
+
+USER squid
+EXPOSE 3128
+CMD ["squid", "-N", "-f", "/etc/squid/squid.conf"]

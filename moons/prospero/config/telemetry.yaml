@@ -1,0 +1,35 @@
+# Claude Code OpenTelemetry 事件接收端 (OTLP/HTTP)
+# agent 只能送出新事件，寫入的 volume 不掛給 agent (無法刪改既有紀錄)
+# 只掛 claude/ 的 volume：即使本服務被攻破也寫不到 egress 紀錄
+# 總量上限約 5 GB (100 MB × 50 份)：agent 灌資料只會輪替掉較舊的 Claude 事件，不會塞滿磁碟讓 egress 紀錄遺失
+extensions:
+  health_check:
+    # 只給容器內的 healthcheck (/prospero health) 使用；agent 連不到
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        # 單一請求上限：Claude Code 每批事件遠小於此 (參數已截斷)；降低 agent 灌資料的速度
+        max_request_body_size: 524288
+
+exporters:
+  file:
+    path: /var/log/prospero/claude/claude.jsonl
+    flush_interval: 1s
+    rotation:
+      max_megabytes: 100
+      max_days: 90
+      max_backups: 50
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [file]
