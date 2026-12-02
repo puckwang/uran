@@ -1,16 +1,15 @@
 # 架構
 
-Ariel 是 Uran System 的 egress proxy：agent 容器所在的 internal network 沒有對外路由，所有對外 HTTPS 都經過 Ariel，以網域白名單過濾。整體設計見 `uran` 的 `docs/architecture.md`。
+agent 容器所在的 internal network 沒有對外路由，所有對外 HTTPS 都經過 Ariel，以網域白名單過濾。整體設計見 [uran 架構](../../../docs/architecture.md)。
 
 ## 範圍
 
-| 階段 | 做 | 不做 |
-|---|---|---|
-| P0 | Squid CONNECT 網域白名單、Squid 原生 access log (stdout＋TCP 送往稽核服務) | TLS 攔截、內容稽核 |
-| P1 | `ssl_bump`＋Rust ICAP REQMOD server：記錄 request header (遮蔽 token) 與 body | 回應 body 稽核 |
-| — | — | 套件層級過濾 (由 Portia 負責) |
+| 做 | 不做 |
+|---|---|
+| Squid CONNECT 網域白名單、Squid 原生 access log (stdout＋TCP 送往稽核服務) | TLS 攔截、內容稽核 |
+| — | 套件層級過濾 (由 Portia 負責) |
 
-## 請求流程 (P0)
+## 請求流程
 
 ```
 agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
@@ -34,13 +33,12 @@ agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
 | 洩漏 client 資訊 | `via off`、`forwarded_for delete`、隱藏版本字串 |
 | proxy 被入侵後提權 | 以 `squid` 使用者執行、`cap_drop: ALL`、`no-new-privileges`、唯讀 root filesystem |
 | 被外部網段使用 | 只接受私有網段來源 |
-| 其他服務借用 proxy | Squid 監聽所有介面且接受所有私有網段；對外網路 (`outbound`) 只可接 egress，不可讓其他服務加入 |
+| 其他服務借用 proxy | Squid 監聽所有介面且接受所有私有網段；對外網路 (`outbound`) 只有 egress、portia、egress-oberon，agent 不在其上 ([網路](../../../docs/architecture.md#網路)) |
 
 ## 已知限制
 
 | 限制 | 影響 |
 |---|---|
-| 不做 TLS 攔截 (P0) | 只看得到 `host:port`，看不到 URL、header、body |
-| 白名單網域可外洩資料 | 例如推送到白名單內的服務；P1 以 body 稽核偵測 |
-| 白名單網域解析到內網也放行 | 不可加入萬用 DNS 網域 (`nip.io`、`sslip.io` 等) 或可由他人自訂 DNS 的網域 |
-| 白名單變更需 `kill -HUP 1` | — |
+| 不做 TLS 攔截 | 只看得到 `host:port`，看不到 URL、header、body |
+| 白名單網域可外洩資料 | 例如推送到白名單內的服務。對策見 [allowlist 格式](configuration.md#allowlist-格式) |
+| 白名單網域解析到內網也放行 | 可觸及 LAN；對策同上 |

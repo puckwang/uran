@@ -570,6 +570,57 @@ impl Store {
             .collect())
     }
 
+    /// WebUI 的任務數字：佇列中、處理中，以及 `since_ms` 之後完成、失敗的數量。
+    pub fn counts(&self, since_ms: i64) -> Result<[u64; 4]> {
+        self.conn
+            .query_row(
+                "SELECT
+                   COALESCE(SUM(status = 'queued'), 0),
+                   COALESCE(SUM(status = 'claimed'), 0),
+                   COALESCE(SUM(status = 'done' AND updated_ms >= ?1), 0),
+                   COALESCE(SUM(status = 'failed' AND updated_ms >= ?1), 0)
+                 FROM tasks",
+                [since_ms],
+                |r| {
+                    let n = |i| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+                    Ok([n(0)?, n(1)?, n(2)?, n(3)?])
+                },
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// `since_ms` 之後處理過任務的 agent (名稱排序)。
+    pub fn recent_agents(&self, since_ms: i64) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT claimed_by FROM tasks WHERE claimed_by IS NOT NULL AND (status = 'claimed' OR updated_ms >= ?1)
+                 UNION SELECT agent FROM approvals WHERE status = 'pending' OR created_ms >= ?1
+                 ORDER BY 1",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([since_ms], |r| r.get::<_, String>(0))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// `since_ms` 之後的任務事件 (新到舊，最多 `limit` 筆)：(時間, task id, actor, event)。
+    pub fn events_since(&self, since_ms: i64, limit: usize) -> Result<Vec<(i64, i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT ts_ms, task_id, actor, event FROM events WHERE ts_ms >= ?1 ORDER BY ts_ms DESC, id DESC LIMIT ?2",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(params![since_ms, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
     #[cfg(test)]
     pub fn conn_for_tests(&self) -> &Connection {
         &self.conn
@@ -1016,7 +1067,7 @@ impl Store {
     }
 
     /// 過期的核准標為 expired。
-    fn expire(&self) -> Result<()> {
+    pub fn expire(&self) -> Result<()> {
         self.expire_at(time::now_ms())
     }
 

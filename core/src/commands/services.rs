@@ -34,6 +34,8 @@ const IMAGES: [&str; 6] = [
     "localhost/uran-portia:latest",
     "localhost/uran-prospero:latest",
 ];
+/// WebUI (web.enabled 時才建置)
+const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
 
 /// `uran start`：image 缺少或過期就建置，服務缺少或設定改變就啟動。
 /// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
@@ -45,6 +47,12 @@ pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
         require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;
     }
     agent::prepare(ctx)?;
+    for (domain, why) in super::policy::disallowed_entries(&ctx.cfg) {
+        eprintln!(
+            "[uran] warning: the egress allowlist has {domain}, which is no longer allowed ({why}); \
+             remove it with `uran network remove {domain}`"
+        );
+    }
     let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     if rebuild {
         // session 在持有全域鎖時登記：取得鎖後再確認一次
@@ -130,23 +138,28 @@ pub fn stale_message(days: i64, claude_code: Option<&str>) -> String {
 
 /// agent image 的建置時間；image 不存在或查不到時為 `None`。
 fn agent_image_created(ctx: &Context) -> Option<i64> {
+    agent_image_created_within(ctx, Duration::from_secs(15))
+}
+
+fn agent_image_created_within(ctx: &Context, timeout: Duration) -> Option<i64> {
     let engine = ctx.engine().ok()?;
     let out = process::output_within(
         engine
             .cli()
             .args(["image", "inspect", "--format", "{{json .Created}}", AGENT_IMAGE]),
-        Duration::from_secs(15),
+        timeout,
     )?;
     parse_image_created(&out)
 }
 
 /// 執行中的 agent 容器內記錄的版本檔 (絕對路徑的 cat，不經 agent 可寫的 PATH)；`valid` 不通過時為 `None`。
 fn installed_file(ctx: &Context, file: &str, valid: fn(&str) -> bool) -> Option<String> {
+    installed_file_within(ctx, file, valid, Duration::from_secs(15))
+}
+
+fn installed_file_within(ctx: &Context, file: &str, valid: fn(&str) -> bool, timeout: Duration) -> Option<String> {
     let engine = ctx.engine().ok()?;
-    let out = process::output_within(
-        engine.cli().args(["exec", agent::CONTAINER, "/bin/cat", file]),
-        Duration::from_secs(15),
-    )?;
+    let out = process::output_within(engine.cli().args(["exec", agent::CONTAINER, "/bin/cat", file]), timeout)?;
     let v = out.trim();
     valid(v).then(|| v.to_string())
 }
@@ -154,6 +167,41 @@ fn installed_file(ctx: &Context, file: &str, valid: fn(&str) -> bool) -> Option<
 /// Claude Code 的版本 (只接受 x.y.z)。
 fn installed_claude_code(ctx: &Context) -> Option<String> {
     installed_file(ctx, CLAUDE_CODE_VERSION_FILE, valid_version)
+}
+
+/// WebUI 的版本頁：agent image 的建置時間，與執行中 agent 容器內的 Claude Code、Playwright、Chromium 版本。
+/// 三個版本檔同時讀取；image 不存在時不讀。總時間不超過 [`VERSIONS_STEP`] 的兩倍 (小於 titania 等待 core 的 15 秒)。
+pub struct Versions {
+    pub image_created_ms: Option<i64>,
+    pub claude_code: Option<String>,
+    pub playwright: Option<String>,
+    pub chromium: Option<String>,
+}
+
+const VERSIONS_STEP: Duration = Duration::from_secs(6);
+
+pub fn versions(ctx: &Context) -> Versions {
+    let image_created_ms = agent_image_created_within(ctx, VERSIONS_STEP);
+    if image_created_ms.is_none() {
+        return Versions {
+            image_created_ms,
+            claude_code: None,
+            playwright: None,
+            chromium: None,
+        };
+    }
+    std::thread::scope(|s| {
+        let read = |file, valid| installed_file_within(ctx, file, valid, VERSIONS_STEP);
+        let cc = s.spawn(move || read(CLAUDE_CODE_VERSION_FILE, valid_version));
+        let pw = s.spawn(move || read(PLAYWRIGHT_VERSION_FILE, valid_version));
+        let cr = s.spawn(move || read(CHROMIUM_BUILD_FILE, valid_build));
+        Versions {
+            image_created_ms,
+            claude_code: cc.join().ok().flatten(),
+            playwright: pw.join().ok().flatten(),
+            chromium: cr.join().ok().flatten(),
+        }
+    })
 }
 
 /// Chromium 的 build 編號：1..=10 位數字。
@@ -303,14 +351,20 @@ fn build_hash(ctx: &Context) -> Result<String> {
     buf.extend_from_slice(ctx.cfg.agent.apt_packages_arg()?.as_bytes());
     buf.push(0);
     buf.extend_from_slice(ctx.cfg.agent.npm_min_age_days.to_string().as_bytes());
+    // WebUI 啟用時才建置 titania：啟用後第一次 `uran start` 要重新建置
+    buf.push(0);
+    buf.push(u8::from(ctx.cfg.web.enabled));
     Ok(assets::sha256_hex(&buf))
 }
 
 fn ensure_images(ctx: &Context) -> Result<()> {
     let want = build_hash(ctx)?;
     let engine = ctx.engine()?;
+    let web = ctx.cfg.web.enabled.then_some(TITANIA_IMAGE);
     let present = IMAGES
         .iter()
+        .copied()
+        .chain(web)
         .all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
     if present && read_stamp(ctx, BUILD_STAMP) == want {
         return Ok(());
@@ -485,7 +539,7 @@ fn non_agent(ctx: &Context) -> Vec<Service> {
     ctx.services().into_iter().filter(|s| *s != Service::Agent).collect()
 }
 
-fn running_services(ctx: &Context) -> Result<Vec<String>> {
+pub(super) fn running_services(ctx: &Context) -> Result<Vec<String>> {
     let out = process::output(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
     Ok(out
         .lines()
@@ -628,6 +682,10 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
         // 停用的 db 不留在執行中
         if !ctx.cfg.db.enabled {
             process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Db.name()]))?;
+        }
+        // 停用的 WebUI (或沒有密碼) 不留在執行中：titania 記憶體中仍有舊的密碼雜湊與 TLS 私鑰
+        if !ctx.services().contains(&Service::Titania) {
+            process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Titania.name()]))?;
         }
         verify_egress(ctx)?;
     }

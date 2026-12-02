@@ -53,7 +53,7 @@ pub fn run(ctx: &Context, ask: bool) -> Result<ExitCode> {
     let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     services::start_locked(ctx)?;
     // 編輯 session 也算 session：期間不重建 agent 容器、不停止系統
-    let session = agent::Session::start(&ctx.path(home::STATE))?;
+    let session = agent::Session::start(&ctx.path(home::STATE), "")?;
     let started = stage(ctx, ask).and_then(|before| start_container(ctx).map(|()| before));
     drop(lock);
     let before = match started {

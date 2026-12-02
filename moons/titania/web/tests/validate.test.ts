@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+import {
+  checkAuditQuery,
+  checkDomain,
+  checkPackage,
+  checkPassword,
+  checkTaskBody,
+  checkTaskTitle,
+  checkUsername,
+} from "../src/lib/validate";
+
+const ok = (v: string | null) => expect(v).toBeNull();
+const bad = (v: string | null) => expect(v).not.toBeNull();
+
+describe("帳號與密碼", () => {
+  it("帳號 [a-z][a-z0-9-]{2,31}", () => {
+    for (const u of ["uran", "abc", "a-1", `a${"b".repeat(31)}`]) ok(checkUsername(u));
+    for (const u of ["", "ab", "Uran", "1abc", "-abc", "ur an", "urän", `a${"b".repeat(32)}`, "uran\n"]) bad(checkUsername(u));
+  });
+
+  it("密碼 12 到 128 個字元，不含控制字元", () => {
+    ok(checkPassword("a".repeat(12)));
+    ok(checkPassword("a".repeat(128)));
+    ok(checkPassword("😀".repeat(12))); // 以字元計，不是 UTF-16
+    bad(checkPassword("a".repeat(11)));
+    bad(checkPassword("a".repeat(129)));
+    bad(checkPassword(`${"a".repeat(12)}\n`));
+    bad(checkPassword(`${"a".repeat(12)}\u0000`));
+  });
+});
+
+describe("任務", () => {
+  it("標題 1 到 200 個字元", () => {
+    ok(checkTaskTitle("修正登入流程"));
+    ok(checkTaskTitle("字".repeat(200)));
+    ok(checkTaskTitle("😀".repeat(200)));
+    bad(checkTaskTitle(""));
+    bad(checkTaskTitle("字".repeat(201)));
+  });
+
+  it("標題只有空白時拒絕 (與 proto 的 str::trim 相同)", () => {
+    for (const s of [" ", "   ", "\u3000", "\u00A0 ", "\u2003\u3000", " ".repeat(200)]) {
+      expect(checkTaskTitle(s)).toBe("不可只有空白");
+    }
+    // 前後有空白但有內容：通過
+    ok(checkTaskTitle(" a "));
+    ok(checkTaskTitle("\u3000修 bug"));
+    // 零寬、BOM 不是空白 (以字元規則拒絕)
+    expect(checkTaskTitle("\uFEFF")).toBe("不可包含零寬字元");
+    expect(checkTaskTitle("\u200B")).toBe("不可包含零寬字元");
+  });
+
+  it("標題拒絕換行、控制、bidi、零寬字元與非 NFC", () => {
+    for (const s of ["a\nb", "a\rb", "a\tb", "a‮b", "a⁦b", "a‎b", "a؜b", "a​b", "a﻿b", "a⁠b", "é"]) {
+      bad(checkTaskTitle(s));
+    }
+    ok(checkTaskTitle("é"));
+  });
+
+  it("內文 0 到 65536 bytes，允許 \\n、不允許 \\r", () => {
+    ok(checkTaskBody(""));
+    ok(checkTaskBody("第一行\n第二行"));
+    ok(checkTaskBody("a".repeat(65536)));
+    bad(checkTaskBody("a".repeat(65537)));
+    // 中文一字 3 bytes：21845 字 = 65535 bytes，21846 字 = 65538 bytes
+    ok(checkTaskBody("字".repeat(21845)));
+    bad(checkTaskBody("字".repeat(21846)));
+    bad(checkTaskBody("a\r\nb"));
+    bad(checkTaskBody("a\tb"));
+    bad(checkTaskBody("a‮b"));
+  });
+
+  it("稽核關鍵字 0 到 100 個字元", () => {
+    ok(checkAuditQuery(""));
+    ok(checkAuditQuery("x".repeat(100)));
+    bad(checkAuditQuery("x".repeat(101)));
+    bad(checkAuditQuery("a\nb"));
+  });
+});
+
+describe("網域 (parse_web_domain)", () => {
+  it("接受正規形式", () => {
+    for (const d of ["example.com", "pypi.org", "xn--fiqs8s.example.tw", "api.example.co.uk", "internal.example.com", "localhost.example.com", "a-b.example.com"]) {
+      ok(checkDomain(d));
+    }
+  });
+
+  it("不替使用者修正：大寫、空白、前導點", () => {
+    for (const d of ["Example.com", " example.com", "example.com ", ".example.com", ""]) bad(checkDomain(d));
+  });
+
+  it("拒絕危險或不合格的網域", () => {
+    for (const d of [
+      "com",
+      "localhost",
+      "example.com.",
+      "1.2.3.4",
+      "10.0.0.1",
+      "[::1]",
+      "co.uk",
+      "com.tw",
+      "nip.io",
+      "10.0.0.1.nip.io",
+      "x.sslip.io",
+      "a..b",
+      "-a.com",
+      "a-.com",
+      "a_b.com",
+      "*.example.com",
+      "example.com/path",
+      "exa mple.com",
+      "例子.com",
+      `${"a".repeat(64)}.com`,
+      "host.docker.internal",
+      "printer.local",
+      "router.home.arpa",
+      "nas.lan",
+      "x.localhost",
+    ]) {
+      bad(checkDomain(d));
+    }
+  });
+
+  it("總長 253", () => {
+    const label = "a".repeat(63);
+    const d253 = `${label}.${label}.${label}.${"a".repeat(57)}.com`; // 63*3+57+4 個點與 com = 253
+    expect(d253.length).toBe(253);
+    ok(checkDomain(d253));
+    bad(checkDomain(`a${d253}`));
+  });
+});
+
+describe("套件 (parse_package)", () => {
+  it("npm", () => {
+    for (const n of ["left-pad", "@types/node", "lodash.get", "@scope/*", "a~b"]) ok(checkPackage("npm", n));
+    for (const n of ["", "Left-Pad", "a b", "a+b", "a".repeat(215)]) bad(checkPackage("npm", n));
+  });
+
+  it("nuget 與 pypi", () => {
+    for (const n of ["Newtonsoft.Json", "requests", "zope.*", "my_pkg-1"]) {
+      ok(checkPackage("nuget", n));
+      ok(checkPackage("pypi", n));
+    }
+    for (const n of ["@scope/x", "a/b", "a~b", ""]) {
+      bad(checkPackage("pypi", n));
+      bad(checkPackage("nuget", n));
+    }
+    ok(checkPackage("pypi", "a".repeat(214)));
+  });
+
+  it("未知生態系", () => {
+    bad(checkPackage("cargo", "serde"));
+  });
+});
+
+describe("看不見的字元", () => {
+  it("與 proto 相同：tag 字元、行分隔、soft hyphen 拒絕", () => {
+    for (const bad of ["a\u00ADb", "a\u2028b", "a\u2029b", "ok\u{E0001}\u{E0068}", "a\u3164b", "a\u2062b"]) {
+      expect(checkTaskTitle(bad)).not.toBeNull();
+    }
+    expect(checkTaskTitle("\u2764\uFE0F")).toBeNull();
+  });
+});

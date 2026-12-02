@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import type { ConfigEntry } from "../src/api/types";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, rowsOf, splitList, toValue, type Group } from "../src/lib/settings";
+
+const entries: ConfigEntry[] = [
+  { key: "engine", value: "auto", writable: true, pending: false },
+  { key: "workspace", value: "/home/u/ws", writable: true, pending: true },
+  { key: "agent.memory", value: "8g", writable: true, pending: false },
+  { key: "agent.telemetry", value: false, writable: true, pending: false },
+  { key: "agent.git_user_name", value: "Claude", writable: true, pending: false },
+  { key: "agent.image_max_age_days", value: 7, writable: true, pending: false },
+  { key: "agent.apt_packages", value: ["jq"], writable: false, pending: false },
+  { key: "gitlab.mr.trusted_users", value: null, writable: true, pending: false },
+];
+const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
+
+describe("設定表單", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 48 個鍵相同", () => {
+    const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).map((r) => r.key));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.length).toBe(48);
+  });
+
+  it("草稿：清單以逗號連接、未設定為空字串、開關為布林", () => {
+    const d = draftOf(FORMS.agent, entries);
+    expect(d["agent.memory"]).toBe("8g");
+    expect(d["agent.telemetry"]).toBe(false);
+    expect(d["agent.image_max_age_days"]).toBe("7");
+    expect(d["agent.apt_packages"]).toBe("jq");
+    expect(draftOf(FORMS.gitlab, entries)["gitlab.mr.trusted_users"]).toBe("");
+  });
+
+  it("沒有修改時不能儲存；改回原值也不算；唯讀的鍵不算", () => {
+    const base = draftOf(FORMS.agent, entries);
+    expect(changedRows(FORMS.agent, writable, base, { ...base })).toEqual([]);
+    expect(changedRows(FORMS.agent, writable, base, { ...base, "agent.memory": "8g" })).toEqual([]);
+    expect(changedRows(FORMS.agent, writable, base, { ...base, "agent.apt_packages": "jq curl" })).toEqual([]);
+    const rows = changedRows(FORMS.agent, writable, base, { ...base, "agent.memory": "16g", "agent.telemetry": true });
+    expect(rows.map((r) => r.key)).toEqual(["agent.memory", "agent.telemetry"]);
+    const gl = draftOf(FORMS.gitlab, entries);
+    // 清單只改分隔方式不算修改
+    expect(changedRows(FORMS.gitlab, writable, { ...gl, "gitlab.mr.trusted_users": "a, b" }, { ...gl, "gitlab.mr.trusted_users": "a,b " })).toEqual([]);
+  });
+
+  it("送出的值：型別正確；清空文字為恢復預設 (null)；格式不對時回欄位錯誤", () => {
+    const base = draftOf(FORMS.agent, entries);
+    const draft = { ...base, "agent.memory": "", "agent.telemetry": true, "agent.image_max_age_days": "30" };
+    const built = buildChanges(changedRows(FORMS.agent, writable, base, draft), draft);
+    expect(built).toEqual({
+      changes: [
+        { key: "agent.memory", value: null },
+        { key: "agent.image_max_age_days", value: 30 },
+        { key: "agent.telemetry", value: true },
+      ],
+    });
+    const bad = { ...base, "agent.image_max_age_days": "7.5", "agent.git_user_name": "a\u202eb" };
+    expect(buildChanges(changedRows(FORMS.agent, writable, base, bad), bad)).toEqual({
+      errors: { "agent.image_max_age_days": "需為 0 以上的整數", "agent.git_user_name": "不可包含 bidi 控制字元" },
+    });
+  });
+
+  it("各型別的轉換", () => {
+    const int = { t: "int" } as const;
+    expect(toValue(int, "0")).toEqual({ value: 0 });
+    expect(toValue(int, "1000000000")).toEqual({ value: 1_000_000_000 });
+    for (const s of ["", "-1", "1e3", " 1", "1000000001", "０"]) expect("error" in toValue(int, s)).toBe(true);
+    const ch = { t: "choice", options: [{ value: "auto", label: "auto" }] } as const;
+    expect(toValue(ch, "auto")).toEqual({ value: "auto" });
+    expect("error" in toValue(ch, "Auto")).toBe(true);
+    expect(toValue({ t: "list" }, " a, b\tc ,")).toEqual({ value: ["a", "b", "c"] });
+    // 一般清單清空為 []；沿用全域名單的清單清空為 null (恢復未設定)
+    expect(toValue({ t: "list" }, " , ")).toEqual({ value: [] });
+    expect(toValue({ t: "list", inherit: true }, " , ")).toEqual({ value: null });
+    expect(toValue({ t: "list", inherit: true }, "a")).toEqual({ value: ["a"] });
+    const mr = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.mr.trusted_users")!;
+    expect(toValue(mr.kind, "")).toEqual({ value: null });
+    expect(toValue({ t: "list" }, "")).toEqual({ value: [] });
+    expect("error" in toValue({ t: "text" }, "x".repeat(256))).toBe(true);
+    expect(toValue({ t: "text" }, "x".repeat(255))).toEqual({ value: "x".repeat(255) });
+    expect(splitList("a,,b  c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("Secret 的值：1..=4095 個可見 ASCII", () => {
+    expect(checkSecret("ghp_abc")).toBeNull();
+    expect(checkSecret("a".repeat(4095))).toBeNull();
+    for (const s of ["", "a".repeat(4096), "a b", "a\n", "é", "a\u202e", "a\u200b"]) expect(checkSecret(s)).not.toBeNull();
+  });
+});

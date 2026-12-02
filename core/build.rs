@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SATELLITES: [&str; 5] = ["ariel", "miranda", "oberon", "portia", "prospero"];
+const SATELLITES: [&str; 6] = ["ariel", "miranda", "oberon", "portia", "prospero", "titania"];
 /// repo 內的衛星目錄 (也是寫到 `~/.uran/build` 時的目錄名)
 const MOONS: &str = "moons";
 const FILES: [&str; 5] = [
@@ -21,19 +21,35 @@ const FILES: [&str; 5] = [
     "Cargo.lock",
 ];
 const DIRS: [&str; 2] = ["src", "config"];
+/// titania (WebUI) 另有共用驗證 crate 與前端原始碼 (image 內建置；`node_modules`、`dist`、測試不內嵌)
+const TITANIA_FILES: [&str; 6] = [
+    "proto/Cargo.toml",
+    "web/package.json",
+    "web/package-lock.json",
+    "web/index.html",
+    "web/vite.config.ts",
+    "web/tsconfig.json",
+];
+const TITANIA_DIRS: [&str; 3] = ["proto/src", "web/src", "web/public"];
 
-/// 衛星目錄內的相對路徑是否在白名單內。
-fn whitelisted(rel: &str) -> bool {
-    FILES.contains(&rel)
-        || DIRS
-            .iter()
-            .any(|d| rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+fn under(rel: &str, dirs: &[&str]) -> bool {
+    dirs.iter()
+        .any(|d| rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
 }
 
-/// 一律排除：dotfile (`.containerignore` 除外)、`.env`、`secrets`。
+/// 衛星目錄內的相對路徑是否在白名單內。
+fn whitelisted(sat: &str, rel: &str) -> bool {
+    FILES.contains(&rel)
+        || under(rel, &DIRS)
+        || (sat == "titania" && (TITANIA_FILES.contains(&rel) || under(rel, &TITANIA_DIRS)))
+}
+
+/// 一律排除：dotfile (`.containerignore` 除外)、`.env`、`secrets`、相依套件與建置產物。
 fn excluded(rel: &str) -> bool {
-    rel.split('/')
-        .any(|part| (part.starts_with('.') && part != ".containerignore") || part == ".env" || part == "secrets")
+    rel.split('/').any(|part| {
+        (part.starts_with('.') && part != ".containerignore")
+            || matches!(part, ".env" | "secrets" | "node_modules" | "dist" | "target")
+    })
 }
 
 fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -43,6 +59,11 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         .collect();
     entries.sort();
     for p in entries {
+        // 相依套件與建置產物 (含 node_modules/.bin 的 symlink) 不走訪
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if matches!(name, "node_modules" | "dist" | "target") {
+            continue;
+        }
         let meta = std::fs::symlink_metadata(&p).unwrap();
         assert!(
             !meta.file_type().is_symlink(),
@@ -102,7 +123,7 @@ fn main() {
             rels
         });
         // git 追蹤的檔案也套用排除：不小心 commit 的 `.env` 不會進入 binary
-        rels.retain(|r| whitelisted(r) && !excluded(r));
+        rels.retain(|r| whitelisted(sat, r) && !excluded(r));
         rels.sort();
         assert!(
             rels.iter().any(|r| r == "Containerfile"),
@@ -117,6 +138,11 @@ fn main() {
         // 只監看白名單路徑：衛星的 target/ 等變動不觸發重建
         for f in FILES.iter().chain(DIRS.iter()) {
             println!("cargo:rerun-if-changed={}", base.join(f).display());
+        }
+        if sat == "titania" {
+            for f in TITANIA_FILES.iter().chain(TITANIA_DIRS.iter()) {
+                println!("cargo:rerun-if-changed={}", base.join(f).display());
+            }
         }
     }
     // git add／rm 改變追蹤清單

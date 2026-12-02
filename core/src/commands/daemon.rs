@@ -1366,7 +1366,7 @@ pub fn serve<R: Read, W: Write + Send>(
     })
 }
 
-fn spawn_control(ctx: &Context, container: &str, program: &str) -> Result<std::process::Child> {
+pub(super) fn spawn_control(ctx: &Context, container: &str, program: &str) -> Result<std::process::Child> {
     ctx.engine()?
         .cli()
         .args(["exec", "-i", container, program, "control"])
@@ -1468,7 +1468,7 @@ fn session_log(name: &str, res: &Result<()>) -> String {
 }
 
 /// 以 backoff 重複執行一條控制通道。
-fn reconnect_forever(name: &str, mut session: impl FnMut() -> Result<()>) -> ! {
+pub(super) fn reconnect_forever(name: &str, mut session: impl FnMut() -> Result<()>) -> ! {
     let mut backoff = 1;
     loop {
         let started = Instant::now();
@@ -1513,9 +1513,14 @@ pub fn known_secrets(home: &crate::home::Home) -> (Vec<String>, Vec<(&'static st
 fn daemon_secrets(home: &crate::home::Home) -> (Vec<String>, Option<String>) {
     let (found, unreadable) = known_secrets(home);
     for (name, e) in &unreadable {
+        // web-password 只能以 `uran web passwd` 設定 (`uran secret set` 拒絕)
+        let fix = if *name == super::web::PASSWORD_SECRET {
+            "uran web passwd".to_string()
+        } else {
+            format!("uran secret set {name}")
+        };
         dlog!(
-            "secret {name} cannot be read ({}); GitLab comments and pushes are refused until it is fixed \
-             (uran secret set {name})",
+            "secret {name} cannot be read ({}); GitLab comments and pushes are refused until it is fixed ({fix})",
             sanitize::terminal_safe(&e.0)
         );
     }
@@ -1581,6 +1586,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         // `uran auto`：期間內自動啟動 headless agent (沒有 GitLab 連線時不啟動)
         let env = &env;
         scope.spawn(move || super::auto::Runner::serve(ctx, env));
+        // WebUI：設定不完整時記錄原因後結束 (不監聽)
+        scope.spawn(move || super::web::serve_daemon(ctx, &env.secrets));
         reconnect_forever("miranda", || session(ctx, &store, env))
     })
 }
@@ -1814,6 +1821,12 @@ pub fn config_stamp(ctx: &Context) -> Result<String> {
         .into_bytes();
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
+    buf.push(0);
+    buf.extend_from_slice(
+        toml::to_string(&ctx.cfg.web)
+            .map_err(|e| Error::new(e.to_string()))?
+            .as_bytes(),
+    );
     let (found, unreadable) = known_secrets(&ctx.home);
     for s in found {
         buf.push(0);

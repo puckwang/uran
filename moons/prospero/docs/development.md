@@ -1,6 +1,14 @@
 # 開發環境
 
-> 備註：以下指令以 `podman compose` 為例，換成 `docker compose` 相同 (冒煙測試以 `ENGINE=docker` 切換)。
+`podman compose` 可換成 `docker compose` (冒煙測試以 `ENGINE=docker` 切換)。
+
+| 目的 | 指令 |
+|---|---|
+| 單元與整合測試 | `podman compose --profile dev run --rm dev` |
+| 冒煙測試 | `podman compose build egress && sh tests/smoke.sh` |
+| 報表 | `podman compose --profile report run --rm report --since week` |
+
+## 服務
 
 | 服務 | profile | 用途 |
 |---|---|---|
@@ -10,12 +18,6 @@
 | `dev` | `dev` | Rust 工具鏈，編譯與測試 |
 | `ariel-sim` | `smoke` | 模擬 Ariel，在 `egress-net` 送 Squid log |
 | `agent-sim` | `smoke` | 模擬 agent，在 `agent-net` 送 OTLP；嘗試連 `audit.invalid:5140` 偽造網站紀錄、送超大請求 |
-
-| 目的 | 指令 |
-|---|---|
-| 單元與整合測試 | `podman compose --profile dev run --rm dev` |
-| 冒煙測試 | `podman compose build egress && sh tests/smoke.sh` |
-| 報表 | `podman compose --profile report run --rm report --since week` |
 
 ## 測試案例
 

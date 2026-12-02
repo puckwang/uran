@@ -1,0 +1,2492 @@
+//! `uran web passwd|trust|open`，以及 core daemon 的 WebUI 部分 (docs/web.md)：
+//! - 轉送：daemon 監聽 `127.0.0.1` 與 `[::1]` 的 `web.port`，每條連線執行 `exec -i uran-titania /titania pipe`，只搬位元組。
+//! - 控制通道：`exec -i uran-titania /titania control`；第一行送 `init` (帳號、密碼雜湊、TLS)，之後回覆 titania 的 op。
+//!
+//! titania 被攻破時的最後一道防線在這裡：只接受 op 白名單 ([`Op`])、每個參數以 `uran-web-proto` 再驗證一次、
+//! 寫入類 op 先寫稽核 (寫不進去就拒絕)，且回給 titania 的文字一律遮蔽秘密。
+
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use uran_web_proto::settings::{
+    ConfigCancel, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretSet, SettingValue,
+};
+use uran_web_proto::text::visible;
+use uran_web_proto::wire::{
+    self, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine,
+    NetworkEntry, Op, PackageEntry, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView,
+    VersionView,
+};
+use uran_web_proto::{Password, Username};
+
+use super::settings::{self, Level};
+use super::{Context, agent, daemon, forward, services};
+use crate::audit::Audit;
+use crate::cli::{Ecosystem, Service, WebCmd};
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::lock::{self, Lock};
+use crate::tasks::{Approval, Store, Task};
+use crate::{assets, home, process, proposals, secrets, time, tls};
+
+pub const CONTAINER: &str = "uran-titania";
+/// image 內的程式 (絕對路徑)
+const PROGRAM: &str = "/titania";
+/// 密碼雜湊 (argon2id，PHC 格式) 的秘密名稱
+pub const PASSWORD_SECRET: &str = "web-password";
+/// argon2id 參數 (OWASP 建議的最低值：19 MiB、2 次、1 條)
+const ARGON2_M_KIB: u32 = 19_456;
+const ARGON2_T: u32 = 2;
+const ARGON2_P: u32 = 1;
+/// 同時處理中的 op 上限；超過時回錯誤 (titania 被攻破時也無法讓 core 開無限多條 thread)
+const MAX_INFLIGHT: usize = 8;
+/// 清單類 op 最多回傳的筆數 (新到舊)
+const LIST_MAX: usize = 200;
+/// 清單回覆的累計大小上限 (序列化後)：整行須在 [`wire::MAX_LINE`] 以內 (agent 寫的長摘要不能讓整個清單失敗)
+const LIST_BYTES: usize = 768 * 1024;
+/// 回給 titania 的單一文字欄位上限 (字元)
+const MAX_FIELD_CHARS: usize = 2000;
+/// 清單中任務內文的上限 (字元)：整個回覆須在一行 1 MiB 以內
+const MAX_LIST_BODY_CHARS: usize = 1000;
+/// 稽核檔每個最多讀的位元組數 (取最後的部分：最新的紀錄)
+const MAX_AUDIT_FILE: u64 = 16 * 1024 * 1024;
+/// 一次查詢最多讀的位元組數 (所有日檔合計)
+const MAX_AUDIT_QUERY: u64 = 64 * 1024 * 1024;
+/// 任務事件最多掃描的筆數
+const MAX_TASK_EVENTS: usize = 100_000;
+/// 秘密遮蔽：短於此長度的值不比對 (避免把一般文字當成秘密)
+const MIN_SECRET_LEN: usize = 8;
+/// 容器標籤的確認結果沿用的秒數 (轉送時每條連線都要確認，避免每次多一次 exec)
+const LABEL_TTL: Duration = Duration::from_secs(10);
+/// 回覆給 titania 的內部錯誤 (細節只寫 daemon.log)
+const INTERNAL: &str = "internal error in the core daemon; see `uran logs daemon`";
+
+pub fn run(ctx: &Context, cmd: WebCmd) -> Result<ExitCode> {
+    match cmd {
+        WebCmd::Passwd => passwd(ctx).map(|()| ExitCode::SUCCESS),
+        WebCmd::Trust => trust(ctx).map(|()| ExitCode::SUCCESS),
+        WebCmd::Open => open(ctx),
+    }
+}
+
+// ---------------------------------------------------------------- CLI
+
+/// 終端機不回顯的期間 (結束時恢復)。Ctrl-C (SIGINT) 不會執行 drop：提示裡說明用 `stty sane` 恢復。
+struct NoEcho;
+
+impl NoEcho {
+    fn on() -> Result<Self> {
+        let ok = Command::new("stty")
+            .arg("-echo")
+            .stdin(Stdio::inherit())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            Ok(Self)
+        } else {
+            Err(Error::new("cannot turn off terminal echo (stty -echo)"))
+        }
+    }
+}
+
+impl Drop for NoEcho {
+    fn drop(&mut self) {
+        let _ = Command::new("stty").arg("echo").stdin(Stdio::inherit()).status();
+    }
+}
+
+/// 讀一行密碼 (不回顯)；只去掉行尾的換行，其他字元原樣保留。
+fn read_password(prompt: &str) -> Result<Password> {
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut buf = Vec::new();
+    {
+        let _quiet = NoEcho::on()?;
+        std::io::stdin()
+            .lock()
+            .take(4096)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| Error::io("stdin", e))?;
+    }
+    eprintln!();
+    parse_password_line(&buf)
+}
+
+fn parse_password_line(line: &[u8]) -> Result<Password> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let s = std::str::from_utf8(line).map_err(|_| Error::new("password must be UTF-8"))?;
+    Password::parse(s).map_err(|e| Error::new(e.to_string()))
+}
+
+/// argon2id 的 PHC 字串 (隨機 salt)。
+pub fn hash_password(pw: &Password) -> Result<String> {
+    use argon2::password_hash::PasswordHasher;
+    let params = argon2::Params::new(ARGON2_M_KIB, ARGON2_T, ARGON2_P, None)
+        .map_err(|e| Error::new(format!("argon2 parameters: {e}")))?;
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(pw.expose().as_bytes())
+        .map(|h| h.to_string())
+        .map_err(|e| Error::new(format!("argon2: {e}")))
+}
+
+/// 雜湊必須是 argon2id 且參數不低於 [`ARGON2_M_KIB`] 等 (被換成弱參數的檔案不採用)。
+pub fn check_hash(phc: &str) -> std::result::Result<(), &'static str> {
+    let rest = phc
+        .strip_prefix("$argon2id$v=19$")
+        .ok_or("not an argon2id (v=19) hash")?;
+    let params = rest.split('$').next().unwrap_or_default();
+    let mut m = 0u32;
+    let mut t = 0u32;
+    let mut p = 0u32;
+    for kv in params.split(',') {
+        let (k, v) = kv.split_once('=').ok_or("malformed parameters")?;
+        let v: u32 = v.parse().map_err(|_| "malformed parameters")?;
+        match k {
+            "m" => m = v,
+            "t" => t = v,
+            "p" => p = v,
+            _ => return Err("unknown parameter"),
+        }
+    }
+    if m < ARGON2_M_KIB || t < ARGON2_T || p < ARGON2_P {
+        return Err("parameters are weaker than uran's minimum");
+    }
+    if rest.split('$').count() != 3 {
+        return Err("salt or hash is missing");
+    }
+    Ok(())
+}
+
+fn passwd(ctx: &Context) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(Error::new(
+            "uran web passwd reads the password from a terminal (not from a pipe or file)",
+        ));
+    }
+    let user = &ctx.cfg.web.user;
+    eprintln!("(typing is not shown; if you press Ctrl-C, run `stty sane` to show typing again)");
+    let first = read_password(&format!("new WebUI password for {user} (12-128 characters): "))?;
+    let second = read_password("again: ")?;
+    if first != second {
+        return Err(Error::new("the passwords do not match; nothing was changed"));
+    }
+    let hash = hash_password(&first)?;
+    secrets::set(&ctx.home, PASSWORD_SECRET, &hash)?;
+    if let Ok(a) = Audit::open_host(&ctx.home.root) {
+        a.record(
+            "settings_changed",
+            json!({"key": "secret", "op": "set", "name": PASSWORD_SECRET}),
+        );
+    }
+    println!("saved; applies on the next `uran start` (existing WebUI sessions end then)");
+    Ok(())
+}
+
+fn trust(ctx: &Context) -> Result<()> {
+    let t = tls::ensure_web(&ctx.home)?;
+    let ca = t.ca_path.display();
+    println!(
+        "uran's local CA for the WebUI: {ca}\n\
+         it can only sign certificates for `localhost` (name constraints).\n\
+         to trust it in macOS (once; asks for your password):\n\n  \
+         security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db {}\n\n\
+         uran does not change your keychain itself.",
+        shell_quote(&ca.to_string())
+    );
+    Ok(())
+}
+
+/// 單引號包起來 (路徑可能有空白)
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+pub fn url(port: u16) -> String {
+    format!("https://localhost:{port}/")
+}
+
+fn open(ctx: &Context) -> Result<ExitCode> {
+    let port = ctx.cfg.web.port;
+    if !ctx.cfg.web.enabled {
+        eprintln!("the WebUI is disabled (uran config set web.enabled true --yes, then uran start)");
+        return Ok(ExitCode::from(2));
+    }
+    let listening = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2)).is_ok();
+    if !listening {
+        eprintln!(
+            "nothing is listening on localhost:{port}; run `uran start` (and `uran web passwd` if no password is set), \
+             then see `uran logs daemon`"
+        );
+        return Ok(ExitCode::from(2));
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let target = url(port);
+    process::run(Command::new(opener).arg(&target))?;
+    println!("{target}");
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------- daemon：前置條件
+
+/// daemon 啟動 WebUI 需要的設定。
+pub struct Web {
+    pub user: Username,
+    pub password_hash: String,
+    pub port: u16,
+}
+
+/// 容器引擎經未加密的 TCP 連線時回傳原因 (exec 的內容含 TLS 私鑰與所有 WebUI 流量)。
+pub fn insecure_engine_host(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let tcp = |v: &str| get(v).is_some_and(|h| h.trim().get(..6).is_some_and(|p| p.eq_ignore_ascii_case("tcp://")));
+    // docker 的 tcp:// 只有在 DOCKER_TLS_VERIFY 為非空、非 0 時才走 TLS
+    let docker_tls = get("DOCKER_TLS_VERIFY").is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
+    if tcp("DOCKER_HOST") && !docker_tls {
+        return Some("DOCKER_HOST is an unencrypted tcp:// address".into());
+    }
+    if tcp("CONTAINER_HOST") {
+        return Some("CONTAINER_HOST is an unencrypted tcp:// address".into());
+    }
+    None
+}
+
+/// WebUI 的前置條件；不符時回傳 `Err(原因)` (daemon 記錄後不監聽，fail closed)。停用時為 `Ok(None)`。
+pub fn prepare(ctx: &Context) -> std::result::Result<Option<Web>, String> {
+    let w = &ctx.cfg.web;
+    if !w.enabled {
+        return Ok(None);
+    }
+    if let Some(why) = insecure_engine_host(&|v| std::env::var(v).ok()) {
+        return Err(format!("the WebUI is not started: {why}"));
+    }
+    let user = Username::parse(&w.user).map_err(|e| format!("web.user: {e}"))?;
+    let hash = match secrets::get(&ctx.home, PASSWORD_SECRET) {
+        Ok(Some(h)) => h,
+        Ok(None) => return Err("the WebUI is not started: no password is set (uran web passwd)".into()),
+        Err(e) => return Err(format!("the WebUI is not started: {}", e.0)),
+    };
+    check_hash(&hash).map_err(|why| format!("the WebUI is not started: {PASSWORD_SECRET}: {why} (uran web passwd)"))?;
+    Ok(Some(Web {
+        user,
+        password_hash: hash,
+        port: w.port,
+    }))
+}
+
+/// `127.0.0.1` 與 `[::1]` 都要綁定成功，否則都不監聽。
+pub fn listen(port: u16) -> std::io::Result<[TcpListener; 2]> {
+    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port))?;
+    Ok([v4, v6])
+}
+
+/// titania 容器屬於這個資料目錄 (`io.uran.home` 標籤)；否則不連線 (可能是其他資料目錄或他人建立的同名容器)。
+fn check_label(ctx: &Context) -> Result<()> {
+    let out = process::output(ctx.engine()?.cli().args([
+        "inspect",
+        "--type",
+        "container",
+        "-f",
+        r#"{{index .Config.Labels "io.uran.home"}}"#,
+        CONTAINER,
+    ]))?;
+    if out.trim() == super::home_id(&ctx.home) {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "{CONTAINER} does not belong to this data directory (label io.uran.home); not connecting"
+        )))
+    }
+}
+
+/// daemon 的 WebUI：轉送與控制通道 (不返回)。前置條件不符或 port 綁不到時記錄原因後返回。
+pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
+    let web = match prepare(ctx) {
+        Ok(Some(w)) => w,
+        Ok(None) => return,
+        Err(why) => {
+            dlog!("{why}");
+            return;
+        }
+    };
+    let listeners = match listen(web.port) {
+        Ok(l) => l,
+        Err(e) => {
+            dlog!(
+                "the WebUI is not started: cannot listen on 127.0.0.1 and [::1] port {} ({e}); \
+                 free the port or change web.port",
+                web.port
+            );
+            return;
+        }
+    };
+    dlog!("WebUI listening on {}", url(web.port));
+    let engine = match ctx.engine() {
+        Ok(e) => e,
+        Err(e) => {
+            dlog!("the WebUI is not started: {}", e.0);
+            return;
+        }
+    };
+    let checked: Mutex<Option<Instant>> = Mutex::new(None);
+    let label_ok = || {
+        let mut last = checked.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < LABEL_TTL) {
+            return true;
+        }
+        match check_label(ctx) {
+            Ok(()) => {
+                *last = Some(Instant::now());
+                true
+            }
+            Err(e) => {
+                dlog!("{}", e.0);
+                false
+            }
+        }
+    };
+    let make = || {
+        if label_ok() {
+            let mut cmd = engine.cli();
+            cmd.args(pipe_args());
+            cmd
+        } else {
+            Command::new("false")
+        }
+    };
+    let active = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for l in listeners {
+            let (active, make) = (&active, &make);
+            scope.spawn(move || forward::serve_counted(l, forward::MAX_CONNECTIONS, active, make));
+        }
+        let web = &web;
+        scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, secrets)));
+    });
+}
+
+/// 每條瀏覽器連線執行的指令 (容器名稱之後只有固定的程式與子指令)。
+pub fn pipe_args() -> [&'static str; 5] {
+    ["exec", "-i", CONTAINER, PROGRAM, "pipe"]
+}
+
+fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
+    check_label(ctx)?;
+    let t = tls::ensure_web(&ctx.home)?;
+    let init = init_line(web, t.cert_pem, t.key_pem);
+    let child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
+    let mask = Masker::new(secrets);
+    let limiter = Limiter::default();
+    channel(child, &init, &|line| handle(ctx, &mask, &limiter, line))
+}
+
+pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
+    serde_json::to_string(&InitLine {
+        init: Init {
+            user: web.user.clone(),
+            password_hash: web.password_hash.clone(),
+            cert_pem,
+            key_pem,
+            port: web.port,
+        },
+    })
+    .unwrap_or_default()
+}
+
+/// 一條控制通道：`child` 是 `titania control` (正式為 `exec -i uran-titania`)。結束時停止 `child`。
+pub fn channel(mut child: std::process::Child, init: &str, handler: &(dyn Fn(&[u8]) -> String + Sync)) -> Result<()> {
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::new("titania control: no stdio"));
+    };
+    let res = serve_lines(stdout, stdin, init, handler);
+    let _ = child.kill();
+    let _ = child.wait();
+    res
+}
+
+/// 先送 `init`，之後每行一個請求、每個請求一個回覆 (可並行，上限 [`MAX_INFLIGHT`])。超長的行結束通道。
+pub fn serve_lines<R: Read, W: Write + Send>(
+    reader: R,
+    writer: W,
+    init: &str,
+    handler: &(dyn Fn(&[u8]) -> String + Sync),
+) -> Result<()> {
+    let writer = Mutex::new(writer);
+    let send = |line: &str| -> Result<()> {
+        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+        w.write_all(line.as_bytes())
+            .and_then(|()| w.write_all(b"\n"))
+            .and_then(|()| w.flush())
+            .map_err(|e| Error::io("titania control channel", e))
+    };
+    send(init)?;
+    let mut reader = BufReader::new(reader);
+    let inflight = AtomicUsize::new(0);
+    std::thread::scope(|scope| -> Result<()> {
+        loop {
+            let line = match daemon::read_line(&mut reader, wire::MAX_LINE) {
+                Ok(Some(l)) => l,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(Error::io("titania control channel", e)),
+            };
+            if inflight.fetch_add(1, Ordering::SeqCst) >= MAX_INFLIGHT {
+                inflight.fetch_sub(1, Ordering::SeqCst);
+                let id = Request::parse(&line).map_or_else(|(id, _)| id.unwrap_or(0), |r| r.id);
+                send(&reply_line(id, Err("the core daemon is busy; try again".into())))?;
+                continue;
+            }
+            let (send, inflight) = (&send, &inflight);
+            scope.spawn(move || {
+                let _ = send(&handler(&line));
+                inflight.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    })
+}
+
+pub fn reply_line(id: u64, res: std::result::Result<Value, String>) -> String {
+    let reply = match res {
+        Ok(v) => Reply {
+            id,
+            ok: true,
+            result: Some(v),
+            error: None,
+        },
+        Err(e) => Reply {
+            id,
+            ok: false,
+            result: None,
+            error: Some(e),
+        },
+    };
+    let line = serde_json::to_string(&reply).unwrap_or_default();
+    if line.len() > wire::MAX_LINE {
+        return serde_json::to_string(&Reply {
+            id,
+            ok: false,
+            result: None,
+            error: Some("the result is too large".into()),
+        })
+        .unwrap_or_default();
+    }
+    line
+}
+
+/// 一行請求 → 一行回覆。
+pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> String {
+    match Request::parse(line) {
+        Err((id, invalid)) => reply_line(id.unwrap_or(0), Err(invalid.to_string())),
+        // titania 送來的帳號必須是設定的帳號 (被攻破的 titania 不能把操作記到別人名下)
+        Ok(req) if req.actor.as_str() != ctx.cfg.web.user => reply_line(req.id, Err("unknown actor".into())),
+        Ok(req) => {
+            let class = OpClass::for_request(ctx, &req.op);
+            match limiter.check(class, time::now_ms()) {
+                Verdict::Allowed => reply_line(req.id, dispatch(ctx, mask, &req)),
+                verdict => {
+                    // 設定帳號的登入失敗：超過上限時每分鐘只寫一筆「已抑制」(證據保留，數量有上限)
+                    if class == OpClass::LoginSelf && verdict == Verdict::FirstRejected {
+                        let _ = audit_first(
+                            ctx,
+                            "web_login_failed_suppressed",
+                            None,
+                            json!({"user": ctx.cfg.web.user, "per_minute": class.per_minute()}),
+                        );
+                    }
+                    reply_line(req.id, Err("too many requests; try again in a minute".into()))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 限流
+
+/// op 的限流類別：titania 被攻破時也不能無限寫稽核、daemon.log 與 Task List (core 端的上限，titania 另有自己的)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpClass {
+    /// `login.failed` (其他帳號)：每筆一筆稽核
+    Login,
+    /// `login.failed` (設定的帳號)：與其他帳號分開計數，其他帳號用光名額時仍會記錄
+    LoginSelf,
+    /// `csp.report`：每筆一行 daemon.log
+    Report,
+    /// 寫入類 (任務、核准、設定、白名單)
+    Write,
+    /// `secrets.set`：另外計數，上限較低
+    Secret,
+    /// 讀取類
+    Read,
+}
+
+impl OpClass {
+    /// 依請求分類：對設定帳號的登入失敗另成一類。
+    pub fn for_request(ctx: &Context, op: &Op) -> Self {
+        match op {
+            Op::LoginFailed(f) if f.user.as_str() == ctx.cfg.web.user => OpClass::LoginSelf,
+            _ => Self::of(op),
+        }
+    }
+
+    pub fn of(op: &Op) -> Self {
+        match op {
+            Op::LoginFailed(_) => OpClass::Login,
+            Op::CspReport(_) => OpClass::Report,
+            Op::SecretsSet(_) => OpClass::Secret,
+            _ if op.writes() => OpClass::Write,
+            _ => OpClass::Read,
+        }
+    }
+
+    /// 每分鐘上限
+    pub fn per_minute(self) -> u32 {
+        match self {
+            OpClass::Login | OpClass::Report => 30,
+            // titania 的退避下，第一分鐘最多約 10 次失敗：正常情況不會被抑制
+            OpClass::LoginSelf => 20,
+            OpClass::Write => 60,
+            OpClass::Secret => 5,
+            OpClass::Read => 1200,
+        }
+    }
+}
+
+/// 每個類別以 1 分鐘的固定視窗計數。
+#[derive(Default)]
+pub struct Limiter {
+    /// 類別 → (分鐘, 已允許數, 已拒絕數)
+    windows: Mutex<std::collections::HashMap<OpClass, (i64, u32, u32)>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Allowed,
+    /// 這一分鐘第一次被拒
+    FirstRejected,
+    Rejected,
+}
+
+impl Limiter {
+    pub fn allow(&self, class: OpClass, now_ms: i64) -> bool {
+        self.check(class, now_ms) == Verdict::Allowed
+    }
+
+    pub fn check(&self, class: OpClass, now_ms: i64) -> Verdict {
+        let minute = now_ms.div_euclid(60_000);
+        let mut w = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = w.entry(class).or_insert((minute, 0, 0));
+        if slot.0 != minute {
+            *slot = (minute, 0, 0);
+        }
+        if slot.1 >= class.per_minute() {
+            slot.2 = slot.2.saturating_add(1);
+            return if slot.2 == 1 {
+                Verdict::FirstRejected
+            } else {
+                Verdict::Rejected
+            };
+        }
+        slot.1 += 1;
+        Verdict::Allowed
+    }
+}
+
+// ---------------------------------------------------------------- 遮蔽與截斷
+
+/// 回給 titania 的文字：遮蔽已設定的秘密、隱藏字元換成 `�`、限制長度。
+pub struct Masker {
+    /// 長的在前；網頁寫入 Secret 後立即加入 ([`Masker::add`])
+    secrets: RwLock<Vec<String>>,
+}
+
+impl Masker {
+    pub fn new(secrets: &[String]) -> Self {
+        let m = Self {
+            secrets: RwLock::new(Vec::new()),
+        };
+        for s in secrets {
+            m.add(s);
+        }
+        m
+    }
+
+    /// 之後的回覆也遮蔽這個值 (短於 [`MIN_SECRET_LEN`] 的不比對)
+    pub fn add(&self, secret: &str) {
+        if secret.len() < MIN_SECRET_LEN {
+            return;
+        }
+        let mut list = self.secrets.write().unwrap_or_else(|e| e.into_inner());
+        if !list.iter().any(|s| s == secret) {
+            list.push(secret.to_string());
+            // 長的先換：一個秘密包含另一個時不會留下片段
+            list.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        }
+    }
+
+    pub fn text(&self, s: &str, max_chars: usize) -> String {
+        let mut out = s.to_string();
+        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        for secret in secrets.iter() {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), "[secret]");
+            }
+        }
+        let out = visible(&out);
+        match out.char_indices().nth(max_chars) {
+            Some((i, _)) => format!("{}…", &out[..i]),
+            None => out,
+        }
+    }
+
+    fn field(&self, s: &str) -> String {
+        self.text(s, MAX_FIELD_CHARS)
+    }
+}
+
+// ---------------------------------------------------------------- op 分派
+
+type OpResult = std::result::Result<Value, String>;
+
+fn to_value<T: Serialize>(v: T) -> OpResult {
+    serde_json::to_value(v).map_err(|e| internal(Error::new(e.to_string())))
+}
+
+/// 細節寫 daemon.log，回給 titania 的只有固定訊息 (不洩漏主機路徑)。
+fn internal(e: Error) -> String {
+    dlog!("titania op failed: {}", crate::sanitize::terminal_safe(&e.0));
+    INTERNAL.to_string()
+}
+
+fn id_i64(id: wire::Id) -> i64 {
+    // Id 不超過 2^53，必定在 i64 範圍內
+    id.get() as i64
+}
+
+fn eco(e: uran_web_proto::Ecosystem) -> Ecosystem {
+    match e {
+        uran_web_proto::Ecosystem::Npm => Ecosystem::Npm,
+        uran_web_proto::Ecosystem::Nuget => Ecosystem::Nuget,
+        uran_web_proto::Ecosystem::Pypi => Ecosystem::Pypi,
+    }
+}
+
+/// 寫入類 op 執行前的稽核 (`via: web`)；寫不進去就拒絕。
+fn audit_first(
+    ctx: &Context,
+    event: &str,
+    actor: Option<&Username>,
+    mut fields: Value,
+) -> std::result::Result<(), String> {
+    if let Value::Object(m) = &mut fields {
+        m.insert("via".into(), json!("web"));
+        if let Some(a) = actor {
+            m.insert("actor".into(), json!(a.as_str()));
+        }
+    }
+    Audit::open_host(&ctx.home.root)
+        .and_then(|a| a.try_record(event, fields))
+        .map_err(|e| {
+            dlog!("audit: {}", crate::sanitize::terminal_safe(&e.0));
+            "the audit log cannot be written, so the operation was refused".to_string()
+        })
+}
+
+fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
+    let actor = &req.actor;
+    let store = || Store::open(&ctx.home).map_err(internal);
+    match &req.op {
+        Op::Status(_) => status(ctx, &store()?),
+        Op::AgentsList(_) => agents(ctx, &store()?, mask),
+        Op::TasksList(a) => {
+            let tasks = store()?.list(a.all).map_err(internal)?;
+            to_value(fit(tasks.iter().rev().take(LIST_MAX).map(|t| task_view(t, mask))))
+        }
+        Op::TasksAdd(a) => {
+            let s = store()?;
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "tasks.add", "title": a.title.as_str(), "body_bytes": a.body.as_str().len()}),
+            )?;
+            let id = s.add(a.title.as_str(), a.body.as_str(), "user").map_err(internal)?;
+            to_value(Created { id: id as u64 })
+        }
+        Op::TasksCancel(a) => {
+            let s = store()?;
+            // 不能取消的 (不存在、已結束) 不寫稽核
+            match s.get(id_i64(a.id)).map_err(internal)? {
+                Some(t) if matches!(t.status, crate::tasks::Status::Queued | crate::tasks::Status::Claimed) => {}
+                Some(t) => return Err(format!("task {} is already {}", a.id.get(), t.status.as_str())),
+                None => return Err(format!("task {} does not exist", a.id.get())),
+            }
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "tasks.cancel", "task_id": a.id.get()}),
+            )?;
+            s.cancel(id_i64(a.id)).map_err(|e| mask.field(&e.0))?;
+            Ok(json!({}))
+        }
+        Op::ApprovalsList(a) => {
+            let s = store()?;
+            s.expire().map_err(internal)?;
+            let list = s.approvals(a.all).map_err(internal)?;
+            to_value(fit(list.iter().rev().take(LIST_MAX).map(|a| approval_view(a, mask))))
+        }
+        Op::ApprovalsDecide(a) => {
+            let s = store()?;
+            // 先確認還在等待 (含已過期)：不存在或已處理的不寫稽核 (稽核只記真正送出的決定)
+            s.expire().map_err(internal)?;
+            match s.approval(id_i64(a.id)).map_err(internal)? {
+                Some(ap) if ap.status == "pending" => {}
+                _ => return Err(format!("approval {} is not pending (or does not exist)", a.id.get())),
+            }
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve}),
+            )?;
+            s.decide(id_i64(a.id), a.approve).map_err(|e| mask.field(&e.0))?;
+            Ok(json!({}))
+        }
+        Op::AuditQuery(q) => {
+            let page = match q.source {
+                AuditSource::Host => host_audit(ctx, mask, q),
+                AuditSource::Tasks => task_audit(&store()?, mask, q),
+            }?;
+            to_value(page)
+        }
+        Op::NetworkList(_) => to_value(network_list(&load_cfg(ctx)?)),
+        Op::NetworkAllow(a) => {
+            let domain = uran_web_proto::domain::parse_web_domain(&a.domain, a.include_subdomains)
+                .map_err(|why| why.to_string())?;
+            change_settings(
+                ctx,
+                actor,
+                Service::Egress,
+                json!({"key": "network", "op": "allow", "value": domain}),
+                |cfg| {
+                    let mut list = assets::effective_allowlist(cfg);
+                    if list.contains(&domain) {
+                        return Err(format!("{domain} is already allowed"));
+                    }
+                    list.push(domain.clone());
+                    cfg.network = Some(list);
+                    Ok(())
+                },
+            )
+        }
+        Op::NetworkRemove(a) => {
+            let domain = a.domain.clone();
+            change_settings(
+                ctx,
+                actor,
+                Service::Egress,
+                json!({"key": "network", "op": "remove", "value": domain}),
+                |cfg| {
+                    let mut list = assets::effective_allowlist(cfg);
+                    let before = list.len();
+                    list.retain(|d| *d != domain);
+                    if list.len() == before {
+                        return Err(format!("{domain} is not in the allowlist"));
+                    }
+                    cfg.network = Some(list);
+                    Ok(())
+                },
+            )
+        }
+        Op::PackagesList(_) => to_value(package_list(&load_cfg(ctx)?)),
+        Op::PackagesAllow(p) => {
+            uran_web_proto::parse_package(p.ecosystem, &p.name).map_err(|why| why.to_string())?;
+            let (e, name) = (eco(p.ecosystem), p.name.clone());
+            change_settings(
+                ctx,
+                actor,
+                Service::Portia,
+                json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name}),
+                |cfg| {
+                    let list = super::policy::allowlist_mut(cfg, e);
+                    if list.contains(&name) {
+                        return Err(format!("{} {name} is already allowed", e.name()));
+                    }
+                    list.push(name.clone());
+                    Ok(())
+                },
+            )
+        }
+        Op::PackagesRemove(p) => {
+            let (e, name) = (eco(p.ecosystem), p.name.clone());
+            change_settings(
+                ctx,
+                actor,
+                Service::Portia,
+                json!({"key": "package", "op": "remove", "ecosystem": e.name(), "value": name}),
+                |cfg| {
+                    let list = super::policy::allowlist_mut(cfg, e);
+                    let before = list.len();
+                    list.retain(|n| *n != name);
+                    if list.len() == before {
+                        return Err(format!("{} {name} is not in the allowlist", e.name()));
+                    }
+                    Ok(())
+                },
+            )
+        }
+        Op::SecretsStatus(_) => to_value(secret_views(ctx)),
+        Op::Version(_) => version(ctx),
+        Op::ConfigGet(_) => config_get(ctx, mask),
+        Op::ConfigSet(a) => config_set(ctx, actor, a),
+        Op::ConfigCancel(a) => config_cancel(ctx, actor, a),
+        Op::SecretsSet(a) => secret_set(ctx, mask, actor, a),
+        Op::LoginFailed(f) => {
+            // 輸入的帳號另記為 user；不記 actor (還沒有登入的人)
+            audit_first(
+                ctx,
+                "web_login_failed",
+                None,
+                json!({"user": f.user.as_str(), "failures": f.failures}),
+            )?;
+            Ok(json!({}))
+        }
+        Op::CspReport(r) => {
+            dlog!(
+                "WebUI: the browser reported a Content-Security-Policy violation ({})",
+                crate::sanitize::terminal_safe(&r.directive)
+            );
+            Ok(json!({}))
+        }
+    }
+}
+
+/// 依序收集，直到累計大小超過 [`LIST_BYTES`] (新到舊：留下較新的)。
+fn fit<T: Serialize>(items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut used = 0usize;
+    let mut out = Vec::new();
+    for item in items {
+        used += serde_json::to_string(&item).map_or(usize::MAX / 2, |s| s.len() + 1);
+        if used > LIST_BYTES {
+            break;
+        }
+        out.push(item);
+    }
+    out
+}
+
+fn load_cfg(ctx: &Context) -> std::result::Result<Config, String> {
+    Config::load_readonly(&ctx.home).map_err(internal)
+}
+
+/// 同時只有一個設定變更 (daemon 內)；與 CLI 的 `uran start`、`uran down` 以全域鎖互斥。
+static SETTINGS: Mutex<()> = Mutex::new(());
+
+/// 寫入類共用的前置：daemon 內一次一個、取得全域鎖、重讀 `settings.toml`；等待確認的遷移時拒絕
+/// (存不進去的狀態先拒絕，不留下沒發生的變更稽核)。
+fn write_lock(ctx: &Context) -> std::result::Result<(std::sync::MutexGuard<'static, ()>, Lock, Config), String> {
+    let g = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 10)
+        .map_err(|_| "another uran command is starting or stopping services; try again".to_string())?;
+    let cfg = load_cfg(ctx)?;
+    if cfg.pending_migration.is_some() {
+        return Err("settings.toml needs a confirmed migration first; run `uran config migrate --yes`".into());
+    }
+    Ok((g, lock, cfg))
+}
+
+/// 重讀 `settings.toml` → 修改 → 稽核 (寫不進去就拒絕) → 存檔 → 重寫 `build/` → 重建執行中的服務。
+fn change_settings(
+    ctx: &Context,
+    actor: &Username,
+    service: Service,
+    event: Value,
+    edit: impl FnOnce(&mut Config) -> std::result::Result<(), String>,
+) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    edit(&mut cfg)?;
+    cfg.check().map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+    audit_first(ctx, "settings_changed", Some(actor), event)?;
+    cfg.save(&ctx.home).map_err(internal)?;
+    assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home)).map_err(internal)?;
+    // daemon 的 ctx.cfg 是啟動時的設定：以新設定重建 (共用已偵測的容器引擎)
+    let fresh = Context {
+        home: ctx.home.clone(),
+        cfg,
+        engine: OnceLock::new(),
+    };
+    // 只沿用 daemon 已偵測的容器引擎 (serve_daemon 啟動時偵測)；這裡不重新偵測 (測試不會碰到真實的引擎)
+    let detected = ctx.engine.get().cloned();
+    let applied = match detected {
+        Some(e) => {
+            let _ = fresh.engine.set(e);
+            services::recreate(&fresh, service).map_err(|e| {
+                dlog!("apply {}: {}", service.name(), crate::sanitize::terminal_safe(&e.0));
+                format!(
+                    "saved, but restarting {} failed; run `uran start` (details in `uran logs daemon`)",
+                    service.name()
+                )
+            })?
+        }
+        None => false,
+    };
+    Ok(json!({"applied": applied}))
+}
+
+// ---------------------------------------------------------------- 設定頁
+
+/// 設定檔的值 → 網頁的值 (文字經遮蔽與隱藏字元處理)
+fn setting_value(v: &toml::Value, mask: &Masker) -> Option<SettingValue> {
+    Some(match v {
+        toml::Value::Boolean(b) => SettingValue::Bool(*b),
+        toml::Value::Integer(n) => SettingValue::Int(u64::try_from(*n).ok()?),
+        toml::Value::String(s) => SettingValue::Text(mask.field(s)),
+        toml::Value::Array(items) => SettingValue::List(
+            items
+                .iter()
+                .map(|i| match i {
+                    toml::Value::String(s) => mask.field(s),
+                    other => other.to_string(),
+                })
+                .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+/// 網頁的值 → `uran config set` 的原始值 (清單以 `,` 連接；proto 已拒絕項目中的 `,` 與空白)
+fn raw_value(v: &SettingValue) -> String {
+    match v {
+        SettingValue::Bool(b) => b.to_string(),
+        SettingValue::Int(n) => n.to_string(),
+        SettingValue::Text(s) => s.clone(),
+        SettingValue::List(items) => items.join(","),
+    }
+}
+
+fn toml_json(v: Option<toml::Value>) -> Value {
+    v.and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null)
+}
+
+/// 每個鍵的目前值、是否可寫、是否有提案 (固定欄位；不含 Secret)
+fn config_get(ctx: &Context, mask: &Masker) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let pending = proposals::valid(&ctx.home, time::now_ms()).map_err(internal)?;
+    let entries = WEB_SETTINGS
+        .iter()
+        .map(|(key, _)| ConfigEntry {
+            key: (*key).to_string(),
+            value: settings::current_value(&cfg, key).and_then(|v| setting_value(&v, mask)),
+            writable: matches!(settings::level(key), Some(Level::Direct | Level::Confirm)),
+            pending: pending.iter().any(|p| p.key == *key),
+        })
+        .collect();
+    to_value(ConfigView { entries })
+}
+
+/// 直接改的鍵寫入 `settings.toml`、待確認的鍵存成提案。全部驗證通過才寫 (一個不合格就全部不寫)。
+fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let safe = |e: Error| crate::sanitize::terminal_safe(&e.0);
+    let mut new = cfg.clone();
+    let mut changes = Vec::new();
+    let mut loose = false;
+    let mut propose: Vec<(&str, Option<String>)> = Vec::new();
+    for c in &set.changes {
+        let key = c.key.as_str();
+        let raw = c.value.as_ref().map(raw_value);
+        match settings::level(key) {
+            Some(Level::Direct) => {
+                let next = settings::apply_web(&new, key, raw.as_deref()).map_err(safe)?;
+                let (old_v, new_v) = (settings::current_value(&new, key), settings::current_value(&next, key));
+                if old_v != new_v {
+                    // 放寬不需要網頁確認，但記在稽核 (core 自己重算，不信任網頁)
+                    let l = settings::loosening(&new, &next);
+                    loose |= l;
+                    changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
+                }
+                new = next;
+            }
+            Some(Level::Confirm) => {
+                // 格式與 `uran config set` 相同；workspace 另做完整檢查 (`uran confirm` 套用時再檢查一次)
+                let checked = settings::apply_web(&cfg, key, raw.as_deref()).map_err(safe)?;
+                // 與目前值相同 (含未設定時恢復預設)：不建提案 (避免確認後白白刪掉 bot token)
+                if settings::current_value(&cfg, key) == settings::current_value(&checked, key) {
+                    continue;
+                }
+                if key == "workspace" {
+                    let ws = agent::workspace_path(&checked).map_err(safe)?;
+                    agent::check_workspace(&ws, &ctx.home.root, &home::user_home().map_err(internal)?).map_err(safe)?;
+                }
+                propose.push((key, raw));
+            }
+            Some(Level::ReadOnly) | None => return Err(format!("{key} is read-only in the WebUI")),
+        }
+    }
+    let now = time::now_ms();
+    if !propose.is_empty() {
+        let existing = proposals::valid(&ctx.home, now).map_err(internal)?;
+        let kept = existing
+            .iter()
+            .filter(|p| !propose.iter().any(|(k, _)| *k == p.key))
+            .count();
+        if kept + propose.len() > proposals::MAX {
+            return Err(format!(
+                "too many pending changes (at most {}); confirm or cancel some first",
+                proposals::MAX
+            ));
+        }
+    }
+    if new != cfg {
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "config", "op": "set", "changes": changes, "loosening": loose}),
+        )?;
+        new.save(&ctx.home).map_err(internal)?;
+    }
+    // 提案綁定存檔後的 settings.toml
+    let proposed = propose.len();
+    for (key, raw) in propose {
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": key, "op": "propose", "value": raw}),
+        )?;
+        proposals::propose(&ctx.home, key, raw, actor.as_str(), now)
+            .map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+    }
+    to_value(ConfigSaved {
+        saved: changes.len() as u32,
+        proposed: proposed as u32,
+    })
+}
+
+fn config_cancel(ctx: &Context, actor: &Username, a: &ConfigCancel) -> OpResult {
+    let key = a.key.as_str();
+    if settings::level(key) != Some(Level::Confirm) {
+        return Err(format!("{key} has no pending change"));
+    }
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    if !proposals::load(&ctx.home)
+        .map_err(internal)?
+        .iter()
+        .any(|p| p.key == key)
+    {
+        return Err(format!("{key} has no pending change"));
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": key, "op": "cancel"}),
+    )?;
+    proposals::cancel(&ctx.home, key).map_err(internal)?;
+    Ok(json!({}))
+}
+
+/// 寫入 Secret：只接受 4 個名稱 (proto 的型別)；值不出現在錯誤、稽核與回覆中
+fn secret_set(ctx: &Context, mask: &Masker, actor: &Username, a: &SecretSet) -> OpResult {
+    let name = a.name.as_str();
+    let value = secrets::validate(a.value.expose()).map_err(|_| "invalid secret value".to_string())?;
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "secret", "op": "set", "name": name}),
+    )?;
+    // 先加入遮蔽，再寫檔：之後任何回覆都不會含新值
+    mask.add(&value);
+    secrets::set(&ctx.home, name, &value).map_err(internal)?;
+    Ok(json!({}))
+}
+
+fn network_list(cfg: &Config) -> Vec<NetworkEntry> {
+    assets::effective_allowlist(cfg)
+        .into_iter()
+        .map(|d| NetworkEntry {
+            include_subdomains: d.starts_with('.'),
+            domain: d,
+        })
+        .collect()
+}
+
+fn package_list(cfg: &Config) -> Vec<PackageEntry> {
+    uran_web_proto::Ecosystem::ALL
+        .into_iter()
+        .flat_map(|e| {
+            super::policy::allowlist(cfg, eco(e)).iter().map(move |n| PackageEntry {
+                ecosystem: e,
+                name: n.clone(),
+            })
+        })
+        .collect()
+}
+
+fn secret_views(ctx: &Context) -> Vec<SecretView> {
+    secrets::SPECS
+        .iter()
+        .map(|s| {
+            let meta = secrets::path(&ctx.home, s.name)
+                .ok()
+                .and_then(|p| std::fs::symlink_metadata(p).ok());
+            SecretView {
+                name: s.name.to_string(),
+                set: meta.is_some(),
+                updated: meta
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| time::rfc3339(d.as_millis() as i64)),
+            }
+        })
+        .collect()
+}
+
+/// 版本頁：容器引擎尚未偵測時只回 uran 自己的版本 (同 [`status`]：只用 daemon 已偵測的引擎)
+fn version(ctx: &Context) -> OpResult {
+    let v = match ctx.engine.get() {
+        Some(_) => services::versions(ctx),
+        None => services::Versions {
+            image_created_ms: None,
+            claude_code: None,
+            playwright: None,
+            chromium: None,
+        },
+    };
+    let max_days = load_cfg(ctx)?.agent.image_max_age_days;
+    to_value(VersionView {
+        uran: env!("CARGO_PKG_VERSION").to_string(),
+        agent_image_stale_days: v
+            .image_created_ms
+            .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
+        agent_image_built_ms: v.image_created_ms,
+        claude_code: v.claude_code,
+        playwright: v.playwright,
+        chromium: v.chromium,
+    })
+}
+
+fn status(ctx: &Context, store: &Store) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let mut expected = super::services_for(&ctx.home, &cfg);
+    if !expected.contains(&Service::Titania) {
+        expected.push(Service::Titania);
+    }
+    // 同上：只用 daemon 已偵測的引擎
+    let running = ctx.engine.get().and_then(|_| services::running_services(ctx).ok());
+    let services = expected
+        .iter()
+        .map(|s| ServiceView {
+            name: s.name().to_string(),
+            state: match &running {
+                Some(r) if r.iter().any(|n| n == s.name()) => "running",
+                Some(_) => "stopped",
+                None => "unknown",
+            }
+            .to_string(),
+        })
+        .collect();
+    let today = local_day_start(time::now_ms(), time::offset_secs(&time::display_tz()).unwrap_or(0));
+    store.expire().map_err(internal)?;
+    let [queued, claimed, done_today, failed_today] = store.counts(today).map_err(internal)?;
+    let approvals_pending = store.approvals(false).map_err(internal)?.len() as u64;
+    to_value(StatusView {
+        services,
+        tasks: TaskCounts {
+            queued,
+            claimed,
+            done_today,
+            failed_today,
+        },
+        approvals_pending,
+    })
+}
+
+/// 主機時區 (`offset_s` 秒) 的今天 00:00 (毫秒)。
+fn local_day_start(now_ms: i64, offset_s: i64) -> i64 {
+    let t = now_ms.div_euclid(1000) + offset_s;
+    (t - t.rem_euclid(86_400) - offset_s) * 1000
+}
+
+/// 最近 7 天有活動的 agent：有 claim 的任務為 `working`，有待核准為 `waiting`，否則 `idle`。
+fn agents(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    store.expire().map_err(internal)?;
+    let live = super::agent::live_agent_names(&ctx.path(crate::home::STATE));
+    let mut names = store
+        .recent_agents(time::now_ms() - 7 * time::DAY_MS)
+        .map_err(internal)?;
+    names.extend(live.iter().cloned());
+    names.sort();
+    names.dedup();
+    let open = store.list(false).map_err(internal)?;
+    let pending = store.approvals(false).map_err(internal)?;
+    let views: Vec<AgentView> = fit(names.iter().take(LIST_MAX).map(|name| {
+        let task = open
+            .iter()
+            .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == crate::tasks::Status::Claimed);
+        let state = if pending.iter().any(|a| a.agent == *name) {
+            "waiting"
+        } else if task.is_some() {
+            "working"
+        } else if live.contains(name) {
+            "session"
+        } else {
+            "idle"
+        };
+        AgentView {
+            name: mask.field(name),
+            state: state.to_string(),
+            task_id: task.map(|t| t.id as u64),
+            task_title: task.map(|t| mask.field(&t.title)),
+        }
+    }));
+    to_value(views)
+}
+
+fn task_view(t: &Task, mask: &Masker) -> TaskView {
+    TaskView {
+        id: t.id as u64,
+        title: mask.field(&t.title),
+        body: mask.text(&t.body, MAX_LIST_BODY_CHARS),
+        status: t.status.as_str().to_string(),
+        source: mask.field(t.ext.as_ref().map_or(t.source.as_str(), |e| e.kind.as_str())),
+        agent: t.claimed_by.as_deref().map(|a| mask.field(a)),
+        untrusted: t.untrusted,
+        created: t.created.clone(),
+        updated: t.updated.clone(),
+    }
+}
+
+fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
+    ApprovalView {
+        id: a.id as u64,
+        action: mask.field(&a.action),
+        agent: mask.field(&a.agent),
+        task_id: a.task_id as u64,
+        summary: mask.field(&a.summary),
+        status: mask.field(&a.status),
+        created: a.created.clone(),
+        expires: a.expires.clone(),
+    }
+}
+
+/// 符合關鍵字 (不分大小寫) 的項目中取第 `page` 頁 (每頁 `size` 筆，proto 已限制為 20、50、100)；`total` 為符合的總數。
+fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size: u16) -> AuditPage {
+    let q = q.to_lowercase();
+    let size = usize::from(size);
+    let skip = (usize::from(page) - 1) * size;
+    let mut total = 0u64;
+    let mut out = Vec::new();
+    for e in entries {
+        if !q.is_empty() && !format!("{} {}", e.event, e.summary).to_lowercase().contains(&q) {
+            continue;
+        }
+        if (total as usize) >= skip && out.len() < size {
+            out.push(e);
+        }
+        total += 1;
+    }
+    AuditPage { entries: out, total }
+}
+
+/// 主機稽核 (`state/audit/YYYY-MM-DD.jsonl`) 最近 `days` 天，新到舊。
+fn host_audit(ctx: &Context, mask: &Masker, query: &AuditQuery) -> std::result::Result<AuditPage, String> {
+    let days = query.days;
+    let dir = ctx.home.path(crate::audit::HOST_DIR);
+    let now = time::now_ms();
+    let mut lines: Vec<String> = Vec::new();
+    let mut read = 0u64;
+    let since = now - i64::from(days) * time::DAY_MS;
+    // 日檔以 UTC 日期命名：多讀一天，再以時間篩出最近 days×24 小時
+    for d in 0..=i64::from(days) {
+        let path = dir.join(format!("{}.jsonl", time::date(now - d * time::DAY_MS)));
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_file() => {}
+            _ => continue,
+        }
+        let budget = MAX_AUDIT_QUERY.saturating_sub(read);
+        if budget == 0 {
+            break;
+        }
+        let text = read_tail(&path, MAX_AUDIT_FILE.min(budget)).map_err(|e| internal(Error::io(path.display(), e)))?;
+        read += text.len() as u64;
+        lines.extend(text.lines().rev().map(str::to_string));
+    }
+    let recent = lines
+        .iter()
+        .filter_map(|l| host_entry(l, mask))
+        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since));
+    Ok(paginate(recent, query.q.as_str(), query.page, query.size))
+}
+
+/// 檔案最後 `limit` 位元組 (最新的紀錄)；從中間開始時丟掉第一個不完整的行。非 UTF-8 以 `�` 取代。
+fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    // 多讀前一個位元組：它是換行時，第一行是完整的
+    let start = len.saturating_sub(limit.saturating_add(1));
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    f.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+    if start > 0 {
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                buf.drain(..=i);
+            }
+            None => buf.clear(),
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 一行主機稽核 → `ts`、`event` 與其他欄位的 `key=value`。不是 JSON 物件的行略過。
+fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
+    let Value::Object(m) = serde_json::from_str::<Value>(line).ok()? else {
+        return None;
+    };
+    let s = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let summary = m
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "ts" | "event"))
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}={s}"),
+            other => format!("{k}={other}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(AuditEntry {
+        ts: mask.text(&s("ts"), 40),
+        event: mask.text(&s("event"), 100),
+        summary: mask.field(&summary),
+    })
+}
+
+/// Task List 的狀態轉換 (events)，新到舊。
+fn task_audit(store: &Store, mask: &Masker, query: &AuditQuery) -> std::result::Result<AuditPage, String> {
+    let since = time::now_ms() - i64::from(query.days) * time::DAY_MS;
+    let events = store.events_since(since, MAX_TASK_EVENTS).map_err(internal)?;
+    Ok(paginate(
+        events.into_iter().map(|(ts, task, actor, event)| AuditEntry {
+            ts: time::rfc3339(ts),
+            event: mask.text(&event, 100),
+            summary: mask.field(&format!("task={task} actor={actor}")),
+        }),
+        query.q.as_str(),
+        query.page,
+        query.size,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_lines_keep_spaces_and_strip_only_the_newline() {
+        assert_eq!(
+            parse_password_line(b" correct horse \n").unwrap().expose(),
+            " correct horse "
+        );
+        assert_eq!(
+            parse_password_line(b"correct horse\r\n").unwrap().expose(),
+            "correct horse"
+        );
+        assert!(parse_password_line(b"short\n").is_err());
+        assert!(parse_password_line(b"correct\thorse battery\n").is_err());
+        assert!(parse_password_line(b"\xff\xfecorrect horse\n").is_err());
+    }
+
+    #[test]
+    fn hashes_are_argon2id_with_the_minimum_parameters() {
+        let pw = Password::parse("correct horse battery").unwrap();
+        let h = hash_password(&pw).unwrap();
+        assert!(h.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{h}");
+        check_hash(&h).unwrap();
+        // 每次 salt 不同
+        assert_ne!(h, hash_password(&pw).unwrap());
+        use argon2::password_hash::PasswordVerifier;
+        assert!(
+            argon2::Argon2::default()
+                .verify_password(b"correct horse battery", h.as_str())
+                .is_ok()
+        );
+        assert!(
+            argon2::Argon2::default()
+                .verify_password(b"correct horse batterY", h.as_str())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn weak_or_foreign_hashes_are_refused() {
+        let salt_hash = "$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        for bad in [
+            String::new(),
+            "plain-password".into(),
+            format!("$argon2i$v=19$m=19456,t=2,p=1{salt_hash}"),
+            format!("$argon2d$v=19$m=19456,t=2,p=1{salt_hash}"),
+            format!("$argon2id$v=16$m=19456,t=2,p=1{salt_hash}"),
+            format!("$argon2id$v=19$m=8,t=2,p=1{salt_hash}"),
+            format!("$argon2id$v=19$m=19456,t=1,p=1{salt_hash}"),
+            format!("$argon2id$v=19$m=19456,t=2,p=0{salt_hash}"),
+            format!("$argon2id$v=19$m=19456,t=2,p=1,x=1{salt_hash}"),
+            "$argon2id$v=19$m=19456,t=2,p=1".into(),
+            "$2b$12$abcdefghijklmnopqrstuv".into(),
+        ] {
+            assert!(check_hash(&bad).is_err(), "{bad}");
+        }
+        assert!(check_hash(&format!("$argon2id$v=19$m=65536,t=3,p=4{salt_hash}")).is_ok());
+    }
+
+    #[test]
+    fn plaintext_tcp_engines_are_refused() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert!(insecure_engine_host(&env(&[])).is_none());
+        assert!(insecure_engine_host(&env(&[("DOCKER_HOST", "unix:///var/run/docker.sock")])).is_none());
+        assert!(insecure_engine_host(&env(&[("DOCKER_HOST", "ssh://me@host")])).is_none());
+        assert!(
+            insecure_engine_host(&env(&[
+                ("DOCKER_HOST", "tcp://10.0.0.2:2376"),
+                ("DOCKER_TLS_VERIFY", "1")
+            ]))
+            .is_none()
+        );
+        for bad in [
+            &[("DOCKER_HOST", "tcp://10.0.0.2:2375")][..],
+            &[("DOCKER_HOST", "TCP://10.0.0.2:2375")],
+            &[("DOCKER_HOST", "  tcp://h:2375")],
+            &[("DOCKER_HOST", "tcp://h:2376"), ("DOCKER_TLS_VERIFY", "0")],
+            &[("DOCKER_HOST", "tcp://h:2376"), ("DOCKER_TLS_VERIFY", "")],
+            &[("CONTAINER_HOST", "tcp://h:8080")],
+            &[("CONTAINER_HOST", "Tcp://h:8080"), ("DOCKER_TLS_VERIFY", "1")],
+        ] {
+            let pairs: &'static [(&str, &str)] = bad;
+            assert!(insecure_engine_host(&env(pairs)).is_some(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pipe_runs_a_fixed_program() {
+        assert_eq!(pipe_args(), ["exec", "-i", "uran-titania", "/titania", "pipe"]);
+    }
+
+    #[test]
+    fn init_line_is_strict_json_and_debug_hides_secrets() {
+        let web = Web {
+            user: Username::parse("uran").unwrap(),
+            password_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into(),
+            port: 1781,
+        };
+        let line = init_line(&web, "CERT".into(), "KEY".into());
+        let parsed: InitLine = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed.init.port, 1781);
+        assert_eq!(parsed.init.key_pem, "KEY");
+        let dbg = format!("{:?}", parsed.init);
+        assert!(!dbg.contains("KEY") && !dbg.contains("argon2"), "{dbg}");
+    }
+
+    #[test]
+    fn masker_hides_secrets_hidden_characters_and_caps_length() {
+        let m = Masker::new(&[
+            "short".into(),
+            "glpat-abcdefghijklmnop".into(),
+            "glpat-abcdefghijklmnopqrst".into(),
+        ]);
+        assert_eq!(
+            m.text("token glpat-abcdefghijklmnopqrst and glpat-abcdefghijklmnop", 100),
+            "token [secret] and [secret]"
+        );
+        // 太短的值不當秘密
+        assert_eq!(m.text("a short note", 100), "a short note");
+        assert_eq!(m.text("a\u{202E}b\u{200B}c\u{1b}", 100), "a\u{FFFD}b\u{FFFD}c\u{FFFD}");
+        assert_eq!(m.text("中文字串", 2), "中文…");
+        assert_eq!(m.text("abc", 3), "abc");
+    }
+
+    fn entry(n: usize) -> AuditEntry {
+        AuditEntry {
+            ts: format!("t{n}"),
+            event: if n.is_multiple_of(2) {
+                "Even".into()
+            } else {
+                "odd".into()
+            },
+            summary: format!("n={n}"),
+        }
+    }
+
+    #[test]
+    fn pages_have_the_requested_size_with_exact_totals() {
+        let p = paginate((0..120).map(entry), "", 1, 50);
+        assert_eq!((p.entries.len(), p.total), (50, 120));
+        assert_eq!(p.entries[0].ts, "t0");
+        let p = paginate((0..120).map(entry), "", 3, 50);
+        assert_eq!((p.entries.len(), p.total), (20, 120));
+        assert_eq!(p.entries[0].ts, "t100");
+        let p = paginate((0..120).map(entry), "", 4, 50);
+        assert_eq!((p.entries.len(), p.total), (0, 120));
+        // 每頁 20 筆：第 6 頁是 t100..=t119，第 7 頁沒有
+        let p = paginate((0..120).map(entry), "", 6, 20);
+        assert_eq!((p.entries.len(), p.total), (20, 120));
+        assert_eq!((p.entries[0].ts.as_str(), p.entries[19].ts.as_str()), ("t100", "t119"));
+        assert_eq!(paginate((0..120).map(entry), "", 7, 20).entries.len(), 0);
+        // 每頁 100 筆：第 1 頁 100 筆、第 2 頁 20 筆 (t100 開始)
+        let p = paginate((0..120).map(entry), "", 1, 100);
+        assert_eq!((p.entries.len(), p.entries[99].ts.as_str()), (100, "t99"));
+        let p = paginate((0..120).map(entry), "", 2, 100);
+        assert_eq!((p.entries.len(), p.entries[0].ts.as_str()), (20, "t100"));
+        // 關鍵字不分大小寫，比對 event 與 summary
+        let p = paginate((0..120).map(entry), "EVEN", 2, 50);
+        assert_eq!((p.entries.len(), p.total), (10, 60));
+        assert_eq!(p.entries[0].ts, "t100");
+        let p = paginate((0..120).map(entry), "EVEN", 3, 20);
+        assert_eq!((p.entries.len(), p.total), (20, 60));
+        assert_eq!(p.entries[0].ts, "t80");
+        let p = paginate((0..120).map(entry), "n=11", 1, 50);
+        assert_eq!(p.total, 11); // n=11, n=110..=119
+    }
+
+    #[test]
+    fn host_audit_lines_become_entries() {
+        let m = Masker::new(&["supersecretvalue".into()]);
+        let e = host_entry(
+            r#"{"ts":"2026-12-02T01:02:03Z","source":"uran","event":"settings_changed","key":"network","value":"supersecretvalue.com","n":3}"#,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(e.ts, "2026-12-02T01:02:03Z");
+        assert_eq!(e.event, "settings_changed");
+        // 欄位依名稱排序
+        assert_eq!(e.summary, "key=network n=3 source=uran value=[secret].com");
+        assert!(host_entry("not json", &m).is_none());
+        assert!(host_entry("[1,2]", &m).is_none());
+    }
+
+    #[test]
+    fn replies_are_bounded_and_keep_the_request_id() {
+        let ok = reply_line(7, Ok(json!({"a": 1})));
+        assert_eq!(ok, r#"{"id":7,"ok":true,"result":{"a":1}}"#);
+        let err = reply_line(8, Err("no".into()));
+        assert_eq!(err, r#"{"id":8,"ok":false,"error":"no"}"#);
+        let big = reply_line(9, Ok(json!("x".repeat(wire::MAX_LINE))));
+        assert_eq!(big, r#"{"id":9,"ok":false,"error":"the result is too large"}"#);
+    }
+
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn channel_sends_init_first_then_one_reply_per_line() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let input = b"{\"id\":1}\n{\"id\":2}\n".to_vec();
+        serve_lines(&input[..], Shared(out.clone()), "INIT", &|l| {
+            format!("R{}", String::from_utf8_lossy(l))
+        })
+        .unwrap();
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.remove(0), "INIT");
+        lines.sort();
+        assert_eq!(lines, [r#"R{"id":1}"#, r#"R{"id":2}"#]);
+    }
+
+    #[test]
+    fn oversized_lines_end_the_channel() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let mut input = vec![b'x'; wire::MAX_LINE + 1];
+        input.push(b'\n');
+        assert!(serve_lines(&input[..], Shared(out), "INIT", &|_| String::new()).is_err());
+    }
+
+    // ---- op 分派 (titania 被攻破時送來的請求)
+
+    fn ctx() -> (tempfile::TempDir, Context) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        (tmp, Context::for_test(home, Config::default()))
+    }
+
+    fn call(ctx: &Context, line: &str) -> Value {
+        let m = Masker::new(&["topsecretvalue".into()]);
+        serde_json::from_str(&handle(ctx, &m, &Limiter::default(), line.as_bytes())).unwrap()
+    }
+
+    fn audit_lines(ctx: &Context) -> String {
+        let dir = ctx.home.path(crate::audit::HOST_DIR);
+        let mut s = String::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            s.push_str(&std::fs::read_to_string(e.path()).unwrap());
+        }
+        s
+    }
+
+    #[test]
+    fn only_whitelisted_ops_with_exact_arguments_run() {
+        let (_t, c) = ctx();
+        for bad in [
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"web-password","value":"x"}}"#,
+            r#"{"id":1,"op":"start","actor":"uran","args":{}}"#,
+            // 套用提案的 op 不存在 (只有 `uran confirm`)
+            r#"{"id":1,"op":"config.confirm","actor":"uran","args":{"key":"workspace"}}"#,
+            r#"{"id":1,"op":"config.apply","actor":"uran","args":{"key":"gitlab.url"}}"#,
+            r#"{"id":1,"op":"confirm","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"proposals.apply","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"a","body":"","source":"gitlab"}}"#,
+            r#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"a\u202eb","body":""}}"#,
+            r#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"a","title":"b","body":""}}"#,
+            r#"{"id":1,"op":"tasks.add","actor":"Uran","args":{"title":"a","body":""}}"#,
+            r#"{"id":1,"op":"tasks.cancel","actor":"uran","args":{"id":"1"}}"#,
+            r#"{"id":1,"op":"tasks.cancel","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":1,"op":"tasks.cancel","actor":"uran","args":{"id":9007199254740992}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":1,"approve":"true"}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":[1,true]}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"claude","days":1,"q":"","page":1,"size":50}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":91,"q":"","page":1,"size":50}}"#,
+            // 每頁筆數：20、50、100 以外、型別混淆、重複的 key、缺少
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":0}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":19}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":101}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":"50"}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":50.0}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":20,"size":100}}"#,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1}}"#,
+            r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"host.docker.internal","include_subdomains":false}}"#,
+            r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"PyPI.org","include_subdomains":false}}"#,
+            r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":".pypi.org","include_subdomains":true}}"#,
+            r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"10.0.0.1","include_subdomains":false}}"#,
+            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"maven","name":"x"}}"#,
+            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"React"}}"#,
+        ] {
+            let r = call(&c, bad);
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+            assert_eq!(r["id"], 1, "{bad}");
+        }
+        // 登入失敗的稽核：次數有上限，帳號須符合帳號規則
+        for bad in [
+            r#"{"id":1,"op":"login.failed","actor":"uran","args":{"user":"x y","failures":1}}"#,
+            r#"{"id":1,"op":"login.failed","actor":"uran","args":{"user":"mallory","failures":0}}"#,
+            r#"{"id":1,"op":"login.failed","actor":"uran","args":{"user":"mallory","failures":10001}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        // 拒絕的請求不留下任何變更或稽核
+        assert!(Store::open(&c.home).unwrap().list(true).unwrap().is_empty());
+        assert!(!audit_lines(&c).contains("\"via\":\"web\""));
+    }
+
+    #[test]
+    fn task_ops_are_audited_with_the_actor_first() {
+        let (_t, c) = ctx();
+        let r = call(
+            &c,
+            r#"{"id":5,"op":"tasks.add","actor":"uran","args":{"title":"修正登入","body":"line1\nline2"}}"#,
+        );
+        assert_eq!(r, json!({"id":5,"ok":true,"result":{"id":1}}));
+        let r = call(&c, r#"{"id":6,"op":"tasks.list","actor":"uran","args":{"all":false}}"#);
+        assert_eq!(r["result"][0]["title"], "修正登入");
+        assert_eq!(r["result"][0]["source"], "user");
+        assert_eq!(r["result"][0]["status"], "queued");
+        let r = call(&c, r#"{"id":7,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(&c, r#"{"id":8,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], false);
+        let r = call(
+            &c,
+            r#"{"id":10,"op":"login.failed","actor":"uran","args":{"user":"mallory","failures":5}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let log = audit_lines(&c);
+        assert!(log.contains(r#""event":"web_login_failed""#) && log.contains(r#""user":"mallory""#));
+        assert!(
+            log.contains(r#""op":"tasks.add""#) && log.contains(r#""via":"web""#) && log.contains(r#""actor":"uran""#)
+        );
+        assert!(log.contains(r#""op":"tasks.cancel""#));
+        let r = call(&c, r#"{"id":9,"op":"status","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["tasks"]["queued"], 0);
+        assert_eq!(r["result"]["approvals_pending"], 0);
+    }
+
+    #[test]
+    fn approvals_can_be_decided_once_and_only_while_pending() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let id = s
+            .request_approval(task, "main", "push", "hash", "push 1 commit", "")
+            .unwrap();
+        let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][0]["name"], "main");
+        assert_eq!(r["result"][0]["state"], "waiting");
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
+        );
+        assert_eq!(r["result"][0]["summary"], "push 1 commit");
+        let line = format!(r#"{{"id":2,"op":"approvals.decide","actor":"uran","args":{{"id":{id},"approve":true}}}}"#);
+        assert_eq!(call(&c, &line)["ok"], true);
+        // 第二次 (已不是 pending) 被拒，且不再寫稽核
+        let before = audit_lines(&c).matches("approvals.decide").count();
+        assert_eq!(call(&c, &line)["ok"], false);
+        assert_eq!(audit_lines(&c).matches("approvals.decide").count(), before);
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "approved");
+        // 不存在的 id
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"approvals.decide","actor":"uran","args":{"id":99,"approve":false}}"#,
+        );
+        assert_eq!(r["ok"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_are_refused_when_the_audit_log_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, c) = ctx();
+        let dir = c.home.path(crate::audit::HOST_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 今天的稽核檔換成目錄：append 一定失敗 (root 也一樣)
+        std::fs::create_dir(dir.join(format!("{}.jsonl", time::date(time::now_ms())))).unwrap();
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("audit"));
+        assert!(
+            Store::open_at(&Store::path(&c.home), None)
+                .unwrap()
+                .list(true)
+                .unwrap()
+                .is_empty()
+        );
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":false}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(
+            !network_list(&Config::load_readonly(&c.home).unwrap())
+                .iter()
+                .any(|e| e.domain == "pypi.org")
+        );
+    }
+
+    #[test]
+    fn settings_changes_reload_save_and_audit() {
+        let (_t, c) = ctx();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":true}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let cfg = Config::load_readonly(&c.home).unwrap();
+        assert!(network_list(&cfg).contains(&NetworkEntry {
+            domain: ".pypi.org".into(),
+            include_subdomains: true
+        }));
+        let again = call(
+            &c,
+            r#"{"id":2,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":true}}"#,
+        );
+        assert_eq!(again["ok"], false);
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"network.remove","actor":"uran","args":{"domain":".pypi.org"}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"network.remove","actor":"uran","args":{"domain":".pypi.org"}}"#,
+        );
+        assert_eq!(r["ok"], false);
+        let r = call(
+            &c,
+            r#"{"id":5,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"@types/*"}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(&c, r#"{"id":6,"op":"packages.list","actor":"uran","args":{}}"#);
+        assert!(
+            r["result"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"ecosystem":"npm","name":"@types/*"}))
+        );
+        let r = call(
+            &c,
+            r#"{"id":7,"op":"packages.remove","actor":"uran","args":{"ecosystem":"pypi","name":"@types/*"}}"#,
+        );
+        assert_eq!(r["ok"], false);
+        let log = audit_lines(&c);
+        assert_eq!(log.matches(r#""event":"settings_changed""#).count(), 3, "{log}");
+        assert!(log.contains(r#""value":".pypi.org""#));
+    }
+
+    #[test]
+    fn secrets_status_never_includes_values() {
+        let (_t, c) = ctx();
+        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        let r = call(&c, r#"{"id":1,"op":"secrets.status","actor":"uran","args":{}}"#);
+        let text = r.to_string();
+        assert!(!text.contains("topsecretvalue"));
+        let gh = r["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "github")
+            .unwrap();
+        assert_eq!(gh["set"], true);
+        assert!(gh["updated"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn audit_query_masks_secrets_and_pages() {
+        let (_t, c) = ctx();
+        let a = Audit::open_host(&c.home.root).unwrap();
+        for i in 0..60 {
+            a.record("settings_changed", json!({"n": i, "value": "topsecretvalue"}));
+        }
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":2,"size":50}}"#,
+        );
+        assert_eq!(r["result"]["total"], 60, "{r}");
+        assert_eq!(r["result"]["entries"].as_array().unwrap().len(), 10);
+        // 新到舊：第 2 頁的第一筆是 n=9
+        assert!(r["result"]["entries"][0]["summary"].as_str().unwrap().contains("n=9"));
+        assert!(!r.to_string().contains("topsecretvalue"));
+        // 每頁 20 筆：第 3 頁是 n=19..=n=0
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":3,"size":20}}"#,
+        );
+        assert_eq!(r["result"]["total"], 60, "{r}");
+        let e = r["result"]["entries"].as_array().unwrap();
+        assert_eq!(e.len(), 20);
+        assert!(e[0]["summary"].as_str().unwrap().contains("n=19"));
+        assert!(e[19]["summary"].as_str().unwrap().contains("n=0"));
+        // 每頁 100 筆：全部 60 筆在第 1 頁
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":100}}"#,
+        );
+        assert_eq!(r["result"]["entries"].as_array().unwrap().len(), 60, "{r}");
+        let s = Store::open(&c.home).unwrap();
+        s.add("t", "", "user").unwrap();
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"audit.query","actor":"uran","args":{"source":"tasks","days":1,"q":"ADD","page":1,"size":20}}"#,
+        );
+        assert_eq!(r["result"]["total"], 1, "{r}");
+        assert_eq!(r["result"]["entries"][0]["summary"], "task=1 actor=user");
+    }
+
+    #[test]
+    fn requests_from_another_actor_are_refused() {
+        let (_t, c) = ctx();
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"tasks.add","actor":"mallory","args":{"title":"x","body":""}}"#,
+        );
+        assert_eq!(r, json!({"id":3,"ok":false,"error":"unknown actor"}));
+        assert!(Store::open(&c.home).unwrap().list(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn login_failures_are_audited_without_an_actor() {
+        let (_t, c) = ctx();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"login.failed","actor":"uran","args":{"user":"mallory","failures":5}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let log = audit_lines(&c);
+        assert!(log.contains(r#""event":"web_login_failed""#) && log.contains(r#""user":"mallory""#));
+        assert!(!log.contains(r#""actor""#), "{log}");
+    }
+
+    #[test]
+    fn finished_tasks_and_expired_approvals_are_refused_before_the_audit() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let id = s.request_approval(task, "main", "push", "h", "push", "").unwrap();
+        // 已過期 (尚未被標記)
+        s.conn_for_tests()
+            .execute("UPDATE approvals SET expires_ms = 1 WHERE id = ?1", [id])
+            .unwrap();
+        let line = format!(r#"{{"id":1,"op":"approvals.decide","actor":"uran","args":{{"id":{id},"approve":true}}}}"#);
+        assert_eq!(call(&c, &line)["ok"], false);
+        let r = call(&c, r#"{"id":2,"op":"status","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["approvals_pending"], 0, "{r}");
+        let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][0]["state"], "working", "{r}");
+        s.complete(task, "main", crate::tasks::Status::Done, "ok").unwrap();
+        let line = format!(r#"{{"id":4,"op":"tasks.cancel","actor":"uran","args":{{"id":{task}}}}}"#);
+        let r = call(&c, &line);
+        assert_eq!(r["error"], format!("task {task} is already done"));
+        let r = call(&c, r#"{"id":5,"op":"tasks.cancel","actor":"uran","args":{"id":99}}"#);
+        assert_eq!(r["error"], "task 99 does not exist");
+        let log = audit_lines(&c);
+        assert!(
+            !log.contains("approvals.decide") && !log.contains("tasks.cancel"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn version_without_engine_reports_only_uran() {
+        let (_t, c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"version","actor":"uran","args":{}}"#);
+        let v = &r["result"];
+        assert_eq!(v["uran"], env!("CARGO_PKG_VERSION"));
+        for k in [
+            "claude_code",
+            "playwright",
+            "chromium",
+            "agent_image_built_ms",
+            "agent_image_stale_days",
+        ] {
+            assert!(v[k].is_null(), "{k}");
+        }
+    }
+
+    #[test]
+    fn status_lists_titania_once() {
+        let (_t, c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"status","actor":"uran","args":{}}"#);
+        let n = r["result"]["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["name"] == "titania")
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn local_day_starts_at_local_midnight() {
+        // 2026-12-02T23:30:00Z = 台北 2026-12-03 07:30 → 當地今天 00:00 = 2026-12-02T16:00:00Z
+        let now = crate::time::parse_rfc3339("2026-12-02T23:30:00Z").unwrap();
+        let start = local_day_start(now, 8 * 3600);
+        assert_eq!(crate::time::rfc3339(start), "2026-12-02T16:00:00.000Z");
+        // UTC
+        assert_eq!(
+            crate::time::rfc3339(local_day_start(now, 0)),
+            "2026-12-02T00:00:00.000Z"
+        );
+        // 負的時區 (-05:00)：2026-12-02 18:30 當地 → 2026-12-02T05:00:00Z
+        assert_eq!(
+            crate::time::rfc3339(local_day_start(now, -5 * 3600)),
+            "2026-12-02T05:00:00.000Z"
+        );
+        // 剛好午夜
+        let mid = crate::time::parse_rfc3339("2026-12-02T16:00:00.000Z").unwrap();
+        assert_eq!(local_day_start(mid, 8 * 3600), mid);
+    }
+
+    #[test]
+    fn audit_tails_keep_the_newest_whole_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.jsonl");
+        // 多位元組字元橫跨切點
+        std::fs::write(&p, "第一行\n第二行\n最新\n").unwrap();
+        assert_eq!(read_tail(&p, 1000).unwrap(), "第一行\n第二行\n最新\n");
+        // 檔案 27 bytes：「第一行\n」「第二行\n」各 10、「最新\n」7
+        assert_eq!(read_tail(&p, 7).unwrap(), "最新\n");
+        assert_eq!(read_tail(&p, 6).unwrap(), "");
+        assert_eq!(read_tail(&p, 9).unwrap(), "最新\n");
+        assert_eq!(read_tail(&p, 17).unwrap(), "第二行\n最新\n");
+        assert_eq!(read_tail(&p, 25).unwrap(), "第二行\n最新\n");
+    }
+
+    #[test]
+    fn ops_are_rate_limited_per_class_and_minute() {
+        let l = Limiter::default();
+        let t0 = 120_000; // 第 2 分鐘的開頭
+        for _ in 0..30 {
+            assert!(l.allow(OpClass::Report, t0));
+        }
+        assert!(!l.allow(OpClass::Report, t0 + 59_999));
+        // 其他類別各自計數
+        assert!(l.allow(OpClass::Write, t0));
+        // 下一分鐘重新計數
+        assert!(l.allow(OpClass::Report, t0 + 60_000));
+        let l = Limiter::default();
+        for _ in 0..60 {
+            assert!(l.allow(OpClass::Write, t0));
+        }
+        assert!(!l.allow(OpClass::Write, t0));
+        assert_eq!(OpClass::Read.per_minute(), 1200);
+    }
+
+    #[test]
+    fn op_classes_cover_every_write() {
+        let parse = |l: &str| Request::parse(l.as_bytes()).unwrap().op;
+        assert_eq!(
+            OpClass::of(&parse(
+                r#"{"id":1,"op":"login.failed","actor":"uran","args":{"user":"x-y","failures":1}}"#
+            )),
+            OpClass::Login
+        );
+        assert_eq!(
+            OpClass::of(&parse(
+                r#"{"id":1,"op":"csp.report","actor":"uran","args":{"directive":"script-src"}}"#
+            )),
+            OpClass::Report
+        );
+        assert_eq!(
+            OpClass::of(&parse(
+                r#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"a","body":""}}"#
+            )),
+            OpClass::Write
+        );
+        assert_eq!(
+            OpClass::of(&parse(
+                r#"{"id":1,"op":"network.remove","actor":"uran","args":{"domain":"a.com"}}"#
+            )),
+            OpClass::Write
+        );
+        assert_eq!(
+            OpClass::of(&parse(r#"{"id":1,"op":"status","actor":"uran","args":{}}"#)),
+            OpClass::Read
+        );
+    }
+
+    #[test]
+    fn limited_requests_never_reach_the_store() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        let line = br#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#;
+        for _ in 0..60 {
+            assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
+        }
+        assert!(handle(&c, &m, &l, line).contains("too many requests"));
+        assert_eq!(Store::open(&c.home).unwrap().list(true).unwrap().len(), 60);
+    }
+
+    #[test]
+    fn long_lists_are_cut_by_size_not_failed() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        // agent 寫的 2000 字 CJK 摘要 × 200 筆：遠超過一行 1 MiB
+        for i in 0..200 {
+            s.request_approval(task, "main", "push", &format!("h{i}"), &"摘".repeat(2000), "")
+                .unwrap();
+        }
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
+        );
+        assert_eq!(r["ok"], true, "{}", r["error"]);
+        let n = r["result"].as_array().unwrap().len();
+        assert!((100..200).contains(&n), "{n}");
+        assert!(r.to_string().len() < wire::MAX_LINE);
+        // 新到舊：最新的一筆在最前面
+        assert_eq!(r["result"][0]["id"], 200);
+    }
+
+    #[test]
+    fn host_audit_covers_the_last_days_times_24_hours() {
+        let (_t, c) = ctx();
+        let dir = c.home.path(crate::audit::HOST_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = time::now_ms();
+        let line = |ms: i64, n: u32| format!(r#"{{"ts":"{}","event":"e","n":{n}}}"#, time::rfc3339(ms));
+        // 昨天的 UTC 日檔：一筆 1 小時前 (若現在剛過 UTC 午夜)、一筆 25 小時前
+        let mut by_file: std::collections::BTreeMap<String, String> = Default::default();
+        for (ms, n) in [(now - 3_600_000, 1), (now - 25 * 3_600_000, 2), (now - 60_000, 3)] {
+            by_file
+                .entry(time::date(ms))
+                .or_default()
+                .push_str(&(line(ms, n) + "\n"));
+        }
+        for (date, text) in by_file {
+            std::fs::write(dir.join(format!("{date}.jsonl")), text).unwrap();
+        }
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"","page":1,"size":50}}"#,
+        );
+        let sums: Vec<&str> = r["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["summary"].as_str().unwrap())
+            .collect();
+        assert_eq!(sums, ["n=3", "n=1"], "{r}");
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"audit.query","actor":"uran","args":{"source":"host","days":2,"q":"","page":1,"size":50}}"#,
+        );
+        assert_eq!(r["result"]["total"], 3, "{r}");
+    }
+
+    #[test]
+    fn floods_of_other_users_do_not_hide_failures_for_the_real_account() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        for i in 0..40 {
+            let line = format!(
+                r#"{{"id":{i},"op":"login.failed","actor":"uran","args":{{"user":"bot{i:03}","failures":1}}}}"#
+            );
+            handle(&c, &m, &l, line.as_bytes());
+        }
+        // 其他帳號的名額已用光
+        let r = handle(
+            &c,
+            &m,
+            &l,
+            br#"{"id":99,"op":"login.failed","actor":"uran","args":{"user":"bot999","failures":1}}"#,
+        );
+        assert!(r.contains("too many requests"), "{r}");
+        // 設定的帳號 (uran) 仍會寫稽核
+        let r = handle(
+            &c,
+            &m,
+            &l,
+            br#"{"id":100,"op":"login.failed","actor":"uran","args":{"user":"uran","failures":7}}"#,
+        );
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        assert!(audit_lines(&c).contains(r#""failures":7"#));
+        // 被攻破的 titania 以設定帳號灌爆：每分鐘 20 筆，之後每分鐘只寫一筆「已抑制」
+        for i in 0..1000 {
+            let line =
+                format!(r#"{{"id":{i},"op":"login.failed","actor":"uran","args":{{"user":"uran","failures":9}}}}"#);
+            handle(&c, &m, &l, line.as_bytes());
+        }
+        let log = audit_lines(&c);
+        // 跨分鐘時最多兩個視窗
+        assert!(log.matches(r#""failures":9"#).count() <= 39, "at most 20 per minute");
+        let suppressed = log.matches("web_login_failed_suppressed").count();
+        assert!((1..=2).contains(&suppressed), "{suppressed}");
+        // CSP 回報另外計數
+        let r = handle(
+            &c,
+            &m,
+            &l,
+            br#"{"id":101,"op":"csp.report","actor":"uran","args":{"directive":"script-src"}}"#,
+        );
+        assert!(r.contains(r#""ok":true"#), "{r}");
+    }
+
+    #[test]
+    fn open_agent_sessions_are_listed_without_tasks() {
+        let (_t, c) = ctx();
+        let dir = c.path(crate::home::STATE).join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 這個測試程序的 pid：存在
+        std::fs::write(dir.join(std::process::id().to_string()), "agent test").unwrap();
+        // 程序不存在的紀錄、auto 與編輯容器的紀錄、不合規則的名稱：都不列
+        std::fs::write(dir.join("4000000000"), "agent ghost").unwrap();
+        let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            r["result"],
+            json!([{"name":"test","state":"session","task_id":null,"task_title":null}]),
+            "{r}"
+        );
+        for content in ["auto", "", "agent ../x", "agent Test"] {
+            std::fs::write(dir.join(std::process::id().to_string()), content).unwrap();
+            let r = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
+            assert_eq!(r["result"], json!([]), "{content:?}: {r}");
+        }
+        // 有處理中的任務時為 working
+        std::fs::write(dir.join(std::process::id().to_string()), "agent test").unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let t = s.add("t", "", "user").unwrap();
+        s.claim(t, "test").unwrap();
+        let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][0]["state"], "working", "{r}");
+        assert_eq!(r["result"].as_array().unwrap().len(), 1);
+    }
+
+    // ---- 設定頁
+
+    fn cfg_set(c: &Context, changes: Value) -> Value {
+        let line = json!({"id": 1, "op": "config.set", "actor": "uran", "args": {"changes": changes}}).to_string();
+        call(c, &line)
+    }
+
+    fn config_entry(r: &Value, key: &str) -> Value {
+        r["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["key"] == key)
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn config_get_has_fixed_fields_and_no_secrets() {
+        let (_t, c) = ctx();
+        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        let r = call(&c, r#"{"id":1,"op":"config.get","actor":"uran","args":{}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!r.to_string().contains("topsecretvalue"));
+        let entries = r["result"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), uran_web_proto::settings::SETTINGS.len());
+        for e in entries {
+            assert_eq!(e.as_object().unwrap().len(), 4, "{e}");
+        }
+        assert_eq!(
+            config_entry(&r, "agent.memory"),
+            json!({"key":"agent.memory","value":"8g","writable":true,"pending":false})
+        );
+        assert_eq!(config_entry(&r, "engine")["value"], "auto");
+        assert_eq!(config_entry(&r, "db.enabled")["value"], false);
+        assert_eq!(config_entry(&r, "gitlab.mr.trusted_users")["value"], Value::Null);
+        assert_eq!(
+            config_entry(&r, "gitlab.repo_claude.keep")["value"],
+            json!(["claude_md"])
+        );
+        for ro in ["web.enabled", "web.port", "web.user", "agent.apt_packages"] {
+            assert_eq!(config_entry(&r, ro)["writable"], false, "{ro}");
+        }
+        assert_eq!(config_entry(&r, "workspace")["writable"], true);
+        assert!(
+            config_entry(&r, "workspace")["value"]
+                .as_str()
+                .unwrap()
+                .ends_with("uran-workspace")
+        );
+    }
+
+    #[test]
+    fn direct_keys_are_saved_with_loosening_in_the_audit() {
+        let (_t, c) = ctx();
+        let r = cfg_set(
+            &c,
+            json!([
+                {"key": "agent.memory", "value": "16g"},
+                {"key": "agent.npm_min_age_days", "value": 0},
+                {"key": "gitlab.approval.push_ci", "value": "auto"},
+                {"key": "db.enabled", "value": true},
+                {"key": "engine", "value": "docker"},
+                {"key": "gitlab.trusted_users", "value": ["alice", "bob"]}
+            ]),
+        );
+        assert_eq!(r["result"], json!({"saved": 6, "proposed": 0}), "{r}");
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(cfg.agent.memory, "16g");
+        assert_eq!(cfg.agent.npm_min_age_days, 0);
+        assert_eq!(cfg.gitlab.approval.push_ci, "auto");
+        assert!(cfg.db.enabled);
+        assert_eq!(cfg.gitlab.trusted_users, ["alice", "bob"]);
+        let log = audit_lines(&c);
+        assert!(log.contains(r#""loosening":true"#), "{log}");
+        assert!(
+            log.contains(r#""key":"agent.memory","loosening":false,"new":"16g","old":"8g""#),
+            "{log}"
+        );
+        assert!(
+            log.contains(r#""key":"agent.npm_min_age_days","loosening":true"#),
+            "{log}"
+        );
+        // unset (恢復預設)
+        let r = cfg_set(&c, json!([{"key": "agent.memory", "value": null}]));
+        assert_eq!(r["result"]["saved"], 1, "{r}");
+        assert_eq!(Config::load(&c.home).unwrap().agent.memory, "8g");
+        // 沒有變化：不寫檔、不寫稽核
+        let before = audit_lines(&c).matches("settings_changed").count();
+        let r = cfg_set(&c, json!([{"key": "agent.memory", "value": "8g"}]));
+        assert_eq!(r["result"]["saved"], 0, "{r}");
+        assert_eq!(audit_lines(&c).matches("settings_changed").count(), before);
+    }
+
+    #[test]
+    fn read_only_unknown_and_invalid_keys_are_refused_without_partial_writes() {
+        let (_t, c) = ctx();
+        for bad in [
+            json!([{"key": "web.port", "value": 2000}]),
+            json!([{"key": "web.enabled", "value": false}]),
+            json!([{"key": "web.user", "value": "admin"}]),
+            json!([{"key": "web.user", "value": null}]),
+            json!([{"key": "agent.apt_packages", "value": ["curl"]}]),
+            json!([{"key": "agent.apt_packages", "value": null}]),
+            json!([{"key": "gitlab.URL", "value": "https://a.example"}]),
+            json!([{"key": "gitlab.url ", "value": "https://a.example"}]),
+            json!([{"key": "gitlab..url", "value": "https://a.example"}]),
+            json!([{"key": "gitlab.since", "value": "x"}]),
+            json!([{"key": "network", "value": ["a.com"]}]),
+            json!([{"key": "agent.memory", "value": 16}]),
+            json!([{"key": "agent.memory", "value": "16x"}]),
+            json!([{"key": "engine", "value": "Docker"}]),
+            json!([{"key": "auto.max_agents", "value": 5}]),
+            json!([{"key": "gitlab.url", "value": "http://a.example"}]),
+            // 一個不合格：前面合格的也不寫
+            json!([{"key": "agent.memory", "value": "4g"}, {"key": "web.port", "value": 2000}]),
+            json!([{"key": "agent.memory", "value": "4g"}, {"key": "agent.cpus", "value": "0"}]),
+        ] {
+            let r = cfg_set(&c, bad.clone());
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(cfg, Config::default());
+        assert!(!audit_lines_or_empty(&c).contains("settings_changed"));
+        assert!(proposals::load(&c.home).unwrap().is_empty());
+    }
+
+    fn audit_lines_or_empty(c: &Context) -> String {
+        if c.home.path(crate::audit::HOST_DIR).exists() {
+            audit_lines(c)
+        } else {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn unchanged_confirm_keys_are_not_proposed() {
+        let (_t, c) = ctx();
+        // 未設定時恢復預設、與目前值相同的網址：都不建提案
+        let r = cfg_set(
+            &c,
+            json!([{"key": "workspace", "value": null}, {"key": "gitlab.url", "value": null}]),
+        );
+        assert_eq!(r["result"], json!({"saved": 0, "proposed": 0}), "{r}");
+        assert!(proposals::load(&c.home).unwrap().is_empty());
+    }
+
+    #[test]
+    fn confirm_keys_become_proposals_that_can_be_cancelled() {
+        let (t, c) = ctx();
+        let ws = t.path().canonicalize().unwrap().join("work");
+        let r = cfg_set(
+            &c,
+            json!([
+                {"key": "gitlab.url", "value": "https://gitlab.corp.example"},
+                {"key": "workspace", "value": ws.display().to_string()},
+                {"key": "agent.cpus", "value": "2"}
+            ]),
+        );
+        assert_eq!(r["result"], json!({"saved": 1, "proposed": 2}), "{r}");
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(cfg.gitlab.url, "", "not applied from the web");
+        assert_eq!(cfg.workspace, None);
+        assert_eq!(cfg.agent.cpus, "2");
+        // 存檔後才存提案：仍然有效
+        let r = call(&c, r#"{"id":1,"op":"config.get","actor":"uran","args":{}}"#);
+        assert_eq!(config_entry(&r, "gitlab.url")["pending"], true, "{r}");
+        assert_eq!(config_entry(&r, "workspace")["pending"], true);
+        assert_eq!(config_entry(&r, "gitlab.url")["value"], "");
+        // 取消
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"config.cancel","actor":"uran","args":{"key":"gitlab.url"}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"config.cancel","actor":"uran","args":{"key":"gitlab.url"}}"#,
+        );
+        assert_eq!(r["ok"], false);
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"config.cancel","actor":"uran","args":{"key":"agent.cpus"}}"#,
+        );
+        assert_eq!(r["ok"], false);
+        // 之後設定改變：workspace 的提案作廢
+        cfg_set(&c, json!([{"key": "agent.cpus", "value": "3"}]));
+        let r = call(&c, r#"{"id":5,"op":"config.get","actor":"uran","args":{}}"#);
+        assert_eq!(config_entry(&r, "workspace")["pending"], false, "{r}");
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""op":"propose""#) && log.contains(r#""op":"cancel""#),
+            "{log}"
+        );
+        // 不合格的 workspace (相對路徑、系統目錄) 不會成為提案
+        for bad in ["relative/path", "/etc", "/"] {
+            let r = cfg_set(&c, json!([{"key": "workspace", "value": bad}]));
+            assert_eq!(r["ok"], false, "{bad}");
+        }
+    }
+
+    #[test]
+    fn secrets_are_written_masked_and_never_echoed() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        let set = |name: &str, value: &str| {
+            let line = json!({"id": 1, "op": "secrets.set", "actor": "uran", "args": {"name": name, "value": value}})
+                .to_string();
+            serde_json::from_str::<Value>(&handle(&c, &m, &l, line.as_bytes())).unwrap()
+        };
+        let r = set("gitlab-bot-token", "glpat-newsecretvalue");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            secrets::get(&c.home, "gitlab-bot-token").unwrap().as_deref(),
+            Some("glpat-newsecretvalue")
+        );
+        // 立即遮蔽新值
+        assert_eq!(m.text("x glpat-newsecretvalue y", 100), "x [secret] y");
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""name":"gitlab-bot-token""#) && !log.contains("glpat-newsecretvalue"),
+            "{log}"
+        );
+        // 覆蓋已設定的值也直接寫入
+        assert_eq!(set("gitlab-bot-token", "glpat-replacedvalue")["ok"], true);
+        assert_eq!(
+            secrets::get(&c.home, "gitlab-bot-token").unwrap().as_deref(),
+            Some("glpat-replacedvalue")
+        );
+        // 名稱白名單外、值不合格：拒絕且不回顯
+        for (name, value) in [
+            ("db-password", "abcdefghijkl"),
+            ("db-agent-password", "abcdefghijkl"),
+            ("web-password", "abcdefghijkl"),
+            ("GitHub", "abcdefghijkl"),
+            ("github", "has space inside"),
+            ("github", "tab\tinside!!"),
+        ] {
+            let r = set(name, value);
+            assert_eq!(r["ok"], false, "{name}");
+            assert!(!r.to_string().contains(value), "{r}");
+        }
+        assert!(!secrets::is_set(&c.home, "db-password").unwrap());
+    }
+
+    #[test]
+    fn secret_writes_are_limited_to_five_per_minute() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        let line = br#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"ghp_abcdefgh"}}"#;
+        for _ in 0..5 {
+            assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
+        }
+        assert!(handle(&c, &m, &l, line).contains("too many requests"));
+        // 其他寫入不受影響
+        let task = br#"{"id":2,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#;
+        assert!(handle(&c, &m, &l, task).contains(r#""ok":true"#));
+        assert_eq!(OpClass::Secret.per_minute(), 5);
+    }
+}

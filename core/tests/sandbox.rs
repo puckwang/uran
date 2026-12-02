@@ -1019,6 +1019,67 @@ fn gatekeepers_are_hardened() {
 }
 
 #[test]
+fn titania_has_no_network_mounts_or_secrets() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let t = &svc["titania"];
+    // WebUI：選用、經 core 的 exec 轉送，不在任何 network (連不到 agent、egress，也連不出去)
+    assert!(has(t, "<<: *hardened"));
+    assert!(has(t, "profiles: [web]"));
+    assert!(has(t, "container_name: uran-titania"));
+    assert!(has(t, "network_mode: none"));
+    assert!(has(t, "read_only: true"));
+    assert_eq!(t.iter().filter(|l| l.starts_with("network_mode:")).count(), 1);
+    for word in [
+        "ports:",
+        "expose:",
+        "volumes:",
+        "environment:",
+        "env_file",
+        "networks:",
+        "privileged",
+        "cap_add",
+        "pid:",
+        "ipc:",
+        "devices",
+        "userns_mode",
+        "user:",
+        "docker.sock",
+        "podman.sock",
+        "secrets",
+        "extra_hosts",
+    ] {
+        assert!(!t.iter().any(|l| l.contains(word)), "titania must not use {word}");
+    }
+    // 其他服務不可加入 titania 的 namespace 或掛載它的 /tmp (控制 socket)
+    for (name, block) in &svc {
+        if name != "titania" {
+            for l in block {
+                // 只能完全斷網 (例如 audit-report)；不可共用其他容器的 network namespace
+                assert!(
+                    !l.starts_with("network_mode:") || l == "network_mode: none",
+                    "{name}: {l}"
+                );
+                assert!(!l.contains("titania"), "{name}: {l}");
+            }
+        }
+    }
+    // podman 覆寫不碰 titania
+    assert!(!read("compose.podman.yml").contains("titania"));
+    // image：scratch、非 root；base image 以 digest 鎖定
+    let cf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../moons/titania/Containerfile")).unwrap();
+    assert!(cf.contains("\nFROM scratch\n"), "{cf}");
+    assert!(cf.contains("\nUSER 65532:65532\n"), "{cf}");
+    assert!(cf.contains("npm ci --ignore-scripts"), "{cf}");
+    for line in cf
+        .lines()
+        .filter(|l| l.trim_start().to_ascii_uppercase().starts_with("FROM "))
+    {
+        assert!(line.contains("@sha256:") || line.trim() == "FROM scratch", "{line}");
+    }
+}
+
+#[test]
 fn miranda_is_transport_only() {
     let compose = read("compose.yml");
     let svc = services(&compose);

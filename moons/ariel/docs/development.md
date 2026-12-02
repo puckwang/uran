@@ -1,6 +1,12 @@
 # 開發環境
 
-建置與測試都在容器內進行，主機只需要 Podman 或 Docker。設定見 [`compose.yml`](../compose.yml)。
+建置與測試都在容器內進行 (設定見 [`compose.yml`](../compose.yml))，全部在 internal network 內、不連外。`podman compose` 可換成 `docker compose`。
+
+| 目的 | 指令 |
+|---|---|
+| 建置 (含 `squid -k parse`) | `podman compose --profile smoke build` |
+| 繞過測試 | `podman compose --profile smoke run --rm smoke` |
+| 測試後清除 | `podman compose --profile smoke down -v` |
 
 ## 服務
 
@@ -14,19 +20,9 @@
 | `target` | `smoke` | 測試目標 (busybox httpd)，以 alias 代表各種網域 |
 | `smoke` | `smoke` | 執行 [`tests/bypass.sh`](../tests/bypass.sh) |
 
-> 備註：以下指令以 `podman compose` 為例，換成 `docker compose` 相同。測試全部在 internal network 內進行，不連外。
-
-## 常用指令
-
-| 目的 | 指令 |
-|---|---|
-| 建置 (含 `squid -k parse`) | `podman compose --profile smoke build` |
-| 繞過測試 | `podman compose --profile smoke run --rm smoke` |
-| 測試後清除 | `podman compose --profile smoke down -v` |
-
 ## 繞過測試
 
-判斷依據：Squid 拒絕時回應帶有 `X-Squid-Error: ERR_ACCESS_DENIED`；放行時回上游或 CONNECT 200；其他 Squid 錯誤頁 (例如連線失敗) 視為失敗。
+判定：回應帶 `X-Squid-Error: ERR_ACCESS_DENIED` 為拒絕；回上游或 CONNECT 200 為放行；其他 Squid 錯誤頁 (例如連線失敗) 視為失敗。
 
 | 類別 | 案例 |
 |---|---|
@@ -38,4 +34,4 @@
 | fail closed | 未掛載 allowlist 時全部拒絕；沒有稽核端時 egress 不啟動 |
 | 稽核 | 放行與拒絕 (網域、IP、port、含本次標記的最後一筆) 都即時出現在稽核端；client 連不到稽核端 |
 
-新增案例：在 `tests/bypass.sh` 以 `check allow|deny "<說明>" "<原始請求>"` 加入；需要新的網域時，加到 `compose.yml` 中 `target` 的 aliases 與 `tests/allowlist.txt`，並更新上表。
+新增案例：在 `tests/bypass.sh` 以 `check allow|deny "<說明>" "<原始請求>"` 加入；需要新網域時，加到 `compose.yml` 中 `target` 的 aliases 與 `tests/allowlist.txt`，並更新上表。

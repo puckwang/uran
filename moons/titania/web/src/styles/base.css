@@ -1,0 +1,293 @@
+/*
+ * 色彩 token：`:root` 為淺色；深色在兩處 (內容相同)：
+ * - 系統為深色且沒有指定淺色：@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }
+ * - 指定深色：:root[data-theme="dark"]
+ * data-theme 只由 JS 設定 (lib/theme.ts)；系統模式時沒有這個屬性。頂列兩種主題都是 #1b2130。
+ */
+:root {
+  color-scheme: light;
+  --bar: #1b2130;
+  --bar-fg: #e6e9ef;
+  --bar-dim: #a9b1c2;
+  --bar-hover: #2c3446;
+  --bar-active: #364058;
+  --nav: #f7f7f8;
+  --nav-on: #e8e8e8;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface2: #fafafa;
+  --fg: #242424;
+  --dim: #616161;
+  --mute: #8a8a8a;
+  --line: #e0e0e0;
+  --line2: #f0f0f0;
+  --pri: #0f6cbd;
+  --pri-hover: #115ea3;
+  --pri-active: #0c3b5e;
+  --pri-fg: #ffffff;
+  --pri-bg: #ebf3fc;
+  --sel: #ebf3fc;
+  --hover: #f0f0f0;
+  --active: #e0e0e0;
+  --row-hover: #f5f5f5;
+  --ok: #107c10;
+  --bad: #c50f1f;
+  --bad-bg: #fde7e9;
+  --warn: #bc4b09;
+  --warn-dot: #e8a600;
+  --warn-bg: #fff4ce;
+  --run: #0f6cbd;
+  --off: #9aa0a8;
+  --pill: #f0f0f0;
+  --track: #ececec;
+  --skel: #ececec;
+  --skel-hi: #f7f7f7;
+  --input: #ffffff;
+  --input-line: #d1d1d1;
+  --input-hover: #b3b3b3;
+  --login-bg: #f3f4f6;
+  --login-fg: #242424;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  --blade-shadow: -6px 0 18px rgba(0, 0, 0, 0.08);
+  --font: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  /* 圓角：按鈕、輸入框、下拉、標籤、卡片、對話框、頭像、選單項目一律使用；只有狀態圓點是正圓 */
+  --radius: 6px;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  /* hover、active 的過渡 */
+  --ease: 0.15s ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --nav: #1b2130;
+    --nav-on: #26304a;
+    --bg: #141923;
+    --surface: #1b2130;
+    --surface2: #171c27;
+    --fg: #e6e9ef;
+    --dim: #9aa5b8;
+    --mute: #6f7a8e;
+    --line: #2a3243;
+    --line2: #212837;
+    --pri: #4c9aff;
+    --pri-hover: #6aabff;
+    --pri-active: #8cc0ff;
+    --pri-fg: #0e1420;
+    --pri-bg: #1a2a44;
+    --sel: #1d2a42;
+    --hover: #26304a;
+    --active: #303b57;
+    --row-hover: #1a2030;
+    --ok: #3ecf8e;
+    --bad: #ff6b6b;
+    --bad-bg: #3d1d22;
+    --warn: #f5b941;
+    --warn-dot: #f5b941;
+    --warn-bg: #3d3119;
+    --run: #4c9aff;
+    --off: #6f7a8e;
+    --pill: #26304a;
+    --track: #2a3243;
+    --skel: #232b3b;
+    --skel-hi: #2d3649;
+    --input: #181e2a;
+    --input-line: #3a4458;
+    --input-hover: #56617a;
+    --login-bg: #1b2130;
+    --login-fg: #e6e9ef;
+    --shadow: none;
+    --menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    --blade-shadow: -6px 0 18px rgba(0, 0, 0, 0.3);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --nav: #1b2130;
+  --nav-on: #26304a;
+  --bg: #141923;
+  --surface: #1b2130;
+  --surface2: #171c27;
+  --fg: #e6e9ef;
+  --dim: #9aa5b8;
+  --mute: #6f7a8e;
+  --line: #2a3243;
+  --line2: #212837;
+  --pri: #4c9aff;
+  --pri-hover: #6aabff;
+  --pri-active: #8cc0ff;
+  --pri-fg: #0e1420;
+  --pri-bg: #1a2a44;
+  --sel: #1d2a42;
+  --hover: #26304a;
+  --active: #303b57;
+  --row-hover: #1a2030;
+  --ok: #3ecf8e;
+  --bad: #ff6b6b;
+  --bad-bg: #3d1d22;
+  --warn: #f5b941;
+  --warn-dot: #f5b941;
+  --warn-bg: #3d3119;
+  --run: #4c9aff;
+  --off: #6f7a8e;
+  --pill: #26304a;
+  --track: #2a3243;
+  --skel: #232b3b;
+  --skel-hi: #2d3649;
+  --input: #181e2a;
+  --input-line: #3a4458;
+  --input-hover: #56617a;
+  --login-bg: #1b2130;
+  --login-fg: #e6e9ef;
+  --shadow: none;
+  --menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --blade-shadow: -6px 0 18px rgba(0, 0, 0, 0.3);
+}
+
+/* 動畫：骨架、轉圈、進度條 */
+@keyframes skel-shine {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 減少動態：停止所有動畫與過渡 (骨架、轉圈改為靜止) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font: 14px/20px var(--font);
+  color: var(--fg);
+  background: var(--bg);
+}
+
+h1,
+h2 {
+  margin: 0;
+}
+
+a {
+  color: var(--pri);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pri);
+  outline-offset: 1px;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--pri);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+}
+
+.icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.mute {
+  color: var(--mute);
+}
+
+/* 只給螢幕閱讀器 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.boot {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  background: var(--login-bg);
+  color: var(--login-fg);
+}

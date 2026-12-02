@@ -40,6 +40,9 @@ pub struct Config {
     /// `uran auto`：core daemon 自動啟動 headless agent 處理 GitLab 任務
     #[serde(default)]
     pub auto: AutoConfig,
+    /// WebUI (titania)
+    #[serde(default)]
+    pub web: WebConfig,
     /// 等待使用者確認的遷移 (`uran config migrate --yes`)：這次讀取已套用 fail closed 的設定，不可存檔
     #[serde(skip)]
     pub pending_migration: Option<crate::migrations::Pending>,
@@ -95,6 +98,39 @@ impl Default for AgentConfig {
             npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
             telemetry: false,
         }
+    }
+}
+
+/// WebUI 的預設 port (天王星在 1781 年被發現)
+pub const DEFAULT_WEB_PORT: u16 = 1781;
+
+/// `[web]`：WebUI (titania)。只監聽 `127.0.0.1`、`[::1]`，HTTPS。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// 登入帳號
+    pub user: String,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_WEB_PORT,
+            user: "uran".into(),
+        }
+    }
+}
+
+impl WebConfig {
+    fn check(&self) -> Result<()> {
+        if self.port < 1024 {
+            return Err(Error::new(format!("web.port: expected 1024..=65535: {}", self.port)));
+        }
+        uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
+        Ok(())
     }
 }
 
@@ -786,7 +822,7 @@ impl Config {
     }
 
     /// 欄位格式：值會成為 compose 的環境變數或設定檔內容。
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         let text = |field: &str, v: &str| -> Result<()> {
             if v.is_empty() || v.len() > 128 || v.chars().any(|c| c.is_control() || c == '$') {
                 return Err(Error::new(format!("{field}: invalid value {v:?}")));
@@ -823,6 +859,7 @@ impl Config {
             )));
         }
         self.auto.check()?;
+        self.web.check()?;
         self.gitlab.check()
     }
 }
@@ -929,6 +966,35 @@ mod tests {
         }
         assert!(Config::parse("[auto]\nmax_agents = \"2\"").is_err());
         assert!(Config::parse("[auto]\nunknown = 1").is_err());
+    }
+
+    #[test]
+    fn web_defaults_and_checks() {
+        let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.web, WebConfig::default());
+        assert_eq!(
+            (cfg.web.enabled, cfg.web.port, cfg.web.user.as_str()),
+            (false, 1781, "uran")
+        );
+        assert_eq!(
+            Config::parse("[web]\nenabled = true\nport = 8443\nuser = \"puck\"")
+                .unwrap()
+                .web
+                .port,
+            8443
+        );
+        for bad in [
+            "[web]\nport = 443",
+            "[web]\nport = 0",
+            "[web]\nport = 70000",
+            "[web]\nport = \"1781\"",
+            "[web]\nuser = \"Puck\"",
+            "[web]\nuser = \"ab\"",
+            "[web]\nenabled = \"true\"",
+            "[web]\nhost = \"0.0.0.0\"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

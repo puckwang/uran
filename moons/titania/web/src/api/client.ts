@@ -1,0 +1,210 @@
+// 唯一呼叫 fetch 的地方：同源、帶 cookie 與 X-Uran-CSRF (GET 也帶)、寫入類帶 JSON Content-Type。
+// cookie 不分 port (localhost 的其他伺服器也收得到)，所以伺服器的每個 API 都要 cookie 與 token 兩者。
+// token 只在 POST /api/login 的回應出現一次：存在這個模組的記憶體與 sessionStorage (只有本分頁、本 origin)，
+// 重新整理時從 sessionStorage 讀回再以 GET /api/session 確認；讀不到就視為未登入 (新分頁要重新登入)。
+// token 只放在 header，不放進 URL。
+
+import type { ApiErrorBody, LoginResponse, SessionInfo } from "./types";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly field: string | undefined;
+  constructor(status: number, message: string, field?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.field = field;
+  }
+}
+
+/** sessionStorage 的 key */
+export const CSRF_KEY = "uran.csrf";
+/** 伺服器產生的 token：64 個小寫 hex */
+const TOKEN_RE = /^[0-9a-f]{64}$/;
+
+let csrf: string | null = null;
+let onUnauthorized: () => void = () => {};
+
+// 進行中的請求數 (不含背景輪詢)：頂列的細進度條
+let inflight = 0;
+const activityListeners = new Set<() => void>();
+
+function setInflight(delta: number): void {
+  inflight += delta;
+  for (const l of activityListeners) l();
+}
+
+/** 進行中的請求數 (背景輪詢不算) */
+export function activeRequests(): number {
+  return inflight;
+}
+
+export function subscribeActivity(fn: () => void): () => void {
+  activityListeners.add(fn);
+  return () => {
+    activityListeners.delete(fn);
+  };
+}
+
+/** 設定或清除 token (記憶體與 sessionStorage)；storage 無法使用時只留在記憶體 */
+export function setCsrf(token: string | null): void {
+  csrf = token;
+  try {
+    if (token === null) globalThis.sessionStorage.removeItem(CSRF_KEY);
+    else globalThis.sessionStorage.setItem(CSRF_KEY, token);
+  } catch {
+    // 私密模式、被封鎖的 storage：重新整理後就要重新登入
+  }
+}
+
+/** 從 sessionStorage 讀回 token；讀不到、格式不符或 storage 例外時為未登入 */
+export function restoreCsrf(): boolean {
+  let t: string | null = null;
+  try {
+    t = globalThis.sessionStorage.getItem(CSRF_KEY);
+  } catch {
+    t = null;
+  }
+  csrf = t !== null && TOKEN_RE.test(t) ? t : null;
+  return csrf !== null;
+}
+
+export function hasCsrf(): boolean {
+  return csrf !== null;
+}
+
+/** 收到 401 或 403 時呼叫 (清掉 token 後回登入頁) */
+export function setUnauthorizedHandler(fn: () => void): void {
+  onUnauthorized = fn;
+}
+
+export interface ApiOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+  /** false：401、403 不觸發回登入頁 (登入、確認 session 本身) */
+  authRedirect?: boolean;
+  signal?: AbortSignal;
+  /** 背景輪詢：帶 `X-Uran-Poll: 1`，伺服器不延長 session 的閒置時間 */
+  poll?: boolean;
+}
+
+/** 只接受本站的 API 路徑，避免組出跨站或 protocol-relative 的 URL */
+export function isApiPath(path: string): boolean {
+  const m = /^(\/api\/[A-Za-z0-9/_.-]*)(\?[A-Za-z0-9_.\-=&%~*'()!]*)?$/.exec(path);
+  return m !== null && !m[1]!.includes("..") && !m[1]!.includes("//");
+}
+
+const STATUS_TEXT: Record<number, string> = {
+  401: "請重新登入",
+  403: "請求被拒絕",
+  404: "找不到資料",
+  413: "資料太大",
+  429: "嘗試太多次，請稍後再試",
+};
+
+function errorText(status: number): string {
+  return STATUS_TEXT[status] ?? (status >= 500 ? "伺服器錯誤" : "請求失敗");
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const type = res.headers.get("content-type") ?? "";
+  if (!type.toLowerCase().startsWith("application/json")) return null;
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function asErrorBody(v: unknown): ApiErrorBody | null {
+  if (typeof v !== "object" || v === null) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.error !== "string") return null;
+  return { error: o.error, field: typeof o.field === "string" ? o.field : undefined };
+}
+
+export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
+  if (!isApiPath(path)) throw new ApiError(0, "invalid API path");
+  const method = opts.method ?? "GET";
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (csrf !== null) headers["X-Uran-CSRF"] = csrf;
+  if (opts.poll === true) headers["X-Uran-Poll"] = "1";
+  let body: string | undefined;
+  if (method === "POST") {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(opts.body ?? {});
+  }
+  const tracked = opts.poll !== true;
+  if (tracked) setInflight(1);
+  try {
+    return await send<T>(path, method, headers, body, opts);
+  } finally {
+    if (tracked) setInflight(-1);
+  }
+}
+
+async function send<T>(path: string, method: string, headers: Record<string, string>, body: string | undefined, opts: ApiOptions): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body,
+      credentials: "same-origin",
+      mode: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      // 不可用 no-referrer：Fetch 規範下非 GET/HEAD 的請求會因此送 `Origin: null` (Firefox、Safari)，
+      // 伺服器的 Origin 檢查會拒絕登入與寫入。same-origin 只對本站送 Referer；頁面的 Referrer-Policy 仍為 no-referrer。
+      referrerPolicy: "same-origin",
+      signal: opts.signal,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    throw new ApiError(0, "無法連線");
+  }
+  const data = await readJson(res);
+  // 401 (session 失效) 與 403 (token 不符)：token 已不能用
+  if ((res.status === 401 || res.status === 403) && opts.authRedirect !== false) {
+    setCsrf(null);
+    onUnauthorized();
+  }
+  if (!res.ok) {
+    const err = asErrorBody(data);
+    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field);
+  }
+  return data as T;
+}
+
+/** 確認 session (token 從記憶體或 sessionStorage 取得)；沒有 token 或伺服器拒絕 (401、403) 時回 null */
+export async function loadSession(): Promise<SessionInfo | null> {
+  if (csrf === null && !restoreCsrf()) return null;
+  try {
+    return await api<SessionInfo>("/api/session", { authRedirect: false });
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+      setCsrf(null);
+      return null;
+    }
+    throw e;
+  }
+}
+
+export async function login(user: string, password: string): Promise<void> {
+  setCsrf(null);
+  const r = await api<LoginResponse>("/api/login", {
+    method: "POST",
+    body: { user, password },
+    authRedirect: false,
+  });
+  if (typeof r?.csrf !== "string" || !TOKEN_RE.test(r.csrf)) throw new ApiError(0, "unexpected login response");
+  setCsrf(r.csrf);
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await api("/api/logout", { method: "POST", authRedirect: false });
+  } finally {
+    setCsrf(null);
+  }
+}

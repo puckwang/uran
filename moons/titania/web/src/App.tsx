@@ -1,0 +1,79 @@
+import { useCallback, useEffect, useState } from "react";
+import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
+import { OverviewProvider } from "./components/OverviewContext";
+import { Shell } from "./components/Shell";
+import { useRoute, type Route } from "./lib/router";
+import { Agents } from "./pages/Agents";
+import { Approvals } from "./pages/Approvals";
+import { Audit } from "./pages/Audit";
+import { Login } from "./pages/Login";
+import { Overview } from "./pages/Overview";
+import { Settings } from "./pages/Settings";
+import { Tasks } from "./pages/Tasks";
+
+type Auth = { state: "loading" } | { state: "out" } | { state: "in"; user: string } | { state: "error" };
+
+function PageFor({ route }: { route: Route }) {
+  switch (route.page) {
+    case "overview":
+      return <Overview />;
+    case "agents":
+      return <Agents />;
+    case "tasks":
+      return <Tasks />;
+    case "approvals":
+      return <Approvals />;
+    case "audit":
+      return <Audit />;
+    case "settings":
+      return <Settings section={route.section} />;
+  }
+}
+
+export function App() {
+  const route = useRoute();
+  const [auth, setAuth] = useState<Auth>({ state: "loading" });
+
+  const check = useCallback(() => {
+    loadSession()
+      .then((s) => setAuth(s ? { state: "in", user: s.user } : { state: "out" }))
+      .catch(() => setAuth({ state: "error" }));
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuth({ state: "out" }));
+    check();
+  }, [check]);
+
+  const onLogout = useCallback(
+    () =>
+      logout()
+        .catch(() => undefined)
+        .finally(() => setAuth({ state: "out" })),
+    [],
+  );
+
+  switch (auth.state) {
+    case "loading":
+      return <div className="boot" aria-busy="true" />;
+    case "error":
+      return (
+        <div className="boot">
+          <p>無法連線</p>
+          <button type="button" className="btn" onClick={check}>
+            重試
+          </button>
+        </div>
+      );
+    case "out":
+      return <Login onLogin={(user) => setAuth({ state: "in", user })} />;
+    case "in":
+      return (
+        <OverviewProvider>
+          <Shell route={route} user={auth.user} onLogout={onLogout}>
+            <PageFor route={route} />
+          </Shell>
+        </OverviewProvider>
+      );
+  }
+}

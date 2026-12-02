@@ -1,0 +1,1008 @@
+/* 頁面骨架：標題列 → 操作列 → 篩選列 → 表格 (占滿剩下高度、在表格區內捲動) → 底部列 */
+.page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 表格以外的內容區 (總覽、Agent 卡片) */
+.page-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 20px 20px;
+}
+
+.title {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px 4px;
+}
+
+.title h1 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.title-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  background: var(--pri-bg);
+  color: var(--pri);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 操作列：無框文字按鈕，以細線與下方分隔 */
+.cmdbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  padding: 2px 14px;
+}
+
+.cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    color var(--ease);
+}
+
+.cmd .icon,
+.cmd .spin {
+  color: var(--pri);
+}
+
+.cmd:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.cmd:active:not(:disabled) {
+  background: var(--active);
+}
+
+/* 送出中：停用但不變灰 (轉圈表示進行中) */
+.cmd[aria-busy="true"] {
+  color: var(--fg);
+  cursor: progress;
+}
+
+.cmd:disabled {
+  color: var(--mute);
+  cursor: default;
+}
+
+.cmd:disabled:not([aria-busy="true"]) .icon {
+  color: var(--mute);
+}
+
+.cmd-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+
+/* 篩選列：窄螢幕換行 */
+.filters {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 20px;
+}
+
+.fsearch {
+  transition: border-color var(--ease);
+  flex: 0 1 240px;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--mute);
+}
+
+.fsearch:hover {
+  border-color: var(--input-hover);
+}
+
+.fsearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg);
+}
+
+/* 下拉 (自製 combobox)：與輸入框同寬同邊框、32px；展開為浮動卡片 */
+.sel {
+  position: relative;
+  display: inline-flex;
+  width: 240px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.sel-btn {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--ease);
+}
+
+.sel-btn:hover:not(:disabled),
+.sel.open .sel-btn {
+  border-color: var(--input-hover);
+}
+
+.sel-btn:disabled {
+  background: var(--surface2);
+  color: var(--dim);
+  border-color: var(--line);
+  cursor: default;
+}
+
+.sel-btn > .icon {
+  flex: none;
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.sel-pre {
+  flex: none;
+  color: var(--mute);
+}
+
+.sel-v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sel-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+}
+
+.sel-pop[hidden] {
+  display: none;
+}
+
+.sel-pop li {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sel-pop li.act {
+  background: var(--hover);
+}
+
+.sel-pop li.on {
+  background: var(--pri-bg);
+  color: var(--pri);
+}
+
+/* 篩選列的下拉：寬度隨內容，框內左側為標籤 */
+.sel.drop {
+  width: auto;
+  min-width: 140px;
+  font-size: 13px;
+}
+
+/* 開關：外框 32px 高 (與輸入框同一列置中)，軌道 34×20 */
+.switch {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.switch-t {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius);
+  background: var(--off);
+  transition: background-color var(--ease);
+}
+
+.switch-t::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: #ffffff;
+  transition: left var(--ease);
+}
+
+.switch[aria-checked="true"] .switch-t {
+  background: var(--pri);
+}
+
+.switch[aria-checked="true"] .switch-t::after {
+  left: 17px;
+}
+
+.switch:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* 表單的輸入框 */
+.inp {
+  width: 240px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  line-height: 20px;
+  vertical-align: middle;
+  transition: border-color var(--ease);
+}
+
+.inp:hover:not(:disabled) {
+  border-color: var(--input-hover);
+}
+
+.inp:disabled {
+  background: var(--surface2);
+  color: var(--dim);
+  border-color: var(--line);
+}
+
+.inp::placeholder {
+  color: var(--mute);
+}
+
+/* 分段切換 (稽核的來源) */
+.seg {
+  display: inline-flex;
+  height: 32px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.seg button {
+  border: 0;
+  border-right: 1px solid var(--input-line);
+  border-radius: 0;
+  padding: 0 12px;
+  background: var(--input);
+  color: var(--dim);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    color var(--ease);
+}
+
+.seg button:hover:not(.on) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.seg button:active:not(.on) {
+  background: var(--active);
+}
+
+.seg button:last-child {
+  border-right: 0;
+}
+
+.seg button.on {
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-weight: 600;
+}
+
+/* 表格：占滿剩下的高度，表頭固定 */
+.tablewrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+.grid {
+  width: 100%;
+}
+
+.grid th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface2);
+  text-align: left;
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--dim);
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font);
+  white-space: nowrap;
+}
+
+.grid td {
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line2);
+  white-space: nowrap;
+}
+
+.grid tbody tr:not(.skel-row) td {
+  transition: background-color var(--ease);
+}
+
+.grid tbody tr:not(.skel-row):hover td {
+  background: var(--row-hover);
+}
+
+.grid tr.picked td,
+.grid tr.picked:hover td {
+  background: var(--sel);
+}
+
+/* 骨架 (第一次載入)：寬度依欄位位置變化 */
+.skel {
+  display: block;
+  /* 圓角 4px：高 12px、寬至少 16px，不會變成膠囊形 */
+  min-width: 16px;
+  height: 12px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--skel) 25%, var(--skel-hi) 37%, var(--skel) 63%) 0 0 / 400% 100%;
+  animation: skel-shine 1.4s ease infinite;
+}
+
+.grid .skel-row td {
+  border-bottom-color: var(--line2);
+}
+
+.grid .skel-row td .skel {
+  width: 70%;
+}
+
+.grid .skel-row td:first-child .skel {
+  width: 40%;
+}
+
+.grid .skel-row td:nth-child(2) .skel {
+  width: 85%;
+}
+
+.grid .skel-row:nth-child(even) td:nth-child(2) .skel {
+  width: 60%;
+}
+
+.grid .skel-row td:last-child .skel {
+  width: 50%;
+}
+
+/* 轉圈 (SVG；動畫只轉 svg) */
+.spin {
+  flex: none;
+  animation: spin 0.8s linear infinite;
+}
+
+.spin-track {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  opacity: 0.25;
+}
+
+.spin-arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.grid .cb {
+  width: 36px;
+  padding: 0 0 0 20px;
+}
+
+.grid .col-eco {
+  width: 140px;
+}
+
+/* 底部固定列：左側每頁筆數、範圍、已選；右側分頁 */
+.foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 20px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.foot-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.foot-size select {
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color var(--ease);
+}
+
+.foot-size select:hover {
+  border-color: var(--input-hover);
+}
+
+.foot-size select option {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.foot-range {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+
+.foot-sel {
+  color: var(--pri);
+  font-weight: 600;
+}
+
+.foot-sp {
+  flex: 1;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pg {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    color var(--ease);
+}
+
+.pg:hover:not(:disabled):not(.on) {
+  background: var(--hover);
+  border-color: var(--input-hover);
+}
+
+.pg:active:not(:disabled):not(.on) {
+  background: var(--active);
+}
+
+.pg.on {
+  background: var(--pri);
+  border-color: var(--pri);
+  color: var(--pri-fg);
+  font-weight: 600;
+  cursor: default;
+}
+
+.pg:disabled {
+  color: var(--mute);
+  cursor: default;
+}
+
+.pg-gap {
+  min-width: 16px;
+  text-align: center;
+}
+
+.grid td.wrap-cell {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+td.ellipsis {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+td.ellipsis.wide {
+  width: 50%;
+}
+
+td.empty,
+div.empty {
+  color: var(--mute);
+  text-align: center;
+  height: 64px;
+  padding: 20px;
+}
+
+.lnk {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--pri);
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lnk:hover:not(:disabled) {
+  text-decoration: underline;
+  color: var(--pri-hover);
+}
+
+.lnk:active:not(:disabled) {
+  color: var(--pri-active);
+}
+
+.lnk:disabled {
+  color: var(--mute);
+  cursor: default;
+}
+
+/* 狀態點 */
+.st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.st::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--off);
+}
+
+.st-ok::before {
+  background: var(--ok);
+}
+
+.st-bad::before {
+  background: var(--bad);
+}
+
+.st-warn::before {
+  background: var(--warn-dot);
+}
+
+.st-run::before {
+  background: var(--run);
+}
+
+.tag {
+  margin-left: 6px;
+  font-size: 12px;
+  border-radius: var(--radius);
+  padding: 1px 6px;
+  background: var(--pill);
+  color: var(--dim);
+}
+
+.tag.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.chip {
+  font-size: 12px;
+  border-radius: var(--radius);
+  padding: 1px 8px;
+  background: var(--pill);
+  color: var(--dim);
+}
+
+.chip.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.chip.run {
+  background: var(--pri-bg);
+  color: var(--run);
+}
+
+/* 按鈕：hover、active 有回饋；送出中 (aria-busy) 顯示轉圈並停用 */
+.btn {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--input-line);
+  background: var(--input);
+  color: var(--fg);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    color var(--ease),
+    opacity var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--input-hover);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--active);
+}
+
+.btn.pri {
+  background: var(--pri);
+  border-color: var(--pri);
+  color: var(--pri-fg);
+}
+
+.btn.pri:hover:not(:disabled) {
+  background: var(--pri-hover);
+  border-color: var(--pri-hover);
+}
+
+.btn.pri:active:not(:disabled) {
+  background: var(--pri-active);
+  border-color: var(--pri-active);
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn[aria-busy="true"] {
+  opacity: 0.85;
+  cursor: progress;
+}
+
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    color var(--ease);
+}
+
+.icon-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.icon-btn:active {
+  background: var(--active);
+}
+
+/* 訊息列 */
+.msgbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  margin: 8px 20px 0;
+  border-radius: var(--radius);
+  background: var(--bad-bg);
+  color: var(--bad);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.msgbar > span {
+  flex: 1;
+}
+
+.msgbar-x {
+  border: 0;
+  border-radius: var(--radius);
+  padding: 2px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  transition: background-color var(--ease);
+}
+
+.msgbar-x:hover {
+  background: rgba(127, 127, 127, 0.18);
+}
+
+.msgbar-x:active {
+  background: rgba(127, 127, 127, 0.3);
+}
+
+/* 對話框 */
+.dialog {
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.24);
+}
+
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.dialog-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.dialog-h h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dialog-msg {
+  overflow-wrap: anywhere;
+}
+
+.dialog-f {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.field-c {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-l {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.field input,
+.field textarea {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  transition: border-color var(--ease);
+}
+
+.field input:hover,
+.field textarea:hover {
+  border-color: var(--input-hover);
+}
+
+.field input {
+  height: 32px;
+}
+
+.field .sel {
+  width: 100%;
+}
+
+.field textarea {
+  resize: vertical;
+}
+
+.field-e {
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 右側面板 */
+.has-blade {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 480px;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.no-blade {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.blade {
+  min-height: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  box-shadow: var(--blade-shadow);
+  padding: 14px 20px;
+  background: var(--surface);
+}
+
+.blade-h {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.blade-h h2 {
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.blade-sub {
+  color: var(--dim);
+  font-size: 13px;
+  margin: 2px 0 12px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  row-gap: 8px;
+  margin: 12px 0;
+}
+
+.kv dt {
+  color: var(--dim);
+}
+
+.kv dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+@media (max-width: 960px) {
+  .has-blade {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .blade {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    max-height: 50vh;
+  }
+}

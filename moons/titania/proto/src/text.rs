@@ -1,0 +1,345 @@
+//! 文字欄位：只能透過驗證產生的型別 (先解析成型別，再使用)。
+
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use unicode_normalization::is_nfc;
+
+/// 驗證失敗：欄位名稱與原因 (不含輸入值，避免把可疑內容送回畫面或 log)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid {
+    pub field: &'static str,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// bidi 控制字元：可讓顯示順序與實際內容不同
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+}
+
+/// 零寬字元：看不見卻改變內容
+pub fn is_zero_width(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+/// 其他看不見或空白外觀的字元：soft hyphen、組合字形分隔、韓文填充、行／段分隔、不可見運算子、
+/// Unicode tag 字元 (U+E0000–E007F，可夾帶 agent 讀得到、人看不到的文字)
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{180E}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{2061}'..='\u{2064}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// 顯示時要換成可見符號的字元 (控制、bidi、零寬與其他看不見的字元)。
+pub fn is_hidden(c: char) -> bool {
+    c.is_control() || is_bidi_control(c) || is_zero_width(c) || is_invisible(c)
+}
+
+/// 自由文字的共同規則：NFC、不含控制字元 (允許時只放行 `\n`)、bidi、零寬字元。
+pub fn check_text(field: &'static str, s: &str, allow_newline: bool) -> Result<(), Invalid> {
+    let bad = |reason| Invalid { field, reason };
+    for c in s.chars() {
+        if c == '\n' {
+            if !allow_newline {
+                return Err(bad("line breaks are not allowed"));
+            }
+        } else if c.is_control() {
+            return Err(bad("control characters are not allowed"));
+        } else if is_bidi_control(c) {
+            return Err(bad("bidirectional control characters are not allowed"));
+        } else if is_zero_width(c) {
+            return Err(bad("zero-width characters are not allowed"));
+        } else if is_invisible(c) {
+            return Err(bad("invisible characters are not allowed"));
+        }
+    }
+    if !is_nfc(s) {
+        return Err(bad("text must be in Unicode NFC form"));
+    }
+    Ok(())
+}
+
+macro_rules! text_type {
+    ($(#[$m:meta])* $name:ident, $check:path) => {
+        $(#[$m])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn parse(s: &str) -> Result<Self, Invalid> {
+                $check(s)?;
+                Ok(Self(s.to_string()))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = Invalid;
+            fn try_from(s: String) -> Result<Self, Invalid> {
+                Self::parse(&s)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                Self::parse(&s).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+fn check_username(s: &str) -> Result<(), Invalid> {
+    let ok = (3..=32).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Invalid {
+            field: "user",
+            reason: "use 3-32 lowercase letters, digits and '-', starting with a letter",
+        })
+    }
+}
+
+fn check_title(s: &str) -> Result<(), Invalid> {
+    let n = s.chars().count();
+    if n == 0 || n > 200 {
+        return Err(Invalid {
+            field: "title",
+            reason: "must be 1-200 characters",
+        });
+    }
+    if s.trim().is_empty() {
+        return Err(Invalid {
+            field: "title",
+            reason: "must not be blank",
+        });
+    }
+    check_text("title", s, false)
+}
+
+fn check_body(s: &str) -> Result<(), Invalid> {
+    if s.len() > 65536 {
+        return Err(Invalid {
+            field: "body",
+            reason: "must be at most 65536 bytes",
+        });
+    }
+    check_text("body", s, true)
+}
+
+// 檢查放在具名函式 (不寫成 macro 參數中的 closure)：各版本的 rustfmt 格式化結果一致
+text_type!(
+    /// 帳號：`[a-z][a-z0-9-]{2,31}`
+    Username,
+    check_username
+);
+text_type!(
+    /// 任務標題：1 到 200 個字元，不含換行
+    TaskTitle,
+    check_title
+);
+text_type!(
+    /// 任務內文：0 到 65536 bytes，可換行 (`\n`)
+    TaskBody,
+    check_body
+);
+
+/// 登入密碼：12 到 128 個字元，不含控制字元。Debug 不顯示內容。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        let n = s.chars().count();
+        if !(12..=128).contains(&n) {
+            return Err(Invalid {
+                field: "password",
+                reason: "must be 12-128 characters",
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(Invalid {
+                field: "password",
+                reason: "control characters are not allowed",
+            });
+        }
+        Ok(Self(s.to_string()))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(***)")
+    }
+}
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+macro_rules! debug_str {
+    ($($name:ident),*) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&self.0, f)
+            }
+        }
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(&self.0)
+            }
+        }
+    )*};
+}
+debug_str!(Username, TaskTitle, TaskBody);
+
+/// 顯示用：把控制、bidi、零寬字元換成可見的 `�` (保留 `\n`)，不刪除，讓使用者知道原本有這些字元。
+pub fn visible(s: &str) -> String {
+    s.chars()
+        .map(|c| if c != '\n' && is_hidden(c) { '\u{FFFD}' } else { c })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames() {
+        for ok in ["uran", "puck", "a1-b", &"a".repeat(32)] {
+            assert!(Username::parse(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "ab",
+            "Uran",
+            "1abc",
+            "-abc",
+            "ab_c",
+            "ab c",
+            "ａbc",
+            &"a".repeat(33),
+            "uran\n",
+            "ur\u{200B}an",
+        ] {
+            assert!(Username::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn titles_accept_cjk_and_reject_hidden_characters() {
+        assert!(TaskTitle::parse("修正登入流程").is_ok());
+        assert!(TaskTitle::parse(&"字".repeat(200)).is_ok());
+        let bad = [
+            "".to_string(),
+            "   ".to_string(),
+            "字".repeat(201),
+            "a\nb".into(),
+            "a\rb".into(),
+            "a\u{0}b".into(),
+            "a\u{7}b".into(),
+            "a\u{85}b".into(),
+            "a\u{7F}b".into(),
+            "safe\u{202E}txt.exe".into(),
+            "a\u{2066}b".into(),
+            "a\u{200F}b".into(),
+            "a\u{061C}b".into(),
+            "a\u{200B}b".into(),
+            "a\u{200D}b".into(),
+            "a\u{2060}b".into(),
+            "\u{FEFF}a".into(),
+            // 其他看不見的字元
+            "a\u{00AD}b".into(),
+            "a\u{2028}b".into(),
+            "a\u{2029}b".into(),
+            "a\u{2062}b".into(),
+            "a\u{3164}b".into(),
+            "a\u{115F}b".into(),
+            // tag 字元 (ASCII smuggling)：E0001 與 "hi" 的 tag
+            "ok\u{E0001}\u{E0068}\u{E0069}".into(),
+            "a\u{E007F}".into(),
+            // NFD (e + 結合重音)：要求 NFC
+            "e\u{301}".into(),
+        ];
+        for b in bad {
+            assert!(TaskTitle::parse(&b).is_err(), "{b:?}");
+        }
+        assert!(TaskTitle::parse("\u{e9}").is_ok());
+    }
+
+    #[test]
+    fn bodies_allow_lf_only() {
+        assert!(TaskBody::parse("").is_ok());
+        assert!(TaskBody::parse("第一行\n第二行").is_ok());
+        assert!(TaskBody::parse("a\r\nb").is_err());
+        assert!(TaskBody::parse("a\tb").is_err());
+        assert!(TaskBody::parse(&"a".repeat(65536)).is_ok());
+        assert!(TaskBody::parse(&"a".repeat(65537)).is_err());
+    }
+
+    #[test]
+    fn passwords() {
+        assert!(Password::parse("correct horse battery").is_ok());
+        assert!(Password::parse("密碼密碼密碼密碼密碼密碼").is_ok());
+        assert!(Password::parse("short").is_err());
+        assert!(Password::parse(&"a".repeat(129)).is_err());
+        assert!(Password::parse("abcdefghijkl\n").is_err());
+        assert_eq!(
+            format!("{:?}", Password::parse("abcdefghijklm").unwrap()),
+            "Password(***)"
+        );
+    }
+
+    #[test]
+    fn deserialize_rejects_wrong_types_and_bad_text() {
+        assert!(serde_json::from_str::<TaskTitle>("\"ok\"").is_ok());
+        assert!(serde_json::from_str::<TaskTitle>("1").is_err());
+        assert!(serde_json::from_str::<TaskTitle>("null").is_err());
+        assert!(serde_json::from_str::<TaskTitle>("\"a\\u202eb\"").is_err());
+    }
+
+    #[test]
+    fn visible_replaces_hidden_characters() {
+        assert_eq!(
+            visible("a\u{202E}b\u{200B}c\u{1b}[31m\nd"),
+            "a\u{FFFD}b\u{FFFD}c\u{FFFD}[31m\nd"
+        );
+        assert_eq!(visible("中文"), "中文");
+        assert_eq!(visible("a\u{E0068}\u{2028}b"), "a\u{FFFD}\u{FFFD}b");
+        // emoji 的 variation selector (U+FE0F) 保留
+        assert_eq!(visible("\u{2764}\u{FE0F}"), "\u{2764}\u{FE0F}");
+    }
+}

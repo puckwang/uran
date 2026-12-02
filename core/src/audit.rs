@@ -59,6 +59,13 @@ impl Audit {
 
     /// 寫入一筆：固定欄位 `ts`、`source`、`event`，再加上 `fields`。
     pub fn record(&self, event: &str, fields: Value) {
+        if let Err(e) = self.try_record(event, fields) {
+            eprintln!("{} audit: {}", self.source, e.0);
+        }
+    }
+
+    /// 同 [`Audit::record`]，但寫入失敗時回傳錯誤 (呼叫端據此拒絕操作，fail closed)。
+    pub fn try_record(&self, event: &str, fields: Value) -> Result<()> {
         let now = time::now_ms();
         let mut obj = Map::new();
         obj.insert("ts".into(), json!(time::rfc3339(now)));
@@ -77,9 +84,7 @@ impl Audit {
             .append(true)
             .open(&path)
             .and_then(|mut f| writeln!(f, "{line}"));
-        if let Err(e) = res {
-            eprintln!("{} audit: {}: {e}", self.source, path.display());
-        }
+        res.map_err(|e| Error::io(path.display(), e))
     }
 
     /// 刪除超過保存期限的日檔 (依檔名日期)。

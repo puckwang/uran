@@ -362,16 +362,72 @@ mod tests {
                 ]
                 .contains(&rest)
                     || rest.starts_with("src/")
-                    || rest.starts_with("config/"),
+                    || rest.starts_with("config/")
+                    || titania_extra(p),
                 "{p}"
             );
             assert!(!p.contains("/target/") && !p.ends_with(".env"), "{p}");
+            // 前端的相依套件、建置產物、測試與本機設定不內嵌
+            for bad in [
+                "/node_modules/",
+                "/dist/",
+                "/e2e/",
+                "/tests/",
+                "/test-results/",
+                ".test.ts",
+            ] {
+                assert!(!p.contains(bad), "{p}");
+            }
             // dotfile 只允許 .containerignore；秘密目錄不內嵌
             for part in p.split('/') {
                 assert!(!part.starts_with('.') || part == ".containerignore", "{p}");
                 assert_ne!(part, "secrets", "{p}");
             }
         }
+    }
+
+    /// titania 另外內嵌的檔案：共用驗證 crate 與前端原始碼 (只限 titania)
+    fn titania_extra(p: &str) -> bool {
+        let Some(rest) = p.strip_prefix("moons/titania/") else {
+            return false;
+        };
+        [
+            "proto/Cargo.toml",
+            "web/package.json",
+            "web/package-lock.json",
+            "web/index.html",
+            "web/vite.config.ts",
+            "web/tsconfig.json",
+        ]
+        .contains(&rest)
+            || ["proto/src/", "web/src/", "web/public/"]
+                .iter()
+                .any(|d| rest.starts_with(d))
+    }
+
+    #[test]
+    fn titania_embeds_its_proto_and_web_sources() {
+        let paths: Vec<&str> = SATELLITE_FILES.iter().map(|(p, _, _)| *p).collect();
+        for f in [
+            "moons/titania/proto/Cargo.toml",
+            "moons/titania/proto/src/lib.rs",
+            "moons/titania/web/package-lock.json",
+            "moons/titania/web/index.html",
+            "moons/titania/web/src/main.tsx",
+        ] {
+            assert!(paths.contains(&f), "{f}");
+        }
+        // 其他衛星不能借用 titania 的額外目錄 (例如 moons/portia/web/)
+        assert!(
+            paths
+                .iter()
+                .all(|p| !titania_extra(p) || p.starts_with("moons/titania/"))
+        );
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.contains("/web/") && !p.starts_with("moons/titania/"))
+        );
     }
 
     /// build.rs 的路徑解析：內嵌的內容與 repo 的 `moons/` 完全相同，且都在 `moons/<衛星>/` 之下

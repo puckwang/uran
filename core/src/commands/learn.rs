@@ -328,9 +328,14 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         policy::audit(ctx, json!({"key": "package.learn", "op": "discard"}));
         return clear(&ctx.home);
     }
+    // 確認期間 WebUI 可能改過 settings.toml：取得鎖後重讀，再加入 (已存在的略過)
+    let _lock = policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
     for (e, n) in &found {
-        policy::allowlist_mut(&mut cfg, *e).push(n.clone());
+        let list = policy::allowlist_mut(&mut cfg, *e);
+        if !list.contains(n) {
+            list.push(n.clone());
+        }
     }
     let added: Vec<String> = found.iter().map(|(e, n)| format!("{} {n}", e.name())).collect();
     // 白名單存檔成功後才清除狀態 (失敗時可重新 review)

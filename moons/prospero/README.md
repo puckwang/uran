@@ -2,8 +2,6 @@
 
 Uran System 的稽核衛星：保存 agent 做過的事，產出本日、本週的報表。
 
-> 備註：名稱取自《暴風雨》的魔法師 Prospero，egress proxy [Ariel](../ariel) 是替他傳訊的精靈。
-
 ```
 Claude Code ──OTLP/HTTP──▶ telemetry ─┐
 Ariel (Squid) ──TCP──────▶ egress ────┼──▶ audit volume (JSONL) ──▶ prospero report

@@ -1,15 +1,16 @@
 # 稽核紀錄
 
-每個打到 `/{eco}/...` 的請求都會留下一筆紀錄，包括被拒絕、找不到路由、上游失敗的請求；`/healthz` 不記錄。
+每個打到 `/{eco}/...` 的請求都留下一筆紀錄，包括被拒絕、找不到路由、上游失敗的請求；`/healthz` 不記錄。
 
 ## 輸出
 
-| 輸出 | 設定 | 說明 |
-|---|---|---|
-| stdout | `audit.stdout = true` | 只有稽核紀錄，程式 log 走 stderr |
-| 檔案 | `audit.dir = "/var/log/portia"` | 每日一檔 `audit-YYYY-MM-DD.jsonl`，以 UTC 分日，append 寫入；`audit.retention_days` 設定保留天數 |
+格式為 JSON Lines，一行一筆；輸出到 stdout、每日檔案或兩者，見[設定](configuration.md#audit)。
 
-> 備註：兩者可同時開啟。格式為 JSON Lines，一行一筆。紀錄交給背景寫入，佇列上限 10 萬筆；佇列滿或寫入失敗時 `/healthz` 回 503，需重啟才恢復。關閉時會等所有紀錄寫完。
+| 項目 | 行為 |
+|---|---|
+| stdout | 只有稽核紀錄，程式 log 走 stderr |
+| 寫入 | 背景寫入，佇列上限 10 萬筆；關閉時等所有紀錄寫完 |
+| 佇列滿或寫入失敗 | `/healthz` 回 503，需重啟才恢復；`enforce` 模式的請求一律回 503 (`audit-unavailable`) |
 
 ## 欄位
 
@@ -17,7 +18,7 @@
 |---|---|---|---|
 | `ts` | string | 請求開始時間 | RFC 3339，UTC |
 | `request_id` | string | 請求 ID | |
-| `client_ip` | string | 來源 IP | `trust_forwarded` 開啟時取 `X-Forwarded-For` 最後一個值 |
+| `client_ip` | string | 來源 IP | 見 [`trust_forwarded`](configuration.md#server) |
 | `user_agent` | string? | 客戶端 User-Agent | |
 | `method` | string | HTTP method | |
 | `path` | string | 請求路徑 | 含 query |

@@ -3,7 +3,7 @@
 | 目的 | 指令 |
 |---|---|
 | 跑測試 | `podman compose --profile dev run --rm dev` |
-| 啟動 relay (沒有 core) | `podman compose up --build miranda` |
+| 啟動 relay (沒有 core) | `podman compose up --build miranda`，再以下列指令試呼叫 |
 
 ```sh
 curl -s localhost:8090/mcp -H 'Content-Type: application/json' -H 'X-Uran-Agent: main' \

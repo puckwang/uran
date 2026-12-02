@@ -1,0 +1,24 @@
+# 開發環境
+
+| 目的 | 指令 |
+|---|---|
+| 跑測試 | `podman compose --profile dev run --rm dev` |
+| 建置 image (含前端) | `podman build -f Containerfile -t titania:dev .` |
+
+| 測試 | 內容 |
+|---|---|
+| `src/` 單元測試 | base64、nonce 與 SRI 注入、請求檢查 (Host、Origin、Sec-Fetch-Site、Content-Type、查詢字串)、路徑白名單、session 過期、cookie 屬性、登入退避的精確數值、安全 header、控制通道的行長度與 init |
+| `tests/server.rs` | 在測試中啟動 `serve` 與假的 core，以 TLS client 送原始 HTTP/1.1：端到端行為與繞過案例 (Host 變形、Sec-Fetch-Site、Origin、CSRF、Content-Type、多欄位、重複 key、路徑穿越、未登入、HTTP/2 與 h2c、平文 HTTP)；只有 cookie 時以 route 表列舉每個 API 都被拒、`X-Uran-CSRF` 與 `X-Uran-Poll` 的變形、登出／淘汰／重新登入後的舊 token、任何回應都不含 token |
+| `tests/cli.rs` | 執行 binary：`control` (stdin 立即結束時 exit 0)、`pipe` 經 stdio 轉送 TLS、`health`、serve 未啟動時 exit 2 |
+
+`tests/fixtures/` 的 CA 與 `localhost` 憑證、私鑰只供測試 (以 openssl 產生，有效 100 年)；SRI 的期望值以 `openssl dgst -sha384 -binary <檔案> | base64` 獨立驗算。
+
+手動確認 (沒有 core)：
+
+```sh
+export TITANIA_SOCKET=/tmp/t/control.sock TITANIA_LISTEN=127.0.0.1:18443 TITANIA_WEB=web/dist
+cargo run -- serve &
+# 以 control 送出 init 的一行 JSON (格式見 protocol.md)
+curl --cacert tests/fixtures/ca.pem --connect-to localhost:1781:127.0.0.1:18443 \
+  -H 'Sec-Fetch-Site: none' https://localhost:1781/
+```

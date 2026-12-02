@@ -14,9 +14,9 @@
 
 ## 跨程序與端到端測試
 
+執行方式見[根目錄的開發文件](../../../docs/development.md#整合測試)。oberon 提供：
+
 | 項目 | 說明 |
 |---|---|
 | `examples/fake_gitlab.rs` | 假 GitLab：REST API (oberon 用到的部分)、`git http-backend` 提供 git smart HTTP、`GET /__log` 記錄寫入請求。只給測試：不在 `src/`、不內嵌進 uran、正式 image 不包含 |
-| feature `insecure-test-transport` | 預設關閉。啟用且 `OBERON_INSECURE_TEST_TRANSPORT=1` 時接受 http 的 GitLab (跨程序測試用)；正式 image 的 `cargo build` 不帶任何 feature，有測試檢查 `Containerfile` 與預設 feature |
-
-執行方式見根目錄的 `docs/development.md` (A 層 `core/tests/protocol.rs`、B 層 `core/tests/e2e/run.sh`)。
+| feature `insecure-test-transport` | 預設關閉。啟用且 `OBERON_INSECURE_TEST_TRANSPORT=1` 時接受 http 的 GitLab；正式 image 的 `cargo build` 不帶任何 feature，有測試檢查 `Containerfile` 與預設 feature |

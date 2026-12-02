@@ -4,20 +4,9 @@
 
 給 AI agent 的沙箱：`uran start` 啟動整個系統，`uran agent` 就在隔離的容器內開一個 Claude Code session。
 
-> 名稱取自天王星 (Ouranos)；周邊服務以其衛星命名：[Ariel](moons/ariel) (egress)、[Portia](moons/portia) (套件)、[Prospero](moons/prospero) (稽核)、[Miranda](moons/miranda) (agent 與 core 之間的訊息轉送)、[Oberon](moons/oberon) (GitLab connector，選用)。
+> 名稱取自天王星 (Ouranos)；周邊服務以其衛星命名：[Ariel](moons/ariel) (egress)、[Portia](moons/portia) (套件)、[Prospero](moons/prospero) (稽核)、[Miranda](moons/miranda) (agent 與 core 之間的訊息轉送)、[Oberon](moons/oberon) (GitLab connector，選用)、[Titania](moons/titania) (WebUI，選用)。
 
-```
-uran CLI + core daemon (主機，Task List)
- └─ 容器引擎 (Podman 或 Docker)
-    ├─ uran-agent ── agent-net (internal)：多個 session，各自的資料夾 <workspace>/<agent>
-    ├─ miranda ◀─MCP─ agent；core 以 exec 連入 (Task List)
-    ├─ oberon ── oberon-net ─▶ egress-oberon ─▶ GitLab (選用；MR review、Issue 回覆寫入 Task List)
-    ├─ egress ────▶ 白名單網站
-    ├─ portia ────▶ npm、NuGet、PyPI
-    └─ audit、telemetry ◀ 稽核
-```
-
-## 使用
+## 快速開始
 
 ```sh
 # 從 GitHub Release 下載 uran-macos-arm64.tar.gz 並驗證 (見 docs/development.md)，或在 macOS VM 內 cargo build --release --locked
@@ -32,31 +21,25 @@ uran package allow npm react         # 允許套件
 uran audit --since week              # 稽核報表
 ```
 
-| 指令 | 用途 |
+## 文件地圖
+
+| 想知道 | 文件 |
 |---|---|
-| `start`、`down`、`agent`、`status`、`audit`、`logs` | 執行與狀態 |
-| `task` | Task List |
-| `network`、`package` | 網站與套件白名單 |
-| `secret`、`config`、`db` | 設定 |
+| 系統怎麼組成、信任邊界、已知風險 | [架構](docs/architecture.md) |
+| 有哪些指令 | [CLI](docs/cli.md) |
+| 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
+| 網頁管理介面 | [WebUI](docs/web.md) |
+| 怎麼編譯、測試、取得 binary | [開發](docs/development.md) |
+| 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
 
-設定與秘密在 `~/.uran`；agent 的工作區預設在 `~/uran-workspace` (`uran config set workspace` 可改)。
-
-| 目錄 | 內容 |
+| 衛星 | 文件 |
 |---|---|
-| `core/` | uran CLI (Rust) |
-| `moons/` | 衛星：Ariel、Portia、Prospero、Miranda、Oberon |
-| `runtime/` | 內嵌在 binary 的 compose、agent image、設定 |
-| `docs/` | 文件 |
-
-## 文件
-
-| 文件 | 內容 |
-|---|---|
-| [CLI](docs/cli.md) | 指令 |
-| [設定](docs/configuration.md) | 資料目錄、設定、秘密 |
-| [架構](docs/architecture.md) | 全貌圖、信任邊界 |
-| [開發](docs/development.md) | 編譯與測試 |
-| [Roadmap](docs/roadmap.md) | 尚未實作的項目 |
+| [Ariel](moons/ariel) | [架構](moons/ariel/docs/architecture.md)、[設定](moons/ariel/docs/configuration.md)、[稽核紀錄](moons/ariel/docs/audit-log.md)、[開發](moons/ariel/docs/development.md) |
+| [Portia](moons/portia) | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
+| [Prospero](moons/prospero) | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
+| [Miranda](moons/miranda) | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
+| [Oberon](moons/oberon) | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
+| [Titania](moons/titania) | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
 
 ## 授權
 
