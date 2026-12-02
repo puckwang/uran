@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/uran-logo.svg" width="160" alt="uran logo"></p>
+
 # uran
 
 給 AI agent 的沙箱：`uran start` 啟動整個系統，`uran agent` 就在隔離的容器內開一個 Claude Code session。
