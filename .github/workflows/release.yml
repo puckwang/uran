@@ -1,0 +1,59 @@
+name: Release
+
+# 推送 v* tag 時，在 macOS (Apple Silicon) 原生建置 uran，附 SHA-256 與 build provenance 建立 GitHub Release
+on:
+  push:
+    tags: ["v*"]
+
+# 最小權限：只需讀取程式碼；release job 另行宣告
+permissions:
+  contents: read
+
+# action 一律釘 commit SHA，避免 tag 被移動後執行到非預期的程式碼
+jobs:
+  macos:
+    runs-on: macos-latest
+    permissions:
+      contents: write      # 建立 GitHub Release 並上傳檔案
+      id-token: write      # attestation 以 OIDC 向 Sigstore 簽署 provenance
+      attestations: write  # 把 attestation 存到 repo
+    defaults:
+      run:
+        working-directory: core
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # 具 contents: write 的 token 不留在 .git/config：之後的 cargo build 會執行相依套件的 build script
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      # 不用 rust-cache：正式 binary 不沿用可能被汙染的快取產物
+      - name: Check runner and version
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          version="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n1)"
+          case "$TAG" in
+            "v$version") ;;
+            *) echo "tag $TAG does not match core/Cargo.toml version $version" >&2; exit 1 ;;
+          esac
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          set -eu
+          mkdir -p ../dist
+          tar -C target/release -czf ../dist/uran-macos-arm64.tar.gz uran
+          (cd ../dist && shasum -a 256 uran-macos-arm64.tar.gz > uran-macos-arm64.tar.gz.sha256)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/uran-macos-arm64.tar.gz
+      - name: Create release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes "macOS (Apple Silicon) binary；驗證方式見 docs/development.md" uran-macos-arm64.tar.gz uran-macos-arm64.tar.gz.sha256

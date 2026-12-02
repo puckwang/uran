@@ -1,0 +1,1009 @@
+//! `uran agent [name]`：在固定的 agent 容器 (`uran-agent`) 內開一個 session。
+//!
+//! 每個 agent (session 名稱) 有自己的資料夾 `<workspace>/<name>/` (容器內 `/workspace/<name>`)；
+//! workspace 預設為 `~/uran-workspace`，可由 `uran config set workspace` 改變；
+//! 所有 agent 在同一個容器，技術上看得到彼此的資料夾 (之後以 ACL 強化)。
+//! 容器的網路、capability 定義在 `compose.yml` 的 `agent` service，由 `uran start` 啟動。
+
+use std::ffi::OsString;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use super::{Context, services};
+use crate::config::Config;
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+use crate::home::{self, create_dirs_nofollow};
+use crate::lock::{self, Lock};
+use crate::process;
+
+pub const CONTAINER: &str = "uran-agent";
+pub const DEFAULT_NAME: &str = "main";
+/// 預設的 workspace：`~/uran-workspace`
+pub const WORKSPACE_DIR: &str = "uran-workspace";
+/// agent home (`~/.uran/agent/home`)：agent 可寫
+const HOME_DIR: &str = "home";
+
+/// agent 名稱：小寫英數與 `-`，英文字母開頭，最長 32 字元 (同時是資料夾名稱與稽核欄位)。
+pub fn parse_name(name: &str) -> Result<&str> {
+    let ok = (1..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(name)
+    } else {
+        Err(Error::new(format!(
+            "invalid agent name {name:?}: use a-z, 0-9 and '-', starting with a letter (max 32)"
+        )))
+    }
+}
+
+/// agent home 的位置 (不建立)。
+pub fn agent_home_path(home: &home::Home) -> PathBuf {
+    home.path(home::AGENT).join(HOME_DIR)
+}
+
+/// 不可做為 workspace 的系統目錄 (本身與底下)。
+const SYSTEM_TREES: &[&str] = &[
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/nix",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/snap",
+    "/sys",
+    "/usr",
+    "/Applications",
+    "/Library",
+    "/System",
+    "/cores",
+    "/private/etc",
+    "/private/var/root",
+];
+/// 只拒絕本身的目錄：底下可以是使用者的目錄 (例如外接磁碟 `/Volumes/x`、`/mnt/x`)。
+const SYSTEM_ROOTS: &[&str] = &[
+    "/home",
+    "/media",
+    "/mnt",
+    "/opt",
+    "/private",
+    "/private/tmp",
+    "/private/var",
+    "/srv",
+    "/tmp",
+    "/Users",
+    "/var",
+    "/Volumes",
+];
+
+/// workspace 的位置 (不建立、不讀檔案系統以外的檢查)：`uran config set workspace` 的值，
+/// 未設定時為 `$HOME` (解析 symlink 後) 底下的 `uran-workspace`。設定的值只做路徑格式檢查，其餘在 [`prepare_workspace`]。
+pub fn workspace_path(cfg: &Config) -> Result<PathBuf> {
+    match &cfg.workspace {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            check_workspace_syntax(&p).map_err(|e| configured(&p, e))?;
+            Ok(p)
+        }
+        None => {
+            let h = home::user_home()?;
+            Ok(h.canonicalize()
+                .map_err(|e| Error::io(h.display(), e))?
+                .join(WORKSPACE_DIR))
+        }
+    }
+}
+
+/// 設定的 workspace 有誤時告訴使用者怎麼修 (例如手動改了 settings.toml)。
+fn configured(path: &Path, e: Error) -> Error {
+    Error::new(format!(
+        "workspace {:?} in settings.toml is refused: {}; fix it with `uran config set workspace <absolute path> --yes` or `uran config unset workspace`",
+        path.display().to_string(),
+        e.0
+    ))
+}
+
+/// 路徑本身：絕對路徑、已正規化 (沒有 `.`、`..`、`//`、結尾的 `/`)、不是 `/`、可放進掛載參數。
+fn check_workspace_syntax(p: &Path) -> Result<()> {
+    use std::path::Component;
+    let bad = |why: &str| Err(Error::new(format!("{}: {why}", p.display())));
+    if !p.is_absolute() {
+        return bad("must be an absolute path");
+    }
+    // 只有一般的路徑段 (`Path::components` 會略過中間的 `.`，所以另外比對重組後的字串)
+    let mut normal = 0;
+    for c in p.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(_) => normal += 1,
+            _ => return bad("must not contain `.` or `..`"),
+        }
+    }
+    let rebuilt: PathBuf = p.components().collect();
+    if rebuilt.as_os_str() != p.as_os_str() {
+        return bad(&format!("must be a normalized path (use {})", rebuilt.display()));
+    }
+    if normal == 0 {
+        return bad("must not be the root directory");
+    }
+    home::check_mount_safe(p, "workspace")
+}
+
+/// `path` 在 `base` 底下或等於 `base`；不分大小寫 (macOS 預設的檔案系統不分大小寫)。
+fn within(path: &Path, base: &Path) -> bool {
+    let key = |c: std::path::Component| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut p = path.components();
+    base.components().all(|b| p.next().is_some_and(|c| key(c) == key(b)))
+}
+
+/// 檢查 workspace (不建立)，回傳是否已存在。
+///
+/// - 路徑格式 ([`check_workspace_syntax`])
+/// - 不是系統目錄、`$HOME` 本身或它的上層、`$HOME` 底下的隱藏目錄或 `~/Library` (agent 會寫入 `.ssh`、shell 設定等)
+/// - 與資料目錄互不包含 (否則 agent 看得到秘密，或資料目錄被 agent 寫入)
+/// - 每一層都不是 symlink (macOS 的 `/tmp`、`/var` 是 symlink：請用 `/private/...`)；不自動解析
+/// - 上層目錄必須存在 (外接磁碟沒掛上時拒絕，不建立中間目錄)，擁有者為目前使用者或 root
+/// - 已存在時必須是目前使用者擁有的目錄
+pub fn check_workspace(dir: &Path, data_dir: &Path, user_home: &Path) -> Result<bool> {
+    check_workspace_syntax(dir)?;
+    let bad = |why: String| Err(Error::new(format!("{}: {why}", dir.display())));
+    if SYSTEM_TREES.iter().any(|s| within(dir, Path::new(s))) || SYSTEM_ROOTS.iter().any(|s| within(Path::new(s), dir))
+    {
+        return bad("system directories cannot be the workspace".into());
+    }
+    let user_home = user_home
+        .canonicalize()
+        .map_err(|e| Error::io(user_home.display(), e))?;
+    if within(&user_home, dir) {
+        return bad("must not be your home directory or contain it".into());
+    }
+    if within(dir, &user_home) {
+        let first = dir.components().nth(user_home.components().count());
+        if first.is_some_and(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            c.starts_with('.') || c.eq_ignore_ascii_case("Library")
+        }) {
+            return bad("must not be inside a hidden directory or ~/Library in your home".into());
+        }
+    }
+    let data = data_dir.canonicalize().map_err(|e| Error::io(data_dir.display(), e))?;
+    if within(dir, &data) || within(&data, dir) {
+        return bad(format!(
+            "overlaps the uran data directory {}; move one of them",
+            data.display()
+        ));
+    }
+    // 由上而下逐層檢查 (不跟隨 symlink)
+    let mut cur = PathBuf::new();
+    let count = dir.components().count();
+    let mut exists = false;
+    for (i, c) in dir.components().enumerate() {
+        cur.push(c);
+        let leaf = i + 1 == count;
+        match std::fs::symlink_metadata(&cur) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && leaf => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return bad(format!(
+                    "{} does not exist (is the disk mounted?); create it first, uran only creates the last directory",
+                    cur.display()
+                ));
+            }
+            Err(e) => return Err(Error::io(cur.display(), e)),
+            Ok(m) if m.file_type().is_symlink() => {
+                let real = cur
+                    .canonicalize()
+                    .map(|r| format!(" (use the real path {})", r.display()));
+                let which = if leaf {
+                    "it".to_string()
+                } else {
+                    cur.display().to_string()
+                };
+                return bad(format!(
+                    "{which} is a symlink; symlinks are not followed{}",
+                    real.unwrap_or_default()
+                ));
+            }
+            Ok(m) if !m.file_type().is_dir() => {
+                return bad(format!("{} must be a directory", cur.display()));
+            }
+            Ok(_) => exists = leaf,
+        }
+    }
+    // 大小寫不同的別名 (不分大小寫的檔案系統) 也要用實際路徑，比對才準確
+    let existing = if exists { dir } else { dir.parent().unwrap_or(dir) };
+    let real = existing.canonicalize().map_err(|e| Error::io(existing.display(), e))?;
+    if real != existing {
+        return bad(format!(
+            "use the real path ({} resolves to {})",
+            existing.display(),
+            real.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = home::current_uid()?;
+        if let Some(parent) = dir.parent() {
+            let owner = std::fs::symlink_metadata(parent)
+                .map_err(|e| Error::io(parent.display(), e))?
+                .uid();
+            if owner != uid && owner != 0 {
+                return bad(format!("{} is owned by another user", parent.display()));
+            }
+        }
+        if exists
+            && std::fs::symlink_metadata(dir)
+                .map_err(|e| Error::io(dir.display(), e))?
+                .uid()
+                != uid
+        {
+            return bad("not owned by the current user".into());
+        }
+    }
+    Ok(exists)
+}
+
+/// 檢查 ([`check_workspace`]) 並建立 (只建最後一層) workspace，再建立根目錄的掛載點。
+pub fn prepare_workspace(dir: &Path, data_dir: &Path, user_home: &Path) -> Result<PathBuf> {
+    if !check_workspace(dir, data_dir, user_home)? {
+        std::fs::create_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
+        // 建立與檢查之間被換掉時拒絕
+        check_workspace(dir, data_dir, user_home)?;
+    }
+    prepare_mountpoints(dir)?;
+    Ok(dir.to_path_buf())
+}
+
+/// workspace 根目錄的唯讀掛載點 (compose 的 `/workspace/CLAUDE.md` 等)：預先建立成一般檔案與目錄，
+/// 不讓容器引擎在掛載時建立；已是 symlink 或型別不符時拒絕 (fail closed)。
+pub fn prepare_mountpoints(workspace: &Path) -> Result<()> {
+    for (name, dir) in [("CLAUDE.md", false), ("CLAUDE.local.md", false), (".claude", true)] {
+        let p = workspace.join(name);
+        match std::fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let res = if dir {
+                    std::fs::create_dir(&p)
+                } else {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&p)
+                        .map(|_| ())
+                };
+                res.map_err(|e| Error::io(p.display(), e))?;
+            }
+            Err(e) => return Err(Error::io(p.display(), e)),
+            Ok(m) if (dir && m.file_type().is_dir()) || (!dir && m.file_type().is_file()) => {}
+            Ok(_) => {
+                return Err(Error::new(format!(
+                    "{}: must be a {} (not a symlink); remove it",
+                    p.display(),
+                    if dir { "directory" } else { "regular file" }
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// agent 的 Claude Code 狀態 (`~/.uran/agent/claude`：對話紀錄、登入狀態、plugin)：掛載為容器內的
+/// `~/.claude` (agent 可寫)。不放在 agent home 裡：agent 不能把這個掛載來源換成 symlink (否則重建容器時
+/// 引擎會跟著 symlink 把主機上的其他目錄以可寫掛進來)。
+const CLAUDE_STATE_DIR: &str = "claude";
+
+pub fn agent_claude_path(home: &home::Home) -> PathBuf {
+    home.path(home::AGENT).join(CLAUDE_STATE_DIR)
+}
+
+/// agent home 與 Claude 狀態目錄；舊版放在 `home/.claude` 的狀態搬到 [`agent_claude_path`]；
+/// 再準備掛載點 ([`prepare_claude_mountpoints`])。
+pub fn prepare_agent_home(home: &home::Home) -> Result<PathBuf> {
+    let root = home.path(home::AGENT);
+    create_dirs_nofollow(&root, Path::new(HOME_DIR))?;
+    migrate_claude_state(&root)?;
+    create_dirs_nofollow(&root, Path::new(CLAUDE_STATE_DIR))?;
+    prepare_claude_mountpoints(home)?;
+    Ok(agent_home_path(home))
+}
+
+/// 舊版的 `home/.claude` (實際的目錄才搬；symlink 不跟隨，由 [`prepare_claude_mountpoints`] 換成空目錄)。
+fn migrate_claude_state(root: &Path) -> Result<()> {
+    let old = root.join(HOME_DIR).join(".claude");
+    let new = root.join(CLAUDE_STATE_DIR);
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(&old) {
+        Ok(m) if m.file_type().is_dir() => {
+            std::fs::rename(&old, &new).map_err(|e| Error::io(old.display(), e))?;
+            eprintln!(
+                "[uran] moved the agent's Claude state from {} to {}",
+                old.display(),
+                new.display()
+            );
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// agent 可寫位置上的掛載點 (容器內的路徑由主機上的這些檔案與目錄決定)：
+/// agent home 的 `.claude`，與狀態目錄裡唯讀掛載的 `settings.json`、`CLAUDE.md`、[`crate::claude::SUBDIRS`]。
+/// 不存在就建立；是 symlink 或型別不符 (agent 在掛載失效時換掉的) 就移除後重建 (不跟隨 symlink)，並警告。
+/// 檢查到 `compose up` 之間仍可能被換掉：建立容器後由 `services::verify_mounts` 再確認 (fail closed)。
+pub fn prepare_claude_mountpoints(home: &home::Home) -> Result<()> {
+    let state = agent_claude_path(home);
+    let mut points = vec![(agent_home_path(home).join(".claude"), true)];
+    for name in [crate::claude::SETTINGS, crate::claude::MEMORY] {
+        points.push((state.join(name), false));
+    }
+    for sub in crate::claude::SUBDIRS {
+        points.push((state.join(sub), true));
+    }
+    for (path, dir) in points {
+        if ensure_mountpoint(&path, dir)? {
+            eprintln!(
+                "[uran] warning: {} was not a {} (replaced; it may have been changed by the agent)",
+                path.display(),
+                if dir { "directory" } else { "regular file" }
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 掛載點 `path` 是一般檔案或目錄 (不跟隨 symlink)；型別不符時移除再建立，回傳是否換過。
+pub fn ensure_mountpoint(path: &Path, dir: bool) -> Result<bool> {
+    let create = || {
+        if dir {
+            std::fs::create_dir(path)
+        } else {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map(|_| ())
+        }
+        .map_err(|e| Error::io(path.display(), e))
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => create().map(|_| false),
+        Err(e) => Err(Error::io(path.display(), e)),
+        Ok(m) if (dir && m.file_type().is_dir()) || (!dir && m.file_type().is_file()) => Ok(false),
+        Ok(_) => {
+            crate::assets::remove_tree(path)?;
+            create()?;
+            Ok(true)
+        }
+    }
+}
+
+/// 容器內執行身分：與 agent home 的擁有者 (建立它的主機使用者) 相同，bind mount 才寫得進去。
+/// 擁有者是 root 時拒絕：agent 不可以 root 執行。Podman 以 `compose.podman.yml` 的 keep-id 覆寫。
+pub fn owner(path: &Path) -> Result<(u32, u32)> {
+    let (uid, gid) = owner_ids(path)?;
+    check_user(uid, gid).map_err(|e| Error::new(format!("{}: {e}", path.display())))
+}
+
+/// 擁有者的 uid、gid (不檢查；compose 變數用，實際啟動前由 [`prepare`] 以 [`owner`] 檢查)。
+#[cfg(unix)]
+pub fn owner_ids(path: &Path) -> Result<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    Ok((meta.uid(), meta.gid()))
+}
+
+#[cfg(not(unix))]
+pub fn owner_ids(_: &Path) -> Result<(u32, u32)> {
+    Ok((1000, 1000))
+}
+
+pub fn check_user(uid: u32, gid: u32) -> std::result::Result<(u32, u32), &'static str> {
+    if uid == 0 || gid == 0 {
+        Err("owned by root; run uran as a normal user (the agent must not run as root)")
+    } else {
+        Ok((uid, gid))
+    }
+}
+
+/// 主機端路徑都準備好 (workspace、agent home)；在第一次使用容器引擎之前呼叫 (compose 變數依此產生)。
+/// 回傳解析後的 workspace 路徑。
+pub fn prepare(ctx: &Context) -> Result<PathBuf> {
+    // 手動修改的 agent.apt_packages：在建立資料夾、偵測容器引擎、建置之前拒絕
+    ctx.cfg.agent.apt_packages_arg()?;
+    let path = workspace_path(&ctx.cfg)?;
+    let workspace =
+        prepare_workspace(&path, &ctx.home.root, &home::user_home()?).map_err(|e| match ctx.cfg.workspace {
+            Some(_) => configured(&path, e),
+            None => e,
+        })?;
+    owner(&prepare_agent_home(&ctx.home)?)?;
+    // 使用者層級的 Claude 設定 (唯讀掛載的來源)：第一次建立預設值；格式錯誤時拒絕啟動
+    crate::claude::ensure(&ctx.home)?;
+    // Portia 的 HTTPS 憑證：缺少或快到期時產生 (變更由 services.stamp 偵測，重建 portia)
+    crate::tls::ensure(&ctx.home)?;
+    Ok(workspace)
+}
+
+/// `uran agent [name] [--shell] [-- args]`。
+pub fn run(ctx: &Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
+    let name = parse_name(name.unwrap_or(DEFAULT_NAME))?;
+    if super::auto::reserved(name) {
+        return Err(Error::new(format!(
+            "agent names starting with auto- are used by `uran auto`; choose another name than {name}"
+        )));
+    }
+    let workspace = prepare(ctx)?;
+    // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
+    create_dirs_nofollow(&workspace, Path::new(name))?;
+    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    services::start_locked(ctx)?;
+    services::ensure_daemon_or_warn(ctx);
+    services::warn_if_image_stale(ctx);
+    let session = Session::start(&ctx.path(home::STATE))?;
+    drop(lock);
+    let interactive = std::io::stdin().is_terminal();
+    let status = process::status(&mut exec_command(
+        ctx.engine()?,
+        name,
+        interactive,
+        shell,
+        ctx.cfg.agent.telemetry,
+        args,
+    ));
+    session.finish();
+    let status = status?;
+    Ok(match status.code() {
+        Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        None => ExitCode::FAILURE,
+    })
+}
+
+/// 在 agent 容器內啟動 claude 或 bash。`exec` 在容器名稱之後就不再解析自己的選項，
+/// 所以使用者參數原樣接在程式之後，只會成為該程式的參數 (不經 shell)。
+pub(super) fn exec_command(
+    engine: &Engine,
+    name: &str,
+    interactive: bool,
+    shell: bool,
+    telemetry: bool,
+    args: &[OsString],
+) -> Command {
+    let mut cmd = engine.cli();
+    cmd.arg("exec");
+    cmd.arg(if interactive { "-it" } else { "-i" });
+    cmd.arg("-w").arg(format!("/workspace/{name}"));
+    // 稽核：OTel 的匯出設定在 managed-settings (agent 無法覆寫)；這裡只標記是哪個 agent
+    cmd.arg("-e")
+        .arg(format!("OTEL_RESOURCE_ATTRIBUTES=uran.project={name}"));
+    // MCP (miranda) 以此辨識 session：managed-mcp.json 的 X-Uran-Agent header 展開這個值
+    cmd.arg("-e").arg(format!("URAN_AGENT={name}"));
+    cmd.arg(CONTAINER);
+    if telemetry {
+        cmd.args(TELEMETRY_ON);
+    }
+    match (shell, args) {
+        (false, _) => {
+            cmd.arg("claude").args(args);
+        }
+        // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
+        (true, []) => {
+            cmd.args(["bash", "--noprofile", "--norc"]);
+        }
+        (true, _) => {
+            cmd.args(args);
+        }
+    }
+    cmd
+}
+
+/// `agent.telemetry = true`：session 的程式前加上這段，移除容器的 `DISABLE_TELEMETRY` (exec 的 `-e` 只能設值，
+/// 不能移除；Claude Code 只要有這個變數就關閉)。`env` 以絕對路徑執行 (root 擁有，agent 改不了)
+pub(super) const TELEMETRY_ON: [&str; 3] = ["/usr/bin/env", "-u", "DISABLE_TELEMETRY"];
+
+/// session 紀錄 (`state/sessions/<pid>`)：仍有 session 時不重建 agent 容器、不停止系統。
+pub(super) struct Session {
+    file: PathBuf,
+}
+
+impl Session {
+    pub(super) fn start(state: &Path) -> Result<Self> {
+        let dir = create_dirs_nofollow(state, Path::new("sessions"))?;
+        let file = dir.join(std::process::id().to_string());
+        home::write_atomic(&file, b"")?;
+        Ok(Self { file })
+    }
+
+    pub(super) fn finish(self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+
+    /// daemon 啟動的 session (`uran auto`)：紀錄以子程序的 pid 命名、內容為 `label`；回傳紀錄的路徑 (結束時由呼叫端刪除)。
+    pub(super) fn record(state: &Path, pid: u32, label: &str) -> Result<PathBuf> {
+        let dir = create_dirs_nofollow(state, Path::new("sessions"))?;
+        let file = dir.join(pid.to_string());
+        home::write_atomic(&file, label.as_bytes())?;
+        Ok(file)
+    }
+}
+
+/// 仍在執行的 `uran auto` session 數 (紀錄內容為 [`super::auto::SESSION_LABEL`])。
+pub fn live_auto_sessions(state: &Path) -> usize {
+    live_sessions(state);
+    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| std::fs::read(e.path()).is_ok_and(|c| c == super::auto::SESSION_LABEL.as_bytes()))
+        .count()
+}
+
+/// 仍在執行的 session 數；程序已不存在的紀錄一併清除。
+pub fn live_sessions(state: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
+        return 0;
+    };
+    let mut alive = 0;
+    for e in entries.flatten() {
+        match e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
+            Some(pid) if lock::alive(pid) => alive += 1,
+            _ => {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    alive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Kind;
+
+    /// `$HOME` 為資料目錄旁的 `home` (測試的 workspace 都不在它底下)
+    fn prep(ws: &Path, data: &Path) -> Result<PathBuf> {
+        let home = data.parent().unwrap().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        prepare_workspace(ws, data, &home)
+    }
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn agent_names_are_strict() {
+        for ok in ["main", "reviewer", "a", "a-1", &"a".repeat(32)] {
+            assert_eq!(parse_name(ok).unwrap(), ok);
+        }
+        for bad in [
+            "",
+            "Main",
+            "1abc",
+            "-a",
+            "a_b",
+            "a.b",
+            "..",
+            "a/b",
+            "../x",
+            "a b",
+            "é",
+            "a\n",
+            &"a".repeat(33),
+        ] {
+            assert!(parse_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn exec_puts_user_args_after_the_program() {
+        let engine = Engine::new(Kind::Docker, Path::new("/r"));
+        let user = [OsString::from("-p"), OsString::from("x; rm -rf /")];
+        let cmd = exec_command(&engine, "reviewer", false, false, false, &user);
+        assert_eq!(
+            args(&cmd),
+            [
+                "exec",
+                "-i",
+                "-w",
+                "/workspace/reviewer",
+                "-e",
+                "OTEL_RESOURCE_ATTRIBUTES=uran.project=reviewer",
+                "-e",
+                "URAN_AGENT=reviewer",
+                "uran-agent",
+                "claude",
+                "-p",
+                "x; rm -rf /"
+            ]
+        );
+        let sh = exec_command(&engine, "main", true, true, false, &[]);
+        assert_eq!(&args(&sh)[1..2], ["-it"]);
+        assert!(args(&sh).ends_with(&["bash".into(), "--noprofile".into(), "--norc".into()]));
+        let cmd = exec_command(
+            &engine,
+            "main",
+            false,
+            true,
+            false,
+            &[OsString::from("npm"), OsString::from("test")],
+        );
+        assert!(args(&cmd).ends_with(&["uran-agent".into(), "npm".into(), "test".into()]));
+        assert!(
+            !args(&cmd)
+                .iter()
+                .any(|a| a == "--privileged" || a == "-u" || a == "--user")
+        );
+    }
+
+    /// telemetry 預設關閉 (不動容器的 DISABLE_TELEMETRY)；開啟時只移除這一個變數，使用者參數仍在程式之後
+    #[test]
+    fn telemetry_only_unsets_its_own_variable() {
+        let engine = Engine::new(Kind::Docker, Path::new("/r"));
+        let user = [OsString::from("-p"), OsString::from("x")];
+        let off = args(&exec_command(&engine, "main", false, false, false, &user));
+        assert!(
+            !off.iter()
+                .any(|a| a.contains("DISABLE_TELEMETRY") || a == "/usr/bin/env")
+        );
+        let on = args(&exec_command(&engine, "main", false, false, true, &user));
+        assert!(on.ends_with(&[
+            "uran-agent".into(),
+            "/usr/bin/env".into(),
+            "-u".into(),
+            "DISABLE_TELEMETRY".into(),
+            "claude".into(),
+            "-p".into(),
+            "x".into()
+        ]));
+        for other in ["DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"] {
+            assert!(!on.iter().any(|a| a == other), "{other} stays");
+        }
+        let sh = args(&exec_command(&engine, "main", true, true, true, &[]));
+        assert!(sh.ends_with(&[
+            "/usr/bin/env".into(),
+            "-u".into(),
+            "DISABLE_TELEMETRY".into(),
+            "bash".into(),
+            "--noprofile".into(),
+            "--norc".into()
+        ]));
+    }
+
+    #[test]
+    fn root_owner_is_refused() {
+        assert!(check_user(0, 20).is_err());
+        assert!(check_user(501, 0).is_err());
+        assert_eq!(check_user(501, 20), Ok((501, 20)));
+    }
+
+    #[test]
+    fn workspace_is_created_and_checked() {
+        let tmp = tempfile::Builder::new().prefix("uran-test").tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let data = base.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let ws = base.join("uran-workspace");
+        assert_eq!(prep(&ws, &data).unwrap(), ws);
+        assert!(ws.is_dir());
+        assert_eq!(prep(&ws, &data).unwrap(), ws, "existing");
+        assert!(ws.join("CLAUDE.md").is_file());
+        assert!(ws.join("CLAUDE.local.md").is_file());
+        assert!(ws.join(".claude").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_mountpoints_cannot_be_redirected() {
+        let tmp = tempfile::Builder::new().prefix("uran-test").tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let data = base.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let ws = base.join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        let outside = base.join("outside.md");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("CLAUDE.md")).unwrap();
+        assert!(prep(&ws, &data).is_err());
+        std::fs::remove_file(ws.join("CLAUDE.md")).unwrap();
+        std::fs::create_dir(ws.join("CLAUDE.local.md")).unwrap();
+        assert!(prep(&ws, &data).is_err(), "wrong type");
+        std::fs::remove_dir(ws.join("CLAUDE.local.md")).unwrap();
+        std::os::unix::fs::symlink(&data, ws.join(".claude")).unwrap();
+        assert!(prep(&ws, &data).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_bypasses_are_refused() {
+        let tmp = tempfile::Builder::new().prefix("uran-test").tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let data = base.join("data");
+        std::fs::create_dir(&data).unwrap();
+        // symlink (指向資料目錄或其他地方)
+        let link = base.join("ws-link");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        assert!(prep(&link, &data).is_err());
+        // 一般檔案
+        let file = base.join("ws-file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(prep(&file, &data).is_err());
+        // 與資料目錄重疊：workspace 在資料目錄內、資料目錄在 workspace 內
+        let inside = data.join("ws");
+        assert!(prep(&inside, &data).is_err());
+        let ws = base.join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        let data_in_ws = ws.join(".uran");
+        std::fs::create_dir(&data_in_ws).unwrap();
+        assert!(prep(&ws, &data_in_ws).is_err());
+        // 掛載參數會被誤解的字元
+        let colon = base.join("a:b");
+        assert!(prep(&colon, &data).is_err());
+        // 路徑經 `..` 繞回資料目錄
+        let dotdot = base.join("ws").join("..").join("data").join("x");
+        assert!(prep(&dotdot, &data).is_err());
+        assert!(!data.join("x").exists(), "nothing is created inside the data directory");
+        // 上層目錄是指向資料目錄的 symlink
+        let via_link = link.join("ws");
+        assert!(prep(&via_link, &data).is_err());
+        assert!(!data.join("ws").exists());
+    }
+
+    #[test]
+    fn workspace_path_must_be_normalized_and_absolute() {
+        for bad in [
+            "", "ws", "./ws", "~/ws", "/", "//", "/a/../b", "/a/./b", "/a//b", "/a/b/", "/a/..", "/a,b", "/a:b",
+            "/a\nb", "/a$HOME",
+        ] {
+            let cfg = Config::with_workspace(Some(bad));
+            let e = workspace_path(&cfg).unwrap_err();
+            assert!(
+                e.0.contains("settings.toml") && e.0.contains("uran config"),
+                "{bad:?}: {e}"
+            );
+        }
+        let cfg = Config::with_workspace(Some("/Volumes/Work/agents"));
+        assert_eq!(workspace_path(&cfg).unwrap(), Path::new("/Volumes/Work/agents"));
+    }
+
+    /// 設定的 workspace：系統目錄、`$HOME` 與其上層、隱藏目錄、資料目錄 (含大小寫變形)、symlink、
+    /// 不存在的上層、掛載參數字元都拒絕，且不留下任何東西。
+    #[cfg(unix)]
+    #[test]
+    fn configured_workspace_bypasses_are_refused() {
+        let tmp = tempfile::Builder::new().prefix("uran-test").tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let data = home.join(".uran");
+        std::fs::create_dir_all(&data).unwrap();
+        let refused = |p: &Path| check_workspace(p, &data, &home).is_err();
+        for sys in [
+            "/",
+            "/etc",
+            "/etc/uran",
+            "/usr/local/ws",
+            "/tmp",
+            "/var",
+            "/Volumes",
+            "/home",
+            "/Users",
+            "/private/tmp",
+            "/System/x",
+            "/ETC/x",
+        ] {
+            assert!(refused(Path::new(sys)), "{sys}");
+        }
+        // $HOME 本身與上層、$HOME 底下的隱藏目錄與 ~/Library
+        assert!(refused(&home));
+        assert!(refused(&base));
+        assert!(refused(&home.join(".ssh")));
+        assert!(refused(&home.join(".config/ws")));
+        assert!(refused(&home.join("Library/ws")));
+        assert!(refused(&home.join("LIBRARY")));
+        // 與資料目錄重疊：在裡面、包含它 (含大小寫變形)
+        assert!(refused(&data.join("ws")));
+        assert!(refused(&home.join(".URAN/ws")));
+        let data2 = base.join("projects/data");
+        std::fs::create_dir_all(&data2).unwrap();
+        assert!(check_workspace(&base.join("projects"), &data2, &home).is_err());
+        assert!(check_workspace(&base.join("PROJECTS"), &data2, &home).is_err());
+        // workspace 本身是 symlink、上層是 symlink
+        let real = base.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let e = check_workspace(&link, &data, &home).unwrap_err();
+        assert!(e.0.contains("symlink") && e.0.contains(real.to_str().unwrap()), "{e}");
+        assert!(refused(&link.join("ws")));
+        assert!(!real.join("ws").exists());
+        // 上層不存在：拒絕且不建立中間目錄
+        let missing = base.join("unmounted/ws");
+        let e = prepare_workspace(&missing, &data, &home).unwrap_err();
+        assert!(e.0.contains("does not exist"), "{e}");
+        assert!(!base.join("unmounted").exists());
+        // 已存在的一般檔案
+        std::fs::write(base.join("file"), "x").unwrap();
+        assert!(refused(&base.join("file")));
+        assert!(refused(&base.join("file/ws")));
+        // 掛載參數會被誤解的字元
+        for name in ["a,b", "a:b", "a\nb"] {
+            assert!(prepare_workspace(&base.join(name), &data, &home).is_err(), "{name:?}");
+            assert!(!base.join(name).exists());
+        }
+        // 合法：上層存在時只建最後一層
+        let ws = base.join("Work");
+        assert!(!check_workspace(&ws, &data, &home).unwrap());
+        assert_eq!(prepare_workspace(&ws, &data, &home).unwrap(), ws);
+        assert!(check_workspace(&ws, &data, &home).unwrap());
+        assert!(ws.join("CLAUDE.md").is_file());
+        // 已存在時大小寫必須與實際相同 (不分大小寫的檔案系統上的別名)
+        if base.join("work").exists() {
+            assert!(refused(&base.join("work")));
+        }
+        // $HOME 底下的一般資料夾可以
+        assert!(check_workspace(&home.join("agents"), &data, &home).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_folder_symlink_is_not_followed() {
+        let tmp = tempfile::Builder::new().prefix("uran-test").tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("main")).unwrap();
+        assert!(create_dirs_nofollow(&ws, Path::new("main")).is_err());
+        assert!(create_dirs_nofollow(&ws, Path::new("reviewer")).unwrap().is_dir());
+    }
+
+    #[test]
+    fn agent_home_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let p = prepare_agent_home(&h).unwrap();
+        assert_eq!(p, h.path("agent/home"));
+        // ~/.claude 的來源在 agent home 之外；agent home 裡只有掛載點
+        let state = agent_claude_path(&h);
+        assert_eq!(state, h.path("agent/claude"));
+        assert!(!state.starts_with(&p));
+        assert!(p.join(".claude").is_dir());
+        assert_eq!(std::fs::read_dir(p.join(".claude")).unwrap().count(), 0);
+        assert!(state.join("settings.json").is_file());
+        assert!(state.join("CLAUDE.md").is_file());
+        for sub in crate::claude::SUBDIRS {
+            assert!(state.join(sub).is_dir(), "{sub}");
+        }
+    }
+
+    /// 舊版的 home/.claude (實際的目錄) 搬到 agent/claude；已搬過時不再動
+    #[test]
+    fn old_claude_state_is_migrated_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let old = h.path("agent/home/.claude");
+        std::fs::create_dir_all(old.join("projects")).unwrap();
+        std::fs::write(old.join(".credentials.json"), "{}").unwrap();
+        prepare_agent_home(&h).unwrap();
+        let state = agent_claude_path(&h);
+        assert_eq!(std::fs::read_to_string(state.join(".credentials.json")).unwrap(), "{}");
+        assert!(state.join("projects").is_dir());
+        assert_eq!(
+            std::fs::read_dir(&old).unwrap().count(),
+            0,
+            "only the empty mountpoint is left"
+        );
+        // 再次執行：新的 home/.claude 內容不會覆蓋狀態目錄
+        std::fs::write(old.join("x"), "").unwrap();
+        prepare_agent_home(&h).unwrap();
+        assert!(!state.join("x").exists());
+    }
+
+    /// 舊版的 home/.claude 是 symlink (agent 換的)：不跟隨、不搬移 (否則會把連結目標當成狀態目錄)
+    #[test]
+    fn symlinked_old_state_is_not_migrated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "secret").unwrap();
+        std::fs::create_dir_all(h.path("agent/home")).unwrap();
+        std::os::unix::fs::symlink(&outside, h.path("agent/home/.claude")).unwrap();
+        prepare_agent_home(&h).unwrap();
+        let mp = h.path("agent/home/.claude");
+        assert!(
+            std::fs::symlink_metadata(&mp).unwrap().is_dir(),
+            "replaced by a real directory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("keep")).unwrap(),
+            "secret",
+            "target untouched"
+        );
+        assert!(!agent_claude_path(&h).join("keep").exists());
+    }
+
+    /// 掛載點被 agent 換成 symlink (指向 managed-settings、主機目錄、..)、型別不符：移除後重建，
+    /// 不跟隨、不動連結目標
+    #[test]
+    fn replaced_mountpoints_are_restored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        prepare_agent_home(&h).unwrap();
+        let target = tmp.path().join("managed-settings.json");
+        std::fs::write(&target, "managed").unwrap();
+        let state = agent_claude_path(&h);
+        type Plant<'a> = Box<dyn Fn(&Path) + 'a>;
+        let cases: Vec<(PathBuf, Plant<'_>, bool)> = vec![
+            (
+                state.join("settings.json"),
+                Box::new(|p: &Path| std::os::unix::fs::symlink(&target, p).unwrap()),
+                false,
+            ),
+            (
+                state.join("CLAUDE.md"),
+                Box::new(|p: &Path| std::os::unix::fs::symlink("../../..", p).unwrap()),
+                false,
+            ),
+            (
+                state.join("CLAUDE.md"),
+                Box::new(|p: &Path| std::fs::create_dir(p).unwrap()),
+                false,
+            ),
+            (
+                state.join("rules"),
+                Box::new(|p: &Path| std::os::unix::fs::symlink("/etc", p).unwrap()),
+                true,
+            ),
+            (
+                state.join("hooks"),
+                Box::new(|p: &Path| std::fs::write(p, "x").unwrap()),
+                true,
+            ),
+            (
+                h.path("agent/home/.claude"),
+                Box::new(|p: &Path| std::os::unix::fs::symlink("../..", p).unwrap()),
+                true,
+            ),
+        ];
+        for (path, plant, dir) in cases {
+            crate::assets::remove_tree(&path).unwrap();
+            plant(&path);
+            prepare_claude_mountpoints(&h).unwrap();
+            let m = std::fs::symlink_metadata(&path).unwrap();
+            assert!(!m.file_type().is_symlink(), "{}", path.display());
+            assert_eq!(m.is_dir(), dir, "{}", path.display());
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "managed");
+        assert!(h.path("secrets").is_dir(), "the data directory is untouched");
+        // 型別正確時不換 (內容保留)
+        std::fs::write(state.join("settings.json"), "x").unwrap();
+        assert!(!ensure_mountpoint(&state.join("settings.json"), false).unwrap());
+        assert_eq!(std::fs::read_to_string(state.join("settings.json")).unwrap(), "x");
+    }
+
+    #[test]
+    fn stale_sessions_are_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(std::process::id().to_string()), "").unwrap();
+        std::fs::write(dir.join("4194300"), "").unwrap();
+        std::fs::write(dir.join("garbage"), "").unwrap();
+        assert_eq!(live_sessions(tmp.path()), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+}

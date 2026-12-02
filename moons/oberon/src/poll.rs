@@ -1,0 +1,733 @@
+//! 從 bot 的 To-Do 挑出要交給 core 的任務。
+//!
+//! 條件 (全部符合才交出；其餘留在 GitLab 不處理)：
+//!
+//! | 條件 | 說明 |
+//! |---|---|
+//! | 類型 | MR：被指定為 reviewer、被 @；Issue：被指派、被 @ (`mode = "mention"`；`off` 不處理) |
+//! | 專案 | 在該類型的範圍內 (專案 id、路徑或群組) |
+//! | 觸發者 | 在 `trusted_users` 內，且在該專案是 Developer 以上 |
+//! | 建立者 | 在 `trusted_users` 內；`allow_untrusted_creators` 時不限 (任務標為 untrusted) |
+//! | 時間 | 晚於啟用時間 (`since`) |
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use serde::Serialize;
+
+use crate::config::Init;
+use crate::gitlab::{DEVELOPER, GitLab, Kind, Todo, encode};
+use crate::{clean, time};
+
+/// 交給 core 的新任務 (欄位都是有界、已清除控制字元的資料)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewTask {
+    pub source: &'static str,
+    pub kind: &'static str,
+    pub project_id: u64,
+    /// `group/project` (core 據此再檢查一次範圍)
+    pub path: String,
+    pub iid: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<u64>,
+    pub todo_id: u64,
+    /// 觸發者
+    pub author: String,
+    /// MR 或 Issue 的建立者
+    pub creator: String,
+    pub title: String,
+    pub web_url: String,
+    /// label 觸發：加 label 的事件 id (To-Do 觸發時 `todo_id` 有值、這裡為空)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_event: Option<u64>,
+    /// label 觸發的 MR：審查的 commit (同一個 commit 只產生一個任務)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    /// MR：變更的檔案數 (GitLab 的 `changes_count`，例如 `"12"`、`"1000+"`；core 依設定判斷是否太大)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<String>,
+    /// MR：目前的 HEAD (大 MR 的確認綁定這個 commit)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mr_sha: Option<String>,
+}
+
+/// MR 或 Issue 的建立者；MR 另有變更的檔案數與 HEAD。
+pub struct Target {
+    pub creator: String,
+    pub changes: Option<String>,
+    pub sha: Option<String>,
+}
+
+/// To-Do 是否值得處理 (不需要 API 的條件)。觸發者權限與建立者另外查。
+/// To-Do 沒有成為任務的原因 (回報給 core 寫進 daemon.log；只有代碼，不含 GitLab 的文字)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// 不是會處理的類型 (MR：指定 reviewer、@；Issue：指派、@)
+    Action,
+    /// 該類型的任務已關閉 (`gitlab.allow.review_mr`、`process_issue`)
+    Disabled,
+    /// 專案不在範圍內
+    Scope,
+    /// 觸發者不在 `trusted_users`
+    UntrustedTrigger,
+    /// 早於 `since` (或時間格式不明)
+    BeforeSince,
+    /// 觸發者在專案不是 Developer 以上 (或 token 讀不到成員)
+    Role,
+    /// 建立者不在 `trusted_users` (且不允許不受信任的建立者)
+    UntrustedCreator,
+    /// label 觸發：MR 是草稿 (轉為 ready 後才處理)
+    Draft,
+    /// label 觸發：帶有 `skip-ai`
+    Excluded,
+    /// label 觸發：機密的 Issue
+    Confidential,
+    /// label 觸發：超過每小時的任務上限 (下一輪再處理)
+    RateLimited,
+    /// label 觸發：label 紀錄太多、讀不完整，無法確認是誰加的 (fail closed)
+    TooManyEvents,
+}
+
+pub fn candidate(todo: &Todo, cfg: &Init) -> Result<Kind, Reason> {
+    let kind = match (todo.target_type.as_str(), todo.action_name.as_str()) {
+        ("MergeRequest", "review_requested" | "mentioned" | "directly_addressed") => Kind::Mr,
+        ("Issue", "assigned" | "mentioned" | "directly_addressed") => Kind::Issue,
+        _ => return Err(Reason::Action),
+    };
+    if !cfg.handles(kind) {
+        return Err(Reason::Disabled);
+    }
+    if !cfg.scope.contains(todo.project.id, &todo.project.path_with_namespace) || todo.target.iid == 0 {
+        return Err(Reason::Scope);
+    }
+    // bot 自己 (例如 bot 帳號與使用者是同一個) 也依信任名單判斷：在名單內才算
+    if !cfg.trusted(kind, &todo.author.username) {
+        return Err(Reason::UntrustedTrigger);
+    }
+    match time::parse_rfc3339(&todo.created_at) {
+        Some(ms) if ms >= cfg.since_ms() => Ok(kind),
+        _ => Err(Reason::BeforeSince),
+    }
+}
+
+/// `target_url` 的 `#note_123`：被 @ 的留言 id。
+pub fn note_id(url: &str) -> Option<u64> {
+    let frag = url.rsplit_once("#note_")?.1;
+    (!frag.is_empty() && frag.len() <= 20 && frag.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| frag.parse().ok())
+        .flatten()
+}
+
+/// 網址只保留在設定的 GitLab 之下的 (其他一律空白)。
+fn safe_url(url: &str, cfg: &Init) -> String {
+    let prefix = format!("{}/", cfg.url);
+    if url.starts_with(&prefix) && url.len() <= 2048 && !url.chars().any(|c| c.is_whitespace() || crate::is_unsafe(c)) {
+        url.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn new_task(todo: &Todo, kind: Kind, target: &Target, cfg: &Init) -> NewTask {
+    let creator = target.creator.as_str();
+    NewTask {
+        source: "gitlab",
+        kind: kind.as_str(),
+        project_id: todo.project.id,
+        path: clean(&todo.project.path_with_namespace, 255, true),
+        iid: todo.target.iid,
+        note_id: note_id(&todo.target_url),
+        todo_id: todo.id,
+        author: clean(&todo.author.username, 255, true),
+        creator: clean(creator, 255, true),
+        title: clean(&todo.target.title, 150, true),
+        web_url: safe_url(&todo.target_url, cfg),
+        label_event: None,
+        head_sha: None,
+        changes: target.changes.clone(),
+        mr_sha: target.sha.clone(),
+    }
+}
+
+/// MR 或 Issue 的建立者 (username)；MR 另回傳變更的檔案數與 HEAD。
+pub async fn target(gl: &GitLab, kind: Kind, project: u64, iid: u64) -> Result<Target, String> {
+    Ok(match kind {
+        Kind::Mr => {
+            let mr = gl.merge_request(project, iid).await?;
+            Target {
+                creator: mr.author.username,
+                changes: mr.changes_count.map(|c| clean(&c, 16, true)),
+                sha: mr.sha.filter(|s| crate::git::valid_sha(s)),
+            }
+        }
+        Kind::Issue => Target {
+            creator: gl.issue(project, iid).await?.author.username,
+            changes: None,
+            sha: None,
+        },
+    })
+}
+
+/// 建立者在 `trusted_users` 內，或該類型允許不受信任的建立者。
+pub fn creator_allowed(cfg: &Init, kind: Kind, creator: &str) -> bool {
+    cfg.trusted(kind, creator) || cfg.kind(kind).allow_untrusted_creators
+}
+
+/// 略過的 To-Do (給 core 的 daemon.log；欄位都已檢查或清除控制字元)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Skipped {
+    pub todo_id: u64,
+    pub reason: Reason,
+    /// `mr`、`issue` 或 `other`
+    pub kind: &'static str,
+    pub project: String,
+    pub iid: u64,
+    /// 觸發者
+    pub user: String,
+}
+
+/// 一次輪詢的結果：新任務、略過的 To-Do (每個只回報一次)、待處理的 To-Do 總數。
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub tasks: Vec<NewTask>,
+    pub skipped: Vec<Skipped>,
+    pub todos: usize,
+}
+
+/// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時整個重設。
+#[derive(Debug, Default)]
+pub struct Memory {
+    /// 經 API 確認不符合 (角色、建立者) 的 To-Do，不再重查
+    rejected: HashSet<u64>,
+    /// 已回報過略過原因的 To-Do
+    reported: HashSet<u64>,
+    /// label 觸發：同上 (以 `<kind>/<project>/<iid>/<commit 或事件>` 為鍵)
+    label_rejected: HashSet<String>,
+    label_reported: HashSet<String>,
+    /// label 觸發：已交給 core 的任務
+    delivered: HashSet<String>,
+    /// label 觸發：MR 的 commit 第一次看到的時間 (穩定 [`SETTLE_MS`] 後才審)
+    first_seen: HashMap<String, i64>,
+    /// label 觸發：最近一小時交出的任務時間
+    recent: VecDeque<i64>,
+    /// 專案 id → 路徑
+    paths: HashMap<u64, String>,
+}
+
+/// label 觸發的 MR：最新的 commit 至少穩定這麼久才審 (連續 push 時不重複審查)
+pub const SETTLE_MS: i64 = 10 * 60 * 1000;
+/// label 觸發：每小時最多交出的任務數
+pub const LABEL_TASKS_PER_HOUR: usize = 20;
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// 上限：記憶與每次回報的略過筆數
+const MAX_MEMORY: usize = 10_000;
+pub const MAX_SKIPPED_REPORT: usize = 100;
+
+fn skipped(todo: &Todo, reason: Reason) -> Skipped {
+    let kind = match todo.target_type.as_str() {
+        "MergeRequest" => "mr",
+        "Issue" => "issue",
+        _ => "other",
+    };
+    Skipped {
+        todo_id: todo.id,
+        reason,
+        kind,
+        project: clean(&todo.project.path_with_namespace, 255, true),
+        iid: todo.target.iid,
+        user: clean(&todo.author.username, 255, true),
+    }
+}
+
+/// 略過的原因每個 To-Do 只回報一次。
+fn report(reported: &mut HashSet<u64>, out: &mut Outcome, todo: &Todo, reason: Reason) {
+    if reported.insert(todo.id) && out.skipped.len() < MAX_SKIPPED_REPORT {
+        out.skipped.push(skipped(todo, reason));
+    }
+}
+
+/// 一次輪詢：符合條件的新任務；不符合的 To-Do 留在 GitLab，原因只回報一次。
+pub async fn poll_once(gl: &GitLab, cfg: &Init, mem: &mut Memory) -> Result<Outcome, String> {
+    if mem.rejected.len() > MAX_MEMORY
+        || mem.reported.len() > MAX_MEMORY
+        || mem.label_rejected.len() > MAX_MEMORY
+        || mem.label_reported.len() > MAX_MEMORY
+        || mem.delivered.len() > MAX_MEMORY
+        || mem.first_seen.len() > MAX_MEMORY
+    {
+        *mem = Memory::default();
+    }
+    let todos = gl.todos().await?;
+    let mut out = Outcome {
+        todos: todos.len(),
+        ..Default::default()
+    };
+    for todo in &todos {
+        if mem.rejected.contains(&todo.id) {
+            continue;
+        }
+        let kind = match candidate(todo, cfg) {
+            Ok(k) => k,
+            Err(r) => {
+                report(&mut mem.reported, &mut out, todo, r);
+                continue;
+            }
+        };
+        // 一個專案查不到 (403、5xx) 不影響其他 To-Do；下次輪詢再試
+        let checked = async {
+            let level = gl.access_level(todo.project.id, todo.author.id).await?;
+            if !level.is_some_and(|l| l >= DEVELOPER) {
+                return Ok(Err(Reason::Role));
+            }
+            let target = target(gl, kind, todo.project.id, todo.target.iid).await?;
+            Ok::<_, String>(if creator_allowed(cfg, kind, &target.creator) {
+                Ok(target)
+            } else {
+                Err(Reason::UntrustedCreator)
+            })
+        };
+        match checked.await {
+            Ok(Ok(target)) => out.tasks.push(new_task(todo, kind, &target, cfg)),
+            Ok(Err(r)) => {
+                mem.rejected.insert(todo.id);
+                report(&mut mem.reported, &mut out, todo, r);
+            }
+            Err(e) => eprintln!("oberon: To-Do {}: {e}", todo.id),
+        }
+    }
+    Ok(out)
+}
+
+/// label 觸發的任務與它的鍵 (core 確認後以 [`Memory::delivered`] 記住)。
+pub struct LabelTask {
+    pub task: NewTask,
+    pub key: String,
+}
+
+/// label 觸發的一輪：範圍內開啟中、帶有觸發 label 的 MR 與 Issue。
+/// 觸發者為最後一次加上這個 label 的人 (須在 trusted_users、Developer 以上，且晚於 `since`)；
+/// MR 依 commit、Issue 依加 label 的事件只產生一個任務。
+pub async fn poll_labels(
+    gl: &GitLab,
+    cfg: &Init,
+    mem: &mut Memory,
+    now_ms: i64,
+) -> Result<(Vec<LabelTask>, Vec<Skipped>), String> {
+    let mut tasks: Vec<LabelTask> = Vec::new();
+    let mut skipped = Vec::new();
+    while mem.recent.front().is_some_and(|t| now_ms - t >= HOUR_MS) {
+        mem.recent.pop_front();
+    }
+    for kind in [Kind::Mr, Kind::Issue] {
+        let label = &cfg.kind(kind).label;
+        if !cfg.handles(kind) || label.is_empty() {
+            continue;
+        }
+        let scope = &cfg.scope;
+        let mut targets: Vec<String> = scope.groups.iter().map(|g| format!("groups/{}", encode(g))).collect();
+        targets.extend(scope.project_ids.iter().map(|id| format!("projects/{id}")));
+        targets.extend(scope.project_paths.iter().map(|p| format!("projects/{}", encode(p))));
+        let mut seen = HashSet::new();
+        for target in targets {
+            for it in gl.labeled(kind, &target, label).await? {
+                if !seen.insert((it.project_id, it.iid)) {
+                    continue;
+                }
+                // 這一輪已交出的也算進每小時上限
+                match label_candidate(gl, cfg, mem, kind, &it, now_ms, tasks.len()).await {
+                    Ok(Some(t)) => tasks.push(t),
+                    Ok(None) => {}
+                    Err((key, reason)) => {
+                        if mem.label_reported.insert(key) && skipped.len() < MAX_SKIPPED_REPORT {
+                            skipped.push(labeled_skip(kind, &it, mem, reason));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((tasks, skipped))
+}
+
+fn labeled_skip(kind: Kind, it: &crate::gitlab::Labeled, mem: &Memory, reason: Reason) -> Skipped {
+    Skipped {
+        todo_id: 0,
+        reason,
+        kind: kind.as_str(),
+        project: clean(
+            mem.paths.get(&it.project_id).map(String::as_str).unwrap_or(""),
+            255,
+            true,
+        ),
+        iid: it.iid,
+        user: String::new(),
+    }
+}
+
+/// 一個帶 label 的 MR 或 Issue：`Ok(Some)` 交給 core、`Ok(None)` 不處理也不回報 (等待中、已交出)、
+/// `Err((鍵, 原因))` 略過並回報 (每個鍵一次)。
+async fn label_candidate(
+    gl: &GitLab,
+    cfg: &Init,
+    mem: &mut Memory,
+    kind: Kind,
+    it: &crate::gitlab::Labeled,
+    now_ms: i64,
+    issued: usize,
+) -> Result<Option<LabelTask>, (String, Reason)> {
+    let label = &cfg.kind(kind).label;
+    let base = format!("{}/{}/{}", kind.as_str(), it.project_id, it.iid);
+    if it.iid == 0 || !it.labels.iter().any(|l| l.eq_ignore_ascii_case(label)) {
+        return Ok(None);
+    }
+    let path = match mem.paths.get(&it.project_id) {
+        Some(p) => p.clone(),
+        None => match gl.project(it.project_id).await {
+            Ok(p) => {
+                mem.paths.insert(it.project_id, p.path_with_namespace.clone());
+                p.path_with_namespace
+            }
+            Err(e) => {
+                eprintln!("oberon: {base}: {e}");
+                return Ok(None);
+            }
+        },
+    };
+    if !cfg.scope.contains(it.project_id, &path) {
+        return Err((base, Reason::Scope));
+    }
+    if it
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(crate::config::SKIP_LABEL))
+    {
+        return Err((format!("{base}/skip"), Reason::Excluded));
+    }
+    if kind == Kind::Mr && it.draft {
+        return Err((format!("{base}/draft"), Reason::Draft));
+    }
+    if kind == Kind::Issue && it.confidential {
+        return Err((base, Reason::Confidential));
+    }
+    let sha = match kind {
+        Kind::Mr => match it.sha.as_deref().filter(|s| crate::git::valid_sha(s)) {
+            Some(s) => Some(s.to_string()),
+            None => return Ok(None),
+        },
+        Kind::Issue => None,
+    };
+    // MR：最新的 commit 穩定一段時間才審
+    if let Some(sha) = &sha {
+        let first = *mem.first_seen.entry(format!("{base}/{sha}")).or_insert(now_ms);
+        if now_ms - first < SETTLE_MS {
+            return Ok(None);
+        }
+    }
+    let events = match gl.label_events(kind, it.project_id, it.iid).await {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("oberon: {base}: {e}");
+            return Ok(None);
+        }
+    };
+    // 紀錄不完整時無法確認最新的事件是誰做的 (較新的會在後面被截掉)：不處理
+    if !crate::gitlab::listing_complete(events.len()) {
+        return Err((format!("{base}/events"), Reason::TooManyEvents));
+    }
+    // 這個 label 最新的事件 (加或移除) 必須是「加上」：移除後就不再算觸發
+    let Some(ev) = events
+        .iter()
+        .filter(|e| e.label.as_ref().is_some_and(|l| l.name.eq_ignore_ascii_case(label)))
+        .max_by_key(|e| e.id)
+        .filter(|e| e.action == "add")
+    else {
+        return Ok(None);
+    };
+    let key = match &sha {
+        Some(sha) => format!("{base}/{sha}"),
+        None => format!("{base}/ev{}", ev.id),
+    };
+    if mem.delivered.contains(&key) || mem.label_rejected.contains(&key) {
+        return Ok(None);
+    }
+    let Some(user) = ev.user.clone() else {
+        return Ok(None);
+    };
+    if !cfg.trusted(kind, &user.username) {
+        return Err((key, Reason::UntrustedTrigger));
+    }
+    if !time::parse_rfc3339(&ev.created_at).is_some_and(|ms| ms >= cfg.since_ms()) {
+        return Err((key, Reason::BeforeSince));
+    }
+    let level = match gl.access_level(it.project_id, user.id).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("oberon: {base}: {e}");
+            return Ok(None);
+        }
+    };
+    if !level.is_some_and(|l| l >= DEVELOPER) {
+        mem.label_rejected.insert(key.clone());
+        return Err((key, Reason::Role));
+    }
+    if !creator_allowed(cfg, kind, &it.author.username) {
+        mem.label_rejected.insert(key.clone());
+        return Err((key, Reason::UntrustedCreator));
+    }
+    // MR 的大小由 core 依設定判斷 (gitlab.mr.max_changed_files、large_mr)
+    let changes = if kind == Kind::Mr {
+        match gl.merge_request(it.project_id, it.iid).await {
+            Ok(d) => d.changes_count.map(|c| clean(&c, 16, true)),
+            Err(e) => {
+                eprintln!("oberon: {base}: {e}");
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
+    if mem.recent.len() + issued >= LABEL_TASKS_PER_HOUR {
+        return Err((format!("{key}/rate"), Reason::RateLimited));
+    }
+    Ok(Some(LabelTask {
+        task: NewTask {
+            source: "gitlab",
+            kind: kind.as_str(),
+            project_id: it.project_id,
+            path: clean(&path, 255, true),
+            iid: it.iid,
+            note_id: None,
+            todo_id: 0,
+            author: clean(&user.username, 255, true),
+            creator: clean(&it.author.username, 255, true),
+            title: clean(&it.title, 150, true),
+            web_url: safe_url(&it.web_url, cfg),
+            label_event: Some(ev.id),
+            mr_sha: sha.clone(),
+            head_sha: sha,
+            changes,
+        },
+        key,
+    }))
+}
+
+impl Memory {
+    /// label 觸發的任務已交給 core。
+    pub fn delivered(&mut self, key: String, now_ms: i64) {
+        self.delivered.insert(key);
+        self.recent.push_back(now_ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::sample;
+    use crate::gitlab::{TodoProject, TodoTarget, User};
+
+    #[test]
+    fn since_is_inclusive_to_the_millisecond() {
+        let cfg = sample(); // since = 2026-11-01T00:00:00Z
+        let at = |t: &str| candidate(&todo("Issue", "assigned", 7, "alice", t), &cfg);
+        assert_eq!(at("2026-11-01T00:00:00Z"), Ok(Kind::Issue), "exactly since");
+        assert_eq!(at("2026-11-01T00:00:00.000Z"), Ok(Kind::Issue));
+        assert_eq!(at("2026-10-31T23:59:59.999Z"), Err(Reason::BeforeSince), "1 ms before");
+        assert_eq!(at("2026-11-01T00:00:00.001Z"), Ok(Kind::Issue));
+        assert_eq!(
+            at("2026-11-01T08:00:00+08:00"),
+            Ok(Kind::Issue),
+            "same instant, other offset"
+        );
+        assert_eq!(at("2026-11-01T07:59:59+08:00"), Err(Reason::BeforeSince));
+        assert_eq!(at("not a time"), Err(Reason::BeforeSince), "fail closed");
+        assert_eq!(at(""), Err(Reason::BeforeSince));
+    }
+
+    fn todo(target: &str, action: &str, project: u64, author: &str, created: &str) -> Todo {
+        Todo {
+            id: 1,
+            action_name: action.into(),
+            author: User {
+                id: 5,
+                username: author.into(),
+            },
+            target_type: target.into(),
+            target: TodoTarget {
+                iid: 3,
+                title: "fix\u{1b}[2J bug\n".into(),
+            },
+            project: TodoProject {
+                id: project,
+                path_with_namespace: if project == 7 { "g/p".into() } else { "other/p".into() },
+            },
+            created_at: created.into(),
+            target_url: "https://gitlab.example.com/g/p/-/merge_requests/3#note_99".into(),
+        }
+    }
+
+    #[test]
+    fn only_whitelisted_recent_reviews_and_issues() {
+        let cfg = sample();
+        let t = "2026-11-02T00:00:00Z";
+        assert_eq!(
+            candidate(&todo("MergeRequest", "review_requested", 7, "alice", t), &cfg),
+            Ok(Kind::Mr)
+        );
+        assert_eq!(
+            candidate(&todo("MergeRequest", "mentioned", 7, "Alice", t), &cfg),
+            Ok(Kind::Mr)
+        );
+        assert_eq!(
+            candidate(&todo("Issue", "assigned", 7, "alice", t), &cfg),
+            Ok(Kind::Issue)
+        );
+        for (target, action, project, author, created, reason) in [
+            ("MergeRequest", "approval_required", 7, "alice", t, Reason::Action),
+            ("Commit", "mentioned", 7, "alice", t, Reason::Action),
+            ("MergeRequest", "review_requested", 8, "alice", t, Reason::Scope),
+            (
+                "MergeRequest",
+                "review_requested",
+                7,
+                "mallory",
+                t,
+                Reason::UntrustedTrigger,
+            ),
+            (
+                "MergeRequest",
+                "review_requested",
+                7,
+                "uran-bot",
+                t,
+                Reason::UntrustedTrigger,
+            ),
+            (
+                "MergeRequest",
+                "review_requested",
+                7,
+                "URAN-BOT",
+                t,
+                Reason::UntrustedTrigger,
+            ),
+            (
+                "MergeRequest",
+                "review_requested",
+                7,
+                "alice",
+                "2026-10-31T23:59:59Z",
+                Reason::BeforeSince,
+            ),
+            (
+                "MergeRequest",
+                "review_requested",
+                7,
+                "alice",
+                "garbage",
+                Reason::BeforeSince,
+            ),
+        ] {
+            assert_eq!(
+                candidate(&todo(target, action, project, author, created), &cfg),
+                Err(reason),
+                "{target} {action} {project} {author} {created}"
+            );
+        }
+    }
+
+    /// bot 帳號自己觸發：在 (這一類的) 信任名單內才算；類型自己的名單取代全域的
+    #[test]
+    fn bot_and_per_kind_trust() {
+        let mut cfg = sample();
+        let t = "2026-11-02T00:00:00Z";
+        let bot = cfg.bot_username.clone();
+        assert_eq!(
+            candidate(&todo("MergeRequest", "review_requested", 7, &bot, t), &cfg),
+            Err(Reason::UntrustedTrigger)
+        );
+        cfg.mr.trusted_users = Some(vec![bot.clone(), "alice".into()]);
+        assert_eq!(
+            candidate(&todo("MergeRequest", "review_requested", 7, &bot, t), &cfg),
+            Ok(Kind::Mr)
+        );
+        // Issue 沒有自己的名單：用全域的 (沒有 bot)
+        assert_eq!(
+            candidate(&todo("Issue", "assigned", 7, &bot, t), &cfg),
+            Err(Reason::UntrustedTrigger)
+        );
+        cfg.issue.trusted_users = Some(vec!["mallory".into()]);
+        assert_eq!(
+            candidate(&todo("Issue", "assigned", 7, "mallory", t), &cfg),
+            Ok(Kind::Issue)
+        );
+        assert_eq!(
+            candidate(&todo("Issue", "assigned", 7, "alice", t), &cfg),
+            Err(Reason::UntrustedTrigger)
+        );
+        assert!(creator_allowed(&cfg, Kind::Issue, "mallory") && !creator_allowed(&cfg, Kind::Issue, "alice"));
+    }
+
+    #[test]
+    fn task_fields_are_bounded_and_clean() {
+        let cfg = sample();
+        let mut t = todo("MergeRequest", "mentioned", 7, "alice", "2026-11-02T00:00:00Z");
+        let bob = Target {
+            creator: "bob".into(),
+            changes: Some("12".into()),
+            sha: Some("a".repeat(40)),
+        };
+        let n = new_task(&t, Kind::Mr, &bob, &cfg);
+        assert_eq!(
+            (n.changes.as_deref(), n.mr_sha.as_deref()),
+            (Some("12"), Some("a".repeat(40).as_str()))
+        );
+        assert_eq!((n.path.as_str(), n.creator.as_str()), ("g/p", "bob"));
+        assert_eq!(n.title, "fix[2J bug ");
+        assert_eq!(n.note_id, Some(99));
+        assert!(n.web_url.starts_with("https://gitlab.example.com/"));
+        t.target_url = "https://evil.example/phish".into();
+        assert_eq!(new_task(&t, Kind::Mr, &bob, &cfg).web_url, "");
+        t.target.title = "x".repeat(1000);
+        assert_eq!(new_task(&t, Kind::Mr, &bob, &cfg).title.len(), 150);
+    }
+
+    #[test]
+    fn scope_and_creators() {
+        let mut cfg = sample();
+        let t = "2026-11-02T00:00:00Z";
+        // 群組範圍：路徑在 team 底下
+        let mut td = todo("MergeRequest", "mentioned", 99, "alice", t);
+        td.project.path_with_namespace = "team/app".into();
+        assert_eq!(candidate(&td, &cfg), Ok(Kind::Mr));
+        // 範圍外
+        let mut td = todo("Issue", "mentioned", 99, "alice", t);
+        td.project.path_with_namespace = "teamx/app".into();
+        assert_eq!(candidate(&td, &cfg), Err(Reason::Scope));
+        cfg.allow.process_issue = false;
+        assert_eq!(
+            candidate(&todo("Issue", "assigned", 7, "alice", t), &cfg),
+            Err(Reason::Disabled),
+            "off"
+        );
+        // 建立者
+        assert!(creator_allowed(&cfg, Kind::Mr, "Alice"));
+        assert!(!creator_allowed(&cfg, Kind::Mr, "mallory"));
+        cfg.mr.allow_untrusted_creators = true;
+        assert!(creator_allowed(&cfg, Kind::Mr, "mallory"));
+        assert!(!creator_allowed(&cfg, Kind::Issue, "mallory"));
+    }
+
+    #[test]
+    fn note_ids() {
+        assert_eq!(note_id("https://g/x#note_12"), Some(12));
+        for bad in [
+            "https://g/x",
+            "https://g/x#note_",
+            "https://g/x#note_1a",
+            "https://g/x#note_-1",
+            "https://g/x#note_99999999999999999999999",
+        ] {
+            assert_eq!(note_id(bad), None, "{bad}");
+        }
+    }
+}

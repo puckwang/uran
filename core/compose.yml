@@ -1,0 +1,23 @@
+# 開發用：在容器內編譯與測試 uran (主機不需安裝 Rust)。不內嵌在 binary。
+# 這個容器以 root 執行第三方 build script 且可連 crates.io：只唯讀掛載需要的目錄，不可看到 ~/.uran 與 repo 的其他本機檔案
+name: uran-core
+
+services:
+  dev:
+    image: docker.io/library/rust:1
+    working_dir: /src/core
+    environment:
+      CARGO_TARGET_DIR: /target
+    volumes:
+      - ./:/src/core:ro
+      - ../moons:/src/moons:ro          # build.rs 內嵌衛星原始碼
+      - ../runtime:/src/runtime:ro      # 內嵌的 compose、agent、config
+      - ../deny.toml:/src/deny.toml:ro
+      - ../rustfmt.toml:/src/rustfmt.toml:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/target
+    command: ["cargo", "test", "--locked"]
+
+volumes:
+  cargo-registry:
+  target:

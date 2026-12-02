@@ -1,0 +1,1331 @@
+//! `uran start`、`down`、`status`、`logs`：建置 image 並啟動整個系統 (含 agent 容器)。
+
+use std::path::Path;
+use std::time::Duration;
+
+use super::{Context, agent, build, daemon};
+use crate::assets;
+use crate::cli::Service;
+use crate::error::{Error, Result};
+use crate::home;
+use crate::lock::{self, Lock};
+use crate::process;
+use crate::time::{self, DAY_MS};
+
+/// image 的輸入 hash (見 [`build_hash`])；不同就重建
+const BUILD_STAMP: &str = "state/build.stamp";
+/// agent 以外的服務設定 (compose、設定檔、啟用的服務) 的 hash；不同就重建這些服務
+const SERVICES_STAMP: &str = "state/services.stamp";
+/// agent 容器的輸入 (image、compose、compose 變數：token、路徑、身分) 的 hash；不同就重建 agent
+const AGENT_STAMP: &str = "state/agent.stamp";
+
+const AGENT_IMAGE: &str = "localhost/uran-agent:latest";
+/// agent image 內記錄的 Claude Code 版本 (`runtime/agent/Containerfile` 安裝後寫入，root 擁有、agent 不可寫)
+const CLAUDE_CODE_VERSION_FILE: &str = "/opt/uran/claude-code-version";
+/// 同上：Playwright 的版本與它下載的 Chromium build 編號 (Chromium 版本隨 Playwright)
+const PLAYWRIGHT_VERSION_FILE: &str = "/opt/uran/playwright-version";
+const CHROMIUM_BUILD_FILE: &str = "/opt/uran/chromium-build";
+
+const IMAGES: [&str; 6] = [
+    AGENT_IMAGE,
+    "localhost/uran-ariel:latest",
+    "localhost/uran-miranda:latest",
+    "localhost/uran-oberon:latest",
+    "localhost/uran-portia:latest",
+    "localhost/uran-prospero:latest",
+];
+
+/// `uran start`：image 缺少或過期就建置，服務缺少或設定改變就啟動。
+/// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
+/// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
+pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
+    let rebuild_note = " (--rebuild recreates the agent container)";
+    if rebuild {
+        // 先檢查一次：不必準備路徑或等待鎖就能回報
+        require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;
+    }
+    agent::prepare(ctx)?;
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    if rebuild {
+        // session 在持有全域鎖時登記：取得鎖後再確認一次
+        require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;
+        rebuild_agent(ctx)?;
+    }
+    start_locked(ctx)?;
+    // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
+    // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
+    daemon::restart_if_changed(ctx)?;
+    daemon::ensure_running(ctx)?;
+    warn_if_image_stale(ctx);
+    println!("uran is running (uran agent to open a session, uran stop to stop)");
+    Ok(())
+}
+
+/// 仍有 agent session 時拒絕 (重建或停止 agent 容器會中斷它們)。
+fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
+    match (agent::live_sessions(state), agent::live_auto_sessions(state)) {
+        (0, _) => Ok(()),
+        (n, 0) => Err(Error::new(format!(
+            "{n} agent session(s) are open; exit them first{why}"
+        ))),
+        (n, auto) => Err(Error::new(format!(
+            "{n} agent session(s) are open ({auto} started by auto mode: `uran auto stop`); exit them first{why}"
+        ))),
+    }
+}
+
+/// agent image 不用快取重建，之後由 [`ensure_services`] 重建 agent 容器 (刪掉 agent.stamp)。
+/// 其他 image 照常 (由 [`ensure_images`] 依輸入判斷)；它們之後的建置會沿用這次新建的 agent 層。
+/// 建置失敗時舊的 image 與容器不動。
+fn rebuild_agent(ctx: &Context) -> Result<()> {
+    eprintln!("[uran] rebuilding the agent image without cache (latest Claude Code; this can take several minutes)");
+    build::rebuild_agent(ctx)?;
+    let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+    Ok(())
+}
+
+/// `image inspect --format '{{json .Created}}'` 的輸出 → epoch 毫秒。Docker 與 Podman 都是帶引號的 RFC 3339；
+/// 也接受 Go `time.Time` 的字串格式 (`2026-11-21 08:22:03.123456789 +0000 UTC`)。無法解析時為 `None`。
+pub fn parse_image_created(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let s = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(s);
+    if let Some(ms) = time::parse_rfc3339(s) {
+        return Some(ms);
+    }
+    let parts: Vec<&str> = s.split(' ').collect();
+    let (date, clock, offset) = match parts[..] {
+        [d, c, o] | [d, c, o, _] => (d, c, o),
+        _ => return None,
+    };
+    let ob = offset.as_bytes();
+    if ob.len() != 5 || !matches!(ob[0], b'+' | b'-') || !offset.is_ascii() {
+        return None;
+    }
+    time::parse_rfc3339(&format!("{date}T{clock}{}:{}", &offset[..3], &offset[3..]))
+}
+
+/// image 已建置的天數 (無條件捨去)，只在超過 `max_days` 時回傳：0 為不提醒；剛好 `max_days` 天不提醒；
+/// 建置時間在未來 (時鐘偏差) 不提醒。
+pub fn stale_days(created_ms: i64, now_ms: i64, max_days: u32) -> Option<i64> {
+    if max_days == 0 {
+        return None;
+    }
+    let age = now_ms.checked_sub(created_ms)?;
+    (age > i64::from(max_days) * DAY_MS).then_some(age / DAY_MS)
+}
+
+/// `x.y.z` (只有數字)。
+fn valid_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn stale_message(days: i64, claude_code: Option<&str>) -> String {
+    let version = claude_code.map_or_else(|| "版本不明".to_string(), str::to_string);
+    format!("agent image 已建置 {days} 天 (Claude Code {version})；執行 `uran start --rebuild` 取得最新版")
+}
+
+/// agent image 的建置時間；image 不存在或查不到時為 `None`。
+fn agent_image_created(ctx: &Context) -> Option<i64> {
+    let engine = ctx.engine().ok()?;
+    let out = process::output_within(
+        engine
+            .cli()
+            .args(["image", "inspect", "--format", "{{json .Created}}", AGENT_IMAGE]),
+        Duration::from_secs(15),
+    )?;
+    parse_image_created(&out)
+}
+
+/// 執行中的 agent 容器內記錄的版本檔 (絕對路徑的 cat，不經 agent 可寫的 PATH)；`valid` 不通過時為 `None`。
+fn installed_file(ctx: &Context, file: &str, valid: fn(&str) -> bool) -> Option<String> {
+    let engine = ctx.engine().ok()?;
+    let out = process::output_within(
+        engine.cli().args(["exec", agent::CONTAINER, "/bin/cat", file]),
+        Duration::from_secs(15),
+    )?;
+    let v = out.trim();
+    valid(v).then(|| v.to_string())
+}
+
+/// Claude Code 的版本 (只接受 x.y.z)。
+fn installed_claude_code(ctx: &Context) -> Option<String> {
+    installed_file(ctx, CLAUDE_CODE_VERSION_FILE, valid_version)
+}
+
+/// Chromium 的 build 編號：1..=10 位數字。
+fn valid_build(v: &str) -> bool {
+    (1..=10).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `uran status` 的 GitLab 輪詢一行 (core daemon 依 oberon 的回報寫的 `state/gitlab-poll.json`)。
+/// 超過 3 個輪詢間隔沒有新的回報時標示為停滯。內容清除控制字元。
+pub fn poll_status(state: Option<&str>, clock: &time::Clock, poll_secs: u64) -> String {
+    let now_ms = clock.now_ms;
+    let Some(v) = state.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else {
+        return "gitlab poll: no report yet (the core daemon is not connected to oberon; see `uran logs daemon`)"
+            .into();
+    };
+    let at = v["at_ms"].as_i64().unwrap_or(0);
+    let age_s = now_ms.saturating_sub(at).max(0) / 1000;
+    let stale = age_s > i64::try_from(poll_secs).unwrap_or(i64::MAX / 4).saturating_mul(3);
+    let when = format!(
+        "{}{}",
+        clock.at(at),
+        if stale { "; STALE: oberon stopped reporting" } else { "" }
+    );
+    if v["ok"].as_bool() == Some(true) {
+        format!(
+            "gitlab poll: last {when}; ok, {} pending To-Do(s), {} new task(s); skipped To-Dos are logged (`uran logs daemon`)",
+            v["todos"].as_u64().unwrap_or(0),
+            v["tasks"].as_u64().unwrap_or(0)
+        )
+    } else {
+        format!(
+            "gitlab poll: last {when}; FAILED: {}",
+            crate::sanitize::terminal_safe(v["error"].as_str().unwrap_or("unknown error"))
+        )
+    }
+}
+
+/// `uran status` 的留言可見度一行 (附上修改方式)
+pub fn comments_status(visibility: &str) -> String {
+    if visibility == "public" {
+        "gitlab comments: public (replies inside an internal thread stay internal; \
+         `uran config set gitlab.comment_visibility internal` to post internal notes)"
+            .into()
+    } else {
+        "gitlab comments: internal notes (`uran config set gitlab.comment_visibility public --yes` to post public comments)"
+            .into()
+    }
+}
+
+/// `uran status`：不經核准的關卡 (`gitlab.approval.* = auto`)；沒有時不顯示
+pub fn auto_approval_status(a: &crate::config::ApprovalConfig) -> Option<String> {
+    let auto: Vec<&str> = a
+        .entries()
+        .iter()
+        .filter(|(_, v)| *v == "auto")
+        .map(|(k, _)| *k)
+        .collect();
+    (!auto.is_empty()).then(|| {
+        format!(
+            "gitlab approval: AUTO for {} (no `uran approval` needed; `uran config set gitlab.approval.<name> ask` to restore)",
+            auto.join(", ")
+        )
+    })
+}
+
+/// 觸發 label 的說明 (清除控制字元)
+fn label_note(label: &str) -> String {
+    if label.is_empty() {
+        " off".into()
+    } else {
+        format!(" {:?}", crate::sanitize::terminal_safe(label))
+    }
+}
+
+/// `uran status` 的 npm 冷卻期一行 (下次建置時生效)。
+pub fn cooldown_status(days: u32) -> String {
+    match days {
+        0 => "npm cooldown: off (agent.npm_min_age_days = 0)".into(),
+        d => format!("npm cooldown: {d} days (Claude Code, Playwright and their dependencies)"),
+    }
+}
+
+/// `uran status` 的瀏覽器一行：Playwright 版本與 Chromium build。
+pub fn browser_status(playwright: Option<&str>, chromium: Option<&str>) -> String {
+    format!(
+        "agent browser: Playwright {}; Chromium build {}",
+        playwright.unwrap_or("unknown"),
+        chromium.unwrap_or("unknown")
+    )
+}
+
+/// `uran status` 的 agent image 一行：建置時間 (UTC)、天數、Claude Code 版本。
+pub fn image_status(created: Option<i64>, clock: &time::Clock, claude_code: Option<&str>) -> String {
+    let Some(created) = created else {
+        return "agent image: not built (uran start)".into();
+    };
+    let version = claude_code.unwrap_or("unknown (agent container not running)");
+    format!("agent image: built {}; Claude Code {version}", clock.at(created))
+}
+
+/// `uran start`、`uran agent`：agent image 超過 `agent.image_max_age_days` 天時提醒 (stderr，不影響結果)。
+/// 查不到建置時間時不提醒。
+pub fn warn_if_image_stale(ctx: &Context) {
+    let max = ctx.cfg.agent.image_max_age_days;
+    if max == 0 {
+        return;
+    }
+    let Some(created) = agent_image_created(ctx) else {
+        return;
+    };
+    if let Some(days) = stale_days(created, time::now_ms(), max) {
+        eprintln!("[uran] {}", stale_message(days, installed_claude_code(ctx).as_deref()));
+    }
+}
+
+/// 呼叫端已持有全域鎖，並已呼叫 [`agent::prepare`]。
+pub fn start_locked(ctx: &Context) -> Result<()> {
+    ensure_images(ctx)?;
+    ensure_services(ctx)
+}
+
+/// `uran agent` 用：GitLab 設定或秘密改變時重啟 daemon (與 `uran start` 相同)，再確認它在執行；
+/// 失敗時只警告 (Task List 是選用功能，不影響對話)。呼叫端持有全域鎖。
+pub fn ensure_daemon_or_warn(ctx: &Context) {
+    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|()| daemon::ensure_running(ctx)) {
+        eprintln!("[uran] warning: {e}; Task List tools (MCP) are unavailable until `uran start` succeeds");
+    }
+}
+
+fn read_stamp(ctx: &Context, rel: &str) -> String {
+    std::fs::read_to_string(ctx.path(rel))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn write_stamp(ctx: &Context, rel: &str, value: &str) -> Result<()> {
+    home::write_atomic(&ctx.path(rel), format!("{value}\n").as_bytes())
+}
+
+/// image 的輸入：內嵌原始碼 ([`assets::image_inputs_hash`]) 與 agent image 的 build arg (`agent.apt_packages`、
+/// `agent.npm_min_age_days`)。
+/// 清單不合法時失敗 (不建置)。
+fn build_hash(ctx: &Context) -> Result<String> {
+    let mut buf = assets::image_inputs_hash().into_bytes();
+    buf.push(0);
+    buf.extend_from_slice(ctx.cfg.agent.apt_packages_arg()?.as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(ctx.cfg.agent.npm_min_age_days.to_string().as_bytes());
+    Ok(assets::sha256_hex(&buf))
+}
+
+fn ensure_images(ctx: &Context) -> Result<()> {
+    let want = build_hash(ctx)?;
+    let engine = ctx.engine()?;
+    let present = IMAGES
+        .iter()
+        .all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
+    if present && read_stamp(ctx, BUILD_STAMP) == want {
+        return Ok(());
+    }
+    eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
+    // 先刪掉 stamp：建置中斷時下次一定重建
+    let _ = std::fs::remove_file(ctx.path(BUILD_STAMP));
+    build::run(ctx)?;
+    write_stamp(ctx, BUILD_STAMP, &want)
+}
+
+fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
+    let build = ctx.home.build_dir();
+    for rel in files {
+        let p = build.join(rel);
+        buf.extend_from_slice(&std::fs::read(&p).map_err(|e| Error::io(p.display(), e))?);
+        buf.push(0);
+    }
+    Ok(())
+}
+
+/// agent 以外的服務設定的 hash：image 的輸入、`build/` 的 compose 與 config、啟用的服務、
+/// workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)。
+fn services_hash(ctx: &Context) -> Result<String> {
+    let mut buf = assets::image_inputs_hash().into_bytes();
+    for s in ctx.services() {
+        buf.extend_from_slice(s.name().as_bytes());
+        buf.push(0);
+    }
+    buf.extend_from_slice(agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
+    buf.push(0);
+    // Portia 的憑證 (單檔 bind mount：換了要重建 portia) 與 agent 信任的 CA
+    for f in crate::tls::published(&ctx.home.build_dir()) {
+        buf.extend_from_slice(f.as_os_str().as_encoded_bytes());
+        buf.push(0);
+        buf.extend_from_slice(&std::fs::read(&f).unwrap_or_default());
+        buf.push(0);
+    }
+    hash_files(
+        ctx,
+        &mut buf,
+        &[
+            "compose.yml",
+            "compose.podman.yml",
+            assets::ALLOWLIST,
+            assets::ALLOWLIST_OBERON,
+            assets::PORTIA,
+        ],
+    )?;
+    Ok(assets::sha256_hex(&buf))
+}
+
+/// agent 容器的 hash：image 的輸入、compose、compose 變數 (值的 hash)、使用者層級的 Claude 設定的內容
+/// (`~/.uran/claude/`：編輯器以 rename 存檔時單檔的 bind mount 仍指向舊檔，要重建容器才會看到新的內容)。
+fn agent_hash(ctx: &Context) -> Result<String> {
+    let mut buf = assets::image_inputs_hash().into_bytes();
+    buf.extend_from_slice(ctx.engine()?.env_fingerprint().as_bytes());
+    buf.extend_from_slice(crate::claude::fingerprint(&crate::claude::dir(&ctx.home))?.as_bytes());
+    hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
+    Ok(assets::sha256_hex(&buf))
+}
+
+/// 掛載配置：一般 agent 容器，或編輯容器 (`uran agent --edit-claude`：使用者層級的設定可寫)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Agent,
+    Edit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Any,
+    Ro,
+    Rw,
+}
+
+const CLAUDE_HOME: &str = "/home/agent/.claude";
+const MANAGED_DIR: &str = "/etc/claude-code";
+
+/// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
+fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
+    let user = if layout == Layout::Agent { Want::Ro } else { Want::Rw };
+    let mut out = vec![
+        ("/workspace".to_string(), Want::Any),
+        ("/home/agent".to_string(), Want::Any),
+        (CLAUDE_HOME.to_string(), Want::Any),
+        ("/opt/uran/hooks".to_string(), Want::Ro),
+    ];
+    for name in [crate::claude::SETTINGS, crate::claude::MEMORY]
+        .into_iter()
+        .chain(crate::claude::SUBDIRS)
+    {
+        out.push((format!("{CLAUDE_HOME}/{name}"), user));
+    }
+    for name in ["managed-settings.json", "managed-mcp.json", "CLAUDE.md"] {
+        out.push((format!("{MANAGED_DIR}/{name}"), Want::Ro));
+    }
+    for name in ["CLAUDE.md", "CLAUDE.local.md", ".claude"] {
+        out.push((format!("/workspace/{name}"), Want::Ro));
+    }
+    out
+}
+
+/// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
+/// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
+/// - `~/.claude` 底下與 `/etc/claude-code` (含本身) 沒有其他掛載點
+/// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
+///
+/// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
+/// 預期的掛載點就會缺少、重複或多出上層的掛載，一律拒絕。
+pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), String> {
+    let mut points: std::collections::HashMap<&str, Vec<(&str, &str)>> = std::collections::HashMap::new();
+    for line in mountinfo.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f.len() > 5 {
+            points.entry(f[4]).or_default().push((f[3], f[5]));
+        }
+    }
+    let expected = expected_mounts(layout);
+    let is_expected = |p: &str| expected.iter().any(|(e, _)| e == p);
+    for (point, want) in &expected {
+        let entries = points.get(point.as_str()).map(Vec::as_slice).unwrap_or_default();
+        let [(root, opts)] = entries else {
+            return Err(format!("{point}: expected one mount, found {}", entries.len()));
+        };
+        if root.ends_with("//deleted") {
+            return Err(format!("{point}: the mounted file was replaced on the host"));
+        }
+        let ro = opts.split(',').any(|o| o == "ro");
+        match want {
+            Want::Ro if !ro => return Err(format!("{point}: must be read-only")),
+            Want::Rw if ro => return Err(format!("{point}: must be writable")),
+            _ => {}
+        }
+        let mut up = std::path::Path::new(point.as_str()).parent();
+        while let Some(dir) = up.and_then(std::path::Path::to_str) {
+            if dir != "/" && !is_expected(dir) && points.contains_key(dir) {
+                return Err(format!("{dir}: unexpected mount above {point}"));
+            }
+            up = std::path::Path::new(dir).parent();
+        }
+    }
+    for point in points.keys() {
+        let under = |base: &str| {
+            point
+                .strip_prefix(base)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        };
+        if (under(CLAUDE_HOME) || under(MANAGED_DIR)) && !is_expected(point) {
+            return Err(format!("{point}: unexpected mount"));
+        }
+    }
+    Ok(())
+}
+
+/// 執行中的容器的掛載配置 ([`check_mounts`])。以容器內的 root 讀取 mountinfo：agent (非 root、沒有
+/// capability) 無法干擾這個程序的輸出。讀不到時視為不符 (fail closed)。
+pub fn verify_mounts(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
+    let engine = ctx.engine()?;
+    let mountinfo = process::output_within(
+        engine
+            .cli()
+            .args(["exec", "--user", "0", container, "/bin/cat", "/proc/self/mountinfo"]),
+        Duration::from_secs(15),
+    )
+    .ok_or_else(|| Error::new(format!("{container}: cannot read the mount table")))?;
+    check_mounts(&mountinfo, layout).map_err(|e| Error::new(format!("{container}: {e}")))
+}
+
+/// agent 以外要執行的服務。
+fn non_agent(ctx: &Context) -> Vec<Service> {
+    ctx.services().into_iter().filter(|s| *s != Service::Agent).collect()
+}
+
+fn running_services(ctx: &Context) -> Result<Vec<String>> {
+    let out = process::output(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
+    Ok(out
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// 這些服務都在執行。
+fn all_running(ctx: &Context, services: &[Service]) -> Result<bool> {
+    let running = running_services(ctx)?;
+    Ok(services.iter().all(|s| running.iter().any(|r| r == s.name())))
+}
+
+/// 需要的服務都在執行 (稽核不在時不啟動 agent，fail closed)。
+pub fn require_services(ctx: &Context) -> Result<()> {
+    let running = running_services(ctx)?;
+    let missing: Vec<&str> = ctx
+        .services()
+        .into_iter()
+        .map(Service::name)
+        .filter(|s| !running.iter().any(|r| r == s))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new(format!("services not running: {}", missing.join(", "))))
+    }
+}
+
+/// 服務與 agent 分開判斷：agent 內有 session 時，其他服務照樣套用新設定 (白名單、Portia、image)，
+/// 只有 agent 容器沿用 (重建會中斷 session)。
+fn ensure_services(ctx: &Context) -> Result<()> {
+    check_single_instance(ctx)?;
+    let services = non_agent(ctx);
+    let want = services_hash(ctx)?;
+    let running = all_running(ctx, &services)?;
+    if let Some(force) = up_plan(running, read_stamp(ctx, SERVICES_STAMP) != want) {
+        up(ctx, &services, force)?;
+        write_stamp(ctx, SERVICES_STAMP, &want)?;
+    }
+    let want = agent_hash(ctx)?;
+    let agent_running = all_running(ctx, &[Service::Agent])?;
+    let changed = read_stamp(ctx, AGENT_STAMP) != want;
+    // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉) 時也重建
+    let broken = (agent_running && !changed)
+        .then(|| verify_mounts(ctx, agent::CONTAINER, Layout::Agent).err())
+        .flatten();
+    let broken_any = broken.is_some();
+    if !agent_running || changed || broken_any {
+        let sessions = agent::live_sessions(&ctx.path(home::STATE));
+        if agent_running && sessions > 0 {
+            if let Some(e) = broken {
+                // 不能讓新的 session 進入設定可能被改過的容器 (fail closed)；既有的 session 由使用者決定
+                return Err(Error::new(format!(
+                    "the agent container's mounts are not as expected ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
+                    e.0
+                )));
+            }
+            eprintln!(
+                "[uran] the agent container needs to be recreated (image, token or settings changed); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to apply"
+            );
+        } else {
+            if let Some(e) = broken {
+                eprintln!("[uran] recreating the agent container: {}", e.0);
+            }
+            let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+            // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
+            agent::prepare_claude_mountpoints(&ctx.home)?;
+            up(
+                ctx,
+                &[Service::Agent],
+                up_plan(agent_running, changed || broken_any).unwrap_or(true),
+            )?;
+            if let Err(e) = verify_mounts(ctx, agent::CONTAINER, Layout::Agent) {
+                let _ = process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Agent.name()]));
+                return Err(Error::new(format!(
+                    "{}; the agent container was removed. Run `uran start` again (a mountpoint under ~/.uran/agent may have been replaced)",
+                    e.0
+                )));
+            }
+            write_stamp(ctx, AGENT_STAMP, &want)?;
+        }
+    }
+    require_services(ctx)
+}
+
+/// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
+/// - 執行中且設定沒變：不動 (`None`)
+/// - 設定或 image 改變 (stamp 不同)：強制重建。單檔 bind mount 換了 inode、image 換了，compose 都不會自行重建；
+///   `uran stop` 保留容器與 stamp，停止期間改了設定也在這裡重建
+/// - 已停止 (`uran stop`) 且設定沒變：沿用舊容器啟動
+/// - 執行中但需要重建 (掛載配置不符)：以 `changed` 傳入，強制重建
+fn up_plan(running: bool, changed: bool) -> Option<bool> {
+    (!running || changed).then_some(changed)
+}
+
+/// 同一個容器引擎上的服務必須屬於這個資料目錄 (標籤 `io.uran.home`)；否則兩邊會互相覆蓋白名單。
+fn check_single_instance(ctx: &Context) -> Result<()> {
+    let ours = super::home_id(&ctx.home);
+    let out = process::output(ctx.engine()?.cli().args([
+        "ps",
+        "-a",
+        "--filter",
+        "label=com.docker.compose.project=uran",
+        "--format",
+        r#"{{.Label "io.uran.home"}}"#,
+    ]))?;
+    let other = out
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && *l != ours && *l != "_");
+    match other {
+        Some(id) => Err(Error::new(format!(
+            "this container engine already runs uran for another data directory ({id}); run `uran down` there first"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `compose up -d --no-build`：image 只來自內嵌原始碼的建置；egress 等 audit 健康才啟動 (compose 的 depends_on)。
+/// `recreate`：服務已在執行但設定或 image 改變，強制重建。只動指定的服務與它們的依賴；
+/// 沒有服務依賴 agent，所以不指定 agent 時 agent 不會被重建。
+/// 失敗時 (例如舊版留下的已停止容器重新啟動失敗) 以 `--force-recreate` 重建一次再判斷。
+fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
+    let run = |force: bool| -> Result<()> {
+        let mut cmd = ctx.compose_all()?;
+        cmd.args(up_args(force));
+        cmd.args(services.iter().map(|s| s.name()));
+        process::run(&mut cmd)
+    };
+    if let Err(e) = run(recreate) {
+        if recreate {
+            return Err(e);
+        }
+        eprintln!("[uran] {}; recreating the containers and retrying once", e.0);
+        run(true)?;
+    }
+    if services.contains(&Service::Egress) {
+        // 停用的 db 不留在執行中
+        if !ctx.cfg.db.enabled {
+            process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Db.name()]))?;
+        }
+        verify_egress(ctx)?;
+    }
+    Ok(())
+}
+
+fn up_args(force: bool) -> &'static [&'static str] {
+    if force {
+        &["up", "-d", "--no-build", "--force-recreate"]
+    } else {
+        &["up", "-d", "--no-build"]
+    }
+}
+
+/// 容器內的白名單必須與 `build/` 的相同 (單檔 bind mount 在 rename 後可能還看到舊檔)。
+pub fn verify_egress(ctx: &Context) -> Result<()> {
+    let want = assets::sha256_hex(assets::render_allowlist(&ctx.cfg).as_bytes());
+    let id = process::output(ctx.engine()?.compose().args(["ps", "-q", Service::Egress.name()]))?;
+    let id = id.lines().next().unwrap_or_default().trim().to_string();
+    let out = process::output(
+        ctx.engine()?
+            .cli()
+            .args(["exec", &id, "sha256sum", "/etc/squid/allowlist.txt"]),
+    )?;
+    if out.split_whitespace().next() == Some(want.as_str()) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "egress did not pick up the allowlist; run `uran down` and `uran start`",
+        ))
+    }
+}
+
+/// 重建單一服務 (設定檔改變後)；未執行時不動作，回傳是否已重建。
+pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
+    if !running_services(ctx)?.iter().any(|s| s == service.name()) {
+        return Ok(false);
+    }
+    process::run(
+        ctx.compose_all()?
+            .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
+            .arg(service.name()),
+    )?;
+    if service == Service::Egress {
+        verify_egress(ctx)?;
+    }
+    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx)?)?;
+    Ok(true)
+}
+
+/// `uran stop`：停止 core daemon 與所有容器，容器保留 (下次 `uran start` 沿用；設定改變時重建)。
+/// 有 agent session (含編輯容器) 時拒絕。
+pub fn stop(ctx: &Context) -> Result<()> {
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    require_no_sessions(&ctx.path(home::STATE), "")?;
+    daemon::stop(ctx)?;
+    process::run(ctx.compose_all()?.arg("stop"))?;
+    println!("uran stopped (containers kept; `uran start` resumes them, `uran down` removes them)");
+    Ok(())
+}
+
+/// `uran down`：停止並移除所有容器與網路 (image、volume、workspace 與設定保留)。有 agent session 時拒絕 (會被中斷)。
+pub fn down(ctx: &Context) -> Result<()> {
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    require_no_sessions(&ctx.path(home::STATE), "")?;
+    daemon::stop(ctx)?;
+    // --remove-orphans：舊版留下的 job 與 egress-job 容器 (agent 現在也是 compose 管理的服務)
+    process::run(ctx.compose_all()?.args(["down", "--remove-orphans"]))?;
+    let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
+    let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+    match agent::workspace_path(&ctx.cfg) {
+        Ok(ws) => println!(
+            "uran stopped and containers removed (volumes and {} kept)",
+            ws.display()
+        ),
+        Err(_) => println!("uran stopped and containers removed (volumes and the workspace kept)"),
+    }
+    Ok(())
+}
+
+pub fn status(ctx: &Context) -> Result<()> {
+    process::run(ctx.compose_all()?.args(["ps", "-a"]))?;
+    println!("\nagent sessions: {}", agent::live_sessions(&ctx.path(home::STATE)));
+    println!("{}", super::auto::status_line(ctx));
+    let created = agent_image_created(ctx);
+    let version = created.and_then(|_| installed_claude_code(ctx));
+    println!("{}", image_status(created, &time::Clock::now(), version.as_deref()));
+    if version.is_some() {
+        let pw = installed_file(ctx, PLAYWRIGHT_VERSION_FILE, valid_version);
+        let chromium = installed_file(ctx, CHROMIUM_BUILD_FILE, valid_build);
+        println!("{}", browser_status(pw.as_deref(), chromium.as_deref()));
+    }
+    // 檢查通過才輸出 (只有 [a-z0-9+.-] 與空白)
+    if let Ok(pkgs) = ctx.cfg.agent.apt_packages_arg()
+        && !pkgs.is_empty()
+    {
+        println!("agent apt packages: {pkgs}");
+    }
+    println!("{}", cooldown_status(ctx.cfg.agent.npm_min_age_days));
+    if ctx.cfg.agent.telemetry {
+        println!("claude code telemetry: on (agent.telemetry; usage data is sent to Anthropic)");
+    }
+    // 使用者層級的 Claude 設定：來源與唯讀掛載是否仍有效 (agent 在執行時才檢查)
+    let claude_dir = crate::claude::dir(&ctx.home);
+    let mounts = if created.is_none() || !all_running(ctx, &[Service::Agent]).unwrap_or(false) {
+        String::new()
+    } else {
+        match verify_mounts(ctx, agent::CONTAINER, Layout::Agent) {
+            Ok(()) => "; mounted read-only".into(),
+            Err(e) => format!("; WARNING: {} (exit all sessions and run `uran start`)", e.0),
+        }
+    };
+    println!(
+        "claude settings: {} (`uran config edit claude|claude-settings`, `uran agent --edit-claude`){mounts}",
+        claude_dir.display()
+    );
+    match daemon::running(ctx) {
+        Ok(Some(pid)) => println!("core daemon: running (pid {pid})"),
+        Ok(None) => println!("core daemon: not running (uran start)"),
+        Err(_) => println!("core daemon: starting"),
+    }
+    let gitlab = &ctx.cfg.gitlab;
+    if gitlab.enabled {
+        println!(
+            "{}",
+            poll_status(
+                std::fs::read_to_string(ctx.path(super::oberon::POLL_FILE))
+                    .ok()
+                    .as_deref(),
+                &time::Clock::now(),
+                gitlab.poll_interval,
+            )
+        );
+    }
+    if gitlab.enabled {
+        let token = crate::secrets::is_set(&ctx.home, "gitlab-bot-token").unwrap_or(false);
+        let off: Vec<&str> = gitlab
+            .allow
+            .entries()
+            .iter()
+            .filter(|(_, on)| !on)
+            .map(|(k, _)| *k)
+            .collect();
+        println!(
+            "gitlab: enabled ({}; {} projects, {} groups; label mr{} issue{}; off: {}{}){}",
+            gitlab.url,
+            gitlab.projects.len(),
+            gitlab.groups.len(),
+            label_note(&gitlab.mr.label),
+            label_note(&gitlab.issue.label),
+            if off.is_empty() {
+                "none".to_string()
+            } else {
+                off.join(", ")
+            },
+            if gitlab.state_labels {
+                "; agent:: state labels"
+            } else {
+                ""
+            },
+            if token {
+                ""
+            } else {
+                "; gitlab-bot-token is not set, oberon does not start"
+            }
+        );
+        println!("{}", comments_status(&gitlab.comment_visibility));
+        if let Some(line) = auto_approval_status(&gitlab.approval) {
+            println!("{line}");
+        }
+        // 等待確認的大 MR
+        if let Ok(held) = crate::tasks::Store::open(&ctx.home).and_then(|s| s.held_tasks())
+            && !held.is_empty()
+        {
+            println!(
+                "gitlab: {} large merge request(s) wait for your approval (uran approval list)",
+                held.len()
+            );
+        }
+    } else if let Some(p) = &ctx.cfg.pending_migration {
+        println!(
+            "gitlab: disabled until the settings migration {} {} is confirmed (uran config migrate)",
+            p.id, p.name
+        );
+    } else {
+        println!("gitlab: disabled");
+    }
+    Ok(())
+}
+
+pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()> {
+    let mut cmd = ctx.compose_all()?;
+    cmd.arg("logs");
+    if follow {
+        cmd.arg("-f");
+    }
+    match service {
+        Some(s) => cmd.arg(s.name()),
+        None => cmd.args(ctx.services().into_iter().map(Service::name)),
+    };
+    // log 內容來自容器 (agent 可控制)：清除終端機控制序列、bidi 與零寬字元後才輸出
+    process::run_terminal_safe(&mut cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::engine::{Engine, Kind};
+
+    /// 2026-11-21T08:22:03Z：20778 天 × 86400 + 30123 秒 (days_from_civil(2026, 11, 21) = 20778，獨立驗算)
+    const CREATED: i64 = 1_795_249_323_000;
+
+    #[test]
+    fn image_created_is_parsed_from_both_engines() {
+        assert_eq!(crate::time::days_from_civil(2026, 11, 21), 20_778);
+        assert_eq!(CREATED, (20_778 * 86_400 + 30_123) * 1000);
+        for raw in [
+            // Docker：`{{json .Created}}` 為字串
+            "\"2026-11-21T08:22:03.000000000Z\"\n",
+            "\"2026-11-21T08:22:03Z\"",
+            // Podman：time.Time 的 JSON (RFC 3339Nano，可能帶本地位移)
+            "\"2026-11-21T16:22:03.000000000+08:00\"",
+            "2026-11-21T08:22:03Z",
+            // Go 的 time.String()
+            "2026-11-21 08:22:03 +0000 UTC",
+            "2026-11-21 16:22:03.000 +0800 CST",
+            "2026-11-21 03:22:03 -0500",
+        ] {
+            assert_eq!(parse_image_created(raw), Some(CREATED), "{raw:?}");
+        }
+        assert_eq!(parse_image_created("\"2026-11-21T08:22:03.5Z\""), Some(CREATED + 500));
+        for bad in [
+            "",
+            "\"\"",
+            "null",
+            "<no value>",
+            "2026-11-21",
+            "2026-11-21 08:22:03",
+            "2026-11-21 08:22:03 +00:00 UTC",
+            "2026-11-21 08:22:03 +0000 UTC extra",
+            "2026-11-21 08:22:03 +0０0",
+            "2026-13-21T08:22:03Z",
+            "\"2026-11-21T08:22:03Z",
+        ] {
+            assert_eq!(parse_image_created(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stale_days_boundaries() {
+        let day = DAY_MS;
+        // 剛好 7 天：不提醒；多 1 秒 (或 1 ms)：提醒，天數無條件捨去
+        assert_eq!(stale_days(CREATED, CREATED + 7 * day, 7), None);
+        assert_eq!(stale_days(CREATED, CREATED + 7 * day + 1000, 7), Some(7));
+        assert_eq!(stale_days(CREATED, CREATED + 7 * day + 1, 7), Some(7));
+        assert_eq!(stale_days(CREATED, CREATED + 8 * day, 7), Some(8));
+        assert_eq!(stale_days(CREATED, CREATED + 8 * day + day - 1, 7), Some(8));
+        // 1 天、365 天的邊界
+        assert_eq!(stale_days(CREATED, CREATED + day, 1), None);
+        assert_eq!(stale_days(CREATED, CREATED + day + 1000, 1), Some(1));
+        assert_eq!(stale_days(CREATED, CREATED + 365 * day, 365), None);
+        assert_eq!(stale_days(CREATED, CREATED + 365 * day + 1000, 365), Some(365));
+        // 0 為不提醒
+        assert_eq!(stale_days(CREATED, CREATED + 1000 * day, 0), None);
+        // 時鐘偏差：建置時間在未來
+        assert_eq!(stale_days(CREATED, CREATED - 1000, 7), None);
+        assert_eq!(stale_days(CREATED, CREATED - 30 * day, 7), None);
+        // 極端值不 panic
+        assert_eq!(stale_days(i64::MAX, i64::MIN, 7), None);
+        assert_eq!(stale_days(i64::MIN, i64::MAX, 7), None);
+        assert_eq!(stale_days(0, i64::MAX, 365), Some(i64::MAX / day));
+    }
+
+    #[test]
+    fn stale_message_and_status_line() {
+        assert_eq!(
+            stale_message(8, Some("2.1.318")),
+            "agent image 已建置 8 天 (Claude Code 2.1.318)；執行 `uran start --rebuild` 取得最新版"
+        );
+        assert!(stale_message(8, None).contains("(Claude Code 版本不明)"));
+        // 主機時區 +0800：08:22 UTC 是 16:22
+        let clock = |now| time::Clock {
+            now_ms: now,
+            offset_s: 8 * 3600,
+            utc: false,
+        };
+        let now = CREATED + 8 * DAY_MS + 5000;
+        assert_eq!(
+            image_status(Some(CREATED), &clock(now), Some("2.1.318")),
+            "agent image: built 2026-11-21 16:22 (8 days ago); Claude Code 2.1.318"
+        );
+        assert_eq!(
+            image_status(Some(CREATED), &clock(now), None),
+            "agent image: built 2026-11-21 16:22 (8 days ago); Claude Code unknown (agent container not running)"
+        );
+        // 時鐘偏差 (建置時間在未來)
+        assert!(image_status(Some(CREATED), &clock(CREATED - DAY_MS), None).contains("(in 24 h)"));
+        assert_eq!(
+            image_status(None, &clock(now), None),
+            "agent image: not built (uran start)"
+        );
+        let utc = time::Clock {
+            now_ms: now,
+            offset_s: 0,
+            utc: true,
+        };
+        assert!(image_status(Some(CREATED), &utc, None).contains("built 2026-11-21 08:22 UTC (8 days ago)"));
+    }
+
+    /// 容器內的版本檔只接受 x.y.z (agent 可影響容器內的程序，輸出不直接印到終端機)
+    #[test]
+    fn browser_status_and_build_numbers() {
+        assert_eq!(
+            browser_status(Some("1.64.1"), Some("1234")),
+            "agent browser: Playwright 1.64.1; Chromium build 1234"
+        );
+        assert_eq!(
+            browser_status(None, None),
+            "agent browser: Playwright unknown; Chromium build unknown"
+        );
+        assert!(valid_build("1"));
+        assert!(valid_build("1234567890"));
+        for bad in [
+            "",
+            "12345678901",
+            "12a4",
+            "-1",
+            "1 2",
+            "1\n",
+            "１２",
+            "../x",
+            "\u{1b}[2J",
+        ] {
+            assert!(!valid_build(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn installed_version_is_strict() {
+        for ok in ["2.1.318", "0.0.0", "10.20.30"] {
+            assert!(valid_version(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "latest",
+            "2.1",
+            "2.1.318.1",
+            "2.1.318-beta",
+            "v2.1.318",
+            "2..1",
+            ".2.1",
+            "2.1.",
+            "2.1.3\x1b[2J",
+            "２.1.3",
+            "2.1.3 ",
+        ] {
+            assert!(!valid_version(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rebuild_and_down_are_refused_with_live_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(require_no_sessions(tmp.path(), " (x)"), Ok(()));
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        // 已結束的 session 不算
+        std::fs::write(dir.join("4194300"), "").unwrap();
+        assert_eq!(require_no_sessions(tmp.path(), " (x)"), Ok(()));
+        std::fs::write(dir.join(std::process::id().to_string()), "").unwrap();
+        let err = require_no_sessions(tmp.path(), " (--rebuild recreates the agent container)")
+            .unwrap_err()
+            .0;
+        assert_eq!(
+            err,
+            "1 agent session(s) are open; exit them first (--rebuild recreates the agent container)"
+        );
+        assert_eq!(
+            require_no_sessions(tmp.path(), "").unwrap_err().0,
+            "1 agent session(s) are open; exit them first"
+        );
+    }
+
+    /// agent.apt_packages 改變時 build.stamp (重建 image) 與 agent.stamp (compose 變數) 都改變；
+    /// 不合法的清單 (手動修改 settings.toml) 不產生 hash (不建置)
+    #[test]
+    fn stamps_change_with_apt_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hashes = |pkgs: &[&str]| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            crate::claude::ensure(&home).unwrap();
+            let mut cfg = Config::default();
+            cfg.agent.apt_packages = pkgs.iter().map(|p| p.to_string()).collect();
+            let env = super::super::compose_env(&home, &cfg).unwrap();
+            let ctx = Context::for_test(home, cfg);
+            let _ = ctx
+                .engine
+                .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
+            (
+                build_hash(&ctx).unwrap(),
+                agent_hash(&ctx).unwrap(),
+                services_hash(&ctx).unwrap(),
+            )
+        };
+        let (b0, a0, s0) = hashes(&[]);
+        let (b1, a1, s1) = hashes(&["ffmpeg"]);
+        let (b2, a2, _) = hashes(&["ffmpeg", "imagemagick"]);
+        let (b3, a3, _) = hashes(&["imagemagick", "ffmpeg"]);
+        for (x, y) in [(&b0, &b1), (&b1, &b2), (&b2, &b3), (&a0, &a1), (&a1, &a2), (&a2, &a3)] {
+            assert_ne!(x, y);
+        }
+        assert_eq!(s0, s1, "other services are not recreated");
+        assert_eq!(hashes(&["ffmpeg"]).0, b1, "stable");
+        // 與只含內嵌原始碼的舊版 stamp 不同：升級後建置一次 (沿用快取)
+        assert_ne!(b0, assets::image_inputs_hash());
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agent.apt_packages = vec!["-oDpkg::Pre-Invoke=id".into()];
+        let ctx = Context {
+            home,
+            cfg,
+            engine: std::sync::OnceLock::new(),
+        };
+        assert!(build_hash(&ctx).is_err());
+    }
+
+    /// agent.npm_min_age_days 改變時 build.stamp 改變 (以新的冷卻期重建 image)，其他服務不重建
+    #[test]
+    fn build_stamp_changes_with_npm_cooldown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hashes = |days: u32| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            cfg.agent.npm_min_age_days = days;
+            let env = super::super::compose_env(&home, &cfg).unwrap();
+            assert!(env.contains(&("URAN_NPM_MIN_AGE_DAYS".into(), days.to_string())));
+            let ctx = Context::for_test(home, cfg);
+            let _ = ctx
+                .engine
+                .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
+            (build_hash(&ctx).unwrap(), services_hash(&ctx).unwrap())
+        };
+        let (b3, s3) = hashes(3);
+        let (b0, s0) = hashes(0);
+        let (b30, _) = hashes(30);
+        assert!(b3 != b0 && b0 != b30 && b3 != b30);
+        assert_eq!(s3, s0);
+        assert_eq!(hashes(3).0, b3, "stable");
+        assert_eq!(cooldown_status(0), "npm cooldown: off (agent.npm_min_age_days = 0)");
+        assert_eq!(
+            cooldown_status(3),
+            "npm cooldown: 3 days (Claude Code, Playwright and their dependencies)"
+        );
+    }
+
+    /// 實際的 mountinfo 格式 (每個預期的掛載點一筆，加上引擎自己的掛載)
+    fn mountinfo(layout: Layout) -> Vec<String> {
+        let mut v = vec![
+            "1 0 0:30 / / rw,relatime - overlay overlay rw".to_string(),
+            "2 1 0:31 / /proc rw,nosuid - proc proc rw".to_string(),
+            "3 1 0:32 /etc/hosts /etc/hosts rw - virtiofs a rw".to_string(),
+        ];
+        for (i, (point, want)) in expected_mounts(layout).into_iter().enumerate() {
+            let opts = if want == Want::Ro { "ro,relatime" } else { "rw,relatime" };
+            v.push(format!(
+                "{} 1 0:{} /src{point} {point} {opts} - virtiofs a rw",
+                i + 10,
+                i + 40
+            ));
+        }
+        v
+    }
+
+    fn ok(lines: &[String], layout: Layout) -> bool {
+        check_mounts(&lines.join("\n"), layout).is_ok()
+    }
+
+    fn without(lines: &[String], point: &str) -> Vec<String> {
+        lines
+            .iter()
+            .filter(|l| l.split(' ').nth(4) != Some(point))
+            .cloned()
+            .collect()
+    }
+
+    fn with(lines: &[String], extra: &str) -> Vec<String> {
+        let mut v = lines.to_vec();
+        v.push(extra.to_string());
+        v
+    }
+
+    /// GitLab 輪詢的狀態行：沒有回報、成功、失敗、停滯 (超過 3 個間隔)；錯誤訊息清除控制字元
+    #[test]
+    fn auto_approval_is_visible_in_status() {
+        let mut a = crate::config::ApprovalConfig::default();
+        assert_eq!(auto_approval_status(&a), None);
+        a.push_ci = "auto".into();
+        assert!(auto_approval_status(&a).unwrap().contains("AUTO for push_ci ("));
+        a.approve = "auto".into();
+        assert!(auto_approval_status(&a).unwrap().contains("AUTO for push_ci, approve"));
+    }
+
+    #[test]
+    fn comments_status_shows_how_to_change_it() {
+        assert!(comments_status("internal").contains("gitlab.comment_visibility public --yes"));
+        assert!(comments_status("public").contains("gitlab.comment_visibility internal`"));
+    }
+
+    #[test]
+    fn gitlab_poll_status_line() {
+        let now = 1_796_105_822_000;
+        let now = &time::Clock {
+            now_ms: now,
+            offset_s: 0,
+            utc: true,
+        };
+        assert!(poll_status(None, now, 60).starts_with("gitlab poll: no report yet"));
+        assert!(poll_status(Some("not json"), now, 60).starts_with("gitlab poll: no report yet"));
+        let ok = format!(
+            r#"{{"at_ms":{},"ok":true,"error":null,"todos":2,"tasks":1}}"#,
+            now.now_ms - 30_000
+        );
+        let line = poll_status(Some(&ok), now, 60);
+        assert!(
+            line.contains("UTC (just now)") && line.contains("2 pending To-Do(s), 1 new task(s)"),
+            "{line}"
+        );
+        assert!(!line.contains("STALE"));
+        // 剛好 3 個間隔不算停滯，多 1 秒才算
+        let at = |age: i64| {
+            format!(
+                r#"{{"at_ms":{},"ok":true,"todos":0,"tasks":0}}"#,
+                now.now_ms - age * 1000
+            )
+        };
+        assert!(!poll_status(Some(&at(180)), now, 60).contains("STALE"));
+        assert!(poll_status(Some(&at(181)), now, 60).contains("STALE"));
+        let failed = format!(
+            r#"{{"at_ms":{},"ok":false,"error":"GET /todos: HTTP 403\u001b[2J","todos":0,"tasks":0}}"#,
+            now.now_ms
+        );
+        let line = poll_status(Some(&failed), now, 60);
+        assert!(line.contains("FAILED: GET /todos: HTTP 403?[2J"), "{line}");
+        assert!(!line.contains('\u{1b}'));
+    }
+
+    /// stop 後沿用舊容器；設定改變時 (含 stop 期間) 一律強制重建；執行中且沒變時不動
+    #[test]
+    fn up_plan_recreates_whenever_settings_changed() {
+        assert_eq!(up_plan(true, false), None);
+        assert_eq!(up_plan(false, false), Some(false), "resume stopped containers");
+        assert_eq!(up_plan(false, true), Some(true), "changed while stopped");
+        assert_eq!(up_plan(true, true), Some(true));
+    }
+
+    /// image 一律來自內嵌原始碼的建置 (重試時也不建置、不拉取)
+    #[test]
+    fn up_never_builds() {
+        assert_eq!(up_args(false), ["up", "-d", "--no-build"]);
+        assert_eq!(up_args(true), ["up", "-d", "--no-build", "--force-recreate"]);
+    }
+
+    /// 掛載配置：每個預期的掛載點恰好一筆且讀寫方式正確；掛載點被換成 symlink 造成的缺少、重複、
+    /// 落在其他位置一律拒絕
+    #[test]
+    fn mounts_are_checked_against_the_layout() {
+        let agent = mountinfo(Layout::Agent);
+        assert!(ok(&agent, Layout::Agent));
+        assert!(ok(&mountinfo(Layout::Edit), Layout::Edit));
+        // 兩種配置不可互換：編輯容器的使用者設定可寫，agent 的必須唯讀
+        assert!(!ok(&mountinfo(Layout::Edit), Layout::Agent));
+        assert!(!ok(&agent, Layout::Edit));
+        assert!(!ok(&[], Layout::Agent));
+        let s = "/home/agent/.claude/settings.json";
+        // 每個預期的掛載點缺少時都拒絕
+        for (point, _) in expected_mounts(Layout::Agent) {
+            assert!(!ok(&without(&agent, &point), Layout::Agent), "missing {point}");
+        }
+        // settings.json 的掛載點是 symlink → 唯讀檔落在 managed-settings 上 (重複)，~/.claude 的掛載點消失
+        let redirected = with(
+            &without(&agent, s),
+            "99 1 0:9 /src/claude/settings.json /etc/claude-code/managed-settings.json ro - virtiofs a rw",
+        );
+        assert!(!ok(&redirected, Layout::Agent));
+        // 只有重複 (被另一個掛載蓋住) 也拒絕，唯讀的也一樣
+        assert!(!ok(
+            &with(&agent, &format!("99 1 0:9 /x {s} ro - virtiofs a rw")),
+            Layout::Agent
+        ));
+        // ~/.claude 的掛載點是 symlink → 可寫的狀態目錄落在 /etc/claude-code、/opt/uran、/etc
+        for dir in ["/etc/claude-code", "/opt/uran", "/etc", "/home", "/opt"] {
+            let moved = with(
+                &without(&agent, "/home/agent/.claude"),
+                &format!("99 1 0:9 /state {dir} rw - virtiofs a rw"),
+            );
+            assert!(!ok(&moved, Layout::Agent), "{dir}");
+            // 即使 ~/.claude 本身沒少，多出上層的掛載也拒絕
+            assert!(
+                !ok(
+                    &with(&agent, &format!("99 1 0:9 /state {dir} rw - virtiofs a rw")),
+                    Layout::Agent
+                ),
+                "{dir}"
+            );
+        }
+        // ~/.claude 底下、/etc/claude-code 底下多出的掛載
+        for extra in [
+            "/home/agent/.claude/plugins",
+            "/home/agent/.claude/rules/x",
+            "/etc/claude-code/managed-settings.d",
+        ] {
+            assert!(
+                !ok(
+                    &with(&agent, &format!("99 1 0:9 /x {extra} ro - virtiofs a rw")),
+                    Layout::Agent
+                ),
+                "{extra}"
+            );
+        }
+        // 前綴相同的路徑不算 ~/.claude 底下 (例如 ~/.claude-x)；也不能代替預期的掛載點
+        assert!(ok(
+            &with(&agent, "99 1 0:9 /x /home/agent/.claude-x rw - virtiofs a rw"),
+            Layout::Agent
+        ));
+        let similar: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!(" {s} "), &format!(" {s}.bak ")))
+            .collect();
+        assert!(!ok(&similar, Layout::Agent));
+        // 唯讀改成可寫、"ro" 只是其他選項的前綴 (rootcontext=…)
+        let rw: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!(" {s} ro,relatime"), &format!(" {s} rw,relatime")))
+            .collect();
+        assert!(!ok(&rw, Layout::Agent));
+        let prefix: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!(" {s} ro,relatime"), &format!(" {s} rw,rootcontext=ro")))
+            .collect();
+        assert!(!ok(&prefix, Layout::Agent));
+        // 來源檔案已被刪除 (主機上以 rename 存檔：單檔的 bind mount 仍指向舊的 inode)
+        let deleted: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!("/src{s} {s}"), &format!("/src{s}//deleted {s}")))
+            .collect();
+        assert!(!ok(&deleted, Layout::Agent));
+    }
+
+    /// ~/.uran/claude/ 的內容改變時 agent.stamp 改變 (重建 agent 容器，唯讀掛載指向新的檔案)，其他服務不重建；
+    /// 格式錯誤時拒絕 (不建立容器)
+    #[test]
+    fn agent_stamp_changes_with_claude_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let dir = crate::claude::ensure(&home).unwrap();
+        let cfg = Config::default();
+        let env = super::super::compose_env(&home, &cfg).unwrap();
+        assert!(env.contains(&("URAN_CLAUDE_DIR".into(), dir.display().to_string())));
+        let ctx = Context::for_test(home, cfg);
+        let _ = ctx
+            .engine
+            .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
+        let (a0, s0) = (agent_hash(&ctx).unwrap(), services_hash(&ctx).unwrap());
+        std::fs::write(dir.join("CLAUDE.md"), "# Puck\n").unwrap();
+        let a1 = agent_hash(&ctx).unwrap();
+        std::fs::write(dir.join("settings.json"), "{\"effortLevel\":\"high\"}").unwrap();
+        let a2 = agent_hash(&ctx).unwrap();
+        std::fs::write(dir.join("rules/x.md"), "x").unwrap();
+        let a3 = agent_hash(&ctx).unwrap();
+        assert!(a0 != a1 && a1 != a2 && a2 != a3);
+        assert_eq!(services_hash(&ctx).unwrap(), s0, "other services are not recreated");
+        std::fs::write(dir.join("settings.json"), "[]").unwrap();
+        assert!(agent_hash(&ctx).is_err(), "invalid settings: refuse (fail closed)");
+    }
+
+    /// workspace 改變時 services.stamp (oberon 的掛載) 與 agent.stamp (compose 變數) 都改變，下次 `uran start` 重建
+    #[test]
+    fn stamps_change_with_the_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hashes = |ws: Option<&str>| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            crate::claude::ensure(&home).unwrap();
+            let cfg = Config::with_workspace(ws);
+            let env = super::super::compose_env(&home, &cfg).unwrap();
+            let ctx = Context::for_test(home, cfg);
+            let _ = ctx
+                .engine
+                .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
+            (services_hash(&ctx).unwrap(), agent_hash(&ctx).unwrap())
+        };
+        let (s1, a1) = hashes(Some("/Volumes/a/ws"));
+        let (s2, a2) = hashes(Some("/Volumes/b/ws"));
+        let (s3, a3) = hashes(None);
+        assert_ne!(s1, s2);
+        assert_ne!(a1, a2);
+        assert_ne!(s1, s3);
+        assert_ne!(a1, a3);
+        assert_eq!(hashes(Some("/Volumes/a/ws")), (s1, a1), "stable");
+    }
+}

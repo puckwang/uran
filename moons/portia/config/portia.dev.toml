@@ -1,0 +1,17 @@
+# 開發用設定，供 compose.yml 使用
+# record 模式且不設 public_url，主機與 compose 內的容器都能連線
+# 改用 enforce 時必須設定 public_url，見 docs/development.md
+
+[audit]
+stdout = true
+dir = "/var/log/portia"
+retention_days = 0
+
+[npm]
+mode = "record"
+
+[nuget]
+mode = "record"
+
+[pypi]
+mode = "record"

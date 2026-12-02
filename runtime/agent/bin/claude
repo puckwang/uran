@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Claude Code wrapper：`exec` 進來的 shell 不經過 entrypoint，compose 傳入的空字串變數在這裡一律 unset
+for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN GITHUB_TOKEN; do
+  [[ -n "${!v:-}" ]] || unset "$v"
+done
+exec /usr/local/bin/claude "$@"

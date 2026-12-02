@@ -1,0 +1,458 @@
+//! Portia 的 HTTPS 憑證：uran 以 `rcgen` (純 Rust，ring) 產生，不依賴主機的 `openssl`。
+//!
+//! | 檔案 | 位置 | 給誰 |
+//! |---|---|---|
+//! | CA 私鑰 | `~/.uran/tls/ca.key` (0600) | 只在主機 (簽發 Portia 憑證) |
+//! | CA 憑證 | `~/.uran/tls/ca.crt` → `build/config/tls/ca/` (含 OpenSSL 的 hash 檔名) | agent 容器 (信任) |
+//! | Portia 憑證與私鑰 | `~/.uran/tls/portia.{crt,key}` → `build/config/tls/` | portia 容器 |
+//! | 狀態 | `~/.uran/tls/state.json` | 到期日與簽發的 CA (不解析憑證) |
+//!
+//! CA 有名稱限制 (`permitted;DNS:portia`)：即使 CA 私鑰外洩，也只能簽 `portia` 這個名稱。
+//! CA 10 年，Portia 憑證 397 天；剩不到 30 天時重新簽發 (每次 `uran start`、`uran agent` 檢查)。
+
+use std::path::{Path, PathBuf};
+
+use rcgen::{
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
+    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, SanType,
+    SerialNumber,
+};
+use serde::{Deserialize, Serialize};
+use sha2::Digest;
+
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
+
+/// 資料目錄下的位置
+pub const DIR: &str = "tls";
+/// build 目錄下 (compose 掛載的來源)
+pub const BUILD_DIR: &str = "config/tls";
+/// agent 信任的 CA 憑證 (build 目錄下)
+pub const CA_DIR: &str = "config/tls/ca";
+pub const CA_FILE: &str = "portia-ca.crt";
+
+/// CA 的 subject (固定：OpenSSL 的 subject hash 因此也固定)
+const CA_NAME: &str = "uran local CA (portia only)";
+/// `openssl x509 -subject_hash` of `CN=uran local CA (portia only)` (SSL_CERT_DIR 以 `<hash>.0` 查找；測試以 openssl 驗算)
+const CA_HASH: &str = "e3887481";
+const CA_DAYS: i64 = 3650;
+const LEAF_DAYS: i64 = 397;
+/// 剩下的天數少於這個值就重新簽發
+const RENEW_DAYS: i64 = 30;
+const DAY_MS: i64 = 86_400_000;
+
+/// 產生時記下的狀態 (不解析憑證)：到期日與 CA 憑證的 sha256 (Portia 憑證由哪個 CA 簽發)。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    ca_sha256: String,
+    /// CA 私鑰 (換掉的私鑰不沿用)
+    ca_key_sha256: String,
+    ca_not_after_ms: i64,
+    leaf_ca_sha256: String,
+    /// Portia 憑證與私鑰 (被換掉時重新簽發)
+    leaf_sha256: String,
+    leaf_key_sha256: String,
+    leaf_not_after_ms: i64,
+}
+
+/// 檔案存在、是一般檔案 (不跟隨 symlink)。
+fn regular(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+}
+
+fn read(dir: &Path, f: &str) -> Result<Vec<u8>> {
+    std::fs::read(dir.join(f)).map_err(|e| Error::io(dir.join(f).display(), e))
+}
+
+fn sha256(data: &[u8]) -> String {
+    crate::assets::hex(&sha2::Sha256::digest(data))
+}
+
+fn tls_err(e: rcgen::Error) -> Error {
+    Error::new(format!("package proxy certificate: {e}"))
+}
+
+/// 今天 (UTC) 往後 `days` 天的午夜 (天數，自 1970-01-01)。
+fn day(now_ms: i64, days: i64) -> i64 {
+    now_ms.div_euclid(DAY_MS) + days
+}
+
+/// 日期 (天數，自 1970-01-01) 的年、月、日。
+fn ymd(days: i64) -> (i32, u8, u8) {
+    let (y, m, d) = crate::time::civil_from_days(days);
+    (y as i32, m as u8, d as u8)
+}
+
+/// 證書的有效期間：昨天到 `days` 天後 (UTC 午夜)。
+fn validity(p: &mut CertificateParams, now_ms: i64, days: i64) {
+    let (y, m, d) = ymd(day(now_ms, -1));
+    p.not_before = rcgen::date_time_ymd(y, m, d);
+    let (y, m, d) = ymd(day(now_ms, days));
+    p.not_after = rcgen::date_time_ymd(y, m, d);
+}
+
+/// 隨機的序號 (16 bytes，正數)。
+fn serial() -> Result<SerialNumber> {
+    let mut buf = [0u8; 16];
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| Error::io("/dev/urandom", e))?;
+    buf[0] &= 0x7f;
+    Ok(SerialNumber::from_slice(&buf))
+}
+
+/// CA 的參數 (簽發 Portia 憑證時以同樣的 subject 與私鑰重建 issuer)。
+fn ca_params(now_ms: i64) -> CertificateParams {
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, CA_NAME);
+    p.distinguished_name = dn;
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    p.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName("portia".into())],
+        // IP 位址也不可簽 (DNS 的限制不涵蓋 IP SAN)
+        excluded_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
+            GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16])),
+        ],
+    });
+    validity(&mut p, now_ms, CA_DAYS);
+    p
+}
+
+/// 私鑰：新檔 0600 (不跟隨 symlink；既有的先移除)。
+fn write_key(path: &Path, pem: &str) -> Result<()> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        std::fs::remove_file(path).map_err(|e| Error::io(path.display(), e))?;
+    }
+    home::write_new_private(path, pem.as_bytes())
+}
+
+fn write_cert(path: &Path, pem: &str) -> Result<()> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        std::fs::remove_file(path).map_err(|e| Error::io(path.display(), e))?;
+    }
+    home::write_atomic(path, pem.as_bytes())
+}
+
+fn load_state(dir: &Path) -> State {
+    std::fs::read(dir.join("state.json"))
+        .ok()
+        .filter(|_| regular(&dir.join("state.json")))
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// CA 與 Portia 憑證：缺少、快到期或不是目前 CA 簽發的就重新產生；再寫到 build 目錄。回傳是否有變更。
+pub fn ensure(home: &Home) -> Result<bool> {
+    ensure_at(home, crate::time::now_ms())
+}
+
+fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
+    let dir = home.path(DIR);
+    home::ensure_private_dir(&dir)?;
+    let mut state = load_state(&dir);
+    let renew = now_ms + RENEW_DAYS * DAY_MS;
+    let mut changed = false;
+    let ca_ok = regular(&dir.join("ca.key"))
+        && regular(&dir.join("ca.crt"))
+        && read(&dir, "ca.crt").is_ok_and(|c| sha256(&c) == state.ca_sha256)
+        && read(&dir, "ca.key").is_ok_and(|k| sha256(&k) == state.ca_key_sha256)
+        && state.ca_not_after_ms > renew;
+    if !ca_ok {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
+        let mut params = ca_params(now_ms);
+        params.serial_number = Some(serial()?);
+        let cert = params.self_signed(&key).map_err(tls_err)?;
+        write_key(&dir.join("ca.key"), &key.serialize_pem())?;
+        write_cert(&dir.join("ca.crt"), &cert.pem())?;
+        state.ca_sha256 = sha256(cert.pem().as_bytes());
+        state.ca_key_sha256 = sha256(key.serialize_pem().as_bytes());
+        state.ca_not_after_ms = day(now_ms, CA_DAYS) * DAY_MS;
+        changed = true;
+    }
+    let leaf_ok = regular(&dir.join("portia.key"))
+        && regular(&dir.join("portia.crt"))
+        && state.leaf_ca_sha256 == state.ca_sha256
+        && read(&dir, "portia.crt").is_ok_and(|c| sha256(&c) == state.leaf_sha256)
+        && read(&dir, "portia.key").is_ok_and(|k| sha256(&k) == state.leaf_key_sha256)
+        && state.leaf_not_after_ms > renew;
+    if changed || !leaf_ok {
+        let ca_key_pem = String::from_utf8(read(&dir, "ca.key")?).map_err(|_| Error::new("tls/ca.key is not PEM"))?;
+        let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_err)?;
+        let issuer = Issuer::new(ca_params(now_ms), ca_key);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
+        let mut p = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "portia");
+        p.distinguished_name = dn;
+        p.subject_alt_names = vec![SanType::DnsName("portia".try_into().map_err(tls_err)?)];
+        p.is_ca = IsCa::ExplicitNoCa;
+        p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        p.use_authority_key_identifier_extension = true;
+        p.serial_number = Some(serial()?);
+        validity(&mut p, now_ms, LEAF_DAYS);
+        let cert = p.signed_by(&key, &issuer).map_err(tls_err)?;
+        write_key(&dir.join("portia.key"), &key.serialize_pem())?;
+        write_cert(&dir.join("portia.crt"), &cert.pem())?;
+        state.leaf_ca_sha256 = state.ca_sha256.clone();
+        state.leaf_sha256 = sha256(cert.pem().as_bytes());
+        state.leaf_key_sha256 = sha256(key.serialize_pem().as_bytes());
+        state.leaf_not_after_ms = day(now_ms, LEAF_DAYS) * DAY_MS;
+        changed = true;
+    }
+    if changed {
+        let text = serde_json::to_vec(&state).map_err(|e| Error::new(e.to_string()))?;
+        write_cert(&dir.join("state.json"), std::str::from_utf8(&text).unwrap_or_default())?;
+    }
+    for f in ["ca.cnf", "leaf.cnf", "portia.csr"] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    publish(&dir, &home.build_dir())?;
+    Ok(changed)
+}
+
+/// build 目錄：portia 的憑證與私鑰 (0644：portia 容器以其他 uid 讀；build 目錄本身 0700)、
+/// agent 的 CA 目錄 (`portia-ca.crt` 與 OpenSSL 查找用的 `<subject hash>.0`)。CA 私鑰不寫出。
+fn publish(dir: &Path, build: &Path) -> Result<()> {
+    let read = |f: &str| std::fs::read(dir.join(f)).map_err(|e| Error::io(dir.join(f).display(), e));
+    crate::assets::write_file(build, &format!("{BUILD_DIR}/portia.crt"), &read("portia.crt")?, false)?;
+    crate::assets::write_file(build, &format!("{BUILD_DIR}/portia.key"), &read("portia.key")?, false)?;
+    let ca = read("ca.crt")?;
+    let hash = CA_HASH;
+    // 舊的 hash 檔 (CA 換過) 移除，CA 目錄只留兩個檔
+    let ca_dir = build.join(CA_DIR);
+    if let Ok(entries) = std::fs::read_dir(&ca_dir) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if name != CA_FILE && name.to_string_lossy() != format!("{hash}.0") {
+                let _ = crate::assets::remove_tree(&e.path());
+            }
+        }
+    }
+    crate::assets::write_file(build, &format!("{CA_DIR}/{CA_FILE}"), &ca, false)?;
+    crate::assets::write_file(build, &format!("{CA_DIR}/{hash}.0"), &ca, false)?;
+    Ok(())
+}
+
+/// build 目錄裡會掛進容器的 TLS 檔 (services、agent 的 stamp 用)。
+pub fn published(build: &Path) -> Vec<PathBuf> {
+    let mut out = vec![
+        build.join(BUILD_DIR).join("portia.crt"),
+        build.join(BUILD_DIR).join("portia.key"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(build.join(CA_DIR)) {
+        let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        names.sort();
+        out.extend(names);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        (tmp, h)
+    }
+
+    /// 以 openssl 獨立驗證 (只在測試使用；正式程式不依賴 openssl)
+    fn openssl(dir: &Path, args: &[&str]) -> (bool, String) {
+        let out = Command::new("openssl")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("openssl for tests");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    fn text(dir: &Path, cert: &str) -> String {
+        openssl(dir, &["x509", "-noout", "-text", "-in", cert]).1
+    }
+
+    fn signed_by_ca(dir: &Path) -> bool {
+        openssl(dir, &["verify", "-CAfile", "ca.crt", "portia.crt"]).0
+    }
+
+    /// 第一次產生；之後沿用；Portia 憑證由 CA 簽發、只對 portia 有效；CA 有名稱限制；私鑰 0600、不寫到 build；
+    /// hash 檔名與 openssl 算的相同
+    #[test]
+    fn certificates_are_created_once_and_published() {
+        let (_t, h) = home();
+        assert!(ensure(&h).unwrap(), "created");
+        let dir = h.path(DIR);
+        assert!(!ensure(&h).unwrap(), "kept");
+        assert!(signed_by_ca(&dir));
+        let leaf = text(&dir, "portia.crt");
+        assert!(leaf.contains("DNS:portia"), "{leaf}");
+        assert!(leaf.contains("TLS Web Server Authentication"), "{leaf}");
+        assert!(leaf.contains("CA:FALSE"), "{leaf}");
+        assert!(
+            leaf.contains("Digital Signature") && !leaf.contains("Certificate Sign"),
+            "{leaf}"
+        );
+        let ca = text(&dir, "ca.crt");
+        assert!(ca.contains("CA:TRUE") && ca.contains("pathlen:0"), "{ca}");
+        assert!(
+            ca.contains("Permitted") && ca.contains("DNS:portia"),
+            "name constraints: {ca}"
+        );
+        assert!(ca.contains("X509v3 Name Constraints: critical"), "{ca}");
+        assert!(ca.contains("Certificate Sign"), "{ca}");
+        let (_, hash) = openssl(&dir, &["x509", "-subject_hash", "-noout", "-in", "ca.crt"]);
+        assert_eq!(hash.trim(), CA_HASH);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for k in ["ca.key", "portia.key"] {
+                let mode = std::fs::metadata(dir.join(k)).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{k}");
+            }
+        }
+        let build = h.build_dir();
+        let files = published(&build);
+        assert_eq!(files.len(), 4, "{files:?}");
+        assert!(build.join(CA_DIR).join(format!("{CA_HASH}.0")).is_file());
+        // CA 私鑰不在 build 目錄的任何地方
+        let ca_key = std::fs::read(dir.join("ca.key")).unwrap();
+        for f in walk(&build) {
+            assert_ne!(std::fs::read(&f).unwrap(), ca_key, "{}", f.display());
+        }
+    }
+
+    /// 同一個 CA 簽 portia 以外的名稱：名稱限制讓 openssl 拒絕
+    #[test]
+    fn name_constraints_reject_other_names() {
+        let (_t, h) = home();
+        ensure(&h).unwrap();
+        let dir = h.path(DIR);
+        let ca_key = KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca.key")).unwrap()).unwrap();
+        let issuer = Issuer::new(ca_params(crate::time::now_ms()), ca_key);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut p = CertificateParams::new(vec!["evil.example".to_string()]).unwrap();
+        p.use_authority_key_identifier_extension = true;
+        std::fs::write(dir.join("evil.crt"), p.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+        let (ok, out) = openssl(&dir, &["verify", "-CAfile", "ca.crt", "evil.crt"]);
+        assert!(!ok && out.contains("permitted subtree violation"), "{out}");
+        // IP SAN 也拒絕 (DNS 的限制不涵蓋 IP：另以 excluded 排除所有 IPv4、IPv6)
+        for ip in ["127.0.0.1", "10.0.0.1", "::1"] {
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let mut p = CertificateParams::new(vec![ip.to_string()]).unwrap();
+            p.use_authority_key_identifier_extension = true;
+            std::fs::write(dir.join("ip.crt"), p.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            let (ok, out) = openssl(&dir, &["verify", "-CAfile", "ca.crt", "ip.crt"]);
+            assert!(!ok && out.contains("subtree violation"), "{ip}: {out}");
+        }
+    }
+
+    /// 到期前 30 天內重新簽發 Portia 憑證 (CA 沿用)；CA 快到期時兩者都換
+    #[test]
+    fn renewal_follows_the_expiry_dates() {
+        let (_t, h) = home();
+        let now = crate::time::now_ms();
+        ensure_at(&h, now).unwrap();
+        let dir = h.path(DIR);
+        let ca = std::fs::read(dir.join("ca.crt")).unwrap();
+        let leaf = std::fs::read(dir.join("portia.crt")).unwrap();
+        // 到期前 31 天：不換
+        let leaf_end = day(now, LEAF_DAYS) * DAY_MS;
+        assert!(!ensure_at(&h, leaf_end - 31 * DAY_MS).unwrap());
+        // 剛好剩 30 天：換 Portia 憑證，CA 不變
+        assert!(ensure_at(&h, leaf_end - 30 * DAY_MS).unwrap());
+        assert_ne!(std::fs::read(dir.join("portia.crt")).unwrap(), leaf);
+        assert_eq!(std::fs::read(dir.join("ca.crt")).unwrap(), ca);
+        // CA 剩 30 天：都換
+        let ca_end = day(now, CA_DAYS) * DAY_MS;
+        assert!(ensure_at(&h, ca_end - 30 * DAY_MS).unwrap());
+        assert_ne!(std::fs::read(dir.join("ca.crt")).unwrap(), ca);
+    }
+
+    fn walk(p: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(p).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// 缺檔、被換成 symlink、換了 CA、狀態檔被竄改時重新產生 (不讀連結目標、不寫到連結目標)
+    #[test]
+    fn broken_or_replaced_material_is_regenerated() {
+        let (_t, h) = home();
+        ensure(&h).unwrap();
+        let dir = h.path(DIR);
+        let first_ca = std::fs::read(dir.join("ca.crt")).unwrap();
+        // Portia 私鑰被換成 symlink：重新簽發
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("target"), "keep").unwrap();
+        std::fs::remove_file(dir.join("portia.key")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("target"), dir.join("portia.key")).unwrap();
+        assert!(ensure(&h).unwrap());
+        assert!(
+            !std::fs::symlink_metadata(dir.join("portia.key"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(outside.path().join("target")).unwrap(), "keep");
+        assert_eq!(std::fs::read(dir.join("ca.crt")).unwrap(), first_ca, "CA kept");
+        // CA 不見：都重新產生
+        std::fs::remove_file(dir.join("ca.key")).unwrap();
+        assert!(ensure(&h).unwrap());
+        assert_ne!(std::fs::read(dir.join("ca.crt")).unwrap(), first_ca);
+        assert!(signed_by_ca(&dir));
+        assert_eq!(std::fs::read_dir(h.build_dir().join(CA_DIR)).unwrap().count(), 2);
+        // CA 憑證被換掉 (與狀態不符)：重新產生，Portia 憑證也跟著換
+        std::fs::write(dir.join("ca.crt"), "tampered").unwrap();
+        assert!(ensure(&h).unwrap());
+        assert!(signed_by_ca(&dir));
+        // Portia 憑證被換成別的 (例如其他 CA 簽的)、私鑰被換掉：重新簽發
+        for f in ["portia.crt", "portia.key", "ca.key"] {
+            let before = std::fs::read(dir.join("portia.crt")).unwrap();
+            let mut data = std::fs::read(dir.join(f)).unwrap();
+            data.push(b'\n');
+            std::fs::write(dir.join(f), data).unwrap();
+            assert!(ensure(&h).unwrap(), "{f}");
+            assert_ne!(std::fs::read(dir.join("portia.crt")).unwrap(), before, "{f}");
+            assert!(signed_by_ca(&dir), "{f}");
+        }
+        // 狀態檔壞掉或被刪：重新產生
+        std::fs::write(dir.join("state.json"), "{").unwrap();
+        assert!(ensure(&h).unwrap());
+        assert!(signed_by_ca(&dir));
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        assert!(ensure(&h).unwrap());
+        assert!(signed_by_ca(&dir));
+    }
+
+    /// 日期換算 (獨立驗算)：1970-01-02 是第 1 天；2026-12-01 是第 20,788 天
+    #[test]
+    fn day_arithmetic() {
+        assert_eq!(day(0, 0), 0);
+        assert_eq!(day(DAY_MS - 1, 0), 0);
+        assert_eq!(day(DAY_MS, 0), 1);
+        assert_eq!(day(-1, 0), -1);
+        assert_eq!(ymd(1), (1970, 1, 2));
+        assert_eq!(ymd(20_788), (2026, 12, 1));
+    }
+}

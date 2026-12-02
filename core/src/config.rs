@@ -1,0 +1,1270 @@
+//! 設定檔 `~/.uran/settings.toml`：只經子指令修改，取代 `.env` 與 `uran.toml`。
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
+
+pub const COMPOSE_FILE: &str = "compose.yml";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnginePref {
+    #[default]
+    Auto,
+    Podman,
+    Docker,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub engine: EnginePref,
+    /// agent 的 workspace (主機上的絕對路徑)；`None` 為 `~/uran-workspace`。
+    /// 讀取時不檢查 (設定錯了也能 `uran config unset workspace`)，使用前由 `agent::workspace_path`、`agent::prepare` 檢查
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// egress 白名單；`None` 為內建預設
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Vec<String>>,
+    #[serde(default)]
+    pub package: Packages,
+    #[serde(default)]
+    pub agent: AgentConfig,
+    #[serde(default)]
+    pub db: DbConfig,
+    /// GitLab connector (oberon)
+    #[serde(default)]
+    pub gitlab: GitlabConfig,
+    /// `uran auto`：core daemon 自動啟動 headless agent 處理 GitLab 任務
+    #[serde(default)]
+    pub auto: AutoConfig,
+    /// 等待使用者確認的遷移 (`uran config migrate --yes`)：這次讀取已套用 fail closed 的設定，不可存檔
+    #[serde(skip)]
+    pub pending_migration: Option<crate::migrations::Pending>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Packages {
+    #[serde(default)]
+    pub npm: Vec<String>,
+    #[serde(default)]
+    pub nuget: Vec<String>,
+    #[serde(default)]
+    pub pypi: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentConfig {
+    pub memory: String,
+    pub cpus: String,
+    pub git_user_name: String,
+    pub git_user_email: String,
+    /// agent image 建置超過這麼多天時，`uran start`、`uran agent` 提醒重建；0 為不提醒
+    pub image_max_age_days: u32,
+    /// agent image 建置時額外安裝的 Ubuntu 套件 (`apt-get install`)；名稱見 [`check_apt_packages`]。
+    /// 讀取時不檢查 (設定錯了也能 `uran config unset agent.apt_packages`)；存檔、`uran start`、`uran agent`、
+    /// 建置前由 [`AgentConfig::apt_packages_arg`] 檢查
+    pub apt_packages: Vec<String>,
+    /// agent image 建置時，Claude Code 與 Playwright (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
+    /// 0 為不冷卻。Chromium 版本隨 Playwright，一併冷卻
+    pub npm_min_age_days: u32,
+    /// Claude Code 的使用統計 (送到 Anthropic)：預設關閉 (容器的 `DISABLE_TELEMETRY=1`)。開啟時 `uran agent`
+    /// 啟動 session 前移除這個變數 (依 feature gate 開放的功能，例如 Advisor，才能使用)；錯誤回報與自動更新仍關閉
+    pub telemetry: bool,
+}
+
+/// `agent.image_max_age_days` 的上限 (天)
+pub const MAX_IMAGE_AGE_DAYS: u32 = 365;
+/// `agent.npm_min_age_days` 的預設與上限 (天)
+pub const DEFAULT_NPM_MIN_AGE_DAYS: u32 = 3;
+pub const MAX_NPM_MIN_AGE_DAYS: u32 = 365;
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            memory: "8g".into(),
+            cpus: "4".into(),
+            git_user_name: "Claude Agent".into(),
+            git_user_email: "claude-agent@localhost".into(),
+            image_max_age_days: 7,
+            apt_packages: Vec::new(),
+            npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
+            telemetry: false,
+        }
+    }
+}
+
+/// `[auto]`：`uran auto start` 期間，core daemon 以 headless 的 `claude -p` 處理 queued 的 GitLab 任務。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AutoConfig {
+    /// `uran auto start` 沒給 `--minutes` 時的期間 (分鐘)
+    pub duration_minutes: u64,
+    /// 同時執行的 agent 數
+    pub max_agents: u64,
+    /// 每個任務的時間上限 (分鐘)：到了就停止 agent，任務標為 failed
+    pub task_minutes: u64,
+    /// 24 小時內最多啟動的任務數
+    pub daily_limit: u64,
+}
+
+impl Default for AutoConfig {
+    fn default() -> Self {
+        Self {
+            duration_minutes: 30,
+            max_agents: 2,
+            task_minutes: 15,
+            daily_limit: 20,
+        }
+    }
+}
+
+impl AutoConfig {
+    /// (鍵、值、上限)；下限都是 1
+    pub fn entries(&self) -> [(&'static str, u64, u64); 4] {
+        [
+            ("duration_minutes", self.duration_minutes, MAX_AUTO_MINUTES),
+            ("max_agents", self.max_agents, 4),
+            ("task_minutes", self.task_minutes, 120),
+            ("daily_limit", self.daily_limit, 200),
+        ]
+    }
+
+    fn check(&self) -> Result<()> {
+        for (key, v, max) in self.entries() {
+            if !(1..=max).contains(&v) {
+                return Err(Error::new(format!("auto.{key}: expected 1..={max}: {v}")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `uran auto start` 的最長期間 (分鐘，24 小時)
+pub const MAX_AUTO_MINUTES: u64 = 1440;
+
+/// `agent.apt_packages` 的上限 (個數、名稱長度)
+pub const MAX_APT_PACKAGES: usize = 32;
+pub const MAX_APT_NAME: usize = 64;
+
+/// Debian 套件名稱 (`[a-z0-9][a-z0-9+.-]+`，2..=64 字元，不以 `-` 結尾)。不接受版本 (`=`)、架構 (`:`)、
+/// 選項 (`-` 開頭)、`-` 結尾 (apt-get 視為移除)、路徑或 shell 字元：名稱會成為 `apt-get install --` 的參數
+pub fn valid_apt_package(s: &str) -> bool {
+    (2..=MAX_APT_NAME).contains(&s.len())
+        && matches!(s.as_bytes()[0], b'a'..=b'z' | b'0'..=b'9')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-'))
+}
+
+/// 套件清單：每個名稱合法、不重複、最多 32 個 (Containerfile 的 check-apt-packages.sh 再檢查一次)。
+pub fn check_apt_packages(list: &[String]) -> Result<()> {
+    if list.len() > MAX_APT_PACKAGES {
+        return Err(Error::new(format!(
+            "agent.apt_packages: at most {MAX_APT_PACKAGES} packages"
+        )));
+    }
+    for (i, p) in list.iter().enumerate() {
+        if !valid_apt_package(p) {
+            return Err(Error::new(format!(
+                "agent.apt_packages: invalid package name {p:?} (lowercase Debian package names only; no versions, architectures or options)"
+            )));
+        }
+        if list[..i].contains(p) {
+            return Err(Error::new(format!("agent.apt_packages: duplicate package {p:?}")));
+        }
+    }
+    Ok(())
+}
+
+impl AgentConfig {
+    /// agent image 的 build arg `URAN_APT_PACKAGES` (以單一空白分隔)；清單不合法時失敗 (fail closed)。
+    pub fn apt_packages_arg(&self) -> Result<String> {
+        check_apt_packages(&self.apt_packages).map_err(|e| {
+            Error::new(format!(
+                "{} in settings.toml; fix it with `uran config set agent.apt_packages \"<names>\" --yes` or `uran config unset agent.apt_packages`",
+                e.0
+            ))
+        })?;
+        Ok(self.apt_packages.join(" "))
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DbConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// GitLab connector 的設定 (`uran config set gitlab.*`)。啟用時才檢查是否完整。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitlabConfig {
+    pub enabled: bool,
+    /// `https://host[:port]`
+    pub url: String,
+    /// 可以觸發任務、其文字會放進 `CONTEXT.md` 的 GitLab username
+    pub trusted_users: Vec<String>,
+    pub bot_username: String,
+    /// bot 可以 push 的分支前綴
+    pub branch_prefix: String,
+    /// 輪詢間隔 (秒)
+    pub poll_interval: u64,
+    /// `internal` (預設) 或 `public`
+    pub comment_visibility: String,
+    /// 第一次啟用的時間 (RFC 3339)：之前建立的 To-Do 不處理
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    /// bot 管的專案 (id 或 `group/project`)
+    pub projects: Vec<ProjectRef>,
+    /// bot 管的群組 (含子群組)
+    pub groups: Vec<String>,
+    /// 各項能力的開關
+    pub allow: AllowConfig,
+    pub mr: MrConfig,
+    pub issue: IssueConfig,
+    /// repo 內的 Claude 設定：保留哪些層 (其餘以 sparse-checkout 排除)
+    pub repo_claude: RepoClaudeConfig,
+    /// 以 `agent::*` label 在 GitLab 上顯示處理狀態
+    pub state_labels: bool,
+    /// 需要使用者核准的操作 (`ask` 或 `auto`)
+    pub approval: ApprovalConfig,
+}
+
+/// `[gitlab.allow]`：各項能力的開關 (core 先檢查，oberon 再檢查一次)。開啟需 `--yes`。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AllowConfig {
+    /// 處理 MR 任務 (審查)
+    pub review_mr: bool,
+    /// 處理 Issue 任務
+    pub process_issue: bool,
+    /// 留言 (含回覆、要求修改)
+    pub comment: bool,
+    /// Issue 的 label 增減、close／reopen
+    pub issue_update: bool,
+    /// clone 範圍內的專案
+    pub clone: bool,
+    /// push 到 `branch_prefix` 開頭的分支
+    pub push: bool,
+    /// 開 MR (需要 `push`)
+    pub create_mr: bool,
+    /// approve／unapprove MR (每次仍需 `uran approval approve`)
+    pub approve: bool,
+    /// 設定或移除 MR 的 reviewer (只限信任名單內的人與 bot 自己)
+    pub mr_update: bool,
+}
+
+impl Default for AllowConfig {
+    fn default() -> Self {
+        Self {
+            review_mr: true,
+            process_issue: true,
+            comment: true,
+            issue_update: true,
+            clone: true,
+            push: true,
+            create_mr: true,
+            approve: false,
+            mr_update: false,
+        }
+    }
+}
+
+impl AllowConfig {
+    /// (名稱, 值)：設定鍵 `gitlab.allow.<名稱>`
+    pub fn entries(&self) -> [(&'static str, bool); 9] {
+        [
+            ("review_mr", self.review_mr),
+            ("process_issue", self.process_issue),
+            ("comment", self.comment),
+            ("issue_update", self.issue_update),
+            ("clone", self.clone),
+            ("push", self.push),
+            ("create_mr", self.create_mr),
+            ("approve", self.approve),
+            ("mr_update", self.mr_update),
+        ]
+    }
+}
+
+/// repo 內 Claude 設定的三層
+pub const REPO_CLAUDE_LAYERS: [&str; 3] = ["claude_md", "claude_dir", "mcp"];
+
+/// `[gitlab.repo_claude]`：clone 下來的 repo 保留哪些 Claude 設定 (`claude_md`：`CLAUDE.md`；`claude_dir`：`.claude/`
+/// 的 skills、commands、agents、settings 與 hooks；`mcp`：`.mcp.json`)。其餘以 sparse-checkout 排除，不進工作目錄。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RepoClaudeConfig {
+    pub keep: Vec<String>,
+}
+
+impl Default for RepoClaudeConfig {
+    fn default() -> Self {
+        Self {
+            keep: vec!["claude_md".into()],
+        }
+    }
+}
+
+/// `[gitlab.mr]`：MR 自己的設定。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MrConfig {
+    /// 觸發 label：範圍內開啟中、帶有這個 label 的 MR 成為任務；空字串為不用
+    pub label: String,
+    /// 建立者不在 `trusted_users` 也處理 (任務標為 untrusted)
+    pub allow_untrusted_creators: bool,
+    /// 變更的檔案數上限 (1..=1000；GitLab 超過 1000 只回 `1000+`)
+    pub max_changed_files: u32,
+    /// 超過上限時：`skip` (略過)、`ask` (`uran approval` 確認)、`review` (照常審查)
+    pub large_mr: String,
+    /// MR 專用的信任名單：有設定時取代 `gitlab.trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_users: Option<Vec<String>>,
+}
+
+impl Default for MrConfig {
+    fn default() -> Self {
+        Self {
+            label: "ai-review".into(),
+            allow_untrusted_creators: false,
+            max_changed_files: 200,
+            large_mr: "ask".into(),
+            trusted_users: None,
+        }
+    }
+}
+
+impl MrConfig {
+    /// MR 變更的檔案數超過上限 (GitLab 的 `changes_count`：`"1000+"` 或讀不懂時視為超過，fail closed；
+    /// 沒有值 (GitLab 尚未計算) 時不算)。
+    pub fn too_large(&self, changes: Option<&str>) -> bool {
+        match changes {
+            None => false,
+            Some(c) => c.parse::<u32>().map_or(true, |n| n > self.max_changed_files),
+        }
+    }
+}
+
+/// `[gitlab.issue]`：Issue 自己的設定。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct IssueConfig {
+    /// 觸發 label：範圍內開啟中、帶有這個 label 的 Issue 成為任務；空字串為不用
+    pub label: String,
+    pub allow_untrusted_creators: bool,
+    /// Issue 專用的信任名單：有設定時取代 `gitlab.trusted_users`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_users: Option<Vec<String>>,
+}
+
+impl Default for IssueConfig {
+    fn default() -> Self {
+        Self {
+            label: "ai-task".into(),
+            allow_untrusted_creators: false,
+            trusted_users: None,
+        }
+    }
+}
+
+/// `[gitlab.approval]`：需要使用者核准的操作。`ask` (預設) 以 `uran approval` 核准；`auto` 不經核准 (仍寫進稽核)。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ApprovalConfig {
+    /// push 改到 CI 設定
+    pub push_ci: String,
+    /// bot approve／unapprove MR (另需 `allow.approve`)
+    pub approve: String,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            push_ci: "ask".into(),
+            approve: "ask".into(),
+        }
+    }
+}
+
+impl ApprovalConfig {
+    /// (名稱, 值)：設定鍵 `gitlab.approval.<名稱>`
+    pub fn entries(&self) -> [(&'static str, &str); 2] {
+        [("push_ci", &self.push_ci), ("approve", &self.approve)]
+    }
+}
+
+/// 專案：數字 id 或路徑
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ProjectRef {
+    Id(u64),
+    Path(String),
+}
+
+impl Default for GitlabConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            trusted_users: Vec::new(),
+            bot_username: String::new(),
+            branch_prefix: "uran/".into(),
+            poll_interval: 60,
+            comment_visibility: "internal".into(),
+            since: String::new(),
+            projects: Vec::new(),
+            groups: Vec::new(),
+            allow: AllowConfig::default(),
+            mr: MrConfig::default(),
+            issue: IssueConfig::default(),
+            repo_claude: RepoClaudeConfig::default(),
+            state_labels: true,
+            approval: ApprovalConfig::default(),
+        }
+    }
+}
+
+/// 白名單上限 (與 oberon 相同)
+pub const MAX_GITLAB_LIST: usize = 100;
+
+/// GitLab username：英數與 `._-`。
+pub fn valid_gitlab_username(s: &str) -> bool {
+    (1..=255).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// GitLab 的 namespace 路徑 (與 oberon 相同的規則)：專案至少 2 段、群組至少 1 段。
+pub fn valid_gitlab_path(s: &str, min_segments: usize) -> bool {
+    let parts: Vec<&str> = s.split('/').collect();
+    (1..=255).contains(&s.len())
+        && parts.len() >= min_segments
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && *p != "."
+                && *p != ".."
+                && !p.starts_with(['-', '.'])
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+/// 分支前綴 (與 oberon 相同)：`[a-z0-9._-/]`，以 `/` 或 `-` 結尾，1..=64 字元，不含 `..`、`//`、`/.`、`/-`。
+pub fn valid_branch_prefix(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.ends_with(['/', '-'])
+        && !s.starts_with(['-', '/', '.'])
+        && !s.contains("..")
+        && !s.contains("//")
+        && !s.contains("/.")
+        && !s.contains("/-")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
+/// `https://host[:port]` 的 host；不含路徑、帳密、query，host 為小寫 (與 oberon 相同的規則)。
+pub fn gitlab_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    if rest.is_empty() || rest.len() > 255 {
+        return None;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..");
+    let port_ok = port.is_none_or(|p| {
+        (1..=5).contains(&p.len()) && p.parse::<u16>().is_ok_and(|n| n > 0) && p.bytes().all(|b| b.is_ascii_digit())
+    });
+    (host_ok && port_ok).then_some(host)
+}
+
+/// 觸發 label：一般的 label (同 oberon 的規則)，不可是狀態 label (`agent::`) 或排除 label (`skip-ai`)。
+pub fn valid_trigger_label(l: &str) -> bool {
+    (1..=255).contains(&l.chars().count())
+        && !l.contains(',')
+        && !l.chars().any(|c| crate::sanitize::is_unsafe(c) || c == '\n')
+        && !l.to_ascii_lowercase().starts_with("agent::")
+        && !l.eq_ignore_ascii_case("skip-ai")
+}
+
+impl GitlabConfig {
+    /// 這個類型 (`mr`、`issue`) 實際使用的信任名單：類型自己的有設定時取代全域的。
+    pub fn trusted_list(&self, kind: &str) -> &[String] {
+        let own = match kind {
+            "mr" => self.mr.trusted_users.as_deref(),
+            "issue" => self.issue.trusted_users.as_deref(),
+            _ => None,
+        };
+        own.unwrap_or(&self.trusted_users)
+    }
+
+    pub fn trusted_for(&self, kind: &str, user: &str) -> bool {
+        self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(user))
+    }
+
+    /// 操作不經核准 (`gitlab.approval.<名稱> = "auto"`)
+    pub fn auto_approves(&self, name: &str) -> bool {
+        self.approval.entries().iter().any(|(k, v)| *k == name && *v == "auto")
+    }
+
+    /// 這個類型的任務是否處理 (`allow.review_mr`、`allow.process_issue`)。
+    pub fn handles(&self, kind: &str) -> bool {
+        match kind {
+            "mr" => self.allow.review_mr,
+            "issue" => self.allow.process_issue,
+            _ => false,
+        }
+    }
+
+    /// 這個類型的設定：(觸發 label, 允許不受信任的建立者)
+    pub fn kind(&self, kind: &str) -> Option<(&str, bool)> {
+        match kind {
+            "mr" => Some((&self.mr.label, self.mr.allow_untrusted_creators)),
+            "issue" => Some((&self.issue.label, self.issue.allow_untrusted_creators)),
+            _ => None,
+        }
+    }
+
+    /// 能力關閉時的錯誤。
+    pub fn require(&self, on: bool, name: &str) -> Result<()> {
+        if on {
+            Ok(())
+        } else {
+            Err(Error::new(format!(
+                "gitlab.allow.{name} is off (uran config set gitlab.allow.{name} true --yes)"
+            )))
+        }
+    }
+
+    fn has_scope(&self) -> bool {
+        !self.projects.is_empty() || !self.groups.is_empty()
+    }
+
+    /// 專案在範圍內：id 或路徑相同，或路徑在設定的群組底下 (不分大小寫)。core 沒有 token，路徑以 oberon 回報的為準。
+    pub fn contains(&self, id: u64, path: &str) -> bool {
+        if !valid_gitlab_path(path, 2) {
+            return false;
+        }
+        self.projects.iter().any(|p| match p {
+            ProjectRef::Id(n) => *n == id,
+            ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
+        }) || self.groups.iter().any(|g| {
+            path.len() > g.len()
+                && path.is_char_boundary(g.len())
+                && path[..g.len()].eq_ignore_ascii_case(g)
+                && path.as_bytes()[g.len()] == b'/'
+        })
+    }
+
+    /// oberon `init` 的範圍、開關與類型設定 (id 與路徑分開)。
+    pub fn to_init(&self) -> serde_json::Value {
+        let ids: Vec<u64> = self
+            .projects
+            .iter()
+            .filter_map(|p| match p {
+                ProjectRef::Id(n) => Some(*n),
+                ProjectRef::Path(_) => None,
+            })
+            .collect();
+        let paths: Vec<&str> = self
+            .projects
+            .iter()
+            .filter_map(|p| match p {
+                ProjectRef::Path(s) => Some(s.as_str()),
+                ProjectRef::Id(_) => None,
+            })
+            .collect();
+        let allow: serde_json::Map<String, serde_json::Value> = self
+            .allow
+            .entries()
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        serde_json::json!({
+            "scope": {"project_ids": ids, "project_paths": paths, "groups": self.groups},
+            "allow": allow,
+            "mr": {"label": self.mr.label, "allow_untrusted_creators": self.mr.allow_untrusted_creators,
+                   "trusted_users": self.mr.trusted_users},
+            "issue": {"label": self.issue.label, "allow_untrusted_creators": self.issue.allow_untrusted_creators,
+                      "trusted_users": self.issue.trusted_users},
+            "keep_repo_claude": self.repo_claude.keep,
+        })
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let bad = |why: &str| Err(Error::new(format!("gitlab: {why}")));
+        if !self.url.is_empty() && gitlab_host(&self.url).is_none() {
+            return bad("url must be https://host[:port] (lowercase host; no path, credentials or query)");
+        }
+        if self.trusted_users.len() > MAX_GITLAB_LIST || !self.trusted_users.iter().all(|a| valid_gitlab_username(a)) {
+            return bad("trusted_users must be GitLab usernames (at most 100)");
+        }
+        for (name, list) in [("mr", &self.mr.trusted_users), ("issue", &self.issue.trusted_users)] {
+            if let Some(l) = list
+                && (l.len() > MAX_GITLAB_LIST || !l.iter().all(|a| valid_gitlab_username(a)))
+            {
+                return bad(&format!("{name}.trusted_users must be GitLab usernames (at most 100)"));
+            }
+        }
+        for (name, v) in self.approval.entries() {
+            if !matches!(v, "ask" | "auto") {
+                return bad(&format!("approval.{name} must be ask or auto"));
+            }
+        }
+        if !self.bot_username.is_empty() && !valid_gitlab_username(&self.bot_username) {
+            return bad("invalid bot_username");
+        }
+        if !valid_branch_prefix(&self.branch_prefix) {
+            return bad("branch_prefix must be lowercase like uran/ (ending with / or -)");
+        }
+        if !(60..=3600).contains(&self.poll_interval) {
+            return bad("poll_interval must be 60..=3600 seconds");
+        }
+        if !matches!(self.comment_visibility.as_str(), "internal" | "public") {
+            return bad("comment_visibility must be internal or public");
+        }
+        if !self.since.is_empty() && crate::time::parse_rfc3339(&self.since).is_none() {
+            return bad("since must be RFC 3339");
+        }
+        if self.projects.len() > MAX_GITLAB_LIST || self.groups.len() > MAX_GITLAB_LIST {
+            return bad("at most 100 projects and 100 groups");
+        }
+        let project_ok = |p: &ProjectRef| match p {
+            ProjectRef::Id(n) => *n > 0,
+            ProjectRef::Path(s) => valid_gitlab_path(s, 2),
+        };
+        if !self.projects.iter().all(project_ok) {
+            return bad("projects must be positive ids or group/project paths");
+        }
+        if !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
+            return bad("groups must be group paths");
+        }
+        for (name, label) in [("mr", &self.mr.label), ("issue", &self.issue.label)] {
+            if !label.is_empty() && !valid_trigger_label(label) {
+                return bad(&format!(
+                    "{name}.label must be 1..=255 characters without ',' or control characters, and not agent::* or skip-ai"
+                ));
+            }
+        }
+        if !(1..=1000).contains(&self.mr.max_changed_files) {
+            return bad("mr.max_changed_files must be 1..=1000");
+        }
+        if !matches!(self.mr.large_mr.as_str(), "skip" | "ask" | "review") {
+            return bad("mr.large_mr must be skip, ask or review");
+        }
+        let keep = &self.repo_claude.keep;
+        if !keep.iter().all(|l| REPO_CLAUDE_LAYERS.contains(&l.as_str()))
+            || keep.iter().enumerate().any(|(i, l)| keep[..i].contains(l))
+        {
+            return bad("repo_claude.keep must list claude_md, claude_dir or mcp (each once)");
+        }
+        if self.allow.create_mr && !self.allow.push {
+            return bad("allow.create_mr needs allow.push");
+        }
+        if self.enabled {
+            if self.url.is_empty() || self.trusted_users.is_empty() || self.bot_username.is_empty() {
+                return bad("url, trusted_users and bot_username are required when enabled");
+            }
+            if !self.has_scope() {
+                return bad("set gitlab.projects or gitlab.groups");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Config {
+    /// 測試用：只設定 workspace。
+    #[cfg(test)]
+    pub fn with_workspace(ws: Option<&str>) -> Self {
+        Self {
+            workspace: ws.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    /// 讀取並遷移 (未確認的放寬遷移以 fail closed 的狀態讀取，見 [`Config::pending_migration`])。
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(Self::parse_migrated(text, false)?.0)
+    }
+
+    /// 已是目前格式的設定 (例如 `uran config set` 改過的)：不遷移，只檢查。
+    pub fn from_current(mut table: toml::Table) -> Result<Self> {
+        table.remove(crate::migrations::VERSION_KEY);
+        let cfg: Self = table
+            .try_into()
+            .map_err(|e: toml::de::Error| Error::new(format!("{}: {e}", home::SETTINGS)))?;
+        cfg.check()?;
+        Ok(cfg)
+    }
+
+    /// 回傳設定與遷移後的 TOML (有遷移套用時為 `Some`，需寫回)。
+    fn parse_migrated(text: &str, confirmed: bool) -> Result<(Self, Option<String>)> {
+        let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
+        let table: toml::Table = toml::from_str(text).map_err(|e| err(&e))?;
+        let m = crate::migrations::migrate_settings(table, confirmed)?;
+        let rewrite = if m.changed && m.pending.is_none() {
+            Some(toml::to_string(&m.table).map_err(|e| err(&e))?)
+        } else {
+            None
+        };
+        // 版本只在檔案裡 (存檔時寫最新的)，不進設定本身
+        let mut table = m.table;
+        table.remove(crate::migrations::VERSION_KEY);
+        let mut cfg: Self = table.try_into().map_err(|e: toml::de::Error| err(&e))?;
+        cfg.check()?;
+        cfg.pending_migration = m.pending;
+        Ok((cfg, rewrite))
+    }
+
+    /// 檔案不存在時使用預設值；存在時必須是信任的檔案 (擁有者、0600、非 symlink)。
+    pub fn load(home: &Home) -> Result<Self> {
+        let Some(text) = read_settings(home)? else {
+            return Ok(Self::default());
+        };
+        let (cfg, rewrite) = Self::parse_migrated(&text, false)?;
+        if let Some(new) = rewrite {
+            write_migrated(home, &text, &new)?;
+        }
+        Ok(cfg)
+    }
+
+    /// 只讀取、不寫回遷移結果 (daemon 每輪重讀用；寫回交給 CLI，避免同時寫入)。
+    pub fn load_readonly(home: &Home) -> Result<Self> {
+        match read_settings(home)? {
+            Some(text) => Self::parse_migrated(&text, false).map(|(cfg, _)| cfg),
+            None => Ok(Self::default()),
+        }
+    }
+
+    /// `uran config migrate --yes`：套用所有遷移 (含放寬權限的)，備份後寫回。回傳是否有變更。
+    pub fn migrate_confirmed(home: &Home) -> Result<bool> {
+        let path = home.path(home::SETTINGS);
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(false);
+        }
+        home::check_private(&path, false)?;
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
+        let (_, rewrite) = Self::parse_migrated(&text, true)?;
+        match rewrite {
+            Some(new) => write_migrated(home, &text, &new).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    pub fn save(&self, home: &Home) -> Result<()> {
+        if let Some(p) = &self.pending_migration {
+            return Err(Error::new(format!(
+                "settings.toml needs a confirmed migration first ({} {}): {}\nrun: uran config migrate --yes",
+                p.id, p.name, p.reason
+            )));
+        }
+        self.check()?;
+        check_apt_packages(&self.agent.apt_packages)?;
+        let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
+        let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
+        table.insert(
+            crate::migrations::VERSION_KEY.into(),
+            toml::Value::Integer(crate::migrations::latest() as i64),
+        );
+        let text = toml::to_string(&table).map_err(|e| err(&e))?;
+        home::write_atomic(&home.path(home::SETTINGS), text.as_bytes())
+    }
+
+    /// 欄位格式：值會成為 compose 的環境變數或設定檔內容。
+    fn check(&self) -> Result<()> {
+        let text = |field: &str, v: &str| -> Result<()> {
+            if v.is_empty() || v.len() > 128 || v.chars().any(|c| c.is_control() || c == '$') {
+                return Err(Error::new(format!("{field}: invalid value {v:?}")));
+            }
+            Ok(())
+        };
+        let size = |field: &str, v: &str| -> Result<()> {
+            let digits = v.trim_end_matches(['k', 'm', 'g']);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.len() + 1 < v.len() {
+                return Err(Error::new(format!("{field}: expected a size like 8g or 512m: {v:?}")));
+            }
+            Ok(())
+        };
+        let cpus = |field: &str, v: &str| -> Result<()> {
+            match v.parse::<f64>() {
+                Ok(n) if n > 0.0 && n <= 1024.0 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') => Ok(()),
+                _ => Err(Error::new(format!("{field}: expected a positive number: {v:?}"))),
+            }
+        };
+        size("agent.memory", &self.agent.memory)?;
+        cpus("agent.cpus", &self.agent.cpus)?;
+        text("agent.git_user_name", &self.agent.git_user_name)?;
+        text("agent.git_user_email", &self.agent.git_user_email)?;
+        if self.agent.image_max_age_days > MAX_IMAGE_AGE_DAYS {
+            return Err(Error::new(format!(
+                "agent.image_max_age_days: expected 0..={MAX_IMAGE_AGE_DAYS} (0 disables the reminder): {}",
+                self.agent.image_max_age_days
+            )));
+        }
+        if self.agent.npm_min_age_days > MAX_NPM_MIN_AGE_DAYS {
+            return Err(Error::new(format!(
+                "agent.npm_min_age_days: expected 0..={MAX_NPM_MIN_AGE_DAYS} (0 disables the cooldown): {}",
+                self.agent.npm_min_age_days
+            )));
+        }
+        self.auto.check()?;
+        self.gitlab.check()
+    }
+}
+
+/// `settings.toml` 的內容 (擁有者與權限檢查後)；不存在時為 `None`。
+fn read_settings(home: &Home) -> Result<Option<String>> {
+    let path = home.path(home::SETTINGS);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(path.display(), e)),
+        Ok(_) => home::check_private(&path, false)?,
+    }
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| Error::io(path.display(), e))
+}
+
+/// 遷移後寫回：原檔先備份成 `settings.toml.bak-<毫秒>` (0600、create_new)。
+fn write_migrated(home: &Home, old: &str, new: &str) -> Result<()> {
+    let backup = home.path(format!("{}.bak-{}", home::SETTINGS, crate::time::now_ms()));
+    home::write_new_private(&backup, old.as_bytes())?;
+    home::write_atomic(&home.path(home::SETTINGS), new.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_engine_values() {
+        let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.engine, EnginePref::Auto);
+        assert_eq!(cfg.agent.memory, "8g");
+        assert_eq!(cfg.agent.image_max_age_days, 7);
+        assert!(!cfg.db.enabled);
+        assert_eq!(Config::parse("engine = \"podman\"").unwrap().engine, EnginePref::Podman);
+        assert_eq!(Config::parse("engine = \"docker\"").unwrap().engine, EnginePref::Docker);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_bad_values() {
+        for bad in [
+            "engine = \"Docker\"",
+            "engin = \"docker\"",
+            "[db]\nenable = true",
+            "[agent]\nmemory = \"8x\"",
+            "[agent]\nmemory = \"g\"",
+            "[agent]\ncpus = \"-1\"",
+            "[agent]\ncpus = \"1e3\"",
+            "[agent]\ngit_user_name = \"a\\nb\"",
+            "[agent]\ngit_user_name = \"${X}\"",
+            "[agent]\nimage_max_age_days = 366",
+            "[agent]\nimage_max_age_days = -1",
+            "[agent]\nimage_max_age_days = 1.5",
+            "[agent]\nimage_max_age_days = \"7\"",
+            "[agent]\nimage_max_age_days = 4294967296",
+            "[webhook]\nenabled = true",
+            "[package]\ncargo = []",
+            "[gitlab]\nurl = \"http://gitlab.example.com\"",
+            "[gitlab]\nurl = \"https://gitlab.example.com/path\"",
+            "[gitlab]\nurl = \"https://user@gitlab.example.com\"",
+            "[gitlab]\nprojects = [0]",
+            "[gitlab]\nauthors = [\"a b\"]",
+            "[gitlab]\ntrusted_users = [\"a b\"]",
+            "[gitlab]\nbranch_prefix = \"main\"",
+            "[gitlab]\nbranch_prefix = \"Uran/\"",
+            "[gitlab.mr]\nprojects = [\"noslash\"]",
+            "[gitlab.mr]\nprojects = [\"a/../b\"]",
+            "[gitlab.mr]\ngroups = [\"\"]",
+            "[gitlab.mr]\nmode = \"all\"",
+            "[gitlab.issue]\nallow_approve = true",
+            "[gitlab]\npoll_interval = 5",
+            "[gitlab]\ncomment_visibility = \"everyone\"",
+            "[gitlab]\nenabled = true",
+            "[gitlab]\ntoken = \"x\"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn auto_defaults_and_bounds() {
+        let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.auto, AutoConfig::default());
+        assert_eq!(
+            (
+                cfg.auto.duration_minutes,
+                cfg.auto.max_agents,
+                cfg.auto.task_minutes,
+                cfg.auto.daily_limit
+            ),
+            (30, 2, 15, 20)
+        );
+        for (key, max) in [
+            ("duration_minutes", 1440),
+            ("max_agents", 4),
+            ("task_minutes", 120),
+            ("daily_limit", 200),
+        ] {
+            for (v, ok) in [(0i64, false), (1, true), (max, true), (max + 1, false), (-1, false)] {
+                let r = Config::parse(&format!("[auto]\n{key} = {v}"));
+                assert_eq!(r.is_ok(), ok, "{key} = {v}");
+            }
+        }
+        assert!(Config::parse("[auto]\nmax_agents = \"2\"").is_err());
+        assert!(Config::parse("[auto]\nunknown = 1").is_err());
+    }
+
+    #[test]
+    fn image_max_age_days_bounds() {
+        for (v, ok) in [
+            (0, true),
+            (1, true),
+            (7, true),
+            (365, true),
+            (366, false),
+            (u32::MAX, false),
+        ] {
+            let r = Config::parse(&format!("[agent]\nimage_max_age_days = {v}"));
+            assert_eq!(r.is_ok(), ok, "{v}");
+            if let Ok(cfg) = r {
+                assert_eq!(cfg.agent.image_max_age_days, v);
+            }
+        }
+        // 舊的 settings.toml (沒有這個欄位) 使用預設值
+        assert_eq!(
+            Config::parse("[agent]\nmemory = \"4g\"")
+                .unwrap()
+                .agent
+                .image_max_age_days,
+            7
+        );
+    }
+
+    #[test]
+    fn npm_min_age_days_bounds() {
+        for (v, ok) in [
+            (0, true),
+            (1, true),
+            (3, true),
+            (365, true),
+            (366, false),
+            (u32::MAX, false),
+        ] {
+            let r = Config::parse(&format!("[agent]\nnpm_min_age_days = {v}"));
+            assert_eq!(r.is_ok(), ok, "{v}");
+            if let Ok(cfg) = r {
+                assert_eq!(cfg.agent.npm_min_age_days, v);
+            }
+        }
+        for bad in ["-1", "1.5", "\"3\"", "4294967296", "true"] {
+            assert!(
+                Config::parse(&format!("[agent]\nnpm_min_age_days = {bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        // 舊的 settings.toml (沒有這個欄位) 使用預設的 3 天
+        assert_eq!(
+            Config::parse("[agent]\nmemory = \"4g\"")
+                .unwrap()
+                .agent
+                .npm_min_age_days,
+            3
+        );
+    }
+
+    /// agent.apt_packages：名稱會成為 `apt-get install --` 的參數 (以 root 執行)，選項、版本、架構、
+    /// shell 字元、大小寫變形一律拒絕；手動修改的 settings.toml 在使用前 (`apt_packages_arg`) 檢查
+    #[test]
+    fn apt_packages_reject_bypasses() {
+        let parse = |list: &[String]| {
+            let items: Vec<String> = list.iter().map(|p| format!("{p:?}")).collect();
+            Config::parse(&format!("[agent]\napt_packages = [{}]", items.join(", ")))
+                .and_then(|c| c.agent.apt_packages_arg().map(|_| c))
+        };
+        let one = |p: &str| parse(&[p.to_string()]);
+        for good in [
+            "ffmpeg",
+            "imagemagick",
+            "g++",
+            "libc6-dev",
+            "python3.12",
+            "7zip",
+            "xz-utils",
+            "ab",
+        ] {
+            assert_eq!(one(good).unwrap().agent.apt_packages, [good], "{good}");
+        }
+        let max_name = "a".repeat(64);
+        assert!(one(&max_name).is_ok());
+        for bad in [
+            "-oDpkg::Pre-Invoke::=id",
+            "-o",
+            "--allow-unauthenticated",
+            "--force-yes",
+            "-y",
+            "foo;rm",
+            "foo bar",
+            "foo\tbar",
+            "foo\n",
+            "foo\nbar",
+            "$(id)",
+            "`id`",
+            "${HOME}",
+            "pkg=1.0",
+            "pkg:amd64",
+            "pkg/noble",
+            "./local.deb",
+            "../x",
+            "/tmp/x.deb",
+            "Ffmpeg",
+            "FFMPEG",
+            ".hidden",
+            "+plus",
+            "ca-certificates-",
+            "a",
+            "",
+            "pkg'",
+            "pkg\"",
+            "pkg*",
+            "pkg?",
+            "ｆｆｍｐｅｇ",
+            "pkg\u{0}",
+            &"a".repeat(65),
+        ] {
+            assert!(one(bad).is_err(), "{bad:?}");
+        }
+        // 個數：0..=32；重複拒絕
+        let n = |k: usize| (0..k).map(|i| format!("pkg{i}")).collect::<Vec<_>>();
+        assert!(parse(&n(0)).is_ok());
+        assert_eq!(parse(&n(32)).unwrap().agent.apt_packages.len(), 32);
+        assert!(parse(&n(33)).is_err());
+        assert!(parse(&["ffmpeg".into(), "jq".into(), "ffmpeg".into()]).is_err());
+        // 型別錯誤 (字串而非清單) 也拒絕
+        assert!(Config::parse("[agent]\napt_packages = \"ffmpeg\"").is_err());
+        // 預設為空清單，build arg 為空字串
+        assert_eq!(AgentConfig::default().apt_packages_arg().unwrap(), "");
+        let mut cfg = Config::default();
+        cfg.agent.apt_packages = vec!["ffmpeg".into(), "-oAPT::Get::AllowUnauthenticated=1".into()];
+        assert!(cfg.agent.apt_packages_arg().is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        assert!(cfg.save(&home).is_err(), "never saved");
+    }
+
+    #[test]
+    fn legacy_settings_are_accepted_and_dropped() {
+        let old = "project_roots = [\"/Volumes/x\"]\n[job]\nmemory = \"4g\"\ncpus = \"2\"\n[worker]\ngitlab_url = \"https://gl.example\"\n[oberon]\nenabled = true\n[agent]\nmemory = \"4g\"\n";
+        let cfg = Config::parse(old).unwrap();
+        assert_eq!(cfg.agent.memory, "4g");
+        let text = toml::to_string(&cfg).unwrap();
+        for gone in ["project_roots", "[job]", "[worker]", "[oberon]", "gl.example"] {
+            assert!(!text.contains(gone), "{gone} written back: {text}");
+        }
+    }
+
+    #[test]
+    fn gitlab_scopes_and_legacy_fields() {
+        let cfg = Config::parse(
+            "[gitlab]\nurl = \"https://gitlab.example.com\"\nprojects = [7]\nauthors = [\"alice\"]\nbot_username = \"bot\"\nenabled = true\nsince = \"2026-11-01T00:00:00Z\"",
+        )
+        .unwrap();
+        assert_eq!(cfg.gitlab.trusted_users, ["alice"]);
+        // 舊版 projects (數字) → mr／issue → 合併成一組範圍
+        assert_eq!(cfg.gitlab.projects, [ProjectRef::Id(7)]);
+        assert!(cfg.gitlab.allow.review_mr && cfg.gitlab.allow.process_issue);
+        // 舊版沒有 label：維持關閉
+        assert_eq!(
+            (cfg.gitlab.mr.label.as_str(), cfg.gitlab.issue.label.as_str()),
+            ("", "")
+        );
+        let text = toml::to_string(&cfg).unwrap();
+        assert!(!text.contains("authors") && text.contains("trusted_users"), "{text}");
+        assert_eq!(
+            Config::from_current(toml::from_str(&text).unwrap()).unwrap(),
+            cfg,
+            "round trip"
+        );
+        let g = GitlabConfig {
+            projects: vec![ProjectRef::Id(7), ProjectRef::Path("team/app".into())],
+            groups: vec!["grp".into()],
+            ..Default::default()
+        };
+        assert!(g.contains(7, "x/y"));
+        assert!(g.contains(1, "Team/App"));
+        assert!(g.contains(1, "grp/sub/p"));
+        for (id, path) in [(1, "grpx/p"), (1, "grp"), (1, "team/app/x"), (7, "bad")] {
+            assert!(!g.contains(id, path), "{id} {path}");
+        }
+        // 新設定的預設：label 開啟、能力除了 approve 與 mr_update 都開
+        let d = GitlabConfig::default();
+        assert_eq!((d.mr.label.as_str(), d.issue.label.as_str()), ("ai-review", "ai-task"));
+        assert_eq!(
+            d.allow
+                .entries()
+                .iter()
+                .filter(|(_, on)| !on)
+                .map(|(k, _)| *k)
+                .collect::<Vec<_>>(),
+            ["approve", "mr_update"]
+        );
+        // create_mr 需要 push
+        let mut g = GitlabConfig::default();
+        g.allow.push = false;
+        assert!(g.check().unwrap_err().0.contains("create_mr needs allow.push"));
+        g.allow.create_mr = false;
+        assert!(g.check().is_ok());
+        // 只設 [gitlab.mr] 的其他欄位時，label 仍是 MR 的預設
+        let c = Config::parse(
+            "[gitlab.mr]
+allow_untrusted_creators = true
+",
+        )
+        .unwrap();
+        assert_eq!(c.gitlab.mr.label, "ai-review");
+        // 啟用時必須有範圍
+        assert!(Config::parse("[gitlab]\nurl = \"https://gitlab.example.com\"\ntrusted_users = [\"a\"]\nbot_username = \"b\"\nenabled = true").is_err());
+    }
+
+    #[test]
+    fn gitlab_list_and_interval_bounds() {
+        let base = || GitlabConfig {
+            url: "https://gitlab.example.com".into(),
+            trusted_users: vec!["a".into()],
+            bot_username: "bot".into(),
+            ..Default::default()
+        };
+        let names = |n: usize| (0..n).map(|i| format!("u{i}")).collect::<Vec<_>>();
+        // trusted_users：0..=100
+        for (n, ok) in [(0, true), (100, true), (101, false)] {
+            let mut g = base();
+            g.trusted_users = names(n);
+            assert_eq!(g.check().is_ok(), ok, "trusted_users {n}");
+        }
+        // projects、groups：各 0..=100
+        for (n, ok) in [(0, true), (100, true), (101, false)] {
+            let mut g = base();
+            g.projects = (1..=n as u64).map(ProjectRef::Id).collect();
+            assert_eq!(g.check().is_ok(), ok, "projects {n}");
+            let mut g = base();
+            g.groups = names(n);
+            assert_eq!(g.check().is_ok(), ok, "groups {n}");
+        }
+        // 專案 id 必須是正數
+        let mut g = base();
+        g.projects = vec![ProjectRef::Id(0)];
+        assert!(g.check().is_err());
+        // poll_interval：60..=3600 秒
+        for (secs, ok) in [(0, false), (59, false), (60, true), (3600, true), (3601, false)] {
+            let mut g = base();
+            g.poll_interval = secs;
+            assert_eq!(g.check().is_ok(), ok, "poll_interval {secs}");
+        }
+        // username 與路徑：1..=255 bytes
+        assert!(!valid_gitlab_username(""));
+        assert!(valid_gitlab_username(&"a".repeat(255)));
+        assert!(!valid_gitlab_username(&"a".repeat(256)));
+        assert!(!valid_gitlab_username("名"));
+        let path = |n: usize| format!("g/{}", "p".repeat(n - 2));
+        assert!(valid_gitlab_path(&path(255), 2));
+        assert!(!valid_gitlab_path(&path(256), 2));
+        assert!(!valid_gitlab_path("only", 2), "project needs 2 segments");
+        assert!(valid_gitlab_path("only", 1), "group needs 1");
+        // branch_prefix：1..=64，必須以 / 或 - 結尾
+        assert!(!valid_branch_prefix(""));
+        assert!(valid_branch_prefix(&format!("{}/", "a".repeat(63))));
+        assert!(!valid_branch_prefix(&format!("{}/", "a".repeat(64))));
+        assert!(!valid_branch_prefix("uran"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_and_load_round_trip_with_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), Config::default());
+        let mut cfg = Config {
+            network: Some(vec!["example.com".into()]),
+            ..Default::default()
+        };
+        cfg.package.npm.push("react".into());
+        cfg.db.enabled = true;
+        cfg.save(&home).unwrap();
+        assert_eq!(Config::load(&home).unwrap(), cfg);
+        let p = home.path(home::SETTINGS);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Config::load(&home).is_err(), "world-readable settings refused");
+    }
+
+    /// 舊版設定：讀取時遷移、備份原檔 (0600) 後寫回；寫回後不再遷移；比 binary 新的版本拒絕
+    #[test]
+    fn old_settings_are_migrated_with_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let p = home.path(home::SETTINGS);
+        let old = "project_roots = [\"/x\"]\n[agent]\nmemory = \"4g\"\n";
+        home::write_atomic(&p, old.as_bytes()).unwrap();
+        let cfg = Config::load(&home).unwrap();
+        assert_eq!(cfg.agent.memory, "4g");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let version = format!("{} = {}", crate::migrations::VERSION_KEY, crate::migrations::latest());
+        assert!(text.contains(&version) && !text.contains("project_roots"), "{text}");
+        let backups: Vec<_> = std::fs::read_dir(&home.root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("settings.toml.bak-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), old);
+        assert_eq!(backups[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        // 已是最新：不再寫回、不再備份
+        assert_eq!(Config::load(&home).unwrap(), cfg);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        // 存檔一律寫最新版本
+        cfg.save(&home).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains(&version));
+        // 比 binary 新：拒絕 (不猜格式)
+        let newer = format!(
+            "{} = {}\n",
+            crate::migrations::VERSION_KEY,
+            crate::migrations::latest() + 1
+        );
+        home::write_atomic(&p, newer.as_bytes()).unwrap();
+        assert!(Config::load(&home).unwrap_err().0.contains("newer than this uran"));
+    }
+
+    /// 等待確認的遷移：這次讀取的設定不可存檔 (存了會把 fail closed 的狀態寫回、丟掉原本的設定)
+    #[test]
+    fn pending_migration_blocks_saving() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = Config {
+            pending_migration: Some(crate::migrations::Pending {
+                id: 1,
+                name: "x",
+                reason: "widens".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(cfg.save(&home).unwrap_err().0.contains("uran config migrate --yes"));
+        assert!(!home.path(home::SETTINGS).exists());
+    }
+}

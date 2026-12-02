@@ -1,0 +1,19 @@
+[package]
+name = "miranda"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Message relay between uran agents and the uran core: MCP over HTTP to agents, one stdio control channel to core"
+publish = false
+
+[dependencies]
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "io-std", "io-util", "sync", "time"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

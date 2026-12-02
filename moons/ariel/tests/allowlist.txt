@@ -1,0 +1,3 @@
+# 繞過測試用白名單；測試目標皆為 compose internal network 內的 alias，不連外
+allowed.test
+.wild.test

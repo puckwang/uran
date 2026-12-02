@@ -1,0 +1,397 @@
+//! 子指令實作。每個子指令拿到同一個 [`Context`] (資料目錄、設定、容器引擎)。
+
+/// core daemon 寫進 daemon.log 的一行：UTC 時間與 `[uran daemon]` 前綴 (經 [`daemon::log_line`]，超過上限時輪替)。
+macro_rules! dlog {
+    ($($t:tt)*) => {
+        $crate::commands::daemon::log_line(&format!(
+            "{} [uran daemon] {}",
+            $crate::time::rfc3339($crate::time::now_ms()),
+            format!($($t)*)
+        ))
+    };
+}
+
+mod agent;
+mod audit;
+pub mod auto;
+mod build;
+mod claude_cmd;
+mod claude_edit;
+pub mod daemon;
+mod forward;
+mod learn;
+pub mod oberon;
+mod policy;
+mod services;
+mod settings;
+mod task;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::OnceLock;
+
+use crate::cli::{Command, Service};
+use crate::config::Config;
+use crate::engine::{self, Engine};
+use crate::error::Result;
+use crate::home::Home;
+use crate::{assets, process, secrets};
+
+pub const DB_PROFILE: &str = "db";
+pub const GITLAB_PROFILE: &str = "gitlab";
+/// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
+pub const EDIT_PROFILE: &str = "edit";
+
+pub struct Context {
+    pub home: Home,
+    pub cfg: Config,
+    engine: OnceLock<Engine>,
+}
+
+impl Context {
+    /// 開啟資料目錄、讀取設定，並把內嵌資源寫到 `build/`。容器引擎在第一次使用時才偵測。
+    pub fn load() -> Result<Self> {
+        let home = Home::open()?;
+        let cfg = Config::load(&home)?;
+        assets::write_build_dir(&home.build_dir(), &cfg, learn::portia_until(&home))?;
+        Ok(Self {
+            home,
+            cfg,
+            engine: OnceLock::new(),
+        })
+    }
+
+    pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
+        self.home.path(rel)
+    }
+
+    /// 測試用：指定資料目錄與設定 (不偵測容器引擎)，並寫出 `build/`。
+    #[cfg(test)]
+    pub fn for_test(home: Home, cfg: Config) -> Self {
+        assets::write_build_dir(&home.build_dir(), &cfg, None).unwrap();
+        Self {
+            home,
+            cfg,
+            engine: OnceLock::new(),
+        }
+    }
+
+    /// 容器引擎；compose 的所有變數在這裡一次設定。
+    pub fn engine(&self) -> Result<&Engine> {
+        if let Some(e) = self.engine.get() {
+            return Ok(e);
+        }
+        let kind = engine::detect(self.cfg.engine, probe_engine)?;
+        let mut env = compose_env(&self.home, &self.cfg)?;
+        // agent.cpus 超過引擎 (Podman machine、Docker Desktop VM) 的 CPU 數時，容器會建立失敗：調降並警告
+        if let Some((_, v)) = env.iter_mut().find(|(k, _)| k == "URAN_AGENT_CPUS") {
+            let (cpus, warning) = clamp_cpus(v, engine_cpus(kind));
+            if let Some(w) = warning {
+                eprintln!("[uran] warning: {w}");
+            }
+            *v = cpus;
+        }
+        Ok(self
+            .engine
+            .get_or_init(|| Engine::new(kind, &self.home.build_dir()).with_env(env)))
+    }
+
+    /// 含選用 profile (`db`、`gitlab`、`edit`) 的 compose 指令 (status、down、logs 需涵蓋它們)。
+    pub fn compose_all(&self) -> Result<std::process::Command> {
+        let mut cmd = self.engine()?.compose();
+        cmd.args([
+            "--profile",
+            DB_PROFILE,
+            "--profile",
+            GITLAB_PROFILE,
+            "--profile",
+            EDIT_PROFILE,
+        ]);
+        Ok(cmd)
+    }
+
+    /// 依設定需要執行的常駐服務。
+    pub fn services(&self) -> Vec<Service> {
+        let mut out = Service::BASE.to_vec();
+        if self.cfg.db.enabled {
+            out.push(Service::Db);
+        }
+        // GitLab connector：啟用且 token 已設定時 (token 未設定時 daemon 會提示)
+        if self.cfg.gitlab.enabled && secrets::is_set(&self.home, "gitlab-bot-token").unwrap_or(false) {
+            out.extend([Service::EgressOberon, Service::Oberon]);
+        }
+        out
+    }
+}
+
+/// compose 檔中所有 `${...}` 的值：一律明確設定 (空字串也設)，不讓 compose 採用主機環境或 `.env`。
+/// 路徑在 `uran start`、`uran agent` 時由 [`agent::prepare`] 檢查並建立。
+pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
+    let secret = |name: &str| -> Result<String> { Ok(secrets::get(home, name)?.unwrap_or_default()) };
+    // db 未啟用時不產生密碼 (compose 仍需要值才能解析)
+    let db_secret = |name: &str| -> Result<String> {
+        if cfg.db.enabled {
+            secrets::get_or_generate(home, name)
+        } else {
+            Ok("disabled".into())
+        }
+    };
+    let agent_home = agent::agent_home_path(home);
+    // agent home 尚未建立時以資料目錄的擁有者為準 (兩者都由目前使用者建立)
+    let (uid, gid) = agent::owner_ids(&agent_home).or_else(|_| agent::owner_ids(&home.root))?;
+    let pairs: Vec<(&str, String)> = vec![
+        ("URAN_HOME_ID", home_id(home)),
+        ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
+        ("URAN_AGENT_HOME", agent_home.display().to_string()),
+        (
+            "URAN_AGENT_CLAUDE",
+            agent::agent_claude_path(home).display().to_string(),
+        ),
+        ("URAN_CLAUDE_DIR", crate::claude::dir(home).display().to_string()),
+        (
+            "URAN_CLAUDE_EDIT",
+            claude_edit::staging_path(home).display().to_string(),
+        ),
+        (
+            "URAN_CLAUDE_EDIT_WORKSPACE",
+            claude_edit::workspace_path(home).display().to_string(),
+        ),
+        ("URAN_UID", uid.to_string()),
+        ("URAN_GID", gid.to_string()),
+        ("URAN_GITHUB_TOKEN", secret("github")?),
+        ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
+        ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
+        ("GIT_USER_NAME", cfg.agent.git_user_name.clone()),
+        ("GIT_USER_EMAIL", cfg.agent.git_user_email.clone()),
+        ("URAN_AGENT_MEMORY", cfg.agent.memory.clone()),
+        ("URAN_AGENT_CPUS", cfg.agent.cpus.clone()),
+        ("URAN_APT_PACKAGES", cfg.agent.apt_packages_arg()?),
+        ("URAN_NPM_MIN_AGE_DAYS", cfg.agent.npm_min_age_days.to_string()),
+        ("POSTGRES_PASSWORD", db_secret("db-password")?),
+        ("AGENT_DB_PASSWORD", db_secret("db-agent-password")?),
+    ];
+    Ok(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+/// 引擎可用的 CPU 數 (VM 內的數量，不一定等於主機)；查不到時為 `None`。
+fn engine_cpus(k: engine::Kind) -> Option<u32> {
+    let format = match k {
+        engine::Kind::Docker => "{{.NCPU}}",
+        engine::Kind::Podman => "{{.Host.CPUs}}",
+    };
+    process::output_within(
+        std::process::Command::new(k.program()).args(["info", "--format", format]),
+        std::time::Duration::from_secs(15),
+    )?
+    .trim()
+    .parse()
+    .ok()
+}
+
+/// 設定的 CPU 數超過引擎可用的數量時調降為可用數量；查不到可用數量時照設定 (由引擎自行拒絕)。
+pub fn clamp_cpus(configured: &str, available: Option<u32>) -> (String, Option<String>) {
+    match (configured.parse::<f64>(), available) {
+        (Ok(want), Some(have)) if have > 0 && want > f64::from(have) => (
+            have.to_string(),
+            Some(format!(
+                "agent.cpus = {configured} exceeds the {have} CPUs available to the container engine; using {have}"
+            )),
+        ),
+        _ => (configured.to_string(), None),
+    }
+}
+
+/// 引擎狀態：`compose version` 可執行才算安裝，且必須是 Docker Compose ([`engine::supported_compose`])；
+/// `info` 在時限內成功才算服務在執行
+/// (Podman machine 停著或 Docker daemon 沒開時 `info` 會失敗或卡住)。
+/// Podman 另外要求 API socket 存在：Linux 上 podman 不需要服務也能 `info`，
+/// 但 `podman compose` 交給 docker-compose 時需要 socket。
+fn probe_engine(k: engine::Kind) -> engine::Availability {
+    use std::process::Command;
+    use std::time::Duration;
+    let Some(version) = process::output_within(
+        Command::new(k.program()).args(["compose", "version"]),
+        Duration::from_secs(15),
+    ) else {
+        return engine::Availability::Missing;
+    };
+    if !engine::supported_compose(&version) {
+        return engine::Availability::UnsupportedCompose;
+    }
+    let ready = match k {
+        engine::Kind::Docker => process::succeeds_within(Command::new("docker").arg("info"), Duration::from_secs(15)),
+        engine::Kind::Podman => process::output_within(
+            Command::new("podman").args(["info", "--format", "{{.Host.RemoteSocket.Exists}}"]),
+            Duration::from_secs(15),
+        )
+        .is_some_and(|out| out.trim() == "true"),
+    };
+    if ready {
+        engine::Availability::Ready
+    } else {
+        engine::Availability::NotRunning
+    }
+}
+
+/// 資料目錄的識別 (服務容器的 `io.uran.home` 標籤)。
+pub fn home_id(home: &Home) -> String {
+    assets::sha256_hex(home.root.as_os_str().as_encoded_bytes())[..16].to_string()
+}
+
+pub fn run(command: Command) -> Result<ExitCode> {
+    let mut ctx = Context::load()?;
+    if !matches!(
+        command,
+        Command::Package {
+            cmd: crate::cli::PackageCmd::Learn { .. }
+        }
+    ) {
+        learn::expire(&ctx);
+        learn::notice(&ctx.home);
+    }
+    match command {
+        Command::Start { rebuild } => services::start(&ctx, rebuild),
+        Command::Stop => services::stop(&ctx),
+        Command::Down => services::down(&ctx),
+        Command::Agent {
+            edit_claude: true,
+            no_ask,
+            ..
+        } => return claude_edit::run(&ctx, !no_ask),
+        Command::Agent { name, shell, args, .. } => return agent::run(&ctx, name.as_deref(), shell, &args),
+        Command::Forward {
+            container_port,
+            host_port,
+        } => return forward::run(&ctx, container_port, host_port),
+        Command::Status => services::status(&ctx),
+        Command::Task { cmd } => task::run(&ctx, cmd),
+        Command::Approval { cmd } => task::approval(&ctx, cmd),
+        Command::Daemon => daemon::run(&ctx),
+        Command::Audit { args } => return audit::run(&ctx, &args),
+        Command::Logs {
+            follow,
+            service: Some(crate::cli::LogSource::Daemon),
+        } => daemon::show_log(&ctx.path(daemon::LOG_FILE), follow),
+        Command::Logs {
+            follow,
+            service: Some(crate::cli::LogSource::Auto),
+        } => daemon::show_log(&ctx.path(auto::LOG_FILE), follow),
+        Command::Logs { follow, service } => services::logs(
+            &ctx,
+            follow,
+            service.and_then(|s| match s {
+                crate::cli::LogSource::Service(s) => Some(s),
+                crate::cli::LogSource::Daemon | crate::cli::LogSource::Auto => None,
+            }),
+        ),
+        Command::Network { cmd } => policy::network(&mut ctx, cmd),
+        Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Secret { cmd } => settings::secret(&ctx, cmd),
+        Command::Config { cmd } => settings::config(&mut ctx, cmd),
+        Command::Auto { cmd } => auto::run(&ctx, cmd),
+        Command::Claude { cmd } => claude_cmd::run(&ctx, cmd),
+        Command::Db { cmd } => settings::db(&mut ctx, cmd),
+    }
+    .map(|()| ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_cpus_are_clamped_to_the_engine() {
+        // 未超過、剛好等於：照設定
+        assert_eq!(clamp_cpus("4", Some(8)), ("4".to_string(), None));
+        assert_eq!(clamp_cpus("4", Some(4)), ("4".to_string(), None));
+        assert_eq!(clamp_cpus("1.5", Some(2)), ("1.5".to_string(), None));
+        // 超過 (含小數)：調降為可用數量並警告
+        let (v, w) = clamp_cpus("4", Some(2));
+        assert_eq!(v, "2");
+        assert!(w.unwrap().contains("exceeds the 2 CPUs"));
+        assert_eq!(clamp_cpus("2.5", Some(2)).0, "2");
+        // 查不到或回報 0：照設定，由引擎決定
+        assert_eq!(clamp_cpus("4", None), ("4".to_string(), None));
+        assert_eq!(clamp_cpus("4", Some(0)), ("4".to_string(), None));
+    }
+
+    /// compose 的 workspace 掛載 (agent、oberon 的 `${URAN_WORKSPACE}`) 使用設定的位置
+    #[test]
+    fn compose_mounts_the_configured_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let get = |cfg: &Config| {
+            compose_env(&home, cfg)
+                .unwrap()
+                .into_iter()
+                .find(|(k, _)| k == "URAN_WORKSPACE")
+                .unwrap()
+                .1
+        };
+        let cfg = Config::with_workspace(Some("/Volumes/Work/agents"));
+        assert_eq!(get(&cfg), "/Volumes/Work/agents");
+        assert!(get(&Config::default()).ends_with("/uran-workspace"));
+        // 格式不對的值 (手動修改 settings.toml)：不產生 compose 變數 (fail closed)
+        for bad in ["relative", "/a/../b", "/a,b", "/a:b", "/a\nb", "/"] {
+            let cfg = Config::with_workspace(Some(bad));
+            assert!(compose_env(&home, &cfg).is_err(), "{bad:?}");
+        }
+    }
+
+    /// agent image 的 build arg：以單一空白分隔；不合法的清單 (手動修改 settings.toml) 不產生 compose 變數
+    #[test]
+    fn apt_packages_build_arg_is_exact_and_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let get = |pkgs: &[&str]| {
+            let mut cfg = Config::default();
+            cfg.agent.apt_packages = pkgs.iter().map(|p| p.to_string()).collect();
+            compose_env(&home, &cfg).map(|env| env.into_iter().find(|(k, _)| k == "URAN_APT_PACKAGES").unwrap().1)
+        };
+        assert_eq!(get(&[]).unwrap(), "");
+        assert_eq!(get(&["ffmpeg"]).unwrap(), "ffmpeg");
+        assert_eq!(
+            get(&["ffmpeg", "imagemagick", "g++", "libc6-dev"]).unwrap(),
+            "ffmpeg imagemagick g++ libc6-dev"
+        );
+        for bad in [
+            &["-oDpkg::Pre-Invoke::=id"][..],
+            &["--allow-unauthenticated"],
+            &["foo bar"],
+            &["foo\nbar"],
+            &["foo;rm"],
+            &["pkg=1.0"],
+            &["pkg:amd64"],
+            &["ffmpeg", "ffmpeg"],
+            &[""],
+        ] {
+            assert!(get(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// compose 檔中每個 `${VAR` 都由 CLI 明確設定。
+    #[test]
+    fn every_compose_variable_is_set_by_the_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let env = compose_env(&home, &Config::default()).unwrap();
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for file in ["compose.yml", "compose.podman.yml"] {
+            let text =
+                std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime").join(file)).unwrap();
+            for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+                let line = line.split(" #").next().unwrap_or(line);
+                for part in line.split("${").skip(1) {
+                    let name: String = part
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || *c == '_' || c.is_ascii_digit())
+                        .collect();
+                    assert!(
+                        keys.contains(&name.as_str()),
+                        "{file}: ${{{name}}} is not set by compose_env"
+                    );
+                }
+            }
+        }
+    }
+}

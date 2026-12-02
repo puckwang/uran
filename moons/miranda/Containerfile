@@ -1,0 +1,15 @@
+# miranda：agent 與 uran core 之間的訊息轉送
+# 靜態編譯 (musl) + scratch：image 只有 binary；build image 以 digest 鎖定 (與 portia、prospero 相同)
+FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM scratch
+COPY --from=build /src/target/release/miranda /miranda
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/miranda"]
+CMD ["serve"]

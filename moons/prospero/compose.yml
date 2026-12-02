@@ -1,0 +1,92 @@
+# podman compose、docker compose 皆可；用法見 docs/development.md
+name: uran-prospero
+
+x-prospero: &prospero
+  build:
+    context: .
+    dockerfile: Containerfile
+  image: localhost/uran-prospero:dev
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  healthcheck:
+    test: ["CMD", "/prospero", "health"]
+    interval: 2s
+    timeout: 3s
+    retries: 15
+
+services:
+  # Squid access log 接收端 (TCP 5140)：只接 egress 所在的網路
+  egress:
+    <<: *prospero
+    command: ["--config", "/etc/prospero/egress.yaml"]
+    networks:
+      egress-net:
+        aliases: [audit.invalid]
+    volumes:
+      - audit-egress:/var/log/prospero/egress
+
+  # Claude Code OTel 接收端 (OTLP/HTTP 4318)
+  telemetry:
+    <<: *prospero
+    command: ["--config", "/etc/prospero/telemetry.yaml"]
+    networks: [agent-net]
+    volumes:
+      - audit-claude:/var/log/prospero/claude
+
+  # 報表：唯讀掛載稽核目錄，無網路
+  report:
+    <<: *prospero
+    profiles: [report]
+    entrypoint: ["/prospero", "report"]
+    command: ["--since", "today"]
+    network_mode: none
+    healthcheck:
+      disable: true
+    volumes:
+      - audit-egress:/var/log/prospero/egress:ro
+      - audit-claude:/var/log/prospero/claude:ro
+
+  # 編譯與測試；原始碼掛載進容器，主機不需安裝 Rust
+  dev:
+    profiles: [dev]
+    image: docker.io/library/rust:1
+    working_dir: /src
+    volumes:
+      - .:/src
+      # 根目錄的共用設定放在 /src 的上一層：rustfmt 與 cargo-deny 會往上層尋找
+      - ../../rustfmt.toml:/rustfmt.toml:ro
+      - ../../deny.toml:/deny.toml:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/src/target
+    command: ["cargo", "test", "--locked"]
+
+  # 冒煙測試 (tests/smoke.sh)：ariel-sim 在 egress-net 送 Squid log；agent-sim 在 agent-net 送 OTLP，
+  # 並嘗試連 audit.invalid:5140 偽造網站紀錄 (應失敗)
+  ariel-sim:
+    profiles: [smoke]
+    image: docker.io/library/busybox:1.36
+    networks: [egress-net]
+    volumes:
+      - ./tests/smoke:/smoke:ro
+    command: ["sh", "/smoke/ariel.sh"]
+
+  agent-sim:
+    profiles: [smoke]
+    image: docker.io/library/busybox:1.36
+    networks: [agent-net]
+    volumes:
+      - ./tests/smoke:/smoke:ro
+    command: ["sh", "/smoke/agent.sh"]
+
+networks:
+  egress-net:
+    internal: true
+  agent-net:
+    internal: true
+
+volumes:
+  audit-egress:
+  audit-claude:
+  cargo-registry:
+  target:

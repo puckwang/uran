@@ -1,0 +1,976 @@
+//! 與 core 的控制通道 (一行一個 JSON)。一次只有一條連線；已有連線時，新的連線直接關閉。
+//!
+//! | 方向 | 格式 |
+//! |---|---|
+//! | core → oberon 請求 | `{"id":N,"op":"init"\|"checkout"\|"fetch_discussion"\|"comment"\|"review"\|"issue_update"\|"push"\|"create_mr","args":{…}}` |
+//! | oberon → core 回覆 | `{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}` |
+//! | oberon → core 事件 | `{"event":"new_task","seq":S,"task":{…}}` |
+//! | core → oberon 確認 | `{"ack":S,"ok":true\|false}` |
+//!
+//! 每行上限 [`MAX_LINE`]；超過、非 UTF-8 或格式錯誤即中斷連線 (fail closed)。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+
+use crate::checkout::{self, Request as CheckoutRequest};
+use crate::config::Init;
+use crate::git::{self, Git};
+use crate::gitlab::{GitLab, Kind};
+use crate::poll::NewTask;
+use crate::push::{self, SecretDigest};
+use crate::{MAX_COMMENT, MAX_LINE, clean, valid_agent};
+
+const ACK_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    /// 回覆用的 id 在 [`Link::attach`] 先取出；這裡只確保它存在且是數字
+    #[serde(rename = "id")]
+    _id: u64,
+    op: String,
+    #[serde(default)]
+    args: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ack {
+    ack: u64,
+    ok: bool,
+    /// 任務的狀態 label (省略為 `queued`)
+    #[serde(default)]
+    state: Option<String>,
+    /// core 產生的固定通知 (例如大 MR 被略過)：回在觸發的 thread 或另發一則
+    #[serde(default)]
+    reply: Option<String>,
+}
+
+/// core 的確認：狀態與通知 (固定文字)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    pub state: String,
+    pub reply: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutArgs {
+    agent: String,
+    kind: String,
+    project_id: u64,
+    iid: u64,
+    /// MR 的 checkout：core 分配的 slot
+    #[serde(default)]
+    slot: Option<SlotArgs>,
+    /// 觸發任務的留言
+    #[serde(default)]
+    note_id: Option<u64>,
+    /// fetch_discussion：另寫 `CONTEXT-untrusted.md`
+    #[serde(default)]
+    include_untrusted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotArgs {
+    /// `gitlab/<group>/<project>/<n>`
+    dir: String,
+    /// 上次交付的 commit
+    #[serde(default)]
+    base: Option<String>,
+}
+
+impl SlotArgs {
+    fn get(&self) -> Result<checkout::Slot<'_>, String> {
+        if !checkout::valid_slot_dir(&self.dir) || self.base.as_deref().is_some_and(|b| !git::valid_sha(b)) {
+            return Err("invalid slot".into());
+        }
+        Ok(checkout::Slot {
+            dir: &self.dir,
+            base: self.base.as_deref(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    /// `link` (link_repo：需要 allow.push)；省略為 clone (需要 allow.clone)
+    #[serde(default)]
+    purpose: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneArgs {
+    agent: String,
+    project_id: u64,
+    slot: SlotArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentArgs {
+    kind: String,
+    project_id: u64,
+    iid: u64,
+    body: String,
+    /// 程式碼行上的留言 (只限 MR)
+    #[serde(default)]
+    position: Option<PositionArgs>,
+    /// 回覆在這則留言所在的 thread
+    #[serde(default)]
+    reply_to: Option<u64>,
+    /// 觸發任務的留言：新的 thread (或行上留言) 時，它所在的 thread 是 internal 就一律 internal
+    #[serde(default)]
+    context_note: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionArgs {
+    path: String,
+    line: u64,
+    /// `new` (預設) 或 `old`
+    side: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewArgs {
+    project_id: u64,
+    iid: u64,
+    /// `approve` 或 `unapprove`
+    action: String,
+    /// approve 時必須等於 MR 目前的 HEAD (使用者核准時看到的 commit)
+    #[serde(default)]
+    expect_sha: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MrArgs {
+    project_id: u64,
+    iid: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueArgs {
+    project_id: u64,
+    iid: u64,
+    add_labels: Vec<String>,
+    remove_labels: Vec<String>,
+    /// `close`、`reopen` 或省略
+    #[serde(default)]
+    state: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MrUpdateArgs {
+    project_id: u64,
+    iid: u64,
+    #[serde(default)]
+    add_reviewers: Vec<String>,
+    #[serde(default)]
+    remove_reviewers: Vec<String>,
+}
+
+/// 一次最多增減的 reviewer 數
+pub const MAX_REVIEWERS: usize = 10;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushArgs {
+    agent: String,
+    project_id: u64,
+    repo: String,
+    branch: String,
+    secret_digests: Vec<SecretDigest>,
+    allow_ci: bool,
+    /// 超過一般上限或空專案的第一次 push (使用者已核准)
+    #[serde(default)]
+    allow_large: bool,
+    #[serde(default)]
+    expect_head: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateMrArgs {
+    project_id: u64,
+    branch: String,
+    #[serde(default)]
+    target_branch: Option<String>,
+    title: String,
+    description: String,
+}
+
+/// 一次最多加或移除的 label 數
+pub const MAX_LABELS: usize = 20;
+/// label 名稱的字元數上限
+pub const MAX_LABEL_CHARS: usize = 255;
+/// MR 會加上這個 label (專案有這個 label 時)
+pub const AGENT_LABEL: &str = "uran-agent";
+
+/// 檔案路徑 (程式碼行上的留言)：相對路徑、不含 `..`、控制字元，1..=1024 bytes。
+pub fn valid_file_path(p: &str) -> bool {
+    (1..=1024).contains(&p.len())
+        && !p.starts_with('/')
+        && !p.split('/').any(|s| s.is_empty() || s == "..")
+        && !p.chars().any(|c| crate::is_unsafe(c) || c == '\n' || c == '\t')
+}
+
+/// label 名稱：1..=255 字元，不含 `,` (GitLab 以逗號分隔) 與控制字元。
+pub fn valid_label(l: &str) -> bool {
+    (1..=MAX_LABEL_CHARS).contains(&l.chars().count())
+        && !l.contains(',')
+        && !l.chars().any(|c| crate::is_unsafe(c) || c == '\n')
+}
+
+/// issue_update 的 label：合計最多 [`MAX_LABELS`] 個。
+pub fn check_labels(add: &[String], remove: &[String]) -> Result<(), String> {
+    if add.len() + remove.len() > MAX_LABELS || !add.iter().chain(remove).all(|l| valid_label(l)) {
+        return Err(format!("at most {MAX_LABELS} valid labels"));
+    }
+    Ok(())
+}
+
+/// 留言內容 (core 清洗後)：1..=[`MAX_COMMENT`] bytes。
+pub fn check_comment(body: &str) -> Result<(), String> {
+    if body.is_empty() || body.len() > MAX_COMMENT {
+        return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
+    }
+    Ok(())
+}
+
+/// 已初始化的設定與 GitLab client
+/// 處理狀態 (`agent::<state>` label)
+pub const STATES: [&str; 10] = [
+    "queued",
+    "awaiting-approval",
+    "reviewing",
+    "working",
+    "done",
+    "needs-human",
+    "cancelled",
+    "declined",
+    "expired",
+    "skipped",
+];
+
+/// 換成 `agent::<state>`：其他狀態 label 一併移除 (GitLab 免費版的 scoped label 不會自動互斥)。
+pub async fn set_state(r: &Ready, kind: &str, project: u64, iid: u64, state: &str) -> Result<(), String> {
+    if !r.cfg.state_labels {
+        return Ok(());
+    }
+    let kind = Kind::parse(kind).ok_or("kind must be mr or issue")?;
+    if !STATES.contains(&state) || iid == 0 {
+        return Err("invalid state".into());
+    }
+    checkout::scoped_project(&r.gl, &r.cfg, project).await?;
+    let add = vec![format!("{}{state}", crate::config::STATE_PREFIX)];
+    let remove: Vec<String> = STATES
+        .iter()
+        .filter(|s| **s != state)
+        .map(|s| format!("{}{s}", crate::config::STATE_PREFIX))
+        .collect();
+    r.gl.set_labels(kind, project, iid, &add, &remove).await
+}
+
+/// 新留言的可見度：設定為 internal，或觸發的留言所在的 thread 是 internal (內容可能來自 internal 的對話，
+/// 不可因為改發新的 thread 而公開)。查不到觸發的 thread 時視為 internal (fail closed)。
+async fn new_note_internal(r: &Ready, kind: Kind, project: u64, iid: u64, context_note: Option<u64>) -> bool {
+    if r.cfg.internal_notes {
+        return true;
+    }
+    match context_note {
+        None => false,
+        Some(note) => match checkout::discussion_of(&r.gl, kind, project, iid, note).await {
+            Ok(d) => d.notes.first().is_none_or(|n| n.is_internal()),
+            Err(_) => true,
+        },
+    }
+}
+
+/// 留言：`reply_to` 時回在那則留言的 thread。設定為 internal 但 thread 是公開的：GitLab 的回覆沿用 thread 的
+/// 可見度，改發一則新的 internal note (不讓設定的可見度被繞過)。新的 thread 見 [`new_note_internal`]。
+async fn post(
+    r: &Ready,
+    kind: Kind,
+    project: u64,
+    iid: u64,
+    body: &str,
+    reply_to: Option<u64>,
+    context_note: Option<u64>,
+) -> Result<u64, String> {
+    match reply_to {
+        Some(note) => {
+            let d = checkout::discussion_of(&r.gl, kind, project, iid, note).await?;
+            let public_thread = d.notes.first().is_some_and(|n| !n.is_internal());
+            if r.cfg.internal_notes && public_thread {
+                r.gl.post_note(kind, project, iid, body, true).await
+            } else {
+                r.gl.reply_note(kind, project, iid, &d.id, body).await
+            }
+        }
+        None => {
+            let internal = new_note_internal(r, kind, project, iid, context_note).await;
+            r.gl.post_note(kind, project, iid, body, internal).await
+        }
+    }
+}
+
+/// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，找不到時另發一則)。
+pub async fn notify(
+    r: &Ready,
+    kind: &str,
+    project: u64,
+    iid: u64,
+    state: &str,
+    reply: Option<&str>,
+    reply_to: Option<u64>,
+) -> Result<(), String> {
+    let label = set_state(r, kind, project, iid, state).await;
+    if let Some(body) = reply.filter(|_| r.cfg.allow.comment) {
+        let k = Kind::parse(kind).ok_or("kind must be mr or issue")?;
+        check_comment(body)?;
+        checkout::scoped_project(&r.gl, &r.cfg, project).await?;
+        // 重送 (core 沒收到上次的回覆時) 不重複留言：bot 已發過同樣的內容就略過
+        let already = r.gl.notes(k, project, iid).await.is_ok_and(|ns| {
+            ns.iter()
+                .any(|n| n.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) && n.body.trim() == body.trim())
+        });
+        if already {
+            return label;
+        }
+        if post(r, k, project, iid, body, reply_to, reply_to).await.is_err() {
+            post(r, k, project, iid, body, None, reply_to).await?;
+        }
+    }
+    label
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateArgs {
+    kind: String,
+    project_id: u64,
+    iid: u64,
+    state: String,
+    /// core 產生的固定通知
+    #[serde(default)]
+    reply: Option<String>,
+    /// 回在這則留言的 thread
+    #[serde(default)]
+    reply_to: Option<u64>,
+}
+
+pub struct Ready {
+    pub cfg: Init,
+    pub gl: GitLab,
+}
+
+#[derive(Default)]
+struct Conn {
+    tx: Option<(u64, mpsc::Sender<String>)>,
+    acks: HashMap<u64, oneshot::Sender<Option<Accepted>>>,
+    generation: u64,
+}
+
+pub struct Link {
+    conn: Mutex<Conn>,
+    seq: AtomicU64,
+    /// core 交付的設定；連線中斷時清除 (重新連線後 core 會再 init)
+    pub ready: RwLock<Option<Arc<Ready>>>,
+    pub workspace: PathBuf,
+    /// oberon 私有的暫存目錄 (git 在這裡執行；agent 碰不到)
+    pub stage: PathBuf,
+    pub git: Git,
+    /// 進行中的 checkout (同一目的地同時只有一個)
+    inflight: Mutex<std::collections::HashSet<String>>,
+    /// 測試以 http 的假 GitLab 執行
+    pub insecure_for_tests: bool,
+}
+
+/// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 或非 UTF-8 為錯誤。
+pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = (&mut *reader)
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"))
+}
+
+impl Link {
+    pub fn new(workspace: PathBuf, stage: PathBuf, git: Git, insecure_for_tests: bool) -> Arc<Self> {
+        Arc::new(Self {
+            conn: Mutex::new(Conn::default()),
+            seq: AtomicU64::new(1),
+            ready: RwLock::new(None),
+            workspace,
+            stage,
+            git,
+            inflight: Mutex::new(Default::default()),
+            insecure_for_tests,
+        })
+    }
+
+    pub async fn connected(&self) -> bool {
+        self.conn.lock().await.tx.is_some()
+    }
+
+    pub async fn ready(&self) -> Option<Arc<Ready>> {
+        self.ready.read().await.clone()
+    }
+
+    /// 一次輪詢的結果交給 core (`uran status`、daemon.log)；不需確認，連線中斷時丟棄。
+    pub async fn send_poll_report(&self, report: &Value) {
+        let tx = self.conn.lock().await.tx.as_ref().map(|(_, tx)| tx.clone());
+        if let Some(tx) = tx {
+            let _ = tx.send(json!({"event": "poll", "report": report}).to_string()).await;
+        }
+    }
+
+    /// 新任務交給 core；core 確認 (寫入、已存在或依設定略過) 才回傳 `Some`。
+    pub async fn send_task(&self, task: &NewTask) -> Option<Accepted> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let line = json!({"event": "new_task", "seq": seq, "task": task}).to_string();
+        let (otx, orx) = oneshot::channel();
+        let tx = {
+            let mut c = self.conn.lock().await;
+            let (_, tx) = c.tx.as_ref()?;
+            let tx = tx.clone();
+            c.acks.insert(seq, otx);
+            tx
+        };
+        if tx.send(line).await.is_err() {
+            self.conn.lock().await.acks.remove(&seq);
+            return None;
+        }
+        match tokio::time::timeout(ACK_TIMEOUT, orx).await {
+            Ok(Ok(a)) => a,
+            _ => {
+                self.conn.lock().await.acks.remove(&seq);
+                None
+            }
+        }
+    }
+
+    /// 交出任務後：狀態 label 與 core 的通知。失敗只記 log。
+    pub async fn after_delivery(&self, r: &Ready, t: &NewTask, a: &Accepted) {
+        if let Err(e) = notify(r, t.kind, t.project_id, t.iid, &a.state, a.reply.as_deref(), t.note_id).await {
+            eprintln!("oberon: notice: {e}");
+        }
+    }
+
+    async fn handle(self: &Arc<Self>, req: Request) -> Result<Value, String> {
+        match req.op.as_str() {
+            "init" => {
+                let cfg: Init = serde_json::from_value(req.args).map_err(|_| "invalid init arguments".to_string())?;
+                cfg.validate_with(self.insecure_for_tests)?;
+                let gl = if self.insecure_for_tests {
+                    GitLab::new_insecure_for_tests(&cfg.url, &cfg.token)?
+                } else {
+                    GitLab::new(&cfg.url, &cfg.token)?
+                };
+                // To-Do 屬於 token 的擁有者：與 bot_username 不同時，@bot 的 To-Do 讀不到，bot 自己的動作也認不出來
+                let owner = gl.current_user().await?.username;
+                if !owner.eq_ignore_ascii_case(&cfg.bot_username) {
+                    return Err(format!(
+                        "the token belongs to {:?}, but gitlab.bot_username is {:?}; use a token of the bot account (mentions and reviewer requests must target that account)",
+                        clean(&owner, 64, true),
+                        cfg.bot_username
+                    ));
+                }
+                *self.ready.write().await = Some(Arc::new(Ready { cfg, gl }));
+                Ok(json!({}))
+            }
+            "checkout" | "fetch_discussion" => {
+                let a: CheckoutArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
+                if !valid_agent(&a.agent) {
+                    return Err("invalid agent".into());
+                }
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(
+                    r.cfg.handles(kind),
+                    if kind == Kind::Mr { "review_mr" } else { "process_issue" },
+                )?;
+                let slot = a.slot.as_ref().map(SlotArgs::get).transpose()?;
+                let key = match &slot {
+                    Some(s) => format!("{}/{}", a.agent, s.dir),
+                    None => format!("{}/{}/{}-{}", a.agent, a.project_id, a.kind, a.iid),
+                };
+                if !self.inflight.lock().await.insert(key.clone()) {
+                    return Err("a checkout of this task is already running".into());
+                }
+                let creq = CheckoutRequest {
+                    agent: &a.agent,
+                    kind,
+                    project: a.project_id,
+                    iid: a.iid,
+                    slot,
+                    note: a.note_id,
+                };
+                let out = if req.op == "checkout" {
+                    checkout::run(&r.gl, &r.cfg, &self.git, &self.workspace, &self.stage, &creq)
+                        .await
+                        .map(|c| json!(c))
+                } else {
+                    checkout::fetch_discussion(&r.gl, &r.cfg, &self.workspace, &creq, a.include_untrusted).await
+                };
+                self.inflight.lock().await.remove(&key);
+                out
+            }
+            "resolve_project" => {
+                let a: ResolveArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                match a.purpose.as_deref() {
+                    None => r.cfg.require(r.cfg.allow.clone, "clone")?,
+                    Some("link") => r.cfg.require(r.cfg.allow.push, "push")?,
+                    Some(_) => return Err("invalid purpose".into()),
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                Ok(json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true)}))
+            }
+            "clone" => {
+                let a: CloneArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                if !valid_agent(&a.agent) {
+                    return Err("invalid agent".into());
+                }
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.clone, "clone")?;
+                let slot = a.slot.get()?;
+                let key = format!("{}/{}", a.agent, slot.dir);
+                if !self.inflight.lock().await.insert(key.clone()) {
+                    return Err("this clone is already running".into());
+                }
+                let out = checkout::clone_project(
+                    &r.gl,
+                    &r.cfg,
+                    &self.git,
+                    &self.workspace,
+                    &self.stage,
+                    &checkout::CloneRequest {
+                        agent: &a.agent,
+                        project: a.project_id,
+                        slot,
+                    },
+                )
+                .await
+                .map(|c| json!(c));
+                self.inflight.lock().await.remove(&key);
+                out
+            }
+            "comment" => {
+                let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.comment, "comment")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                check_comment(&a.body)?;
+                if a.position.is_some() && a.reply_to.is_some() {
+                    return Err("position and reply_to cannot be combined".into());
+                }
+                let id = match a.position {
+                    None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, a.context_note).await?,
+                    Some(p) => {
+                        if kind != Kind::Mr {
+                            return Err("line comments are only for merge requests".into());
+                        }
+                        if !valid_file_path(&p.path) || !(1..=10_000_000).contains(&p.line) {
+                            return Err("invalid file or line".into());
+                        }
+                        let old_side = match p.side.as_str() {
+                            "new" => false,
+                            "old" => true,
+                            _ => return Err("side must be new or old".into()),
+                        };
+                        let mr = r.gl.merge_request(a.project_id, a.iid).await?;
+                        let refs = mr.diff_refs.ok_or("merge request has no diff refs")?;
+                        if ![&refs.base_sha, &refs.head_sha, &refs.start_sha]
+                            .iter()
+                            .all(|s| git::valid_sha(s))
+                        {
+                            return Err("merge request has invalid diff refs".into());
+                        }
+                        let at = crate::gitlab::LineRef {
+                            path: &p.path,
+                            line: p.line,
+                            old_side,
+                        };
+                        let internal = new_note_internal(&r, kind, a.project_id, a.iid, a.context_note).await;
+                        r.gl.post_diff_note(a.project_id, a.iid, &a.body, &refs, &at, internal)
+                            .await?
+                    }
+                };
+                Ok(json!({"note_id": id}))
+            }
+            "review" => {
+                let a: ReviewArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.approve, "approve")?;
+                let approve = match a.action.as_str() {
+                    "approve" => true,
+                    "unapprove" => false,
+                    _ => return Err("action must be approve or unapprove".into()),
+                };
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let mr = r.gl.merge_request(a.project_id, a.iid).await?;
+                // approve 綁定使用者核准時的 HEAD：之後有人再 push，approve 不會套用到沒看過的 commit
+                let sha = mr.sha.filter(|s| git::valid_sha(s));
+                if approve && (sha.is_none() || a.expect_sha.is_none() || sha != a.expect_sha) {
+                    return Err(
+                        "the merge request changed since the approval (or has no valid sha); request a new approval"
+                            .into(),
+                    );
+                }
+                r.gl.approval(
+                    a.project_id,
+                    a.iid,
+                    approve,
+                    if approve { sha.as_deref() } else { None },
+                )
+                .await?;
+                Ok(json!({"action": a.action, "sha": sha}))
+            }
+            "mr_head" => {
+                let a: MrArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.approve, "approve")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let sha =
+                    r.gl.merge_request(a.project_id, a.iid)
+                        .await?
+                        .sha
+                        .filter(|s| git::valid_sha(s))
+                        .ok_or("merge request has no valid sha")?;
+                Ok(json!({"sha": sha}))
+            }
+            "set_state" => {
+                let a: StateArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                notify(
+                    &r,
+                    &a.kind,
+                    a.project_id,
+                    a.iid,
+                    &a.state,
+                    a.reply.as_deref(),
+                    a.reply_to,
+                )
+                .await?;
+                Ok(json!({"state": a.state}))
+            }
+            "issue_update" => {
+                let a: IssueArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.issue_update, "issue_update")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                check_labels(&a.add_labels, &a.remove_labels)?;
+                let state = match a.state.as_deref() {
+                    None => None,
+                    Some("close") => Some("close"),
+                    Some("reopen") => Some("reopen"),
+                    Some(_) => return Err("state must be close or reopen".into()),
+                };
+                if a.add_labels.is_empty() && a.remove_labels.is_empty() && state.is_none() {
+                    return Err("nothing to update".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                if !a.add_labels.is_empty() {
+                    let existing = r.gl.labels(a.project_id).await?;
+                    if let Some(missing) = a.add_labels.iter().find(|l| !existing.contains(l)) {
+                        return Err(format!(
+                            "label {:?} does not exist in the project",
+                            clean(missing, 255, true)
+                        ));
+                    }
+                }
+                r.gl.update_issue(a.project_id, a.iid, &a.add_labels, &a.remove_labels, state)
+                    .await?;
+                Ok(json!({"updated": true}))
+            }
+            "mr_update" => {
+                let a: MrUpdateArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.mr_update, "mr_update")?;
+                if a.iid == 0
+                    || a.add_reviewers.len() + a.remove_reviewers.len() > MAX_REVIEWERS
+                    || a.add_reviewers.is_empty() && a.remove_reviewers.is_empty()
+                {
+                    return Err("invalid arguments".into());
+                }
+                // 只能指定信任名單內的人或 bot 自己 (oberon 再檢查一次；不能 @ 或指派任意的人)
+                // 移除是安全的方向：只檢查格式
+                if !a.remove_reviewers.iter().all(|u| crate::config::valid_username(u)) {
+                    return Err("invalid arguments".into());
+                }
+                for u in &a.add_reviewers {
+                    let ok = crate::config::valid_username(u)
+                        && (r.cfg.trusted(Kind::Mr, u) || u.eq_ignore_ascii_case(&r.cfg.bot_username));
+                    if !ok {
+                        return Err(format!("{} is not a trusted user or the bot", clean(u, 64, true)));
+                    }
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let mr = r.gl.merge_request(a.project_id, a.iid).await?;
+                let mut ids: Vec<u64> = mr
+                    .reviewers
+                    .iter()
+                    .filter(|u| !a.remove_reviewers.iter().any(|x| x.eq_ignore_ascii_case(&u.username)))
+                    .map(|u| u.id)
+                    .collect();
+                for u in &a.add_reviewers {
+                    let id = r.gl.user_id(u).await?;
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                r.gl.set_reviewers(a.project_id, a.iid, &ids).await?;
+                Ok(json!({"reviewers": ids.len()}))
+            }
+            "push" => {
+                let a: PushArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                if !valid_agent(&a.agent) || a.secret_digests.len() > 1000 {
+                    return Err("invalid arguments".into());
+                }
+                if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
+                    return Err("invalid expect_head".into());
+                }
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.push, "push")?;
+                let key = format!("push/{}/{}/{}", a.agent, a.project_id, a.branch);
+                if !self.inflight.lock().await.insert(key.clone()) {
+                    return Err("a push of this branch is already running".into());
+                }
+                let out = push::run(
+                    &r.gl,
+                    &r.cfg,
+                    &self.git,
+                    &self.workspace,
+                    &self.stage,
+                    &push::Request {
+                        agent: &a.agent,
+                        project: a.project_id,
+                        repo: &a.repo,
+                        branch: &a.branch,
+                        digests: &a.secret_digests,
+                        allow_ci: a.allow_ci,
+                        allow_large: a.allow_large,
+                        expect_head: a.expect_head.as_deref(),
+                    },
+                )
+                .await;
+                self.inflight.lock().await.remove(&key);
+                out
+            }
+            "create_mr" => {
+                let a: CreateMrArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.create_mr, "create_mr")?;
+                let project = checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let target = match a.target_branch {
+                    Some(t) => t,
+                    None => project.default_branch.clone().ok_or("project has no default branch")?,
+                };
+                if !git::valid_branch(&target) {
+                    return Err("invalid target branch".into());
+                }
+                let default = project.default_branch.clone().unwrap_or_default();
+                push::branch_allowed(
+                    &r.cfg,
+                    &a.branch,
+                    &default,
+                    &r.gl.protected_branches(a.project_id).await?,
+                )?;
+                for mr in r.gl.open_mrs_from(a.project_id, &a.branch).await? {
+                    if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
+                        return Err(format!(
+                            "branch {} belongs to MR !{} not created by the bot",
+                            a.branch, mr.iid
+                        ));
+                    }
+                }
+                if r.gl.branch_head_opt(a.project_id, &a.branch).await?.is_none()
+                    || r.gl.branch_head_opt(a.project_id, &target).await?.is_none()
+                {
+                    return Err("source or target branch does not exist".into());
+                }
+                let title = clean(&a.title, 255, true);
+                if title.trim().is_empty() || a.description.len() > MAX_COMMENT {
+                    return Err("invalid title or description".into());
+                }
+                let labels: Vec<String> = if r.gl.labels(a.project_id).await?.iter().any(|l| l == AGENT_LABEL) {
+                    vec![AGENT_LABEL.into()]
+                } else {
+                    vec![]
+                };
+                let created =
+                    r.gl.create_mr(a.project_id, &a.branch, &target, &title, &a.description, &labels)
+                        .await?;
+                Ok(json!(created))
+            }
+            other => Err(format!("unknown op {other:?}")),
+        }
+    }
+
+    /// 服務一條控制連線直到它結束。已有連線時回傳 `false` 並立即關閉新的連線。
+    pub async fn attach<R, W>(self: &Arc<Self>, reader: R, mut writer: W) -> bool
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (tx, mut rx) = mpsc::channel::<String>(64);
+        let generation = {
+            let mut c = self.conn.lock().await;
+            if c.tx.is_some() {
+                return false;
+            }
+            c.generation += 1;
+            c.tx = Some((c.generation, tx.clone()));
+            c.generation
+        };
+        let write = tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err()
+                    || writer.write_all(b"\n").await.is_err()
+                    || writer.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut reader = BufReader::new(reader);
+        while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                break;
+            };
+            if value.get("ack").is_some() {
+                let Ok(ack) = serde_json::from_value::<Ack>(value) else {
+                    break;
+                };
+                if let Some(w) = self.conn.lock().await.acks.remove(&ack.ack) {
+                    let _ = w.send(ack.ok.then(|| Accepted {
+                        state: ack.state.clone().unwrap_or_else(|| "queued".into()),
+                        reply: ack.reply.clone(),
+                    }));
+                }
+                continue;
+            }
+            let Some(id) = value.get("id").and_then(Value::as_u64) else {
+                break;
+            };
+            // init 依序處理：之後的請求一定看得到設定
+            if value.get("op").and_then(Value::as_str) == Some("init") {
+                let reply = match serde_json::from_value::<Request>(value) {
+                    Err(_) => Err("invalid request".to_string()),
+                    Ok(req) => self.handle(req).await,
+                };
+                let line = match reply {
+                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                    Err(e) => json!({"id": id, "ok": false, "error": e}),
+                };
+                let _ = tx.send(line.to_string()).await;
+                continue;
+            }
+            let me = self.clone();
+            let tx = tx.clone();
+            // checkout 可能很久：每個請求各自處理，不阻塞其他請求與 ack
+            tokio::spawn(async move {
+                let reply = match serde_json::from_value::<Request>(value) {
+                    Err(_) => Err("invalid request".to_string()),
+                    Ok(req) => me.handle(req).await,
+                };
+                let line = match reply {
+                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                    Err(e) => json!({"id": id, "ok": false, "error": e}),
+                };
+                let _ = tx.send(line.to_string()).await;
+            });
+        }
+        write.abort();
+        let mut c = self.conn.lock().await;
+        if c.tx.as_ref().is_some_and(|(n, _)| *n == generation) {
+            c.tx = None;
+            c.acks.clear();
+            drop(c);
+            // 設定與 token 只在連線期間有效
+            *self.ready.write().await = None;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+
+    #[test]
+    fn labels_comment_and_path_limits_are_exact() {
+        let l = |n: usize| (0..n).map(|i| format!("l{i}")).collect::<Vec<_>>();
+        assert!(check_labels(&[], &[]).is_ok());
+        assert!(check_labels(&l(20), &[]).is_ok());
+        assert!(check_labels(&l(10), &l(10)).is_ok());
+        assert!(check_labels(&l(21), &[]).is_err());
+        assert!(check_labels(&l(10), &l(11)).is_err());
+        assert!(check_labels(&["界".repeat(255)], &[]).is_ok());
+        assert!(check_labels(&["a".repeat(256)], &[]).is_err());
+        for bad in ["", "a,b", "a\nb", "a\u{202E}b"] {
+            assert!(check_labels(&[bad.into()], &[]).is_err(), "{bad:?}");
+        }
+        // 留言：1..=512 KiB bytes
+        assert!(check_comment("").is_err());
+        assert!(check_comment("x").is_ok());
+        assert!(check_comment(&"a".repeat(MAX_COMMENT)).is_ok());
+        assert!(check_comment(&"a".repeat(MAX_COMMENT + 1)).is_err());
+        assert!(
+            check_comment(&format!("{}界", "a".repeat(MAX_COMMENT - 2))).is_err(),
+            "+1 byte via UTF-8"
+        );
+        assert_eq!((MAX_LABELS, MAX_COMMENT), (20, 524_288));
+        // 程式碼行留言的檔案路徑：1..=1024 bytes
+        assert!(!valid_file_path(""));
+        assert!(valid_file_path(&"a".repeat(1024)));
+        assert!(!valid_file_path(&"a".repeat(1025)));
+        assert!(!valid_file_path(&format!("{}界", "a".repeat(1022))), "1025 bytes");
+    }
+}

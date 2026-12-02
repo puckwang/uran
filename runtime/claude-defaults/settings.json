@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "defaultMode": "auto"
+  },
+  "cleanupPeriodDays": 90,
+  "language": "zh-tw",
+  "effortLevel": "medium",
+  "promptSuggestionEnabled": false
+}

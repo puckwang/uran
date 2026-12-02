@@ -1,0 +1,251 @@
+//! 秘密 (`~/.uran/secrets/`)：每項一個檔 (0600)，只能經 `uran secret set` 寫入 (值從 stdin 讀)，不能讀出。
+
+use std::io::Read;
+use std::path::PathBuf;
+
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
+
+/// 名稱與說明。
+pub struct Spec {
+    pub name: &'static str,
+    pub about: &'static str,
+}
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        name: "anthropic-api-key",
+        about: "ANTHROPIC_API_KEY for the agent",
+    },
+    Spec {
+        name: "claude-oauth-token",
+        about: "CLAUDE_CODE_OAUTH_TOKEN for the agent",
+    },
+    Spec {
+        name: "github",
+        about: "GitHub fine-grained PAT for the agent (git over https://github.com)",
+    },
+    Spec {
+        name: "gitlab-bot-token",
+        about: "GitLab bot token for oberon (api scope; read_repository is implied); never given to the agent",
+    },
+    Spec {
+        name: "db-password",
+        about: "PostgreSQL superuser password (generated)",
+    },
+    Spec {
+        name: "db-agent-password",
+        about: "PostgreSQL agent password (generated)",
+    },
+];
+
+pub fn spec(name: &str) -> Result<&'static Spec> {
+    SPECS
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| Error::new(format!("unknown secret {name:?}; see `uran secret list`")))
+}
+
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一)。
+/// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，寫入或刪除時一併移除。
+pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
+    Ok(home.path(home::SECRETS).join(spec(name)?.name))
+}
+
+/// 舊版留下的目錄 (不跟隨 symlink)；不是目錄時不動。
+fn remove_legacy_dir(p: &std::path::Path) -> Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_dir() => {
+            std::fs::remove_dir_all(p).map_err(|e| Error::io(p.display(), e))?;
+            eprintln!("[uran] removed the old per-project tokens in {}", p.display());
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 值：一行可見 ASCII (去掉頭尾空白)，上限 4095 bytes (加上換行後符合 `read_secret` 的 4 KB 上限)。
+pub fn validate(value: &str) -> Result<String> {
+    let v = value.trim();
+    if v.is_empty() || v.len() > 4095 || !v.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::new(
+            "secret must be a single line of visible ASCII (max 4095 bytes)",
+        ));
+    }
+    Ok(v.to_string())
+}
+
+pub fn read_stdin() -> Result<String> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .take(8192)
+        .read_to_string(&mut buf)
+        .map_err(|e| Error::io("stdin", e))?;
+    validate(&buf)
+}
+
+pub fn set(home: &Home, name: &str, value: &str) -> Result<()> {
+    let value = validate(value)?;
+    let p = path(home, name)?;
+    remove_legacy_dir(&p)?;
+    home::write_atomic(&p, format!("{value}\n").as_bytes())
+}
+
+pub fn unset(home: &Home, name: &str) -> Result<()> {
+    let p = path(home, name)?;
+    remove_legacy_dir(&p)?;
+    match std::fs::remove_file(&p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io(p.display(), e)),
+    }
+}
+
+/// 讀取 (只供組成容器環境變數)；不存在時為 `None`，權限或格式不對時報錯 (fail closed)。
+pub fn get(home: &Home, name: &str) -> Result<Option<String>> {
+    let p = path(home, name)?;
+    match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(p.display(), e)),
+        // 舊版的每專案目錄：視為未設定 (不採用其中任何一把)
+        Ok(m) if m.file_type().is_dir() => {
+            eprintln!(
+                "[uran] {} holds old per-project tokens and is ignored; run `uran secret set {name}`",
+                p.display()
+            );
+            Ok(None)
+        }
+        Ok(_) => read_secret(&p).map(Some),
+    }
+}
+
+/// 秘密檔：一般檔案 (非 symlink)、擁有者為目前使用者、0600、4 KB 以內、單行可見 ASCII。
+fn read_secret(p: &std::path::Path) -> Result<String> {
+    home::check_private(p, false)?;
+    let mut text = String::new();
+    std::fs::File::open(p)
+        .and_then(|f| f.take(4097).read_to_string(&mut text))
+        .map_err(|e| Error::io(p.display(), e))?;
+    if text.len() > 4096 {
+        return Err(Error::new(format!("{}: too large for a secret", p.display())));
+    }
+    validate(&text).map_err(|e| Error::new(format!("{}: {}", p.display(), e.0)))
+}
+
+pub fn is_set(home: &Home, name: &str) -> Result<bool> {
+    Ok(std::fs::symlink_metadata(path(home, name)?).is_ok())
+}
+
+/// 不存在時產生 32 bytes 隨機值 (hex)；db 密碼用。
+pub fn get_or_generate(home: &Home, name: &str) -> Result<String> {
+    if let Some(v) = get(home, name)? {
+        return Ok(v);
+    }
+    let mut buf = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| Error::io("/dev/urandom", e))?;
+    let value = crate::assets::hex(&buf);
+    set(home, name, &value)?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        (tmp, h)
+    }
+
+    #[test]
+    fn set_get_unset_round_trip() {
+        let (_t, h) = home();
+        assert_eq!(get(&h, "anthropic-api-key").unwrap(), None);
+        set(&h, "anthropic-api-key", " sk-ant-api03-x \n").unwrap();
+        assert_eq!(get(&h, "anthropic-api-key").unwrap().as_deref(), Some("sk-ant-api03-x"));
+        assert!(is_set(&h, "anthropic-api-key").unwrap());
+        unset(&h, "anthropic-api-key").unwrap();
+        assert!(!is_set(&h, "anthropic-api-key").unwrap());
+    }
+
+    #[test]
+    fn names_and_values_are_checked() {
+        let (_t, h) = home();
+        for bad in [
+            "../x",
+            "github/../../x",
+            "unknown",
+            "",
+            "oberon-token",
+            "job-anthropic-api-key",
+        ] {
+            assert!(set(&h, bad, "v").is_err(), "{bad:?}");
+        }
+        for bad in ["", "a b", "a\nb", "a\0b", "é", &"a".repeat(4096)] {
+            assert!(set(&h, "anthropic-api-key", bad).is_err(), "{bad:?}");
+        }
+        set(&h, "github", "ghp_x").unwrap();
+        assert_eq!(get(&h, "github").unwrap().as_deref(), Some("ghp_x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tampered_secret_files_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, h) = home();
+        let p = path(&h, "github").unwrap();
+        std::fs::write(&p, "ghp_x\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(get(&h, "github").is_err(), "world-readable");
+        std::fs::remove_file(&p).unwrap();
+        let outside = t.path().join("outside");
+        std::fs::write(&outside, "ghp_x\n").unwrap();
+        std::os::unix::fs::symlink(&outside, &p).unwrap();
+        assert!(get(&h, "github").is_err(), "symlink");
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, "a\nb\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(get(&h, "github").is_err(), "multi-line");
+    }
+
+    #[test]
+    fn legacy_per_project_directory_is_ignored_then_replaced() {
+        let (_t, h) = home();
+        let dir = path(&h, "github").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("app-0123456789ab"), "ghp_old\n").unwrap();
+        assert_eq!(get(&h, "github").unwrap(), None, "old tokens are not used");
+        assert!(!is_set(&h, "github").unwrap() || dir.is_dir());
+        set(&h, "github", "ghp_new").unwrap();
+        assert_eq!(get(&h, "github").unwrap().as_deref(), Some("ghp_new"));
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        unset(&h, "github").unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_cleanup_does_not_follow_symlinks() {
+        let (t, h) = home();
+        let outside = t.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, path(&h, "github").unwrap()).unwrap();
+        assert!(get(&h, "github").is_err(), "symlink fails closed");
+        assert!(unset(&h, "github").is_ok());
+        assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn generated_passwords_are_stable() {
+        let (_t, h) = home();
+        let a = get_or_generate(&h, "db-password").unwrap();
+        assert_eq!(a.len(), 64);
+        assert_eq!(get_or_generate(&h, "db-password").unwrap(), a);
+        assert_ne!(get_or_generate(&h, "db-agent-password").unwrap(), a);
+    }
+}

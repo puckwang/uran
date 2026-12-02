@@ -1,0 +1,12 @@
+# Podman 專用覆寫 (uran CLI 偵測到 podman 時自動疊加)：
+# rootless 下以 keep-id 讓容器內 uid 對應主機使用者，bind mount 不需 chown (macOS virtiofs 上 chown 常失敗)
+services:
+  agent:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "1000:1000"
+  oberon:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "1000:1000"
+  agent-edit:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "1000:1000"

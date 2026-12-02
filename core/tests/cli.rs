@@ -1,0 +1,1097 @@
+//! 以實際執行 binary 的方式驗證 CLI 的輸出與 exit code。
+//!
+//! 不碰容器引擎：只測參數解析、資料目錄、設定與專案檢查這些執行前就會失敗 (或不需要引擎) 的路徑。
+//! `HOME` 與 `URAN_HOME` 一律指向暫存目錄，不碰真實的 `~/.uran`。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    uran: PathBuf,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::Builder::new().prefix("uran-cli").tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    Env {
+        uran: home.join(".uran"),
+        home,
+        _tmp: tmp,
+    }
+}
+
+fn run(e: &Env, cwd: &Path, args: &[&str], stdin: Option<&str>) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uran"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", &e.home)
+        .env_remove("URAN_HOME")
+        // 測試不使用容器引擎：PATH 中沒有 podman、docker
+        .env("PATH", "/nonexistent-uran-test")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run uran");
+    if let Some(input) = stdin {
+        // uran 提早結束 (例如參數錯誤) 時寫入會 BrokenPipe：以 exit code 與輸出判斷結果
+        if let Err(e) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
+    }
+    drop(child.stdin.take());
+    child.wait_with_output().unwrap()
+}
+
+fn uran(args: &[&str]) -> Output {
+    let e = env();
+    run(&e, &e.home.clone(), args, None)
+}
+
+/// 以 root 執行測試時 (例如容器內)，agent 會在準備階段拒絕
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn version_prints_package_version() {
+    let out = uran(&["--version"]);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), format!("uran {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn help_lists_subcommands() {
+    let out = uran(&["--help"]);
+    assert!(out.status.success());
+    let text = stdout(&out);
+    for sub in [
+        "start", "stop", "down", "agent", "status", "audit", "logs", "network", "package", "secret", "config", "db",
+        "claude", "auto",
+    ] {
+        assert!(text.contains(&format!("  {sub} ")), "{sub}");
+    }
+    for gone in ["shell", "update", "project", "worker", "build"] {
+        assert!(!text.contains(&format!("  {gone} ")), "{gone}");
+    }
+}
+
+#[test]
+fn no_argument_shows_help_and_fails() {
+    let out = uran(&[]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("Usage"));
+}
+
+#[test]
+fn unknown_subcommand_exits_with_2() {
+    let out = uran(&["no-such-command"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("no-such-command"));
+}
+
+#[cfg(unix)]
+#[test]
+fn data_directory_is_created_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let out = run(&e, &e.home, &["network", "list"], None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "api.anthropic.com\nplatform.claude.com\n");
+    let mode = std::fs::metadata(&e.uran).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(e.uran.join("build/compose.yml").is_file());
+    assert!(e.uran.join("build/config/allowlist.txt").is_file());
+}
+
+#[test]
+fn network_and_package_allowlists_are_edited_through_commands() {
+    let e = env();
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        out
+    };
+    // 引擎不在時只存檔
+    ok(&["network", "allow", "Example.COM"]);
+    // GitHub 預設不放行：使用者加入後才出現在白名單 (大小寫正規化)，也能再移除
+    ok(&["network", "allow", "GitHub.com"]);
+    assert_eq!(
+        stdout(&ok(&["network", "list"])),
+        "api.anthropic.com\nplatform.claude.com\nexample.com\ngithub.com\n"
+    );
+    let allowlist = std::fs::read_to_string(e.uran.join("build/config/allowlist.txt")).unwrap();
+    assert!(allowlist.lines().any(|l| l == "github.com"), "{allowlist}");
+    ok(&["network", "remove", "github.com"]);
+    assert_eq!(
+        run(&e, &e.home, &["network", "remove", "github.com"], None)
+            .status
+            .code(),
+        Some(2),
+        "removing an entry that is not there fails"
+    );
+    assert_eq!(
+        stdout(&ok(&["network", "list"])),
+        "api.anthropic.com\nplatform.claude.com\nexample.com\n"
+    );
+    let allowlist = std::fs::read_to_string(e.uran.join("build/config/allowlist.txt")).unwrap();
+    assert!(
+        allowlist.ends_with("api.anthropic.com\nplatform.claude.com\nexample.com\n"),
+        "{allowlist}"
+    );
+    for bad in [
+        &["network", "allow", ".com"][..],
+        &["network", "allow", "nip.io"],
+        &["network", "allow", ".github.com"],
+    ] {
+        let out = run(&e, &e.home, bad, None);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+    ok(&["network", "allow", ".github.com", "--yes"]);
+    ok(&["package", "allow", "npm", "react"]);
+    assert_eq!(
+        run(&e, &e.home, &["package", "allow", "npm", "*"], None).status.code(),
+        Some(2)
+    );
+    assert_eq!(stdout(&ok(&["package", "list"])), "npm react\n");
+    let portia = std::fs::read_to_string(e.uran.join("build/config/portia.toml")).unwrap();
+    assert!(portia.contains("\"react\""), "{portia}");
+    let audit = std::fs::read_dir(e.uran.join("state/audit")).unwrap().count();
+    assert_eq!(audit, 1, "changes are audited");
+}
+
+#[test]
+fn package_learn_needs_confirmation_and_is_bounded() {
+    let e = env();
+    let code = |args: &[&str]| run(&e, &e.home, args, None).status.code();
+    let portia = || std::fs::read_to_string(e.uran.join("build/config/portia.toml")).unwrap();
+    assert_eq!(code(&["package", "learn", "start"]), Some(2), "needs --yes");
+    assert_eq!(
+        code(&["package", "learn", "start", "--minutes", "61", "--yes"]),
+        Some(2)
+    );
+    assert_eq!(code(&["package", "learn", "start", "--minutes", "0", "--yes"]), Some(2));
+    assert_eq!(code(&["package", "learn", "review"]), Some(2), "nothing to review");
+    assert!(!e.uran.join("state/learn.toml").exists());
+    assert!(!portia().contains("[learn]"));
+
+    let out = run(
+        &e,
+        &e.home,
+        &["package", "learn", "start", "--minutes", "5", "--yes"],
+        None,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = portia();
+    let until: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("until_unix = "))
+        .expect("[learn] until_unix")
+        .parse()
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(until > now && until <= now + 5 * 60, "{until} vs {now}");
+    assert_eq!(code(&["package", "learn", "start", "--yes"]), Some(2), "already active");
+    assert_eq!(code(&["package", "learn", "review"]), Some(2), "still active");
+    let status = run(&e, &e.home, &["package", "list"], None);
+    assert!(stderr(&status).contains("learn mode"), "{}", stderr(&status));
+
+    // stop：立即結束並移除 [learn]；審查需要容器引擎 (這裡沒有) 而失敗，狀態保留以便重試
+    let out = run(&e, &e.home, &["package", "learn", "stop"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stdout(&out).contains("stopped"), "{}", stdout(&out));
+    assert!(!portia().contains("[learn]"), "{}", portia());
+    let state = std::fs::read_to_string(e.uran.join("state/learn.toml")).unwrap();
+    assert!(state.contains("ended = true"), "{state}");
+    assert_eq!(code(&["package", "learn", "start", "--yes"]), Some(2), "review first");
+    assert_eq!(code(&["package", "learn", "review"]), Some(2), "needs the engine");
+    assert!(e.uran.join("state/learn.toml").exists());
+}
+
+#[test]
+fn secrets_are_read_from_stdin_and_never_printed() {
+    let e = env();
+    let out = run(
+        &e,
+        &e.home,
+        &["secret", "set", "anthropic-api-key"],
+        Some("sk-ant-api03-secretvalue\n"),
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let list = run(&e, &e.home, &["secret", "list"], None);
+    let text = stdout(&list);
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("anthropic-api-key") && l.contains(" set ")),
+        "{text}"
+    );
+    assert!(!text.contains("secretvalue") && !stderr(&list).contains("secretvalue"));
+    let audit_dir = e.uran.join("state/audit");
+    for entry in std::fs::read_dir(audit_dir).unwrap() {
+        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!body.contains("secretvalue"), "audit must not contain the value");
+    }
+    // 值放在參數會被拒絕 (留在 shell history)
+    assert_eq!(
+        run(&e, &e.home, &["secret", "set", "anthropic-api-key", "v"], None)
+            .status
+            .code(),
+        Some(2)
+    );
+    // GitHub token 只有一把 (不分專案)；已移除的秘密名稱一律拒絕
+    assert!(
+        run(&e, &e.home, &["secret", "set", "github"], Some("ghp_x"))
+            .status
+            .success()
+    );
+    for gone in ["job-anthropic-api-key", "oberon-token", "oberon-webhook-secret"] {
+        assert_eq!(
+            run(&e, &e.home, &["secret", "set", gone], Some("x")).status.code(),
+            Some(2),
+            "{gone}"
+        );
+    }
+}
+
+#[test]
+fn config_keys_are_checked() {
+    let e = env();
+    assert!(
+        run(&e, &e.home, &["config", "set", "agent.memory", "4g"], None)
+            .status
+            .success()
+    );
+    for (k, v) in [
+        ("worker.allow_internal", "true"),
+        ("project_roots", "/Volumes/x"),
+        ("agent.memory", "4x"),
+    ] {
+        assert_eq!(
+            run(&e, &e.home, &["config", "set", k, v], None).status.code(),
+            Some(2),
+            "{k}"
+        );
+    }
+    let get = run(&e, &e.home, &["config", "get", "agent.memory"], None);
+    assert_eq!(stdout(&get).trim(), "\"4g\"");
+}
+
+#[test]
+fn workspace_is_configured_with_confirmation() {
+    let e = env();
+    let base = e.home.parent().unwrap().to_path_buf();
+    let out = |args: &[&str]| run(&e, &e.home, args, None);
+    let get = || stdout(&out(&["config", "get", "workspace"])).trim().to_string();
+    let quoted = |p: &Path| format!("{:?}", p.display().to_string());
+    // 未設定時顯示實際使用的位置
+    assert_eq!(get(), quoted(&e.home.join("uran-workspace")));
+    assert!(stdout(&out(&["config", "get"])).contains("workspace = "));
+    let ws = base.join("work");
+    let ws_s = ws.to_str().unwrap();
+    // 需要 --yes
+    let r = out(&["config", "set", "workspace", ws_s]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(stderr(&r).contains("--yes"), "{}", stderr(&r));
+    assert!(!ws.exists());
+    let link = base.join("link");
+    std::fs::create_dir(base.join("real")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("real"), &link).unwrap();
+    let bad = [
+        "relative".to_string(),
+        format!("{ws_s}/../x"),
+        "/".into(),
+        e.home.display().to_string(),
+        base.display().to_string(),
+        e.uran.join("ws").display().to_string(),
+        base.join("unmounted/ws").display().to_string(),
+        format!("{ws_s},x"),
+        format!("{ws_s}:x"),
+        format!("{ws_s}\nx"),
+        link.display().to_string(),
+        link.join("ws").display().to_string(),
+        "/etc/uran".into(),
+    ];
+    for v in &bad {
+        let r = out(&["config", "set", "workspace", v, "--yes"]);
+        assert_eq!(r.status.code(), Some(2), "{v:?}: {}", stderr(&r));
+    }
+    assert!(
+        !base.join("unmounted").exists(),
+        "intermediate directories are not created"
+    );
+    assert!(!base.join("real/ws").exists());
+    assert_eq!(get(), quoted(&e.home.join("uran-workspace")), "unchanged");
+    // 設定：舊位置的資料不搬移
+    let r = out(&["config", "set", "workspace", ws_s, "--yes"]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert!(stdout(&r).contains("left as is"), "{}", stdout(&r));
+    assert_eq!(get(), quoted(&ws));
+    let settings = std::fs::read_to_string(e.uran.join("settings.toml")).unwrap();
+    assert!(settings.contains(&format!("workspace = {}", quoted(&ws))), "{settings}");
+    // agent 使用設定的位置 (沒有容器引擎：準備好資料夾後失敗)
+    if !is_root() {
+        assert_eq!(out(&["agent", "reviewer"]).status.code(), Some(2));
+        assert!(ws.join("reviewer").is_dir());
+        assert!(!e.home.join("uran-workspace").exists());
+    }
+    // 有 session 時拒絕變更
+    let sessions = e.uran.join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mine = sessions.join(std::process::id().to_string());
+    std::fs::write(&mine, "").unwrap();
+    let r = out(&["config", "unset", "workspace"]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(stderr(&r).contains("session"), "{}", stderr(&r));
+    assert_eq!(get(), quoted(&ws));
+    std::fs::remove_file(&mine).unwrap();
+    // 恢復預設值不需 --yes
+    let r = out(&["config", "unset", "workspace"]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(get(), quoted(&e.home.join("uran-workspace")));
+    assert!(
+        !std::fs::read_to_string(e.uran.join("settings.toml"))
+            .unwrap()
+            .contains("workspace")
+    );
+    assert!(ws.join("reviewer").is_dir() || is_root(), "old data is kept");
+    assert_eq!(out(&["config", "unset", "nope"]).status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn hand_edited_workspace_fails_closed_at_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let base = e.home.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&e.uran).unwrap();
+    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(base.join("real")).unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+    let settings = e.uran.join("settings.toml");
+    for bad in [
+        "relative".to_string(),
+        "/".into(),
+        base.join("link").display().to_string(),
+        base.join("unmounted/ws").display().to_string(),
+        e.uran.join("ws").display().to_string(),
+        e.home.display().to_string(),
+        format!("{}/a,b", base.display()),
+    ] {
+        std::fs::write(&settings, format!("workspace = {bad:?}\n")).unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for cmd in [&["start"][..], &["agent"]] {
+            let out = run(&e, &e.home, cmd, None);
+            assert_eq!(out.status.code(), Some(2), "{bad:?}");
+            let err = stderr(&out);
+            assert!(
+                err.contains("settings.toml") && err.contains("uran config unset workspace"),
+                "{bad:?}: {err}"
+            );
+            assert!(!err.contains("container engine"), "refused before the engine: {err}");
+        }
+        assert!(!base.join("unmounted").exists());
+        assert!(!base.join("real/main").exists());
+        // 設定錯了也能恢復預設值
+        assert!(
+            run(&e, &e.home, &["config", "unset", "workspace"], None)
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn agent_names_are_validated_before_anything_runs() {
+    let e = env();
+    for bad in ["Main", "../x", "a/b", "a_b", "1a"] {
+        let out = run(&e, &e.home, &["agent", bad], None);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+        assert!(stderr(&out).contains("invalid agent name"), "{}", stderr(&out));
+    }
+    assert!(
+        !e.home.join("uran-workspace").exists(),
+        "nothing created for invalid names"
+    );
+}
+
+#[test]
+fn agent_prepares_its_folder_and_needs_an_engine() {
+    let e = env();
+    // 沒有容器引擎：準備好資料夾後失敗 (exit 2)；以 root 執行時在準備階段就拒絕
+    let out = run(&e, &e.home, &["agent", "reviewer"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    if is_root() {
+        assert!(stderr(&out).contains("owned by root"), "{}", stderr(&out));
+        return;
+    }
+    assert!(stderr(&out).contains("container engine"), "{}", stderr(&out));
+    assert!(e.home.join("uran-workspace/reviewer").is_dir());
+    // ~/.claude 的來源在 agent home 之外；agent home 裡只有空的掛載點
+    assert!(e.uran.join("agent/claude/rules").is_dir());
+    assert!(e.uran.join("agent/home/.claude").is_dir());
+    assert!(!e.uran.join("agent/home/.claude/rules").exists());
+    for cmd in [&["start"][..], &["stop"], &["down"], &["status"]] {
+        assert_eq!(run(&e, &e.home, cmd, None).status.code(), Some(2), "{cmd:?}");
+    }
+}
+
+/// stop、down 會中斷 session：有 session (含編輯容器) 時在碰容器引擎之前拒絕
+#[test]
+fn stop_and_down_are_refused_while_sessions_are_open() {
+    let e = env();
+    assert!(run(&e, &e.home, &["network", "list"], None).status.success());
+    let sessions = e.uran.join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join(std::process::id().to_string()), "").unwrap();
+    for cmd in ["stop", "down"] {
+        let out = run(&e, &e.home, &[cmd], None);
+        assert_eq!(out.status.code(), Some(2), "{cmd}: {}", stderr(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains("1 agent session(s) are open; exit them first"),
+            "{cmd}: {err}"
+        );
+        assert!(
+            !err.contains("container engine"),
+            "{cmd}: refused before the engine: {err}"
+        );
+    }
+}
+
+#[test]
+fn start_rebuild_is_refused_while_sessions_are_open() {
+    let e = env();
+    assert!(run(&e, &e.home, &["network", "list"], None).status.success());
+    let sessions = e.uran.join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    // 這個測試程序還活著：視為開著的 session
+    let live = sessions.join(std::process::id().to_string());
+    std::fs::write(&live, "").unwrap();
+    let out = run(&e, &e.home, &["start", "--rebuild"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("1 agent session(s) are open; exit them first (--rebuild recreates the agent container)"),
+        "{err}"
+    );
+    assert!(!err.contains("container engine"), "refused before the engine: {err}");
+    assert!(
+        !e.home.join("uran-workspace").exists(),
+        "refused before preparing paths"
+    );
+    // session 結束後不再因此拒絕 (之後因沒有容器引擎或以 root 執行而失敗)
+    std::fs::remove_file(&live).unwrap();
+    let out = run(&e, &e.home, &["start", "--rebuild"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!stderr(&out).contains("session(s) are open"), "{}", stderr(&out));
+}
+
+#[test]
+fn image_max_age_days_is_configured() {
+    let e = env();
+    let get = |e: &Env| stdout(&run(e, &e.home, &["config", "get", "agent.image_max_age_days"], None));
+    assert_eq!(get(&e).trim(), "7");
+    for v in ["0", "30", "365"] {
+        assert!(
+            run(&e, &e.home, &["config", "set", "agent.image_max_age_days", v], None)
+                .status
+                .success(),
+            "{v}"
+        );
+        assert_eq!(get(&e).trim(), v);
+    }
+    for bad in ["366", "-1", "7d", "", "1.5"] {
+        let out = run(&e, &e.home, &["config", "set", "agent.image_max_age_days", bad], None);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+    }
+    assert_eq!(get(&e).trim(), "365", "unchanged after a rejected value");
+    assert!(
+        run(&e, &e.home, &["config", "unset", "agent.image_max_age_days"], None)
+            .status
+            .success()
+    );
+    assert_eq!(get(&e).trim(), "7");
+}
+
+/// agent.npm_min_age_days：預設 3；縮短冷卻期是放寬 (需 --yes)，延長與 unset (回到 3) 不需；不合法的值不寫入
+#[test]
+fn npm_cooldown_is_configured() {
+    let e = env();
+    let key = "agent.npm_min_age_days";
+    let get = |e: &Env| stdout(&run(e, &e.home, &["config", "get", key], None));
+    let set = |e: &Env, v: &str, yes: bool| {
+        let mut args = vec!["config", "set", key, v];
+        if yes {
+            args.push("--yes");
+        }
+        run(e, &e.home, &args, None)
+    };
+    assert_eq!(get(&e).trim(), "3");
+    assert!(set(&e, "7", false).status.success(), "longer cooldown needs no --yes");
+    assert_eq!(get(&e).trim(), "7");
+    let out = set(&e, "6", false);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
+    assert_eq!(get(&e).trim(), "7");
+    assert!(!set(&e, "0", false).status.success(), "disabling needs --yes");
+    assert!(set(&e, "0", true).status.success());
+    assert_eq!(get(&e).trim(), "0");
+    for bad in ["366", "-1", "3d", "", "1.5", "+3", "３"] {
+        let out = set(&e, bad, true);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+    }
+    assert_eq!(get(&e).trim(), "0", "unchanged after a rejected value");
+    assert!(run(&e, &e.home, &["config", "unset", key], None).status.success());
+    assert_eq!(get(&e).trim(), "3");
+}
+
+/// agent.apt_packages：加入套件是放寬 (需 --yes)；清空與 unset 不需；不合法的名稱不寫入
+#[test]
+fn apt_packages_need_confirmation() {
+    let e = env();
+    let get = |e: &Env| stdout(&run(e, &e.home, &["config", "get", "agent.apt_packages"], None));
+    assert_eq!(get(&e).trim(), "[]");
+    let out = run(
+        &e,
+        &e.home,
+        &["config", "set", "agent.apt_packages", "ffmpeg imagemagick"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("add --yes"), "{}", stderr(&out));
+    assert_eq!(get(&e).trim(), "[]", "not saved without --yes");
+    let set = |v: &str| run(&e, &e.home, &["config", "set", "agent.apt_packages", v, "--yes"], None);
+    assert!(set("ffmpeg imagemagick").status.success());
+    assert_eq!(get(&e).trim(), r#"["ffmpeg", "imagemagick"]"#);
+    for bad in [
+        "-oDpkg::Pre-Invoke::=id",
+        "--allow-unauthenticated",
+        "ffmpeg;id",
+        "$(id)",
+        "pkg=1.0",
+        "pkg:amd64",
+        "FFmpeg",
+        "a",
+    ] {
+        assert_eq!(set(bad).status.code(), Some(2), "{bad}");
+    }
+    assert_eq!(
+        get(&e).trim(),
+        r#"["ffmpeg", "imagemagick"]"#,
+        "unchanged after rejected values"
+    );
+    // 縮小不需 --yes
+    let out = run(&e, &e.home, &["config", "set", "agent.apt_packages", "ffmpeg"], None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        run(&e, &e.home, &["config", "unset", "agent.apt_packages"], None)
+            .status
+            .success()
+    );
+    assert_eq!(get(&e).trim(), "[]");
+}
+
+/// 手動修改 settings.toml 的不合法套件：`uran start`、`uran agent` 在偵測容器引擎前拒絕，仍可 unset
+#[cfg(unix)]
+#[test]
+fn hand_edited_apt_packages_fail_closed_at_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    std::fs::create_dir_all(&e.uran).unwrap();
+    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let settings = e.uran.join("settings.toml");
+    for bad in [
+        r#"["-oAPT::Get::AllowUnauthenticated=true"]"#,
+        r#"["foo bar"]"#,
+        r#"["foo\nbar"]"#,
+        r#"["pkg=1.0"]"#,
+        r#"["jq", "jq"]"#,
+        r#"[""]"#,
+    ] {
+        std::fs::write(&settings, format!("[agent]\napt_packages = {bad}\n")).unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for cmd in [&["start"][..], &["start", "--rebuild"], &["agent"]] {
+            let out = run(&e, &e.home, cmd, None);
+            assert_eq!(out.status.code(), Some(2), "{bad} {cmd:?}");
+            let err = stderr(&out);
+            assert!(
+                err.contains("agent.apt_packages") && err.contains("uran config unset agent.apt_packages"),
+                "{bad}: {err}"
+            );
+            assert!(!err.contains("container engine"), "refused before the engine: {err}");
+        }
+        assert!(
+            run(&e, &e.home, &["config", "unset", "agent.apt_packages"], None)
+                .status
+                .success(),
+            "{bad}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_refuses_unsafe_workspaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    // workspace 是指向資料目錄的 symlink
+    std::fs::create_dir_all(&e.uran).unwrap();
+    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ws = e.home.join("uran-workspace");
+    std::os::unix::fs::symlink(&e.uran, &ws).unwrap();
+    let out = run(&e, &e.home, &["agent"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("is a symlink"), "{}", stderr(&out));
+    std::fs::remove_file(&ws).unwrap();
+    // agent 自己的資料夾被換成 symlink (容器內可寫)：不跟隨
+    std::fs::create_dir(&ws).unwrap();
+    let outside = e.home.join("secret-stuff");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("main")).unwrap();
+    let out = run(&e, &e.home, &["agent"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+}
+
+#[test]
+fn data_directory_inside_the_workspace_is_refused() {
+    let e = env();
+    let ws = e.home.join("uran-workspace");
+    let data = ws.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_uran"))
+        .args(["agent"])
+        .current_dir(&e.home)
+        .env("HOME", &e.home)
+        .env("URAN_HOME", &data)
+        .env("PATH", "/nonexistent-uran-test")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("overlaps"), "{}", stderr(&out));
+}
+
+#[test]
+fn invalid_settings_are_rejected() {
+    let e = env();
+    std::fs::create_dir_all(&e.uran).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let settings = e.uran.join("settings.toml");
+        std::fs::write(&settings, "engine = \"nerdctl\"").unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = run(&e, &e.home, &["status"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("settings.toml"));
+}
+
+#[test]
+fn tasks_are_managed_without_the_daemon() {
+    let e = env();
+    let ok = |args: &[&str], stdin: Option<&str>| {
+        let out = run(&e, &e.home, args, stdin);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    assert_eq!(
+        ok(&["task", "add", "review MR !3"], Some("please review\n")),
+        "added task 1\n"
+    );
+    // 終端機控制字元與換行在輸出時被換掉 (任務內容可能來自他人)
+    ok(&["task", "add", "evil\u{1b}[2J\u{202e}title"], Some(""));
+    let list = ok(&["task", "list"], None);
+    assert!(list.contains("review MR !3"), "{list}");
+    assert!(list.contains("evil?[2J?title"), "{list}");
+    assert!(!list.contains('\u{1b}'));
+    ok(&["task", "cancel", "1"], None);
+    assert!(!ok(&["task", "list"], None).contains("review MR"));
+    assert!(ok(&["task", "list", "--all"], None).contains("cancelled"));
+    // 再次取消、不存在的任務、空標題、過大的內文
+    for (args, stdin) in [
+        (&["task", "cancel", "1"][..], None),
+        (&["task", "cancel", "99"], None),
+        (&["task", "add", "  "], Some("")),
+    ] {
+        assert_eq!(run(&e, &e.home, args, stdin).status.code(), Some(2), "{args:?}");
+    }
+    let big = "x".repeat(64 * 1024 + 1);
+    assert_eq!(
+        run(&e, &e.home, &["task", "add", "t"], Some(&big)).status.code(),
+        Some(2)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(e.uran.join("state/tasks.db"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn approvals_are_decided_once_from_the_cli() {
+    let e = env();
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    ok(&["task", "add", "t"]);
+    let id = {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        // 摘要含 GitLab 來的分支名稱：終端機控制字元不可輸出
+        s.request_approval(1, "main", "push ci", "h", "push uran/\u{1b}[2Jx", &"a".repeat(40))
+            .unwrap();
+        s.request_approval(1, "main", "push ci", "h2", "second", "").unwrap()
+    };
+    let list = ok(&["approval", "list"]);
+    assert!(list.contains("push ci") && list.contains("pending"), "{list}");
+    assert!(!list.contains('\u{1b}'), "{list}");
+    ok(&["approval", "approve", "1"]);
+    ok(&["approval", "deny", &id.to_string()]);
+    assert!(!ok(&["approval", "list"]).contains("pending"));
+    let all = ok(&["approval", "list", "--all"]);
+    assert!(all.contains("approved") && all.contains("denied"), "{all}");
+    // 已決定、不存在、非數字：不可再改
+    for args in [
+        &["approval", "approve", "1"][..],
+        &["approval", "deny", "1"],
+        &["approval", "approve", "99"],
+        &["approval", "approve", "-1"],
+        &["approval", "approve", "1;x"],
+    ] {
+        assert_ne!(run(&e, &e.home, args, None).status.code(), Some(0), "{args:?}");
+    }
+}
+
+/// `uran secret set` 在終端機輸入時不回顯 (stty 需要沿用終端機的 stdin；設成 /dev/null 時 stty 失敗、秘密顯示在畫面與
+/// scrollback)。以 util-linux 的 `script` 建立 pty 實際輸入；沒有 `script` (例如 macOS 的 BSD 版參數不同) 時略過。
+#[cfg(target_os = "linux")]
+#[test]
+fn secret_input_is_not_echoed_on_a_terminal() {
+    let script = Path::new("/usr/bin/script");
+    if !script.exists() {
+        eprintln!("skipped: /usr/bin/script not found");
+        return;
+    }
+    let e = env();
+    let cmd = format!("{} secret set github", env!("CARGO_BIN_EXE_uran"));
+    let mut child = Command::new(script)
+        .args(["-qec", &cmd, "/dev/null"])
+        .env("HOME", &e.home)
+        .env_remove("URAN_HOME")
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 像使用者一樣，看到提示後才輸入
+    let mut stdout = child.stdout.take().unwrap();
+    let mut shown = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&shown).contains("github: ") {
+        let n = std::io::Read::read(&mut stdout, &mut buf).unwrap();
+        assert!(n > 0, "no prompt: {}", String::from_utf8_lossy(&shown));
+        shown.extend_from_slice(&buf[..n]);
+    }
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ghp_NOECHO0123456789abcdef\n")
+        .unwrap();
+    std::io::Read::read_to_end(&mut stdout, &mut shown).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("github: "), "prompt shown: {shown}");
+    assert!(!shown.contains("NOECHO"), "secret echoed on the terminal: {shown}");
+    let saved = std::fs::read_to_string(e.uran.join("secrets/github")).unwrap();
+    assert_eq!(saved.trim(), "ghp_NOECHO0123456789abcdef", "value saved");
+}
+
+/// `uran config edit claude|claude-settings`：以 $EDITOR 編輯 ~/.uran/claude/；格式錯誤、編輯器失敗時原檔不變，
+/// symlink 等不安全的狀態在開編輯器前就拒絕
+#[test]
+fn config_edit_claude_validates_before_saving() {
+    let e = env();
+    let edit = |target: &str, script: &str| {
+        let editor = e.home.join("fake-editor");
+        std::fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_uran"))
+            .args(["config", "edit", target])
+            .current_dir(&e.home)
+            .env("HOME", &e.home)
+            .env_remove("URAN_HOME")
+            .env_remove("VISUAL")
+            .env("EDITOR", &editor)
+            .env("PATH", "/nonexistent-uran-test")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let dir = e.uran.join("claude");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+    // 第一次：建立預設值；沒有修改
+    let out = edit("claude-settings", "exit 0");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("no changes"));
+    let default = read("settings.json");
+    assert!(default.contains("\"language\""), "{default}");
+    assert!(read("CLAUDE.md").starts_with("# 個人層級指示"));
+
+    // 合法的修改：存檔並提示 uran start
+    let out = edit("claude-settings", r#"printf '{"effortLevel":"high"}' > "$1""#);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("uran start"));
+    assert_eq!(read("settings.json"), r#"{"effortLevel":"high"}"#);
+
+    // 不合法的 JSON：原檔不變，編輯內容留在 .rejected
+    for bad in [
+        r#"printf '{effortLevel: high}' > "$1""#,
+        r#"printf '[]' > "$1""#,
+        r#"printf '' > "$1""#,
+    ] {
+        let out = edit("claude-settings", bad);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+        assert_eq!(read("settings.json"), r#"{"effortLevel":"high"}"#, "{bad}: unchanged");
+        assert!(stderr(&out).contains("settings.json.rejected"), "{}", stderr(&out));
+    }
+    // .rejected 是最後一次被拒絕的編輯內容
+    assert_eq!(read("settings.json.rejected"), "");
+    // 超過 256 KiB：拒絕 (剛好 256 KiB 可以)
+    let sized = |n: usize| format!(r#"/usr/bin/head -c {n} /dev/zero | /usr/bin/tr '\000' a > "$1""#);
+    let out = edit("claude", &sized(256 * 1024 + 1));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("256 KiB"), "{}", stderr(&out));
+    assert!(read("CLAUDE.md").starts_with("# 個人層級指示"));
+    assert_eq!(read("CLAUDE.md.rejected").len(), 256 * 1024 + 1);
+    let out = edit("claude", &sized(256 * 1024));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read("CLAUDE.md").len(), 256 * 1024);
+    let out = edit("claude", r#"printf '# 個人層級指示\n' > "$1""#);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // 編輯器把暫存檔換成 symlink：拒絕，不讀連結指向的檔案
+    let out = edit("claude", r#"/bin/rm "$1"; /bin/ln -s /etc/passwd "$1""#);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(read("CLAUDE.md").starts_with("# 個人層級指示"));
+    // 編輯器失敗：原檔不變
+    let out = edit("claude", r#"printf 'half' > "$1"; exit 1"#);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(read("CLAUDE.md").starts_with("# 個人層級指示"));
+    // CLAUDE.md：任意 UTF-8 文字
+    let out = edit("claude", r#"printf '# Puck 個人層級指示\n' > "$1""#);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read("CLAUDE.md"), "# Puck 個人層級指示\n");
+    // 非 UTF-8：拒絕
+    let out = edit("claude", r#"printf '\377\376' > "$1""#);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(read("CLAUDE.md"), "# Puck 個人層級指示\n");
+    // 暫存檔不留下
+    assert!(!dir.join(".CLAUDE.md.edit").exists() && !dir.join(".settings.json.edit").exists());
+    // settings.json 被換成 symlink：開編輯器前就拒絕 (不會讀或寫到連結指向的檔案)
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
+    let marker = e.home.join("editor-ran");
+    // 以 shell 內建指令建立標記 (PATH 是空的，外部指令一律找不到，不能用來證明編輯器沒執行)
+    let out = edit("claude-settings", &format!(": > '{}'", marker.display()));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("symlink"), "{}", stderr(&out));
+    assert!(!marker.exists(), "editor must not run");
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
+    std::fs::write(dir.join("settings.json"), "{}").unwrap();
+    let out = edit("claude-settings", &format!(": > '{}'", marker.display()));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(marker.exists(), "the marker works when the editor runs");
+    // 不支援的對象
+    let out = edit("managed-settings", "exit 0");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// 等待確認的遷移：`config set` 與 `unset` 拒絕 (否則會把 fail closed 的設定寫回、丟掉原本的 GitLab 範圍)
+#[test]
+fn config_set_is_refused_while_a_migration_waits_for_confirmation() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    std::fs::create_dir_all(&e.uran).unwrap();
+    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let settings = e.uran.join("settings.toml");
+    let old = "config_version = 2026111501\n[gitlab]\nenabled = true\n[gitlab.mr]\nprojects = [7]\n[gitlab.issue]\nprojects = [8]\n";
+    std::fs::write(&settings, old).unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for args in [
+        &["config", "set", "agent.memory", "4g"][..],
+        &["config", "unset", "agent.memory"],
+        &["config", "set", "gitlab.mr.label", "x"],
+    ] {
+        let out = run(&e, &e.home, args, None);
+        assert_ne!(out.status.code(), Some(0), "{args:?}");
+        assert!(
+            stderr(&out).contains("uran config migrate"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), old, "{args:?}");
+    }
+}
+
+/// `uran logs daemon`：不需要容器引擎；控制字元與 bidi 換成 `?`；還沒有 log 時說明
+#[test]
+fn logs_daemon_reads_the_host_file_safely() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    std::fs::create_dir_all(e.uran.join("state")).unwrap();
+    for d in [e.uran.clone(), e.uran.join("state")] {
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let out = run(&e, &e.home, &["logs", "daemon"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no log yet"));
+    std::fs::write(e.uran.join("state/daemon.log"), "ok 中文\n\x1b[2Jbad\u{202E}x\n").unwrap();
+    let out = run(&e, &e.home, &["logs", "daemon"], None);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok 中文\n?[2Jbad?x\n");
+}
+
+/// `uran claude add|list|remove`：加入 skill (資料夾)、rule (檔案)，列出、移除；不是終端機時要 --yes
+#[test]
+fn claude_add_list_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let src = e.home.join("src");
+    let skill = src.join("review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nReview carefully.\n").unwrap();
+    let rule = src.join("style.md");
+    std::fs::write(&rule, "Be brief.\n").unwrap();
+    for d in [&src, &skill] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let out = run(&e, &e.home, &["claude", "add", skill.to_str().unwrap()], None);
+    assert!(stderr(&out).contains("add --yes"), "{}", stderr(&out));
+    ok(&["claude", "add", skill.to_str().unwrap(), "--yes"]);
+    ok(&["claude", "add", rule.to_str().unwrap(), "--as", "rule", "--yes"]);
+    assert!(e.uran.join("claude/skills/review/SKILL.md").is_file());
+    let list = ok(&["claude", "list"]);
+    assert!(
+        list.contains("skills/review") && list.contains("rules/style.md"),
+        "{list}"
+    );
+    ok(&["claude", "remove", "skills/review", "--yes"]);
+    assert!(!e.uran.join("claude/skills/review").exists());
+    for bad in ["skills/../x", "nope/x", "skills"] {
+        let out = run(&e, &e.home, &["claude", "remove", bad, "--yes"], None);
+        assert_ne!(out.status.code(), Some(0), "{bad}");
+    }
+    // agent 的 workspace 內的來源：拒絕 (agent 可在讀取途中換成 symlink)
+    let ws_skill = e.home.join("uran-workspace/main/evil");
+    std::fs::create_dir_all(&ws_skill).unwrap();
+    std::fs::write(ws_skill.join("SKILL.md"), "x").unwrap();
+    let out = run(
+        &e,
+        &e.home,
+        &["claude", "add", ws_skill.to_str().unwrap(), "--yes"],
+        None,
+    );
+    assert!(stderr(&out).contains("inside the agent workspace"), "{}", stderr(&out));
+    assert!(!e.uran.join("claude/skills/evil").exists());
+}
+
+/// `uran auto`：GitLab 沒啟用時拒絕、範圍檢查、手動寫入的狀態檔 (超過 24 小時、symlink) 視為關閉、stop 後關閉；
+/// 不需要容器引擎 (status、stop、logs auto)
+#[test]
+fn auto_mode_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let out = run(&e, &e.home, &["auto", "start", "--yes"], None);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(stderr(&out).contains("set up GitLab first"), "{}", stderr(&out));
+    for bad in ["0", "1441", "-1", "x"] {
+        let out = run(&e, &e.home, &["auto", "start", "--minutes", bad, "--yes"], None);
+        assert_ne!(out.status.code(), Some(0), "{bad}");
+    }
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
+    assert!(ok(&["auto", "stop"]).contains("auto mode is off"));
+    assert!(ok(&["logs", "auto"]).contains("no log yet"));
+    let state = e.uran.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let file = state.join("auto.toml");
+    std::fs::write(&file, format!("started_unix = {now}\nuntil_unix = {}\n", now + 600)).unwrap();
+    assert!(ok(&["auto", "status"]).starts_with("auto: ON until"));
+    // 期間被改成超過 24 小時：關閉
+    std::fs::write(&file, format!("started_unix = {now}\nuntil_unix = {}\n", now + 86_401)).unwrap();
+    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
+    std::fs::write(&file, format!("started_unix = {now}\nuntil_unix = {}\n", now + 600)).unwrap();
+    assert!(ok(&["auto", "stop"]).contains("auto mode stopped"));
+    assert!(!file.exists());
+    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
+}
+
+/// `auto-` 的名稱保留給 `uran auto`：大小寫變形、`--shell`、帶參數都在碰容器引擎之前拒絕
+#[test]
+fn auto_agent_names_are_reserved() {
+    for args in [
+        &["agent", "auto-1"][..],
+        &["agent", "auto-4", "--shell"],
+        &["agent", "auto-x", "--", "-p", "hi"],
+        &["agent", "AUTO-1"],
+        &["agent", "Auto-2"],
+    ] {
+        let out = uran(args);
+        assert_ne!(out.status.code(), Some(0), "{args:?}");
+        let err = stderr(&out);
+        assert!(
+            err.contains("used by `uran auto`") || err.contains("invalid agent name"),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("podman") && !err.contains("docker"), "{args:?}: {err}");
+    }
+}

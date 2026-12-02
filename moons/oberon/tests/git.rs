@@ -1,0 +1,365 @@
+//! clone 的繞過測試 (本機 file 協定的上游)：憑證不落地、repo 內的 symlink 不會變成真的 symlink、只允許指定協定。
+
+use std::path::Path;
+use std::process::Command;
+
+use oberon::git::{Git, auth_header};
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn upstream(dir: &Path) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    sh(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "hello").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("link")).unwrap();
+    // hook 不應被執行
+    std::fs::create_dir_all(dir.join(".githooks")).unwrap();
+    sh(dir, &["add", "-A"]);
+    sh(dir, &["commit", "-q", "-m", "init"]);
+    sh(dir, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn fetch_leaves_no_credentials_and_no_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    let head = upstream(&up);
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = Git::FILE_FOR_TESTS;
+    git.init(&repo).await.unwrap();
+    let header = auth_header("glpat-should-not-persist");
+    git.fetch(
+        &repo,
+        &format!("file://{}", up.display()),
+        Some(&header),
+        &["+refs/heads/main:refs/remotes/origin/target".to_string()],
+    )
+    .await
+    .unwrap();
+    git.checkout(&repo, "refs/remotes/origin/target").await.unwrap();
+    assert_eq!(git.head(&repo).await.unwrap(), head);
+    let config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+    assert!(
+        !config.contains("Authorization") && !config.contains("glpat"),
+        "{config}"
+    );
+    let meta = std::fs::symlink_metadata(repo.join("link")).unwrap();
+    assert!(!meta.file_type().is_symlink(), "symlink checked out as a plain file");
+}
+
+#[tokio::test]
+async fn other_protocols_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    upstream(&up);
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    // 正式設定只允許 https：file、ext 即使網址有效也失敗
+    let git = Git::HTTPS;
+    git.init(&repo).await.unwrap();
+    let refs = ["+refs/heads/main:refs/remotes/origin/target".to_string()];
+    assert!(
+        git.fetch(&repo, &format!("file://{}", up.display()), None, &refs)
+            .await
+            .is_err()
+    );
+    let marker = tmp.path().join("pwned");
+    let ext = format!("ext::sh -c touch% {}", marker.display());
+    assert!(git.fetch(&repo, &ext, None, &refs).await.is_err());
+    assert!(!marker.exists());
+}
+
+/// agent 控制的 repo：惡意的 `.git/config` (fsmonitor、hooksPath、packObjectsHook、sshCommand) 與 hook
+/// 在 oberon 從它 fetch 時都不可執行。
+#[cfg(unix)]
+#[tokio::test]
+async fn fetch_from_agent_repo_runs_nothing_from_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = tmp.path().join("agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    sh(&agent, &["init", "-q", "-b", "main"]);
+    std::fs::write(agent.join("a.txt"), "x").unwrap();
+    sh(&agent, &["add", "-A"]);
+    sh(&agent, &["commit", "-q", "-m", "c"]);
+    sh(&agent, &["branch", "uran/x"]);
+    let marker = tmp.path().join("pwned");
+    let hooks = tmp.path().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let script = format!("#!/bin/sh\ntouch {}\n", marker.display());
+    for h in [
+        "pre-upload-pack",
+        "post-upload-pack",
+        "post-checkout",
+        "reference-transaction",
+        "pre-receive",
+    ] {
+        std::fs::write(hooks.join(h), &script).unwrap();
+        std::fs::set_permissions(hooks.join(h), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (k, v) in [
+        ("core.fsmonitor", format!("touch {}", marker.display())),
+        ("core.hooksPath", hooks.display().to_string()),
+        ("uploadpack.packObjectsHook", format!("touch {} &&", marker.display())),
+        ("core.sshCommand", format!("touch {}", marker.display())),
+        ("core.alternateRefsCommand", format!("touch {}", marker.display())),
+    ] {
+        sh(&agent, &["config", k, &v]);
+    }
+    let stage = tmp.path().join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let git = Git::FILE_FOR_TESTS;
+    git.init(&stage).await.unwrap();
+    git.fetch_local(
+        &stage,
+        &format!("file://{}", agent.display()),
+        "+refs/heads/uran/x:refs/agent/head",
+    )
+    .await
+    .unwrap();
+    let head = git.rev_parse(&stage, "refs/agent/head").await.unwrap();
+    assert_eq!(head, sh(&agent, &["rev-parse", "uran/x"]));
+    assert!(!marker.exists(), "nothing from the agent repository may run");
+    // 其他協定 (ext::) 一律拒絕
+    let err = git
+        .fetch_local(
+            &stage,
+            &format!("ext::sh -c touch% {}", marker.display()),
+            "+refs/heads/x:refs/x",
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("fetch"), "{err}");
+    assert!(!marker.exists());
+    // 不允許 force push
+    assert!(git.push(&stage, "file:///nowhere", "h", "+a:b").await.is_err());
+}
+
+async fn sparse_clone(url: String, keep: Vec<String>, dir: std::path::PathBuf) -> (std::path::PathBuf, String) {
+    let git = Git::FILE_FOR_TESTS;
+    let refs = ["+refs/heads/main:refs/remotes/origin/target".to_string()];
+    std::fs::create_dir_all(&dir).unwrap();
+    git.init(&dir).await.unwrap();
+    git.fetch(&dir, &url, None, &refs).await.unwrap();
+    let paths = git.paths(&dir, "refs/remotes/origin/target", 1000).await.unwrap();
+    let patterns = oberon::checkout::sparse_patterns(&keep, &paths).unwrap();
+    git.enable_sparse(&dir, &patterns).await.unwrap();
+    git.checkout(&dir, "refs/remotes/origin/target").await.unwrap();
+    (dir, patterns)
+}
+
+/// sparse-checkout：不保留的 Claude 設定 (含大小寫與 `ſ` 變形、任何深度) 不進工作目錄，git 狀態仍是乾淨的；
+/// `commit -a` 不會把它們當成刪除；之後以 bundle 交付的新 commit 也一樣被排除 (agent 自己 fetch、checkout)
+#[tokio::test]
+async fn sparse_checkout_keeps_git_clean_and_survives_bundles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    let files = [
+        "README.md",
+        "CLAUDE.md",
+        "sub/CLAUDE.local.md",
+        ".claude/settings.json",
+        "sub/.Claude/skills/x/SKILL.md",
+        ".mcp.json",
+        "deep/.mcp.j\u{17f}on",
+        ".claude.json",
+        "odd [1]*?.md",
+        "src/main.rs",
+    ];
+    for f in files {
+        let p = up.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "init"]);
+    let url = format!("file://{}", up.display());
+    let git = Git::FILE_FOR_TESTS;
+    let checkout = |keep: Vec<String>, dir: std::path::PathBuf| sparse_clone(url.clone(), keep, dir);
+    // 預設：保留 CLAUDE.md
+    let (repo, _) = checkout(vec!["claude_md".into()], tmp.path().join("a")).await;
+    for kept in [
+        "README.md",
+        "CLAUDE.md",
+        "sub/CLAUDE.local.md",
+        "odd [1]*?.md",
+        "src/main.rs",
+    ] {
+        assert!(repo.join(kept).exists(), "{kept}");
+    }
+    for gone in [
+        ".claude",
+        "sub/.Claude",
+        ".mcp.json",
+        "deep/.mcp.j\u{17f}on",
+        ".claude.json",
+    ] {
+        assert!(!repo.join(gone).exists(), "{gone}");
+    }
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean");
+    // 全部排除
+    let (all, _) = checkout(vec![], tmp.path().join("b")).await;
+    assert!(!all.join("CLAUDE.md").exists() && !all.join("sub/CLAUDE.local.md").exists());
+    assert!(
+        all.join("odd [1]*?.md").exists(),
+        "escaped names are not excluded by accident"
+    );
+    // 全部保留
+    let (keep_all, _) = checkout(
+        oberon::checkout::LAYERS.iter().map(|s| s.to_string()).collect(),
+        tmp.path().join("c"),
+    )
+    .await;
+    assert!(keep_all.join(".claude/settings.json").exists() && keep_all.join(".mcp.json").exists());
+
+    // agent 修改並 commit -a：被排除的檔案不會被提交為刪除
+    std::fs::write(repo.join("src/main.rs"), "y").unwrap();
+    sh(&repo, &["checkout", "-q", "-b", "uran/x"]);
+    sh(&repo, &["commit", "-q", "-am", "change"]);
+    assert_eq!(sh(&repo, &["show", "--name-only", "--format=", "HEAD"]), "src/main.rs");
+
+    // 上游新增新的 Claude 設定；以 bundle 交付、更新排除清單後，agent 自己 fetch + checkout 也不會出現
+    for f in ["new/.claude/hooks.json", "x/.MCP.json"] {
+        let p = up.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "more"]);
+    let (stage, patterns) = checkout(vec!["claude_md".into()], tmp.path().join("stage")).await;
+    let base = sh(&repo, &["rev-parse", "refs/remotes/origin/target"]);
+    let bundle = tmp.path().join("update.bundle");
+    git.bundle(&stage, &bundle, &["refs/remotes/origin/target"], Some(&base))
+        .await
+        .unwrap();
+    std::fs::write(repo.join(".git/info/sparse-checkout"), patterns).unwrap();
+    sh(
+        &repo,
+        &[
+            "fetch",
+            "-q",
+            bundle.to_str().unwrap(),
+            "refs/remotes/origin/target:refs/remotes/origin/target",
+        ],
+    );
+    sh(&repo, &["checkout", "-q", "-B", "uran/y", "refs/remotes/origin/target"]);
+    assert!(!repo.join("new/.claude").exists() && !repo.join("x/.MCP.json").exists());
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean after the update");
+    // base 已是最新：沒有新物件時增量 bundle 失敗 (呼叫端改為不交付)
+    let head = sh(&up, &["rev-parse", "HEAD"]);
+    assert!(
+        git.bundle(
+            &stage,
+            &tmp.path().join("empty.bundle"),
+            &["refs/remotes/origin/target"],
+            Some(&head)
+        )
+        .await
+        .is_err()
+    );
+}
+
+/// 重用 slot 前的檢查：agent 關掉 sparse-checkout (任何大小寫、`sparse-checkout disable`、cone、include、
+/// worktreeConfig) 或把排除的 Claude 設定還原到工作目錄 (`git show`、`git checkout --`) 時，視為不完整 (重建 slot)
+#[tokio::test]
+async fn tampered_sparse_checkout_is_detected() {
+    use oberon::checkout::sparse_intact;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(up.join(".claude")).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    std::fs::write(up.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::write(up.join("CLAUDE.md"), "x").unwrap();
+    std::fs::write(up.join("README.md"), "x").unwrap();
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "init"]);
+    let url = format!("file://{}", up.display());
+    let keep: Vec<String> = vec!["claude_md".into()];
+    let fresh = |name: &str| sparse_clone(url.clone(), keep.clone(), tmp.path().join(name));
+    let (repo, _) = fresh("ok").await;
+    assert!(sparse_intact(&repo, &keep), "untouched");
+    // 設定被改
+    let cases: [&[&str]; 6] = [
+        &["config", "core.spArsecheckout", "false"],
+        &["sparse-checkout", "disable"],
+        &["config", "core.sparseCheckoutCone", "true"],
+        &["config", "--unset", "core.sparseCheckoutCone"],
+        &["config", "include.path", "/tmp/x"],
+        &["config", "extensions.worktreeConfig", "true"],
+    ];
+    for (i, args) in cases.iter().enumerate() {
+        let (r, _) = fresh(&format!("c{i}")).await;
+        sh(&r, args);
+        assert!(!sparse_intact(&r, &keep), "{args:?}");
+    }
+    // 手寫的變形：行尾註解、引號、續行、includeIf、config.worktree、symlink 的 config
+    for (i, extra) in [
+        "[core]\n\tsparseCheckout = false ; x\n",
+        "[core]\n\tsparseCheckoutCone = \"true\"\n",
+        "[core]\n\tsparseCheckout = \\\nfalse\n",
+        "[includeIf \"gitdir:/\"]\n\tpath = /tmp/x\n",
+        "[CORE]\nSPARSECHECKOUT\n[Core]\nsparsecheckoutcone = yes # c\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (r, _) = fresh(&format!("h{i}")).await;
+        let cfg = r.join(".git/config");
+        let mut text = std::fs::read_to_string(&cfg).unwrap();
+        text.push_str(extra);
+        std::fs::write(&cfg, text).unwrap();
+        assert!(!sparse_intact(&r, &keep), "{extra:?}");
+    }
+    let (r, _) = fresh("wt").await;
+    std::fs::write(r.join(".git/config.worktree"), "").unwrap();
+    assert!(!sparse_intact(&r, &keep));
+    let (r, _) = fresh("link").await;
+    std::fs::rename(r.join(".git/config"), r.join(".git/config.real")).unwrap();
+    std::os::unix::fs::symlink(r.join(".git/config.real"), r.join(".git/config")).unwrap();
+    assert!(!sparse_intact(&r, &keep));
+    // 還原到工作目錄 (設定沒動)：任何深度、大小寫變形
+    for (i, path) in [".claude/settings.json", "sub/.CLAUDE/x", "a/b/.mcp.json"]
+        .iter()
+        .enumerate()
+    {
+        let (r, _) = fresh(&format!("w{i}")).await;
+        let p = r.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{}").unwrap();
+        assert!(!sparse_intact(&r, &keep), "{path}");
+    }
+    // 保留的層 (CLAUDE.md) 不算
+    let (r, _) = fresh("kept").await;
+    assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep));
+}
+
+/// 排除清單：換行無法表示 (fail closed)；特殊字元跳脫
+#[test]
+fn sparse_patterns_escape_and_refuse() {
+    let keep: Vec<String> = vec![];
+    let p = oberon::checkout::sparse_patterns(&keep, &["a/.mcp.j\u{17f}on".into(), "b*/.Claude/x".into()]).unwrap();
+    assert!(p.starts_with("/*\n"));
+    assert!(p.contains("!/a/.mcp.j\u{17f}on\n"), "{p}");
+    assert!(p.contains("!/b\\*/.Claude/\n"), "{p}");
+    assert!(oberon::checkout::sparse_patterns(&keep, &["x\n/.claude/y".into()]).is_err());
+    // 保留的層不列出
+    let p = oberon::checkout::sparse_patterns(&["claude_md".into()], &["sub/CLAUDE.md".into()]).unwrap();
+    assert!(!p.to_lowercase().contains("claude.md"), "{p}");
+}

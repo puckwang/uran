@@ -1,0 +1,308 @@
+//! `uran forward <容器 port> [主機 port]`：把 agent 容器內的服務 (例如 dev server) 轉送到主機的
+//! `127.0.0.1`，讓使用者用瀏覽器測試。
+//!
+//! 不改容器的網路設定 (agent-net 仍是 internal、容器沒有發佈任何 port)：uran 在主機監聽 loopback，
+//! 每個連線以 `exec -i uran-agent /usr/local/bin/node -e <管道>` 接到容器內的 `127.0.0.1:<port>`。
+//! 只有使用者在主機上執行時才開，結束 (Ctrl-C) 即關閉；agent 無法自己開啟。
+//!
+//! 風險 (放寬)：頁面由 agent 產生、在主機的瀏覽器執行，不受 egress 白名單與稽核限制 (JavaScript 可把資料
+//! 送出去或帶進來)，也可對主機上其他 localhost 服務發請求。獨立的瀏覽器 profile 只隔離 cookie 與儲存。
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{Context, agent};
+use crate::error::{Error, Result};
+use crate::process;
+
+/// 同時轉送的連線數上限 (瀏覽器一般開 6 條左右)
+pub const MAX_CONNECTIONS: usize = 64;
+/// image 內 root 擁有的 node (絕對路徑：不經 agent 可寫的 PATH，例如 `~/.npm-global/bin`)
+const NODE: &str = "/usr/local/bin/node";
+/// stdin/stdout ↔ 容器內 127.0.0.1:<port>；連不上時印出錯誤代碼並結束
+const PIPE: &str = "const s=require('net').connect(Number(process.argv[1]),'127.0.0.1');\
+process.stdin.pipe(s).pipe(process.stdout);\
+s.on('error',e=>{process.stderr.write(String(e.code||'error')+'\\n');process.exit(1)});\
+s.on('close',()=>process.exit(0));\
+process.stdout.on('error',()=>process.exit(0));";
+
+/// db 容器內的管道：bash 的 `/dev/tcp` 接到 127.0.0.1:5432 (postgres image 沒有 node、nc；固定的指令)
+const DB_PIPE: &str = "exec 3<>/dev/tcp/127.0.0.1/5432 || exit 1; /bin/cat <&3 & /bin/cat >&3; wait";
+
+/// `uran db forward` 每個連線執行的 compose 參數 (服務名稱之後只有固定的程式)。
+pub fn db_exec_args() -> [&'static str; 6] {
+    ["exec", "-T", "db", "/bin/bash", "-c", DB_PIPE]
+}
+
+/// 每個連線執行的指令 (容器名稱之後只有固定的程式與 port 數字)。
+pub fn exec_args(container_port: u16) -> Vec<String> {
+    ["exec", "-i", agent::CONTAINER, NODE, "-e", PIPE]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([container_port.to_string()])
+        .collect()
+}
+
+pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result<ExitCode> {
+    let host_port = host_port.unwrap_or(container_port);
+    if host_port < 1024 {
+        return Err(Error::new(format!(
+            "host port {host_port} is privileged; pass a host port of 1024 or above (uran forward {container_port} 8080)"
+        )));
+    }
+    let engine = ctx.engine()?;
+    let running = process::output(
+        engine
+            .cli()
+            .args(["inspect", "-f", "{{.State.Running}}", agent::CONTAINER]),
+    )
+    .map(|s| s.trim() == "true")
+    .unwrap_or(false);
+    if !running {
+        return Err(Error::new("the agent container is not running; run `uran start` first"));
+    }
+    let listener =
+        TcpListener::bind(("127.0.0.1", host_port)).map_err(|e| Error::io(format!("127.0.0.1:{host_port}"), e))?;
+    println!(
+        "forwarding http://127.0.0.1:{host_port} → agent container port {container_port} (Ctrl-C to stop)\n\
+         WARNING: the page is written by the agent and runs in your browser, outside the egress allowlist and audit: \
+         its JavaScript can send data out (or fetch data in) and reach other services on this Mac. \
+         Open only pages you expect, in a separate browser profile, and stop the forward when done"
+    );
+    let args = exec_args(container_port);
+    serve(listener, MAX_CONNECTIONS, &|| {
+        let mut cmd = engine.cli();
+        cmd.args(&args);
+        cmd
+    });
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `uran db forward [主機 port]`：db 轉送到主機的 127.0.0.1 (db 只在 internal 的 agent-net，不發佈 port)。
+pub fn run_db(ctx: &Context, host_port: u16) -> Result<()> {
+    if !ctx.cfg.db.enabled {
+        return Err(Error::new("the database is disabled (uran db enable, then uran start)"));
+    }
+    let running = process::output(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))
+        .map(|out| out.lines().any(|l| l.trim() == "db"))
+        .unwrap_or(false);
+    if !running {
+        return Err(Error::new("the database is not running; run `uran start` first"));
+    }
+    let listener =
+        TcpListener::bind(("127.0.0.1", host_port)).map_err(|e| Error::io(format!("127.0.0.1:{host_port}"), e))?;
+    println!(
+        "forwarding 127.0.0.1:{host_port} → db (Ctrl-C to stop)\n\
+         connect as agent_db_user to database agent_db; `uran db url{}` prints the URL with the password.\n\
+         the data is written by the agent: do not run SQL you do not understand in your tool",
+        if host_port == crate::cli::DB_FORWARD_PORT {
+            String::new()
+        } else {
+            format!(" {host_port}")
+        }
+    );
+    serve(listener, MAX_CONNECTIONS, &|| {
+        let mut cmd = ctx.compose_all().unwrap_or_else(|_| Command::new("false"));
+        cmd.args(db_exec_args());
+        cmd
+    });
+    Ok(())
+}
+
+/// 接受連線並轉送 (不會返回，直到 listener 出錯)。每個連線一個子程序；超過上限的連線直接關閉。
+pub fn serve(listener: TcpListener, max: usize, make: &(dyn Fn() -> Command + Sync)) {
+    let active = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            if active.fetch_add(1, Ordering::SeqCst) >= max {
+                active.fetch_sub(1, Ordering::SeqCst);
+                let _ = stream.shutdown(Shutdown::Both);
+                continue;
+            }
+            let active = active.clone();
+            scope.spawn(move || {
+                let _ = relay(stream, make());
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+}
+
+/// 一個連線：socket → 子程序 stdin、子程序 stdout → socket；任一端結束就關閉另一端。
+fn relay(stream: TcpStream, mut cmd: Command) -> std::io::Result<()> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(());
+    };
+    let mut from = stream.try_clone()?;
+    let mut to = stream;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let _ = copy(&mut from, &mut stdin);
+            // 關閉子程序的 stdin：容器內的連線收到 EOF
+        });
+        let _ = copy(&mut stdout, &mut to);
+        let _ = to.shutdown(Shutdown::Both);
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(())
+}
+
+fn copy(r: &mut dyn Read, w: &mut dyn Write) -> std::io::Result<()> {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return w.flush();
+        }
+        w.write_all(&buf[..n])?;
+        w.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// 容器名稱之後是固定的程式 (絕對路徑) 與數字，不經 shell、不帶 -t
+    #[test]
+    fn exec_runs_a_fixed_program() {
+        let a = exec_args(3000);
+        assert_eq!(&a[..4], ["exec", "-i", "uran-agent", "/usr/local/bin/node"]);
+        assert_eq!(a[4], "-e");
+        assert_eq!(a.last().unwrap(), "3000");
+        assert_eq!(a.len(), 7);
+        assert!(
+            !a.iter()
+                .any(|x| x == "-t" || x == "-it" || x == "--privileged" || x == "--user")
+        );
+        assert!(
+            PIPE.contains("'127.0.0.1'"),
+            "connects only to the container's loopback"
+        );
+    }
+
+    fn start(max: usize, make: fn() -> Command) -> u16 {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || serve(l, max, &make));
+        port
+    }
+
+    fn roundtrip(port: u16, data: &[u8]) -> Vec<u8> {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // 被拒絕的連線可能已被關閉：寫入或關閉失敗時讀到的就是空的
+        let _ = c.write_all(data);
+        let _ = c.shutdown(Shutdown::Write);
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        out
+    }
+
+    /// db 的管道：compose exec 不配置 tty、服務名稱之後是固定的 bash 指令，只連容器內的 127.0.0.1:5432
+    #[test]
+    fn db_exec_runs_a_fixed_program() {
+        let a = db_exec_args();
+        assert_eq!(&a[..5], ["exec", "-T", "db", "/bin/bash", "-c"]);
+        assert!(a[5].starts_with("exec 3<>/dev/tcp/127.0.0.1/5432 "));
+        assert!(
+            !a.iter()
+                .any(|x| *x == "-t" || *x == "--privileged" || *x == "-u" || *x == "--user")
+        );
+    }
+
+    /// bash 的管道實際可用：連到本機的服務、資料往返，連不上時結束
+    #[test]
+    fn db_pipe_relays_with_bash() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 5];
+                if s.read_exact(&mut buf).is_ok() {
+                    let _ = s.write_all(b"pong:");
+                    let _ = s.write_all(&buf);
+                }
+            }
+        });
+        let script = DB_PIPE.replace("5432", &port.to_string());
+        let mut child = Command::new("/bin/bash")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"hello").unwrap();
+        let mut out = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        assert_eq!(out, "pong:hello");
+        let _ = child.wait();
+        // 連不上：非 0 結束、沒有輸出
+        let closed = DB_PIPE.replace("5432", "1");
+        let out = Command::new("/bin/bash")
+            .args(["-c", &closed])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+
+    /// 以 `cat` 代替容器內的 node：資料原樣往返 (含二進位與大於緩衝區的資料)，多個連線各自獨立
+    #[test]
+    fn data_is_relayed_both_ways() {
+        let port = start(MAX_CONNECTIONS, || Command::new("cat"));
+        assert_eq!(roundtrip(port, b"GET / HTTP/1.1\r\n\r\n"), b"GET / HTTP/1.1\r\n\r\n");
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(roundtrip(port, &big), big);
+        let threads: Vec<_> = (0..8)
+            .map(|i| std::thread::spawn(move || roundtrip(port, format!("c{i}").as_bytes())))
+            .collect();
+        for (i, t) in threads.into_iter().enumerate() {
+            assert_eq!(t.join().unwrap(), format!("c{i}").as_bytes());
+        }
+    }
+
+    /// 容器內連不上 (子程序立即結束)：連線關閉，不卡住
+    #[test]
+    fn failed_backend_closes_the_connection() {
+        let port = start(MAX_CONNECTIONS, || Command::new("false"));
+        assert!(roundtrip(port, b"x").is_empty());
+        let port = start(MAX_CONNECTIONS, || Command::new("/nonexistent-uran-test"));
+        assert!(roundtrip(port, b"x").is_empty());
+    }
+
+    /// 超過連線上限時新的連線直接關閉；舊的結束後又能接受
+    #[test]
+    fn connections_are_bounded() {
+        let port = start(1, || Command::new("cat"));
+        let mut first = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        first.write_all(b"a").unwrap();
+        let mut buf = [0u8; 1];
+        first.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        first.read_exact(&mut buf).unwrap();
+        assert!(roundtrip(port, b"second").is_empty(), "over the limit");
+        drop(first);
+        // 舊的連線結束 (子程序收到 EOF 後退出) 需要一點時間：最多等 5 秒
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if roundtrip(port, b"third") == b"third" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the slot was never released");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
