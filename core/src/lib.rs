@@ -17,6 +17,7 @@ pub mod migrations;
 pub mod notices;
 pub mod process;
 pub mod proposals;
+pub mod registry;
 pub mod sanitize;
 pub mod secrets;
 pub mod tasks;

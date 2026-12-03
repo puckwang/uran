@@ -23,14 +23,15 @@ export interface ApiOptions {
   keepKey?: string;
 }
 
-export function useApi<T>(path: string, opts: ApiOptions | number = {}): ApiState<T> {
+/** path 為 null 時不讀取 (data 維持 null) */
+export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): ApiState<T> {
   const { intervalMs, keep = false, keepKey = "" } = typeof opts === "number" ? { intervalMs: opts } : opts;
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  const pathRef = useRef(path);
+  const pathRef = useRef<string | null>(path);
   const keyRef = useRef(keepKey);
   /** 目前顯示的資料是哪個路徑的 */
   const shownRef = useRef<string | null>(null);
@@ -48,6 +49,10 @@ export function useApi<T>(path: string, opts: ApiOptions | number = {}): ApiStat
     }
     const poll = pollRef.current;
     pollRef.current = false;
+    if (path === null) {
+      setLoading(false);
+      return;
+    }
     const ctl = new AbortController();
     setLoading(true);
     api<T>(path, { signal: ctl.signal, poll })

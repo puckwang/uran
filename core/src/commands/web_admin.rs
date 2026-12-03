@@ -1,0 +1,672 @@
+//! WebUI 的稽核頁 (主機稽核篩選、Prospero 逐筆與摘要)、總覽的待處理、任務詳情、auto、套件學習模式、
+//! WebUI 自身的稽核事件 (docs/web.md)。op 已由 `uran-web-proto` 驗證過型別；這裡再套用 core 的規則，
+//! 寫入類一律先寫主機稽核 (寫不進去就拒絕)；回給 titania 的文字一律經 [`Masker`]。
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use uran_web_proto::Username;
+use uran_web_proto::admin::{
+    AuditSummary, AutoRun, AutoView, Category, HostQuery, LearnApply, LearnView, LogoutReason, Origin, PendingItem,
+    Record, RecordPage, RecordQuery, SessionLogout, TaskDetail, TaskEvent, WebSuppressed, WebView,
+};
+use uran_web_proto::wire::{self, PackageEntry};
+
+use super::web::{
+    Masker, OpResult, apply_settings, audit_first, fresh, host_entry, host_lines, id_i64, internal, load_cfg, paginate,
+    to_value, write_lock,
+};
+use super::{Context, auto, learn, policy, services};
+use crate::cli::Service;
+use crate::error::Error;
+use crate::tasks::Store;
+use crate::{process, proposals, secrets, time};
+
+/// Prospero 報表容器的時間上限 (titania 等待寫入類與報表 90 秒)
+const REPORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// 任務詳情的事件上限
+const MAX_TASK_EVENTS: usize = 500;
+
+fn safe(e: Error) -> String {
+    crate::sanitize::terminal_safe(&e.0)
+}
+
+// ---------------------------------------------------------------- 主機稽核
+
+/// 事件的類別：登入 (`web_login*`、`web_logout`、登入登出的「已抑制」)、查看 (`web_view*`)、其他都是變更
+pub fn category_of(event: &str) -> Category {
+    match event {
+        "web_login"
+        | "web_logout"
+        | "web_login_failed"
+        | "web_login_failed_suppressed"
+        | "web_session_suppressed"
+        | "web_events_suppressed" => Category::Logins,
+        "web_view" | "web_view_suppressed" => Category::Views,
+        _ => Category::Changes,
+    }
+}
+
+/// 來源：`via=web` 或 `web_*` 事件為 WebUI；actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
+pub fn origin_of(obj: &serde_json::Map<String, Value>) -> Origin {
+    let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
+    if s("via") == "web" || s("event").starts_with("web_") {
+        Origin::Web
+    } else if s("event") == "task" && s("actor") != "user" {
+        Origin::Daemon
+    } else {
+        Origin::Cli
+    }
+}
+
+pub fn host_matches(obj: &serde_json::Map<String, Value>, q: &HostQuery) -> bool {
+    let event = obj.get("event").and_then(Value::as_str).unwrap_or_default();
+    let cat = category_of(event);
+    let cat_ok = match q.category {
+        Category::All => true,
+        Category::Main => matches!(cat, Category::Changes | Category::Logins),
+        c => c == cat,
+    };
+    let origin_ok = q.origin == Origin::All || origin_of(obj) == q.origin;
+    let event_ok = q.event.as_str().is_empty() || event == q.event.as_str();
+    cat_ok && origin_ok && event_ok
+}
+
+pub(super) fn audit_host(ctx: &Context, mask: &Masker, q: &HostQuery) -> OpResult {
+    let since = time::now_ms() - i64::from(q.days) * time::DAY_MS;
+    let lines = host_lines(ctx, q.days)?;
+    let entries = lines
+        .iter()
+        .filter(|l| match serde_json::from_str::<Value>(l) {
+            Ok(Value::Object(m)) => host_matches(&m, q),
+            _ => false,
+        })
+        .filter_map(|l| host_entry(l, mask))
+        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since));
+    to_value(paginate(entries, q.q.as_str(), q.page, q.size))
+}
+
+// ---------------------------------------------------------------- Prospero
+
+/// `audit-report` 容器執行 `prospero records` (唯讀、無網路)。參數全部來自已驗證的型別。
+/// Masker 的秘密經 stdin 交給 prospero：關鍵字、agent 的比對與 `total` 都在遮蔽後的資料上計算
+/// (不能以關鍵字逐字探測秘密)；回來的欄位這裡再遮蔽一次。
+fn prospero(ctx: &Context, mask: &Masker, args: &[String]) -> std::result::Result<Value, String> {
+    if ctx.engine.get().is_none() {
+        return Err("the container engine is not available yet".into());
+    }
+    let mut all = vec!["records".to_string()];
+    all.extend_from_slice(args);
+    all.push("--secrets-stdin".into());
+    let out = super::audit::capture_report(
+        ctx,
+        Some("/prospero"),
+        &all,
+        Some(mask.secrets_line().as_bytes()),
+        REPORT_TIMEOUT,
+        process::MAX_OUTPUT,
+    )
+    .ok_or("the audit report failed")?;
+    serde_json::from_slice(&out).map_err(|_| "the audit report returned an unexpected result".to_string())
+}
+
+/// `prospero records` 的參數 (固定的旗標 + 已驗證的值)
+pub fn record_args(q: &RecordQuery) -> std::result::Result<Vec<String>, String> {
+    if !q.agent.as_str().is_empty() && !q.kind.has_agent() {
+        return Err("hosts and packages cannot be filtered by agent".into());
+    }
+    let mut a: Vec<String> = [
+        "--kind",
+        q.kind.name(),
+        "--days",
+        &q.days.to_string(),
+        "--page",
+        &q.page.to_string(),
+        "--size",
+        &q.size.to_string(),
+        "--q",
+        q.q.as_str(),
+    ]
+    .map(String::from)
+    .to_vec();
+    if !q.agent.as_str().is_empty() {
+        a.extend(["--agent".to_string(), q.agent.as_str().to_string()]);
+    }
+    Ok(a)
+}
+
+/// Prospero 的一頁 → 固定結構 (遮蔽、清除控制字元、截斷)；格式不符的項目略過
+pub fn record_page(v: &Value, mask: &Masker) -> RecordPage {
+    let s = |e: &Value, k: &str, max: usize| mask.text(e.get(k).and_then(Value::as_str).unwrap_or_default(), max);
+    let entries = v
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .take(100)
+        .filter_map(|e| {
+            Some(Record {
+                ts: time::rfc3339(e.get("ms")?.as_i64()?),
+                agent: s(e, "agent", 64),
+                name: s(e, "name", 300),
+                group: s(e, "group", 32),
+                detail: s(e, "detail", 1000),
+                outcome: s(e, "outcome", 120),
+            })
+        })
+        .collect();
+    RecordPage {
+        entries,
+        total: v.get("total").and_then(Value::as_u64).unwrap_or(0),
+    }
+}
+
+pub(super) fn audit_records(ctx: &Context, mask: &Masker, q: &RecordQuery) -> OpResult {
+    let v = prospero(ctx, mask, &record_args(q)?)?;
+    to_value(record_page(&v, mask))
+}
+
+pub fn summary_of(v: &Value, mask: &Masker) -> AuditSummary {
+    let s = v.get("summary").cloned().unwrap_or(Value::Null);
+    let n = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
+    AuditSummary {
+        tool_calls: n("tool_calls"),
+        tool_failures: n("tool_failures"),
+        rejected_tools: n("rejected_tools"),
+        egress: n("egress"),
+        egress_blocked: n("egress_blocked"),
+        package_requests: n("package_requests"),
+        package_denied: n("package_denied"),
+        unparsed: n("unparsed"),
+        missing: s
+            .get("missing_sources")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .take(10)
+            .filter_map(|m| Some(mask.text(m.as_str()?, 100)))
+            .collect(),
+    }
+}
+
+pub(super) fn audit_summary(ctx: &Context, mask: &Masker, days: u16) -> OpResult {
+    let args = ["--kind", "summary", "--days", &days.to_string()].map(String::from);
+    to_value(summary_of(&prospero(ctx, mask, &args)?, mask))
+}
+
+// ---------------------------------------------------------------- 待處理
+
+/// agent image 的建置時間 (image inspect；結果沿用 1 分鐘)
+static IMAGE: Mutex<Option<(Instant, Option<i64>)>> = Mutex::new(None);
+
+fn image_created(ctx: &Context) -> Option<i64> {
+    ctx.engine.get()?;
+    let mut g = IMAGE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return v;
+    }
+    let v = services::agent_image_created_within(ctx, Duration::from_secs(6));
+    *g = Some((Instant::now(), v));
+    v
+}
+
+pub(super) fn pending(ctx: &Context) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let now = time::now_ms();
+    let mut out = Vec::new();
+    let mut push = |kind: &str, count: u64| {
+        if count > 0 {
+            out.push(PendingItem {
+                kind: kind.into(),
+                count,
+            });
+        }
+    };
+    let stale = image_created(ctx)
+        .and_then(|c| services::stale_days(c, now, cfg.agent.image_max_age_days))
+        .unwrap_or(0);
+    push("image_stale", stale.max(0) as u64);
+    push("network_disallowed", policy::disallowed_entries(&cfg).len() as u64);
+    push("migration", u64::from(cfg.pending_migration.is_some()));
+    let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
+    push("secret_missing", u64::from(cfg.gitlab.enabled && !token));
+    push(
+        "proposals",
+        proposals::valid(&ctx.home, now).map_err(internal)?.len() as u64,
+    );
+    push("learn_review", u64::from(learn::web_state(&ctx.home).0 == "review"));
+    to_value(out)
+}
+
+// ---------------------------------------------------------------- 任務詳情
+
+/// GitLab 的網址：只在 `gitlab.url` 之下、https、沒有空白與控制字元時提供
+pub fn gitlab_link(web_url: &str, gitlab_url: &str) -> Option<String> {
+    let base = gitlab_url.trim_end_matches('/');
+    let ok = base.starts_with("https://")
+        && web_url.len() <= 2000
+        && web_url.starts_with(&format!("{base}/"))
+        && web_url.bytes().all(|b| b.is_ascii_graphic())
+        && !web_url.contains("..");
+    ok.then(|| web_url.to_string())
+}
+
+pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire::Id) -> OpResult {
+    let Some(t) = store.get(id_i64(id)).map_err(internal)? else {
+        return Err(format!("task {} does not exist", id.get()));
+    };
+    let cfg = load_cfg(ctx)?;
+    let events = store
+        .task_events(t.id, MAX_TASK_EVENTS)
+        .map_err(internal)?
+        .into_iter()
+        .map(|(ts, actor, event)| TaskEvent {
+            ts: time::rfc3339(ts),
+            actor: mask.text(&actor, 100),
+            event: mask.text(&event, 300),
+        })
+        .collect();
+    let url = t
+        .ext
+        .as_ref()
+        .and_then(|e| gitlab_link(&e.web_url, &cfg.gitlab.url))
+        .filter(|u| mask.text(u, 2000) == *u);
+    to_value(TaskDetail { events, url })
+}
+
+// ---------------------------------------------------------------- auto
+
+pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let a = &cfg.auto;
+    let (runs, started) = auto::running(store).map_err(safe)?;
+    let now = time::now_ms();
+    let runs = runs
+        .into_iter()
+        .map(|(agent, task)| {
+            let remaining_s = store
+                .auto_started_at(task, &agent)
+                .ok()
+                .flatten()
+                .map(|t| (a.task_minutes as i64 * 60 - (now - t).max(0) / 1000).max(0) as u64);
+            AutoRun {
+                agent: mask.text(&agent, 40),
+                task_id: task.max(0) as u64,
+                remaining_s,
+            }
+        })
+        .collect();
+    let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
+    let until = auto::active_until(&ctx.home);
+    to_value(AutoView {
+        active: until.is_some(),
+        until_ms: until.map(|u| u as i64 * 1000),
+        started_24h: started,
+        daily_limit: a.daily_limit,
+        max_agents: a.max_agents,
+        task_minutes: a.task_minutes,
+        duration_minutes: a.duration_minutes,
+        ready: cfg.gitlab.enabled && token,
+        runs,
+    })
+}
+
+pub(super) fn auto_start(ctx: &Context, actor: &Username, minutes: u16) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let m = u64::from(minutes);
+    auto::check_start(&cfg, &ctx.home, m).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "auto", "op": "start", "minutes": m, "loosening": true}),
+    )?;
+    auto::save_window(&ctx.home, m).map_err(internal)?;
+    Ok(json!({}))
+}
+
+pub(super) fn auto_stop(ctx: &Context, actor: &Username) -> OpResult {
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    if auto::load(&ctx.home).is_none() {
+        return Err("auto mode is off".into());
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "auto", "op": "stop"}),
+    )?;
+    auto::clear(&ctx.home).map_err(internal)?;
+    Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- 套件學習模式
+
+pub(super) fn learn_status(ctx: &Context) -> OpResult {
+    let (state, s) = learn::web_state(&ctx.home);
+    to_value(LearnView {
+        state: state.into(),
+        started_ms: s.map(|s| s.started_unix as i64 * 1000),
+        until_ms: s.map(|s| s.until_unix as i64 * 1000),
+    })
+}
+
+pub(super) fn learn_start(ctx: &Context, actor: &Username, minutes: u16) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let m = u64::from(minutes);
+    learn::web_check_start(&ctx.home, m).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "package.learn", "op": "start", "minutes": m, "loosening": true}),
+    )?;
+    learn::web_begin(&fresh(ctx, cfg), m).map_err(|e| {
+        dlog!("learn start: {}", safe(e));
+        "learn mode is on, but restarting portia failed; see the daemon log".to_string()
+    })?;
+    Ok(json!({}))
+}
+
+pub(super) fn learn_stop(ctx: &Context, actor: &Username) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    if learn::web_state(&ctx.home).0 != "active" {
+        return Err("package learn mode is not active".into());
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "package.learn", "op": "stop"}),
+    )?;
+    learn::web_stop(&fresh(ctx, cfg)).map_err(|e| {
+        dlog!("learn stop: {}", safe(e));
+        "restarting portia failed; unlisted packages may still be allowed until the window ends".to_string()
+    })?;
+    Ok(json!({}))
+}
+
+/// 學到的套件 (呼叫端持有 [`write_lock`])。學習期到期、Portia 還沒恢復阻擋時，這裡會結束學習模式：先寫稽核
+fn candidates(
+    ctx: &Context,
+    cfg: &crate::config::Config,
+    actor: &Username,
+) -> std::result::Result<Vec<PackageEntry>, String> {
+    if learn::web_needs_end(&ctx.home) {
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "package.learn", "op": "end", "reason": "expired"}),
+        )?;
+    }
+    let found = learn::web_candidates(&fresh(ctx, cfg.clone())).map_err(safe)?;
+    Ok(found
+        .into_iter()
+        .map(|(e, name)| PackageEntry {
+            ecosystem: policy::proto_ecosystem(e),
+            name,
+        })
+        .collect())
+}
+
+pub(super) fn learn_review(ctx: &Context, actor: &Username) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    to_value(candidates(ctx, &cfg, actor)?)
+}
+
+/// 勾選的套件必須都在這次學習到的清單中 (不能藉此加入其他套件)；全部加入後結束審查。
+/// 狀態檢查、學到的清單、寫入設定與結束審查都在同一把 [`write_lock`] 內 (中間不會插入其他 apply 或 stop)
+pub(super) fn learn_apply(ctx: &Context, actor: &Username, a: &LearnApply) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    if learn::web_state(&ctx.home).0 != "review" {
+        return Err("nothing to review".into());
+    }
+    let found = candidates(ctx, &cfg, actor)?;
+    for p in &a.packages {
+        if !found.iter().any(|f| f.ecosystem == p.ecosystem && f.name == p.name) {
+            return Err(format!(
+                "{} {} was not learned in this window",
+                p.ecosystem.name(),
+                p.name
+            ));
+        }
+    }
+    if a.packages.is_empty() {
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "package.learn", "op": "discard"}),
+        )?;
+    } else {
+        let added: Vec<String> = a
+            .packages
+            .iter()
+            .map(|p| format!("{} {}", p.ecosystem.name(), p.name))
+            .collect();
+        let picked: Vec<_> = a
+            .packages
+            .iter()
+            .map(|p| (super::web::eco(p.ecosystem), p.name.clone()))
+            .collect();
+        apply_settings(
+            ctx,
+            cfg,
+            actor,
+            Service::Portia,
+            json!({"key": "package.learn", "op": "review", "added": added}),
+            |cfg| {
+                for (e, n) in &picked {
+                    let list = policy::allowlist_mut(cfg, *e);
+                    if !list.contains(n) {
+                        list.push(n.clone());
+                    }
+                }
+                Ok(())
+            },
+        )?;
+    }
+    learn::web_finish(&ctx.home).map_err(internal)?;
+    Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- WebUI 自身的事件
+
+pub(super) fn session_login(ctx: &Context, actor: &Username) -> OpResult {
+    audit_first(ctx, "web_login", Some(actor), json!({}))?;
+    Ok(json!({}))
+}
+
+pub(super) fn session_logout(ctx: &Context, actor: &Username, s: &SessionLogout) -> OpResult {
+    let reason = match s.reason {
+        LogoutReason::User => "user",
+        LogoutReason::Idle => "idle",
+        LogoutReason::Expired => "expired",
+        LogoutReason::Others => "others",
+        LogoutReason::Evicted => "evicted",
+        LogoutReason::Replaced => "replaced",
+    };
+    audit_first(
+        ctx,
+        "web_logout",
+        Some(actor),
+        json!({"reason": reason, "count": s.count}),
+    )?;
+    Ok(json!({}))
+}
+
+/// 查詢字串可能含使用者搜尋時輸入的秘密片段：先遮蔽再寫入主機稽核
+pub(super) fn web_view(ctx: &Context, mask: &Masker, actor: &Username, v: &WebView) -> OpResult {
+    audit_first(
+        ctx,
+        "web_view",
+        Some(actor),
+        json!({"path": v.path, "query": mask.text(&percent_decode(&v.query), 512)}),
+    )?;
+    Ok(json!({}))
+}
+
+/// titania 送來的查詢字串是百分比編碼的正規形式：先解碼再遮蔽，
+/// 否則含 `+`、`/`、`=` 等字元的秘密 (例如 `%2B`) 比對不到而以編碼形式寫進稽核。
+/// 不合法的 `%` 序列原樣保留；解碼後不是 UTF-8 的位元組以 U+FFFD 取代。
+fn percent_decode(q: &str) -> String {
+    let b = q.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// titania 沒有送到 core 的登入、登出、查看的數量 (之後補的一筆)
+pub(super) fn web_suppressed(ctx: &Context, actor: &Username, s: &WebSuppressed) -> OpResult {
+    audit_first(
+        ctx,
+        "web_events_suppressed",
+        Some(actor),
+        json!({"logins": s.logins, "logouts": s.logouts, "views": s.views}),
+    )?;
+    Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uran_web_proto::admin::RecordKind;
+
+    #[test]
+    fn view_queries_are_decoded_before_masking() {
+        assert_eq!(percent_decode("q=a%2Bb%2Fc%3D&days=1"), "q=a+b/c=&days=1");
+        // 不合法或截斷的序列原樣保留 (不會吃掉後面的字元)
+        assert_eq!(percent_decode("q=%zz%4"), "q=%zz%4");
+        assert_eq!(percent_decode("q=%"), "q=%");
+        assert_eq!(percent_decode("q=%E4%B8%AD"), "q=中");
+        assert_eq!(percent_decode("q=%FF"), "q=\u{fffd}");
+    }
+
+    fn obj(v: Value) -> serde_json::Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn categories_and_origins() {
+        assert_eq!(category_of("web_login"), Category::Logins);
+        assert_eq!(category_of("web_logout"), Category::Logins);
+        assert_eq!(category_of("web_view"), Category::Views);
+        assert_eq!(category_of("settings_changed"), Category::Changes);
+        // 大小寫與前後空白不等於登入事件
+        assert_eq!(category_of("WEB_LOGIN"), Category::Changes);
+        assert_eq!(category_of("web_login "), Category::Changes);
+        assert_eq!(
+            origin_of(&obj(json!({"event":"settings_changed","via":"web"}))),
+            Origin::Web
+        );
+        assert_eq!(origin_of(&obj(json!({"event":"web_csp_violation"}))), Origin::Web);
+        assert_eq!(
+            origin_of(&obj(json!({"event":"task","actor":"auto-1"}))),
+            Origin::Daemon
+        );
+        assert_eq!(origin_of(&obj(json!({"event":"task","actor":"user"}))), Origin::Cli);
+        assert_eq!(
+            origin_of(&obj(json!({"event":"settings_changed","via":"WEB"}))),
+            Origin::Cli
+        );
+        assert_eq!(
+            origin_of(&obj(json!({"event":"settings_changed","via":1}))),
+            Origin::Cli
+        );
+    }
+
+    #[test]
+    fn record_arguments_are_fixed_flags_with_validated_values() {
+        let q: RecordQuery = serde_json::from_str(
+            r#"{"kind":"tools","days":7,"q":"--json --section prompts","agent":"main","page":2,"size":20}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            record_args(&q).unwrap(),
+            [
+                "--kind",
+                "tools",
+                "--days",
+                "7",
+                "--page",
+                "2",
+                "--size",
+                "20",
+                "--q",
+                "--json --section prompts",
+                "--agent",
+                "main"
+            ]
+        );
+        let q: RecordQuery =
+            serde_json::from_str(r#"{"kind":"hosts","days":7,"q":"","agent":"main","page":1,"size":20}"#).unwrap();
+        assert!(record_args(&q).is_err(), "hosts have only source IPs");
+        assert_eq!(RecordKind::ALL.len(), 4);
+    }
+
+    #[test]
+    fn prospero_pages_are_masked_and_fixed() {
+        let m = Masker::new(&["topsecretvalue".into()]);
+        let v = json!({"total": 3, "entries": [
+            {"ms": 1_793_671_200_000_i64, "agent": "main", "name": "Bash", "group": "", "detail": "curl -H topsecretvalue \u{1b}[2J", "outcome": "ok", "extra": 1},
+            {"ms": "bad", "agent": "x"},
+        ]});
+        let p = record_page(&v, &m);
+        assert_eq!(p.total, 3);
+        assert_eq!(p.entries.len(), 1);
+        assert_eq!(p.entries[0].ts, "2026-11-03T02:00:00.000Z");
+        assert_eq!(p.entries[0].detail, "curl -H [secret] \u{FFFD}[2J");
+        let s = summary_of(
+            &json!({"summary": {"tool_calls": 4, "missing_sources": ["claude", 5]}}),
+            &m,
+        );
+        assert_eq!(
+            (s.tool_calls, s.egress, s.missing.clone()),
+            (4, 0, vec!["claude".to_string()])
+        );
+    }
+
+    #[test]
+    fn gitlab_links_stay_under_the_configured_url() {
+        let base = "https://gitlab.example.com";
+        let ok = "https://gitlab.example.com/g/p/-/merge_requests/3";
+        assert_eq!(gitlab_link(ok, base).as_deref(), Some(ok));
+        assert_eq!(gitlab_link(ok, "https://gitlab.example.com/").as_deref(), Some(ok));
+        for bad in [
+            "https://gitlab.example.com.evil.test/g/p",
+            "https://gitlab.example.com@evil.test/x",
+            "http://gitlab.example.com/g/p",
+            "javascript:alert(1)//https://gitlab.example.com/",
+            "https://gitlab.example.com/g/../../x",
+            "https://gitlab.example.com/g p",
+            "https://GITLAB.example.com/g/p",
+            "https://gitlab.example.com",
+        ] {
+            assert_eq!(gitlab_link(bad, base), None, "{bad}");
+        }
+        assert_eq!(gitlab_link(ok, ""), None);
+        assert_eq!(gitlab_link(ok, "http://gitlab.example.com"), None);
+    }
+}

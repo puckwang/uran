@@ -20,6 +20,14 @@ mod m2026120103;
 mod m2026120201;
 #[path = "2026120202_linked_slots.rs"]
 mod m2026120202;
+#[path = "2026120301_repos.rs"]
+mod m2026120301;
+#[path = "2026120302_todos.rs"]
+mod m2026120302;
+#[path = "2026120303_handovers.rs"]
+mod m2026120303;
+#[path = "2026120304_approval_items.rs"]
+mod m2026120304;
 
 pub struct Migration {
     pub id: i64,
@@ -36,6 +44,10 @@ pub const ALL: &[Migration] = &[
     m2026120103::MIGRATION,
     m2026120201::MIGRATION,
     m2026120202::MIGRATION,
+    m2026120301::MIGRATION,
+    m2026120302::MIGRATION,
+    m2026120303::MIGRATION,
+    m2026120304::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -145,6 +157,45 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(rows, [(1, 6, "notified cancelled".to_string())]);
+    }
+
+    /// slot → repos：clone 的 slot 的 repo 與 link 的資料夾登記進來 (大小寫不同的同一路徑只留先建立的)，slots 刪除
+    #[test]
+    fn slots_become_registered_repos() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "repos").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch(
+            "INSERT INTO slots (agent, project_id, path, n, task_id, lease, leased_ms, head, repo) VALUES
+             ('main', 7, 'g/p', 1, NULL, NULL, NULL, NULL, NULL),
+             ('main', 7, 'g/p', 2, 5, 'aa', 1000, NULL, NULL),
+             ('main', 8, 'g/q', -1, 6, 'bb', 2000, NULL, 'work/app'),
+             ('main', 9, 'g/r', -1, 7, 'cc', 3000, NULL, 'WORK/APP'),
+             ('other', 7, 'g/p', 1, NULL, NULL, NULL, NULL, NULL);",
+        )
+        .unwrap();
+        run(&c).unwrap();
+        let rows: Vec<(String, String, i64, String, i64)> = c
+            .prepare("SELECT agent, path, project_id, project_path, created_ms FROM repos ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let row = |a: &str, p: &str, id: i64, pp: &str, ms: i64| (a.to_string(), p.to_string(), id, pp.to_string(), ms);
+        assert_eq!(
+            rows,
+            [
+                row("main", "gitlab/g/p/1/repo", 7, "g/p", 0),
+                row("main", "gitlab/g/p/2/repo", 7, "g/p", 1000),
+                row("main", "work/app", 8, "g/q", 2000),
+                row("other", "gitlab/g/p/1/repo", 7, "g/p", 0),
+            ]
+        );
+        assert!(c.execute_batch("SELECT 1 FROM slots;").is_err(), "slots dropped");
+        // 之後的表也建立了
+        c.execute_batch("SELECT id FROM todos; SELECT id FROM handovers;")
+            .unwrap();
     }
 
     #[test]

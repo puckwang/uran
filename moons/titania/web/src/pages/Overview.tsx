@@ -1,17 +1,30 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { TaskCounts } from "../api/types";
+import type { SystemView, TaskCounts, PendingItem, UsageView } from "../api/types";
+import { BarCell, UsagePie } from "../components/Charts";
 import { Icon, type IconName } from "../components/Icon";
-import { useOverview } from "../components/OverviewContext";
-import { Dot, MessageBar, Txt } from "../components/ui";
+import { OVERVIEW_INTERVAL_MS, useOverview } from "../components/OverviewContext";
+import { Dot, MessageBar, Txt, type Tone } from "../components/ui";
 import { formatClock, formatHm } from "../lib/format";
-import { agentLabel, serviceLabel } from "../lib/labels";
+import { agentLabel } from "../lib/labels";
+import { clean } from "../lib/text";
+import { agentMemLimit, cpuShare, formatBytes, formatCpu, percentOf, worstTone } from "../lib/usage";
+import { useApi } from "../lib/useApi";
 
-function Widget({ icon, title, wide, aside, children }: { icon: IconName; title: string; wide?: boolean; aside?: ReactNode; children: ReactNode }) {
+/** widget：標題可點，跳到對應的頁面 */
+function Widget({ icon, title, to, span = 1, aside, className, children }: { icon: IconName; title: string; to?: string; span?: 1 | 2 | 4; aside?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <section className={wide ? "w w2" : "w"} aria-label={title}>
+    <section className={[span === 4 ? "w w4" : span === 2 ? "w w2" : "w", className ?? ""].filter(Boolean).join(" ")} aria-label={title}>
       <div className="wh">
         <Icon name={icon} />
-        <h2>{title}</h2>
+        <h2>
+          {to ? (
+            <a className="ov-title" href={to}>
+              {title}
+            </a>
+          ) : (
+            title
+          )}
+        </h2>
         <span className="sp" />
         {aside}
       </div>
@@ -29,24 +42,18 @@ function OverviewSkeleton() {
   return (
     <div className="wg" aria-busy="true">
       <span className="sr-only">載入中</span>
-      {[false, false, true, true, true].map((wide, i) => (
-        <section key={i} className={wide ? "w w2 w-skel" : "w w-skel"} aria-hidden="true">
+      {[2, 2, 2, 2, 4].map((span, i) => (
+        <section key={i} className={span === 4 ? "w w4 w-skel" : "w w2 w-skel"} aria-hidden="true">
           <div className="wh">
             <span className="skel skel-title" />
           </div>
-          {i < 3 && <span className="skel skel-big" />}
-          {lines(i < 3 ? 2 : 4)}
+          {i < 2 && <span className="skel skel-big" />}
+          {lines(3)}
         </section>
       ))}
     </div>
   );
 }
-
-const More = ({ to }: { to: string }) => (
-  <a className="more" href={to}>
-    全部
-  </a>
-);
 
 const TASK_PARTS: { key: keyof TaskCounts; label: string; cls: string }[] = [
   { key: "queued", label: "佇列中", cls: "c-off" },
@@ -73,16 +80,105 @@ export function TaskBar({ counts }: { counts: TaskCounts }) {
   );
 }
 
-export function Overview() {
-  const { data, error, reload } = useOverview();
+/** 待處理項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
+export function pendingText(t: PendingItem): { text: string; to: string } {
+  switch (t.kind) {
+    case "image_stale":
+      return { text: `Agent image 已建置 ${t.count} 天`, to: "#/settings/version" };
+    case "network_disallowed":
+      return { text: `網路白名單有 ${t.count} 個現在不允許的網域`, to: "#/settings/network" };
+    case "migration":
+      return { text: "設定遷移待確認", to: "#/settings/general" };
+    case "secret_missing":
+      return { text: "GitLab bot token 未設定", to: "#/settings/secrets" };
+    case "proposals":
+      return { text: `${t.count} 個設定變更待確認`, to: "#/settings/general" };
+    case "learn_review":
+      return { text: "套件學習已結束，待勾選加入", to: "#/settings/packages" };
+    default:
+      return { text: clean(t.kind), to: "#/" };
+  }
+}
+
+/**
+ * 系統 widget 右上角的狀態：已停止的服務 (未建立的不算) 優先，其次為所有用量 (圓餅與每個容器的 CPU、RAM) 中最嚴重的色調。
+ */
+export function systemHealth(down: number, percents: readonly (number | null)[]): { tone: Tone; text: string } {
+  if (down > 0) return { tone: "bad", text: `${down} 個服務停止` };
+  const t = worstTone(percents);
+  return t === "bad" ? { tone: "bad", text: "用量過高" } : t === "warn" ? { tone: "warn", text: "用量偏高" } : { tone: "ok", text: "正常" };
+}
+
+/** 用量表的欄頭 (CPU、RAM) */
+function UsageHead() {
+  return (
+    <thead>
+      <tr>
+        <th className="ov-col-name">
+          <span className="sr-only">名稱</span>
+        </th>
+        <th>CPU</th>
+        <th>RAM</th>
+      </tr>
+    </thead>
+  );
+}
+
+function SystemWidget({ sys }: { sys: SystemView | null }) {
+  const { data } = useOverview();
   const services = data?.status.services ?? [];
   // missing (未建立，例如選用的 db) 不算異常
   const down = services.filter((s) => s.state === "stopped").length;
+  const rows = sys?.containers.filter((c) => c.state === "running") ?? [];
+  const cpu = sys ? cpuShare(rows.reduce((s, c) => s + (c.cpu_x10 ?? 0), 0), sys.cpus) : null;
+  const ram = sys ? percentOf(rows.reduce((s, c) => s + (c.mem_used ?? 0), 0), sys.mem_total) : null;
+  const swap = sys ? percentOf(sys.swap_used, sys.swap_total) : null;
+  const health = systemHealth(down, [cpu, ram, swap, ...rows.flatMap((c) => [cpuShare(c.cpu_x10, sys?.cpus), percentOf(c.mem_used, c.mem_limit)])]);
+  return (
+    <Widget icon="server" title="系統" to="#/system" span={2} aside={services.length > 0 && <Dot tone={health.tone}>{health.text}</Dot>}>
+      <div className="ov-pies">
+        <UsagePie percent={cpu} title="CPU" sub={sys?.cpus ? `${sys.cpus} 核` : undefined} />
+        <UsagePie percent={ram} title="RAM" sub={sys?.mem_total ? formatBytes(sys.mem_total) : undefined} />
+        <UsagePie percent={swap} title="Swap" sub={sys?.swap_total ? formatBytes(sys.swap_total) : undefined} />
+      </div>
+      <table className="mini ov-usage">
+        <UsageHead />
+        <tbody>
+          {rows.map((c) => (
+            <tr key={c.name}>
+              <td className="ov-col-name">{c.name}</td>
+              <td>
+                <BarCell percent={cpuShare(c.cpu_x10, sys?.cpus)} text={formatCpu(c.cpu_x10, sys?.cpus)} label={`${c.name} CPU`} />
+              </td>
+              <td>
+                <BarCell percent={percentOf(c.mem_used, c.mem_limit)} text={formatBytes(c.mem_used)} label={`${c.name} RAM`} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Widget>
+  );
+}
+
+export function Overview() {
+  const { data, error, reload } = useOverview();
+  const sys = useApi<SystemView>("/api/system", OVERVIEW_INTERVAL_MS);
+  const usage = useApi<UsageView>("/api/agents/usage", OVERVIEW_INTERVAL_MS);
+  const pending = useApi<PendingItem[]>("/api/pending", OVERVIEW_INTERVAL_MS);
   // 最後一次成功取得資料的時間 (含背景輪詢)
   const [updated, setUpdated] = useState<Date | null>(null);
   useEffect(() => {
     if (data) setUpdated(new Date());
   }, [data]);
+  const refresh = () => {
+    reload();
+    sys.reload();
+    usage.reload();
+    pending.reload();
+  };
+  const usageOf = (name: string) => usage.data?.agents.find((a) => a.name === name);
+  const pendingItems = pending.data ?? [];
 
   return (
     <div className="page page-body">
@@ -90,7 +186,7 @@ export function Overview() {
       <h1 className="sr-only">總覽</h1>
       <div className="ovtop">
         {updated && <span>更新於 {formatHm(updated)}</span>}
-        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" onClick={reload}>
+        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" onClick={refresh}>
           <Icon name="refresh" />
         </button>
       </div>
@@ -98,35 +194,59 @@ export function Overview() {
       {!data && !error && <OverviewSkeleton />}
       {data && (
         <div className="wg">
-          <Widget icon="gear" title="系統" aside={services.length > 0 && <Dot tone={down === 0 ? "ok" : "bad"}>{down === 0 ? "正常" : `${down} 個異常`}</Dot>}>
-            <div className="svc">
-              {services.map((s) => (
-                <Dot key={s.name} tone={serviceLabel(s.state).tone}>
-                  <Txt value={s.name} />
-                </Dot>
-              ))}
-            </div>
-          </Widget>
+          {pendingItems.length > 0 && (
+            <Widget icon="bell" title="待處理" span={4}>
+              <ul className="ov-pending">
+                {pendingItems.map((t) => {
+                  const x = pendingText(t);
+                  return (
+                    <li key={t.kind}>
+                      <Dot tone="warn" />
+                      <a href={x.to}>{x.text}</a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Widget>
+          )}
 
-          <Widget icon="shield" title="待核准" aside={<More to="#/approvals" />}>
-            <div className={data.status.approvals_pending > 0 ? "big c-warn" : "big"}>{data.status.approvals_pending}</div>
-            <table className="mini">
+          <SystemWidget sys={sys.data} />
+
+          <Widget icon="bot" title="Agent" to="#/agents" span={2} className="ov-agents">
+            <table className="mini ov-usage">
+              <UsageHead />
               <tbody>
-                {data.approvals.slice(0, 4).map((a) => (
-                  <tr key={a.id}>
-                    <td className="ellipsis">
-                      <Txt value={a.action} />
-                    </td>
-                    <td className="dim">
-                      <Txt value={a.agent} />
-                    </td>
-                  </tr>
-                ))}
+                {data.agents.map((a) => {
+                  const u = usageOf(a.name);
+                  return (
+                    <tr key={a.name}>
+                      <td className="ov-col-name">
+                        <Dot tone={agentLabel(a.state).tone}>
+                          <Txt value={a.name} />
+                        </Dot>
+                      </td>
+                      {u ? (
+                        <>
+                          <td>
+                            <BarCell percent={cpuShare(u.cpu_x10, sys.data?.cpus)} text={formatCpu(u.cpu_x10, sys.data?.cpus)} label={`${a.name} CPU`} />
+                          </td>
+                          <td>
+                            <BarCell percent={percentOf(u.mem, agentMemLimit(sys.data))} text={formatBytes(u.mem)} label={`${a.name} RAM`} />
+                          </td>
+                        </>
+                      ) : (
+                        <td colSpan={2} className="dim">
+                          —
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </Widget>
 
-          <Widget icon="list" title="任務" wide aside={<More to="#/tasks" />}>
+          <Widget icon="list" title="任務" to="#/tasks" span={2}>
             <div className="pair">
               {TASK_PARTS.map((p) => (
                 <div key={p.key}>
@@ -138,24 +258,15 @@ export function Overview() {
             <TaskBar counts={data.status.tasks} />
           </Widget>
 
-          <Widget icon="bot" title="Agent" wide aside={<More to="#/agents" />}>
+          <Widget icon="shield" title="待核准" to="#/approvals" span={2}>
+            <div className={data.status.approvals_pending > 0 ? "big c-warn" : "big"}>{data.status.approvals_pending}</div>
             <table className="mini">
               <tbody>
-                {data.agents.map((a) => (
-                  <tr key={a.name}>
-                    <td className="col-name">
-                      <Dot tone={agentLabel(a.state).tone}>
-                        <Txt value={a.name} />
-                      </Dot>
-                    </td>
+                {data.approvals.slice(0, 4).map((a) => (
+                  <tr key={a.id}>
                     <td className="ellipsis">
-                      {a.task_id !== null ? (
-                        <>
-                          #{a.task_id} <Txt value={a.task_title} />
-                        </>
-                      ) : (
-                        <span className="dim">{agentLabel(a.state).text}</span>
-                      )}
+                      <Txt value={a.action} />
+                      <Txt className="tag" value={a.agent} />
                     </td>
                   </tr>
                 ))}
@@ -163,7 +274,7 @@ export function Overview() {
             </table>
           </Widget>
 
-          <Widget icon="doc" title="最近的主機稽核" wide aside={<a className="more" href="#/audit">稽核</a>}>
+          <Widget icon="doc" title="最近的主機稽核" to="#/audit/host" span={4}>
             <table className="mini mono">
               <tbody>
                 {data.events.slice(0, 8).map((e, i) => (

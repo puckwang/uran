@@ -151,9 +151,24 @@ pub fn redact_urls(s: &str) -> String {
     out
 }
 
-/// Bash 的 `tool_input` 取出 `command`；其他 tool 保留原始 JSON 字串。網址只保留 host。
+/// 啟動 subagent 的 tool：參數含給 subagent 的 prompt，只保留 [`SUBAGENT_KEYS`]
+const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
+const SUBAGENT_KEYS: [&str; 2] = ["description", "subagent_type"];
+
+/// Bash 的 `tool_input` 取出 `command`；Task、Agent 只保留 `description`、`subagent_type`
+/// (不含 prompt；不是 JSON 物件時不輸出)；其他 tool 保留原始 JSON 字串。網址只保留 host。
 fn input_summary(tool: &str, attrs: &BTreeMap<String, String>) -> Option<String> {
     let raw = attrs.get("tool_input").or_else(|| attrs.get("tool_parameters"))?;
+    if SUBAGENT_TOOLS.contains(&tool) {
+        let Ok(Value::Object(v)) = serde_json::from_str::<Value>(raw) else {
+            return None;
+        };
+        let kept: serde_json::Map<String, Value> = SUBAGENT_KEYS
+            .iter()
+            .filter_map(|k| Some((k.to_string(), Value::String(v.get(*k)?.as_str()?.to_string()))))
+            .collect();
+        return Some(truncate(&redact_urls(&Value::Object(kept).to_string())));
+    }
     if tool == "Bash"
         && let Ok(v) = serde_json::from_str::<Value>(raw)
     {
@@ -478,6 +493,39 @@ mod tests {
         assert!(got.ends_with('…'));
         a.insert("tool_input".to_string(), "short".into());
         assert_eq!(input_summary("Write", &a).as_deref(), Some("short"));
+    }
+
+    /// 繞過：Task、Agent 的 prompt 不能經由其他形式出現 (非 JSON、巢狀、非字串、tool_parameters)
+    #[test]
+    fn subagent_prompts_are_never_output() {
+        let summary = |tool: &str, key: &str, raw: &str| {
+            let mut a = BTreeMap::new();
+            a.insert(key.to_string(), raw.to_string());
+            input_summary(tool, &a)
+        };
+        let raw = r#"{"description":"修 bug","subagent_type":"general","prompt":"SECRET-PROMPT"}"#;
+        for tool in ["Task", "Agent"] {
+            assert_eq!(
+                summary(tool, "tool_input", raw).as_deref(),
+                Some(r#"{"description":"修 bug","subagent_type":"general"}"#)
+            );
+            assert_eq!(
+                summary(tool, "tool_parameters", raw).as_deref(),
+                Some(r#"{"description":"修 bug","subagent_type":"general"}"#)
+            );
+        }
+        for bad in [
+            "SECRET-PROMPT not json",
+            r#"["SECRET-PROMPT"]"#,
+            r#""SECRET-PROMPT""#,
+            r#"{"description":{"prompt":"SECRET-PROMPT"},"subagent_type":["SECRET-PROMPT"]}"#,
+            r#"{"Prompt":"SECRET-PROMPT","PROMPT":"SECRET-PROMPT"}"#,
+        ] {
+            let got = summary("Task", "tool_input", bad);
+            assert!(!got.unwrap_or_default().contains("SECRET-PROMPT"), "{bad}");
+        }
+        // 其他 tool 照舊保留原文 (大小寫不同的名稱不是 Task)
+        assert_eq!(summary("task", "tool_input", raw).as_deref(), Some(raw));
     }
 
     #[test]

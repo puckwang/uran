@@ -15,6 +15,8 @@ use crate::time;
 /// 主機端操作的稽核
 pub const HOST_DIR: &str = "state/audit";
 pub const RETENTION_DAYS: i64 = 90;
+/// 最後一次清除過期日檔的日子 (UTC 日數)
+static PRUNED_DAY: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
 
 pub struct Audit {
     dir: PathBuf,
@@ -37,8 +39,14 @@ pub fn file_date(name: &str) -> Option<&str> {
 
 impl Audit {
     /// 主機端操作 (`source` = `uran`)。
+    /// 程序內第一次開啟時刪除超過 [`RETENTION_DAYS`] 的日檔 (daemon 長時間執行時，每天第一次寫入也會清一次)。
     pub fn open_host(root: &Path) -> Result<Self> {
-        Self::open_dir(&root.join(HOST_DIR), "uran")
+        let a = Self::open_dir(&root.join(HOST_DIR), "uran")?;
+        let today = time::now_ms().div_euclid(time::DAY_MS);
+        if PRUNED_DAY.swap(today, std::sync::atomic::Ordering::SeqCst) != today {
+            a.prune(time::now_ms());
+        }
+        Ok(a)
     }
 
     fn open_dir(dir: &Path, source: &'static str) -> Result<Self> {

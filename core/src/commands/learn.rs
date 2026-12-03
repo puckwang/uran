@@ -15,13 +15,15 @@ use crate::assets;
 use crate::cli::{Ecosystem, LearnCmd, Service};
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
-use crate::process;
 use crate::time;
 
 const FILE: &str = "learn.toml";
 pub const MAX_MINUTES: u64 = 60;
 /// 報表一次取回的上限 (prospero `--limit` 的最大值)。
 const REPORT_LIMIT: usize = 10_000;
+/// 報表容器的時間與輸出上限 (titania 等待寫入類與報表 90 秒)
+const REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const REPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +125,87 @@ fn apply(ctx: &Context) -> Result<bool> {
         Ok(_) => services::recreate(ctx, Service::Portia),
         Err(_) => Ok(false),
     }
+}
+
+// ---- WebUI：與 CLI 相同的條件；`ctx` 是 daemon 以最新設定建立的 (只用已偵測的容器引擎，不重新偵測)
+
+/// `off`、`active`、`review` 與狀態檔
+pub fn web_state(home: &Home) -> (&'static str, Option<State>) {
+    match load(home) {
+        None => ("off", None),
+        Some(s) if s.active(now_unix()) => ("active", Some(s)),
+        Some(s) => ("review", Some(s)),
+    }
+}
+
+/// 學習期已到期 (主機時鐘)、但還沒以新設定重建 Portia：[`web_candidates`] 會結束它 (之前先寫稽核)
+pub fn web_needs_end(home: &Home) -> bool {
+    load(home).is_some_and(|s| !s.ended && !s.active(now_unix()))
+}
+
+/// 開始前的檢查 (稽核之前：不會留下沒發生的開始)
+pub fn web_check_start(home: &Home, minutes: u64) -> Result<()> {
+    check_minutes(minutes)?;
+    match web_state(home).0 {
+        "off" => Ok(()),
+        "active" => Err(Error::new("package learn mode is already active")),
+        _ => Err(Error::new("the last learn window is not reviewed yet")),
+    }
+}
+
+/// 寫入 `build/`；容器引擎已偵測時重建 Portia
+fn web_apply(ctx: &Context) -> Result<()> {
+    assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, portia_until(&ctx.home))?;
+    if ctx.engine.get().is_some() {
+        services::recreate(ctx, Service::Portia)?;
+    }
+    Ok(())
+}
+
+pub fn web_begin(ctx: &Context, minutes: u64) -> Result<()> {
+    let now = now_unix();
+    save(
+        &ctx.home,
+        &State {
+            started_unix: now,
+            until_unix: now + minutes * 60,
+            ended: false,
+        },
+    )?;
+    web_apply(ctx)
+}
+
+/// 提早結束 (Portia 恢復阻擋)；之後進入待審查
+pub fn web_stop(ctx: &Context) -> Result<()> {
+    let Some(mut s) = load(&ctx.home).filter(|s| s.active(now_unix())) else {
+        return Err(Error::new("package learn mode is not active"));
+    };
+    s.until_unix = now_unix().max(s.started_unix);
+    save(&ctx.home, &s)?;
+    web_apply(ctx)?;
+    s.ended = true;
+    save(&ctx.home, &s)
+}
+
+/// 待審查時：學習期間下載、不在白名單的套件 (確認 Portia 已恢復阻擋後才讀報表)
+pub fn web_candidates(ctx: &Context) -> Result<Vec<(Ecosystem, String)>> {
+    let Some(mut s) = load(&ctx.home).filter(|s| !s.active(now_unix())) else {
+        return Err(Error::new("nothing to review"));
+    };
+    if !s.ended {
+        web_apply(ctx)?;
+        s.ended = true;
+        save(&ctx.home, &s)?;
+    }
+    if ctx.engine.get().is_none() {
+        return Err(Error::new("the container engine is not available yet"));
+    }
+    Ok(learned(&report(ctx, &s)?, &ctx.cfg).0)
+}
+
+/// 審查結束 (加入或捨棄之後)
+pub fn web_finish(home: &Home) -> Result<()> {
+    clear(home)
 }
 
 pub fn run(ctx: &mut Context, cmd: LearnCmd) -> Result<()> {
@@ -269,11 +352,17 @@ fn report(ctx: &Context, s: &State) -> Result<Value> {
         .iter()
         .map(|a| a.to_string())
         .collect();
-    let mut cmd = ctx.engine()?.compose();
-    cmd.args(["run", "--rm", "--no-deps", "-T", audit::REPORT_SERVICE])
-        .args(audit::report_args(&args, tz)?);
-    let out = process::output(&mut cmd)?;
-    serde_json::from_str(&out).map_err(|e| Error::new(format!("audit report: {e}")))
+    ctx.engine()?;
+    let out = audit::capture_report(
+        ctx,
+        None,
+        &audit::report_args(&args, tz)?,
+        None,
+        REPORT_TIMEOUT,
+        REPORT_MAX_BYTES,
+    )
+    .ok_or_else(|| Error::new("the audit report failed, timed out or was too large"))?;
+    serde_json::from_slice(&out).map_err(|e| Error::new(format!("audit report: {e}")))
 }
 
 fn confirm(question: &str) -> Result<bool> {

@@ -94,6 +94,8 @@ services:
       # HTTPS 的憑證與私鑰 (uran 產生；CA 私鑰不在 build 目錄)
       - ./config/tls/portia.crt:/etc/portia/tls.crt:ro
       - ./config/tls/portia.key:/etc/portia/tls.key:ro
+      # 私有套件 registry 的憑證與 CA (uran package upstream；沒有設定時是空目錄)。只掛給 portia
+      - ./config/registry:/etc/portia/registry:ro
       - portia-audit:/var/log/portia
     environment:
       RUST_LOG: info
@@ -169,8 +171,11 @@ services:
       https_proxy: http://egress-oberon:3128
       OBERON_WORKSPACE: /workspace
       OBERON_STAGE: /tmp/stage
+      OBERON_MIRRORS: /mirrors
     volumes:
       - ${URAN_WORKSPACE:-/nonexistent}:/workspace
+      # 專案的 bare mirror (~/.uran/mirrors)：只有 oberon 寫入 (隔離的 git 設定、不 gc)；agent 唯讀掛在同一路徑
+      - ${URAN_MIRRORS:-/nonexistent}:/mirrors
     healthcheck:
       test: ["CMD", "/oberon", "health"]
       interval: 5s
@@ -299,6 +304,9 @@ services:
     volumes:
       - ${URAN_WORKSPACE:-/nonexistent}:/workspace                      # workspace：每個 agent 一個資料夾
       - ${URAN_AGENT_HOME:-/nonexistent}:/home/agent                    # ~/.uran/agent/home：~/.claude.json、~/.gitconfig
+      # oberon 的 mirror (~/.uran/mirrors)：agent 的 repo 以 alternates 讀取物件、`git fetch origin` 更新；唯讀
+      # (建立容器後以 mountinfo 確認)。編輯容器不掛載
+      - ${URAN_MIRRORS:-/nonexistent}:/mirrors:ro
       # ~/.claude (對話紀錄、登入狀態；~/.uran/agent/claude，不在 agent home 裡，agent 換不掉掛載來源) 是獨立的
       # 掛載點：容器內不能改名或刪除它，下面的唯讀掛載就搬不走 (否則 agent 可以 `mv ~/.claude` 後重建一份可寫的設定)
       - ${URAN_AGENT_CLAUDE:-/nonexistent}:/home/agent/.claude

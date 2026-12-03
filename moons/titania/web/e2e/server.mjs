@@ -108,6 +108,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.mr.allow_untrusted_creators": false,
   "gitlab.mr.max_changed_files": 200,
   "gitlab.mr.large_mr": "ask",
+  "gitlab.mr.max_related": 5,
   "gitlab.mr.trusted_users": null,
   "gitlab.issue.label": "agent::todo",
   "gitlab.issue.allow_untrusted_creators": false,
@@ -174,9 +175,127 @@ const state = {
   nextTask: 100,
   // 測試用：API 的回應延遲 ("METHOD path" -> ms)，確認載入中與送出中的畫面
   delays: new Map(),
+  auto: { until: null, started: 3, ready: true },
+  learn: { state: "review", started: now - 30 * 60_000, until: now - 10 * 60_000 },
+  learned: [
+    { ecosystem: "npm", name: "loose-envify" },
+    { ecosystem: "pypi", name: "requests-oauthlib" },
+  ],
+  learnApplied: [],
 };
 
+const GiB = 1024 ** 3;
+const MiB = 1024 ** 2;
+
+function system() {
+  const c = (name, cpu, used, limit, extra = {}) => ({
+    name,
+    state: "running",
+    cpu_x10: cpu,
+    mem_used: used,
+    mem_limit: limit,
+    swap_used: null,
+    swap_total: null,
+    net_rx: 12 * MiB,
+    net_tx: 3 * MiB,
+    pids: 7,
+    ports: "",
+    ...extra,
+  });
+  return {
+    containers: [
+      c("agent", 1835, 6.9 * GiB, 8 * GiB, { swap_used: 512 * MiB, swap_total: 2 * GiB, pids: 42 }),
+      c("audit", 4, 40 * MiB, 7.6 * GiB),
+      c("egress", 12, 30 * MiB, 7.6 * GiB, { ports: "3128/tcp" }),
+      c("miranda", 2, 8 * MiB, 7.6 * GiB),
+      c("oberon", 9, 22 * MiB, 7.6 * GiB),
+      c("portia", 31, 7.3 * GiB, 7.6 * GiB),
+      c("telemetry", 6, 45 * MiB, 7.6 * GiB),
+      c("titania", 3, 12 * MiB, 7.6 * GiB),
+    ],
+    cpus: 4,
+    mem_total: 16 * GiB,
+    swap_total: 2 * GiB,
+    swap_used: 512 * MiB,
+  };
+}
+
+function usage() {
+  return {
+    agents: [
+      {
+        name: "main",
+        cpu_x10: 1520,
+        mem: 2.4 * GiB,
+        background: 2,
+        procs: [
+          { pid: 412, command: "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", cpu_x10: 820, mem: 1.1 * GiB, seconds: 5400 },
+          { pid: 980, command: "npm run dev -- --port 5173 --token [secret]", cpu_x10: 600, mem: 900 * MiB, seconds: 1200 },
+          { pid: 1011, command: `sh -c ${XSS_TITLE}`, cpu_x10: 100, mem: 4 * MiB, seconds: 30 },
+        ],
+      },
+      { name: "auto-1", cpu_x10: 315, mem: 1.2 * GiB, background: 0, procs: [{ pid: 2001, command: "claude -p", cpu_x10: 315, mem: 1.2 * GiB, seconds: 300 }] },
+    ],
+  };
+}
+
+function autoView() {
+  const active = state.auto.until !== null && state.auto.until > Date.now();
+  return {
+    active,
+    until_ms: active ? state.auto.until : null,
+    started_24h: state.auto.started,
+    daily_limit: 20,
+    max_agents: 2,
+    task_minutes: 15,
+    duration_minutes: 30,
+    ready: state.auto.ready,
+    runs: [{ agent: "auto-1", task_id: 16, remaining_s: 432 }],
+  };
+}
+
+const records = (kind) =>
+  Array.from({ length: 45 }, (_, i) => {
+    const ts = iso(-i * 11);
+    // 網站：i = 3 為 port 造成的封鎖 (加白名單也沒用)；i = 6 與 i = 0 同網域 (允許後兩列都顯示「已允許」)
+    if (kind === "hosts") {
+      const host = i === 3 ? "blocked3.example.com:22" : i === 6 ? "blocked0.example.com:443" : `blocked${i}.example.com:443`;
+      return { ts, agent: "172.19.0.5", name: i % 3 === 0 ? host : "api.anthropic.com:443", group: "CONNECT", detail: String(1200 + i), outcome: i % 3 === 0 ? "blocked" : "allowed" };
+    }
+    // 套件：i = 8 為白名單以外的拒絕原因 (沒有允許)
+    if (kind === "packages")
+      return { ts, agent: "", name: i % 4 === 0 ? `left-pad-${i}` : "react", group: i % 5 === 0 ? "pypi" : "npm", detail: "download 1.3.0", outcome: i === 8 ? "deny:unattributed-request" : i % 4 === 0 ? "deny:not-allowlisted" : "allow" };
+    if (kind === "rejected") return { ts, agent: i % 2 ? "main" : "auto-1", name: "Bash", group: "", detail: "printenv", outcome: "config" };
+    return { ts, agent: i % 2 ? "main" : "auto-1", name: i % 3 ? "Bash" : "Read", group: "", detail: i === 0 ? XSS_TITLE : `git status --short ${i}`, outcome: i % 7 === 0 ? "failed" : "ok" };
+  });
+
+// 登入、查看的紀錄只在對應的類別出現 (預設的變更與登入仍是 250 筆，與其他測試一致)
+const hostAudit = (category) => [
+  ...(category === "logins" || category === "views"
+    ? [
+  { ts: iso(-1), event: "web_login", summary: "actor=uran source=uran via=web" },
+  { ts: iso(-1.5), event: "web_logout", summary: "actor=uran count=2 reason=others source=uran via=web" },
+  { ts: iso(-1.8), event: "web_login_failed", summary: "failures=1 source=uran user=mallory via=web" },
+  { ts: iso(-2), event: "web_view", summary: "actor=uran path=/api/tasks query=status=open source=uran via=web" },
+      ]
+    : []),
+  ...auditEntries("host"),
+];
+
+const INITIAL = structuredClone({ network: state.network, packages: state.packages, learn: state.learn, auto: state.auto });
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Agent 的 todo 與交接 (文字是 agent 寫的：core 已把隱藏字元換成 �，前端只以純文字顯示)
+const agentTodos = () => ({
+  todos: [
+    { agent: "main", todo_id: 3, text: "更新 CHANGELOG", status: "open", task_id: null, updated: iso(-30) },
+    { agent: "main", todo_id: 4, text: "補上登入流程的整合測試", status: "doing", task_id: 12, updated: iso(-5) },
+    { agent: "main", todo_id: 7, text: "<img src=x onerror=alert(1)> �gnp.exe�尾", status: "open", task_id: null, updated: iso(-3) },
+    { agent: "reviewer", todo_id: 9, text: "看完 MR !34 的 review 意見", status: "open", task_id: 16, updated: iso(-60) },
+  ],
+  handovers: [{ handover_id: 2, task_id: 12, from: "main", to: "reviewer", reason: "main 在等核准，我可以先處理測試", created: iso(-8) }],
+});
 
 const agents = () => [
   { name: "main", state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null },
@@ -370,6 +489,110 @@ async function handleApi(req, res, url) {
     a.status = m[2] === "approve" ? "approved" : "denied";
     return send(res, 200, {});
   }
+  if (path === "/api/system") return send(res, 200, system());
+  if (path === "/api/agents/usage") return send(res, 200, usage());
+  if (path === "/api/agents/todos" && method === "GET") return send(res, 200, agentTodos());
+  m = /^\/api\/tasks\/(\d+)\/events$/.exec(path);
+  if (m && method === "GET") {
+    const t = state.tasks.find((x) => x.id === Number(m[1]));
+    if (!t) return send(res, 409, { error: `task ${m[1]} does not exist` });
+    return send(res, 200, {
+      events: [
+        { ts: t.created, actor: t.source, event: "added" },
+        ...(t.agent ? [{ ts: t.updated, actor: t.agent, event: "claimed" }] : []),
+      ],
+      url: t.source === "gitlab" ? "https://gitlab.example.com/group/app/-/merge_requests/34" : null,
+    });
+  }
+  if (path === "/api/auto" && method === "GET") return send(res, 200, autoView());
+  if (path === "/api/auto/start" && method === "POST") {
+    const b = await readBody(req);
+    if (!Number.isInteger(b.minutes) || b.minutes < 1 || b.minutes > 1440) return send(res, 400, { error: "invalid value", field: "minutes" });
+    state.auto.until = Date.now() + b.minutes * 60_000;
+    return send(res, 200, {});
+  }
+  if (path === "/api/auto/stop" && method === "POST") {
+    if (state.auto.until === null) return send(res, 409, { error: "auto mode is off" });
+    state.auto.until = null;
+    return send(res, 200, {});
+  }
+  if (path === "/api/audit/summary") {
+    return send(res, 200, { tool_calls: 412, tool_failures: 7, rejected_tools: 3, egress: 1290, egress_blocked: 15, package_requests: 88, package_denied: 4, unparsed: 0, missing: [] });
+  }
+  if (path === "/api/audit/records") {
+    const kind = url.searchParams.get("kind");
+    if (!["tools", "rejected", "hosts", "packages"].includes(kind)) return send(res, 400, { error: "invalid value", field: "kind" });
+    const agent = url.searchParams.get("agent") ?? "";
+    if ((kind === "hosts" || kind === "packages") && agent !== "") return send(res, 409, { error: "hosts and packages cannot be filtered by agent" });
+    const size = Number(url.searchParams.get("size"));
+    const page = Number(url.searchParams.get("page"));
+    const q = url.searchParams.get("q") ?? "";
+    const all = records(kind).filter((r) => (agent === "" || r.agent === agent) && (q === "" || JSON.stringify(r).toLowerCase().includes(q.toLowerCase())));
+    return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
+  }
+  if (path === "/api/audit/host") {
+    const size = Number(url.searchParams.get("size"));
+    const page = Number(url.searchParams.get("page"));
+    const q = url.searchParams.get("q") ?? "";
+    const category = url.searchParams.get("category");
+    const event = url.searchParams.get("event") ?? "";
+    const cat = (e) => (e.event.startsWith("web_log") ? "logins" : e.event === "web_view" ? "views" : "changes");
+    const all = hostAudit(category).filter(
+      (e) =>
+        (category === "all" || (category === "main" ? cat(e) !== "views" : cat(e) === category)) &&
+        (event === "" || e.event === event) &&
+        (q === "" || e.event.includes(q) || e.summary.includes(q)),
+    );
+    return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
+  }
+  if (path === "/api/pending") {
+    return send(res, 200, [
+      { kind: "image_stale", count: 9 },
+      { kind: "proposals", count: 1 },
+      ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1 }] : []),
+    ]);
+  }
+  if (path === "/api/logs") {
+    const service = url.searchParams.get("service");
+    const lines = Number(url.searchParams.get("lines"));
+    return send(res, 200, { lines: Array.from({ length: Math.min(lines, 40) }, (_, i) => `${iso(-40 + i)} ${service} line ${i + 1}${i === 3 ? " token=[secret]" : ""}`) });
+  }
+  if (path === "/api/learn" && method === "GET") {
+    const l = state.learn;
+    return send(res, 200, { state: l.state, started_ms: l.state === "off" ? null : l.started, until_ms: l.state === "off" ? null : l.until });
+  }
+  if (path === "/api/learn/start" && method === "POST") {
+    const b = await readBody(req);
+    if (state.learn.state !== "off") return send(res, 409, { error: "package learn mode is already active" });
+    state.learn = { state: "active", started: Date.now(), until: Date.now() + b.minutes * 60_000 };
+    // 測試用：59 分鐘時模仿「已開始，但重啟 portia 失敗」(狀態已改變，仍回錯誤)
+    if (b.minutes === 59) return send(res, 409, { error: "learn mode is on, but restarting portia failed; see the daemon log" });
+    return send(res, 200, {});
+  }
+  if (path === "/api/learn/stop" && method === "POST") {
+    state.learn = { ...state.learn, state: "review", until: Date.now() };
+    return send(res, 200, {});
+  }
+  if (path === "/api/learn/review" && method === "GET") return send(res, 200, state.learned);
+  if (path === "/api/learn/apply" && method === "POST") {
+    const b = await readBody(req);
+    for (const p of b.packages) state.packages.push(p);
+    state.learnApplied.push(b.packages);
+    state.learn = { state: "off", started: null, until: null };
+    return send(res, 200, {});
+  }
+  if (path === "/api/sessions" && method === "GET") {
+    const others = [...state.sessions.keys()].filter((k) => k !== sid);
+    return send(res, 200, [
+      { current: true, created_ms: now - 3_600_000, last_ms: Date.now() },
+      ...others.map(() => ({ current: false, created_ms: now - 86_400_000, last_ms: now - 600_000 })),
+    ]);
+  }
+  if (path === "/api/sessions/revoke-others" && method === "POST") {
+    let n = 0;
+    for (const k of [...state.sessions.keys()]) if (k !== sid) (state.sessions.delete(k), n++);
+    return send(res, 200, { revoked: n });
+  }
   if (path === "/api/audit") {
     const source = url.searchParams.get("source") === "tasks" ? "tasks" : "host";
     const page = Number(url.searchParams.get("page") ?? 1);
@@ -437,6 +660,7 @@ async function handleApi(req, res, url) {
       if (!state.config.has(c.key)) return send(res, 400, { error: "unknown setting", field: "key" });
       if (READ_ONLY.has(c.key)) return send(res, 409, { error: `${c.key} cannot be changed from the WebUI` });
       if (c.key === "agent.cpus" && c.value === "999") return send(res, 409, { error: "agent.cpus: at most 64" });
+      if (c.key === "gitlab.mr.max_related" && c.value !== null && !(c.value >= 1 && c.value <= 20)) return send(res, 409, { error: "gitlab.mr.max_related must be 1..=20" });
     }
     let saved = 0;
     let proposed = 0;
@@ -467,6 +691,21 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
+    // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
+    if (url.pathname === "/__e2e/reset") {
+      state.network = structuredClone(INITIAL.network);
+      state.packages = structuredClone(INITIAL.packages);
+      state.learn = structuredClone(INITIAL.learn);
+      state.auto = structuredClone(INITIAL.auto);
+      return send(res, 200, {});
+    }
+    // 測試用：白名單與學習模式的狀態
+    // 測試用：auto 是否可以啟動 (?ready=0|1)
+    if (url.pathname === "/__e2e/auto") {
+      state.auto.ready = url.searchParams.get("ready") !== "0";
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/lists") return send(res, 200, { network: state.network, packages: state.packages, learnApplied: state.learnApplied, auto: state.auto });
     // 測試用：收到的 API 請求紀錄 (?clear=1 清空)、讓伺服器時間往前走
     if (url.pathname === "/__e2e/requests") {
       const list = state.requests;

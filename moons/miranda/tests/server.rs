@@ -90,34 +90,87 @@ async fn clone_is_forwarded_with_the_session_agent() {
     );
 }
 
-/// release_clone 只轉送 lease；多餘的欄位 (例如 agent) 拒絕
-#[tokio::test]
-async fn release_clone_is_forwarded_and_strict() {
-    let port = start(true).await;
-    let body = br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"release_clone","arguments":{"lease":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#;
-    let (status, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body).await;
-    assert_eq!(status, 200);
+/// 送出一個 tool 呼叫，回傳 (轉送到 core 的內容，或 None：在 miranda 就被拒絕)
+async fn tool(port: u16, name: &str, args: &str) -> Option<Value> {
+    let body =
+        format!(r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#);
+    let (status, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body.as_bytes()).await;
+    assert_eq!(status, 200, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
-    let text: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        text,
-        json!({"op": "release_clone", "agent": "reviewer", "args": {"lease": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
-    );
-    for args in [
-        r#"{"lease":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agent":"main"}"#,
-        r#"{}"#,
-        r#"{"lease":7}"#,
-        r#"{"lease":"abc"}"#,
+    if v["error"].is_object() || v["result"]["isError"] == true {
+        return None;
+    }
+    Some(serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap())
+}
+
+/// todo、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
+/// 冒用其他 agent (參數帶 agent、to)、未知欄位、型別混淆、release_clone (已移除) 都不轉送
+#[tokio::test]
+async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
+    let port = start(true).await;
+    for (name, args, want) in [
+        (
+            "todo_add",
+            r#"{"text":"check CI","task_id":3}"#,
+            json!({"text": "check CI", "task_id": 3}),
+        ),
+        (
+            "todo_update",
+            r#"{"todo_id":2,"status":"done"}"#,
+            json!({"todo_id": 2, "status": "done"}),
+        ),
+        ("todo_list", r#"{}"#, json!({})),
+        ("list_handovers", r#"{}"#, json!({})),
+        (
+            "request_related_mrs",
+            r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"same feature"}"#,
+            json!({"id": 3, "mrs": [{"project": "g/q", "iid": 4}], "reason": "same feature"}),
+        ),
+        (
+            "request_handover",
+            r#"{"id":5,"reason":"related"}"#,
+            json!({"id": 5, "reason": "related"}),
+        ),
+        (
+            "answer_handover",
+            r#"{"handover_id":1,"accept":true}"#,
+            json!({"handover_id": 1, "accept": true}),
+        ),
+        (
+            "checkout",
+            r#"{"id":3,"path":"work/mr"}"#,
+            json!({"id": 3, "path": "work/mr"}),
+        ),
+        (
+            "review",
+            r#"{"id":3,"action":"reviewed"}"#,
+            json!({"id": 3, "action": "reviewed"}),
+        ),
     ] {
-        let body = format!(
-            r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"release_clone","arguments":{args}}}}}"#
-        );
-        let (_, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body.as_bytes()).await;
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert!(
-            v["error"].is_object() || v["result"]["isError"] == true,
-            "{args}: {out}"
-        );
+        let got = tool(port, name, args).await.unwrap_or_else(|| panic!("{name} {args}"));
+        assert_eq!(got, json!({"op": name, "agent": "reviewer", "args": want}), "{name}");
+    }
+    for (name, args) in [
+        ("todo_add", r#"{"text":"x","agent":"main"}"#),
+        ("todo_update", r#"{"todo_id":2,"status":"done","agent":"main"}"#),
+        ("todo_delete", r#"{"todo_id":2,"agent":"main"}"#),
+        ("todo_list", r#"{"agent":"main"}"#),
+        ("request_handover", r#"{"id":5,"reason":"r","to":"main"}"#),
+        ("answer_handover", r#"{"handover_id":1,"accept":true,"to":"main"}"#),
+        ("answer_handover", r#"{"handover_id":1,"accept":1}"#),
+        (
+            "request_related_mrs",
+            r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"r","agent":"main"}"#,
+        ),
+        (
+            "request_related_mrs",
+            r#"{"id":3,"mrs":{"project":"g/q","iid":4},"reason":"r"}"#,
+        ),
+        ("list_handovers", r#"{"all":true}"#),
+        ("release_clone", r#"{"lease":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
+        ("checkout", r#"{"id":3,"path":""}"#),
+    ] {
+        assert!(tool(port, name, args).await.is_none(), "{name} {args}");
     }
 }
 

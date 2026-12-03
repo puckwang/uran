@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
 import { href, type Page, type Route } from "../lib/router";
+import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
@@ -13,10 +14,11 @@ import { Spinner } from "./ui";
 
 const NAV: { page: Page; to: Route; icon: IconName; label: string }[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
+  { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
   { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
   { page: "tasks", to: { page: "tasks" }, icon: "list", label: "任務" },
   { page: "approvals", to: { page: "approvals" }, icon: "shield", label: "核准" },
-  { page: "audit", to: { page: "audit" }, icon: "doc", label: "稽核" },
+  { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核" },
 ];
 const SETTINGS = { page: "settings" as const, to: { page: "settings", section: "general" } as Route, icon: "gear" as const, label: "設定" };
 
@@ -74,6 +76,7 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
             <span className="menu-user">{name}</span>
           </div>
           <div className="menu-sep" role="separator" />
+          <NotifyItem />
           <button
             type="button"
             role="menuitem"
@@ -95,6 +98,28 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
   );
 }
 
+/** 待核准的瀏覽器通知 (開關)；瀏覽器不支援時不顯示 */
+function NotifyItem() {
+  const [pref] = useNotifyPref();
+  if (typeof Notification === "undefined") return null;
+  const on = pref === "on" && Notification.permission === "granted";
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={on}
+      className="menu-item"
+      onClick={() => {
+        if (on) disableNotify();
+        else void enableNotify();
+      }}
+    >
+      <Icon name={on ? "check" : "bell"} />
+      核准通知
+    </button>
+  );
+}
+
 /** 頂列下緣的細進度條：有使用者觸發的請求進行中時出現 (背景輪詢不算) */
 function TopProgress() {
   const active = useSyncExternalStore(subscribeActivity, activeRequests, activeRequests) > 0;
@@ -105,6 +130,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const [collapsed, setCollapsed] = useState(loadNavCollapsed);
   const { data } = useOverview();
   const pending = data?.status.approvals_pending ?? 0;
+  usePendingAlerts(data ? pending : null);
   const name = clean(user);
 
   const toggle = () => {

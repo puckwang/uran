@@ -29,9 +29,17 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 };
                 println!("{:<20} {:<4} {}", s.name, state, s.about);
             }
+            // 私有套件 registry 的憑證 (`uran package upstream add` 時設定；這裡可更換)
+            for (name, about) in super::policy::registry_secrets(&ctx.cfg) {
+                let state = if secrets::is_set(&ctx.home, &name)? { "set" } else { "-" };
+                println!("{name:<20} {state:<4} {about}");
+            }
             Ok(())
         }
         SecretCmd::Set { name } => {
+            if let Some(upstream) = secrets::registry_upstream(&name) {
+                return super::policy::set_registry_secret(ctx, &name, upstream, || read_value(&name));
+            }
             secrets::spec(&name)?;
             // 存的是雜湊：從 stdin 放進任意字串會繞過密碼規則與雜湊參數
             if name == "web-password" {
@@ -45,6 +53,9 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             Ok(())
         }
         SecretCmd::Unset { name } => {
+            if let Some(upstream) = secrets::registry_upstream(&name) {
+                return super::policy::unset_registry_secret(ctx, &name, upstream);
+            }
             secrets::unset(&ctx.home, &name)?;
             audit(ctx, json!({"key": "secret", "op": "unset", "name": name}));
             notice_agent(&name);
@@ -63,7 +74,7 @@ fn notice_agent(name: &str) {
 }
 
 /// 從 stdin 讀值；終端機時關閉回顯 (`stty -echo`)。值不可放在參數 (會留在 shell history 與 `ps`)。
-fn read_value(name: &str) -> Result<String> {
+pub(super) fn read_value(name: &str) -> Result<String> {
     if !std::io::stdin().is_terminal() {
         return secrets::read_stdin();
     }
@@ -115,6 +126,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.allow_untrusted_creators",
     "gitlab.mr.max_changed_files",
     "gitlab.mr.large_mr",
+    "gitlab.mr.max_related",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
     "gitlab.issue.allow_untrusted_creators",
@@ -179,6 +191,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.allow_untrusted_creators", Level::Direct),
     ("gitlab.mr.max_changed_files", Level::Direct),
     ("gitlab.mr.large_mr", Level::Direct),
+    ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
     ("gitlab.issue.allow_untrusted_creators", Level::Direct),
@@ -295,6 +308,11 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .and_then(|r| r.parse::<i64>().ok())
                 .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
         ),
+        "max_related" => toml::Value::Integer(
+            raw.parse::<u32>()
+                .map_err(|_| Error::new("gitlab.mr.max_related must be a number of merge requests"))?
+                .into(),
+        ),
         "max_changed_files" => toml::Value::Integer(
             raw.parse::<u32>()
                 .map_err(|_| Error::new("gitlab.mr.max_changed_files must be a number of files"))?
@@ -329,6 +347,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         // 大 MR：照常審查、或提高上限 (更大的 MR 不經確認就交給 agent)
         || (n.mr.large_mr == "review" && o.mr.large_mr != "review")
         || n.mr.max_changed_files > o.mr.max_changed_files
+        // 一次請求更多相關 MR (仍需逐次核准，但一次交給 agent 的 MR 變多)
+        || n.mr.max_related > o.mr.max_related
         // 保留更多 repo 的 Claude 設定 (agent 會讀到 repo 作者寫的設定)
         || n.repo_claude.keep.iter().any(|l| !o.repo_claude.keep.contains(l))
 }
@@ -944,6 +964,63 @@ mod tests {
         ));
     }
 
+    /// gitlab.mr.max_related：1..=20 (預設 5)；提高為放寬 (需 --yes；WebUI 直接改並記 loosening)，降低、恢復預設 (5 以上時) 不是
+    #[test]
+    fn max_related_key() {
+        let cfg = Config::default();
+        assert_eq!(cfg.gitlab.mr.max_related, 5);
+        for (v, ok) in [
+            ("0", false),
+            ("1", true),
+            ("20", true),
+            ("21", false),
+            ("-1", false),
+            ("５", false),
+            ("x", false),
+        ] {
+            assert_eq!(apply_set(&cfg, "gitlab.mr.max_related", Some(v)).is_ok(), ok, "{v}");
+        }
+        let more = apply_set(&cfg, "gitlab.mr.max_related", Some("20")).unwrap();
+        assert_eq!(more.gitlab.mr.max_related, 20);
+        assert!(loosening(&cfg, &more), "raised");
+        assert!(!loosening(&more, &cfg), "lowered");
+        assert!(!loosening(
+            &more,
+            &apply_set(&more, "gitlab.mr.max_related", None).unwrap()
+        ));
+        let low = apply_set(&cfg, "gitlab.mr.max_related", Some("1")).unwrap();
+        assert!(
+            loosening(&low, &apply_set(&low, "gitlab.mr.max_related", None).unwrap()),
+            "unset from 1 to 5"
+        );
+        assert!(!loosening(
+            &cfg,
+            &apply_set(&cfg, "gitlab.mr.max_related", Some("5")).unwrap()
+        ));
+        // WebUI：直接改 (級別 Direct)，範圍與 CLI 相同；鍵名的變形不在級別表
+        assert_eq!(level("gitlab.mr.max_related"), Some(Level::Direct));
+        assert_eq!(
+            apply_web(&cfg, "gitlab.mr.max_related", Some("20"))
+                .unwrap()
+                .gitlab
+                .mr
+                .max_related,
+            20
+        );
+        for bad in ["0", "21", "1000000000", "-1", "5.0", "5 "] {
+            assert!(apply_web(&cfg, "gitlab.mr.max_related", Some(bad)).is_err(), "{bad}");
+        }
+        for key in [
+            "gitlab.mr.MAX_RELATED",
+            "gitlab.mr.max_related ",
+            "gitlab.max_related",
+            "gitlab.mr.max-related",
+        ] {
+            assert_eq!(level(key), None, "{key}");
+            assert!(apply_web(&cfg, key, Some("20")).is_err(), "{key}");
+        }
+    }
+
     /// agent.telemetry：開啟 (使用資料送到 Anthropic) 需 --yes；關閉、unset 不需；只接受 true、false
     #[test]
     fn telemetry_key() {
@@ -1124,7 +1201,7 @@ mod tests {
     #[test]
     fn every_key_has_a_level() {
         for k in KEYS.iter().chain(["db.enabled"].iter()) {
-            assert!(level(k).is_some(), "{k} has no level");
+            assert!(level(k).is_some(), "{k}");
         }
         for (k, _) in LEVELS {
             assert!(KEYS.contains(k) || *k == "db.enabled", "{k} is not a setting");

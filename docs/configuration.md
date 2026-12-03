@@ -14,6 +14,7 @@
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── claude/                  使用者層級的 Claude 設定 (所有 agent 共用，agent 唯讀)
 ├── claude-edit/             uran agent --edit-claude 進行中的複本與空的 workspace (結束後移除)
+├── mirrors/                 GitLab 專案的 bare mirror <project_id>.git (oberon 可寫、agent 唯讀；只增不減)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼 moons/
 
 ~/uran-workspace/            agent 的工作區 (掛在容器的 /workspace；可設定，見 workspace)
@@ -87,10 +88,20 @@
 |---|---|
 | `config/allowlist.txt` (`uran network` 產生；預設只有 `api.anthropic.com` 與 `platform.claude.com`) | egress |
 | `config/portia.toml` (`uran package` 產生) | portia |
+| `config/registry/` (私有套件 registry 的憑證 `<名稱>` 與 CA `<名稱>.ca.pem`；沒有設定時是空目錄；唯讀) | portia |
 | `config/allowlist-oberon.txt` (由 `gitlab.url` 產生；未啟用時為空) | egress-oberon |
 | `config/managed-settings.json`、`managed-mcp.json`、`hooks/` (掛在 `/etc/claude-code/`、`/opt/uran/hooks`) | agent |
 | `workspace/CLAUDE.md` (掛為 `/etc/claude-code/CLAUDE.md`) | agent |
 | `db/init/` | db |
+
+| 掛載 (資料目錄、workspace) | agent | 編輯容器 | oberon |
+|---|---|---|---|
+| workspace → `/workspace` | 可寫 | 空的專用目錄 (`claude-edit/`) | 可寫 |
+| `agent/home` → `/home/agent`、`agent/claude` → `~/.claude` | 可寫 | 可寫 | — |
+| `claude/` → `~/.claude/` 底下的使用者設定 | 唯讀 | 複本 (可寫) | — |
+| `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 |
+
+agent 與編輯容器的掛載建立後以 mountinfo 驗證 (`/mirrors` 必須恰好一筆且唯讀，其下不可有其他掛載；編輯容器不可有 `/mirrors`)。
 
 | volume | 掛給 |
 |---|---|
@@ -100,6 +111,28 @@
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
 稽核保存 90 天；稽核 volume 都不掛給 agent。
+
+## 私有套件 registry
+
+`[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]`：Portia 的上游與查詢順序 (檔案中的順序)，以 `uran package upstream` 修改 ([cli.md](cli.md#私有套件-registry))。沒有設定時 Portia 只用公有 registry。
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `name` | 必填 | 上游名稱；`public` 為公有 registry (`registry.npmjs.org`、`api.nuget.org`)，不帶其他欄位 |
+| `url` | 必填 (`public` 除外) | 正規化後的網址；host 不可為本機 (`localhost`、`127.0.0.0/8`、`0.0.0.0/8`)、link-local (`169.254.0.0/16`，含雲端 metadata)、metadata 服務或 uran 自己的服務；IPv4 只接受點分十進位 (`2130706433`、`0x7f.0.0.1` 等數字形式拒絕)，區域網路的私有位址可用 |
+| `auth` | `none` | `basic`、`bearer`、`apikey` |
+| `allow_http` | `false` | 接受 `http://` |
+| `ca` | 無 | 私有 CA 的 PEM 憑證 (不可含私鑰，64 KiB 以內) |
+
+| 項目 | 行為 |
+|---|---|
+| 憑證 | 秘密 `registry-<名稱>`，不在 `settings.toml`、`portia.toml`、環境變數與 image；與其他秘密一樣列入已知秘密 (GitLab 留言與 push 的比對、WebUI 與 Prospero 紀錄的遮蔽；basic 另含密碼本身)，讀不到時 GitLab 留言與 push 拒絕 |
+| 交付 | 每次執行寫到 `build/config/registry/<名稱>` (0644，`build/` 為 0700)，整個目錄唯讀掛到 portia 容器的 `/etc/portia/registry`；其他容器都沒有這個掛載。不屬於目前設定的檔案會被移除 |
+| `portia.toml` | 清單不是空的生態系寫出 `[[<生態系>.upstreams]]` (`credential_file`、`ca_file` 指向掛載的檔案)；白名單與 `enforce` 不變 |
+| 檢查 | 存檔與產生 `portia.toml` 前檢查名稱、網址、CA；手動改成不合規則的值時所有指令拒絕執行 |
+| 上限 | 每個生態系 8 個上游 |
+| 重建 | 清單、憑證或 CA 改變時重建 portia |
+| 連線 | 只有 portia 連到私有 registry (不經 egress)；agent 的 egress 白名單不變 |
 
 ## agent 容器
 
@@ -116,7 +149,7 @@
 |---|---|
 | 身分 | 非 root (與 agent home 擁有者相同，root 時拒絕)、`cap_drop: ALL`、`no-new-privileges`、`pids_limit`、`agent.memory`、`agent.cpus` |
 | image | Claude Code 與 Playwright `latest` (實際版本記在 `/opt/uran/claude-code-version`、`/opt/uran/playwright-version`，Chromium build 記在 `/opt/uran/chromium-build`)；建置超過 `agent.image_max_age_days` 天時 `uran start`、`uran agent` 提醒執行 `uran start --rebuild` |
-| 掛載 | workspace (`/workspace`)、agent home、Claude 狀態目錄 (`~/.claude`)；其餘唯讀 |
+| 掛載 | workspace (`/workspace`)、agent home、Claude 狀態目錄 (`~/.claude`)；其餘唯讀 (含 `/mirrors`) |
 | 套件 | npm、PyPI、NuGet 指向 Portia；不跑 install script |
 | 額外 Ubuntu 套件 | `agent.apt_packages` (TOML 字串陣列)：建置 agent image 時 `apt-get install --no-install-recommends --`；名稱規則與 `--yes` 見[下方](#agentapt_packages)。CLI 檢查後設為 build arg `URAN_APT_PACKAGES`，Containerfile 內的 `check-apt-packages.sh` 再以整個字串比對檢查；清單改變時重建 agent image 與容器 |
 | Claude Code 對外流量 | 容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER` (`runtime/compose.yml`)。`agent.telemetry = true` 時，`uran agent` 以 `/usr/bin/env -u DISABLE_TELEMETRY` 啟動 session (Claude Code 只要有這個變數就關閉，在使用者層級 settings 的 `env` 設 `"0"` 無效)。使用統計的 host 不在 egress 白名單時仍會被擋 |
@@ -156,7 +189,8 @@
 | `gitlab.mr.label`、`gitlab.issue.label` | `ai-review`、`ai-task` | 觸發 label (空字串關閉；改名需 `--yes`)：範圍內開啟中、帶這個 label 的 MR 或 Issue 成為任務，不需 @bot。最後一次加上 label 的人視為觸發者 (同樣要在 `trusted_users`、Developer 以上，且晚於 `since`)。略過草稿 MR、帶 `skip-ai` 的、機密的 Issue。MR 的最新 commit 穩定 10 分鐘後才審，同一個 commit 只審一次；每小時最多 20 個 |
 | `gitlab.mr.allow_untrusted_creators`、`gitlab.issue.allow_untrusted_creators` | `false` | 建立者不在 `trusted_users` 也處理 (任務標為 untrusted) |
 | `gitlab.mr.max_changed_files` | `200` | 1..=1000；提高需 `--yes` |
-| `gitlab.mr.large_mr` | `ask` | 變更的檔案數超過上限 (GitLab 的 `1000+` 或讀不懂的值視為超過) 時，所有觸發方式都套用：`skip` 不處理 (標 `agent::skipped` 並回覆)；`ask` 保留任務等你 `uran approval approve` (標 `agent::awaiting-approval`；核准綁定當時的 commit，有新 commit 時重新確認；拒絕標 `agent::declined`、逾期標 `agent::expired`，都會回覆)；`review` 照常 (需 `--yes`) |
+| `gitlab.mr.max_related` | `5` | `request_related_mrs` 一次最多幾個 MR (1..=20)；提高需 `--yes` (WebUI 直接改，稽核記 `loosening: true`)。每次請求仍需核准 |
+| `gitlab.mr.large_mr` | `ask` | 變更的檔案數超過上限 (GitLab 的 `1000+` 或讀不懂的值視為超過) 時，所有觸發方式與 `request_related_mrs` 都套用 (相關 MR 的 `ask` 以該請求的核准確認)：`skip` 不處理 (標 `agent::skipped` 並回覆)；`ask` 保留任務等你 `uran approval approve` (標 `agent::awaiting-approval`；核准綁定當時的 commit，有新 commit 時重新確認；拒絕標 `agent::declined`、逾期標 `agent::expired`，都會回覆)；`review` 照常 (需 `--yes`) |
 | `gitlab.approval.push_ci`、`gitlab.approval.approve` | `ask` | `ask` 時 push 改到 CI 設定、bot approve／unapprove MR 都要 `uran approval approve`；`auto` (需 `--yes`) 時不經核准直接執行 (push 只推剛檢查過的 commit、approve 綁定當下的 HEAD)，寫進 events 與主機稽核 (`auto-approved …`)，`uran status` 會顯示設為 `auto` 的關卡。approve 仍需 `allow.approve` |
 | `gitlab.repo_claude.keep` | `claude_md` | clone 的 repo 保留哪些 Claude 設定：`claude_md` (`CLAUDE.md`、`CLAUDE.local.md`)、`claude_dir` (`.claude/`：skills、commands、agents、settings 與 hooks)、`mcp` (`.mcp.json`、`.claude.json`)。其餘以 git sparse-checkout 排除 (不進工作目錄、`git status` 乾淨、`commit -a` 不會當成刪除)，大小寫與 Unicode 變形也排除。保留更多層需 `--yes` |
 
@@ -167,13 +201,16 @@
 | 任務鏈 | bot 自己觸發的任務記錄鏈的深度：人觸發為 0，bot 觸發為同一個 MR／Issue (或開出它的任務) 的深度 + 1。超過 3 層時保留任務等你 `uran approval approve` (`continue agent chain`)，避免 agent 一直觸發自己；拒絕時標 `agent::declined`。併入進行中任務的 bot 觸發也算一層，超過時不併入 (人再觸發才繼續)；人觸發後深度從 0 重新算。同時是大 MR 時只請求一次確認，摘要附上鏈的深度 |
 | 固定回覆 | 大 MR 的 skipped、declined、expired 由 core 產生、只含數字 (文字在 `core` 的 `notices` 模組)；回在觸發的 thread (設定為 internal 但 thread 是公開的時改發新的 internal note)，需要 `allow.comment` |
 
-### clone 的 slot
+### agent 的 repo
 
 | 項目 | 說明 |
 |---|---|
-| 路徑 | `/workspace/<agent>/gitlab/<group>/<project>/<n>/repo`；`CONTEXT.md` 在 `.../<project>/<mr\|issue>-<iid>/` |
-| 權杖 | `clone` 與 MR 的 `checkout` 為任務取得一個 slot 的權杖 (同一個任務、同一個專案沿用)；優先重用閒置的 slot (編號最小)，都在使用中時開新的，不限數量。任務結束 (done、failed、cancelled) 或 `release_clone` 時歸還 |
-| 交付 | slot 沒有 repo 時完整複製；已有時寫 `update.bundle` (從上次交付的 commit 起的增量) 並更新 `.git/info/sparse-checkout`，agent 自己 `git fetch` |
+| mirror | `~/.uran/mirrors/<project_id>.git` (容器內 `/mirrors/<project_id>.git`)：MR 的 `checkout` 與 `clone` 時由 oberon 更新 (預設分支、`refs/heads/*`、MR head)；上游刪除的分支 ref 跟著刪除，物件不 prune、不 gc |
+| 預設路徑 | MR 的 `checkout`：`/workspace/<agent>/gitlab/<group>/<project>/-/mr-<iid>/repo` (與 `CONTEXT.md` 同層)；`clone`：`/workspace/<agent>/gitlab/<group>/<project>/-/repo` |
+| 指定路徑 | `path`：agent 資料夾內的相對路徑 (或 `/workspace/<agent>/` 開頭)，每段英數與 `._-`、不以 `.` 開頭，1..=512 bytes |
+| 建立 | 路徑不存在時建立：`origin` 為 `/mirrors/<id>.git` (`fetch.prune=true`)、物件以 alternates 借用 mirror、sparse-checkout 排除 Claude 設定 (`gitlab.repo_claude.keep`)、detached HEAD 在目標 commit |
+| 已存在 | 同一個專案的 uran repo：不改動，只更新 mirror 與排除清單 (`created: false`)，agent 自己 `git fetch origin` (MR head 在 `origin/merge-requests/<iid>`)；sparse-checkout 被關掉或出現排除的 Claude 設定、或不是這個專案的 uran repo 時拒絕 |
+| 登記 | tasks.db 的 `repos` (agent、路徑、專案)：`checkout`、`clone`、`link_repo` 成功後登記，屬於 agent、不隨任務結束刪除；同一 (agent, 路徑) 一筆，路徑不分大小寫；登記到別的專案時拒絕。`push` 只能推登記的 repo |
 
 oberon 執行 git 的方式與 push 的防護見 [oberon 架構](../moons/oberon/docs/architecture.md#checkout)，開 MR 的規則見 [cli.md](cli.md#gitlab-oberon)。
 
@@ -182,7 +219,7 @@ oberon 執行 git 的方式與 push 的防護見 [oberon 架構](../moons/oberon
 | 項目 | 設定 |
 |---|---|
 | 身分 | 與 agent 相同的 uid (clone 的檔案 agent 才能修改)、`cap_drop: ALL`、`no-new-privileges`、唯讀根檔案系統 |
-| 掛載 | 只有 workspace (可寫) |
+| 掛載 | workspace (`/workspace`) 與 `~/.uran/mirrors` (`/mirrors`)，都可寫 |
 | token | 由 core 在控制通道交付，只在記憶體中 |
 
 ## `[auto]`
@@ -230,10 +267,14 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | 遷移 | 內容 |
 |---|---|
 | `2026110401_create_tasks`、`2026110402_external_tasks`、`2026111001_approvals` | Task List、外部任務欄位、核准 (舊版 v1..v3) |
-| `2026120102_clone_slots` | clone 的 slot 與權杖 |
+| `2026120102_clone_slots` | clone 的 slot 與權杖 (`2026120301_repos` 取代) |
 | `2026120103_held_tasks` | `held` (等待確認的任務)；既有已取消的 GitLab 任務標為已通知 |
 | `2026120201_task_chain` | `chain` (bot 自己觸發的任務鏈深度，既有任務為 0) |
-| `2026120202_linked_slots` | slot 的 `repo` (`link_repo` 登記的資料夾；編號為負數、任務結束時刪除) |
+| `2026120202_linked_slots` | slot 的 `repo` (`link_repo` 登記的資料夾) |
+| `2026120301_repos` | `repos` (agent 登記的 repo)：舊 slot 的 repo (`gitlab/<專案路徑>/<n>/repo`) 與 `link_repo` 的資料夾登記進來 (同一 agent 的路徑只差大小寫時保留最早的)，刪除 `slots` |
+| `2026120302_todos` | `todos` (agent 的 todo) |
+| `2026120303_handovers` | `handovers` (任務交接請求) |
+| `2026120304_approval_items` | `approval_items` (分項處理的核准中已成功的項目與結果：相關 MR 的重試) |
 
 ## 稽核
 
@@ -243,7 +284,7 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | egress | 每個連線的 host、放行或封鎖 |
 | egress-oberon | oberon 連 GitLab 的 host、放行或封鎖 |
 | Portia | 套件、版本、決策 |
-| uran (`state/audit/`) | 設定變更、Task List 的狀態轉換與 `checkout`、`comment`。WebUI 的操作：設定、白名單與 Secret 的變更記為 `settings_changed`、任務與核准記為 `web` (都帶 `via: web` 與 `actor`)；登入失敗記為 `web_login_failed`，設定帳號的登入失敗超過每分鐘上限時記為 `web_login_failed_suppressed` ([web.md](web.md#限制)) |
+| uran (`state/audit/`) | 設定變更、Task List 的狀態轉換與 `checkout`、`comment`。WebUI 的操作：設定、白名單、Secret、auto 與學習模式的變更記為 `settings_changed`、任務與核准記為 `web` (都帶 `via: web` 與 `actor`)；登入、登出、查看、CSP 違規記為 `web_login`、`web_logout`、`web_view`、`web_csp_violation`；登入失敗記為 `web_login_failed`，設定帳號的登入失敗超過每分鐘上限時記為 `web_login_failed_suppressed` ([web.md](web.md#webui-的稽核))。日檔 (UTC) 保存 90 天 |
 
 | 限制 | 說明 |
 |---|---|

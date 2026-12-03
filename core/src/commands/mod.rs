@@ -21,12 +21,14 @@ mod confirm;
 pub mod daemon;
 mod forward;
 mod learn;
+mod monitor;
 pub mod oberon;
 mod policy;
 mod services;
 mod settings;
 mod task;
 pub mod web;
+mod web_admin;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -58,6 +60,8 @@ impl Context {
         let home = Home::open()?;
         let cfg = Config::load(&home)?;
         assets::write_build_dir(&home.build_dir(), &cfg, learn::portia_until(&home))?;
+        // 私有 registry 的憑證 (只給 portia)；缺少的在啟動服務時報錯 (`agent::prepare`)
+        assets::write_registry_credentials(&home, &cfg)?;
         Ok(Self {
             home,
             cfg,
@@ -184,6 +188,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_HOME_ID", home_id(home)),
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
         ("URAN_AGENT_HOME", agent_home.display().to_string()),
+        ("URAN_MIRRORS", agent::mirrors_path(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),
@@ -215,7 +220,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
 }
 
 /// 引擎可用的 CPU 數 (VM 內的數量，不一定等於主機)；查不到時為 `None`。
-fn engine_cpus(k: engine::Kind) -> Option<u32> {
+pub(super) fn engine_cpus(k: engine::Kind) -> Option<u32> {
     let format = match k {
         engine::Kind::Docker => "{{.NCPU}}",
         engine::Kind::Podman => "{{.Host.CPUs}}",
@@ -307,6 +312,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Status => services::status(&ctx),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
+        Command::Todo { cmd } => task::todo(&ctx, cmd),
+        Command::Handover { cmd } => task::handover(&ctx, cmd),
+        Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),
         Command::Logs {
@@ -373,6 +381,13 @@ mod tests {
         };
         let cfg = Config::with_workspace(Some("/Volumes/Work/agents"));
         assert_eq!(get(&cfg), "/Volumes/Work/agents");
+        let mirrors = compose_env(&home, &Config::default())
+            .unwrap()
+            .into_iter()
+            .find(|(k, _)| k == "URAN_MIRRORS")
+            .unwrap()
+            .1;
+        assert_eq!(mirrors, home.path(crate::home::MIRRORS).display().to_string());
         assert!(get(&Config::default()).ends_with("/uran-workspace"));
         // 格式不對的值 (手動修改 settings.toml)：不產生 compose 變數 (fail closed)
         for bad in ["relative", "/a/../b", "/a,b", "/a:b", "/a\nb", "/"] {

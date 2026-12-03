@@ -86,6 +86,8 @@ pub struct EcoConfig {
     pub mode: Mode,
     /// 白名單，支援 `*`
     pub allow: Vec<String>,
+    /// 多個上游 (依序查詢，只限 npm、NuGet)；設定後不可再設 `upstream`、`hosts`
+    pub upstreams: Vec<UpstreamConfig>,
 }
 
 impl Default for EcoConfig {
@@ -96,7 +98,114 @@ impl Default for EcoConfig {
             hosts: None,
             mode: Mode::Record,
             allow: Vec::new(),
+            upstreams: Vec::new(),
         }
+    }
+}
+
+/// 上游的驗證方式；憑證內容在 `credential_file`，不在設定檔。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthKind {
+    #[default]
+    None,
+    /// `Authorization: Basic`；檔案內容為 `帳號:密碼`
+    Basic,
+    /// `Authorization: Bearer`；檔案內容為 token
+    Bearer,
+    /// `X-NuGet-ApiKey` (只限 NuGet)；檔案內容為 API key
+    Apikey,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamConfig {
+    /// 稽核紀錄的 `upstream_name`
+    pub name: String,
+    /// npm：registry 根網址；NuGet：service index 網址
+    pub url: String,
+    #[serde(default)]
+    pub auth: AuthKind,
+    /// 憑證檔 (單行)；`auth` 不是 `none` 時必填，讀不到時拒絕啟動
+    pub credential_file: Option<PathBuf>,
+    /// 只信任這個 PEM 檔內的 CA (私有 CA)；未設定時用系統的 CA
+    pub ca_file: Option<PathBuf>,
+    /// 允許 `http://` (明文，憑證也以明文傳送)
+    #[serde(default)]
+    pub allow_http: bool,
+}
+
+/// 上游名稱：小寫英數字開頭，只含小寫英數字與 `-`，最長 32 字元。
+pub fn valid_upstream_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// 上游網址：https (或明確允許的 http)、有 host、不含 userinfo、query、fragment。
+/// 錯誤訊息不含網址本身 (可能夾帶憑證)。
+pub fn check_upstream_url(raw: &str, allow_http: bool) -> Result<url::Url, &'static str> {
+    let url = url::Url::parse(raw).map_err(|_| "not a valid URL")?;
+    match url.scheme() {
+        "https" => {}
+        "http" if allow_http => {}
+        "http" => return Err("http needs allow_http = true"),
+        _ => return Err("only https is accepted"),
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("no host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in the URL are not accepted; use credential_file");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("query and fragment are not accepted");
+    }
+    Ok(url)
+}
+
+impl EcoConfig {
+    fn check(&self, eco: &str) -> Result<(), String> {
+        // 網址中的帳密會出現在稽核紀錄的 `upstream`
+        if let Some(Ok(u)) = self.upstream.as_deref().map(url::Url::parse)
+            && (!u.username().is_empty() || u.password().is_some())
+        {
+            return Err(format!("{eco}.upstream must not contain credentials"));
+        }
+        if self.upstreams.is_empty() {
+            return Ok(());
+        }
+        if eco == "pypi" {
+            return Err("pypi.upstreams is not supported".into());
+        }
+        if self.upstream.is_some() || self.hosts.is_some() {
+            return Err(format!(
+                "{eco}.upstreams cannot be combined with {eco}.upstream or {eco}.hosts"
+            ));
+        }
+        for (i, u) in self.upstreams.iter().enumerate() {
+            let at = format!("{eco}.upstreams[{i}]");
+            if !valid_upstream_name(&u.name) {
+                return Err(format!("{at}: invalid name"));
+            }
+            let at = format!("{at} ({})", u.name);
+            if self.upstreams[..i].iter().any(|o| o.name == u.name) {
+                return Err(format!("{at}: duplicate name"));
+            }
+            check_upstream_url(&u.url, u.allow_http).map_err(|why| format!("{at}: {why}"))?;
+            match (u.auth, &u.credential_file) {
+                (AuthKind::None, Some(_)) => return Err(format!("{at}: credential_file needs auth")),
+                (AuthKind::None, None) => {}
+                (_, None) => return Err(format!("{at}: auth needs credential_file")),
+                (AuthKind::Apikey, _) if eco != "nuget" => {
+                    return Err(format!("{at}: auth = \"apikey\" is NuGet only"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -106,6 +215,9 @@ impl Config {
         c.check_learn(crate::policy::now_unix())?;
         if c.server.tls_cert.is_some() != c.server.tls_key.is_some() {
             return Err("invalid config: server.tls_cert and server.tls_key must be set together".into());
+        }
+        for (eco, e) in [("npm", &c.npm), ("nuget", &c.nuget), ("pypi", &c.pypi)] {
+            e.check(eco).map_err(|why| format!("invalid config: {why}"))?;
         }
         Ok(c)
     }
@@ -188,6 +300,79 @@ mod tests {
             "[learn]\nuntil = 1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn up(eco: &str, body: &str) -> Result<Config, String> {
+        Config::parse(&format!("[[{eco}.upstreams]]\nname = \"nexus\"\n{body}"))
+    }
+
+    #[test]
+    fn upstreams_accept_https_with_or_without_auth() {
+        let c = up("npm", "url = \"https://nexus.corp/repository/npm/\"").unwrap();
+        assert_eq!(c.npm.upstreams[0].auth, AuthKind::None);
+        let c = up(
+            "nuget",
+            "url = \"https://nexus.corp/repository/nuget/index.json\"\nauth = \"apikey\"\ncredential_file = \"/k\"",
+        )
+        .unwrap();
+        assert_eq!(c.nuget.upstreams[0].auth, AuthKind::Apikey);
+        assert!(up("npm", "url = \"http://10.0.0.5:8081/npm/\"\nallow_http = true").is_ok());
+    }
+
+    /// 繞過：明文、其他 scheme、網址夾帶帳密、query、fragment、大小寫變形都拒絕；錯誤訊息不含網址。
+    #[test]
+    fn upstream_urls_are_strict() {
+        for url in [
+            "http://nexus.corp/npm/",
+            "HTTP://nexus.corp/npm/",
+            "ftp://nexus.corp/npm/",
+            "file:///etc/passwd",
+            "https://user:hunter2@nexus.corp/npm/",
+            "https://user@nexus.corp/npm/",
+            "https://:hunter2@nexus.corp/npm/",
+            "https://nexus.corp/npm/?token=hunter2",
+            "https://nexus.corp/npm/#hunter2",
+            "https:///",
+            "nexus.corp/npm/",
+            "",
+        ] {
+            let err = up("npm", &format!("url = \"{url}\"")).expect_err(url);
+            assert!(!err.contains("hunter2"), "{err}");
+        }
+        // http 需要明確旗標；旗標不放寬其他檢查
+        for url in ["http://user:hunter2@nexus.corp/npm/", "ftp://nexus.corp/"] {
+            assert!(
+                up("npm", &format!("url = \"{url}\"\nallow_http = true")).is_err(),
+                "{url}"
+            );
+        }
+        // 既有的單一 upstream 也不接受帳密 (會進稽核紀錄)
+        let err = Config::parse("[npm]\nupstream = \"https://u:hunter2@nexus.corp/\"").unwrap_err();
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    #[test]
+    fn upstreams_reject_inconsistent_settings() {
+        let url = "url = \"https://nexus.corp/npm/\"";
+        for (eco, body) in [
+            ("pypi", url.to_string()),
+            ("npm", format!("{url}\nauth = \"bearer\"")),
+            ("npm", format!("{url}\ncredential_file = \"/k\"")),
+            ("npm", format!("{url}\nauth = \"apikey\"\ncredential_file = \"/k\"")),
+            ("npm", format!("{url}\nauth = \"digest\"\ncredential_file = \"/k\"")),
+            ("npm", format!("{url}\npassword = \"x\"")),
+            ("npm", format!("{url}\n[[npm.upstreams]]\nname = \"nexus\"\n{url}")),
+        ] {
+            assert!(up(eco, &body).is_err(), "{eco}: {body}");
+        }
+        for name in ["", "Nexus", "a/b", "../x", "a b", "-a", &"a".repeat(33)] {
+            let text = format!("[[npm.upstreams]]\nname = \"{name}\"\n{url}");
+            assert!(Config::parse(&text).is_err(), "{name:?}");
+        }
+        for extra in ["upstream = \"https://registry.npmjs.org/\"", "hosts = [\"cdn.corp\"]"] {
+            let text = format!("[npm]\n{extra}\n[[npm.upstreams]]\nname = \"nexus\"\n{url}");
+            assert!(Config::parse(&text).is_err(), "{extra}");
         }
     }
 

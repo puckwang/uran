@@ -166,7 +166,7 @@ impl Core {
     pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
-        let wait = if op.writes() {
+        let wait = if op.slow() {
             self.timeout * WRITE_FACTOR
         } else {
             self.timeout

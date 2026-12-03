@@ -31,6 +31,8 @@ struct State {
     token: String,
     log: Vec<Value>,
     posted_notes: Vec<Value>,
+    /// 未發布的 draft note (bulk_publish 時移到 `posted_notes`，DELETE 時刪除)
+    drafts: Vec<Value>,
     created_mrs: Vec<Value>,
     done: HashSet<u64>,
     next_id: u64,
@@ -281,6 +283,8 @@ impl State {
             "sha": head, "source_branch": m["source_branch"], "target_branch": m["target_branch"],
             "web_url": format!("{}/{}/-/merge_requests/{iid}", self.base, self.project(project)?["path"].as_str()?),
             "diff_refs": {"base_sha": base, "head_sha": head, "start_sha": base},
+            // scenario 的 MR 可指定 `changes_count` (字串，例如 "1000+")；沒有時為 null (GitLab 尚未計算)
+            "changes_count": m["changes_count"],
         }))
     }
 
@@ -446,6 +450,57 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 json_resp(201, json!({"id": id}))
             } else {
                 json_resp(201, json!({"notes": [{"id": id}]}))
+            }
+        }
+        ("POST", ["projects", pid, "merge_requests", iid, "draft_notes"]) => {
+            let id = st.id();
+            let b = req.json();
+            st.drafts.push(json!({
+                "project": num(pid).unwrap_or(0), "kind": "merge_requests", "iid": num(iid).unwrap_or(0), "id": id,
+                "author": st.bot(), "body": b["note"], "created_at": "2026-11-28T00:00:00Z",
+            }));
+            st.record(req, json!({"draft_id": id}));
+            json_resp(201, json!({"id": id}))
+        }
+        ("GET", ["projects", pid, "merge_requests", iid, "draft_notes"]) => {
+            let (p, i) = (num(pid).unwrap_or(0), num(iid).unwrap_or(0));
+            let mine: Vec<Value> = st
+                .drafts
+                .iter()
+                .filter(|d| d["project"] == p && d["iid"] == i)
+                .map(|d| json!({"id": d["id"], "note": d["body"]}))
+                .collect();
+            json_resp(200, Value::Array(mine))
+        }
+        ("POST", ["projects", pid, "merge_requests", iid, "draft_notes", "bulk_publish"]) => {
+            let (p, i) = (num(pid).unwrap_or(0), num(iid).unwrap_or(0));
+            let (mine, rest): (Vec<Value>, Vec<Value>) = std::mem::take(&mut st.drafts)
+                .into_iter()
+                .partition(|d| d["project"] == p && d["iid"] == i);
+            st.drafts = rest;
+            st.posted_notes.extend(mine);
+            st.record(req, json!({}));
+            Resp {
+                status: 204,
+                headers: vec![],
+                body: Vec::new(),
+            }
+        }
+        ("DELETE", ["projects", pid, "merge_requests", iid, "draft_notes", did]) => {
+            let (p, i, d) = (num(pid).unwrap_or(0), num(iid).unwrap_or(0), num(did).unwrap_or(0));
+            let Some(at) = st
+                .drafts
+                .iter()
+                .position(|x| x["project"] == p && x["iid"] == i && x["id"] == d)
+            else {
+                return json_resp(404, json!({"message": "404 Not found"}));
+            };
+            st.drafts.remove(at);
+            st.record(req, json!({}));
+            Resp {
+                status: 204,
+                headers: vec![],
+                body: Vec::new(),
             }
         }
         ("POST", ["projects", _, "merge_requests", _, "approve" | "unapprove"]) => {
@@ -623,6 +678,7 @@ fn main() {
         token,
         log: vec![],
         posted_notes: vec![],
+        drafts: vec![],
         created_mrs: vec![],
         done: HashSet::new(),
         next_id: 1000,

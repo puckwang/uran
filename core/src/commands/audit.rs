@@ -4,9 +4,12 @@
 //! 讓「今天」「本週」以主機的當地時間計算。
 
 use std::process::{ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use super::Context;
 use crate::error::{Error, Result};
+use crate::process;
 
 pub const REPORT_SERVICE: &str = "audit-report";
 
@@ -28,6 +31,48 @@ pub(super) fn report_args(args: &[String], tz: Option<String>) -> Result<Vec<Str
     Ok(out)
 }
 
+/// 一次性報表容器的名稱 (每次不同；逾時時以名稱移除)
+pub fn report_name() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "uran-report-{}-{}-{}",
+        std::process::id(),
+        crate::time::now_ms(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// `compose run` 的固定參數 (`--name` 讓逾時時能移除容器：`--rm` 由 compose client 處理，client 被終止時容器會留下)
+pub fn report_run_args<'a>(name: &'a str, entrypoint: Option<&'a str>) -> Vec<&'a str> {
+    let mut a = vec!["run", "--rm", "--no-deps", "-T", "--name", name];
+    if let Some(e) = entrypoint {
+        a.extend(["--entrypoint", e]);
+    }
+    a.push(REPORT_SERVICE);
+    a
+}
+
+/// 執行一次性的報表容器並擷取 stdout (時間與位元組上限，見 [`process::capture`])；
+/// `input` 寫入容器的 stdin。失敗或逾時時以名稱強制移除容器 (不留下殘留的報表容器)。
+pub(super) fn capture_report(
+    ctx: &Context,
+    entrypoint: Option<&str>,
+    args: &[String],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    max: usize,
+) -> Option<Vec<u8>> {
+    let engine = ctx.engine.get()?;
+    let name = report_name();
+    let mut cmd = engine.compose();
+    cmd.args(report_run_args(&name, entrypoint)).args(args);
+    let out = process::capture(&mut cmd, input, timeout, max);
+    if out.is_none() {
+        process::succeeds_within(engine.cli().args(["rm", "-f", &name]), Duration::from_secs(15));
+    }
+    out
+}
+
 pub fn run(ctx: &Context, args: &[String]) -> Result<ExitCode> {
     let status = ctx
         .engine()?
@@ -47,6 +92,32 @@ pub fn run(ctx: &Context, args: &[String]) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_containers_are_named_so_they_can_be_removed() {
+        let (a, b) = (report_name(), report_name());
+        assert_ne!(a, b);
+        assert!(a.starts_with("uran-report-"));
+        assert!(a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+        assert_eq!(
+            report_run_args(&a, Some("/prospero")),
+            [
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "--name",
+                &a,
+                "--entrypoint",
+                "/prospero",
+                REPORT_SERVICE
+            ]
+        );
+        assert_eq!(
+            report_run_args(&a, None),
+            ["run", "--rm", "--no-deps", "-T", "--name", &a, REPORT_SERVICE]
+        );
+    }
 
     #[test]
     fn tz_is_added_only_when_missing() {

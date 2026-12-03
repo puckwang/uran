@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { ECOSYSTEMS, type ConfigEntry, type ConfigSaved, type ConfigView, type Ecosystem, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type LearnView, type SessionItem, type ConfigEntry, type ConfigSaved, type ConfigView, type Ecosystem, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dropdown, Empty, Field, Filters, MessageBar, PageTitle, Pager, SearchBox, Switch, Txt } from "../components/ui";
-import { formatTime } from "../lib/format";
+import { useOverview } from "../components/OverviewContext";
+import { BadText, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StatusBar, Switch, Txt } from "../components/ui";
+import { loginEventText, summaryFields } from "../lib/labels";
+import { formatTime, query } from "../lib/format";
+import { formatDuration, secondsLeft } from "../lib/usage";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, SECRET_NAMES, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
-import { checkDomain, checkPackage, isEcosystem } from "../lib/validate";
+import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "一般" },
@@ -250,6 +253,7 @@ function Packages() {
     <>
       <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} />
       <MessageBar error={action.error ?? error} onClose={action.error ? () => action.setError(null) : undefined} />
+      <LearnBar onApplied={reload} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
         <Dropdown label="生態系" value={ecoFilter} options={ECO_OPTIONS} onChange={setEcoFilter} />
@@ -313,12 +317,27 @@ function Packages() {
   );
 }
 
+/** 名稱旁的說明：滑鼠移上或鍵盤聚焦時顯示 */
+function Info({ id, text }: { id: string; text: string }) {
+  return (
+    <span className="set-info">
+      <button type="button" className="set-info-btn" aria-label="說明" aria-describedby={id}>
+        <Icon name="info" size={14} />
+      </button>
+      <span role="tooltip" id={id} className="set-info-tip">
+        {text}
+      </span>
+    </span>
+  );
+}
+
 /** 一列「名稱 | 控制項」；控制項與「待確認」在同一格垂直置中 */
-function FormRow({ label, labelId, children, error }: { label: string; labelId: string; children: ReactNode; error?: string | null }) {
+function FormRow({ label, labelId, children, error, help }: { label: string; labelId: string; children: ReactNode; error?: string | null; help?: string }) {
   return (
     <div className="frow">
-      <span className="frow-k" id={labelId}>
-        {label}
+      <span className="frow-k">
+        <span id={labelId}>{label}</span>
+        {help && <Info id={`${labelId}-help`} text={help} />}
       </span>
       <div className="frow-c">
         {children}
@@ -377,13 +396,208 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   );
 }
 
+const LEARN_MAX = 60;
+
+/** 學習分鐘數：1..=60 的整數 */
+export function checkLearnMinutes(s: string): string | null {
+  return checkMinutes(s, LEARN_MAX);
+}
+
+/**
+ * 套件學習模式：開始 (確認)、結束、結束後勾選要加入的套件。
+ * 開始或結束失敗時 (例如 core 已改狀態但重啟 portia 失敗) 也重新讀取，顯示真實的狀態。
+ */
+function LearnBar({ onApplied }: { onApplied: () => void }) {
+  const { data, reload } = useApi<LearnView>("/api/learn");
+  const overview = useOverview();
+  const act = useAction();
+  const [asking, setAsking] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [review, setReview] = useState<PackageEntry[] | null>(null);
+  const keyOf = (p: PackageEntry) => `${p.ecosystem}\u0000${p.name}`;
+  const keys = useMemo(() => (review ?? []).map(keyOf), [review]);
+  const sel = useSelection(keys);
+  if (!data) return null;
+  const left = secondsLeft(data.until_ms);
+  /** 結束審查 (加入勾選的；空陣列為全部捨棄) */
+  const apply = (packages: PackageEntry[]) =>
+    void act.run(() => api("/api/learn/apply", { method: "POST", body: { packages } })).then((ok) => {
+      refresh();
+      if (ok) {
+        setReview(null);
+        onApplied();
+      }
+    });
+  const refresh = () => {
+    reload();
+    overview.reload();
+  };
+  const tone = data.state === "active" ? "warn" : data.state === "review" ? "run" : "off";
+  const text = data.state === "active" ? "進行中" : data.state === "review" ? "已結束，待勾選" : "關閉";
+  return (
+    <div className="pk-learn" role="region" aria-label="學習模式">
+      <StatusBar
+        label="學習模式"
+        error={act.error}
+        actions={
+          <>
+            {data.state === "off" && <Btn onClick={() => setAsking(true)}>開始</Btn>}
+            {data.state === "active" && (
+              <Btn busy={act.busy} onClick={() => void act.run(() => api("/api/learn/stop", { method: "POST" })).then(refresh)}>
+                結束
+              </Btn>
+            )}
+            {data.state === "review" && review === null && (
+              <Btn primary busy={act.busy} onClick={() => void act.run(async () => setReview(await api<PackageEntry[]>("/api/learn/review")))}>
+                檢視
+              </Btn>
+            )}
+          </>
+        }
+      >
+        <Dot tone={tone}>學習模式 {text}</Dot>
+        {data.state === "active" && <span className="stbar-i">剩餘 {formatDuration(left)}</span>}
+      </StatusBar>
+      {review !== null && (
+        <div className="pk-learn-list">
+          {review.length === 0 && <div className="dim">沒有新的套件</div>}
+          {review.map((p) => {
+            const k = keyOf(p);
+            return (
+              <label key={k} className="check">
+                <input type="checkbox" checked={sel.selected.has(k)} onChange={() => sel.toggle(k)} />
+                <span className="mono">
+                  {p.ecosystem} <Txt value={p.name} />
+                </span>
+              </label>
+            );
+          })}
+          <div className="pk-learn-f">
+            <Btn primary busy={act.busy} disabled={sel.selected.size === 0} onClick={() => apply(review.filter((p) => sel.selected.has(keyOf(p))))}>
+              {sel.selected.size > 0 ? `加入 ${sel.selected.size} 個` : "加入"}
+            </Btn>
+            <Btn disabled={act.busy} onClick={() => setDiscarding(true)}>
+              全部捨棄
+            </Btn>
+            <Btn onClick={() => setReview(null)}>取消</Btn>
+          </div>
+        </div>
+      )}
+      <Confirm
+        message={discarding ? "捨棄這次學到的所有套件並結束學習模式？捨棄後無法復原。" : null}
+        title="全部捨棄"
+        confirmLabel="全部捨棄"
+        danger
+        onCancel={() => setDiscarding(false)}
+        onConfirm={() => {
+          setDiscarding(false);
+          apply([]);
+        }}
+      />
+      {asking && (
+        <MinutesDialog
+          open={asking}
+          title="開始學習模式"
+          max={LEARN_MAX}
+          initial={10}
+          confirmLabel="確認開始"
+          message="期間內 agent 可以下載任何 npm、NuGet、PyPI 套件 (只記錄、不阻擋)；結束後勾選要加入白名單的套件。"
+          onClose={() => setAsking(false)}
+          onSubmit={async (minutes) => {
+            try {
+              await api("/api/learn/start", { method: "POST", body: { minutes } });
+            } finally {
+              refresh();
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** WebUI：登入中的 session (登出其他) 與最近的登入紀錄 */
+function SessionCards() {
+  const { data, reload } = useApi<SessionItem[]>("/api/sessions");
+  const logins = useApi<AuditPage>(`/api/audit/host${query({ days: 30, q: "", category: "logins", origin: "all", event: "", page: 1, size: 20 })}`);
+  const act = useAction();
+  const others = (data ?? []).filter((s) => !s.current).length;
+  return (
+    <>
+      <section className="fcard" aria-label="Session">
+        <h3>Session</h3>
+        {(data ?? []).map((s, i) => (
+          <div key={i} className="frow">
+            <span className="frow-k">{s.current ? "這個瀏覽器" : "其他"}</span>
+            <div className="frow-c">
+              <span className="frow-t">
+                登入 {formatTime(new Date(s.created_ms).toISOString(), false)} · 最後操作 {formatTime(new Date(s.last_ms).toISOString(), false)}
+              </span>
+            </div>
+          </div>
+        ))}
+        <div className="frow">
+          <span className="frow-k" />
+          <div className="frow-c">
+            <Btn busy={act.busy} disabled={others === 0} onClick={() => void act.run(() => api("/api/sessions/revoke-others", { method: "POST" })).then(reload)}>
+              登出其他 session
+            </Btn>
+            {act.error && (
+              <span className="frow-e" role="alert">
+                <Txt value={act.error} />
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+      <section className="fcard" aria-label="登入紀錄">
+        <h3>登入紀錄</h3>
+        <table className="grid set-logins">
+          <thead>
+            <tr>
+              <th>時間</th>
+              <th>事件</th>
+              <th>帳號</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(logins.data?.entries ?? []).length === 0 && <Empty cols={3} loading={logins.initial} />}
+            {logins.data?.entries.map((e, i) => {
+              const f = summaryFields(e.summary);
+              const failed = e.event.startsWith("web_login_failed");
+              const text = loginEventText(e.event, f);
+              return (
+                <tr key={i}>
+                  <td className="dim set-col-time">{formatTime(e.ts)}</td>
+                  <td>
+                    {failed ? (
+                      <span className="c-bad">
+                        <BadText>{text}</BadText>
+                      </span>
+                    ) : (
+                      text
+                    )}
+                  </td>
+                  <td className="mono">
+                    <Txt value={(failed ? f.get("user") : f.get("actor")) ?? "—"} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+    </>
+  );
+}
+
 /** WebUI 的密碼：只顯示設定時間 */
 function WebPassword() {
   const { data } = useApi<SecretView[]>("/api/settings/secrets");
   const st = data?.find((s) => s.name === "web-password");
   return (
     <FormRow label="密碼" labelId="set-web-password">
-      <span className="frow-t">{st?.set ? formatTime(st.updated, false) : "—"}</span>
+      <span className="frow-t">{st?.set ? `最後變更 ${formatTime(st.updated, false)}` : "—"}</span>
     </FormRow>
   );
 }
@@ -444,7 +658,7 @@ function ConfigForm({ section }: { section: FormSection }) {
             {g.rows.map((r) => {
               const e = entries.get(r.key);
               return (
-                <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key]}>
+                <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
                   {e?.pending && (
                     <>
@@ -463,6 +677,7 @@ function ConfigForm({ section }: { section: FormSection }) {
             {readOnly && <WebPassword />}
           </section>
         ))}
+        {readOnly && <SessionCards />}
       </div>
       {!readOnly && (
         <SaveBar

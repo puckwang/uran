@@ -141,7 +141,7 @@ fn agent_image_created(ctx: &Context) -> Option<i64> {
     agent_image_created_within(ctx, Duration::from_secs(15))
 }
 
-fn agent_image_created_within(ctx: &Context, timeout: Duration) -> Option<i64> {
+pub(super) fn agent_image_created_within(ctx: &Context, timeout: Duration) -> Option<i64> {
     let engine = ctx.engine().ok()?;
     let out = process::output_within(
         engine
@@ -397,7 +397,12 @@ fn services_hash(ctx: &Context) -> Result<String> {
     buf.extend_from_slice(agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
     // Portia 的憑證 (單檔 bind mount：換了要重建 portia) 與 agent 信任的 CA
-    for f in crate::tls::published(&ctx.home.build_dir()) {
+    // 私有 registry 的憑證與 CA (Portia 只在啟動時讀取)
+    let build = ctx.home.build_dir();
+    for f in crate::tls::published(&build)
+        .into_iter()
+        .chain(assets::registry_files(&build))
+    {
         buf.extend_from_slice(f.as_os_str().as_encoded_bytes());
         buf.push(0);
         buf.extend_from_slice(&std::fs::read(&f).unwrap_or_default());
@@ -443,6 +448,8 @@ enum Want {
 
 const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
+/// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
+const MIRRORS: &str = "/mirrors";
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
 fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
@@ -465,12 +472,15 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     for name in ["CLAUDE.md", "CLAUDE.local.md", ".claude"] {
         out.push((format!("/workspace/{name}"), Want::Ro));
     }
+    if layout == Layout::Agent {
+        out.push((MIRRORS.to_string(), Want::Ro));
+    }
     out
 }
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下與 `/etc/claude-code` (含本身) 沒有其他掛載點
+/// - `~/.claude` 底下、`/etc/claude-code` 與 `/mirrors` (含本身) 沒有其他掛載點 (編輯容器沒有 `/mirrors`)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -513,7 +523,7 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if (under(CLAUDE_HOME) || under(MANAGED_DIR)) && !is_expected(point) {
+        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS)) && !is_expected(point) {
             return Err(format!("{point}: unexpected mount"));
         }
     }
@@ -1333,6 +1343,42 @@ mod tests {
             .map(|l| l.replace(&format!("/src{s} {s}"), &format!("/src{s}//deleted {s}")))
             .collect();
         assert!(!ok(&deleted, Layout::Agent));
+    }
+
+    /// mirror：agent 必須唯讀、恰好一筆，底下不可有其他掛載 (例如可寫的單一 mirror)；編輯容器不可掛載
+    #[test]
+    fn mirrors_are_read_only_for_the_agent_and_absent_from_the_edit_container() {
+        let agent = mountinfo(Layout::Agent);
+        let edit = mountinfo(Layout::Edit);
+        let m = "/mirrors";
+        assert!(!ok(&without(&agent, m), Layout::Agent), "missing");
+        let rw: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!(" {m} ro,relatime"), &format!(" {m} rw,relatime")))
+            .collect();
+        assert!(!ok(&rw, Layout::Agent), "writable");
+        for extra in [
+            "99 1 0:9 /x /mirrors rw - virtiofs a rw",
+            "99 1 0:9 /x /mirrors/7.git rw - virtiofs a rw",
+            "99 1 0:9 /x /mirrors/7.git/objects ro - virtiofs a rw",
+        ] {
+            assert!(!ok(&with(&agent, extra), Layout::Agent), "{extra}");
+        }
+        for extra in [
+            "99 1 0:9 /x /mirrors ro - virtiofs a rw",
+            "99 1 0:9 /x /mirrors/7.git ro - virtiofs a rw",
+        ] {
+            assert!(!ok(&with(&edit, extra), Layout::Edit), "{extra}");
+        }
+        // 前綴相同的路徑不算
+        assert!(ok(
+            &with(&agent, "99 1 0:9 /x /mirrors-x rw - virtiofs a rw"),
+            Layout::Agent
+        ));
+        assert!(ok(
+            &with(&edit, "99 1 0:9 /x /mirrorsx rw - virtiofs a rw"),
+            Layout::Edit
+        ));
     }
 
     /// ~/.uran/claude/ 的內容改變時 agent.stamp 改變 (重建 agent 容器，唯讀掛載指向新的檔案)，其他服務不重建；

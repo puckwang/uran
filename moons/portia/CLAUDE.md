@@ -21,7 +21,8 @@
     - `policy.rs`：白名單與 `*` 比對
     - `audit.rs`：稽核紀錄寫入 stdout 與每日檔案
     - `adapters/`：`Adapter` trait、`Hosts`，以及 npm、NuGet、PyPI 的協定細節
-- `tests/`：整合測試 (wiremock 模擬上游)
+    - `upstream.rs`：多個上游 (`upstreams`)：範圍、憑證、CA、NuGet service index 的資源
+- `tests/`：整合測試 (wiremock 模擬上游；`upstreams.rs` 為多個上游，`common/` 為共用的 proxy 啟動)
 - `config/`：設定檔範例 (`portia.example.toml`) 與開發用設定 (`portia.dev.toml`)
 - `docs/`：文件資料夾
 - `Containerfile`、`compose.yml`：image 建置與容器化開發環境
@@ -60,6 +61,6 @@ podman compose run --rm dev sh -c "rustup component add rustfmt clippy && cargo 
 
 - 程式只能連線到經過核准的端點，新的端點需申請。
 - 不可包含惡意程式、洩漏資料的程式，或嘗試存取本目錄以外資料的程式。
-- 已核准端點：`registry.npmjs.org`、`api.nuget.org`、`pypi.org`、`files.pythonhosted.org`，以及使用者在設定檔指定的 upstream 與 `hosts`。
-- 修改 `src/policy.rs`、`src/adapters/`、`src/proxy.rs` (路由、網址改寫、host 轉發) 時，必須附上繞過攻擊的測試案例 (例如編碼變形、大小寫、路徑穿越、redirect)，證明修改後仍無法繞過。
-- 不可削弱白名單、稽核紀錄、網址改寫、`hosts` 限制、不跟隨 redirect；任何放寬行為都需在 PR「待核准」段落列出。
+- 已核准端點：`registry.npmjs.org`、`api.nuget.org`、`pypi.org`、`files.pythonhosted.org`，以及使用者在設定檔指定的 upstream、`hosts` 與 `upstreams` (私有 registry，可在區域網路)。
+- 修改 `src/policy.rs`、`src/adapters/`、`src/proxy.rs` (路由、網址改寫、host 轉發)、`src/upstream.rs` (上游的範圍、憑證、順序) 時，必須附上繞過攻擊的測試案例 (例如編碼變形、大小寫、路徑穿越、redirect)，證明修改後仍無法繞過。
+- 不可削弱白名單、稽核紀錄、網址改寫、`hosts` 限制、不跟隨 redirect、上游的憑證範圍與只在 404 才往下查的順序；任何放寬行為都需在 PR「待核准」段落列出。

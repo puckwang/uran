@@ -2,7 +2,7 @@
 //!
 //! | 方向 | 格式 |
 //! |---|---|
-//! | core → oberon 請求 | `{"id":N,"op":"init"\|"checkout"\|"fetch_discussion"\|"comment"\|"review"\|"issue_update"\|"push"\|"create_mr","args":{…}}` |
+//! | core → oberon 請求 | `{"id":N,"op":"init"\|"checkout"\|"fetch_discussion"\|"clone"\|"mr_info"\|"comment"\|"review"\|…,"args":{…}}` |
 //! | oberon → core 回覆 | `{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}` |
 //! | oberon → core 事件 | `{"event":"new_task","seq":S,"task":{…}}` |
 //! | core → oberon 確認 | `{"ack":S,"ok":true\|false}` |
@@ -20,10 +20,11 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 
-use crate::checkout::{self, Request as CheckoutRequest};
+use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
 use crate::gitlab::{GitLab, Kind};
+use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
 use crate::{MAX_COMMENT, MAX_LINE, clean, valid_agent};
@@ -68,37 +69,15 @@ struct CheckoutArgs {
     kind: String,
     project_id: u64,
     iid: u64,
-    /// MR 的 checkout：core 分配的 slot
+    /// MR 的 checkout：repo 的路徑 (agent 資料夾內的相對路徑)；Issue 與 fetch_discussion 不可
     #[serde(default)]
-    slot: Option<SlotArgs>,
+    repo: Option<String>,
     /// 觸發任務的留言
     #[serde(default)]
     note_id: Option<u64>,
     /// fetch_discussion：另寫 `CONTEXT-untrusted.md`
     #[serde(default)]
     include_untrusted: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SlotArgs {
-    /// `gitlab/<group>/<project>/<n>`
-    dir: String,
-    /// 上次交付的 commit
-    #[serde(default)]
-    base: Option<String>,
-}
-
-impl SlotArgs {
-    fn get(&self) -> Result<checkout::Slot<'_>, String> {
-        if !checkout::valid_slot_dir(&self.dir) || self.base.as_deref().is_some_and(|b| !git::valid_sha(b)) {
-            return Err("invalid slot".into());
-        }
-        Ok(checkout::Slot {
-            dir: &self.dir,
-            base: self.base.as_deref(),
-        })
-    }
 }
 
 #[derive(Deserialize)]
@@ -116,7 +95,16 @@ struct ResolveArgs {
 struct CloneArgs {
     agent: String,
     project_id: u64,
-    slot: SlotArgs,
+    /// agent 資料夾內的相對路徑
+    repo: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MrInfoArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    iid: u64,
 }
 
 #[derive(Deserialize)]
@@ -151,11 +139,14 @@ struct PositionArgs {
 struct ReviewArgs {
     project_id: u64,
     iid: u64,
-    /// `approve` 或 `unapprove`
+    /// `approve`、`unapprove` 或 `reviewed`
     action: String,
     /// approve 時必須等於 MR 目前的 HEAD (使用者核准時看到的 commit)
     #[serde(default)]
     expect_sha: Option<String>,
+    /// reviewed：審查完成的留言 (core 已清洗；internal 設定時為固定文字)
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -398,11 +389,19 @@ pub struct Link {
     pub workspace: PathBuf,
     /// oberon 私有的暫存目錄 (git 在這裡執行；agent 碰不到)
     pub stage: PathBuf,
+    /// 唯讀 mirror (`/mirrors`：oberon 可寫、agent 唯讀)
+    pub mirrors: Mirrors,
     pub git: Git,
-    /// 進行中的 checkout (同一目的地同時只有一個)
+    /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
     /// 測試以 http 的假 GitLab 執行
     pub insecure_for_tests: bool,
+}
+
+/// 進行中的工作中 repo 的 key：路徑以小寫正規化 (workspace 可能在不分大小寫的 APFS 上，`App` 與 `app` 是同一個
+/// 資料夾；core 的登記也不分大小寫)。
+fn repo_key(agent: &str, rel: &str) -> String {
+    format!("repo/{agent}/{}", rel.to_ascii_lowercase())
 }
 
 /// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 或非 UTF-8 為錯誤。
@@ -426,17 +425,44 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) ->
 }
 
 impl Link {
-    pub fn new(workspace: PathBuf, stage: PathBuf, git: Git, insecure_for_tests: bool) -> Arc<Self> {
+    pub fn new(workspace: PathBuf, stage: PathBuf, mirrors: PathBuf, git: Git, insecure_for_tests: bool) -> Arc<Self> {
         Arc::new(Self {
             conn: Mutex::new(Conn::default()),
             seq: AtomicU64::new(1),
             ready: RwLock::new(None),
             workspace,
             stage,
+            mirrors: Mirrors::new(mirrors),
             git,
             inflight: Mutex::new(Default::default()),
             insecure_for_tests,
         })
+    }
+
+    fn env(&self) -> Env<'_> {
+        Env {
+            git: &self.git,
+            root: &self.workspace,
+            stage: &self.stage,
+            mirrors: &self.mirrors,
+        }
+    }
+
+    /// 進行中的工作：`keys` 都沒有在進行中才登記 (一次登記全部)。repo 的 key 見 [`repo_key`]。
+    async fn claim(&self, keys: &[String]) -> bool {
+        let mut set = self.inflight.lock().await;
+        if keys.iter().any(|k| set.contains(k)) {
+            return false;
+        }
+        set.extend(keys.iter().cloned());
+        true
+    }
+
+    async fn release(&self, keys: &[String]) {
+        let mut set = self.inflight.lock().await;
+        for k in keys {
+            set.remove(k);
+        }
     }
 
     pub async fn connected(&self) -> bool {
@@ -521,12 +547,19 @@ impl Link {
                     r.cfg.handles(kind),
                     if kind == Kind::Mr { "review_mr" } else { "process_issue" },
                 )?;
-                let slot = a.slot.as_ref().map(SlotArgs::get).transpose()?;
-                let key = match &slot {
-                    Some(s) => format!("{}/{}", a.agent, s.dir),
-                    None => format!("{}/{}/{}-{}", a.agent, a.project_id, a.kind, a.iid),
-                };
-                if !self.inflight.lock().await.insert(key.clone()) {
+                if let Some(rel) = &a.repo {
+                    if req.op != "checkout" || kind != Kind::Mr {
+                        return Err("repo is only for a merge request checkout".into());
+                    }
+                    if !push::valid_rel(rel) {
+                        return Err("invalid repo path".into());
+                    }
+                }
+                let mut keys = vec![format!("ctx/{}/{}/{}-{}", a.agent, a.project_id, a.kind, a.iid)];
+                if let Some(rel) = &a.repo {
+                    keys.push(repo_key(&a.agent, rel));
+                }
+                if !self.claim(&keys).await {
                     return Err("a checkout of this task is already running".into());
                 }
                 let creq = CheckoutRequest {
@@ -534,17 +567,15 @@ impl Link {
                     kind,
                     project: a.project_id,
                     iid: a.iid,
-                    slot,
+                    repo: a.repo.as_deref(),
                     note: a.note_id,
                 };
                 let out = if req.op == "checkout" {
-                    checkout::run(&r.gl, &r.cfg, &self.git, &self.workspace, &self.stage, &creq)
-                        .await
-                        .map(|c| json!(c))
+                    checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))
                 } else {
                     checkout::fetch_discussion(&r.gl, &r.cfg, &self.workspace, &creq, a.include_untrusted).await
                 };
-                self.inflight.lock().await.remove(&key);
+                self.release(&keys).await;
                 out
             }
             "resolve_project" => {
@@ -560,32 +591,55 @@ impl Link {
             }
             "clone" => {
                 let a: CloneArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                if !valid_agent(&a.agent) {
-                    return Err("invalid agent".into());
+                if !valid_agent(&a.agent) || !push::valid_rel(&a.repo) {
+                    return Err("invalid agent or repo path".into());
                 }
                 let r = self.ready().await.ok_or("not initialized")?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
-                let slot = a.slot.get()?;
-                let key = format!("{}/{}", a.agent, slot.dir);
-                if !self.inflight.lock().await.insert(key.clone()) {
+                let keys = vec![repo_key(&a.agent, &a.repo)];
+                if !self.claim(&keys).await {
                     return Err("this clone is already running".into());
                 }
                 let out = checkout::clone_project(
                     &r.gl,
                     &r.cfg,
-                    &self.git,
-                    &self.workspace,
-                    &self.stage,
+                    &self.env(),
                     &checkout::CloneRequest {
                         agent: &a.agent,
                         project: a.project_id,
-                        slot,
+                        repo: &a.repo,
                     },
                 )
                 .await
                 .map(|c| json!(c));
-                self.inflight.lock().await.remove(&key);
+                self.release(&keys).await;
                 out
+            }
+            "mr_info" => {
+                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let mr = r.gl.merge_request(p.id, a.iid).await?;
+                if mr.iid != a.iid {
+                    return Err("merge request was not found".into());
+                }
+                let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
+                Ok(json!({
+                    "project_id": p.id,
+                    "path": clean(&p.path_with_namespace, 255, true),
+                    "iid": mr.iid,
+                    "state": clean(&mr.state, 32, true),
+                    "author": author.unwrap_or_default(),
+                    "title": clean(&mr.title, 150, true),
+                    "web_url": crate::poll::safe_url(&mr.web_url, &r.cfg),
+                    "sha": mr.sha.filter(|s| git::valid_sha(s)),
+                    // 變更的檔案數 (與輪詢事件的 `changes` 相同)；core 依 gitlab.mr.max_changed_files、large_mr 判斷
+                    "changes": mr.changes_count.map(|c| clean(&c, 16, true)),
+                }))
             }
             "comment" => {
                 let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -637,14 +691,39 @@ impl Link {
             "review" => {
                 let a: ReviewArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or("not initialized")?;
-                r.cfg.require(r.cfg.allow.approve, "approve")?;
                 let approve = match a.action.as_str() {
                     "approve" => true,
                     "unapprove" => false,
-                    _ => return Err("action must be approve or unapprove".into()),
+                    "reviewed" => {
+                        // 審查完成：先刪除 bot 在這個 MR 殘留的 draft (先前失敗留下的，不能一起送出；刪不掉就中止)，
+                        // 建立這一則後 bulk_publish (GitLab 把 bot 的 reviewer 狀態設為 Reviewed)；送出失敗時刪除這一則
+                        r.cfg.require(r.cfg.allow.comment, "comment")?;
+                        if a.iid == 0 || a.expect_sha.is_some() {
+                            return Err("invalid arguments".into());
+                        }
+                        let body = a.body.as_deref().ok_or("reviewed needs a body")?;
+                        check_comment(body)?;
+                        checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                        let mr = r.gl.merge_request(a.project_id, a.iid).await?;
+                        for old in r.gl.draft_notes(a.project_id, a.iid).await? {
+                            r.gl.delete_draft(a.project_id, a.iid, old)
+                                .await
+                                .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
+                        }
+                        let draft = r.gl.draft_note(a.project_id, a.iid, body).await?;
+                        if let Err(e) = r.gl.bulk_publish(a.project_id, a.iid).await {
+                            return Err(match r.gl.delete_draft(a.project_id, a.iid, draft).await {
+                                Ok(()) => format!("{e} (the draft note was removed; retry)"),
+                                Err(d) => format!("{e}; removing the draft note also failed: {d}"),
+                            });
+                        }
+                        return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));
+                    }
+                    _ => return Err("action must be approve, unapprove or reviewed".into()),
                 };
-                if a.iid == 0 {
-                    return Err("invalid iid".into());
+                r.cfg.require(r.cfg.allow.approve, "approve")?;
+                if a.iid == 0 || a.body.is_some() {
+                    return Err("invalid arguments".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                 let mr = r.gl.merge_request(a.project_id, a.iid).await?;
@@ -777,16 +856,18 @@ impl Link {
                 }
                 let r = self.ready().await.ok_or("not initialized")?;
                 r.cfg.require(r.cfg.allow.push, "push")?;
-                let key = format!("push/{}/{}/{}", a.agent, a.project_id, a.branch);
-                if !self.inflight.lock().await.insert(key.clone()) {
+                // 同一個分支、同一個 repo (與 checkout、clone 共用) 同時只有一個
+                let keys = vec![
+                    format!("push/{}/{}/{}", a.agent, a.project_id, a.branch),
+                    repo_key(&a.agent, &a.repo),
+                ];
+                if !self.claim(&keys).await {
                     return Err("a push of this branch is already running".into());
                 }
                 let out = push::run(
                     &r.gl,
                     &r.cfg,
-                    &self.git,
-                    &self.workspace,
-                    &self.stage,
+                    &self.env(),
                     &push::Request {
                         agent: &a.agent,
                         project: a.project_id,
@@ -799,7 +880,7 @@ impl Link {
                     },
                 )
                 .await;
-                self.inflight.lock().await.remove(&key);
+                self.release(&keys).await;
                 out
             }
             "create_mr" => {
@@ -943,6 +1024,26 @@ impl Link {
 #[cfg(test)]
 mod bounds {
     use super::*;
+
+    #[tokio::test]
+    async fn the_same_repo_is_claimed_once_whatever_the_case() {
+        assert_eq!(repo_key("main", "Work/App"), repo_key("main", "work/app"));
+        assert_ne!(repo_key("main", "work/app"), repo_key("other", "work/app"));
+        let link = Link::new("/w".into(), "/s".into(), "/m".into(), Git::FILE_FOR_TESTS, false);
+        let checkout = vec!["ctx/main/7/mr-3".to_string(), repo_key("main", "gitlab/App")];
+        assert!(link.claim(&checkout).await);
+        // 大小寫不同的同一個路徑：clone 與 push 都要等
+        assert!(!link.claim(&[repo_key("main", "GITLAB/app")]).await);
+        assert!(
+            !link
+                .claim(&["push/main/7/uran/x".to_string(), repo_key("main", "gitlab/app")])
+                .await
+        );
+        // 失敗的登記不留下任何 key
+        assert!(link.claim(&["push/main/7/uran/x".to_string()]).await);
+        link.release(&checkout).await;
+        assert!(link.claim(&[repo_key("main", "gitlab/APP")]).await);
+    }
 
     #[test]
     fn labels_comment_and_path_limits_are_exact() {

@@ -14,12 +14,13 @@
 ## Project Structure
 
 - `src/`：報表程式 `prospero`
-    - `main.rs`：`report`、`health` 子指令
+    - `main.rs`：`report`、`records`、`health` 子指令；`lib.rs`：模組 (供整合測試呼叫)
     - `source.rs`：OTLP JSON、Squid access log、Portia JSONL 解析
     - `report.rs`：讀檔、區間篩選、彙總、Markdown 與 JSON 輸出
+    - `records.rs`：`records` 子指令 (WebUI 稽核頁的逐筆紀錄：參數檢查、篩選、分頁、JSON 輸出，不含 prompt)
     - `time.rs`：日期換算、時區位移、查詢區間
 - `config/`：collector 設定 (`egress.yaml`：Squid TCP log；`telemetry.yaml`：Claude Code OTLP)
-- `tests/`：整合測試 (`report.rs`) 與冒煙測試 (`smoke.sh`、`smoke/`)
+- `tests/`：整合測試 (`report.rs`、`records.rs`) 與冒煙測試 (`smoke.sh`、`smoke/`)
 - `docs/`：文件資料夾
 - `Containerfile`、`compose.yml`：image 與開發、冒煙測試環境
 

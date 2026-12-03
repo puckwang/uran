@@ -25,6 +25,15 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 8 | 套件檔串流轉送，同時計算 sha256 | `proxy` | |
 | 9 | 寫入稽核紀錄 | `audit` | 串流結束或中斷時寫入 |
 
+設定 `upstreams` 的生態系，步驟 3、6 改為：
+
+| # | 步驟 | 模組 | 備註 |
+|---|---|---|---|
+| 3 | 路徑轉成資源根之下的相對路徑 | `proxy` | npm：`/npm/{路徑}`；NuGet：`/nuget/v3/flat/…`、`/nuget/v3/registration/…`，service index 由 Portia 產生 |
+| 6a | 依序以套件的 metadata 查出擁有者 | `upstream` | 404 才問下一個；其他失敗回 502 |
+| 6b | 向擁有者請求，附上它的憑證 | `upstream` | 網址為「該上游的資源根 + 相對路徑」，不在該上游範圍內不送出；不轉送 query |
+| 6c | 索引：只允許 npm 的 `-/ping` | `proxy` | 只問第一個上游，不附憑證；其餘索引回 403 |
+
 ## 模組
 
 `src/` 下：
@@ -37,6 +46,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `policy` | 白名單與 `*` 比對 |
 | `audit` | 稽核紀錄寫入 stdout 與每日檔案 |
 | `adapters` | `Adapter` trait、`Hosts`、各生態系的協定細節 |
+| `upstream` | 多個上游：範圍、憑證、CA、NuGet service index 的資源 |
 
 ## Adapter
 
@@ -69,6 +79,10 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `https://registry.npmjs.org/react/-/react-19.0.0.tgz` | `{public}/npm/react/-/react-19.0.0.tgz` |
 | `https://api.nuget.org/v3-flatcontainer/` | `{public}/nuget/~/api.nuget.org/v3-flatcontainer/` |
 | `https://files.pythonhosted.org/packages/…` | `{public}/pypi/~/files.pythonhosted.org/packages/…` |
+| `upstreams`：npm 上游的 `url` | `{public}/npm/` |
+| `upstreams`：NuGet 上游的 `PackageBaseAddress`、`RegistrationsBaseUrl` | `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/` |
+
+`upstreams` 的回應只改寫回應它的那個上游的資源根。
 
 ## 安全設計
 
@@ -89,6 +103,21 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 網址未改寫 | `enforce` 模式下，metadata 不是 UTF-8 時回 502 |
 | 編碼的 `/` | NuGet 索引與 PyPI 相對連結的路徑，任一段解碼後可疑或含 `/` 即視為無法辨識 |
 
+`upstreams` (多個上游、私有 registry)：
+
+| 風險 | 做法 |
+|---|---|
+| dependency confusion：私有上游故障時改用公有的同名套件 | 只有套件的 metadata 回 404 才問下一個上游；401、403、5xx、逾時、連線失敗回 502；redirect 不往下 (查擁有者時回 502，直接請求時見上方「redirect 繞過」) |
+| 以套件檔網址指定上游 | 擁有者以套件為單位：套件檔與其他 metadata 只向第一個有該套件的上游請求；沒有 `~/{host}/` 轉發 |
+| 憑證送到其他位置 | 憑證只在建立上游請求時附加，網址必須在該上游的範圍 (scheme、host、port、路徑前綴) 之下；不跟隨 redirect；metadata 內指向其他位置的網址 Portia 不會去請求 |
+| service index 把資源指到其他位置 | NuGet 的資源網址不在該上游範圍內時不採用 (回 502) |
+| 客戶端指定憑證或目的地 | 客戶端的 `Authorization`、`X-NuGet-ApiKey`、`Cookie` 與 query 不轉送；路徑只能落在各上游的資源根之下 |
+| 以索引 API 讀帳號或列舉私有套件 | 索引不經白名單，所以只允許 npm 的 `-/ping` (原始路徑逐字元比對) 且不附憑證；`-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search`、根路徑等回 403。NuGet 只有 Portia 產生的 service index，search 等不轉送 |
+| 帶憑證的請求跳出 repository | 路徑段解碼後為 `.`、`..` 或含 `\` 時回 404；無法辨識套件的請求不分 `mode` 回 403 |
+| 憑證外洩 | 憑證只在 `credential_file`，不在設定檔、環境變數、稽核、log；網址含帳密時拒絕啟動；上游的 401、403、5xx 不轉送 body |
+| 明文與私有 CA | 只接受 `https`；`http` 需 `allow_http`，私有 CA 需 `ca_file` (該上游只信任它) |
+| 設定錯誤時不帶憑證照常服務 | `credential_file`、`ca_file` 讀不到或格式不符時拒絕啟動 |
+
 ## 已知限制
 
 | 限制 | 影響 |
@@ -98,3 +127,13 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | metadata 內的網址指向未列入 `hosts` 的主機 | 不改寫，客戶端直連，下載不經稽核 |
 | 上游未提供 Content-Length | 完整下載可能記為 `stream-interrupted`，且無 sha256 |
 | metadata 回應不壓縮 | 大型 packument 傳輸量較大 |
+| `upstreams`：公有上游排在私有之前 | 任何人可在公有 registry 註冊同名套件取代私有套件；順序由設定者負責 |
+| `upstreams`：上游以 404 回應驗證失敗或權限不足 | 無法與「沒有這個套件」區分，會往下一個上游查 |
+| `upstreams`：有兩個以上的上游 | 擁有者不快取：套件檔與版本 metadata 的每個請求，都重新對排在前面的上游各探測一次 metadata (延遲與上游負載隨上游數與檔案數增加) |
+| `upstreams`：npm 的索引 API 只有 `-/ping` | `npm search`、`npm whoami`、`npm dist-tag ls` 等不可用；安裝不受影響 |
+| `upstreams`：學習模式期間 | 任何名稱 (含不在白名單的) 都會依序查詢各上游，名稱也會送到私有 registry |
+| `upstreams`：NuGet 只提供 `PackageBaseAddress` 與 `RegistrationsBaseUrl` | search、漏洞資訊 (`VulnerabilityInfo`)、catalog 不可用；restore 不受影響 |
+| `upstreams`：NuGet 上游的資源不在 service index 所在目錄之下 (`api.nuget.org` 除外) | 該上游不可用 (回 502) |
+| `upstreams`：NuGet 上游更換資源網址 | 最慢 5 分鐘後生效 |
+| `upstreams`：metadata 內的網址指向上游資源根以外 | 不改寫，客戶端直連 |
+| `upstreams`：憑證含空白或非 ASCII 字元 | 不支援 |

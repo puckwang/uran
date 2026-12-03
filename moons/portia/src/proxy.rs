@@ -24,22 +24,28 @@ use futures_util::Stream;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::adapters::{Adapter, Ecosystem, Hosts, Kind, npm::Npm, nuget::Nuget, pypi::Pypi};
+use crate::adapters::{Adapter, Ecosystem, Hosts, Kind, Target, decode, npm::Npm, nuget, nuget::Nuget, pypi::Pypi};
 use crate::audit::{Audit, Event};
 use crate::config::{Config, EcoConfig};
 use crate::policy::{Decision, Mode, Policy};
+use crate::upstream::{Fail, Res, Upstream};
 
 /// 上游連線逾時
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 上游兩次讀取之間的最長等待；不設總逾時，以免大檔下載被切斷
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// metadata 需整份讀入改寫，設上限防止記憶體耗盡
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 /// 同時讀入記憶體的 metadata 數量上限；最壞情況約 32 × 64 MB
 const MAX_CONCURRENT_METADATA: usize = 32;
 
 /// 轉發給上游的請求 header
-static FORWARD_REQUEST: [axum::http::HeaderName; 4] = [ACCEPT, USER_AGENT, IF_NONE_MATCH, IF_MODIFIED_SINCE];
+pub(crate) static FORWARD_REQUEST: [axum::http::HeaderName; 4] = [ACCEPT, USER_AGENT, IF_NONE_MATCH, IF_MODIFIED_SINCE];
+/// 多個上游時允許的 npm 索引請求 (`/npm/` 之後的原始路徑，逐字元比對)：
+/// 安裝 (npm、pnpm、yarn) 只會 GET packument 與 tarball；audit 是 POST (本來就拒絕)；
+/// `-/ping` 給 `npm ping`、`npm doctor` 檢查連線，不需要憑證。
+/// `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search` 等會洩漏帳號或私有套件清單，不允許。
+pub(crate) const ORDERED_INDEX_ALLOW: [&str; 1] = ["-/ping"];
 /// 回給客戶端的上游 header
 static FORWARD_RESPONSE: [axum::http::HeaderName; 5] =
     [CONTENT_TYPE, CACHE_CONTROL, ETAG, LAST_MODIFIED, CONTENT_DISPOSITION];
@@ -50,6 +56,21 @@ struct Entry {
     policy: Policy,
     /// (上游前綴, `/{eco}/` 之後的路徑)，長的在前
     rewrites: Vec<(String, String)>,
+    /// 多個上游 (依序查詢)；空的時候走單一 `upstream` 與 `hosts` 的流程
+    upstreams: Vec<Upstream>,
+}
+
+/// 多個上游時的路由：資源根之下的相對路徑與它代表的套件。
+struct Route {
+    res: Res,
+    /// 資源根之下的路徑 (原始未解碼)
+    tail: String,
+    target: Target,
+    is_index: bool,
+    /// 查詢「哪個上游有這個套件」用的 metadata 路徑；無法辨識套件時為 `None`
+    probe: Option<(Res, String)>,
+    /// 這個請求本身就是 `probe` (它的 404 即代表該上游沒有這個套件)
+    is_probe: bool,
 }
 
 pub struct AppState {
@@ -181,9 +202,24 @@ impl Entry {
             Ecosystem::Nuget => Box::new(Nuget::new(upstream)?),
             Ecosystem::Pypi => Box::new(Pypi::new(upstream)?),
         };
-        let hosts = Hosts::parse(&c.hosts.clone().unwrap_or_else(|| adapter.default_hosts()))?;
         let policy =
             Policy::new(c.mode, c.allow.iter().map(|p| adapter.normalize(p)).collect()).with_learn_until(learn_until);
+        if !c.upstreams.is_empty() {
+            // 沒有 `~/{host}/` 轉發：所有請求都落在各上游自己的資源根之下
+            let upstreams = c
+                .upstreams
+                .iter()
+                .map(|u| Upstream::new(eco, u))
+                .collect::<Result<_, _>>()?;
+            return Ok(Self {
+                adapter,
+                hosts: Hosts::default(),
+                policy,
+                rewrites: Vec::new(),
+                upstreams,
+            });
+        }
+        let hosts = Hosts::parse(&c.hosts.clone().unwrap_or_else(|| adapter.default_hosts()))?;
         let mut rewrites = adapter.rewrites();
         rewrites.extend(hosts.rewrites());
         rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
@@ -192,7 +228,54 @@ impl Entry {
             hosts,
             policy,
             rewrites,
+            upstreams: Vec::new(),
         })
+    }
+
+    /// 多個上游時，`/{eco}/` 之後的路徑 → 路由。路徑段含 `.`、`..`、`\` (含編碼形式) 或不認得時回 `None`。
+    fn route(&self, rest: &str) -> Option<Route> {
+        if rest
+            .split('/')
+            .map(decode)
+            .any(|s| s == "." || s == ".." || s.contains('\\'))
+        {
+            return None;
+        }
+        match self.adapter.ecosystem() {
+            Ecosystem::Npm => {
+                // 只用來辨識套件 (路徑結構與上游無關)，不會對這個網址發請求
+                let url = self.adapter.upstream_url(rest)?;
+                let target = self.adapter.classify(&url);
+                let is_probe = target.kind == Kind::Metadata
+                    && target.version.is_none()
+                    && target.package.as_deref() == Some(decode(rest).as_str());
+                Some(Route {
+                    res: Res::Root,
+                    tail: rest.to_string(),
+                    is_index: target.package.is_none() && self.adapter.is_index(&url),
+                    probe: target.package.as_ref().map(|p| (Res::Root, p.replace('/', "%2f"))),
+                    is_probe,
+                    target,
+                })
+            }
+            Ecosystem::Nuget => {
+                let (res, tail) = match rest.strip_prefix(nuget::FLAT_ROUTE) {
+                    Some(tail) => (Res::Flat, tail),
+                    None => (Res::Registration, rest.strip_prefix(nuget::REGISTRATION_ROUTE)?),
+                };
+                let target = Nuget::new(None).ok()?.classify_tail(res == Res::Flat, tail);
+                let probe = target.package.as_ref().map(|id| format!("{id}/index.json"));
+                Some(Route {
+                    res,
+                    tail: tail.to_string(),
+                    is_index: false,
+                    is_probe: res == Res::Flat && probe.as_deref() == Some(tail),
+                    probe: probe.map(|p| (Res::Flat, p)),
+                    target,
+                })
+            }
+            Ecosystem::Pypi => None,
+        }
     }
 }
 
@@ -217,8 +300,15 @@ async fn healthz(State(st): State<Arc<AppState>>) -> (StatusCode, &'static str) 
 async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let mut ev = st.event(&parts);
-    let (entry, url) = match admit(&st, &parts, &mut ev) {
-        Ok(admitted) => admitted,
+    let (entry, rest) = match enter(&st, &parts, &mut ev) {
+        Ok(entered) => entered,
+        Err((status, reason)) => return deny(&st.audit, ev, status, reason),
+    };
+    if !entry.upstreams.is_empty() {
+        return proxy_ordered(&st, entry, &parts, rest, ev).await;
+    }
+    let url = match admit(entry, rest, &parts, &mut ev) {
+        Ok(url) => url,
         Err((status, reason)) => return deny(&st.audit, ev, status, reason),
     };
 
@@ -229,7 +319,7 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         }
     }
     match req.send().await {
-        Ok(resp) => respond(&st, entry, &parts, &url, resp, ev).await,
+        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, ev).await,
         Err(e) => {
             tracing::warn!(%url, "upstream request failed: {e}");
             finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
@@ -237,8 +327,148 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 }
 
-/// 選 adapter、解析上游網址、辨識套件並比對白名單；拒絕時回傳狀態碼與原因。
-fn admit<'a>(st: &'a AppState, parts: &Parts, ev: &mut Event) -> Result<(&'a Entry, Url), (StatusCode, &'static str)> {
+/// 多個上游：依序查詢，第一個有該套件的上游為準 (以套件為單位，不是以單一檔案)。
+///
+/// - 只有「上游對套件的 metadata 回 404」才往下一個；401、403、5xx、redirect、逾時、連線失敗一律以 502 結束，
+///   否則私有 registry 故障時，同名的公有套件會頂替它 (dependency confusion)。
+/// - 套件檔與其他 metadata 只向擁有該套件的上游請求：先以 metadata 查出擁有者，再請求。
+/// - 無法辨識套件的請求不分 `mode` 一律拒絕；索引 (npm 的 `-/` API) 只允許 [`ORDERED_INDEX_ALLOW`]，
+///   只問第一個上游且不附憑證。
+/// - 客戶端的 query 不轉送；上游回 5xx 時回 502，不轉送它的 body。
+async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Event) -> Response {
+    let eco = entry.adapter.ecosystem();
+    if eco == Ecosystem::Nuget && rest == nuget::INDEX_ROUTE {
+        return service_index(st, parts, ev);
+    }
+    let Some(route) = entry.route(rest) else {
+        return deny(&st.audit, ev, StatusCode::NOT_FOUND, "no-upstream-route");
+    };
+    ev.kind = route.target.kind;
+    // 索引請求不經白名單：只放行固定的最小集合，以原始路徑比對 (編碼與大小寫變形都不相等)
+    if route.is_index && !ORDERED_INDEX_ALLOW.contains(&rest) {
+        return deny(&st.audit, ev, StatusCode::FORBIDDEN, "index-not-allowed");
+    }
+    let package = route.target.package.as_deref().map(|p| entry.adapter.normalize(p));
+    let (decision, reason) = entry
+        .policy
+        .decide(package.as_deref(), route.is_index, crate::policy::now_unix());
+    ev.package = package;
+    ev.version = route.target.version.clone();
+    ev.reason = reason;
+    if decision == Decision::Deny || (route.probe.is_none() && !route.is_index) {
+        return deny(&st.audit, ev, StatusCode::FORBIDDEN, reason);
+    }
+
+    let fail = |mut ev: Event, f: Fail| {
+        ev.upstream_status = f.status;
+        finish(&st.audit, ev, StatusCode::BAD_GATEWAY, f.reason)
+    };
+    // 索引請求沒有 probe：只問第一個上游
+    let candidates = match route.probe {
+        Some(_) => &entry.upstreams[..],
+        None => &entry.upstreams[..1],
+    };
+    for (i, up) in candidates.iter().enumerate() {
+        let last = i + 1 == candidates.len();
+        ev.upstream_name = Some(up.name.clone());
+        if let Some((res, tail)) = &route.probe
+            && !route.is_probe
+            && candidates.len() > 1
+        {
+            match up.has(*res, tail).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(f) => return fail(ev, f),
+            }
+        }
+        // 不轉送客戶端的 query：安裝用不到，也不讓客戶端以 query 改變對私有上游的請求
+        let url = match up.url(route.res, &route.tail).await {
+            Ok(url) => url,
+            Err(f) => return fail(ev, f),
+        };
+        ev.upstream = Some(url.to_string());
+        let built = if route.is_index {
+            up.request_anonymous(parts.method.clone(), &url, &parts.headers)
+        } else {
+            up.request(parts.method.clone(), &url, &parts.headers)
+        };
+        let sent = match built {
+            Ok(req) => req.send().await,
+            Err(f) => return fail(ev, f),
+        };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(e) => {
+                tracing::warn!(upstream = %up.name, "upstream request failed: {}", e.without_url());
+                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable");
+            }
+        };
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND && route.is_probe && !last {
+            continue;
+        }
+        // 不把上游的驗證失敗 (與它的 body) 轉給客戶端
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            ev.upstream_status = Some(status.as_u16());
+            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-auth-failed");
+        }
+        // 上游的錯誤內容 (可能含內部資訊) 不轉給客戶端
+        if status.is_server_error() {
+            ev.upstream_status = Some(status.as_u16());
+            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-error");
+        }
+        let mut rewrites = up.rewrites().await;
+        rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+        return respond(st, entry, &rewrites, parts, &url, resp, ev).await;
+    }
+    // 沒有任何上游有這個套件
+    ev.upstream = None;
+    ev.upstream_name = None;
+    finish(&st.audit, ev, StatusCode::NOT_FOUND, "package-not-found")
+}
+
+/// 多個上游時 Portia 自己的 NuGet service index：只提供 restore 需要的 flat container 與 registration，
+/// 兩者都指回 Portia，由 [`proxy_ordered`] 依序查詢各上游。
+fn service_index(st: &AppState, parts: &Parts, mut ev: Event) -> Response {
+    let public = format!("{}/nuget/", st.public_base(&parts.headers));
+    let registration = format!("{public}{}", nuget::REGISTRATION_ROUTE);
+    let mut resources = vec![serde_json::json!({
+        "@id": format!("{public}{}", nuget::FLAT_ROUTE),
+        "@type": "PackageBaseAddress/3.0.0",
+    })];
+    for ty in [
+        "RegistrationsBaseUrl",
+        "RegistrationsBaseUrl/3.4.0",
+        "RegistrationsBaseUrl/3.6.0",
+    ] {
+        resources.push(serde_json::json!({ "@id": registration, "@type": ty }));
+    }
+    let body = serde_json::json!({ "version": "3.0.0", "resources": resources }).to_string();
+    ev.reason = "not-package-scoped";
+    ev.status = StatusCode::OK.as_u16();
+    ev.bytes = body.len() as u64;
+    ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
+    ev.complete = true;
+    st.audit.emit(ev);
+    let body = if parts.method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(body)
+    };
+    build(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json"),
+        body,
+    )
+}
+
+/// 選 adapter、檢查 method 與稽核狀態；回傳 adapter 與 `/{eco}/` 之後的路徑。
+fn enter<'a, 'p>(
+    st: &'a AppState,
+    parts: &'p Parts,
+    ev: &mut Event,
+) -> Result<(&'a Entry, &'p str), (StatusCode, &'static str)> {
     // 用原始未解碼的路徑，保留 npm scoped 套件的 %2f
     let path = parts.uri.path().trim_start_matches('/');
     let (eco, rest) = path.split_once('/').unwrap_or((path, ""));
@@ -252,7 +482,11 @@ fn admit<'a>(st: &'a AppState, parts: &Parts, ev: &mut Event) -> Result<(&'a Ent
     if entry.policy.mode() == Mode::Enforce && !st.audit.is_healthy() {
         return Err((StatusCode::SERVICE_UNAVAILABLE, "audit-unavailable"));
     }
+    Ok((entry, rest))
+}
 
+/// 解析上游網址、辨識套件並比對白名單；拒絕時回傳狀態碼與原因。
+fn admit(entry: &Entry, rest: &str, parts: &Parts, ev: &mut Event) -> Result<Url, (StatusCode, &'static str)> {
     let upstream = match rest.strip_prefix("~/") {
         Some(r) => entry.hosts.resolve(r),
         None => entry.adapter.upstream_url(rest),
@@ -275,7 +509,7 @@ fn admit<'a>(st: &'a AppState, parts: &Parts, ev: &mut Event) -> Result<(&'a Ent
     ev.upstream = Some(url.to_string());
     ev.reason = reason;
     match decision {
-        Decision::Allow => Ok((entry, url)),
+        Decision::Allow => Ok(url),
         Decision::Deny => Err((StatusCode::FORBIDDEN, reason)),
     }
 }
@@ -284,6 +518,7 @@ fn admit<'a>(st: &'a AppState, parts: &Parts, ev: &mut Event) -> Result<(&'a Ent
 async fn respond(
     st: &AppState,
     entry: &Entry,
+    rewrites: &[(String, String)],
     parts: &Parts,
     url: &Url,
     resp: reqwest::Response,
@@ -298,8 +533,7 @@ async fn respond(
         st.public_base(&parts.headers),
         entry.adapter.ecosystem().as_str()
     );
-    let rules: Vec<(&str, String)> = entry
-        .rewrites
+    let rules: Vec<(&str, String)> = rewrites
         .iter()
         .map(|(from, to)| (from.as_str(), format!("{public}{to}")))
         .collect();
@@ -385,7 +619,7 @@ async fn respond(
 }
 
 /// 讀取上游 body，超過 `max` 位元組即放棄。
-async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
+pub(crate) async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err("metadata-too-large");
     }
@@ -507,6 +741,75 @@ impl Drop for Tracked {
 #[cfg(test)]
 mod bounds {
     use super::*;
+
+    fn ordered(eco: Ecosystem, url: &str) -> Entry {
+        let text = format!("[[{}.upstreams]]\nname = \"corp\"\nurl = \"{url}\"", eco.as_str());
+        let cfg = Config::parse(&text).unwrap();
+        let c = if eco == Ecosystem::Npm { &cfg.npm } else { &cfg.nuget };
+        Entry::new(eco, c, None).unwrap()
+    }
+
+    /// 繞過：HTTP client 會先正規化的路徑 (`%2e%2e`、`.`、`\`) 直接檢查路由；不認得或無法辨識套件的都不會有 probe。
+    #[test]
+    fn ordered_routes_reject_dot_segments_and_unknown_structures() {
+        let npm = ordered(Ecosystem::Npm, "https://nexus.corp/repository/npm/");
+        for rest in [
+            "%2e%2e/secret",
+            "%2E%2e/secret",
+            "../secret",
+            "./left-pad",
+            "a/%2e/b",
+            "a%5cb",
+            "a\\b",
+        ] {
+            assert!(npm.route(rest).is_none(), "{rest}");
+        }
+        for rest in [
+            "..%2fsecret",
+            "left-pad%2f..",
+            "@scope",
+            "",
+            "-/..%2fx",
+            "left-pad/-/evil-1.0.0.tgz",
+        ] {
+            let r = npm.route(rest);
+            assert!(
+                r.is_none_or(|r| r.probe.is_none() && (!r.is_index || rest.is_empty())),
+                "{rest}"
+            );
+        }
+        let r = npm.route("@types%2fnode").unwrap();
+        assert_eq!(r.probe, Some((Res::Root, "@types%2fnode".into())));
+        assert!(r.is_probe);
+        let r = npm.route("@types/node/-/node-1.0.0.tgz").unwrap();
+        assert_eq!(r.probe, Some((Res::Root, "@types%2fnode".into())));
+        assert!(!r.is_probe);
+        assert!(npm.route("-/ping").unwrap().is_index);
+
+        let nuget = ordered(Ecosystem::Nuget, "https://nexus.corp/repository/nuget/index.json");
+        for rest in [
+            "v3/flat/%2e%2e/x/index.json",
+            "v3/flat/a/../b/index.json",
+            "v3/other/a/index.json",
+            "~/h/x",
+        ] {
+            assert!(nuget.route(rest).is_none(), "{rest}");
+        }
+        for rest in [
+            "v3/flat/",
+            "v3/flat/a/1.0.0/b.1.0.0.nupkg",
+            "v3/flat/a%2fb/index.json",
+            "v3/registration/a/x.exe",
+        ] {
+            assert!(nuget.route(rest).unwrap().probe.is_none(), "{rest}");
+        }
+        // ID 不分大小寫：以小寫查擁有者
+        let r = nuget.route("v3/flat/Corp.Lib/1.0.0/corp.lib.1.0.0.nupkg").unwrap();
+        assert_eq!(r.probe, Some((Res::Flat, "corp.lib/index.json".into())));
+        assert_eq!(r.target.kind, Kind::Download);
+        assert!(nuget.route("v3/flat/corp.lib/index.json").unwrap().is_probe);
+        assert!(!nuget.route("v3/registration/corp.lib/index.json").unwrap().is_probe);
+    }
 
     #[test]
     fn metadata_size_limit_is_inclusive() {

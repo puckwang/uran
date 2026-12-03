@@ -50,7 +50,7 @@ HTTPS：
 | 欄位 | 預設 | 說明 | 備註 |
 |---|---|---|---|
 | `enabled` | `true` | 是否啟用 | |
-| `upstream` | 見下表 | 上游網址 | |
+| `upstream` | 見下表 | 上游網址 | 多個上游見 [`upstreams`](#npmupstreamsnugetupstreams) |
 | `hosts` | 見下表 | 允許經 `~/{host}/` 轉發的位置 | 可寫 `host`、origin 或帶路徑前綴的網址；只寫 host 時預設 https |
 | `mode` | `record` | `record` 只記錄，`enforce` 不在白名單回 403 | |
 | `allow` | `[]` | 白名單 | 支援 `*`，版本全放行 |
@@ -68,6 +68,55 @@ HTTPS：
 | PyPI 私有 index (Nexus、devpi) 的相對連結，例 `../../packages/...` | 對應到 upstream 的上一層目錄，只轉發套件檔 |
 | Nexus、Artifactory 等同一主機有多個 repository | `hosts` 須寫到 repository 路徑，例 `https://nexus.local/repository/pypi/`；否則可經 proxy 存取同主機其他 repository 的檔案 |
 | NuGet 私有來源的 resource 不在 service index 所在目錄之下 | 須在 `hosts` 明確列出，否則網址不會被改寫 |
+| `upstream` 含帳密 (`https://user:pass@…`) | 拒絕啟動；需要驗證的來源用下方的 `upstreams` |
+
+## `[[npm.upstreams]]`、`[[nuget.upstreams]]`
+
+多個上游，依設定檔中的順序查詢；第一個有該套件的上游為準 (以套件為單位)。PyPI 不支援。設定後同一生態系不可再設 `upstream`、`hosts` (拒絕啟動)。
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `name` | 必填 | 小寫英數字與 `-`，最長 32 字元，同一生態系內不重複；寫入稽核的 `upstream_name` |
+| `url` | 必填 | npm：registry 根網址；NuGet：service index 網址 (結尾 `.json`)。只接受 `https`，不含帳密、query、fragment |
+| `auth` | `none` | `basic` (`Authorization: Basic`)、`bearer` (`Authorization: Bearer`)、`apikey` (`X-NuGet-ApiKey`，只限 NuGet) |
+| `credential_file` | 無 | 憑證檔，單行可見 ASCII、4096 bytes 以內；`basic` 為 `帳號:密碼` (密碼可含 `:`)，其餘為 token。`auth` 不是 `none` 時必填 |
+| `ca_file` | 無 | PEM 憑證 (可多張)；設定後這個上游只信任其中的 CA，不用系統的 CA |
+| `allow_http` | `false` | 接受 `http://`；請求與憑證以明文傳送 |
+
+| 行為 | 說明 |
+|---|---|
+| 啟動檢查 | 網址不合規則、`credential_file` 或 `ca_file` 讀不到或格式不符時拒絕啟動；錯誤訊息只含檔案路徑 |
+| 往下一個上游 | 只在上游對套件的 metadata (npm 的 packument、NuGet 的 `{id}/index.json`) 回 404 時；401、403、5xx、redirect、逾時、連線失敗不往下，回 502 (直接請求 metadata 時的 redirect 見下方「redirect」) |
+| 上游回 5xx | 一律回 502 (`upstream-error`)，不轉送上游的 body |
+| redirect | 不跟隨；`Location` 在該上游的資源根之下時改寫回 Portia 轉給客戶端，否則回 502 (`redirect-outside-proxy`) |
+| 套件檔與其他 metadata | 只向擁有該套件的上游請求；有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者 |
+| 索引 (npm 的根路徑與 `-/` API) | 只允許 `-/ping` (逐字元比對原始路徑，編碼與大小寫變形都拒絕)：只問第一個上游，不附憑證。其餘 (`-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search` 等) 不分 `mode` 回 403 (`index-not-allowed`)。安裝 (npm、pnpm、yarn) 只用 packument 與套件檔；audit 是 POST，本來就拒絕 |
+| 客戶端的 query | 不轉送 |
+| 無法辨識的請求 | 不分 `mode` 一律回 403 |
+| 請求範圍 | npm：`url` 之下；NuGet：service index 所在目錄之下 (`api.nuget.org` 為整個主機)。憑證只附在這個範圍內的請求 |
+| 客戶端的 header | 只轉送 `Accept`、`User-Agent`、`If-None-Match`、`If-Modified-Since`；`Authorization` 等不轉送 |
+| `~/{host}/` 轉發 | 不提供 (回 404) |
+| NuGet 的 service index | 由 Portia 產生，只含 `PackageBaseAddress` (`{public}/nuget/v3/flat/`) 與 `RegistrationsBaseUrl` (`{public}/nuget/v3/registration/`)；各上游的 service index 快取 5 分鐘 |
+| 上游回 401、403 | 回 502 (`upstream-auth-failed`)，不轉送上游的 body |
+
+順序的風險 (dependency confusion)：
+
+| 順序 | 風險 |
+|---|---|
+| 私有在前 | 私有 registry 故障時該生態系的安裝全部失敗 (不改用公有的同名套件) |
+| 公有在前 | 任何人可在公有 registry 註冊與私有套件同名的套件，取代它 |
+
+```toml
+[[npm.upstreams]]
+name = "nexus"
+url = "https://nexus.example.internal/repository/npm-group/"
+auth = "bearer"
+credential_file = "/etc/portia/registry/nexus"
+
+[[npm.upstreams]]
+name = "public"
+url = "https://registry.npmjs.org/"
+```
 
 ## 白名單
 
@@ -78,7 +127,7 @@ HTTPS：
 | npm | 區分大小寫 (`JSONStream` 與 `jsonstream` 是不同套件)；scoped 套件寫 `@scope/name` 或 `@scope/*` |
 | NuGet | 不分大小寫，例：`Microsoft.*` |
 | PyPI | 依 PEP 503 正規化：`Django` 等同 `django`，`zope.interface` 等同 `zope-interface` |
-| 索引 | service index、search、ping 等不受白名單影響；包括 npm 的 `-/` API、NuGet 的 JSON 文件與 search、PyPI 的 `simple/` 根索引 |
+| 索引 | service index、search、ping 等不受白名單影響；包括 npm 的 `-/` API、NuGet 的 JSON 文件與 search、PyPI 的 `simple/` 根索引。設定 `upstreams` 的生態系只有 npm 的 `-/ping` 與 Portia 產生的 NuGet service index，見 [`upstreams`](#npmupstreamsnugetupstreams) |
 | 無法辨識的請求 | 辨識不出套件 (含名稱不符各生態系命名規則) 且不是索引的請求，`enforce` 模式下一律拒絕 |
 
 ```toml

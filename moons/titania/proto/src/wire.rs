@@ -14,6 +14,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
+use crate::admin::{
+    AutoStart, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed, WebView,
+};
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
 use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
@@ -115,7 +118,7 @@ impl<'de> Deserialize<'de> for Query {
     }
 }
 
-fn bounded<'de, D: Deserializer<'de>, const LO: u16, const HI: u16>(d: D) -> Result<u16, D::Error> {
+pub(crate) fn bounded<'de, D: Deserializer<'de>, const LO: u16, const HI: u16>(d: D) -> Result<u16, D::Error> {
     let v = u16::deserialize(d)?;
     if (LO..=HI).contains(&v) {
         Ok(v)
@@ -127,7 +130,7 @@ fn bounded<'de, D: Deserializer<'de>, const LO: u16, const HI: u16>(d: D) -> Res
 /// 稽核查詢的每頁筆數 (前端的選項)
 pub const AUDIT_PAGE_SIZES: [u16; 3] = [20, 50, 100];
 
-fn page_size<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+pub(crate) fn page_size<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     let v = u16::deserialize(d)?;
     if AUDIT_PAGE_SIZES.contains(&v) {
         Ok(v)
@@ -138,7 +141,7 @@ fn page_size<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 /// 網域、套件名稱：這裡只限制長度與字元集，完整規則 (`parse_web_domain`、`parse_package`) 由使用端套用。
 /// 上限 254：清單上含子網域的項目是 `.` 加上最長 253 的網域
-fn short_ascii<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn short_ascii<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d)?;
     if s.is_empty() || s.len() > 254 || !s.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(serde::de::Error::custom("invalid name"));
@@ -260,6 +263,42 @@ pub enum Op {
     SecretsSet(SecretSet),
     CspReport(CspReport),
     LoginFailed(LoginFailed),
+    /// 系統頁：每個 uran 容器的資源用量
+    SystemStats(Empty),
+    /// 每個 agent 的 CPU、RAM 與程序 (agent 容器內的 `/proc`)
+    AgentsUsage(Empty),
+    /// 每個 agent 未完成的 todo 與等待中的交接 (唯讀；文字是 agent 寫的)
+    AgentsTodos(Empty),
+    /// 任務的事件時間軸與 GitLab 連結
+    TasksDetail(ById),
+    AutoStatus(Empty),
+    /// 啟動 auto (放寬：無人值守的 agent)；與 `uran auto start --yes` 相同的條件
+    AutoStart(AutoStart),
+    AutoStop(Empty),
+    /// Prospero 報表的摘要 (不含 prompt)
+    AuditSummary(Days),
+    /// Prospero 的逐筆紀錄 (tool、拒絕、網站、套件；不含 prompt)
+    AuditRecords(RecordQuery),
+    /// 主機稽核 (類別、來源、事件、關鍵字)
+    AuditHost(HostQuery),
+    /// 總覽的待處理項目 (image 過舊、秘密未設定等；與 agent 的 todo 無關)
+    PendingList(Empty),
+    /// 服務、auto、daemon 的 log (遮蔽、截斷)
+    LogsGet(LogQuery),
+    LearnStatus(Empty),
+    /// 開始套件學習模式 (放寬)
+    LearnStart(LearnStart),
+    LearnStop(Empty),
+    /// 學習到、不在白名單的套件
+    LearnReview(Empty),
+    /// 加入勾選的套件並結束審查 (空清單 = 全部捨棄)
+    LearnApply(LearnApply),
+    /// (titania 自動送出) 登入成功、登出、查看
+    SessionLogin(Empty),
+    SessionLogout(SessionLogout),
+    WebView(WebView),
+    /// (titania 自動送出) 沒有送到 core 的登入、登出、查看的數量 (之後補一筆)
+    WebSuppressed(WebSuppressed),
 }
 
 impl Op {
@@ -287,6 +326,27 @@ impl Op {
             Op::SecretsSet(_) => "secrets.set",
             Op::CspReport(_) => "csp.report",
             Op::LoginFailed(_) => "login.failed",
+            Op::SystemStats(_) => "system.stats",
+            Op::AgentsUsage(_) => "agents.usage",
+            Op::AgentsTodos(_) => "agents.todos",
+            Op::TasksDetail(_) => "tasks.detail",
+            Op::AutoStatus(_) => "auto.status",
+            Op::AutoStart(_) => "auto.start",
+            Op::AutoStop(_) => "auto.stop",
+            Op::AuditSummary(_) => "audit.summary",
+            Op::AuditRecords(_) => "audit.records",
+            Op::AuditHost(_) => "audit.host",
+            Op::PendingList(_) => "pending.list",
+            Op::LogsGet(_) => "logs.get",
+            Op::LearnStatus(_) => "learn.status",
+            Op::LearnStart(_) => "learn.start",
+            Op::LearnStop(_) => "learn.stop",
+            Op::LearnReview(_) => "learn.review",
+            Op::LearnApply(_) => "learn.apply",
+            Op::SessionLogin(_) => "session.login",
+            Op::SessionLogout(_) => "session.logout",
+            Op::WebView(_) => "web.view",
+            Op::WebSuppressed(_) => "web.suppressed",
         }
     }
 
@@ -304,7 +364,30 @@ impl Op {
                 | Op::ConfigSet(_)
                 | Op::ConfigCancel(_)
                 | Op::SecretsSet(_)
+                | Op::AutoStart(_)
+                | Op::AutoStop(_)
+                | Op::LearnStart(_)
+                | Op::LearnStop(_)
+                | Op::LearnApply(_)
         )
+    }
+
+    /// WebUI 本身的事件 (登入、登出、查看、未送出的數量)：titania 自動送出，core 寫主機稽核
+    pub fn web_event(&self) -> bool {
+        matches!(
+            self,
+            Op::SessionLogin(_) | Op::SessionLogout(_) | Op::WebView(_) | Op::WebSuppressed(_)
+        )
+    }
+
+    /// 要啟動報表容器或重建 Portia 的讀取 (core 另以較低的上限限流)
+    pub fn heavy_read(&self) -> bool {
+        matches!(self, Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_))
+    }
+
+    /// 需要較長時間的 op (titania 以寫入類的等待時間)：寫入類，以及要啟動報表容器或重建 Portia 的讀取
+    pub fn slow(&self) -> bool {
+        self.writes() || self.heavy_read()
     }
 
     fn args_json(&self) -> serde_json::Value {
@@ -315,7 +398,28 @@ impl Op {
             | Op::PackagesList(a)
             | Op::SecretsStatus(a)
             | Op::Version(a)
-            | Op::ConfigGet(a) => serde_json::to_value(a),
+            | Op::ConfigGet(a)
+            | Op::SystemStats(a)
+            | Op::AgentsUsage(a)
+            | Op::AgentsTodos(a)
+            | Op::AutoStatus(a)
+            | Op::AutoStop(a)
+            | Op::PendingList(a)
+            | Op::LearnStatus(a)
+            | Op::LearnStop(a)
+            | Op::LearnReview(a)
+            | Op::SessionLogin(a) => serde_json::to_value(a),
+            Op::TasksDetail(a) => serde_json::to_value(a),
+            Op::AutoStart(a) => serde_json::to_value(a),
+            Op::AuditSummary(a) => serde_json::to_value(a),
+            Op::AuditRecords(a) => serde_json::to_value(a),
+            Op::AuditHost(a) => serde_json::to_value(a),
+            Op::LogsGet(a) => serde_json::to_value(a),
+            Op::LearnStart(a) => serde_json::to_value(a),
+            Op::LearnApply(a) => serde_json::to_value(a),
+            Op::SessionLogout(a) => serde_json::to_value(a),
+            Op::WebView(a) => serde_json::to_value(a),
+            Op::WebSuppressed(a) => serde_json::to_value(a),
             Op::TasksList(a) | Op::ApprovalsList(a) => serde_json::to_value(a),
             Op::TasksAdd(a) => serde_json::to_value(a),
             Op::TasksCancel(a) => serde_json::to_value(a),
@@ -415,6 +519,27 @@ impl Request {
             "secrets.set" => Op::SecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "csp.report" => Op::CspReport(args(raw.args).map_err(|e| (Some(id), e))?),
             "login.failed" => Op::LoginFailed(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.stats" => Op::SystemStats(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.usage" => Op::AgentsUsage(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.todos" => Op::AgentsTodos(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
+            "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
+            "auto.start" => Op::AutoStart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "auto.stop" => Op::AutoStop(args(raw.args).map_err(|e| (Some(id), e))?),
+            "audit.summary" => Op::AuditSummary(args(raw.args).map_err(|e| (Some(id), e))?),
+            "audit.records" => Op::AuditRecords(args(raw.args).map_err(|e| (Some(id), e))?),
+            "audit.host" => Op::AuditHost(args(raw.args).map_err(|e| (Some(id), e))?),
+            "pending.list" => Op::PendingList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "logs.get" => Op::LogsGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "learn.status" => Op::LearnStatus(args(raw.args).map_err(|e| (Some(id), e))?),
+            "learn.start" => Op::LearnStart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "learn.stop" => Op::LearnStop(args(raw.args).map_err(|e| (Some(id), e))?),
+            "learn.review" => Op::LearnReview(args(raw.args).map_err(|e| (Some(id), e))?),
+            "learn.apply" => Op::LearnApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "session.login" => Op::SessionLogin(args(raw.args).map_err(|e| (Some(id), e))?),
+            "session.logout" => Op::SessionLogout(args(raw.args).map_err(|e| (Some(id), e))?),
+            "web.view" => Op::WebView(args(raw.args).map_err(|e| (Some(id), e))?),
+            "web.suppressed" => Op::WebSuppressed(args(raw.args).map_err(|e| (Some(id), e))?),
             _ => {
                 return Err((
                     Some(id),
@@ -521,6 +646,46 @@ pub struct AgentView {
     pub task_title: Option<String>,
 }
 
+/// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TodoStatus {
+    Open,
+    Doing,
+}
+
+/// agent 的 todo (`agents.todos`)：`text` 是 agent 寫的，core 已遮蔽秘密、換掉隱藏字元並截斷
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTodo {
+    pub agent: String,
+    pub todo_id: u64,
+    pub text: String,
+    pub status: TodoStatus,
+    pub task_id: Option<u64>,
+    pub updated: String,
+}
+
+/// 等待中的交接請求：`to` 請求接手 `from` claim 中的任務 (`reason` 是 agent 寫的，處理同 [`AgentTodo::text`])
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverView {
+    pub handover_id: u64,
+    pub task_id: u64,
+    pub from: String,
+    pub to: String,
+    pub reason: String,
+    pub created: String,
+}
+
+/// `agents.todos` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTodos {
+    pub todos: Vec<AgentTodo>,
+    pub handovers: Vec<HandoverView>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AuditEntry {
@@ -609,6 +774,25 @@ mod tests {
             r#"{"id":12,"op":"config.cancel","actor":"uran","args":{"key":"gitlab.url"}}"#,
             r#"{"id":13,"op":"secrets.set","actor":"uran","args":{"name":"gitlab-bot-token","value":"glpat-x"}}"#,
             r#"{"id":14,"op":"version","actor":"uran","args":{}}"#,
+            r#"{"id":15,"op":"system.stats","actor":"uran","args":{}}"#,
+            r#"{"id":16,"op":"agents.usage","actor":"uran","args":{}}"#,
+            r#"{"id":17,"op":"tasks.detail","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":18,"op":"auto.start","actor":"uran","args":{"minutes":30}}"#,
+            r#"{"id":19,"op":"auto.stop","actor":"uran","args":{}}"#,
+            r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
+            r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
+            r#"{"id":23,"op":"pending.list","actor":"uran","args":{}}"#,
+            r#"{"id":24,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+            r#"{"id":25,"op":"learn.start","actor":"uran","args":{"minutes":10}}"#,
+            r#"{"id":26,"op":"learn.apply","actor":"uran","args":{"packages":[{"ecosystem":"pypi","name":"requests"}]}}"#,
+            r#"{"id":27,"op":"session.logout","actor":"uran","args":{"reason":"idle","count":1}}"#,
+            r#"{"id":28,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":"status=all"}}"#,
+            r#"{"id":29,"op":"session.login","actor":"uran","args":{}}"#,
+            r#"{"id":30,"op":"learn.review","actor":"uran","args":{}}"#,
+            r#"{"id":31,"op":"agents.todos","actor":"uran","args":{}}"#,
+            r#"{"id":32,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":2,"views":3}}"#,
+            r#"{"id":33,"op":"session.logout","actor":"uran","args":{"reason":"evicted","count":2}}"#,
         ];
         for l in lines {
             let r = ok(l);
@@ -631,7 +815,28 @@ mod tests {
             r#"{"id":1,"op":"config.set","actor":"uran","args":{"changes":[["agent.memory","8g"]]}}"#,
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
             r#"{"id":1,"op":"start","actor":"uran","args":{}}"#,
+            // auto、學習模式：期間有上限；沒有「指定任務」「類型」的參數
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":1441}}"#,
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30,"task":1}}"#,
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30,"kind":"issue"}}"#,
+            r#"{"id":1,"op":"auto.stop","actor":"uran","args":{"agent":"auto-1"}}"#,
+            r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
+            r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"agent-edit","lines":100}}"#,
+            r#"{"id":1,"op":"logs.exec","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"auto.apply","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"session.logout","actor":"uran","args":{"reason":"user"}}"#,
             r#"{"id":1,"op":"STATUS","actor":"uran","args":{}}"#,
+            // 舊名稱 (改為 pending.list)；agents.todos 沒有參數 (不能指定 agent、含 done)；沒有寫入 todo、交接的 op
+            r#"{"id":1,"op":"todo.list","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":[]}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":null}"#,
+            r#"{"id":1,"op":"agents.todo","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"Agents.Todos","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"todos.add","actor":"uran","args":{"text":"x"}}"#,
+            r#"{"id":1,"op":"handovers.answer","actor":"uran","args":{"id":1,"accept":true}}"#,
             r#"{"id":1,"op":"status ","actor":"uran","args":{}}"#,
             // 多欄位、缺欄位、重複的 key
             r#"{"id":1,"op":"status","actor":"uran","args":{},"x":1}"#,
@@ -754,6 +959,30 @@ mod tests {
             serde_json::from_str::<TaskCounts>(r#"{"queued":1,"claimed":0,"done_today":0,"failed_today":0,"x":1}"#)
                 .is_err()
         );
+    }
+
+    /// agents.todos 的結果：done 與未知狀態、多的欄位、缺欄位、型別混淆一律解析失敗 (titania 回 502)
+    #[test]
+    fn agent_todos_are_parsed_strictly() {
+        let todo = r#"{"agent":"main","todo_id":1,"text":"t","status":"doing","task_id":null,"updated":"x"}"#;
+        let ho = r#"{"handover_id":2,"task_id":3,"from":"a","to":"b","reason":"r","created":"x"}"#;
+        let ok = format!(r#"{{"todos":[{todo}],"handovers":[{ho}]}}"#);
+        let v: AgentTodos = serde_json::from_str(&ok).unwrap();
+        assert_eq!(v.todos[0].status, TodoStatus::Doing);
+        for bad in [
+            ok.replace(r#""doing""#, r#""done""#),
+            ok.replace(r#""doing""#, r#""DOING""#),
+            ok.replace(r#""doing""#, r#""doing ""#),
+            ok.replace(r#""task_id":null"#, r#""task_id":"3""#),
+            ok.replace(r#""todo_id":1"#, r#""todo_id":-1"#),
+            ok.replace(r#""reason":"r""#, r#""reason":"r","reply":"secret""#),
+            ok.replace(r#""updated":"x""#, r#""updated":"x","created":"x""#),
+            ok.replace(r#""handovers":"#, r#""status":"pending","handovers":"#),
+            r#"{"todos":[]}"#.to_string(),
+            r#"{"todos":[],"handovers":[],"todos":[]}"#.to_string(),
+        ] {
+            assert!(serde_json::from_str::<AgentTodos>(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

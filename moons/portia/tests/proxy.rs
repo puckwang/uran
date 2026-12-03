@@ -1,61 +1,15 @@
 //! 端對端測試：wiremock 模擬上游，對實際啟動的 proxy 發請求。
 
-use std::net::SocketAddr;
-use std::time::Duration;
+mod common;
 
+use common::Proxy;
+use portia::AppState;
 use portia::adapters::Kind;
-use portia::audit::{Audit, Event};
+use portia::audit::Audit;
 use portia::config::Config;
 use portia::policy::Decision;
-use portia::{AppState, app};
-use tokio::sync::mpsc::Receiver;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-struct Proxy {
-    base: String,
-    events: Receiver<Event>,
-    http: reqwest::Client,
-}
-
-impl Proxy {
-    /// 啟動 proxy；`server.public_url` 自動設為實際監聽位址。
-    async fn start(toml: &str) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let public = format!("public_url = \"http://{addr}\"\n");
-        let text = if toml.contains("[server]\n") {
-            toml.replacen("[server]\n", &format!("[server]\n{public}"), 1)
-        } else {
-            format!("[server]\n{public}{toml}")
-        };
-        let cfg = Config::parse(&text).expect("config");
-        let (audit, events) = Audit::channel();
-        let state = AppState::new(&cfg, audit).expect("state");
-        tokio::spawn(async move {
-            axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
-                .await
-                .unwrap();
-        });
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        Self {
-            base: format!("http://{addr}"),
-            events,
-            http,
-        }
-    }
-
-    async fn get(&self, path: &str) -> reqwest::Response {
-        self.http.get(format!("{}{path}", self.base)).send().await.unwrap()
-    }
-
-    async fn event(&mut self) -> Event {
-        tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-            .await
-            .expect("audit event timeout")
-            .expect("audit channel closed")
-    }
-}
 
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};

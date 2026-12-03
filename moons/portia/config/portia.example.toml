@@ -30,6 +30,20 @@ allow = []
 # 額外允許的上游主機；tarball 與 upstream 不同主機時才需要
 # hosts = []
 
+# 多個上游 (npm、nuget)：依序查詢，第一個有該套件的為準；設定後不可再設 upstream、hosts
+# 只有 404 才問下一個；公有排在私有之前時，別人可在公有 registry 註冊同名套件
+# [[npm.upstreams]]
+# name = "nexus"
+# url = "https://nexus.example.internal/repository/npm-group/"
+# auth = "bearer"                                  # none、basic (帳號:密碼)、bearer、apikey (只限 nuget)
+# credential_file = "/etc/portia/registry/nexus"   # 單行；讀不到時拒絕啟動
+# ca_file = "/etc/portia/registry/nexus.ca.pem"    # 私有 CA；設定後這個上游只信任它
+# allow_http = false                               # true 才接受 http:// (明文)
+#
+# [[npm.upstreams]]
+# name = "public"
+# url = "https://registry.npmjs.org/"
+
 [nuget]
 enabled = true
 upstream = "https://api.nuget.org/v3/index.json"

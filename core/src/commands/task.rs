@@ -1,10 +1,11 @@
-//! `uran task add|list|cancel`：使用者管理 Task List (與 daemon 共用 [`Store`]，daemon 不必在執行)。
+//! `uran task add|list|cancel`、`uran approval`、`uran todo list`、`uran handover list`、`uran repo list|remove`：使用者管理 Task List
+//! (與 daemon 共用 [`Store`]，daemon 不必在執行)。
 
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use super::Context;
-use crate::cli::{ApprovalCmd, TaskCmd};
+use crate::cli::{ApprovalCmd, HandoverCmd, RepoCmd, TaskCmd, TodoCmd};
 use crate::error::{Error, Result};
 use crate::sanitize;
 use crate::tasks::{MAX_BODY, Store, Task};
@@ -110,6 +111,111 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
         ApprovalCmd::Deny { id } => {
             store.decide(id, false)?;
             println!("denied {id}");
+        }
+    }
+    Ok(())
+}
+
+/// `uran todo list`：agent 自己的 todo (唯讀；文字由 agent 寫，輸出前清除控制字元)。
+pub fn todo(ctx: &Context, cmd: TodoCmd) -> Result<()> {
+    let store = Store::open(&ctx.home)?;
+    match cmd {
+        TodoCmd::List { agent, all } => {
+            let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
+            println!(
+                "{:>5}  {:<12}  {:<6}  {:>5}  {:<34}  text",
+                "id", "agent", "status", "task", "updated"
+            );
+            let clock = crate::time::Clock::now();
+            for t in store.todos(agent, all)? {
+                println!(
+                    "{:>5}  {:<12}  {:<6}  {:>5}  {:<34}  {}",
+                    t.todo_id,
+                    terminal_safe(&t.agent),
+                    terminal_safe(&t.status),
+                    t.task_id.map_or("-".into(), |i| i.to_string()),
+                    when(&clock, &t.updated),
+                    terminal_safe(&t.text)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `uran repo list|remove`：agent 登記的 repo (push 的依據)。刪除只刪登記，不碰 workspace 的檔案。
+pub fn repo(ctx: &Context, cmd: RepoCmd) -> Result<()> {
+    let store = Store::open(&ctx.home)?;
+    match cmd {
+        RepoCmd::List { agent } => {
+            let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
+            println!(
+                "{:<12}  {:>8}  {:<24}  {:<34}  path",
+                "agent", "id", "project", "created"
+            );
+            let clock = crate::time::Clock::now();
+            for r in store.repos(agent)? {
+                println!(
+                    "{:<12}  {:>8}  {:<24}  {:<34}  {}",
+                    terminal_safe(&r.agent),
+                    r.project_id,
+                    terminal_safe(&r.project_path),
+                    when(&clock, &r.created),
+                    terminal_safe(&r.path)
+                );
+            }
+        }
+        RepoCmd::Remove { agent, path } => {
+            let agent = super::agent::parse_name(&agent)?;
+            // `/workspace/<agent>/` 開頭 (agent 看到的路徑) 也接受
+            let prefix = format!("/workspace/{agent}/");
+            let rel = path.strip_prefix(&prefix).unwrap_or(&path).trim_end_matches('/');
+            match store.remove_repo(agent, rel)? {
+                Some(r) => println!(
+                    "removed {} of {} (project {}); the files are kept",
+                    terminal_safe(&r.path),
+                    r.agent,
+                    r.project_id
+                ),
+                None => {
+                    return Err(Error::new(format!(
+                        "{} is not a registered repository of {agent} (see uran repo list --agent {agent})",
+                        terminal_safe(rel)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `uran handover list`：agent 之間的交接請求 (唯讀；回覆由持有的 agent 以 `answer_handover` 決定)。
+pub fn handover(ctx: &Context, cmd: HandoverCmd) -> Result<()> {
+    let store = Store::open(&ctx.home)?;
+    match cmd {
+        HandoverCmd::List { all } => {
+            println!(
+                "{:>5}  {:<9}  {:>5}  {:<12}  {:<12}  {:<34}  reason / reply",
+                "id", "status", "task", "from", "to", "expires"
+            );
+            let clock = crate::time::Clock::now();
+            for h in store.handovers(all)? {
+                let reply = if h.reply.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / {}", terminal_safe(&h.reply))
+                };
+                println!(
+                    "{:>5}  {:<9}  {:>5}  {:<12}  {:<12}  {:<34}  {}{reply}",
+                    h.handover_id,
+                    terminal_safe(&h.status),
+                    h.task_id,
+                    terminal_safe(&h.from),
+                    terminal_safe(&h.to),
+                    when(&clock, &h.expires),
+                    terminal_safe(&h.reason)
+                );
+            }
         }
     }
     Ok(())

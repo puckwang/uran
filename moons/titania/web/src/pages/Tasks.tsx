@@ -1,6 +1,8 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { Created, TaskView } from "../api/types";
+import type { Created, TaskDetail, TaskView } from "../api/types";
+import { Icon } from "../components/Icon";
+import { href } from "../lib/router";
 import { useOverview } from "../components/OverviewContext";
 import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
@@ -68,6 +70,49 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
+export function safeLink(url: string | null | undefined): string | null {
+  return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
+}
+
+/** 任務詳情：事件時間軸、GitLab 連結、跳到稽核 (帶入篩選) */
+function TaskTimeline({ id }: { id: number }) {
+  const { data, error, initial } = useApi<TaskDetail>(`/api/tasks/${id}/events`);
+  const link = safeLink(data?.url);
+  return (
+    <section className="tk-detail" aria-label="事件">
+      <div className="tk-links">
+        {link && (
+          <a href={link} target="_blank" rel="noopener noreferrer" className="tk-link">
+            <Icon name="external" />
+            GitLab
+          </a>
+        )}
+        <a href={href({ page: "audit", tab: "tasks", q: `task=${id} ` })} className="tk-link">
+          <Icon name="doc" />
+          稽核
+        </a>
+      </div>
+      <h3 className="tk-h">事件</h3>
+      <MessageBar error={error} />
+      {initial && <span className="skel skel-line" aria-hidden="true" />}
+      <ol className="tk-tl">
+        {data?.events.map((e, i) => (
+          <li key={i}>
+            <span className="tk-ts">{formatTime(e.ts)}</span>
+            <span className="tk-ev">
+              <Txt value={e.event} />
+            </span>
+            <span className="tk-actor">
+              <Txt value={e.actor} />
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
@@ -178,6 +223,7 @@ export function Tasks() {
             <dd>{formatTime(shown.updated)}</dd>
           </dl>
           {shown.body !== "" && <pre className="pre">{clean(shown.body)}</pre>}
+          <TaskTimeline id={shown.id} />
         </Blade>
       )}
       <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={refresh} />

@@ -14,6 +14,8 @@ pub const STATE: &str = "state";
 pub const BUILD: &str = "build";
 /// agent home 的上層 (信任)；`agent/home` 本身由 agent 寫入
 pub const AGENT: &str = "agent";
+/// GitLab 專案的 bare mirror (`<project_id>.git`)：oberon 可寫、agent 唯讀；主機不在其中執行 git
+pub const MIRRORS: &str = "mirrors";
 
 /// 信任的目錄：擁有者為目前使用者、0700、非 symlink。
 const TRUSTED_DIRS: [&str; 4] = [SECRETS, STATE, BUILD, AGENT];
@@ -367,6 +369,30 @@ mod tests {
         for d in TRUSTED_DIRS {
             assert_eq!(mode(&home.path(d)), 0o700, "{d}");
         }
+    }
+
+    /// mirror 目錄 (`uran start` 時建立)：0700；symlink、權限過寬時拒絕
+    #[cfg(unix)]
+    #[test]
+    fn mirrors_dir_is_private_and_not_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let m = home.path(MIRRORS);
+        ensure_private_dir(&m).unwrap();
+        assert_eq!(mode(&m), 0o700);
+        ensure_private_dir(&m).unwrap();
+        std::fs::set_permissions(&m, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_dir(&m).is_err(), "0755");
+        std::fs::remove_dir(&m).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &m).unwrap();
+        assert!(ensure_private_dir(&m).is_err(), "symlink");
+        std::fs::remove_file(&m).unwrap();
+        std::fs::write(&m, "").unwrap();
+        assert!(ensure_private_dir(&m).is_err(), "file");
     }
 
     #[cfg(unix)]

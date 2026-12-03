@@ -19,9 +19,9 @@ use uran_web_proto::settings::{
 };
 use uran_web_proto::text::visible;
 use uran_web_proto::wire::{
-    self, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine,
-    NetworkEntry, Op, PackageEntry, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView,
-    VersionView,
+    self, AgentTodo, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created,
+    HandoverView, Init, InitLine, NetworkEntry, Op, PackageEntry, Reply, Request, SecretView, ServiceView, StatusView,
+    TaskCounts, TaskView, TodoStatus, VersionView,
 };
 use uran_web_proto::{Password, Username};
 
@@ -32,7 +32,7 @@ use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
-use crate::tasks::{Approval, Store, Task};
+use crate::tasks::{Approval, MAX_HANDOVER_TEXT, MAX_TODO_TEXT, Store, Task};
 use crate::{assets, home, process, proposals, secrets, time, tls};
 
 pub const CONTAINER: &str = "uran-titania";
@@ -491,14 +491,15 @@ pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> S
             match limiter.check(class, time::now_ms()) {
                 Verdict::Allowed => reply_line(req.id, dispatch(ctx, mask, &req)),
                 verdict => {
-                    // 設定帳號的登入失敗：超過上限時每分鐘只寫一筆「已抑制」(證據保留，數量有上限)
-                    if class == OpClass::LoginSelf && verdict == Verdict::FirstRejected {
-                        let _ = audit_first(
-                            ctx,
-                            "web_login_failed_suppressed",
-                            None,
-                            json!({"user": ctx.cfg.web.user, "per_minute": class.per_minute()}),
-                        );
+                    // 超過上限時每分鐘只寫一筆「已抑制」(證據保留，數量有上限)
+                    if verdict == Verdict::FirstRejected
+                        && let Some(event) = class.suppressed_event()
+                    {
+                        let mut fields = json!({"per_minute": class.per_minute()});
+                        if class == OpClass::LoginSelf {
+                            fields["user"] = json!(ctx.cfg.web.user);
+                        }
+                        let _ = audit_first(ctx, event, None, fields);
                     }
                     reply_line(req.id, Err("too many requests; try again in a minute".into()))
                 }
@@ -524,6 +525,12 @@ pub enum OpClass {
     Secret,
     /// 讀取類
     Read,
+    /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
+    HeavyRead,
+    /// 登入成功、登出、未送出的事件數：每筆一筆稽核；與查看分開 (查看再多也不會擠掉登入、登出的紀錄)
+    Session,
+    /// 查看：每筆一筆稽核
+    View,
 }
 
 impl OpClass {
@@ -540,7 +547,10 @@ impl OpClass {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) => OpClass::Secret,
+            Op::WebView(_) => OpClass::View,
+            _ if op.web_event() => OpClass::Session,
             _ if op.writes() => OpClass::Write,
+            _ if op.heavy_read() => OpClass::HeavyRead,
             _ => OpClass::Read,
         }
     }
@@ -554,6 +564,21 @@ impl OpClass {
             OpClass::Write => 60,
             OpClass::Secret => 5,
             OpClass::Read => 1200,
+            OpClass::HeavyRead => 30,
+            // 登入有 titania 的退避；登出最多 session 上限的數量
+            OpClass::Session => 120,
+            // titania 另以每分鐘 60 筆限制；同頁同條件 1 分鐘只送一次
+            OpClass::View => 120,
+        }
+    }
+
+    /// 超過上限時寫的「已抑制」事件 (每分鐘第一次被拒時一筆)
+    pub fn suppressed_event(self) -> Option<&'static str> {
+        match self {
+            OpClass::LoginSelf => Some("web_login_failed_suppressed"),
+            OpClass::Session => Some("web_session_suppressed"),
+            OpClass::View => Some("web_view_suppressed"),
+            _ => None,
         }
     }
 }
@@ -645,6 +670,12 @@ impl Masker {
         }
     }
 
+    /// `prospero records --secrets-stdin` 的 stdin：一行 `{"secrets":[…]}` (先遮蔽再比對關鍵字)
+    pub fn secrets_line(&self) -> String {
+        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        json!({ "secrets": *secrets }).to_string() + "\n"
+    }
+
     fn field(&self, s: &str) -> String {
         self.text(s, MAX_FIELD_CHARS)
     }
@@ -652,24 +683,24 @@ impl Masker {
 
 // ---------------------------------------------------------------- op 分派
 
-type OpResult = std::result::Result<Value, String>;
+pub(super) type OpResult = std::result::Result<Value, String>;
 
-fn to_value<T: Serialize>(v: T) -> OpResult {
+pub(super) fn to_value<T: Serialize>(v: T) -> OpResult {
     serde_json::to_value(v).map_err(|e| internal(Error::new(e.to_string())))
 }
 
 /// 細節寫 daemon.log，回給 titania 的只有固定訊息 (不洩漏主機路徑)。
-fn internal(e: Error) -> String {
+pub(super) fn internal(e: Error) -> String {
     dlog!("titania op failed: {}", crate::sanitize::terminal_safe(&e.0));
     INTERNAL.to_string()
 }
 
-fn id_i64(id: wire::Id) -> i64 {
+pub(super) fn id_i64(id: wire::Id) -> i64 {
     // Id 不超過 2^53，必定在 i64 範圍內
     id.get() as i64
 }
 
-fn eco(e: uran_web_proto::Ecosystem) -> Ecosystem {
+pub(super) fn eco(e: uran_web_proto::Ecosystem) -> Ecosystem {
     match e {
         uran_web_proto::Ecosystem::Npm => Ecosystem::Npm,
         uran_web_proto::Ecosystem::Nuget => Ecosystem::Nuget,
@@ -678,7 +709,7 @@ fn eco(e: uran_web_proto::Ecosystem) -> Ecosystem {
 }
 
 /// 寫入類 op 執行前的稽核 (`via: web`)；寫不進去就拒絕。
-fn audit_first(
+pub(super) fn audit_first(
     ctx: &Context,
     event: &str,
     actor: Option<&Username>,
@@ -704,6 +735,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
     match &req.op {
         Op::Status(_) => status(ctx, &store()?),
         Op::AgentsList(_) => agents(ctx, &store()?, mask),
+        Op::AgentsTodos(_) => agent_todos(&store()?, mask),
         Op::TasksList(a) => {
             let tasks = store()?.list(a.all).map_err(internal)?;
             to_value(fit(tasks.iter().rev().take(LIST_MAX).map(|t| task_view(t, mask))))
@@ -863,18 +895,45 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 "WebUI: the browser reported a Content-Security-Policy violation ({})",
                 crate::sanitize::terminal_safe(&r.directive)
             );
+            // 報告由瀏覽器送出 (沒有 session)：不記 actor
+            audit_first(ctx, "web_csp_violation", None, json!({"directive": r.directive}))?;
             Ok(json!({}))
         }
+        Op::SystemStats(_) => to_value(super::monitor::system(ctx, mask)),
+        Op::AgentsUsage(_) => to_value(super::monitor::agents_usage(ctx, mask)),
+        Op::LogsGet(q) => to_value(super::monitor::logs(ctx, mask, q.service, q.lines)?),
+        Op::TasksDetail(a) => super::web_admin::task_detail(ctx, &store()?, mask, a.id),
+        Op::AutoStatus(_) => super::web_admin::auto_status(ctx, &store()?, mask),
+        Op::AutoStart(a) => super::web_admin::auto_start(ctx, actor, a.minutes),
+        Op::AutoStop(_) => super::web_admin::auto_stop(ctx, actor),
+        Op::AuditSummary(d) => super::web_admin::audit_summary(ctx, mask, d.days),
+        Op::AuditRecords(q) => super::web_admin::audit_records(ctx, mask, q),
+        Op::AuditHost(q) => super::web_admin::audit_host(ctx, mask, q),
+        Op::PendingList(_) => super::web_admin::pending(ctx),
+        Op::LearnStatus(_) => super::web_admin::learn_status(ctx),
+        Op::LearnStart(a) => super::web_admin::learn_start(ctx, actor, a.minutes),
+        Op::LearnStop(_) => super::web_admin::learn_stop(ctx, actor),
+        Op::LearnReview(_) => super::web_admin::learn_review(ctx, actor),
+        Op::LearnApply(a) => super::web_admin::learn_apply(ctx, actor, a),
+        Op::SessionLogin(_) => super::web_admin::session_login(ctx, actor),
+        Op::SessionLogout(a) => super::web_admin::session_logout(ctx, actor, a),
+        Op::WebView(v) => super::web_admin::web_view(ctx, mask, actor, v),
+        Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
     }
 }
 
 /// 依序收集，直到累計大小超過 [`LIST_BYTES`] (新到舊：留下較新的)。
-fn fit<T: Serialize>(items: impl Iterator<Item = T>) -> Vec<T> {
+pub(super) fn fit<T: Serialize>(items: impl Iterator<Item = T>) -> Vec<T> {
+    fit_within(items, LIST_BYTES)
+}
+
+/// 依序收集，直到累計大小超過 `limit` bytes。
+fn fit_within<T: Serialize>(items: impl Iterator<Item = T>, limit: usize) -> Vec<T> {
     let mut used = 0usize;
     let mut out = Vec::new();
     for item in items {
         used += serde_json::to_string(&item).map_or(usize::MAX / 2, |s| s.len() + 1);
-        if used > LIST_BYTES {
+        if used > limit {
             break;
         }
         out.push(item);
@@ -882,7 +941,7 @@ fn fit<T: Serialize>(items: impl Iterator<Item = T>) -> Vec<T> {
     out
 }
 
-fn load_cfg(ctx: &Context) -> std::result::Result<Config, String> {
+pub(super) fn load_cfg(ctx: &Context) -> std::result::Result<Config, String> {
     Config::load_readonly(&ctx.home).map_err(internal)
 }
 
@@ -891,7 +950,9 @@ static SETTINGS: Mutex<()> = Mutex::new(());
 
 /// 寫入類共用的前置：daemon 內一次一個、取得全域鎖、重讀 `settings.toml`；等待確認的遷移時拒絕
 /// (存不進去的狀態先拒絕，不留下沒發生的變更稽核)。
-fn write_lock(ctx: &Context) -> std::result::Result<(std::sync::MutexGuard<'static, ()>, Lock, Config), String> {
+pub(super) fn write_lock(
+    ctx: &Context,
+) -> std::result::Result<(std::sync::MutexGuard<'static, ()>, Lock, Config), String> {
     let g = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 10)
         .map_err(|_| "another uran command is starting or stopping services; try again".to_string())?;
@@ -902,39 +963,56 @@ fn write_lock(ctx: &Context) -> std::result::Result<(std::sync::MutexGuard<'stat
     Ok((g, lock, cfg))
 }
 
+/// daemon 的 ctx.cfg 是啟動時的設定：以新設定建立 (共用 daemon 已偵測的容器引擎)。
+/// 只沿用已偵測的引擎 (serve_daemon 啟動時偵測)；這裡不重新偵測 (測試不會碰到真實的引擎)
+pub(super) fn fresh(ctx: &Context, cfg: Config) -> Context {
+    let fresh = Context {
+        home: ctx.home.clone(),
+        cfg,
+        engine: OnceLock::new(),
+    };
+    if let Some(e) = ctx.engine.get().cloned() {
+        let _ = fresh.engine.set(e);
+    }
+    fresh
+}
+
 /// 重讀 `settings.toml` → 修改 → 稽核 (寫不進去就拒絕) → 存檔 → 重寫 `build/` → 重建執行中的服務。
-fn change_settings(
+pub(super) fn change_settings(
     ctx: &Context,
     actor: &Username,
     service: Service,
     event: Value,
     edit: impl FnOnce(&mut Config) -> std::result::Result<(), String>,
 ) -> OpResult {
-    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    apply_settings(ctx, cfg, actor, service, event, edit)
+}
+
+/// 同 [`change_settings`]，但呼叫端已持有 [`write_lock`] (`cfg` 是它讀到的設定)：
+/// 檢查與寫入在同一把鎖內完成 (中間不會插入其他寫入)
+pub(super) fn apply_settings(
+    ctx: &Context,
+    mut cfg: Config,
+    actor: &Username,
+    service: Service,
+    event: Value,
+    edit: impl FnOnce(&mut Config) -> std::result::Result<(), String>,
+) -> OpResult {
     edit(&mut cfg)?;
     cfg.check().map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     audit_first(ctx, "settings_changed", Some(actor), event)?;
     cfg.save(&ctx.home).map_err(internal)?;
     assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home)).map_err(internal)?;
-    // daemon 的 ctx.cfg 是啟動時的設定：以新設定重建 (共用已偵測的容器引擎)
-    let fresh = Context {
-        home: ctx.home.clone(),
-        cfg,
-        engine: OnceLock::new(),
-    };
-    // 只沿用 daemon 已偵測的容器引擎 (serve_daemon 啟動時偵測)；這裡不重新偵測 (測試不會碰到真實的引擎)
-    let detected = ctx.engine.get().cloned();
-    let applied = match detected {
-        Some(e) => {
-            let _ = fresh.engine.set(e);
-            services::recreate(&fresh, service).map_err(|e| {
-                dlog!("apply {}: {}", service.name(), crate::sanitize::terminal_safe(&e.0));
-                format!(
-                    "saved, but restarting {} failed; run `uran start` (details in `uran logs daemon`)",
-                    service.name()
-                )
-            })?
-        }
+    let fresh = fresh(ctx, cfg);
+    let applied = match fresh.engine.get() {
+        Some(_) => services::recreate(&fresh, service).map_err(|e| {
+            dlog!("apply {}: {}", service.name(), crate::sanitize::terminal_safe(&e.0));
+            format!(
+                "saved, but restarting {} failed; run `uran start` (details in `uran logs daemon`)",
+                service.name()
+            )
+        })?,
         None => false,
     };
     Ok(json!({"applied": applied}))
@@ -1253,6 +1331,42 @@ fn agents(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     to_value(views)
 }
 
+/// 每個 agent 未完成的 todo 與等待中的交接 (唯讀)。文字是 agent 寫的：遮蔽秘密、隱藏字元換成 `�`、截斷；
+/// 狀態只回 open、doing (其他略過)。todo 與交接合計不超過 [`LIST_BYTES`] (todo 3/4、交接 1/4)。
+fn agent_todos(store: &Store, mask: &Masker) -> OpResult {
+    let todos = store.todos(None, false).map_err(internal)?;
+    let todos = todos.iter().filter_map(|t| {
+        let status = match t.status.as_str() {
+            "open" => TodoStatus::Open,
+            "doing" => TodoStatus::Doing,
+            _ => return None,
+        };
+        Some(AgentTodo {
+            agent: mask.field(&t.agent),
+            todo_id: u64::try_from(t.todo_id).ok()?,
+            text: mask.text(&t.text, MAX_TODO_TEXT),
+            status,
+            task_id: t.task_id.and_then(|i| u64::try_from(i).ok()),
+            updated: mask.text(&t.updated, 40),
+        })
+    });
+    let handovers = store.handovers(false).map_err(internal)?;
+    let handovers = handovers.iter().rev().take(LIST_MAX).filter_map(|h| {
+        Some(HandoverView {
+            handover_id: u64::try_from(h.handover_id).ok()?,
+            task_id: u64::try_from(h.task_id).ok()?,
+            from: mask.field(&h.from),
+            to: mask.field(&h.to),
+            reason: mask.text(&h.reason, MAX_HANDOVER_TEXT),
+            created: mask.text(&h.created, 40),
+        })
+    });
+    to_value(AgentTodos {
+        todos: fit_within(todos, LIST_BYTES / 4 * 3),
+        handovers: fit_within(handovers, LIST_BYTES / 4),
+    })
+}
+
 fn task_view(t: &Task, mask: &Masker) -> TaskView {
     TaskView {
         id: t.id as u64,
@@ -1281,7 +1395,7 @@ fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
 }
 
 /// 符合關鍵字 (不分大小寫) 的項目中取第 `page` 頁 (每頁 `size` 筆，proto 已限制為 20、50、100)；`total` 為符合的總數。
-fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size: u16) -> AuditPage {
+pub(super) fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size: u16) -> AuditPage {
     let q = q.to_lowercase();
     let size = usize::from(size);
     let skip = (usize::from(page) - 1) * size;
@@ -1301,12 +1415,21 @@ fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size:
 
 /// 主機稽核 (`state/audit/YYYY-MM-DD.jsonl`) 最近 `days` 天，新到舊。
 fn host_audit(ctx: &Context, mask: &Masker, query: &AuditQuery) -> std::result::Result<AuditPage, String> {
-    let days = query.days;
+    let since = time::now_ms() - i64::from(query.days) * time::DAY_MS;
+    let lines = host_lines(ctx, query.days)?;
+    let recent = lines
+        .iter()
+        .filter_map(|l| host_entry(l, mask))
+        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since));
+    Ok(paginate(recent, query.q.as_str(), query.page, query.size))
+}
+
+/// 主機稽核 (`state/audit/YYYY-MM-DD.jsonl`) 最近 `days` 天的行，新到舊 (時間篩選由呼叫端做)。
+pub(super) fn host_lines(ctx: &Context, days: u16) -> std::result::Result<Vec<String>, String> {
     let dir = ctx.home.path(crate::audit::HOST_DIR);
     let now = time::now_ms();
     let mut lines: Vec<String> = Vec::new();
     let mut read = 0u64;
-    let since = now - i64::from(days) * time::DAY_MS;
     // 日檔以 UTC 日期命名：多讀一天，再以時間篩出最近 days×24 小時
     for d in 0..=i64::from(days) {
         let path = dir.join(format!("{}.jsonl", time::date(now - d * time::DAY_MS)));
@@ -1322,15 +1445,11 @@ fn host_audit(ctx: &Context, mask: &Masker, query: &AuditQuery) -> std::result::
         read += text.len() as u64;
         lines.extend(text.lines().rev().map(str::to_string));
     }
-    let recent = lines
-        .iter()
-        .filter_map(|l| host_entry(l, mask))
-        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since));
-    Ok(paginate(recent, query.q.as_str(), query.page, query.size))
+    Ok(lines)
 }
 
 /// 檔案最後 `limit` 位元組 (最新的紀錄)；從中間開始時丟掉第一個不完整的行。非 UTF-8 以 `�` 取代。
-fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+pub(super) fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
     use std::io::{Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
@@ -1351,7 +1470,7 @@ fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
 }
 
 /// 一行主機稽核 → `ts`、`event` 與其他欄位的 `key=value`。不是 JSON 物件的行略過。
-fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
+pub(super) fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
     let Value::Object(m) = serde_json::from_str::<Value>(line).ok()? else {
         return None;
     };
@@ -1640,6 +1759,83 @@ mod tests {
             s.push_str(&std::fs::read_to_string(e.path()).unwrap());
         }
         s
+    }
+
+    /// 繞過：查看的查詢字串含秘密時，主機稽核寫的是遮蔽後的值；未送出的事件數與新的登出原因都有紀錄
+    #[test]
+    fn web_events_are_masked_and_suppressed_counts_are_recorded() {
+        let (_t, c) = ctx();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"web.view","actor":"uran","args":{"path":"/api/audit/records","query":"q=xtopsecretvaluex"}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        // 編碼過的秘密 (titania 送百分比編碼的正規形式) 也要先解碼再遮蔽
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"web.view","actor":"uran","args":{"path":"/api/audit/records","query":"q=y%74opsecret%76aluey"}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":2,"views":3}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        for reason in ["evicted", "replaced"] {
+            let line =
+                format!(r#"{{"id":3,"op":"session.logout","actor":"uran","args":{{"reason":"{reason}","count":1}}}}"#);
+            assert_eq!(call(&c, &line)["ok"], true);
+        }
+        let log = audit_lines(&c);
+        assert!(!log.contains("topsecretvalue"), "{log}");
+        assert!(log.contains(r#""query":"q=x[secret]x""#), "{log}");
+        assert!(
+            log.contains(r#""query":"q=y[secret]y""#) && !log.contains("%74opsecret"),
+            "{log}"
+        );
+        assert!(log.contains(r#""logins":1"#) && log.contains(r#""views":3"#), "{log}");
+        assert!(log.contains(r#""reason":"evicted""#) && log.contains(r#""reason":"replaced""#));
+        assert_eq!(
+            super::super::web_admin::category_of("web_events_suppressed"),
+            uran_web_proto::admin::Category::Logins
+        );
+        assert_eq!(
+            super::super::web_admin::category_of("web_view_suppressed"),
+            uran_web_proto::admin::Category::Views
+        );
+        // prospero 的 stdin：一行 JSON
+        let m = Masker::new(&["topsecretvalue".into(), "short".into()]);
+        assert_eq!(m.secrets_line(), "{\"secrets\":[\"topsecretvalue\"]}\n");
+    }
+
+    /// `learn.review` (讀取 op) 結束到期的學習模式時，先寫一筆設定變更的稽核
+    #[test]
+    fn learn_review_records_ending_the_window() {
+        let (_t, c) = ctx();
+        let now = (time::now_ms() / 1000) as u64;
+        crate::home::write_state(
+            &c.home,
+            "learn.toml",
+            &super::super::learn::State {
+                started_unix: now - 600,
+                until_unix: now - 60,
+                ended: false,
+            },
+        )
+        .unwrap();
+        assert!(super::super::learn::web_needs_end(&c.home));
+        // 測試沒有容器引擎：讀報表失敗，但結束學習模式與稽核已完成
+        let r = call(&c, r#"{"id":1,"op":"learn.review","actor":"uran","args":{}}"#);
+        assert_eq!(r["ok"], false);
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""op":"end""#) && log.contains(r#""reason":"expired""#),
+            "{log}"
+        );
+        assert!(!super::super::learn::web_needs_end(&c.home));
+        // 再讀一次不再重複寫
+        call(&c, r#"{"id":2,"op":"learn.review","actor":"uran","args":{}}"#);
+        assert_eq!(audit_lines(&c).matches(r#""op":"end""#).count(), 1);
     }
 
     #[test]
@@ -2075,6 +2271,65 @@ mod tests {
             OpClass::of(&parse(r#"{"id":1,"op":"status","actor":"uran","args":{}}"#)),
             OpClass::Read
         );
+        // 啟動容器的讀取、登入登出、查看各自一類
+        for (line, class) in [
+            (
+                r#"{"id":1,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
+                OpClass::HeavyRead,
+            ),
+            (
+                r#"{"id":1,"op":"learn.review","actor":"uran","args":{}}"#,
+                OpClass::HeavyRead,
+            ),
+            (
+                r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+                OpClass::HeavyRead,
+            ),
+            (
+                r#"{"id":1,"op":"session.login","actor":"uran","args":{}}"#,
+                OpClass::Session,
+            ),
+            (
+                r#"{"id":1,"op":"session.logout","actor":"uran","args":{"reason":"user","count":1}}"#,
+                OpClass::Session,
+            ),
+            (
+                r#"{"id":1,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":0,"views":0}}"#,
+                OpClass::Session,
+            ),
+            (
+                r#"{"id":1,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":""}}"#,
+                OpClass::View,
+            ),
+        ] {
+            assert_eq!(OpClass::of(&parse(line)), class, "{line}");
+        }
+        assert_eq!(OpClass::HeavyRead.per_minute(), 30);
+    }
+
+    /// 繞過：查看用光額度後，登入與登出仍會記錄；超過時寫一筆「已抑制」
+    #[test]
+    fn views_cannot_crowd_out_logins_and_overflow_is_recorded() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        let view = br#"{"id":1,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":"status=open"}}"#;
+        for _ in 0..OpClass::View.per_minute() {
+            assert!(handle(&c, &m, &l, view).contains(r#""ok":true"#));
+        }
+        for _ in 0..5 {
+            assert!(handle(&c, &m, &l, view).contains("too many requests"));
+        }
+        let login = br#"{"id":2,"op":"session.login","actor":"uran","args":{}}"#;
+        assert!(handle(&c, &m, &l, login).contains(r#""ok":true"#));
+        let logout = br#"{"id":3,"op":"session.logout","actor":"uran","args":{"reason":"idle","count":1}}"#;
+        assert!(handle(&c, &m, &l, logout).contains(r#""ok":true"#));
+        let audit = audit_lines(&c);
+        // 跨分鐘時最多兩個視窗
+        let n = audit.matches("web_view_suppressed").count();
+        assert!((1..=2).contains(&n), "{audit}");
+        assert!(audit.contains("\"event\":\"web_login\""));
+        assert!(audit.contains("\"event\":\"web_logout\""));
     }
 
     #[test]
@@ -2488,5 +2743,388 @@ mod tests {
         let task = br#"{"id":2,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#;
         assert!(handle(&c, &m, &l, task).contains(r#""ok":true"#));
         assert_eq!(OpClass::Secret.per_minute(), 5);
+    }
+
+    // ---- 系統、auto、學習模式、稽核頁、WebUI 事件
+
+    fn enable_gitlab(c: &mut Context) {
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.gitlab.enabled = true;
+        cfg.gitlab.url = "https://gitlab.example.com".into();
+        cfg.gitlab.trusted_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.gitlab.projects = vec![crate::config::ProjectRef::Path("g/p".into())];
+        cfg.save(&c.home).unwrap();
+        c.cfg = cfg;
+    }
+
+    #[test]
+    fn auto_start_follows_the_cli_rules_and_is_audited_first() {
+        let (_t, mut c) = ctx();
+        let start = r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30}}"#;
+        // GitLab 未啟用、bot token 未設定：拒絕，不寫狀態也不寫稽核
+        let r = call(&c, start);
+        assert_eq!(r["ok"], false, "{r}");
+        enable_gitlab(&mut c);
+        let r = call(&c, start);
+        assert_eq!(r["ok"], false, "no bot token: {r}");
+        assert!(super::super::auto::load(&c.home).is_none());
+        assert!(!audit_lines_or_empty(&c).contains(r#""key":"auto""#));
+        secrets::set(&c.home, "gitlab-bot-token", "glpat-abcdefghijkl").unwrap();
+        // 期間上限、指定任務等未知參數：proto 拒絕
+        for bad in [
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":0}}"#,
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":1441}}"#,
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30,"task_id":3}}"#,
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":"30"}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        assert!(super::super::auto::load(&c.home).is_none());
+        let r = call(&c, start);
+        assert_eq!(r["ok"], true, "{r}");
+        let s = super::super::auto::load(&c.home).unwrap();
+        assert_eq!(s.until_unix - s.started_unix, 1800);
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""key":"auto""#) && log.contains(r#""minutes":30"#) && log.contains(r#""via":"web""#),
+            "{log}"
+        );
+        let r = call(&c, r#"{"id":2,"op":"auto.status","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["active"], true, "{r}");
+        assert_eq!(r["result"]["ready"], true);
+        assert_eq!(r["result"]["runs"], json!([]));
+        assert_eq!(
+            call(&c, r#"{"id":3,"op":"auto.stop","actor":"uran","args":{}}"#)["ok"],
+            true
+        );
+        assert!(super::super::auto::load(&c.home).is_none());
+        // 已關閉時再停止：拒絕
+        assert_eq!(
+            call(&c, r#"{"id":4,"op":"auto.stop","actor":"uran","args":{}}"#)["ok"],
+            false
+        );
+        assert_eq!(audit_lines(&c).matches(r#""key":"auto""#).count(), 2);
+    }
+
+    #[test]
+    fn auto_runs_show_the_remaining_time() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let t = s.add("mr", "", "user").unwrap();
+        s.claim(t, "auto-1").unwrap();
+        s.event(t, "uran", "auto start auto-1").unwrap();
+        let r = call(&c, r#"{"id":1,"op":"auto.status","actor":"uran","args":{}}"#);
+        let run = &r["result"]["runs"][0];
+        assert_eq!(run["agent"], "auto-1", "{r}");
+        // auto.task_minutes 預設 15 分鐘：剛開始 → 899 或 900 秒
+        let left = run["remaining_s"].as_u64().unwrap();
+        assert!((899..=900).contains(&left), "{left}");
+        assert_eq!(r["result"]["started_24h"], 1);
+    }
+
+    #[test]
+    fn learn_mode_is_checked_audited_and_bounded() {
+        let (_t, c) = ctx();
+        let start = r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":10}}"#;
+        for bad in [
+            r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
+            r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":10,"yes":true}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        let r = call(&c, start);
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call(&c, r#"{"id":2,"op":"learn.status","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["state"], "active", "{r}");
+        // 學習中再開始、套用：拒絕
+        assert_eq!(call(&c, start)["ok"], false);
+        let apply =
+            r#"{"id":3,"op":"learn.apply","actor":"uran","args":{"packages":[{"ecosystem":"npm","name":"evil"}]}}"#;
+        assert_eq!(call(&c, apply)["ok"], false);
+        assert_eq!(
+            call(&c, r#"{"id":4,"op":"learn.stop","actor":"uran","args":{}}"#)["ok"],
+            true
+        );
+        let r = call(&c, r#"{"id":5,"op":"learn.status","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["state"], "review", "{r}");
+        // 待審查：沒有容器引擎時讀不到報表，不能加入任何套件 (fail closed)
+        let r = call(&c, apply);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!Config::load(&c.home).unwrap().package.npm.contains(&"evil".to_string()));
+        // 萬用字元在 proto 就被拒絕
+        let r = call(
+            &c,
+            r#"{"id":6,"op":"learn.apply","actor":"uran","args":{"packages":[{"ecosystem":"npm","name":"*"}]}}"#,
+        );
+        assert_eq!(r["ok"], false);
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""op":"start""#) && log.contains(r#""op":"stop""#),
+            "{log}"
+        );
+        let r = call(&c, r#"{"id":7,"op":"pending.list","actor":"uran","args":{}}"#);
+        assert!(
+            r["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["kind"] == "learn_review"),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn host_audit_filters_by_category_origin_and_event() {
+        let (_t, c) = ctx();
+        let a = Audit::open_host(&c.home.root).unwrap();
+        a.record("settings_changed", json!({"key": "network", "via": "web"}));
+        a.record("settings_changed", json!({"key": "network"}));
+        a.record("web_login", json!({"via": "web", "actor": "uran"}));
+        a.record("web_view", json!({"via": "web", "path": "/api/tasks"}));
+        a.record("task", json!({"actor": "auto-1", "op": "claimed"}));
+        let q = |category: &str, origin: &str, event: &str| {
+            let line = json!({"id": 1, "op": "audit.host", "actor": "uran", "args": {
+                "days": 1, "q": "", "category": category, "origin": origin, "event": event, "page": 1, "size": 20}})
+            .to_string();
+            let r = call(&c, &line);
+            assert_eq!(r["ok"], true, "{r}");
+            r["result"]["total"].as_u64().unwrap()
+        };
+        // 預設 (變更 + 登入)：查看不算
+        assert_eq!(q("main", "all", ""), 4);
+        assert_eq!(q("all", "all", ""), 5);
+        assert_eq!(q("views", "all", ""), 1);
+        assert_eq!(q("logins", "all", ""), 1);
+        assert_eq!(q("changes", "web", ""), 1);
+        assert_eq!(q("changes", "cli", ""), 1);
+        assert_eq!(q("all", "daemon", ""), 1);
+        assert_eq!(q("all", "all", "web_login"), 1);
+        // 事件完全相等：前綴不算
+        assert_eq!(q("all", "all", "web"), 0);
+        for bad in [
+            r#"{"id":1,"op":"audit.host","actor":"uran","args":{"days":1,"q":"","category":"main","origin":"all","event":"Web_Login","page":1,"size":20}}"#,
+            r#"{"id":1,"op":"audit.host","actor":"uran","args":{"days":91,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
+            r#"{"id":1,"op":"audit.host","actor":"uran","args":{"days":1,"q":"","category":"main","origin":"agent","event":"","page":1,"size":20}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+    }
+
+    #[test]
+    fn web_events_and_csp_reports_are_audited() {
+        let (_t, c) = ctx();
+        for line in [
+            r#"{"id":1,"op":"session.login","actor":"uran","args":{}}"#,
+            r#"{"id":2,"op":"session.logout","actor":"uran","args":{"reason":"idle","count":1}}"#,
+            r#"{"id":3,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":"status=open"}}"#,
+            r#"{"id":4,"op":"csp.report","actor":"uran","args":{"directive":"style-src-attr"}}"#,
+        ] {
+            assert_eq!(call(&c, line)["ok"], true, "{line}");
+        }
+        let log = audit_lines(&c);
+        for want in [
+            r#""event":"web_login""#,
+            r#""event":"web_logout""#,
+            r#""reason":"idle""#,
+            r#""event":"web_view""#,
+            r#""path":"/api/tasks""#,
+            r#""event":"web_csp_violation""#,
+        ] {
+            assert!(log.contains(want), "{want}: {log}");
+        }
+        // 另一個帳號的名義：拒絕
+        let r = call(&c, r#"{"id":5,"op":"session.login","actor":"mallory","args":{}}"#);
+        assert_eq!(r["ok"], false);
+        // 查看事件的上限：每分鐘 120 筆
+        let m = Masker::new(&[]);
+        let l = Limiter::default();
+        let view = br#"{"id":1,"op":"web.view","actor":"uran","args":{"path":"/api/agents","query":""}}"#;
+        for _ in 0..120 {
+            assert!(handle(&c, &m, &l, view).contains(r#""ok":true"#));
+        }
+        assert!(handle(&c, &m, &l, view).contains("too many requests"));
+        // 其他類別不受影響
+        assert!(handle(&c, &m, &l, br#"{"id":2,"op":"status","actor":"uran","args":{}}"#).contains(r#""ok":true"#));
+    }
+
+    #[test]
+    fn task_details_have_events_and_only_safe_gitlab_links() {
+        let (_t, mut c) = ctx();
+        enable_gitlab(&mut c);
+        let s = Store::open(&c.home).unwrap();
+        let t = s.add("t", "", "user").unwrap();
+        s.claim(t, "main").unwrap();
+        let r = call(
+            &c,
+            &format!(r#"{{"id":1,"op":"tasks.detail","actor":"uran","args":{{"id":{t}}}}}"#),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let ev = r["result"]["events"].as_array().unwrap();
+        assert_eq!(ev.len(), 2, "{r}");
+        assert_eq!(ev[1]["actor"], "main");
+        assert_eq!(r["result"]["url"], Value::Null);
+        let r = call(&c, r#"{"id":2,"op":"tasks.detail","actor":"uran","args":{"id":999}}"#);
+        assert_eq!(r["error"], "task 999 does not exist");
+    }
+
+    /// agents.todos：未完成的 todo (done 不回) 與等待中的交接；agent 寫的文字遮蔽秘密、控制字元與 bidi 換成 `�`、截斷；
+    /// 沒有參數 (指定 agent、含 done 都拒絕)；唯讀 (不寫稽核)
+    #[test]
+    fn agent_todos_are_read_only_and_cleaned() {
+        let (_t, c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"agents.todos","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"], json!({"todos": [], "handovers": []}), "{r}");
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let a = s.todo_add("main", "write tests", Some(task)).unwrap();
+        let b = s.todo_add("main", "done one", None).unwrap();
+        s.todo_update("main", b, None, Some("done")).unwrap();
+        let d = s.todo_add("other", "x", None).unwrap();
+        s.todo_update("other", d, None, Some("doing")).unwrap();
+        // DB 裡的文字不經 clean_line (例如舊資料、直接寫入)：控制、bidi、零寬、tag 字元與秘密
+        s.conn_for_tests()
+            .execute(
+                "UPDATE todos SET text = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    format!(
+                        "a\u{1b}[2J\u{202e}b\u{200b}c\u{e0041}\nd topsecretvalue {}",
+                        "x".repeat(600)
+                    ),
+                    d
+                ],
+            )
+            .unwrap();
+        let h = s.request_handover(task, "other", "need it").unwrap();
+        s.conn_for_tests()
+            .execute(
+                "UPDATE handovers SET reason = ?1 WHERE id = ?2",
+                rusqlite::params!["r\u{2066}\u{7}topsecretvalue", h],
+            )
+            .unwrap();
+        let before = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
+        let r = call(&c, r#"{"id":2,"op":"agents.todos","actor":"uran","args":{}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let todos = r["result"]["todos"].as_array().unwrap();
+        assert_eq!(todos.len(), 2, "done is hidden: {r}");
+        assert_eq!(todos[0]["todo_id"], a);
+        assert_eq!(todos[0]["status"], "open");
+        assert_eq!(todos[0]["task_id"], task);
+        assert_eq!(todos[0].as_object().unwrap().len(), 6, "{r}");
+        assert_eq!(todos[1]["status"], "doing");
+        let text = todos[1]["text"].as_str().unwrap();
+        assert!(text.starts_with("a\u{FFFD}[2J\u{FFFD}b\u{FFFD}c\u{FFFD}"), "{text:?}");
+        assert!(
+            !text.chars().any(|c| c != '\n' && uran_web_proto::text::is_hidden(c)),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("[secret]") && !text.contains("topsecretvalue"),
+            "{text:?}"
+        );
+        assert_eq!(text.chars().count(), MAX_TODO_TEXT + 1, "truncated with …");
+        assert!(text.ends_with('…'));
+        let ho = r["result"]["handovers"].as_array().unwrap();
+        assert_eq!(ho.len(), 1, "{r}");
+        assert_eq!(
+            (&ho[0]["handover_id"], &ho[0]["task_id"], &ho[0]["from"], &ho[0]["to"]),
+            (&json!(h), &json!(task), &json!("main"), &json!("other"))
+        );
+        assert_eq!(ho[0]["reason"], "r\u{FFFD}\u{FFFD}[secret]");
+        assert!(ho[0].get("reply").is_none() && ho[0].get("status").is_none(), "{r}");
+        let after = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
+        assert_eq!(before, after, "reading does not write the audit log");
+        // 交接的任務易手後不再顯示 (等待中的才回)
+        s.cancel(task).unwrap();
+        let r = call(&c, r#"{"id":3,"op":"agents.todos","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["handovers"], json!([]), "{r}");
+        // 繞過：未知參數、型別、名稱的變形
+        for bad in [
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":[]}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{},"agent":"main"}"#,
+            r#"{"id":4,"op":"Agents.todos","actor":"uran","args":{}}"#,
+            r#"{"id":4,"op":"todo.list","actor":"uran","args":{}}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"other","args":{}}"#,
+        ] {
+            let r = call(&c, bad);
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+    }
+
+    #[test]
+    fn pending_lists_disallowed_entries_and_missing_secrets() {
+        let (_t, mut c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"pending.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"], json!([]), "{r}");
+        enable_gitlab(&mut c);
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.network = Some(vec!["api.anthropic.com".into(), "host.docker.internal".into()]);
+        cfg.save(&c.home).unwrap();
+        let r = call(&c, r#"{"id":1,"op":"pending.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            r["result"],
+            json!([{"kind": "network_disallowed", "count": 1}, {"kind": "secret_missing", "count": 1}]),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn logs_read_fixed_files_masked_and_without_following_symlinks() {
+        let (t, c) = ctx();
+        let path = c.path(super::super::auto::LOG_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "one\ntwo topsecretvalue\u{1b}[2J\n").unwrap();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+        );
+        assert_eq!(r["result"]["lines"], json!(["one", "two [secret]\u{FFFD}[2J"]), "{r}");
+        // symlink 不跟隨
+        std::fs::remove_file(&path).unwrap();
+        let other = t.path().join("elsewhere");
+        std::fs::write(&other, "private\n").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+        );
+        assert_eq!(r["result"]["lines"], json!([]), "{r}");
+        // 容器的 log：引擎尚未偵測時拒絕 (不重新偵測)
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"logs.get","actor":"uran","args":{"service":"egress","lines":100}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        for bad in [
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"../../etc/passwd","lines":100}}"#,
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"egress","lines":5000}}"#,
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"egress --follow","lines":100}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+    }
+
+    #[test]
+    fn system_and_usage_without_an_engine_are_empty() {
+        let (_t, c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"system.stats","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["containers"], json!([]), "{r}");
+        let r = call(&c, r#"{"id":2,"op":"agents.usage","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"], json!({"agents": []}), "{r}");
+        // 報表需要容器引擎：拒絕 (不重新偵測)
+        let r = call(
+            &c,
+            r#"{"id":3,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        // 網站不能依 agent 篩選
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":1,"q":"","agent":"main","page":1,"size":20}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
     }
 }

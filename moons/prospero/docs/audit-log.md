@@ -13,7 +13,7 @@
 
 | 事件 (`event.name`) | 使用欄位 |
 |---|---|
-| `tool_result` | `tool_name`、`success`、`tool_input` (Bash 取 `command`)、`session.id` |
+| `tool_result` | `tool_name`、`success`、`tool_input` (Bash 取 `command`；Task、Agent 只取 `description`、`subagent_type`，不含 prompt)、`session.id` |
 | `tool_decision` (`decision=reject`) | `tool_name`、`source`、`tool_input` |
 | `user_prompt` | `prompt` |
 
