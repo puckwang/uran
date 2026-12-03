@@ -10,6 +10,7 @@
 //! | `URAN_TEST_MIRANDA_BIN` | `moons/miranda` 的 `miranda` |
 //! | `URAN_TEST_OBERON_BIN` | `moons/oberon` 以 `--features insecure-test-transport` 編譯的 `oberon` |
 //! | `URAN_TEST_FAKE_GITLAB_BIN` | `moons/oberon` 的 example `fake_gitlab` |
+//! | `URAN_TEST_TITANIA_BIN` | `moons/titania` 的 `titania` (WebUI；以 curl 走 HTTPS) |
 //!
 //! 沒有設定時略過並印出原因；`URAN_REQUIRE_PROTOCOL_TESTS=1` (CI) 時改為失敗，不會默默略過。
 
@@ -955,4 +956,294 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
 
     // token 不出現在主機稽核
     assert!(!audit_text(&home).contains(TOKEN));
+}
+
+// ---------------------------------------------------------------- titania (WebUI)
+
+/// curl：瀏覽器同源請求的 header (HTTPS，以 uran 的本機 CA 驗證 `localhost` 憑證)。
+fn curl(
+    ca: &Path,
+    jar: &Path,
+    port: u16,
+    method: &str,
+    path: &str,
+    csrf: Option<&str>,
+    body: Option<&str>,
+) -> (u16, Value) {
+    let mut c = Command::new("curl");
+    c.args([
+        "-sS",
+        "--max-time",
+        "20",
+        "-o",
+        "-",
+        "-w",
+        "\n%{http_code}",
+        "-X",
+        method,
+    ])
+    .arg("--cacert")
+    .arg(ca)
+    .args(["--resolve", &format!("localhost:{port}:127.0.0.1")])
+    .arg("-b")
+    .arg(jar)
+    .arg("-c")
+    .arg(jar)
+    .args(["-H", "Sec-Fetch-Site: same-origin"])
+    .args(["-H", &format!("Origin: https://localhost:{port}")]);
+    if let Some(t) = csrf {
+        c.args(["-H", &format!("X-Uran-CSRF: {t}")]);
+    }
+    if let Some(b) = body {
+        c.args(["-H", "Content-Type: application/json", "--data-binary", b]);
+    }
+    c.arg(format!("https://localhost:{port}{path}"));
+    let out = c.output().expect("curl");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (
+        code.trim().parse().unwrap_or(0),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
+}
+
+/// core 的控制通道 (`web::channel` 與 op 分派) 接上真實的 `titania serve`、`titania control`，
+/// 以 HTTPS 走完登入、新增任務、清單、登入失敗的稽核；也確認 core 拒絕 titania 送來的非白名單 op。
+#[test]
+fn titania_control_channel_end_to_end() {
+    use uran::commands::web;
+    let Some(bin) = binary("URAN_TEST_TITANIA_BIN") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let home = uran::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+    let tls = uran::tls::ensure_web(&home).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let socket = tmp.path().join("t/control.sock");
+    let webdir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../moons/titania/tests/fixtures/web");
+    let titania = |sub: &str| {
+        let mut c = Command::new(&bin);
+        c.arg(sub)
+            .env("TITANIA_SOCKET", &socket)
+            .env("TITANIA_LISTEN", format!("127.0.0.1:{port}"))
+            .env("TITANIA_WEB", &webdir);
+        c
+    };
+    let _serve = Proc(titania("serve").stderr(Stdio::null()).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() {
+        assert!(Instant::now() < deadline, "titania serve did not create its socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pw = uran_web_proto::Password::parse("correct horse battery").unwrap();
+    let w = web::Web {
+        user: uran_web_proto::Username::parse("puck").unwrap(),
+        password_hash: web::hash_password(&pw).unwrap(),
+        port,
+    };
+    let init = web::init_line(&w, tls.cert_pem.clone(), tls.key_pem.clone());
+    let control = titania("control")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cfg = uran::config::Config::default();
+    cfg.web.user = "puck".into();
+    let ctx = uran::commands::Context::with(home, cfg);
+    let mask = web::Masker::new(&[]);
+    let limiter = web::Limiter::default();
+    std::thread::scope(|s| {
+        s.spawn(|| web::channel(control, &init, &|line| web::handle(&ctx, &mask, &limiter, line)));
+        let jar = tmp.path().join("jar");
+        let ca = &tls.ca_path;
+        // 等 HTTPS 開始 (titania 收到 init 後才 listen)
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (code, _) = curl(ca, &jar, port, "GET", "/api/session", None, None);
+            if code == 401 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "titania did not start HTTPS (last status {code})"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // 登入失敗 → 401，core 留下稽核
+        let (code, _) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/login",
+            None,
+            Some(r#"{"user":"puck","password":"wrong password!!"}"#),
+        );
+        assert_eq!(code, 401);
+        // 登入成功
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/login",
+            None,
+            Some(r#"{"user":"puck","password":"correct horse battery"}"#),
+        );
+        assert_eq!(code, 200, "{v}");
+        let csrf = v["csrf"].as_str().unwrap().to_string();
+        // 沒有 CSRF 的寫入由 titania 拒絕，不會到 core
+        let (code, _) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/tasks",
+            None,
+            Some(r#"{"title":"x","body":""}"#),
+        );
+        assert_eq!(code, 403);
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/tasks",
+            Some(&csrf),
+            Some(r#"{"title":"修正登入","body":"a\nb"}"#),
+        );
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v, json!({"id": 1}));
+        // cookie 單獨外洩無法使用：沒有 token 的 GET 也被拒
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open", None, None);
+        assert_eq!(code, 403, "{v}");
+        assert!(!v.to_string().contains(&csrf));
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open", Some(&csrf), None);
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v[0]["title"], "修正登入");
+        assert_eq!(v[0]["source"], "user");
+        // 不合格的網域：titania 與 core 用同一套規則拒絕
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/settings/network",
+            Some(&csrf),
+            Some(r#"{"domain":"host.docker.internal","include_subdomains":false}"#),
+        );
+        assert_eq!(code, 400, "{v}");
+        let store = uran::tasks::Store::open(&ctx.home).unwrap();
+        assert_eq!(store.list(true).unwrap().len(), 1);
+        // 設定：直接改的鍵寫入 settings.toml，待確認的鍵只成為提案
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/settings/config", Some(&csrf), None);
+        assert_eq!(code, 200, "{v}");
+        let entry = |v: &Value, k: &str| {
+            v["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["key"] == k)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(entry(&v, "web.port")["writable"], false);
+        assert_eq!(entry(&v, "workspace")["pending"], false);
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/settings/config",
+            Some(&csrf),
+            Some(
+                r#"{"changes":[{"key":"agent.memory","value":"12g"},{"key":"gitlab.url","value":"https://gitlab.example.com"}]}"#,
+            ),
+        );
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v, json!({"saved": 1, "proposed": 1}));
+        let saved = uran::config::Config::load_readonly(&ctx.home).unwrap();
+        assert_eq!(saved.agent.memory, "12g");
+        assert_eq!(saved.gitlab.url, "", "gitlab.url waits for `uran confirm`");
+        let (_, v) = curl(ca, &jar, port, "GET", "/api/settings/config", Some(&csrf), None);
+        assert_eq!(entry(&v, "gitlab.url")["pending"], true);
+        // 唯讀的鍵：core 拒絕，整批不寫
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/settings/config",
+            Some(&csrf),
+            Some(r#"{"changes":[{"key":"agent.memory","value":"4g"},{"key":"web.port","value":9443}]}"#),
+        );
+        assert_eq!(code, 409, "{v}");
+        assert_eq!(
+            uran::config::Config::load_readonly(&ctx.home).unwrap().agent.memory,
+            "12g"
+        );
+        let (code, _) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/settings/config/cancel",
+            Some(&csrf),
+            Some(r#"{"key":"gitlab.url"}"#),
+        );
+        assert_eq!(code, 200);
+        assert!(uran::proposals::load(&ctx.home).unwrap().is_empty());
+        // Secret：寫入後不回傳值
+        let secret = "ghp_protocolTestValue0123456789";
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "POST",
+            "/api/settings/secrets",
+            Some(&csrf),
+            Some(&format!(r#"{{"name":"github","value":"{secret}"}}"#)),
+        );
+        assert_eq!((code, &v), (200, &json!({})));
+        assert_eq!(
+            uran::secrets::get(&ctx.home, "github").unwrap().as_deref(),
+            Some(secret)
+        );
+        let (_, v) = curl(ca, &jar, port, "GET", "/api/settings/secrets", Some(&csrf), None);
+        assert!(!v.to_string().contains(secret), "{v}");
+        // 稽核 (登入失敗的稽核是非同步送出)
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let dir = ctx.home.path(uran::audit::HOST_DIR);
+            let log: String = std::fs::read_dir(&dir)
+                .map(|d| {
+                    d.flatten()
+                        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if log.contains(r#""event":"web_login_failed""#) {
+                assert!(
+                    log.contains(r#""op":"tasks.add""#) && log.contains(r#""via":"web""#),
+                    "{log}"
+                );
+                assert!(log.contains(r#""actor":"puck""#), "{log}");
+                assert!(
+                    log.contains(r#""key":"config""#) && log.contains(r#""name":"github""#),
+                    "{log}"
+                );
+                assert!(!log.contains("ghp_protocolTestValue"), "{log}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "audit records missing: {log}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // 停止 serve 後 control 結束，通道也跟著結束
+        drop(_serve);
+    });
 }

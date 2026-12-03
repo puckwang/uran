@@ -9,7 +9,6 @@
 
 - Squid (Alpine 3.23 套件)，base image `alpine:3.23` (以 digest 鎖定；更新 base image 時同步更新 digest)
 - Podman 或 Docker compose；繞過測試使用 `busybox:1.36` 與 POSIX sh
-- Rust 於 P1 (ICAP server) 加入
 
 ## Project Structure
 
@@ -36,12 +35,11 @@ podman compose --profile smoke run --rm smoke
 
 ### 架構
 
-- 只負責 egress：網域白名單，P1 加上 TLS 攔截與 ICAP 稽核；套件層級過濾屬於 Portia，不在此重複實作。
+- 只負責 egress：網域白名單 (TLS 攔截與 body 稽核見根目錄 `docs/roadmap.md`)；套件層級過濾屬於 Portia，不在此重複實作。
 - allowlist 由使用端 (例如 `uran`) 唯讀掛載；repo 只提供範例，image 內建空白名單 (全部拒絕)。
 - 白名單比對只用 `dstdomain -n`；`http_access` 不可使用 `dst` 等會觸發 DNS 查詢的 ACL。
 - 範例與文件不可加入萬用 DNS 網域 (`nip.io`、`sslip.io` 等) 或可由他人自訂 DNS 的網域。
-- 稽核紀錄的 volume 只掛給 egress；access log 另以 TCP 送往 `audit.invalid:5140` (保留網域：稽核端不在時不會被外部 DNS 解析；不用 UDP，會暫存)，稽核端不存在時不啟動。欄位盡量與 Portia 共用名稱，變更時同步更新 `docs/audit-log.md`。
-- P1 固定規則：ICAP 使用 `bypass=off`；遮蔽 `Authorization`、`x-api-key`、`Cookie`、`Proxy-Authorization`；body 上限 100 MB，超過時截斷並記錄完整大小、完整 sha256 與 `truncated: true`。
+- 稽核紀錄只輸出到 stdout 與 TCP，不使用 volume：access log 以 TCP 送往 `audit.invalid:5140` (保留網域：稽核端不在時不會被外部 DNS 解析；不用 UDP，會暫存)，稽核端不存在時不啟動。欄位盡量與 Portia 共用名稱，變更時同步更新 `docs/audit-log.md`。
 - 新增繞過測試：在 `tests/bypass.sh` 加入案例，並更新 `docs/development.md` 的案例表。
 - 設定或掛載點有變更時，同步更新 `docs/configuration.md`。
 

@@ -1,0 +1,362 @@
+//! 與 core 的控制通道 (一行一個 JSON，每行上限 1 MiB)。
+//!
+//! - core 以 `exec -i uran-titania /titania control` 把 stdio 接到 serve 的 unix socket
+//! - 連線後的第一行必須是 `{"init":{…}}`；在那之前連線不佔用通道 (healthcheck 的連線不會擋住 core)
+//! - 通道只有一條：已有通道時，新的連線直接關閉
+//! - 之後 titania 送 [`Request`]、core 回 [`Reply`]；格式錯誤的回覆一律中斷連線 (fail closed)
+//! - 通道斷掉時，等待中的請求立即失敗；設定 (帳密、憑證) 保留，之後的請求回 503，直到新的 init
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use argon2::{ARGON2ID_IDENT, PasswordHash};
+use serde::de::DeserializeOwned;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio_rustls::rustls::ServerConfig;
+use uran_web_proto::Username;
+use uran_web_proto::wire::{Init, InitLine, MAX_LINE, Op, Reply, Request};
+
+/// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
+const WRITE_FACTOR: u32 = 6;
+/// init 前的連線上限與等待時間
+const MAX_PENDING: usize = 4;
+const INIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// init 帶來的設定
+pub struct Config {
+    pub user: Username,
+    pub password_hash: String,
+    pub tls: Arc<ServerConfig>,
+    pub port: u16,
+    /// 帳號或密碼雜湊每次改變就加 1 (舊的 session 隨之失效)
+    pub credentials: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    /// core 沒有連線 (503)
+    NotConnected,
+    /// 等待中連線中斷 (503)
+    Disconnected,
+    /// 逾時 (504)
+    Timeout,
+    /// core 拒絕 (錯誤訊息原樣，顯示前另外處理)
+    Rejected(String),
+    /// 回覆的結構不符 (502)
+    BadReply,
+}
+
+type Waiter = oneshot::Sender<Result<serde_json::Value, String>>;
+
+#[derive(Default)]
+struct Inner {
+    /// (連線編號, 寫入端)
+    tx: Option<(u64, mpsc::Sender<String>)>,
+    pending: HashMap<u64, Waiter>,
+    generation: u64,
+}
+
+pub struct Core {
+    inner: Mutex<Inner>,
+    next_id: AtomicU64,
+    pending_conns: AtomicUsize,
+    timeout: Duration,
+    config: watch::Sender<Option<Arc<Config>>>,
+}
+
+/// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 或非 UTF-8 為錯誤。
+pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = (&mut *reader)
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"))
+}
+
+/// init 的 TLS 設定：TLS 1.3、ALPN 只有 `http/1.1` (不提供 HTTP/2)
+pub fn tls_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>, String> {
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::{crypto, version};
+    let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid certificate PEM".to_string())?;
+    if certs.is_empty() {
+        return Err("no certificate".into());
+    }
+    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|_| "invalid private key PEM".to_string())?;
+    let mut cfg = ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+        .with_protocol_versions(&[&version::TLS13])
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|_| "certificate and key do not match or are unsupported".to_string())?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+/// 檢查 init：密碼雜湊必須是 argon2id 的 PHC 字串，憑證與私鑰可用
+fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
+    let hash = PasswordHash::new(&init.password_hash).map_err(|_| "password hash is not a PHC string".to_string())?;
+    if hash.algorithm != ARGON2ID_IDENT || hash.salt.is_none() || hash.hash.is_none() {
+        return Err("password hash must be argon2id".into());
+    }
+    if init.port < 1024 {
+        return Err("port must be 1024..65535".into());
+    }
+    let tls = tls_config(&init.cert_pem, &init.key_pem)?;
+    let credentials = match previous {
+        Some(p) if p.user == init.user && p.password_hash == init.password_hash => p.credentials,
+        Some(p) => p.credentials + 1,
+        None => 1,
+    };
+    Ok(Config {
+        user: init.user,
+        password_hash: init.password_hash,
+        tls,
+        port: init.port,
+        credentials,
+    })
+}
+
+impl Core {
+    pub fn new(timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(Inner::default()),
+            next_id: AtomicU64::new(1),
+            pending_conns: AtomicUsize::new(0),
+            timeout,
+            config: watch::channel(None).0,
+        })
+    }
+
+    /// 目前的設定 (尚未 init 時為 `None`)
+    pub fn config(&self) -> Option<Arc<Config>> {
+        self.config.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Config>>> {
+        self.config.subscribe()
+    }
+
+    pub async fn connected(&self) -> bool {
+        self.inner.lock().await.tx.is_some()
+    }
+
+    /// 送出 op 並以 `T` 嚴格解析結果
+    pub async fn call<T: DeserializeOwned>(&self, actor: &Username, op: Op) -> Result<T, CallError> {
+        let value = self.call_raw(actor, op).await?;
+        serde_json::from_value(value).map_err(|_| CallError::BadReply)
+    }
+
+    pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
+        let wait = if op.writes() {
+            self.timeout * WRITE_FACTOR
+        } else {
+            self.timeout
+        };
+        let line = Request {
+            id,
+            actor: actor.clone(),
+            op,
+        }
+        .to_line();
+        if line.len() > MAX_LINE {
+            return Err(CallError::BadReply);
+        }
+        let (otx, orx) = oneshot::channel();
+        let tx = {
+            let mut g = self.inner.lock().await;
+            let Some((_, tx)) = &g.tx else {
+                return Err(CallError::NotConnected);
+            };
+            let tx = tx.clone();
+            g.pending.insert(id, otx);
+            tx
+        };
+        if tx.send(line).await.is_err() {
+            self.inner.lock().await.pending.remove(&id);
+            return Err(CallError::NotConnected);
+        }
+        match tokio::time::timeout(wait, orx).await {
+            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err(e))) => Err(CallError::Rejected(e)),
+            Ok(Err(_)) => Err(CallError::Disconnected),
+            Err(_) => {
+                self.inner.lock().await.pending.remove(&id);
+                Err(CallError::Timeout)
+            }
+        }
+    }
+
+    /// 服務一條控制連線直到結束。回傳是否成為通道。
+    pub async fn attach<R, W>(self: &Arc<Self>, reader: R, mut writer: W) -> bool
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        if self.connected().await {
+            return false;
+        }
+        if self.pending_conns.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
+            self.pending_conns.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        let mut reader = BufReader::new(reader);
+        let first = tokio::time::timeout(INIT_TIMEOUT, read_line(&mut reader, MAX_LINE)).await;
+        self.pending_conns.fetch_sub(1, Ordering::SeqCst);
+        let Ok(Ok(Some(first))) = first else {
+            return false;
+        };
+        let init = match serde_json::from_str::<InitLine>(&first) {
+            Ok(l) => l.init,
+            Err(_) => {
+                eprintln!("titania: control: the first line is not a valid init");
+                return false;
+            }
+        };
+
+        let (tx, mut rx) = mpsc::channel::<String>(64);
+        let generation = {
+            let mut g = self.inner.lock().await;
+            if g.tx.is_some() {
+                return false;
+            }
+            let previous = self.config();
+            let cfg = match configure(init, previous.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("titania: control: invalid init: {e}");
+                    return false;
+                }
+            };
+            self.config.send_replace(Some(Arc::new(cfg)));
+            g.generation += 1;
+            let n = g.generation;
+            g.tx = Some((n, tx));
+            n
+        };
+        eprintln!("titania: control: core connected");
+        let write = tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err()
+                    || writer.write_all(b"\n").await.is_err()
+                    || writer.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
+            let Ok(reply) = serde_json::from_str::<Reply>(&line) else {
+                eprintln!("titania: control: malformed reply; closing the channel");
+                break;
+            };
+            let value = match (reply.ok, reply.result, reply.error) {
+                (true, result, None) => Ok(result.unwrap_or(serde_json::Value::Null)),
+                (false, None, Some(e)) => Err(e),
+                _ => {
+                    eprintln!("titania: control: inconsistent reply; closing the channel");
+                    break;
+                }
+            };
+            if let Some(waiter) = self.inner.lock().await.pending.remove(&reply.id) {
+                let _ = waiter.send(value);
+            }
+        }
+        write.abort();
+        let mut g = self.inner.lock().await;
+        if g.tx.as_ref().is_some_and(|(n, _)| *n == generation) {
+            g.tx = None;
+            // 等待中的請求立即失敗
+            g.pending.clear();
+        }
+        eprintln!("titania: control: core disconnected");
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uran_web_proto::wire::Empty;
+
+    #[tokio::test]
+    async fn line_limit_is_exact() {
+        async fn read(input: &[u8], limit: usize) -> std::io::Result<Option<String>> {
+            read_line(&mut BufReader::new(input), limit).await
+        }
+        assert_eq!(read(b"", 4).await.unwrap(), None);
+        assert_eq!(read(b"abcd\n", 4).await.unwrap().as_deref(), Some("abcd"));
+        assert!(read(b"abcde\n", 4).await.is_err());
+        assert!(read(&[0xff, b'\n'], 4).await.is_err());
+        let at = [vec![b'a'; MAX_LINE], vec![b'\n']].concat();
+        assert_eq!(read(&at, MAX_LINE).await.unwrap().unwrap().len(), MAX_LINE);
+        let over = [vec![b'a'; MAX_LINE + 1], vec![b'\n']].concat();
+        assert!(read(&over, MAX_LINE).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn not_connected_fails_fast() {
+        let core = Core::new(Duration::from_secs(5));
+        let user = Username::parse("uran").unwrap();
+        assert_eq!(
+            core.call_raw(&user, Op::Status(Empty {})).await,
+            Err(CallError::NotConnected)
+        );
+    }
+
+    #[tokio::test]
+    async fn non_init_first_line_is_refused() {
+        let core = Core::new(Duration::from_secs(5));
+        for first in [
+            &b"{\"id\":1,\"ok\":true}\n"[..],
+            b"{\"init\":{\"user\":\"uran\"}}\n",
+            b"garbage\n",
+            b"",
+        ] {
+            let (w, _r) = tokio::io::duplex(64);
+            assert!(!core.attach(first, w).await);
+            assert!(!core.connected().await);
+            assert!(core.config().is_none());
+        }
+    }
+
+    #[test]
+    fn init_requires_argon2id_and_valid_tls() {
+        let init = |hash: &str, cert: &str| Init {
+            user: Username::parse("uran").unwrap(),
+            password_hash: hash.into(),
+            cert_pem: cert.into(),
+            key_pem: "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n".into(),
+            port: 1781,
+        };
+        for hash in [
+            "",
+            "plain",
+            "$argon2i$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+            "$argon2id$v=19$m=8,t=1,p=1",
+        ] {
+            let e = configure(init(hash, ""), None).err().unwrap();
+            assert!(e.contains("hash"), "{hash}: {e}");
+        }
+        let ok_hash = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        assert!(configure(init(ok_hash, "not pem"), None).is_err());
+    }
+}

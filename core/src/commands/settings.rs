@@ -33,6 +33,10 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
         }
         SecretCmd::Set { name } => {
             secrets::spec(&name)?;
+            // 存的是雜湊：從 stdin 放進任意字串會繞過密碼規則與雜湊參數
+            if name == "web-password" {
+                return Err(Error::new("set the WebUI password with `uran web passwd`"));
+            }
             let value = read_value(&name)?;
             secrets::set(&ctx.home, &name, &value)?;
             audit(ctx, json!({"key": "secret", "op": "set", "name": name}));
@@ -123,7 +127,113 @@ const KEYS: &[&str] = &[
     "auto.max_agents",
     "auto.task_minutes",
     "auto.daily_limit",
+    "web.enabled",
+    "web.port",
+    "web.user",
 ];
+
+/// WebUI 能對一個鍵做什麼 (docs/web.md「設定」)。表外的鍵一律拒絕 (fail closed)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// 儲存即寫入 (放寬時稽核記 `loosening: true`)
+    Direct,
+    /// 存成提案，`uran confirm` 才套用
+    Confirm,
+    /// 只顯示
+    ReadOnly,
+}
+
+/// WebUI 的級別表：[`KEYS`] 與 `db.enabled` 的每一個鍵都在這裡 (測試確認)。
+const LEVELS: &[(&str, Level)] = &[
+    ("engine", Level::Direct),
+    ("workspace", Level::Confirm),
+    ("agent.memory", Level::Direct),
+    ("agent.cpus", Level::Direct),
+    ("agent.git_user_name", Level::Direct),
+    ("agent.git_user_email", Level::Direct),
+    ("agent.image_max_age_days", Level::Direct),
+    // 建置時以 root 執行套件的 install script
+    ("agent.apt_packages", Level::ReadOnly),
+    ("agent.npm_min_age_days", Level::Direct),
+    ("agent.telemetry", Level::Direct),
+    ("gitlab.enabled", Level::Direct),
+    // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
+    ("gitlab.url", Level::Confirm),
+    ("gitlab.trusted_users", Level::Direct),
+    ("gitlab.bot_username", Level::Direct),
+    ("gitlab.branch_prefix", Level::Direct),
+    ("gitlab.poll_interval", Level::Direct),
+    ("gitlab.comment_visibility", Level::Direct),
+    ("gitlab.projects", Level::Direct),
+    ("gitlab.groups", Level::Direct),
+    ("gitlab.allow.review_mr", Level::Direct),
+    ("gitlab.allow.process_issue", Level::Direct),
+    ("gitlab.allow.comment", Level::Direct),
+    ("gitlab.allow.issue_update", Level::Direct),
+    ("gitlab.allow.clone", Level::Direct),
+    ("gitlab.allow.push", Level::Direct),
+    ("gitlab.allow.create_mr", Level::Direct),
+    ("gitlab.allow.approve", Level::Direct),
+    ("gitlab.allow.mr_update", Level::Direct),
+    ("gitlab.mr.label", Level::Direct),
+    ("gitlab.mr.allow_untrusted_creators", Level::Direct),
+    ("gitlab.mr.max_changed_files", Level::Direct),
+    ("gitlab.mr.large_mr", Level::Direct),
+    ("gitlab.mr.trusted_users", Level::Direct),
+    ("gitlab.issue.label", Level::Direct),
+    ("gitlab.issue.allow_untrusted_creators", Level::Direct),
+    ("gitlab.issue.trusted_users", Level::Direct),
+    ("gitlab.approval.push_ci", Level::Direct),
+    ("gitlab.approval.approve", Level::Direct),
+    ("gitlab.repo_claude.keep", Level::Direct),
+    ("gitlab.state_labels", Level::Direct),
+    ("auto.duration_minutes", Level::Direct),
+    ("auto.max_agents", Level::Direct),
+    ("auto.task_minutes", Level::Direct),
+    ("auto.daily_limit", Level::Direct),
+    ("db.enabled", Level::Direct),
+    // WebUI 不能改自己的存取設定
+    ("web.enabled", Level::ReadOnly),
+    ("web.port", Level::ReadOnly),
+    ("web.user", Level::ReadOnly),
+];
+
+/// 鍵的級別 (位元組完全相等)；表外為 `None`
+pub fn level(key: &str) -> Option<Level> {
+    LEVELS.iter().find(|(k, _)| *k == key).map(|(_, l)| *l)
+}
+
+/// WebUI 的寫入：級別表外或唯讀的鍵一律拒絕；`db.enabled` (CLI 為 `uran db enable|disable`) 也在這裡處理。
+/// 其他鍵與 `uran config set|unset` 相同 ([`apply_set`])。
+pub fn apply_web(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
+    match level(key) {
+        Some(Level::Direct | Level::Confirm) => {}
+        Some(Level::ReadOnly) => return Err(Error::new(format!("{key} is read-only in the WebUI"))),
+        None => return Err(Error::new(format!("unknown key {key:?}"))),
+    }
+    if key == "db.enabled" {
+        let mut new = cfg.clone();
+        new.db.enabled = match raw {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => return Err(Error::new("db.enabled must be true or false")),
+        };
+        return Ok(new);
+    }
+    apply_set(cfg, key, raw)
+}
+
+/// 鍵的目前值 (TOML)；未設定為 `None`。workspace 未設定時為實際使用的位置 (同 `uran config get`)。
+pub fn current_value(cfg: &Config, key: &str) -> Option<toml::Value> {
+    let table = to_table(cfg).ok()?;
+    match get_path(&table, key) {
+        Some(v) => Some(v.clone()),
+        None if key == "workspace" => agent::workspace_path(cfg)
+            .ok()
+            .map(|p| toml::Value::String(p.display().to_string())),
+        None => None,
+    }
+}
 
 /// 字串以外的鍵：轉成設定檔的型別 (清單以 `,` 分隔，空字串為空清單)。
 fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
@@ -165,6 +275,13 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         "trusted_users" | "groups" | "keep" => {
             toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect())
         }
+        "port" => toml::Value::Integer(
+            Some(raw)
+                .filter(|r| !r.is_empty() && r.len() <= 5 && r.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|r| r.parse::<u16>().ok())
+                .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
+                .into(),
+        ),
         "image_max_age_days" | "npm_min_age_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
@@ -243,6 +360,11 @@ fn auto_raised(old: &Config, new: &Config) -> bool {
         .any(|((_, n, _), (_, o, _))| n > &o)
 }
 
+/// WebUI 啟用或改 port (在本機開放管理介面)。
+fn web_opened(old: &Config, new: &Config) -> bool {
+    (new.web.enabled && !old.web.enabled) || (new.web.enabled && new.web.port != old.web.port)
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -257,6 +379,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
         || auto_raised(old, new)
+        || web_opened(old, new)
         || (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
         || (n.bot_username != o.bot_username && !n.bot_username.is_empty())
@@ -297,7 +420,7 @@ fn get_path<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
 }
 
 /// 設定一個鍵 (`raw` 為 `None` 時恢復預設值)：格式檢查後回傳新設定 (呼叫端存檔)。
-fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
+pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     if !KEYS.contains(&key) {
         return Err(Error::new(format!("unknown key {key:?}; see `uran config get`")));
     }
@@ -353,10 +476,13 @@ pub fn config(ctx: &mut Context, cmd: ConfigCmd) -> Result<()> {
             Ok(())
         }
         ConfigCmd::Set { key, value, yes } => {
+            // core daemon (WebUI) 也會寫 settings.toml：取得鎖後重讀，不蓋掉對方剛存的變更
+            let _lock = super::policy::lock_and_reload(ctx)?;
             let new = apply_set(&ctx.cfg, &key, Some(&value))?;
             save(ctx, &key, new, yes, json!({"key": key, "op": "set", "value": value}))
         }
         ConfigCmd::Unset { key, yes } => {
+            let _lock = super::policy::lock_and_reload(ctx)?;
             let new = apply_set(&ctx.cfg, &key, None)?;
             save(ctx, &key, new, yes, json!({"key": key, "op": "unset"}))
         }
@@ -455,7 +581,7 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
 
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
-fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields: serde_json::Value) -> Result<()> {
+pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
         return Err(Error::new(format!(
@@ -470,6 +596,8 @@ fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields: serde_json
             "adds packages to the agent image (their install scripts run as root at build time)"
         } else if npm_cooldown_shortened(&ctx.cfg, &new) {
             "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
+        } else if web_opened(&ctx.cfg, &new) {
+            "opens the WebUI (an admin page for this system) on localhost"
         } else if telemetry_enabled(&ctx.cfg, &new) {
             "sends Claude Code usage data to Anthropic"
         } else if new.gitlab.comment_visibility == "public" && ctx.cfg.gitlab.comment_visibility != "public" {
@@ -520,6 +648,7 @@ pub fn db(ctx: &mut Context, cmd: DbCmd) -> Result<()> {
         DbCmd::Enable | DbCmd::Disable => {}
     }
     let enable = cmd == DbCmd::Enable;
+    let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
     cfg.db.enabled = enable;
     cfg.save(&ctx.home)?;
@@ -988,5 +1117,85 @@ mod tests {
         // 三層的鍵也讀得到
         let table = to_table(&on).unwrap();
         assert_eq!(get_path(&table, "gitlab.allow.push").unwrap().as_bool(), Some(true));
+    }
+
+    /// 級別表：KEYS 與 db.enabled 的每一個鍵都有級別；WebUI 顯示的每一個鍵 (proto) 都在表內；
+    /// 待確認的鍵與提案的鍵一致；表外的鍵、變形的鍵名一律沒有級別
+    #[test]
+    fn every_key_has_a_level() {
+        for k in KEYS.iter().chain(["db.enabled"].iter()) {
+            assert!(level(k).is_some(), "{k} has no level");
+        }
+        for (k, _) in LEVELS {
+            assert!(KEYS.contains(k) || *k == "db.enabled", "{k} is not a setting");
+        }
+        let web: Vec<&str> = uran_web_proto::settings::SETTINGS.iter().map(|(k, _)| *k).collect();
+        let mine: Vec<&str> = LEVELS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            web, mine,
+            "proto SETTINGS and LEVELS list the same keys in the same order"
+        );
+        let confirm: Vec<&str> = LEVELS
+            .iter()
+            .filter(|(_, l)| *l == Level::Confirm)
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(confirm, crate::proposals::KEYS);
+        let ro: Vec<&str> = LEVELS
+            .iter()
+            .filter(|(_, l)| *l == Level::ReadOnly)
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(ro, ["agent.apt_packages", "web.enabled", "web.port", "web.user"]);
+        for bad in [
+            "gitlab.URL",
+            "Engine",
+            " engine",
+            "engine ",
+            "gitlab..url",
+            "gitlab.url.",
+            "ｅngine",
+            "network",
+            "gitlab.since",
+            "secret",
+            "",
+        ] {
+            assert_eq!(level(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn web_writes_refuse_read_only_and_unknown_keys() {
+        let cfg = Config::default();
+        for (k, v) in [
+            ("web.enabled", Some("true")),
+            ("web.port", Some("2000")),
+            ("web.user", Some("admin")),
+            ("agent.apt_packages", Some("curl")),
+            // unset (恢復預設) 走同一張表
+            ("web.enabled", None),
+            ("agent.apt_packages", None),
+            ("network", Some("x")),
+            ("gitlab.URL", Some("https://gitlab.example.com")),
+            ("gitlab.since", Some("2026-01-01T00:00:00Z")),
+        ] {
+            assert!(apply_web(&cfg, k, v).is_err(), "{k}={v:?}");
+        }
+        assert!(apply_web(&cfg, "db.enabled", Some("true")).unwrap().db.enabled);
+        assert!(!apply_web(&cfg, "db.enabled", None).unwrap().db.enabled);
+        assert!(apply_web(&cfg, "db.enabled", Some("yes")).is_err());
+        assert_eq!(
+            apply_web(&cfg, "engine", Some("podman")).unwrap().engine,
+            crate::config::EnginePref::Podman
+        );
+        for bad in ["Podman", "nerdctl", " docker", ""] {
+            assert!(apply_web(&cfg, "engine", Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            current_value(&cfg, "agent.memory"),
+            Some(toml::Value::String("8g".into()))
+        );
+        assert_eq!(current_value(&cfg, "gitlab.mr.trusted_users"), None);
+        assert_eq!(current_value(&cfg, "db.enabled"), Some(toml::Value::Boolean(false)));
     }
 }

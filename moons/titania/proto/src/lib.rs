@@ -1,0 +1,13 @@
+//! titania (WebUI) 與 uran core 共用的驗證規則與控制通道訊息。
+//!
+//! 兩邊各驗一次：titania 擋下壞資料並回錯誤給畫面，core 執行前再驗證 (titania 被攻破時的最後一道防線)。
+//! 原則：不符就拒絕，不自動修正或刪除字元；不接受未知欄位與重複的 key；型別精確。
+
+pub mod domain;
+pub mod json;
+pub mod settings;
+pub mod text;
+pub mod wire;
+
+pub use domain::{Ecosystem, parse_domain, parse_package};
+pub use text::{Invalid, Password, TaskBody, TaskTitle, Username};

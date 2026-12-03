@@ -1,0 +1,268 @@
+//! 路徑與 method 的白名單 (docs/web.md「前端 API」)。路徑以未解碼的原樣比對。
+
+use axum::http::Method;
+use uran_web_proto::wire::Id;
+
+use crate::checks::decimal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Login,
+    Logout,
+    Session,
+    Overview,
+    Agents,
+    Tasks,
+    AddTask,
+    CancelTask(Id),
+    Approvals,
+    Decide(Id, bool),
+    Audit,
+    Network,
+    NetworkAllow,
+    NetworkRemove,
+    Packages,
+    PackagesAllow,
+    PackagesRemove,
+    Secrets,
+    SecretsSet,
+    Config,
+    ConfigSave,
+    ConfigCancel,
+    Version,
+    CspReport,
+    /// `/assets/*`、`/uran-logo.svg`
+    Asset,
+    /// 其他 GET 路徑：前端路由，回 index.html
+    Index,
+}
+
+/// `/api` 與 `/api/*`
+pub fn is_api(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+/// API body 上限
+pub const SMALL_BODY: usize = 4 * 1024;
+/// 新增任務：標題 200 字元 + 內文 65536 bytes (換行跳脫成 `\n` 時最多兩倍)
+pub const TASK_BODY: usize = 192 * 1024;
+pub const CSP_BODY: usize = 8 * 1024;
+/// Secret：值 4095 bytes + 名稱與 JSON (跳脫後最多約兩倍)
+pub const SECRET_BODY: usize = 8 * 1024;
+/// 儲存設定：最多 64 個鍵，清單最多 100 項
+pub const CONFIG_BODY: usize = 64 * 1024;
+
+impl Route {
+    pub fn method(self) -> Method {
+        use Route::*;
+        match self {
+            Login | Logout | AddTask | CancelTask(_) | Decide(..) | NetworkAllow | NetworkRemove | PackagesAllow
+            | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel => Method::POST,
+            _ => Method::GET,
+        }
+    }
+
+    /// 需要 session cookie 與 `X-Uran-CSRF` 兩者 (GET 也一樣)：登入本身、瀏覽器送的 CSP 報告、頁面與靜態檔以外的全部。
+    /// cookie 不分 port，會被送到 localhost 的其他伺服器；只有 cookie 時一律拒絕。
+    pub fn needs_session(self) -> bool {
+        !matches!(self, Route::Login | Route::CspReport | Route::Asset | Route::Index)
+    }
+
+    pub fn body_limit(self) -> usize {
+        match self {
+            Route::AddTask => TASK_BODY,
+            Route::CspReport => CSP_BODY,
+            Route::SecretsSet => SECRET_BODY,
+            Route::ConfigSave => CONFIG_BODY,
+            r if r.method() == Method::POST => SMALL_BODY,
+            _ => 0,
+        }
+    }
+
+    /// GET API 允許的查詢參數 (全部必填)；`None` 表示不檢查 (頁面與靜態檔)
+    pub fn query_keys(self) -> Option<&'static [&'static str]> {
+        match self {
+            Route::Tasks | Route::Approvals => Some(&["status"]),
+            Route::Audit => Some(&["source", "days", "q", "page", "size"]),
+            Route::Asset | Route::Index => None,
+            _ => Some(&[]),
+        }
+    }
+}
+
+fn id(s: &str) -> Option<Id> {
+    Id::new(decimal(s)?).ok()
+}
+
+/// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
+pub const FIXED: [(&str, Route); 17] = [
+    ("/api/login", Route::Login),
+    ("/api/logout", Route::Logout),
+    ("/api/session", Route::Session),
+    ("/api/overview", Route::Overview),
+    ("/api/agents", Route::Agents),
+    ("/api/tasks", Route::Tasks),
+    ("/api/approvals", Route::Approvals),
+    ("/api/audit", Route::Audit),
+    ("/api/settings/network", Route::Network),
+    ("/api/settings/network/remove", Route::NetworkRemove),
+    ("/api/settings/packages", Route::Packages),
+    ("/api/settings/packages/remove", Route::PackagesRemove),
+    ("/api/settings/secrets", Route::Secrets),
+    ("/api/settings/config", Route::Config),
+    ("/api/settings/config/cancel", Route::ConfigCancel),
+    ("/api/settings/version", Route::Version),
+    ("/api/csp-report", Route::CspReport),
+];
+
+/// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
+pub const WITH_ID: [&str; 3] = [
+    "/api/tasks/{id}/cancel",
+    "/api/approvals/{id}/approve",
+    "/api/approvals/{id}/deny",
+];
+
+/// 路徑 → 路由；API 以外的路徑一律是頁面或靜態檔。未知的 API 路徑為 `None` (404)。
+pub fn route(path: &str) -> Option<Route> {
+    use Route::*;
+    if !is_api(path) {
+        return Some(if path.starts_with("/assets/") || path == "/uran-logo.svg" {
+            Asset
+        } else {
+            Index
+        });
+    }
+    if let Some((_, r)) = FIXED.iter().find(|(p, _)| *p == path) {
+        return Some(*r);
+    }
+    let seg: Vec<&str> = path.split('/').collect();
+    match seg.as_slice() {
+        ["", "api", "tasks", n, "cancel"] => Some(CancelTask(id(n)?)),
+        ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
+        ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
+        _ => None,
+    }
+}
+
+/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`)
+pub fn for_method(route: Route, method: &Method) -> Route {
+    match (route, *method == Method::POST) {
+        (Route::Tasks, true) => Route::AddTask,
+        (Route::Network, true) => Route::NetworkAllow,
+        (Route::Packages, true) => Route::PackagesAllow,
+        (Route::Config, true) => Route::ConfigSave,
+        (Route::Secrets, true) => Route::SecretsSet,
+        (r, _) => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_paths() {
+        assert_eq!(route("/api/login"), Some(Route::Login));
+        assert_eq!(
+            route("/api/tasks/12/cancel"),
+            Some(Route::CancelTask(Id::new(12).unwrap()))
+        );
+        assert_eq!(
+            route("/api/approvals/9007199254740991/approve"),
+            Some(Route::Decide(Id::new(9007199254740991).unwrap(), true))
+        );
+        assert_eq!(
+            route("/api/approvals/3/deny"),
+            Some(Route::Decide(Id::new(3).unwrap(), false))
+        );
+        for unknown in [
+            "/api",
+            "/api/",
+            "/api/login/",
+            "/api//login",
+            "/api/LOGIN",
+            "/api/tasks/0/cancel",
+            "/api/tasks/01/cancel",
+            "/api/tasks/-1/cancel",
+            "/api/tasks/1.0/cancel",
+            "/api/tasks/9007199254740992/cancel",
+            "/api/tasks/%31/cancel",
+            "/api/tasks/1/cancel/",
+            "/api/tasks/1",
+            "/api/approvals/1/APPROVE",
+            "/api/settings/secrets/set",
+            "/api/settings/secrets/github",
+            "/api/settings/config/",
+            "/api/settings/config/apply",
+            "/api/settings/config/confirm",
+            "/api/settings/CONFIG",
+            "/api/settings/config/cancel/",
+            "/api/settings/config%2Fcancel",
+            "/api/settings/version/",
+            "/api/settings/VERSION",
+            "/api/version",
+            "/api/%6cogin",
+            "/api/../index.html",
+        ] {
+            assert_eq!(route(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn route_table_is_complete() {
+        for (p, r) in FIXED {
+            assert_eq!(route(p), Some(r), "{p}");
+        }
+        for t in WITH_ID {
+            assert!(route(&t.replace("{id}", "1")).is_some(), "{t}");
+            assert_eq!(route(t), None, "{t}");
+        }
+        // 例外只有登入與 CSP 報告
+        let open: Vec<&str> = FIXED
+            .iter()
+            .filter(|(_, r)| !r.needs_session())
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(open, ["/api/login", "/api/csp-report"]);
+    }
+
+    #[test]
+    fn pages_and_assets() {
+        assert_eq!(route("/"), Some(Route::Index));
+        assert_eq!(route("/tasks"), Some(Route::Index));
+        assert_eq!(route("/API/login"), Some(Route::Index));
+        assert_eq!(route("/apis"), Some(Route::Index));
+        assert_eq!(route("/assets/x.js"), Some(Route::Asset));
+        assert_eq!(
+            route("/assets/../index.html"),
+            Some(Route::Asset),
+            "looked up verbatim, then 404"
+        );
+        assert_eq!(route("/uran-logo.svg"), Some(Route::Asset));
+    }
+
+    #[test]
+    fn methods_and_requirements() {
+        assert_eq!(for_method(Route::Tasks, &Method::POST), Route::AddTask);
+        assert_eq!(for_method(Route::Tasks, &Method::GET), Route::Tasks);
+        assert_eq!(for_method(Route::Login, &Method::GET), Route::Login);
+        assert_eq!(Route::Login.method(), Method::POST);
+        assert!(!Route::Login.needs_session() && !Route::CspReport.needs_session());
+        assert!(Route::Logout.needs_session() && Route::Session.needs_session() && Route::Overview.needs_session());
+        assert!(!Route::Index.needs_session() && !Route::Asset.needs_session());
+        assert_eq!(Route::Overview.body_limit(), 0);
+        assert_eq!(Route::Login.body_limit(), 4096);
+        assert_eq!(Route::AddTask.body_limit(), 196_608);
+        assert_eq!(Route::CspReport.body_limit(), 8192);
+        assert_eq!(for_method(Route::Config, &Method::POST), Route::ConfigSave);
+        assert_eq!(for_method(Route::Secrets, &Method::POST), Route::SecretsSet);
+        assert_eq!(for_method(Route::Secrets, &Method::GET), Route::Secrets);
+        assert_eq!(Route::SecretsSet.body_limit(), 8192);
+        assert_eq!(Route::ConfigSave.body_limit(), 65_536);
+        assert_eq!(Route::ConfigCancel.body_limit(), 4096);
+        assert_eq!(Route::Config.body_limit(), 0);
+        for r in [Route::SecretsSet, Route::ConfigSave, Route::ConfigCancel, Route::Config] {
+            assert!(r.needs_session(), "{r:?}");
+        }
+    }
+}

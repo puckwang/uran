@@ -107,6 +107,8 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// 逐筆確認 WebUI 提出的 workspace、gitlab.url 變更 (只在終端機；輸入 yes 才套用)
+    Confirm,
     /// 一段時間內由 core daemon 自動啟動 agent 處理 GitLab 任務
     Auto {
         #[command(subcommand)]
@@ -122,6 +124,21 @@ pub enum Command {
         #[command(subcommand)]
         cmd: DbCmd,
     },
+    /// WebUI (https://localhost:<web.port>)：密碼、本機 CA、開啟瀏覽器
+    Web {
+        #[command(subcommand)]
+        cmd: WebCmd,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum WebCmd {
+    /// 設定登入密碼 (從終端機輸入兩次，不回顯)
+    Passwd,
+    /// 顯示把 uran 的本機 CA 加入 macOS 鑰匙圈的指令 (不修改鑰匙圈)
+    Trust,
+    /// 以預設瀏覽器開啟 WebUI
+    Open,
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -409,6 +426,8 @@ pub enum Service {
     EgressOberon,
     /// agent 容器
     Agent,
+    /// WebUI (web.enabled 時)
+    Titania,
 }
 
 impl Service {
@@ -433,6 +452,7 @@ impl Service {
             Service::Oberon => "oberon",
             Service::EgressOberon => "egress-oberon",
             Service::Agent => "agent",
+            Service::Titania => "titania",
         }
     }
 }

@@ -1,8 +1,6 @@
 # Miranda
 
-Uran System 的訊息轉送：agent 經 MCP 呼叫 Task List，miranda 轉給主機上的 uran core。
-
-> 備註：名稱取自天王星的衛星 Miranda，即《暴風雨》中 Prospero 的女兒。
+Uran System 的 MCP relay：agent 經 MCP 呼叫 Task List，miranda 轉給主機上的 uran core。
 
 | 功能 | 說明 |
 |---|---|

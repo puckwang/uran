@@ -1095,3 +1095,14 @@ fn auto_agent_names_are_reserved() {
         assert!(!err.contains("podman") && !err.contains("docker"), "{args:?}: {err}");
     }
 }
+
+/// `uran confirm` 只在終端機執行：stdin 是 pipe 時拒絕 (就算送 yes 也不套用)
+#[test]
+fn confirm_refuses_without_a_terminal() {
+    let e = env();
+    let out = run(&e, &e.home.clone(), &["confirm"], Some("yes\nyes\n"));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("terminal"), "{}", stderr(&out));
+    let out = run(&e, &e.home.clone(), &["confirm", "--yes"], None);
+    assert_eq!(out.status.code(), Some(2), "no --yes flag");
+}

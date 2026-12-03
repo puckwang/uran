@@ -11,20 +11,16 @@
 
 ## collector
 
-| 設定 | 接收 | 輸出 | 健康檢查 |
+| 設定 | 接收 | 輸出 (`file`) | 掛載點 (獨立 volume) |
 |---|---|---|---|
-| `egress.yaml` | `tcplog` `0.0.0.0:5140` | `file`：`/var/log/prospero/egress/egress.jsonl` | `127.0.0.1:13133` (只給容器內 healthcheck) |
-| `telemetry.yaml` | `otlp` HTTP `0.0.0.0:4318`，請求 ≤ 512 KiB | `file`：`/var/log/prospero/claude/claude.jsonl` | `127.0.0.1:13133` (只給容器內 healthcheck) |
-
-| 掛載點 | 給誰 | 說明 |
-|---|---|---|
-| `/var/log/prospero/egress` | egress (讀寫)、報表 (唯讀) | 獨立 volume |
-| `/var/log/prospero/claude` | telemetry (讀寫)、報表 (唯讀) | 獨立 volume |
+| `egress.yaml` | `tcplog` `0.0.0.0:5140` | `/var/log/prospero/egress/egress.jsonl` | `/var/log/prospero/egress`：egress 讀寫、報表唯讀 |
+| `telemetry.yaml` | `otlp` HTTP `0.0.0.0:4318`，請求 ≤ 512 KiB | `/var/log/prospero/claude/claude.jsonl` | `/var/log/prospero/claude`：telemetry 讀寫、報表唯讀 |
 
 | 項目 | 值 | 說明 |
 |---|---|---|
+| 健康檢查 | `127.0.0.1:13133` | 只給容器內 healthcheck |
 | 輪替 | 100 MB；egress 不限備份數，telemetry 最多 50 份 (約 5 GB) | 備份檔與原檔同目錄，報表一併讀取 |
-| 保存期限 | 90 天 (`max_days`) | 刪除輪替後超過 90 天的備份；寫入中的檔案要等輪替 (滿 100 MB) 後才會被計算，可能含更早的紀錄 |
+| 保存期限 | 90 天 (`max_days`) | 刪除輪替後超過 90 天的備份；寫入中的檔案要等輪替 (滿 100 MB) 後才會被計算，可能含更早的紀錄。Portia 以 `audit.retention_days` 設定 |
 | flush | 1 秒 | |
 | collector 自身 metrics | 關閉 | |
 

@@ -1,0 +1,1804 @@
+//! 端到端：在測試中啟動 `serve` (tempfile 的 socket、自簽憑證、測試用的前端檔案)，
+//! 以假的 core 回覆 op，用 TLS client 送出原始 HTTP/1.1 請求 (可以送出瀏覽器不會送的變形 header)。
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
+use axum::http::Method;
+use serde_json::{Value, json};
+use titania::routes::{self, FIXED, WITH_ID};
+use titania::server::{Options, run};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UnixStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
+
+const PORT: u16 = 1781;
+const USER: &str = "uran";
+const PASSWORD: &str = "correct horse battery";
+/// 獨立驗算：`openssl dgst -sha384 -binary tests/fixtures/web/assets/index-test.js | base64`
+const JS_SRI: &str = "sha384-917n860ZS7KAJS85UXa1IKEbOPGK6HqaRezqTFZ/wqjrGN5g0GbZfIuG/q3kZI+B";
+const CSS_SRI: &str = "sha384-IBXuE+SKr6nOANxq1LIznMbjQUHDJ3PY6mUpF3ZQCTz1+rK8Fip9GAGqRq59yH3C";
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+
+fn password_hash() -> String {
+    // 測試用的小參數 (正式的雜湊由 core 以 m=19456,t=2,p=1 產生；驗證時使用雜湊內的參數)
+    let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(8, 1, 1, None).unwrap());
+    a.hash_password_with_salt(PASSWORD.as_bytes(), b"titania-test-salt")
+        .unwrap()
+        .to_string()
+}
+
+fn init_line(port: u16) -> String {
+    json!({"init": {
+        "user": USER,
+        "password_hash": password_hash(),
+        "cert_pem": std::fs::read_to_string(fixture("localhost.pem")).unwrap(),
+        "key_pem": std::fs::read_to_string(fixture("localhost.key")).unwrap(),
+        "port": port,
+    }})
+    .to_string()
+}
+
+type Answer = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+
+/// 假的 core：送 init，之後讀請求、記錄、以 `answer` 回覆 (`None` 表示不回覆)
+struct FakeCore {
+    seen: Arc<Mutex<Vec<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeCore {
+    async fn connect(socket: &Path, init: String, answer: Answer) -> FakeCore {
+        let stream = UnixStream::connect(socket).await.unwrap();
+        let (r, mut w) = stream.into_split();
+        w.write_all(init.as_bytes()).await.unwrap();
+        w.write_all(b"\n").await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let task = tokio::spawn(async move {
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                seen2.lock().unwrap().push(req.clone());
+                if let Some(reply) = answer(&req) {
+                    w.write_all(reply.to_string().as_bytes()).await.unwrap();
+                    w.write_all(b"\n").await.unwrap();
+                }
+            }
+        });
+        FakeCore { seen, task }
+    }
+
+    fn ops(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v["op"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn last(&self) -> Value {
+        self.seen.lock().unwrap().last().cloned().unwrap()
+    }
+}
+
+fn reply_ok(req: &Value, result: Value) -> Option<Value> {
+    Some(json!({"id": req["id"], "ok": true, "result": result}))
+}
+
+fn default_answer() -> Answer {
+    Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "status" => json!({
+                "services": [{"name": "egress", "state": "running"}],
+                "tasks": {"queued": 2, "claimed": 1, "done_today": 3, "failed_today": 0},
+                "approvals_pending": 1
+            }),
+            "approvals.list" => json!([{
+                "id": 4, "action": "push", "agent": "main", "task_id": 7, "summary": "push to main",
+                "status": "pending", "created": "2026-12-02T00:00:00Z", "expires": "2026-12-02T01:00:00Z"
+            }]),
+            "agents.list" => json!([{"name": "main", "state": "working", "task_id": 7, "task_title": "修 bug"}]),
+            "audit.query" => {
+                let entries: Vec<Value> = (0..15)
+                    .map(|i| json!({"ts": format!("2026-12-02T00:00:{i:02}Z"), "event": "settings_changed", "summary": "via=web"}))
+                    .collect();
+                json!({"entries": entries, "total": 15})
+            }
+            "tasks.list" => json!([{
+                "id": 7, "title": "修 bug", "body": "", "status": "claimed", "source": "web", "agent": "main",
+                "untrusted": false, "created": "2026-12-02T00:00:00Z", "updated": "2026-12-02T00:00:00Z"
+            }]),
+            "tasks.add" => json!({"id": 8}),
+            "network.allow" | "network.remove" | "packages.allow" | "packages.remove" => json!({"applied": true}),
+            // 錯誤訊息含控制字元與 bidi：titania 換成可見的 �
+            "tasks.cancel" => {
+                return Some(json!({"id": req["id"], "ok": false, "error": "not queued\u{1b}[31m\u{202e}"}));
+            }
+            // 結構不符的結果：titania 回 502，不轉送
+            "network.list" => json!([{"domain": "pypi.org", "include_subdomains": false, "secret": "x"}]),
+            "packages.list" => json!([{"ecosystem": "npm", "name": "react"}]),
+            "secrets.status" => json!([{"name": "github", "set": true, "updated": null}]),
+            "version" => json!({
+                "uran": "0.1.0", "claude_code": "2.1.335", "playwright": null, "chromium": "1234",
+                "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9
+            }),
+            "config.get" => json!({"entries": [
+                {"key": "engine", "value": "auto", "writable": true, "pending": false},
+                {"key": "workspace", "value": "/home/u/uran-workspace", "writable": true, "pending": true},
+                {"key": "web.port", "value": 8443, "writable": false, "pending": false},
+                {"key": "gitlab.trusted_users", "value": ["alice"], "writable": true, "pending": false},
+                {"key": "gitlab.mr.trusted_users", "value": null, "writable": true, "pending": false}
+            ]}),
+            // titania 以固定結構重新序列化 (多的欄位 → 502)
+            "config.set" => json!({"saved": 1, "proposed": 1}),
+            // 不回覆 (逾時)
+            "approvals.decide" => return None,
+            _ => json!({}),
+        };
+        reply_ok(req, r)
+    })
+}
+
+struct Harness {
+    addr: SocketAddr,
+    socket: PathBuf,
+    core: FakeCore,
+    _dir: tempfile::TempDir,
+}
+
+async fn start_with(answer: Answer) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("run/control.sock");
+    let opts = Options {
+        socket: socket.clone(),
+        web: fixture("web"),
+        listen: "127.0.0.1:0".into(),
+        core_timeout: Duration::from_millis(800),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move { run(opts, Some(tx), std::future::pending()).await.unwrap() });
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let core = FakeCore::connect(&socket, init_line(PORT), answer).await;
+    let addr = tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+    Harness {
+        addr,
+        socket,
+        core,
+        _dir: dir,
+    }
+}
+
+async fn start() -> Harness {
+    start_with(default_answer()).await
+}
+
+fn tls(alpn: &[&[u8]]) -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(fixture("ca.pem")).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let mut cfg = ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    TlsConnector::from(Arc::new(cfg))
+}
+
+#[derive(Debug)]
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
+    }
+}
+
+/// 送出原始請求 (一條連線一個請求) 並解析回應
+async fn raw(addr: SocketAddr, request: &[u8]) -> Resp {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let mut s = tls(&[b"http/1.1"])
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    s.write_all(request).await.unwrap();
+    let mut buf = Vec::new();
+    // 伺服器可能不送 close_notify 就關閉：讀到的部分仍然有效
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await;
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("no response: {text:?}"));
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    let headers = lines
+        .map(|l| {
+            let (k, v) = l.split_once(':').unwrap();
+            (k.trim().to_ascii_lowercase(), v.trim().to_string())
+        })
+        .collect();
+    Resp {
+        status,
+        headers,
+        body: body.to_string(),
+    }
+}
+
+/// 一般請求：`headers` 為完整的 header 行 (測試可以任意省略或變形)
+async fn send(addr: SocketAddr, method: &str, path: &str, headers: &[String], body: &str) -> Resp {
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    for h in headers {
+        req.push_str(h);
+        req.push_str("\r\n");
+    }
+    if !body.is_empty() || method == "POST" {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    raw(addr, req.as_bytes()).await
+}
+
+fn base() -> Vec<String> {
+    vec![format!("Host: localhost:{PORT}"), "Sec-Fetch-Site: same-origin".into()]
+}
+
+fn write_headers() -> Vec<String> {
+    let mut h = base();
+    h.push(format!("Origin: https://localhost:{PORT}"));
+    h.push("Content-Type: application/json".into());
+    h
+}
+
+struct Login {
+    cookie: String,
+    csrf: String,
+}
+
+impl Login {
+    /// GET 也要 cookie 與 token 兩者
+    fn get(&self) -> Vec<String> {
+        let mut h = self.cookie_only();
+        h.push(format!("X-Uran-CSRF: {}", self.csrf));
+        h
+    }
+
+    /// 只有 cookie (假設 cookie 被 localhost 其他 port 的伺服器拿到)
+    fn cookie_only(&self) -> Vec<String> {
+        let mut h = base();
+        h.push(format!("Cookie: {}", self.cookie));
+        h
+    }
+
+    fn post(&self) -> Vec<String> {
+        let mut h = write_headers();
+        h.push(format!("Cookie: {}", self.cookie));
+        h.push(format!("X-Uran-CSRF: {}", self.csrf));
+        h
+    }
+}
+
+async fn login(addr: SocketAddr) -> Login {
+    let r = send(
+        addr,
+        "POST",
+        "/api/login",
+        &write_headers(),
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let set = r.header("set-cookie").unwrap();
+    let cookie = set.split(';').next().unwrap().to_string();
+    Login {
+        cookie,
+        csrf: r.json()["csrf"].as_str().unwrap().to_string(),
+    }
+}
+
+fn assert_security_headers(r: &Resp) {
+    let csp = r.header("content-security-policy").expect("CSP");
+    assert!(csp.starts_with("default-src 'none'; script-src 'nonce-"), "{csp}");
+    assert!(csp.contains("require-trusted-types-for 'script'; trusted-types 'none'; report-to csp"));
+    for (name, value) in [
+        ("reporting-endpoints", "csp=\"/api/csp-report\""),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-embedder-policy", "require-corp"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("origin-agent-cluster", "?1"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"),
+        ("x-dns-prefetch-control", "off"),
+    ] {
+        assert_eq!(r.header(name), Some(value), "{name} on {} {}", r.status, r.body);
+    }
+    assert!(
+        r.header("permissions-policy")
+            .unwrap()
+            .contains("clipboard-write=(self)")
+    );
+    assert!(r.header("server").is_none());
+    // 不送 HSTS (會作用於 localhost 的所有 port)
+    assert!(r.header("strict-transport-security").is_none());
+    assert!(!r.headers.iter().any(|(k, _)| k.starts_with("access-control-")));
+}
+
+/// 連續 64 個小寫 hex (CSRF token、session id 的形式)
+fn has_hex64(s: &str) -> bool {
+    let mut run = 0;
+    for b in s.bytes() {
+        run = if b.is_ascii_digit() || (b'a'..=b'f').contains(&b) {
+            run + 1
+        } else {
+            0
+        };
+        if run >= 64 {
+            return true;
+        }
+    }
+    false
+}
+
+fn nonce_of(csp: &str) -> &str {
+    csp.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap()
+}
+
+#[tokio::test]
+async fn index_has_a_fresh_nonce_sri_and_all_headers() {
+    let h = start().await;
+    let mut nav = vec![format!("Host: localhost:{PORT}"), "Sec-Fetch-Site: none".into()];
+    let r = send(h.addr, "GET", "/", &nav, "").await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
+    let nonce = nonce_of(r.header("content-security-policy").unwrap()).to_string();
+    assert_eq!(nonce.len(), 24);
+    assert!(r.body.contains(&format!(
+        r#"<script nonce="{nonce}" integrity="{JS_SRI}" type="module" crossorigin src="/assets/index-test.js">"#
+    )));
+    assert!(r.body.contains(&format!(
+        r#"<link nonce="{nonce}" integrity="{CSS_SRI}" rel="stylesheet" crossorigin href="/assets/index-test.css">"#
+    )));
+    // 前端路由也回 index.html；nonce 每次不同
+    nav[1] = "Sec-Fetch-Site: same-origin".into();
+    let r2 = send(h.addr, "GET", "/settings/network?x=1", &nav, "").await;
+    assert_eq!(r2.status, 200);
+    let n2 = nonce_of(r2.header("content-security-policy").unwrap());
+    assert_ne!(n2, nonce);
+    assert!(r2.body.contains(&format!("nonce=\"{n2}\"")));
+}
+
+#[tokio::test]
+async fn static_files_are_exact_and_traversal_is_impossible() {
+    let h = start().await;
+    let r = send(h.addr, "GET", "/assets/index-test.js", &base(), "").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("text/javascript; charset=utf-8"));
+    assert_eq!(r.body, "console.log(\"titania\")\n");
+    assert_security_headers(&r);
+    let r = send(h.addr, "GET", "/uran-logo.svg", &base(), "").await;
+    assert_eq!((r.status, r.header("content-type")), (200, Some("image/svg+xml")));
+    for p in [
+        "/assets/../index.html",
+        "/assets/../../etc/passwd",
+        "/assets/%2e%2e/index.html",
+        "/assets/%2E%2E%2Findex.html",
+        "/assets/..%2findex.html",
+        "/assets/..%5cindex.html",
+        "/assets/.%2e/index.html",
+        "/assets/index-test.js%00",
+        "/assets/INDEX-TEST.JS",
+        "/assets//index-test.js",
+        "/assets/missing.js",
+        "/assets/",
+    ] {
+        let r = send(h.addr, "GET", p, &base(), "").await;
+        assert_eq!(r.status, 404, "{p}");
+        assert!(!r.body.contains("console.log") && !r.body.contains("<html"), "{p}");
+    }
+}
+
+#[tokio::test]
+async fn host_must_be_exactly_localhost_and_the_port() {
+    let h = start().await;
+    for host in [
+        "LOCALHOST:1781",
+        "Localhost:1781",
+        "localhost.:1781",
+        "localhost:1781.",
+        "127.0.0.1:1781",
+        "[::1]:1781",
+        "user@localhost:1781",
+        "user:pass@localhost:1781",
+        "localhost:1782",
+        "localhost",
+        "localhost:443",
+        "evil.example",
+        "localhost:1781.evil.example",
+        "localhost%2e:1781",
+    ] {
+        let hdr = vec![format!("Host: {host}"), "Sec-Fetch-Site: none".into()];
+        let r = send(h.addr, "GET", "/", &hdr, "").await;
+        assert_eq!(r.status, 421, "{host}");
+        assert_security_headers(&r);
+        assert!(!r.body.contains("<html"));
+    }
+    // Host 重複、沒有 Host
+    let dup = vec![
+        format!("Host: localhost:{PORT}"),
+        "Host: evil.example".into(),
+        "Sec-Fetch-Site: none".into(),
+    ];
+    let r = send(h.addr, "GET", "/", &dup, "").await;
+    assert!(r.status == 421 || r.status == 400, "{}", r.status);
+    let r = send(h.addr, "GET", "/", &["Sec-Fetch-Site: none".to_string()], "").await;
+    assert!(r.status == 421 || r.status == 400, "{}", r.status);
+    // absolute-form：Host 正確也拒絕
+    for target in [
+        format!("https://localhost:{PORT}/"),
+        "http://evil.example/api/session".to_string(),
+    ] {
+        let r = send(h.addr, "GET", &target, &base(), "").await;
+        assert_eq!(r.status, 400, "{target}");
+    }
+}
+
+#[tokio::test]
+async fn sec_fetch_site_is_required() {
+    let h = start().await;
+    let host = format!("Host: localhost:{PORT}");
+    // 頁面
+    let r = send(h.addr, "GET", "/", std::slice::from_ref(&host), "").await;
+    assert_eq!(r.status, 403, "missing");
+    for v in ["cross-site", "same-site", "Same-Origin"] {
+        let r = send(h.addr, "GET", "/", &[host.clone(), format!("Sec-Fetch-Site: {v}")], "").await;
+        assert_eq!(r.status, 403, "{v}");
+    }
+    // API 不接受 none
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/session",
+        &[host.clone(), "Sec-Fetch-Site: none".into()],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 403);
+    let r = send(h.addr, "GET", "/api/session", std::slice::from_ref(&host), "").await;
+    assert_eq!(r.status, 403);
+    // 登入也一樣
+    let mut w = write_headers();
+    w[1] = "Sec-Fetch-Site: cross-site".into();
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &w,
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 403);
+    assert!(h.core.ops().is_empty());
+}
+
+#[tokio::test]
+async fn methods_are_whitelisted_and_cors_preflight_is_refused() {
+    let h = start().await;
+    let mut pre = base();
+    pre.push(format!("Origin: https://localhost:{PORT}"));
+    pre.push("Access-Control-Request-Method: POST".into());
+    for (m, p) in [
+        ("OPTIONS", "/api/tasks"),
+        ("OPTIONS", "/"),
+        ("PUT", "/api/tasks"),
+        ("DELETE", "/api/tasks/1/cancel"),
+        ("PATCH", "/api/settings/network"),
+        ("GET", "/api/login"),
+        ("POST", "/api/agents"),
+        ("POST", "/"),
+        ("HEAD", "/"),
+        ("TRACE", "/"),
+    ] {
+        let r = send(h.addr, m, p, &pre, "").await;
+        assert_eq!(r.status, 405, "{m} {p}");
+        assert_security_headers(&r);
+    }
+    let r = send(h.addr, "GET", "/api/nope", &base(), "").await;
+    assert_eq!(r.status, 404);
+}
+
+#[tokio::test]
+async fn api_requires_login() {
+    let h = start().await;
+    for p in [
+        "/api/session",
+        "/api/overview",
+        "/api/agents",
+        "/api/tasks?status=open",
+        "/api/settings/secrets",
+    ] {
+        let r = send(h.addr, "GET", p, &base(), "").await;
+        assert_eq!(r.status, 401, "{p}");
+    }
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/tasks",
+        &write_headers(),
+        r#"{"title":"x","body":""}"#,
+    )
+    .await;
+    assert_eq!(r.status, 401);
+    // 偽造的 session id
+    let mut hdr = base();
+    hdr.push(format!("Cookie: __Host-uran-0000000000000000={}", "a".repeat(64)));
+    let r = send(h.addr, "GET", "/api/session", &hdr, "").await;
+    assert_eq!(r.status, 401);
+    assert!(h.core.ops().is_empty(), "nothing reaches the core");
+}
+
+#[tokio::test]
+async fn login_session_and_logout() {
+    let h = start().await;
+    // 錯誤的帳密：401，不分帳號或密碼
+    for (u, p) in [(USER, "wrong password!"), ("admin", PASSWORD)] {
+        let r = send(
+            h.addr,
+            "POST",
+            "/api/login",
+            &write_headers(),
+            &json!({"user": u, "password": p}).to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 401);
+        assert_eq!(r.json()["error"], "incorrect user or password");
+        assert!(r.header("set-cookie").is_none());
+    }
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &write_headers(),
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    let set = r.header("set-cookie").unwrap().to_string();
+    let name = set.split('=').next().unwrap();
+    assert!(name.starts_with("__Host-uran-") && name.len() == 28, "{set}");
+    assert!(set.ends_with("; Secure; HttpOnly; SameSite=Strict; Path=/"), "{set}");
+    assert!(!set.contains("Max-Age") && !set.contains("Domain"));
+    let csrf = r.json()["csrf"].as_str().unwrap().to_string();
+    assert_eq!(csrf.len(), 64);
+    assert_eq!(r.json(), json!({"csrf": csrf}));
+    let l = Login {
+        cookie: set.split(';').next().unwrap().to_string(),
+        csrf: csrf.clone(),
+    };
+    // GET /api/session 不回 token
+    let r = send(h.addr, "GET", "/api/session", &l.get(), "").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({"user": USER}));
+    assert!(!has_hex64(&r.body));
+
+    // 登出需要 CSRF
+    let mut no_csrf = l.post();
+    no_csrf.pop();
+    let r = send(h.addr, "POST", "/api/logout", &no_csrf, "{}").await;
+    assert_eq!(r.status, 403);
+    let r = send(h.addr, "POST", "/api/logout", &l.post(), "{}").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json(), json!({}));
+    // 不送 "cookies" (會清掉整個 localhost 的 cookie)
+    assert_eq!(r.header("clear-site-data"), Some("\"cache\", \"storage\""));
+    assert!(r.header("set-cookie").unwrap().contains("Max-Age=0"));
+    let r = send(h.addr, "GET", "/api/session", &l.get(), "").await;
+    assert_eq!(r.status, 401);
+}
+
+#[tokio::test]
+async fn login_failures_back_off() {
+    let h = start().await;
+    let wrong = json!({"user": USER, "password": "wrong password!"}).to_string();
+    for i in 1..=5 {
+        let r = send(h.addr, "POST", "/api/login", &write_headers(), &wrong).await;
+        assert_eq!(r.status, 401, "attempt {i}");
+    }
+    // 第 5 次失敗後等 2^0 = 1 秒：期間連正確的密碼也回 429
+    let right = json!({"user": USER, "password": PASSWORD}).to_string();
+    let r = send(h.addr, "POST", "/api/login", &write_headers(), &right).await;
+    assert_eq!(r.status, 429);
+    assert_eq!(r.header("retry-after"), Some("1"));
+    // 其他帳號不受影響
+    let other = json!({"user": "other", "password": "wrong password!"}).to_string();
+    assert_eq!(
+        send(h.addr, "POST", "/api/login", &write_headers(), &other)
+            .await
+            .status,
+        401
+    );
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let r = send(h.addr, "POST", "/api/login", &write_headers(), &right).await;
+    assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn writes_check_origin_csrf_and_content_type() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let body = r#"{"title":"修 bug","body":"第一行\n第二行"}"#;
+    let without = |name: &str| -> Vec<String> {
+        l.post()
+            .into_iter()
+            .filter(|x| !x.to_ascii_lowercase().starts_with(name))
+            .collect()
+    };
+    let replace = |name: &str, line: &str| -> Vec<String> {
+        let mut v = without(name);
+        v.push(line.to_string());
+        v
+    };
+    let cases: Vec<(Vec<String>, u16)> = vec![
+        (without("origin:"), 403),
+        (replace("origin:", "Origin: https://evil.example"), 403),
+        (replace("origin:", "Origin: http://localhost:1781"), 403),
+        (replace("origin:", "Origin: https://LOCALHOST:1781"), 403),
+        (replace("origin:", "Origin: null"), 403),
+        (without("x-uran-csrf:"), 403),
+        (replace("x-uran-csrf:", "X-Uran-CSRF: "), 403),
+        (
+            replace("x-uran-csrf:", &format!("X-Uran-CSRF: {}", "0".repeat(64))),
+            403,
+        ),
+        (
+            replace("x-uran-csrf:", &format!("X-Uran-CSRF: {}", l.csrf.to_uppercase())),
+            403,
+        ),
+        (
+            replace("x-uran-csrf:", &format!("X-Uran-CSRF: {} ", &l.csrf[..63])),
+            403,
+        ),
+        (
+            {
+                let mut v = l.post();
+                v.push(format!("X-Uran-CSRF: {}", l.csrf));
+                v
+            },
+            403,
+        ),
+        (replace("content-type:", "Content-Type: text/plain"), 415),
+        (
+            replace("content-type:", "Content-Type: application/x-www-form-urlencoded"),
+            415,
+        ),
+        (
+            replace("content-type:", "Content-Type: multipart/form-data; boundary=x"),
+            415,
+        ),
+        (without("content-type:"), 415),
+        // Content-Type 不做正規化：大小寫、多空白、charset 大寫、重複參數、尾分號都拒絕
+        (replace("content-type:", "Content-Type: Application/JSON"), 415),
+        (
+            replace("content-type:", "Content-Type: application/json;  charset=utf-8"),
+            415,
+        ),
+        (
+            replace("content-type:", "Content-Type: application/json;charset=utf-8"),
+            415,
+        ),
+        (
+            replace("content-type:", "Content-Type: application/json; charset=UTF-8"),
+            415,
+        ),
+        (
+            replace(
+                "content-type:",
+                "Content-Type: application/json; charset=utf-8; charset=utf-8",
+            ),
+            415,
+        ),
+        (replace("content-type:", "Content-Type: application/json;"), 415),
+        (
+            replace("content-type:", "Content-Type: application/json; charset=utf-8;"),
+            415,
+        ),
+        (
+            {
+                let mut v = l.post();
+                v.push("Content-Type: application/json".into());
+                v
+            },
+            415,
+        ),
+    ];
+    for (headers, status) in cases {
+        let r = send(h.addr, "POST", "/api/tasks", &headers, body).await;
+        assert_eq!(r.status, status, "{headers:?}");
+    }
+    assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+
+    let r = send(h.addr, "POST", "/api/tasks", &l.post(), body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"id": 8}));
+    let sent = h.core.last();
+    assert_eq!(sent["op"], "tasks.add");
+    assert_eq!(sent["actor"], USER);
+    assert_eq!(sent["args"], json!({"title": "修 bug", "body": "第一行\n第二行"}));
+}
+
+#[tokio::test]
+async fn json_is_strict() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    for (body, field) in [
+        // 結構不符：不指名欄位
+        (r#"{"title":"a","body":"","x":1}"#, None),
+        (r#"{"title":"a","title":"b","body":""}"#, None),
+        (r#"{"title":1,"body":""}"#, None),
+        (r#"{"title":"a","body":null}"#, None),
+        (r#"{"title":"a"}"#, None),
+        (r#"[{"title":"a","body":""}]"#, None),
+        (r#"["a",""]"#, None),
+        ("\u{feff}{\"title\":\"a\",\"body\":\"\"}", None),
+        (r#"{"title":"a","body":"","n":[[[[[[[[[1]]]]]]]]]}"#, None),
+        // 欄位的規則 (proto)：指名欄位
+        ("{\"title\":\"a\u{202e}b\",\"body\":\"\"}", Some("title")),
+        (r#"{"title":"","body":""}"#, Some("title")),
+        (r#"{"title":"a\nb","body":""}"#, Some("title")),
+        ("{\"title\":\"a\u{200b}\",\"body\":\"\"}", Some("title")),
+        ("{\"title\":\"e\u{301}\",\"body\":\"\"}", Some("title")),
+        (r#"{"title":"a","body":"x\r\ny"}"#, Some("body")),
+    ] {
+        let r = send(h.addr, "POST", "/api/tasks", &l.post(), body).await;
+        assert_eq!(r.status, 400, "{body}");
+        assert_eq!(r.json()["field"].as_str(), field, "{body}: {}", r.body);
+    }
+    // 網域：與 CLI 相同的規則；不替使用者修正
+    for (d, sub) in [
+        ("Example.com", false),
+        (" example.com", false),
+        (".example.com", false),
+        ("localhost", false),
+        ("host.docker.internal", false),
+        ("127.0.0.1", false),
+        ("com.tw", true),
+        ("nip.io", false),
+    ] {
+        let r = send(
+            h.addr,
+            "POST",
+            "/api/settings/network",
+            &l.post(),
+            &json!({"domain": d, "include_subdomains": sub}).to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{d}");
+        assert_eq!(r.json()["field"], "domain", "{d}");
+    }
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/network",
+        &l.post(),
+        r#"{"domain":"pypi.org","include_subdomains":"false"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/packages",
+        &l.post(),
+        r#"{"ecosystem":"maven","name":"x"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["field"], "ecosystem");
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &write_headers(),
+        r#"{"user":"Uran","password":"correct horse battery"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()["field"].as_str()), (400, Some("user")));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &write_headers(),
+        r#"{"user":"uran","password":"short"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()["field"].as_str()), (400, Some("password")));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/packages",
+        &l.post(),
+        r#"{"ecosystem":"npm","name":"Re act"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert_eq!(r.json()["field"], "name");
+    // 查詢字串
+    for p in [
+        "/api/tasks",
+        "/api/tasks?status=done",
+        "/api/tasks?status=open&status=all",
+        "/api/tasks?status=open&x=1",
+        "/api/agents?x=1",
+        "/api/audit?source=host&days=0&q=&page=1&size=50",
+        "/api/audit?source=host&days=1&q=&page=1001&size=50",
+        "/api/audit?source=egress&days=1&q=&page=1&size=50",
+        "/api/audit?source=host&days=1&q=%E2%80%AE&page=1&size=50",
+        "/api/audit?source=host&days=1&page=1&size=50",
+        // 每頁筆數：只接受 20、50、100；缺少、重複、編碼變形、型別混淆都拒絕
+        "/api/audit?source=host&days=1&q=&page=1",
+        "/api/audit?source=host&days=1&q=&page=1&size=0",
+        "/api/audit?source=host&days=1&q=&page=1&size=19",
+        "/api/audit?source=host&days=1&q=&page=1&size=21",
+        "/api/audit?source=host&days=1&q=&page=1&size=101",
+        "/api/audit?source=host&days=1&q=&page=1&size=1000",
+        "/api/audit?source=host&days=1&q=&page=1&size=050",
+        "/api/audit?source=host&days=1&q=&page=1&size=%2B50",
+        "/api/audit?source=host&days=1&q=&page=1&size=-50",
+        "/api/audit?source=host&days=1&q=&page=1&size=50.0",
+        "/api/audit?source=host&days=1&q=&page=1&size=%2250%22",
+        "/api/audit?source=host&days=1&q=&page=1&size=%35%31",
+        "/api/audit?source=host&days=1&q=&page=1&size=",
+        "/api/audit?source=host&days=1&q=&page=1&size",
+        "/api/audit?source=host&days=1&q=&page=1&size=50&size=50",
+        "/api/audit?source=host&days=1&q=&page=1&size=20&size=100",
+        "/api/audit?source=host&days=1&q=&page=1&Size=50",
+        "/api/audit?source=host&days=1&q=&page=1&size=50&siz%65=50",
+    ] {
+        let r = send(h.addr, "GET", p, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{p}");
+    }
+    assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+    // body 上限
+    let big = json!({"user": USER, "password": "x".repeat(5000)}).to_string();
+    let r = send(h.addr, "POST", "/api/login", &write_headers(), &big).await;
+    assert_eq!(r.status, 413);
+    let big = json!({"title": "a", "body": "a".repeat(200 * 1024)}).to_string();
+    let r = send(h.addr, "POST", "/api/tasks", &l.post(), &big).await;
+    assert_eq!(r.status, 413);
+}
+
+#[tokio::test]
+async fn api_results_have_a_fixed_structure() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()[0]["title"], "修 bug");
+    assert_eq!(h.core.last()["args"], json!({"all": false}));
+    let r = send(h.addr, "GET", "/api/approvals?status=all", &l.get(), "").await;
+    assert_eq!(r.json()[0]["id"], 4);
+    assert_eq!(h.core.last()["args"], json!({"all": true}));
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/audit?source=tasks&days=7&q=%E4%BF%AE+bug&page=2&size=100",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["total"], 15);
+    assert_eq!(r.json().as_object().unwrap().len(), 2, "entries and total only");
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"source": "tasks", "days": 7, "q": "修 bug", "page": 2, "size": 100})
+    );
+    let r = send(h.addr, "GET", "/api/settings/secrets", &l.get(), "").await;
+    assert_eq!(r.json(), json!([{"name": "github", "set": true, "updated": null}]));
+    let r = send(h.addr, "GET", "/api/settings/packages", &l.get(), "").await;
+    assert_eq!(r.json(), json!([{"ecosystem": "npm", "name": "react"}]));
+    // core 的 {"applied":bool} 不轉給前端
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/packages",
+        &l.post(),
+        r#"{"ecosystem":"npm","name":"@types/*"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()), (200, json!({})));
+    assert_eq!(h.core.last()["args"], json!({"ecosystem": "npm", "name": "@types/*"}));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/network/remove",
+        &l.post(),
+        r#"{"domain":".github.com"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()), (200, json!({})));
+    assert_eq!(h.core.last()["args"], json!({"domain": ".github.com"}));
+    // core 回了多餘的欄位：不轉送
+    let r = send(h.addr, "GET", "/api/settings/network", &l.get(), "").await;
+    assert_eq!(r.status, 502);
+    assert!(!r.body.contains("secret"));
+    // core 的錯誤：長度限制、控制字元換成 �
+    let r = send(h.addr, "POST", "/api/tasks/7/cancel", &l.post(), "").await;
+    assert_eq!(r.status, 409);
+    assert_eq!(r.json()["error"], "not queued\u{FFFD}[31m\u{FFFD}");
+    // 逾時
+    let r = send(h.addr, "POST", "/api/approvals/4/approve", &l.post(), "{}").await;
+    assert_eq!(r.status, 504);
+    assert_eq!(h.core.last()["args"], json!({"id": 4, "approve": true}));
+}
+
+#[tokio::test]
+async fn overview_is_aggregated_and_cached() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["status"]["tasks"]["queued"], 2);
+    assert_eq!(v["approvals"].as_array().unwrap().len(), 1);
+    assert_eq!(v["agents"][0]["name"], "main");
+    assert_eq!(v["events"].as_array().unwrap().len(), 10, "first 10 entries");
+    assert_eq!(v.as_object().unwrap().len(), 4);
+    let mut ops = h.core.ops();
+    ops.sort();
+    assert_eq!(ops, ["agents.list", "approvals.list", "audit.query", "status"]);
+    let audit = h
+        .core
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|v| v["op"] == "audit.query")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        audit["args"],
+        json!({"source": "host", "days": 1, "q": "", "page": 1, "size": 20})
+    );
+    let pending = h
+        .core
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|v| v["op"] == "approvals.list")
+        .cloned()
+        .unwrap();
+    assert_eq!(pending["args"], json!({"all": false}));
+    // 5 秒內：快取
+    let r = send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+    assert_eq!(r.json(), v);
+    assert_eq!(h.core.ops().len(), 4);
+}
+
+#[tokio::test]
+async fn core_disconnect_keeps_sessions_but_returns_503() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    h.core.task.abort();
+    // 控制連線斷掉 (FakeCore 的寫入端隨 task 結束)
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let r = send(h.addr, "GET", "/api/agents", &l.get(), "").await;
+    assert_eq!(r.status, 503);
+    let r = send(h.addr, "GET", "/api/session", &l.get(), "").await;
+    assert_eq!(r.status, 200, "session survives");
+    // 新的 init (同樣的帳密)：session 仍有效
+    let core = FakeCore::connect(&h.socket, init_line(PORT), default_answer()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let r = send(h.addr, "GET", "/api/agents", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(core.ops(), ["agents.list"]);
+}
+
+#[tokio::test]
+async fn second_control_connection_is_closed() {
+    let h = start().await;
+    let mut s = UnixStream::connect(&h.socket).await.unwrap();
+    let mut buf = [0u8; 1];
+    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, 0, "closed immediately");
+    // 原本的通道不受影響
+    let l = login(h.addr).await;
+    assert_eq!(send(h.addr, "GET", "/api/agents", &l.get(), "").await.status, 200);
+}
+
+#[tokio::test]
+async fn new_init_with_other_port_and_password_takes_effect() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    h.core.task.abort();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // 換 port 與密碼雜湊 (不同的 salt)
+    let mut init: Value = serde_json::from_str(&init_line(1800)).unwrap();
+    let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(8, 1, 1, None).unwrap());
+    init["init"]["password_hash"] = json!(
+        a.hash_password_with_salt(PASSWORD.as_bytes(), b"another-salt")
+            .unwrap()
+            .to_string()
+    );
+    let _core = FakeCore::connect(&h.socket, init.to_string(), default_answer()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut hdr = l.get();
+    let r = send(h.addr, "GET", "/api/session", &hdr, "").await;
+    assert_eq!(r.status, 421, "old port");
+    hdr[0] = "Host: localhost:1800".into();
+    let r = send(h.addr, "GET", "/api/session", &hdr, "").await;
+    assert_eq!(r.status, 401, "credentials changed: old sessions end");
+}
+
+#[tokio::test]
+async fn csp_reports_are_forwarded_and_rate_limited() {
+    let h = start().await;
+    let mut hdr = base();
+    hdr.push(format!("Origin: https://localhost:{PORT}"));
+    hdr.push("Content-Type: application/reports+json".into());
+    let report = json!([{"type": "csp-violation", "age": 0, "url": "https://localhost:1781/", "user_agent": "x",
+        "body": {"effectiveDirective": "script-src-elem", "blockedURL": "inline", "disposition": "enforce"}}])
+    .to_string();
+    let r = send(h.addr, "POST", "/api/csp-report", &hdr, &report).await;
+    assert_eq!((r.status, r.json()), (200, json!({})));
+    assert_eq!(h.core.last()["op"], "csp.report");
+    assert_eq!(h.core.last()["actor"], USER);
+    assert_eq!(h.core.last()["args"], json!({"directive": "script-src-elem"}));
+    for _ in 0..9 {
+        assert_eq!(send(h.addr, "POST", "/api/csp-report", &hdr, &report).await.status, 200);
+    }
+    assert_eq!(send(h.addr, "POST", "/api/csp-report", &hdr, &report).await.status, 429);
+    assert_eq!(h.core.ops().len(), 10);
+    // 上限 8 KB、Content-Type、Origin
+    let big = format!("[{}]", vec![r#"{"type":"x"}"#; 1000].join(","));
+    assert_eq!(send(h.addr, "POST", "/api/csp-report", &hdr, &big).await.status, 413);
+    let mut json_ct = hdr.clone();
+    json_ct[3] = "Content-Type: application/json".into();
+    assert_eq!(
+        send(h.addr, "POST", "/api/csp-report", &json_ct, &report).await.status,
+        415
+    );
+    for ct in [
+        "Application/Reports+JSON",
+        "application/reports+json; charset=utf-8",
+        "application/reports+json;",
+        "application/csp-report",
+    ] {
+        let mut v = hdr.clone();
+        v[3] = format!("Content-Type: {ct}");
+        assert_eq!(
+            send(h.addr, "POST", "/api/csp-report", &v, &report).await.status,
+            415,
+            "{ct}"
+        );
+    }
+    let mut evil = hdr.clone();
+    evil[2] = "Origin: https://evil.example".into();
+    assert_eq!(
+        send(h.addr, "POST", "/api/csp-report", &evil, &report).await.status,
+        403
+    );
+}
+
+#[tokio::test]
+async fn no_http2_and_no_upgrades() {
+    let h = start().await;
+    // ALPN 只有 h2 的 client：握手失敗
+    let tcp = TcpStream::connect(h.addr).await.unwrap();
+    let res = tls(&[b"h2"])
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await;
+    assert!(res.is_err(), "h2-only ALPN must fail");
+    // h2 與 http/1.1 都提供時協商成 http/1.1
+    let tcp = TcpStream::connect(h.addr).await.unwrap();
+    let s = tls(&[b"h2", b"http/1.1"])
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(s.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
+    // HTTP/2 prior knowledge 的連線開頭：沒有 HTTP/2 回應
+    let tcp = TcpStream::connect(h.addr).await.unwrap();
+    let mut s = tls(&[])
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    s.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await.unwrap();
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut buf)).await;
+    assert!(!buf.starts_with(b"\x00"), "no HTTP/2 frames");
+    assert!(
+        buf.is_empty() || buf.starts_with(b"HTTP/1.1 4"),
+        "{:?}",
+        String::from_utf8_lossy(&buf)
+    );
+    // h2c upgrade
+    let mut hdr = vec![format!("Host: localhost:{PORT}"), "Sec-Fetch-Site: none".into()];
+    hdr.push("Upgrade: h2c".into());
+    hdr.push("HTTP2-Settings: AAMAAABkAAQAAP__".into());
+    let r = send(h.addr, "GET", "/", &hdr, "").await;
+    assert_eq!(r.status, 400);
+    // 平文 HTTP：TLS 交握失敗，不回 HTTP
+    let mut tcp = TcpStream::connect(h.addr).await.unwrap();
+    tcp.write_all(b"GET / HTTP/1.1\r\nHost: localhost:1781\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut buf)).await;
+    assert!(!String::from_utf8_lossy(&buf).contains("HTTP/1.1"));
+}
+
+/// 只帶 cookie 的請求：route 表列出的每一個需要 session 的 API (GET 與 POST)，
+/// 即使偽造 `Sec-Fetch-Site`、`Origin` (非瀏覽器的攻擊者可以任意送) 也一律 403，且回應不含 token
+#[tokio::test]
+async fn cookie_alone_is_useless_on_every_api() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let mut paths: Vec<String> = FIXED.iter().map(|(p, _)| p.to_string()).collect();
+    paths.extend(WITH_ID.iter().map(|t| t.replace("{id}", "4")));
+    let mut tested = Vec::new();
+    for path in &paths {
+        for m in [Method::GET, Method::POST] {
+            let r = routes::for_method(routes::route(path).unwrap(), &m);
+            if r.method() != m || !r.needs_session() {
+                continue;
+            }
+            // 合法的查詢字串 (確認被擋的是 token，不是查詢字串)
+            let target = match path.as_str() {
+                "/api/tasks" if m == Method::GET => "/api/tasks?status=open".to_string(),
+                "/api/approvals" => "/api/approvals?status=all".to_string(),
+                "/api/audit" => "/api/audit?source=host&days=1&q=&page=1&size=50".to_string(),
+                p => p.to_string(),
+            };
+            let forged = |site: &str| {
+                let mut v = l.cookie_only();
+                v[1] = format!("Sec-Fetch-Site: {site}");
+                v.push(format!("Origin: https://localhost:{PORT}"));
+                v.push("Content-Type: application/json".into());
+                v
+            };
+            let body = if m == Method::POST { "{}" } else { "" };
+            let r = send(h.addr, m.as_str(), &target, &forged("same-origin"), body).await;
+            assert_eq!(r.status, 403, "{m} {target}: {}", r.body);
+            assert!(!has_hex64(&r.body) && !r.body.contains(&l.csrf), "{m} {target}");
+            assert!(!r.headers.iter().any(|(_, v)| has_hex64(v)), "{m} {target}");
+            // 偽造 Sec-Fetch-Site: none (導覽) 也不行
+            let r = send(h.addr, m.as_str(), &target, &forged("none"), body).await;
+            assert_eq!(r.status, 403, "{m} {target}");
+            tested.push(format!("{m} {path}"));
+        }
+    }
+    // 例外只有 login 與 csp-report：其他 23 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 23, "{tested:?}");
+    for t in [
+        "GET /api/settings/config",
+        "POST /api/settings/config",
+        "POST /api/settings/config/cancel",
+        "POST /api/settings/secrets",
+        "GET /api/settings/version",
+    ] {
+        assert!(tested.contains(&t.to_string()), "{t}");
+    }
+    assert!(tested.contains(&"GET /api/session".to_string()));
+    assert!(tested.contains(&"POST /api/logout".to_string()));
+    assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+    // 拒絕之後 session 仍然有效 (只是 cookie 不夠)
+    assert_eq!(send(h.addr, "GET", "/api/session", &l.get(), "").await.status, 200);
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
+/// `X-Uran-CSRF` 的變形：值、header 名稱、帶的位置
+#[tokio::test]
+async fn csrf_token_variants_are_rejected() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let other = login(h.addr).await;
+    let id = l.cookie.split_once('=').unwrap().1.to_string();
+    let t = &l.csrf;
+    let with = |extra: &[String]| {
+        let mut v = l.cookie_only();
+        v.extend(extra.iter().cloned());
+        v
+    };
+    let hdr = |v: &str| vec![format!("X-Uran-CSRF: {v}")];
+    let mut cases: Vec<(&str, Vec<String>)> = vec![
+        ("uppercase", hdr(&t.to_uppercase())),
+        ("url-encoded", hdr(&percent_encode(t))),
+        (
+            "partly url-encoded",
+            hdr(&format!("%{:02x}{}", t.as_bytes()[0], &t[1..])),
+        ),
+        ("empty", hdr("")),
+        ("truncated", hdr(&t[..63])),
+        ("one more char", hdr(&format!("{t}0"))),
+        ("other session's token", hdr(&other.csrf)),
+        ("session id as token", hdr(&id)),
+        ("quoted", hdr(&format!("\"{t}\""))),
+        ("comma-joined", hdr(&format!("{t}, {t}"))),
+        ("inner space", hdr(&format!("{} {}", &t[..32], &t[32..]))),
+        ("vertical tab", hdr(&format!("\u{b}{t}"))),
+        ("form feed", hdr(&format!("{t}\u{c}"))),
+        ("NBSP", hdr(&format!("\u{a0}{t}"))),
+        ("zero width", hdr(&format!("{t}\u{200b}"))),
+        (
+            "duplicate",
+            vec![format!("X-Uran-CSRF: {t}"), format!("X-Uran-CSRF: {t}")],
+        ),
+        (
+            "duplicate + wrong",
+            vec![format!("X-Uran-CSRF: {t}"), "X-Uran-CSRF: x".into()],
+        ),
+        ("underscore name", vec![format!("x_uran_csrf: {t}")]),
+        ("other name", vec![format!("X-Uran-CSRF-Token: {t}")]),
+        ("csrf name", vec![format!("X-CSRF-Token: {t}")]),
+        ("as cookie", vec![format!("Cookie: X-Uran-CSRF={t}")]),
+        ("in authorization", vec![format!("Authorization: Bearer {t}")]),
+        ("none", vec![]),
+    ];
+    // obs-fold (換行續行)：hyper 回 400
+    cases.push(("obs-fold", vec![format!("X-Uran-CSRF:\r\n {t}")]));
+    for (name, extra) in &cases {
+        for (m, p, body) in [("GET", "/api/session", ""), ("POST", "/api/logout", "{}")] {
+            let mut v = with(extra);
+            if m == "POST" {
+                v.push(format!("Origin: https://localhost:{PORT}"));
+                v.push("Content-Type: application/json".into());
+            }
+            let r = send(h.addr, m, p, &v, body).await;
+            // 控制字元與 obs-fold 在 HTTP 解析時就被拒絕 (400)
+            let want: &[u16] = if ["obs-fold", "vertical tab", "form feed"].contains(name) {
+                &[400, 403]
+            } else {
+                &[403]
+            };
+            assert!(want.contains(&r.status), "{name} {m} {p}: {}", r.status);
+            assert!(!has_hex64(&r.body), "{name}");
+        }
+    }
+    // 以查詢字串帶 token：查詢字串在 CSRF 之後檢查，所以是 403 (不是 400)
+    for p in [
+        format!("/api/session?x-uran-csrf={t}"),
+        format!("/api/session?csrf={t}"),
+        format!("/api/overview?X-Uran-CSRF={t}"),
+    ] {
+        let r = send(h.addr, "GET", &p, &l.cookie_only(), "").await;
+        assert_eq!(r.status, 403, "{p}");
+    }
+    let mut v = l.post();
+    v.retain(|x| !x.starts_with("X-Uran-CSRF"));
+    let r = send(h.addr, "POST", &format!("/api/logout?csrf={t}"), &v, "{}").await;
+    assert_eq!(r.status, 403);
+    // 放在 body 也無效
+    let r = send(h.addr, "POST", "/api/logout", &v, &json!({"csrf": t}).to_string()).await;
+    assert_eq!(r.status, 403);
+    // header 名稱的大小寫不分 (HTTP 規範)；值與 SP/HTAB 以外完全相等時才通過
+    let ok = |name: &str| with(&[format!("{name}: {t}")]);
+    assert_eq!(
+        send(h.addr, "GET", "/api/session", &ok("x-uran-csrf"), "").await.status,
+        200
+    );
+    assert_eq!(
+        send(h.addr, "GET", "/api/session", &ok("X-URAN-CSRF"), "").await.status,
+        200
+    );
+    // 前後的 SP/HTAB 是 HTTP 的 OWS，parser 去掉後值就是 token 本身 (RFC 9110 5.5)；必須已知 token，不是繞過
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/session",
+        &with(&[format!("X-Uran-CSRF: \t{t} \t")]),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(h.core.ops().is_empty(), "{:?}", h.core.ops());
+}
+
+/// `X-Uran-Poll` (背景輪詢，不延長閒置時間)：只接受正好一個 `1`；其他變形 400，不當成一般請求延長 session，
+/// 也不能用來略過 cookie 與 CSRF。閒置時間的計算見 `session.rs` 的單元測試。
+#[tokio::test]
+async fn poll_header_variants() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let with = |extra: &[&str]| {
+        let mut v = l.get();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    for p in ["/api/session", "/api/overview"] {
+        for ok in [
+            &["X-Uran-Poll: 1"][..],
+            &["x-uran-poll: 1"],
+            &["X-URAN-POLL: 1"],
+            // 前後的 SP/HTAB 是 HTTP 的 OWS (RFC 9110 5.5)，parser 去掉後就是 `1`
+            &["X-Uran-Poll: \t1 "],
+        ] {
+            let r = send(h.addr, "GET", p, &with(ok), "").await;
+            assert_eq!(r.status, 200, "{ok:?} {p}: {}", r.body);
+        }
+    }
+    let bad: &[(&str, &[&str])] = &[
+        ("empty", &["X-Uran-Poll:"]),
+        ("zero", &["X-Uran-Poll: 0"]),
+        ("leading zero", &["X-Uran-Poll: 01"]),
+        ("true", &["X-Uran-Poll: true"]),
+        ("upper", &["X-Uran-Poll: TRUE"]),
+        ("url-encoded", &["X-Uran-Poll: %31"]),
+        ("fullwidth", &["X-Uran-Poll: \u{ff11}"]),
+        ("NBSP", &["X-Uran-Poll: \u{a0}1"]),
+        ("zero width", &["X-Uran-Poll: 1\u{200b}"]),
+        ("comma-joined", &["X-Uran-Poll: 1, 1"]),
+        ("inner space", &["X-Uran-Poll: 1 1"]),
+        ("duplicate", &["X-Uran-Poll: 1", "X-Uran-Poll: 1"]),
+        ("duplicate + other", &["X-Uran-Poll: 1", "X-Uran-Poll: 0"]),
+        ("other + duplicate", &["X-Uran-Poll: 0", "X-Uran-Poll: 1"]),
+    ];
+    for (name, extra) in bad {
+        // 已登入、token 正確也一樣 400
+        let r = send(h.addr, "GET", "/api/session", &with(extra), "").await;
+        assert_eq!(r.status, 400, "{name}: {}", r.body);
+        let mut v = l.post();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        let r = send(h.addr, "POST", "/api/tasks/1/cancel", &v, "{}").await;
+        assert_eq!(r.status, 400, "{name} POST: {}", r.body);
+    }
+    // 其他名稱不是輪詢 header：當成一般請求
+    for name in ["X-Uran-Polling: 0", "X-Poll: x", "x_uran_poll: 0"] {
+        let r = send(h.addr, "GET", "/api/session", &with(&[name]), "").await;
+        assert_eq!(r.status, 200, "{name}");
+    }
+    // 輪詢也要 cookie 與 token 兩者
+    let mut v = l.cookie_only();
+    v.push("X-Uran-Poll: 1".into());
+    assert_eq!(send(h.addr, "GET", "/api/session", &v, "").await.status, 403);
+    let mut v = base();
+    v.push(format!("X-Uran-CSRF: {}", l.csrf));
+    v.push("X-Uran-Poll: 1".into());
+    assert_eq!(send(h.addr, "GET", "/api/session", &v, "").await.status, 401);
+    // 變形的 POST 沒有送到 core
+    assert!(
+        !h.core.ops().iter().any(|o| o.contains("tasks.cancel")),
+        "{:?}",
+        h.core.ops()
+    );
+}
+
+/// 登出、session 被淘汰 (過期)、帳密改變、重新登入之後，舊的 token 一律無效
+#[tokio::test]
+async fn old_tokens_are_rejected() {
+    let h = start().await;
+    // 登出後：舊 cookie + 舊 token → 401
+    let a = login(h.addr).await;
+    assert_eq!(send(h.addr, "POST", "/api/logout", &a.post(), "{}").await.status, 200);
+    assert_eq!(send(h.addr, "POST", "/api/logout", &a.post(), "{}").await.status, 401);
+    assert_eq!(send(h.addr, "GET", "/api/session", &a.get(), "").await.status, 401);
+
+    // 重新登入 (帶著舊 cookie)：舊 session 刪除；新 cookie + 舊 token → 403、舊 cookie + 舊 token → 401
+    let b = login(h.addr).await;
+    let mut w = write_headers();
+    w.push(format!("Cookie: {}", b.cookie));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &w,
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let c = Login {
+        cookie: r.header("set-cookie").unwrap().split(';').next().unwrap().to_string(),
+        csrf: r.json()["csrf"].as_str().unwrap().to_string(),
+    };
+    assert_ne!(c.csrf, b.csrf);
+    let stale = Login {
+        cookie: c.cookie.clone(),
+        csrf: b.csrf.clone(),
+    };
+    assert_eq!(send(h.addr, "GET", "/api/session", &stale.get(), "").await.status, 403);
+    assert_eq!(send(h.addr, "GET", "/api/session", &b.get(), "").await.status, 401);
+    assert_eq!(send(h.addr, "GET", "/api/session", &c.get(), "").await.status, 200);
+
+    // 過期 (超過 32 個 session 時最舊的失效；時間過期見 session.rs 的單元測試)
+    for _ in 0..titania::session::MAX_SESSIONS {
+        login(h.addr).await;
+    }
+    assert_eq!(send(h.addr, "GET", "/api/session", &c.get(), "").await.status, 401);
+}
+
+/// 任何回應 (頁面、靜態檔、錯誤、登出) 都不含 token；只有登入的回應有
+#[tokio::test]
+async fn token_appears_only_in_the_login_response() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let mut nav = l.cookie_only();
+    nav[1] = "Sec-Fetch-Site: none".into();
+    let reqs: Vec<(&str, &str, Vec<String>, &str)> = vec![
+        ("GET", "/", nav.clone(), ""),
+        ("GET", "/tasks", l.cookie_only(), ""),
+        ("GET", "/assets/index-test.js", l.get(), ""),
+        ("GET", "/uran-logo.svg", l.get(), ""),
+        ("GET", "/assets/missing.js", l.get(), ""),
+        ("GET", "/api/session", l.get(), ""),
+        ("GET", "/api/session", l.cookie_only(), ""),
+        ("GET", "/api/overview", l.get(), ""),
+        ("GET", "/api/nope", l.get(), ""),
+        ("GET", "/api/tasks?status=x", l.get(), ""),
+        ("PUT", "/api/tasks", l.get(), ""),
+        ("GET", "/api/login", l.get(), ""),
+        ("POST", "/api/tasks", l.post(), "{"),
+        ("POST", "/api/logout", l.post(), "{}"),
+        ("GET", "/api/session", l.get(), ""),
+    ];
+    for (m, p, v, body) in reqs {
+        let r = send(h.addr, m, p, &v, body).await;
+        assert!(!r.body.contains(&l.csrf) && !has_hex64(&r.body), "{m} {p}: {}", r.body);
+        assert!(!r.headers.iter().any(|(_, x)| x.contains(&l.csrf)), "{m} {p}");
+    }
+}
+
+/// 網路白名單的移除：清單上的原樣 (含現在已被禁止的網域) 交給 core 確認；只擋長度與字元集
+#[tokio::test]
+async fn network_remove_accepts_entries_as_listed() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    for d in [
+        "host.docker.internal",
+        "localhost",
+        "127.0.0.1",
+        ".com.tw",
+        "Example.com",
+        ".github.com",
+    ] {
+        let r = send(
+            h.addr,
+            "POST",
+            "/api/settings/network/remove",
+            &l.post(),
+            &json!({ "domain": d }).to_string(),
+        )
+        .await;
+        assert_eq!((r.status, r.json()), (200, json!({})), "{d}");
+        let last = h.core.last();
+        assert_eq!(
+            (last["op"].as_str(), &last["args"]),
+            (Some("network.remove"), &json!({ "domain": d }))
+        );
+    }
+    let n = h.core.ops().len();
+    // 字元集 (ASCII graphic)、長度、型別、未知欄位、重複的 key
+    let long = "a".repeat(255); // 上限 254 (`.` 加上最長 253 的網域)
+    for body in [
+        json!({"domain": ""}).to_string(),
+        json!({"domain": " example.com"}).to_string(),
+        json!({"domain": "example.com\n"}).to_string(),
+        json!({"domain": "exa\u{0}mple.com"}).to_string(),
+        json!({"domain": "ëxample.com"}).to_string(),
+        json!({"domain": "example\u{202e}.com"}).to_string(),
+        json!({ "domain": long }).to_string(),
+        json!({"domain": 1}).to_string(),
+        json!({"domain": ["a.com"]}).to_string(),
+        json!({"domain": "a.com", "include_subdomains": true}).to_string(),
+        r#"{"domain":"a.com","domain":"b.com"}"#.to_string(),
+    ] {
+        let r = send(h.addr, "POST", "/api/settings/network/remove", &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+}
+
+/// 設定：讀取以固定結構回傳、寫入原樣交給 core、結果重新序列化
+#[tokio::test]
+async fn settings_config_round_trip() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/settings/config", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "config.get");
+    assert_eq!(r.json()["entries"][1]["pending"], true);
+    assert_eq!(r.json()["entries"][2]["writable"], false);
+    assert_eq!(r.json()["entries"][4]["value"], Value::Null);
+    let changes = json!({"changes": [
+        {"key": "engine", "value": "docker"},
+        {"key": "agent.telemetry", "value": false},
+        {"key": "auto.max_agents", "value": 3},
+        {"key": "gitlab.trusted_users", "value": ["alice", "bob"]},
+        {"key": "agent.memory", "value": null},
+        {"key": "workspace", "value": "/Volumes/Work"}
+    ]});
+    let r = send(h.addr, "POST", "/api/settings/config", &l.post(), &changes.to_string()).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({"saved": 1, "proposed": 1})),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["op"], "config.set");
+    assert_eq!(h.core.last()["args"], changes);
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/config/cancel",
+        &l.post(),
+        r#"{"key":"workspace"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()), (200, json!({})));
+    assert_eq!(
+        (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+        (Some("config.cancel"), &json!({"key": "workspace"}))
+    );
+    // 允許的 method
+    let r = send(h.addr, "PUT", "/api/settings/config", &l.post(), "{}").await;
+    assert_eq!(r.status, 405);
+    assert_eq!(r.header("allow"), Some("GET, POST"));
+    let r = send(h.addr, "GET", "/api/settings/config/cancel", &l.get(), "").await;
+    assert_eq!(r.status, 405);
+}
+
+/// core 回了多餘或型別不對的欄位：不轉送
+#[tokio::test]
+async fn settings_config_results_have_a_fixed_structure() {
+    let h = start_with(Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "config.get" => json!({"entries": [
+                {"key": "engine", "value": "auto", "writable": true, "pending": false, "secret": "s3cr3t"}
+            ]}),
+            "config.set" => json!({"saved": 1, "proposed": 0, "token": "s3cr3t"}),
+            _ => json!({}),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/settings/config", &l.get(), "").await;
+    assert_eq!(r.status, 502);
+    assert!(!r.body.contains("s3cr3t"));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/config",
+        &l.post(),
+        r#"{"changes":[{"key":"engine","value":"docker"}]}"#,
+    )
+    .await;
+    assert_eq!(r.status, 502);
+    assert!(!r.body.contains("s3cr3t"));
+}
+
+/// 鍵 (大小寫、空白、全形、零寬)、型別混淆、結構 (陣列、重複與未知欄位)、數量：一律 400，不到 core
+#[tokio::test]
+async fn settings_config_rejects_bypass_attempts() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let n = h.core.ops().len();
+    let one = |k: &str, v: Value| json!({"changes": [{"key": k, "value": v}]}).to_string();
+    let too_many: Vec<Value> = (0..65).map(|_| json!({"key": "engine", "value": "auto"})).collect();
+    let cases: Vec<(String, Option<&str>)> = vec![
+        // 鍵
+        (one("Engine", json!("auto")), Some("key")),
+        (one("engine ", json!("auto")), Some("key")),
+        (one("gitlab.URL", json!("https://g")), Some("key")),
+        (one("gitlab.ｕrl", json!("https://g")), Some("key")),
+        (one("gitlab.url\u{200b}", json!("https://g")), Some("key")),
+        (one("../settings", json!("x")), Some("key")),
+        (one("gitlab.token", json!("x")), Some("key")),
+        (one("secret.github", json!("x")), Some("key")),
+        // 型別混淆與選項
+        (one("agent.telemetry", json!("true")), Some("value")),
+        (one("agent.telemetry", json!(1)), Some("value")),
+        (one("auto.max_agents", json!("3")), Some("value")),
+        (one("auto.max_agents", json!(3.0)), Some("value")),
+        (one("auto.max_agents", json!(-1)), Some("value")),
+        (one("agent.memory", json!(["16g"])), Some("value")),
+        (one("agent.memory", json!({"a": 1})), Some("value")),
+        (one("engine", json!("Docker")), Some("value")),
+        (one("agent.git_user_name", json!("a\u{202e}b")), Some("value")),
+        (one("gitlab.trusted_users", json!("alice,bob")), Some("value")),
+        // 結構
+        (r#"{"changes":[["engine","auto"]]}"#.into(), None),
+        (r#"{"changes":["engine"]}"#.into(), None),
+        (r#"{"changes":{"key":"engine","value":"auto"}}"#.into(), None),
+        (r#"{"changes":[{"key":"engine"}]}"#.into(), None),
+        (r#"{"changes":[{"value":"auto"}]}"#.into(), None),
+        (
+            r#"{"changes":[{"key":"engine","value":"auto","level":"direct"}]}"#.into(),
+            None,
+        ),
+        (
+            r#"{"changes":[{"key":"engine","value":"auto"}],"confirm":true}"#.into(),
+            None,
+        ),
+        // 重複的 key：欄位歸屬不一定，但一律拒絕
+        (
+            r#"{"changes":[{"key":"engine","key":"web.port","value":"auto"}]}"#.into(),
+            Some("*"),
+        ),
+        (
+            r#"{"changes":[{"key":"agent.memory","value":"8g","value":"16g"}]}"#.into(),
+            None,
+        ),
+        (
+            r#"{"changes":[{"key":"engine","value":"auto"}],"changes":[]}"#.into(),
+            None,
+        ),
+        (r#"[{"key":"engine","value":"auto"}]"#.into(), None),
+        // 數量與重複的鍵
+        (r#"{"changes":[]}"#.into(), Some("changes")),
+        (json!({ "changes": too_many }).to_string(), Some("changes")),
+        (
+            r#"{"changes":[{"key":"engine","value":"auto"},{"key":"engine","value":"docker"}]}"#.into(),
+            Some("key"),
+        ),
+    ];
+    for (body, field) in &cases {
+        let r = send(h.addr, "POST", "/api/settings/config", &l.post(), body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+        if *field != Some("*") {
+            assert_eq!(r.json()["field"].as_str(), *field, "{body}");
+        }
+    }
+    for body in [
+        r#"{"key":"Workspace"}"#,
+        r#"{"key":"workspace","value":"/x"}"#,
+        r#"{"key":["workspace"]}"#,
+        r#"{"key":"workspace","key":"gitlab.url"}"#,
+        r#"["workspace"]"#,
+    ] {
+        let r = send(h.addr, "POST", "/api/settings/config/cancel", &l.post(), body).await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    // 套用提案沒有 API
+    for path in [
+        "/api/settings/config/apply",
+        "/api/settings/config/confirm",
+        "/api/settings/config/",
+        "/api/settings/CONFIG",
+        "/api/settings/config%2Fcancel",
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), r#"{"key":"workspace"}"#).await;
+        assert_eq!(r.status, 404, "{path}");
+    }
+    // body 上限 64 KiB
+    let big = one("agent.git_user_name", json!("a".repeat(70 * 1024)));
+    let r = send(h.addr, "POST", "/api/settings/config", &l.post(), &big).await;
+    assert_eq!(r.status, 413);
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
+}
+
+/// Secret：只寫、值不回傳也不出現在錯誤；名稱完全相等；不能寫 web-password 與 db-*
+#[tokio::test]
+async fn secrets_are_write_only_and_strict() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let value = "glpat-SECRETVALUE-1234567890";
+    for name in ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"] {
+        let body = json!({"name": name, "value": value}).to_string();
+        let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
+        assert_eq!((r.status, r.json()), (200, json!({})), "{name}");
+        assert!(!r.body.contains(value) && !r.headers.iter().any(|(_, v)| v.contains(value)));
+        assert_eq!(
+            (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+            (Some("secrets.set"), &json!({"name": name, "value": value}))
+        );
+    }
+    let n = h.core.ops().len();
+    let long = "a".repeat(4096);
+    let cases = [
+        // 名稱
+        (json!({"name": "web-password", "value": value}), Some("name")),
+        (json!({"name": "db-password", "value": value}), Some("name")),
+        (json!({"name": "db-admin-password", "value": value}), Some("name")),
+        (json!({"name": "GitHub", "value": value}), Some("name")),
+        (json!({"name": "github ", "value": value}), Some("name")),
+        (json!({"name": "github\u{200b}", "value": value}), Some("name")),
+        (json!({"name": "gitlab_bot_token", "value": value}), Some("name")),
+        (json!({"name": "../github", "value": value}), Some("name")),
+        (json!({"name": ["github"], "value": value}), None),
+        // 值
+        (json!({"name": "github", "value": ""}), Some("value")),
+        (json!({"name": "github", "value": format!("{value} ")}), Some("value")),
+        (json!({"name": "github", "value": format!("{value}\n")}), Some("value")),
+        (
+            json!({"name": "github", "value": format!("{value}\u{202e}")}),
+            Some("value"),
+        ),
+        (json!({"name": "github", "value": format!("{value}é")}), Some("value")),
+        (json!({ "name": "github", "value": long }), Some("value")),
+        (json!({"name": "github", "value": 1}), None),
+        (json!({"name": "github", "value": null}), None),
+        // 結構
+        (json!({"name": "github"}), None),
+        (json!({"name": "github", "value": value, "replace": true}), None),
+    ];
+    for (body, field) in &cases {
+        let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body.to_string()).await;
+        assert_eq!(r.status, 400, "{body}");
+        assert_eq!(r.json()["field"].as_str(), *field, "{body}");
+        assert!(!r.body.contains(value), "the value never comes back: {}", r.body);
+    }
+    for body in [
+        format!(r#"{{"name":"github","name":"web-password","value":"{value}"}}"#),
+        format!(r#"{{"name":"github","value":"{value}","value":"x"}}"#),
+        format!(r#"["github","{value}"]"#),
+    ] {
+        let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}");
+        assert!(!r.body.contains(value));
+    }
+    // 上限 8 KiB；刪除、讀值沒有 API
+    let big = json!({"name": "github", "value": "a".repeat(9 * 1024)}).to_string();
+    assert_eq!(
+        send(h.addr, "POST", "/api/settings/secrets", &l.post(), &big)
+            .await
+            .status,
+        413
+    );
+    for (m, path) in [
+        ("POST", "/api/settings/secrets/github"),
+        ("GET", "/api/settings/secrets/github"),
+        ("DELETE", "/api/settings/secrets"),
+        ("POST", "/api/settings/secrets/remove"),
+    ] {
+        let hd = if m == "GET" { l.get() } else { l.post() };
+        let r = send(h.addr, m, path, &hd, "{}").await;
+        assert!(r.status == 404 || r.status == 405, "{m} {path}: {}", r.status);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
+    // GET 仍只回狀態
+    let r = send(h.addr, "GET", "/api/settings/secrets", &l.get(), "").await;
+    assert_eq!(r.json(), json!([{"name": "github", "set": true, "updated": null}]));
+}
+
+/// 版本：唯讀；需要 session 與 CSRF；以固定結構回傳
+#[tokio::test]
+async fn version_is_read_only() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/settings/version", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "version");
+    assert_eq!(r.json()["claude_code"], "2.1.335");
+    assert_eq!(r.json()["playwright"], Value::Null);
+    assert_eq!(r.json()["agent_image_stale_days"], 9);
+    let n = h.core.ops().len();
+    let r = send(h.addr, "POST", "/api/settings/version", &l.post(), "{}").await;
+    assert_eq!(r.status, 405);
+    let r = send(h.addr, "GET", "/api/settings/version?x=1", &l.get(), "").await;
+    assert_eq!(r.status, 400);
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+}

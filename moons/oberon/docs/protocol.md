@@ -1,6 +1,13 @@
 # 控制通道 (oberon ↔ core)
 
-core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket (`/tmp/oberon/control.sock`，0600)。一次只有一條連線；已有連線時，新的連線直接關閉。一行一個 JSON，每行上限 1 MiB；超過、非 UTF-8 或格式錯誤即中斷連線。
+core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket (`/tmp/oberon/control.sock`，0600)。
+
+| 規則 | 內容 |
+|---|---|
+| 連線 | 一次只有一條；已有連線時新的連線直接關閉 |
+| 格式 | 一行一個 JSON，每行上限 1 MiB；超過、非 UTF-8 或格式錯誤即中斷連線 |
+| 開始 | core 先送 `init`；連線中斷時 oberon 丟棄設定與 token，等下一次 `init` |
+| 每個 op | 以 GitLab API 重新確認專案在範圍內 (id、路徑或群組)、repo 網址在設定的 GitLab 之下，並再檢查一次對應的 `allow` 開關 |
 
 | 方向 | 格式 |
 |---|---|
@@ -13,23 +20,34 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket (`
 
 | op | args | result |
 |---|---|---|
-| `init` | (先以 `GET /user` 確認 token 的擁有者等於 `bot_username`，大小寫不分；不同或讀不到時拒絕) `url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`scope` (`project_ids`、`project_paths`、`groups`，不可全空)、`allow` (`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一即拒絕；`create_mr` 需要 `push`)、`mr`、`issue` (`label`、`allow_untrusted_creators`)、`keep_repo_claude` (`claude_md`、`claude_dir`、`mcp`)、`poll_secs` (60..3600)、`since`、`internal_notes`、`state_labels` | `{}`；驗證失敗時 core 中斷連線並重試 |
+| `init` | `url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`scope` (`project_ids`、`project_paths`、`groups`，不可全空)、`allow` (`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一即拒絕；`mr_update` 選用，預設 `false`；`create_mr` 需要 `push`)、`mr`、`issue` (`label`、`allow_untrusted_creators`)、`keep_repo_claude` (`claude_md`、`claude_dir`、`mcp`)、`poll_secs` (60..3600)、`since`、`internal_notes`、`state_labels` | `{}`。先以 `GET /user` 確認 token 的擁有者等於 `bot_username` (大小寫不分)，不同或讀不到時拒絕；驗證失敗時 core 中斷連線並重試 |
 | `checkout` | `agent`、`kind` (`mr`、`issue`)、`project_id`、`iid`、`note_id` (選用：觸發的留言)、`slot` (MR 必填、Issue 不可：`dir` `gitlab/<group>/<project>/<n>`、`base` 上次交付的 commit) | `path`、`context` (agent 容器內的路徑)；MR 另有 `repo`、`head`、`bundle` (slot 已有 repo 時) |
 | `fetch_discussion` | 同 `checkout` (必須已 checkout；不帶 `slot`)、`include_untrusted` | `discussion` (`DISCUSSION.md`)、`untrusted` (`CONTEXT-untrusted.md`，`include_untrusted` 時) |
 | `resolve_project` | `project` (id 或 `group/project`) | `project_id`、`path`；必須在範圍內、repo 網址在設定的 GitLab 之下 (需要 `allow.clone`) |
 | `clone` | `agent`、`project_id`、`slot` (`dir`、`base`) | `project_id`、`project`、`branch`、`path`、`repo`、`head`、`bundle`；預設分支交付到 slot (處理同 `checkout` 的 MR，沒有 `CONTEXT.md`) |
-| `comment` | `kind`、`project_id`、`iid`、`body` (core 已清洗，≤ 512 KiB)、`position` (選用：`path`、`line`、`side` `new`\|`old`，只限 MR)、`reply_to` (選用：回在這則留言的 thread；不可與 `position` 同時)、`context_note` (選用：觸發任務的留言；新的 thread 或行上留言時，它所在的 thread 是 internal (或查不到) 就一律 internal) | `note_id` |
+| `comment` | `kind`、`project_id`、`iid`、`body` (core 已清洗，≤ 512 KiB)、`position` (選用，只限 MR：`path`、`line`、`side` `new`\|`old`)、`reply_to` (選用：回在這則留言的 thread；不可與 `position` 同時)、`context_note` (選用：觸發任務的留言) | `note_id`。新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal (或查不到) 就一律 internal |
 | `review` | `project_id`、`iid`、`action` (`approve`、`unapprove`；需 `allow.approve`，core 已確認使用者核准)、`expect_sha` (approve 必填：核准時的 MR HEAD，不同即拒絕) | `action`、`sha` |
 | `mr_head` | `project_id`、`iid` | `sha` (core 以此綁定 approve 的核准) |
-| `set_state` | `kind`、`project_id`、`iid`、`state` (`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`)、`reply` (選用：core 的固定通知)、`reply_to` (選用) | `state`；`state_labels` 開啟時把 `agent::<state>` 加上、其他 `agent::` label 移除 (範圍內才可以)；`reply` 需要 `allow.comment` |
+| `set_state` | `kind`、`project_id`、`iid`、`state` (`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`)、`reply` (選用：core 的固定通知，需要 `allow.comment`)、`reply_to` (選用) | `state`；`state_labels` 開啟時加上 `agent::<state>`、移除其他 `agent::` label (範圍內才可以) |
 | `issue_update` | `project_id`、`iid`、`add_labels`、`remove_labels` (合計 ≤ 20，必須已存在)、`state` (`close`、`reopen`，選用) | `updated` |
 | `mr_update` | `project_id`、`iid`、`add_reviewers`、`remove_reviewers` (合計 1..=10；只能是 MR 的信任名單內的人或 bot，oberon 再檢查一次；需要 `allow.mr_update`) | `reviewers` (設定後的人數)；保留其他既有的 reviewer |
-| `push` | `agent`、`project_id`、`repo` (agent 資料夾內的相對路徑；core 確認是這個任務持有的 slot)、`branch`、`secret_digests` (`len`、`rk`、`sha256`；`rk` 為 mod 2^32、base 257 的 rolling hash)、`allow_ci`、`allow_large` (選用：使用者已核准空專案的第一次 push 或超過一般上限)、`expect_head` (選用) | 已 push：`branch`、`head`、`commits`、`new_branch`、`ci_files`；需要核准時：`needs_approval`、`reasons` (`ci`：改到 CI 且 `allow_ci = false`；`initial`：空專案 (預設分支還不存在) 的第一次 push；`large`：超過 50 個 commit 或 50 MB；核准後的絕對上限 5000 個 commit、500 MB)、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` (`ci_files` 中的 CI 設定本身：根設定 (自訂的 `ci_config_path` 或 `.gitlab-ci.yml`) 在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案；core 排在核准摘要最前面) (不 push) |
+| `push` | `agent`、`project_id`、`repo` (agent 資料夾內的相對路徑；core 確認是這個任務持有的 slot)、`branch`、`secret_digests` (`len`、`rk`、`sha256`；`rk` 為 mod 2^32、base 257 的 rolling hash)、`allow_ci`、`allow_large` (選用：使用者已核准空專案的第一次 push 或超過一般上限)、`expect_head` (選用) | 見下表 |
 | `create_mr` | `project_id`、`branch` (bot 前綴、已存在)、`target_branch` (選用，預設為預設分支)、`title`、`description` (core 已清洗) | `iid`、`web_url` |
 
-每個 op 都以 GitLab API 重新確認專案在範圍內 (id、路徑或群組) 並確認 repo 網址在設定的 GitLab 之下，也再檢查一次對應的 `allow` 開關。
+`push` 的結果：
 
-連線後 core 先送 `init`；連線中斷時 oberon 丟棄設定與 token，等下一次 `init`。
+| 情況 | result |
+|---|---|
+| 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files` |
+| 需要核准 (不 push) | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` |
+
+| `reasons` | 條件 |
+|---|---|
+| `ci` | 改到 CI 且 `allow_ci = false` |
+| `initial` | 空專案 (預設分支還不存在) 的第一次 push |
+| `large` | 超過 50 個 commit 或 50 MB；核准後的絕對上限 5000 個 commit、500 MB |
+
+`ci_primary`：`ci_files` 中的 CI 設定本身，根設定 (自訂的 `ci_config_path` 或 `.gitlab-ci.yml`) 在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案；core 排在核准摘要最前面。
 
 ## 事件
 
@@ -48,7 +66,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket (`
 | `changes`、`mr_sha` | MR：變更的檔案數 (`changes_count`) 與目前的 HEAD；core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷 |
 | `web_url` | 只保留設定的 GitLab 之下的網址，其他為空字串 |
 
-core 寫入 Task List (或已存在、併入進行中的任務、依設定略過) 回 `ok: true`，oberon 才把 To-Do 標為 done，並依 `state`、`reply` 標示狀態與回覆；30 秒內沒有確認視為失敗，下次輪詢重送。
+core 寫入 Task List (或已存在、併入進行中的任務、依設定略過) 後回 `ok: true`，oberon 才把 To-Do 標為 done，並依 `state`、`reply` 標示狀態與回覆；30 秒內沒有確認視為失敗，下次輪詢重送。
 
 ### 輪詢結果 (`poll`)
 
@@ -60,14 +78,13 @@ core 寫入 Task List (或已存在、併入進行中的任務、依設定略過
 | `todos`、`tasks` | 待處理的 To-Do 數、這次交給 core 並確認的任務數 |
 | `skipped` | 這次新略過的 To-Do (每個只回報一次，收到新的 `init` 後重新回報)：`todo_id`、`reason`、`kind` (`mr`、`issue`、`other`)、`project`、`iid`、`user` (觸發者)；最多 100 筆 |
 
-| `reason` | 說明 |
+| `reason` | 說明 (條件見[輪詢](architecture.md#輪詢)) |
 |---|---|
-| `action` | 不是會處理的類型 (MR：指定 reviewer、@；Issue：指派、@) |
-| `mode_off` | 該類型的 `mode = "off"` |
+| `action` | 不是會處理的類型 |
+| `disabled` | 該類型關閉 (`allow.review_mr`、`process_issue`) |
 | `scope` | 專案不在範圍內 |
-| `self_triggered` | bot 自己觸發 |
-| `untrusted_trigger` | 觸發者不在 `trusted_users` |
+| `untrusted_trigger` | 觸發者不在 `trusted_users` (bot 本身也依名單判斷) |
 | `before_since` | 早於 `since` |
-| `role` | 觸發者在專案不是 Developer 以上，或 token 讀不到成員 (之後不再重查，直到下一次 `init`) |
-| `untrusted_creator` | 建立者不在 `trusted_users`，且不允許不受信任的建立者 (同上) |
-| `draft`、`excluded`、`confidential`、`too_large`、`rate_limited` | label 觸發：草稿 MR、帶 `skip-ai`、機密 Issue、超過 200 個變更檔案、超過每小時 20 個 (`todo_id` 為 0) |
+| `role` | 觸發者在專案不是 Developer 以上，或 token 讀不到成員；之後不再重查，直到下一次 `init` |
+| `untrusted_creator` | 建立者不在 `trusted_users`，且不允許不受信任的建立者；同上不再重查 |
+| `draft`、`excluded`、`confidential`、`too_many_events`、`rate_limited` | label 觸發的略過 (草稿 MR、`skip-ai`、機密 Issue、label 事件 500 筆以上無法確認觸發者、每小時超過 20 個)；`todo_id` 為 0 |

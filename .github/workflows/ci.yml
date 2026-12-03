@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [core, moons/miranda, moons/oberon, moons/portia, moons/prospero]
+        dir: [core, moons/miranda, moons/oberon, moons/portia, moons/prospero, moons/titania, moons/titania/proto]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -49,13 +49,43 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        manifest: [core/Cargo.toml, moons/miranda/Cargo.toml, moons/oberon/Cargo.toml, moons/portia/Cargo.toml, moons/prospero/Cargo.toml]
+        manifest: [core/Cargo.toml, moons/miranda/Cargo.toml, moons/oberon/Cargo.toml, moons/portia/Cargo.toml, moons/prospero/Cargo.toml, moons/titania/Cargo.toml, moons/titania/proto/Cargo.toml]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: EmbarkStudios/cargo-deny-action@c3bbe7e4e3f7baeee1a3dd9aec0a3b2aded580fb # v2.1.1
         with:
           manifest-path: ${{ matrix.manifest }}
+
+  # titania 前端 (moons/titania/web)：在與 image 建置相同的 node image 內 (digest 鎖定)；不執行套件的 install script
+  web:
+    runs-on: ubuntu-latest
+    container: docker.io/library/node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+    defaults:
+      run:
+        working-directory: moons/titania/web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # Titania：image 實際啟動 (無網路、唯讀、無 capability)，health 與控制通道可用
+  titania:
+    if: inputs.full
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: moons/titania
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build -f Containerfile -t titania:ci .
+      - run: docker run -d --name titania --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true titania:ci
+      - run: for i in $(seq 1 20); do docker exec titania /titania health && exit 0; sleep 1; done; exit 1
+      - run: printf '' | docker exec -i titania /titania control
+      - if: always()
+        run: docker logs titania
 
   # Ariel：建置 image (含 squid -k parse) 並執行繞過測試
   ariel:
@@ -127,7 +157,7 @@ jobs:
       - run: docker compose build egress
       - run: ENGINE=docker sh tests/smoke.sh
 
-  # 跨程序協定測試 (core/tests/protocol.rs)：真實的 miranda、oberon (測試用 http transport) 與假 GitLab，
+  # 跨程序協定測試 (core/tests/protocol.rs)：真實的 miranda、oberon (測試用 http transport)、titania 與假 GitLab，
   # 不使用容器。URAN_REQUIRE_PROTOCOL_TESTS=1：缺少 binary 時失敗，不會默默略過
   protocol:
     runs-on: ubuntu-latest
@@ -143,8 +173,11 @@ jobs:
             core
             moons/miranda
             moons/oberon
+            moons/titania
       - run: cargo build --locked
         working-directory: moons/miranda
+      - run: cargo build --locked
+        working-directory: moons/titania
       - run: cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings
         working-directory: moons/oberon
       - run: cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab
@@ -156,9 +189,10 @@ jobs:
           URAN_TEST_MIRANDA_BIN: ${{ github.workspace }}/moons/miranda/target/debug/miranda
           URAN_TEST_OBERON_BIN: ${{ github.workspace }}/moons/oberon/target/debug/oberon
           URAN_TEST_FAKE_GITLAB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_gitlab
+          URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
 
   # 端到端 (core/tests/e2e/run.sh)：uran start + 所有容器 + 假 GitLab (TLS)，模擬 agent 的 MCP 呼叫並驗證網路隔離
-  # 約 15 分鐘：只在 master、每週排程與手動執行時跑，PR 不跑 (合併前以手動執行驗證)
+  # 約 15 分鐘：只在手動執行且勾選 full 時跑 (合併前以手動執行驗證)
   e2e:
     if: inputs.full
     runs-on: ubuntu-latest

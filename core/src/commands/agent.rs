@@ -451,7 +451,7 @@ pub fn run(ctx: &Context, name: Option<&str>, shell: bool, args: &[OsString]) ->
     services::start_locked(ctx)?;
     services::ensure_daemon_or_warn(ctx);
     services::warn_if_image_stale(ctx);
-    let session = Session::start(&ctx.path(home::STATE))?;
+    let session = Session::start(&ctx.path(home::STATE), &format!("{AGENT_LABEL}{name}"))?;
     drop(lock);
     let interactive = std::io::stdin().is_terminal();
     let status = process::status(&mut exec_command(
@@ -518,10 +518,11 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn start(state: &Path) -> Result<Self> {
+    /// 紀錄內容為 `label`：`uran agent` 為 [`AGENT_LABEL`] 加 agent 名稱 (WebUI 的 Agent 頁用)，編輯容器為空。
+    pub(super) fn start(state: &Path, label: &str) -> Result<Self> {
         let dir = create_dirs_nofollow(state, Path::new("sessions"))?;
         let file = dir.join(std::process::id().to_string());
-        home::write_atomic(&file, b"")?;
+        home::write_atomic(&file, label.as_bytes())?;
         Ok(Self { file })
     }
 
@@ -536,6 +537,33 @@ impl Session {
         home::write_atomic(&file, label.as_bytes())?;
         Ok(file)
     }
+}
+
+/// `uran agent` 的 session 紀錄內容前綴 (後接 agent 名稱)
+pub const AGENT_LABEL: &str = "agent ";
+
+/// 開著 `uran agent` session 的 agent 名稱 (程序已不存在的紀錄不算；名稱不合規則的略過)。
+pub fn live_agent_names(state: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(lock::alive)
+        })
+        .filter_map(|e| {
+            let content = std::fs::read(e.path()).ok()?;
+            let name = std::str::from_utf8(&content).ok()?.strip_prefix(AGENT_LABEL)?;
+            parse_name(name).ok().map(str::to_string)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// 仍在執行的 `uran auto` session 數 (紀錄內容為 [`super::auto::SESSION_LABEL`])。

@@ -132,7 +132,7 @@ pub fn build_args(agent_no_cache: bool) -> &'static [&'static str] {
 /// 驗證 Containerfile 後建置所有 image。
 pub fn run(ctx: &Context) -> Result<()> {
     check_containerfiles(ctx)?;
-    process::run(ctx.compose_all()?.args(build_args(false)))?;
+    process::run(ctx.compose_build()?.args(build_args(false)))?;
     prune_old_images(ctx);
     Ok(())
 }

@@ -1,0 +1,12 @@
+# build context 只需要 Cargo.toml、Cargo.lock、src、proto 與 web 的原始碼
+.git
+.github
+target
+proto/target
+tests
+docs
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+**/*.rs.bk

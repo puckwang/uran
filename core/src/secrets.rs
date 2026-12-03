@@ -37,6 +37,10 @@ pub const SPECS: &[Spec] = &[
         name: "db-agent-password",
         about: "PostgreSQL agent password (generated)",
     },
+    Spec {
+        name: "web-password",
+        about: "WebUI login password hash (argon2id); set with `uran web passwd`",
+    },
 ];
 
 pub fn spec(name: &str) -> Result<&'static Spec> {

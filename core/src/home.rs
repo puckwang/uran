@@ -18,6 +18,7 @@ pub const AGENT: &str = "agent";
 /// 信任的目錄：擁有者為目前使用者、0700、非 symlink。
 const TRUSTED_DIRS: [&str; 4] = [SECRETS, STATE, BUILD, AGENT];
 
+#[derive(Clone)]
 pub struct Home {
     pub root: PathBuf,
 }

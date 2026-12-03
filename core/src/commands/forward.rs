@@ -114,7 +114,16 @@ pub fn run_db(ctx: &Context, host_port: u16) -> Result<()> {
 
 /// 接受連線並轉送 (不會返回，直到 listener 出錯)。每個連線一個子程序；超過上限的連線直接關閉。
 pub fn serve(listener: TcpListener, max: usize, make: &(dyn Fn() -> Command + Sync)) {
-    let active = Arc::new(AtomicUsize::new(0));
+    serve_counted(listener, max, &Arc::new(AtomicUsize::new(0)), make);
+}
+
+/// 同 [`serve`]，但連線數由 `active` 計算 (多個 listener 共用同一個上限)。
+pub fn serve_counted(
+    listener: TcpListener,
+    max: usize,
+    active: &Arc<AtomicUsize>,
+    make: &(dyn Fn() -> Command + Sync),
+) {
     std::thread::scope(|scope| {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };

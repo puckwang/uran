@@ -1,0 +1,887 @@
+//! 請求的入口：依 docs/web.md 的順序檢查，再交給各 API。
+//!
+//! 檢查順序：request target (origin-form) → Host (421) → `Sec-Fetch-Site` (403) → 路徑 (404) 與 method (405)
+//! → 寫入類的 Origin (403) → session (401) → CSRF (403；GET 也要) → Content-Type (415) → body 上限 (413)
+//! → 查詢字串與 JSON 解析 (400)。所有回應都經 [`security::apply`] 加上安全 header。
+//!
+//! CSRF token 只出現在 `POST /api/login` 的回應；其他回應 (含錯誤與頁面) 都不含 token。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use argon2::{Argon2, PasswordVerifier};
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uran_web_proto::settings::{
+    Change, ConfigCancel, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue, SettingKey,
+    SettingValue,
+};
+use uran_web_proto::wire::{
+    AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
+    Decide, Empty, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package, PackageEntry, Query, SecretView,
+    StatusView, TaskView, VersionView,
+};
+use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
+
+use crate::checks;
+use crate::control::{CallError, Config, Core};
+use crate::page::Site;
+use crate::random;
+use crate::routes::{self, Route};
+use crate::security;
+use crate::session::{Backoff, Denied, Sessions};
+
+/// body 讀取的時間上限 (慢速傳送)
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// 總覽的快取時間
+const OVERVIEW_TTL: Duration = Duration::from_secs(5);
+/// 總覽中最近的主機稽核筆數
+const OVERVIEW_AUDIT: usize = 10;
+/// CSP 報告：每分鐘最多轉給 core 的筆數
+const CSP_PER_MINUTE: u32 = 10;
+/// 轉給前端的 core 錯誤訊息上限 (字元)
+const MAX_ERROR: usize = 300;
+
+pub struct App {
+    pub core: Arc<Core>,
+    pub site: Site,
+    sessions: Mutex<Sessions>,
+    backoff: Mutex<Backoff>,
+    /// 登入一次只驗證一個 (argon2 很耗資源；也讓退避計數精確)
+    login: tokio::sync::Semaphore,
+    overview: tokio::sync::Mutex<Option<(Instant, Overview)>>,
+    csp: Mutex<(Instant, u32)>,
+}
+
+impl App {
+    pub fn new(core: Arc<Core>, site: Site) -> Arc<Self> {
+        Arc::new(Self {
+            core,
+            site,
+            sessions: Mutex::new(Sessions::new()),
+            backoff: Mutex::new(Backoff::default()),
+            login: tokio::sync::Semaphore::new(1),
+            overview: tokio::sync::Mutex::new(None),
+            csp: Mutex::new((Instant::now(), 0)),
+        })
+    }
+
+    pub fn cookie_name(&self) -> String {
+        lock(&self.sessions).cookie_name().to_string()
+    }
+}
+
+/// Mutex 中毒 (另一個執行緒 panic) 時仍取得內容：資料只有 session 表與計數，不會不一致到不安全
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- 回應 ----
+
+#[derive(Serialize)]
+struct ErrorOut<'a> {
+    error: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'a str>,
+}
+
+/// 寫入類成功時的 `{}` (core 的結果不轉給前端)
+#[derive(Serialize)]
+struct EmptyOut {}
+
+/// POST /api/login
+#[derive(Serialize)]
+struct LoginOut<'a> {
+    csrf: &'a str,
+}
+
+/// GET /api/session (不含 token)
+#[derive(Serialize)]
+struct SessionOut<'a> {
+    user: &'a str,
+}
+
+#[derive(Serialize)]
+struct AuditOut {
+    entries: Vec<AuditEntry>,
+    total: u64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Overview {
+    status: StatusView,
+    approvals: Vec<ApprovalView>,
+    agents: Vec<AgentView>,
+    /// 最近的主機稽核
+    events: Vec<AuditEntry>,
+}
+
+fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{\"error\":\"internal error\"}".to_vec());
+    let mut res = Response::new(Body::from(bytes));
+    *res.status_mut() = status;
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    res
+}
+
+fn error(status: StatusCode, msg: &str) -> Response<Body> {
+    json_response(
+        status,
+        &ErrorOut {
+            error: msg,
+            field: None,
+        },
+    )
+}
+
+/// 400；`field` 為空 (結構不符：未知欄位、重複的 key、型別、不是物件) 時不指名欄位
+fn invalid(e: Invalid) -> Response<Body> {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &ErrorOut {
+            error: e.reason,
+            field: (!e.field.is_empty()).then_some(e.field),
+        },
+    )
+}
+
+/// 整個 body 的結構檢查 (proto 的嚴格解析)；錯誤不屬於任何欄位
+fn structure<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Invalid> {
+    pjson::parse(body).map_err(|e| Invalid {
+        field: "",
+        reason: e.reason,
+    })
+}
+
+fn ok() -> Response<Body> {
+    json_response(StatusCode::OK, &EmptyOut {})
+}
+
+/// core 的錯誤訊息：限制長度、控制字元換成可見的 `�`
+pub fn core_message(e: &str) -> String {
+    let cut: String = e.chars().take(MAX_ERROR).collect();
+    text::visible(&cut).replace('\n', " ")
+}
+
+fn core_error(e: CallError) -> Response<Body> {
+    match e {
+        CallError::NotConnected | CallError::Disconnected => {
+            error(StatusCode::SERVICE_UNAVAILABLE, "uran core is not connected")
+        }
+        CallError::Timeout => error(StatusCode::GATEWAY_TIMEOUT, "uran core did not answer in time"),
+        CallError::BadReply => error(StatusCode::BAD_GATEWAY, "unexpected reply from uran core"),
+        CallError::Rejected(msg) => error(StatusCode::CONFLICT, &core_message(&msg)),
+    }
+}
+
+// ---- 入口 ----
+
+pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let nonce = random::nonce();
+    let mut res = dispatch(&app, req, &nonce).await;
+    security::apply(res.headers_mut(), &nonce);
+    res
+}
+
+/// 通過檢查的 session (複製出來，不持有鎖)
+struct Authed {
+    id: String,
+    user: Username,
+}
+
+async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> {
+    let Some(cfg) = app.core.config() else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "not ready");
+    };
+    let (parts, body) = req.into_parts();
+    let headers = &parts.headers;
+    if !checks::origin_form(&parts.uri) {
+        return error(StatusCode::BAD_REQUEST, "only origin-form request targets are accepted");
+    }
+    if !checks::host(headers, cfg.port) {
+        return error(StatusCode::MISDIRECTED_REQUEST, "misdirected request");
+    }
+    // 不支援協定升級 (h2c、WebSocket)
+    if headers.contains_key(header::UPGRADE) || headers.contains_key("http2-settings") {
+        return error(StatusCode::BAD_REQUEST, "protocol upgrades are not supported");
+    }
+    let path = parts.uri.path();
+    if !checks::sec_fetch_site(headers, routes::is_api(path)) {
+        return error(StatusCode::FORBIDDEN, "cross-site requests are not allowed");
+    }
+    let Some(base) = routes::route(path) else {
+        return error(StatusCode::NOT_FOUND, "not found");
+    };
+    let route = routes::for_method(base, &parts.method);
+    if parts.method != route.method() {
+        let mut res = error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        let allow = match base {
+            Route::Tasks | Route::Network | Route::Packages | Route::Config | Route::Secrets => "GET, POST",
+            r if r.method() == Method::POST => "POST",
+            _ => "GET",
+        };
+        res.headers_mut().insert(header::ALLOW, HeaderValue::from_static(allow));
+        return res;
+    }
+    let post = route.method() == Method::POST;
+    if post && !checks::origin(headers, cfg.port) {
+        return error(StatusCode::FORBIDDEN, "origin not allowed");
+    }
+    // 背景輪詢不延長閒置時間；值不正確時拒絕 (在驗證 session 之前，不延長也不放行)
+    let Some(poll) = checks::poll(headers) else {
+        return error(StatusCode::BAD_REQUEST, "invalid X-Uran-Poll header");
+    };
+    let authed = if route.needs_session() {
+        // cookie 與 X-Uran-CSRF 兩者都要 (GET 也一樣)；header 必須正好一個，只從 header 讀
+        let token = checks::single(headers, "x-uran-csrf");
+        let mut s = lock(&app.sessions);
+        let id = s.id_from(headers);
+        match s.authorize(id.as_deref(), token, poll, cfg.credentials, Instant::now()) {
+            Err(Denied::Login) => return error(StatusCode::UNAUTHORIZED, "login required"),
+            Err(Denied::Token) => return error(StatusCode::FORBIDDEN, "invalid CSRF token"),
+            Ok(user) => match id {
+                Some(id) => Some(Authed { id, user }),
+                None => return error(StatusCode::UNAUTHORIZED, "login required"),
+            },
+        }
+    } else {
+        None
+    };
+    if post {
+        let ct_ok = if route == Route::CspReport {
+            checks::media_type(headers, checks::REPORT_TYPES)
+        } else {
+            checks::json_content_type(headers)
+        };
+        if !ct_ok {
+            return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported content type");
+        }
+    }
+    let limit = route.body_limit();
+    let declared = checks::single(headers, "content-length")
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large");
+    }
+    let body = match tokio::time::timeout(BODY_TIMEOUT, to_bytes(body, limit)).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large"),
+        Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request body timed out"),
+    };
+    let query = match route.query_keys() {
+        Some(keys) => match checks::query(parts.uri.query(), keys) {
+            Ok(q) => q,
+            Err(e) => return invalid(e),
+        },
+        None => Default::default(),
+    };
+
+    match (route, authed) {
+        (Route::Index, _) => {
+            let mut res = Response::new(Body::from(app.site.index(nonce)));
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            res
+        }
+        (Route::Asset, _) => match app.site.asset(path) {
+            Some(a) => {
+                let mut res = Response::new(Body::from(a.body.clone()));
+                res.headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(a.content_type));
+                res
+            }
+            None => error(StatusCode::NOT_FOUND, "not found"),
+        },
+        (Route::Login, _) => login(app, &cfg, headers, &body).await,
+        (Route::CspReport, _) => csp_report(app, &cfg, &body).await,
+        (route, Some(a)) => authed_api(app, route, a, &body, &query).await,
+        (_, None) => error(StatusCode::UNAUTHORIZED, "login required"),
+    }
+}
+
+/// 沒有參數的 POST：body 為空或 `{}`
+fn empty_body(body: &[u8]) -> Result<(), Invalid> {
+    if body.is_empty() {
+        return Ok(());
+    }
+    structure::<Empty>(body).map(|_| ())
+}
+
+type Params = HashMap<&'static str, String>;
+
+fn param<'a>(q: &'a Params, key: &str) -> &'a str {
+    q.get(key).map(String::as_str).unwrap_or("")
+}
+
+async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params) -> Response<Body> {
+    let core = &app.core;
+    let user = &a.user;
+    macro_rules! list {
+        ($t:ty, $op:expr) => {
+            match core.call::<Vec<$t>>(user, $op).await {
+                Ok(items) => json_response(StatusCode::OK, &items),
+                Err(e) => core_error(e),
+            }
+        };
+    }
+    macro_rules! write_op {
+        ($op:expr) => {{
+            let r = core.call_raw(user, $op).await;
+            // 寫入後總覽要立即反映
+            *app.overview.lock().await = None;
+            match r {
+                Ok(_) => ok(),
+                Err(e) => core_error(e),
+            }
+        }};
+    }
+    macro_rules! try_parse {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(e) => return invalid(e),
+            }
+        };
+    }
+    match route {
+        Route::Session => json_response(StatusCode::OK, &SessionOut { user: user.as_str() }),
+        Route::Logout => {
+            try_parse!(empty_body(body));
+            let mut s = lock(&app.sessions);
+            s.remove(&a.id);
+            let mut res = ok();
+            if let Ok(v) = HeaderValue::from_str(&s.clear_cookie()) {
+                res.headers_mut().insert(header::SET_COOKIE, v);
+            }
+            // 不送 "cookies"：會清掉整個 localhost 的 cookie (其他本機應用也被登出)；
+            // 這個 session 已在伺服器端刪除，cookie 由上面的 Max-Age=0 清除
+            res.headers_mut()
+                .insert("clear-site-data", HeaderValue::from_static("\"cache\", \"storage\""));
+            res
+        }
+        Route::Overview => overview(app, user).await,
+        Route::Agents => list!(AgentView, Op::AgentsList(Empty {})),
+        Route::Tasks => {
+            let all = try_parse!(status_all(param(q, "status"), "open"));
+            list!(TaskView, Op::TasksList(ListArgs { all }))
+        }
+        Route::Approvals => {
+            let all = try_parse!(status_all(param(q, "status"), "pending"));
+            list!(ApprovalView, Op::ApprovalsList(ListArgs { all }))
+        }
+        Route::AddTask => {
+            let raw: RawTask = try_parse!(structure(body));
+            let args = AddTask {
+                title: try_parse!(TaskTitle::parse(&raw.title)),
+                body: try_parse!(TaskBody::parse(&raw.body)),
+            };
+            let r = core.call::<Created>(user, Op::TasksAdd(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(c) => json_response(StatusCode::OK, &c),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::CancelTask(id) => {
+            try_parse!(empty_body(body));
+            write_op!(Op::TasksCancel(ById { id }))
+        }
+        Route::Decide(id, approve) => {
+            try_parse!(empty_body(body));
+            write_op!(Op::ApprovalsDecide(Decide { id, approve }))
+        }
+        Route::Audit => {
+            let args = try_parse!(audit_args(q));
+            match core.call::<AuditPage>(user, Op::AuditQuery(args)).await {
+                Ok(p) => json_response(
+                    StatusCode::OK,
+                    &AuditOut {
+                        entries: p.entries,
+                        total: p.total,
+                    },
+                ),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::Network => list!(NetworkEntry, Op::NetworkList(Empty {})),
+        Route::NetworkAllow => {
+            let raw: RawNetworkAllow = try_parse!(structure(body));
+            let args: NetworkAllow = try_parse!(typed(
+                json!({"domain": raw.domain, "include_subdomains": raw.include_subdomains}),
+                "domain"
+            ));
+            if let Err(reason) = domain::parse_web_domain(&args.domain, args.include_subdomains) {
+                return invalid(Invalid {
+                    field: "domain",
+                    reason,
+                });
+            }
+            write_op!(Op::NetworkAllow(args))
+        }
+        Route::NetworkRemove => {
+            let raw: RawNetworkRemove = try_parse!(structure(body));
+            // 清單上的原樣：只檢查 proto 型別的長度與字元集，不套用 parse_domain
+            // (舊版允許、現在被禁止的網域也要能移除)；是否在清單上由 core 確認
+            let args: NetworkRemove = try_parse!(typed(json!({"domain": raw.domain}), "domain"));
+            write_op!(Op::NetworkRemove(args))
+        }
+        Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
+        Route::PackagesAllow | Route::PackagesRemove => {
+            let raw: RawPackage = try_parse!(structure(body));
+            try_parse!(typed::<Ecosystem>(json!(raw.ecosystem), "ecosystem"));
+            let args: Package = try_parse!(typed(json!({"ecosystem": raw.ecosystem, "name": raw.name}), "name"));
+            if let Err(reason) = domain::parse_package(args.ecosystem, &args.name) {
+                return invalid(Invalid { field: "name", reason });
+            }
+            if route == Route::PackagesAllow {
+                write_op!(Op::PackagesAllow(args))
+            } else {
+                write_op!(Op::PackagesRemove(args))
+            }
+        }
+        Route::Secrets => list!(SecretView, Op::SecretsStatus(Empty {})),
+        Route::SecretsSet => {
+            let raw: RawSecret = try_parse!(structure(body));
+            let name: SecretName = try_parse!(typed(json!(raw.name), "name"));
+            // 值只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
+            let value = try_parse!(SecretValue::parse(&raw.value));
+            write_op!(Op::SecretsSet(SecretSet { name, value }))
+        }
+        Route::Version => match core.call::<VersionView>(user, Op::Version(Empty {})).await {
+            Ok(v) => json_response(StatusCode::OK, &v),
+            Err(e) => core_error(e),
+        },
+        Route::Config => match core.call::<ConfigView>(user, Op::ConfigGet(Empty {})).await {
+            Ok(v) => json_response(StatusCode::OK, &v),
+            Err(e) => core_error(e),
+        },
+        Route::ConfigSave => {
+            let set = try_parse!(config_set(body));
+            let r = core.call::<ConfigSaved>(user, Op::ConfigSet(set)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(v) => json_response(
+                    StatusCode::OK,
+                    &ConfigSaved {
+                        saved: v.saved,
+                        proposed: v.proposed,
+                    },
+                ),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::ConfigCancel => {
+            let raw: RawKey = try_parse!(structure(body));
+            let key = try_parse!(SettingKey::parse(&raw.key));
+            write_op!(Op::ConfigCancel(ConfigCancel { key }))
+        }
+        Route::Login | Route::CspReport | Route::Asset | Route::Index => error(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+/// `status=<open|pending>` 或 `all`
+fn status_all(v: &str, open: &str) -> Result<bool, Invalid> {
+    match v {
+        "all" => Ok(true),
+        v if v == open => Ok(false),
+        _ => Err(Invalid {
+            field: "status",
+            reason: "unknown status",
+        }),
+    }
+}
+
+fn audit_args(q: &Params) -> Result<AuditQuery, Invalid> {
+    let get = |k| param(q, k);
+    // 欄位的規則一律由 proto 的型別檢查 (與 core 相同)；逐欄嘗試以回報不合格的欄位名稱
+    let num = |field: &'static str| {
+        checks::decimal(get(field)).ok_or(Invalid {
+            field,
+            reason: "must be a positive integer",
+        })
+    };
+    let (days, page, size) = (num("days")?, num("page")?, num("size")?);
+    let bad = |field| Invalid {
+        field,
+        reason: "invalid value",
+    };
+    serde_json::from_value::<AuditSource>(json!(get("source"))).map_err(|_| bad("source"))?;
+    Query::parse(get("q"))?;
+    let build = |days: u64, page: u64, size: u64| {
+        serde_json::from_value::<AuditQuery>(
+            json!({"source": get("source"), "days": days, "q": get("q"), "page": page, "size": size}),
+        )
+    };
+    // 其他欄位用一定合格的值，只看目前這一欄
+    let ok_size = u64::from(AUDIT_PAGE_SIZES[0]);
+    build(days, 1, ok_size).map_err(|_| bad("days"))?;
+    build(days, page, ok_size).map_err(|_| bad("page"))?;
+    build(days, page, size).map_err(|_| bad("size"))
+}
+
+// ---- 請求 body：先以原始型別檢查結構 (未知欄位、重複的 key、型別)，再逐欄交給 proto 的型別驗證，
+//      讓 400 能回報不合格的欄位名稱 (規則本身全部在 proto) ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLogin {
+    user: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTask {
+    title: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetworkAllow {
+    domain: String,
+    include_subdomains: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetworkRemove {
+    domain: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPackage {
+    ecosystem: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSecret {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKey {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfigSet {
+    changes: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChange {
+    key: String,
+    value: serde_json::Value,
+}
+
+/// `{"changes":[{"key","value"}]}`：先逐欄交給 proto 找出錯的欄位 (鍵 → `key`、值 → `value`)，
+/// 最後整個 body 再以 proto 的 [`ConfigSet`] 嚴格解析一次
+fn config_set(body: &[u8]) -> Result<ConfigSet, Invalid> {
+    let raw: RawConfigSet = structure(body)?;
+    let mut changes = Vec::with_capacity(raw.changes.len());
+    for c in raw.changes {
+        // 每一筆都必須是物件 (serde 的 struct 也接受陣列)
+        if !c.is_object() {
+            return Err(Invalid {
+                field: "",
+                reason: "fields or types do not match",
+            });
+        }
+        let c: RawChange = serde_json::from_value(c).map_err(|_| Invalid {
+            field: "",
+            reason: "fields or types do not match",
+        })?;
+        let key = SettingKey::parse(&c.key)?;
+        let value: Option<SettingValue> = typed(c.value, "value")?;
+        changes.push(Change::new(key, value)?);
+    }
+    ConfigSet::new(changes)?;
+    // 上面只為了指出哪個欄位錯；以 proto 的嚴格解析為準
+    // (`serde_json::Value` 的物件會默默接受重複的 key，`Change` 的解析不會)
+    structure(body)
+}
+
+/// 結構已確認的值交給 proto 的型別；失敗時歸到 `field`
+fn typed<T: serde::de::DeserializeOwned>(v: serde_json::Value, field: &'static str) -> Result<T, Invalid> {
+    serde_json::from_value(v).map_err(|_| Invalid {
+        field,
+        reason: "invalid value",
+    })
+}
+
+async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &[u8]) -> Response<Body> {
+    let raw: RawLogin = match structure(body) {
+        Ok(c) => c,
+        Err(e) => return invalid(e),
+    };
+    let (user, password) = match (Username::parse(&raw.user), Password::parse(&raw.password)) {
+        (Ok(u), Ok(p)) => (u, p),
+        (Err(e), _) | (_, Err(e)) => return invalid(e),
+    };
+    let name = user.as_str().to_string();
+    // 一次只驗證一個；取得後再檢查退避 (同時送出的請求不能繞過計數)
+    let Ok(_permit) = app.login.acquire().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    };
+    if let Some(wait) = lock(&app.backoff).retry_after(&name, Instant::now()) {
+        let mut res = error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed attempts; try again later",
+        );
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+            res.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return res;
+    }
+    // 帳號以常數時間比較；帳號錯誤時仍計算 argon2 (時間不洩漏帳號是否存在)
+    let user_ok = checks::ct_eq(name.as_bytes(), cfg.user.as_str().as_bytes());
+    let hash = cfg.password_hash.clone();
+    let pw_ok = tokio::task::spawn_blocking(move || {
+        Argon2::default()
+            .verify_password(password.expose().as_bytes(), hash.as_str())
+            .is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    let now = Instant::now();
+    if !(user_ok && pw_ok) {
+        let mut b = lock(&app.backoff);
+        b.fail(&name, now);
+        let failures = u16::try_from(b.failures(&name)).unwrap_or(u16::MAX).clamp(1, 10000);
+        drop(b);
+        // core 寫主機稽核 (不等回覆：core 斷線時登入流程照常)
+        let (core, actor) = (app.core.clone(), cfg.user.clone());
+        tokio::spawn(async move {
+            let op = Op::LoginFailed(uran_web_proto::wire::LoginFailed { user, failures });
+            if let Err(e) = core.call_raw(&actor, op).await {
+                eprintln!("titania: login failure was not audited by core: {e:?}");
+            }
+        });
+        return error(StatusCode::UNAUTHORIZED, "incorrect user or password");
+    }
+    lock(&app.backoff).succeed(&name);
+    let mut s = lock(&app.sessions);
+    // 換新 session (不沿用請求帶來的 id：防 session fixation)
+    if let Some(old) = s.id_from(headers) {
+        s.remove(&old);
+    }
+    let (id, csrf) = s.create(cfg.user.clone(), cfg.credentials, now);
+    let mut res = json_response(StatusCode::OK, &LoginOut { csrf: &csrf });
+    if let Ok(v) = HeaderValue::from_str(&s.set_cookie(&id)) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
+}
+
+async fn overview(app: &App, user: &Username) -> Response<Body> {
+    let mut cache = app.overview.lock().await;
+    if let Some((at, v)) = cache.as_ref()
+        && at.elapsed() < OVERVIEW_TTL
+    {
+        return json_response(StatusCode::OK, v);
+    }
+    let core = &app.core;
+    let audit = AuditQuery {
+        source: AuditSource::Host,
+        days: 1,
+        q: match Query::parse("") {
+            Ok(q) => q,
+            Err(e) => return invalid(e),
+        },
+        page: 1,
+        // 只取前 OVERVIEW_AUDIT 筆：最小的一頁就夠
+        size: AUDIT_PAGE_SIZES[0],
+    };
+    let (status, approvals, agents, audit) = tokio::join!(
+        core.call::<StatusView>(user, Op::Status(Empty {})),
+        core.call::<Vec<ApprovalView>>(user, Op::ApprovalsList(ListArgs { all: false })),
+        core.call::<Vec<AgentView>>(user, Op::AgentsList(Empty {})),
+        core.call::<AuditPage>(user, Op::AuditQuery(audit)),
+    );
+    let v = match (status, approvals, agents, audit) {
+        (Ok(status), Ok(approvals), Ok(agents), Ok(mut audit)) => {
+            audit.entries.truncate(OVERVIEW_AUDIT);
+            Overview {
+                status,
+                approvals,
+                agents,
+                events: audit.entries,
+            }
+        }
+        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return core_error(e),
+    };
+    *cache = Some((Instant::now(), v.clone()));
+    json_response(StatusCode::OK, &v)
+}
+
+/// Reporting API (`application/reports+json`) 的 body：取出 `csp-violation` 的 `effectiveDirective`
+pub fn csp_directives(body: &[u8]) -> Result<Vec<String>, Invalid> {
+    let bad = |reason| Invalid { field: "body", reason };
+    if std::str::from_utf8(body).is_err() || pjson::depth_exceeds(body, pjson::MAX_DEPTH) {
+        return Err(bad("invalid report"));
+    }
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| bad("invalid report"))?;
+    let reports = v.as_array().ok_or(bad("must be an array of reports"))?;
+    let mut out: Vec<String> = Vec::new();
+    for r in reports {
+        if r.get("type").and_then(|t| t.as_str()) != Some("csp-violation") {
+            continue;
+        }
+        let Some(d) = r.pointer("/body/effectiveDirective").and_then(|d| d.as_str()) else {
+            continue;
+        };
+        if d.is_empty() || d.len() > 64 || !d.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+            return Err(Invalid {
+                field: "effectiveDirective",
+                reason: "invalid directive",
+            });
+        }
+        if !out.iter().any(|x| x == d) {
+            out.push(d.to_string());
+        }
+    }
+    Ok(out)
+}
+
+async fn csp_report(app: &App, cfg: &Config, body: &[u8]) -> Response<Body> {
+    let directives = match csp_directives(body) {
+        Ok(d) => d,
+        Err(e) => return invalid(e),
+    };
+    for d in directives {
+        {
+            let mut w = lock(&app.csp);
+            let now = Instant::now();
+            if now.duration_since(w.0) >= Duration::from_secs(60) {
+                *w = (now, 0);
+            }
+            if w.1 >= CSP_PER_MINUTE {
+                return error(StatusCode::TOO_MANY_REQUESTS, "too many reports");
+            }
+            w.1 += 1;
+        }
+        // 型別的規則 (proto) 再檢查一次
+        let report = match serde_json::from_value(json!({ "directive": d })) {
+            Ok(r) => r,
+            Err(_) => {
+                return invalid(Invalid {
+                    field: "effectiveDirective",
+                    reason: "invalid directive",
+                });
+            }
+        };
+        if let Err(e) = app.core.call_raw(&cfg.user, Op::CspReport(report)).await {
+            return core_error(e);
+        }
+    }
+    ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_messages_are_bounded_and_visible() {
+        assert_eq!(core_message("not queued"), "not queued");
+        assert_eq!(core_message("a\u{1b}[31mb\u{202e}c\nd"), "a\u{FFFD}[31mb\u{FFFD}c d");
+        assert_eq!(core_message(&"字".repeat(1000)).chars().count(), MAX_ERROR);
+    }
+
+    #[test]
+    fn csp_reports() {
+        let body = br#"[{"type":"csp-violation","age":1,"url":"https://localhost:1781/","user_agent":"x",
+            "body":{"effectiveDirective":"script-src-elem","blockedURL":"inline","disposition":"enforce"}},
+            {"type":"csp-violation","body":{"effectiveDirective":"script-src-elem"}},
+            {"type":"deprecation","body":{"id":"x"}}]"#;
+        assert_eq!(csp_directives(body).unwrap(), ["script-src-elem"]);
+        assert!(csp_directives(b"[]").unwrap().is_empty());
+        for bad in [
+            &br#"{"type":"csp-violation"}"#[..],
+            br#"[{"type":"csp-violation","body":{"effectiveDirective":"Script-Src"}}]"#,
+            br#"[{"type":"csp-violation","body":{"effectiveDirective":"a b"}}]"#,
+            br#"[{"type":"csp-violation","body":{"effectiveDirective":""}}]"#,
+            br#"[[[[[[[[[[1]]]]]]]]]]"#,
+            b"\xff",
+            b"not json",
+        ] {
+            assert!(csp_directives(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn audit_arguments() {
+        let sized = |s: &str, d: &str, qq: &str, p: &str, z: &str| {
+            let q: Params = [("source", s), ("days", d), ("q", qq), ("page", p), ("size", z)]
+                .into_iter()
+                .map(|(k, v)| (k, v.to_string()))
+                .collect();
+            audit_args(&q)
+        };
+        let args = |s: &str, d: &str, qq: &str, p: &str| sized(s, d, qq, p, "50");
+        let a = args("tasks", "90", "部署", "1000").unwrap();
+        assert_eq!((a.days, a.page, a.q.as_str()), (90, 1000, "部署"));
+        assert_eq!(a.source, AuditSource::Tasks);
+        assert_eq!(args("egress", "1", "", "1").unwrap_err().field, "source");
+        assert_eq!(args("Host", "1", "", "1").unwrap_err().field, "source");
+        assert_eq!(args("host", "0", "", "1").unwrap_err().field, "days");
+        assert_eq!(args("host", "91", "", "1").unwrap_err().field, "days");
+        assert_eq!(args("host", "1", "", "1001").unwrap_err().field, "page");
+        assert_eq!(args("host", "01", "", "1").unwrap_err().field, "days");
+        assert_eq!(args("host", "1", "a\u{202e}b", "1").unwrap_err().field, "q");
+        assert_eq!(args("host", "1", &"a".repeat(101), "1").unwrap_err().field, "q");
+        assert!(args("host", "1", &"字".repeat(100), "1").is_ok());
+        // 每頁筆數：只接受 20、50、100
+        for z in ["20", "50", "100"] {
+            assert_eq!(sized("host", "1", "", "2", z).unwrap().size.to_string(), z);
+        }
+        for z in [
+            "0",
+            "19",
+            "21",
+            "49",
+            "51",
+            "101",
+            "1000",
+            "050",
+            "+50",
+            "50.0",
+            "5e1",
+            "-50",
+            " 50",
+            "\"50\"",
+            "",
+            "100000000000000000",
+        ] {
+            assert_eq!(sized("host", "1", "", "1", z).unwrap_err().field, "size", "{z:?}");
+        }
+        // 其他欄位不合格時回報那一欄 (不被 size 蓋過)
+        assert_eq!(sized("host", "1", "", "1001", "19").unwrap_err().field, "page");
+        assert_eq!(sized("host", "0", "", "1", "19").unwrap_err().field, "days");
+    }
+
+    #[test]
+    fn status_values() {
+        assert_eq!(status_all("all", "open"), Ok(true));
+        assert_eq!(status_all("open", "open"), Ok(false));
+        assert!(status_all("pending", "open").is_err());
+        assert!(status_all("OPEN", "open").is_err());
+        assert!(status_all("", "open").is_err());
+    }
+}

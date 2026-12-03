@@ -97,6 +97,7 @@ pub fn detect(pref: EnginePref, probe: impl Fn(Kind) -> Availability) -> Result<
     )))
 }
 
+#[derive(Clone)]
 pub struct Engine {
     pub kind: Kind,
     root: PathBuf,

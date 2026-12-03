@@ -30,3 +30,6 @@ secrets/
 /data/
 /workspace/
 /.build/
+
+# teiso 的工作暫存 (跨 session 的任務狀態，不入庫)
+.teiso/

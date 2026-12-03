@@ -8,77 +8,33 @@ use crate::assets;
 use crate::audit::Audit;
 use crate::cli::{Ecosystem, NetworkCmd, PackageCmd, Service};
 use crate::error::{Error, Result};
+use crate::lock::{self, Lock};
 
-/// 可由他人自訂解析結果的萬用 DNS 網域 (解析到內網 IP 也會被 egress 放行)。
-const WILDCARD_DNS: [&str; 10] = [
-    "nip.io",
-    "sslip.io",
-    "xip.io",
-    "traefik.me",
-    "localtest.me",
-    "lvh.me",
-    "vcap.me",
-    "lacolhost.com",
-    "local.gd",
-    "nip.direct",
-];
-
-/// 常見的第二層公共後綴 (`com.tw`、`co.uk` 等)：放行它等於放行整個國家的網域。
-const SECOND_LEVEL: [&str; 13] = [
-    "com", "co", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "idv", "gr", "ed",
-];
-
-/// 網域正規化與驗證；回傳 (網域, 是否含所有子網域)。
+/// 網域正規化與驗證 (規則與 WebUI 共用：`uran-web-proto`)；回傳 (網域, 是否含所有子網域)。
 pub fn parse_domain(input: &str) -> Result<(String, bool)> {
-    let bad = |why: &str| Error::new(format!("invalid domain {input:?}: {why}"));
-    let d = input.trim().to_ascii_lowercase();
-    let (wide, body) = match d.strip_prefix('.') {
-        Some(rest) => (true, rest),
-        None => (false, d.as_str()),
-    };
-    if body.is_empty() || body.len() > 253 || body.ends_with('.') {
-        return Err(bad("empty, too long or trailing dot"));
-    }
-    let labels: Vec<&str> = body.split('.').collect();
-    let label_ok = |l: &&str| {
-        (1..=63).contains(&l.len())
-            && l.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-    };
-    if !labels.iter().all(label_ok) {
-        return Err(bad("use letters, digits and '-' (IDN as punycode)"));
-    }
-    if labels.len() < 2 {
-        return Err(bad("top-level domains are not allowed"));
-    }
-    if !labels.last().is_some_and(|t| t.bytes().any(|b| b.is_ascii_lowercase())) {
-        return Err(bad("IP addresses are not allowed"));
-    }
-    if labels.len() == 2 && SECOND_LEVEL.contains(&labels[0]) && labels[1].len() == 2 {
-        return Err(bad("public suffixes are not allowed"));
-    }
-    if WILDCARD_DNS
-        .iter()
-        .any(|w| body == *w || body.ends_with(&format!(".{w}")))
-    {
-        return Err(bad("wildcard DNS domains resolve to any IP"));
-    }
-    let domain = if wide { format!(".{body}") } else { body.to_string() };
-    Ok((domain, wide))
+    uran_web_proto::parse_domain(input).map_err(|why| Error::new(format!("invalid domain {input:?}: {why}")))
 }
 
-/// 套件名稱驗證；回傳是否含 `*` (大範圍)。
-pub fn parse_package(eco: Ecosystem, name: &str) -> Result<bool> {
-    let ok_char = |b: u8| match eco {
-        Ecosystem::Npm => b.is_ascii_lowercase() || b.is_ascii_digit() || b"@/._~*-".contains(&b),
-        Ecosystem::Nuget | Ecosystem::Pypi => b.is_ascii_alphanumeric() || b"._*-".contains(&b),
-    };
-    if name.is_empty() || name.len() > 214 || !name.bytes().all(ok_char) {
-        return Err(Error::new(format!("invalid {} package name {name:?}", eco.name())));
+/// 白名單中現在的規則不允許的網域 (舊版加入的，例如 `host.docker.internal`)：(網域, 原因)。
+pub fn disallowed_entries(cfg: &crate::config::Config) -> Vec<(String, &'static str)> {
+    assets::effective_allowlist(cfg)
+        .into_iter()
+        .filter_map(|d| uran_web_proto::parse_domain(&d).err().map(|why| (d, why)))
+        .collect()
+}
+
+pub fn proto_ecosystem(eco: Ecosystem) -> uran_web_proto::Ecosystem {
+    match eco {
+        Ecosystem::Npm => uran_web_proto::Ecosystem::Npm,
+        Ecosystem::Nuget => uran_web_proto::Ecosystem::Nuget,
+        Ecosystem::Pypi => uran_web_proto::Ecosystem::Pypi,
     }
-    Ok(name.contains('*'))
+}
+
+/// 套件名稱驗證 (規則與 WebUI 共用)；回傳是否含 `*` (大範圍)。
+pub fn parse_package(eco: Ecosystem, name: &str) -> Result<bool> {
+    uran_web_proto::parse_package(proto_ecosystem(eco), name)
+        .map_err(|_| Error::new(format!("invalid {} package name {name:?}", eco.name())))
 }
 
 pub(super) fn audit(ctx: &Context, fields: serde_json::Value) {
@@ -87,7 +43,18 @@ pub(super) fn audit(ctx: &Context, fields: serde_json::Value) {
     }
 }
 
+/// 白名單的變更與 WebUI (core daemon) 互斥：取得全域鎖後重讀 `settings.toml`，再修改 (不蓋掉對方剛存的變更)。
+pub(super) fn lock_and_reload(ctx: &mut Context) -> Result<Lock> {
+    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)?;
+    ctx.cfg = crate::config::Config::load(&ctx.home)?;
+    Ok(lock)
+}
+
 pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
+    let _lock = match cmd {
+        NetworkCmd::List => None,
+        _ => Some(lock_and_reload(ctx)?),
+    };
     let mut list = assets::effective_allowlist(&ctx.cfg);
     let event = match cmd {
         NetworkCmd::List => {
@@ -142,6 +109,10 @@ pub fn allowlist_mut(cfg: &mut crate::config::Config, eco: Ecosystem) -> &mut Ve
 }
 
 pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
+    let _lock = match cmd {
+        PackageCmd::Allow { .. } | PackageCmd::Remove { .. } => Some(lock_and_reload(ctx)?),
+        PackageCmd::List | PackageCmd::Learn { .. } => None,
+    };
     let mut cfg = ctx.cfg.clone();
     let event = match cmd {
         PackageCmd::List => {
@@ -250,9 +221,29 @@ mod tests {
             "exa mple.com",
             "例子.com",
             &format!("{}.com", "a".repeat(64)),
+            // 主機與區域網路的名稱 (容器經 gateway 連回主機)
+            "host.docker.internal",
+            "host.containers.internal",
+            "foo.localhost",
+            "printer.local",
+            "router.home.arpa",
         ] {
             assert!(parse_domain(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn old_entries_that_break_the_rules_are_reported() {
+        let mut cfg = crate::config::Config::default();
+        assert!(disallowed_entries(&cfg).is_empty(), "the defaults follow the rules");
+        cfg.network = Some(vec![
+            "pypi.org".into(),
+            "host.docker.internal".into(),
+            ".lan.example.com".into(),
+            "nas.lan".into(),
+        ]);
+        let bad: Vec<String> = disallowed_entries(&cfg).into_iter().map(|(d, _)| d).collect();
+        assert_eq!(bad, ["host.docker.internal", "nas.lan"]);
     }
 
     #[test]

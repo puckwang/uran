@@ -70,8 +70,42 @@ fn sha256(data: &[u8]) -> String {
 }
 
 fn tls_err(e: rcgen::Error) -> Error {
-    Error::new(format!("package proxy certificate: {e}"))
+    Error::new(format!("local certificate: {e}"))
 }
+
+/// 一組本機 CA 與它簽發的單一名稱憑證。
+struct Profile {
+    ca_name: &'static str,
+    /// 憑證的名稱，也是 CA 唯一允許的名稱
+    dns: &'static str,
+    ca_key: &'static str,
+    ca_crt: &'static str,
+    leaf_key: &'static str,
+    leaf_crt: &'static str,
+    state: &'static str,
+}
+
+/// Portia (agent 信任這個 CA)
+const PORTIA: Profile = Profile {
+    ca_name: CA_NAME,
+    dns: "portia",
+    ca_key: "ca.key",
+    ca_crt: "ca.crt",
+    leaf_key: "portia.key",
+    leaf_crt: "portia.crt",
+    state: "state.json",
+};
+
+/// WebUI (使用者在 macOS 鑰匙圈信任這個 CA；與 Portia 的 CA 分開，agent 不信任它)
+const WEB: Profile = Profile {
+    ca_name: "uran local CA (WebUI only)",
+    dns: "localhost",
+    ca_key: "web-ca.key",
+    ca_crt: "web-ca.crt",
+    leaf_key: "web.key",
+    leaf_crt: "web.crt",
+    state: "web-state.json",
+};
 
 /// 今天 (UTC) 往後 `days` 天的午夜 (天數，自 1970-01-01)。
 fn day(now_ms: i64, days: i64) -> i64 {
@@ -103,16 +137,22 @@ fn serial() -> Result<SerialNumber> {
     Ok(SerialNumber::from_slice(&buf))
 }
 
-/// CA 的參數 (簽發 Portia 憑證時以同樣的 subject 與私鑰重建 issuer)。
+/// Portia 的 CA 參數 (測試用)
+#[cfg(test)]
 fn ca_params(now_ms: i64) -> CertificateParams {
+    ca_params_for(&PORTIA, now_ms)
+}
+
+/// CA 的參數 (簽發憑證時以同樣的 subject 與私鑰重建 issuer)。
+fn ca_params_for(profile: &Profile, now_ms: i64) -> CertificateParams {
     let mut p = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, CA_NAME);
+    dn.push(DnType::CommonName, profile.ca_name);
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     p.name_constraints = Some(NameConstraints {
-        permitted_subtrees: vec![GeneralSubtree::DnsName("portia".into())],
+        permitted_subtrees: vec![GeneralSubtree::DnsName(profile.dns.into())],
         // IP 位址也不可簽 (DNS 的限制不涵蓋 IP SAN)
         excluded_subtrees: vec![
             GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
@@ -138,10 +178,10 @@ fn write_cert(path: &Path, pem: &str) -> Result<()> {
     home::write_atomic(path, pem.as_bytes())
 }
 
-fn load_state(dir: &Path) -> State {
-    std::fs::read(dir.join("state.json"))
+fn load_state(dir: &Path, file: &str) -> State {
+    std::fs::read(dir.join(file))
         .ok()
-        .filter(|_| regular(&dir.join("state.json")))
+        .filter(|_| regular(&dir.join(file)))
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
@@ -154,42 +194,73 @@ pub fn ensure(home: &Home) -> Result<bool> {
 fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
-    let mut state = load_state(&dir);
+    let changed = ensure_profile(&dir, now_ms, &PORTIA)?;
+    for f in ["ca.cnf", "leaf.cnf", "portia.csr"] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    publish(&dir, &home.build_dir())?;
+    Ok(changed)
+}
+
+/// WebUI 的憑證與私鑰 (PEM) 與使用者要信任的 CA 憑證位置。私鑰只經控制通道交給 titania，不寫到 build 目錄。
+pub struct WebTls {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub ca_path: PathBuf,
+}
+
+/// WebUI 的本機 CA 與 `localhost` 憑證：缺少、快到期或被換掉時重新產生。
+pub fn ensure_web(home: &Home) -> Result<WebTls> {
+    let dir = home.path(DIR);
+    home::ensure_private_dir(&dir)?;
+    ensure_profile(&dir, crate::time::now_ms(), &WEB)?;
+    let text = |f: &str| String::from_utf8(read(&dir, f)?).map_err(|_| Error::new(format!("tls/{f} is not PEM")));
+    Ok(WebTls {
+        cert_pem: text(WEB.leaf_crt)?,
+        key_pem: text(WEB.leaf_key)?,
+        ca_path: dir.join(WEB.ca_crt),
+    })
+}
+
+/// CA 與它簽發的憑證：缺少、快到期或不是目前 CA 簽發的就重新產生。回傳是否有變更。
+fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile) -> Result<bool> {
+    let mut state = load_state(dir, profile.state);
     let renew = now_ms + RENEW_DAYS * DAY_MS;
     let mut changed = false;
-    let ca_ok = regular(&dir.join("ca.key"))
-        && regular(&dir.join("ca.crt"))
-        && read(&dir, "ca.crt").is_ok_and(|c| sha256(&c) == state.ca_sha256)
-        && read(&dir, "ca.key").is_ok_and(|k| sha256(&k) == state.ca_key_sha256)
+    let ca_ok = regular(&dir.join(profile.ca_key))
+        && regular(&dir.join(profile.ca_crt))
+        && read(dir, profile.ca_crt).is_ok_and(|c| sha256(&c) == state.ca_sha256)
+        && read(dir, profile.ca_key).is_ok_and(|k| sha256(&k) == state.ca_key_sha256)
         && state.ca_not_after_ms > renew;
     if !ca_ok {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
-        let mut params = ca_params(now_ms);
+        let mut params = ca_params_for(profile, now_ms);
         params.serial_number = Some(serial()?);
         let cert = params.self_signed(&key).map_err(tls_err)?;
-        write_key(&dir.join("ca.key"), &key.serialize_pem())?;
-        write_cert(&dir.join("ca.crt"), &cert.pem())?;
+        write_key(&dir.join(profile.ca_key), &key.serialize_pem())?;
+        write_cert(&dir.join(profile.ca_crt), &cert.pem())?;
         state.ca_sha256 = sha256(cert.pem().as_bytes());
         state.ca_key_sha256 = sha256(key.serialize_pem().as_bytes());
         state.ca_not_after_ms = day(now_ms, CA_DAYS) * DAY_MS;
         changed = true;
     }
-    let leaf_ok = regular(&dir.join("portia.key"))
-        && regular(&dir.join("portia.crt"))
+    let leaf_ok = regular(&dir.join(profile.leaf_key))
+        && regular(&dir.join(profile.leaf_crt))
         && state.leaf_ca_sha256 == state.ca_sha256
-        && read(&dir, "portia.crt").is_ok_and(|c| sha256(&c) == state.leaf_sha256)
-        && read(&dir, "portia.key").is_ok_and(|k| sha256(&k) == state.leaf_key_sha256)
+        && read(dir, profile.leaf_crt).is_ok_and(|c| sha256(&c) == state.leaf_sha256)
+        && read(dir, profile.leaf_key).is_ok_and(|k| sha256(&k) == state.leaf_key_sha256)
         && state.leaf_not_after_ms > renew;
     if changed || !leaf_ok {
-        let ca_key_pem = String::from_utf8(read(&dir, "ca.key")?).map_err(|_| Error::new("tls/ca.key is not PEM"))?;
+        let ca_key_pem = String::from_utf8(read(dir, profile.ca_key)?)
+            .map_err(|_| Error::new(format!("tls/{} is not PEM", profile.ca_key)))?;
         let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_err)?;
-        let issuer = Issuer::new(ca_params(now_ms), ca_key);
+        let issuer = Issuer::new(ca_params_for(profile, now_ms), ca_key);
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
         let mut p = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, "portia");
+        dn.push(DnType::CommonName, profile.dns);
         p.distinguished_name = dn;
-        p.subject_alt_names = vec![SanType::DnsName("portia".try_into().map_err(tls_err)?)];
+        p.subject_alt_names = vec![SanType::DnsName(profile.dns.try_into().map_err(tls_err)?)];
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -197,8 +268,8 @@ fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
         p.serial_number = Some(serial()?);
         validity(&mut p, now_ms, LEAF_DAYS);
         let cert = p.signed_by(&key, &issuer).map_err(tls_err)?;
-        write_key(&dir.join("portia.key"), &key.serialize_pem())?;
-        write_cert(&dir.join("portia.crt"), &cert.pem())?;
+        write_key(&dir.join(profile.leaf_key), &key.serialize_pem())?;
+        write_cert(&dir.join(profile.leaf_crt), &cert.pem())?;
         state.leaf_ca_sha256 = state.ca_sha256.clone();
         state.leaf_sha256 = sha256(cert.pem().as_bytes());
         state.leaf_key_sha256 = sha256(key.serialize_pem().as_bytes());
@@ -207,12 +278,8 @@ fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
     }
     if changed {
         let text = serde_json::to_vec(&state).map_err(|e| Error::new(e.to_string()))?;
-        write_cert(&dir.join("state.json"), std::str::from_utf8(&text).unwrap_or_default())?;
+        write_cert(&dir.join(profile.state), std::str::from_utf8(&text).unwrap_or_default())?;
     }
-    for f in ["ca.cnf", "leaf.cnf", "portia.csr"] {
-        let _ = std::fs::remove_file(dir.join(f));
-    }
-    publish(&dir, &home.build_dir())?;
     Ok(changed)
 }
 
@@ -443,6 +510,56 @@ mod tests {
         std::fs::remove_file(dir.join("state.json")).unwrap();
         assert!(ensure(&h).unwrap());
         assert!(signed_by_ca(&dir));
+    }
+
+    /// WebUI：localhost 憑證由獨立的 CA 簽發，CA 只能簽 localhost (IP 也不行)；與 Portia 的 CA 不同；私鑰 0600 且不寫到 build 目錄
+    #[test]
+    fn web_certificate_is_limited_to_localhost() {
+        let (_t, h) = home();
+        ensure(&h).unwrap();
+        let web = ensure_web(&h).unwrap();
+        let dir = h.path(DIR);
+        assert_eq!(web.ca_path, dir.join("web-ca.crt"));
+        assert!(openssl(&dir, &["verify", "-CAfile", "web-ca.crt", "web.crt"]).0);
+        assert!(
+            !openssl(&dir, &["verify", "-CAfile", "ca.crt", "web.crt"]).0,
+            "not signed by the Portia CA"
+        );
+        assert!(!openssl(&dir, &["verify", "-CAfile", "web-ca.crt", "portia.crt"]).0);
+        let leaf = text(&dir, "web.crt");
+        assert!(leaf.contains("DNS:localhost") && leaf.contains("CA:FALSE"), "{leaf}");
+        let ca = text(&dir, "web-ca.crt");
+        assert!(
+            ca.contains("Permitted") && ca.contains("DNS:localhost") && ca.contains("pathlen:0"),
+            "{ca}"
+        );
+        assert_eq!(web.cert_pem, std::fs::read_to_string(dir.join("web.crt")).unwrap());
+        // 第二次沿用
+        let again = ensure_web(&h).unwrap();
+        assert_eq!(again.key_pem, web.key_pem);
+        // 同一個 CA 簽其他名稱或 IP：名稱限制讓 openssl 拒絕
+        let ca_key = KeyPair::from_pem(&std::fs::read_to_string(dir.join("web-ca.key")).unwrap()).unwrap();
+        let issuer = Issuer::new(ca_params_for(&WEB, crate::time::now_ms()), ca_key);
+        for name in ["evil.example", "localhost.evil.example", "127.0.0.1", "::1"] {
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let mut p = CertificateParams::new(vec![name.to_string()]).unwrap();
+            p.use_authority_key_identifier_extension = true;
+            std::fs::write(dir.join("x.crt"), p.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            let (ok, out) = openssl(&dir, &["verify", "-CAfile", "web-ca.crt", "x.crt"]);
+            assert!(!ok && out.contains("subtree violation"), "{name}: {out}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for k in ["web-ca.key", "web.key"] {
+                let mode = std::fs::metadata(dir.join(k)).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{k}");
+            }
+        }
+        let key = std::fs::read(dir.join("web.key")).unwrap();
+        for f in walk(&h.build_dir()) {
+            assert_ne!(std::fs::read(&f).unwrap(), key, "{}", f.display());
+        }
     }
 
     /// 日期換算 (獨立驗算)：1970-01-02 是第 1 天；2026-12-01 是第 20,788 天

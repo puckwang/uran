@@ -1,0 +1,13 @@
+[package]
+name = "uran-web-proto"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Validation rules and control-channel messages shared by the uran core and titania (WebUI)"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+unicode-normalization = "0.1"

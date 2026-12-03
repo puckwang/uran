@@ -117,6 +117,29 @@ services:
       timeout: 3s
       retries: 15
 
+  # Titania：WebUI (選用，web.enabled 且已設定密碼時啟動)。network_mode: none：不連外、沒有 port、不在任何 network；
+  # core daemon 監聽主機的 localhost:<web.port>，每條連線以 `exec -i uran-titania /titania pipe` 轉送 (容器內 127.0.0.1)，
+  # 並以 `/titania control` 交付帳號、密碼雜湊與 TLS 憑證私鑰 (只在記憶體)。不掛任何主機目錄，碰不到秘密與設定檔。
+  titania:
+    <<: *hardened
+    profiles: [web]
+    build:
+      context: ./moons/titania
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-titania:latest
+    container_name: uran-titania       # core daemon 以此名稱 exec
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    pids_limit: 128
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/titania", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
   # Oberon：GitLab connector (選用，gitlab.enabled 且已設定 gitlab-bot-token 時啟動)。唯一持有 bot token 的元件：
   # token 由 core 在控制通道 (`exec -i uran-oberon /oberon control`) 交付，只在記憶體中，不在環境變數或檔案。
   # 不在 agent-net：agent 連不到它；對外只經 egress-oberon (只放行設定的 GitLab host)；沒有 port。

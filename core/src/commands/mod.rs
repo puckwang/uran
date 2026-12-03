@@ -17,6 +17,7 @@ pub mod auto;
 mod build;
 mod claude_cmd;
 mod claude_edit;
+mod confirm;
 pub mod daemon;
 mod forward;
 mod learn;
@@ -25,6 +26,7 @@ mod policy;
 mod services;
 mod settings;
 mod task;
+pub mod web;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -41,6 +43,8 @@ pub const DB_PROFILE: &str = "db";
 pub const GITLAB_PROFILE: &str = "gitlab";
 /// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
 pub const EDIT_PROFILE: &str = "edit";
+/// WebUI (titania)：web.enabled 時
+pub const WEB_PROFILE: &str = "web";
 
 pub struct Context {
     pub home: Home,
@@ -63,6 +67,15 @@ impl Context {
 
     pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
         self.home.path(rel)
+    }
+
+    /// 指定資料目錄與設定 (不寫 `build/`、不偵測容器引擎)：只供跨程序測試 (`tests/protocol.rs`)；正式程式一律用 [`Context::load`]。
+    pub fn with(home: Home, cfg: Config) -> Self {
+        Self {
+            home,
+            cfg,
+            engine: OnceLock::new(),
+        }
     }
 
     /// 測試用：指定資料目錄與設定 (不偵測容器引擎)，並寫出 `build/`。
@@ -106,22 +119,50 @@ impl Context {
             GITLAB_PROFILE,
             "--profile",
             EDIT_PROFILE,
+            "--profile",
+            WEB_PROFILE,
         ]);
+        Ok(cmd)
+    }
+
+    /// 建置用的 compose：WebUI 停用時不含 `web` profile (不建置 titania，建置時不需要 npm registry)。
+    pub fn compose_build(&self) -> Result<std::process::Command> {
+        let mut cmd = self.engine()?.compose();
+        cmd.args([
+            "--profile",
+            DB_PROFILE,
+            "--profile",
+            GITLAB_PROFILE,
+            "--profile",
+            EDIT_PROFILE,
+        ]);
+        if self.cfg.web.enabled {
+            cmd.args(["--profile", WEB_PROFILE]);
+        }
         Ok(cmd)
     }
 
     /// 依設定需要執行的常駐服務。
     pub fn services(&self) -> Vec<Service> {
-        let mut out = Service::BASE.to_vec();
-        if self.cfg.db.enabled {
-            out.push(Service::Db);
-        }
-        // GitLab connector：啟用且 token 已設定時 (token 未設定時 daemon 會提示)
-        if self.cfg.gitlab.enabled && secrets::is_set(&self.home, "gitlab-bot-token").unwrap_or(false) {
-            out.extend([Service::EgressOberon, Service::Oberon]);
-        }
-        out
+        services_for(&self.home, &self.cfg)
     }
+}
+
+/// 設定要啟動的服務。
+pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
+    let mut out = Service::BASE.to_vec();
+    if cfg.db.enabled {
+        out.push(Service::Db);
+    }
+    // GitLab connector：啟用且 token 已設定時 (token 未設定時 daemon 會提示)
+    if cfg.gitlab.enabled && secrets::is_set(home, "gitlab-bot-token").unwrap_or(false) {
+        out.extend([Service::EgressOberon, Service::Oberon]);
+    }
+    // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
+    if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
+        out.push(Service::Titania);
+    }
+    out
 }
 
 /// compose 檔中所有 `${...}` 的值：一律明確設定 (空字串也設)，不讓 compose 採用主機環境或 `.env`。
@@ -288,9 +329,11 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
+        Command::Confirm => confirm::run(&mut ctx),
         Command::Auto { cmd } => auto::run(&ctx, cmd),
         Command::Claude { cmd } => claude_cmd::run(&ctx, cmd),
         Command::Db { cmd } => settings::db(&mut ctx, cmd),
+        Command::Web { cmd } => return web::run(&ctx, cmd),
     }
     .map(|()| ExitCode::SUCCESS)
 }
