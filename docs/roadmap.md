@@ -4,7 +4,8 @@
 
 | 項目 | 內容 |
 |---|---|
-| 角色與 ACL | 每個任務標示需要的角色；外部來源的任務只交給沒有 token、沒有 workspace 寫入權的角色；agent 身分改由 core 發給每個 session 的一次性 token 認證 |
+| 角色與 ACL | 每個任務標示需要的角色；外部來源的任務只交給沒有 token、沒有 workspace 寫入權的角色；需先有「agent 身分驗證」 |
+| agent 身分驗證 | `uran agent`、`uran auto` 開 session 時由 core 產生隨機 token，以環境變數帶入，agent 以 `Authorization: Bearer` 送出；miranda 只檢查格式並轉送，core 比對後由 token 推出 agent 名稱 (不再採用 `X-Uran-Agent` 的值)，不符或缺少時拒絕；session 結束即失效。限制：session 共用容器與 UID 時，容器內的程式可從 `/proc` 讀到其他 session 的 token，只防誤用；要防惡意程式需搭配「agent 隔離」。目前不做的原因：agent 權限相同、高風險操作另有使用者核准，冒名只影響任務歸屬；出現角色與 ACL、核准綁定 agent 身分、或稽核歸屬需要作為證據時再做 |
 | GitHub connector | GitHub 也改由 connector 代為 clone、push、開 PR，agent 不再持有 GitHub PAT |
 | daemon 監督 | core daemon 交給 launchd (macOS)／systemd user service：開機啟動、當掉重啟 |
 | 更多 GitLab 範圍 | commit message 改以 GitLab 的 commit 與使用者關聯判斷信任 (目前一律不可信)；大 MR 另以變更行數判斷；每個專案各自的 `allow` 開關與唯讀專案；固定回覆的語言可設定；跨任務延續 agent 的對話 (目前每個任務是新的 session，靠留言紀錄延續) |
