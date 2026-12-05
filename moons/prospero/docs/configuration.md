@@ -48,6 +48,24 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | `PROSPERO_EGRESS_DIR` | `/var/log/prospero/egress` |
 | `PROSPERO_PORTIA_DIR` | `/var/log/portia` |
 
+### 逐筆紀錄 (WebUI)
+
+```sh
+prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin
+```
+
+| 參數 | 規則 |
+|---|---|
+| `--secrets-stdin` | 必填：stdin 一行 `{"secrets":["…"]}` (uran 遮蔽的秘密，最多 1 MiB；只接受這個鍵與字串)。每個欄位先把秘密換成 `[secret]` (長的先換)，再比對 `--q`、`--agent` 與計算 `total`，不能以關鍵字逐字探測秘密；沒有或格式不符時 exit 2 |
+| `--kind` | 必填；沒有 prompt。`summary` 輸出報表 JSON 的 `summary` |
+| `--days` | 必填，1–90：現在往前 N × 24 小時 |
+| `--q` | 0–100 個字元，含控制、bidi、零寬等字元時拒絕；不分大小寫比對所有欄位 |
+| `--agent` | agent 名稱規則 (`[a-z][a-z0-9-]{0,31}`)，完全相等；`hosts` (只有來源 IP)、`packages` 指定時拒絕 |
+| `--page`、`--size` | 1–1000；20、50、100 (預設 1、50) |
+| 共通 | 每個參數最多一次；數字只接受十進位 (無 `+`、前導 0、空白)；不合格時 exit 2，不輸出資料 |
+
+輸出 `{"total":N,"entries":[{ms,agent,name,group,detail,outcome}]}` (新到舊)；每個欄位遮蔽秘密、清除危險字元並截斷 (detail 1000 字元)，JSON 再以 `\uXXXX` 改寫。Task、Agent tool 的 detail 只有 `description`、`subagent_type` (不含給 subagent 的 prompt)。uran 以 `compose run --name <每次不同> --entrypoint /prospero audit-report records …` 執行 (逾時時以名稱移除容器)。
+
 `prospero health [HOST:PORT]`：collector 健康檢查 (預設 `127.0.0.1:13133`)，供 compose healthcheck 使用 (image 沒有 shell)。
 
 ## Claude Code 端設定 (由 uran 的 managed-settings 提供)

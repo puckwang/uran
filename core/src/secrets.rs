@@ -50,10 +50,21 @@ pub fn spec(name: &str) -> Result<&'static Spec> {
         .ok_or_else(|| Error::new(format!("unknown secret {name:?}; see `uran secret list`")))
 }
 
-/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一)。
+/// `registry-<名稱>`：私有套件 registry 的憑證 (只交給 portia)；回傳上游名稱。
+/// 名稱規則見 [`crate::registry::valid_name`] (不含路徑字元)；是否有這個上游由呼叫端檢查。
+pub fn registry_upstream(name: &str) -> Option<&str> {
+    name.strip_prefix(crate::registry::SECRET_PREFIX)
+        .filter(|n| crate::registry::valid_name(n))
+}
+
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`)。
 /// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，寫入或刪除時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
-    Ok(home.path(home::SECRETS).join(spec(name)?.name))
+    let file = match registry_upstream(name) {
+        Some(_) => name,
+        None => spec(name)?.name,
+    };
+    Ok(home.path(home::SECRETS).join(file))
 }
 
 /// 舊版留下的目錄 (不跟隨 symlink)；不是目錄時不動。
@@ -185,9 +196,23 @@ mod tests {
             "",
             "oberon-token",
             "job-anthropic-api-key",
+            // registry-<名稱>：名稱不合規則 (路徑穿越、大小寫、保留字) 一律拒絕
+            "registry-",
+            "registry-../github",
+            "registry-a/b",
+            "registry-Nexus",
+            "registry-public",
+            "registry-a.b",
+            "Registry-nexus",
         ] {
             assert!(set(&h, bad, "v").is_err(), "{bad:?}");
         }
+        set(&h, "registry-nexus-npm", "alice:pw").unwrap();
+        assert_eq!(get(&h, "registry-nexus-npm").unwrap().as_deref(), Some("alice:pw"));
+        assert_eq!(
+            path(&h, "registry-nexus-npm").unwrap(),
+            h.path(home::SECRETS).join("registry-nexus-npm")
+        );
         for bad in ["", "a b", "a\nb", "a\0b", "é", &"a".repeat(4096)] {
             assert!(set(&h, "anthropic-api-key", bad).is_err(), "{bad:?}");
         }

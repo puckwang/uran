@@ -8,7 +8,10 @@ describe("parseRoute", () => {
     expect(parseRoute("#/agents")).toEqual({ page: "agents" });
     expect(parseRoute("#/tasks/")).toEqual({ page: "tasks" });
     expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
-    expect(parseRoute("#/audit")).toEqual({ page: "audit" });
+    expect(parseRoute("#/audit")).toEqual({ page: "audit", tab: "summary", q: "" });
+    expect(parseRoute("#/system")).toEqual({ page: "system" });
+    expect(parseRoute("#/audit/hosts")).toEqual({ page: "audit", tab: "hosts", q: "" });
+    expect(parseRoute("#/audit/tasks?q=task%3D12%20")).toEqual({ page: "audit", tab: "tasks", q: "task=12 " });
     expect(parseRoute("#/settings")).toEqual({ page: "settings", section: "general" });
     expect(parseRoute("#/settings/network")).toEqual({ page: "settings", section: "network" });
     expect(parseRoute("#/settings/gitlab")).toEqual({ page: "settings", section: "gitlab" });
@@ -23,13 +26,26 @@ describe("parseRoute", () => {
     }
   });
 
+  it("稽核的分頁與關鍵字：只認 q、解碼失敗或過長時忽略", () => {
+    for (const h of ["#/audit/prompts", "#/audit/Host", "#/audit/host/x", "#/tasks?q=x", "#/audit/__proto__"]) {
+      expect(parseRoute(h)).toEqual({ page: "overview" });
+    }
+    for (const h of ["#/audit/host?q=%E0%A4%A", "#/audit/host?x=1", "#/audit/host?q=a&q=b", "#/audit/host?q=a&size=1000", `#/audit/host?q=${"a".repeat(101)}`]) {
+      expect(parseRoute(h)).toEqual({ page: "audit", tab: "host", q: "" });
+    }
+    expect(parseRoute(`#/audit/host?q=${"字".repeat(100)}`)).toEqual({ page: "audit", tab: "host", q: "字".repeat(100) });
+  });
+
   it("href 與 parseRoute 互逆", () => {
     const routes: Route[] = [
       { page: "overview" },
       { page: "agents" },
       { page: "tasks" },
       { page: "approvals" },
-      { page: "audit" },
+      { page: "system" },
+      { page: "audit", tab: "summary", q: "" },
+      { page: "audit", tab: "host", q: "web_login" },
+      { page: "audit", tab: "tasks", q: "task=12 &x=/#?" },
       { page: "settings", section: "general" },
       { page: "settings", section: "agent" },
       { page: "settings", section: "gitlab" },

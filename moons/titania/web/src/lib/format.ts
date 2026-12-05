@@ -26,6 +26,14 @@ export function formatHm(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 從 now 起 minutes 分鐘後的本地時間：同一天 `HH:mm`，跨日 `MM/DD HH:mm` */
+export function endAt(minutes: number, now: number = Date.now()): string {
+  const start = new Date(now);
+  const end = new Date(now + minutes * 60_000);
+  const sameDay = start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth() && start.getDate() === end.getDate();
+  return sameDay ? formatHm(end) : `${pad(end.getMonth() + 1)}/${pad(end.getDate())} ${formatHm(end)}`;
+}
+
 /** 只顯示時:分 (總覽的最近事件) */
 export function formatClock(s: string): string {
   const d = parse(s);

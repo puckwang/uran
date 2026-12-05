@@ -17,6 +17,8 @@ const HEARTBEAT: &str = "/tmp/oberon/alive";
 const DEFAULT_WORKSPACE: &str = "/workspace";
 /// oberon 私有的 tmpfs：git 在這裡 clone，完成後才複製到 workspace (agent 碰不到)
 const DEFAULT_STAGE: &str = "/tmp/stage";
+/// 唯讀 mirror (oberon 可寫、agent 唯讀；兩邊的路徑相同，agent repo 的 alternates 才有效)
+const DEFAULT_MIRRORS: &str = "/mirrors";
 
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_string())
@@ -52,6 +54,7 @@ async fn serve() -> Result<(), String> {
     let link = Link::new(
         PathBuf::from(env("OBERON_WORKSPACE", DEFAULT_WORKSPACE)),
         PathBuf::from(env("OBERON_STAGE", DEFAULT_STAGE)),
+        PathBuf::from(env("OBERON_MIRRORS", DEFAULT_MIRRORS)),
         if insecure { Git::HTTP_FOR_TESTS } else { Git::HTTPS },
         insecure,
     );

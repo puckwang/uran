@@ -119,7 +119,7 @@ pub fn note_id(url: &str) -> Option<u64> {
 }
 
 /// 網址只保留在設定的 GitLab 之下的 (其他一律空白)。
-fn safe_url(url: &str, cfg: &Init) -> String {
+pub(crate) fn safe_url(url: &str, cfg: &Init) -> String {
     let prefix = format!("{}/", cfg.url);
     if url.starts_with(&prefix) && url.len() <= 2048 && !url.chars().any(|c| c.is_whitespace() || crate::is_unsafe(c)) {
         url.to_string()

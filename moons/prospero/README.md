@@ -17,6 +17,8 @@ Portia ────────────────────────�
 | `hosts`、`denied` | 放行與被封鎖的網站 (只記 host) |
 | `packages` | 下載過的套件與被拒絕的套件 |
 
+`prospero records` 另輸出逐筆紀錄 (篩選、分頁，供 WebUI 查詢)，見[設定](docs/configuration.md#逐筆紀錄-webui)。
+
 ## 文件
 
 | 文件 | 內容 |

@@ -25,6 +25,7 @@
 | 執行身分 | collector image 以 uid 10001 執行、唯讀根檔案系統、`cap_drop: ALL` |
 | 對外連線 | collector 與報表都不對外連線；health_check 只綁 `127.0.0.1` |
 | 報表資源 | 參數最多保留 4096 字；最後修改早於查詢區間的檔案不讀 |
+| 逐筆紀錄 (`records`) | 篩選與分頁在報表程式內做，參數嚴格 (見[設定](configuration.md#逐筆紀錄-webui))；不輸出 prompt |
 | worker 稽核 | 不掛 volume，只由 stdin 讀入 (`--worker-stdin`；目前 uran 不傳入)；只採用 `source=worker` 的行，輸出前同樣清除控制字元；大小上限與結尾行驗證見[稽核紀錄](audit-log.md#uran-worker-稽核) |
 | 敏感內容 | prompt 與 tool 參數 (含 Write 寫入的內容、指令中的字面 token) 以明文保存在稽核 volume；報表預設不顯示 prompt |
 

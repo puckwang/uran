@@ -31,6 +31,26 @@ pub enum Route {
     ConfigCancel,
     Version,
     CspReport,
+    System,
+    AgentsUsage,
+    AgentsTodos,
+    TaskEvents(Id),
+    Auto,
+    AutoStart,
+    AutoStop,
+    AuditSummary,
+    AuditRecords,
+    AuditHost,
+    Pending,
+    Logs,
+    Learn,
+    LearnStart,
+    LearnStop,
+    LearnReview,
+    LearnApply,
+    /// 這個帳號的 session (titania 自己處理，不經 core)
+    Sessions,
+    SessionsRevoke,
     /// `/assets/*`、`/uran-logo.svg`
     Asset,
     /// 其他 GET 路徑：前端路由，回 index.html
@@ -51,13 +71,16 @@ pub const CSP_BODY: usize = 8 * 1024;
 pub const SECRET_BODY: usize = 8 * 1024;
 /// 儲存設定：最多 64 個鍵，清單最多 100 項
 pub const CONFIG_BODY: usize = 64 * 1024;
+/// 學習模式的勾選：最多 500 個套件 (名稱最長 254 bytes)
+pub const LEARN_BODY: usize = 160 * 1024;
 
 impl Route {
     pub fn method(self) -> Method {
         use Route::*;
         match self {
             Login | Logout | AddTask | CancelTask(_) | Decide(..) | NetworkAllow | NetworkRemove | PackagesAllow
-            | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel => Method::POST,
+            | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart | AutoStop
+            | LearnStart | LearnStop | LearnApply | SessionsRevoke => Method::POST,
             _ => Method::GET,
         }
     }
@@ -74,6 +97,7 @@ impl Route {
             Route::CspReport => CSP_BODY,
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave => CONFIG_BODY,
+            Route::LearnApply => LEARN_BODY,
             r if r.method() == Method::POST => SMALL_BODY,
             _ => 0,
         }
@@ -84,6 +108,10 @@ impl Route {
         match self {
             Route::Tasks | Route::Approvals => Some(&["status"]),
             Route::Audit => Some(&["source", "days", "q", "page", "size"]),
+            Route::AuditSummary => Some(&["days"]),
+            Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
+            Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
+            Route::Logs => Some(&["service", "lines"]),
             Route::Asset | Route::Index => None,
             _ => Some(&[]),
         }
@@ -95,7 +123,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 17] = [
+pub const FIXED: [(&str, Route); 35] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -113,11 +141,30 @@ pub const FIXED: [(&str, Route); 17] = [
     ("/api/settings/config/cancel", Route::ConfigCancel),
     ("/api/settings/version", Route::Version),
     ("/api/csp-report", Route::CspReport),
+    ("/api/system", Route::System),
+    ("/api/agents/usage", Route::AgentsUsage),
+    ("/api/agents/todos", Route::AgentsTodos),
+    ("/api/auto", Route::Auto),
+    ("/api/auto/start", Route::AutoStart),
+    ("/api/auto/stop", Route::AutoStop),
+    ("/api/audit/summary", Route::AuditSummary),
+    ("/api/audit/records", Route::AuditRecords),
+    ("/api/audit/host", Route::AuditHost),
+    ("/api/pending", Route::Pending),
+    ("/api/logs", Route::Logs),
+    ("/api/learn", Route::Learn),
+    ("/api/learn/start", Route::LearnStart),
+    ("/api/learn/stop", Route::LearnStop),
+    ("/api/learn/review", Route::LearnReview),
+    ("/api/learn/apply", Route::LearnApply),
+    ("/api/sessions", Route::Sessions),
+    ("/api/sessions/revoke-others", Route::SessionsRevoke),
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 3] = [
+pub const WITH_ID: [&str; 4] = [
     "/api/tasks/{id}/cancel",
+    "/api/tasks/{id}/events",
     "/api/approvals/{id}/approve",
     "/api/approvals/{id}/deny",
 ];
@@ -138,6 +185,7 @@ pub fn route(path: &str) -> Option<Route> {
     let seg: Vec<&str> = path.split('/').collect();
     match seg.as_slice() {
         ["", "api", "tasks", n, "cancel"] => Some(CancelTask(id(n)?)),
+        ["", "api", "tasks", n, "events"] => Some(TaskEvents(id(n)?)),
         ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
         ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
         _ => None,
@@ -202,6 +250,28 @@ mod tests {
             "/api/settings/VERSION",
             "/api/version",
             "/api/%6cogin",
+            "/api/tasks/0/events",
+            "/api/tasks/1/EVENTS",
+            "/api/tasks/1/events/",
+            "/api/system/",
+            "/api/SYSTEM",
+            "/api/auto/apply",
+            "/api/auto/start/",
+            "/api/audit/prompts",
+            "/api/audit/records/",
+            "/api/logs/egress",
+            "/api/learn/apply/x",
+            "/api/sessions/revoke",
+            "/api/sessions/1",
+            "/api/agents/usage/",
+            "/api/agents/todos/",
+            "/api/agents/TODOS",
+            "/api/agents/todo",
+            "/api/agents/todos/main",
+            "/api/agents/%74odos",
+            "/api/agents//todos",
+            "/api/todo",
+            "/api/todos",
             "/api/../index.html",
         ] {
             assert_eq!(route(unknown), None, "{unknown}");
@@ -261,6 +331,20 @@ mod tests {
         assert_eq!(Route::ConfigSave.body_limit(), 65_536);
         assert_eq!(Route::ConfigCancel.body_limit(), 4096);
         assert_eq!(Route::Config.body_limit(), 0);
+        assert_eq!(Route::LearnApply.body_limit(), 163_840);
+        assert_eq!(Route::AutoStart.body_limit(), 4096);
+        assert_eq!(Route::System.body_limit(), 0);
+        for r in [
+            Route::AutoStart,
+            Route::AutoStop,
+            Route::LearnStart,
+            Route::LearnStop,
+            Route::LearnApply,
+            Route::SessionsRevoke,
+        ] {
+            assert_eq!(r.method(), Method::POST, "{r:?}");
+            assert!(r.needs_session(), "{r:?}");
+        }
         for r in [Route::SecretsSet, Route::ConfigSave, Route::ConfigCancel, Route::Config] {
             assert!(r.needs_session(), "{r:?}");
         }

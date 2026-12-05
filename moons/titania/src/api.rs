@@ -15,14 +15,19 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use uran_web_proto::admin::{
+    AuditSummary, AutoStart, AutoView, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView,
+    LogoutReason, PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail,
+    UsageView, WebSuppressed, WebView,
+};
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue, SettingKey,
     SettingValue,
 };
 use uran_web_proto::wire::{
-    AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package, PackageEntry, Query, SecretView,
-    StatusView, TaskView, VersionView,
+    AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
+    ById, Created, Decide, Empty, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package, PackageEntry,
+    Query, SecretView, StatusView, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -44,6 +49,16 @@ const OVERVIEW_AUDIT: usize = 10;
 const CSP_PER_MINUTE: u32 = 10;
 /// 轉給前端的 core 錯誤訊息上限 (字元)
 const MAX_ERROR: usize = 300;
+/// 查看的稽核：同一個 API 與查詢字串在這段時間內只記一次
+const VIEW_MERGE: Duration = Duration::from_secs(60);
+/// 合併查看用的表的上限 (超過時清空)
+const MAX_VIEWS: usize = 512;
+/// 同時送往 core 的 WebUI 事件上限 (登入登出與查看各自計算；滿了就計入未送出的數量)
+const EVENTS_INFLIGHT: usize = 16;
+/// 每分鐘送往 core 的查看上限 (超過的計入未送出的數量)
+pub const VIEWS_PER_MINUTE: u32 = 60;
+/// 查看的稽核中查詢字串的上限 (bytes)
+const MAX_VIEW_QUERY: usize = 512;
 
 pub struct App {
     pub core: Arc<Core>,
@@ -54,18 +69,23 @@ pub struct App {
     login: tokio::sync::Semaphore,
     overview: tokio::sync::Mutex<Option<(Instant, Overview)>>,
     csp: Mutex<(Instant, u32)>,
+    /// 最近記過的查看 (`路徑?正規化的查詢字串` → 時間)
+    views: Mutex<HashMap<String, Instant>>,
+    events: Arc<WebEvents>,
 }
 
 impl App {
     pub fn new(core: Arc<Core>, site: Site) -> Arc<Self> {
         Arc::new(Self {
-            core,
+            core: core.clone(),
             site,
             sessions: Mutex::new(Sessions::new()),
             backoff: Mutex::new(Backoff::default()),
             login: tokio::sync::Semaphore::new(1),
             overview: tokio::sync::Mutex::new(None),
             csp: Mutex::new((Instant::now(), 0)),
+            views: Mutex::new(HashMap::new()),
+            events: WebEvents::new(core),
         })
     }
 
@@ -178,6 +198,201 @@ fn core_error(e: CallError) -> Response<Body> {
     }
 }
 
+/// 沒有送到 core 的 WebUI 事件數
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    pub logins: u32,
+    pub logouts: u32,
+    pub views: u32,
+}
+
+/// WebUI 自身的事件 (登入、登出、查看) 交給 core 寫主機稽核：不等回覆 (core 斷線時登入照常，fail open)，
+/// 但同時送出的數量有上限 (登入登出與查看各自一組，查看再多也不會擠掉登入登出)。
+/// 送不出去的 (core 斷線或拒絕、上限已滿、查看超過每分鐘上限) 計數，之後第一個送達的事件後補一筆 `web.suppressed`
+pub struct WebEvents {
+    core: Arc<Core>,
+    sessions: Arc<tokio::sync::Semaphore>,
+    views: Arc<tokio::sync::Semaphore>,
+    dropped: Mutex<Dropped>,
+    /// 查看的每分鐘計數 (視窗開始, 已送出)
+    view_window: Mutex<(Instant, u32)>,
+}
+
+impl WebEvents {
+    pub fn new(core: Arc<Core>) -> Arc<Self> {
+        Arc::new(Self {
+            core,
+            sessions: Arc::new(tokio::sync::Semaphore::new(EVENTS_INFLIGHT)),
+            views: Arc::new(tokio::sync::Semaphore::new(EVENTS_INFLIGHT)),
+            dropped: Mutex::new(Dropped::default()),
+            view_window: Mutex::new((Instant::now(), 0)),
+        })
+    }
+
+    /// 目前累積、尚未補記的數量
+    pub fn dropped(&self) -> Dropped {
+        *lock(&self.dropped)
+    }
+
+    fn add(&self, d: Dropped) {
+        let mut x = lock(&self.dropped);
+        let add = |a: u32, b: u32| a.saturating_add(b).min(SUPPRESSED_MAX);
+        x.logins = add(x.logins, d.logins);
+        x.logouts = add(x.logouts, d.logouts);
+        x.views = add(x.views, d.views);
+    }
+
+    fn lost(op: &Op) -> Dropped {
+        match op {
+            Op::SessionLogin(_) => Dropped {
+                logins: 1,
+                ..Dropped::default()
+            },
+            Op::SessionLogout(l) => Dropped {
+                logouts: u32::from(l.count),
+                ..Dropped::default()
+            },
+            Op::WebView(_) => Dropped {
+                views: 1,
+                ..Dropped::default()
+            },
+            _ => Dropped::default(),
+        }
+    }
+
+    /// 查看的每分鐘上限
+    fn view_allowed(&self) -> bool {
+        let mut w = lock(&self.view_window);
+        let now = Instant::now();
+        if now.duration_since(w.0) >= Duration::from_secs(60) {
+            *w = (now, 0);
+        }
+        if w.1 >= VIEWS_PER_MINUTE {
+            return false;
+        }
+        w.1 += 1;
+        true
+    }
+
+    pub fn send(self: &Arc<Self>, actor: &Username, op: Op) {
+        let lost = Self::lost(&op);
+        let view = matches!(op, Op::WebView(_));
+        if view && !self.view_allowed() {
+            self.add(lost);
+            return;
+        }
+        let permits = if view { &self.views } else { &self.sessions };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            self.add(lost);
+            return;
+        };
+        let (me, actor) = (self.clone(), actor.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            match me.core.call_raw(&actor, op).await {
+                Ok(_) => me.flush(&actor).await,
+                Err(e) => {
+                    eprintln!("titania: a WebUI event was not audited by core: {e:?}");
+                    me.add(lost);
+                }
+            }
+        });
+    }
+
+    /// 補記未送出的數量 (取出後清空；送不出去時加回)
+    async fn flush(&self, actor: &Username) {
+        let d = std::mem::take(&mut *lock(&self.dropped));
+        let Ok(s) = WebSuppressed::new(d.logins, d.logouts, d.views) else {
+            return;
+        };
+        if let Err(e) = self.core.call_raw(actor, Op::WebSuppressed(s)).await {
+            eprintln!("titania: the suppressed WebUI event counts were not audited by core: {e:?}");
+            self.add(d);
+        }
+    }
+}
+
+fn notify(app: &App, actor: &Username, op: Op) {
+    app.events.send(actor, op);
+}
+
+/// 登出稽核：順便清掉的 session (閒置、到期、超過上限、重新登入) 與其他原因
+fn notify_logouts(app: &App, actor: &Username, ended: Vec<(LogoutReason, u16)>) {
+    for (reason, count) in ended {
+        notify(
+            app,
+            actor,
+            Op::SessionLogout(SessionLogout {
+                reason,
+                count: count.clamp(1, 64),
+            }),
+        );
+    }
+}
+
+/// 不需編碼的字元 (RFC 3986 unreserved)
+fn unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+}
+
+/// 查詢參數的正規形式：依路由的參數順序、值重新以百分比編碼 (編碼變形、參數順序不同都得到同一個字串)
+pub fn canonical_query(keys: &[&'static str], q: &Params) -> String {
+    let mut out = String::new();
+    for k in keys {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        out.push_str(k);
+        out.push('=');
+        for b in param(q, k).bytes() {
+            if unreserved(b) {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// 截到 `max` bytes，不切斷 `%XX`
+fn cut_query(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let b = s.as_bytes();
+    let mut end = max;
+    if b[end - 1] == b'%' {
+        end -= 1;
+    } else if end >= 2 && b[end - 2] == b'%' {
+        end -= 2;
+    }
+    &s[..end]
+}
+
+/// 查看：驗證通過、成功回應之後才記；同一個 API 與正規化的參數 1 分鐘內只記一次 (背景輪詢不記)
+fn record_view(app: &App, user: &Username, path: &str, route: Route, q: &Params) {
+    let canonical = canonical_query(route.query_keys().unwrap_or(&[]), q);
+    let key = format!("{path}?{canonical}");
+    let now = Instant::now();
+    {
+        let mut v = lock(&app.views);
+        if v.get(&key).is_some_and(|at| now.duration_since(*at) < VIEW_MERGE) {
+            return;
+        }
+        if v.len() >= MAX_VIEWS {
+            v.retain(|_, at| now.duration_since(*at) < VIEW_MERGE);
+            if v.len() >= MAX_VIEWS {
+                v.clear();
+            }
+        }
+        v.insert(key, now);
+    }
+    if let Ok(view) = WebView::new(path.to_string(), cut_query(&canonical, MAX_VIEW_QUERY).to_string()) {
+        notify(app, user, Op::WebView(view));
+    }
+}
+
 // ---- 入口 ----
 
 pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
@@ -240,8 +455,17 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
         let token = checks::single(headers, "x-uran-csrf");
         let mut s = lock(&app.sessions);
         let id = s.id_from(headers);
-        match s.authorize(id.as_deref(), token, poll, cfg.credentials, Instant::now()) {
-            Err(Denied::Login) => return error(StatusCode::UNAUTHORIZED, "login required"),
+        let now = Instant::now();
+        // 閒置或登入時間到而結束：寫一筆登出稽核 (authorize 會刪除 session)
+        let ending = s.ending(id.as_deref(), cfg.credentials, now);
+        match s.authorize(id.as_deref(), token, poll, cfg.credentials, now) {
+            Err(Denied::Login) => {
+                drop(s);
+                if let Some(reason) = ending {
+                    notify(app, &cfg.user, Op::SessionLogout(SessionLogout { reason, count: 1 }));
+                }
+                return error(StatusCode::UNAUTHORIZED, "login required");
+            }
             Err(Denied::Token) => return error(StatusCode::FORBIDDEN, "invalid CSRF token"),
             Ok(user) => match id {
                 Some(id) => Some(Authed { id, user }),
@@ -301,7 +525,16 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
         },
         (Route::Login, _) => login(app, &cfg, headers, &body).await,
         (Route::CspReport, _) => csp_report(app, &cfg, &body).await,
-        (route, Some(a)) => authed_api(app, route, a, &body, &query).await,
+        (route, Some(a)) => {
+            // 查看的稽核：使用者操作的 GET (確認 session 本身除外)，驗證通過且成功回應之後才記
+            let view = route.method() == Method::GET && !poll && route != Route::Session;
+            let user = a.user.clone();
+            let res = authed_api(app, route, a, &body, &query, &cfg).await;
+            if view && res.status().is_success() {
+                record_view(app, &user, path, route, &query);
+            }
+            res
+        }
         (_, None) => error(StatusCode::UNAUTHORIZED, "login required"),
     }
 }
@@ -320,7 +553,7 @@ fn param<'a>(q: &'a Params, key: &str) -> &'a str {
     q.get(key).map(String::as_str).unwrap_or("")
 }
 
-async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params) -> Response<Body> {
+async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params, cfg: &Config) -> Response<Body> {
     let core = &app.core;
     let user = &a.user;
     macro_rules! list {
@@ -342,6 +575,14 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params)
             }
         }};
     }
+    macro_rules! view {
+        ($t:ty, $op:expr) => {
+            match core.call::<$t>(user, $op).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        };
+    }
     macro_rules! try_parse {
         ($e:expr) => {
             match $e {
@@ -356,6 +597,14 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params)
             try_parse!(empty_body(body));
             let mut s = lock(&app.sessions);
             s.remove(&a.id);
+            notify(
+                app,
+                user,
+                Op::SessionLogout(SessionLogout {
+                    reason: LogoutReason::User,
+                    count: 1,
+                }),
+            );
             let mut res = ok();
             if let Ok(v) = HeaderValue::from_str(&s.clear_cookie()) {
                 res.headers_mut().insert(header::SET_COOKIE, v);
@@ -482,8 +731,161 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params)
             let key = try_parse!(SettingKey::parse(&raw.key));
             write_op!(Op::ConfigCancel(ConfigCancel { key }))
         }
+        Route::System => view!(SystemView, Op::SystemStats(Empty {})),
+        Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
+        Route::AgentsTodos => view!(AgentTodos, Op::AgentsTodos(Empty {})),
+        Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
+        Route::Auto => view!(AutoView, Op::AutoStatus(Empty {})),
+        Route::AutoStart => {
+            let raw: RawMinutes = try_parse!(structure(body));
+            let args: AutoStart = try_parse!(typed(json!({"minutes": raw.minutes}), "minutes"));
+            write_op!(Op::AutoStart(args))
+        }
+        Route::AutoStop => {
+            try_parse!(empty_body(body));
+            write_op!(Op::AutoStop(Empty {}))
+        }
+        Route::AuditSummary => {
+            let args: Days = try_parse!(query_args(json!({"days": 1}), &[("days", num(q, "days"))]));
+            view!(AuditSummary, Op::AuditSummary(args))
+        }
+        Route::AuditRecords => {
+            let args: RecordQuery = try_parse!(query_args(
+                json!({"kind": "tools", "days": 1, "q": "", "agent": "", "page": 1, "size": 20}),
+                &[
+                    ("kind", json!(param(q, "kind"))),
+                    ("days", num(q, "days")),
+                    ("q", json!(param(q, "q"))),
+                    ("agent", json!(param(q, "agent"))),
+                    ("page", num(q, "page")),
+                    ("size", num(q, "size")),
+                ]
+            ));
+            view!(RecordPage, Op::AuditRecords(args))
+        }
+        Route::AuditHost => {
+            let args: HostQuery = try_parse!(query_args(
+                json!({"days": 1, "q": "", "category": "all", "origin": "all", "event": "", "page": 1, "size": 20}),
+                &[
+                    ("days", num(q, "days")),
+                    ("q", json!(param(q, "q"))),
+                    ("category", json!(param(q, "category"))),
+                    ("origin", json!(param(q, "origin"))),
+                    ("event", json!(param(q, "event"))),
+                    ("page", num(q, "page")),
+                    ("size", num(q, "size")),
+                ]
+            ));
+            match core.call::<AuditPage>(user, Op::AuditHost(args)).await {
+                Ok(p) => json_response(
+                    StatusCode::OK,
+                    &AuditOut {
+                        entries: p.entries,
+                        total: p.total,
+                    },
+                ),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::Pending => list!(PendingItem, Op::PendingList(Empty {})),
+        Route::Logs => {
+            let args: LogQuery = try_parse!(query_args(
+                json!({"service": "egress", "lines": 100}),
+                &[("service", json!(param(q, "service"))), ("lines", num(q, "lines"))]
+            ));
+            view!(LogView, Op::LogsGet(args))
+        }
+        Route::Learn => view!(LearnView, Op::LearnStatus(Empty {})),
+        Route::LearnStart => {
+            let raw: RawMinutes = try_parse!(structure(body));
+            let args: LearnStart = try_parse!(typed(json!({"minutes": raw.minutes}), "minutes"));
+            write_op!(Op::LearnStart(args))
+        }
+        Route::LearnStop => {
+            try_parse!(empty_body(body));
+            write_op!(Op::LearnStop(Empty {}))
+        }
+        Route::LearnReview => list!(PackageEntry, Op::LearnReview(Empty {})),
+        Route::LearnApply => {
+            let raw: RawPackages = try_parse!(structure(body));
+            let _: LearnApply = try_parse!(typed(json!({"packages": raw.packages}), "packages"));
+            // `serde_json::Value` 的物件會默默接受重複的 key：以 proto 的嚴格解析為準
+            let args: LearnApply = try_parse!(structure(body));
+            write_op!(Op::LearnApply(args))
+        }
+        Route::Sessions => {
+            let now = Instant::now();
+            let wall = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let ms = |ago: Duration| wall.saturating_sub(ago).as_millis() as u64;
+            let list: Vec<SessionItem> = lock(&app.sessions)
+                .list(&a.id, cfg.credentials, now)
+                .into_iter()
+                .map(|(current, created, last)| SessionItem {
+                    current,
+                    created_ms: ms(created),
+                    last_ms: ms(last),
+                })
+                .collect();
+            json_response(StatusCode::OK, &list)
+        }
+        Route::SessionsRevoke => {
+            try_parse!(empty_body(body));
+            let (n, ended) = {
+                let mut s = lock(&app.sessions);
+                let n = s.revoke_others(&a.id, cfg.credentials, Instant::now());
+                (n, s.take_ended())
+            };
+            // 已結束的 (idle、expired) 另記；沒有其他有效 session 時不記 others (沒有 session 結束)
+            notify_logouts(app, user, ended);
+            if let Ok(count) = u16::try_from(n.clamp(1, 64))
+                && n > 0
+            {
+                notify(
+                    app,
+                    user,
+                    Op::SessionLogout(SessionLogout {
+                        reason: LogoutReason::Others,
+                        count,
+                    }),
+                );
+            }
+            json_response(StatusCode::OK, &RevokedOut { revoked: n as u64 })
+        }
         Route::Login | Route::CspReport | Route::Asset | Route::Index => error(StatusCode::NOT_FOUND, "not found"),
     }
+}
+
+/// 查詢字串的數字：十進位 (無前導 0) 才轉成數字，否則保留原字串 (型別檢查會指出這一欄)
+fn num(q: &Params, key: &str) -> serde_json::Value {
+    let v = param(q, key);
+    checks::decimal(v).map_or_else(|| json!(v), |n| json!(n))
+}
+
+/// 查詢字串 → proto 的型別。逐欄放進一組一定合格的值，以指出不合格的欄位；最後整組再解析一次
+fn query_args<T: serde::de::DeserializeOwned>(
+    good: serde_json::Value,
+    actual: &[(&'static str, serde_json::Value)],
+) -> Result<T, Invalid> {
+    let mut all = good;
+    for (k, v) in actual {
+        let mut probe = all.clone();
+        probe[*k] = v.clone();
+        if serde_json::from_value::<T>(probe).is_err() {
+            return Err(Invalid {
+                field: k,
+                reason: "invalid value",
+            });
+        }
+    }
+    for (k, v) in actual {
+        all[*k] = v.clone();
+    }
+    serde_json::from_value(all).map_err(|_| Invalid {
+        field: "query",
+        reason: "invalid combination",
+    })
 }
 
 /// `status=<open|pending>` 或 `all`
@@ -568,6 +970,31 @@ struct RawPackage {
 struct RawSecret {
     name: String,
     value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMinutes {
+    minutes: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPackages {
+    packages: Vec<serde_json::Value>,
+}
+
+/// GET /api/sessions 的一筆 (不含 session id 與 token)
+#[derive(Serialize)]
+struct SessionItem {
+    current: bool,
+    created_ms: u64,
+    last_ms: u64,
+}
+
+#[derive(Serialize)]
+struct RevokedOut {
+    revoked: u64,
 }
 
 #[derive(Deserialize)]
@@ -677,11 +1104,13 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
     }
     lock(&app.backoff).succeed(&name);
     let mut s = lock(&app.sessions);
-    // 換新 session (不沿用請求帶來的 id：防 session fixation)
+    // 換新 session (不沿用請求帶來的 id：防 session fixation)；換掉、清掉的 session 寫登出稽核
     if let Some(old) = s.id_from(headers) {
-        s.remove(&old);
+        s.replace(&old, cfg.credentials, now);
     }
     let (id, csrf) = s.create(cfg.user.clone(), cfg.credentials, now);
+    notify_logouts(app, &cfg.user, s.take_ended());
+    notify(app, &cfg.user, Op::SessionLogin(Empty {}));
     let mut res = json_response(StatusCode::OK, &LoginOut { csrf: &csrf });
     if let Ok(v) = HeaderValue::from_str(&s.set_cookie(&id)) {
         res.headers_mut().insert(header::SET_COOKIE, v);
@@ -874,6 +1303,37 @@ mod tests {
         // 其他欄位不合格時回報那一欄 (不被 size 蓋過)
         assert_eq!(sized("host", "1", "", "1001", "19").unwrap_err().field, "page");
         assert_eq!(sized("host", "0", "", "1", "19").unwrap_err().field, "days");
+    }
+
+    /// 繞過：編碼變形、參數順序、大小寫不同的編碼都得到同一個合併 key；值中的 `&`、`=` 不會偽造參數
+    #[test]
+    fn view_keys_are_canonical() {
+        let keys: &[&'static str] = &["kind", "days", "q"];
+        let parse = |raw: &str| checks::query(Some(raw), keys).unwrap();
+        let a = canonical_query(keys, &parse("kind=tools&days=7&q=ab"));
+        for same in [
+            "days=7&kind=tools&q=ab",
+            "%6Bind=tools&days=7&q=ab",
+            "kind=%74ools&days=7&q=%61b",
+            "kind=%74ools&days=7&q=%61%62",
+            "q=ab&days=7&kind=tools",
+        ] {
+            assert_eq!(canonical_query(keys, &parse(same)), a, "{same}");
+        }
+        assert_eq!(a, "kind=tools&days=7&q=ab");
+        assert_eq!(
+            canonical_query(keys, &parse("kind=tools&days=7&q=a%26days%3D1%20%25")),
+            "kind=tools&days=7&q=a%26days%3D1%20%25"
+        );
+        assert_eq!(
+            canonical_query(keys, &parse("kind=tools&days=7&q=%E9%83%A8")),
+            "kind=tools&days=7&q=%E9%83%A8"
+        );
+        // 截斷不切斷 %XX
+        assert_eq!(cut_query("ab%E9%83", 4), "ab");
+        assert_eq!(cut_query("ab%E9%83", 3), "ab");
+        assert_eq!(cut_query("ab%E9%83", 5), "ab%E9");
+        assert_eq!(cut_query("abc", 512), "abc");
     }
 
     #[test]

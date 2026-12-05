@@ -11,7 +11,14 @@ const ROUTES = [
   "#/agents",
   "#/tasks",
   "#/approvals",
-  "#/audit",
+  "#/system",
+  "#/audit/summary",
+  "#/audit/host",
+  "#/audit/tasks",
+  "#/audit/tools",
+  "#/audit/rejected",
+  "#/audit/hosts",
+  "#/audit/packages",
   "#/settings/general",
   "#/settings/agent",
   "#/settings/gitlab",
@@ -146,7 +153,7 @@ test("每頁載入都沒有 CSP 違規", async ({ page }) => {
   await page.getByRole("button", { name: /^主題/ }).click();
   await page.getByRole("menuitemradio", { name: "系統" }).click();
   // 每頁筆數
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   await page.getByLabel("每頁筆數").selectOption("20");
   await expect(page.locator("table.grid tbody tr")).toHaveCount(20);
   await expectClean(page, w);
@@ -235,8 +242,8 @@ test("含 HTML、bidi、零寬字元的任務標題只顯示成文字", async ({
   await page.goto("/#/agents");
   await expect(page.locator(".acard").filter({ hasText: "auto-1" })).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
   await page.goto("/#/");
-  await expect(page.locator(".w").filter({ hasText: "Agent" })).toContainText("onerror=alert(1)");
-  await page.goto("/#/audit");
+  await expect(page.locator(".w").filter({ hasText: "最近的主機稽核" })).toContainText("onerror=alert(1)");
+  await page.goto("/#/audit/host");
   await expect(page.locator("table.grid")).toContainText("note=<img src=x onerror=alert(1)> �gnp.exe�尾");
   expect(await page.locator("main img, main script").count()).toBe(0);
   await expectClean(page, w);
@@ -276,7 +283,7 @@ test("核准：右側面板與核准按鈕", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await expect(page.locator(".nav-cnt")).toHaveText("1");
-  await page.getByRole("link", { name: /核准/ }).click();
+  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: /核准/ }).click();
   await page.getByRole("button", { name: "改 CI 的 push" }).click();
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade).toContainText("任務 12");
@@ -291,7 +298,7 @@ test("核准：右側面板與核准按鈕", async ({ page }) => {
 test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   const pager = page.getByRole("navigation", { name: "分頁" });
   const range = page.locator(".foot-range");
   await expect(range).toHaveText("1 - 50 / 250");
@@ -300,7 +307,7 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   await expect(pager.getByRole("button", { name: /^第 \d+ 頁$/ })).toHaveText(["1", "2", "3", "4", "5"]);
   await expect(pager.getByRole("button", { name: "上一頁" })).toBeDisabled();
   // 伺服器分頁：送出 page 與 size 參數
-  const next = page.waitForRequest((r) => /\/api\/audit\?.*\bpage=2&size=50$/.test(r.url()));
+  const next = page.waitForRequest((r) => /\/api\/audit\/host\?.*\bpage=2&size=50$/.test(r.url()));
   await pager.getByRole("button", { name: "下一頁" }).click();
   await next;
   await expect(range).toHaveText("51 - 100 / 250");
@@ -312,10 +319,12 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   await pager.getByRole("button", { name: "第 1 頁" }).click();
   await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
   // 來源分頁在篩選列
-  await page.locator(".filters").getByRole("tab", { name: "任務事件" }).click();
+  await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "任務事件" }).click();
   await expect(pager.locator("[aria-current=page]")).toHaveText("1");
   await expect(page.locator("table.grid tbody tr").first()).toContainText("task_claimed");
-  await page.getByRole("tab", { name: "主機" }).click();
+  await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "主機" }).click();
+  await expect(page).toHaveURL(/#\/audit\/host$/);
+  await expect(page.locator("table.grid tbody tr").first()).not.toContainText("task_claimed");
   await page.getByLabel("關鍵字").fill("settings_changed");
   await page.getByLabel("關鍵字").press("Enter");
   await expect(range).toHaveText("1 - 50 / 84");
@@ -326,7 +335,7 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
 test("底部列：每頁筆數 (20、50、100)、範圍文字、最多 7 個頁碼按鈕、重新整理後保留", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   const pager = page.getByRole("navigation", { name: "分頁" });
   const range = page.locator(".foot-range");
   const size = page.getByLabel("每頁筆數");
@@ -339,7 +348,7 @@ test("底部列：每頁筆數 (20、50、100)、範圍文字、最多 7 個頁�
   // 換到第 3 頁後改成每頁 20 筆：回到第 1 頁，送出 size=20
   await pager.getByRole("button", { name: "第 3 頁" }).click();
   await expect(range).toHaveText("101 - 150 / 250");
-  const req = page.waitForRequest((r) => /\/api\/audit\?.*\bpage=1&size=20$/.test(r.url()));
+  const req = page.waitForRequest((r) => /\/api\/audit\/host\?.*\bpage=1&size=20$/.test(r.url()));
   await size.selectOption("20");
   await req;
   await expect(range).toHaveText("1 - 20 / 250");
@@ -594,7 +603,7 @@ test("窄螢幕 (< 900px)：篩選列換行，整頁不水平捲動", async ({ p
   const w = await watch(page);
   await page.setViewportSize({ width: 600, height: 800 });
   await login(page);
-  for (const r of ["#/tasks", "#/audit", "#/settings/packages", "#/settings/gitlab", "#/settings/secrets", "#/approvals", "#/"]) {
+  for (const r of ["#/tasks", "#/audit/host", "#/audit/hosts", "#/system", "#/settings/packages", "#/settings/gitlab", "#/settings/secrets", "#/approvals", "#/"]) {
     await page.goto(`/${r}`);
     await expect(page.locator("main h1")).toHaveCount(1);
     await page.waitForLoadState("networkidle");
@@ -608,7 +617,7 @@ test("窄螢幕 (< 900px)：篩選列換行，整頁不水平捲動", async ({ p
     }
   }
   // 稽核的篩選列 (來源、關鍵字、時間) 在窄螢幕換成多行
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   const heights = await page.locator(".filters > *").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
   expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(1);
   await expectClean(page, w);
@@ -805,6 +814,8 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
     ["POST", "/api/approvals/3/approve"],
     ["POST", "/api/settings/network/remove"],
     ["GET", "/api/settings/config"],
+    ["GET", "/api/agents/todos"],
+    ["GET", "/api/pending"],
     ["POST", "/api/settings/config"],
     ["POST", "/api/settings/config/cancel"],
     ["POST", "/api/settings/secrets"],
@@ -985,7 +996,7 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   await expect(menu).toBeVisible();
   await expect(btn).toHaveAttribute("aria-expanded", "true");
   await expect(menu.locator(".menu-user")).toHaveText(USER);
-  await expect(menu.getByRole("menuitem", { name: "登出" })).toBeFocused();
+  await expect(menu.getByRole("menuitemcheckbox", { name: "核准通知" })).toBeFocused();
   // Esc：關閉並回到按鈕
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -1003,7 +1014,7 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   // 鍵盤開啟 (Enter)，Tab 離開時關閉
   await btn.focus();
   await page.keyboard.press("Enter");
-  await expect(menu.getByRole("menuitem", { name: "登出" })).toBeFocused();
+  await expect(menu.getByRole("menuitemcheckbox", { name: "核准通知" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   // 登出 (送出中顯示轉圈並停用)
@@ -1157,9 +1168,9 @@ test("載入中：資料到達前顯示骨架；重新整理時保留舊資料�
 
   // 稽核換頁：保留目前頁到新資料到達
   await delay(page, "GET", "/api/tasks", 0);
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   await expect(page.locator(".foot-range")).toHaveText("1 - 50 / 250");
-  await delay(page, "GET", "/api/audit", 1000);
+  await delay(page, "GET", "/api/audit/host", 1000);
   await page.getByRole("navigation", { name: "分頁" }).getByRole("button", { name: "第 2 頁" }).click();
   expect(await page.locator("table.grid tbody tr.skel-row").count()).toBe(0);
   await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
@@ -1172,10 +1183,10 @@ test("hover 與 active 有視覺回饋 (按鈕、分頁、操作列、頂列)", 
   const w = await watch(page);
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await login(page);
-  await page.goto("/#/audit");
+  await page.goto("/#/audit/host");
   await expect(page.locator(".foot-range")).toHaveText("1 - 50 / 250");
   const bgOf = (sel: string) => page.locator(sel).first().evaluate((e) => getComputedStyle(e).backgroundColor);
-  for (const sel of [".pager .pg:not(.on):not(:disabled)", ".cmdbar .cmd", ".hdr-user", ".hdr .hdr-btn", ".seg button:not(.on)"]) {
+  for (const sel of [".pager .pg:not(.on):not(:disabled)", ".cmdbar .cmd", ".hdr-user", ".hdr .hdr-btn", ".subnav a:not(.on)"]) {
     await page.mouse.move(0, 0);
     const base = await bgOf(sel);
     await page.locator(sel).first().hover();
@@ -1197,7 +1208,7 @@ test("hover 與 active 有視覺回饋 (按鈕、分頁、操作列、頂列)", 
 test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、儲存後重新讀取、復原、錯誤", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await page.getByRole("link", { name: "設定" }).click();
+  await page.getByRole("link", { name: "設定", exact: true }).click();
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
@@ -1235,7 +1246,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await posts()).toBe(before);
   await page.getByLabel("Image 過舊提醒 (天)").fill("14");
   // 開關
-  const tel = page.getByRole("switch", { name: "Telemetry" });
+  const tel = page.getByRole("switch", { name: "傳送使用統計" });
   await expect(tel).toHaveAttribute("aria-checked", "false");
   await tel.click();
   await expect(tel).toHaveAttribute("aria-checked", "true");
@@ -1280,7 +1291,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(page.getByLabel("Port")).toHaveValue("1781");
   await expect(page.getByLabel("帳號", { exact: true })).toBeDisabled();
   await expect(page.getByRole("switch", { name: "啟用" })).toBeDisabled();
-  await expect(page.locator(".frow", { hasText: "密碼" }).locator(".frow-t")).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  await expect(page.locator(".frow", { hasText: "密碼" }).locator(".frow-t")).toHaveText(/^最後變更 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   await expect(page.locator(".savebar")).toHaveCount(0);
   await expectClean(page, w);
 });
@@ -1447,6 +1458,70 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
     return res.text();
   });
   expect(r).not.toContain(secret);
+  await expectClean(page, w);
+});
+
+test("Agent：卡片的待辦數、面板的待辦 (進行中在前) 與交接，agent 寫的文字只以純文字顯示", async ({ page }) => {
+  const w = await watch(page);
+  await login(page);
+  await page.goto("/#/agents");
+  const card = (name: string) => page.locator(".acard").filter({ has: page.getByRole("heading", { name, exact: true }) });
+  await expect(card("main").locator(".ag-todo-n")).toHaveText("3");
+  await expect(card("auto-1").locator(".ag-todo-n")).toHaveText("0");
+  await expect(card("reviewer").locator(".ag-todo-n")).toHaveText("1");
+  // 有程序的 agent：面板有交接、待辦與資源
+  await card("main").getByRole("button", { name: "main 的詳細" }).click();
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  const todo = blade.getByRole("region", { name: "待辦" });
+  await expect(todo.getByRole("heading")).toHaveText("待辦 3");
+  await expect(todo.locator("li .chip")).toHaveText(["進行中", "待辦", "待辦"]);
+  await expect(todo.locator("li").first()).toContainText("補上登入流程的整合測試");
+  await expect(todo.locator("li").first().getByRole("link")).toHaveText("#12");
+  await expect(todo.locator("li").nth(2)).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
+  expect(await todo.locator("li").nth(2).innerText()).not.toMatch(/[‪-‮⁦-⁩​-‍⁠﻿]/);
+  await expect(blade.getByRole("region", { name: "交接" })).toHaveText(/reviewer 請求接手 main 的任務 #12\s*main 在等核准，我可以先處理測試/);
+  await expect(blade.locator("figure.ch-pie")).toHaveCount(2);
+  expect(await page.locator("main img, aside img, main script").count()).toBe(0);
+  // 沒有程序 (容器沒在執行) 但有待辦的 agent：也能開面板，只有待辦與交接
+  await card("reviewer").getByRole("button", { name: "reviewer 的詳細" }).click();
+  await expect(blade.getByRole("heading", { level: 2 })).toHaveText("reviewer");
+  await expect(blade.getByRole("region", { name: "待辦" }).locator("li")).toHaveCount(1);
+  await expect(blade.getByRole("region", { name: "交接" })).toContainText("reviewer 請求接手 main 的任務 #12");
+  await expect(blade.locator("figure.ch-pie")).toHaveCount(0);
+  // 沒有待辦的 agent：不顯示待辦區塊
+  await card("auto-1").getByRole("button", { name: "auto-1 的詳細" }).click();
+  await expect(blade.getByRole("heading", { level: 2 })).toHaveText("auto-1");
+  await expect(blade.getByRole("region", { name: "待辦" })).toHaveCount(0);
+  await expect(blade.getByRole("region", { name: "交接" })).toHaveCount(0);
+  await expect(blade.locator("table tbody tr")).toHaveCount(1);
+  await expectClean(page, w);
+});
+
+test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的值、儲存)", async ({ page }) => {
+  const w = await watch(page);
+  await login(page);
+  await page.goto("/#/settings/gitlab");
+  const row = page.locator(".frow", { hasText: "相關 MR 上限" });
+  const input = page.getByLabel("相關 MR 上限");
+  await expect(input).toHaveValue("5");
+  await row.getByRole("button", { name: "說明" }).hover();
+  await expect(page.getByRole("tooltip")).toContainText("每次請求都要核准");
+  await expect(page.locator("main")).not.toContainText("--yes");
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  await input.fill("21");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("gitlab.mr.max_related must be 1..=20");
+  w.console = w.console.filter((m) => !m.includes("status of 409"));
+  await input.fill("10");
+  const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
+  await save.click();
+  expect((await post).postDataJSON()).toEqual({ changes: [{ key: "gitlab.mr.max_related", value: 10 }] });
+  await page.reload();
+  await expect(page.getByLabel("相關 MR 上限")).toHaveValue("10");
+  // 恢復 (其他測試沿用預設值)
+  await page.getByLabel("相關 MR 上限").fill("5");
+  await save.click();
+  await expect(save).toBeDisabled();
   await expectClean(page, w);
 });
 

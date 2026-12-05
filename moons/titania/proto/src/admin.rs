@@ -1,0 +1,745 @@
+//! 系統資源、Agent 程序、auto、稽核 (Prospero 逐筆、主機稽核篩選)、log、套件學習模式、任務詳情、
+//! WebUI 自身的稽核事件：op 的參數與結果。規則同 [`crate::wire`]：參數 `deny_unknown_fields`、型別精確、
+//! 範圍外一律拒絕；結果由 core 產生、titania 嚴格解析。
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::text::Invalid;
+use crate::wire::{Package, Query, bounded, page_size};
+
+// ---------------------------------------------------------------- 參數
+
+/// `auto.start`：期間 1 到 1440 分鐘 (同 `uran auto start --minutes`)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoStart {
+    #[serde(deserialize_with = "bounded::<_, 1, 1440>")]
+    pub minutes: u16,
+}
+
+/// `learn.start`：期間 1 到 60 分鐘 (同 `uran package learn start --minutes`)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnStart {
+    #[serde(deserialize_with = "bounded::<_, 1, 60>")]
+    pub minutes: u16,
+}
+
+/// `learn.apply`：要加入白名單的套件 (只接受這次學習到的；其餘捨棄)。最多 [`LEARN_APPLY_MAX`] 筆
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnApply {
+    pub packages: Vec<Package>,
+}
+
+pub const LEARN_APPLY_MAX: usize = 500;
+
+impl<'de> Deserialize<'de> for LearnApply {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            packages: Vec<Package>,
+        }
+        let r = Raw::deserialize(d)?;
+        if r.packages.len() > LEARN_APPLY_MAX {
+            return Err(serde::de::Error::custom("too many packages"));
+        }
+        for (i, p) in r.packages.iter().enumerate() {
+            if crate::domain::parse_package(p.ecosystem, &p.name) != Ok(false) {
+                return Err(serde::de::Error::custom(
+                    "invalid package name (wildcards are not allowed)",
+                ));
+            }
+            if r.packages[..i].contains(p) {
+                return Err(serde::de::Error::custom("duplicate package"));
+            }
+        }
+        Ok(LearnApply { packages: r.packages })
+    }
+}
+
+/// `audit.summary`：最近 1 到 90 天
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Days {
+    #[serde(deserialize_with = "bounded::<_, 1, 90>")]
+    pub days: u16,
+}
+
+/// Prospero 的逐筆紀錄 (`prospero records --kind`)；不含 prompt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordKind {
+    /// Claude Code 的 tool 呼叫
+    Tools,
+    /// 被拒絕的 tool (權限決策)
+    Rejected,
+    /// 網站 (egress 的 Squid log)
+    Hosts,
+    /// 套件 (Portia)
+    Packages,
+}
+
+impl RecordKind {
+    pub const ALL: [RecordKind; 4] = [
+        RecordKind::Tools,
+        RecordKind::Rejected,
+        RecordKind::Hosts,
+        RecordKind::Packages,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordKind::Tools => "tools",
+            RecordKind::Rejected => "rejected",
+            RecordKind::Hosts => "hosts",
+            RecordKind::Packages => "packages",
+        }
+    }
+
+    /// 紀錄帶 agent 名稱 (網站只有來源 IP，套件沒有來源)
+    pub fn has_agent(self) -> bool {
+        matches!(self, RecordKind::Tools | RecordKind::Rejected)
+    }
+}
+
+/// Agent 篩選：空字串為全部，否則同 agent 名稱規則 (`[a-z][a-z0-9-]{0,31}`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AgentFilter(String);
+
+impl AgentFilter {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if s.is_empty() || agent_name_ok(s) {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "agent",
+                reason: "must be empty or an agent name",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// agent 名稱：小寫英文字母開頭，a-z、0-9、`-`，最長 32 (同 core 的 `agent::parse_name`)
+pub fn agent_name_ok(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl<'de> Deserialize<'de> for AgentFilter {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        AgentFilter::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `audit.records`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RecordQuery {
+    pub kind: RecordKind,
+    #[serde(deserialize_with = "bounded::<_, 1, 90>")]
+    pub days: u16,
+    pub q: Query,
+    /// 網站與套件沒有 agent：只能是空字串 (core 再檢查一次)
+    pub agent: AgentFilter,
+    #[serde(deserialize_with = "bounded::<_, 1, 1000>")]
+    pub page: u16,
+    #[serde(deserialize_with = "page_size")]
+    pub size: u16,
+}
+
+/// 主機稽核的類別
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Category {
+    /// 變更與登入 (預設)
+    Main,
+    Changes,
+    Logins,
+    Views,
+    All,
+}
+
+/// 主機稽核的來源
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    All,
+    Cli,
+    Web,
+    Daemon,
+}
+
+/// 事件名稱篩選：空字串為全部，否則 1 到 64 個 `[a-z_]`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct EventFilter(String);
+
+impl EventFilter {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "event",
+                reason: "must be empty or 1 to 64 of a-z and _",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for EventFilter {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        EventFilter::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `audit.host`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostQuery {
+    #[serde(deserialize_with = "bounded::<_, 1, 90>")]
+    pub days: u16,
+    pub q: Query,
+    pub category: Category,
+    pub origin: Origin,
+    pub event: EventFilter,
+    #[serde(deserialize_with = "bounded::<_, 1, 1000>")]
+    pub page: u16,
+    #[serde(deserialize_with = "page_size")]
+    pub size: u16,
+}
+
+/// log 的來源：服務 (compose logs)、auto 的 agent 輸出、core daemon
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LogSource {
+    Egress,
+    Portia,
+    Db,
+    Audit,
+    Telemetry,
+    Miranda,
+    Oberon,
+    EgressOberon,
+    Agent,
+    Titania,
+    Auto,
+    Daemon,
+}
+
+impl LogSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            LogSource::Egress => "egress",
+            LogSource::Portia => "portia",
+            LogSource::Db => "db",
+            LogSource::Audit => "audit",
+            LogSource::Telemetry => "telemetry",
+            LogSource::Miranda => "miranda",
+            LogSource::Oberon => "oberon",
+            LogSource::EgressOberon => "egress-oberon",
+            LogSource::Agent => "agent",
+            LogSource::Titania => "titania",
+            LogSource::Auto => "auto",
+            LogSource::Daemon => "daemon",
+        }
+    }
+}
+
+/// log 的行數選項
+pub const LOG_LINES: [u16; 3] = [100, 500, 1000];
+
+fn log_lines<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let v = u16::deserialize(d)?;
+    if LOG_LINES.contains(&v) {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("must be 100, 500 or 1000"))
+    }
+}
+
+/// `logs.get`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LogQuery {
+    pub service: LogSource,
+    #[serde(deserialize_with = "log_lines")]
+    pub lines: u16,
+}
+
+/// `session.logout` 的原因
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogoutReason {
+    /// 使用者登出
+    User,
+    /// 閒置逾時
+    Idle,
+    /// 登入超過上限 (12 小時)
+    Expired,
+    /// 使用者登出其他 session
+    Others,
+    /// session 數達到上限，最舊的被新登入淘汰
+    Evicted,
+    /// 同一個瀏覽器重新登入，換掉原本仍有效的 session
+    Replaced,
+}
+
+/// `web.suppressed`：titania 沒有送到 core 的 WebUI 事件數 (core 斷線、送出的佇列已滿、查看超過上限)。
+/// 之後補一筆，讓「有事件沒有記錄」本身留下證據；每項 0 到 1,000,000，至少一項大於 0
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebSuppressed {
+    pub logins: u32,
+    pub logouts: u32,
+    pub views: u32,
+}
+
+/// [`WebSuppressed`] 每項的上限
+pub const SUPPRESSED_MAX: u32 = 1_000_000;
+
+impl WebSuppressed {
+    pub fn new(logins: u32, logouts: u32, views: u32) -> Result<Self, Invalid> {
+        let all = [logins, logouts, views];
+        if all.iter().any(|n| *n > SUPPRESSED_MAX) || all.iter().all(|n| *n == 0) {
+            return Err(Invalid {
+                field: "count",
+                reason: "out of range",
+            });
+        }
+        Ok(Self { logins, logouts, views })
+    }
+}
+
+impl<'de> Deserialize<'de> for WebSuppressed {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            logins: u32,
+            logouts: u32,
+            views: u32,
+        }
+        let r = Raw::deserialize(d)?;
+        WebSuppressed::new(r.logins, r.logouts, r.views).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `session.logout`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLogout {
+    pub reason: LogoutReason,
+    /// 結束的 session 數 (`others` 時可大於 1)
+    #[serde(deserialize_with = "bounded::<_, 1, 64>")]
+    pub count: u16,
+}
+
+/// `web.view`：查看的 API 路徑與查詢字串 (titania 已驗證過的原樣)
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebView {
+    pub path: String,
+    pub query: String,
+}
+
+impl<'de> Deserialize<'de> for WebView {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            path: String,
+            query: String,
+        }
+        let r = Raw::deserialize(d)?;
+        WebView::new(r.path, r.query).map_err(serde::de::Error::custom)
+    }
+}
+
+impl WebView {
+    /// 路徑：`/api/` 開頭、2 到 100 bytes 的 `[a-z0-9/_-]`，不含 `//` 與 `..`；
+    /// 查詢字串：0 到 512 bytes 的可見 ASCII (百分比編碼的原樣)
+    pub fn new(path: String, query: String) -> Result<Self, Invalid> {
+        let path_ok = path.starts_with("/api/")
+            && path.len() <= 100
+            && !path.contains("//")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/_-".contains(&b));
+        if !path_ok {
+            return Err(Invalid {
+                field: "path",
+                reason: "invalid API path",
+            });
+        }
+        if query.len() > 512 || !query.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Invalid {
+                field: "query",
+                reason: "invalid query string",
+            });
+        }
+        Ok(Self { path, query })
+    }
+}
+
+// ---------------------------------------------------------------- 結果
+
+/// 一個 uran 容器的資源用量 (容器引擎的 `stats --no-stream` 與 `ps`)；取不到的為 `None`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerStat {
+    /// compose 的服務名稱
+    pub name: String,
+    /// `running`、`exited` 等 (容器引擎的原樣)
+    pub state: String,
+    /// CPU% × 10 (單核 100%，多核可超過 100%)
+    pub cpu_x10: Option<u64>,
+    pub mem_used: Option<u64>,
+    pub mem_limit: Option<u64>,
+    /// 只有 agent (容器內 `/proc/meminfo`)
+    pub swap_used: Option<u64>,
+    pub swap_total: Option<u64>,
+    pub net_rx: Option<u64>,
+    pub net_tx: Option<u64>,
+    pub pids: Option<u64>,
+    pub ports: String,
+}
+
+/// `system.stats`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SystemView {
+    pub containers: Vec<ContainerStat>,
+    /// 容器引擎可用的 CPU 數
+    pub cpus: Option<u32>,
+    /// agent 容器內 `/proc/meminfo` 的 MemTotal、SwapTotal、SwapTotal − SwapFree (bytes)
+    pub mem_total: Option<u64>,
+    pub swap_total: Option<u64>,
+    pub swap_used: Option<u64>,
+}
+
+/// agent 的一個程序 (指令已遮蔽秘密、清除控制字元、截斷)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProcView {
+    pub pid: u64,
+    pub command: String,
+    pub cpu_x10: u64,
+    pub mem: u64,
+    /// 執行時間 (秒)
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUsage {
+    pub name: String,
+    pub cpu_x10: u64,
+    pub mem: u64,
+    /// exec 根程序以外的程序數
+    pub background: u64,
+    pub procs: Vec<ProcView>,
+}
+
+/// `agents.usage`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageView {
+    pub agents: Vec<AgentUsage>,
+}
+
+/// 執行中的 auto agent
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoRun {
+    pub agent: String,
+    pub task_id: u64,
+    /// 任務剩餘時間 (`auto.task_minutes` − 已執行)；取不到開始時間時為 `None`
+    pub remaining_s: Option<u64>,
+}
+
+/// `auto.status`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoView {
+    pub active: bool,
+    /// 到期時間 (epoch 毫秒)
+    pub until_ms: Option<i64>,
+    /// 最近 24 小時啟動的任務數與上限
+    pub started_24h: u64,
+    pub daily_limit: u64,
+    pub max_agents: u64,
+    pub task_minutes: u64,
+    /// 預設期間 (`auto.duration_minutes`)
+    pub duration_minutes: u64,
+    /// GitLab 已啟用且 bot token 已設定 (否則不能啟動)
+    pub ready: bool,
+    pub runs: Vec<AutoRun>,
+}
+
+/// `audit.summary`：Prospero 報表的摘要 (不含 prompt)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AuditSummary {
+    pub tool_calls: u64,
+    pub tool_failures: u64,
+    pub rejected_tools: u64,
+    pub egress: u64,
+    pub egress_blocked: u64,
+    pub package_requests: u64,
+    pub package_denied: u64,
+    pub unparsed: u64,
+    /// 不存在或不完整的來源
+    pub missing: Vec<String>,
+}
+
+/// Prospero 的一筆紀錄
+///
+/// | kind | agent | name | group | detail | outcome |
+/// |---|---|---|---|---|---|
+/// | tools | agent | tool | — | 參數摘要 | `ok`、`failed`、空 |
+/// | rejected | agent | tool | — | 參數摘要 | 拒絕的來源 |
+/// | hosts | 來源 IP | host[:port] | method | bytes | `allowed`、`blocked` |
+/// | packages | — | 套件 | 生態系 | 版本 | `allow`、`deny:<原因>` |
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub ts: String,
+    pub agent: String,
+    pub name: String,
+    pub group: String,
+    pub detail: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RecordPage {
+    pub entries: Vec<Record>,
+    pub total: u64,
+}
+
+/// 總覽的待處理項目 (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PendingItem {
+    pub kind: String,
+    pub count: u64,
+}
+
+/// `logs.get`：新到舊排列前的原順序 (舊到新)，每行已遮蔽與截斷
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LogView {
+    pub lines: Vec<String>,
+}
+
+/// `learn.status`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnView {
+    /// `off`、`active`、`review` (已結束、待勾選)
+    pub state: String,
+    pub started_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskEvent {
+    pub ts: String,
+    pub actor: String,
+    pub event: String,
+}
+
+/// `tasks.detail`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDetail {
+    /// 舊到新
+    pub events: Vec<TaskEvent>,
+    /// GitLab 的 MR／Issue 網址 (只在 `gitlab.url` 之下時提供)
+    pub url: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+
+    #[test]
+    fn minutes_are_bounded() {
+        assert_eq!(de::<AutoStart>(r#"{"minutes":1}"#).unwrap().minutes, 1);
+        assert_eq!(de::<AutoStart>(r#"{"minutes":1440}"#).unwrap().minutes, 1440);
+        assert_eq!(de::<LearnStart>(r#"{"minutes":60}"#).unwrap().minutes, 60);
+        for bad in [
+            r#"{"minutes":0}"#,
+            r#"{"minutes":1441}"#,
+            r#"{"minutes":-1}"#,
+            r#"{"minutes":"30"}"#,
+            r#"{"minutes":30.0}"#,
+            r#"{"minutes":30,"minutes":31}"#,
+            r#"{"minutes":30,"yes":true}"#,
+            r#"{}"#,
+        ] {
+            assert!(de::<AutoStart>(bad).is_err(), "{bad}");
+        }
+        assert!(de::<LearnStart>(r#"{"minutes":61}"#).is_err());
+    }
+
+    #[test]
+    fn record_queries_are_strict() {
+        let ok = r#"{"kind":"tools","days":7,"q":"git","agent":"main","page":1,"size":50}"#;
+        let q = de::<RecordQuery>(ok).unwrap();
+        assert_eq!((q.kind, q.agent.as_str()), (RecordKind::Tools, "main"));
+        assert!(de::<RecordQuery>(r#"{"kind":"hosts","days":1,"q":"","agent":"","page":1000,"size":20}"#).is_ok());
+        for bad in [
+            // prompt 不在白名單
+            r#"{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"Tools","days":7,"q":"","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":0,"q":"","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":91,"q":"","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"a\u202eb","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"a\nb","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"Main","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"../x","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"main ","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"1main","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"--json","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":0,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1001,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":51}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":"50"}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1}"#,
+            r#"{"kind":"tools","kind":"hosts","days":7,"q":"","agent":"","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":50,"limit":10000}"#,
+        ] {
+            assert!(de::<RecordQuery>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn host_queries_are_strict() {
+        let ok = r#"{"days":7,"q":"","category":"main","origin":"web","event":"web_login","page":1,"size":50}"#;
+        assert_eq!(de::<HostQuery>(ok).unwrap().origin, Origin::Web);
+        for bad in [
+            r#"{"days":7,"q":"","category":"prompts","origin":"web","event":"","page":1,"size":50}"#,
+            r#"{"days":7,"q":"","category":"main","origin":"agent","event":"","page":1,"size":50}"#,
+            r#"{"days":7,"q":"","category":"main","origin":"all","event":"Web_Login","page":1,"size":50}"#,
+            r#"{"days":7,"q":"","category":"main","origin":"all","event":"web login","page":1,"size":50}"#,
+            r#"{"days":7,"q":"","category":"main","origin":"all","event":"web-login","page":1,"size":50}"#,
+            r#"{"days":7,"q":"","category":"main","origin":"all","event":"web_login\u0000","page":1,"size":50}"#,
+        ] {
+            assert!(de::<HostQuery>(bad).is_err(), "{bad}");
+        }
+        assert!(EventFilter::parse(&"a".repeat(64)).is_ok());
+        assert!(EventFilter::parse(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn log_queries_use_fixed_sources_and_sizes() {
+        assert_eq!(
+            de::<LogQuery>(r#"{"service":"egress-oberon","lines":500}"#)
+                .unwrap()
+                .service,
+            LogSource::EgressOberon
+        );
+        for bad in [
+            r#"{"service":"egress_oberon","lines":100}"#,
+            r#"{"service":"agent-edit","lines":100}"#,
+            r#"{"service":"../daemon","lines":100}"#,
+            r#"{"service":"-f","lines":100}"#,
+            r#"{"service":"auto","lines":99}"#,
+            r#"{"service":"auto","lines":100000}"#,
+            r#"{"service":"auto","lines":"100"}"#,
+        ] {
+            assert!(de::<LogQuery>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn learn_apply_rejects_wildcards_duplicates_and_too_many() {
+        assert!(de::<LearnApply>(r#"{"packages":[{"ecosystem":"npm","name":"react"}]}"#).is_ok());
+        assert!(de::<LearnApply>(r#"{"packages":[]}"#).is_ok());
+        for bad in [
+            r#"{"packages":[{"ecosystem":"npm","name":"*"}]}"#,
+            r#"{"packages":[{"ecosystem":"npm","name":"@types/*"}]}"#,
+            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#,
+            r#"{"packages":[{"ecosystem":"maven","name":"x"}]}"#,
+            r#"{"packages":[{"ecosystem":"npm","name":"a"},{"ecosystem":"npm","name":"a"}]}"#,
+            r#"{"packages":[{"ecosystem":"npm","name":"a","version":"1"}]}"#,
+            r#"{"packages":{"ecosystem":"npm","name":"a"}}"#,
+        ] {
+            assert!(de::<LearnApply>(bad).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..=LEARN_APPLY_MAX)
+            .map(|i| format!(r#"{{"ecosystem":"npm","name":"p{i}"}}"#))
+            .collect();
+        assert!(de::<LearnApply>(&format!(r#"{{"packages":[{}]}}"#, many.join(","))).is_err());
+        assert!(de::<LearnApply>(&format!(r#"{{"packages":[{}]}}"#, many[1..].join(","))).is_ok());
+    }
+
+    #[test]
+    fn web_views_are_paths_and_raw_queries() {
+        assert!(de::<WebView>(r#"{"path":"/api/tasks","query":"status=open"}"#).is_ok());
+        assert!(de::<WebView>(r#"{"path":"/api/tasks/12/events","query":""}"#).is_ok());
+        for bad in [
+            r#"{"path":"/api/../x","query":""}"#,
+            r#"{"path":"/api//x","query":""}"#,
+            r#"{"path":"/API/tasks","query":""}"#,
+            r#"{"path":"/tasks","query":""}"#,
+            r#"{"path":"/api/tasks","query":"q=a b"}"#,
+            r#"{"path":"/api/tasks","query":"q=é"}"#,
+            r#"{"path":"/api/tasks","query":"q=\n"}"#,
+        ] {
+            assert!(de::<WebView>(bad).is_err(), "{bad}");
+        }
+        assert!(WebView::new("/api/x".into(), "a".repeat(513)).is_err());
+        assert!(WebView::new(format!("/api/{}", "a".repeat(96)), String::new()).is_err());
+    }
+
+    #[test]
+    fn logout_reasons() {
+        assert!(de::<SessionLogout>(r#"{"reason":"idle","count":1}"#).is_ok());
+        assert!(de::<SessionLogout>(r#"{"reason":"others","count":31}"#).is_ok());
+        assert!(de::<SessionLogout>(r#"{"reason":"hacked","count":1}"#).is_err());
+        assert!(de::<SessionLogout>(r#"{"reason":"user","count":0}"#).is_err());
+        assert!(de::<SessionLogout>(r#"{"reason":"user","count":65}"#).is_err());
+        assert!(de::<SessionLogout>(r#"{"reason":"evicted","count":1}"#).is_ok());
+        assert!(de::<SessionLogout>(r#"{"reason":"replaced","count":1}"#).is_ok());
+        assert!(de::<SessionLogout>(r#"{"reason":"Evicted","count":1}"#).is_err());
+    }
+
+    #[test]
+    fn suppressed_counts_are_bounded() {
+        assert!(de::<WebSuppressed>(r#"{"logins":1,"logouts":0,"views":0}"#).is_ok());
+        assert!(de::<WebSuppressed>(r#"{"logins":0,"logouts":0,"views":1000000}"#).is_ok());
+        for bad in [
+            r#"{"logins":0,"logouts":0,"views":0}"#,
+            r#"{"logins":0,"logouts":0,"views":1000001}"#,
+            r#"{"logins":-1,"logouts":0,"views":1}"#,
+            r#"{"logins":1,"logouts":0}"#,
+            r#"{"logins":1,"logouts":0,"views":0,"extra":1}"#,
+            r#"{"logins":"1","logouts":0,"views":0}"#,
+            r#"{"logins":1.5,"logouts":0,"views":0}"#,
+        ] {
+            assert!(de::<WebSuppressed>(bad).is_err(), "{bad}");
+        }
+    }
+}

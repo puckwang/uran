@@ -638,6 +638,60 @@ impl GitLab {
         .map(drop)
     }
 
+    /// MR 的 draft note (審查中的留言，送出前只有 bot 看得到)；回傳 draft note 的 id。
+    pub async fn draft_note(&self, project: u64, iid: u64, body: &str) -> Result<u64, String> {
+        let v = self
+            .send(
+                Method::POST,
+                &format!("/projects/{project}/merge_requests/{iid}/draft_notes"),
+                Some(json!({"note": body})),
+            )
+            .await?;
+        v.get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "POST draft_notes: no id in response".to_string())
+    }
+
+    /// bot 在這個 MR 的 draft note (只有自己的看得到) 的 id。超過分頁上限時錯誤 (清不完不送出)。
+    pub async fn draft_notes(&self, project: u64, iid: u64) -> Result<Vec<u64>, String> {
+        let path = format!("/projects/{project}/merge_requests/{iid}/draft_notes");
+        let items: Vec<Value> = self.get_pages(&path).await?;
+        if !listing_complete(items.len()) {
+            return Err(format!("GET {path}: too many draft notes"));
+        }
+        items
+            .iter()
+            .map(|d| {
+                d.get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("GET {path}: no id"))
+            })
+            .collect()
+    }
+
+    /// 送出 bot 在這個 MR 的所有 draft note (送出審查：GitLab 把 bot 的 reviewer 狀態設為 Reviewed)。
+    /// 呼叫前先清掉先前留下的 draft ([`GitLab::draft_notes`]、[`GitLab::delete_draft`])，只送出這次建立的。
+    pub async fn bulk_publish(&self, project: u64, iid: u64) -> Result<(), String> {
+        self.send(
+            Method::POST,
+            &format!("/projects/{project}/merge_requests/{iid}/draft_notes/bulk_publish"),
+            Some(json!({})),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 刪除 draft note (送出前清除殘留的、送出失敗時清除這次的：重試不會重複送出)。
+    pub async fn delete_draft(&self, project: u64, iid: u64, draft: u64) -> Result<(), String> {
+        self.send(
+            Method::DELETE,
+            &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}"),
+            None,
+        )
+        .await
+        .map(drop)
+    }
+
     pub async fn update_issue(
         &self,
         project: u64,

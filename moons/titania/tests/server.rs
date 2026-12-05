@@ -53,6 +53,8 @@ type Answer = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 /// 假的 core：送 init，之後讀請求、記錄、以 `answer` 回覆 (`None` 表示不回覆)
 struct FakeCore {
     seen: Arc<Mutex<Vec<Value>>>,
+    /// WebUI 自身的事件 (登入、登出、查看)：titania 自動送出，與使用者的操作分開記錄
+    events: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -64,18 +66,24 @@ impl FakeCore {
         w.write_all(b"\n").await.unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen2 = seen.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events2 = events.clone();
         let task = tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let req: Value = serde_json::from_str(&line).unwrap();
-                seen2.lock().unwrap().push(req.clone());
+                let event = matches!(
+                    req["op"].as_str(),
+                    Some("session.login" | "session.logout" | "web.view" | "web.suppressed")
+                );
+                if event { &events2 } else { &seen2 }.lock().unwrap().push(req.clone());
                 if let Some(reply) = answer(&req) {
                     w.write_all(reply.to_string().as_bytes()).await.unwrap();
                     w.write_all(b"\n").await.unwrap();
                 }
             }
         });
-        FakeCore { seen, task }
+        FakeCore { seen, events, task }
     }
 
     fn ops(&self) -> Vec<String> {
@@ -89,6 +97,12 @@ impl FakeCore {
 
     fn last(&self) -> Value {
         self.seen.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// WebUI 自身的事件 (送出是非同步的：等一下再讀)
+    async fn events(&self) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.events.lock().unwrap().clone()
     }
 }
 
@@ -1179,6 +1193,12 @@ async fn cookie_alone_is_useless_on_every_api() {
                 "/api/tasks" if m == Method::GET => "/api/tasks?status=open".to_string(),
                 "/api/approvals" => "/api/approvals?status=all".to_string(),
                 "/api/audit" => "/api/audit?source=host&days=1&q=&page=1&size=50".to_string(),
+                "/api/audit/summary" => "/api/audit/summary?days=1".to_string(),
+                "/api/audit/records" => "/api/audit/records?kind=tools&days=1&q=&agent=&page=1&size=20".to_string(),
+                "/api/audit/host" => {
+                    "/api/audit/host?days=1&q=&category=main&origin=all&event=&page=1&size=20".to_string()
+                }
+                "/api/logs" => "/api/logs?service=auto&lines=100".to_string(),
                 p => p.to_string(),
             };
             let forged = |site: &str| {
@@ -1199,9 +1219,23 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 23 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 23, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 42 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 42, "{tested:?}");
     for t in [
+        "GET /api/system",
+        "GET /api/agents/usage",
+        "GET /api/agents/todos",
+        "GET /api/pending",
+        "GET /api/tasks/4/events",
+        "POST /api/auto/start",
+        "POST /api/auto/stop",
+        "GET /api/audit/records",
+        "GET /api/audit/host",
+        "GET /api/logs",
+        "POST /api/learn/start",
+        "POST /api/learn/apply",
+        "GET /api/sessions",
+        "POST /api/sessions/revoke-others",
         "GET /api/settings/config",
         "POST /api/settings/config",
         "POST /api/settings/config/cancel",
@@ -1213,6 +1247,15 @@ async fn cookie_alone_is_useless_on_every_api() {
     assert!(tested.contains(&"GET /api/session".to_string()));
     assert!(tested.contains(&"POST /api/logout".to_string()));
     assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+    // 只有登入本身的事件 (查看、登出都沒有)
+    let ev: Vec<String> = h
+        .core
+        .events()
+        .await
+        .iter()
+        .map(|v| v["op"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ev, ["session.login"]);
     // 拒絕之後 session 仍然有效 (只是 cookie 不夠)
     assert_eq!(send(h.addr, "GET", "/api/session", &l.get(), "").await.status, 200);
 }
@@ -1801,4 +1844,444 @@ async fn version_is_read_only() {
     let r = send(h.addr, "GET", "/api/settings/version?x=1", &l.get(), "").await;
     assert_eq!(r.status, 400);
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+}
+
+// ---- 系統、Agent 資源、auto、稽核頁、log、學習模式、session
+
+fn admin_answer() -> Answer {
+    let base = default_answer();
+    Arc::new(move |req: &Value| {
+        let r = match req["op"].as_str()? {
+            "system.stats" => json!({"containers": [{"name": "agent", "state": "running", "cpu_x10": 125,
+                "mem_used": 1024, "mem_limit": 4096, "swap_used": 0, "swap_total": 10, "net_rx": 1, "net_tx": 2,
+                "pids": 3, "ports": ""}], "cpus": 4, "mem_total": 8192, "swap_total": 10, "swap_used": 0}),
+            // 多的欄位：502 (不轉送)
+            "agents.usage" => json!({"agents": [{"name": "main", "cpu_x10": 1, "mem": 2, "background": 0,
+                "procs": [{"pid": 5, "command": "claude", "cpu_x10": 1, "mem": 2, "seconds": 3, "environ": "SECRET=x"}]}]}),
+            "tasks.detail" => {
+                json!({"events": [{"ts": "2026-12-02T00:00:00Z", "actor": "user", "event": "added"}], "url": null})
+            }
+            "auto.status" => json!({"active": false, "until_ms": null, "started_24h": 0, "daily_limit": 20,
+                "max_agents": 2, "task_minutes": 15, "duration_minutes": 30, "ready": true, "runs": []}),
+            "audit.summary" => json!({"tool_calls": 1, "tool_failures": 0, "rejected_tools": 0, "egress": 0,
+                "egress_blocked": 0, "package_requests": 0, "package_denied": 0, "unparsed": 0, "missing": []}),
+            "audit.records" => json!({"entries": [{"ts": "2026-12-02T00:00:00Z", "agent": "main", "name": "Bash",
+                "group": "", "detail": "ls", "outcome": "ok"}], "total": 1}),
+            "audit.host" => json!({"entries": [], "total": 0}),
+            "pending.list" => json!([{"kind": "proposals", "count": 1}]),
+            "agents.todos" => {
+                json!({"todos": [{"agent": "main", "todo_id": 1, "text": "write tests", "status": "doing",
+                "task_id": 3, "updated": "2026-12-02T00:00:00Z"}], "handovers": [{"handover_id": 2, "task_id": 3,
+                "from": "main", "to": "reviewer", "reason": "r", "created": "2026-12-02T00:00:00Z"}]})
+            }
+            "logs.get" => json!({"lines": ["a", "b"]}),
+            "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
+            "learn.review" => json!([{"ecosystem": "npm", "name": "left-pad"}]),
+            "auto.start" | "auto.stop" | "learn.start" | "learn.stop" | "learn.apply" => json!({}),
+            "session.login" | "session.logout" | "web.view" | "web.suppressed" => json!({}),
+            _ => return base(req),
+        };
+        reply_ok(req, r)
+    })
+}
+
+/// 新的 GET API：以 proto 的型別嚴格解析 core 的結果、以固定結構回傳
+#[tokio::test]
+async fn admin_views_have_a_fixed_structure() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    for (path, op) in [
+        ("/api/system", "system.stats"),
+        ("/api/tasks/7/events", "tasks.detail"),
+        ("/api/auto", "auto.status"),
+        ("/api/audit/summary?days=7", "audit.summary"),
+        (
+            "/api/audit/records?kind=tools&days=7&q=git&agent=main&page=1&size=20",
+            "audit.records",
+        ),
+        (
+            "/api/audit/host?days=7&q=&category=main&origin=web&event=web_login&page=1&size=50",
+            "audit.host",
+        ),
+        ("/api/pending", "pending.list"),
+        ("/api/agents/todos", "agents.todos"),
+        ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
+        ("/api/learn", "learn.status"),
+        ("/api/learn/review", "learn.review"),
+    ] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(h.core.last()["op"], op, "{path}");
+    }
+    assert_eq!(h.core.last()["args"], json!({}), "learn.review takes no arguments");
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/audit/records?kind=hosts&days=1&q=&agent=&page=2&size=100",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"kind": "hosts", "days": 1, "q": "", "agent": "", "page": 2, "size": 100})
+    );
+    // core 的結果有多的欄位 (例如 environ)：502
+    let r = send(h.addr, "GET", "/api/agents/usage", &l.get(), "").await;
+    assert_eq!(r.status, 502, "{}", r.body);
+    assert!(!r.body.contains("SECRET"));
+}
+
+/// Agent 的 todo 與交接 (唯讀)：查詢參數、POST、路徑的變形不送到 core；core 的結果多欄位、done 狀態、
+/// 型別不符時 502 (不轉送)；文字照 core 的結果原樣以 JSON 回傳 (前端只以純文字顯示)
+#[tokio::test]
+async fn agent_todos_are_read_only_and_strict() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({}));
+    assert_eq!(r.json()["todos"][0]["status"], "doing");
+    assert_eq!(r.json()["handovers"][0]["to"], "reviewer");
+    let n = h.core.ops().len();
+    for (m, path, status) in [
+        ("GET", "/api/agents/todos?agent=main", 400),
+        ("GET", "/api/agents/todos?all=1", 400),
+        ("GET", "/api/agents/todos?=1", 400),
+        ("POST", "/api/agents/todos", 405),
+        ("GET", "/api/agents/todos/", 404),
+        ("GET", "/api/agents/TODOS", 404),
+        ("GET", "/api/agents/%74odos", 404),
+        ("GET", "/api/todo", 404),
+    ] {
+        let hdrs = if m == "POST" { l.post() } else { l.get() };
+        let body = if m == "POST" { "{}" } else { "" };
+        let r = send(h.addr, m, path, &hdrs, body).await;
+        assert_eq!(r.status, status, "{m} {path}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
+
+    let todo = json!({"agent": "main", "todo_id": 1, "text": "t", "status": "open", "task_id": null, "updated": "x"});
+    let ho = json!({"handover_id": 2, "task_id": 3, "from": "a", "to": "b", "reason": "r", "created": "x"});
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut v = json!({"todos": [todo.clone()], "handovers": [ho.clone()]});
+        f(&mut v);
+        v
+    };
+    for bad in [
+        with(&|v| v["todos"][0]["environ"] = json!("SECRET=x")),
+        with(&|v| v["handovers"][0]["reply"] = json!("SECRET=x")),
+        with(&|v| v["extra"] = json!("SECRET=x")),
+        with(&|v| v["todos"][0]["status"] = json!("done")),
+        with(&|v| v["todos"][0]["status"] = json!("Open")),
+        with(&|v| v["todos"][0]["todo_id"] = json!("1")),
+        with(&|v| v["handovers"][0]["task_id"] = json!(-3)),
+        with(&|v| {
+            v.as_object_mut().unwrap().remove("handovers");
+        }),
+        json!([]),
+    ] {
+        let reply = bad.clone();
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "agents.todos" => reply_ok(req, reply.clone()),
+            _ => admin_answer()(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
+        assert_eq!(r.status, 502, "{bad}: {}", r.body);
+        assert!(!r.body.contains("SECRET"), "{}", r.body);
+    }
+}
+
+/// 查詢字串：key 白名單、全部必填、不可重複；值以 proto 的型別檢查並指出欄位；不合格的不送到 core
+#[tokio::test]
+async fn admin_queries_reject_bypass_attempts() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    let ok = "kind=tools&days=7&q=&agent=&page=1&size=20";
+    for (query, field) in [
+        // prompt 不在白名單
+        ("kind=prompts&days=7&q=&agent=&page=1&size=20", Some("kind")),
+        ("kind=Tools&days=7&q=&agent=&page=1&size=20", Some("kind")),
+        ("kind=tools&days=0&q=&agent=&page=1&size=20", Some("days")),
+        ("kind=tools&days=91&q=&agent=&page=1&size=20", Some("days")),
+        ("kind=tools&days=07&q=&agent=&page=1&size=20", Some("days")),
+        ("kind=tools&days=%2B7&q=&agent=&page=1&size=20", Some("days")),
+        ("kind=tools&days=7&q=a%E2%80%AEb&agent=&page=1&size=20", Some("q")),
+        ("kind=tools&days=7&q=a%0Ab&agent=&page=1&size=20", Some("q")),
+        ("kind=tools&days=7&q=&agent=Main&page=1&size=20", Some("agent")),
+        ("kind=tools&days=7&q=&agent=..%2Fx&page=1&size=20", Some("agent")),
+        ("kind=tools&days=7&q=&agent=--json&page=1&size=20", Some("agent")),
+        ("kind=tools&days=7&q=&agent=&page=1001&size=20", Some("page")),
+        ("kind=tools&days=7&q=&agent=&page=1&size=21", Some("size")),
+        // 重複、未知、缺少
+        ("kind=tools&kind=hosts&days=7&q=&agent=&page=1&size=20", None),
+        ("kind=tools&days=7&q=&agent=&page=1&size=20&limit=10000", None),
+        ("kind=tools&days=7&q=&agent=&page=1", None),
+        ("KIND=tools&days=7&q=&agent=&page=1&size=20", None),
+    ] {
+        let r = send(h.addr, "GET", &format!("/api/audit/records?{query}"), &l.get(), "").await;
+        assert_eq!(r.status, 400, "{query}: {}", r.body);
+        if let Some(f) = field {
+            assert_eq!(r.json()["field"], f, "{query}");
+        }
+    }
+    for path in [
+        "/api/audit/host?days=7&q=&category=prompts&origin=all&event=&page=1&size=20",
+        "/api/audit/host?days=7&q=&category=main&origin=agent&event=&page=1&size=20",
+        "/api/audit/host?days=7&q=&category=main&origin=all&event=Web_Login&page=1&size=20",
+        "/api/audit/summary?days=0",
+        "/api/audit/summary?days=7&days=7",
+        "/api/logs?service=..%2Fdaemon&lines=100",
+        "/api/logs?service=agent-edit&lines=100",
+        "/api/logs?service=egress&lines=99",
+        "/api/logs?service=egress&lines=100&follow=1",
+        "/api/system?x=1",
+        "/api/tasks/7/events?all=1",
+    ] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{path}: {}", r.body);
+    }
+    assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+    let r = send(h.addr, "GET", &format!("/api/audit/records?{ok}"), &l.get(), "").await;
+    assert_eq!(r.status, 200);
+}
+
+/// auto 與學習模式的寫入：期間的範圍、型別混淆、未知欄位、重複的 key；勾選的套件不可有萬用字元或重複
+#[tokio::test]
+async fn auto_and_learn_writes_are_strict() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    for (path, body) in [
+        ("/api/auto/start", r#"{"minutes":0}"#),
+        ("/api/auto/start", r#"{"minutes":1441}"#),
+        ("/api/auto/start", r#"{"minutes":"30"}"#),
+        ("/api/auto/start", r#"{"minutes":30.0}"#),
+        ("/api/auto/start", r#"{"minutes":30,"task":1}"#),
+        ("/api/auto/start", r#"{"minutes":30,"minutes":10}"#),
+        ("/api/auto/start", r#"[30]"#),
+        ("/api/auto/stop", r#"{"agent":"auto-1"}"#),
+        ("/api/learn/start", r#"{"minutes":61}"#),
+        ("/api/learn/stop", r#"{"now":true}"#),
+        ("/api/learn/apply", r#"{"packages":[{"ecosystem":"npm","name":"*"}]}"#),
+        (
+            "/api/learn/apply",
+            r#"{"packages":[{"ecosystem":"npm","name":"a"},{"ecosystem":"npm","name":"a"}]}"#,
+        ),
+        (
+            "/api/learn/apply",
+            r#"{"packages":[{"ecosystem":"npm","name":"a","name":"b"}]}"#,
+        ),
+        ("/api/learn/apply", r#"{"packages":[{"ecosystem":"maven","name":"a"}]}"#),
+        ("/api/learn/apply", r#"{"packages":[],"all":true}"#),
+        ("/api/sessions/revoke-others", r#"{"all":true}"#),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
+    }
+    let big = format!(
+        r#"{{"packages":[{}]}}"#,
+        vec![r#"{"ecosystem":"npm","name":"aaaaaaaa"}"#; 6000].join(",")
+    );
+    let r = send(h.addr, "POST", "/api/learn/apply", &l.post(), &big).await;
+    assert_eq!(r.status, 413);
+    assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
+    for (path, body, op, args) in [
+        (
+            "/api/auto/start",
+            r#"{"minutes":30}"#,
+            "auto.start",
+            json!({"minutes": 30}),
+        ),
+        ("/api/auto/stop", "{}", "auto.stop", json!({})),
+        (
+            "/api/learn/start",
+            r#"{"minutes":60}"#,
+            "learn.start",
+            json!({"minutes": 60}),
+        ),
+        ("/api/learn/stop", "", "learn.stop", json!({})),
+        (
+            "/api/learn/apply",
+            r#"{"packages":[{"ecosystem":"pypi","name":"requests"}]}"#,
+            "learn.apply",
+            json!({"packages": [{"ecosystem": "pypi", "name": "requests"}]}),
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(
+            (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+            (Some(op), &args)
+        );
+    }
+    // GET 不能啟動
+    let r = send(h.addr, "GET", "/api/auto/start", &l.get(), "").await;
+    assert_eq!(r.status, 405);
+}
+
+/// WebUI 自身的稽核：登入、登出、查看 (同頁同條件 1 分鐘一次；背景輪詢與確認 session 不記)
+#[tokio::test]
+async fn web_events_are_sent_to_core() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    let mut poll = l.get();
+    poll.push("X-Uran-Poll: 1".into());
+    for _ in 0..3 {
+        send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+    }
+    send(h.addr, "GET", "/api/tasks?status=all", &l.get(), "").await;
+    // 編碼變形、型別不合格：同一筆 (合併) 或不記
+    send(h.addr, "GET", "/api/tasks?%73tatus=%6Fpen", &l.get(), "").await;
+    assert_eq!(
+        send(h.addr, "GET", "/api/tasks?status=OPEN", &l.get(), "").await.status,
+        400
+    );
+    send(h.addr, "GET", "/api/agents", &poll, "").await;
+    send(h.addr, "GET", "/api/session", &l.get(), "").await;
+    // 被拒絕的請求 (token 錯誤) 不記查看
+    send(h.addr, "GET", "/api/agents", &l.cookie_only(), "").await;
+    let r = send(h.addr, "POST", "/api/logout", &l.post(), "{}").await;
+    assert_eq!(r.status, 200);
+    let ev = h.core.events().await;
+    let ops: Vec<&str> = ev.iter().map(|v| v["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        ops,
+        ["session.login", "web.view", "web.view", "session.logout"],
+        "{ev:?}"
+    );
+    assert_eq!(ev[1]["args"], json!({"path": "/api/tasks", "query": "status=open"}));
+    assert_eq!(ev[2]["args"], json!({"path": "/api/tasks", "query": "status=all"}));
+    assert_eq!(ev[3]["args"], json!({"reason": "user", "count": 1}));
+    assert!(ev.iter().all(|v| v["actor"] == "uran"));
+}
+
+/// session 清單不含 id 與 token；登出其他 session 後，其他 session 的 cookie 與 token 無法再使用
+#[tokio::test]
+async fn sessions_can_be_listed_and_others_revoked() {
+    let h = start_with(admin_answer()).await;
+    let a = login(h.addr).await;
+    let b = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/sessions", &a.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!has_hex64(&r.body), "no ids or tokens: {}", r.body);
+    let list = r.json();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(
+        list.as_array().unwrap().iter().filter(|s| s["current"] == true).count(),
+        1
+    );
+    for s in list.as_array().unwrap() {
+        assert_eq!(s.as_object().unwrap().len(), 3, "{s}");
+    }
+    let r = send(h.addr, "POST", "/api/sessions/revoke-others", &a.post(), "{}").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"revoked": 1}));
+    assert_eq!(send(h.addr, "GET", "/api/session", &b.get(), "").await.status, 401);
+    assert_eq!(send(h.addr, "GET", "/api/session", &a.get(), "").await.status, 200);
+    let ev = h.core.events().await;
+    assert!(
+        ev.iter()
+            .any(|v| v["op"] == "session.logout" && v["args"] == json!({"reason": "others", "count": 1})),
+        "{ev:?}"
+    );
+    // 只有自己時不送事件
+    let r = send(h.addr, "POST", "/api/sessions/revoke-others", &a.post(), "").await;
+    assert_eq!(r.json(), json!({"revoked": 0}));
+    // 同一個瀏覽器重新登入：換掉的 session 記為 replaced
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &a.post(),
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let ev = h.core.events().await;
+    assert!(
+        ev.iter()
+            .any(|v| v["op"] == "session.logout" && v["args"] == json!({"reason": "replaced", "count": 1})),
+        "{ev:?}"
+    );
+}
+
+/// 繞過：查看的參數換順序、編碼、合併 key 不會讓同一頁一直記；驗證不通過的查詢不記；
+/// 查看超過每分鐘上限時不再送出，之後在登出送達後補一筆未送出的數量
+#[tokio::test]
+async fn views_are_merged_canonically_and_capped() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    let base = "kind=tools&days=1&q=ab&agent=&page=1&size=20";
+    for q in [
+        base,
+        "days=1&kind=tools&q=ab&agent=&page=1&size=20",
+        "kind=%74ools&days=1&q=%61%62&agent=&page=1&size=20",
+        "size=20&page=1&agent=&q=a%62&days=1&kind=tools",
+    ] {
+        let r = send(h.addr, "GET", &format!("/api/audit/records?{q}"), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{q} {}", r.body);
+    }
+    // 不合格的值：400，不記
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/audit/records?kind=prompts&days=1&q=&agent=&page=1&size=20",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    let ev = h.core.events().await;
+    let views: Vec<&Value> = ev.iter().filter(|v| v["op"] == "web.view").collect();
+    assert_eq!(views.len(), 1, "{ev:?}");
+    assert_eq!(views[0]["args"]["query"], base);
+    // 每分鐘上限：不同條件的查看超過上限後不再送出
+    let extra = 5;
+    for i in 0..(titania::api::VIEWS_PER_MINUTE as usize + extra) {
+        let q = format!("days=1&q=n{i}&category=all&origin=all&event=&page=1&size=20");
+        let r = send(h.addr, "GET", &format!("/api/audit/host?{q}"), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let r = send(h.addr, "POST", "/api/logout", &l.post(), "{}").await;
+    assert_eq!(r.status, 200);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = h.core.events().await;
+    let views = ev.iter().filter(|v| v["op"] == "web.view").count();
+    assert_eq!(
+        views,
+        titania::api::VIEWS_PER_MINUTE as usize,
+        "1 + 59 within the minute"
+    );
+    let suppressed: Vec<&Value> = ev.iter().filter(|v| v["op"] == "web.suppressed").collect();
+    assert_eq!(suppressed.len(), 1, "{ev:?}");
+    assert_eq!(
+        suppressed[0]["args"],
+        json!({"logins": 0, "logouts": 0, "views": extra + 1})
+    );
+}
+
+/// core 拒絕 (或斷線) 時登入照常 (fail open)，但沒有記錄的登入會計數，之後補一筆
+#[tokio::test]
+async fn dropped_logins_are_recorded_later() {
+    let rejected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r2 = rejected.clone();
+    let admin = admin_answer();
+    let h = start_with(Arc::new(move |req: &Value| {
+        if req["op"] == "session.login" && !r2.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Some(json!({"id": req["id"], "ok": false, "error": "too many requests"}));
+        }
+        admin(req)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    assert_eq!(send(h.addr, "GET", "/api/session", &l.get(), "").await.status, 200);
+    send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = h.core.events().await;
+    let ops: Vec<&str> = ev.iter().map(|v| v["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["session.login", "web.view", "web.suppressed"], "{ev:?}");
+    assert_eq!(ev[2]["args"], json!({"logins": 1, "logouts": 0, "views": 0}));
 }

@@ -176,6 +176,266 @@ fn network_and_package_allowlists_are_edited_through_commands() {
     assert_eq!(audit, 1, "changes are audited");
 }
 
+/// `uran package upstream`：私有 registry 的新增、順序、移除；憑證只從 stdin 進到秘密與 portia 的掛載目錄，
+/// 不出現在 `settings.toml`、`portia.toml`、輸出與稽核。
+#[test]
+fn package_upstreams_are_managed_through_commands() {
+    const TOKEN: &str = "s3cret-registry-token";
+    let e = env();
+    let go = |args: &[&str], stdin: Option<&str>| run(&e, &e.home, args, stdin);
+    let ok = |args: &[&str], stdin: Option<&str>| {
+        let out = go(args, stdin);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert!(!stdout(&out).contains(TOKEN) && !stderr(&out).contains(TOKEN));
+        stdout(&out)
+    };
+    let fails = |args: &[&str], stdin: Option<&str>| {
+        let out = go(args, stdin);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stdout(&out));
+        assert!(!stderr(&out).contains(TOKEN) && !stderr(&out).contains("hunter2"));
+        stderr(&out)
+    };
+    let read = |rel: &str| std::fs::read_to_string(e.uran.join(rel)).unwrap();
+    let default = "npm 1 public https://registry.npmjs.org/ (default)\n\
+                   nuget 1 public https://api.nuget.org/v3/index.json (default)\n";
+    assert_eq!(ok(&["package", "upstream", "list"], None), default);
+
+    let url = "https://nexus.corp/repository/npm";
+    let add = ["package", "upstream", "add", "npm", "nexus", url, "--auth", "bearer"];
+    // 需 --yes；拒絕時不讀憑證、不存檔
+    assert!(fails(&add, Some(TOKEN)).contains("--yes"));
+    assert!(!e.uran.join("secrets/registry-nexus").exists());
+    // 繞過：明文、帳密、query、路徑穿越、內部服務、名稱、PyPI、apikey 只限 NuGet
+    for bad in [
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "http://nexus.corp/npm/",
+            "--yes",
+        ][..],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://u:hunter2@nexus.corp/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://nexus.corp/?t=hunter2",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://nexus.corp/a/../b/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://nexus.corp/a/%2e%2e/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "HTTPS://nexus.corp/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://miranda/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            "https://localhost/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "../x",
+            "https://nexus.corp/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "public",
+            "https://nexus.corp/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "pypi",
+            "nexus",
+            "https://nexus.corp/simple/",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "nuget",
+            "nexus",
+            "https://nexus.corp/nuget/",
+            "--yes",
+        ],
+        &[
+            "package", "upstream", "add", "npm", "nexus", url, "--auth", "apikey", "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "add",
+            "npm",
+            "nexus",
+            url,
+            "--ca",
+            "/nonexistent/ca.pem",
+            "--yes",
+        ],
+    ] {
+        fails(bad, Some(TOKEN));
+    }
+    // Basic 必須是 帳號:密碼
+    let basic = [
+        "package", "upstream", "add", "npm", "nexus", url, "--auth", "basic", "--yes",
+    ];
+    fails(&basic, Some("hunter2\n"));
+    assert_eq!(ok(&["package", "upstream", "list"], None), default, "nothing was saved");
+    assert!(!e.uran.join("secrets/registry-nexus").exists());
+
+    let mut yes = add.to_vec();
+    yes.push("--yes");
+    ok(&yes, Some(&format!("{TOKEN}\n")));
+    assert_eq!(
+        ok(&["package", "upstream", "list"], None).lines().collect::<Vec<_>>()[..2],
+        [
+            "npm 1 nexus https://nexus.corp/repository/npm/ auth=bearer secret=registry-nexus",
+            "npm 2 public https://registry.npmjs.org/",
+        ]
+    );
+    fails(&yes, Some(TOKEN));
+    let portia = read("build/config/portia.toml");
+    assert!(
+        portia.contains("credential_file = \"/etc/portia/registry/nexus\""),
+        "{portia}"
+    );
+    assert_eq!(read("build/config/registry/nexus"), format!("{TOKEN}\n"));
+    assert_eq!(read("secrets/registry-nexus"), format!("{TOKEN}\n"));
+    // 憑證只在秘密與 portia 的掛載目錄
+    for rel in ["settings.toml", "build/config/portia.toml", "build/compose.yml"] {
+        assert!(!read(rel).contains(TOKEN), "{rel}");
+    }
+    for f in std::fs::read_dir(e.uran.join("state/audit")).unwrap() {
+        let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+        assert!(!text.contains(TOKEN), "audit");
+        assert!(text.contains("package.upstream"), "{text}");
+    }
+    // agent 的 egress 白名單不因此放寬
+    assert!(!read("build/config/allowlist.txt").contains("nexus"));
+    assert!(ok(&["secret", "list"], None).contains("registry-nexus"));
+
+    // 更換憑證；上游還在時不可刪除；沒有這個上游的名稱不接受
+    ok(&["secret", "set", "registry-nexus"], Some("rotated-token\n"));
+    assert_eq!(read("build/config/registry/nexus"), "rotated-token\n");
+    assert!(fails(&["secret", "unset", "registry-nexus"], None).contains("remove it first"));
+    fails(&["secret", "set", "registry-other"], Some("x\n"));
+    fails(&["secret", "set", "registry-../github"], Some("x\n"));
+
+    // 順序：public 排到私有之前需 --yes
+    let order = ["package", "upstream", "order", "npm", "public", "nexus"];
+    assert!(fails(&order, None).contains("--yes"));
+    fails(&["package", "upstream", "order", "npm", "nexus"], None);
+    fails(&["package", "upstream", "order", "npm", "nexus", "nexus"], None);
+    ok(&[&order[..], &["--yes"]].concat(), None);
+    assert!(ok(&["package", "upstream", "list"], None).starts_with("npm 1 public"));
+    ok(&["package", "upstream", "order", "npm", "nexus", "public"], None);
+
+    // 移除私有 registry 會讓它的套件名稱改由公有 registry 解析：需 --yes；憑證一併刪除
+    let remove = ["package", "upstream", "remove", "npm", "nexus"];
+    assert!(fails(&remove, None).contains("--yes"));
+    fails(&["package", "upstream", "remove", "npm", "missing", "--yes"], None);
+    ok(&[&remove[..], &["--yes"]].concat(), None);
+    assert_eq!(ok(&["package", "upstream", "list"], None), default);
+    assert!(!e.uran.join("secrets/registry-nexus").exists());
+    assert!(!e.uran.join("build/config/registry/nexus").exists());
+    assert!(!read("build/config/portia.toml").contains("upstreams"));
+    assert!(!read("settings.toml").contains("upstreams"));
+
+    // 私有 CA 與 http：明確的選項
+    let ca = e.home.join("ca.pem");
+    std::fs::write(&ca, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n").unwrap();
+    let key = e.home.join("key.pem");
+    std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n").unwrap();
+    let feed = "http://10.1.2.3:8081/repository/nuget/index.json";
+    let nuget = |ca: &Path| {
+        let ca = ca.to_str().unwrap().to_string();
+        [
+            "package",
+            "upstream",
+            "add",
+            "nuget",
+            "feed",
+            feed,
+            "--allow-http",
+            "--ca",
+            &ca,
+            "--yes",
+        ]
+        .map(String::from)
+    };
+    let args = nuget(&key);
+    fails(&args.iter().map(String::as_str).collect::<Vec<_>>(), None);
+    let args = nuget(&ca);
+    ok(&args.iter().map(String::as_str).collect::<Vec<_>>(), None);
+    assert!(
+        ok(&["package", "upstream", "list"], None)
+            .contains("nuget 1 feed http://10.1.2.3:8081/repository/nuget/index.json ca http\nnuget 2 public"),
+    );
+    assert!(read("build/config/registry/feed.ca.pem").contains("BEGIN CERTIFICATE"));
+    let portia = read("build/config/portia.toml");
+    assert!(
+        portia.contains("allow_http = true") && portia.contains("ca_file = \"/etc/portia/registry/feed.ca.pem\""),
+        "{portia}"
+    );
+}
+
 #[test]
 fn package_learn_needs_confirmation_and_is_bounded() {
     let e = env();
@@ -790,6 +1050,48 @@ fn approvals_are_decided_once_from_the_cli() {
         &["approval", "approve", "99"],
         &["approval", "approve", "-1"],
         &["approval", "approve", "1;x"],
+    ] {
+        assert_ne!(run(&e, &e.home, args, None).status.code(), Some(0), "{args:?}");
+    }
+}
+
+/// `uran repo list|remove`：列出登記、只刪登記 (檔案不動)；別的 agent、不存在的路徑、不合法的 agent 名稱拒絕；
+/// agent 寫的路徑中的控制字元不輸出
+#[test]
+fn registered_repos_are_listed_and_removed_from_the_cli() {
+    let e = env();
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    ok(&["task", "list"]);
+    {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        s.register_repo("main", "gitlab/g/p/-/repo", 7, "g/p").unwrap();
+        s.register_repo("main", "work/x\u{1b}[2J", 8, "g/q").unwrap();
+        s.register_repo("other", "gitlab/g/p/-/repo", 7, "g/p").unwrap();
+    }
+    let files = e.home.join("uran-workspace/main/gitlab/g/p/-/repo");
+    std::fs::create_dir_all(&files).unwrap();
+    let all = ok(&["repo", "list"]);
+    assert!(all.contains("other") && all.contains("g/q"), "{all}");
+    assert!(!all.contains('\u{1b}'), "{all}");
+    assert!(!ok(&["repo", "list", "--agent", "main"]).contains("other"));
+    // 大小寫不同、agent 看到的 /workspace 路徑也接受
+    let out = ok(&["repo", "remove", "main", "/workspace/main/GitLab/g/p/-/repo/"]);
+    assert!(out.contains("removed gitlab/g/p/-/repo"), "{out}");
+    assert!(files.is_dir(), "the files are kept");
+    let list = ok(&["repo", "list"]);
+    assert!(
+        list.contains("other") && list.lines().filter(|l| l.contains("gitlab/g/p/-/repo")).count() == 1,
+        "{list}"
+    );
+    for args in [
+        &["repo", "remove", "main", "gitlab/g/p/-/repo"][..],
+        &["repo", "remove", "nobody", "work/x"],
+        &["repo", "remove", "../main", "gitlab/g/p/-/repo"],
+        &["repo", "list", "--agent", "Main!"],
     ] {
         assert_ne!(run(&e, &e.home, args, None).status.code(), Some(0), "{args:?}");
     }

@@ -68,6 +68,8 @@ export interface AuditEntry {
   event: string;
   /** 其他欄位 (`key=value`，已遮蔽秘密) */
   summary: string;
+  /** 主機稽核的來源 (`cli`、`web`、`daemon`)；伺服器沒給時由前端以 summary 判斷 */
+  origin?: string;
 }
 
 export interface AuditPage {
@@ -240,4 +242,179 @@ export interface Responses {
   "GET /api/settings/config": ConfigView;
   "POST /api/settings/config": ConfigSaved;
   "POST /api/settings/config/cancel": Record<string, never>;
+  "GET /api/system": SystemView;
+  "GET /api/agents/usage": UsageView;
+  "GET /api/agents/todos": AgentTodos;
+  "GET /api/tasks/{id}/events": TaskDetail;
+  "GET /api/auto": AutoView;
+  "POST /api/auto/start": Record<string, never>;
+  "POST /api/auto/stop": Record<string, never>;
+  "GET /api/audit/summary": AuditSummary;
+  "GET /api/audit/records": RecordPage;
+  "GET /api/audit/host": AuditPage;
+  "GET /api/pending": PendingItem[];
+  "GET /api/logs": LogView;
+  "GET /api/learn": LearnView;
+  "POST /api/learn/start": Record<string, never>;
+  "POST /api/learn/stop": Record<string, never>;
+  "GET /api/learn/review": PackageEntry[];
+  "POST /api/learn/apply": Record<string, never>;
+  "GET /api/sessions": SessionItem[];
+  "POST /api/sessions/revoke-others": { revoked: number };
+}
+
+// ---- 系統、Agent 資源、auto、稽核頁、log、學習模式、session (proto 的 admin 模組) ----
+
+/** 一個 uran 容器；取不到的為 null。cpu_x10 為 CPU% × 10 */
+export interface ContainerStat {
+  name: string;
+  state: string;
+  cpu_x10: number | null;
+  mem_used: number | null;
+  mem_limit: number | null;
+  swap_used: number | null;
+  swap_total: number | null;
+  net_rx: number | null;
+  net_tx: number | null;
+  pids: number | null;
+  ports: string;
+}
+
+export interface SystemView {
+  containers: ContainerStat[];
+  cpus: number | null;
+  mem_total: number | null;
+  swap_total: number | null;
+  swap_used: number | null;
+}
+
+export interface ProcView {
+  pid: number;
+  command: string;
+  cpu_x10: number;
+  mem: number;
+  seconds: number;
+}
+
+export interface AgentUsage {
+  name: string;
+  cpu_x10: number;
+  mem: number;
+  background: number;
+  procs: ProcView[];
+}
+
+export interface UsageView {
+  agents: AgentUsage[];
+}
+
+/** agent 的 todo：`text` 是 agent 寫的 (core 已遮蔽、截斷)，只以純文字顯示 */
+export interface AgentTodo {
+  agent: string;
+  todo_id: number;
+  text: string;
+  status: "open" | "doing" | string;
+  task_id: number | null;
+  updated: string;
+}
+
+/** 等待中的交接：`to` 請求接手 `from` claim 中的任務 */
+export interface HandoverView {
+  handover_id: number;
+  task_id: number;
+  from: string;
+  to: string;
+  reason: string;
+  created: string;
+}
+
+export interface AgentTodos {
+  todos: AgentTodo[];
+  handovers: HandoverView[];
+}
+
+export interface AutoRun {
+  agent: string;
+  task_id: number;
+  remaining_s: number | null;
+}
+
+export interface AutoView {
+  active: boolean;
+  until_ms: number | null;
+  started_24h: number;
+  daily_limit: number;
+  max_agents: number;
+  task_minutes: number;
+  duration_minutes: number;
+  ready: boolean;
+  runs: AutoRun[];
+}
+
+export interface AuditSummary {
+  tool_calls: number;
+  tool_failures: number;
+  rejected_tools: number;
+  egress: number;
+  egress_blocked: number;
+  package_requests: number;
+  package_denied: number;
+  unparsed: number;
+  missing: string[];
+}
+
+export type RecordKind = "tools" | "rejected" | "hosts" | "packages";
+
+/** Prospero 的一筆紀錄 (欄位意義依 kind，見 docs/protocol.md) */
+export interface AuditRecord {
+  ts: string;
+  agent: string;
+  name: string;
+  group: string;
+  detail: string;
+  outcome: string;
+}
+
+export interface RecordPage {
+  entries: AuditRecord[];
+  total: number;
+}
+
+export type HostCategory = "main" | "changes" | "logins" | "views" | "all";
+export type HostOrigin = "all" | "cli" | "web" | "daemon";
+
+export interface PendingItem {
+  kind: string;
+  count: number;
+}
+
+export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "auto" | "daemon";
+
+export interface LogView {
+  lines: string[];
+}
+
+export interface LearnView {
+  /** `off`、`active`、`review` */
+  state: string;
+  started_ms: number | null;
+  until_ms: number | null;
+}
+
+export interface TaskEvent {
+  ts: string;
+  actor: string;
+  event: string;
+}
+
+export interface TaskDetail {
+  events: TaskEvent[];
+  url: string | null;
+}
+
+/** GET /api/sessions：不含 session id 與 token */
+export interface SessionItem {
+  current: boolean;
+  created_ms: number;
+  last_ms: number;
 }

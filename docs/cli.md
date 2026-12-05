@@ -10,7 +10,7 @@
 | 資料目錄 | `~/.uran` (`URAN_HOME` 可改) |
 | 容器引擎 | 自動偵測，Podman 優先；只選服務在執行 (`<engine> info` 成功) 且 compose 是 Docker Compose (`<engine> compose version` 顯示 `Docker Compose version …`) 的；都不能用時說明原因。`uran config set engine podman\|docker` 指定後不改用另一個 |
 | 錯誤 | exit code 2 |
-| 寫設定 | `config set`、`config unset`、`network allow\|remove`、`package allow\|remove`、`package learn review`、`db enable\|disable`、`confirm` 先取得全域鎖 (最多等 30 秒，逾時失敗) 並重讀 `settings.toml` 再修改，不蓋掉 WebUI 或另一個 uran 剛存的變更 |
+| 寫設定 | `config set`、`config unset`、`network allow\|remove`、`package allow\|remove`、`package upstream add\|remove\|order`、`secret set registry-<名稱>`、`package learn review`、`db enable\|disable`、`confirm` 先取得全域鎖 (最多等 30 秒，逾時失敗) 並重讀 `settings.toml` 再修改，不蓋掉 WebUI 或另一個 uran 剛存的變更 |
 | 時間 | 顯示為主機時區加相對時間 (例：`2026-12-02 11:14 (3 min ago)`)，任何指令加 `--utc` 改用 UTC；檔案 (daemon.log、稽核檔) 一律記 UTC |
 
 ### Podman
@@ -42,11 +42,15 @@ podman compose version   # 應顯示 Docker Compose version …
 | `uran auto start [--minutes N] --yes`、`stop`、`status` | 一段時間內由 core daemon 自動啟動 agent 處理 queued 的 GitLab 任務 ([說明](#uran-auto)) |
 | `uran status` | 容器狀態、開著的 session 數、auto mode、agent image 的建置時間與 Claude Code 版本、`agent.apt_packages` (有設定時)、npm 冷卻期、使用者層級 Claude 設定的位置與掛載檢查 (`mounted read-only` 或 `WARNING: …`)、core daemon 是否執行、GitLab 輪詢狀態 (啟用時) |
 | `uran task add <標題> [--body-file 檔案]\|list [--all]\|cancel <id>` | Task List ([說明](#uran-task)) |
+| `uran todo list [--agent 名稱] [--all]` | agent 的 todo (唯讀；[說明](#uran-todouran-handover)) |
+| `uran handover list [--all]` | agent 之間的任務交接請求 (唯讀；[說明](#uran-todouran-handover)) |
+| `uran repo list [--agent 名稱]`、`remove <agent> <路徑>` | agent 登記的 repo (push 的依據)：列出、刪除登記 ([說明](#uran-repo)) |
 | `uran audit [--since today\|week\|all\|日期] [--section …] [--json]` | 稽核報表 |
 | `uran logs [-f] [服務]` | 服務 log ([說明](#uran-logs)) |
 | `uran network list\|allow <網域>\|remove <網域>` | 網站白名單 ([說明](#uran-networkuran-package)) |
 | `uran package list\|allow <npm\|nuget\|pypi> <名稱>\|remove …` | 套件白名單 |
 | `uran package learn start\|stop\|review` | 學習模式：暫時允許所有套件，結束後確認加入白名單 ([說明](#學習模式)) |
+| `uran package upstream list\|add <npm\|nuget> <名稱> <網址> …\|remove <npm\|nuget> <名稱>\|order <npm\|nuget> <名稱>…` | 私有套件 registry 與查詢順序 ([說明](#私有套件-registry)) |
 | `uran secret list\|set <名稱>\|unset <名稱>` | 秘密 ([說明](#uran-secret)) |
 | `uran config get [key]\|set <key> <value> [--yes]\|unset <key> [--yes]` | 其他設定；`get` 顯示實際使用的值，`unset` 恢復預設值 ([說明](#uran-config)) |
 | `uran config migrate [--yes]` | 顯示等待確認 (會放寬權限) 的設定遷移，`--yes` 套用 ([說明](configuration.md#設定遷移)) |
@@ -106,6 +110,34 @@ uran task cancel 3
 
 agent 以 MCP 的 `list_tasks`、`claim_task`、`complete_task` 處理任務 (GitLab 任務另有 `approval_status` 與[下方的 tool](#gitlab-oberon))，例如對 agent 說「每隔幾分鐘查一次 Task List，有任務就 claim 並處理」。tool 呼叫依 Claude Code 的權限設定詢問你 (managed settings 不預先允許)。
 
+## `uran todo`、`uran handover`
+
+```
+uran todo list                 # 所有 agent 未完成的 todo；--agent main 只看一個，--all 含 done
+uran handover list             # 等待中的交接請求；--all 含已結束 (accepted、declined、expired、cancelled)
+```
+
+| 項目 | 說明 |
+|---|---|
+| todo | agent 以 MCP 的 `todo_list`、`todo_add`、`todo_update`、`todo_delete` 管理自己的 todo (單行 ≤ 500 字元，每個 agent ≤ 200 筆含 done)；只能看、改自己的 |
+| 交接 | agent 以 `request_handover` 請求別的 agent claim 中的任務；持有者在 `list_tasks` 看到 `handover_requests`，以 `list_handovers`、`answer_handover` 回覆。接受時任務轉給請求者；24 小時未回覆即過期，持有者已不是 claim 中時取消 |
+| 唯讀 | 兩個指令只列出；使用者要改任務的歸屬時用 `uran task cancel` |
+| 輸出 | agent 寫的文字 (todo、原因、回覆) 把控制字元、bidi、換行換成 `?` |
+
+## `uran repo`
+
+```
+uran repo list                                   # 所有 agent 登記的 repo；--agent main 只看一個
+uran repo remove main gitlab/g/p/-/mr-3/repo     # 刪除登記 (也接受 /workspace/main/… 的寫法)
+```
+
+| 項目 | 說明 |
+|---|---|
+| 登記 | `checkout`、`clone`、`link_repo` 成功後登記給 agent (路徑不分大小寫)；push 只能推登記的 repo |
+| 上限 | 每個 agent 500 筆；超過時新的 `checkout`、`clone`、`link_repo` 拒絕 (錯誤訊息提示 `uran repo remove`)，已登記的路徑照常使用 |
+| `remove` | 只刪登記，不刪 workspace 的檔案 (要刪檔案時自己刪)；之後這個路徑不能 push，直到再次 `checkout`、`clone` 或 `link_repo`；寫入稽核 (`repo`) |
+| 輸出 | agent 給的路徑把控制字元、bidi、換行換成 `?` |
+
 ## `uran forward`
 
 ```sh
@@ -142,7 +174,7 @@ uran start
 | 觸發 | MR：指定 bot 為 reviewer、留言 @bot；Issue：指派給 bot、留言 @bot；或加上觸發 label (預設 MR `ai-review`、Issue `ai-task`)。觸發者 (@ 的人、加 label 的人，含 bot 帳號本身) 要在這一類的信任名單 (`gitlab.<mr\|issue>.trusted_users`，沒設定時為 `trusted_users`) 且是 Developer 以上；bot 觸發的任務鏈超過 3 層時需核准 |
 | 對話 | 只有 trusted_users @bot 的留言是對 agent 說的話；agent 預設回在那則留言的 thread。同一個 MR／Issue 處理中又被 @ 時併入原任務 |
 | 自動審查 | 在 MR 範本或 GitLab 的自動化規則自動加上觸發 label，範圍內的 MR 就都自動審查；個別 MR 加 `skip-ai` 跳過 |
-| 大 MR | 變更的檔案數超過 `gitlab.mr.max_changed_files` 時依 `gitlab.mr.large_mr`：`ask` 等你 `uran approval approve`、`skip` 不處理、`review` 照常 ([預設](configuration.md#gitlab-connector-oberon)) |
+| 大 MR | 變更的檔案數超過 `gitlab.mr.max_changed_files` 時依 `gitlab.mr.large_mr` (`request_related_mrs` 也套用)：`ask` 等你 `uran approval approve`、`skip` 不處理、`review` 照常 ([預設](configuration.md#gitlab-connector-oberon)) |
 | 任務 | 寫入 Task List，標題為 `GitLab MR !<iid> review: …` 或 `GitLab Issue #<iid>: …` |
 | `--yes` | 放寬時需要：啟用、改網址、bot 或分支前綴、信任名單多了人、擴大範圍或能力、改為公開留言、核准關卡改為 `auto` (各鍵見 [configuration.md](configuration.md#gitlab-connector-oberon)) |
 | 輪詢 | 每 `gitlab.poll_interval` 秒，處理後把 To-Do 標為 done |
@@ -156,27 +188,29 @@ agent 不持有 GitLab token；GitLab 任務的 MCP tool：
 
 | MCP tool | 說明 |
 |---|---|
-| `checkout` | 寫 `CONTEXT.md` 到 `/workspace/<agent>/gitlab/<group>/<project>/<mr\|issue>-<iid>/`：標題、描述 (建立者受信任時)、trusted_users @bot 的留言 (標示這次要回應的)、diff stat；MR 另把 repo 放在任務的 slot (`.../<project>/<n>/repo`) |
+| `checkout` | 寫 `CONTEXT.md` 到 `/workspace/<agent>/gitlab/<group>/<project>/-/<mr\|issue>-<iid>/`：標題、描述 (建立者受信任時)、trusted_users @bot 的留言 (標示這次要回應的)、diff stat；MR 另把 repo 放到 `path` (預設同層的 `repo/`)。`-` 這一層是分隔：GitLab 的群組與專案名稱不能是 `-`，不同專案的預設路徑不會相同 |
 | `fetch_discussion` | trusted_users 沒有 @bot 的留言寫入 `DISCUSSION.md` (背景)；`include_untrusted` 時另把不在 trusted_users 的人寫的內容逐則標示寫入 `CONTEXT-untrusted.md` |
-| `clone` | `clone {project, id?}` (id 或 `group/project`，限範圍內)：把預設分支放到一個 slot，回傳權杖 (`lease`)；slot 已有 repo 時交付 `update.bundle`。帶 `id` 時綁在自己 claim 的任務 (例如 Issue 要改其他專案)，否則建立 agent 持有的任務 (source `agent`，只能 `push`、`create_mr`) |
-| `release_clone` | 提早歸還 slot 的權杖 (`complete_task` 會歸還全部) |
-| `list_tasks` | `kind` 篩選 (`mr`、`issue`、`repo`、`user`)；`new_triggers` 表示處理中又被 @ 或再次觸發 |
+| `clone` | `clone {project, id?, path?}` (id 或 `group/project`，限範圍內)：把預設分支放到 `path` (預設 `/workspace/<agent>/gitlab/<group>/<project>/-/repo`)。帶 `id` 時綁在自己 claim 的任務 (例如 Issue 要改其他專案)，否則建立 agent 持有的任務 (source `agent`，只能 `push`、`create_mr`) |
+| repo 的位置 | `checkout`、`clone` 的 `path` 是 agent 資料夾內的路徑 (每段英數與 `._-`、不以 `.` 開頭)；成功後登記給這個 agent (不隨任務結束消失；每個 agent ≤ 500 筆，見 [`uran repo`](#uran-repo))，已登記到別的專案的路徑拒絕。已存在的 repo 不改動 (回傳 `created: false`)，agent 以 `git fetch origin` 從唯讀 mirror 更新 (GitLab 上刪除的分支也跟著刪除) |
+| `list_tasks` | `kind` 篩選 (`mr`、`issue`、`repo`、`user`)；`new_triggers` 表示處理中又被 @ 或再次觸發；`handover_requests` 表示有 agent 請求交接 |
 | `comment` | 預設回在觸發的 thread (`new_thread` 另發一則)，或程式碼行上的留言 (`file`、`line`、`side`)；保留 `suggestion` 區塊；清洗後以 bot 身分發出 (預設 internal note；觸發的 thread 是 internal 時，新的 thread 與行上留言也是 internal)；含秘密的拒絕 |
-| `review` | `request_changes` (留言)；`approve`、`unapprove` 需 `gitlab.allow.approve`，且每次都要 `uran approval approve` (`gitlab.approval.approve = auto` 時不需要)；核准綁定當時的 MR commit，有新的 push 就要重新核准 |
+| `review` | `request_changes` (留言)；`reviewed` (審查完成：送出審查並把 bot 的 reviewer 狀態設為 Reviewed；送出前清除 bot 在該 MR 殘留的 draft，失敗時刪除這次的 (可直接重試)；`gitlab.comment_visibility = internal` 時只送固定文字，不送 agent 的 `body`；需要 `gitlab.allow.comment`)；`approve`、`unapprove` 需 `gitlab.allow.approve`，且每次都要 `uran approval approve` (`gitlab.approval.approve = auto` 時不需要)；核准綁定當時的 MR commit，有新的 push 就要重新核准 |
 | `issue_update` | 加或移除既有的 label、關閉或重新開啟 Issue |
 | `mr_update` | 設定或移除 MR 的 reviewer (`add_reviewers`、`remove_reviewers`，合計 ≤ 10)：MR 任務本身，或這個任務開的 MR (`mr` 為 iid)；只能指定 MR 信任名單內的人與 bot 自己 (指定 bot 等於請另一個 agent 審查，套用任務鏈上限)；需要 `gitlab.allow.mr_update` (預設關，開啟需 `--yes`) |
-| `link_repo` | `link_repo {path, project}`：把 agent 資料夾內 (`gitlab/` 以外) 自己建立的 repo 登記到範圍內的專案，建立 agent 持有的任務；之後 `push`、`create_mr` 照 slot 的規則 (只推登記的路徑、推到登記的專案)。空專案的第一次 push、超過 50 個 commit 或 50 MB 需要 `uran approval approve` (`gitlab.approval.push_ci = auto` 也一樣)；核准後的絕對上限 5000 個 commit、500 MB。第一次 push 的分支成為預設分支，之後不能再 push 到它：修改推到新的分支再開 MR。需要 `gitlab.allow.push` (不需要 `allow.clone`) |
-| `push` | 推這個任務持有的 slot 的分支到該 slot 的專案：只限 `gitlab.branch_prefix` (預設 `uran/`)、不可 force、最多 50 個 commit 與 50 MB、含秘密或 key 形狀的拒絕；改到 CI 設定 (`.gitlab-ci.yml`、`.gitlab/`、專案自訂的設定檔、被 `include` 的 YAML) 需要 `uran approval approve`，核准後只推核准時的 commit (`gitlab.approval.push_ci = auto` 時直接推剛檢查過的 commit) |
+| `link_repo` | `link_repo {path, project}`：把 agent 資料夾內自己建立的 repo 登記到範圍內的專案 (已登記到別的專案的路徑拒絕)，建立 agent 持有的任務；之後 `push`、`create_mr` 照同樣的規則。空專案的第一次 push、超過 50 個 commit 或 50 MB 需要 `uran approval approve` (`gitlab.approval.push_ci = auto` 也一樣)；核准後的絕對上限 5000 個 commit、500 MB。第一次 push 的分支成為預設分支，之後不能再 push 到它：修改推到新的分支再開 MR。需要 `gitlab.allow.push` (不需要 `allow.clone`) |
+| `push` | 推這個 agent 登記的 repo 的分支到登記的專案 (任務須是自己 claim 中的 GitLab 任務)：只限 `gitlab.branch_prefix` (預設 `uran/`)、不可 force、最多 50 個 commit 與 50 MB、含秘密或 key 形狀的拒絕；改到 CI 設定 (`.gitlab-ci.yml`、`.gitlab/`、專案自訂的設定檔、被 `include` 的 YAML) 需要 `uran approval approve`，核准後只推核准時的 commit (`gitlab.approval.push_ci = auto` 時直接推剛檢查過的 commit) |
 | `create_mr` | 從這個任務 push 過的分支開 MR (開在 push 的專案，預設目標為預設分支)；描述經清洗並註明由 agent 產生，Issue 任務另加 `Related to <專案>#<iid>`。agent 不能 merge |
+| `request_related_mrs` | MR 任務的 agent 請求一併處理範圍內其他開啟中的 MR (1..=`gitlab.mr.max_related`，預設 5)：一律需要 `uran approval approve` (`gitlab.approval` 設為 auto 也一樣)；摘要列出每個 `專案!iid`、標題與原因，放不下時拒絕 (請 agent 分批請求)；大 MR 依 `gitlab.mr.large_mr`。檢查、重試與核准後的處理見 [architecture.md](architecture.md#gitlab-connector-oberon) 的「相關 MR」 |
+| `request_handover`、`list_handovers`、`answer_handover` | 任務交接 ([說明](#uran-todouran-handover)) |
 
 ### 核准
 
-`uran approval` 核准 agent 的高風險操作 (改 CI 設定的 push、approve MR、大 MR)。
+`uran approval` 核准 agent 的高風險操作 (改 CI 設定的 push、approve MR、相關 MR、大 MR)。
 
 | 項目 | 說明 |
 |---|---|
 | 流程 | agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫 |
-| 綁定 | 核准綁定請求內容 (push 綁定當時的 commit)；內容不同、別的 agent、超過 24 小時都不適用；只能用一次 |
+| 綁定 | 核准綁定請求內容 (push 綁定當時的 commit)；內容不同、別的 agent、超過 24 小時都不適用；只能用一次 (相關 MR 的核准在每個 MR 都成功後才算用掉，之前可重試失敗的 MR) |
 | `list` | 附到期時間；CI push 的摘要先列 CI 設定本身，路徑加引號跳脫，未列出的以 `… and N more` 標示 |
 
 ## `uran auto`
@@ -244,6 +278,33 @@ uran package learn stop                    # 提早結束並審查；到期則�
 
 期間 agent 可下載任何套件，含惡意套件；只在信任當下工作時使用。
 
+### 私有套件 registry
+
+Portia 依序查詢各上游，第一個有該套件的為準；只限 npm 與 NuGet。設定欄位見 [configuration.md](configuration.md#私有套件-registry)，Portia 的行為見 [moons/portia/docs/configuration.md](../moons/portia/docs/configuration.md#npmupstreamsnugetupstreams)。
+
+```
+uran package upstream add npm nexus https://nexus.example.internal/repository/npm-group/ --auth bearer --yes   # 接著從 stdin 讀 token
+uran package upstream add nuget feed https://nexus.example.internal/repository/nuget-group/index.json --auth basic --yes   # 帳號:密碼
+uran package upstream list                 # 生態系、順序、名稱、網址
+uran package upstream order npm nexus public
+uran package upstream remove npm nexus --yes
+uran secret set registry-nexus             # 更換憑證
+```
+
+| 指令 | 行為 |
+|---|---|
+| `list` | 每行 `<生態系> <順序> <名稱> <網址>`，另標示 `auth=<方式> secret=<秘密名稱>`、`ca`、`http`；沒有設定時為 `public … (default)` |
+| `add` | 一律需 `--yes`。新的上游排在最前面；清單原本是空的時候，公有 registry (`public`) 補在它後面。`--auth` 不是 `none` 時從 stdin 讀憑證 (終端機不回顯)，存成秘密 `registry-<名稱>` |
+| `add` 的選項 | `--auth none\|basic\|bearer\|apikey` (預設 `none`；`basic` 的值為 `帳號:密碼`；`apikey` 為 `X-NuGet-ApiKey`，只限 nuget)、`--ca <PEM 檔>` (私有 CA，內容存進 `settings.toml`；這個上游只信任它)、`--allow-http` (接受 `http://`，憑證以明文傳送) |
+| `remove` | `public` 為公有 registry。移除私有 registry 後公有 registry 仍在清單 (或清單變空) 時需 `--yes`：它的套件名稱改由公有 registry 解析。憑證一併刪除；只剩 `public` 時清單清空 (等同預設) |
+| `order` | 依新的順序列出該生態系所有名稱；`public` 排到任何私有 registry 之前時需 `--yes` |
+| 名稱 | 小寫英數字與 `-`，最長 32 字元，npm 與 nuget 之間也不重複；`public` 保留 |
+| 網址 | 只接受 `https://<小寫主機或 IPv4>[:port]/<路徑>` (`http` 需 `--allow-http`)；不含帳密、query、fragment、編碼字元、`.` 與 `..`；npm 補上結尾的 `/`，nuget 須為 service index (結尾 `.json`)。主機本身 (`localhost`、`127.*`、`0.*`、`host.docker.internal` 等)、`169.254.*`、雲端 metadata 位址與 uran 的服務名稱 (`portia`、`egress`、`db` 等) 拒絕 (只檢查網址字面；以 DNS 名稱設定時，名稱解析到本機或 metadata 位址不會被擋)；IPv4 只接受點分十進位 (數字、十六進位、八進位等其他寫法拒絕) |
+| 套用 | 立即重建執行中的 portia；agent 的 egress 白名單不變 |
+| 缺少憑證 | `uran start`、`uran agent` 拒絕執行並提示 `uran secret set registry-<名稱>` |
+
+順序的風險見 [architecture.md](architecture.md#已知風險)。
+
 ## `uran secret`
 
 ```
@@ -258,6 +319,7 @@ uran secret list
 | `github` | agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供 (`github.com` 需另加入白名單) |
 | `gitlab-bot-token` | GitLab bot 的 token：只交給 oberon，agent 拿不到 |
 | `db-password`、`db-agent-password` | 自動產生 |
+| `registry-<名稱>` | [私有套件 registry](#私有套件-registry) 的憑證：只交給 portia，agent 拿不到。只接受已設定且需要憑證的上游；`set` 後重建執行中的 portia；上游還在時 `unset` 拒絕 |
 | `web-password` | WebUI 的密碼雜湊：只能以 `uran web passwd` 設定 (`uran secret set web-password` 拒絕)；`unset` 後的行為見 [web.md](web.md#前置條件) |
 
 值不能讀出，不接受放在參數。有設定卻讀不到 (權限、格式不對) 的秘密，會讓 GitLab 的留言、push 與開 MR 一律被拒，直到修好為止。

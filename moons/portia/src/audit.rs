@@ -30,6 +30,8 @@ pub struct Event {
     pub package: Option<String>,
     pub version: Option<String>,
     pub upstream: Option<String>,
+    /// 多個上游 (`upstreams`) 時，實際請求的上游名稱
+    pub upstream_name: Option<String>,
     pub decision: Decision,
     pub reason: &'static str,
     pub upstream_status: Option<u16>,
@@ -57,6 +59,7 @@ impl Event {
             package: None,
             version: None,
             upstream: None,
+            upstream_name: None,
             decision: Decision::Allow,
             reason: "",
             upstream_status: None,

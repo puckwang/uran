@@ -20,7 +20,9 @@
     - `control.rs`：與 core 的控制通道 (請求、回覆、事件、確認)
     - `gitlab.rs`：GitLab REST API (不跟隨 redirect)
     - `poll.rs`：從 To-Do 挑出任務 (範圍、觸發者與建立者、權限、時間)
-    - `checkout.rs`：clone 目的地、`CONTEXT.md` (只放 trusted 的文字)、`CONTEXT-untrusted.md`、移除 repo 內的 Claude 設定
+    - `checkout.rs`：agent 的 repo (路徑、從 mirror 建立、已存在的判斷)、`CONTEXT.md` (只放 trusted 的文字)、`CONTEXT-untrusted.md`、移除 repo 內的 Claude 設定
+    - `mirror.rs`：專案的 bare mirror (`/mirrors/<id>.git`：建立、不 gc、每個 mirror 一個 lock、拒絕不是 oberon 建立的)
+    - `dirfd.rs`：不跟隨 symlink 的目錄 handle (寫入 workspace 時逐層以 `O_NOFOLLOW` 開啟，之後相對於 fd 操作)
     - `push.rs`：從 agent 的 repo 安全地取出分支並推送 (分支、fast-forward、上限、秘密、CI 檢查)
     - `git.rs`：隔離的 git 指令 (不讀設定、不執行 hook 與 filter、只允許 https)
     - `time.rs`：RFC 3339

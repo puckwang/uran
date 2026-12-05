@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 use uran_web_proto::Username;
+use uran_web_proto::admin::LogoutReason;
 
 use crate::checks::ct_eq;
 use crate::random;
@@ -43,6 +44,9 @@ pub enum Denied {
 pub struct Sessions {
     cookie_name: String,
     map: HashMap<[u8; 32], Session>,
+    /// 新登入、重新登入、登出其他 session 時順便清掉的 session 的結束原因 (呼叫端以 [`Sessions::take_ended`]
+    /// 取出並寫登出稽核)。帳密改變而失效的不算
+    ended: Vec<LogoutReason>,
 }
 
 fn key(id: &str) -> [u8; 32] {
@@ -60,6 +64,7 @@ impl Sessions {
         Self {
             cookie_name: format!("__Host-uran-{}", random::hex(&random::bytes::<8>())),
             map: HashMap::new(),
+            ended: Vec::new(),
         }
     }
 
@@ -67,15 +72,18 @@ impl Sessions {
         &self.cookie_name
     }
 
-    /// 新 session：回傳 (session id, CSRF token)
+    /// 新 session：回傳 (session id, CSRF token)。順便清掉已結束的 (idle、expired) 與超過上限時最舊的 (evicted)，
+    /// 原因記在 [`Sessions::take_ended`]
     pub fn create(&mut self, user: Username, credentials: u64, now: Instant) -> (String, String) {
-        self.map.retain(|_, s| alive(s, now));
+        self.drop_dead(credentials, now);
         while self.map.len() >= MAX_SESSIONS {
             let oldest = self.map.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| *k);
-            match oldest {
-                Some(k) => self.map.remove(&k),
-                None => break,
+            let Some(s) = oldest.and_then(|k| self.map.remove(&k)) else {
+                break;
             };
+            if s.credentials == credentials {
+                self.ended.push(LogoutReason::Evicted);
+            }
         }
         let id = random::hex(&random::bytes::<32>());
         let csrf = random::hex(&random::bytes::<32>());
@@ -139,6 +147,75 @@ impl Sessions {
         Ok(s.user.clone())
     }
 
+    /// 這次請求會讓 session 因時間到而結束時的原因 (先呼叫，再 [`Sessions::authorize`])：
+    /// 閒置 30 分鐘為 `Idle`，登入滿 12 小時為 `Expired`。帳密改變、不存在的 id 不算 (`None`)
+    pub fn ending(&self, id: Option<&str>, credentials: u64, now: Instant) -> Option<LogoutReason> {
+        end_reason(self.map.get(&key(id?))?, credentials, now)
+    }
+
+    /// 已結束 (閒置、到期、帳密已換) 的 session 全部刪除；時間到的記下原因
+    fn drop_dead(&mut self, credentials: u64, now: Instant) {
+        let ended = &mut self.ended;
+        self.map.retain(|_, s| {
+            let keep = alive(s, now) && s.credentials == credentials;
+            if !keep && let Some(r) = end_reason(s, credentials, now) {
+                ended.push(r);
+            }
+            keep
+        });
+    }
+
+    /// 重新登入時換掉請求帶來的 session：仍有效為 `Replaced`，時間到為 idle、expired
+    pub fn replace(&mut self, id: &str, credentials: u64, now: Instant) {
+        let Some(s) = self.map.remove(&key(id)) else { return };
+        if s.credentials != credentials {
+            return;
+        }
+        self.ended
+            .push(end_reason(&s, credentials, now).unwrap_or(LogoutReason::Replaced));
+    }
+
+    /// 順便清掉的 session 的結束原因與數量 (取出後清空)
+    pub fn take_ended(&mut self) -> Vec<(LogoutReason, u16)> {
+        let mut out: Vec<(LogoutReason, u16)> = Vec::new();
+        for r in self.ended.drain(..) {
+            match out.iter_mut().find(|(x, _)| *x == r) {
+                Some((_, n)) => *n = n.saturating_add(1),
+                None => out.push((r, 1)),
+            }
+        }
+        out
+    }
+
+    /// 有效的 session：(是否為 `current`、登入後經過、最後操作後經過)，新登入的在前。不含 id 與 token
+    pub fn list(&self, current: &str, credentials: u64, now: Instant) -> Vec<(bool, Duration, Duration)> {
+        let me = key(current);
+        let mut v: Vec<(bool, Duration, Duration)> = self
+            .map
+            .iter()
+            .filter(|(_, s)| alive(s, now) && s.credentials == credentials)
+            .map(|(k, s)| {
+                (
+                    *k == me,
+                    now.saturating_duration_since(s.created),
+                    now.saturating_duration_since(s.last),
+                )
+            })
+            .collect();
+        v.sort_by_key(|e| e.1);
+        v
+    }
+
+    /// `current` 以外的 session 全部刪除；回傳刪除的有效 session 數 (與 [`Sessions::list`] 一致)。
+    /// 已結束的先刪除並記下原因 (idle、expired)，不算在回傳的數量內
+    pub fn revoke_others(&mut self, current: &str, credentials: u64, now: Instant) -> usize {
+        self.drop_dead(credentials, now);
+        let me = key(current);
+        let before = self.map.len();
+        self.map.retain(|k, _| *k == me);
+        before - self.map.len()
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.map.remove(&key(id));
     }
@@ -187,6 +264,18 @@ impl Sessions {
 
 fn alive(s: &Session, now: Instant) -> bool {
     now.saturating_duration_since(s.last) < IDLE && now.saturating_duration_since(s.created) < MAX_AGE
+}
+
+/// 時間到而結束的原因；仍有效或帳密已換 (不算登出) 為 `None`
+fn end_reason(s: &Session, credentials: u64, now: Instant) -> Option<LogoutReason> {
+    if s.credentials != credentials || alive(s, now) {
+        return None;
+    }
+    Some(if now.saturating_duration_since(s.created) >= MAX_AGE {
+        LogoutReason::Expired
+    } else {
+        LogoutReason::Idle
+    })
 }
 
 /// 第 n 次連續失敗後要等待的時間：n ≥ 5 時 2^(n-5) 秒，最多 300 秒
@@ -266,6 +355,93 @@ mod tests {
 
     fn user() -> Username {
         Username::parse("uran").unwrap()
+    }
+
+    #[test]
+    fn ending_reasons_listing_and_revoking_others() {
+        let mut s = Sessions::new();
+        let t0 = Instant::now();
+        let (a, _) = s.create(user(), 1, t0);
+        let (b, _) = s.create(user(), 1, t0 + Duration::from_secs(1));
+        // 有效時沒有結束原因；不存在的 id、帳密已換的也沒有
+        assert_eq!(s.ending(Some(&a), 1, t0 + Duration::from_secs(60)), None);
+        assert_eq!(s.ending(Some(&"0".repeat(64)), 1, t0 + IDLE), None);
+        assert_eq!(s.ending(None, 1, t0 + IDLE), None);
+        assert_eq!(s.ending(Some(&a), 2, t0 + IDLE), None);
+        // 閒置剛好 30 分鐘：結束 (idle)；登入滿 12 小時：expired
+        assert_eq!(s.ending(Some(&a), 1, t0 + IDLE), Some(LogoutReason::Idle));
+        assert_eq!(s.ending(Some(&a), 1, t0 + IDLE - Duration::from_millis(1)), None);
+        let list = s.list(&b, 1, t0 + Duration::from_secs(2));
+        assert_eq!(list.len(), 2);
+        // 新登入的在前；只有 b 是目前的
+        assert_eq!(list[0], (true, Duration::from_secs(1), Duration::from_secs(1)));
+        assert!(!list[1].0);
+        assert_eq!(s.revoke_others(&b, 1, t0 + Duration::from_secs(2)), 1);
+        assert_eq!(s.list(&b, 1, t0 + Duration::from_secs(2)).len(), 1);
+        // 不存在的 id：全部刪除 (不會留下別人的)
+        assert_eq!(s.revoke_others("x", 1, t0 + Duration::from_secs(2)), 1);
+        assert!(s.is_empty());
+        assert!(s.take_ended().is_empty(), "revoked sessions are counted by the caller");
+        let mut s = Sessions::new();
+        let (c, _) = s.create(user(), 1, t0);
+        let mut t = t0;
+        // 每 20 分鐘操作一次，12 小時後為 expired
+        while t + Duration::from_secs(20 * 60) < t0 + MAX_AGE {
+            t += Duration::from_secs(20 * 60);
+            assert!(s.authorize(Some(&c), None, false, 1, t).is_err());
+            s.map.get_mut(&key(&c)).unwrap().last = t;
+        }
+        assert_eq!(s.ending(Some(&c), 1, t0 + MAX_AGE), Some(LogoutReason::Expired));
+    }
+
+    /// 順便清掉的 session 一律留下原因：閒置、到期、超過上限、重新登入；帳密改變的不算；
+    /// 登出其他 session 的數量只算有效的 (已結束的另記原因)
+    #[test]
+    fn sessions_cleared_on_the_side_leave_reasons() {
+        let t0 = Instant::now();
+        let s_ = Duration::from_secs;
+        let mut s = Sessions::new();
+        // 舊帳密的 session (帳密改變後失效：不算登出)
+        let (stale_creds, _) = s.create(user(), 0, t0);
+        let (idle, _) = s.create(user(), 1, t0);
+        let (old, _) = s.create(user(), 1, t0 + s_(1));
+        assert!(s.take_ended().is_empty());
+        // old 一直有操作；idle 閒置超過 30 分鐘
+        s.map.get_mut(&key(&old)).unwrap().last = t0 + IDLE;
+        let t1 = t0 + IDLE + s_(10);
+        let _ = s.create(user(), 1, t1);
+        assert_eq!(s.take_ended(), [(LogoutReason::Idle, 1)]);
+        assert!(s.ending(Some(&idle), 1, t1).is_none(), "already removed");
+        assert!(!s.map.contains_key(&key(&stale_creds)));
+        // 12 小時後的新登入：expired
+        s.map.get_mut(&key(&old)).unwrap().last = t0 + MAX_AGE;
+        let t2 = t0 + MAX_AGE + s_(1);
+        let (cur, _) = s.create(user(), 1, t2);
+        let ended = s.take_ended();
+        assert!(ended.contains(&(LogoutReason::Expired, 1)), "{ended:?}");
+        // 重新登入換掉仍有效的 session
+        s.replace(&cur, 1, t2 + s_(1));
+        assert_eq!(s.take_ended(), [(LogoutReason::Replaced, 1)]);
+        s.replace(&cur, 1, t2 + s_(1));
+        assert!(s.take_ended().is_empty(), "unknown ids leave nothing");
+        // 超過上限：最舊的被淘汰
+        let mut s = Sessions::new();
+        for i in 0..MAX_SESSIONS + 3 {
+            s.create(user(), 1, t0 + s_(i as u64));
+        }
+        assert_eq!(s.take_ended(), [(LogoutReason::Evicted, 3)]);
+        // 登出其他 session：已閒置的另記 idle，不算在數量內
+        let mut s = Sessions::new();
+        let (a, _) = s.create(user(), 1, t0);
+        let (b, _) = s.create(user(), 1, t0);
+        let (c, _) = s.create(user(), 1, t0);
+        for id in [&a, &b] {
+            s.map.get_mut(&key(id)).unwrap().last = t0 + IDLE;
+        }
+        assert_eq!(s.revoke_others(&a, 1, t0 + IDLE + s_(1)), 1);
+        assert_eq!(s.take_ended(), [(LogoutReason::Idle, 1)]);
+        assert!(!s.map.contains_key(&key(&c)) && !s.map.contains_key(&key(&b)));
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

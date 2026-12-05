@@ -55,10 +55,25 @@ pub enum Command {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
-    /// 需要你核准的 agent 操作 (改 CI 設定的 push、approve)
+    /// 需要你核准的 agent 操作 (改 CI 設定的 push、approve、相關 MR)
     Approval {
         #[command(subcommand)]
         cmd: ApprovalCmd,
+    },
+    /// agent 自己的 todo (唯讀)
+    Todo {
+        #[command(subcommand)]
+        cmd: TodoCmd,
+    },
+    /// agent 登記的 repo (push 的依據)：列出與刪除登記
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
+    /// agent 之間的任務交接請求 (唯讀)
+    Handover {
+        #[command(subcommand)]
+        cmd: HandoverCmd,
     },
     /// core daemon (由 `uran start` 在背景啟動；不需手動執行)
     #[command(hide = true)]
@@ -172,6 +187,37 @@ pub enum ApprovalCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum TodoCmd {
+    /// 列出未完成的 todo (--all 含 done；--agent 只看一個 agent)
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum RepoCmd {
+    /// 列出登記的 repo (--agent 只看一個 agent)
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// 刪除一筆登記 (不刪除檔案；之後這個路徑不能 push，直到再次 checkout、clone 或 link_repo)
+    Remove { agent: String, path: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum HandoverCmd {
+    /// 列出等待中的交接請求 (--all 含已結束)
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum NetworkCmd {
     /// 列出白名單
     List,
@@ -225,6 +271,54 @@ pub enum PackageCmd {
     Learn {
         #[command(subcommand)]
         cmd: LearnCmd,
+    },
+    /// 上游 registry (npm、NuGet)：私有 registry 與公有 registry 的順序
+    Upstream {
+        #[command(subcommand)]
+        cmd: UpstreamCmd,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum UpstreamCmd {
+    /// 列出各生態系的上游 (依查詢順序)
+    List,
+    /// 加入私有 registry，排在最前面 (需 --yes)；--auth 不是 none 時從 stdin 讀憑證
+    Add {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        /// 名稱 (小寫英數字與 -)；憑證存成秘密 registry-<名稱>
+        name: String,
+        /// npm：registry 根網址；nuget：service index (…/index.json)
+        url: String,
+        /// basic：帳號:密碼；bearer：token；apikey：X-NuGet-ApiKey (只限 nuget)
+        #[arg(long, value_enum, default_value_t = crate::registry::Auth::None)]
+        auth: crate::registry::Auth,
+        /// 私有 CA 的 PEM 檔；設定後這個上游只信任它
+        #[arg(long)]
+        ca: Option<std::path::PathBuf>,
+        /// 允許 http:// (明文，憑證也以明文傳送)
+        #[arg(long)]
+        allow_http: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 移除 (`public` 為公有 registry)；移除私有 registry 後它的套件改由公有 registry 解析時需 --yes
+    Remove {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 調整順序：依新的順序列出所有名稱；`public` 排到私有 registry 之前時需 --yes
+    Order {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -699,6 +793,45 @@ mod tests {
             }
         );
         assert!(parse(&["task", "cancel", "x"]).is_err());
+        assert_eq!(
+            parse(&["todo", "list", "--agent", "main", "--all"]).unwrap(),
+            Command::Todo {
+                cmd: TodoCmd::List {
+                    agent: Some("main".into()),
+                    all: true
+                }
+            }
+        );
+        assert_eq!(
+            parse(&["handover", "list"]).unwrap(),
+            Command::Handover {
+                cmd: HandoverCmd::List { all: false }
+            }
+        );
+        assert_eq!(
+            parse(&["repo", "list", "--agent", "main"]).unwrap(),
+            Command::Repo {
+                cmd: RepoCmd::List {
+                    agent: Some("main".into())
+                }
+            }
+        );
+        assert_eq!(
+            parse(&["repo", "remove", "main", "gitlab/g/p/-/repo"]).unwrap(),
+            Command::Repo {
+                cmd: RepoCmd::Remove {
+                    agent: "main".into(),
+                    path: "gitlab/g/p/-/repo".into()
+                }
+            }
+        );
+        assert!(parse(&["repo", "remove", "main"]).is_err());
+        assert!(
+            parse(&["repo", "add", "main", "x"]).is_err(),
+            "registration is by the agent only"
+        );
+        assert!(parse(&["todo", "add", "x"]).is_err(), "read-only");
+        assert!(parse(&["handover", "accept", "1"]).is_err(), "read-only");
         assert_eq!(parse(&["daemon"]).unwrap(), Command::Daemon);
     }
 

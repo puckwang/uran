@@ -29,6 +29,10 @@ pub fn large_mr(why: LargeMr, files: &str, max: u32) -> String {
     )
 }
 
+/// `review {action: "reviewed"}` 送出審查時的內文 (draft note 不能是 internal：
+/// `gitlab.comment_visibility = "internal"` 時一律用這段，不送 agent 寫的內容)
+pub const REVIEW_DONE: &str = "🤖 審查完成，詳見其他留言。";
+
 /// `uran approval list` 的摘要
 pub fn large_mr_approval(path: &str, iid: u64, files: &str, max: u32, sha: &str) -> String {
     let files: String = files

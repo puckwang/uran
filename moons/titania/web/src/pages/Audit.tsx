@@ -1,121 +1,518 @@
-import { useEffect, useState } from "react";
-import type { AuditPage, AuditSource } from "../api/types";
-import { Cmd, CmdBar, Dropdown, Empty, Filters, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { AgentView, AuditPage, AuditRecord, AuditSummary, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
+import { BadText, Btn, Cmd, CmdBar, Confirm, Dropdown, Empty, Filters, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
+import { isBadOutcome, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
-import { useApi } from "../lib/useApi";
-import { checkAuditQuery } from "../lib/validate";
+import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
+import { useAction, useApi } from "../lib/useApi";
+import { checkAuditQuery, checkDomain, checkPackage, isEcosystem } from "../lib/validate";
 
-const TABS: { value: AuditSource; label: string }[] = [
-  { value: "host", label: "主機" },
-  { value: "tasks", label: "任務事件" },
-];
+const TAB_LABEL: Record<AuditTab, string> = {
+  summary: "摘要",
+  host: "主機",
+  tasks: "任務事件",
+  tools: "Tool",
+  rejected: "拒絕的操作",
+  hosts: "網站",
+  packages: "套件",
+};
 const DAYS = [
   { value: 1, label: "過去 1 天" },
   { value: 7, label: "過去 7 天" },
   { value: 30, label: "過去 30 天" },
   { value: 90, label: "過去 90 天" },
 ];
+const CATEGORIES: { value: HostCategory; label: string }[] = [
+  { value: "main", label: "變更與登入" },
+  { value: "changes", label: "變更" },
+  { value: "logins", label: "登入" },
+  { value: "views", label: "查看" },
+  { value: "all", label: "全部" },
+];
+const ORIGINS: { value: HostOrigin; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "cli", label: "CLI" },
+  { value: "web", label: "WebUI" },
+  { value: "daemon", label: "daemon" },
+];
 const MAX_PAGE = 1000;
 
-/** 稽核：伺服器分頁 (page、size 參數)，外觀與其他頁共用 Pager；換頁時保留舊資料到新資料到達 */
-export function Audit() {
-  const [source, setSource] = useState<AuditSource>("host");
-  const [days, setDays] = useState(7);
-  const [draft, setDraft] = useState("");
-  const [q, setQ] = useState("");
+/** 事件名稱篩選：空白或 1 到 64 個 a-z、_ */
+export function checkEventName(s: string): string | null {
+  return /^[a-z_]{0,64}$/.test(s) ? null : "只能用 a-z 與 _";
+}
+
+/** agent 名稱篩選：空白或 agent 名稱規則 */
+export function checkAgentName(s: string): string | null {
+  return s === "" || /^[a-z][a-z0-9-]{0,31}$/.test(s) ? null : "小寫英文字母開頭，只能用 a-z、0-9、-";
+}
+
+/** 網站紀錄的 host[:port] → 加入白名單的網域 (只去掉 port) */
+export function domainOfHost(host: string): string {
+  return host.replace(/:[0-9]{1,5}$/, "");
+}
+
+/**
+ * 被封鎖的連線是否「只因為不在白名單」。egress 的規則依序為：非 80、443 port 拒絕；CONNECT 非 443 拒絕；白名單放行；其他拒絕。
+ * 所以 port 不是 80、443 (CONNECT 不是 443) 的封鎖，加入白名單也沒用，不提供允許。
+ * 回傳網域，或不能允許的原因。
+ */
+export function blockedByAllowlist(host: string, method: string): { domain: string } | { why: string } {
+  const m = /:([0-9]{1,5})$/.exec(host);
+  const port = m ? Number(m[1]) : method === "CONNECT" ? null : 80;
+  if (port === null || (method === "CONNECT" ? port !== 443 : port !== 80 && port !== 443)) return { why: "被封鎖的原因是 port，不是白名單" };
+  const domain = domainOfHost(host);
+  const err = checkDomain(domain);
+  return err ? { why: err } : { domain };
+}
+
+/** 網域是否已被白名單涵蓋 (含子網域的項目以 `.` 開頭，也涵蓋網域本身) */
+export function domainCovered(domain: string, list: readonly NetworkEntry[] | null | undefined): boolean {
+  return (list ?? []).some((e) => (e.include_subdomains ? domain === e.domain.slice(1) || domain.endsWith(e.domain) : domain === e.domain));
+}
+
+/** 套件紀錄的 detail (`<動作> <版本>`) → 版本；沒有版本 (`-`) 時為 — */
+export function versionOf(detail: string): string {
+  const v = detail.slice(detail.lastIndexOf(" ") + 1);
+  return v === "" || v === "-" ? "—" : v;
+}
+
+/** 伺服器分頁：換篩選或每頁筆數時回到第 1 頁；資料變少時回到最後一頁 */
+function useServerPage<T>(path: string, params: Record<string, string | number>, filterKey: string) {
   const [page, setPage] = useState(1);
-  const [qError, setQError] = useState<string | null>(null);
   const [size] = usePageSize();
-  // 換每頁筆數時回到第 1 頁
-  const [lastSize, setLastSize] = useState(size);
-  if (size !== lastSize) {
-    setLastSize(size);
+  const reset = `${filterKey}|${size}`;
+  const [last, setLast] = useState(reset);
+  if (reset !== last) {
+    setLast(reset);
     setPage(1);
   }
-  const { data, error, initial, reload } = useApi<AuditPage>(`/api/audit${query({ source, days, q, page, size })}`, {
-    keep: true,
-    keepKey: `${source}|${days}|${q}|${size}`,
-  });
-
-  const total = data?.total ?? 0;
+  const state = useApi<{ entries: T[]; total: number }>(`${path}${query({ ...params, page, size })}`, { keep: true, keepKey: reset });
+  const total = state.data?.total ?? 0;
   const pages = Math.min(MAX_PAGE, pageCount(total, size));
-  const entries = data?.entries ?? [];
-  // 資料變少 (例如紀錄被輪替) 時回到最後一頁
   useEffect(() => {
-    if (data && page > pages) setPage(Math.max(1, pages));
-  }, [data, page, pages]);
+    if (state.data && page > pages) setPage(Math.max(1, pages));
+  }, [state.data, page, pages]);
+  return { ...state, page, pages, total, setPage: (p: number) => setPage(clampPage(p, pages)) };
+}
 
-  const search = () => {
-    const err = checkAuditQuery(draft);
-    setQError(err);
-    if (err) return;
-    setQ(draft);
-    setPage(1);
+/** 關鍵字：送出時檢查 (與伺服器相同的規則) */
+function useKeyword(initial: string) {
+  const [draft, setDraft] = useState(initial);
+  const [q, setQ] = useState(initial);
+  const [err, setErr] = useState<string | null>(null);
+  const submit = () => {
+    const e = checkAuditQuery(draft);
+    setErr(e);
+    if (!e) setQ(draft);
   };
+  return { draft, setDraft, q, err, submit };
+}
 
+function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols: number; loading: boolean; empty: boolean; children: ReactNode }) {
   return (
-    <div className="page">
-      <PageTitle icon="doc" title="稽核" />
+    <div className="tablewrap">
+      <table className="grid mono">
+        <thead>
+          <tr>{head}</tr>
+        </thead>
+        <tbody>
+          {empty && <Empty cols={cols} loading={loading} />}
+          {children}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Summary() {
+  const [days, setDays] = useState(1);
+  const { data, error, reload } = useApi<AuditSummary>(`/api/audit/summary${query({ days })}`);
+  const items: [string, number | undefined, number | undefined, string][] = [
+    ["Tool 呼叫", data?.tool_calls, data?.tool_failures, "失敗"],
+    ["拒絕的操作", data?.rejected_tools, undefined, ""],
+    ["對外連線", data?.egress, data?.egress_blocked, "封鎖"],
+    ["套件請求", data?.package_requests, data?.package_denied, "拒絕"],
+    ["無法解析", data?.unparsed, undefined, ""],
+  ];
+  return (
+    <>
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={reload} />
       </CmdBar>
-      <MessageBar error={qError ?? error} />
+      <MessageBar error={error} />
       <Filters>
-        <div className="seg" role="tablist" aria-label="來源">
-          {TABS.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              aria-selected={source === t.value}
-              className={source === t.value ? "on" : undefined}
-              onClick={() => {
-                setSource(t.value);
-                setPage(1);
-              }}
-            >
-              {t.label}
-            </button>
+        <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
+      </Filters>
+      <div className="page-body">
+        <div className="au-sum">
+          {items.map(([label, n, bad, badLabel]) => (
+            <section key={label} className="w au-card" aria-label={label}>
+              <div className="cap">{label}</div>
+              <div className="big">{n ?? (data ? 0 : <span className="skel skel-big" aria-hidden="true" />)}</div>
+              {bad !== undefined &&
+                (bad > 0 ? (
+                  <div className="cap c-bad">
+                    <BadText>{`${badLabel} ${bad}`}</BadText>
+                  </div>
+                ) : (
+                  <div className="cap">{`${badLabel} ${bad}`}</div>
+                ))}
+            </section>
           ))}
         </div>
-        <SearchBox value={draft} onChange={setDraft} placeholder="關鍵字" onSubmit={search} />
-        <Dropdown
-          label="時間"
-          value={days}
-          options={DAYS}
-          onChange={(d) => {
-            setDays(d);
-            setPage(1);
+        {data && data.missing.length > 0 && (
+          <p className="au-missing">
+            來源不存在或不完整：<Txt value={data.missing.join("、")} />
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Host({ initialQ }: { initialQ: string }) {
+  const kw = useKeyword(initialQ);
+  const [days, setDays] = useState(7);
+  const [category, setCategory] = useState<HostCategory>("main");
+  const [origin, setOrigin] = useState<HostOrigin>("all");
+  const [eventDraft, setEventDraft] = useState("");
+  const [event, setEvent] = useState("");
+  const [eventErr, setEventErr] = useState<string | null>(null);
+  const p = useServerPage<AuditPage["entries"][number]>("/api/audit/host", { days, q: kw.q, category, origin, event }, `${days}|${kw.q}|${category}|${origin}|${event}`);
+  const entries = p.data?.entries ?? [];
+  return (
+    <>
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+      </CmdBar>
+      <MessageBar error={kw.err ?? eventErr ?? p.error} />
+      <Filters>
+        <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
+        <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
+        <Dropdown label="類別" value={category} options={CATEGORIES} onChange={setCategory} />
+        <Dropdown label="來源" value={origin} options={ORIGINS} onChange={setOrigin} />
+        <SearchBox
+          className="au-event"
+          value={eventDraft}
+          onChange={setEventDraft}
+          placeholder="事件名稱"
+          label="事件"
+          submitOnBlur
+          onSubmit={() => {
+            const err = checkEventName(eventDraft);
+            setEventErr(err);
+            if (!err) setEvent(eventDraft);
           }}
         />
       </Filters>
-      <div className="tablewrap">
-        <table className="grid mono">
-          <thead>
-            <tr>
-              <th>時間</th>
-              <th>事件</th>
-              <th>內容</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.length === 0 && <Empty cols={3} loading={initial} />}
-            {entries.map((e, i) => (
-              <tr key={`${page}-${i}`}>
-                <td className="dim">{formatTime(e.ts)}</td>
+      <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} loading={p.initial} empty={entries.length === 0}>
+        {entries.map((e, i) => (
+          <tr key={`${p.page}-${i}`}>
+            <td className="dim">{formatTime(e.ts)}</td>
+            <td className="au-origin">{originText(e.event, summaryFields(e.summary), e.origin)}</td>
+            <td>
+              <Txt value={e.event} />
+            </td>
+            <td className="wrap-cell">
+              <Txt value={e.summary} />
+            </td>
+          </tr>
+        ))}
+      </Table>
+      <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
+    </>
+  );
+}
+
+function TaskEvents({ initialQ }: { initialQ: string }) {
+  const kw = useKeyword(initialQ);
+  const [days, setDays] = useState(7);
+  const p = useServerPage<AuditPage["entries"][number]>("/api/audit", { source: "tasks", days, q: kw.q }, `${days}|${kw.q}`);
+  const entries = p.data?.entries ?? [];
+  return (
+    <>
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+      </CmdBar>
+      <MessageBar error={kw.err ?? p.error} />
+      <Filters>
+        <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
+        <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
+      </Filters>
+      <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} loading={p.initial} empty={entries.length === 0}>
+        {entries.map((e, i) => (
+          <tr key={`${p.page}-${i}`}>
+            <td className="dim">{formatTime(e.ts)}</td>
+            <td>
+              <Txt value={e.event} />
+            </td>
+            <td className="wrap-cell">
+              <Txt value={e.summary} />
+            </td>
+          </tr>
+        ))}
+      </Table>
+      <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
+    </>
+  );
+}
+
+type Allow = { what: string; send: () => Promise<unknown> };
+
+/** 確認對話框的提醒：網域與套件名稱來自 agent 的請求，可能是仿冒或外洩用的名稱 */
+export const FROM_AGENT = "名稱來自 agent 的請求，請確認確實需要。";
+export const IDN_WARNING = "注意：此網域含 xn-- 或非 ASCII 字元 (國際化網域)，可能是仿冒的網域。";
+
+/** 網域含 `xn--` (punycode，不分大小寫) 或非 ASCII 字元 */
+export function lookalikeDomain(domain: string): boolean {
+  return /xn--/i.test(domain) || /[^\x00-\x7f]/.test(domain);
+}
+
+/**
+ * 網站與套件的「允許」：只對加入白名單就能解決的列 (網站：只因不在白名單而封鎖；套件：`deny:not-allowlisted`)。
+ * 先在前端以白名單的規則檢查，確認後才送出 (與設定頁相同的 API 與規則)；已在白名單的顯示「已允許」。
+ * 名稱來自 agent 的請求：確認對話框提醒使用者確認，網域含 `xn--` 或非 ASCII 字元時另外標示。
+ */
+function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: NetworkEntry[] | null; packages: PackageEntry[] | null }): Allow | "done" | string | null {
+  if (kind === "hosts" && r.outcome === "blocked") {
+    const b = blockedByAllowlist(r.name, r.group);
+    if ("why" in b) return b.why;
+    const domain = b.domain;
+    if (domainCovered(domain, lists.network)) return "done";
+    const warn = lookalikeDomain(domain) ? IDN_WARNING : "";
+    return { what: `允許 agent 連線到 ${domain}？${FROM_AGENT}${warn}`, send: () => api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: false } }) };
+  }
+  if (kind === "packages" && r.outcome === "deny:not-allowlisted") {
+    if (!isEcosystem(r.group)) return "不認得的生態系";
+    const err = checkPackage(r.group, r.name);
+    if (err) return err;
+    const ecosystem = r.group;
+    if ((lists.packages ?? []).some((p) => p.ecosystem === ecosystem && p.name === r.name)) return "done";
+    return { what: `允許 ${ecosystem} 套件 ${r.name}？${FROM_AGENT}`, send: () => api("/api/settings/packages", { method: "POST", body: { ecosystem, name: r.name } }) };
+  }
+  return null;
+}
+
+/** 結果欄：失敗、封鎖、拒絕加圖示 (不只靠顏色) */
+function OutcomeCell({ outcome }: { outcome: string }) {
+  const text = outcomeText(outcome);
+  return (
+    <td className="au-font">
+      {isBadOutcome(outcome) ? (
+        <span className="c-bad">
+          <BadText>{text}</BadText>
+        </span>
+      ) : (
+        text
+      )}
+    </td>
+  );
+}
+
+const ALL_AGENTS = "";
+
+function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
+  const kw = useKeyword(initialQ);
+  const [days, setDays] = useState(7);
+  const [agent, setAgent] = useState(ALL_AGENTS);
+  const [ask, setAsk] = useState<Allow | null>(null);
+  const action = useAction();
+  const [done, setDone] = useState<string | null>(null);
+  const byAgent = kind === "tools" || kind === "rejected";
+  const p = useServerPage<AuditRecord>("/api/audit/records", { kind, days, q: kw.q, agent }, `${kind}|${days}|${kw.q}|${agent}`);
+  const entries = p.data?.entries ?? [];
+  const allowCol = kind === "hosts" || kind === "packages";
+  // agent 清單 (篩選用)、白名單 (判斷是否已允許)：只在需要的頁面讀取
+  const agents = useApi<AgentView[]>(byAgent ? "/api/agents" : null);
+  const network = useApi<NetworkEntry[]>(kind === "hosts" ? "/api/settings/network" : null);
+  const packages = useApi<PackageEntry[]>(kind === "packages" ? "/api/settings/packages" : null);
+  const agentOptions = [
+    { value: ALL_AGENTS, label: "全部" },
+    ...(byAgent && Array.isArray(agents.data) ? agents.data.filter((a) => checkAgentName(a.name) === null).map((a) => ({ value: a.name, label: a.name })) : []),
+  ];
+  const lists = { network: kind === "hosts" && Array.isArray(network.data) ? network.data : null, packages: kind === "packages" && Array.isArray(packages.data) ? packages.data : null };
+  const head =
+    kind === "hosts" ? (
+      <>
+        <th>時間</th>
+        <th>來源 IP</th>
+        <th>Host</th>
+        <th>Method</th>
+        <th className="num">Bytes</th>
+        <th>結果</th>
+        <th className="au-act">
+          <span className="sr-only">操作</span>
+        </th>
+      </>
+    ) : kind === "packages" ? (
+      <>
+        <th>時間</th>
+        <th>生態系</th>
+        <th>套件</th>
+        <th>版本</th>
+        <th>結果</th>
+        <th className="au-act">
+          <span className="sr-only">操作</span>
+        </th>
+      </>
+    ) : (
+      <>
+        <th>時間</th>
+        <th>Agent</th>
+        <th>Tool</th>
+        <th>參數</th>
+        <th>{kind === "rejected" ? "來源" : "結果"}</th>
+      </>
+    );
+  const cols = kind === "hosts" ? 7 : kind === "packages" ? 6 : 5;
+  const allowCell = (r: AuditRecord) => {
+    const a = allowFor(kind, r, lists);
+    if (a === null) return <td className="au-act" />;
+    if (a === "done") return <td className="au-act au-font dim">已允許</td>;
+    if (typeof a === "string")
+      return (
+        <td className="dim au-act au-na" title={a}>
+          —
+        </td>
+      );
+    return (
+      <td className="au-act">
+        <Btn className="au-allow" onClick={() => setAsk(a)}>
+          允許
+        </Btn>
+      </td>
+    );
+  };
+  return (
+    <>
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+      </CmdBar>
+      <MessageBar error={kw.err ?? action.error ?? p.error} onClose={action.error ? () => action.setError(null) : undefined} />
+      {done && (
+        <div className="msgbar au-done" role="status">
+          <Txt value={done} />
+        </div>
+      )}
+      <Filters>
+        <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
+        <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
+        {byAgent && <Dropdown label="Agent" value={agent} options={agentOptions} onChange={setAgent} />}
+      </Filters>
+      <Table head={head} cols={cols} loading={p.initial} empty={entries.length === 0}>
+        {entries.map((r, i) => (
+          <tr key={`${p.page}-${i}`}>
+            <td className="dim">{formatTime(r.ts)}</td>
+            {kind === "hosts" ? (
+              <>
+                <td className="dim">
+                  <Txt value={r.agent} />
+                </td>
                 <td>
-                  <Txt value={e.event} />
+                  <Txt value={r.name} />
+                </td>
+                <td>
+                  <Txt value={r.group} />
+                </td>
+                <td className="num">
+                  <Txt value={r.detail} />
+                </td>
+                <OutcomeCell outcome={r.outcome} />
+              </>
+            ) : kind === "packages" ? (
+              <>
+                <td>
+                  <Txt value={r.group} />
+                </td>
+                <td>
+                  <Txt value={r.name} />
+                </td>
+                <td className="dim">
+                  <Txt value={versionOf(r.detail)} />
+                </td>
+                <OutcomeCell outcome={r.outcome} />
+              </>
+            ) : (
+              <>
+                <td>
+                  <Txt value={r.agent} />
+                </td>
+                <td>
+                  <Txt value={r.name} />
                 </td>
                 <td className="wrap-cell">
-                  <Txt value={e.summary} />
+                  <Txt value={r.detail} />
                 </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                {kind === "rejected" ? (
+                  <td>
+                    <Txt value={r.outcome} />
+                  </td>
+                ) : (
+                  <OutcomeCell outcome={r.outcome} />
+                )}
+              </>
+            )}
+            {allowCol && allowCell(r)}
+          </tr>
+        ))}
+      </Table>
+      <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
+      <Confirm
+        message={ask?.what ?? null}
+        title="確認允許"
+        confirmLabel="允許"
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          const a = ask;
+          setAsk(null);
+          if (!a) return;
+          setDone(null);
+          void action.run(a.send).then((ok) => {
+            if (ok) setDone("已加入白名單");
+            // 同網域、同套件的其他列改顯示「已允許」
+            network.reload();
+            packages.reload();
+          });
+        }}
+      />
+    </>
+  );
+}
+
+/** 稽核：左側內層選單；伺服器分頁 (page、size 參數) */
+export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
+  let body: ReactNode;
+  switch (tab) {
+    case "summary":
+      body = <Summary />;
+      break;
+    case "host":
+      body = <Host initialQ={q} />;
+      break;
+    case "tasks":
+      body = <TaskEvents initialQ={q} />;
+      break;
+    default:
+      body = <Records kind={tab} initialQ={q} />;
+  }
+  return (
+    <div className="page">
+      <PageTitle icon="doc" title="稽核" />
+      <div className="side">
+        <nav className="subnav" aria-label="稽核">
+          {AUDIT_TABS.map((t) => (
+            <a key={t} href={href({ page: "audit", tab: t, q: "" })} className={t === tab ? "on" : undefined} aria-current={t === tab ? "page" : undefined}>
+              {TAB_LABEL[t]}
+            </a>
+          ))}
+        </nav>
+        <div className="side-main" key={`${tab}|${q}`}>
+          {body}
+        </div>
       </div>
-      <Pager page={page} pages={pages} total={total} onPage={(p) => setPage(clampPage(p, pages))} />
     </div>
   );
 }

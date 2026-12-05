@@ -57,6 +57,9 @@ pub struct Packages {
     pub nuget: Vec<String>,
     #[serde(default)]
     pub pypi: Vec<String>,
+    /// 上游 registry 與順序 (npm、NuGet)；空的時候只用公有 registry
+    #[serde(default, skip_serializing_if = "crate::registry::Upstreams::is_empty")]
+    pub upstreams: crate::registry::Upstreams,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -360,6 +363,8 @@ pub struct MrConfig {
     pub max_changed_files: u32,
     /// 超過上限時：`skip` (略過)、`ask` (`uran approval` 確認)、`review` (照常審查)
     pub large_mr: String,
+    /// `request_related_mrs` 一次最多的 MR 數 (1..=20)
+    pub max_related: u32,
     /// MR 專用的信任名單：有設定時取代 `gitlab.trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_users: Option<Vec<String>>,
@@ -372,6 +377,7 @@ impl Default for MrConfig {
             allow_untrusted_creators: false,
             max_changed_files: 200,
             large_mr: "ask".into(),
+            max_related: 5,
             trusted_users: None,
         }
     }
@@ -702,6 +708,9 @@ impl GitlabConfig {
         if !matches!(self.mr.large_mr.as_str(), "skip" | "ask" | "review") {
             return bad("mr.large_mr must be skip, ask or review");
         }
+        if !(1..=20).contains(&self.mr.max_related) {
+            return bad("mr.max_related must be 1..=20");
+        }
         let keep = &self.repo_claude.keep;
         if !keep.iter().all(|l| REPO_CLAUDE_LAYERS.contains(&l.as_str()))
             || keep.iter().enumerate().any(|(i, l)| keep[..i].contains(l))
@@ -860,6 +869,7 @@ impl Config {
         }
         self.auto.check()?;
         self.web.check()?;
+        self.package.upstreams.check()?;
         self.gitlab.check()
     }
 }

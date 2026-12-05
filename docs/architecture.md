@@ -19,6 +19,7 @@ flowchart LR
     CORE["core daemon<br/>Task List (SQLite)、驗證、稽核"]
     DATA[("~/.uran<br/>設定、秘密、agent home")]
     WS[("workspace (預設 ~/uran-workspace)<br/>每個 agent 一個資料夾")]
+    MRR[("~/.uran/mirrors<br/>GitLab 專案的 bare mirror")]
 
     subgraph ENG["容器引擎 (Podman 或 Docker)"]
       subgraph ANET["agent-net (internal)"]
@@ -50,7 +51,9 @@ flowchart LR
   OB --> EGO
   EGO --> GL
   EGO -- "access log (TCP)" --> AUD
-  OB -. "clone 到 agent 資料夾" .-> WS
+  OB -. "CONTEXT.md、repo 到 agent 資料夾" .-> WS
+  OB -. "fetch (可寫)" .-> MRR
+  MRR -. "/mirrors (唯讀)" .-> AG
   AG --> EG
   AG --> PO
   AG --> DB
@@ -97,7 +100,7 @@ flowchart LR
 | 安裝 | 只有 binary；compose、預設設定、agent Containerfile、衛星原始碼內嵌，執行時寫到 `~/.uran/build`；安全基準以 binary 為準 |
 | 衛星 | 原始碼以白名單內嵌 (`Containerfile`、ignore 檔、`Cargo.*`、`src/`、`config/`；titania 另有共用驗證 crate `proto/` 與前端 `web/` 的原始碼與建置設定)，排除 `node_modules`、`dist`、`target`；在本機容器內編譯，不需網路 clone；`FROM`、`--from=` 必須以 digest 鎖定 |
 | 啟動 | `uran start` (或 `uran agent` 時自動) 建置缺少或過期的 image、啟動所有容器；任一步驟失敗即中止 |
-| 資料目錄 | `~/.uran` (0700)：設定、秘密、狀態等信任資料與 agent 可寫的 `agent/home` 分開。在 `agent/home` 內建目錄時每一層不可是 symlink；建立後逐層確認且實際位置仍在 `agent/home` 內，競態時拒絕 (只移除這次建立、身分未變的空目錄) |
+| 資料目錄 | `~/.uran` (0700)：設定、秘密、狀態等信任資料與 agent 可寫的 `agent/home` 分開。`mirrors/` (0700、非 symlink，`uran start`、`uran agent` 時建立並檢查) 只有 oberon 寫入、agent 唯讀；主機從不在其中執行 git。在 `agent/home` 內建目錄時每一層不可是 symlink；建立後逐層確認且實際位置仍在 `agent/home` 內，競態時拒絕 (只移除這次建立、身分未變的空目錄) |
 | workspace | 預設 `~/uran-workspace`；`uran config set workspace` 可改 (需 `--yes`；有 session 時拒絕)。設定時與每次 `uran start`、`uran agent` 前檢查：絕對路徑、每一層不是 symlink、擁有者為目前使用者、與 `~/.uran` 互不包含；不可是系統目錄、`$HOME` 本身或上層、`$HOME` 底下的隱藏目錄或 `~/Library`；上層不存在時拒絕 (只建最後一層) |
 | compose | 在 `~/.uran/build` 執行，所有變數由 CLI 設定；不讀 `.env` 或 override 檔 |
 | Claude 設定 | managed 層 (`/etc/claude-code/`) 由 uran 決定；使用者層級來自 `~/.uran/claude/` (agent 與 oberon 都沒有掛載)，唯讀；層級、修改方式與掛載檢查見 [configuration.md](configuration.md#claude-設定的層級)。`~/.claude` 是獨立掛載點 (來源 `~/.uran/agent/claude`，不在 agent home 裡)：agent 換不掉來源，容器內也不能改名或刪除，其上的唯讀掛載搬不走。掛載點在 agent 可寫處，被換成 symlink 時掛載會落到別處 (例如蓋住 managed-settings)：建立容器前換回，建立後以 root 讀 mountinfo 驗證，不符時移除容器 (fail closed) |
@@ -130,13 +133,20 @@ agent ─MCP─▶ miranda ─(unix socket)─▶ miranda control ◀─exec -i�
 | 項目 | 設計 |
 |---|---|
 | 資料 | `~/.uran/state/tasks.db` (SQLite、WAL、0600)；每次狀態轉換寫入 `events` 與主機稽核 |
+| 其他表 | 見下表；都以 agent 名稱 (miranda 帶入的 session) 限定，agent 不能指定別的 agent |
+
+| 表 | 內容 | 規則 |
+|---|---|---|
+| `repos` | agent 資料夾內的 repo 與專案 (`checkout`、`clone`、`link_repo` 登記) | 屬於 agent、不隨任務結束刪除；同一 (agent, 路徑) 一筆 (不分大小寫，APFS)；登記到別的專案時拒絕；每個 agent 500 筆 (計數與新增在同一個 `BEGIN IMMEDIATE`，超過時拒絕新的)；使用者以 `uran repo remove` 刪除登記 (不刪檔案)；`push` 只能推登記的 repo，推到登記的專案 |
+| `todos` | agent 自己的待辦 (`open`、`doing`、`done`，可連到任務) | 只能改、刪自己的；每個 agent 200 筆 (含 done，計數與新增在同一個 `BEGIN IMMEDIATE`)；文字清除控制、bidi、零寬字元，單行 1..=500 字元 |
+| `handovers` | 任務交接請求 (`pending` → `accepted`／`declined`／`expired`／`cancelled`) | 只能請求別的 agent claim 中的任務 (保留中的拒絕)；不需要使用者核准，由持有者決定；只有持有者回覆；接受以單一 `UPDATE tasks … WHERE claimed_by = 持有者 AND held = 0` 轉移，同一個任務其他請求取消；24 小時過期；持有者已不是 claim 中時取消；原因與回覆清除控制字元、單行 1..=1000 字元；每個請求者最多 50 個等待中 |
 | 狀態 | `queued` → `claimed` (agent) → `done`／`failed` (同一個 agent)；`queued`、`claimed` → `cancelled` (使用者)；以單一 `UPDATE … WHERE` 轉換，同時 claim 只有一個成功 |
 | MCP | `/etc/claude-code/managed-mcp.json` 唯讀掛載：只有 miranda，agent 不能修改或新增 MCP server；session 名稱由 `uran agent` 以 `URAN_AGENT` 帶入 `X-Uran-Agent` header。tools 見 [miranda 協定](../moons/miranda/docs/protocol.md) |
 | 控制通道 | core 以 `exec -i uran-miranda /miranda control` 連到容器內的 unix socket，一行一個 JSON；中斷時以 backoff 重連 |
 | 驗證 | core 把 miranda 送來的每個請求都當作不可信：嚴格 schema、大小上限、agent 名稱格式檢查；狀態轉換由 SQL 條件把關 |
 | 外部任務 | oberon 送來的 MR review、Issue 回覆，core 再：檢查一次範圍 (專案 id、路徑、群組)；確認觸發者與建立者在這一類的信任名單 (`gitlab.<mr\|issue>.trusted_users`，沒設定時為 `trusted_users`；bot 帳號本身也依名單)；清除控制字元並截斷標題；以 To-Do id 去重。建立者不受信任 (需 `allow_untrusted_creators`) 時標示 `untrusted`；`ext` 只存數字欄位、路徑與 username。bot 觸發的任務記錄鏈的深度 (`tasks.chain`)，超過 3 層保留等待核准。`gitlab.approval` 設為 `auto` 的關卡 (改 CI 的 push、approve) 不建立核准，直接執行並寫進 events |
-| GitLab tools | 只能用在自己 claim 中的 GitLab 任務。留言、MR 描述先比對已知秘密與 key 形狀 (命中即拒絕；有設定的秘密讀不到時，留言、push、開 MR 一律拒絕)，再由 core 的 `sanitize` 模組清洗 (quick actions、圖片與 HTML、mention 白名單、64 KB，保留 `suggestion` 區塊) 後交給 oberon。`push` 的分支必須符合 `branch_prefix`；`create_mr` 只能用這個任務 push 過的分支 |
-| 核准 | `approvals` 表：改 CI 設定的 push、approve／unapprove 需要使用者 `uran approval approve`。核准綁定請求內容的 hash (push 綁定 commit SHA)、agent 與任務，只能用一次，24 小時過期；狀態轉換與使用都寫入稽核。CI push 的摘要 (2000 字元) 依序列出 CI 設定本身 (oberon 回報的 `ci_primary`：根設定、自訂設定檔、`local:` 引用)、根 `.gitlab-ci.yml`、`.gitlab/` 底下、其他；每個路徑加引號跳脫，放不下的以 `… and N more` 標示真實總數，並列 commit 數 |
+| GitLab tools | 只能用在自己 claim 中的 GitLab 任務。留言、MR 描述先比對已知秘密 (`uran secret` 的秘密與 `settings.toml` 的私有套件 registry 憑證 `registry-<名稱>`；basic 另含密碼本身) 與 key 形狀 (命中即拒絕；有設定的秘密讀不到時，留言、push、開 MR 一律拒絕)，再由 core 的 `sanitize` 模組清洗 (quick actions、圖片與 HTML、mention 白名單、64 KB，保留 `suggestion` 區塊) 後交給 oberon。`push` 的分支必須符合 `branch_prefix`；`create_mr` 只能用這個任務 push 過的分支 |
+| 核准 | `approvals` 表：改 CI 設定的 push、approve／unapprove、相關 MR 需要使用者 `uran approval approve`。核准綁定請求內容的 hash (push 綁定 commit SHA)、agent 與任務，只能用一次，24 小時過期 (相關 MR 的核准在每個 MR 都成功後才用掉；已成功的 MR 記在 `approval_items`，重試時沿用結果，只處理失敗的)；狀態轉換與使用都寫入稽核。CI push 的摘要 (2000 字元) 依序列出 CI 設定本身 (oberon 回報的 `ci_primary`：根設定、自訂設定檔、`local:` 引用)、根 `.gitlab-ci.yml`、`.gitlab/` 底下、其他；每個路徑加引號跳脫，放不下的以 `… and N more` 標示真實總數，並列 commit 數 |
 | auto mode | 挑選條件、執行方式與上限見 [cli.md](cli.md#uran-auto)。期間 daemon 每 10 秒挑任務；agent 之後與一般 session 相同 (經 miranda、同樣的驗證與核准關卡)。`daily_limit` 以 core 寫的 `auto start` 事件計算。agent 沒有完成就結束、逾時、`uran auto stop`、daemon 重啟時，這個名稱 claim 的任務全部標為 failed，容器內的 agent 以 `pkill` 停止 (daemon 不在時由容器內的 `timeout` 保證停止) |
 | daemon | `uran start` 在背景啟動 (自己的 process group，pid 在 `state/daemon.pid`，log 在 `state/daemon.log`，每行有 UTC 時間；輪替見 [cli.md](cli.md#uran-logs))；`uran stop`、`uran down` 停止，`uran start`、`uran agent` 在 GitLab 設定或秘密改變時重啟。miranda 與 oberon 兩條通道各自一個 thread 與 SQLite 連線。寫進 log 的衛星 stderr 與錯誤訊息先清除控制字元與 bidi；回給 agent 的錯誤含主機路徑 (資料目錄、`$HOME`) 時只回通用訊息，細節只在 log |
 
@@ -148,27 +158,32 @@ agent ─MCP─▶ miranda ─(unix socket)─▶ miranda control ◀─exec -i�
 |---|---|
 | 啟用 | `gitlab.enabled = true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon (compose profile `gitlab`) |
 | 輪詢 | bot 的 To-Do，每 `gitlab.poll_interval` 秒。core 確認後才把 To-Do 標為 done，並回覆狀態 (`agent::*` label) 與固定通知。同一個 MR／Issue 已有進行中的任務時併入，不另開任務 |
-| checkout | 寫入位置 (`CONTEXT.md` 與 MR 的 slot)、HEAD 驗證、git 的防護見 [oberon 架構](../moons/oberon/docs/architecture.md#checkout)。git 只在 oberon 私有的 tmpfs 執行。repo 的 Claude 設定依 `gitlab.repo_claude.keep` 以 sparse-checkout 排除 (預設排除 `.claude/`、`.mcp.json`、`.claude.json`)；既有的 repo 被關掉 sparse-checkout (`.git/config` 解析：`core.sparseCheckout` 為 true、cone 明確為 false、沒有 include 與 worktreeConfig) 或工作目錄出現排除的 Claude 設定時，整個重建。slot 目錄以專案路徑命名，同一路徑 (不分大小寫) 的不同專案不共用編號 |
+| mirror | 每個專案一個 bare repo `~/.uran/mirrors/<project_id>.git`：oberon 以隔離的 git 設定 fetch (預設分支、`refs/heads/*`、需要的 `refs/merge-requests/<iid>/head`)，同一個 mirror 一次一個；fetch 時 prune ref (上游刪除的分支 ref 跟著刪除)，物件不 prune、不 gc (`gc.auto=0`、`gc.pruneExpire=never`)。oberon 可寫掛在 `/mirrors`，agent 唯讀掛在同一路徑 (agent 的 repo 以 alternates 借用物件、`origin` 指向它)；編輯容器不掛。細節見 [oberon 架構](../moons/oberon/docs/architecture.md#mirror) |
+| checkout | `checkout {id, path?}`：寫 `CONTEXT.md`；MR 另把 repo 放到 `path` (預設 `gitlab/<group>/<project>/-/mr-<iid>/repo`，與 `CONTEXT.md` 同層；GitLab 的名稱不能是 `-`，不會與其他專案的預設路徑相同)。路徑由 core 檢查 (每段英數與 `._-`、不以 `.` 開頭、1..=512 bytes、`/workspace/<agent>/` 前綴去掉)、已登記到別的專案時在呼叫 oberon 前拒絕，成功後登記到 `repos` (每個 agent ≤ 500 筆，超過時拒絕新的登記；使用者以 `uran repo list`、`uran repo remove` 管理)。寫入位置、mirror、HEAD 驗證、git 的防護見 [oberon 架構](../moons/oberon/docs/architecture.md#checkout)。git 只在 oberon 私有的 tmpfs 執行。repo 的 Claude 設定依 `gitlab.repo_claude.keep` 以 sparse-checkout 排除 (預設排除 `.claude/`、`.mcp.json`、`.claude.json`)；已存在的 repo 不改動 (agent 以 `git fetch origin` 更新) |
 | CONTEXT | `CONTEXT.md`、`DISCUSSION.md`、`CONTEXT-untrusted.md` 的內容與信任規則見 [oberon 架構](../moons/oberon/docs/architecture.md)；系統紀錄只列類型 |
-| clone | `clone {project, id?}`：範圍內專案的預設分支交付到 slot (同 checkout；oberon 與 core 各檢查一次範圍)。slot 以權杖獨佔，記在 tasks.db 的 `slots` (分配與歸還見 [configuration.md](configuration.md#clone-的-slot))。不帶 `id` 時 core 建立已 claim 的 `repo` 任務 (不經 queued) |
+| clone | `clone {project, id?, path?}`：範圍內專案的預設分支放到 `path` (預設 `gitlab/<group>/<project>/-/repo`；路徑規則與登記同 checkout；oberon 與 core 各檢查一次範圍)。不帶 `id` 時 core 建立已 claim 的 `repo` 任務 (不經 queued) |
+| link_repo | agent 自己建立的 repo 登記到範圍內的專案 (`repos`)，建立已 claim 的 `repo` 任務 |
+| reviewed | `review` 的 `action: "reviewed"`：oberon 先刪除 bot 在該 MR 殘留的 draft note (先前失敗留下的；刪不掉即中止)，再以 bot 建立 draft note 並 `bulk_publish`：GitLab 送出審查並把 bot 的 reviewer 狀態設為 Reviewed。送出失敗時刪除剛建立的 draft (重試不會重複送出)。draft note 不能是 internal：`gitlab.comment_visibility` 為 internal 時 core 只送 `notices` 的固定文字 (agent 的內容不送)，public 時送清洗後的 `body`。需要 `gitlab.allow.comment` |
 | comment、review、issue_update | core 清洗後由 oberon 以 bot 身分發出，預設 internal note (`gitlab.comment_visibility`)，回在觸發的 thread (thread 是公開的而設定為 internal 時改發新的 internal note)；行內留言用 MR 的 diff refs；approve 的核准綁定 core 以 `mr_head` 取得的 HEAD，oberon 送出前確認 MR 仍是同一個 commit；label 必須已存在。每項能力受 `gitlab.allow.*` 控制，core 與 oberon 各拒絕一次 |
-| push | 只能推這個任務持有權杖的 slot，推到 slot 的專案。oberon 在私有 tmpfs 以 token fetch 預設分支 (與既有的 bot 分支)，以 `file://` fetch agent 的分支，檢查後以 token push ([oberon 架構](../moons/oberon/docs/architecture.md#push))。改到 CI 時核准綁定 commit，核准後只推那個 commit |
+| 相關 MR | `request_related_mrs {id, mrs, reason}`：MR 任務的 agent 請求一併處理其他 MR (1..=`gitlab.mr.max_related`)。每個 MR 由 oberon `mr_info` 取得，core 再檢查範圍、`state == opened`、建立者信任 (不在名單且未開 `allow_untrusted_creators` 時拒絕，開啟時標示 `untrusted`)、檔案數 (`mr_info` 的 `changes`；超過 `max_changed_files` 時 `large_mr = skip` 拒絕並說明是哪個 MR)；重複與自己的 MR 拒絕。一律需要核准 (不受 `gitlab.approval` 影響)：核准綁定任務、agent、MR 清單 (專案 id、iid、是否超過檔案數上限) 與原因的 hash (原因會寫進交接請求，換原因要重新核准)。摘要 (2000 字元) 完整列出每個 `路徑!iid`、不受信任與超過檔案數上限 (`N files (over max_changed_files)`，核准即同意) 的標示與原因，剩下的空間平均分給清除控制字元的標題 (截短時標 `…`)；放不下時拒絕，請 agent 分批請求 (不截斷清單)。核准在每個 MR 都處理成功後才用掉：中途失敗時 agent 以同一個 `approval_id` 重試，只處理上次失敗的 MR (成功的回傳記下的結果；任務、agent、清單、原因的綁定與 24 小時期限不變)。核准後每個 MR 再查一次 (範圍、狀態、信任、檔案數：`skip` 時超過就失敗；`ask` 時申請時沒超過、現在超過視為不同的請求而失敗)：沒有任務時建立已 claim 的 GitLab 任務、`queued` 的 claim (兩者都沿用發起任務的任務鏈，觸發者 `ext.author` 記為發起任務的觸發者；不會 @ 觸發者)、自己的沿用、別的 agent 的建立交接請求 (之後由持有者決定，不需核准)；`held` 的不動 |
+| push | 只能推這個 agent 登記的 repo (`repos`)，推到登記的專案。push 與任務脫鉤：`id` 只要是自己 claim 中的任何 GitLab 任務，目標專案不必是任務的專案 (見已知風險)。agent repo 的 `objects/info/alternates` 只接受恰為一行 `/mirrors/<數字>.git/objects` (數字等於推送的專案、該路徑每一層不是 symlink)，其他 alternates、`http-alternates`、`commondir`、gitfile 一律拒絕。oberon 在私有 tmpfs 以 token fetch 預設分支 (與既有的 bot 分支)，以 `file://` fetch agent 的分支，檢查後以 token push ([oberon 架構](../moons/oberon/docs/architecture.md#push))。改到 CI 時核准綁定 commit，核准後只推那個 commit |
 | create_mr | 規則見 [cli.md](cli.md#gitlab-oberon)；專案有 `uran-agent` label 時加上 |
-| 大 MR | oberon 回報 `changes_count` 與 HEAD，core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷 (各值見 [configuration.md](configuration.md#gitlab-connector-oberon))。`ask` 的任務為 `held`：agent 看不到、不能 claim。daemon 每 30 秒處理確認結果，交 oberon 標示狀態並回覆固定通知 (core 的 `notices` 模組，只含數字)。Task List 先更新 (GitLab 的錯誤不會卡住 agent)；GitLab 上的通知失敗時下一輪重試，20 次 (約 10 分鐘) 後放棄並寫進 events；放行後已被 claim 的不再送過時的 `queued` |
+| 大 MR | oberon 回報 `changes_count` 與 HEAD (輪詢事件的 `changes` 與 `mr_info` 的 `changes`)，core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷 (各值見 [configuration.md](configuration.md#gitlab-connector-oberon))。`ask` 的任務為 `held`：agent 看不到、不能 claim。相關 MR 也套用 (見上方「相關 MR」)。daemon 每 30 秒處理確認結果，交 oberon 標示狀態並回覆固定通知 (core 的 `notices` 模組，只含數字)。Task List 先更新 (GitLab 的錯誤不會卡住 agent)；GitLab 上的通知失敗時下一輪重試，20 次 (約 10 分鐘) 後放棄並寫進 events；放行後已被 claim 的不再送過時的 `queued` |
 
 ## 信任邊界
 
 | 邊界 | 內側 | 外側 | 隔開的方式 |
 |---|---|---|---|
-| agent 容器 | 不可信的 agent | 主機 | internal network、cap_drop ALL、非 root、唯讀設定掛載 (建立後驗證掛載配置)；可寫的只有 workspace、agent home 與 Claude 狀態目錄 |
+| agent 容器 | 不可信的 agent | 主機 | internal network (外部名稱的 DNS 查詢失敗：e2e 檢查 agent 內 `getent hosts example.com` 不成功)、cap_drop ALL、非 root、唯讀設定掛載 (建立後驗證掛載配置)；可寫的只有 workspace、agent home 與 Claude 狀態目錄 |
 | workspace | agent 的寫入 | 主機上的工具 | 只有設定的 workspace，不碰使用者的其他專案；根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` 以唯讀空檔佔住；其中的 repo (含 `.git` 設定) 只在容器內操作 |
 | `uran forward` | agent 的服務 | 主機瀏覽器 | 使用者主動執行才開、只綁 `127.0.0.1`、經 `exec` 轉送 (容器不發佈 port、agent-net 仍是 internal)。**放寬**：頁面由 agent 控制、在主機瀏覽器執行，開啟期間可經瀏覽器繞過 egress 白名單與稽核 (送出或帶入資料)，也可對主機上其他 localhost 服務發請求 |
-| 資料目錄 | 設定、秘密 | agent | 秘密、設定、狀態、build 目錄不掛給 agent；掛給 agent 的只有 `agent/` (可寫) 與 `claude/` (唯讀；編輯容器掛它的複本)；不可與 workspace 重疊 |
+| 資料目錄 | 設定、秘密 | agent | 秘密、設定、狀態、build 目錄不掛給 agent；掛給 agent 的只有 `agent/home`、`agent/claude` (可寫)、`claude/`、`mirrors/` (唯讀)，建立後以 mountinfo 驗證 ([掛載](configuration.md#掛載))；不可與 workspace 重疊 |
 | egress | agent | 網際網路 | 網域白名單 (deny by default)，access log 送稽核 |
 | 稽核 | 稽核資料 | agent | volume 不掛給 agent；Squid log 接收端 agent 連不到 |
+| portia | 套件 registry (公有與使用者設定的私有 registry)、私有 registry 的憑證 | agent | agent 只能經 Portia 取得白名單內的套件 (GET、HEAD)，拿不到憑證，也不能指定上游或目的地；私有 registry 只有 portia 連得到 (不經 egress，白名單不變)。Portia 被攻破時可用憑證讀取那些 registry |
 | miranda | agent 的 MCP 請求 | core | miranda 只做格式檢查，不持有秘密、不連外；core 經 `exec` 連入 (不經網路)，再次驗證每個請求 |
-| oberon | GitLab 的內容、bot token | agent、core | agent 連不到 oberon (不開 port、不接 agent-net)；oberon 送來的任務在 core 再驗證一次 (core 沒有 token)；oberon 從不在 agent 的 repo 執行 git (只以 `file://` fetch)；被攻破時可用 bot token 讀寫 GitLab、寫入 workspace，但碰不到主機、容器引擎與其他秘密 |
-| titania | 瀏覽器的請求、網頁 session | core、主機 | titania 沒有網路 (`network_mode: none`)、不掛資料目錄、不持有秘密 (只有記憶體中的密碼雜湊與 TLS 私鑰)；連線由 core 監聽 `127.0.0.1`、`[::1]` 後經 `exec` 轉送；控制通道由 core 建立，core 只接受 op 白名單並再驗證每個請求 ([web.md](web.md#權限))；可改日常設定與寫入 Secret，`workspace`、`gitlab.url` 只能提出，要在終端機以 `uran confirm` 套用。session cookie 不分 port，會被送給 localhost 的其他伺服器 (例如 `uran forward` 的頁面)，單獨外洩無法使用：每個 API 都要另外帶只存在 WebUI origin 的 CSRF token ([web.md](web.md#請求檢查)) |
+| oberon | GitLab 的內容、bot token | agent、core | agent 連不到 oberon (不開 port、不接 agent-net)；oberon 送來的任務在 core 再驗證一次 (core 沒有 token)；oberon 從不在 agent 的 repo 執行 git (只以 `file://` fetch)；可寫的只有 workspace 與 `~/.uran/mirrors` (唯讀根檔案系統，暫存在私有 tmpfs)；被攻破時可用 bot token 讀寫 GitLab、寫入 workspace 與 mirror，但碰不到主機、容器引擎與其他秘密 |
+| titania | 瀏覽器的請求、網頁 session | core、主機 | titania 沒有網路 (`network_mode: none`)、不掛資料目錄、不持有秘密 (只有記憶體中的密碼雜湊與 TLS 私鑰)；連線由 core 監聽 `127.0.0.1`、`[::1]` 後經 `exec` 轉送；控制通道由 core 建立，core 只接受 op 白名單並再驗證每個請求 ([web.md](web.md#權限))；可改日常設定與寫入 Secret，`workspace`、`gitlab.url` 只能提出，要在終端機以 `uran confirm` 套用。系統頁、Agent 的程序與 log 由 core 以固定參數的容器指令讀取 (agent 容器內的 `/proc`、`compose logs`、唯讀無網路的 `audit-report`)，輸出視為不可信 (agent 容器內固定 `PATH=/usr/bin:/bin`；時間與位元組上限，逾時或超量時終止整個程序群組；遮蔽秘密、清除控制字元、截斷)。Prospero 紀錄的關鍵字比對在遮蔽後的資料上做 (秘密經 stdin 交給無網路的一次性報表容器)，不能以關鍵字探測秘密。session cookie 不分 port，會被送給 localhost 的其他伺服器 (例如 `uran forward` 的頁面)，單獨外洩無法使用：每個 API 都要另外帶只存在 WebUI origin 的 CSRF token ([web.md](web.md#請求檢查)) |
 | 核准 | agent 的高風險操作 | GitLab | 只有使用者能核准：主機上的 `uran approval approve`，或登入 WebUI 後的「核准」；agent 只能請求與查詢狀態 |
 | Task List | 任務內容 (可能來自他人) | agent、使用者的終端機 | agent 的 tool 說明要求把任務當作資料；`uran task list` 輸出前清除控制字元；agent 之間沒有隔離 (名稱可偽造) |
 
@@ -177,7 +192,7 @@ agent ─MCP─▶ miranda ─(unix socket)─▶ miranda control ◀─exec -i�
 | network | 成員 | 對外 |
 |---|---|---|
 | `agent-net` | agent、egress、portia、telemetry、miranda、db (啟用時) | 無 (internal) |
-| `outbound` | egress、portia、egress-oberon | 有 |
+| `outbound` | egress、portia、egress-oberon | 有；portia 另連到使用者以 `uran package upstream add` 設定的私有 registry (可在區域網路) |
 | `audit` | egress、egress-oberon、audit | 無 (internal) |
 | `oberon-net` | oberon、egress-oberon | 無 (internal) |
 | 無 (`network_mode: none`) | titania | 無；瀏覽器的連線由 core 經 `exec` 轉送 |
@@ -190,6 +205,7 @@ agent ─MCP─▶ miranda ─(unix socket)─▶ miranda control ◀─exec -i�
 | `gh` CLI | 不提供；白名單不含 `api.github.com` |
 | Claude | API key 或 OAuth token 進 agent 容器 (同 uid 可見) |
 | GitLab | bot token (`gitlab-bot-token`) 只交給 oberon：core 在控制通道的 `init` 交付，只在 oberon 的記憶體中 (不在環境變數、檔案、image、log)，連線中斷即丟棄。agent 拿不到 (clone 與留言都由 oberon 代為執行) |
+| 私有套件 registry | 憑證 (`registry-<名稱>`) 只交給 portia：core 寫到 `build/config/registry/`，唯讀掛進 portia 容器 (不在環境變數、`portia.toml`、image、稽核、log)，agent 與其他容器沒有這個掛載。Portia 只把它附在該 registry 範圍內的請求 ([moons/portia/docs/architecture.md](../moons/portia/docs/architecture.md#安全設計)) |
 | 秘密存放 | `~/.uran/secrets` (0600)，只能寫入不能讀出 |
 
 ## 已知風險
@@ -204,17 +220,25 @@ v0 接受以下風險；改善項目見 [roadmap.md](roadmap.md)。
 | agent 身分可偽造 | `X-Uran-Agent` 沒有認證 (v0 沒有 ACL)：agent 可在 Bash 以其他名稱呼叫 miranda，claim 或完成任務；「只有 claim 的 agent 能完成」只防誤操作，不防惡意 agent |
 | 主機端執行 | agent 可改 workspace 內的 `.git/config` (`core.fsmonitor` 等)、hooks、`Makefile`、scripts；在主機對其中的 repo 執行 `git` 或 IDE 就可能執行 agent 寫入的指令，只在容器內操作 |
 | 外部內容進入有權限的 agent | `CONTEXT.md` 只放 trusted_users 寫的文字，但 repo 的程式碼與保留的 `CLAUDE.md` (`gitlab.repo_claude.keep`，預設保留；managed 規則要求只當專案慣例參考)、`CONTEXT-untrusted.md` (`include_untrusted` 時)、`allow_untrusted_creators` 的任務都可能含 prompt injection；agent 能寫 workspace、持有 GitHub token、能經 MCP 留言、push、開 MR (都經清洗與檢查) |
-| sparse-checkout 可被 agent 關閉 | 排除設定在 agent 可寫的 `.git`；managed deny 擋常見寫法，但字串比對擋不住所有寫法 (例如 config key 大小寫混寫、`git show` 重導向)。被關掉或還原的 slot 下次交付時整個重建，但在同一個任務內仍有效。repo 的 hooks 仍可能被載入：未啟用 `allowManagedHooksOnly`，因為它也會停用使用者自訂的 hooks |
+| sparse-checkout 可被 agent 關閉 | 排除設定在 agent 可寫的 `.git`；managed deny 擋常見寫法，但字串比對擋不住所有寫法 (例如 config key 大小寫混寫、`git show` 重導向)。被關掉或還原的 repo 之後在同一路徑的 checkout、clone 會被拒絕 (改用新路徑)，但已在工作目錄的檔案仍可被讀取。精確排除清單 (通用規則比對不到的變形，例如 `ſ`) 涵蓋交付時 mirror 中每個分支與 MR head 的 tree，並累積先前交付的；agent 自行 checkout 未經 uran 交付的 ref (歷史中的 commit、之後 fetch 的新分支) 時只有通用規則保護。repo 的 hooks 仍可能被載入：未啟用 `allowManagedHooksOnly`，因為它也會停用使用者自訂的 hooks |
 | bot 觸發自己 | `bot_username` 加入信任名單時，agent 的輸出 (留言、MR 描述、觸發 label) 會成為下一個 agent 的可信指示，被 prompt injection 時可能沿著任務鏈傳下去；鏈超過 3 層需核准。GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時只有 label 觸發有效 |
 | auto mode 無人看管 | `uran auto` 期間 agent 不經人確認就處理可信的 MR／Issue (留言、push、開 MR 依 `allow`)，被 prompt injection 時沒有人即時發現。核准關卡不變，有時間、數量與每日上限 |
 | 核准關卡 | `gitlab.approval.push_ci = auto` 時 agent 改 CI 設定不經人確認就推送並觸發 CI；`approve = auto` 時 bot 的 approve 直接計入合併規則。`gitlab.allow.approve` 預設關閉；開啟時核准後 bot 的 approve 計入合併規則，每次都要使用者核准 |
 | push 觸發 CI | agent push 的程式會在 GitLab CI 執行：改 CI 設定需要核准，但測試或 build script 本身也會執行；敏感的 CI 變數請設為只在受保護分支提供 (bot 分支不受保護) |
 | 秘密比對 (輔助檢查) | 留言只比對已知秘密的原文、base64、hex 與 key 形狀；push 在每個位置比對指紋與 key 形狀；分散到多行、其他編碼的秘密可繞過。push 只掃整段差異：中間 commit 加入、之後刪除的秘密不在差異中，仍會隨歷史推上去；`link_repo` 核准後可推最多 5000 個 commit，影響變大 |
+| push 與任務脫鉤 | agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案 (branch_prefix、秘密比對、CI 核准仍適用)。`link_repo` 本來就能隨時建立任務，實質範圍不變，但 push 的稽核事件記在那個任務，不一定是目標專案的任務 |
+| 交接不需使用者核准 | 交接請求 (含相關 MR 核准後送出的) 是否接受由持有的 agent 決定；被 prompt injection 的 agent 可能把使用者指派的任務交給別的 agent。核准綁定 agent，不會隨任務交接沿用，所以不構成繞過核准關卡 |
 | 範圍以 oberon 回報的路徑為準 | core 沒有 GitLab token，群組範圍依 oberon 回報的專案路徑判斷；oberon 被攻破時可以偽造 |
-| oberon 可寫 workspace | clone 到 agent 的資料夾需要寫入權：被攻破的 oberon 可改寫任何 agent 的資料夾。oberon 逐層檢查路徑不是 symlink 後才寫入，agent 可在中間換成 symlink，最壞只會寫到 workspace 內的其他位置 (agent 本來就共用 uid、互相可寫) |
+| oberon 可寫 workspace 與 mirror | 交付 repo 需要寫入權：被攻破的 oberon 可改寫任何 agent 的資料夾與 mirror 的內容 (agent 之後 fetch 或 checkout 時讀到)。寫入 workspace 時從 `<agent>` 起逐層以 fd 開啟 (`O_NOFOLLOW`)，之後的建立與寫入都相對於已開啟的目錄：agent 在檢查後把上層換成 symlink 不會被跟隨 (寫不到 `/mirrors` 或 workspace 外)；把已開啟的目錄改名到別處時，寫入仍落在那個目錄，最壞在 workspace 內的其他位置 (agent 本來就共用 uid、互相可寫)。已存在但不是 oberon 建立的 mirror 一律拒絕使用 (需使用者刪除後重建) |
+| mirror 的物件只增不減 | mirror 的物件不 prune、不 gc (agent 的 repo 以 alternates 借用物件，刪除會讓 repo 壞掉)：GitLab 上刪除的分支 ref 在下次 fetch 時跟著刪除，但它的 commit、被 force-push 覆蓋或管理員清除的 commit (例如誤推的秘密) 仍留在 `~/.uran/mirrors`，所有 agent 知道 SHA 就讀得到 (agent 的 repo 在下次 `git fetch origin` 之前仍有舊的 `origin/<branch>`)，磁碟用量只增加；要清除或回收空間時停止服務後刪除整個 mirror (以它為 alternates 的 repo 會失效) |
+| checkout、clone 排隊時 core 逾時 | 同一個專案的 mirror 一次只有一個 fetch：排隊等 lock 的時間加上 fetch 可能超過 core 的 600 秒，core 回報逾時而不登記 repo，oberon 仍會完成交付；agent 以同一路徑重試時得到 `created: false` (已存在的同一個專案的 repo，不改動) 並完成登記 |
+| agent 讀得到所有 mirror | `/mirrors` 整個唯讀掛給 agent：每個 agent 都讀得到任何曾被 checkout 或 clone 的專案的所有分支與 MR head (含不是指派給自己的)，範圍以 `gitlab` 的設定為上限 |
+| reviewed 的 reviewer 狀態 | 以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援 (不支援的版本只會發出留言)。送出前清除 bot 在該 MR 的殘留 draft：bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除 |
 | 大 MR 是成本關卡 | GitLab 尚未計算檔案數時不算大；核准後交付的是當下的 HEAD；進行中的任務收到新的觸發直接併入，不重新確認 |
-| WebUI 被攻破 | titania 或前端被攻破時，可做所有網頁的日常操作 (含核准、放寬白名單、放寬 GitLab 與 auto 設定)，可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret，並經使用者的瀏覽器送出它讀得到的資料；讀不到已存的秘密，`workspace`、`gitlab.url` 需要終端機確認，也做不到 CLI 才有的操作 |
+| WebUI 被攻破 | titania 或前端被攻破時，可做所有網頁的日常操作 (含核准、放寬白名單、放寬 GitLab 與 auto 設定、啟動 auto、開始套件學習模式)，可讀取遮蔽後的 log (daemon log 含主機路徑) 與 agent 的程序指令列，可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret，並經使用者的瀏覽器送出它讀得到的資料；讀不到已存的秘密，`workspace`、`gitlab.url` 需要終端機確認，也做不到 CLI 才有的操作 |
 | 本機 CA | 使用者信任 uran 的本機 CA；CA 有名稱限制，私鑰外洩也只能簽 `localhost`。titania 持有 `localhost` 葉憑證的私鑰：titania 被攻破時，本機其他程式可能拿它冒充 `https://localhost:<任意 port>` (session cookie 單獨外洩仍無法使用) |
 | 套件學習模式 | 期間 (最長 60 分鐘，Portia 端上限 24 小時) agent 可下載任何套件；到期由 Portia 自行恢復阻擋，結束後確認才加入白名單 |
+| 私有套件 registry 的順序 (dependency confusion) | 公有 registry 排在私有之前時，任何人可在公有 registry 註冊與私有套件同名的套件取代它 (排到前面需 `--yes`)。私有在前時，私有 registry 故障 (401、403、5xx、逾時) 會讓安裝失敗 (502) 而不改用公有的同名套件；但它以 404 回應驗證失敗時，Portia 無法與「沒有這個套件」區分，仍會往下查。白名單內的名稱才會被查詢，但學習模式期間任何名稱都會依序查詢各上游 (名稱也會送到私有 registry) |
+| 私有套件 registry 的連線 | Portia 可連到使用者設定的區域網路主機：agent 可經 Portia 對該 registry 的路徑前綴之下發出帶憑證的 GET (只限白名單內、路徑結構合法的套件；不轉送 query)，讀得到該帳號能讀的白名單內套件。索引 API 只允許 npm 的 `-/ping` 且不附憑證，帳號資訊 (`-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`) 與搜尋 (列舉私有套件) 都拒絕。上游不可為本機、link-local (含雲端 metadata) 或 uran 自己的服務；只檢查網址字面，以 DNS 名稱設定時，名稱解析到本機或 metadata 位址不會被擋。憑證請用唯讀、只限該 repository 的帳號。`--allow-http` 時憑證以明文經過區域網路 |
 | `uran db forward` | 使用者主動執行才開、只綁 `127.0.0.1`，經 `compose exec` 接到 db 容器內的 5432 (db 仍只在 internal 的 agent-net)；用 agent 帳號 (非 superuser，只能用 `agent_db`)；資料由 agent 寫入，GUI 工具中不要執行不明的 SQL |
 | 共用 kernel | 容器隔離的固有限制 |

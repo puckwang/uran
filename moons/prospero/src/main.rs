@@ -4,6 +4,7 @@
 //! prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +HHMM]
 //!                 [--section summary,tools,bash,rejected,prompts,hosts,denied,packages,worker] [--limit N] [--json]
 //!                 [--worker-stdin] [--worker-unreadable]
+//! prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size N] --secrets-stdin
 //! prospero health [HOST:PORT]
 //! ```
 
@@ -17,7 +18,7 @@ use prospero::report::{Dirs, Report, Section};
 use prospero::time;
 
 const USAGE: &str = "usage: prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +HHMM] \
-[--section LIST] [--limit N] [--json] [--worker-stdin] [--worker-unreadable]\n       prospero health [HOST:PORT]";
+[--section LIST] [--limit N] [--json] [--worker-stdin] [--worker-unreadable]\n       prospero records --kind KIND --days N [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin\n       prospero health [HOST:PORT]";
 
 #[derive(Debug, PartialEq)]
 struct ReportArgs {
@@ -96,12 +97,7 @@ fn report(args: &[String]) -> Result<(), String> {
     let now = now_ms();
     let range = time::range(&a.since, a.until.as_deref(), now, a.offset_s)
         .ok_or_else(|| format!("invalid range: --since {:?} --until {:?}", a.since, a.until))?;
-    let dirs = Dirs {
-        claude: dir("PROSPERO_CLAUDE_DIR", "/var/log/prospero/claude"),
-        egress: dir("PROSPERO_EGRESS_DIR", "/var/log/prospero/egress"),
-        portia: dir("PROSPERO_PORTIA_DIR", "/var/log/portia"),
-    };
-    let mut data = prospero::report::load(&dirs, range)?;
+    let mut data = prospero::report::load(&dirs(), range)?;
     if a.worker_stdin {
         prospero::report::load_worker(std::io::stdin().lock(), range, &mut data)?;
     }
@@ -121,6 +117,33 @@ fn report(args: &[String]) -> Result<(), String> {
         r.markdown(&data, &a.sections)
     };
     std::io::stdout().write_all(out.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn dirs() -> Dirs {
+    Dirs {
+        claude: dir("PROSPERO_CLAUDE_DIR", "/var/log/prospero/claude"),
+        egress: dir("PROSPERO_EGRESS_DIR", "/var/log/prospero/egress"),
+        portia: dir("PROSPERO_PORTIA_DIR", "/var/log/portia"),
+    }
+}
+
+/// 逐筆紀錄 (WebUI)：篩選與分頁在這裡做
+fn records(args: &[String]) -> Result<(), String> {
+    use prospero::records::{MAX_SECRETS_INPUT, Secrets};
+    let a = prospero::records::parse(args)?;
+    // 秘密 (必要)：讀到上限 + 1 位元組，超過或格式不符時拒絕
+    let mut input = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_SECRETS_INPUT + 1)
+        .read_to_end(&mut input)
+        .map_err(|e| e.to_string())?;
+    let secrets = Secrets::parse(&input)?;
+    let range = prospero::records::range(a.days, now_ms());
+    let data = prospero::report::load(&dirs(), range)?;
+    std::io::stdout()
+        .write_all(prospero::records::render(&data, &a, &secrets, range).as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// collector health_check extension 回 200 才算健康 (供 compose healthcheck；image 沒有 shell)。
@@ -148,6 +171,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("report") => report(&args[1..]),
+        Some("records") => records(&args[1..]),
         Some("health") => health(&args[1..]),
         _ => Err(USAGE.into()),
     };

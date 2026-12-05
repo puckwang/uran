@@ -8,9 +8,9 @@
 
 | 測試 | 內容 |
 |---|---|
-| `src/` 單元測試 | 設定驗證 (網址、token、白名單)、To-Do 條件、clone 目的地 (symlink、路徑穿越)、移除 Claude 設定、`CONTEXT.md` 的標記、git 參數、時間 (以 `date -u` 驗算) |
-| `tests/gitlab.rs` | wiremock：輪詢與權限、redirect 不跟隨、token 不出現在錯誤、外部 repo 網址拒絕、控制通道 (init、comment、事件、超過上限) |
-| `tests/git.rs` | 本機上游：憑證不寫入 `.git/config`、repo 內的 symlink 不會變成 symlink、只允許指定協定 |
+| `src/` 單元測試 | 設定驗證 (網址、token、白名單)、To-Do 條件、repo 路徑 (symlink、路徑穿越、絕對路徑)、mirror (不 gc、被竄改的 mirror)、push 的 alternates (多行、相對路徑、`../`、workspace、`/tmp`、symlink 的 mirror、nested alternates、http-alternates、commondir、gitfile)、移除 Claude 設定、`CONTEXT.md` 的標記、git 參數、時間 (以 `date -u` 驗算) |
+| `tests/gitlab.rs` | wiremock：輪詢與權限、redirect 不跟隨、token 不出現在錯誤、外部 repo 網址拒絕、控制通道 (init、comment、`mr_info`、`reviewed`、事件、超過上限)；mirror 與 agent repo 的交付 (wiremock 以 dumb HTTP 提供上游：建立、已存在、拒絕其他 repo) |
+| `tests/git.rs` | 本機上游：憑證不寫入 `.git/config`、repo 內的 symlink 不會變成 symlink、只允許指定協定、sparse-checkout |
 
 ## 跨程序與端到端測試
 

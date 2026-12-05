@@ -90,40 +90,82 @@ pub fn run_timeout(cmd: &mut Command, timeout: Duration) -> Result<()> {
     }
 }
 
-/// 有時間上限地擷取 stdout (輸出很短的指令用：結束後才讀取，超過 pipe 緩衝的輸出會卡住直到逾時)；
-/// 失敗、逾時或非 UTF-8 時為 `None`。
+/// 讀容器 (或其他不可信來源) 輸出的位元組上限 (預設)
+pub const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+
+/// 有時間上限地擷取 stdout；失敗、逾時、超過 [`MAX_OUTPUT`] 或非 UTF-8 時為 `None`。
 pub fn output_within(cmd: &mut Command, timeout: Duration) -> Option<String> {
-    use std::io::Read;
+    String::from_utf8(output_bytes_within(cmd, timeout)?).ok()
+}
+
+/// 同 [`output_within`]，但回傳位元組 (內容可能不是 UTF-8 時由呼叫端處理)；失敗、逾時或超過上限為 `None`。
+pub fn output_bytes_within(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
+    capture(cmd, None, timeout, MAX_OUTPUT)
+}
+
+/// 有時間與位元組上限地擷取 stdout (stderr 丟棄)；`input` 寫入 stdin 後關閉 (`None` 時 stdin 為空)。
+///
+/// 子程序在自己的程序群組：逾時、讀到超過 `max` 位元組、或子程序結束後 stdout 仍未關閉
+/// (孫程序持有 pipe) 時，終止整個程序群組並回傳 `None`，不會無限等待或無限累積輸出。
+pub fn capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, max: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    let deadline = Instant::now() + timeout;
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .ok()?;
-    // 另一個 thread 同時讀 stdout：輸出超過 pipe 容量 (Linux 64 KiB、macOS 16 KiB) 時子程序才不會卡住
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (Some(stdout), stdin) = (child.stdout.take(), child.stdin.take()) else {
+        kill_group(&mut child);
+        return None;
+    };
+    // 另一個 thread 讀 stdout (輸出超過 pipe 容量時子程序才不會卡住)，最多讀 max + 1 位元組
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Vec::new();
-        stdout.read_to_end(&mut out).ok().map(|_| out)
+        let ok = stdout.take(max as u64 + 1).read_to_end(&mut out).is_ok() && out.len() <= max;
+        let _ = tx.send(ok.then_some(out));
     });
-    let start = Instant::now();
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st.success(),
-            Err(_) => break false,
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+    if let (Some(data), Some(mut w)) = (input, stdin) {
+        let data = data.to_vec();
+        // 子程序不讀 stdin 時寫入會卡住：另一個 thread 寫，逾時後程序群組被終止，寫入跟著失敗
+        std::thread::spawn(move || {
+            let _ = w.write_all(&data);
+        });
+    }
+    // 先等 stdout 關閉 (或超過上限、逾時)
+    let out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Some(out)) => out,
+        _ => {
+            kill_group(&mut child);
+            return None;
         }
     };
-    // 子程序已結束 (或已被終止)：pipe 的寫入端關閉後 reader 一定會結束。孫程序仍持有 pipe 時不等它
-    if !ok {
-        return None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return st.success().then_some(out),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                kill_group(&mut child);
+                return None;
+            }
+        }
     }
-    String::from_utf8(reader.join().ok()??).ok()
+}
+
+/// 終止子程序與它的程序群組 (子程序以 `process_group(0)` 啟動：群組 id 等於 pid)
+fn kill_group(child: &mut std::process::Child) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// 執行並把 stdout、stderr 經 [`sanitize::copy_terminal_safe`] 轉到自己的 stdout、stderr
@@ -180,6 +222,62 @@ mod tests {
             None
         );
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn capture_is_bounded_in_bytes_and_time() {
+        let t = Duration::from_secs(5);
+        // 剛好上限可以、多 1 byte 就拒絕 (不無限累積)
+        let exact = capture(Command::new("head").args(["-c", "1000", "/dev/zero"]), None, t, 1000).unwrap();
+        assert_eq!(exact.len(), 1000);
+        assert_eq!(
+            capture(Command::new("head").args(["-c", "1001", "/dev/zero"]), None, t, 1000),
+            None
+        );
+        // 無止盡的輸出：讀到上限就終止，不等到逾時
+        let start = Instant::now();
+        assert_eq!(
+            capture(Command::new("yes").arg("x"), None, Duration::from_secs(20), MAX_OUTPUT),
+            None
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // 預設上限：超過 MAX_OUTPUT 的輸出為 None
+        let over = format!("head -c {} /dev/zero", MAX_OUTPUT + 1);
+        assert_eq!(output_bytes_within(Command::new("sh").args(["-c", &over]), t), None);
+        // stdin 的內容送給子程序
+        assert_eq!(
+            capture(&mut Command::new("cat"), Some(b"abc\n"), t, 100).as_deref(),
+            Some(&b"abc\n"[..])
+        );
+    }
+
+    #[test]
+    fn grandchildren_holding_the_pipe_do_not_block() {
+        // 子程序結束、孫程序仍持有 stdout：逾時後終止整個程序群組並回 None (不無限等待)
+        let start = Instant::now();
+        let r = capture(
+            Command::new("sh").args(["-c", "sleep 30 & echo done"]),
+            None,
+            Duration::from_millis(500),
+            100,
+        );
+        assert_eq!(r, None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // 子程序逾時時，孫程序也被終止 (群組內不留下會繼續寫入的程序)
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("mark");
+        let script = format!("(sleep 1; touch {}) & sleep 30", mark.display());
+        assert_eq!(
+            capture(
+                Command::new("sh").args(["-c", &script]),
+                None,
+                Duration::from_millis(300),
+                100
+            ),
+            None
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!mark.exists(), "the grandchild was killed with the group");
     }
 
     #[test]

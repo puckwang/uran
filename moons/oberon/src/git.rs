@@ -36,9 +36,54 @@ const UNSAFE_ENV: &[&str] = &[
     "GIT_SSL_CAPATH",
 ];
 
-/// core 等 checkout 的上限是 600 秒：fetch 必須更早結束 (否則重試會與仍在執行的 fetch 重疊)
+/// core 等 checkout 的上限是 600 秒：fetch 必須更早結束 (否則重試會與仍在執行的 fetch 重疊)。
+/// 等同一個 mirror 的 lock 的時間不在內：排隊時 core 可能先逾時，oberon 仍會完成交付 (同一路徑重試得到 `created: false`)
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(540);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// [`Git::tree_hits`] 的上限：不同的 tree 數、所有 tree 的項目總數、一個 tree 的大小、符合的路徑數
+const MAX_TREES: usize = 1_000_000;
+const MAX_TREE_ENTRIES: usize = 5_000_000;
+const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TREE_HITS: usize = 100_000;
+
+/// tree 物件的一個項目 (只記名稱、是否為 tree 與物件 id)。
+struct TreeEntry {
+    name: String,
+    tree: bool,
+    id: String,
+}
+
+struct Tree {
+    entries: Vec<TreeEntry>,
+}
+
+impl Tree {
+    /// tree 物件的內容：`<mode> <name>\0<hash_len bytes 的物件 id>` 重複。格式不對時錯誤。
+    fn parse(body: &[u8], hash_len: usize) -> Result<Tree, String> {
+        let bad = || "git cat-file: malformed tree".to_string();
+        let mut entries = Vec::new();
+        let mut rest = body;
+        while !rest.is_empty() {
+            let sp = rest.iter().position(|b| *b == b' ').ok_or_else(bad)?;
+            let mode = &rest[..sp];
+            let nul = rest[sp + 1..].iter().position(|b| *b == 0).ok_or_else(bad)? + sp + 1;
+            let name = &rest[sp + 1..nul];
+            let end = nul + 1 + hash_len;
+            if mode.is_empty() || name.is_empty() || rest.len() < end {
+                return Err(bad());
+            }
+            let id: String = rest[nul + 1..end].iter().map(|b| format!("{b:02x}")).collect();
+            entries.push(TreeEntry {
+                // 非 UTF-8 的名稱以 U+FFFD 取代後比對 (Claude 設定的名稱都是 UTF-8)
+                name: String::from_utf8_lossy(name).into_owned(),
+                tree: mode == b"40000",
+                id,
+            });
+            rest = &rest[end..];
+        }
+        Ok(Tree { entries })
+    }
+}
 
 pub struct Git {
     /// 唯一允許的傳輸協定；正式為 `https`，測試以本機 `file` 代替。
@@ -88,6 +133,9 @@ impl Git {
             "filter.lfs.required=false".into(),
             "http.lowSpeedLimit=1000".into(),
             "http.lowSpeedTime=60".into(),
+            // mirror 與 agent 的 repo 以 alternates 共用物件：任何 repo 都不自動 gc (不刪除物件)
+            "gc.auto=0".into(),
+            "maintenance.auto=false".into(),
         ] {
             cmd.arg("-c").arg(kv);
         }
@@ -115,6 +163,24 @@ impl Git {
         Self::run(c, SHORT_TIMEOUT, "init").await.map(drop)
     }
 
+    /// bare repo (mirror)。
+    pub async fn init_bare(&self, dir: &Path) -> Result<(), String> {
+        let mut c = self.command(dir);
+        c.args(["init", "-q", "--bare"]);
+        Self::run(c, SHORT_TIMEOUT, "init").await.map(drop)
+    }
+
+    /// `git config --local <key> <value>` (`add` 時加一個值，不取代既有的)。
+    pub async fn config(&self, dir: &Path, key: &str, value: &str, add: bool) -> Result<(), String> {
+        let mut c = self.command(dir);
+        c.args(["config", "--local"]);
+        if add {
+            c.arg("--add");
+        }
+        c.args([key, value]);
+        Self::run(c, SHORT_TIMEOUT, "config").await.map(drop)
+    }
+
     /// fetch `refspecs` (例：`+refs/merge-requests/3/head:refs/remotes/origin/mr`)。
     pub async fn fetch(
         &self,
@@ -123,28 +189,237 @@ impl Git {
         auth_header: Option<&str>,
         refspecs: &[String],
     ) -> Result<(), String> {
+        self.fetch_with(dir, url, auth_header, refspecs, false).await
+    }
+
+    /// mirror 的 fetch：另加 `--prune`，上游已刪除的 ref (`refspecs` 的目的地) 先刪除再 fetch。
+    /// 只刪 ref，物件不刪 (不 gc)：以 alternates 借用物件的 agent repo 不受影響；上游刪除 `feature` 後再推
+    /// `feature/x` 也不會因 ref 的目錄／檔案衝突而永遠 fetch 失敗。
+    pub async fn fetch_mirror(
+        &self,
+        dir: &Path,
+        url: &str,
+        auth_header: &str,
+        refspecs: &[String],
+    ) -> Result<(), String> {
+        self.fetch_with(dir, url, Some(auth_header), refspecs, true).await
+    }
+
+    async fn fetch_with(
+        &self,
+        dir: &Path,
+        url: &str,
+        auth_header: Option<&str>,
+        refspecs: &[String],
+        prune: bool,
+    ) -> Result<(), String> {
         let mut c = self.command(dir);
         if let Some(h) = auth_header {
             c.env("GIT_CONFIG_COUNT", "1")
                 .env("GIT_CONFIG_KEY_0", "http.extraHeader")
                 .env("GIT_CONFIG_VALUE_0", h);
         }
-        c.args(["fetch", "-q", "--no-tags", "--", url]).args(refspecs);
+        c.args(["fetch", "-q", "--no-tags"]);
+        if prune {
+            c.arg("--prune");
+        }
+        c.args(["--", url]).args(refspecs);
         Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
     }
 
+    /// `patterns` (例：`refs/heads`) 底下每個 ref 指向的 commit。
+    pub async fn ref_tips(&self, dir: &Path, patterns: &[&str]) -> Result<Vec<String>, String> {
+        let mut c = self.command(dir);
+        c.args(["for-each-ref", "--format=%(objectname)"]).args(patterns);
+        let out = Self::run(c, SHORT_TIMEOUT, "for-each-ref").await?;
+        let tips: Vec<String> = out.lines().map(str::to_string).collect();
+        if tips.iter().any(|t| !valid_sha(t)) {
+            return Err("for-each-ref: invalid object name".into());
+        }
+        Ok(tips)
+    }
+
+    /// `roots` (commit) 的 tree 中，名稱符合 `hit` 的路徑 (`(路徑, 是目錄)`；符合的目錄不再往下)。
+    /// 以一個 `git cat-file --batch` 讀取 tree 物件，同一個 tree 只讀一次 (分支之間共用的子目錄不重複)；
+    /// tree 數、項目數、結果數有上限，超過時錯誤 (fail closed)。
+    pub async fn tree_hits(
+        &self,
+        dir: &Path,
+        roots: &[String],
+        hit: impl Fn(&str) -> bool,
+    ) -> Result<std::collections::BTreeSet<(String, bool)>, String> {
+        let (trees, root_ids) = self.read_trees(dir, roots).await?;
+        // 每個 tree 底下 (任何深度) 是否有符合的名稱：DAG 的後序 (以明確的 stack，不遞迴)
+        let mut has: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+        for root in &root_ids {
+            let mut stack: Vec<(&str, bool)> = vec![(root.as_str(), false)];
+            while let Some((id, expanded)) = stack.pop() {
+                if has.contains_key(id) {
+                    continue;
+                }
+                let node = &trees[id];
+                if expanded {
+                    let v = node
+                        .entries
+                        .iter()
+                        .any(|e| hit(&e.name) || (e.tree && has[e.id.as_str()]));
+                    has.insert(id, v);
+                } else {
+                    stack.push((id, true));
+                    for e in node.entries.iter().filter(|e| e.tree && !hit(&e.name)) {
+                        if !has.contains_key(e.id.as_str()) {
+                            stack.push((e.id.as_str(), false));
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = std::collections::BTreeSet::new();
+        for root in &root_ids {
+            let mut stack: Vec<(String, &str)> = vec![(String::new(), root.as_str())];
+            while let Some((prefix, id)) = stack.pop() {
+                for e in &trees[id].entries {
+                    let path = if prefix.is_empty() {
+                        e.name.clone()
+                    } else {
+                        format!("{prefix}/{}", e.name)
+                    };
+                    if hit(&e.name) {
+                        out.insert((path, e.tree));
+                        if out.len() > MAX_TREE_HITS {
+                            return Err(format!(
+                                "the repository has more than {MAX_TREE_HITS} Claude settings paths"
+                            ));
+                        }
+                    } else if e.tree && has[e.id.as_str()] {
+                        stack.push((path, e.id.as_str()));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 從 `roots` 讀取所有可達的 tree (只有 tree 物件，不讀 blob)。回傳 tree 的內容與每個 root 的 tree id。
+    async fn read_trees(
+        &self,
+        dir: &Path,
+        roots: &[String],
+    ) -> Result<(std::collections::HashMap<String, Tree>, Vec<String>), String> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let mut c = self.command(dir);
+        c.args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git cat-file: {e}"))?;
+        let mut input = child.stdin.take().ok_or("git cat-file: no stdin")?;
+        let mut output = BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout")?);
+        let work = async {
+            let mut trees: std::collections::HashMap<String, Tree> = std::collections::HashMap::new();
+            let mut root_ids = Vec::new();
+            let mut entries_total = 0usize;
+            let mut header = String::new();
+            // 先依序讀 root 的 tree，之後讀尚未讀過的子 tree
+            let mut pending: std::collections::VecDeque<String> =
+                roots.iter().map(|r| format!("{r}^{{tree}}")).collect();
+            let mut roots_left = roots.len();
+            while let Some(name) = pending.pop_front() {
+                let is_root = roots_left > 0;
+                if !is_root && trees.contains_key(&name) {
+                    continue;
+                }
+                input
+                    .write_all(format!("{name}\n").as_bytes())
+                    .await
+                    .map_err(|e| format!("git cat-file: {e}"))?;
+                input.flush().await.map_err(|e| format!("git cat-file: {e}"))?;
+                header.clear();
+                output
+                    .read_line(&mut header)
+                    .await
+                    .map_err(|e| format!("git cat-file: {e}"))?;
+                let parts: Vec<&str> = header.trim_end().split(' ').collect();
+                let [id, "tree", size] = parts[..] else {
+                    return Err("git cat-file: not a tree".to_string());
+                };
+                let size: usize = size.parse().map_err(|_| "git cat-file: invalid size")?;
+                if !valid_sha(id) || size > MAX_TREE_BYTES {
+                    return Err("git cat-file: invalid tree".into());
+                }
+                let mut body = vec![0u8; size + 1];
+                output
+                    .read_exact(&mut body)
+                    .await
+                    .map_err(|e| format!("git cat-file: {e}"))?;
+                body.pop();
+                let id = id.to_string();
+                if is_root {
+                    roots_left -= 1;
+                    root_ids.push(id.clone());
+                }
+                if trees.contains_key(&id) {
+                    continue;
+                }
+                let tree = Tree::parse(&body, id.len() / 2)?;
+                entries_total += tree.entries.len();
+                if trees.len() >= MAX_TREES || entries_total > MAX_TREE_ENTRIES {
+                    return Err("the repository is too large to list its Claude settings paths".into());
+                }
+                for e in tree.entries.iter().filter(|e| e.tree) {
+                    if !trees.contains_key(&e.id) {
+                        pending.push_back(e.id.clone());
+                    }
+                }
+                trees.insert(id, tree);
+            }
+            Ok((trees, root_ids))
+        };
+        let res = tokio::time::timeout(FETCH_TIMEOUT, work)
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?;
+        drop(input);
+        let _ = child.kill().await;
+        res
+    }
+
     pub async fn checkout(&self, dir: &Path, rev: &str) -> Result<(), String> {
+        // checkout --detach 不接受 `--end-of-options` (git 2.43)：看起來像選項的 rev 一律拒絕
+        if rev.is_empty() || rev.starts_with('-') {
+            return Err("invalid revision".into());
+        }
         let mut c = self.command(dir);
         c.args(["checkout", "-q", "--detach", rev]);
         Self::run(c, SHORT_TIMEOUT, "checkout").await.map(drop)
     }
 
-    /// `refs/remotes/origin/HEAD` 指向 `refs/remotes/origin/target` (symbolic ref)：
+    /// `refs/remotes/origin/HEAD` 指向 `refs/remotes/origin/<branch>` (symbolic ref)：
     /// `git diff origin/HEAD...` 這類以 `origin/HEAD` 為基準的工具 (例如 Claude Code 的 `/security-review`) 可直接使用。
-    pub async fn set_origin_head(&self, dir: &Path) -> Result<(), String> {
+    pub async fn set_origin_head(&self, dir: &Path, branch: &str) -> Result<(), String> {
+        if !valid_branch(branch) {
+            return Err("invalid branch".into());
+        }
         let mut c = self.command(dir);
-        c.args(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/target"]);
+        c.args([
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            &format!("refs/remotes/origin/{branch}"),
+        ]);
         Self::run(c, SHORT_TIMEOUT, "symbolic-ref").await.map(drop)
+    }
+
+    /// 從 `remote.origin.url` (本機的 mirror) fetch `remote.origin.fetch` 的 ref：objects 已經以 alternates 共用，
+    /// 只寫入 ref。只在 oberon 私有的 repo 執行；不帶任何認證。
+    pub async fn fetch_origin(&self, dir: &Path) -> Result<(), String> {
+        let mut c = self.command(dir);
+        c.args(["-c", "protocol.file.allow=always"]).args([
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "origin",
+        ]);
+        Self::run(c, FETCH_TIMEOUT, "fetch (mirror)").await.map(drop)
     }
 
     /// `git diff --stat <range>` (不執行外部 diff driver)。
@@ -328,16 +603,6 @@ impl Git {
             return Err(format!("repository has more than {max} files"));
         }
         Ok(paths)
-    }
-
-    /// `git bundle create <file> <refs> [^<exclude>]`。`exclude` 為已交付過的 commit (增量)。
-    pub async fn bundle(&self, dir: &Path, file: &Path, refs: &[&str], exclude: Option<&str>) -> Result<(), String> {
-        let mut c = self.command(dir);
-        c.args(["bundle", "create", "-q"]).arg(file).args(refs);
-        if let Some(x) = exclude {
-            c.arg(format!("^{x}"));
-        }
-        Self::run(c, FETCH_TIMEOUT, "bundle").await.map(drop)
     }
 
     pub async fn head(&self, dir: &Path) -> Result<String, String> {

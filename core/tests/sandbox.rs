@@ -131,6 +131,15 @@ fn oberon_is_isolated_from_agents() {
     assert!(has(oberon, "container_name: uran-oberon"));
     assert!(has(oberon, "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\""));
     assert!(has(oberon, "HTTPS_PROXY: http://egress-oberon:3128"));
+    // 可寫的只有 workspace 與 mirror (agent 唯讀掛載同一個 mirror)
+    assert!(has(oberon, "OBERON_MIRRORS: /mirrors"));
+    assert_eq!(
+        volumes(oberon),
+        [
+            "${URAN_WORKSPACE:-/nonexistent}:/workspace",
+            "${URAN_MIRRORS:-/nonexistent}:/mirrors"
+        ]
+    );
     for word in FORBIDDEN.iter().chain(&[
         "ports:",
         "TOKEN",
@@ -836,6 +845,9 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     assert!(read("config/empty.md").is_empty());
     // 編輯用的複本不掛給 agent
     assert!(!mounts.iter().any(|m| m.contains("URAN_CLAUDE_EDIT")));
+    // oberon 的 mirror：唯讀、與 oberon 相同的路徑 (alternates 兩邊都有效)，只此一筆
+    let mirrors: Vec<&&str> = mounts.iter().filter(|m| m.contains("URAN_MIRRORS")).collect();
+    assert_eq!(mirrors, [&"${URAN_MIRRORS:-/nonexistent}:/mirrors:ro"]);
 }
 
 /// 編輯容器 (`uran agent --edit-claude`)：與 agent 相同的隔離；可寫的只有 staging 複本、空的 workspace、
@@ -890,6 +902,17 @@ fn edit_container_is_as_isolated_as_the_agent() {
     }
     let under: Vec<&&str> = mounts.iter().filter(|m| m.contains(":/home/agent/.claude/")).collect();
     assert_eq!(under.len(), CLAUDE_USER_ITEMS.len(), "{under:?}");
+    // mirror 只掛給 oberon (可寫) 與 agent (唯讀)，編輯容器沒有
+    for (name, block) in &svc {
+        if !["oberon", "agent"].contains(&name.as_str()) {
+            assert!(
+                !block
+                    .iter()
+                    .any(|l| l.contains("URAN_MIRRORS") || l.contains("/mirrors")),
+                "{name}"
+            );
+        }
+    }
     // 編輯用的變數只出現在編輯容器
     for (name, block) in &svc {
         if name != "agent-edit" {
@@ -953,6 +976,16 @@ fn package_proxy_is_https_only() {
             assert!(!volumes(block).iter().any(|m| m.contains("portia.key")), "{name}");
         }
     }
+    // 私有套件 registry 的憑證目錄：唯讀、只掛給 portia (agent、編輯容器與其他服務都沒有)；
+    // 不經環境變數交付，秘密目錄本身不掛給任何容器
+    assert!(mounts.contains(&"./config/registry:/etc/portia/registry:ro"));
+    for (name, block) in &svc {
+        if name != "portia" {
+            assert!(!volumes(block).iter().any(|m| m.contains("registry")), "{name}");
+        }
+    }
+    assert!(!portia.iter().any(|l| l.to_ascii_lowercase().contains("registry_")));
+    assert!(!compose.contains("/secrets"));
     assert!(!compose.contains("ca.key"));
     assert!(!compose.contains("${URAN_HOME:") && !compose.contains("${URAN_HOME}"));
     let toml = read("config/portia.toml");

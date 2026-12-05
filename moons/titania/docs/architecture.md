@@ -42,7 +42,7 @@ uran core (主機)：op 白名單、再驗證、執行、稽核
 | 7 | session cookie (登入與 CSP 報告以外的 API) |
 | 8 | `X-Uran-CSRF`；token 錯誤的請求、背景輪詢不延長閒置時間 |
 | 9 | POST 的 `Content-Type` |
-| 10 | body 上限：登入與一般 POST 4 KiB、Secret 8 KiB、儲存設定 64 KiB、新增任務 192 KiB、CSP 報告 8 KiB、GET 0 |
+| 10 | body 上限：登入與一般 POST 4 KiB、Secret 8 KiB、儲存設定 64 KiB、學習模式的勾選 160 KiB、新增任務 192 KiB、CSP 報告 8 KiB、GET 0 |
 | 11 | 查詢字串 (key 白名單、不可重複、全部必填) 與 JSON (proto 的嚴格解析，再逐欄套用 proto 的型別) |
 
 所有回應 (含錯誤) 都覆寫安全 header；每次回應產生新的 CSP nonce。
@@ -57,3 +57,7 @@ uran core (主機)：op 白名單、再驗證、執行、稽核
 | 靜態檔 | 啟動時讀進記憶體 (不跟隨符號連結)，以完整路徑查表，沒有路徑解析；index.html 引用外部或不存在的檔案時拒絕啟動 |
 | 連線逾時 | TLS 握手與 header 各 10 秒、body 30 秒 |
 | 登入 | argon2id (spawn_blocking，一次一個)；帳號以常數時間比較，帳號錯誤時仍計算雜湊 |
+| session 清單 | 只回是否為目前的 session 與時間，不含 id、token 與 cookie；登出其他 session 只刪除同一個表中目前以外的項目 |
+| 查看的稽核 | 通過 session、CSRF 與參數驗證、成功回應的使用者操作 GET 才送 `web.view`；以 `路徑?正規化的參數` 合併 1 分鐘 (表最多 512 筆) |
+| WebUI 事件的送出 | 不等回覆；登入登出與查看各自最多 16 個同時送出，查看每分鐘最多 60 筆；送不出去 (上限、core 斷線或拒絕) 的計數，之後第一個送達的事件後以 `web.suppressed` 補記 |
+| 順便清掉的 session | 新登入、重新登入、登出其他 session 時清掉的 session 記下原因 (idle、expired、evicted、replaced)，送 `session.logout` |

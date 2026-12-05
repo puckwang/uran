@@ -75,6 +75,54 @@ pub fn load(home: &Home) -> Option<State> {
     home::read_state::<State>(home, FILE).filter(window_ok)
 }
 
+/// WebUI：auto 是否開啟中與到期時間 (epoch 秒)
+pub fn active_until(home: &Home) -> Option<u64> {
+    load(home).filter(|s| s.active(now_unix())).map(|s| s.until_unix)
+}
+
+/// WebUI：執行中的 auto agent 與它的任務、24 小時內啟動的任務數
+pub fn running(store: &Store) -> Result<(Vec<(String, i64)>, u64)> {
+    let runs = store
+        .list(false)?
+        .into_iter()
+        .filter(|t| t.status == Status::Claimed)
+        .filter_map(|t| Some((t.claimed_by.filter(|a| a.starts_with(AGENT_PREFIX))?, t.id)))
+        .collect();
+    Ok((runs, store.auto_started_since(time::now_ms() - DAY_MS)?))
+}
+
+/// WebUI 的啟動：條件同 `uran auto start --yes` (GitLab 啟用、bot token 已設定、期間 1..=1440 分鐘)；
+/// 只寫入期間 (服務與 daemon 已由 `uran start` 啟動，WebUI 才會在執行)。已在執行時以新的期間取代。
+pub fn check_start(cfg: &Config, home: &Home, minutes: u64) -> Result<()> {
+    check_minutes(minutes)?;
+    if !cfg.gitlab.enabled {
+        return Err(Error::new("auto mode handles GitLab tasks; enable GitLab first"));
+    }
+    if !crate::secrets::is_set(home, "gitlab-bot-token")? {
+        return Err(Error::new("auto mode needs the GitLab bot token"));
+    }
+    Ok(())
+}
+
+pub fn save_window(home: &Home, minutes: u64) -> Result<u64> {
+    let now = now_unix();
+    let until = now + minutes * 60;
+    home::write_state(
+        home,
+        FILE,
+        &State {
+            started_unix: now,
+            until_unix: until,
+        },
+    )?;
+    Ok(until)
+}
+
+/// WebUI 的停止：同 `uran auto stop` (daemon 在下一輪停止執行中的 auto agent，任務標為 failed)
+pub fn clear(home: &Home) -> Result<()> {
+    home::remove_state(home, FILE)
+}
+
 fn check_minutes(minutes: u64) -> Result<()> {
     if (1..=MAX_AUTO_MINUTES).contains(&minutes) {
         Ok(())

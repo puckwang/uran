@@ -29,6 +29,16 @@ fn cfg(url: &str) -> Init {
     .unwrap()
 }
 
+fn link(dir: &std::path::Path) -> std::sync::Arc<Link> {
+    Link::new(
+        dir.to_path_buf(),
+        dir.join(".stage"),
+        dir.join(".mirrors"),
+        Git::HTTPS,
+        true,
+    )
+}
+
 fn todo(id: u64, author_id: u64, author: &str, target: &str, action: &str) -> Value {
     json!({
         "id": id, "action_name": action, "author": {"id": author_id, "username": author},
@@ -36,6 +46,102 @@ fn todo(id: u64, author_id: u64, author: &str, target: &str, action: &str) -> Va
         "project": {"id": 7, "path_with_namespace": "g/p"}, "created_at": "2026-11-02T00:00:00Z",
         "target_url": "https://gitlab.example.com/g/p/-/merge_requests/3#note_5"
     })
+}
+
+#[cfg(unix)]
+fn sh(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[cfg(unix)]
+fn files(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            files(&p, base, out);
+        } else {
+            out.push(p.strip_prefix(base).unwrap().to_path_buf());
+        }
+    }
+}
+
+/// 上游 repo `up` 以 dumb HTTP 提供 (bare clone 到 `bare`，`refs/merge-requests/<iid>/head` 指向 `mrs` 的 SHA)，
+/// 另提供專案 7 (`g/p`)、每個 MR (目標 main) 與 main 分支的 API。之前的 mock 全部清除。
+#[cfg(unix)]
+async fn serve_upstream(s: &MockServer, up: &std::path::Path, bare: &std::path::Path, mrs: Vec<(u64, String)>) {
+    let _ = std::fs::remove_dir_all(bare);
+    let out = std::process::Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .arg(up)
+        .arg(bare)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    for (iid, sha) in &mrs {
+        sh(bare, &["update-ref", &format!("refs/merge-requests/{iid}/head"), sha]);
+    }
+    sh(bare, &["update-server-info"]);
+    s.reset().await;
+    let mut all = Vec::new();
+    files(bare, bare, &mut all);
+    for f in all {
+        Mock::given(method("GET"))
+            .and(path(format!("/g/p.git/{}", f.display())))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(std::fs::read(bare.join(&f)).unwrap()))
+            .mount(s)
+            .await;
+    }
+    let mut api = vec![
+        (
+            "/api/v4/projects/7".to_string(),
+            json!({"id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+                   "path_with_namespace": "g/p"}),
+        ),
+        (
+            "/api/v4/projects/7/repository/branches/main".into(),
+            json!({"name": "main", "commit": {"id": sh(bare, &["rev-parse", "main"])}}),
+        ),
+    ];
+    for (iid, sha) in mrs {
+        api.extend([
+            (
+                format!("/api/v4/projects/7/merge_requests/{iid}"),
+                json!({"iid": iid, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"},
+                       "sha": sha, "source_branch": "feature", "target_branch": "main"}),
+            ),
+            (
+                format!("/api/v4/projects/7/merge_requests/{iid}/discussions"),
+                json!([]),
+            ),
+            (format!("/api/v4/projects/7/merge_requests/{iid}/commits"), json!([])),
+        ]);
+    }
+    for (p, body) in api {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(s)
+            .await;
+    }
 }
 
 async fn server() -> MockServer {
@@ -203,7 +309,7 @@ async fn init_requires_the_token_to_belong_to_the_bot() {
             .mount(&s)
             .await;
         let tmp = tempfile::tempdir().unwrap();
-        let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+        let link = link(tmp.path());
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (r, w) = tokio::io::split(theirs);
         let l2 = link.clone();
@@ -229,7 +335,7 @@ async fn init_requires_the_token_to_belong_to_the_bot() {
 #[tokio::test]
 async fn poll_reports_are_sent_as_events() {
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     link.send_poll_report(&json!({"ok": true})).await;
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
@@ -316,19 +422,20 @@ async fn foreign_repository_url_is_refused_before_cloning() {
         project: 7,
         iid: 3,
         note: None,
-        slot: Some(oberon::checkout::Slot {
-            dir: "gitlab/g/p/1",
-            base: None,
-        }),
+        repo: Some("gitlab/g/p/-/mr-3/repo"),
     };
-    let err = oberon::checkout::run(&gl, &c, &Git::HTTPS, tmp.path(), &tmp.path().join(".stage"), &req)
-        .await
-        .unwrap_err();
+    let mirrors = oberon::mirror::Mirrors::new(tmp.path().join(".mirrors"));
+    let stage = tmp.path().join(".stage");
+    let env = oberon::checkout::Env {
+        git: &Git::HTTPS,
+        root: tmp.path(),
+        stage: &stage,
+        mirrors: &mirrors,
+    };
+    let err = oberon::checkout::run(&gl, &c, &env, &req).await.unwrap_err();
     assert!(err.contains("not under the configured GitLab"), "{err}");
     c.scope.project_ids = vec![8];
-    let err = oberon::checkout::run(&gl, &c, &Git::HTTPS, tmp.path(), &tmp.path().join(".stage"), &req)
-        .await
-        .unwrap_err();
+    let err = oberon::checkout::run(&gl, &c, &env, &req).await.unwrap_err();
     assert!(err.contains("not in the gitlab scope"), "{err}");
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "nothing created");
 }
@@ -391,26 +498,27 @@ async fn clone_resolves_only_in_scope_projects() {
         let err = oberon::checkout::resolve_project(&gl, &c, bad).await.unwrap_err();
         assert!(err.contains(why), "{bad}: {err}");
     }
-    // clone 也以 slot、agent 與範圍檢查，不建目錄
+    // clone 也以 repo 路徑、agent 與範圍檢查，不建目錄
     let tmp = tempfile::tempdir().unwrap();
     let stage = tmp.path().join(".stage");
-    for (agent, project, why) in [
-        ("main", 8, "not in the gitlab scope"),
-        ("main", 9, "not under the configured GitLab"),
-        ("../x", 7, "invalid clone target"),
+    let mirrors = oberon::mirror::Mirrors::new(tmp.path().join(".mirrors"));
+    let env = oberon::checkout::Env {
+        git: &Git::HTTPS,
+        root: tmp.path(),
+        stage: &stage,
+        mirrors: &mirrors,
+    };
+    for (agent, project, repo, why) in [
+        ("main", 8, "gitlab/g/p/-/repo", "not in the gitlab scope"),
+        ("main", 9, "gitlab/g/p/-/repo", "not under the configured GitLab"),
+        ("../x", 7, "gitlab/g/p/-/repo", "invalid clone target"),
+        ("main", 7, "../other/repo", "invalid clone target"),
+        ("main", 7, "/workspace/other/repo", "invalid clone target"),
+        ("main", 7, "a/.git/hooks", "invalid clone target"),
     ] {
-        let t = oberon::checkout::CloneRequest {
-            agent,
-            project,
-            slot: oberon::checkout::Slot {
-                dir: "gitlab/g/p/1",
-                base: None,
-            },
-        };
-        let err = oberon::checkout::clone_project(&gl, &c, &Git::HTTPS, tmp.path(), &stage, &t)
-            .await
-            .unwrap_err();
-        assert!(err.contains(why), "{agent} {project}: {err}");
+        let t = oberon::checkout::CloneRequest { agent, project, repo };
+        let err = oberon::checkout::clone_project(&gl, &c, &env, &t).await.unwrap_err();
+        assert!(err.contains(why), "{agent} {project} {repo}: {err}");
     }
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "nothing created");
 }
@@ -453,7 +561,7 @@ async fn control_channel_init_comment_and_events() {
         .mount(&s)
         .await;
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
     let l2 = link.clone();
@@ -482,6 +590,24 @@ async fn control_channel_init_comment_and_events() {
         r#"{"id":4,"op":"comment","args":{"kind":"mr","project_id":7,"iid":3,"body":""}}"#,
         r#"{"id":4,"op":"comment","args":{"kind":"mr","project_id":7,"iid":3,"body":"x","internal":false}}"#,
         r#"{"id":4,"op":"checkout","args":{"agent":"../x","kind":"mr","project_id":7,"iid":3}}"#,
+        // repo 路徑：穿越、絕對路徑、.git、Issue 不可指定、未知欄位 (slot 已移除)
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"repo":"../other/x"}}"#,
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"repo":"/workspace/other/x"}}"#,
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"repo":"a/.git/hooks"}}"#,
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"repo":"a//b"}}"#,
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"issue","project_id":7,"iid":3,"repo":"r"}}"#,
+        r#"{"id":4,"op":"fetch_discussion","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"repo":"r"}}"#,
+        r#"{"id":4,"op":"checkout","args":{"agent":"main","kind":"mr","project_id":7,"iid":3,"slot":{"dir":"x"}}}"#,
+        r#"{"id":4,"op":"clone","args":{"agent":"main","project_id":7}}"#,
+        r#"{"id":4,"op":"clone","args":{"agent":"main","project_id":7,"repo":"../x"}}"#,
+        r#"{"id":4,"op":"clone","args":{"agent":"main","project_id":7,"repo":"x","slot":{"dir":"x"}}}"#,
+        r#"{"id":4,"op":"mr_info","args":{"project":"g/p","iid":0}}"#,
+        r#"{"id":4,"op":"mr_info","args":{"project":"g/p","iid":3,"x":1}}"#,
+        r#"{"id":4,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed"}}"#,
+        r#"{"id":4,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","body":""}}"#,
+        r#"{"id":4,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","body":"x","expect_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+        r#"{"id":4,"op":"review","args":{"project_id":8,"iid":3,"action":"reviewed","body":"x"}}"#,
+        r#"{"id":4,"op":"review","args":{"project_id":7,"iid":3,"action":"publish","body":"x"}}"#,
         r#"{"id":4,"op":"delete_project","args":{}}"#,
         r#"{"id":4,"op":"init","args":{},"extra":1}"#,
         // 範圍外的操作與不合法的參數
@@ -573,7 +699,7 @@ async fn control_channel_init_comment_and_events() {
 async fn disabled_switches_are_refused_by_oberon() {
     let s = server().await;
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
     let l2 = link.clone();
@@ -589,7 +715,7 @@ async fn disabled_switches_are_refused_by_oberon() {
         (
             2,
             "checkout",
-            json!({"agent": "main", "kind": "mr", "project_id": 7, "iid": 3}),
+            json!({"agent": "main", "kind": "mr", "project_id": 7, "iid": 3, "repo": "r"}),
             "review_mr",
         ),
         (
@@ -614,7 +740,7 @@ async fn disabled_switches_are_refused_by_oberon() {
         (
             6,
             "clone",
-            json!({"agent": "main", "project_id": 7, "slot": {"dir": "gitlab/g/p/1"}}),
+            json!({"agent": "main", "project_id": 7, "repo": "gitlab/g/p/-/repo"}),
             "clone",
         ),
         (
@@ -630,6 +756,13 @@ async fn disabled_switches_are_refused_by_oberon() {
             "approve",
         ),
         (9, "mr_head", json!({"project_id": 7, "iid": 3}), "approve"),
+        (90, "mr_info", json!({"project": "g/p", "iid": 3}), "review_mr"),
+        (
+            91,
+            "review",
+            json!({"project_id": 7, "iid": 3, "action": "reviewed", "body": "done"}),
+            "comment",
+        ),
         (
             10,
             "issue_update",
@@ -709,7 +842,7 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
         .mount(&s)
         .await;
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
     let l2 = link.clone();
@@ -806,7 +939,7 @@ async fn new_threads_stay_internal_when_the_trigger_thread_is_internal() {
     let mut c = cfg(&s.uri());
     c.internal_notes = false;
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
     let l2 = link.clone();
@@ -847,7 +980,7 @@ async fn new_threads_stay_internal_when_the_trigger_thread_is_internal() {
 #[tokio::test]
 async fn second_control_connection_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (_a, b) = tokio::io::duplex(1024);
     let (r, w) = tokio::io::split(b);
     let l2 = link.clone();
@@ -1252,7 +1385,7 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     let mut c = cfg(&s.uri());
     c.allow.mr_update = true;
     let tmp = tempfile::tempdir().unwrap();
-    let link = Link::new(tmp.path().to_path_buf(), tmp.path().join(".stage"), Git::HTTPS, true);
+    let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(theirs);
     let l2 = link.clone();
@@ -1400,4 +1533,670 @@ async fn removed_label_no_longer_triggers() {
         .await
         .unwrap();
     assert!(tasks.is_empty() && skipped.is_empty());
+}
+
+/// mr_info：專案以 id 或路徑查詢 (範圍檢查與 resolve_project 相同)，標題與檔案數清除控制字元並截短、網址只接受設定的 GitLab
+#[tokio::test]
+async fn mr_info_is_scoped_and_cleaned() {
+    let s = server().await;
+    let project = |id: u64, p: &str| {
+        json!({"id": id, "path_with_namespace": p, "http_url_to_repo": format!("{}/{p}.git", s.uri()),
+               "default_branch": "main"})
+    };
+    for (id, p) in [(7u64, "g/p"), (8, "g/q")] {
+        for key in [id.to_string(), p.replace('/', "%2F")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v4/projects/{key}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(project(id, p)))
+                .mount(&s)
+                .await;
+        }
+    }
+    let long = format!("Fix \u{1b}[2J\u{202e}bug {}", "x".repeat(300));
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/13"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 13, "title": long, "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "a".repeat(40), "source_branch": "f", "target_branch": "main",
+            "web_url": format!("{}/g/p/-/merge_requests/13", s.uri()), "changes_count": "1000+"
+        })))
+        .mount(&s)
+        .await;
+    // GitLab 回傳的 iid 不同、網址在其他 host、作者名稱與 sha 不合法
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/14"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 14, "title": "t", "state": "opened", "author": {"id": 10, "username": "a b"},
+            "sha": "HEAD", "source_branch": "f", "target_branch": "main",
+            "web_url": "https://evil.example/g/p/-/merge_requests/14",
+            "changes_count": format!("12\u{202e}\n{}", "9".repeat(40))
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/15"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 16, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": null, "source_branch": "f", "target_branch": "main"
+        })))
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for project in ["7", "g/p"] {
+        let req = json!({"id": 2, "op": "mr_info", "args": {"project": project, "iid": 13}});
+        let v = call(&mut cw, &mut cr, &req.to_string()).await;
+        let r = &v["result"];
+        assert_eq!(
+            (r["project_id"].as_u64(), r["path"].as_str()),
+            (Some(7), Some("g/p")),
+            "{v}"
+        );
+        assert_eq!(
+            (r["iid"].as_u64(), r["state"].as_str(), r["author"].as_str()),
+            (Some(13), Some("opened"), Some("alice"))
+        );
+        let title = r["title"].as_str().unwrap();
+        assert!(title.chars().count() <= 150 && title.starts_with("Fix "), "{title:?}");
+        assert!(!title.contains('\u{1b}') && !title.contains('\u{202e}'), "{title:?}");
+        assert_eq!(r["web_url"], format!("{}/g/p/-/merge_requests/13", s.uri()));
+        assert_eq!(r["sha"], "a".repeat(40));
+        // 檔案數原樣 (字串) 交給 core 判斷 (1000+ 視為超過)
+        assert_eq!(r["changes"], "1000+");
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        r#"{"id":3,"op":"mr_info","args":{"project":"7","iid":14}}"#,
+    )
+    .await;
+    let r = &v["result"];
+    assert_eq!(
+        (r["author"].as_str(), r["web_url"].as_str()),
+        (Some(""), Some("")),
+        "{v}"
+    );
+    assert!(r["sha"].is_null(), "{v}");
+    // 檔案數：控制與 bidi 字元清除、換行改為空白、最多 16 個字元 (core 讀不懂時視為超過)
+    assert_eq!(r["changes"], format!("12 {}", "9".repeat(13)), "{v}");
+    for (bad, why) in [
+        (
+            r#"{"id":4,"op":"mr_info","args":{"project":"7","iid":15}}"#,
+            "not found",
+        ),
+        (
+            r#"{"id":4,"op":"mr_info","args":{"project":"8","iid":13}}"#,
+            "not in the gitlab scope",
+        ),
+        (
+            r#"{"id":4,"op":"mr_info","args":{"project":"g/q","iid":13}}"#,
+            "not in the gitlab scope",
+        ),
+        (
+            r#"{"id":4,"op":"mr_info","args":{"project":"../g/p","iid":13}}"#,
+            "numeric id or a group/project",
+        ),
+        (
+            r#"{"id":4,"op":"mr_info","args":{"project":"g%2Fp","iid":13}}"#,
+            "numeric id or a group/project",
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, bad).await;
+        assert_eq!(v["ok"], false, "{bad}");
+        assert!(v["error"].as_str().unwrap().contains(why), "{bad}: {v}");
+    }
+}
+
+/// review 的 reviewed：殘留的 draft 先刪除，draft note 後 bulk_publish；送出失敗時刪除剛建立的；範圍外不呼叫
+#[tokio::test]
+async fn reviewed_publishes_a_draft_note() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .and(body_json(json!({"note": "Looks good"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 77})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    // 先前失敗留下的 draft (70)：送出前先刪除，不會一起送出
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 70, "note": "old"}])))
+        .mount(&s)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/70"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/bulk_publish"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let v = call(
+        &mut cw,
+        &mut cr,
+        r#"{"id":2,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","body":"Looks good"}}"#,
+    )
+    .await;
+    assert_eq!(v["result"], json!({"action": "reviewed", "sha": "a".repeat(40)}), "{v}");
+    // 送出失敗：刪除剛建立的 draft (重試時不會重複送出)
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/4"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 4, "title": "x", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "b".repeat(40), "source_branch": "fix", "target_branch": "main"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/4/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/4/draft_notes"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 88})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/4/draft_notes/bulk_publish"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/4/draft_notes/88"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let v = call(
+        &mut cw,
+        &mut cr,
+        r#"{"id":4,"op":"review","args":{"project_id":7,"iid":4,"action":"reviewed","body":"Looks good"}}"#,
+    )
+    .await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("draft note was removed"), "{v}");
+    assert!(!v.to_string().contains(TOKEN));
+    // 殘留的 draft 刪不掉：中止 (不建立、不送出)
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 5, "title": "x", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "c".repeat(40), "source_branch": "fix", "target_branch": "main"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/5/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 90}])))
+        .mount(&s)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/5/draft_notes/90"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&s)
+        .await;
+    for (m, p) in [
+        ("POST", "/api/v4/projects/7/merge_requests/5/draft_notes"),
+        ("POST", "/api/v4/projects/7/merge_requests/5/draft_notes/bulk_publish"),
+    ] {
+        Mock::given(method(m))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&s)
+            .await;
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        r#"{"id":5,"op":"review","args":{"project_id":7,"iid":5,"action":"reviewed","body":"Looks good"}}"#,
+    )
+    .await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("leftover draft"), "{v}");
+    assert!(!v.to_string().contains(TOKEN));
+    // approve 不接受 body；reviewed 不用 allow.approve (cfg 為 false)
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 3, "op": "review", "args": {"project_id": 7, "iid": 3, "action": "unapprove", "body": "x"}})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(v["ok"], false, "{v}");
+}
+
+/// mirror 與 agent 的 repo (wiremock 以 dumb HTTP 提供上游)：
+/// - 第一次：建立 mirror (不 gc、不 prune)，repo 以 alternates 指向 mirror，origin 是 mirror，sparse-checkout 排除
+///   Claude 設定；push 的檢查接受這個 repo；agent 自己 `git fetch origin` 可用
+/// - 第二次 (同一路徑)：不改動 repo (created:false)，只更新 mirror 與排除清單；agent fetch + checkout 新 commit 仍排除
+/// - 已存在但不是這個專案的 repo、sparse-checkout 被關掉、是檔案：拒絕，不改動
+#[cfg(unix)]
+#[tokio::test]
+async fn repos_are_delivered_from_the_mirror() {
+    use oberon::checkout::{CloneRequest, Env, Request, clone_project, run};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(up.join(".claude")).unwrap();
+    std::fs::create_dir_all(up.join("src")).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    for (f, body) in [
+        ("README.md", "r"),
+        ("CLAUDE.md", "c"),
+        (".claude/settings.json", "{}"),
+        ("src/a.rs", "a"),
+    ] {
+        std::fs::write(up.join(f), body).unwrap();
+    }
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "init"]);
+    let main_sha = sh(&up, &["rev-parse", "HEAD"]);
+    sh(&up, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(up.join("src/b.rs"), "b").unwrap();
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "feature"]);
+    let bare = tmp.path().join("bare.git");
+    let serve = |mr_sha: String| serve_upstream(&s, &up, &bare, vec![(3, mr_sha)]);
+    let feature_sha = sh(&up, &["rev-parse", "HEAD"]);
+    serve(feature_sha.clone()).await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let ws = tmp.path().join("ws");
+    let stage = tmp.path().join("stage");
+    let mroot = tmp.path().join("mirrors");
+    std::fs::create_dir_all(ws.join("main")).unwrap();
+    std::fs::create_dir(&mroot).unwrap();
+    let mirrors = oberon::mirror::Mirrors::new(mroot.clone());
+    let env = Env {
+        git: &Git::HTTP_FOR_TESTS,
+        root: &ws,
+        stage: &stage,
+        mirrors: &mirrors,
+    };
+    let rel = "gitlab/g/p/-/mr-3/repo";
+    let req = Request {
+        agent: "main",
+        kind: Kind::Mr,
+        project: 7,
+        iid: 3,
+        note: None,
+        repo: Some(rel),
+    };
+    let out = run(&gl, &c, &env, &req).await.unwrap();
+    assert_eq!(out.repo.as_deref(), Some("/workspace/main/gitlab/g/p/-/mr-3/repo"));
+    assert_eq!(
+        (out.head.as_deref(), out.created),
+        (Some(feature_sha.as_str()), Some(true))
+    );
+    let repo = ws.join("main").join(rel);
+    assert!(repo.join("src/b.rs").exists() && repo.join("CLAUDE.md").exists());
+    assert!(!repo.join(".claude").exists(), "excluded Claude settings");
+    assert!(
+        ws.join("main/gitlab/g/p/-/mr-3/CONTEXT.md").exists(),
+        "the context sits next to the repo"
+    );
+    // mirror：bare、不 gc、不 prune；MR 的 head 也在
+    let mirror = mroot.join("7.git");
+    assert_eq!(sh(&mirror, &["config", "gc.auto"]), "0");
+    assert_eq!(sh(&mirror, &["config", "gc.pruneExpire"]), "never");
+    assert_eq!(sh(&mirror, &["rev-parse", "refs/merge-requests/3/head"]), feature_sha);
+    assert!(!std::fs::read_to_string(mirror.join("config")).unwrap().contains(TOKEN));
+    // repo：origin 是 mirror、alternates 只有一行、沒有自己的 pack (物件都在 mirror)
+    let mirror_s = mirror.display().to_string();
+    assert_eq!(sh(&repo, &["config", "remote.origin.url"]), mirror_s);
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".git/objects/info/alternates")).unwrap(),
+        format!("{mirror_s}/objects\n")
+    );
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(sh(&repo, &["rev-parse", "origin/main"]), main_sha);
+    assert_eq!(
+        sh(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+    assert!(
+        !std::fs::read_to_string(repo.join(".git/config"))
+            .unwrap()
+            .contains(TOKEN)
+    );
+    assert!(
+        std::fs::read_dir(&stage).unwrap().next().is_none(),
+        "the stage is cleaned"
+    );
+    // push 的檢查接受 mirror 的 alternates
+    assert_eq!(oberon::push::agent_repo(&ws, &mroot, 7, "main", rel).unwrap(), repo);
+    // agent 自己 fetch：取得 MR 的 ref
+    sh(&repo, &["fetch", "-q", "origin"]);
+    assert_eq!(sh(&repo, &["rev-parse", "origin/merge-requests/3"]), feature_sha);
+
+    // MR 更新：新的 commit 帶有新的 Claude 設定
+    std::fs::create_dir_all(up.join("new/.claude")).unwrap();
+    std::fs::write(up.join("new/.claude/x.json"), "{}").unwrap();
+    std::fs::write(up.join("src/c.rs"), "c").unwrap();
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "more"]);
+    let newer = sh(&up, &["rev-parse", "HEAD"]);
+    serve(newer.clone()).await;
+    std::fs::write(repo.join("src/a.rs"), "agent's work").unwrap();
+    let out = run(&gl, &c, &env, &req).await.unwrap();
+    assert_eq!((out.head.as_deref(), out.created), (Some(newer.as_str()), Some(false)));
+    assert!(
+        out.context.contains("git fetch origin")
+            || std::fs::read_to_string(ws.join("main/gitlab/g/p/-/mr-3/CONTEXT.md"))
+                .unwrap()
+                .contains("git fetch origin")
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("src/a.rs")).unwrap(),
+        "agent's work",
+        "untouched"
+    );
+    assert_eq!(sh(&repo, &["rev-parse", "HEAD"]), feature_sha, "HEAD untouched");
+    sh(&repo, &["stash", "-q"]);
+    sh(&repo, &["fetch", "-q", "origin"]);
+    sh(&repo, &["checkout", "-q", "origin/merge-requests/3"]);
+    assert!(repo.join("src/c.rs").exists() && !repo.join("new/.claude").exists());
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+
+    // 已存在、但不是這個專案的 uran repo：拒絕、不改動
+    let other = |name: &str| {
+        let d = ws.join("main").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let plain = other("plain");
+    sh(&plain, &["init", "-q"]);
+    let foreign = other("foreign");
+    sh(&foreign, &["init", "-q"]);
+    sh(
+        &foreign,
+        &["remote", "add", "origin", &format!("{}/8.git", mroot.display())],
+    );
+    std::fs::write(
+        foreign.join(".git/objects/info/alternates"),
+        format!("{}/8.git/objects\n", mroot.display()),
+    )
+    .unwrap();
+    let empty = other("empty");
+    std::fs::write(ws.join("main/file"), "x").unwrap();
+    for (rel, why) in [
+        ("plain", "choose another path"),
+        ("foreign", "choose another path"),
+        ("empty", "choose another path"),
+        ("file", "choose another path"),
+    ] {
+        let r = Request { repo: Some(rel), ..req };
+        let err = run(&gl, &c, &env, &r).await.unwrap_err();
+        assert!(err.contains(why), "{rel}: {err}");
+    }
+    assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
+    // sparse-checkout 被關掉：拒絕 (請改用新路徑)
+    sh(&repo, &["sparse-checkout", "disable"]);
+    let err = run(&gl, &c, &env, &req).await.unwrap_err();
+    assert!(err.contains("use a new path"), "{err}");
+    // alternates 指向其他地方 (agent 的資料夾) 的 repo 也拒絕
+    std::fs::write(
+        repo.join(".git/objects/info/alternates"),
+        format!("{}\n", plain.join(".git/objects").display()),
+    )
+    .unwrap();
+    let err = run(&gl, &c, &env, &req).await.unwrap_err();
+    assert!(err.contains("choose another path"), "{err}");
+    assert!(oberon::push::agent_repo(&ws, &mroot, 7, "main", rel).is_err());
+
+    // clone：預設分支、新的路徑
+    let cl = clone_project(
+        &gl,
+        &c,
+        &env,
+        &CloneRequest {
+            agent: "main",
+            project: 7,
+            repo: "gitlab/g/p/-/repo",
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (cl.branch.as_str(), cl.head.as_str(), cl.created),
+        ("main", main_sha.as_str(), true)
+    );
+    assert_eq!(cl.repo, "/workspace/main/gitlab/g/p/-/repo");
+    let cloned = ws.join("main/gitlab/g/p/-/repo");
+    assert!(cloned.join("README.md").exists() && !cloned.join(".claude").exists());
+    assert_eq!(sh(&cloned, &["status", "--porcelain"]), "");
+    // 同一路徑再 clone：不改動
+    let again = clone_project(
+        &gl,
+        &c,
+        &env,
+        &CloneRequest {
+            agent: "main",
+            project: 7,
+            repo: "gitlab/g/p/-/repo",
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!again.created);
+}
+
+/// 交付的環境 (workspace、stage、mirror 在 `tmp` 底下)
+#[cfg(unix)]
+struct Delivery {
+    ws: std::path::PathBuf,
+    stage: std::path::PathBuf,
+    mirrors: oberon::mirror::Mirrors,
+}
+
+#[cfg(unix)]
+impl Delivery {
+    fn new(tmp: &std::path::Path) -> Self {
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(ws.join("main")).unwrap();
+        std::fs::create_dir_all(tmp.join("mirrors")).unwrap();
+        Self {
+            ws,
+            stage: tmp.join("stage"),
+            mirrors: oberon::mirror::Mirrors::new(tmp.join("mirrors")),
+        }
+    }
+
+    fn env(&self) -> oberon::checkout::Env<'_> {
+        oberon::checkout::Env {
+            git: &Git::HTTP_FOR_TESTS,
+            root: &self.ws,
+            stage: &self.stage,
+            mirrors: &self.mirrors,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn commit_files(up: &std::path::Path, files: &[&str], msg: &str) -> String {
+    for f in files {
+        let p = up.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, msg).unwrap();
+    }
+    sh(up, &["add", "-A"]);
+    sh(up, &["commit", "-q", "-m", msg]);
+    sh(up, &["rev-parse", "HEAD"])
+}
+
+/// 上游刪除 `feature` 後推 `feature/x` (ref 的目錄／檔案衝突)：mirror 以 `--prune` 刪除舊的分支 ref
+/// (物件保留，舊 repo 的 alternates 不受影響)，之後的 clone 成功；agent 的 repo 有 `fetch.prune`，自己 `git fetch origin`
+/// 也成功
+#[cfg(unix)]
+#[tokio::test]
+async fn deleted_branches_do_not_block_nested_branches() {
+    use oberon::checkout::{CloneRequest, clone_project};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    sh(&up, &["checkout", "-q", "-b", "feature"]);
+    let old = commit_files(&up, &["old.txt"], "old feature");
+    sh(&up, &["checkout", "-q", "main"]);
+    let bare = tmp.path().join("bare.git");
+    serve_upstream(&s, &up, &bare, vec![]).await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let d = Delivery::new(tmp.path());
+    let clone = |repo: &'static str| CloneRequest {
+        agent: "main",
+        project: 7,
+        repo,
+    };
+    let first = clone_project(&gl, &c, &d.env(), &clone("a")).await.unwrap();
+    assert!(first.created);
+    let a = d.ws.join("main/a");
+    assert_eq!(sh(&a, &["config", "fetch.prune"]), "true");
+    assert_eq!(sh(&a, &["rev-parse", "origin/feature"]), old);
+
+    // 舊版建立的 mirror (`fetch.prune = false`)：fetch 仍明確 prune
+    let mirror = tmp.path().join("mirrors/7.git");
+    sh(&mirror, &["config", "fetch.prune", "false"]);
+    // 上游：刪除 feature，推 feature/x
+    sh(&up, &["branch", "-q", "-D", "feature"]);
+    sh(&up, &["checkout", "-q", "-b", "feature/x"]);
+    let nested = commit_files(&up, &["new.txt"], "nested");
+    sh(&up, &["checkout", "-q", "main"]);
+    serve_upstream(&s, &up, &bare, vec![]).await;
+    let second = clone_project(&gl, &c, &d.env(), &clone("b")).await.unwrap();
+    assert!(second.created);
+    assert_eq!(sh(&mirror, &["rev-parse", "refs/heads/feature/x"]), nested);
+    assert!(
+        !sh(&mirror, &["for-each-ref", "--format=%(refname)", "refs/heads"])
+            .lines()
+            .any(|r| r == "refs/heads/feature"),
+        "the deleted branch ref is pruned"
+    );
+    // 物件保留：舊 repo 仍讀得到刪除的分支的 commit (alternates)
+    sh(&mirror, &["cat-file", "-e", &format!("{old}^{{commit}}")]);
+    sh(&a, &["cat-file", "-e", &format!("{old}^{{commit}}")]);
+    // 舊 repo 自己 fetch：origin/feature 刪除、origin/feature/x 出現
+    sh(&a, &["fetch", "-q", "origin"]);
+    assert_eq!(sh(&a, &["rev-parse", "origin/feature/x"]), nested);
+    sh(&a, &["checkout", "-q", "origin/feature/x"]);
+    assert!(a.join("new.txt").exists());
+    // 同一路徑再交付 (已存在的 repo) 也成功
+    assert!(!clone_project(&gl, &c, &d.env(), &clone("a")).await.unwrap().created);
+}
+
+/// 同一個 repo 先交付 MR 3、再交付 MR 9：兩者的精確排除都保留 (累積)，另外涵蓋 mirror 中所有分支 head
+/// (不是 MR、也不是目標分支的 `other`)。agent 在清單中加的行 (重新放入排除的路徑) 不會保留
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_exclusions_accumulate_across_deliveries() {
+    use oberon::checkout::{Request, run};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    // 通用規則比對不到的變形 (`ſ`)：只靠精確清單
+    let mr3 = "a/.mcp.j\u{17f}on";
+    let mr9 = "b/.Claude.j\u{17f}on";
+    let other = "c/.mcp.j\u{17f}on";
+    sh(&up, &["checkout", "-q", "-b", "feature"]);
+    let sha3 = commit_files(&up, &[mr3], "mr 3");
+    sh(&up, &["checkout", "-q", "main"]);
+    let bare = tmp.path().join("bare.git");
+    serve_upstream(&s, &up, &bare, vec![(3, sha3.clone())]).await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let d = Delivery::new(tmp.path());
+    let rel = "work/repo";
+    let req = |iid| Request {
+        agent: "main",
+        kind: Kind::Mr,
+        project: 7,
+        iid,
+        note: None,
+        repo: Some(rel),
+    };
+    assert_eq!(run(&gl, &c, &d.env(), &req(3)).await.unwrap().created, Some(true));
+    let repo = d.ws.join("main").join(rel);
+    let list = repo.join(".git/info/sparse-checkout");
+    assert!(std::fs::read_to_string(&list).unwrap().contains(&format!("!/{mr3}\n")));
+    assert!(!repo.join(mr3).exists());
+
+    // MR 9 與另一個分支；MR 3 的分支在上游刪除
+    sh(&up, &["branch", "-q", "-D", "feature"]);
+    sh(&up, &["checkout", "-q", "-b", "nine"]);
+    let sha9 = commit_files(&up, &[mr9], "mr 9");
+    sh(&up, &["checkout", "-q", "-b", "other", "main"]);
+    commit_files(&up, &[other], "other");
+    sh(&up, &["checkout", "-q", "main"]);
+    serve_upstream(&s, &up, &bare, vec![(9, sha9.clone())]).await;
+    // agent 在清單中加的行：重新放入排除的路徑、其他排除
+    let mut planted = std::fs::read_to_string(&list).unwrap();
+    planted.push_str(&format!("/{mr3}\n!/not-claude.txt\n"));
+    std::fs::write(&list, planted).unwrap();
+    assert_eq!(run(&gl, &c, &d.env(), &req(9)).await.unwrap().created, Some(false));
+    let text = std::fs::read_to_string(&list).unwrap();
+    for p in [mr3, mr9, other] {
+        assert!(text.contains(&format!("!/{p}\n")), "{p}: {text}");
+    }
+    assert!(
+        !text.contains(&format!("\n/{mr3}")) && !text.contains("not-claude"),
+        "{text}"
+    );
+    assert!(text.starts_with("/*\n"), "{text}");
+    // agent 自己 fetch 後 checkout 任何一個交付過的 ref 都排除
+    sh(&repo, &["fetch", "-q", "origin"]);
+    for (rev, path) in [
+        ("origin/merge-requests/3", mr3),
+        ("origin/merge-requests/9", mr9),
+        ("origin/other", other),
+    ] {
+        sh(&repo, &["checkout", "-q", rev]);
+        assert!(!repo.join(path).exists(), "{rev}");
+        assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "{rev}");
+    }
 }

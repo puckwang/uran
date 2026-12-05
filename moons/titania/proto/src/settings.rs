@@ -68,6 +68,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.mr.allow_untrusted_creators", Kind::Bool),
     ("gitlab.mr.max_changed_files", Kind::Int),
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
+    ("gitlab.mr.max_related", Kind::Int),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),
     ("gitlab.issue.allow_untrusted_creators", Kind::Bool),

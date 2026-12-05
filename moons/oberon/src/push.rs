@@ -5,8 +5,9 @@
 //! 1. 在 oberon 私有的暫存目錄 (tmpfs) 建立新的 repo，以 token fetch GitLab 上的預設分支 (與既有的 bot 分支)
 //! 2. 以 `file://` 從 agent 的 repo **fetch** 該分支：在 agent repo 執行的只有 `git-upload-pack`，它不執行 hook
 //!    (`uploadpack.packObjectsHook` 只讀 protected config)，且我們以 `-c` 傳下的 `core.hooksPath=/dev/null`、
-//!    `core.fsmonitor=false` 等 (command scope) 蓋過 repo 的設定；agent repo 有 alternates、`commondir`、
-//!    gitfile (`.git` 是檔案) 或任何一層是 symlink 時直接拒絕；收到的物件以 `transfer.fsckObjects` 檢查
+//!    `core.fsmonitor=false` 等 (command scope) 蓋過 repo 的設定；agent repo 有 `commondir`、`http-alternates`、
+//!    gitfile (`.git` 是檔案)、任何一層是 symlink，或 alternates 不是唯一一行指向 uran 的唯讀 mirror
+//!    (`/mirrors/<id>.git/objects`) 時直接拒絕；收到的物件以 `transfer.fsckObjects` 檢查
 //! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff 中沒有秘密或 key 形狀、
 //!    是否改到 CI 設定 (需使用者核准)
 //! 4. 以 token 從暫存 repo push (不帶 `+`，GitLab 也會拒絕非 fast-forward)
@@ -20,9 +21,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checkout::scoped_project;
+use crate::checkout::{Env, scoped_project};
 use crate::config::Init;
-use crate::git::{self, Git};
+use crate::git;
 use crate::gitlab::GitLab;
 use crate::valid_agent;
 
@@ -103,8 +104,39 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == b'*')
 }
 
-/// agent 的 repo：每一層都是目錄 (不是 symlink)，`.git` 是目錄，沒有 alternates、`commondir`。
-pub fn agent_repo(root: &Path, agent: &str, rel: &str) -> Result<PathBuf, String> {
+/// `objects/info/alternates` 的內容：恰為一行 `<mirrors>/<project_id>.git/objects` (結尾的換行可有可無)；
+/// 回傳專案 id。其他行、相對路徑、`..`、其他位置一律 `None`。
+pub fn mirror_alternate(text: &[u8], mirrors: &Path) -> Option<u64> {
+    let text = std::str::from_utf8(text).ok()?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let root = mirrors
+        .to_str()
+        .filter(|r| mirrors.is_absolute() && !r.ends_with('/'))?;
+    let id = line
+        .strip_prefix(root)?
+        .strip_prefix('/')?
+        .strip_suffix(".git/objects")?;
+    let canonical = (1..=20).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit());
+    canonical.then(|| id.parse().ok()).flatten()
+}
+
+/// `alternates` 指向的 mirror：路徑的每一層 (從 `/` 起) 都是目錄、不是 symlink，且 mirror 本身沒有 alternates
+/// (git 會遞迴讀取)。
+pub fn mirror_objects_ok(mirrors: &Path, id: u64) -> Result<(), String> {
+    let mirror = mirrors.join(format!("{id}.git"));
+    let objects = mirror.join("objects");
+    for p in objects.ancestors().filter(|p| p.parent().is_some()) {
+        if !crate::mirror::plain_dir(p) {
+            return Err("objects/info/alternates must point to an existing mirror (no symlinks)".into());
+        }
+    }
+    crate::mirror::self_contained(&mirror)
+}
+
+/// agent 的 repo：每一層都是目錄 (不是 symlink)，`.git` 是目錄 (不是 gitfile)，沒有 `commondir`、`http-alternates`；
+/// `objects/info/alternates` 只能是 [`mirror_alternate`] 的一行，指向 push 的專案 (`project`) 自己的 mirror
+/// (與 checkout 的 `existing_repo` 一致)，且是 [`mirror_objects_ok`] 的 mirror。
+pub fn agent_repo(root: &Path, mirrors: &Path, project: u64, agent: &str, rel: &str) -> Result<PathBuf, String> {
     if !valid_agent(agent) || !valid_rel(rel) {
         return Err("invalid repository path".into());
     }
@@ -122,10 +154,32 @@ pub fn agent_repo(root: &Path, agent: &str, rel: &str) -> Result<PathBuf, String
     let gitdir = dir.join(".git");
     check(&gitdir).map_err(|_| "the repository must have a .git directory (not a gitfile or symlink)".to_string())?;
     check(&gitdir.join("objects"))?;
-    for bad in ["objects/info/alternates", "objects/info/http-alternates", "commondir"] {
+    for bad in ["objects/info/http-alternates", "commondir"] {
         if std::fs::symlink_metadata(gitdir.join(bad)).is_ok() {
             return Err(format!(".git/{bad} is not allowed"));
         }
+    }
+    let info = gitdir.join("objects/info");
+    match std::fs::symlink_metadata(&info) {
+        Ok(m) if m.file_type().is_dir() => {}
+        Ok(_) => return Err(".git/objects/info must be a directory".into()),
+        Err(_) => return Ok(dir),
+    }
+    let alternates = info.join("alternates");
+    match std::fs::symlink_metadata(&alternates) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(m) if m.file_type().is_file() && m.len() <= 4096 => {
+            let text = std::fs::read(&alternates).map_err(|e| format!(".git/objects/info/alternates: {e}"))?;
+            let id = mirror_alternate(&text, mirrors)
+                .ok_or(".git/objects/info/alternates must be the single line of a uran mirror")?;
+            if id != project {
+                return Err(format!(
+                    ".git/objects/info/alternates points to the mirror of project {id}, not project {project}"
+                ));
+            }
+            mirror_objects_ok(mirrors, id)?;
+        }
+        _ => return Err(".git/objects/info/alternates is not allowed".into()),
     }
     Ok(dir)
 }
@@ -283,14 +337,8 @@ pub fn branch_allowed(cfg: &Init, branch: &str, default: &str, protected: &[Stri
     Ok(())
 }
 
-pub async fn run(
-    gl: &GitLab,
-    cfg: &Init,
-    git: &Git,
-    root: &Path,
-    stage: &Path,
-    req: &Request<'_>,
-) -> Result<Value, String> {
+pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> Result<Value, String> {
+    let (git, root, stage, mirrors) = (env.git, env.root, env.stage, env.mirrors.root());
     let project = scoped_project(gl, cfg, req.project).await?;
     let default = project
         .default_branch
@@ -309,7 +357,7 @@ pub async fn run(
             ));
         }
     }
-    let src = agent_repo(root, req.agent, req.repo)?;
+    let src = agent_repo(root, mirrors, req.project, req.agent, req.repo)?;
     let ci_config = config_path(project.ci_config_path.as_deref());
     let existing = gl.branch_head_opt(req.project, req.branch).await?;
     let work = stage.join(format!(
@@ -337,7 +385,7 @@ pub async fn run(
         git.fetch_local(&work, &url, &format!("+refs/heads/{}:refs/agent/head", req.branch))
             .await?;
         // 檢查與 fetch 之間 agent 可能把路徑換成 symlink 或加入 alternates：fetch 之後再檢查一次
-        if agent_repo(root, req.agent, req.repo)? != src {
+        if agent_repo(root, mirrors, req.project, req.agent, req.repo)? != src {
             return Err("the repository changed during the push; retry".into());
         }
         let head = git.rev_parse(&work, "refs/agent/head").await?;
@@ -611,24 +659,175 @@ mod tests {
     #[test]
     fn agent_repo_layout_is_checked() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = tmp.path().join("ws");
+        let mirrors = tmp.path().join("mirrors");
+        std::fs::create_dir_all(mirrors.join("7.git/objects")).unwrap();
         let repo = root.join("main/w/repo");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        // objects/info 沒有也可以
+        assert_eq!(agent_repo(&root, &mirrors, 7, "main", "w/repo").unwrap(), repo);
         std::fs::create_dir_all(repo.join(".git/objects/info")).unwrap();
-        assert_eq!(agent_repo(root, "main", "w/repo").unwrap(), repo);
-        std::fs::write(repo.join(".git/objects/info/alternates"), "/tmp/stage/x/.git/objects\n").unwrap();
-        assert!(agent_repo(root, "main", "w/repo").unwrap_err().contains("alternates"));
-        std::fs::remove_file(repo.join(".git/objects/info/alternates")).unwrap();
+        assert_eq!(agent_repo(&root, &mirrors, 7, "main", "w/repo").unwrap(), repo);
         std::fs::write(repo.join(".git/commondir"), "/elsewhere").unwrap();
-        assert!(agent_repo(root, "main", "w/repo").is_err());
+        assert!(
+            agent_repo(&root, &mirrors, 7, "main", "w/repo")
+                .unwrap_err()
+                .contains("commondir")
+        );
         std::fs::remove_file(repo.join(".git/commondir")).unwrap();
         // symlink 的路徑
         std::os::unix::fs::symlink(&repo, root.join("main/link")).unwrap();
-        assert!(agent_repo(root, "main", "link").is_err());
+        assert!(agent_repo(&root, &mirrors, 7, "main", "link").is_err());
         // gitfile
         let wt = root.join("main/wt");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: /tmp/stage/other/.git\n").unwrap();
-        assert!(agent_repo(root, "main", "wt").is_err());
-        assert!(agent_repo(root, "../x", "w/repo").is_err());
+        assert!(agent_repo(&root, &mirrors, 7, "main", "wt").is_err());
+        assert!(agent_repo(&root, &mirrors, 7, "../x", "w/repo").is_err());
+        assert!(agent_repo(&root, &mirrors, 7, "main", "../main/w/repo").is_err());
+    }
+
+    /// 放寬的唯一一項：alternates 恰為一行指向 uran 的 mirror。其他寫法 (多行、相對路徑、`../`、workspace、
+    /// oberon 的暫存目錄、symlink 的 mirror、nested alternates)、http-alternates 一律拒絕
+    #[cfg(unix)]
+    #[test]
+    fn only_the_mirror_alternate_is_allowed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        let mirrors = tmp.path().join("mirrors");
+        let m = mirrors.display().to_string();
+        std::fs::create_dir_all(mirrors.join("7.git/objects")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("stage/x/.git/objects")).unwrap();
+        let repo = root.join("main/r");
+        let info = repo.join(".git/objects/info");
+        std::fs::create_dir_all(&info).unwrap();
+        let alternates = info.join("alternates");
+        let check = |text: &str| {
+            std::fs::write(&alternates, text).unwrap();
+            agent_repo(&root, &mirrors, 7, "main", "r")
+        };
+        assert!(check(&format!("{m}/7.git/objects\n")).is_ok());
+        assert!(check(&format!("{m}/7.git/objects")).is_ok(), "no trailing newline");
+        let stage = tmp.path().join("stage/x/.git/objects").display().to_string();
+        let ws = root.join("main/other/.git/objects").display().to_string();
+        for bad in [
+            String::new(),
+            "\n".into(),
+            format!("{m}/7.git/objects\n{m}/7.git/objects\n"),
+            format!("{m}/7.git/objects\n{stage}\n"),
+            format!("{stage}\n{m}/7.git/objects\n"),
+            format!("{m}/7.git/objects\n\n"),
+            format!("{m}/7.git/objects\r\n"),
+            format!(" {m}/7.git/objects"),
+            format!("{m}/7.git/objects/"),
+            format!("{m}//7.git/objects"),
+            format!("{m}/07.git/objects"),
+            format!("{m}/0.git/objects"),
+            format!("{m}/7a.git/objects"),
+            format!("{m}/-7.git/objects"),
+            format!("{m}/../stage/x/.git/objects"),
+            format!("{m}/7.git/../../stage/x/.git/objects"),
+            format!("{m}/7.git/objects/../../8.git/objects"),
+            format!("{m}/7.git/./objects"),
+            format!("{m}/7.git"),
+            format!("{m}/99999999999999999999999.git/objects"),
+            "../../../mirrors/7.git/objects".into(),
+            "mirrors/7.git/objects".into(),
+            "7.git/objects".into(),
+            "/workspace/main/x/.git/objects".into(),
+            "/tmp/stage/x/.git/objects".into(),
+            "/mirrors/7.git/objects".into(), // 設定的 mirror 不是 /mirrors (測試) 時也不接受
+            stage.clone(),
+            ws,
+            format!("{m}/8.git/objects"), // 不存在
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+        // 非 UTF-8、過大
+        std::fs::write(&alternates, b"\xff\xfe").unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_err());
+        std::fs::write(&alternates, format!("{m}/7.git/objects\n").repeat(200)).unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_err());
+        // alternates 本身是 symlink、目錄
+        std::fs::remove_file(&alternates).unwrap();
+        let real = tmp.path().join("alt");
+        std::fs::write(&real, format!("{m}/7.git/objects\n")).unwrap();
+        std::os::unix::fs::symlink(&real, &alternates).unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_err());
+        std::fs::remove_file(&alternates).unwrap();
+        std::fs::create_dir(&alternates).unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_err());
+        std::fs::remove_dir(&alternates).unwrap();
+        // objects/info 是 symlink (指向放了合法 alternates 的地方)
+        std::fs::remove_dir(&info).unwrap();
+        let elsewhere = tmp.path().join("info");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("alternates"), format!("{m}/7.git/objects\n")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &info).unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_err());
+        std::fs::remove_file(&info).unwrap();
+        std::fs::create_dir(&info).unwrap();
+        // http-alternates 一律拒絕 (alternates 正確也一樣)
+        std::fs::write(&alternates, format!("{m}/7.git/objects\n")).unwrap();
+        std::fs::write(info.join("http-alternates"), "https://evil.example/x\n").unwrap();
+        assert!(
+            agent_repo(&root, &mirrors, 7, "main", "r")
+                .unwrap_err()
+                .contains("http-alternates")
+        );
+        std::fs::remove_file(info.join("http-alternates")).unwrap();
+        assert!(agent_repo(&root, &mirrors, 7, "main", "r").is_ok());
+        // symlink 的 mirror、mirror 的 objects 是 symlink
+        std::fs::create_dir_all(tmp.path().join("stage/y.git/objects")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("stage/y.git"), mirrors.join("9.git")).unwrap();
+        std::fs::write(&alternates, format!("{m}/9.git/objects\n")).unwrap();
+        assert!(
+            agent_repo(&root, &mirrors, 9, "main", "r")
+                .unwrap_err()
+                .contains("no symlinks")
+        );
+        std::fs::create_dir(mirrors.join("10.git")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("stage/y.git/objects"), mirrors.join("10.git/objects")).unwrap();
+        std::fs::write(&alternates, format!("{m}/10.git/objects\n")).unwrap();
+        assert!(
+            agent_repo(&root, &mirrors, 10, "main", "r")
+                .unwrap_err()
+                .contains("no symlinks")
+        );
+        // 其他專案的 mirror (存在、完整)：push 的專案不同即拒絕
+        std::fs::create_dir_all(mirrors.join("8.git/objects")).unwrap();
+        std::fs::write(&alternates, format!("{m}/8.git/objects\n")).unwrap();
+        assert!(agent_repo(&root, &mirrors, 8, "main", "r").is_ok());
+        for project in [7, 80, 18, 0] {
+            assert!(
+                agent_repo(&root, &mirrors, project, "main", "r")
+                    .unwrap_err()
+                    .contains("mirror of project 8"),
+                "{project}"
+            );
+        }
+        // mirror 的上層 (mirrors 本身) 是 symlink
+        let linked = tmp.path().join("linked-mirrors");
+        std::os::unix::fs::symlink(&mirrors, &linked).unwrap();
+        std::fs::write(&alternates, format!("{}/7.git/objects\n", linked.display())).unwrap();
+        assert!(agent_repo(&root, &linked, 7, "main", "r").is_err());
+        // nested alternates：mirror 本身又指向其他地方 (git 會遞迴讀取)
+        for nested in ["objects/info/alternates", "objects/info/http-alternates", "commondir"] {
+            let f = mirrors.join("7.git").join(nested);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, format!("{stage}\n")).unwrap();
+            assert!(check(&format!("{m}/7.git/objects\n")).is_err(), "{nested}");
+            std::fs::remove_file(&f).unwrap();
+        }
+        assert!(check(&format!("{m}/7.git/objects\n")).is_ok());
+        assert_eq!(
+            mirror_alternate(format!("{m}/42.git/objects\n").as_bytes(), &mirrors),
+            Some(42)
+        );
+        assert_eq!(
+            mirror_alternate(b"/mirrors/42.git/objects", Path::new("/mirrors/")),
+            None
+        );
+        assert_eq!(mirror_alternate(b"mirrors/42.git/objects", Path::new("mirrors")), None);
     }
 }

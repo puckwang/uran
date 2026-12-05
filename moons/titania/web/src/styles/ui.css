@@ -745,6 +745,16 @@ div.empty {
   border-color: var(--pri-active);
 }
 
+.btn.danger {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: #fff;
+}
+
+.btn.danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
 .btn:disabled {
   opacity: 0.6;
   cursor: default;
@@ -1005,4 +1015,107 @@ div.empty {
     border-top: 1px solid var(--line);
     max-height: 50vh;
   }
+}
+
+/* 頁面頂端的狀態列 (auto、學習模式) */
+.stbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.stbar-sp {
+  flex: 1;
+}
+
+.stbar-i {
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stbar-e {
+  color: var(--bad);
+  font-size: 12px;
+}
+
+/* 不能操作的原因 (連到對應的設定) */
+.stbar-why {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.stbar-why:hover {
+  text-decoration: underline;
+}
+
+/* 失敗、封鎖、拒絕：圖示加文字 */
+.bad-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bad-t .icon {
+  flex: none;
+}
+
+/* 放寬類操作的確認 (lz-)：警示色塊、分鐘數、結束時間 */
+.lz-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--fg);
+  line-height: 20px;
+}
+
+.lz-warn > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+
+.lz-warn p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.lz-min {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field .lz-min input {
+  width: 120px;
+}
+
+.lz-unit {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.lz-end {
+  min-height: 18px;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }

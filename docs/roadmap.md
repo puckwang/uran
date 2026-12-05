@@ -10,8 +10,8 @@
 | 更多 GitLab 範圍 | commit message 改以 GitLab 的 commit 與使用者關聯判斷信任 (目前一律不可信)；大 MR 另以變更行數判斷；每個專案各自的 `allow` 開關與唯讀專案；固定回覆的語言可設定；跨任務延續 agent 的對話 (目前每個任務是新的 session，靠留言紀錄延續) |
 | 多層 agent | MCP tools `delegate`、`report`、`request_approval` (經 miranda)；待交付訊息、待核准事項、用量存在 core；子任務權限為父任務與角色的交集；子樹預算 (token、時間、併發、深度)；可自訂的核決權限表 (像公司一樣) |
 | agent 隔離 | 每個 agent 獨立容器與資料夾 |
-| 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告；oberon 寫 workspace 改用 `openat` 與 `O_NOFOLLOW` 逐層開啟；`allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
-| WebUI 第二階段 | Prospero 加查詢模式，讓 WebUI 查 Claude、egress、Portia 的稽核，並顯示 agent 的 60 分鐘活動條與 egress、Portia、GitLab、auto mode 的 widget；網頁調整 Claude 設定；自訂網域與憑證 (固定 port)；PWA manifest；可編輯的 widget；報告；任務樹 |
+| 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告；`allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
+| WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條，以及 egress、Portia、GitLab、auto mode 的 widget；網頁調整 Claude 設定；自訂網域與憑證 (固定 port)；PWA manifest；可編輯的 widget；報告；任務樹 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool，核准仍在 CLI 或網頁確認 |
 | 更多 connector | Slack、webhook (需要秒級反應或部署在可對外的主機時)；GitLab 的 reaction (👀、✅) 與處理結果通知 |
 | oberon 寫入範圍 | 每個 agent 的資料夾以獨立 volume 交給 oberon，或由 core 以 `exec` 搬移 clone 結果，避免 oberon 掛整個 workspace |

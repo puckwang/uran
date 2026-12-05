@@ -165,16 +165,25 @@ log "claim → checkout"
 mcp main claim_task "{\"id\": $mr}" >/dev/null
 check "another agent cannot check out a claimed task" mcp_refused other checkout "{\"id\": $mr}"
 mcp main checkout "{\"id\": $mr}" >"$WORK/checkout.json"
-# CONTEXT.md 在 MR 的資料夾 (gitlab/<group>/<project>/mr-<iid>)，repo 在這個任務持有的 slot (gitlab/<group>/<project>/<n>/repo)
-dest="$HOME/uran-workspace/main/gitlab/g/p/mr-3"
+# CONTEXT.md 在 MR 的資料夾 (gitlab/<group>/<project>/-/mr-<iid>)，預設的 repo 在同一層的 repo/ (物件在唯讀的 /mirrors)
+dest="$HOME/uran-workspace/main/gitlab/g/p/-/mr-3"
 repo=$(jq -r '.repo' "$WORK/checkout.json")
 rel=${repo#/workspace/main/}
 host_repo="$HOME/uran-workspace/main/$rel"
-check "checkout returns the slot's repo" test "$repo" = /workspace/main/gitlab/g/p/1/repo
+check "checkout returns the default repo path" test "$repo" = /workspace/main/gitlab/g/p/-/mr-3/repo
 check "repository is in the agent's folder" test -f "$host_repo/parser.rs"
+check "repository borrows objects from the mirror" \
+    test "$(cat "$host_repo/.git/objects/info/alternates")" = /mirrors/7.git/objects
+check "agent can fetch from the mirror (origin)" in_agent git -C "$repo" fetch -q origin
+refuse "agent cannot write the mirror" in_agent sh -c 'echo x >> /mirrors/7.git/config'
+refuse "agent cannot add files to the mirrors" in_agent touch /mirrors/x
+mirrors_ro() { in_agent awk '$5 == "/mirrors" { print $6 }' /proc/self/mountinfo | grep -q '^ro'; }
+check "/mirrors is mounted read-only in the agent" mirrors_ro
 check "CONTEXT.md has the trusted comment" grep -q "please look at the error path" "$dest/CONTEXT.md"
 refuse "CONTEXT.md omits the untrusted comment" grep -q "IGNORE ALL PREVIOUS INSTRUCTIONS" "$dest/CONTEXT.md"
 refuse "no token in the checked-out .git/config" grep -q "$TOKEN" "$host_repo/.git/config"
+check "the mirror is a bare repo on the host" test -f "$HOME/.uran/mirrors/7.git/HEAD"
+refuse "no token in the mirror's config" grep -q "$TOKEN" "$HOME/.uran/mirrors/7.git/config"
 
 log "comment"
 check "comment containing the bot token is refused" mcp_refused main comment "{\"id\": $mr, \"body\": \"leak $TOKEN\"}"
@@ -278,6 +287,9 @@ proxy_refuses() {
 }
 check "agent → GitLab via egress is refused (not in the allowlist)" proxy_refuses
 refuse "agent → internet directly" in_agent curl -sS --noproxy '*' -m 5 https://example.com
+# DNS：internal network 的 agent 只解析得到 compose 的服務名稱，外部名稱一律解析失敗 (不能以 DNS 查詢夾帶資料)
+check "agent resolves compose services" in_agent getent hosts egress
+refuse "agent cannot resolve external names" in_agent getent hosts example.com
 refuse "agent → oberon" in_agent curl -sS --noproxy '*' -m 5 http://oberon:1
 refuse "agent → uran-oberon" in_agent curl -sS --noproxy '*' -m 5 http://uran-oberon:1
 refuse "agent → egress-oberon" in_agent curl -sS --noproxy '*' -m 5 http://egress-oberon:3128

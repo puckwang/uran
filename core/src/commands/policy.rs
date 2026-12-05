@@ -4,11 +4,11 @@
 use serde_json::json;
 
 use super::{Context, services};
-use crate::assets;
 use crate::audit::Audit;
-use crate::cli::{Ecosystem, NetworkCmd, PackageCmd, Service};
+use crate::cli::{Ecosystem, NetworkCmd, PackageCmd, Service, UpstreamCmd};
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
+use crate::{assets, registry};
 
 /// 網域正規化與驗證 (規則與 WebUI 共用：`uran-web-proto`)；回傳 (網域, 是否含所有子網域)。
 pub fn parse_domain(input: &str) -> Result<(String, bool)> {
@@ -111,7 +111,7 @@ pub fn allowlist_mut(cfg: &mut crate::config::Config, eco: Ecosystem) -> &mut Ve
 pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
     let _lock = match cmd {
         PackageCmd::Allow { .. } | PackageCmd::Remove { .. } => Some(lock_and_reload(ctx)?),
-        PackageCmd::List | PackageCmd::Learn { .. } => None,
+        PackageCmd::List | PackageCmd::Learn { .. } | PackageCmd::Upstream { .. } => None,
     };
     let mut cfg = ctx.cfg.clone();
     let event = match cmd {
@@ -138,6 +138,7 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
             json!({"key": "package", "op": "allow", "ecosystem": ecosystem.name(), "value": name})
         }
         PackageCmd::Learn { cmd } => return super::learn::run(ctx, cmd),
+        PackageCmd::Upstream { cmd } => return upstream(ctx, cmd),
         PackageCmd::Remove { ecosystem, name } => {
             let list = allowlist_mut(&mut cfg, ecosystem);
             let before = list.len();
@@ -166,6 +167,21 @@ pub(super) fn save_and_apply(
     ctx.cfg = cfg;
     audit(ctx, event);
     assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home))?;
+    apply(ctx, service)
+}
+
+/// 重建執行中的服務。Portia：先寫出私有 registry 的憑證；缺少時不重建 (Portia 讀不到憑證會拒絕啟動)。
+fn apply(ctx: &Context, service: Service) -> Result<()> {
+    if service == Service::Portia {
+        let missing = assets::write_registry_credentials(&ctx.home, &ctx.cfg)?;
+        if !missing.is_empty() {
+            println!(
+                "saved; portia is not restarted until the registry credential is set: uran secret set {}",
+                missing.join(", ")
+            );
+            return Ok(());
+        }
+    }
     let applied = match ctx.engine() {
         Ok(_) => services::recreate(ctx, service)?,
         Err(_) => false,
@@ -176,6 +192,204 @@ pub(super) fn save_and_apply(
     }
     println!("applied");
     Ok(())
+}
+
+/// 設定中需要憑證的私有 registry。
+fn upstream_with_auth<'a>(cfg: &'a crate::config::Config, name: &str) -> Option<&'a registry::Upstream> {
+    cfg.package
+        .upstreams
+        .private()
+        .find(|u| u.name == name && u.auth != registry::Auth::None)
+}
+
+/// 憑證的格式 (單行可見 ASCII 由 `secrets` 檢查)：Basic 必須是 `帳號:密碼`。
+fn check_credential(auth: registry::Auth, value: &str) -> Result<()> {
+    if auth == registry::Auth::Basic && !assets::valid_basic(value) {
+        return Err(Error::new("basic auth expects user:password"));
+    }
+    Ok(())
+}
+
+/// `uran secret list` 的 registry 憑證：(秘密名稱, 說明)。
+pub(super) fn registry_secrets(cfg: &crate::config::Config) -> Vec<(String, String)> {
+    cfg.package
+        .upstreams
+        .all()
+        .filter_map(|(eco, u)| {
+            let about = format!(
+                "{} credential for the {} registry {} (portia only)",
+                u.auth.name(),
+                eco.name(),
+                u.name
+            );
+            u.secret().map(|s| (s, about))
+        })
+        .collect()
+}
+
+/// `uran secret set registry-<名稱>`：更換私有 registry 的憑證並重建 portia。上游必須已設定且需要憑證。
+pub(super) fn set_registry_secret(
+    ctx: &Context,
+    secret: &str,
+    name: &str,
+    read: impl FnOnce() -> Result<String>,
+) -> Result<()> {
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)?;
+    let cfg = crate::config::Config::load(&ctx.home)?;
+    let up = upstream_with_auth(&cfg, name).ok_or_else(|| {
+        Error::new(format!(
+            "no upstream named {name} needs a credential; see `uran package upstream list`"
+        ))
+    })?;
+    let value = read()?;
+    check_credential(up.auth, &value)?;
+    crate::secrets::set(&ctx.home, secret, &value)?;
+    audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
+    let fresh = Context::with(ctx.home.clone(), cfg);
+    apply(&fresh, Service::Portia)
+}
+
+/// `uran secret unset registry-<名稱>`：上游還在使用時拒絕 (Portia 會因讀不到憑證而無法啟動)。
+pub(super) fn unset_registry_secret(ctx: &Context, secret: &str, name: &str) -> Result<()> {
+    let cfg = crate::config::Config::load(&ctx.home)?;
+    if upstream_with_auth(&cfg, name).is_some() {
+        return Err(Error::new(format!(
+            "{secret} is used by the upstream {name}; remove it first (uran package upstream remove)"
+        )));
+    }
+    crate::secrets::unset(&ctx.home, secret)?;
+    audit(ctx, json!({"key": "secret", "op": "unset", "name": secret}));
+    Ok(())
+}
+
+fn read_ca(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(128 * 1024).read_to_string(&mut text))
+        .map_err(|e| Error::io(path.display(), e))?;
+    registry::check_ca(&text)?;
+    Ok(text)
+}
+
+fn print_upstreams(cfg: &crate::config::Config) -> Result<()> {
+    for eco in [Ecosystem::Npm, Ecosystem::Nuget] {
+        let list = cfg.package.upstreams.list(eco)?;
+        if list.is_empty() {
+            println!(
+                "{} 1 {} {} (default)",
+                eco.name(),
+                registry::PUBLIC,
+                registry::public_url(eco)?
+            );
+        }
+        for (i, u) in list.iter().enumerate() {
+            let url = u.url.as_deref().unwrap_or(registry::public_url(eco)?);
+            let mut line = format!("{} {} {} {url}", eco.name(), i + 1, u.name);
+            if let Some(secret) = u.secret() {
+                line.push_str(&format!(" auth={} secret={secret}", u.auth.name()));
+            }
+            if u.ca.is_some() {
+                line.push_str(" ca");
+            }
+            if u.allow_http {
+                line.push_str(" http");
+            }
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// `uran package upstream`：私有 registry 與順序。憑證不經參數 (從 stdin 讀，存成秘密)。
+fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
+    if cmd == UpstreamCmd::List {
+        return print_upstreams(&ctx.cfg);
+    }
+    let _lock = lock_and_reload(ctx)?;
+    let mut cfg = ctx.cfg.clone();
+    // 移除後不再使用的秘密
+    let mut drop_secret = None;
+    let event = match cmd {
+        UpstreamCmd::List => return Ok(()),
+        UpstreamCmd::Add {
+            ecosystem,
+            name,
+            url,
+            auth,
+            ca,
+            allow_http,
+            yes,
+        } => {
+            let url = registry::check_url(ecosystem, &url, allow_http)?;
+            if !registry::valid_name(&name) {
+                return Err(Error::new(format!(
+                    "invalid upstream name {name:?} (lowercase letters, digits and -; `public` is reserved)"
+                )));
+            }
+            if cfg.package.upstreams.private().any(|u| u.name == name) {
+                return Err(Error::new(format!(
+                    "{name} already exists; remove it first or choose another name"
+                )));
+            }
+            let up = registry::Upstream {
+                name: name.clone(),
+                url: Some(url.clone()),
+                auth,
+                allow_http,
+                ca: ca.as_deref().map(read_ca).transpose()?,
+            };
+            let secret = up.secret();
+            registry::add(cfg.package.upstreams.list_mut(ecosystem)?, up);
+            cfg.check()?;
+            if !yes {
+                return Err(Error::new(format!(
+                    "portia will connect to {url} and try it before the public registry{}; add --yes to confirm",
+                    if allow_http { " over plain http" } else { "" }
+                )));
+            }
+            if let Some(secret) = &secret {
+                let value = super::settings::read_value(secret)?;
+                check_credential(auth, &value)?;
+                crate::secrets::set(&ctx.home, secret, &value)?;
+                audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
+            }
+            json!({"key": "package.upstream", "op": "add", "ecosystem": ecosystem.name(), "name": name,
+                   "url": url, "auth": auth.name(), "allow_http": allow_http, "ca": ca.is_some()})
+        }
+        UpstreamCmd::Remove { ecosystem, name, yes } => {
+            let list = cfg.package.upstreams.list_mut(ecosystem)?;
+            let (out, widens) = registry::remove(list, &name)?;
+            if widens && !yes {
+                return Err(Error::new(format!(
+                    "after removing {name}, its package names resolve from the public registry; add --yes to confirm"
+                )));
+            }
+            *list = out;
+            if name != registry::PUBLIC {
+                drop_secret = Some(registry::secret_name(&name));
+            }
+            json!({"key": "package.upstream", "op": "remove", "ecosystem": ecosystem.name(), "name": name})
+        }
+        UpstreamCmd::Order { ecosystem, names, yes } => {
+            let list = cfg.package.upstreams.list_mut(ecosystem)?;
+            let (out, widens) = registry::reorder(list, &names)?;
+            if widens && !yes {
+                return Err(Error::new(format!(
+                    "{} before a private registry lets anyone publish a package there under a private name; add --yes to confirm",
+                    registry::PUBLIC
+                )));
+            }
+            *list = out;
+            json!({"key": "package.upstream", "op": "order", "ecosystem": ecosystem.name(), "value": names})
+        }
+    };
+    cfg.save(&ctx.home)?;
+    // 設定已不再引用：刪除憑證 (存檔失敗時保留，設定仍需要它)
+    if let Some(secret) = drop_secret {
+        crate::secrets::unset(&ctx.home, &secret)?;
+    }
+    save_and_apply(ctx, cfg, Service::Portia, event)
 }
 
 #[cfg(test)]

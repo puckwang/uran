@@ -111,3 +111,10 @@ export function checkPackage(eco: string, name: string): Check {
   }
   return null;
 }
+
+// ---- auto、學習模式 ----
+
+/** 分鐘數：1..=max 的整數 (只收半形數字) */
+export function checkMinutes(s: string, max: number): Check {
+  return /^[0-9]{1,4}$/.test(s) && Number(s) >= 1 && Number(s) <= max ? null : `1 到 ${max} 分鐘`;
+}

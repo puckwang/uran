@@ -20,6 +20,9 @@
 //! `approvals`：需要使用者核准的 agent 操作 (改 CI 設定的 push、approve)。agent 請求 → `pending`，
 //! 使用者 `uran approval approve|deny` → `approved`／`denied`，agent 以同樣的內容重試時 → `used` (只能用一次)；
 //! 24 小時未處理或未使用 → `expired`。核准綁定請求內容的 hash：內容不同即不適用。
+//!
+//! 其他表：`repos` (agent 資料夾內登記的 repo，push 的依據)、`todos` (agent 自己的待辦)、
+//! `handovers` (agent 之間的任務交接；接受時 claimed → claimed 改由請求者持有，同樣以單一 `UPDATE … WHERE` 完成)。
 
 use std::path::{Path, PathBuf};
 
@@ -134,6 +137,89 @@ pub struct Task {
     pub held: bool,
 }
 
+/// agent 資料夾內登記的 repo (`repos`)：push 只能推這裡的 repo，推到登記的專案
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Repo {
+    pub agent: String,
+    /// agent 資料夾內的相對路徑
+    pub path: String,
+    pub project_id: u64,
+    /// 登記時的 `group/project` (顯示用)
+    pub project_path: String,
+    pub created: String,
+}
+
+fn check_repo_project(r: &Repo, project_id: u64) -> Result<()> {
+    if r.project_id == project_id {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "{} is already registered to another project (project {}); use another path",
+            r.path, r.project_id
+        )))
+    }
+}
+
+/// 每個 agent 的 todo 上限 (含 done)
+pub const MAX_TODOS: usize = 200;
+/// 每個 agent 登記的 repo 上限 (`repos`)
+pub const MAX_REPOS: usize = 500;
+/// todo 文字的字元數上限
+pub const MAX_TODO_TEXT: usize = 500;
+pub const TODO_STATUSES: [&str; 3] = ["open", "doing", "done"];
+
+/// agent 自己的待辦 (`todos`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Todo {
+    pub todo_id: i64,
+    pub agent: String,
+    /// 已清除控制字元、單行
+    pub text: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<i64>,
+    pub created: String,
+    pub updated: String,
+}
+
+/// 交接請求的有效期 (未回覆)
+pub const HANDOVER_TTL_MS: i64 = 24 * 3600 * 1000;
+/// 交接的原因與回覆的字元數上限
+pub const MAX_HANDOVER_TEXT: usize = 1000;
+/// 每個請求者同時等待中的交接上限
+pub const MAX_PENDING_HANDOVERS: usize = 50;
+
+/// 交接請求 (`handovers`)：`to` 請求接手 `from` claim 中的任務
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Handover {
+    pub handover_id: i64,
+    pub task_id: i64,
+    /// 持有者
+    pub from: String,
+    /// 請求者
+    pub to: String,
+    pub reason: String,
+    pub reply: String,
+    /// `pending`、`accepted`、`declined`、`expired`、`cancelled`
+    pub status: String,
+    pub created: String,
+    pub expires: String,
+}
+
+/// agent 寫的一行文字：移除控制、bidi、零寬字元，換行與 tab 改為空白；去頭尾空白後必須 1..=`max` 個字元。
+pub fn clean_line(s: &str, max: usize, what: &str) -> Result<String> {
+    let out: String = s
+        .chars()
+        .filter(|c| !crate::sanitize::is_unsafe(*c))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let out = out.trim();
+    if out.is_empty() || out.chars().count() > max {
+        return Err(Error::new(format!("{what} must be 1..={max} characters")));
+    }
+    Ok(out.to_string())
+}
+
 /// 資料庫的一列 (狀態仍是字串)
 struct RawRow {
     id: i64,
@@ -197,64 +283,6 @@ fn create_private(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => home::check_private(path, false),
         Err(e) => Err(Error::io(path.display(), e)),
     }
-}
-
-/// slot 編號上限 (同一個 agent、同一個專案)
-const MAX_SLOT: i64 = 999_999;
-const SLOT_COLUMNS: &str = "id, agent, project_id, path, n, task_id, lease, head, repo";
-
-/// clone 的 slot：agent 資料夾內的 `gitlab/<path>/<n>`。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Slot {
-    pub id: i64,
-    pub agent: String,
-    pub project_id: u64,
-    /// 建立時的專案路徑 (專案改名後沿用舊的資料夾)
-    pub path: String,
-    pub n: i64,
-    pub task_id: Option<i64>,
-    /// 權杖 (閒置時為 None)
-    pub lease: Option<String>,
-    pub head: Option<String>,
-    /// 登記的資料夾 (`link_repo`)：agent 資料夾內的 repo 路徑
-    pub linked: Option<String>,
-}
-
-impl Slot {
-    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: r.get(0)?,
-            agent: r.get(1)?,
-            project_id: r.get::<_, i64>(2)? as u64,
-            path: r.get(3)?,
-            n: r.get(4)?,
-            task_id: r.get(5)?,
-            lease: r.get(6)?,
-            head: r.get(7)?,
-            linked: r.get(8)?,
-        })
-    }
-
-    /// agent 資料夾內的 slot 資料夾
-    pub fn dir(&self) -> String {
-        format!("gitlab/{}/{}", self.path, self.n)
-    }
-
-    pub fn repo_rel(&self) -> String {
-        match &self.linked {
-            Some(repo) => repo.clone(),
-            None => format!("{}/repo", self.dir()),
-        }
-    }
-}
-
-fn random_hex(n: usize) -> Result<String> {
-    use std::io::Read;
-    let mut buf = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .map_err(|e| Error::io("/dev/urandom", e))?;
-    Ok(crate::assets::hex(&buf))
 }
 
 impl Store {
@@ -494,7 +522,6 @@ impl Store {
         if n != 1 {
             return Err(Error::new(format!("task {id} is not claimed by {agent}")));
         }
-        self.release_task(id)?;
         self.event(id, agent, status.as_str())
     }
 
@@ -513,7 +540,6 @@ impl Store {
                 Some(s) => Error::new(format!("task {id} is already {s}")),
             });
         }
-        self.release_task(id)?;
         self.event(id, "user", "cancel")
     }
 
@@ -731,7 +757,6 @@ impl Store {
                 params![id, result, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
-        self.release_task(id)?;
         self.event(id, actor, &format!("close {result}"))
     }
 
@@ -875,197 +900,435 @@ impl Store {
         Ok(None)
     }
 
-    /// 登記 agent 資料夾內的 repo (`link_repo`) 為這個任務的 slot：之後 push、開 MR 照 slot 的規則。
-    /// 編號為負數 (不與 clone 的 slot 衝突)；同一個任務登記同一個路徑時沿用。
-    pub fn link_slot(&self, agent: &str, project_id: u64, path: &str, task_id: i64, repo: &str) -> Result<Slot> {
-        if let Some(s) = self.slot_for_repo(task_id, repo)? {
-            return if s.project_id == project_id {
-                Ok(s)
-            } else {
-                Err(Error::new(
-                    "this folder is already linked to another project for this task",
-                ))
-            };
-        }
-        self.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| self.db(e))?;
-        let res = (|| -> Result<i64> {
-            let pid = project_id as i64;
+    /// 登記 agent 資料夾內的 repo (system 建立的與 `link_repo` 的)：屬於 agent，不綁任務。
+    /// 同一 (agent, path) 只有一筆 (路徑不分大小寫，APFS)；已登記到同一個專案時沿用，別的專案時拒絕。
+    /// 每個 agent 最多 [`MAX_REPOS`] 筆：超過時拒絕新的登記 (使用者以 `uran repo remove` 刪除不用的)。
+    pub fn register_repo(&self, agent: &str, path: &str, project_id: u64, project_path: &str) -> Result<Repo> {
+        let r = self.immediate(|| {
+            if let Some(r) = self.repo(agent, path)? {
+                return Ok(r);
+            }
             let n: i64 = self
                 .conn
-                .query_row(
-                    "SELECT COALESCE(MIN(n), 0) - 1 FROM slots WHERE agent = ?1 AND project_id = ?2",
-                    params![agent, pid],
-                    |r| r.get(0),
-                )
-                .map(|n: i64| n.min(-1))
+                .query_row("SELECT COUNT(*) FROM repos WHERE agent = ?1", [agent], |r| r.get(0))
                 .map_err(|e| self.db(e))?;
+            if n >= MAX_REPOS as i64 {
+                return Err(Error::new(format!(
+                    "at most {MAX_REPOS} registered repositories per agent: ask the user to remove unused ones \
+                     (uran repo list --agent {agent}, uran repo remove {agent} <path>)"
+                )));
+            }
             self.conn
                 .execute(
-                    "INSERT INTO slots (agent, project_id, path, n, task_id, lease, leased_ms, repo)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![agent, pid, path, n, task_id, random_hex(16)?, time::now_ms(), repo],
+                    "INSERT INTO repos (agent, path, project_id, project_path, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![agent, path, project_id as i64, project_path, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            self.repo(agent, path)?
+                .ok_or_else(|| Error::new("tasks.db: repo vanished"))
+        })?;
+        check_repo_project(&r, project_id)?;
+        Ok(r)
+    }
+
+    /// 刪除登記 (路徑不分大小寫；不碰 workspace 的檔案)。之後這個路徑不能 push，直到再次登記。
+    pub fn remove_repo(&self, agent: &str, path: &str) -> Result<Option<Repo>> {
+        let Some(r) = self.repo(agent, path)? else {
+            return Ok(None);
+        };
+        self.conn
+            .execute(
+                "DELETE FROM repos WHERE agent = ?1 AND path = ?2",
+                params![r.agent, r.path],
+            )
+            .map_err(|e| self.db(e))?;
+        if let Some(a) = &self.audit {
+            a.record(
+                "repo",
+                json!({"agent": r.agent, "op": "remove", "path": r.path, "project_id": r.project_id}),
+            );
+        }
+        Ok(Some(r))
+    }
+
+    /// 這個 agent 登記的 repo (路徑不分大小寫)。
+    pub fn repo(&self, agent: &str, path: &str) -> Result<Option<Repo>> {
+        Ok(self
+            .repo_rows("WHERE agent = ?1 AND path = ?2 COLLATE NOCASE", &[&agent, &path])?
+            .into_iter()
+            .next())
+    }
+
+    /// 登記的 repo (`agent` 省略時為全部；agent、路徑排序)。
+    pub fn repos(&self, agent: Option<&str>) -> Result<Vec<Repo>> {
+        match agent {
+            Some(a) => self.repo_rows("WHERE agent = ?1", &[&a]),
+            None => self.repo_rows("", &[]),
+        }
+    }
+
+    fn repo_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Repo>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT agent, path, project_id, project_path, created_ms FROM repos {filter} ORDER BY agent, path"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(args, |r| {
+                Ok(Repo {
+                    agent: r.get(0)?,
+                    path: r.get(1)?,
+                    project_id: r.get::<_, i64>(2)? as u64,
+                    project_path: r.get(3)?,
+                    created: time::rfc3339(r.get(4)?),
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 以 `BEGIN IMMEDIATE` 執行 (先取得寫入鎖：計數與寫入之間不會被其他連線插入)。
+    fn immediate<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| self.db(e))?;
+        match f() {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT;").map_err(|e| self.db(e))?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    }
+
+    /// agent 的 todo (`agent` 省略時為全部；`all` 含 done)，依 id 排序。
+    pub fn todos(&self, agent: Option<&str>, all: bool) -> Result<Vec<Todo>> {
+        let done = if all { "" } else { " AND status != 'done'" };
+        let a = agent.unwrap_or_default();
+        let filter = if agent.is_some() {
+            format!("WHERE agent = ?1{done}")
+        } else {
+            format!("WHERE ?1 = ''{done}")
+        };
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, agent, text, status, task_id, created_ms, updated_ms FROM todos {filter} ORDER BY id"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([a], |r| {
+                Ok(Todo {
+                    todo_id: r.get(0)?,
+                    agent: r.get(1)?,
+                    text: r.get(2)?,
+                    status: r.get(3)?,
+                    task_id: r.get(4)?,
+                    created: time::rfc3339(r.get(5)?),
+                    updated: time::rfc3339(r.get(6)?),
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    fn todo_audit(&self, agent: &str, op: &str, id: i64) {
+        if let Some(a) = &self.audit {
+            a.record("todo", json!({"agent": agent, "op": op, "todo_id": id}));
+        }
+    }
+
+    /// 新增 todo (每個 agent 最多 [`MAX_TODOS`] 筆，含 done)。
+    pub fn todo_add(&self, agent: &str, text: &str, task_id: Option<i64>) -> Result<i64> {
+        let text = clean_line(text, MAX_TODO_TEXT, "text")?;
+        if let Some(t) = task_id
+            && (t < 1 || self.status_of(t)?.is_none())
+        {
+            return Err(Error::new(format!("task {t} does not exist")));
+        }
+        let id = self.immediate(|| {
+            let n: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM todos WHERE agent = ?1", [agent], |r| r.get(0))
+                .map_err(|e| self.db(e))?;
+            if n >= MAX_TODOS as i64 {
+                return Err(Error::new(format!(
+                    "at most {MAX_TODOS} todos per agent (done ones included): delete some first"
+                )));
+            }
+            let now = time::now_ms();
+            self.conn
+                .execute(
+                    "INSERT INTO todos (agent, text, status, task_id, created_ms, updated_ms) VALUES (?1, ?2, 'open', ?3, ?4, ?4)",
+                    params![agent, text, task_id, now],
                 )
                 .map_err(|e| self.db(e))?;
             Ok(self.conn.last_insert_rowid())
-        })();
-        match res {
-            Ok(id) => {
-                self.conn.execute_batch("COMMIT;").map_err(|e| self.db(e))?;
-                self.conn
-                    .query_row(
-                        &format!("SELECT {SLOT_COLUMNS} FROM slots WHERE id = ?1"),
-                        [id],
-                        Slot::row,
-                    )
-                    .map_err(|e| self.db(e))
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
+        })?;
+        self.todo_audit(agent, "add", id);
+        Ok(id)
+    }
+
+    /// 修改自己的 todo (文字或狀態)。
+    pub fn todo_update(&self, agent: &str, id: i64, text: Option<&str>, status: Option<&str>) -> Result<()> {
+        if text.is_none() && status.is_none() {
+            return Err(Error::new("give text or status"));
         }
-    }
-
-    /// 取得 (或沿用) 這個任務在這個專案的 slot：任務已持有就沿用；否則拿這個 agent 閒置的 slot (編號最小)，
-    /// 都沒有時新開一個。權杖為隨機值，同時只屬於一個任務。
-    pub fn lease_slot(&self, agent: &str, project_id: u64, path: &str, task_id: i64) -> Result<Slot> {
-        self.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| self.db(e))?;
-        let res = (|| -> Result<Slot> {
-            let find = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Result<Option<Slot>> {
-                self.conn
-                    .query_row(
-                        &format!("SELECT {SLOT_COLUMNS} FROM slots WHERE {sql}"),
-                        args,
-                        Slot::row,
-                    )
-                    .optional()
-                    .map_err(|e| self.db(e))
-            };
-            let pid = project_id as i64;
-            if let Some(s) = find(
-                "agent = ?1 AND project_id = ?2 AND task_id = ?3 AND repo IS NULL ORDER BY n LIMIT 1",
-                &[&agent, &pid, &task_id],
-            )? {
-                return Ok(s);
-            }
-            let lease = random_hex(16)?;
-            let now = time::now_ms();
-            let id = match find(
-                "agent = ?1 AND project_id = ?2 AND task_id IS NULL AND repo IS NULL ORDER BY n LIMIT 1",
-                &[&agent, &pid],
-            )? {
-                Some(idle) => {
-                    self.conn
-                        .execute(
-                            "UPDATE slots SET task_id = ?2, lease = ?3, leased_ms = ?4 WHERE id = ?1",
-                            params![idle.id, task_id, lease, now],
-                        )
-                        .map_err(|e| self.db(e))?;
-                    idle.id
-                }
-                None => {
-                    let n: i64 = self
-                        .conn
-                        .query_row(
-                            // 資料夾以路徑命名：同一路徑 (不分大小寫，APFS) 的其他專案 (例如改名後被新專案佔用) 也要避開
-                            "SELECT COALESCE(MAX(n), 0) + 1 FROM slots
-                             WHERE agent = ?1 AND (project_id = ?2 OR lower(path) = lower(?3))",
-                            params![agent, pid, path],
-                            |r| r.get(0),
-                        )
-                        .map_err(|e| self.db(e))?;
-                    if n > MAX_SLOT {
-                        return Err(Error::new("too many clones of this project"));
-                    }
-                    self.conn
-                        .execute(
-                            "INSERT INTO slots (agent, project_id, path, n, task_id, lease, leased_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            params![agent, pid, path, n, task_id, lease, now],
-                        )
-                        .map_err(|e| self.db(e))?;
-                    self.conn.last_insert_rowid()
-                }
-            };
-            find("id = ?1", &[&id])?.ok_or_else(|| Error::new("slot vanished"))
-        })();
-        match res {
-            Ok(s) => {
-                self.conn.execute_batch("COMMIT;").map_err(|e| self.db(e))?;
-                self.event(task_id, agent, &format!("lease {}", s.dir()))?;
-                Ok(s)
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
+        if status.is_some_and(|s| !TODO_STATUSES.contains(&s)) {
+            return Err(Error::new("status must be open, doing or done"));
         }
-    }
-
-    /// 交付後記下 commit (下次增量 bundle 的起點)。
-    pub fn set_slot_head(&self, slot_id: i64, head: &str) -> Result<()> {
-        self.conn
-            .execute("UPDATE slots SET head = ?2 WHERE id = ?1", params![slot_id, head])
-            .map(drop)
-            .map_err(|e| self.db(e))
-    }
-
-    /// 任務持有、且 repo 路徑為 `rel` 的 slot (push 只能推自己持有權杖的 clone)。
-    pub fn slot_for_repo(&self, task_id: i64, rel: &str) -> Result<Option<Slot>> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("SELECT {SLOT_COLUMNS} FROM slots WHERE task_id = ?1"))
-            .map_err(|e| self.db(e))?;
-        let rows = stmt.query_map([task_id], Slot::row).map_err(|e| self.db(e))?;
-        for r in rows {
-            let s = r.map_err(|e| self.db(e))?;
-            if s.repo_rel() == rel {
-                return Ok(Some(s));
-            }
-        }
-        Ok(None)
-    }
-
-    /// 歸還任務持有的所有權杖 (任務結束時)。
-    fn release_task(&self, task_id: i64) -> Result<()> {
-        // 登記的資料夾只屬於這個任務：刪除
-        self.conn
-            .execute("DELETE FROM slots WHERE task_id = ?1 AND repo IS NOT NULL", [task_id])
-            .map_err(|e| self.db(e))?;
-        self.conn
-            .execute(
-                "UPDATE slots SET task_id = NULL, lease = NULL, leased_ms = NULL WHERE task_id = ?1",
-                [task_id],
-            )
-            .map(drop)
-            .map_err(|e| self.db(e))
-    }
-
-    /// agent 提早歸還一個權杖 (`release_clone`)。
-    pub fn release_lease(&self, agent: &str, lease: &str) -> Result<()> {
-        // 登記的資料夾：刪除；clone 的 slot：閒置 (之後可重用)
-        let linked = self
-            .conn
-            .execute(
-                "DELETE FROM slots WHERE lease = ?1 AND agent = ?2 AND repo IS NOT NULL",
-                params![lease, agent],
-            )
-            .map_err(|e| self.db(e))?;
-        if linked == 1 {
-            return Ok(());
-        }
+        let text = text.map(|t| clean_line(t, MAX_TODO_TEXT, "text")).transpose()?;
         let n = self
             .conn
             .execute(
-                "UPDATE slots SET task_id = NULL, lease = NULL, leased_ms = NULL WHERE lease = ?1 AND agent = ?2",
-                params![lease, agent],
+                "UPDATE todos SET text = COALESCE(?3, text), status = COALESCE(?4, status), updated_ms = ?5
+                 WHERE id = ?1 AND agent = ?2",
+                params![id, agent, text, status, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
-            return Err(Error::new("no such lease for this agent"));
+            return Err(Error::new(format!("no todo {id} for {agent}")));
         }
+        self.todo_audit(agent, "update", id);
         Ok(())
     }
 
+    /// 刪除自己的 todo。
+    pub fn todo_delete(&self, agent: &str, id: i64) -> Result<()> {
+        let n = self
+            .conn
+            .execute("DELETE FROM todos WHERE id = ?1 AND agent = ?2", params![id, agent])
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Err(Error::new(format!("no todo {id} for {agent}")));
+        }
+        self.todo_audit(agent, "delete", id);
+        Ok(())
+    }
+
+    /// 過期 (未回覆超過 [`HANDOVER_TTL_MS`]) 的標為 expired；任務已不是持有者 claim 中的標為 cancelled。
+    fn expire_handovers(&self, now_ms: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE handovers SET status = 'expired' WHERE status = 'pending' AND expires_ms < ?1",
+                [now_ms],
+            )
+            .and_then(|_| {
+                self.conn.execute(
+                    "UPDATE handovers SET status = 'cancelled' WHERE status = 'pending' AND NOT EXISTS
+                     (SELECT 1 FROM tasks t WHERE t.id = handovers.task_id AND t.status = 'claimed' AND t.claimed_by = handovers.from_agent)",
+                    [],
+                )
+            })
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// `to` 請求接手別的 agent claim 中的任務。同一個任務、持有者與請求者已在等待時回傳既有的 id。
+    pub fn request_handover(&self, task_id: i64, to: &str, reason: &str) -> Result<i64> {
+        let reason = clean_line(reason, MAX_HANDOVER_TEXT, "reason")?;
+        self.expire_handovers(time::now_ms())?;
+        let t = self
+            .get(task_id)?
+            .ok_or_else(|| Error::new(format!("task {task_id} does not exist")))?;
+        // 保留中 (等待使用者確認) 的任務只會是 queued (`set_held` 與 `claim` 都限 held = 0)；仍明確拒絕
+        let from = match (t.status, t.claimed_by) {
+            _ if t.held => return Err(Error::new(format!("task {task_id} is waiting for the user"))),
+            (Status::Claimed, Some(f)) if f != to => f,
+            (Status::Claimed, Some(_)) => return Err(Error::new(format!("task {task_id} is already yours"))),
+            _ => return Err(Error::new(format!("task {task_id} is not claimed by another agent"))),
+        };
+        let (id, new) = self.immediate(|| {
+            if let Some(id) = self
+                .conn
+                .query_row(
+                    "SELECT id FROM handovers WHERE task_id = ?1 AND to_agent = ?2 AND from_agent = ?3 AND status = 'pending'",
+                    params![task_id, to, from],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| self.db(e))?
+            {
+                return Ok((id, false));
+            }
+            let pending: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM handovers WHERE to_agent = ?1 AND status = 'pending'",
+                    [to],
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))?;
+            if pending >= MAX_PENDING_HANDOVERS as i64 {
+                return Err(Error::new(format!(
+                    "at most {MAX_PENDING_HANDOVERS} pending handover requests per agent"
+                )));
+            }
+            let now = time::now_ms();
+            self.conn
+                .execute(
+                    "INSERT INTO handovers (task_id, from_agent, to_agent, reason, status, created_ms, expires_ms)
+                     VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
+                    params![task_id, from, to, reason, now, now + HANDOVER_TTL_MS],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok((self.conn.last_insert_rowid(), true))
+        })?;
+        if new {
+            self.event(task_id, to, &format!("handover_requested {id}"))?;
+        }
+        Ok(id)
+    }
+
+    fn handover_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Handover>> {
+        self.expire_handovers(time::now_ms())?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, task_id, from_agent, to_agent, reason, reply, status, created_ms, expires_ms FROM handovers {filter} ORDER BY id"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(args, |r| {
+                Ok(Handover {
+                    handover_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    from: r.get(2)?,
+                    to: r.get(3)?,
+                    reason: r.get(4)?,
+                    reply: r.get(5)?,
+                    status: r.get(6)?,
+                    created: time::rfc3339(r.get(7)?),
+                    expires: time::rfc3339(r.get(8)?),
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 與這個 agent 有關 (持有者或請求者)、等待中的交接。
+    pub fn handovers_for(&self, agent: &str) -> Result<Vec<Handover>> {
+        self.handover_rows(
+            "WHERE status = 'pending' AND (from_agent = ?1 OR to_agent = ?1)",
+            &[&agent],
+        )
+    }
+
+    /// 使用者看的交接清單 (預設只有等待中的；先把過期與任務已易手的標掉)。
+    pub fn handovers(&self, all: bool) -> Result<Vec<Handover>> {
+        self.expire_handovers(time::now_ms())?;
+        if all {
+            self.handover_rows("", &[])
+        } else {
+            self.handover_rows("WHERE status = 'pending'", &[])
+        }
+    }
+
+    /// 任務等待中的交接請求數。
+    pub fn pending_handovers(&self, task_id: i64) -> Result<u64> {
+        self.expire_handovers(time::now_ms())?;
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM handovers WHERE task_id = ?1 AND status = 'pending'",
+                [task_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u64)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 持有者回覆交接請求。接受時以單一 `UPDATE … WHERE claimed_by = 持有者 AND held = 0` 把任務轉給請求者，
+    /// 同一個任務其他等待中的請求改為 cancelled。
+    pub fn answer_handover(&self, agent: &str, id: i64, accept: bool, reply: &str) -> Result<Handover> {
+        let reply = if reply.is_empty() {
+            String::new()
+        } else {
+            clean_line(reply, MAX_HANDOVER_TEXT, "reply")?
+        };
+        let h = self
+            .handover_rows(
+                "WHERE id = ?1 AND from_agent = ?2 AND status = 'pending'",
+                &[&id, &agent],
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::new(format!("no pending handover {id} for a task {agent} holds")))?;
+        let status = if accept { "accepted" } else { "declined" };
+        self.immediate(|| {
+            let now = time::now_ms();
+            if accept {
+                let n = self
+                    .conn
+                    .execute(
+                        "UPDATE tasks SET claimed_by = ?3, updated_ms = ?4 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND held = 0",
+                        params![h.task_id, h.from, h.to, now],
+                    )
+                    .map_err(|e| self.db(e))?;
+                if n != 1 {
+                    return Err(Error::new(format!("task {} is no longer claimed by {agent}", h.task_id)));
+                }
+                self.conn
+                    .execute(
+                        "UPDATE handovers SET status = 'cancelled', decided_ms = ?2 WHERE task_id = ?1 AND status = 'pending' AND id != ?3",
+                        params![h.task_id, now, id],
+                    )
+                    .map_err(|e| self.db(e))?;
+            }
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE handovers SET status = ?2, reply = ?3, decided_ms = ?4 WHERE id = ?1 AND status = 'pending'",
+                    params![id, status, reply, now],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("handover {id} is no longer pending")));
+            }
+            Ok(())
+        })?;
+        self.event(h.task_id, agent, &format!("handover_{status} {id} to {}", h.to))?;
+        Ok(Handover {
+            status: status.into(),
+            reply,
+            ..h
+        })
+    }
+
+    /// 核准後直接交給 agent 的 GitLab MR 任務 (`request_related_mrs`)：不經 queued，其他 agent 無法先 claim。
+    /// `dedup_key` 已存在時不新增，回傳 `None`。
+    pub fn add_claimed_gitlab(
+        &self,
+        title: &str,
+        body: &str,
+        dedup_key: &str,
+        ext: &External,
+        untrusted: bool,
+        agent: &str,
+    ) -> Result<Option<i64>> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > MAX_TITLE || body.len() > MAX_BODY || dedup_key.is_empty() {
+            return Err(Error::new("invalid external task"));
+        }
+        let ext_json = serde_json::to_string(ext).map_err(|e| Error::new(e.to_string()))?;
+        let now = time::now_ms();
+        let n = self
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO tasks (title, body, source, status, claimed_by, created_ms, updated_ms, untrusted, dedup_key, ext)
+                 VALUES (?1, ?2, 'gitlab', 'claimed', ?3, ?4, ?4, ?5, ?6, ?7)",
+                params![title, body, agent, now, untrusted, dedup_key, ext_json],
+            )
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Ok(None);
+        }
+        let id = self.conn.last_insert_rowid();
+        self.event(id, "gitlab", "add")?;
+        self.event(id, agent, "claim")?;
+        Ok(Some(id))
+    }
     /// 過期的核准標為 expired。
     pub fn expire(&self) -> Result<()> {
         self.expire_at(time::now_ms())
@@ -1184,6 +1447,51 @@ impl Store {
             .query_row("SELECT task_id FROM approvals WHERE id = ?1", [id], |r| r.get(0))
             .map_err(|e| self.db(e))?;
         self.event(task, "user", &format!("approval_{status} {id}"))
+    }
+
+    /// 核准仍可使用 (已核准、未過期、未用過)，且任務、agent、操作、內容 hash 都相同；不改變狀態。
+    /// 分項處理的核准 (相關 MR) 先以此確認，全部成功後才 [`Store::consume`]。
+    pub fn check_approved(&self, id: i64, task_id: i64, agent: &str, action: &str, hash: &str) -> Result<()> {
+        self.expire()?;
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE id = ?1 AND status = 'approved' AND task_id = ?2
+                 AND agent = ?3 AND action = ?4 AND payload_hash = ?5",
+                params![id, task_id, agent, action, hash],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Err(Error::new(format!(
+                "approval {id} is not approved for this exact request (check uran approval list, or request again)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 核准中已處理成功的項目與結果 (`approval_items`)。
+    pub fn approval_item(&self, id: i64, item: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT result FROM approval_items WHERE approval_id = ?1 AND item = ?2",
+                params![id, item],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.db(e))
+    }
+
+    /// 記下核准中處理成功的項目 (同一項目只記第一次)。只限仍可使用的核准。
+    pub fn record_approval_item(&self, id: i64, item: &str, result: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO approval_items (approval_id, item, result, created_ms)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM approvals WHERE id = ?1 AND status = 'approved')",
+                params![id, item, result, time::now_ms()],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
     }
 
     /// 使用一次核准：必須已核准、未過期，且任務、agent、操作、內容 hash 都相同。
@@ -1547,71 +1855,6 @@ mod tests {
         assert!(Store::open_at(&link, None).is_err());
     }
 
-    /// slot 與權杖：同一個任務沿用、閒置的重用 (編號最小)、使用中的開新的、任務結束時歸還、權杖只屬於一個 agent
-    #[test]
-    fn slots_are_leased_exclusively_and_reused() {
-        let (_t, s) = store();
-        let a = s.add("a", "", "user").unwrap();
-        let b = s.add("b", "", "user").unwrap();
-        s.claim(a, "main").unwrap();
-        s.claim(b, "main").unwrap();
-        let s1 = s.lease_slot("main", 7, "g/p", a).unwrap();
-        assert_eq!(
-            (s1.dir(), s1.repo_rel()),
-            ("gitlab/g/p/1".to_string(), "gitlab/g/p/1/repo".to_string())
-        );
-        assert_eq!(s1.lease.as_ref().map(String::len), Some(32));
-        assert_eq!(
-            s.lease_slot("main", 7, "g/p", a).unwrap(),
-            s1,
-            "same task keeps its slot"
-        );
-        let s2 = s.lease_slot("main", 7, "g/p", b).unwrap();
-        assert_eq!(s2.n, 2, "slot 1 is taken");
-        assert_ne!(s1.lease, s2.lease);
-        let c = s.add("c", "", "user").unwrap();
-        s.claim(c, "other").unwrap();
-        assert_eq!(s.lease_slot("other", 7, "g/p", c).unwrap().n, 1, "per agent");
-        assert_eq!(
-            s.slot_for_repo(a, "gitlab/g/p/1/repo").unwrap().map(|x| x.id),
-            Some(s1.id)
-        );
-        assert!(s.slot_for_repo(a, "gitlab/g/p/2/repo").unwrap().is_none());
-        assert!(s.slot_for_repo(b, "gitlab/g/p/1/repo").unwrap().is_none());
-        s.set_slot_head(s1.id, &"a".repeat(40)).unwrap();
-        s.complete(a, "main", Status::Done, "ok").unwrap();
-        let d = s.add("d", "", "user").unwrap();
-        s.claim(d, "main").unwrap();
-        let again = s.lease_slot("main", 7, "g/p", d).unwrap();
-        assert_eq!((again.n, again.head.clone()), (1, Some("a".repeat(40))));
-        assert_ne!(again.lease, s1.lease, "a new lease");
-        assert!(
-            s.slot_for_repo(a, "gitlab/g/p/1/repo").unwrap().is_none(),
-            "old task lost it"
-        );
-        assert!(s.release_lease("other", again.lease.as_deref().unwrap()).is_err());
-        assert!(
-            s.release_lease("main", s1.lease.as_deref().unwrap()).is_err(),
-            "stale lease"
-        );
-        s.release_lease("main", again.lease.as_deref().unwrap()).unwrap();
-        assert!(
-            s.release_lease("main", again.lease.as_deref().unwrap()).is_err(),
-            "only once"
-        );
-        s.cancel(b).unwrap();
-        assert!(
-            s.slot_for_repo(b, "gitlab/g/p/2/repo").unwrap().is_none(),
-            "cancel releases"
-        );
-        // 專案改名後另一個專案佔用同一路徑 (大小寫不同也算，APFS)：資料夾不重疊
-        let e = s.add("e", "", "user").unwrap();
-        s.claim(e, "main").unwrap();
-        let other = s.lease_slot("main", 8, "G/P", e).unwrap();
-        assert_eq!(other.n, 3, "slots 1 and 2 of g/p belong to project 7");
-        assert!(s.slot_for_repo(e, "gitlab/G/P/1/repo").unwrap().is_none());
-    }
-
     #[test]
     fn newer_schema_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1695,5 +1938,301 @@ mod tests {
             )
             .unwrap();
         assert_eq!(s.auto_started_since(now - 86_400_000).unwrap(), 1);
+    }
+
+    /// repos：同一 (agent, 路徑) 一筆，大小寫變形視為同一路徑；同一個專案沿用、別的專案拒絕；agent 之間互不影響
+    #[test]
+    fn repos_are_per_agent_and_bound_to_one_project() {
+        let (_t, s) = store();
+        let r = s.register_repo("main", "gitlab/g/p/repo", 7, "g/p").unwrap();
+        assert_eq!(
+            (r.path.as_str(), r.project_id, r.project_path.as_str()),
+            ("gitlab/g/p/repo", 7, "g/p")
+        );
+        assert_eq!(
+            s.register_repo("main", "GITLAB/g/P/repo", 7, "g/p").unwrap().path,
+            "gitlab/g/p/repo"
+        );
+        for p in ["gitlab/g/p/repo", "GitLab/G/P/Repo"] {
+            let e = s.register_repo("main", p, 8, "g/q").unwrap_err().to_string();
+            assert!(e.contains("another project"), "{e}");
+        }
+        assert_eq!(s.repo("main", "Gitlab/G/p/REPO").unwrap().unwrap().project_id, 7);
+        assert!(s.repo("main", "gitlab/g/p").unwrap().is_none());
+        assert!(s.repo("main", "gitlab/g/p/repo/").unwrap().is_none());
+        assert!(s.repo("main", "gitlab/g/p/rep%").unwrap().is_none(), "no LIKE patterns");
+        assert!(s.repo("other", "gitlab/g/p/repo").unwrap().is_none());
+        s.register_repo("other", "gitlab/g/p/repo", 8, "g/q").unwrap();
+        assert_eq!(s.repos(Some("main")).unwrap().len(), 1);
+        assert_eq!(s.repos(None).unwrap().len(), 2);
+        // 刪除登記：大小寫不分、只刪這個 agent 的；之後可以登記到別的專案
+        assert_eq!(s.remove_repo("main", "GITLAB/G/P/REPO").unwrap().unwrap().project_id, 7);
+        assert!(s.remove_repo("main", "gitlab/g/p/repo").unwrap().is_none());
+        assert!(s.repo("other", "gitlab/g/p/repo").unwrap().is_some());
+        assert!(
+            s.remove_repo("main", "gitlab/g/p/rep%").unwrap().is_none(),
+            "no LIKE patterns"
+        );
+        s.register_repo("main", "gitlab/g/p/repo", 8, "g/q").unwrap();
+    }
+
+    /// 每個 agent 最多 MAX_REPOS 筆：超過時拒絕新的 (既有的同一路徑仍沿用)，刪除後可再登記；其他 agent 不受影響
+    #[test]
+    fn repos_are_capped_per_agent() {
+        let (_t, s) = store();
+        for i in 0..MAX_REPOS {
+            s.register_repo("main", &format!("r/{i}"), 7, "g/p").unwrap();
+        }
+        let e = s.register_repo("main", "r/new", 7, "g/p").unwrap_err().to_string();
+        assert!(e.contains("uran repo remove main"), "{e}");
+        assert!(s.repo("main", "r/new").unwrap().is_none());
+        assert_eq!(
+            s.register_repo("main", "R/0", 7, "g/p").unwrap().path,
+            "r/0",
+            "existing ones still work"
+        );
+        s.register_repo("other", "r/new", 7, "g/p").unwrap();
+        s.remove_repo("main", "r/1").unwrap().unwrap();
+        s.register_repo("main", "r/new", 7, "g/p").unwrap();
+        assert_eq!(s.repos(Some("main")).unwrap().len(), MAX_REPOS);
+    }
+
+    /// todo：清除控制、bidi、零寬字元，空白改為單行；只能改、刪自己的；每個 agent 上限 200 筆 (含 done)
+    #[test]
+    fn todos_are_owned_capped_and_cleaned() {
+        let (_t, s) = store();
+        let id = s.todo_add("main", " fix\u{202e} the\nbuild\u{200b} ", None).unwrap();
+        assert_eq!(s.todos(Some("main"), false).unwrap()[0].text, "fix the build");
+        for bad in ["", "   ", "\u{202e}\u{200b}", &"x".repeat(MAX_TODO_TEXT + 1)] {
+            assert!(s.todo_add("main", bad, None).is_err(), "{bad:?}");
+        }
+        assert!(s.todo_add("main", "x", Some(999)).is_err(), "unknown task");
+        assert!(s.todo_add("main", "x", Some(0)).is_err());
+        let task = s.add("t", "", "user").unwrap();
+        assert_eq!(s.todos(None, false).unwrap().len(), 1);
+        let linked = s.todo_add("main", "linked", Some(task)).unwrap();
+        assert_eq!(s.todos(Some("main"), false).unwrap()[1].task_id, Some(task));
+        // 別的 agent：看不到、改不了、刪不了
+        assert!(s.todos(Some("other"), true).unwrap().is_empty());
+        assert!(s.todo_update("other", id, Some("pwned"), None).is_err());
+        assert!(s.todo_update("other", id, None, Some("done")).is_err());
+        assert!(s.todo_delete("other", id).is_err());
+        assert_eq!(s.todos(Some("main"), true).unwrap()[0].text, "fix the build");
+        // 狀態只能是 open、doing、done (大小寫變形與 SQL 片段都拒絕)
+        for bad in ["DONE", "closed", "done' --", ""] {
+            assert!(s.todo_update("main", id, None, Some(bad)).is_err(), "{bad}");
+        }
+        assert!(s.todo_update("main", id, None, None).is_err());
+        s.todo_update("main", id, None, Some("done")).unwrap();
+        assert_eq!(s.todos(Some("main"), false).unwrap().len(), 1, "done is hidden");
+        assert_eq!(s.todos(Some("main"), true).unwrap().len(), 2);
+        s.todo_update("main", id, Some("new\ttext"), None).unwrap();
+        assert_eq!(s.todos(Some("main"), true).unwrap()[0].text, "new text");
+        s.todo_delete("main", linked).unwrap();
+        assert!(s.todo_delete("main", linked).is_err());
+        // 上限 (done 也算)；刪掉一筆後可以再加
+        for i in 1..MAX_TODOS {
+            s.todo_add("main", &format!("t{i}"), None).unwrap();
+        }
+        let e = s.todo_add("main", "one more", None).unwrap_err().to_string();
+        assert!(e.contains("at most 200"), "{e}");
+        assert!(s.todo_add("other", "own cap", None).is_ok());
+        s.todo_delete("main", id).unwrap();
+        assert!(s.todo_add("main", "one more", None).is_ok());
+    }
+
+    /// 交接：只能請求別的 agent claim 中的任務；只有持有者能回覆；接受以單一 UPDATE 轉移 (持有者已換人時失敗)、
+    /// 同一個任務其他請求取消；24 小時過期；同一請求沿用；請求者的等待中上限
+    #[test]
+    fn handovers_move_a_claim_only_from_its_holder() {
+        let (_t, s) = store();
+        let task = s.add("t", "", "user").unwrap();
+        assert!(
+            s.request_handover(task, "main", "r")
+                .unwrap_err()
+                .to_string()
+                .contains("not claimed")
+        );
+        s.claim(task, "holder").unwrap();
+        assert!(
+            s.request_handover(task, "holder", "r")
+                .unwrap_err()
+                .to_string()
+                .contains("already yours")
+        );
+        assert!(s.request_handover(999, "main", "r").is_err());
+        for bad in ["", " \n ", "\u{202e}", &"x".repeat(MAX_HANDOVER_TEXT + 1)] {
+            assert!(s.request_handover(task, "main", bad).is_err(), "{bad:?}");
+        }
+        let h = s.request_handover(task, "main", "need\u{202e} it\nnow").unwrap();
+        assert_eq!(s.request_handover(task, "main", "again").unwrap(), h, "reused");
+        let h3 = s.request_handover(task, "third", "me too").unwrap();
+        let mine = s.handovers_for("holder").unwrap();
+        assert_eq!(mine.len(), 2);
+        assert_eq!(
+            (mine[0].reason.as_str(), mine[0].from.as_str(), mine[0].to.as_str()),
+            ("need it now", "holder", "main")
+        );
+        assert_eq!(s.handovers_for("main").unwrap().len(), 1);
+        assert_eq!(s.pending_handovers(task).unwrap(), 2);
+        // 請求者、第三者不能回覆 (包含接受自己的請求)
+        for who in ["main", "third", "nobody"] {
+            assert!(s.answer_handover(who, h, true, "").is_err(), "{who}");
+        }
+        assert!(
+            s.answer_handover("holder", h, true, "\u{202e}").is_err(),
+            "reply cleaned to empty"
+        );
+        let a = s.answer_handover("holder", h, true, "ok\u{200b}!").unwrap();
+        assert_eq!((a.status.as_str(), a.reply.as_str()), ("accepted", "ok!"));
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!((t.status, t.claimed_by.as_deref()), (Status::Claimed, Some("main")));
+        // 其他請求已取消：原持有者不能再接受、重複接受也不行
+        assert!(s.answer_handover("holder", h3, true, "").is_err());
+        assert!(s.answer_handover("holder", h, true, "").is_err());
+        let all = s.handovers(true).unwrap();
+        assert_eq!(
+            all.iter().map(|h| h.status.as_str()).collect::<Vec<_>>(),
+            ["accepted", "cancelled"]
+        );
+        assert!(s.handovers(false).unwrap().is_empty());
+        // 持有者已不是 claim 中 (完成、或先被別的方式移轉)：等待中的請求取消，接受失敗
+        let h4 = s.request_handover(task, "third", "r").unwrap();
+        s.complete(task, "main", Status::Done, "ok").unwrap();
+        assert!(s.answer_handover("main", h4, true, "").is_err());
+        assert_eq!(s.handovers(true).unwrap().last().unwrap().status, "cancelled");
+        // 拒絕：任務不動
+        let t2 = s.add("t2", "", "user").unwrap();
+        s.claim(t2, "holder").unwrap();
+        let h5 = s.request_handover(t2, "main", "r").unwrap();
+        assert_eq!(
+            s.answer_handover("holder", h5, false, "busy").unwrap().status,
+            "declined"
+        );
+        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
+        // 保留中 (等待使用者確認)：claim 中的任務不會被保留 (set_held 只對 queued)；即使資料庫被改成保留，
+        // 請求與接受都拒絕、任務不動
+        let h_held = s.request_handover(t2, "main", "r").unwrap();
+        s.set_held(t2, true).unwrap();
+        assert!(!s.get(t2).unwrap().unwrap().held, "a claimed task is never held");
+        s.conn.execute("UPDATE tasks SET held = 1 WHERE id = ?1", [t2]).unwrap();
+        assert!(
+            s.request_handover(t2, "third", "r")
+                .unwrap_err()
+                .to_string()
+                .contains("waiting for the user")
+        );
+        assert!(s.answer_handover("holder", h_held, true, "").is_err());
+        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
+        s.conn.execute("UPDATE tasks SET held = 0 WHERE id = ?1", [t2]).unwrap();
+        s.answer_handover("holder", h_held, false, "").unwrap();
+        // 24 小時過期
+        let h6 = s.request_handover(t2, "main", "r").unwrap();
+        assert_ne!(h6, h5);
+        s.conn
+            .execute("UPDATE handovers SET expires_ms = 1 WHERE id = ?1", [h6])
+            .unwrap();
+        assert!(s.answer_handover("holder", h6, true, "").is_err());
+        assert_eq!(s.handovers(true).unwrap().last().unwrap().status, "expired");
+        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
+        // 請求者的等待中上限
+        for i in 0..MAX_PENDING_HANDOVERS {
+            let t = s.add(&format!("x{i}"), "", "user").unwrap();
+            s.claim(t, "holder").unwrap();
+            s.request_handover(t, "greedy", "r").unwrap();
+        }
+        let t = s.add("last", "", "user").unwrap();
+        s.claim(t, "holder").unwrap();
+        assert!(
+            s.request_handover(t, "greedy", "r")
+                .unwrap_err()
+                .to_string()
+                .contains("at most")
+        );
+    }
+
+    /// 相關 MR 的任務：直接 claim (不經 queued)，dedup key 重複時不新增
+    #[test]
+    fn claimed_gitlab_tasks_skip_the_queue() {
+        let (_t, s) = store();
+        let ext = External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 10,
+            note_id: None,
+            author: "alice".into(),
+            web_url: String::new(),
+            path: "g/p".into(),
+            creator: "bob".into(),
+        };
+        let id = s
+            .add_claimed_gitlab("MR", "b", "k", &ext, true, "main")
+            .unwrap()
+            .unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref(), t.source.as_str(), t.untrusted),
+            (Status::Claimed, Some("main"), "gitlab", true)
+        );
+        assert_eq!(s.open_external("mr", 7, 10).unwrap(), Some(id));
+        assert!(
+            s.add_claimed_gitlab("MR", "b", "k", &ext, false, "other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(s.add_claimed_gitlab(" ", "b", "k2", &ext, false, "main").is_err());
+    }
+}
+
+/// WebUI 的唯讀查詢 (任務詳情、auto 的剩餘時間)
+impl Store {
+    /// 任務的事件 (舊到新，最多 `limit` 筆)：(時間 ms, actor, 事件)
+    pub fn task_events(&self, task_id: i64, limit: usize) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT ts_ms, actor, event FROM events WHERE task_id = ?1 ORDER BY ts_ms ASC, id ASC LIMIT ?2")
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(params![task_id, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// auto 開始這個任務的時間 (`auto start <agent>` 事件，最新的一筆)
+    pub fn auto_started_at(&self, task_id: i64, agent: &str) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT MAX(ts_ms) FROM events WHERE task_id = ?1 AND actor = 'uran' AND event = ?2",
+                params![task_id, format!("auto start {agent}")],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+}
+
+#[cfg(test)]
+mod web_query_tests {
+    use super::*;
+
+    #[test]
+    fn task_events_and_auto_start_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "auto-1").unwrap();
+        assert_eq!(s.auto_started_at(id, "auto-1").unwrap(), None);
+        s.event(id, "uran", "auto start auto-1").unwrap();
+        let ev = s.task_events(id, 100).unwrap();
+        assert_eq!(ev.len(), 3, "{ev:?}");
+        assert_eq!(ev[2].2, "auto start auto-1");
+        assert_eq!(s.auto_started_at(id, "auto-1").unwrap(), Some(ev[2].0));
+        // 其他 agent 名稱、其他 actor 不算
+        assert_eq!(s.auto_started_at(id, "auto-10").unwrap(), None);
+        s.event(id, "main", "auto start auto-2").unwrap();
+        assert_eq!(s.auto_started_at(id, "auto-2").unwrap(), None);
+        assert_eq!(s.task_events(id, 2).unwrap().len(), 2);
+        assert!(s.task_events(id + 1, 100).unwrap().is_empty());
     }
 }

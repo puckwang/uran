@@ -17,6 +17,22 @@ use super::{Adapter, Ecosystem, Target, clean_path, decode, suspicious, valid_na
 
 pub const DEFAULT_UPSTREAM: &str = "https://api.nuget.org/v3/index.json";
 
+/// 多個上游時 Portia 自己的路由 (`/nuget/` 之後)：service index、flat container、registration
+pub const INDEX_ROUTE: &str = "v3/index.json";
+pub const FLAT_ROUTE: &str = "v3/flat/";
+pub const REGISTRATION_ROUTE: &str = "v3/registration/";
+
+impl Nuget {
+    /// 多個上游時的分類：`tail` 是 flat container 或 registration 之下的相對路徑 (與上游的網址結構無關)。
+    pub fn classify_tail(&self, flat: bool, tail: &str) -> Target {
+        let hive = if flat { "flatcontainer" } else { "registration" };
+        match Url::parse(&format!("https://portia.invalid/{hive}/{tail}")) {
+            Ok(url) => self.classify(&url),
+            Err(_) => Target::other(),
+        }
+    }
+}
+
 /// 套件 ID 中英數字以外允許的符號
 const ID_CHARS: &str = "-._";
 /// 版本中英數字以外允許的符號 (SemVer 2.0)

@@ -34,6 +34,11 @@ const SERVICE: Record<string, Label> = {
   missing: { text: "未建立", tone: "off" },
 };
 
+const TODO: Record<string, Label> = {
+  doing: { text: "進行中", tone: "run" },
+  open: { text: "待辦", tone: "off" },
+};
+
 const lookup = (table: Record<string, Label>, v: string): Label =>
   Object.hasOwn(table, v) ? table[v]! : { text: clean(v), tone: "off" };
 
@@ -41,6 +46,91 @@ export const taskLabel = (s: string) => lookup(TASK, s);
 export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
 export const serviceLabel = (s: string) => lookup(SERVICE, s);
+export const todoLabel = (s: string) => lookup(TODO, s);
 
 /** 可以取消的任務狀態 */
 export const isOpenTask = (s: string) => s === "queued" || s === "claimed";
+
+const CONTAINER: Record<string, Label> = {
+  running: { text: "執行中", tone: "ok" },
+  restarting: { text: "重新啟動中", tone: "warn" },
+  exited: { text: "已停止", tone: "bad" },
+  dead: { text: "異常結束", tone: "bad" },
+  created: { text: "已建立", tone: "off" },
+  paused: { text: "已暫停", tone: "off" },
+  removing: { text: "移除中", tone: "off" },
+};
+
+/** 容器引擎回報的容器狀態 */
+export const containerLabel = (s: string) => lookup(CONTAINER, s);
+
+// ---- 稽核 ----
+
+/**
+ * 主機稽核的 summary (`key=value` 以空白分隔，core 已遮蔽) → 欄位；同名取第一個。
+ * 值含空白時會被切開，所以只用來顯示格式固定的欄位 (帳號、原因、數量)。
+ */
+export function summaryFields(summary: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const tok of summary.split(" ")) {
+    const i = tok.indexOf("=");
+    if (i > 0 && !out.has(tok.slice(0, i))) out.set(tok.slice(0, i), tok.slice(i + 1));
+  }
+  return out;
+}
+
+const LOGOUT_REASON: Record<string, string> = { user: "登出", idle: "閒置登出", expired: "到期登出", evicted: "被新的 session 取代", others: "登出其他 session" };
+
+/** WebUI 的登入、登出事件 → 中文 (登出依 reason；登出其他 session 帶數量) */
+export function loginEventText(event: string, f: Map<string, string>): string {
+  switch (event) {
+    case "web_login":
+      return "登入";
+    case "web_login_failed":
+      return "登入失敗";
+    case "web_login_failed_suppressed":
+      return "登入失敗 (超過上限，未逐筆記錄)";
+    case "web_logout": {
+      const reason = f.get("reason") ?? "user";
+      const text = Object.hasOwn(LOGOUT_REASON, reason) ? LOGOUT_REASON[reason]! : `登出 (${clean(reason)})`;
+      const n = f.get("count");
+      return reason === "others" && n && /^[0-9]+$/.test(n) ? `${text} ×${n}` : text;
+    }
+    default:
+      return clean(event);
+  }
+}
+
+/** 主機稽核的來源：伺服器有給 `origin` 時用它；否則同 core 的判斷 (`via=web` 或 `web_*` 為 WebUI；actor 不是 user 的任務轉換為 daemon；其他為 CLI) */
+export function originText(event: string, f: Map<string, string>, origin?: string): string {
+  if (origin !== undefined) return ORIGIN[origin] ?? clean(origin);
+  if (f.get("via") === "web" || event.startsWith("web_")) return "WebUI";
+  if (event === "task" && f.get("actor") !== "user") return "daemon";
+  return "CLI";
+}
+
+const ORIGIN: Record<string, string> = { cli: "CLI", web: "WebUI", daemon: "daemon" };
+
+const DENY_REASON: Record<string, string> = {
+  "not-allowlisted": "不在白名單",
+  "unattributed-request": "無法辨識的請求",
+  "no-upstream-route": "沒有對應的上游",
+  "index-not-allowed": "不允許的索引",
+  "method-not-allowed": "不允許的方法",
+  "audit-unavailable": "稽核無法寫入",
+};
+
+const OUTCOME: Record<string, string> = { ok: "成功", failed: "失敗", allowed: "放行", blocked: "封鎖", allow: "放行" };
+
+/** Prospero 紀錄的結果 → 中文；`deny:<原因>` 翻成「拒絕：原因」，不認得的原因照原文 (清洗後) */
+export function outcomeText(o: string): string {
+  if (Object.hasOwn(OUTCOME, o)) return OUTCOME[o]!;
+  if (o.startsWith("deny:")) {
+    const r = o.slice(5);
+    return `拒絕：${Object.hasOwn(DENY_REASON, r) ? DENY_REASON[r]! : clean(r)}`;
+  }
+  return clean(o);
+}
+
+/** 失敗、封鎖、拒絕 */
+export const isBadOutcome = (o: string) => o === "failed" || o === "blocked" || o.startsWith("deny");

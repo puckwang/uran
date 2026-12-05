@@ -164,9 +164,10 @@ async fn sparse_clone(url: String, keep: Vec<String>, dir: std::path::PathBuf) -
 }
 
 /// sparse-checkout：不保留的 Claude 設定 (含大小寫與 `ſ` 變形、任何深度) 不進工作目錄，git 狀態仍是乾淨的；
-/// `commit -a` 不會把它們當成刪除；之後以 bundle 交付的新 commit 也一樣被排除 (agent 自己 fetch、checkout)
+/// `commit -a` 不會把它們當成刪除；oberon 更新 mirror 與排除清單後，agent 自己 `git fetch origin`、checkout
+/// 的新 commit 也一樣被排除
 #[tokio::test]
-async fn sparse_checkout_keeps_git_clean_and_survives_bundles() {
+async fn sparse_checkout_keeps_git_clean_after_agent_fetches() {
     let tmp = tempfile::tempdir().unwrap();
     let up = tmp.path().join("up");
     std::fs::create_dir_all(&up).unwrap();
@@ -191,7 +192,6 @@ async fn sparse_checkout_keeps_git_clean_and_survives_bundles() {
     sh(&up, &["add", "-A"]);
     sh(&up, &["commit", "-q", "-m", "init"]);
     let url = format!("file://{}", up.display());
-    let git = Git::FILE_FOR_TESTS;
     let checkout = |keep: Vec<String>, dir: std::path::PathBuf| sparse_clone(url.clone(), keep, dir);
     // 預設：保留 CLAUDE.md
     let (repo, _) = checkout(vec!["claude_md".into()], tmp.path().join("a")).await;
@@ -235,7 +235,8 @@ async fn sparse_checkout_keeps_git_clean_and_survives_bundles() {
     sh(&repo, &["commit", "-q", "-am", "change"]);
     assert_eq!(sh(&repo, &["show", "--name-only", "--format=", "HEAD"]), "src/main.rs");
 
-    // 上游新增新的 Claude 設定；以 bundle 交付、更新排除清單後，agent 自己 fetch + checkout 也不會出現
+    // 上游新增新的 Claude 設定；oberon 更新 mirror (這裡以另一個本機 repo 代替) 與排除清單後，
+    // agent 自己 fetch + checkout 也不會出現
     for f in ["new/.claude/hooks.json", "x/.MCP.json"] {
         let p = up.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -243,41 +244,24 @@ async fn sparse_checkout_keeps_git_clean_and_survives_bundles() {
     }
     sh(&up, &["add", "-A"]);
     sh(&up, &["commit", "-q", "-m", "more"]);
-    let (stage, patterns) = checkout(vec!["claude_md".into()], tmp.path().join("stage")).await;
-    let base = sh(&repo, &["rev-parse", "refs/remotes/origin/target"]);
-    let bundle = tmp.path().join("update.bundle");
-    git.bundle(&stage, &bundle, &["refs/remotes/origin/target"], Some(&base))
-        .await
-        .unwrap();
+    let (mirror, patterns) = checkout(vec!["claude_md".into()], tmp.path().join("mirror")).await;
     std::fs::write(repo.join(".git/info/sparse-checkout"), patterns).unwrap();
     sh(
         &repo,
         &[
             "fetch",
             "-q",
-            bundle.to_str().unwrap(),
+            mirror.to_str().unwrap(),
             "refs/remotes/origin/target:refs/remotes/origin/target",
         ],
     );
     sh(&repo, &["checkout", "-q", "-B", "uran/y", "refs/remotes/origin/target"]);
     assert!(!repo.join("new/.claude").exists() && !repo.join("x/.MCP.json").exists());
     assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean after the update");
-    // base 已是最新：沒有新物件時增量 bundle 失敗 (呼叫端改為不交付)
-    let head = sh(&up, &["rev-parse", "HEAD"]);
-    assert!(
-        git.bundle(
-            &stage,
-            &tmp.path().join("empty.bundle"),
-            &["refs/remotes/origin/target"],
-            Some(&head)
-        )
-        .await
-        .is_err()
-    );
 }
 
-/// 重用 slot 前的檢查：agent 關掉 sparse-checkout (任何大小寫、`sparse-checkout disable`、cone、include、
-/// worktreeConfig) 或把排除的 Claude 設定還原到工作目錄 (`git show`、`git checkout --`) 時，視為不完整 (重建 slot)
+/// 交付到已存在的 repo 前的檢查：agent 關掉 sparse-checkout (任何大小寫、`sparse-checkout disable`、cone、include、
+/// worktreeConfig) 或把排除的 Claude 設定還原到工作目錄 (`git show`、`git checkout --`) 時，視為不完整 (拒絕，請 agent 換新路徑)
 #[tokio::test]
 async fn tampered_sparse_checkout_is_detected() {
     use oberon::checkout::sparse_intact;

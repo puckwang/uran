@@ -6,5 +6,6 @@ pub mod config;
 pub mod policy;
 pub mod proxy;
 pub mod tls;
+pub mod upstream;
 
 pub use proxy::{AppState, app};

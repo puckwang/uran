@@ -282,6 +282,48 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
             .is_err(),
         "only the claiming agent completes"
     );
+    // todo：agent 由 miranda 的 session 帶入，只看到自己的
+    let todo = m
+        .mcp
+        .tool("main", "todo_add", json!({"text": "write tests", "task_id": id}))
+        .unwrap();
+    let todo_id = todo["todo_id"].as_i64().expect("todo id");
+    assert_eq!(store.todos(Some("main"), false).unwrap()[0].todo_id, todo_id);
+    assert_eq!(m.mcp.tool("other", "todo_list", json!({})).unwrap(), json!([]));
+    assert!(m.mcp.tool("other", "todo_delete", json!({"todo_id": todo_id})).is_err());
+    // 交接：別的 agent 請求，持有者在 list_tasks 看到數量並回覆
+    let h = m
+        .mcp
+        .tool(
+            "other",
+            "request_handover",
+            json!({"id": id, "reason": "I know this code"}),
+        )
+        .unwrap();
+    let hid = h["handover_id"].as_i64().expect("handover id");
+    let list = m.mcp.tool("main", "list_tasks", json!({})).unwrap();
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id && t["handover_requests"] == 1),
+        "{list}"
+    );
+    assert!(
+        m.mcp
+            .tool("other", "answer_handover", json!({"handover_id": hid, "accept": true}))
+            .is_err(),
+        "only the holder answers"
+    );
+    let ans = m
+        .mcp
+        .tool(
+            "main",
+            "answer_handover",
+            json!({"handover_id": hid, "accept": false, "reply": "almost done"}),
+        )
+        .unwrap();
+    assert_eq!(ans["status"], "declined", "{ans}");
     let done = m
         .mcp
         .tool(
@@ -517,6 +559,9 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     // oberon serve + core 的 oberon 控制通道
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(workspace.join("main")).unwrap();
+    // 唯讀 mirror (容器內為 /mirrors；測試時 oberon 直接使用這個資料夾)
+    let mirrors = dir.join("mirrors");
+    std::fs::create_dir_all(&mirrors).unwrap();
     let socket = dir.join("oberon/control.sock");
     let _serve = Proc(
         Command::new(&oberon)
@@ -524,6 +569,7 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
             .env("OBERON_SOCKET", &socket)
             .env("OBERON_WORKSPACE", &workspace)
             .env("OBERON_STAGE", dir.join("stage"))
+            .env("OBERON_MIRRORS", &mirrors)
             .env("OBERON_INSECURE_TEST_TRANSPORT", "1")
             .env("HOME", &dir)
             .spawn()
@@ -597,11 +643,17 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     );
     let co = mcp.tool("main", "checkout", json!({"id": mr})).unwrap();
     assert!(co["head"].is_string(), "{co}");
-    // CONTEXT.md 在 MR 的資料夾，repo 在這個任務持有的 slot (以 sparse-checkout 排除 repo 的 Claude 設定)
-    let target = workspace.join("main/gitlab/g/p/mr-3");
-    let repo = workspace.join("main/gitlab/g/p/1/repo");
-    assert_eq!(co["repo"], "/workspace/main/gitlab/g/p/1/repo", "{co}");
-    assert_eq!(co["lease"].as_str().map(str::len), Some(32), "{co}");
+    // CONTEXT.md 在 MR 的資料夾，repo 在同層的 repo/ (以 sparse-checkout 排除 repo 的 Claude 設定；origin 是唯讀 mirror)
+    let target = workspace.join("main/gitlab/g/p/-/mr-3");
+    let repo = target.join("repo");
+    assert_eq!(co["repo"], "/workspace/main/gitlab/g/p/-/mr-3/repo", "{co}");
+    assert_eq!(co["created"], true, "{co}");
+    assert!(co.get("lease").is_none(), "{co}");
+    // 路徑穿越：在 core 拒絕
+    assert!(
+        mcp.tool("main", "checkout", json!({"id": mr, "path": "../other/x"}))
+            .is_err()
+    );
     assert!(
         std::fs::read_to_string(repo.join(".git/info/sparse-checkout"))
             .unwrap()
@@ -666,7 +718,7 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     std::fs::write(repo.join("parser.rs"), "fn parse() { /* fixed */ }\n").unwrap();
     sh(&repo, &["commit", "-q", "-am", "fix error path"]);
     let local = sh(&repo, &["rev-parse", "HEAD"]);
-    let rel = "gitlab/g/p/1/repo";
+    let rel = "gitlab/g/p/-/mr-3/repo";
     assert!(
         mcp.tool("main", "push", json!({"id": mr, "repo": rel, "branch": "main"}))
             .is_err()
@@ -781,45 +833,42 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     )
     .unwrap();
 
-    // clone：不需任務，clone 範圍內專案的預設分支；之後以回傳的任務 push 與開 MR (同樣的限制)
+    // clone：不需任務，clone 範圍內專案的預設分支到 gitlab/<group>/<project>/-/repo；之後以回傳的任務 push 與開 MR (同樣的限制)
     assert!(mcp.tool("main", "clone", json!({"project": "../g/p"})).is_err());
     assert!(mcp.tool("main", "clone", json!({"project": "g/missing"})).is_err());
+    assert!(
+        mcp.tool("main", "clone", json!({"project": "g/p", "path": "/workspace/other/x"}))
+            .is_err()
+    );
     let cloned = mcp.tool("main", "clone", json!({"project": "g/p"})).unwrap();
     let cid = cloned["id"].as_i64().expect("clone task id");
-    // MR 任務已完成：slot 1 閒置，重用 (已有 repo：交付 bundle，agent 自己 fetch)
-    let crel = "gitlab/g/p/1/repo";
+    let crel = "gitlab/g/p/-/repo";
     assert_eq!(cloned["repo"], format!("/workspace/main/{crel}"), "{cloned}");
-    assert_eq!(
-        cloned["bundle"], "/workspace/main/gitlab/g/p/1/update.bundle",
+    assert_eq!(cloned["created"], true, "{cloned}");
+    assert!(
+        cloned.get("bundle").is_none() && cloned.get("lease").is_none(),
         "{cloned}"
     );
     let crepo = workspace.join("main").join(crel);
-    sh(
-        &crepo,
-        &[
-            "fetch",
-            "-q",
-            "../update.bundle",
-            "refs/remotes/origin/*:refs/remotes/origin/*",
-        ],
-    );
-    sh(
-        &crepo,
-        &["checkout", "-q", "-B", "uran/clone-1", "refs/remotes/origin/target"],
-    );
     assert_eq!(
         sh(&crepo, &["rev-parse", "HEAD"]),
         sh(&bare, &["rev-parse", "refs/heads/main"])
     );
-    // origin/HEAD 指向 origin/target (MR checkout 建立 slot 時設定，bundle 更新後跟著移動)：/security-review 等工具可用
-    assert_eq!(
-        sh(&crepo, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
-        "refs/remotes/origin/target"
-    );
+    // origin 是 mirror (物件以 alternates 共用)；origin/HEAD 可用 (/security-review 等工具)
+    let origin = sh(&crepo, &["remote", "get-url", "origin"]);
+    assert!(origin.ends_with("/7.git"), "{origin}");
     assert_eq!(sh(&crepo, &["diff", "--stat", "origin/HEAD...HEAD"]), "");
-    // 同一個任務再 clone：同一個 slot 與權杖
+    sh(&crepo, &["checkout", "-q", "-b", "uran/clone-1"]);
+    // 同一個任務再 clone：已存在的 repo 不改動，只更新 mirror；agent 以 git fetch origin 取得更新 (含剛才 push 的分支)
     let again = mcp.tool("main", "clone", json!({"project": "g/p", "id": cid})).unwrap();
-    assert_eq!((&again["repo"], &again["lease"]), (&cloned["repo"], &cloned["lease"]));
+    assert_eq!(
+        (&again["repo"], &again["created"]),
+        (&cloned["repo"], &json!(false)),
+        "{again}"
+    );
+    assert_eq!(sh(&crepo, &["rev-parse", "--abbrev-ref", "HEAD"]), "uran/clone-1");
+    sh(&crepo, &["fetch", "-q", "origin"]);
+    assert_eq!(sh(&crepo, &["rev-parse", "refs/remotes/origin/uran/fix-1"]), local);
     assert!(
         mcp.tool("main", "comment", json!({"id": cid, "body": "x"})).is_err(),
         "clone is not an MR"
@@ -829,6 +878,15 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
             "other",
             "push",
             json!({"id": cid, "repo": crel, "branch": "uran/clone-1"})
+        )
+        .is_err()
+    );
+    // 只能推自己登記的 repo
+    assert!(
+        mcp.tool(
+            "main",
+            "push",
+            json!({"id": cid, "repo": "gitlab/g/p", "branch": "uran/clone-1"})
         )
         .is_err()
     );
@@ -855,23 +913,22 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         json!({"id": cid, "status": "done", "result": "ok"}),
     )
     .unwrap();
-    // agent 關掉 sparse-checkout 並還原排除的設定：下次重用 slot 時整個重建 (不交付 bundle，舊的工作目錄不保留)
+    // agent 關掉 sparse-checkout 並放入排除的設定：同一路徑拒絕 (改用新路徑)
     sh(&crepo, &["config", "core.spArsecheckout", "false"]);
     std::fs::create_dir_all(crepo.join(".claude")).unwrap();
     std::fs::write(crepo.join(".claude/settings.json"), "{}").unwrap();
-    let rebuilt = mcp.tool("main", "clone", json!({"project": "g/p"})).unwrap();
-    assert_eq!(rebuilt["repo"], format!("/workspace/main/{crel}"), "{rebuilt}");
-    assert!(rebuilt["bundle"].is_null(), "{rebuilt}");
-    assert!(!crepo.join(".claude").exists() && !crepo.join("NOTES.md").exists());
-    assert_eq!(sh(&crepo, &["config", "core.sparseCheckout"]), "true");
-    assert_eq!(
-        sh(&crepo, &["rev-parse", "origin/HEAD"]),
-        sh(&bare, &["rev-parse", "refs/heads/main"])
-    );
+    assert!(mcp.tool("main", "clone", json!({"project": "g/p"})).is_err());
+    let fresh = mcp
+        .tool("main", "clone", json!({"project": "g/p", "path": "work/p-fresh"}))
+        .unwrap();
+    assert_eq!(fresh["repo"], "/workspace/main/work/p-fresh", "{fresh}");
+    let frepo = workspace.join("main/work/p-fresh");
+    assert!(!frepo.join(".claude").exists() && !frepo.join("NOTES.md").exists());
+    assert_eq!(sh(&frepo, &["config", "core.sparseCheckout"]), "true");
     mcp.tool(
         "main",
         "complete_task",
-        json!({"id": rebuilt["id"], "status": "done", "result": "ok"}),
+        json!({"id": fresh["id"], "status": "done", "result": "ok"}),
     )
     .unwrap();
 
@@ -899,9 +956,10 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         mcp.tool(
             "main",
             "link_repo",
-            json!({"path": "gitlab/g/p/1/repo", "project": "g/q"})
+            json!({"path": "gitlab/g/p/-/repo", "project": "g/q"})
         )
-        .is_err()
+        .is_err(),
+        "registered to another project"
     );
     let linked = mcp
         .tool("main", "link_repo", json!({"path": "work/app", "project": "g/q"}))

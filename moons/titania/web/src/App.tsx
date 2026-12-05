@@ -9,6 +9,7 @@ import { Audit } from "./pages/Audit";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
+import { System } from "./pages/System";
 import { Tasks } from "./pages/Tasks";
 
 type Auth = { state: "loading" } | { state: "out" } | { state: "in"; user: string } | { state: "error" };
@@ -23,8 +24,10 @@ function PageFor({ route }: { route: Route }) {
       return <Tasks />;
     case "approvals":
       return <Approvals />;
+    case "system":
+      return <System />;
     case "audit":
-      return <Audit />;
+      return <Audit tab={route.tab} q={route.q} />;
     case "settings":
       return <Settings section={route.section} />;
   }
