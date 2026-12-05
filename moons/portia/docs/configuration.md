@@ -54,12 +54,24 @@ HTTPS：
 | `hosts` | 見下表 | 允許經 `~/{host}/` 轉發的位置 | 可寫 `host`、origin 或帶路徑前綴的網址；只寫 host 時預設 https |
 | `mode` | `record` | `record` 只記錄，`enforce` 不在白名單回 403 | |
 | `allow` | `[]` | 白名單 | 支援 `*`，版本全放行 |
+| `restore_tarball_urls` | `false` | metadata 內的網址不改寫成 Portia | 只限 npm、單一上游 (不可與 `hosts`、`upstreams` 併用)；見下方 |
 
 | 生態系 | `upstream` 預設 | `hosts` 預設 |
 |---|---|---|
 | npm | `https://registry.npmjs.org/` | 無 |
 | nuget | `https://api.nuget.org/v3/index.json` | nuget.org 為整個主機；其他來源為 service index 所在目錄 |
 | pypi | `https://pypi.org/simple/` | `files.pythonhosted.org` |
+
+`restore_tarball_urls = true`：
+
+| 項目 | 行為 |
+|---|---|
+| npm metadata (packument) | 原樣轉送，`dist.tarball` 保留上游網址，`package-lock.json` 的 `resolved` 因此是 `registry.npmjs.org` |
+| 下載 | 客戶端須設定 npm 的 `replace-registry-host` (npm 預設 `npmjs`：把 `registry.npmjs.org` 換成設定的 registry，保留路徑前綴)，仍經 Portia 下載 |
+| redirect、白名單、稽核 | 不變 (redirect 仍改寫回 Portia，改寫不了的回 502) |
+| 不支援的客戶端 (例：yarn v1 依 lock 的網址下載) | 直連上游；上游不在 egress 白名單時被擋 |
+
+Lock 檔的網址 (其他生態系)：NuGet 的 `packages.lock.json` 只有 hash，沒有網址；PyPI 的 `uv.lock`、`poetry.lock` 記錄 index 給的網址 (Portia 的網址)。
 
 私有來源：
 
@@ -116,6 +128,30 @@ credential_file = "/etc/portia/registry/nexus"
 [[npm.upstreams]]
 name = "public"
 url = "https://registry.npmjs.org/"
+```
+
+## `[[clients]]`
+
+依 TCP 連線的來源 IP 套用另一份白名單 (uran 的每個 Environment 一筆)。
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `name` | 必填 | 稽核紀錄的 `client_name`；規則同上游名稱 |
+| `ips` | 必填 | 來源 IP，完全相等 (不支援網段)；同一個 IP 只能屬於一個 client |
+| `npm`、`nuget`、`pypi` | `[]` | 該 client 的白名單，**取代** (不是附加) 生態系的 `allow`；`mode` 與學習模式沿用生態系的設定 |
+
+| 情況 | 行為 |
+|---|---|
+| 來源 IP 符合某個 client | 用它的白名單 |
+| 不符任何 client | 用生態系的 `allow` |
+| 請求帶 `X-Forwarded-For` | 不影響對應 (即使 `trust_forwarded = true`，只看 TCP 來源) |
+| 名稱不合法或重複、`ips` 空的、IP 重複或為 `0.0.0.0`、`::` | 拒絕啟動 |
+
+```toml
+[[clients]]
+name = "web"
+ips = ["10.231.0.11"]
+npm = ["react", "@company/*"]
 ```
 
 ## 白名單

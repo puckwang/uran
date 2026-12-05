@@ -7,8 +7,9 @@ RUN apk add --no-cache squid \
  && apk info -v squid > /etc/squid/VERSION
 
 COPY config/squid.conf /etc/squid/squid.conf
-# 內建空白名單：未掛載 allowlist 時全部拒絕 (fail closed)
+# 內建空白名單：未掛載 allowlist 時全部拒絕 (fail closed)。放行規則預設為白名單 (掛載 access.conf 時取代)
 RUN : > /etc/squid/allowlist.txt \
+ && echo 'http_access allow allowlist' > /etc/squid/access.conf \
  && squid -k parse -f /etc/squid/squid.conf
 
 USER squid

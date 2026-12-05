@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use uran_web_proto::admin::{
-    AgentUsage, ContainerStat, LogSource, LogView, ProcView, SystemView, UsageView, agent_name_ok,
+    AgentUsage, ContainerStat, LogEntry, LogSource, LogView, ProcView, SystemView, UsageView, agent_name_ok,
 };
 
 use super::web::Masker;
@@ -193,6 +193,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_total: None,
         swap_total: None,
         swap_used: None,
+        outdated: Vec::new(),
     };
     let Some(engine) = ctx.engine.get() else {
         return empty;
@@ -267,6 +268,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_total,
         swap_total,
         swap_used,
+        outdated: super::services::outdated_environments(ctx),
     }
 }
 
@@ -459,13 +461,136 @@ pub fn agents_usage(ctx: &Context, mask: &Masker) -> UsageView {
 
 // ---------------------------------------------------------------- log
 
-/// 最後 `lines` 行 (舊到新)，每行遮蔽秘密、清除控制字元、截斷
-pub fn last_lines(text: &str, lines: usize, mask: &Masker) -> Vec<String> {
+/// 最後 `lines` 行 (舊到新)，拆成時間、來源與訊息；每個欄位遮蔽秘密、清除控制字元、截斷。
+/// tab (otel collector 等以 tab 分隔欄位) 先換成兩個空白，不會被當成控制字元顯示成 �
+pub fn last_entries(text: &str, lines: usize, default_source: &str, mask: &Masker) -> Vec<LogEntry> {
     let all: Vec<&str> = text.lines().collect();
     all[all.len().saturating_sub(lines)..]
         .iter()
-        .map(|l| mask.text(l.trim_end_matches('\r'), MAX_LOG_LINE))
+        .map(|l| {
+            let (ts_ms, source, message) = split_log_line(l.trim_end_matches('\r'), default_source);
+            LogEntry {
+                ts_ms,
+                source: mask.text(source, MAX_LOG_SOURCE),
+                message: mask.text(&message.replace('\t', "  "), MAX_LOG_LINE),
+            }
+        })
         .collect()
+}
+
+/// `uran logs`：把行內的 RFC 3339 時間 (compose 的 `--timestamps`、daemon.log 的前綴) 換成當地時間
+/// `YYYY-MM-DD HH:MM:SS`；其他部分原樣保留。
+pub fn localize_line(line: &str, offset_s: i64) -> String {
+    let (start, rest) = match line.find(" | ") {
+        Some(i)
+            if line[..i]
+                .trim()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                && !line[..i].trim().is_empty() =>
+        {
+            (i + 3, &line[i + 3..])
+        }
+        _ => (0, line),
+    };
+    let token = rest.split(' ').next().unwrap_or("");
+    match crate::time::parse_rfc3339(token) {
+        Some(ms) => format!(
+            "{}{}{}",
+            &line[..start],
+            crate::time::local_secs(ms, offset_s),
+            &rest[token.len()..]
+        ),
+        None => line.to_string(),
+    }
+}
+
+/// 逐行轉為當地時間後寫入 `inner` (不完整的行留到下一次寫入或 flush)
+pub struct LocalTimeLines<W: std::io::Write> {
+    inner: W,
+    offset_s: i64,
+    pending: Vec<u8>,
+}
+
+impl<W: std::io::Write> LocalTimeLines<W> {
+    pub fn new(inner: W, offset_s: i64) -> Self {
+        Self {
+            inner,
+            offset_s,
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for LocalTimeLines<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        while let Some(i) = self.pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=i).collect();
+            let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+            self.inner.write_all(localize_line(&text, self.offset_s).as_bytes())?;
+            self.inner.write_all(b"\n")?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.pending.is_empty() {
+            let text = String::from_utf8_lossy(&self.pending).into_owned();
+            self.pending.clear();
+            self.inner.write_all(localize_line(&text, self.offset_s).as_bytes())?;
+        }
+        self.inner.flush()
+    }
+}
+
+/// 來源欄的上限 (字元)
+const MAX_LOG_SOURCE: usize = 64;
+
+/// 一行 log → (時間, 來源, 訊息)。
+///
+/// - compose (`--timestamps`)：`<服務>  | <RFC 3339> <訊息>`
+/// - daemon.log、auto.log：`<RFC 3339> [<標籤>] <訊息>`
+///
+/// 不符合時整行是訊息、來源為 `default_source`、時間為 `None`。
+pub fn split_log_line<'a>(line: &'a str, default_source: &'a str) -> (Option<i64>, &'a str, &'a str) {
+    let mut source = default_source;
+    let mut rest = line;
+    let mut compose = false;
+    // compose 的前綴：`|` 前只有服務名稱 (英數與 `._-`) 與空白
+    if let Some(i) = line.get(..80.min(line.len())).and_then(|h| h.find('|'))
+        && let name = line[..i].trim()
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        source = name;
+        rest = line[i + 1..].trim_start();
+        compose = true;
+    }
+    let (ts, after) = match rest.split_once(' ') {
+        Some((t, a)) => match crate::time::parse_rfc3339(t) {
+            Some(ms) => (Some(ms), a),
+            None => (None, rest),
+        },
+        None => match crate::time::parse_rfc3339(rest) {
+            Some(ms) => (Some(ms), ""),
+            None => (None, rest),
+        },
+    };
+    let mut message = after;
+    // daemon.log、auto.log 的 `[標籤]` (compose 的行沒有)
+    if !compose
+        && let Some(tagged) = after.strip_prefix('[')
+        && let Some(end) = tagged.find(']')
+        && end > 0
+        && end <= MAX_LOG_SOURCE
+    {
+        source = &tagged[..end];
+        message = tagged[end + 1..].trim_start();
+    }
+    (ts, source, message)
 }
 
 pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std::result::Result<LogView, String> {
@@ -498,13 +623,20 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
                 "--profile",
                 super::WEB_PROFILE,
             ]);
-            cmd.args(["logs", "--no-color", "--tail", &n.to_string(), source.name()]);
+            cmd.args([
+                "logs",
+                "--no-color",
+                "--timestamps",
+                "--tail",
+                &n.to_string(),
+                source.name(),
+            ]);
             let out = process::output_bytes_within(&mut cmd, STEP).ok_or("could not read the log")?;
             String::from_utf8_lossy(&out).into_owned()
         }
     };
     Ok(LogView {
-        lines: last_lines(&text, n, mask),
+        entries: last_entries(&text, n, source.name(), mask),
     })
 }
 
@@ -698,10 +830,94 @@ mod tests {
     fn log_lines_are_masked_capped_and_newest_last() {
         let m = Masker::new(&["topsecretvalue".into()]);
         let text = format!("a\nb topsecretvalue\x1b[2J\r\n{}\n", "x".repeat(600));
-        let l = last_lines(&text, 2, &m);
+        let l = last_entries(&text, 2, "egress", &m);
         assert_eq!(l.len(), 2);
-        assert_eq!(l[0], "b [secret]\u{FFFD}[2J");
-        assert_eq!(l[1].chars().count(), MAX_LOG_LINE + 1);
-        assert_eq!(last_lines("a\nb\n", 100, &m), ["a", "b"]);
+        assert_eq!(l[0].message, "b [secret]\u{FFFD}[2J");
+        assert_eq!((l[0].ts_ms, l[0].source.as_str()), (None, "egress"));
+        assert_eq!(l[1].message.chars().count(), MAX_LOG_LINE + 1);
+        let all = last_entries("a\nb\n", 100, "x", &m);
+        assert_eq!(all.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        // 來源也遮蔽、清除控制字元
+        let e = &last_entries("2026-12-05T01:02:03Z [topsecretvalue\x1b] hi", 1, "daemon", &m)[0];
+        assert_eq!((e.source.as_str(), e.message.as_str()), ("[secret]\u{FFFD}", "hi"));
+        // tab 換成空白 (otel collector 的欄位)；其他控制字元仍換成 U+FFFD
+        let e = &last_entries("audit-1 | 2026-12-05T01:02:03Z 2026\tinfo\x1b[2J\tready", 1, "x", &m)[0];
+        assert_eq!(e.message, "2026  info\u{FFFD}[2J  ready");
+    }
+
+    #[test]
+    fn cli_lines_use_the_local_time() {
+        use std::io::Write;
+        let tw = 8 * 3600;
+        assert_eq!(
+            localize_line("2026-12-05T01:02:03.456Z [uran daemon] started", tw),
+            "2026-12-05 09:02:03 [uran daemon] started"
+        );
+        assert_eq!(
+            localize_line("egress-1  | 2026-12-05T23:59:59.9Z TCP_DENIED", tw),
+            "egress-1  | 2026-12-06 07:59:59 TCP_DENIED"
+        );
+        // 負位移跨日
+        assert_eq!(
+            localize_line("2026-12-05T01:02:03Z x", -5 * 3600),
+            "2026-12-04 20:02:03 x"
+        );
+        for keep in ["plain", "", "a | b 2026-12-05T01:02:03Z", "2026-12-05T25:02:03Z x"] {
+            assert_eq!(localize_line(keep, tw), keep);
+        }
+        let mut out = LocalTimeLines::new(Vec::new(), 0);
+        out.write_all(b"2026-12-05T01:02:03Z a\n2026-12-05T01:").unwrap();
+        out.write_all(b"02:04Z b\npartial").unwrap();
+        out.flush().unwrap();
+        assert_eq!(
+            String::from_utf8(out.inner).unwrap(),
+            "2026-12-05 01:02:03 a\n2026-12-05 01:02:04 b\npartial"
+        );
+    }
+
+    /// 2026-12-05T01:02:03.456Z：days_from_civil(2026, 12, 5) = 20792 (獨立驗算：2026-11-21 為 20778，加 14 天)
+    const TS: i64 = (20_792 * 86_400 + 3723) * 1000 + 456;
+
+    #[test]
+    fn log_lines_split_into_time_source_and_message() {
+        assert_eq!(crate::time::days_from_civil(2026, 12, 5), 20_792);
+        // docker compose --timestamps
+        assert_eq!(
+            split_log_line(
+                "egress-1  | 2026-12-05T01:02:03.456789012Z 1733 TCP_DENIED/403 GET",
+                "egress"
+            ),
+            (Some(TS), "egress-1", "1733 TCP_DENIED/403 GET")
+        );
+        // 位移
+        assert_eq!(
+            split_log_line("portia | 2026-12-05T09:02:03.456+08:00 ok", "portia"),
+            (Some(TS), "portia", "ok")
+        );
+        // daemon.log：時間與 [標籤]
+        assert_eq!(
+            split_log_line(
+                "2026-12-05T01:02:03.456Z [uran daemon] miranda control channel closed",
+                "daemon"
+            ),
+            (Some(TS), "uran daemon", "miranda control channel closed")
+        );
+        assert_eq!(
+            split_log_line("2026-12-05T01:02:03.456Z [auto-1 #12] {\"type\":\"x\"}", "auto"),
+            (Some(TS), "auto-1 #12", "{\"type\":\"x\"}")
+        );
+        // 沒有時間：整行是訊息
+        assert_eq!(split_log_line("plain line", "daemon"), (None, "daemon", "plain line"));
+        assert_eq!(split_log_line("", "daemon"), (None, "daemon", ""));
+        // 不是服務名稱的 `|` (訊息內的管線) 不當前綴；時間格式錯誤不當時間
+        assert_eq!(split_log_line("echo a | b", "agent"), (None, "agent", "echo a | b"));
+        assert_eq!(
+            split_log_line("db | 2026-13-05T01:02:03Z x", "db"),
+            (None, "db", "2026-13-05T01:02:03Z x")
+        );
+        // compose 的行裡出現 [ ] 不當標籤
+        assert_eq!(split_log_line("db | [x] y", "db"), (None, "db", "[x] y"));
+        assert_eq!(split_log_line("[] y", "daemon"), (None, "daemon", "[] y"));
+        assert_eq!(split_log_line(&format!("[{}] y", "a".repeat(65)), "daemon").1, "daemon");
     }
 }

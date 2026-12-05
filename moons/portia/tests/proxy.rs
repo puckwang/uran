@@ -65,6 +65,64 @@ async fn npm_metadata_is_rewritten_and_tarball_is_audited() {
     assert!(ev.complete);
 }
 
+/// restore_tarball_urls：metadata 的網址保留上游 (lock 的 resolved 不指向 Portia)；白名單、稽核與 redirect 的改寫不變
+#[tokio::test]
+async fn npm_restore_tarball_urls_keeps_metadata_but_not_redirects() {
+    let up = MockServer::start().await;
+    let tarball = format!("{}/react/-/react-19.0.0.tgz", up.uri());
+    Mock::given(method("GET"))
+        .and(path("/react"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"name": "react", "versions": {"19.0.0": {"dist": {"tarball": tarball}}}}),
+        ))
+        .mount(&up)
+        .await;
+    // 繞過：redirect 到上游的網址仍要改寫回 Portia (不能讓客戶端直連)
+    Mock::given(method("GET"))
+        .and(path("/react/-/react-19.0.0.tgz"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", format!("{}/cdn/react.tgz", up.uri())))
+        .mount(&up)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/evil/-/evil-1.0.0.tgz"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://attacker.example/x.tgz"))
+        .mount(&up)
+        .await;
+    let mut p = Proxy::start(&format!(
+        "[npm]\nupstream = \"{}/\"\nrestore_tarball_urls = true\nmode = \"enforce\"\nallow = [\"react\", \"evil\"]",
+        up.uri()
+    ))
+    .await;
+    let body = p.get("/npm/react").await.text().await.unwrap();
+    assert!(body.contains(&tarball), "{body}");
+    assert!(!body.contains(&p.base), "{body}");
+    assert_eq!(p.event().await.reason, "allowlisted");
+    let no_redirect = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = no_redirect
+        .get(format!("{}/npm/react/-/react-19.0.0.tgz", p.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let loc = r.headers()["location"].to_str().unwrap().to_string();
+    assert!(loc.starts_with(&format!("{}/npm/", p.base)), "{loc}");
+    p.event().await;
+    let r = no_redirect
+        .get(format!("{}/npm/evil/-/evil-1.0.0.tgz", p.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 502);
+    assert_eq!(p.event().await.reason, "redirect-outside-proxy");
+    // 白名單照常
+    assert_eq!(p.get("/npm/lodash").await.status(), 403);
+    assert_eq!(p.event().await.reason, "not-allowlisted");
+}
+
 #[tokio::test]
 async fn npm_scoped_package_keeps_encoding() {
     let up = MockServer::start().await;
@@ -110,6 +168,68 @@ async fn enforce_mode_blocks_unlisted_packages() {
     // 非套件請求不受白名單影響
     assert_eq!(p.get("/npm/-/ping").await.status(), 200);
     assert_eq!(p.event().await.reason, "not-package-scoped");
+}
+
+#[tokio::test]
+async fn clients_use_their_own_allowlist_by_source_ip() {
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount(&up)
+        .await;
+    let base = format!(
+        "[server]\ntrust_forwarded = true\n[npm]\nupstream = \"{}/\"\nmode = \"enforce\"\nallow = [\"lodash\", \"react\"]\n",
+        up.uri()
+    );
+    // 測試的連線來自 127.0.0.1：符合 client "web" → 只用它的白名單 (取代全域的 allow)
+    let mut p = Proxy::start(&format!(
+        "{base}[[clients]]\nname = \"web\"\nips = [\"127.0.0.1\"]\nnpm = [\"left-pad\"]\n"
+    ))
+    .await;
+    assert_eq!(p.get("/npm/left-pad").await.status(), 200);
+    let ev = p.event().await;
+    assert_eq!((ev.reason, ev.client_name.as_deref()), ("allowlisted", Some("web")));
+    for path in ["/npm/react", "/npm/LEFT-PAD-x", "/npm/left-pad%2f..%2freact"] {
+        assert_eq!(p.get(path).await.status(), 403, "{path}");
+        let ev = p.event().await;
+        assert_eq!(
+            (ev.decision, ev.client_name.as_deref()),
+            (Decision::Deny, Some("web")),
+            "{path}"
+        );
+    }
+    // 繞過：X-Forwarded-For 冒用別的位址不改變 client 的對應 (只看 TCP 來源)
+    let r = p
+        .http
+        .get(format!("{}/npm/react", p.base))
+        .header("x-forwarded-for", "10.231.0.99")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert_eq!(p.event().await.client_name.as_deref(), Some("web"));
+
+    // 其他位址的 client 不影響本機：用全域的 allow
+    let mut p = Proxy::start(&format!(
+        "{base}[[clients]]\nname = \"web\"\nips = [\"10.231.0.11\"]\nnpm = [\"left-pad\"]\n"
+    ))
+    .await;
+    assert_eq!(p.get("/npm/react").await.status(), 200);
+    let ev = p.event().await;
+    assert_eq!((ev.reason, ev.client_name), ("allowlisted", None));
+    let r = p
+        .http
+        .get(format!("{}/npm/left-pad", p.base))
+        .header("x-forwarded-for", "10.231.0.11")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        403,
+        "a forged header does not borrow another client's allowlist"
+    );
+    assert_eq!(p.event().await.client_name, None);
 }
 
 #[tokio::test]

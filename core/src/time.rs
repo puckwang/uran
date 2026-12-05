@@ -68,6 +68,17 @@ pub fn local(ms: i64, offset_s: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", sec / 3600, sec % 3600 / 60)
 }
 
+/// `YYYY-MM-DD HH:MM:SS` (位移 `offset_s` 後的當地時間)。
+pub fn local_secs(ms: i64, offset_s: i64) -> String {
+    let t = ms.div_euclid(1000) + offset_s;
+    format!("{}:{:02}", local(ms, offset_s), t.rem_euclid(60))
+}
+
+/// 給人看的時區位移 (秒)：主機時區，`--utc` 時為 0。
+pub fn display_offset() -> i64 {
+    display().0
+}
+
 /// 相對時間：`just now`、`3 min ago`、`in 2 h`、`5 days ago` (無條件捨去)。
 pub fn relative(ms: i64, now_ms: i64) -> String {
     let d = now_ms - ms;

@@ -4,7 +4,7 @@
 //! - API 一律要 cookie 與 `X-Uran-CSRF` 兩者 ([`Sessions::authorize`])：cookie 不分 port，會被送到
 //!   localhost 的其他伺服器，所以 cookie 單獨外洩時必須無法使用；token 只在登入的回應出現一次
 //! - cookie `__Host-uran-<啟動時的隨機 hex>`：`Secure; HttpOnly; SameSite=Strict; Path=/`，不設 `Max-Age`
-//! - 閒置 30 分鐘或登入超過 12 小時失效；帳密 (init) 改變時全部失效
+//! - 閒置或登入超過上限時失效 (init 的 `idle_minutes`、`max_hours`，預設 30 分鐘、12 小時)；帳密 (init) 改變時全部失效
 //! - 閒置以使用者操作計算：前端背景輪詢 (`X-Uran-Poll: 1`) 通過驗證也不延長閒置時間
 
 use std::collections::HashMap;
@@ -18,8 +18,25 @@ use uran_web_proto::admin::LogoutReason;
 use crate::checks::ct_eq;
 use crate::random;
 
+/// 預設的閒置上限與登入後的有效時間
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
 pub const MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// session 的時間上限 (init 帶來)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub idle: Duration,
+    pub max_age: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            idle: IDLE,
+            max_age: MAX_AGE,
+        }
+    }
+}
 /// 同時存在的 session 上限 (超過時淘汰最舊的)
 pub const MAX_SESSIONS: usize = 32;
 
@@ -47,6 +64,7 @@ pub struct Sessions {
     /// 新登入、重新登入、登出其他 session 時順便清掉的 session 的結束原因 (呼叫端以 [`Sessions::take_ended`]
     /// 取出並寫登出稽核)。帳密改變而失效的不算
     ended: Vec<LogoutReason>,
+    limits: Limits,
 }
 
 fn key(id: &str) -> [u8; 32] {
@@ -65,7 +83,13 @@ impl Sessions {
             cookie_name: format!("__Host-uran-{}", random::hex(&random::bytes::<8>())),
             map: HashMap::new(),
             ended: Vec::new(),
+            limits: Limits::default(),
         }
+    }
+
+    /// 之後的判斷改用新的上限 (init 換了設定；已存在的 session 也立即套用)
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     pub fn cookie_name(&self) -> &str {
@@ -106,7 +130,7 @@ impl Sessions {
         let ok = self
             .map
             .get(&k)
-            .is_some_and(|s| alive(s, now) && s.credentials == credentials);
+            .is_some_and(|s| alive(s, now, self.limits) && s.credentials == credentials);
         if !ok {
             self.map.remove(&k);
             return None;
@@ -132,7 +156,7 @@ impl Sessions {
         let ok = self
             .map
             .get(&k)
-            .is_some_and(|s| alive(s, now) && s.credentials == credentials);
+            .is_some_and(|s| alive(s, now, self.limits) && s.credentials == credentials);
         if !ok {
             self.map.remove(&k);
             return Err(Denied::Login);
@@ -150,15 +174,15 @@ impl Sessions {
     /// 這次請求會讓 session 因時間到而結束時的原因 (先呼叫，再 [`Sessions::authorize`])：
     /// 閒置 30 分鐘為 `Idle`，登入滿 12 小時為 `Expired`。帳密改變、不存在的 id 不算 (`None`)
     pub fn ending(&self, id: Option<&str>, credentials: u64, now: Instant) -> Option<LogoutReason> {
-        end_reason(self.map.get(&key(id?))?, credentials, now)
+        end_reason(self.map.get(&key(id?))?, credentials, now, self.limits)
     }
 
     /// 已結束 (閒置、到期、帳密已換) 的 session 全部刪除；時間到的記下原因
     fn drop_dead(&mut self, credentials: u64, now: Instant) {
         let ended = &mut self.ended;
         self.map.retain(|_, s| {
-            let keep = alive(s, now) && s.credentials == credentials;
-            if !keep && let Some(r) = end_reason(s, credentials, now) {
+            let keep = alive(s, now, self.limits) && s.credentials == credentials;
+            if !keep && let Some(r) = end_reason(s, credentials, now, self.limits) {
                 ended.push(r);
             }
             keep
@@ -172,7 +196,7 @@ impl Sessions {
             return;
         }
         self.ended
-            .push(end_reason(&s, credentials, now).unwrap_or(LogoutReason::Replaced));
+            .push(end_reason(&s, credentials, now, self.limits).unwrap_or(LogoutReason::Replaced));
     }
 
     /// 順便清掉的 session 的結束原因與數量 (取出後清空)
@@ -193,7 +217,7 @@ impl Sessions {
         let mut v: Vec<(bool, Duration, Duration)> = self
             .map
             .iter()
-            .filter(|(_, s)| alive(s, now) && s.credentials == credentials)
+            .filter(|(_, s)| alive(s, now, self.limits) && s.credentials == credentials)
             .map(|(k, s)| {
                 (
                     *k == me,
@@ -262,16 +286,16 @@ impl Sessions {
     }
 }
 
-fn alive(s: &Session, now: Instant) -> bool {
-    now.saturating_duration_since(s.last) < IDLE && now.saturating_duration_since(s.created) < MAX_AGE
+fn alive(s: &Session, now: Instant, l: Limits) -> bool {
+    now.saturating_duration_since(s.last) < l.idle && now.saturating_duration_since(s.created) < l.max_age
 }
 
 /// 時間到而結束的原因；仍有效或帳密已換 (不算登出) 為 `None`
-fn end_reason(s: &Session, credentials: u64, now: Instant) -> Option<LogoutReason> {
-    if s.credentials != credentials || alive(s, now) {
+fn end_reason(s: &Session, credentials: u64, now: Instant, l: Limits) -> Option<LogoutReason> {
+    if s.credentials != credentials || alive(s, now, l) {
         return None;
     }
-    Some(if now.saturating_duration_since(s.created) >= MAX_AGE {
+    Some(if now.saturating_duration_since(s.created) >= l.max_age {
         LogoutReason::Expired
     } else {
         LogoutReason::Idle
@@ -589,6 +613,36 @@ mod tests {
         assert!(!b.map.contains_key("u7"));
         assert_eq!(b.map.get(OVERFLOW), Some(&(1, t0)));
         assert_eq!(b.map.len(), MAX_TRACKED);
+    }
+
+    #[test]
+    fn configured_limits_apply_to_existing_sessions() {
+        let t0 = Instant::now();
+        let mut s = Sessions::new();
+        let (id, _) = s.create(user(), 1, t0);
+        let min = |m: u64| Duration::from_secs(m * 60);
+        s.set_limits(Limits {
+            idle: min(120),
+            max_age: min(24 * 60),
+        });
+        // 預設會閒置登出的 30 分鐘，延長後仍有效；剛好 120 分鐘失效
+        assert!(s.get(&id, 1, t0 + min(119)).is_some());
+        let t1 = t0 + min(119);
+        assert_eq!(s.ending(Some(&id), 1, t1 + min(120)), Some(LogoutReason::Idle));
+        // 縮短：已存在的 session 立即套用
+        let (id, _) = s.create(user(), 1, t0);
+        s.set_limits(Limits {
+            idle: min(5),
+            max_age: min(60),
+        });
+        assert!(s.get(&id, 1, t0 + min(5)).is_none());
+        let (id, _) = s.create(user(), 1, t0);
+        let mut t = t0;
+        while t + min(4) < t0 + min(60) {
+            t += min(4);
+            assert!(s.get(&id, 1, t).is_some());
+        }
+        assert_eq!(s.ending(Some(&id), 1, t0 + min(60)), Some(LogoutReason::Expired));
     }
 
     #[test]

@@ -252,10 +252,23 @@ mod tests {
         assert_eq!(build_args(true), ["build", "--no-cache", Service::Agent.name()]);
         let root = std::path::Path::new("/r");
         for (kind, prefix) in [
-            (Kind::Docker, &["compose", "-f", "compose.yml"][..]),
+            (
+                Kind::Docker,
+                &["compose", "-f", "compose.yml", "-f", "compose.environments.yml"][..],
+            ),
             (
                 Kind::Podman,
-                &["compose", "-f", "compose.yml", "-f", "compose.podman.yml"],
+                &[
+                    "compose",
+                    "-f",
+                    "compose.yml",
+                    "-f",
+                    "compose.environments.yml",
+                    "-f",
+                    "compose.podman.yml",
+                    "-f",
+                    "compose.environments.podman.yml",
+                ],
             ),
         ] {
             let mut cmd = Engine::new(kind, root).compose();

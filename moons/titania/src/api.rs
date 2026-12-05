@@ -16,9 +16,8 @@ use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uran_web_proto::admin::{
-    AuditSummary, AutoStart, AutoView, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView,
-    LogoutReason, PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail,
-    UsageView, WebSuppressed, WebView,
+    AuditSummary, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView, LogoutReason, PendingItem,
+    RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, UsageView, WebSuppressed, WebView,
 };
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue, SettingKey,
@@ -26,10 +25,12 @@ use uran_web_proto::settings::{
 };
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
-    ById, Created, Decide, Empty, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package, PackageEntry,
-    Query, SecretView, StatusView, TaskView, VersionView,
+    ById, Created, Decide, Empty, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
+    PackageEntry, Query, SecretView, StatusView, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
+
+use uran_web_proto::agents as ag;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -91,6 +92,13 @@ impl App {
 
     pub fn cookie_name(&self) -> String {
         lock(&self.sessions).cookie_name().to_string()
+    }
+
+    /// session 表，套用目前 init 的時間上限
+    fn sessions(&self, cfg: &Config) -> std::sync::MutexGuard<'_, Sessions> {
+        let mut s = lock(&self.sessions);
+        s.set_limits(cfg.limits);
+        s
     }
 }
 
@@ -453,7 +461,7 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
     let authed = if route.needs_session() {
         // cookie 與 X-Uran-CSRF 兩者都要 (GET 也一樣)；header 必須正好一個，只從 header 讀
         let token = checks::single(headers, "x-uran-csrf");
-        let mut s = lock(&app.sessions);
+        let mut s = app.sessions(&cfg);
         let id = s.id_from(headers);
         let now = Instant::now();
         // 閒置或登入時間到而結束：寫一筆登出稽核 (authorize 會刪除 session)
@@ -642,9 +650,23 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             write_op!(Op::TasksCancel(ById { id }))
         }
+        Route::RequeueTask(id) => {
+            try_parse!(empty_body(body));
+            write_op!(Op::TasksRequeue(ById { id }))
+        }
         Route::Decide(id, approve) => {
             try_parse!(empty_body(body));
-            write_op!(Op::ApprovalsDecide(Decide { id, approve }))
+            // 核准時直接套用的變更 (套件、轉移、轉送) 的說明：限制長度、換掉隱藏字元後回給畫面
+            match core
+                .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve }))
+                .await
+            {
+                Ok(mut v) => {
+                    v.applied = v.applied.map(|a| core_message(&a));
+                    json_response(StatusCode::OK, &v)
+                }
+                Err(e) => core_error(e),
+            }
         }
         Route::Audit => {
             let args = try_parse!(audit_args(q));
@@ -735,16 +757,70 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
         Route::AgentsTodos => view!(AgentTodos, Op::AgentsTodos(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
-        Route::Auto => view!(AutoView, Op::AutoStatus(Empty {})),
-        Route::AutoStart => {
-            let raw: RawMinutes = try_parse!(structure(body));
-            let args: AutoStart = try_parse!(typed(json!({"minutes": raw.minutes}), "minutes"));
-            write_op!(Op::AutoStart(args))
-        }
+        Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
+        Route::AutoStart => write_op!(Op::AutoStart(try_parse!(structure(body)))),
         Route::AutoStop => {
-            try_parse!(empty_body(body));
-            write_op!(Op::AutoStop(Empty {}))
+            let args: ag::AgentAutoStop = if body.is_empty() {
+                ag::AgentAutoStop { agent: None }
+            } else {
+                try_parse!(structure(body))
+            };
+            write_op!(Op::AutoStop(args))
         }
+        Route::AutoOrder => write_op!(Op::AutoOrder(try_parse!(structure(body)))),
+        Route::AgentDetail => {
+            let name = try_parse!(ag::Name::parse(param(q, "name")));
+            view!(ag::AgentDetail, Op::AgentsGet(ag::ByName { name }))
+        }
+        Route::AgentSave => write_op!(Op::AgentsSave(try_parse!(structure(body)))),
+        Route::AgentFile => write_op!(Op::AgentsFile(try_parse!(structure(body)))),
+        Route::Environments => list!(ag::EnvironmentView, Op::EnvironmentsList(Empty {})),
+        Route::EnvironmentSave => write_op!(Op::EnvironmentsSave(try_parse!(structure(body)))),
+        Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),
+        Route::AgentDelete => write_op!(Op::AgentsDelete(try_parse!(structure(body)))),
+        Route::TaskMr => {
+            let args: ag::TaskMr = try_parse!(structure(body));
+            let r = core.call::<Created>(user, Op::TasksMr(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(c) => json_response(StatusCode::OK, &c),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::TaskTransfer => write_op!(Op::TasksTransfer(try_parse!(structure(body)))),
+        Route::Mirrors => list!(ag::MirrorView, Op::MirrorsList(Empty {})),
+        Route::Claude => view!(ag::ClaudeView, Op::ClaudeGet(Empty {})),
+        Route::ClaudeSave => {
+            let args: ag::ClaudeSet = try_parse!(structure(body));
+            match core.call::<ag::ClaudeSaved>(user, Op::ClaudeSet(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::EnvClaudeSave => {
+            let args: ag::EnvClaudeSet = try_parse!(structure(body));
+            match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::EnvClaudeEdit => write_op!(Op::EnvClaudeEdit(try_parse!(structure(body)))),
+        Route::EnvClaudeEditStop => write_op!(Op::EnvClaudeEditStop(try_parse!(structure(body)))),
+        Route::EnvClaudeReview => write_op!(Op::EnvClaudeReview(try_parse!(structure(body)))),
+        Route::SystemApply => {
+            let args: Empty = try_parse!(structure(body));
+            match core
+                .call::<uran_web_proto::admin::ApplyResult>(user, Op::SystemApply(args))
+                .await
+            {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::Forwards => list!(ag::ForwardView, Op::ForwardList(Empty {})),
+        Route::ForwardPorts => list!(ag::ListeningPort, Op::ForwardPorts(Empty {})),
+        Route::ForwardStart => write_op!(Op::ForwardStart(try_parse!(structure(body)))),
+        Route::ForwardStop => write_op!(Op::ForwardStop(try_parse!(structure(body)))),
         Route::AuditSummary => {
             let args: Days = try_parse!(query_args(json!({"days": 1}), &[("days", num(q, "days"))]));
             view!(AuditSummary, Op::AuditSummary(args))
@@ -805,7 +881,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             write_op!(Op::LearnStop(Empty {}))
         }
-        Route::LearnReview => list!(PackageEntry, Op::LearnReview(Empty {})),
+        Route::LearnReview => list!(LearnCandidate, Op::LearnReview(Empty {})),
         Route::LearnApply => {
             let raw: RawPackages = try_parse!(structure(body));
             let _: LearnApply = try_parse!(typed(json!({"packages": raw.packages}), "packages"));
@@ -819,7 +895,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             let ms = |ago: Duration| wall.saturating_sub(ago).as_millis() as u64;
-            let list: Vec<SessionItem> = lock(&app.sessions)
+            let list: Vec<SessionItem> = app
+                .sessions(cfg)
                 .list(&a.id, cfg.credentials, now)
                 .into_iter()
                 .map(|(current, created, last)| SessionItem {
@@ -833,7 +910,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::SessionsRevoke => {
             try_parse!(empty_body(body));
             let (n, ended) = {
-                let mut s = lock(&app.sessions);
+                let mut s = app.sessions(cfg);
                 let n = s.revoke_others(&a.id, cfg.credentials, Instant::now());
                 (n, s.take_ended())
             };
@@ -1103,7 +1180,7 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
         return error(StatusCode::UNAUTHORIZED, "incorrect user or password");
     }
     lock(&app.backoff).succeed(&name);
-    let mut s = lock(&app.sessions);
+    let mut s = app.sessions(cfg);
     // 換新 session (不沿用請求帶來的 id：防 session fixation)；換掉、清掉的 session 寫登出稽核
     if let Some(old) = s.id_from(headers) {
         s.replace(&old, cfg.credentials, now);

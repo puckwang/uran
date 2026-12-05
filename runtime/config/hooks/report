@@ -1,0 +1,52 @@
+#!/bin/sh
+# uran：把 Claude Code 的 hook 事件交給 miranda (POST /hook)：tool 與 skill 的使用 (PostToolUse、
+# PostToolUseFailure)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分)。
+# 只用於統計。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
+set -u
+[ -n "${URAN_AGENT:-}" ] || exit 0
+input=$(head -c 1048576) || exit 0
+event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || exit 0
+name='^[A-Za-z0-9_.:@/-]{1,128}$'
+case "$event" in
+PostToolUse | PostToolUseFailure)
+	kind=tool
+	[ "$event" = PostToolUseFailure ] && kind=tool_failure
+	body=$(printf '%s' "$input" | jq -c --arg k "$kind" --arg re "$name" '
+		select((.tool_name // "") | test($re))
+		| {kind: $k, tool: .tool_name}
+		+ (if .tool_name == "Skill" then
+			((.tool_input.skill // .tool_input.command // "") | tostring) as $s
+			| if ($s | test($re)) then {skill: $s} else {} end
+		   else {} end)' 2>/dev/null) || exit 0
+	;;
+Stop | SubagentStop)
+	tp=$(printf '%s' "$input" | jq -r '.agent_transcript_path // .transcript_path // empty' 2>/dev/null) || exit 0
+	[ -f "$tp" ] || exit 0
+	state="${HOME:-/tmp}/.cache/uran-hook"
+	mkdir -p "$state" 2>/dev/null || exit 0
+	key=$(printf '%s' "$tp" | sha256sum | cut -c1-32)
+	seen=$(cat "$state/$key" 2>/dev/null || echo 0)
+	case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
+	total=$(wc -l <"$tp" 2>/dev/null) || exit 0
+	[ "$total" -gt "$seen" ] || exit 0
+	echo "$total" >"$state/$key"
+	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重
+	body=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -cs --arg re "$name" '
+		[.[] | select(.type == "assistant") | .message | select(.usage != null)] | unique_by(.id)
+		| select(length > 0)
+		| {kind: "turn",
+		   input_tokens: (map(.usage.input_tokens // 0) | add),
+		   output_tokens: (map(.usage.output_tokens // 0) | add),
+		   cache_read_tokens: (map(.usage.cache_read_input_tokens // 0) | add),
+		   cache_creation_tokens: (map(.usage.cache_creation_input_tokens // 0) | add)}
+		+ ((map(.model // "") | map(select(test($re)))) as $m | if ($m | length) > 0 then {model: $m[-1]} else {} end)
+		' 2>/dev/null) || exit 0
+	;;
+*) exit 0 ;;
+esac
+[ -n "$body" ] || exit 0
+# 背景送出，不拖慢 Claude Code
+(curl -s -m 3 --noproxy '*' -o /dev/null -X POST "http://miranda:8080/hook" \
+	-H 'Content-Type: application/json' -H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION:-}" \
+	--data-binary "$body" >/dev/null 2>&1 &)
+exit 0

@@ -62,6 +62,8 @@ pub struct Package {
     pub kind: String,
     pub allowed: bool,
     pub reason: String,
+    /// Portia 的 `client_name` (uran 的 Environment)；沒有時為 `None`
+    pub client: Option<String>,
 }
 
 /// uran worker 稽核紀錄一行 (只取報表需要的欄位)。
@@ -320,6 +322,7 @@ pub fn parse_portia_line(line: &str) -> Option<Package> {
         kind: s("kind").unwrap_or_default(),
         allowed: s("decision")? == "allow",
         reason: s("reason").unwrap_or_default(),
+        client: s("client_name"),
     })
 }
 
@@ -616,7 +619,8 @@ mod tests {
                 version: Some("19.0.0".into()),
                 kind: "download".into(),
                 allowed: true,
-                reason: "allowlisted".into()
+                reason: "allowlisted".into(),
+                client: None
             }
         );
         let d = parse_portia_line(r#"{"ts":"2026-10-28T01:23:45Z","ecosystem":"pypi","kind":"metadata","package":"requests","version":null,"decision":"deny","reason":"not-allowlisted"}"#).unwrap();

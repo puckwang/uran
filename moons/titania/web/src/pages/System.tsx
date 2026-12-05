@@ -1,14 +1,50 @@
 import { useState } from "react";
-import type { ContainerStat, LogSource, LogView, SystemView } from "../api/types";
+import { api } from "../api/client";
+import type { ContainerStat, LogEntry, LogSource, LogView, OutdatedEnv, SystemApplied, SystemView } from "../api/types";
 import { BarCell } from "../components/Charts";
 import { Icon } from "../components/Icon";
-import { OVERVIEW_INTERVAL_MS } from "../components/OverviewContext";
-import { Blade, Cmd, CmdBar, CmdSep, Dot, Dropdown, Empty, MessageBar, PageTitle } from "../components/ui";
-import { query } from "../lib/format";
+import { POLL } from "../components/OverviewContext";
+import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
+import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
+import { serviceAbout } from "../lib/services";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, percentOf } from "../lib/usage";
-import { useApi } from "../lib/useApi";
+import { useAction, useApi } from "../lib/useApi";
+
+/** 套用的結果 (一句話)：立即重建的、等 session 結束的 */
+export function appliedText(r: SystemApplied | null | undefined): string {
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map(clean) : []);
+  const applied = names(r?.applied);
+  const waiting = names(r?.waiting);
+  const parts = [applied.length > 0 ? `已重建 ${applied.join("、")}` : "", waiting.length > 0 ? `等 session 結束後重建 ${waiting.join("、")}` : ""].filter(Boolean);
+  return parts.length > 0 ? parts.join("；") : "已送出套用";
+}
+
+/** 設定已改變、需要重建的 Environment 容器 */
+function OutdatedBanner({ list, busy, onApply }: { list: OutdatedEnv[]; busy: boolean; onApply: () => void }) {
+  return (
+    <div className="sys-outdated" role="region" aria-label="待重建的 Environment">
+      <Icon name="alert" />
+      <div className="sys-outdated-b">
+        <p className="sys-outdated-h">{list.length} 個 Environment 容器的設定已變更，重建後才生效</p>
+        <ul>
+          {list.map((o) => (
+            <li key={o.environment}>
+              <a className="mono" href={`#/environments/${encodeURIComponent(o.environment)}`}>
+                {clean(o.environment)}
+              </a>
+              {o.sessions > 0 && <span className="dim"> · 有 {o.sessions} 個 session，結束後套用</span>}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Btn success busy={busy} onClick={onApply}>
+        套用
+      </Btn>
+    </div>
+  );
+}
 
 const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "db", "audit", "telemetry", "miranda", "oberon", "egress-oberon", "agent", "titania", "auto", "daemon"];
 const LINES = [
@@ -19,52 +55,105 @@ const LINES = [
 
 export const isLogSource = (s: string): s is LogSource => (LOG_SOURCES as readonly string[]).includes(s);
 
-/** log 檢視 (伺服器已遮蔽秘密、清除控制字元、截斷；新的在下) */
-export function LogPanel({ source, onClose }: { source: LogSource; onClose: () => void }) {
+/** log 檢視：行數、重新整理、表格 (本地時間、來源、訊息；伺服器已遮蔽秘密、清除控制字元、截斷；新的在上) */
+export function LogViewer({ source, scroll = false }: { source: LogSource; scroll?: boolean }) {
   const [lines, setLines] = useState(100);
-  const { data, error, initial, reload } = useApi<LogView>(`/api/logs${query({ service: source, lines })}`);
-  const title = source === "auto" ? "Auto" : source === "daemon" ? "Core daemon" : source;
+  const { data, error, initial, refreshing, reload } = useApi<LogView>(`/api/logs${query({ service: source, lines })}`, { keep: true, keepKey: source });
+  const rows = [...(data?.entries ?? [])].reverse();
   return (
-    <Blade title={<>Log · {title}</>} onClose={onClose}>
+    <>
       <div className="sys-logbar">
         <Dropdown label="行數" value={lines} options={LINES} onChange={setLines} />
-        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" onClick={reload}>
-          <Icon name="refresh" />
+        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" onClick={reload} disabled={refreshing} aria-busy={refreshing || undefined}>
+          {refreshing ? <Spinner /> : <Icon name="refresh" />}
         </button>
       </div>
       <MessageBar error={error} />
-      {initial && <span className="skel skel-line" aria-hidden="true" />}
-      {data && (data.lines.length === 0 ? <div className="empty">沒有資料</div> : <pre className="pre sys-log">{data.lines.map((l) => `${l}\n`).join("")}</pre>)}
+      <LoadBar on={refreshing && !initial} />
+      {scroll ? (
+        <div className="tablewrap">
+          <LogTable rows={rows} loading={initial} />
+        </div>
+      ) : (
+        <LogTable rows={rows} loading={initial} />
+      )}
+    </>
+  );
+}
+
+/** 容器的 log (右側寬面板) */
+export function LogPanel({ source, onClose }: { source: LogSource; onClose: () => void }) {
+  return (
+    <Blade title={<>Log · {source}</>} onClose={onClose}>
+      <LogViewer source={source} />
     </Blade>
   );
 }
 
+/** log 的表格 (新的在上)；Agent、Auto 的執行紀錄共用 */
+export function LogTable({ rows, loading }: { rows: readonly LogEntry[]; loading: boolean }) {
+  return (
+    <table className="grid sys-log">
+      <thead>
+        <tr>
+          <th className="col-time">時間</th>
+          <th className="col-src">來源</th>
+          <th>訊息</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 && <Empty cols={3} loading={loading} />}
+        {rows.map((e, i) => (
+          <tr key={i}>
+            <td className="mono nowrap">{formatMs(e.ts_ms)}</td>
+            <td className="mono nowrap" title={clean(e.source)}>
+              <Txt value={e.source} />
+            </td>
+            <td className="mono sys-msg">
+              <Txt value={e.message} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function System() {
-  const { data, error, initial, reload } = useApi<SystemView>("/api/system", OVERVIEW_INTERVAL_MS);
+  const { data, error, initial, refreshing, reload } = useApi<SystemView>("/api/system", POLL);
   const [log, setLog] = useState<LogSource | null>(null);
+  const act = useAction();
   const rows = data?.containers ?? [];
+  const outdated = data?.outdated ?? [];
+  const apply = async () => {
+    let r: SystemApplied | null = null;
+    const ok = await act.run(async () => {
+      r = await api<SystemApplied | null>("/api/system/apply", { method: "POST", body: {} });
+    });
+    if (ok) act.setNotice(appliedText(r));
+    reload();
+  };
   const open = (c: ContainerStat) => {
     if (isLogSource(c.name)) setLog(c.name);
   };
   return (
-    <div className={log ? "has-blade" : "no-blade"}>
+    <div className={log ? "has-blade wide" : "no-blade"}>
       <div className="page">
         <PageTitle icon="server" title="系統" />
         <CmdBar>
-          <Cmd icon="refresh" label="重新整理" onClick={reload} />
-          <CmdSep />
-          <Cmd icon="log" label="Auto log" onClick={() => setLog("auto")} />
-          <Cmd icon="log" label="Daemon log" onClick={() => setLog("daemon")} />
+          <Cmd icon="refresh" label="重新整理" busy={refreshing} onClick={reload} />
         </CmdBar>
-        <MessageBar error={error} />
+        <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+        {outdated.length > 0 && <OutdatedBanner list={outdated} busy={act.busy} onApply={() => void apply()} />}
+        <LoadBar on={refreshing && !initial} />
         <div className="tablewrap">
           <table className="grid sys-grid">
             <thead>
               <tr>
                 <th>服務</th>
                 <th>狀態</th>
-                <th className="sys-col-bar">CPU</th>
-                <th className="sys-col-bar">RAM</th>
+                <th className="sys-col-bar sys-cpu">CPU</th>
+                <th className="sys-col-bar sys-ram">RAM</th>
                 <th className="sys-opt">Swap</th>
                 <th className="sys-opt">網路 收 / 送</th>
                 <th className="num sys-opt">PIDs</th>
@@ -73,24 +162,29 @@ export function System() {
             </thead>
             <tbody>
               {rows.length === 0 && <Empty cols={8} loading={initial} />}
-              {rows.map((c) => {
+              {rows.map((c, i) => {
                 const st = containerLabel(c.state);
+                const about = serviceAbout(c.name);
                 const ports = clean(c.ports);
                 return (
                   <tr key={c.name} className={log === c.name ? "picked" : undefined}>
                     <td>
-                      <button type="button" className="lnk" onClick={() => open(c)} disabled={!isLogSource(c.name)}>
-                        {c.name}
-                      </button>
+                      <span className="sys-name">
+                        <button type="button" className="lnk" onClick={() => open(c)} disabled={!isLogSource(c.name)}>
+                          {c.name}
+                        </button>
+                        {about && <InfoTip id={`sys-about-${i}`} text={about} label={`${clean(c.name)} 的說明`} />}
+                      </span>
                     </td>
                     <td>
                       <Dot tone={st.tone}>{st.text}</Dot>
                     </td>
-                    <td className="sys-col-bar">
-                      <BarCell percent={cpuShare(c.cpu_x10, data?.cpus)} text={formatCpu(c.cpu_x10, data?.cpus)} label={`${c.name} CPU`} />
+                    <td className="sys-col-bar sys-cpu">
+                      <BarCell compact percent={cpuShare(c.cpu_x10, data?.cpus)} text={formatCpu(c.cpu_x10, data?.cpus)} label={`${c.name} CPU`} />
                     </td>
-                    <td className="sys-col-bar">
+                    <td className="sys-col-bar sys-ram">
                       <BarCell
+                        compact
                         percent={percentOf(c.mem_used, c.mem_limit)}
                         text={c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`}
                         label={`${c.name} RAM`}
@@ -99,7 +193,7 @@ export function System() {
                     <td className="dim sys-opt">{c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`}</td>
                     <td className="dim sys-opt">{c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`}</td>
                     <td className="num sys-opt">{c.pids ?? "—"}</td>
-                    <td className="mono dim ellipsis sys-opt" title={ports || undefined}>
+                    <td className="mono dim sys-opt sys-ports" title={ports || undefined}>
                       {ports || "—"}
                     </td>
                   </tr>

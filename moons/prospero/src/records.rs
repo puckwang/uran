@@ -527,6 +527,7 @@ mod tests {
             kind: "download".into(),
             allowed: false,
             reason: "not-allowlisted".into(),
+            client: None,
         });
         d
     }

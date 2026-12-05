@@ -28,6 +28,10 @@ mod m2026120302;
 mod m2026120303;
 #[path = "2026120304_approval_items.rs"]
 mod m2026120304;
+#[path = "2026120501_agents.rs"]
+mod m2026120501;
+#[path = "2026120502_usage.rs"]
+mod m2026120502;
 
 pub struct Migration {
     pub id: i64,
@@ -48,6 +52,8 @@ pub const ALL: &[Migration] = &[
     m2026120302::MIGRATION,
     m2026120303::MIGRATION,
     m2026120304::MIGRATION,
+    m2026120501::MIGRATION,
+    m2026120502::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -194,7 +200,7 @@ mod tests {
         );
         assert!(c.execute_batch("SELECT 1 FROM slots;").is_err(), "slots dropped");
         // 之後的表也建立了
-        c.execute_batch("SELECT id FROM todos; SELECT id FROM handovers;")
+        c.execute_batch("SELECT id FROM todos; SELECT id FROM auto_runs;")
             .unwrap();
     }
 

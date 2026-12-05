@@ -142,9 +142,9 @@ impl Engine {
     pub fn compose(&self) -> Command {
         let mut cmd = self.cli();
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
-        cmd.args(["compose", "-f", COMPOSE_FILE]);
+        cmd.args(["compose", "-f", COMPOSE_FILE, "-f", crate::assets::COMPOSE_ENVIRONMENTS]);
         if self.kind == Kind::Podman {
-            cmd.args(["-f", PODMAN_OVERRIDE]);
+            cmd.args(["-f", PODMAN_OVERRIDE, "-f", crate::assets::COMPOSE_ENVIRONMENTS_PODMAN]);
             // 不顯示「Executing external compose provider」提示 (每個 compose 指令都會印一次)
             cmd.env("PODMAN_COMPOSE_WARNING_LOGS", "false");
         }
@@ -256,13 +256,26 @@ mod tests {
         let root = Path::new("/r");
         let docker = Engine::new(Kind::Docker, root).compose();
         assert_eq!(docker.get_program(), "docker");
-        assert_eq!(args(&docker), ["compose", "-f", "compose.yml"]);
+        assert_eq!(
+            args(&docker),
+            ["compose", "-f", "compose.yml", "-f", "compose.environments.yml"]
+        );
         assert_eq!(docker.get_current_dir(), Some(root));
         let podman = Engine::new(Kind::Podman, root).compose();
         assert_eq!(podman.get_program(), "podman");
         assert_eq!(
             args(&podman),
-            ["compose", "-f", "compose.yml", "-f", "compose.podman.yml"]
+            [
+                "compose",
+                "-f",
+                "compose.yml",
+                "-f",
+                "compose.environments.yml",
+                "-f",
+                "compose.podman.yml",
+                "-f",
+                "compose.environments.podman.yml"
+            ]
         );
     }
 

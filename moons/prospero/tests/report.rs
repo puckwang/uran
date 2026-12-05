@@ -379,3 +379,46 @@ fn worker_audit_from_stdin() {
     ));
     assert!(out.contains("worker (未讀取)"), "{out}");
 }
+
+/// 下載過的套件：次數、第一次與最後一次的時間、來源 (Portia 的 client_name，依名稱、不重複)
+#[test]
+fn downloaded_packages_have_their_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let extra = [
+        r#"{"ts":"2026-11-04T03:00:00Z","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","decision":"allow","reason":"allowlisted","client_name":"web"}"#,
+        r#"{"ts":"2026-11-04T01:00:00Z","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","decision":"allow","reason":"allowlisted","client_name":"default"}"#,
+        r#"{"ts":"2026-11-04T04:00:00Z","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","decision":"allow","reason":"allowlisted","client_name":"web"}"#,
+        // 拒絕的與 metadata 不算來源
+        r#"{"ts":"2026-11-04T05:00:00Z","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","decision":"deny","reason":"x","client_name":"evil"}"#,
+        r#"{"ts":"2026-11-04T05:00:00Z","ecosystem":"npm","kind":"metadata","package":"react","version":"19.0.0","decision":"allow","reason":"x","client_name":"meta"}"#,
+    ];
+    let path = tmp.path().join("portia/audit-2026-11-04.jsonl");
+    let mut text_now = std::fs::read_to_string(&path).unwrap();
+    text_now.push_str(&(extra.join("\n") + "\n"));
+    std::fs::write(&path, text_now).unwrap();
+    let out = text(&report(
+        tmp.path(),
+        &["--since", "all", "--json", "--section", "packages"],
+    ));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let react = v["packages"]["downloaded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["package"] == "react")
+        .unwrap()
+        .clone();
+    assert_eq!(react["count"], 4, "{react}");
+    assert_eq!(react["clients"], serde_json::json!(["default", "web"]));
+    assert_eq!(react["first_ms"], 1_793_754_000_000i64, "{react}");
+    assert_eq!(react["last_ms"], 1_793_764_800_000i64, "{react}");
+    let lodash = v["packages"]["downloaded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["package"] == "lodash")
+        .unwrap()
+        .clone();
+    assert_eq!(lodash["clients"], serde_json::json!([]));
+}

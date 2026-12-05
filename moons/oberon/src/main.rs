@@ -75,6 +75,16 @@ async fn serve() -> Result<(), String> {
         });
     }
     tokio::spawn(heartbeat());
+    {
+        // GitLab API 呼叫的稽核：每 5 秒交給 core 一次
+        let link = link.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                link.send_api_calls().await;
+            }
+        });
+    }
     tokio::spawn(poller(link));
     eprintln!("oberon: waiting for uran core");
     shutdown().await;

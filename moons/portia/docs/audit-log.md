@@ -19,6 +19,7 @@
 | `ts` | string | 請求開始時間 | RFC 3339，UTC |
 | `request_id` | string | 請求 ID | |
 | `client_ip` | string | 來源 IP | 見 [`trust_forwarded`](configuration.md#server) |
+| `client_name` | string \| null | 來源 IP 符合的 [`[[clients]]`](configuration.md#clients) 名稱 | 不符時為 null |
 | `user_agent` | string? | 客戶端 User-Agent | |
 | `method` | string | HTTP method | |
 | `path` | string | 請求路徑 | 含 query |
@@ -69,7 +70,7 @@
 ## 範例
 
 ```json
-{"ts":"2026-10-28T01:23:45.678Z","request_id":"9f3c…","client_ip":"10.0.0.5","user_agent":"npm/10.9.0 node/v22.11.0 linux x64","method":"GET","path":"/npm/react/-/react-19.0.0.tgz","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","upstream":"https://registry.npmjs.org/react/-/react-19.0.0.tgz","decision":"allow","reason":"record-mode","upstream_status":200,"status":200,"bytes":72315,"sha256":"…","complete":true,"duration_ms":84}
+{"ts":"2026-10-28T01:23:45.678Z","request_id":"9f3c…","client_ip":"10.0.0.5","client_name":null,"user_agent":"npm/10.9.0 node/v22.11.0 linux x64","method":"GET","path":"/npm/react/-/react-19.0.0.tgz","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","upstream":"https://registry.npmjs.org/react/-/react-19.0.0.tgz","decision":"allow","reason":"record-mode","upstream_status":200,"status":200,"bytes":72315,"sha256":"…","complete":true,"duration_ms":84}
 ```
 
 ## 常用查詢

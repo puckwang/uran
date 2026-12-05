@@ -1,6 +1,6 @@
 # WebUI
 
-在瀏覽器查看狀態、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供：`https://localhost:1781`。
+在瀏覽器查看狀態、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供：`https://localhost:1781`。
 
 ## 概觀
 
@@ -53,10 +53,10 @@ uran web open
 | 情況 | 結果 |
 |---|---|
 | 登入成功 | 回 CSRF token (只在此回應出現)；cookie `__Host-uran-<隨機>`：`Secure; HttpOnly; SameSite=Strict; Path=/` |
-| token 保存 | 本分頁的 `sessionStorage`；重新整理沿用，新分頁要重新登入 |
+| token 保存 | `localStorage` (同一個瀏覽器的所有分頁共用，關閉瀏覽器後仍在，直到登出或 401、403)：新分頁直接沿用；每個請求送出前讀最新的 token，別的分頁重新登入後跟著換；舊 token 的請求在別的分頁換新後才回 401、403 時不清掉新的、不回登入頁。storage 無法使用時只留在記憶體 (只有本分頁) |
 | 帳號或密碼錯誤 | 401 (不分哪個錯)；core 寫 `web_login_failed` 稽核 |
 | 同一帳號連續失敗 | 第 n 次 (n ≥ 5) 後等待 2^(n-5) 秒，最多 300 秒；期間 429 |
-| 閒置 30 分鐘、登入滿 12 小時 | 401，回登入頁。帶 `X-Uran-Poll: 1` 的背景輪詢不算操作 |
+| 閒置 `web.idle_minutes` (預設 30 分鐘)、登入滿 `web.max_hours` (預設 12 小時) | 401，回登入頁。帶 `X-Uran-Poll: 1` 的背景輪詢不算操作 |
 | 登出 | session 刪除；`Clear-Site-Data: "cache", "storage"` |
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效 (記 `web_logout`，`reason: evicted`) |
@@ -115,10 +115,17 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 | Secret 名稱 | `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token` |
 | Secret 值 | 1 到 4095 個可見 ASCII 字元 (不含空白)；錯誤訊息不含值 |
 | 稽核查詢 | `source`：`host`、`tasks`；`days` 1 到 90；`q` ≤ 100 個字元 (規則同標題)；`page` 1 到 1000；`size` (每頁筆數) 只能是 20、50、100 |
-| 主機稽核篩選 | 同上，另加 `category`：`main` (變更與登入)、`changes`、`logins`、`views`、`all`；`origin`：`all`、`cli`、`web`、`daemon`；`event`：空白或 1 到 64 個 `[a-z_]` (完全相等) |
+| 主機稽核篩選 | 同上，另加 `category`：`main` (變更與登入)、`changes`、`logins`、`views`、`gitlab` (agent 的 GitLab 操作與 oberon 的 GitLab API 呼叫)、`all`；`origin`：`all`、`cli`、`web`、`daemon`；`event`：空白或 1 到 64 個 `[a-z_]` (完全相等) |
 | Prospero 紀錄 | `kind`：`tools`、`rejected`、`hosts`、`packages` (沒有 prompt)；`agent`：空白或 agent 名稱規則，`hosts`、`packages` 只能空白；其他同稽核查詢 |
 | log | `service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`auto`、`daemon`；`lines`：100、500、1000 |
-| auto、學習模式的分鐘數 | 整數 1 到 1440、1 到 60 |
+| auto、學習模式、讓 Agent 修改的分鐘數 | 整數 1 到 1440、1 到 60、1 到 480 |
+| Agent、Environment 名稱 | `[a-z][a-z0-9-]{0,31}`；Environment 不可為 `edit` |
+| Agent 的設定 | `concurrency` 1 到 4、`task_minutes` 1 到 120；規則的 `kinds` 1 到 3 項 (`mr`、`issue`、`task`)、`projects`、`groups` 各 0 到 100 項 (每項 1 到 255 bytes、單行、無空白)。core 再以 `settings.toml` 的規則檢查 (最多 20 條規則) |
+| Environment | `domains_mode`、`packages_mode`：`inherit`、`append`、`ignore`；`domains` 0 到 500 項 (每項 ≤ 254 bytes，網域規則同上)、`npm`、`nuget`、`pypi` 各 0 到 500 項 (每項 ≤ 214 bytes，套件規則同上)；`package_requests`：`approve`、`deny`；`lifecycle`：`idle`、`always`；`idle_minutes` 5 到 1440 |
+| CLAUDE.md、Tool 權限 (Agent、Environment) | 0 到 64 KiB，可換行與 tab，無其他看不見的字元；Tool 權限另依 [Agent 的 Tool 權限](configuration.md#claude-設定的層級) 檢查 |
+| 使用者層級、Environment 的 CLAUDE.md、settings.json | 0 到 256 KiB，同上；settings.json 依 `uran config edit` 的規則檢查 (Environment 的 CLAUDE.md 由 core 再限制為 64 KiB) |
+| MR 指定 | `project` 1 到 255 bytes (id 或 `group/project`，core 再檢查)、`iid` 同 ID、`body` 0 到 64 KiB |
+| 轉送 | Environment 名稱；容器 port 1024 到 65535 (主機 port 相同)；分鐘數 1 到 480 |
 | 學習模式的勾選 | 0 到 500 個不重複的套件，名稱規則同上且不可含 `*` |
 
 顯示 agent 或 GitLab 產生的文字：core 遮蔽秘密 (8 bytes 以上的)；前端只以純文字顯示，看不見的字元換成 `�`。
@@ -129,9 +136,11 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 
 | 級別 | 鍵 | 行為 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`gitlab.*` (`gitlab.url` 除外；含 `gitlab.mr.max_related`)、`auto.*`、`db.enabled` | 儲存即寫入；放寬的變更 (條件同 CLI 的 `--yes`) 不另外確認，稽核記 `loosening: true` |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`gitlab.*` (`gitlab.url` 除外；含 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`)、`auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | 儲存即寫入；放寬的變更 (條件同 CLI 的 `--yes`) 不另外確認，稽核記 `loosening: true` |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案；在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用。與目前值相同 (含未設定時恢復預設) 不建提案 |
 | 唯讀 | `web.enabled`、`web.port`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
+
+`[agents]`、`[environments]`、`auto.order` 不在級別表：由 Agent、Environment、Auto 的 op 修改 (同樣先寫稽核、在全域鎖內重讀與檢查)。
 
 | 項目 | 行為 |
 |---|---|
@@ -144,45 +153,64 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 
 ### 畫面
 
-| 頁面 | 內容 |
-|---|---|
-| 登入 | 帳號、密碼 |
-| 總覽 | 待處理 (有項目時)、系統、Agent、任務數 (佇列中、處理中、今日完成、今日失敗)、待核准 (動作後緊接 agent 名稱)、最近的主機稽核；widget 標題連到對應頁面；系統與 Agent 的用量表有 CPU、RAM 欄頭，沒有用量資料的 agent 只顯示 —；每 10 秒更新，右上角顯示更新時間與手動重新整理 |
-| 系統 | 每個 uran 容器：服務、狀態 (中文)、CPU (長條)、RAM 已用 / 上限 (長條)、Swap (只有 agent)、網路收 / 送、PIDs、Port (截斷時滑鼠移上看完整內容)；沒有值顯示 —；點服務名稱開右側 log 面板 (100、500、1000 行)，開啟時隱藏 Swap、網路、PIDs、Port；操作列另有 auto 與 core daemon 的 log |
-| Agent | 頂端 auto 狀態列 (開啟或關閉、剩餘時間、關閉時仍在執行的任務數、24 小時任務數 / 上限、不能啟動的原因與設定頁連結；啟動、停止)；卡片：狀態、目前任務、CPU 與 RAM 長條、背景程序數、待辦數 (未完成的 todo)，沒有用量資料時只顯示 —；`auto-<n>` 加 auto 標籤與任務剩餘時間 (≤ 2 分鐘黃色)；點卡片 (有程序、待辦或交接時) 開右側面板：等待中的交接 (一行一筆：誰請求接手誰的哪個任務，下方為原因)、待辦 (進行中在前、待辦在後；沒有時不顯示)、CPU 與 RAM 圓餅與程序表 (PID、指令、CPU、RAM、時間；按下指令 (滑鼠或鍵盤) 展開完整內容)。todo 與交接唯讀 (由 agent 以 MCP 管理) |
-| 任務 | 清單 (標題、狀態篩選)、新增、取消；右側面板另有事件時間軸、GitLab 連結 (新分頁)、跳到稽核的任務事件並帶入 `task=<id>` |
-| 核准 | 待核准與歷史；核准、拒絕 |
-| 稽核 | 左側選單：摘要、主機、任務事件、Tool、拒絕的操作、網站、套件 (沒有 Prompt)；伺服器分頁。主機：篩選時間、類別 (預設變更與登入)、來源、事件 (輸入框，Enter 或失焦時送出)、關鍵字，表格有來源欄 (CLI、WebUI、daemon)；Tool、拒絕的操作：篩選時間、Agent (下拉，選項為 Agent 頁的 agent)、關鍵字；網站 (只有來源 IP，不能依 Agent 篩選)、套件：篩選時間、關鍵字，可一鍵允許的列有「允許」，已在白名單的顯示「已允許」；套件的版本欄只有版本，拒絕原因為中文。失敗、封鎖、拒絕前有警示圖示 |
-| 設定 | 左側選單：一般、Agent、GitLab、Auto、資料庫、WebUI、網路白名單、套件白名單、Secret、版本。每列名稱旁的說明 icon (hover、focus 時顯示做什麼、預設、副作用)；`agent.telemetry` 在 Agent 的「Claude Code」分組 (傳送使用統計)。套件白名單的篩選列上方為學習模式 (與 Agent 頁的 auto 相同的狀態列；開始、結束、結束後勾選加入)；WebUI 另有 session (登出其他 session) 與登入紀錄 (最近 30 天的最新 20 筆；時間、事件 (登入、登入失敗、登出與原因)、帳號)。白名單為表格 (名稱篩選；套件可依生態系篩選；含子網域或 `*` 時先確認範圍)；版本為唯讀 (uran；執行中 agent 容器內的 Claude Code、Playwright、Chromium；agent image 建置時間，超過 `agent.image_max_age_days` 時以警示色顯示天數；取不到的顯示 —)；其他為表單 |
+路由為 hash (`#/…`)；不認得的路徑回到總覽。
 
-一般頁由上而下為標題、操作、篩選、表格 (在表格區內捲動) 與底部列；總覽不放標題與操作列。
+| 頁面 | 路徑 | 內容 |
+|---|---|---|
+| 登入 | — | 帳號、密碼 |
+| 總覽 | `#/` | 待處理 (有項目時)、系統 (三個圓餅、待重建的 Environment 容器數 (連到系統頁)、執行中容器的 CPU、RAM)、Agent (CPU、RAM；沒有用量資料的只顯示 —)、任務數 (佇列中、處理中、今日完成、今日失敗)、待核准 (動作名稱後緊接 agent 名稱)、最近的主機稽核；widget 標題連到對應頁面。依[自動重新整理](#顯示與操作)更新，右上角顯示更新時間 (沒有重新整理按鈕) |
+| Agent | `#/agents`、`#/agents?view=todos` | 分頁：Agent、待辦。Agent：卡片 (狀態 (`waiting` 有待核准、`working` 處理中、`session` 開著 session、`idle` Auto 開啟中沒有任務、`off`；claim 中卻沒有 session 的任務標為卡住)、session 數、目前任務、Auto 的狀態與剩餘時間及開啟或停止、Environment、CPU 與 RAM 長條、背景程序數、待辦數、最短的任務剩餘時間)，點卡片開 Agent 頁；操作列：新增 Agent (名稱、Environment；並行數 1、每個任務 15 分鐘、沒有規則，建立後開 Agent 頁)、全部停止 (所有 Agent 的 Auto，確認後)。待辦：所有 Agent 未完成的 todo，依 Agent 分組 (進行中在前)；唯讀 (由 agent 以 MCP 管理) |
+| Agent 頁 | `#/agents/<名稱>` | 狀態、Auto、session 數、Environment (連結)；區塊：設定 (Environment、並行數、每個任務的分鐘數)、Auto 規則 (類型、專案、群組)、`CLAUDE.md` (`/workspace/<agent>/CLAUDE.md`，在 Environment 的容器內讀寫)、Tool 權限 (`settings.json`)、用量 (近 7 天：各 model 的 token (輸入、輸出、快取讀取、快取寫入、回合)、各 tool 的次數與失敗、各 skill 的次數、最後回報時間；近 24 小時有超過 2 分鐘的 Auto 執行卻沒有任何回報時警示 hook 可能沒有作用)、待辦 (沒有時也顯示；連到所有 Agent 的待辦)、資源與程序 (CPU 與 RAM 圓餅、程序表；有用量資料時)。操作列：儲存設定 (設定與規則)、開啟或停止 Auto、刪除 Agent (確認：刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`)、重新整理；`CLAUDE.md`、Tool 權限各自儲存 |
+| Auto | `#/auto` | GitLab 未就緒時的提示 (MR、Issue 不會交給 Auto；連到 GitLab 設定或 Secret)；每個 Agent：Environment、Auto 欄的開關 (開啟時確認分鐘數) 與剩餘時間、並行數、每個任務的分鐘數、規則數、執行中的任務與剩餘時間；分派順序 (每次上移、下移立即儲存；儲存中停用移動，失敗時回到伺服器的順序)；等待中的任務、目標 Agent 與原因 (保留中、沒有 Agent 的規則符合、Auto 沒開、不受信任等待核准、忙碌 `n/上限`)；執行紀錄 (任務、Agent、開始、結束、時間、結果；新的在前，失敗標示)；開關紀錄 (主機稽核 7 天內的 `auto` 開關：時間、Agent、開或關、分鐘數、CLI 或 WebUI、帳號) |
+| 任務 | `#/tasks`、`#/tasks?id=<id>` | 清單 (標題篩選、狀態篩選、結果欄)、新增、指定 MR 給 Agent (專案、iid、Agent、內容)、取消、重新排入 (`failed`、`cancelled` 送回佇列)；點任務開[右側面板](#共用元件)：內容、結果或失敗原因、事件時間軸、GitLab 連結 (新分頁)、跳到稽核的任務事件並帶入 `task=<id>`、轉移給其他 Agent (claim 中的任務)、重新排入；完成的 MR 任務另有「建立 amend 任務」(把這個 MR 與 review 的結果指定給 Agent 修改) |
+| 核准 | `#/approvals` | 待核准為卡片 (先到期的在前)：動作 (中文名稱，未知的顯示原文)、風險 (高：不受信任的內容、force push、push 觸發 CI、approve、轉送；中：套件、相關 MR、範圍外的 MR、`claim`、`transfer`、大 MR；其他低)、剩餘時間、Agent 與任務 (沒有任務 (0) 時只有 Agent)、摘要 (前 5 行，可展開；不受信任的內容另加警示)、拒絕與核准 (並排在右側，核准為綠色；高風險的核准先確認，取消不送出；送出中兩個按鈕都停用)；已處理為一行一筆；篩選狀態、類型、Agent 與關鍵字。核准 `package`、`transfer`、`forward` 時直接套用 |
+| Environment | `#/environments` | 每個 Environment 一張卡片：網域與套件 (模式、實際數量)、套件請求、生命週期、所屬 Agent、容器狀態；Listen 的 port (容器內正在 listen 的 TCP port 與程序，讀 `/proc/net/tcp`、`tcp6`) 與轉送 (網址、期間、狀態 (轉送中，或尚未開始：每 30 秒重試)、停止)。1024 以上的 port 可「暫時轉送」(確認對話框選分鐘數 1–480，到期自動停止) 或「永久轉送」(確認後寫進設定，重啟後仍轉送)；停止永久轉送先確認 (一併從設定移除)。操作列：新增 Environment、重新整理 |
+| Environment 頁 | `#/environments/<名稱>`、`#/environments/_new` (新增) | 表單：名稱 (只有新增)、網域 (模式、清單)、套件 (模式、npm、NuGet、PyPI、清單外的套件請求)、容器 (生命週期、閒置分鐘數)。操作列：儲存、刪除 Environment (`default` 與有 Agent 使用的不可刪除；確認後，永久轉送一併移除)、重新整理。Claude 設定 (儲存後才有)：[讓 Agent 修改](#共用元件)、Environment 層的 `CLAUDE.md` 與 `settings.json` (高風險欄位要確認，同「設定 → Claude」；讓 Agent 修改期間停用) |
+| 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 左側選單：摘要、主機、任務事件、Tool、拒絕的操作、網站、套件 (沒有 Prompt)、Auto log、Daemon log；伺服器分頁。主機：篩選時間、類別 (預設變更與登入；另有 GitLab 操作)、來源、事件 (輸入框，Enter 或失焦時送出)、關鍵字，表格有來源欄 (CLI、WebUI、daemon)；GitLab 操作顯示中文事件名稱、結果 (失敗以圖示與紅色)、agent、op、任務、MR 與原因，API 呼叫顯示 method 與路徑、狀態碼、耗時。Tool、拒絕的操作：篩選時間、Agent (下拉，選項為 Agent 頁的 agent)、關鍵字；網站 (只有來源 IP，不能依 Agent 篩選)、套件：篩選時間、關鍵字，可一鍵允許的列有「允許」，已在白名單的顯示「已允許」；套件的版本欄只有版本，拒絕原因為中文。失敗、封鎖、拒絕前有警示圖示。Auto log、Daemon log：同系統的 log 檢視 |
+| 設定 | `#/settings/<分頁>` | 左側選單：一般、Agent、GitLab、Auto、資料庫、WebUI、網路白名單、套件白名單、Secret、Claude、Mirror、版本 (舊的 `#/settings/environment` 轉到 Environment)。每列名稱旁的說明 icon (hover、focus 時顯示做什麼、預設、副作用)；`agent.telemetry` 在 Agent 的「Claude Code」分組 (傳送使用統計)。Claude：使用者層級 `CLAUDE.md`、`settings.json` 的預覽 (前 8 行) 與「編輯」。Mirror：每個 mirror 的專案 id 與路徑、大小、最後 fetch 時間、借用它的登記 repo 數 (唯讀)。套件白名單：操作列的學習模式 (關閉時「開始學習」、進行中「結束學習」、待勾選「檢視學到的套件」)，進行中與待勾選時在操作列下方顯示狀態；審查表格 (篩選生態系與名稱；生態系、名稱、版本、次數、第一次與最後一次的時間、來源 Environment，與常見套件或白名單只差一點的名稱標示疑似 typosquat；勾選後加入白名單、全部捨棄或取消)。WebUI：另有[這個瀏覽器的設定](#顯示與操作) (自動重新整理)、session (登出其他 session) 與登入紀錄 (最近 30 天的最新 20 筆；時間、事件 (登入、登入失敗、登出與原因)、帳號)。白名單為表格 (名稱篩選；套件可依生態系篩選；含子網域或 `*` 時先確認範圍)；版本為唯讀 (uran；執行中 agent 容器內的 Claude Code、Playwright、Chromium；agent image 建置時間，超過 `agent.image_max_age_days` 時以警示色顯示天數；取不到的顯示 —)；其他為表單 |
+| 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`#/settings/claude/settings` | 整頁編輯使用者層級的 `CLAUDE.md` 或 `settings.json`；操作列：儲存、取消。改到 hooks、permissions、env、apiKeyHelper 等高風險欄位時先列出，確認後才寫入 (同 `uran agent --edit-claude`) |
+| 系統 | `#/system` | 有設定已變更的 Environment 容器時，上方列出 (連到 Environment 頁；有 session 的註明結束後套用) 與「套用」(綠色；結果以提示列出已重建與等待 session 結束的)。表格：每個 uran 容器的服務 (名稱旁的說明 icon：用途)、狀態 (中文)、CPU (精簡長條)、RAM 已用 / 上限 (精簡長條)、Swap (只有 agent)、網路收 / 送、PIDs、Port (完整顯示，可換行)；沒有值顯示 —。點服務名稱開右側 log 面板 (100、500、1000 行，重新整理；表格：本地時間、來源、訊息，新的在上；讀不出時間的行顯示 —)，開啟時表格只留服務與狀態 |
+
+一般頁由上而下為標題、操作列、篩選、表格 (在表格區內捲動) 與底部列；總覽不放標題與操作列。
+
+#### 共用元件
 
 | 項目 | 行為 |
 |---|---|
+| 左側導覽 | 總覽、Agent、Auto、任務、核准 (待核准數)、Environment、稽核紀錄，分隔線之後為設定、系統；可收合 |
+| 使用者選單 | 頂列右上只顯示頭像 (帳號的第一個字)；選單：帳號名稱、核准通知、登出 |
+| 主題 | 頂列的切換按鈕：系統 (跟隨 `prefers-color-scheme`)、淺色、深色 |
+| 詳細頁 | Agent 頁、Environment 頁、設定 → Claude 編輯頁為整頁：標題為麵包屑 (上一層 › 名稱)，下方為操作列；瀏覽器的上一頁也可回去 |
+| 右側面板 | 任務詳情、系統的 log：預設為主內容區的 55%；左緣可拖曳，或以鍵盤 (左右鍵每次 32px、Home、End) 調整，雙擊回到預設；限制在 420px 與 min(75%, 清單留 360px) 之間；寬度存在 `uran.bladeWidth`。視窗寬度 960px 以下時改疊在清單下方 (最高 50vh，不能拖曳) |
+| 對話框 | 標題與底部按鈕一直看得到，只有內容捲動。放寬、刪除類的確認：警示框 (一句話)、事實表 (一列一項)，有條件的提醒另列在警示框外 |
+| 訊息 | 成功：右上角的浮動提示 (toast)，4 秒後消失；錯誤：留在原位，直到下次操作或關閉 |
+| 生效提示 | 要 `uran start` 才生效的設定鍵：儲存後的提示與表單上方的說明列出名稱；CLAUDE.md、settings.json (全域、Environment)：說明「新的 session 立即生效」(原地更新，不必重建容器)；設定已改變、需要重建的 Environment 容器：系統頁的提示與「套用」 |
+| 設定的層級 | 每個 `CLAUDE.md`、`settings.json` 編輯處 (全域、Environment、Agent)：預設收合成一行 (目前編輯第幾層、共幾層)，展開為層級表並標示目前編輯的層；層級見 [configuration.md](configuration.md#claude-設定的層級) |
+| 讓 Agent 修改 | Environment 頁的 Claude 設定：開始前確認 (分鐘數 1–480)；顯示階段 (等待 session 結束後開始、修改中與剩餘分鐘、等待 session 結束後收回、待檢視)，等待開始或修改中可「結束」；待檢視時並排 `settings.json`、`CLAUDE.md` 的前後差異 (變更的行標示，`settings.json` 提到高風險欄位的行另外標示) 與無法套用的變更，捨棄或套用 (有高風險欄位時先確認)。階段見 [configuration.md](configuration.md#讓-agent-修改-environment-的-claude-設定) |
 | 底部列 | 左側：每頁筆數 (20、50、100，預設 50)、目前範圍與總筆數 (`1 - 50 / 73`)、已選筆數；右側：上一頁、頁碼 (最多 7 個，其餘以 `…` 省略，保留首尾與目前頁附近)、下一頁。換每頁筆數時回到第 1 頁 |
 | 分頁 | 稽核為伺服器分頁；任務、核准、設定為前端分頁 |
 | 載入中 | 第一次載入時表格與總覽顯示骨架；重新整理時保留舊資料，只顯示細的進度條。動畫遵守 `prefers-reduced-motion` |
 | 送出中 | 按鈕顯示轉圈並停用，不重複送出 |
-| 主題 | 頂列的切換按鈕：系統 (跟隨 `prefers-color-scheme`)、淺色、深色 |
-| 使用者選單 | 頂列右上的帳號：帳號名稱、登出 |
-| 左側導覽 | 可收合 |
-| 設定表單 | 分組卡片，每列「名稱 \| 控制項」；底部固定列「儲存」「復原」，有修改才可按，儲存成功後重新讀取。唯讀的鍵控制項停用；有提案的鍵旁顯示「待確認」與「取消」。清單清空送 `[]`；`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users` 清空送 `null` (恢復未設定，沿用 `gitlab.trusted_users`)，空白時提示「同 GitLab 信任的使用者」(值為空清單時提示「沒有人」)。WebUI 分頁全部唯讀 (密碼只顯示「最後變更」時間)，沒有底部列 |
+| 設定表單 | 分組卡片，每列「名稱 \| 控制項」；底部固定列「儲存」「復原」，有修改才可按，儲存成功後重新讀取。唯讀的鍵控制項停用；有提案的鍵旁顯示「待確認」與「取消」。清單清空送 `[]`；`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users` 清空送 `null` (恢復未設定，沿用 `gitlab.trusted_users`)，空白時提示「同 GitLab 信任的使用者」(值為空清單時提示「沒有人」)。WebUI 分頁除了 `web.idle_minutes`、`web.max_hours` 都唯讀 (密碼只顯示「最後變更」時間) |
 | Secret 欄位 | 已設定：placeholder `••••••••  <設定日期>`；未設定：「輸入新值」。不回填、不顯示輸入的值 |
 | 下拉 | 自製元件：與輸入框同寬同邊框；展開為浮動卡片，目前選項有底色與勾號；上下鍵移動、Enter 選取、Esc 關閉 (ARIA listbox) |
 | 高度 | 輸入框、下拉、按鈕、開關都是 32px；同一列的元件垂直置中 |
 
+#### 顯示與操作
+
 | 項目 | 行為 |
 |---|---|
-| 用量的色調 | 長條與圓餅以四捨五入到整數的百分比判斷：≥ 80% 黃、≥ 90% 紅。CPU 的數字、長條、圓餅都是占容器引擎全部 CPU 的百分比；RAM 為容器上限 (Agent 的卡片、面板、總覽的 Agent 為 agent 容器的上限) |
+| 用量的色調 | 長條與圓餅以四捨五入到整數的百分比判斷：≥ 80% 黃、≥ 90% 紅；hover 或鍵盤 focus 時顯示數值 (百分比到小數一位)。CPU 的數字、長條、圓餅都是占容器引擎全部 CPU 的百分比；RAM 為容器上限 (Agent 的卡片、Agent 頁、總覽的 Agent 為 agent 容器的上限) |
 | 系統 widget 的狀態 | 有已停止的服務 (未建立的不算)：「N 個服務停止」(紅)；否則取三個圓餅與每個容器 CPU、RAM 中最嚴重的色調：「用量過高」(紅)、「用量偏高」(黃)、「正常」 |
 | 總覽的圓餅 | CPU：執行中容器 CPU% 的合計；RAM：執行中容器 RAM 的合計 / MemTotal；Swap：agent 容器 `/proc/meminfo` 的 SwapTotal − SwapFree |
 | 待處理 (`pending.list`) | agent image 過舊、網路白名單有現在不允許的網域、設定遷移待確認、GitLab 啟用但 bot token 未設定、待確認的設定提案、學習模式待勾選；各自連到設定頁 |
 | 待核准提醒 | 分頁標題 `(N) uran`；使用者選單的「核准通知」開啟後 (瀏覽器詢問權限)，筆數增加時發通知，只寫筆數 |
-| 啟動 auto | 確認對話框：警示色塊 (agent 數、每個任務的時間與每日上限)、分鐘數 (1–1440，預填 `auto.duration_minutes`)、預計結束時間；條件同 `uran auto start --yes` (GitLab 啟用、bot token 已設定)；只寫入期間 (服務已在執行)；稽核記 `loosening: true` |
-| 學習模式 | 開始前確認 (警示色塊說明期間內不阻擋任何套件、分鐘數 1–60、預計結束時間；稽核記 `loosening: true`)；開始或結束失敗時也重新讀取狀態 (例如已開始但 portia 重啟失敗)；勾選的套件必須是這次學到的 (core 重讀報表確認；確認與寫入在同一把鎖內)；沒勾選時「加入」停用；「全部捨棄」為次要按鈕，確認後才送出。到期後第一次讀學到的套件 (`learn.review`) 時恢復阻擋，先寫一筆 `settings_changed` (`op: end`、`reason: expired`) |
+| 自動重新整理 | 設定 → WebUI 的「這個瀏覽器的設定」：5、10 (預設)、30、60、120、300 秒或關閉，存在這個瀏覽器的 `uran.refreshSeconds` (不合格的值用預設)，改變後立即套用、不用按儲存；所有背景輪詢共用，分頁隱藏時暫停。輪詢帶 `X-Uran-Poll: 1`，不算使用者操作 (不延長閒置) |
+| 開啟 Auto | 每個 Agent 各自開啟：確認對話框 (一句風險；事實：處理的任務、同時執行、ask 視為拒絕、核准仍需要；分鐘數 1–1440，預填 `auto.duration_minutes`、預計結束時間；GitLab 未就緒時另提醒)；條件同 `uran auto start <agent> --yes` (Agent 已設定；沒有規則時只處理指定給它的任務)；只寫入期間 (服務已在執行)；稽核記 `loosening: true` |
+| 學習模式 | 開始前確認 (一句風險：期間內不阻擋任何套件；分鐘數 1–60、預計結束時間；稽核記 `loosening: true`)；開始或結束失敗時也重新讀取狀態 (例如已開始但 portia 重啟失敗)；勾選的套件必須是這次學到的 (core 重讀報表確認；確認與寫入在同一把鎖內)；「全選」只勾篩選結果中的列，略過疑似 typosquat 的列；沒勾選時「加入」停用；「全部捨棄」確認後才送出。到期後第一次讀學到的套件 (`learn.review`) 時恢復阻擋，先寫一筆 `settings_changed` (`op: end`、`reason: expired`) |
 | 一鍵允許 | 網站：只有因不在白名單而被封鎖的列 (port 為 80、443，CONNECT 為 443；其他 port 的封鎖加白名單也無效)，去掉 port 後以網域規則檢查；套件：只有 `deny:not-allowlisted`，以套件規則檢查。確認對話框提醒「名稱來自 agent 的請求，請確認確實需要」，網域含 `xn--` 或非 ASCII 字元時另外標示可能是仿冒的網域；確認後經網路與套件白名單的 API 加入 (同設定頁)，之後同網域、同套件的列顯示「已允許」 |
 
-每頁筆數、主題、導覽收合、核准通知存在瀏覽器的 `localStorage` (只是偏好；讀寫失敗時用預設值)。
+畫面偏好存在瀏覽器的 `localStorage` (讀寫失敗時用預設值)：`uran.pageSize` (每頁筆數)、`uran.theme`、`uran.nav` (導覽收合)、`uran.notify` (核准通知)、`uran.refreshSeconds`、`uran.bladeWidth`。
 
 ### 前端 API
 
@@ -194,7 +222,12 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 | `GET /api/session` | 確認 session (只回帳號) |
 | `GET /api/overview` | 總覽 (快取 5 秒) |
 | `GET /api/agents` | Agent |
-| `GET /api/tasks?status=open\|all`、`POST /api/tasks`、`POST /api/tasks/{id}/cancel` | 任務 |
+| `GET /api/agents/detail?name=`、`POST /api/agents/save`、`/api/agents/file` | Agent 的設定、用量；儲存設定 (Environment、並行數、分鐘數、規則)；寫入 `CLAUDE.md` 或 Tool 權限 (`{name, file: memory\|settings, text}`) |
+| `GET /api/environments`、`POST /api/environments/save`、`/api/environments/delete` | Environment (含 `settings`、`claude_edit`：階段、到期時間、檢視中的提案與高風險的欄位) |
+| `POST /api/environments/claude/save`、`/claude/edit`、`/claude/edit/stop`、`/claude/review` | Environment 的 CLAUDE.md、settings.json (高風險欄位要確認，同「設定 → Claude」)；讓 Agent 修改 (`{name, minutes}`，放寬)、結束、檢視後套用或捨棄 (`{name, apply}`) |
+| `POST /api/agents/delete` | 刪除 Agent (`{name}`；有 session、Auto 開啟、持有或被指定任務時拒絕) |
+| `POST /api/system/apply` | 重建設定已變更的 Environment 容器 (`GET /api/system` 的 `outdated`)；回傳 `{applied, waiting}`，有 session 的等它們結束後由 daemon 重建 (daemon 的記憶體) |
+| `GET /api/tasks?status=open\|all`、`POST /api/tasks`、`POST /api/tasks/{id}/cancel`、`POST /api/tasks/{id}/requeue`、`POST /api/tasks/mr`、`POST /api/tasks/transfer` | 任務：新增、取消、送回佇列、指定 MR 給 Agent (`{project, iid, agent, body}`)、轉移 (`{id, to}`) |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 (每頁 20、50 或 100 筆) |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單 |
@@ -205,9 +238,12 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 | `POST /api/csp-report` | CSP 違規 → `daemon.log` 與主機稽核 (每分鐘 ≤ 10 筆) |
 | `GET /api/system` | 系統：每個容器的資源用量 |
 | `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Background 與程序 |
-| `GET /api/agents/todos` | 每個 agent 未完成的 todo 與等待中的交接 (唯讀) |
+| `GET /api/agents/todos` | 每個 agent 未完成的 todo (唯讀) |
 | `GET /api/tasks/{id}/events` | 任務的事件與 GitLab 連結 |
-| `GET /api/auto`、`POST /api/auto/start`、`/api/auto/stop` | auto 的狀態、啟動 (`{minutes}`)、停止 |
+| `GET /api/auto`、`POST /api/auto/start`、`/api/auto/stop`、`/api/auto/order` | Auto 的狀態、開啟 (`{agent, minutes}`)、關閉 (`{agent}`；空 body 或沒有 `agent` 為全部)、分派順序 (`{agents}`) |
+| `GET /api/mirrors` | mirror 清單 |
+| `GET /api/settings/claude`、`POST /api/settings/claude/save` | 使用者層級的 `CLAUDE.md`、`settings.json`；儲存 (`{file, text, confirmed}`) |
+| `GET /api/forwards`、`/api/forwards/ports`、`POST /api/forwards/start`、`/api/forwards/stop` | 執行中的轉送、Environment 容器內 listen 的 port；開始 (`{environment, port, minutes, permanent}`)、停止 (`{port}`；永久轉送一併從設定移除)；`/api/forwards` 每一項有 `until_ms` (永久為 null)、`permanent`、`active` (永久轉送尚未開始為 false) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
 | `GET /api/audit/host?days=&q=&category=&origin=&event=&page=&size=` | 主機稽核 (篩選) |
@@ -222,7 +258,7 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 
 | 方向 | 內容 |
 |---|---|
-| core → titania (第一行) | `init`：帳號、密碼雜湊、TLS 憑證與私鑰、`web.port` |
+| core → titania (第一行) | `init`：帳號、密碼雜湊、TLS 憑證與私鑰、`web.port`、`web.idle_minutes`、`web.max_hours` (titania 再檢查範圍，超出時拒絕 init) |
 | titania → core | `{"id", "op", "actor", "args"}` |
 | core → titania | `{"id", "ok": true, "result"}` 或 `{"id", "ok": false, "error"}` |
 
@@ -237,24 +273,31 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 | 容器指令的輸出 | 每個指令有時間上限與位元組上限 (2 MiB；學習模式的報表 16 MiB)，在自己的程序群組執行；逾時、超過上限、或結束後 stdout 仍被孫程序持有時，終止整個程序群組並視為失敗。報表容器 (`compose run`) 每次以不同的 `--name` 執行，失敗或逾時時 `rm -f` |
 | 容器內的輸出 (程序的指令列、log、Prospero) | 嚴格解析，遮蔽秘密、清除控制字元、截斷 (指令 200、log 每行 500、紀錄欄位 1000 個字元；`URAN_AGENT` 在容器內截到 64 bytes)；格式不符的項目略過 |
 | Prospero 紀錄的關鍵字與 agent 篩選 | 秘密經 stdin 交給 `prospero records --secrets-stdin` (無網路、唯讀的一次性容器)：每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算，不能以關鍵字逐字探測秘密；沒有秘密清單時 prospero 拒絕 |
-| agent 寫的 todo 與交接 (`agents.todos`) | 沒有參數；只回未完成 (`open`、`doing`) 的 todo 與等待中的交接 (先標掉過期與任務已易手的)，不含交接的回覆；遮蔽秘密、隱藏字元換成 `�`、截斷 (todo 500、原因 1000 個字元)；合計 ≤ 768 KiB (todo 3/4、交接 1/4，交接最多 200 筆、新的在前) |
+| agent 寫的 todo (`agents.todos`) | 沒有參數；只回未完成 (`open`、`doing`) 的 todo；遮蔽秘密、隱藏字元換成 `�`、截斷 (500 個字元)；合計 ≤ 768 KiB |
+| Agent 的 `CLAUDE.md` (`agents.get`、`agents.file`) | 在 workspace (agent 可寫)：core 不在主機上讀寫，而是在 Environment 的容器內以 `exec` 執行固定的 `sh -c` (`PATH=/usr/bin:/bin`，路徑以參數傳入；寫入先寫暫存檔再 `mv`)，agent 換成 symlink 也只落在容器看得到的範圍；讀取最多 64 KiB、15 秒。稽核只記內容的 SHA-256 |
+| 轉送 (`forward.*`) | daemon 在 `127.0.0.1:<port>` 監聽，每條連線以 `exec` 接到 Environment 容器內的同一個 port (同 `uran forward`，同時 64 條)；暫時的轉送最長 480 分鐘、同時 8 個，只在 daemon 的記憶體 (daemon 重啟即關閉)；永久轉送 (`permanent: true`) 寫進 Environment 的 `forwards` (放寬，稽核記 `loosening`)，daemon 啟動時與每 30 秒恢復，停止即從設定移除。port 1024 以上、主機 port 已被使用或已轉送時拒絕 |
 
 ## 權限
 
 | 操作 | op |
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version` |
-| 新增、取消任務 | `tasks.add`、`tasks.cancel` |
+| 新增、取消任務、送回佇列、指定 MR、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.transfer` |
 | 核准、拒絕 | `approvals.decide` |
 | 加入、移除網路與套件白名單 (含子網域、`*`) | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |
 | 修改直接改的設定；提出、取消待確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
-| 查看系統、Agent 的資源與程序、Agent 的 todo 與交接、任務詳情、auto 狀態、稽核摘要與紀錄、主機稽核篩選、待處理、log、學習模式狀態與學到的套件 | `system.stats`、`agents.usage`、`agents.todos`、`tasks.detail`、`auto.status`、`audit.summary`、`audit.records`、`audit.host`、`pending.list`、`logs.get`、`learn.status`、`learn.review` |
-| 啟動、停止 auto (放寬) | `auto.start`、`auto.stop` |
+| 查看系統、Agent 的資源與程序、Agent 的 todo、任務詳情、Auto 狀態、稽核摘要與紀錄、主機稽核篩選、待處理、log、學習模式狀態與學到的套件 | `system.stats`、`agents.usage`、`agents.todos`、`tasks.detail`、`auto.status`、`audit.summary`、`audit.records`、`audit.host`、`pending.list`、`logs.get`、`learn.status`、`learn.review` |
+| 查看 Agent 的設定與用量、Environment、mirror、使用者層級的 Claude 設定、轉送與 listen 的 port | `agents.get`、`environments.list`、`mirrors.list`、`claude.get`、`forward.list`、`forward.ports` |
+| 開啟 (放寬)、關閉 Auto；分派順序 | `auto.start`、`auto.stop`、`auto.order` |
+| 新增、修改、刪除 Agent，寫入它的 `CLAUDE.md` 與 Tool 權限；新增、修改 (放寬時稽核記 `loosening: true`)、刪除 Environment；寫入使用者層級的 `CLAUDE.md`、`settings.json` | `agents.save`、`agents.delete`、`agents.file`、`environments.save`、`environments.delete`、`claude.set` |
+| 寫入 Environment 的 `CLAUDE.md`、`settings.json`；讓 Agent 修改 (放寬)、結束、檢視後套用或捨棄 | `environments.claude_set`、`environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
+| 重建設定已變更的 Environment 容器 (系統的「套用」) | `system.apply` |
+| 開始暫時或永久的轉送 (放寬)、停止轉送 | `forward.start`、`forward.stop` |
 | 學習模式的開始 (放寬)、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | (titania 自動送出) 登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-沒有套用提案的 op；auto 沒有指定任務或類型的參數。其他操作 (啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、唯讀的鍵、Claude 設定、終端機…) 只在 CLI。設定、白名單、Secret、auto 與學習模式的變更記為 `settings_changed`，任務與核准記為 `web`。
+沒有套用提案的 op；`auto.start` 沒有指定任務或類型的參數。其他操作 (啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、唯讀的鍵、`uran claude add` 的 skill 等、終端機…) 只在 CLI。設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更與系統的套用記為 `settings_changed`，任務與核准記為 `web`。
 
 ### WebUI 的稽核
 
@@ -264,7 +307,7 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 |---|---|
 | 變更類 | 同上 (`settings_changed`、`web`) |
 | `web_login`、`web_login_failed` | 登入成功、失敗 |
-| `web_logout` | `reason`：`user` (登出)、`idle` (閒置 30 分鐘)、`expired` (登入滿 12 小時)、`others` (登出其他 session，`count` 為有效 session 的數量；沒有其他有效 session 時不記)、`evicted` (超過 32 個被淘汰)、`replaced` (同一個瀏覽器重新登入換掉仍有效的 session)。閒置與到期在之後的第一個請求、新登入或登出其他 session 時記錄；帳號或密碼雜湊改變而失效的不記 |
+| `web_logout` | `reason`：`user` (登出)、`idle` (閒置超過 `web.idle_minutes`)、`expired` (登入滿 `web.max_hours`)、`others` (登出其他 session，`count` 為有效 session 的數量；沒有其他有效 session 時不記)、`evicted` (超過 32 個被淘汰)、`replaced` (同一個瀏覽器重新登入換掉仍有效的 session)。閒置與到期在之後的第一個請求、新登入或登出其他 session 時記錄；帳號或密碼雜湊改變而失效的不記 |
 | `web_view` | 使用者操作的 GET，驗證通過且成功回應後 (`path`、`query`)。`query` 是正規化的參數 (依 API 的參數順序、重新百分比編碼，最多 512 bytes)，core 遮蔽秘密後寫入；同一個 API 與正規化的參數 1 分鐘內只記一次，背景輪詢 (`X-Uran-Poll`) 與確認 session 不記 |
 | `web_events_suppressed` | titania 沒送到 core 的 `logins`、`logouts`、`views` 數量：core 斷線或拒絕、同時送出的超過 16 個 (登入登出與查看各自計算)、查看超過每分鐘 60 筆。之後第一個送達的事件後補記。登入不等 core 回覆 (core 斷線時仍可登入) |
 | `web_session_suppressed`、`web_view_suppressed` | core 端登入登出、查看超過每分鐘上限 (`per_minute`) |
@@ -292,9 +335,10 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 - Agent 的用量與程序是 agent 容器內的程序自報，agent 可以規避或冒用歸屬，僅供參考：以 exec 根程序 (ppid 0) 的 `URAN_AGENT` 歸屬；背景程序為根程序以外的程序數；每個 agent 最多 50 個 (依 CPU 排序)。`/proc/meminfo` 是容器引擎 (VM) 的數值；輸出超過 2 MiB (例如數千個程序) 時不顯示。
 - Tool 頁的 Task、Agent 只顯示 `description`、`subagent_type` (不含給 subagent 的 prompt)。
 - daemon log (`logs.get` 的 `daemon`) 含主機路徑 (只遮蔽秘密)；其他回給 titania 的錯誤不含主機路徑。
-- auto agent 的剩餘時間以 `auto start` 事件起算；取不到時不顯示。
 - 清單只回最新 200 筆 (合計約 768 KiB 內)；清單中的內文截到 1000 個字元。
-- Agent 頁只列開著 `uran agent` session，或最近 7 天有任務或核准紀錄的 agent；狀態依序判斷：有待核准 `waiting`、有處理中的任務 `working`、開著 session `session`、否則 `idle`。
+- Agent 頁列出設定的 Agent，加上開著 session 或最近 7 天有任務或核准紀錄的名稱；狀態依序判斷：有待核准 `waiting`；有處理中的任務且開著 session `working`；開著 session `session`；Auto 開啟中沒有任務 `idle`、有任務 `working`；否則 `off` (claim 中的任務標為卡住)。
+- Agent 的用量來自 hook 的回報，agent 可以偽造或不送 ([用量回報](architecture.md#用量回報-hook))。
+- 學習模式的審查沒有相依關係的分組 (Portia 不記錄 metadata 中的相依)。
 - 稽核查詢每個日檔只讀最後 16 MiB、合計 64 MiB。
 - 每條連線一次 `exec`，啟動頻率無上限。
 - 只檢查環境變數：`docker context`、`podman system connection` 的未加密 `tcp://` 偵測不到；`DOCKER_TLS_VERIFY` 為非空且非 `0` 時視為加密。
@@ -303,5 +347,5 @@ titania 與 core 用同一套規則 (`moons/titania/proto`) 各驗一次；不�
 ## 實作位置
 
 - `moons/titania`：伺服器 (`src/`)、前端 (`web/`)、共用驗證 (`proto/`)
-- `core` 的 `commands::web` (控制通道、op 分派)、`commands::web_admin` (稽核頁、待處理、任務詳情、auto、學習模式、WebUI 事件)、`commands::monitor` (系統、程序、log) 模組
+- `core` 的 `commands::web` (控制通道、op 分派)、`commands::web_admin` (稽核頁、待處理、任務詳情、學習模式、WebUI 事件)、`commands::web_agents` (Agent、Environment、Auto、mirror、Claude 設定、轉送)、`commands::monitor` (系統、程序、log) 模組
 - `moons/prospero` 的 `records` 子指令 (稽核頁的逐筆紀錄)

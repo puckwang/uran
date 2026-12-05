@@ -43,6 +43,12 @@ pub struct Config {
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
+    /// Environment (agent 容器、網域與套件白名單)：`default` 沒有設定時為預設值
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub environments: std::collections::BTreeMap<String, crate::agents::EnvironmentConfig>,
+    /// Agent (身分、所屬 Environment、Auto 規則)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agents: std::collections::BTreeMap<String, crate::agents::AgentEntry>,
     /// 等待使用者確認的遷移 (`uran config migrate --yes`)：這次讀取已套用 fail closed 的設定，不可存檔
     #[serde(skip)]
     pub pending_migration: Option<crate::migrations::Pending>,
@@ -81,6 +87,9 @@ pub struct AgentConfig {
     /// Claude Code 的使用統計 (送到 Anthropic)：預設關閉 (容器的 `DISABLE_TELEMETRY=1`)。開啟時 `uran agent`
     /// 啟動 session 前移除這個變數 (依 feature gate 開放的功能，例如 Advisor，才能使用)；錯誤回報與自動更新仍關閉
     pub telemetry: bool,
+    /// 容器內丟棄未提交變更的 git 指令 (`git reset --hard`、`git clean -fd`)：`deny`、`ask` (預設)、`allow`
+    /// (寫進 managed-settings 的 deny 或 ask；headless 的 auto 遇到 ask 等於拒絕)
+    pub git_discard: String,
 }
 
 /// `agent.image_max_age_days` 的上限 (天)
@@ -100,6 +109,7 @@ impl Default for AgentConfig {
             apt_packages: Vec::new(),
             npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
             telemetry: false,
+            git_discard: "ask".into(),
         }
     }
 }
@@ -115,7 +125,14 @@ pub struct WebConfig {
     pub port: u16,
     /// 登入帳號
     pub user: String,
+    /// 閒置多久登出 (分鐘)
+    pub idle_minutes: u32,
+    /// 登入後最多多久要重新登入 (小時)
+    pub max_hours: u32,
 }
+
+/// `web.idle_minutes`、`web.max_hours` 的範圍 (與 titania 共用)
+use uran_web_proto::wire::{IDLE_MINUTES as WEB_IDLE_MINUTES, MAX_HOURS as WEB_MAX_HOURS};
 
 impl Default for WebConfig {
     fn default() -> Self {
@@ -123,6 +140,8 @@ impl Default for WebConfig {
             enabled: false,
             port: DEFAULT_WEB_PORT,
             user: "uran".into(),
+            idle_minutes: 30,
+            max_hours: 12,
         }
     }
 }
@@ -133,51 +152,49 @@ impl WebConfig {
             return Err(Error::new(format!("web.port: expected 1024..=65535: {}", self.port)));
         }
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
+        for (key, v, range) in [
+            ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
+            ("max_hours", self.max_hours, WEB_MAX_HOURS),
+        ] {
+            if !range.contains(&v) {
+                return Err(Error::new(format!(
+                    "web.{key}: expected {}..={}: {v}",
+                    range.start(),
+                    range.end()
+                )));
+            }
+        }
         Ok(())
     }
 }
 
-/// `[auto]`：`uran auto start` 期間，core daemon 以 headless 的 `claude -p` 處理 queued 的 GitLab 任務。
+/// `[auto]`：Auto 的分派順序與預設期間 (開關、並行數、每個任務的分鐘數在各 Agent，見 [`crate::agents`])。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AutoConfig {
     /// `uran auto start` 沒給 `--minutes` 時的期間 (分鐘)
     pub duration_minutes: u64,
-    /// 同時執行的 agent 數
-    pub max_agents: u64,
-    /// 每個任務的時間上限 (分鐘)：到了就停止 agent，任務標為 failed
-    pub task_minutes: u64,
-    /// 24 小時內最多啟動的任務數
-    pub daily_limit: u64,
+    /// 分派順序：同一個任務符合多個 Agent 的規則時，交給順序最前面的 (忙碌時等它，不交給下一個)。
+    /// 沒列出的 Agent 依名稱排在後面
+    pub order: Vec<String>,
 }
 
 impl Default for AutoConfig {
     fn default() -> Self {
         Self {
             duration_minutes: 30,
-            max_agents: 2,
-            task_minutes: 15,
-            daily_limit: 20,
+            order: Vec::new(),
         }
     }
 }
 
 impl AutoConfig {
-    /// (鍵、值、上限)；下限都是 1
-    pub fn entries(&self) -> [(&'static str, u64, u64); 4] {
-        [
-            ("duration_minutes", self.duration_minutes, MAX_AUTO_MINUTES),
-            ("max_agents", self.max_agents, 4),
-            ("task_minutes", self.task_minutes, 120),
-            ("daily_limit", self.daily_limit, 200),
-        ]
-    }
-
     fn check(&self) -> Result<()> {
-        for (key, v, max) in self.entries() {
-            if !(1..=max).contains(&v) {
-                return Err(Error::new(format!("auto.{key}: expected 1..={max}: {v}")));
-            }
+        if !(1..=MAX_AUTO_MINUTES).contains(&self.duration_minutes) {
+            return Err(Error::new(format!(
+                "auto.duration_minutes: expected 1..={MAX_AUTO_MINUTES}: {}",
+                self.duration_minutes
+            )));
         }
         Ok(())
     }
@@ -263,6 +280,8 @@ pub struct GitlabConfig {
     pub projects: Vec<ProjectRef>,
     /// bot 管的群組 (含子群組)
     pub groups: Vec<String>,
+    /// 排除的專案與群組：優先於 `projects`、`groups`，所有能力 (輪詢、checkout、clone、push、read_mr 等) 都適用
+    pub exclude: ExcludeConfig,
     /// 各項能力的開關
     pub allow: AllowConfig,
     pub mr: MrConfig,
@@ -273,6 +292,29 @@ pub struct GitlabConfig {
     pub state_labels: bool,
     /// 需要使用者核准的操作 (`ask` 或 `auto`)
     pub approval: ApprovalConfig,
+    /// force push (不是 fast-forward 的 push)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`。
+    /// agent 容器內的 `git push --force` 也依這個值 (managed 的 deny、ask 或不限制)
+    pub force_push: String,
+    /// 可以 force push 的分支 pattern (`*` 萬用字元)；空清單為 `<branch_prefix>*` (只有 bot 的分支)
+    pub force_push_branches: Vec<String>,
+    /// `read_mr` 讀範圍外 (bot 看得到) 的 MR：`ask` (預設，每個 MR 每個任務核准一次) 或 `deny`
+    pub read_mr_out_of_scope: String,
+}
+
+/// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ExcludeConfig {
+    pub projects: Vec<ProjectRef>,
+    pub groups: Vec<String>,
+}
+
+/// `path` 在群組 `g` (含子群組) 底下 (不分大小寫)
+fn under_group(path: &str, g: &str) -> bool {
+    path.len() > g.len()
+        && path.is_char_boundary(g.len())
+        && path[..g.len()].eq_ignore_ascii_case(g)
+        && path.as_bytes()[g.len()] == b'/'
 }
 
 /// `[gitlab.allow]`：各項能力的開關 (core 先檢查，oberon 再檢查一次)。開啟需 `--yes`。
@@ -463,12 +505,37 @@ impl Default for GitlabConfig {
             since: String::new(),
             projects: Vec::new(),
             groups: Vec::new(),
+            exclude: ExcludeConfig::default(),
             allow: AllowConfig::default(),
             mr: MrConfig::default(),
             issue: IssueConfig::default(),
             repo_claude: RepoClaudeConfig::default(),
             state_labels: true,
             approval: ApprovalConfig::default(),
+            force_push: "ask".into(),
+            force_push_branches: Vec::new(),
+            read_mr_out_of_scope: "ask".into(),
+        }
+    }
+}
+
+/// `deny`、`ask`、`allow`
+pub fn valid_policy(s: &str) -> bool {
+    matches!(s, "deny" | "ask" | "allow")
+}
+
+/// 分支 pattern：把 `*` 換成字母後是合法的分支名稱 (與 oberon 相同的規則)
+pub fn valid_branch_pattern(s: &str) -> bool {
+    (1..=255).contains(&s.len()) && crate::commands::daemon::valid_branch(&s.replace('*', "x"))
+}
+
+impl GitlabConfig {
+    /// 交給 oberon 的 force push 分支：`deny` 時為空 (一律不可)，沒設定時為 `<branch_prefix>*`
+    pub fn force_push_patterns(&self) -> Vec<String> {
+        match self.force_push.as_str() {
+            "deny" => Vec::new(),
+            _ if self.force_push_branches.is_empty() => vec![format!("{}*", self.branch_prefix)],
+            _ => self.force_push_branches.clone(),
         }
     }
 }
@@ -598,18 +665,21 @@ impl GitlabConfig {
 
     /// 專案在範圍內：id 或路徑相同，或路徑在設定的群組底下 (不分大小寫)。core 沒有 token，路徑以 oberon 回報的為準。
     pub fn contains(&self, id: u64, path: &str) -> bool {
-        if !valid_gitlab_path(path, 2) {
+        if !valid_gitlab_path(path, 2) || self.excluded(id, path) {
             return false;
         }
         self.projects.iter().any(|p| match p {
             ProjectRef::Id(n) => *n == id,
             ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
-        }) || self.groups.iter().any(|g| {
-            path.len() > g.len()
-                && path.is_char_boundary(g.len())
-                && path[..g.len()].eq_ignore_ascii_case(g)
-                && path.as_bytes()[g.len()] == b'/'
-        })
+        }) || self.groups.iter().any(|g| under_group(path, g))
+    }
+
+    /// 排除的專案 (`gitlab.exclude`)：id 相同、路徑相同，或路徑在排除的群組底下 (不分大小寫)
+    pub fn excluded(&self, id: u64, path: &str) -> bool {
+        self.exclude.projects.iter().any(|p| match p {
+            ProjectRef::Id(n) => *n == id,
+            ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
+        }) || self.exclude.groups.iter().any(|g| under_group(path, g))
     }
 
     /// oberon `init` 的範圍、開關與類型設定 (id 與路徑分開)。
@@ -636,14 +706,35 @@ impl GitlabConfig {
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect();
+        let ex_ids: Vec<u64> = self
+            .exclude
+            .projects
+            .iter()
+            .filter_map(|p| match p {
+                ProjectRef::Id(n) => Some(*n),
+                ProjectRef::Path(_) => None,
+            })
+            .collect();
+        let ex_paths: Vec<&str> = self
+            .exclude
+            .projects
+            .iter()
+            .filter_map(|p| match p {
+                ProjectRef::Path(s) => Some(s.as_str()),
+                ProjectRef::Id(_) => None,
+            })
+            .collect();
         serde_json::json!({
-            "scope": {"project_ids": ids, "project_paths": paths, "groups": self.groups},
+            "scope": {"project_ids": ids, "project_paths": paths, "groups": self.groups,
+                      "exclude_project_ids": ex_ids, "exclude_project_paths": ex_paths,
+                      "exclude_groups": self.exclude.groups},
             "allow": allow,
             "mr": {"label": self.mr.label, "allow_untrusted_creators": self.mr.allow_untrusted_creators,
                    "trusted_users": self.mr.trusted_users},
             "issue": {"label": self.issue.label, "allow_untrusted_creators": self.issue.allow_untrusted_creators,
                       "trusted_users": self.issue.trusted_users},
             "keep_repo_claude": self.repo_claude.keep,
+            "force_push_branches": self.force_push_patterns(),
         })
     }
 
@@ -666,6 +757,17 @@ impl GitlabConfig {
             if !matches!(v, "ask" | "auto") {
                 return bad(&format!("approval.{name} must be ask or auto"));
             }
+        }
+        if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
+            return bad("read_mr_out_of_scope must be ask or deny");
+        }
+        if !valid_policy(&self.force_push) {
+            return bad("force_push must be deny, ask or allow");
+        }
+        if self.force_push_branches.len() > MAX_GITLAB_LIST
+            || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
+        {
+            return bad("force_push_branches must be branch patterns (at most 100; * is a wildcard)");
         }
         if !self.bot_username.is_empty() && !valid_gitlab_username(&self.bot_username) {
             return bad("invalid bot_username");
@@ -694,6 +796,13 @@ impl GitlabConfig {
         }
         if !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
             return bad("groups must be group paths");
+        }
+        if self.exclude.projects.len() > MAX_GITLAB_LIST
+            || self.exclude.groups.len() > MAX_GITLAB_LIST
+            || !self.exclude.projects.iter().all(project_ok)
+            || !self.exclude.groups.iter().all(|g| valid_gitlab_path(g, 1))
+        {
+            return bad("exclude: at most 100 projects (ids or group/project) and 100 group paths");
         }
         for (name, label) in [("mr", &self.mr.label), ("issue", &self.issue.label)] {
             if !label.is_empty() && !valid_trigger_label(label) {
@@ -867,8 +976,23 @@ impl Config {
                 self.agent.npm_min_age_days
             )));
         }
+        if !valid_policy(&self.agent.git_discard) {
+            return Err(Error::new("agent.git_discard must be deny, ask or allow"));
+        }
         self.auto.check()?;
+        crate::agents::check(&self.environments, &self.agents, &self.auto.order)?;
         self.web.check()?;
+        // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
+        if let Some(env) = self
+            .environments
+            .iter()
+            .find(|(_, e)| e.forwards.contains(&self.web.port))
+        {
+            return Err(Error::new(format!(
+                "environments.{}.forwards: port {} is the WebUI's (web.port)",
+                env.0, self.web.port
+            )));
+        }
         self.package.upstreams.check()?;
         self.gitlab.check()
     }
@@ -954,27 +1078,14 @@ mod tests {
     fn auto_defaults_and_bounds() {
         let cfg = Config::parse("").unwrap();
         assert_eq!(cfg.auto, AutoConfig::default());
-        assert_eq!(
-            (
-                cfg.auto.duration_minutes,
-                cfg.auto.max_agents,
-                cfg.auto.task_minutes,
-                cfg.auto.daily_limit
-            ),
-            (30, 2, 15, 20)
-        );
-        for (key, max) in [
-            ("duration_minutes", 1440),
-            ("max_agents", 4),
-            ("task_minutes", 120),
-            ("daily_limit", 200),
-        ] {
+        assert_eq!((cfg.auto.duration_minutes, cfg.auto.order.len()), (30, 0));
+        for (key, max) in [("duration_minutes", 1440)] {
             for (v, ok) in [(0i64, false), (1, true), (max, true), (max + 1, false), (-1, false)] {
                 let r = Config::parse(&format!("[auto]\n{key} = {v}"));
                 assert_eq!(r.is_ok(), ok, "{key} = {v}");
             }
         }
-        assert!(Config::parse("[auto]\nmax_agents = \"2\"").is_err());
+        assert!(Config::parse("[auto]\nduration_minutes = \"2\"").is_err());
         assert!(Config::parse("[auto]\nunknown = 1").is_err());
     }
 
@@ -1002,9 +1113,19 @@ mod tests {
             "[web]\nuser = \"ab\"",
             "[web]\nenabled = \"true\"",
             "[web]\nhost = \"0.0.0.0\"",
+            "[web]\nidle_minutes = 4",
+            "[web]\nidle_minutes = 481",
+            "[web]\nmax_hours = 0",
+            "[web]\nmax_hours = 73",
+            "[web]\nmax_hours = -1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+        assert_eq!((cfg.web.idle_minutes, cfg.web.max_hours), (30, 12));
+        let w = Config::parse("[web]\nidle_minutes = 480\nmax_hours = 72").unwrap().web;
+        assert_eq!((w.idle_minutes, w.max_hours), (480, 72));
+        let w = Config::parse("[web]\nidle_minutes = 5\nmax_hours = 1").unwrap().web;
+        assert_eq!((w.idle_minutes, w.max_hours), (5, 1));
     }
 
     #[test]
@@ -1267,6 +1388,20 @@ allow_untrusted_creators = true
         assert!(valid_branch_prefix(&format!("{}/", "a".repeat(63))));
         assert!(!valid_branch_prefix(&format!("{}/", "a".repeat(64))));
         assert!(!valid_branch_prefix("uran"));
+    }
+
+    /// 轉送不可佔用 WebUI 的 port (兩個方向：轉送設成 web.port、web.port 改成已轉送的 port)
+    #[test]
+    fn forwards_cannot_take_the_webui_port() {
+        let mut cfg = Config::default();
+        let web = cfg.web.port;
+        cfg.environments.entry("default".into()).or_default().forwards = vec![3000];
+        assert!(cfg.check().is_ok());
+        cfg.environments.get_mut("default").unwrap().forwards.push(web);
+        assert!(cfg.check().unwrap_err().0.contains("web.port"));
+        cfg.environments.get_mut("default").unwrap().forwards = vec![3000];
+        cfg.web.port = 3000;
+        assert!(cfg.check().unwrap_err().0.contains("web.port"));
     }
 
     #[cfg(unix)]

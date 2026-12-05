@@ -21,6 +21,12 @@ export function formatTime(s: string | null | undefined, withSeconds = true): st
   return `${date} ${time}`;
 }
 
+/** epoch 毫秒 → 本地 `YYYY-MM-DD HH:mm:ss`；null 為「—」 */
+export function formatMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  return formatTime(new Date(ms).toISOString());
+}
+
 /** 本地時間的時:分 */
 export function formatHm(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;

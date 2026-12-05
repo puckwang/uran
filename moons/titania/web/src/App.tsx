@@ -3,9 +3,12 @@ import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { OverviewProvider } from "./components/OverviewContext";
 import { Shell } from "./components/Shell";
 import { useRoute, type Route } from "./lib/router";
-import { Agents } from "./pages/Agents";
+import { AgentPage, Agents } from "./pages/Agents";
 import { Approvals } from "./pages/Approvals";
+import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
+import { Auto } from "./pages/Auto";
+import { EnvironmentPage, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
@@ -19,9 +22,17 @@ function PageFor({ route }: { route: Route }) {
     case "overview":
       return <Overview />;
     case "agents":
-      return <Agents />;
+      return <Agents todos={route.todos === true} />;
+    case "agent":
+      return <AgentPage key={route.name} name={route.name} />;
+    case "environments":
+      return <Environments />;
+    case "environment":
+      return <EnvironmentPage key={route.name ?? "_new"} name={route.name} />;
+    case "auto":
+      return <Auto />;
     case "tasks":
-      return <Tasks />;
+      return <Tasks id={route.id} />;
     case "approvals":
       return <Approvals />;
     case "system":
@@ -30,6 +41,8 @@ function PageFor({ route }: { route: Route }) {
       return <Audit tab={route.tab} q={route.q} />;
     case "settings":
       return <Settings section={route.section} />;
+    case "claudeFile":
+      return <ClaudeFilePage key={route.file} file={route.file} />;
   }
 }
 

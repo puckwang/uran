@@ -386,6 +386,22 @@
   width: 320px;
 }
 
+/* 清單的多行輸入框：這一列靠上對齊，標籤對齊第一行 */
+.frow:has(> .frow-c > .area) {
+  align-items: start;
+}
+
+.frow:has(> .frow-c > .area) > .frow-k {
+  margin-top: 6px;
+}
+
+.frow-c .inp.area {
+  width: 480px;
+  height: auto;
+  padding: 6px 10px;
+  resize: vertical;
+}
+
 .pend {
   display: inline-flex;
   align-items: center;
@@ -612,13 +628,90 @@
 }
 
 /* 系統 (sys-) */
-.grid .sys-col-bar {
-  width: 20%;
-  min-width: 200px;
+/* CPU、RAM：數值緊接固定寬度的長條 (數值靠右對齊，長條上下對齊) */
+.ch-cell.compact {
+  justify-content: flex-start;
 }
 
-.sys-grid .ch-cell-t {
-  min-width: 128px;
+.ch-cell.compact .ch-bar {
+  flex: none;
+  width: 120px;
+}
+
+.ch-cell.compact .ch-cell-t {
+  text-align: right;
+}
+
+.sys-grid .sys-cpu .ch-cell-t {
+  min-width: 48px;
+}
+
+.sys-grid .sys-ram .ch-cell-t {
+  min-width: 118px;
+}
+
+.grid .sys-col-bar {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Port：完整顯示 (長的在格內換行) */
+.grid td.sys-ports {
+  min-width: 96px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 設定已改變、需要重建的 Environment 容器 */
+.sys-outdated {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 20px 4px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+
+.sys-outdated > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+
+.sys-outdated-b {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sys-outdated-h {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sys-outdated ul {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+}
+
+.ov-outdated {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
 }
 
 .sys-logbar {
@@ -633,25 +726,47 @@
   display: none;
 }
 
-.has-blade .grid .sys-col-bar {
-  min-width: 160px;
+/* 寬的 log 面板：左側只留服務與狀態 (切換 log 用) */
+.has-blade.wide .sys-grid .sys-col-bar {
+  display: none;
 }
 
-.has-blade .sys-grid .ch-cell-t {
-  min-width: 112px;
-}
 
 .sys-log {
-  max-height: none;
+  width: 100%;
+  table-layout: fixed;
   font-size: 12px;
   line-height: 18px;
 }
 
-/* Agent (ag-) */
-.ag-auto {
-  margin-bottom: 16px;
+.sys-log .col-time {
+  width: 184px;
 }
 
+.sys-log .col-src {
+  width: 112px;
+}
+
+/* 列高隨內容 (長行換行)；所有欄位對齊上緣 */
+.sys-log td {
+  height: auto;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  vertical-align: top;
+}
+
+.sys-log td.nowrap {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sys-log td.sys-msg {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Agent (ag-) */
 .acard {
   position: relative;
 }
@@ -660,9 +775,12 @@
   border-color: var(--pri);
 }
 
-.ag-open {
+.ag-open,
+.acard a.ag-open {
   position: absolute;
   inset: 0;
+  /* 蓋過卡片內的數值提示 (.tip 為 position: relative)：點卡片任何地方都開詳細 */
+  z-index: 1;
   border: 0;
   border-radius: var(--radius);
   background: none;
@@ -785,34 +903,6 @@
 }
 
 /* 等待中的交接：一行一筆 (原因在下方) */
-.ag-ho {
-  display: grid;
-  gap: 8px;
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ag-ho li {
-  display: grid;
-  gap: 2px;
-  padding: 6px 12px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.ag-ho-who {
-  word-break: break-word;
-}
-
-.ag-ho-why {
-  color: var(--dim);
-  font-size: 12px;
-  word-break: break-word;
-}
-
 /* 待辦：狀態、文字、任務 */
 .ag-todo {
   margin: 0;
@@ -822,8 +912,7 @@
 }
 
 .ag-todo li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
   gap: 10px;
   min-height: 32px;
@@ -839,7 +928,52 @@
 }
 
 .ag-todo-t {
+  flex: 1;
+  min-width: 0;
   word-break: break-word;
+}
+
+.ag-todo .chip,
+.ag-todo-task,
+.ag-todo-at {
+  flex: none;
+}
+
+.ag-todo-at {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 所有 Agent 的待辦 (依 Agent 分組) */
+.ag-todos-sum {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.ag-todo-g + .ag-todo-g {
+  margin-top: 16px;
+}
+
+.ag-todo-gh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 6px;
+  font-size: 14px;
+}
+
+.ag-todo-more {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.ag-todo-empty {
+  padding: 12px 0;
+}
+
+a.ag-todo-n {
+  position: relative;
+  z-index: 2;
 }
 
 .ag-todo-task {
@@ -1012,6 +1146,19 @@
   transition: opacity var(--ease);
 }
 
+.set-info-tip {
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+}
+
+/* 系統：服務名稱與說明 */
+.sys-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .set-info:hover .set-info-tip,
 .set-info:focus-within .set-info-tip {
   visibility: visible;
@@ -1038,12 +1185,11 @@
   margin: 12px 20px 0;
 }
 
-.pk-learn-list {
+/* 審查表格：篩選列、可捲動的表格 (表頭固定)、說明、按鈕 */
+.pk-review {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 240px;
-  overflow: auto;
+  gap: 8px;
   margin-top: 8px;
   padding: 12px 16px;
   border: 1px solid var(--line);
@@ -1051,8 +1197,940 @@
   background: var(--surface);
 }
 
+.pk-review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.pk-review-sp {
+  flex: 1;
+}
+
+.pk-review-count {
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-review-tw {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line2);
+  border-radius: var(--radius);
+}
+
+.pk-review-t .cb {
+  padding-left: 12px;
+}
+
+.pk-review-t .pk-col-eco {
+  width: 80px;
+}
+
+.pk-review-t .pk-col-name,
+.pk-review-t .pk-col-ver,
+.pk-review-t .pk-col-src {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pk-review-t .pk-col-ver {
+  max-width: 180px;
+}
+
+.pk-review-t .pk-col-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-review-t .pk-risk {
+  white-space: nowrap;
+}
+
+.pk-review-empty {
+  text-align: center;
+}
+
+.pk-review-notes {
+  font-size: 13px;
+}
+
+.pk-review-notes p {
+  margin: 0;
+}
+
 .pk-learn-f {
   display: flex;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* 圖表的數值提示：hover 或 focus 時在上方顯示 data-tip (CSP 不允許 style 屬性，以 attr() 取文字) */
+.tip {
+  position: relative;
+  outline-offset: 2px;
+}
+
+.tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  /* 不顯示時不存在 (絕對定位的元素會撐大表格外框的捲動範圍) */
+  display: none;
+}
+
+.tip:hover::after,
+.tip:focus-visible::after {
+  display: block;
+}
+
+/* 任務的結果欄與失敗原因 */
+.grid .tk-result {
+  max-width: 260px;
+}
+
+.pre.tk-fail {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.tk-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+/* Agent：卡片的 Auto 列、狀態 chip、面板的設定 (ag-) */
+.chip.ok {
+  background: var(--pri-bg);
+  color: var(--ok);
+}
+
+.ag-autorow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.ag-autorow .sp,
+.ag-actions .sp,
+.dialog-f .sp,
+.ap-h .sp,
+.ap-f .sp,
+.ap-line .sp {
+  flex: 1;
+}
+
+/* 卡片上的按鈕與連結蓋在「開詳細」的透明按鈕之上 */
+.ag-autorow .btn,
+.ag-stuck a {
+  position: relative;
+  z-index: 2;
+}
+
+.ag-stuck {
+  margin-left: 0;
+}
+
+.ag-env {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-form,
+.ag-file {
+  margin-bottom: 8px;
+}
+
+.ag-nums {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+.ag-sub {
+  margin: 8px 0 4px;
+  font-size: 13px;
+}
+
+.ag-note {
+  margin: 0 0 8px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.ag-warn {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.ag-utab {
+  margin-bottom: 10px;
+}
+
+.ag-fail {
+  color: var(--bad);
+}
+
+.ag-rule {
+  margin: 0 0 10px;
+  padding: 8px 12px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.ag-rule-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ag-rule legend {
+  float: left;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-kinds {
+  display: flex;
+  gap: 16px;
+  margin: 4px 0 8px;
+}
+
+.ag-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+/* Auto 頁 (ato-) */
+.ato .fcard .grid th {
+  position: static;
+}
+
+.ato-why {
+  align-self: flex-start;
+}
+
+.ato-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.ato-runs li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ato-run-t {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Auto 欄：開關 + 狀態文字 */
+.ato-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ato-on {
+  color: var(--run);
+}
+
+.ato-saving {
+  display: inline-flex;
+  color: var(--pri);
+}
+
+.ato-note {
+  margin: 0;
+  padding: 10px 16px 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.ato-order {
+  margin: 8px 0;
+  padding: 0 16px;
+  list-style: none;
+}
+
+.ato-order li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.ato-n {
+  min-width: 22px;
+  padding: 0 4px;
+  border-radius: var(--radius);
+  background: var(--pill);
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ato-name {
+  flex: 1;
+}
+
+.grid tr.ato-failed td {
+  background: var(--bad-bg);
+}
+
+/* 核准：卡片 (ap-) */
+.ap-list {
+  display: grid;
+  gap: 12px;
+}
+
+.ap-card {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--off);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.ap-card.ap-high,
+.ap-line.ap-high {
+  border-left-color: var(--bad);
+}
+
+.ap-card.ap-medium,
+.ap-line.ap-medium {
+  border-left-color: var(--warn-dot);
+}
+
+.ap-card.ap-low,
+.ap-line.ap-low {
+  border-left-color: var(--pri);
+}
+
+.ap-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ap-h h2 {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ap-ic {
+  display: inline-flex;
+  flex: none;
+}
+
+.ap-high .ap-ic {
+  color: var(--bad);
+}
+
+.ap-medium .ap-ic {
+  color: var(--warn);
+}
+
+.ap-low .ap-ic {
+  color: var(--pri);
+}
+
+.ap-risk {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+
+.ap-risk-high {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.ap-risk-medium {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.ap-risk-low {
+  background: var(--pri-bg);
+  color: var(--pri);
+}
+
+.ap-left {
+  flex: none;
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-meta {
+  margin: 4px 0 8px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.ap-sum {
+  max-height: none;
+}
+
+.ap-sum-u {
+  border-color: var(--warn-dot);
+}
+
+.ap-u-mark {
+  color: var(--warn);
+}
+
+.ap-more {
+  margin-top: 4px;
+}
+
+.ap-f {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ap-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--off);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ap-line-a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.dialog.wide {
+  width: 760px;
+}
+
+/* Environment：清單頁的卡片 (摘要、port、轉送) 與編輯頁 (env-) */
+.env-intro {
+  margin: 0 0 4px;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 20px;
+  max-width: 960px;
+}
+
+.env-card-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.env-card-h h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.env-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 8px 0 4px;
+  font-size: 13px;
+}
+
+.env-sum div {
+  display: flex;
+  gap: 8px;
+}
+
+.env-sum dt {
+  color: var(--dim);
+}
+
+.env-sum dd {
+  margin: 0;
+}
+
+.env-fwd-g {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 0 24px;
+}
+
+.env-fwd-g > div {
+  min-width: 0;
+}
+
+.env-fwd-g .grid td {
+  white-space: normal;
+}
+
+.grid td.env-act {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.env-act .btn + .btn {
+  margin-left: 6px;
+}
+
+.env-wait {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.env-hint {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.env-top {
+  margin-top: 12px;
+}
+
+.au-log {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.au-log .sys-logbar {
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Agent 的詳細頁 */
+.ag-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.ag-nums3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0 16px;
+}
+
+.ag-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 0 12px;
+}
+
+.ag-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 0 16px;
+}
+
+.env-g {
+  margin: 0 0 12px;
+  padding: 8px 12px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.env-g legend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.env-note {
+  margin: 0 0 8px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.env-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0 12px;
+}
+
+/* 設定 → Claude */
+.cl-body {
+  padding: 12px 16px;
+}
+
+/* 任務：MR 對話框、轉移 */
+.tk-mr {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.tk-transfer .sel {
+  width: 180px;
+}
+
+/* 面板、卡片內的訊息列：不留左右的頁面邊距 */
+.blade .msgbar,
+.fcard .msgbar {
+  margin: 8px 0 0;
+}
+
+/* 稽核：GitLab 操作的內容 */
+.au-gl {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.au-gl-st {
+  font-variant-numeric: tabular-nums;
+}
+
+.au-gl-why {
+  flex-basis: 100%;
+}
+
+/* 任務：面板開啟時隱藏次要欄位，標題不被擠掉 */
+@media (min-width: 961px) {
+  .has-blade .grid .tk-opt {
+    display: none;
+  }
+}
+
+.env-fwd-g .grid td.env-period {
+  white-space: nowrap;
+}
+
+.ap-f {
+  justify-content: flex-end;
+}
+
+/* 設定的層級 (CLAUDE.md、settings.json) */
+.layers {
+  margin: 0 0 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface2);
+  font-size: 12px;
+}
+
+.layers-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  color: var(--dim);
+}
+
+.layers-h .icon {
+  flex: none;
+}
+
+.layers-s {
+  flex: 1;
+  min-width: 0;
+}
+
+.layers-h .linkbtn {
+  height: 24px;
+  font-size: 12px;
+}
+
+.layers-b {
+  padding: 4px 0 6px;
+}
+
+.layers-rule {
+  margin: 0 0 6px;
+  color: var(--dim);
+}
+
+.layers-l {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layers-l li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 3px 6px;
+  border-radius: var(--radius);
+  line-height: 18px;
+}
+
+.layers-l li.on {
+  background: var(--pri-bg);
+}
+
+.layers-n {
+  flex: none;
+  width: 16px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.layers-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.layers-d {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.layers-l .chip {
+  margin-left: auto;
+}
+
+/* 設定 → Claude：卡片預覽、整頁編輯 */
+.cl-card .btn {
+  text-decoration: none;
+}
+
+.cl-pre {
+  max-height: 200px;
+  margin-bottom: 4px;
+}
+
+.cl-empty {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.cl-full {
+  display: flex;
+  flex-direction: column;
+  padding-top: 12px;
+}
+
+.cl-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 320px;
+}
+
+.cl-area {
+  flex: 1;
+  min-height: 320px;
+  resize: vertical;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* Environment 頁的 Claude 設定 (ec-) */
+.ec-h {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.ec-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.ec-edit-k {
+  font-weight: 600;
+}
+
+.ec-edit-d {
+  flex: 1 1 320px;
+  font-size: 12px;
+}
+
+.ec-edit .sp {
+  display: none;
+}
+
+.ec-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 12px 16px;
+}
+
+.ec-file {
+  min-width: 0;
+}
+
+.ec-area:disabled {
+  opacity: 0.7;
+}
+
+.ec-review {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+}
+
+.ec-risky {
+  margin-bottom: 10px;
+}
+
+.ec-diffblock {
+  margin: 0 0 12px;
+}
+
+.ec-dh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.ec-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .ec-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ec-pane {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.ec-pane-h {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface2);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ec-diff {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px 0;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ec-diff > span {
+  display: block;
+  padding: 0 10px;
+  border-left: 3px solid transparent;
+}
+
+.ec-diff > .del {
+  background: var(--bad-bg);
+  border-left-color: var(--bad);
+}
+
+.ec-diff > .add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  border-left-color: var(--ok);
+}
+
+.ec-diff > .risky {
+  background: var(--warn-bg);
+  border-left-color: var(--warn);
+  font-weight: 600;
+}
+
+.ec-lost ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.ec-review-f {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* 兩欄的說明高度一致：層級說明與編輯區上下對齊 */
+@media (min-width: 900px) {
+  .ec-file > .ag-note {
+    min-height: 36px;
+  }
 }

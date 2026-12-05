@@ -556,15 +556,35 @@ impl Git {
     }
 
     /// push 一個 refspec (不帶 `+`：不允許 force)；認證以環境變數提供。
-    pub async fn push(&self, dir: &Path, url: &str, auth_header: &str, refspec: &str) -> Result<(), String> {
+    /// `lease` 有值時 force push，但只在遠端的分支仍是那個 commit 時 (`--force-with-lease=<ref>:<sha>`)。
+    pub async fn push(
+        &self,
+        dir: &Path,
+        url: &str,
+        auth_header: &str,
+        refspec: &str,
+        lease: Option<&str>,
+    ) -> Result<(), String> {
         if refspec.starts_with('+') {
             return Err("force push is not allowed".into());
         }
+        let dst = refspec.split_once(':').map(|(_, d)| d).unwrap_or("");
+        let lease_arg = match lease {
+            None => None,
+            Some(sha) if valid_sha(sha) && dst.starts_with("refs/heads/") => {
+                Some(format!("--force-with-lease={dst}:{sha}"))
+            }
+            Some(_) => return Err("invalid force push".into()),
+        };
         let mut c = self.command(dir);
         c.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
             .env("GIT_CONFIG_VALUE_0", auth_header)
-            .args(["push", "-q", "--no-verify", "--", url, refspec]);
+            .args(["push", "-q", "--no-verify"]);
+        if let Some(l) = &lease_arg {
+            c.arg(l);
+        }
+        c.args(["--", url, refspec]);
         Self::run(c, FETCH_TIMEOUT, "push").await.map(drop)
     }
 

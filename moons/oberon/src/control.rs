@@ -109,6 +109,23 @@ struct MrInfoArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReadMrArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    iid: u64,
+    /// 範圍外的專案 (使用者已核准)：只要 bot 看得到 (仍限設定的 GitLab、扣掉排除的)
+    #[serde(default)]
+    out_of_scope: bool,
+}
+
+/// `read_mr` 的上限：描述、每則留言、每個檔案差異的字元數，與整個結果的大小
+const READ_MR_TEXT: usize = 64 * 1024;
+const READ_MR_NOTE: usize = 8 * 1024;
+const READ_MR_DIFF: usize = 32 * 1024;
+const READ_MR_TOTAL: usize = 512 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommentArgs {
     kind: String,
     project_id: u64,
@@ -196,6 +213,14 @@ struct PushArgs {
     allow_large: bool,
     #[serde(default)]
     expect_head: Option<String>,
+    /// 不是 fast-forward 也 push (分支仍須符合 `force_push_branches`)
+    #[serde(default)]
+    allow_force: bool,
+    #[serde(default)]
+    expect_replaces: Option<String>,
+    /// 推到別人開的 MR 的來源分支 (使用者已核准)
+    #[serde(default)]
+    allow_foreign: bool,
 }
 
 #[derive(Deserialize)]
@@ -481,6 +506,32 @@ impl Link {
         }
     }
 
+    /// GitLab API 呼叫的紀錄交給 core (稽核)；沒有連線時留著下次再送
+    pub async fn send_api_calls(&self) {
+        let (calls, dropped) = crate::gitlab::take_calls();
+        if calls.is_empty() && dropped == 0 {
+            return;
+        }
+        let Some(tx) = self.conn.lock().await.tx.as_ref().map(|(_, tx)| tx.clone()) else {
+            crate::gitlab::restore_calls(calls, dropped);
+            return;
+        };
+        // 一行不超過 MAX_LINE：每筆最多約 600 bytes (路徑 512 字元)，每次 500 筆
+        let mut rest = calls;
+        let mut dropped = dropped;
+        while !rest.is_empty() || dropped > 0 {
+            let tail = rest.split_off(rest.len().min(500));
+            let line = json!({"event": "api", "calls": rest, "dropped": dropped}).to_string();
+            if tx.send(line).await.is_err() {
+                rest.extend(tail);
+                crate::gitlab::restore_calls(rest, dropped);
+                return;
+            }
+            rest = tail;
+            dropped = 0;
+        }
+    }
+
     /// 新任務交給 core；core 確認 (寫入、已存在或依設定略過) 才回傳 `Some`。
     pub async fn send_task(&self, task: &NewTask) -> Option<Accepted> {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
@@ -639,6 +690,75 @@ impl Link {
                     "sha": mr.sha.filter(|s| git::valid_sha(s)),
                     // 變更的檔案數 (與輪詢事件的 `changes` 相同)；core 依 gitlab.mr.max_changed_files、large_mr 判斷
                     "changes": mr.changes_count.map(|c| clean(&c, 16, true)),
+                }))
+            }
+            "read_mr" => {
+                let a: ReadMrArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = if a.out_of_scope {
+                    checkout::visible_project(&r.gl, &r.cfg, &a.project).await?
+                } else {
+                    checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?
+                };
+                let in_scope = r.cfg.scope.contains(p.id, &p.path_with_namespace);
+                let mr = r.gl.merge_request(p.id, a.iid).await?;
+                if mr.iid != a.iid {
+                    return Err("merge request was not found".into());
+                }
+                let mut size = 0usize;
+                let mut notes = Vec::new();
+                for d in r.gl.discussions(Kind::Mr, p.id, a.iid).await? {
+                    for n in d.notes.into_iter().filter(|n| !n.system) {
+                        if size > READ_MR_TOTAL {
+                            break;
+                        }
+                        let body = clean(&n.body, READ_MR_NOTE, false);
+                        size += body.len();
+                        notes.push(json!({
+                            "author": clean(&n.author.username, 255, true),
+                            "created_at": clean(&n.created_at, 40, true),
+                            "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
+                            "body": body,
+                        }));
+                    }
+                }
+                let mut diffs = Vec::new();
+                let mut truncated = false;
+                for f in r.gl.mr_diffs(p.id, a.iid).await? {
+                    if size > READ_MR_TOTAL {
+                        truncated = true;
+                        break;
+                    }
+                    let diff = clean(&f.diff, READ_MR_DIFF, false);
+                    size += diff.len();
+                    diffs.push(json!({
+                        "old_path": clean(&f.old_path, 1024, true),
+                        "new_path": clean(&f.new_path, 1024, true),
+                        "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
+                        "diff": diff,
+                    }));
+                }
+                let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
+                Ok(json!({
+                    "project_id": p.id,
+                    "path": clean(&p.path_with_namespace, 255, true),
+                    "in_scope": in_scope,
+                    "iid": mr.iid,
+                    "state": clean(&mr.state, 32, true),
+                    "author": author.unwrap_or_default(),
+                    "title": clean(&mr.title, 255, true),
+                    "description": clean(mr.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false),
+                    "source_branch": clean(&mr.source_branch, 255, true),
+                    "target_branch": clean(&mr.target_branch, 255, true),
+                    "sha": mr.sha.filter(|s| git::valid_sha(s)),
+                    "web_url": crate::poll::safe_url(&mr.web_url, &r.cfg),
+                    "discussions": notes,
+                    "diffs": diffs,
+                    "truncated": truncated,
                 }))
             }
             "comment" => {
@@ -854,6 +974,9 @@ impl Link {
                 if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
                     return Err("invalid expect_head".into());
                 }
+                if a.expect_replaces.as_deref().is_some_and(|h| !git::valid_sha(h)) {
+                    return Err("invalid expect_replaces".into());
+                }
                 let r = self.ready().await.ok_or("not initialized")?;
                 r.cfg.require(r.cfg.allow.push, "push")?;
                 // 同一個分支、同一個 repo (與 checkout、clone 共用) 同時只有一個
@@ -877,6 +1000,9 @@ impl Link {
                         allow_ci: a.allow_ci,
                         allow_large: a.allow_large,
                         expect_head: a.expect_head.as_deref(),
+                        allow_force: a.allow_force,
+                        expect_replaces: a.expect_replaces.as_deref(),
+                        allow_foreign: a.allow_foreign,
                     },
                 )
                 .await;
@@ -897,12 +1023,7 @@ impl Link {
                     return Err("invalid target branch".into());
                 }
                 let default = project.default_branch.clone().unwrap_or_default();
-                push::branch_allowed(
-                    &r.cfg,
-                    &a.branch,
-                    &default,
-                    &r.gl.protected_branches(a.project_id).await?,
-                )?;
+                push::branch_allowed(&r.cfg, &a.branch, &default)?;
                 for mr in r.gl.open_mrs_from(a.project_id, &a.branch).await? {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
                         return Err(format!(

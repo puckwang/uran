@@ -31,6 +31,7 @@
   --active: #e0e0e0;
   --row-hover: #f5f5f5;
   --ok: #107c10;
+  --ok-fg: #ffffff;
   --bad: #c50f1f;
   --bad-bg: #fde7e9;
   --warn: #bc4b09;
@@ -81,6 +82,7 @@
     --active: #303b57;
     --row-hover: #1a2030;
     --ok: #3ecf8e;
+    --ok-fg: #0e1420;
     --bad: #ff6b6b;
     --bad-bg: #3d1d22;
     --warn: #f5b941;
@@ -125,6 +127,7 @@
   --active: #303b57;
   --row-hover: #1a2030;
   --ok: #3ecf8e;
+  --ok-fg: #0e1420;
   --bad: #ff6b6b;
   --bad-bg: #3d1d22;
   --warn: #f5b941;

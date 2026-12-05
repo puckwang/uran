@@ -1692,6 +1692,8 @@ async fn reviewed_publishes_a_draft_note() {
     Mock::given(method("POST"))
         .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/bulk_publish"))
         .and(header("PRIVATE-TOKEN", TOKEN))
+        // 沒有 reviewer_state 時 GitLab 只送出留言、不改 reviewer 狀態 (#13)
+        .and(body_json(json!({"reviewer_state": "reviewed"})))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&s)

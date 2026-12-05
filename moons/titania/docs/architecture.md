@@ -42,7 +42,7 @@ uran core (主機)：op 白名單、再驗證、執行、稽核
 | 7 | session cookie (登入與 CSP 報告以外的 API) |
 | 8 | `X-Uran-CSRF`；token 錯誤的請求、背景輪詢不延長閒置時間 |
 | 9 | POST 的 `Content-Type` |
-| 10 | body 上限：登入與一般 POST 4 KiB、Secret 8 KiB、儲存設定 64 KiB、學習模式的勾選 160 KiB、新增任務 192 KiB、CSP 報告 8 KiB、GET 0 |
+| 10 | body 上限：登入與一般 POST 4 KiB、Secret 8 KiB、儲存設定 64 KiB、學習模式的勾選 160 KiB、新增任務、Agent 的 `CLAUDE.md` 與 Tool 權限、指定 MR 192 KiB、Agent 的設定 256 KiB、使用者層級的 Claude 設定 640 KiB、Environment 1 MiB、CSP 報告 8 KiB、GET 0 |
 | 11 | 查詢字串 (key 白名單、不可重複、全部必填) 與 JSON (proto 的嚴格解析，再逐欄套用 proto 的型別) |
 
 所有回應 (含錯誤) 都覆寫安全 header；每次回應產生新的 CSP nonce。
@@ -53,7 +53,7 @@ uran core (主機)：op 白名單、再驗證、執行、稽核
 |---|---|
 | 控制 socket | 只在容器內的 tmpfs；core 經容器引擎的 `exec` 連入。第一行必須是 init；init 之前的連線不佔用通道 (最多 4 條、10 秒)，healthcheck 不會擋住 core |
 | 一條控制通道 | 已有通道時新的連線直接關閉；通道中斷時等待中的請求立即失敗，之後的 API 回 503，session 保留 |
-| init 更新 | 新通道的 init 可更新帳密、憑證與 port |
+| init 更新 | 新通道的 init 可更新帳密、憑證、port 與 session 的時間上限 (已存在的 session 立即套用新的上限) |
 | 靜態檔 | 啟動時讀進記憶體 (不跟隨符號連結)，以完整路徑查表，沒有路徑解析；index.html 引用外部或不存在的檔案時拒絕啟動 |
 | 連線逾時 | TLS 握手與 header 各 10 秒、body 30 秒 |
 | 登入 | argon2id (spawn_blocking，一次一個)；帳號以常數時間比較，帳號錯誤時仍計算雜湊 |

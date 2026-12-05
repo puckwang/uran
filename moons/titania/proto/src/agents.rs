@@ -1,0 +1,587 @@
+//! Agent、Environment、Auto、mirror、使用者層級的 Claude 設定、轉送的 op 參數與結果。
+//! 規則同 [`crate::wire`]：參數 `deny_unknown_fields`、型別精確、範圍外一律拒絕 (core 再以設定的規則檢查一次)；
+//! 結果由 core 產生、titania 嚴格解析。
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::admin::agent_name_ok;
+use crate::text::{Invalid, check_text};
+use crate::wire::{Id, bounded};
+
+/// Agent 或 Environment 的名稱 (`[a-z][a-z0-9-]{0,31}`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Name(String);
+
+impl Name {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if agent_name_ok(s) {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "name",
+                reason: "must be [a-z][a-z0-9-]{0,31}",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Name::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 單行文字的清單：每項 1..=`ITEM` bytes、最多 `MAX` 項，不含控制、bidi、零寬字元與換行
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(transparent)]
+pub struct Words<const MAX: usize, const ITEM: usize>(Vec<String>);
+
+impl<const MAX: usize, const ITEM: usize> Words<MAX, ITEM> {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de, const MAX: usize, const ITEM: usize> Deserialize<'de> for Words<MAX, ITEM> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if v.len() > MAX {
+            return Err(serde::de::Error::custom("too many items"));
+        }
+        for s in &v {
+            if s.is_empty() || s.len() > ITEM || s.chars().any(char::is_whitespace) {
+                return Err(serde::de::Error::custom("invalid item"));
+            }
+            check_text("item", s, false).map_err(serde::de::Error::custom)?;
+        }
+        Ok(Self(v))
+    }
+}
+
+/// 長文字 (CLAUDE.md、settings.json)：最多 `MAX` bytes，可換行，不含其他控制、bidi、零寬字元
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Document<const MAX: usize>(String);
+
+impl<const MAX: usize> Document<MAX> {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de, const MAX: usize> Deserialize<'de> for Document<MAX> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.len() > MAX {
+            return Err(serde::de::Error::custom("too long"));
+        }
+        // tab 也接受 (程式碼區塊)
+        check_text("text", &s.replace('\t', " "), true).map_err(serde::de::Error::custom)?;
+        Ok(Self(s))
+    }
+}
+
+/// CLAUDE.md、settings.json 的上限 (core 另有自己的檢查)
+pub const MAX_DOCUMENT: usize = 64 * 1024;
+
+// ---------------------------------------------------------------- 參數
+
+/// `agents.get`、`environments.delete` 等：一個名稱
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ByName {
+    pub name: Name,
+}
+
+/// Auto 規則
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleInput {
+    /// `mr`、`issue`、`task`
+    pub kinds: Words<3, 5>,
+    /// 專案 id 或 `group/project`
+    pub projects: Words<100, 255>,
+    pub groups: Words<100, 255>,
+}
+
+/// `agents.save`：新增或更新 Agent (Environment、Auto 的並行數、分鐘數與規則)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSave {
+    pub name: Name,
+    pub environment: Name,
+    #[serde(deserialize_with = "bounded::<_, 1, 4>")]
+    pub concurrency: u16,
+    #[serde(deserialize_with = "bounded::<_, 1, 120>")]
+    pub task_minutes: u16,
+    pub rules: Vec<RuleInput>,
+}
+
+/// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFile {
+    pub name: Name,
+    pub file: AgentFileKind,
+    pub text: Document<MAX_DOCUMENT>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentFileKind {
+    Memory,
+    Settings,
+}
+
+/// `environments.save`：新增或更新 Environment
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentSave {
+    pub name: Name,
+    /// `inherit`、`append`、`ignore`
+    pub domains_mode: String,
+    pub domains: Words<500, 254>,
+    pub packages_mode: String,
+    pub npm: Words<500, 214>,
+    pub nuget: Words<500, 214>,
+    pub pypi: Words<500, 214>,
+    /// `approve`、`deny`
+    pub package_requests: String,
+    /// `idle`、`always`
+    pub lifecycle: String,
+    #[serde(deserialize_with = "bounded::<_, 5, 1440>")]
+    pub idle_minutes: u16,
+    pub memory: Document<MAX_DOCUMENT>,
+}
+
+/// `auto.start`：一個 Agent，期間 1 到 1440 分鐘
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAutoStart {
+    pub agent: Name,
+    #[serde(deserialize_with = "bounded::<_, 1, 1440>")]
+    pub minutes: u16,
+}
+
+/// `auto.stop`：一個 Agent，沒有時為全部
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAutoStop {
+    #[serde(default)]
+    pub agent: Option<Name>,
+}
+
+/// `auto.order`：分派順序
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoOrder {
+    pub agents: Vec<Name>,
+}
+
+/// `tasks.mr`：把 MR 指定給 Agent (amend 任務；review 的結論可放在內文)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskMr {
+    /// 專案 id 或 `group/project`
+    pub project: String,
+    pub iid: Id,
+    pub agent: Name,
+    pub body: Document<{ 64 * 1024 }>,
+}
+
+/// `tasks.transfer`：使用者把 claim 中的任務轉給另一個 Agent
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskTransfer {
+    pub id: Id,
+    pub to: Name,
+}
+
+/// `claude.set`：使用者層級的 CLAUDE.md 或 settings.json
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeSet {
+    pub file: AgentFileKind,
+    pub text: Document<{ 256 * 1024 }>,
+    /// 已確認高風險的變更 (hooks、permissions、env、apiKeyHelper 等)
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// `environments.claude_set`：Environment 的 CLAUDE.md 或 settings.json (容器內的 `~/.claude/`)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvClaudeSet {
+    pub name: Name,
+    pub file: AgentFileKind,
+    pub text: Document<{ 256 * 1024 }>,
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// `environments.claude_edit`：讓 Agent 修改 Environment 的 Claude 設定 `minutes` 分鐘 (等沒有 session 才生效)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvClaudeEdit {
+    pub name: Name,
+    #[serde(deserialize_with = "bounded::<_, 1, 480>")]
+    pub minutes: u16,
+}
+
+/// `environments.claude_review`：Agent 修改後的提案，套用或捨棄
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvClaudeReview {
+    pub name: Name,
+    pub apply: bool,
+}
+
+/// `forward.start`：轉送 Environment 容器內的 port 到主機 127.0.0.1 (分鐘數有上限)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardStart {
+    pub environment: Name,
+    #[serde(deserialize_with = "port")]
+    pub port: u16,
+    #[serde(deserialize_with = "bounded::<_, 1, 480>")]
+    pub minutes: u16,
+    /// 永久轉送 (寫入 Environment 的 `forwards`，重啟後恢復；`minutes` 不用)
+    #[serde(default)]
+    pub permanent: bool,
+}
+
+/// `forward.stop`：主機的 port
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardStop {
+    #[serde(deserialize_with = "port")]
+    pub port: u16,
+}
+
+fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let v = u16::deserialize(d)?;
+    if v >= 1 {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("invalid port"))
+    }
+}
+
+// ---------------------------------------------------------------- 結果
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleView {
+    pub kinds: Vec<String>,
+    pub projects: Vec<String>,
+    pub groups: Vec<String>,
+}
+
+/// `agents.get`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDetail {
+    pub name: String,
+    pub environment: String,
+    pub concurrency: u32,
+    pub task_minutes: u32,
+    pub rules: Vec<RuleView>,
+    /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
+    pub memory: String,
+    /// `~/.uran/agents/<name>/settings.json`
+    pub settings: String,
+    /// Auto 開啟時的到期時間 (epoch 毫秒)
+    pub auto_until_ms: Option<i64>,
+    /// 近 7 天的用量 (Claude Code 的 hook 回報)
+    pub usage: UsageView,
+}
+
+/// hook 回報的用量 (agent 可以偽造，只用於統計)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageView {
+    pub tools: Vec<ToolCount>,
+    pub skills: Vec<SkillCount>,
+    pub tokens: Vec<TokenView>,
+    /// 最後一筆回報的時間 (epoch 毫秒)
+    pub last_ms: Option<i64>,
+    /// 近 24 小時有超過 2 分鐘的 Auto 執行，期間卻沒有任何回報：hook 可能沒有作用 (組織設定停用 hook 等)
+    pub hook_warning: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCount {
+    pub name: String,
+    pub count: u64,
+    pub failures: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillCount {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TokenView {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
+    pub turns: u64,
+}
+
+/// 「讓 Agent 修改 Claude 設定」的狀態與 (檢視中時的) 提案
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeEditView {
+    pub phase: String,
+    pub minutes: u64,
+    /// 生效中時的到期時間
+    pub until_ms: Option<i64>,
+    /// 檢視中：Environment 層的新內容與無法表達的變更
+    pub proposal: Option<ClaudeProposalView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeProposalView {
+    pub settings: String,
+    pub memory: String,
+    pub lost: Vec<String>,
+    /// 高風險的變更 (hooks、permissions、env 等)
+    pub risky: Vec<String>,
+}
+
+/// `environments.list` 的一項
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentView {
+    pub name: String,
+    pub domains_mode: String,
+    pub domains: Vec<String>,
+    pub packages_mode: String,
+    pub npm: Vec<String>,
+    pub nuget: Vec<String>,
+    pub pypi: Vec<String>,
+    pub package_requests: String,
+    pub lifecycle: String,
+    pub idle_minutes: u32,
+    pub memory: String,
+    /// 實際的網域與套件數 (含繼承的)
+    pub effective_domains: u32,
+    pub effective_packages: u32,
+    pub agents: Vec<String>,
+    /// 永久轉送的 port
+    pub forwards: Vec<u16>,
+    /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
+    pub settings: String,
+    /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
+    pub claude_edit: Option<ClaudeEditView>,
+    /// 容器的狀態：`running`、`stopped`、`unknown`
+    pub container: String,
+}
+
+/// `auto.status` 的一個 Agent
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoAgentView {
+    pub name: String,
+    pub environment: String,
+    pub until_ms: Option<i64>,
+    pub concurrency: u32,
+    pub task_minutes: u32,
+    pub rules: u32,
+    /// 執行中的任務
+    pub running: Vec<AutoRunView>,
+}
+
+/// Auto 的一次執行
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoRunView {
+    pub run_id: u64,
+    pub agent: String,
+    pub task_id: u64,
+    pub task_title: Option<String>,
+    pub started_ms: i64,
+    pub ended_ms: Option<i64>,
+    /// `done: …`、`failed: …` (agent 寫的結果或失敗原因)
+    pub result: Option<String>,
+}
+
+/// queued 的任務沒有交給 Auto 的原因
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoWaiting {
+    pub task_id: u64,
+    pub title: String,
+    pub agent: Option<String>,
+    pub reason: String,
+}
+
+/// Auto 的開關紀錄 (主機稽核)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoToggle {
+    pub ts: String,
+    pub agent: String,
+    /// `start`、`stop`
+    pub op: String,
+    pub minutes: Option<u64>,
+    /// `cli`、`web`
+    pub via: String,
+    pub actor: String,
+}
+
+/// `auto.status`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoStatusView {
+    pub agents: Vec<AutoAgentView>,
+    pub order: Vec<String>,
+    /// 預設期間 (`auto.duration_minutes`)
+    pub duration_minutes: u64,
+    /// GitLab 已啟用且 bot token 已設定 (MR、Issue 才會交給 Auto)
+    pub gitlab_ready: bool,
+    pub waiting: Vec<AutoWaiting>,
+    /// 最近的執行 (新的在前)
+    pub history: Vec<AutoRunView>,
+    pub toggles: Vec<AutoToggle>,
+}
+
+/// `mirrors.list` 的一項
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorView {
+    pub project_id: u64,
+    /// 登記的 repo 中看到的路徑 (沒有時為空字串)
+    pub project: String,
+    pub bytes: u64,
+    /// 最後一次 fetch (FETCH_HEAD 或 refs 的修改時間，epoch 毫秒)
+    pub fetched_ms: Option<i64>,
+    /// 以它為 alternates 的登記 repo 數
+    pub repos: u32,
+}
+
+/// `claude.get`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeView {
+    pub memory: String,
+    pub settings: String,
+}
+
+/// `claude.set` 的結果：`needs_confirm` 為高風險的欄位 (未確認時不寫入)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeSaved {
+    pub saved: bool,
+    pub needs_confirm: Vec<String>,
+}
+
+/// `forward.list` 的一項 (執行中的轉送)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardView {
+    pub environment: String,
+    pub port: u16,
+    /// 到期時間；永久轉送為 `None`
+    pub until_ms: Option<i64>,
+    pub permanent: bool,
+    /// 永久轉送已設定但還沒開始 (容器沒在執行、port 被占用)：`false`
+    pub active: bool,
+}
+
+/// `forward.ports`：Environment 容器內正在 listen 的 TCP port
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ListeningPort {
+    pub environment: String,
+    pub port: u16,
+    /// 程序名稱 (可能是空字串)
+    pub process: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+
+    #[test]
+    fn names_and_lists_are_strict() {
+        assert!(de::<ByName>(r#"{"name":"main"}"#).is_ok());
+        for bad in [
+            r#"{"name":"Main"}"#,
+            r#"{"name":""}"#,
+            r#"{"name":"a b"}"#,
+            r#"{"name":"main","x":1}"#,
+            r#"{"name":1}"#,
+        ] {
+            assert!(de::<ByName>(bad).is_err(), "{bad}");
+        }
+        let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
+            "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}]}"#;
+        assert_eq!(de::<AgentSave>(ok).unwrap().rules[0].projects.items(), ["g/p", "7"]);
+        for bad in [
+            ok.replace("\"concurrency\":2", "\"concurrency\":5"),
+            ok.replace("\"task_minutes\":30", "\"task_minutes\":0"),
+            ok.replace("[\"mr\"]", "[\"mr\",\"issue\",\"task\",\"mr\"]"),
+            ok.replace("\"g/p\"", "\"g p\""),
+            ok.replace("\"g/p\"", "\"\""),
+            ok.replace("\"team\"", "\"t\\u202eam\""),
+            ok.replace("\"rules\"", "\"rule\""),
+        ] {
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn documents_allow_newlines_but_not_hidden_characters() {
+        let ok = r##"{"name":"main","file":"memory","text":"# rules\n\n- be careful\n\tcode"}"##;
+        assert!(de::<AgentFile>(ok).is_ok());
+        for bad in [
+            ok.replace("be careful", "be\u{202e}careful"),
+            ok.replace("be careful", "be\u{200b}careful"),
+            ok.replace("be careful", "be\\u0000careful"),
+            ok.replace("\"memory\"", "\"hooks\""),
+        ] {
+            assert!(de::<AgentFile>(&bad).is_err(), "{bad}");
+        }
+        let big = format!(
+            r#"{{"name":"main","file":"settings","text":"{}"}}"#,
+            "a".repeat(MAX_DOCUMENT + 1)
+        );
+        assert!(de::<AgentFile>(&big).is_err());
+    }
+
+    #[test]
+    fn auto_and_forward_bounds() {
+        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1440}"#).is_ok());
+        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1441}"#).is_err());
+        assert!(de::<AgentAutoStart>(r#"{"minutes":10}"#).is_err());
+        assert_eq!(de::<AgentAutoStop>(r#"{}"#).unwrap().agent, None);
+        assert!(de::<AgentAutoStop>(r#"{"agent":"Main"}"#).is_err());
+        assert!(de::<ForwardStart>(r#"{"environment":"default","port":3000,"minutes":30}"#).is_ok());
+        for bad in [
+            r#"{"environment":"default","port":0,"minutes":30}"#,
+            r#"{"environment":"default","port":70000,"minutes":30}"#,
+            r#"{"environment":"default","port":3000,"minutes":481}"#,
+            r#"{"environment":"../x","port":3000,"minutes":30}"#,
+        ] {
+            assert!(de::<ForwardStart>(bad).is_err(), "{bad}");
+        }
+    }
+}

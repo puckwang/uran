@@ -171,15 +171,27 @@ fn kill_group(child: &mut std::process::Child) {
 /// 執行並把 stdout、stderr 經 [`sanitize::copy_terminal_safe`] 轉到自己的 stdout、stderr
 /// (輸出來自容器，可能含終端機控制序列)；非 0 結束即為錯誤。
 pub fn run_terminal_safe(cmd: &mut Command) -> Result<()> {
+    run_terminal_safe_with(cmd, |w| Box::new(w))
+}
+
+/// 同 [`run_terminal_safe`]，stdout 清除後再經 `wrap` (例如把時間換成當地時間) 輸出。
+pub fn run_terminal_safe_with(
+    cmd: &mut Command,
+    wrap: impl FnOnce(std::io::StdoutLock<'static>) -> Box<dyn std::io::Write> + Send + 'static,
+) -> Result<()> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::io(format!("failed to run {}", describe(cmd)), e))?;
-    let out = child
-        .stdout
-        .take()
-        .map(|r| std::thread::spawn(move || sanitize::copy_terminal_safe(r, std::io::stdout().lock())));
+    let out = child.stdout.take().map(|r| {
+        std::thread::spawn(move || {
+            let mut w = wrap(std::io::stdout().lock());
+            let res = sanitize::copy_terminal_safe(r, &mut w);
+            let _ = w.flush();
+            res
+        })
+    });
     let err = child
         .stderr
         .take()

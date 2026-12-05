@@ -1,0 +1,1281 @@
+//! WebUI 的 Agent、Environment、Auto、mirror、使用者層級的 Claude 設定與轉送 (titania 的 op)。
+//!
+//! 寫入類都先寫稽核 (`via: web`，寫不進去就拒絕)，設定以 [`write_lock`] 重讀、檢查後存檔。
+//! Agent 的 CLAUDE.md 在 workspace (agent 可寫)：讀寫都在 Environment 的容器內進行 (`exec`)，
+//! agent 換成 symlink 也只會落在容器看得到的範圍，碰不到主機的資料目錄。
+
+use std::io::Write;
+use std::net::TcpListener;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use uran_web_proto::Username;
+use uran_web_proto::agents::{
+    AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
+    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeSaved, ClaudeSet, ClaudeView, EnvironmentSave,
+    EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MirrorView, RuleView, TaskMr, TaskTransfer,
+};
+use uran_web_proto::wire::AgentView;
+
+use super::web::{Masker, OpResult, audit_first, fresh, host_lines, id_i64, internal, load_cfg, to_value, write_lock};
+use super::{Context, agent, auto, envs, services};
+use crate::agents::{self, EnvironmentConfig, Inherit};
+use crate::config::{Config, ProjectRef};
+use crate::error::Error;
+use crate::tasks::{Status, Store};
+use crate::{process, time};
+
+fn safe(e: Error) -> String {
+    crate::sanitize::terminal_safe(&e.0)
+}
+
+/// 設定存檔 (已持有 [`write_lock`])、重寫 `build/`，重建執行中的 egress 與 portia (Environment 的白名單)
+fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result<Context, String> {
+    cfg.check().map_err(safe)?;
+    cfg.save(&ctx.home).map_err(internal)?;
+    crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))
+        .map_err(internal)?;
+    let fresh = fresh(ctx, cfg);
+    if rebuild && fresh.engine.get().is_some() {
+        envs::apply(&fresh).map_err(|e| {
+            dlog!("apply environments: {}", safe(e));
+            "saved, but restarting egress or portia failed; run `uran start` (details in `uran logs daemon`)"
+                .to_string()
+        })?;
+    }
+    Ok(fresh)
+}
+
+// ---------------------------------------------------------------- Agent
+
+/// Agent 的狀態：設定的 Agent 加上有 session 或最近 7 天有任務的名稱
+pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    store.expire().map_err(internal)?;
+    let cfg = load_cfg(ctx)?;
+    let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    let mut names: Vec<String> = cfg.agents.keys().cloned().collect();
+    names.extend(
+        store
+            .recent_agents(time::now_ms() - 7 * time::DAY_MS)
+            .map_err(internal)?,
+    );
+    names.extend(sessions.iter().map(|s| s.agent.clone()));
+    names.sort();
+    names.dedup();
+    let open = store.list(false).map_err(internal)?;
+    let pending = store.approvals(false).map_err(internal)?;
+    let on = auto::active(&ctx.home);
+    let views: Vec<AgentView> = names
+        .iter()
+        .take(super::web::LIST_MAX)
+        .map(|name| {
+            let task = open
+                .iter()
+                .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
+            let mine = sessions.iter().filter(|s| &s.agent == name).count();
+            let until = on.get(name).map(|u| *u as i64 * 1000);
+            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務
+            let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
+                ("waiting", None)
+            } else if task.is_some() && mine > 0 {
+                ("working", None)
+            } else if mine > 0 {
+                ("session", None)
+            } else if until.is_some() && task.is_none() {
+                ("idle", None)
+            } else if until.is_some() {
+                // Auto 開啟中、任務已 claim 但 session 還沒起來 (或剛結束)：視為處理中
+                ("working", None)
+            } else {
+                ("off", task.map(|t| t.id as u64))
+            };
+            AgentView {
+                name: mask.field(name),
+                state: state.to_string(),
+                task_id: task.map(|t| t.id as u64),
+                task_title: task.map(|t| mask.field(&t.title)),
+                environment: cfg
+                    .agents
+                    .get(name)
+                    .map_or(agents::DEFAULT_ENV.to_string(), |a| a.environment.clone()),
+                auto_until_ms: until,
+                sessions: mine as u32,
+                stuck_task: stuck,
+            }
+        })
+        .collect();
+    to_value(views)
+}
+
+fn rule_view(r: &agents::AutoRule) -> RuleView {
+    RuleView {
+        kinds: r.kinds.clone(),
+        projects: r
+            .projects
+            .iter()
+            .map(|p| match p {
+                ProjectRef::Id(n) => n.to_string(),
+                ProjectRef::Path(s) => s.clone(),
+            })
+            .collect(),
+        groups: r.groups.clone(),
+    }
+}
+
+pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let a = cfg
+        .agents
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("no agent {name}"))?;
+    let settings = crate::claude::read_agent_settings(&ctx.home, name).map_err(safe)?;
+    // 讀不到時回錯誤 (顯示空白的話，存檔會蓋掉原檔)
+    let memory = read_agent_memory(ctx, &a.environment, name).map_err(safe)?;
+    to_value(AgentDetail {
+        name: name.to_string(),
+        environment: a.environment.clone(),
+        concurrency: a.auto.concurrency,
+        task_minutes: a.auto.task_minutes,
+        rules: a.auto.rules.iter().map(rule_view).collect(),
+        memory: mask.editable(&memory),
+        settings: mask.editable(&settings),
+        auto_until_ms: auto::active(&ctx.home).get(name).map(|u| *u as i64 * 1000),
+        usage: usage_view(ctx, mask, name).unwrap_or_default(),
+    })
+}
+
+/// 近 7 天的用量；hook 警示：近 24 小時有超過 2 分鐘的 Auto 執行，從它開始後卻沒有任何回報
+fn usage_view(ctx: &Context, mask: &Masker, name: &str) -> crate::error::Result<uran_web_proto::agents::UsageView> {
+    use uran_web_proto::agents::{SkillCount, TokenView, ToolCount, UsageView};
+    let store = crate::tasks::Store::open(&ctx.home)?;
+    let now = crate::time::now_ms();
+    let u = store.usage_summary(name, now - 7 * crate::time::DAY_MS)?;
+    let last = u.last_ms.unwrap_or(i64::MIN);
+    let hook_warning = store.auto_runs(false, 200)?.iter().any(|r| {
+        r.agent == name
+            && r.started_ms > now - crate::time::DAY_MS
+            && r.ended_ms.unwrap_or(now) - r.started_ms > 120_000
+            && last < r.started_ms
+    });
+    Ok(UsageView {
+        tools: u
+            .tools
+            .into_iter()
+            .map(|(n, c, f)| ToolCount {
+                name: mask.field(&n),
+                count: c.max(0) as u64,
+                failures: f.max(0) as u64,
+            })
+            .collect(),
+        skills: u
+            .skills
+            .into_iter()
+            .map(|(n, c)| SkillCount {
+                name: mask.field(&n),
+                count: c.max(0) as u64,
+            })
+            .collect(),
+        tokens: u
+            .tokens
+            .into_iter()
+            .map(|t| TokenView {
+                model: mask.field(&t.model),
+                input: t.input,
+                output: t.output,
+                cache_read: t.cache_read,
+                cache_creation: t.cache_creation,
+                turns: t.turns,
+            })
+            .collect(),
+        last_ms: u.last_ms,
+        hook_warning,
+    })
+}
+
+pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let name = a.name.as_str().to_string();
+    let mut rules = Vec::new();
+    for r in &a.rules {
+        rules.push(agents::AutoRule {
+            kinds: r.kinds.items().to_vec(),
+            projects: r
+                .projects
+                .items()
+                .iter()
+                .map(|p| match p.parse::<u64>() {
+                    Ok(n) => ProjectRef::Id(n),
+                    Err(_) => ProjectRef::Path(p.clone()),
+                })
+                .collect(),
+            groups: r.groups.items().to_vec(),
+        });
+    }
+    let from = cfg
+        .agents
+        .get(&name)
+        .map_or(agents::DEFAULT_ENV.to_string(), |x| x.environment.clone());
+    // 移到網域或套件較多的 Environment 是放寬 (WebUI 的確認對話框即為 --yes；稽核記 loosening)
+    let loosening = envs::moving_loosens(&cfg, &from, a.environment.as_str());
+    let entry = cfg.agents.entry(name.clone()).or_default();
+    let before = serde_json::to_value(&*entry).unwrap_or_default();
+    entry.environment = a.environment.as_str().to_string();
+    entry.auto.concurrency = u32::from(a.concurrency);
+    entry.auto.task_minutes = u32::from(a.task_minutes);
+    entry.auto.rules = rules;
+    let after = serde_json::to_value(&*entry).unwrap_or_default();
+    cfg.check().map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("agents.{name}"), "op": "set", "before": before, "value": after, "loosening": loosening}),
+    )?;
+    save_config(ctx, cfg, false)?;
+    crate::claude::ensure_agent_settings(&ctx.home, &name).map_err(safe)?;
+    Ok(json!({}))
+}
+
+pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &AgentFile) -> OpResult {
+    let name = a.name.as_str();
+    let cfg = load_cfg(ctx)?;
+    let entry = cfg.agents.get(name).ok_or_else(|| format!("no agent {name}"))?;
+    match a.file {
+        AgentFileKind::Settings => {
+            crate::claude::check_agent_settings(a.text.as_str()).map_err(safe)?;
+            let old = crate::claude::read_agent_settings(&ctx.home, name).map_err(safe)?;
+            mask.check_edit(&old, a.text.as_str())?;
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": format!("agents.{name}.settings"), "op": "set",
+                       "sha256": crate::assets::sha256_hex(a.text.as_str().as_bytes())}),
+            )?;
+            crate::claude::write_agent_settings(&ctx.home, name, a.text.as_str()).map_err(safe)?;
+        }
+        AgentFileKind::Memory => {
+            let old = read_agent_memory(ctx, &entry.environment, name).map_err(safe)?;
+            mask.check_edit(&old, a.text.as_str())?;
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": format!("agents.{name}.memory"), "op": "set",
+                       "sha256": crate::assets::sha256_hex(a.text.as_str().as_bytes())}),
+            )?;
+            write_agent_memory(ctx, &entry.environment, name, a.text.as_str()).map_err(safe)?;
+        }
+    }
+    Ok(json!({}))
+}
+
+/// Agent 的 CLAUDE.md 在 workspace：在 Environment 的容器內讀寫 (不在主機上跟隨 agent 可改的路徑)
+/// (daemon 的 ctx.cfg 是啟動時的設定：以目前的設定確認 Environment，之後新增的也找得到)
+fn memory_cmd(ctx: &Context, env: &str, name: &str, script: &str) -> crate::error::Result<std::process::Command> {
+    let cfg = load_cfg(ctx).map_err(Error::new)?;
+    services::ensure_environment(&super::web::fresh(ctx, cfg), env)?;
+    let mut cmd = ctx.engine()?.cli();
+    cmd.args([
+        "exec",
+        "-i",
+        &agents::container(env),
+        "/usr/bin/env",
+        "-i",
+        "PATH=/usr/bin:/bin",
+        "/bin/sh",
+        "-c",
+        script,
+        "sh",
+        &format!("/workspace/{name}"),
+    ]);
+    Ok(cmd)
+}
+
+fn read_agent_memory(ctx: &Context, env: &str, name: &str) -> crate::error::Result<String> {
+    let mut cmd = memory_cmd(
+        ctx,
+        env,
+        name,
+        "test -f \"$1/CLAUDE.md\" || exit 0; head -c 65537 \"$1/CLAUDE.md\"",
+    )?;
+    let out = process::output_bytes_within(&mut cmd, Duration::from_secs(15))
+        .ok_or_else(|| Error::new("could not read CLAUDE.md"))?;
+    if out.len() > crate::claude::MAX_ENV_MEMORY {
+        return Err(Error::new("CLAUDE.md is larger than 64 KB"));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn write_agent_memory(ctx: &Context, env: &str, name: &str, text: &str) -> crate::error::Result<()> {
+    let mut cmd = memory_cmd(
+        ctx,
+        env,
+        name,
+        "mkdir -p \"$1\" && cat > \"$1/.CLAUDE.md.uran\" && mv -f \"$1/.CLAUDE.md.uran\" \"$1/CLAUDE.md\"",
+    )?;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::io("exec", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).map_err(|e| Error::io("exec", e))?;
+    }
+    let st = child.wait().map_err(|e| Error::io("exec", e))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(Error::new("could not write CLAUDE.md in the agent's folder"))
+    }
+}
+
+// ---------------------------------------------------------------- Environment
+
+pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let running = ctx.engine.get().and_then(|_| services::running_services(ctx).ok());
+    let mut out = Vec::new();
+    for name in agents::environment_names(&cfg.environments) {
+        let e = agents::environment(&cfg.environments, &name)
+            .cloned()
+            .unwrap_or_default();
+        let memory = crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default();
+        let packages: usize = uran_web_proto::Ecosystem::ALL
+            .into_iter()
+            .map(|eco| crate::assets::environment_packages(&cfg, &e, eco).len())
+            .sum();
+        out.push(EnvironmentView {
+            name: name.clone(),
+            domains_mode: e.domains_mode.name().into(),
+            domains: e.domains.clone(),
+            packages_mode: e.packages_mode.name().into(),
+            npm: e.npm.clone(),
+            nuget: e.nuget.clone(),
+            pypi: e.pypi.clone(),
+            package_requests: e.package_requests.clone(),
+            lifecycle: e.lifecycle.clone(),
+            idle_minutes: e.idle_minutes,
+            memory: mask.editable(&memory),
+            effective_domains: crate::assets::environment_domains(&cfg, &e).len() as u32,
+            effective_packages: packages as u32,
+            agents: cfg
+                .agents
+                .iter()
+                .filter(|(_, a)| a.environment == name)
+                .map(|(n, _)| n.clone())
+                .collect(),
+            forwards: e.forwards.clone(),
+            settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
+            claude_edit: claude_edit_view(ctx, mask, &name),
+            container: match &running {
+                Some(r) if r.iter().any(|s| *s == agents::service(&name)) => "running",
+                Some(_) => "stopped",
+                None => "unknown",
+            }
+            .into(),
+        });
+    }
+    to_value(out)
+}
+
+/// 「讓 Agent 修改 Claude 設定」的狀態；檢視中時附上提案與高風險的變更
+fn claude_edit_view(ctx: &Context, mask: &Masker, env: &str) -> Option<uran_web_proto::agents::ClaudeEditView> {
+    use crate::env_claude::Phase;
+    let e = crate::env_claude::load(&ctx.home).envs.get(env).cloned()?;
+    let proposal = (e.phase == Phase::Review)
+        .then(|| crate::env_claude::read_proposal(&ctx.home, env).ok())
+        .flatten()
+        .map(|p| {
+            let old = crate::env_claude::read_settings(&ctx.home, env).unwrap_or_default();
+            uran_web_proto::agents::ClaudeProposalView {
+                risky: env_risky(&old, &p.settings),
+                settings: mask.text(&p.settings, crate::env_claude::MAX_SETTINGS_BYTES),
+                memory: mask.text(&p.memory, crate::claude::MAX_ENV_MEMORY),
+                lost: p.lost.iter().map(|l| mask.field(l)).collect(),
+            }
+        });
+    Some(uran_web_proto::agents::ClaudeEditView {
+        phase: match e.phase {
+            Phase::PendingOn => "pending_on",
+            Phase::On => "on",
+            Phase::PendingOff => "pending_off",
+            Phase::Review => "review",
+        }
+        .into(),
+        minutes: e.minutes,
+        until_ms: (e.phase == Phase::On).then_some(e.until_unix as i64 * 1000),
+        proposal,
+    })
+}
+
+/// Environment 的 settings.json 新舊之間的高風險變更 (同使用者層級的規則)
+fn env_risky(old: &str, new: &str) -> Vec<String> {
+    let as_files = |t: &str| vec![(crate::claude::SETTINGS.to_string(), t.as_bytes().to_vec())];
+    crate::claude::risky_changes(&as_files(old), &as_files(new))
+}
+
+/// Environment 的 CLAUDE.md 或 settings.json (使用者直接修改)：settings.json 的高風險欄位要確認；
+/// 寫入後重新產生合併的 settings.json (原地更新：新的 session 生效)
+pub(super) fn env_claude_set(
+    ctx: &Context,
+    mask: &Masker,
+    actor: &Username,
+    a: &uran_web_proto::agents::EnvClaudeSet,
+) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let env = a.name.as_str();
+    if agents::environment(&cfg.environments, env).is_none() {
+        return Err(format!("no environment {env}"));
+    }
+    if crate::env_claude::load(&ctx.home).envs.contains_key(env) {
+        return Err(format!(
+            "agents are changing the Claude settings of {env} (or the changes wait for review); finish that first"
+        ));
+    }
+    let text = a.text.as_str();
+    let (key, risky) = match a.file {
+        AgentFileKind::Settings => {
+            crate::env_claude::parse(text).map_err(safe)?;
+            let old = crate::env_claude::read_settings(&ctx.home, env).map_err(safe)?;
+            mask.check_edit(&old, text)?;
+            ("settings", env_risky(&old, text))
+        }
+        AgentFileKind::Memory => {
+            let old = crate::claude::read_environment_memory(&ctx.home, env).unwrap_or_default();
+            mask.check_edit(&old, text)?;
+            ("memory", Vec::new())
+        }
+    };
+    if !risky.is_empty() && !a.confirmed {
+        return to_value(ClaudeSaved {
+            saved: false,
+            needs_confirm: risky,
+        });
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("environments.{env}.claude.{key}"), "op": "set", "risky": risky,
+               "sha256": crate::assets::sha256_hex(text.as_bytes())}),
+    )?;
+    match a.file {
+        AgentFileKind::Settings => crate::env_claude::write_settings(&ctx.home, env, text).map_err(safe)?,
+        AgentFileKind::Memory => crate::claude::write_environment_memory(&ctx.home, env, text).map_err(safe)?,
+    }
+    to_value(ClaudeSaved {
+        saved: true,
+        needs_confirm: Vec::new(),
+    })
+}
+
+/// 讓 Agent 修改 Environment 的 Claude 設定 (放寬；等 Environment 沒有 session 才生效)
+pub(super) fn env_claude_edit(ctx: &Context, actor: &Username, a: &uran_web_proto::agents::EnvClaudeEdit) -> OpResult {
+    let env = a.name.as_str();
+    {
+        let (_g, _lock, cfg) = write_lock(ctx)?;
+        if agents::environment(&cfg.environments, env).is_none() {
+            return Err(format!("no environment {env}"));
+        }
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": format!("environments.{env}.claude"), "op": "edit", "minutes": a.minutes, "loosening": true}),
+        )?;
+        crate::env_claude::request_on(&ctx.home, env, u64::from(a.minutes), actor.as_str()).map_err(safe)?;
+    }
+    // 鎖外推進 (沒有 session 時立即生效)；失敗時 daemon 30 秒內再試
+    let _ = super::envs::claude_edit_tick(ctx);
+    Ok(json!({}))
+}
+
+pub(super) fn env_claude_edit_stop(ctx: &Context, actor: &Username, env: &str) -> OpResult {
+    {
+        let (_g, _lock, _cfg) = write_lock(ctx)?;
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": format!("environments.{env}.claude"), "op": "edit_stop"}),
+        )?;
+        crate::env_claude::request_off(&ctx.home, env).map_err(safe)?;
+    }
+    let _ = super::envs::claude_edit_tick(ctx);
+    Ok(json!({}))
+}
+
+/// Agent 修改後的提案：套用 (寫回 Environment 的正本、重新產生合併的設定) 或捨棄
+pub(super) fn env_claude_review(
+    ctx: &Context,
+    actor: &Username,
+    a: &uran_web_proto::agents::EnvClaudeReview,
+) -> OpResult {
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    let env = a.name.as_str();
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("environments.{env}.claude"), "op": if a.apply { "review_apply" } else { "review_discard" }}),
+    )?;
+    crate::env_claude::decide(&ctx.home, env, a.apply).map_err(safe)?;
+    Ok(json!({}))
+}
+
+/// 「套用」後還有 session 的 Environment：daemon 在 session 結束後重建 (daemon 的記憶體；重啟即忘記，畫面會再顯示)
+static APPLY_PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// 系統頁的「套用」：設定已改變的 Environment 容器，沒有 session 的立即重建，有 session 的等它們結束
+pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
+    let outdated = services::outdated_environments(ctx);
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "containers", "op": "apply", "environments": outdated.iter().map(|o| o.environment.clone()).collect::<Vec<_>>()}),
+    )?;
+    let cfg = load_cfg(ctx)?;
+    let fresh = super::web::fresh(ctx, cfg);
+    let (mut applied, mut waiting) = (Vec::new(), Vec::new());
+    for o in outdated {
+        if o.sessions > 0 {
+            APPLY_PENDING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(o.environment.clone());
+            waiting.push(o.environment);
+            continue;
+        }
+        services::ensure_agent_container(&fresh, &o.environment).map_err(safe)?;
+        applied.push(o.environment);
+    }
+    Ok(json!({"applied": applied, "waiting": waiting}))
+}
+
+/// daemon 每 30 秒：「套用」時還有 session 的 Environment，session 結束後重建
+pub fn apply_pending(ctx: &Context) {
+    let pending: Vec<String> = APPLY_PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    let outdated = services::outdated_environments(ctx);
+    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
+        return;
+    };
+    let fresh = super::web::fresh(ctx, cfg);
+    for env in pending {
+        match outdated.iter().find(|o| o.environment == env) {
+            None => {
+                APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
+            }
+            Some(o) if o.sessions == 0 => {
+                if services::ensure_agent_container(&fresh, &env).is_ok() {
+                    dlog!("environment {env}: recreated after its sessions ended");
+                    APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+fn inherit(s: &str) -> std::result::Result<Inherit, String> {
+    match s {
+        "inherit" => Ok(Inherit::Inherit),
+        "append" => Ok(Inherit::Append),
+        "ignore" => Ok(Inherit::Ignore),
+        _ => Err("mode must be inherit, append or ignore".into()),
+    }
+}
+
+pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a: &EnvironmentSave) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let name = a.name.as_str().to_string();
+    mask.check_edit(
+        &crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default(),
+        a.memory.as_str(),
+    )?;
+    let mut domains = Vec::new();
+    for d in a.domains.items() {
+        domains.push(uran_web_proto::parse_domain(d).map_err(|why| format!("{d}: {why}"))?.0);
+    }
+    let new = EnvironmentConfig {
+        domains_mode: inherit(&a.domains_mode)?,
+        domains,
+        packages_mode: inherit(&a.packages_mode)?,
+        npm: a.npm.items().to_vec(),
+        nuget: a.nuget.items().to_vec(),
+        pypi: a.pypi.items().to_vec(),
+        package_requests: a.package_requests.clone(),
+        lifecycle: a.lifecycle.clone(),
+        idle_minutes: u32::from(a.idle_minutes),
+        slot: 0,
+        forwards: Vec::new(),
+    };
+    let old = agents::environment(&cfg.environments, &name).cloned();
+    let mut new = new;
+    // 永久轉送不在這個表單 (由轉送的操作管理)：沿用
+    new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
+    if name != agents::DEFAULT_ENV {
+        new.slot = match &old {
+            Some(o) => o.slot,
+            None => agents::next_slot(&cfg.environments).map_err(safe)?,
+        };
+    }
+    new.check(&name).map_err(safe)?;
+    let loosening = old.as_ref().is_none_or(|o| envs::loosened(&cfg, o, &new));
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("environments.{name}"), "op": if old.is_some() { "set" } else { "add" },
+               "value": serde_json::to_value(&new).unwrap_or_default(), "loosening": loosening,
+               "memory_sha256": crate::assets::sha256_hex(a.memory.as_str().as_bytes())}),
+    )?;
+    cfg.environments.insert(name.clone(), new);
+    crate::claude::write_environment_memory(&ctx.home, &name, a.memory.as_str()).map_err(safe)?;
+    save_config(ctx, cfg, true)?;
+    Ok(json!({}))
+}
+
+/// 刪除 Agent (`uran agent <名稱> --remove` 相同的檢查)：設定與 Tool 權限；workspace 的資料夾保留
+pub(super) fn agent_delete(ctx: &Context, actor: &Username, name: &str) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let store = crate::tasks::Store::open(&ctx.home).map_err(internal)?;
+    super::agent::check_removable(&ctx.home, &cfg, &store, name).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "agents", "op": "remove", "agent": name}),
+    )?;
+    super::agent::remove_agent(&ctx.home, &mut cfg, name).map_err(safe)?;
+    Ok(json!({}))
+}
+
+pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    if name == agents::DEFAULT_ENV {
+        return Err("the default environment cannot be removed".into());
+    }
+    if let Some((a, _)) = cfg.agents.iter().find(|(_, a)| a.environment == name) {
+        return Err(format!("agent {a} uses {name}; move it first"));
+    }
+    if !cfg.environments.contains_key(name) {
+        return Err(format!("no environment {name}"));
+    }
+    crate::commands::services::check_environment_removable(ctx, name).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "environments", "op": "remove", "value": name}),
+    )?;
+    crate::commands::services::remove_environment_container(ctx, name).map_err(safe)?;
+    cfg.environments.remove(name);
+    save_config(ctx, cfg, true)?;
+    Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- Auto
+
+fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker) -> AutoRunView {
+    AutoRunView {
+        run_id: r.run_id.max(0) as u64,
+        agent: mask.field(&r.agent),
+        task_id: r.task_id.max(0) as u64,
+        task_title: store.get(r.task_id).ok().flatten().map(|t| mask.field(&t.title)),
+        started_ms: r.started_ms,
+        ended_ms: r.ended_ms,
+        result: r.result.as_deref().map(|x| mask.text(x, 1000)),
+    }
+}
+
+pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let on = auto::active(&ctx.home);
+    let open = store.auto_runs(true, 200).map_err(internal)?;
+    let agents_view = agents::dispatch_order(&cfg.agents, &cfg.auto.order)
+        .into_iter()
+        .filter_map(|n| {
+            let a = cfg.agents.get(&n)?;
+            Some(AutoAgentView {
+                name: n.clone(),
+                environment: a.environment.clone(),
+                until_ms: on.get(&n).map(|u| *u as i64 * 1000),
+                concurrency: a.auto.concurrency,
+                task_minutes: a.auto.task_minutes,
+                rules: a.auto.rules.len() as u32,
+                running: open
+                    .iter()
+                    .filter(|r| r.agent == n)
+                    .map(|r| run_view(store, r, mask))
+                    .collect(),
+            })
+        })
+        .collect();
+    let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    let waiting = store
+        .list(false)
+        .map_err(internal)?
+        .into_iter()
+        .filter(|t| t.status == Status::Queued && auto::task_kind(t).is_some())
+        .filter_map(|t| {
+            let reason = auto::waiting_reason(&cfg, &ctx.home, store, &sessions, &t)?;
+            Some(AutoWaiting {
+                task_id: t.id.max(0) as u64,
+                title: mask.field(&t.title),
+                agent: auto::target_agent(&cfg, &t),
+                reason: mask.field(&reason),
+            })
+        })
+        .take(100)
+        .collect();
+    let history = store
+        .auto_runs(false, 100)
+        .map_err(internal)?
+        .iter()
+        .map(|r| run_view(store, r, mask))
+        .collect();
+    // 開關紀錄：主機稽核的 `key = "auto"` (CLI 與 WebUI)，最近 7 天、新的在前
+    let mut toggles: Vec<AutoToggle> = host_lines(ctx, 7)?
+        .iter()
+        .filter_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            if v.get("key").and_then(Value::as_str) != Some("auto") {
+                return None;
+            }
+            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            Some(AutoToggle {
+                ts: s("ts"),
+                agent: mask.field(&s("agent")),
+                op: mask.field(&s("op")),
+                minutes: v.get("minutes").and_then(Value::as_u64),
+                via: if s("via") == "web" { "web".into() } else { "cli".into() },
+                actor: mask.field(&s("actor")),
+            })
+        })
+        .collect();
+    toggles.reverse();
+    toggles.truncate(100);
+    to_value(AutoStatusView {
+        agents: agents_view,
+        order: cfg.auto.order.clone(),
+        duration_minutes: cfg.auto.duration_minutes,
+        gitlab_ready: cfg.gitlab.enabled && crate::secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?,
+        waiting,
+        history,
+        toggles,
+    })
+}
+
+pub(super) fn auto_start(ctx: &Context, actor: &Username, a: &AgentAutoStart) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let name = a.agent.as_str();
+    // 沒有規則的 Agent 也可以開啟：只處理指定給它的任務
+    cfg.agents.get(name).ok_or_else(|| format!("no agent {name}"))?;
+    let m = u64::from(a.minutes);
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "auto", "op": "start", "agent": name, "minutes": m, "loosening": true}),
+    )?;
+    let until = auto::switch_on(&cfg, &ctx.home, name, m).map_err(safe)?;
+    Ok(json!({"until_ms": until as i64 * 1000}))
+}
+
+pub(super) fn auto_stop(ctx: &Context, actor: &Username, a: &AgentAutoStop) -> OpResult {
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    let agent = a.agent.as_ref().map(|n| n.as_str());
+    if auto::active(&ctx.home).is_empty() && auto::load(&ctx.home).agents.is_empty() {
+        return Err("auto is off".into());
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "auto", "op": "stop", "agent": agent.unwrap_or("*")}),
+    )?;
+    let off = auto::switch_off(&ctx.home, agent).map_err(internal)?;
+    Ok(json!({"stopped": off}))
+}
+
+pub(super) fn auto_order(ctx: &Context, actor: &Username, a: &AutoOrder) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    cfg.auto.order = a.agents.iter().map(|n| n.as_str().to_string()).collect();
+    cfg.check().map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "auto.order", "op": "set", "value": cfg.auto.order}),
+    )?;
+    save_config(ctx, cfg, false)?;
+    Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- 任務
+
+pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskMr) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let agent = a.agent.as_str();
+    if !cfg.agents.contains_key(agent) {
+        return Err(format!("no agent {agent}"));
+    }
+    if a.project.len() > 255 {
+        return Err("invalid project".into());
+    }
+    audit_first(
+        ctx,
+        "web",
+        Some(actor),
+        json!({"op": "tasks.mr", "project": a.project, "iid": a.iid.get(), "agent": agent}),
+    )?;
+    let id = store
+        .add_mr_request(&a.project, a.iid.get(), agent, a.body.as_str())
+        .map_err(safe)?;
+    Ok(json!({"id": id}))
+}
+
+pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: &TaskTransfer) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let to = a.to.as_str();
+    if !cfg.agents.contains_key(to) {
+        return Err(format!("no agent {to}"));
+    }
+    let t = store
+        .get(id_i64(a.id))
+        .map_err(internal)?
+        .filter(|t| t.status == Status::Claimed)
+        .ok_or_else(|| format!("task {} is not claimed", a.id.get()))?;
+    let from = t.claimed_by.clone().unwrap_or_default();
+    audit_first(
+        ctx,
+        "web",
+        Some(actor),
+        json!({"op": "tasks.transfer", "task_id": a.id.get(), "from": from, "to": to}),
+    )?;
+    store.transfer(t.id, &from, to, "user").map_err(safe)?;
+    Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- mirror
+
+pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    let dir = agent::mirrors_path(&ctx.home);
+    let repos = store.repos(None).map_err(internal)?;
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return to_value(out);
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".git"))
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+        else {
+            continue;
+        };
+        // 不跟隨 symlink (mirror 只有 oberon 寫入，但大小只算一般檔案)
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let fetched_ms = ["FETCH_HEAD", "packed-refs", "HEAD"].iter().find_map(|f| {
+            std::fs::symlink_metadata(e.path().join(f))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+        });
+        let mine: Vec<&crate::tasks::Repo> = repos.iter().filter(|r| r.project_id == id).collect();
+        out.push(MirrorView {
+            project_id: id,
+            project: mine.first().map(|r| mask.field(&r.project_path)).unwrap_or_default(),
+            bytes: dir_size(&e.path(), 0),
+            fetched_ms,
+            repos: mine.len() as u32,
+        });
+    }
+    out.sort_by_key(|m| m.project_id);
+    to_value(out)
+}
+
+/// 目錄的大小 (一般檔案，不跟隨 symlink；最多 32 層)
+fn dir_size(p: &std::path::Path, depth: usize) -> u64 {
+    if depth > 32 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(p) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path(), depth + 1),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+// ---------------------------------------------------------------- 使用者層級的 Claude 設定 (#24)
+
+pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
+    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    to_value(ClaudeView {
+        memory: mask.editable(&read(crate::claude::MEMORY)),
+        settings: mask.editable(&read(crate::claude::SETTINGS)),
+    })
+}
+
+pub(super) fn claude_set(ctx: &Context, mask: &Masker, actor: &Username, a: &ClaudeSet) -> OpResult {
+    let (_g, _lock, _cfg) = write_lock(ctx)?;
+    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
+    let old = crate::claude::check(&dir).map_err(safe)?;
+    let file = match a.file {
+        AgentFileKind::Memory => crate::claude::MEMORY,
+        AgentFileKind::Settings => crate::claude::SETTINGS,
+    };
+    if a.file == AgentFileKind::Settings {
+        crate::claude::check_settings(a.text.as_str()).map_err(safe)?;
+    }
+    if let Some((_, d)) = old.iter().find(|(n, _)| n == file) {
+        mask.check_edit(&String::from_utf8_lossy(d), a.text.as_str())?;
+    }
+    let mut new = old.clone();
+    match new.iter_mut().find(|(n, _)| n == file) {
+        Some((_, d)) => *d = a.text.as_str().as_bytes().to_vec(),
+        None => new.push((file.to_string(), a.text.as_str().as_bytes().to_vec())),
+    }
+    // hooks、permissions、env、apiKeyHelper 等：先回報，使用者確認後才寫入 (同 uran agent --edit-claude)
+    let risky = crate::claude::risky_changes(&old, &new);
+    if !risky.is_empty() && !a.confirmed {
+        return to_value(ClaudeSaved {
+            saved: false,
+            needs_confirm: risky,
+        });
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("claude.{file}"), "op": "set", "risky": risky,
+               "sha256": crate::assets::sha256_hex(a.text.as_str().as_bytes())}),
+    )?;
+    // 原地覆寫 (容器的單檔掛載看得到)，再重新產生各 Environment 合併後的 settings.json：新的 session 生效
+    crate::home::write_in_place(&dir.join(file), a.text.as_str().as_bytes()).map_err(internal)?;
+    crate::assets::write_claude_layers(&ctx.home.build_dir(), &load_cfg(ctx)?).map_err(safe)?;
+    to_value(ClaudeSaved {
+        saved: true,
+        needs_confirm: Vec::new(),
+    })
+}
+
+// ---------------------------------------------------------------- 轉送 (#18)
+
+/// 一個轉送最長 8 小時；同時最多 8 個
+pub const FORWARD_MAX_MINUTES: u16 = 480;
+pub const MAX_FORWARDS: usize = 8;
+
+struct Forward {
+    environment: String,
+    port: u16,
+    /// 到期時間；永久轉送為 `i64::MAX`
+    until_ms: i64,
+    permanent: bool,
+    stop: Arc<AtomicBool>,
+}
+
+static FORWARDS: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
+
+fn forwards() -> std::sync::MutexGuard<'static, Vec<Forward>> {
+    let mut g = FORWARDS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = time::now_ms();
+    g.retain(|f| f.until_ms > now && !f.stop.load(Ordering::SeqCst));
+    g
+}
+
+/// 執行中的轉送 + 設定了但還沒開始的永久轉送 (`active: false`)
+pub(super) fn forward_list(ctx: &Context) -> OpResult {
+    let mut list: Vec<ForwardView> = forwards()
+        .iter()
+        .map(|f| ForwardView {
+            environment: f.environment.clone(),
+            port: f.port,
+            until_ms: (!f.permanent).then_some(f.until_ms),
+            permanent: f.permanent,
+            active: true,
+        })
+        .collect();
+    if let Ok(cfg) = load_cfg(ctx) {
+        for (env, e) in &cfg.environments {
+            for p in &e.forwards {
+                if !list.iter().any(|f| f.port == *p) {
+                    list.push(ForwardView {
+                        environment: env.clone(),
+                        port: *p,
+                        until_ms: None,
+                        permanent: true,
+                        active: false,
+                    });
+                }
+            }
+        }
+    }
+    to_value(list)
+}
+
+/// Environment 容器內正在 listen 的 TCP port (`/proc/net/tcp`、`tcp6`；只讀，不跟隨 agent 可寫的路徑)
+pub(super) fn forward_ports(ctx: &Context) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let running = services::running_services(ctx).map_err(internal)?;
+    let mut out: Vec<ListeningPort> = Vec::new();
+    for env in agents::environment_names(&cfg.environments) {
+        if !running.iter().any(|s| *s == agents::service(&env)) {
+            continue;
+        }
+        let mut cmd = ctx.engine().map_err(internal)?.cli();
+        cmd.args([
+            "exec",
+            &agents::container(&env),
+            "/bin/cat",
+            "/proc/net/tcp",
+            "/proc/net/tcp6",
+        ]);
+        let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
+            continue;
+        };
+        let mut ports = listening(&String::from_utf8_lossy(&text));
+        ports.dedup();
+        out.extend(ports.into_iter().map(|port| ListeningPort {
+            environment: env.clone(),
+            port,
+            process: String::new(),
+        }));
+    }
+    to_value(out)
+}
+
+/// `/proc/net/tcp` 的 LISTEN (`0A`) 列的本機 port (排序、去重)
+pub fn listening(text: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = text
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 || f[3] != "0A" {
+                return None;
+            }
+            let port = f[1].rsplit(':').next()?;
+            u16::from_str_radix(port, 16).ok().filter(|p| *p > 0)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 開始轉送主機的 `127.0.0.1:<port>` → Environment 容器內的同一個 port (每條連線 `exec` 一次)。
+/// 永久轉送沒有期限，設定移除時由 [`reconcile_forwards`] 停止
+fn spawn_forward(
+    ctx: &Context,
+    env: &str,
+    port: u16,
+    until_ms: i64,
+    permanent: bool,
+) -> std::result::Result<(), String> {
+    if port < agents::MIN_FORWARD_PORT {
+        return Err("ports below 1024 cannot be forwarded to the host".into());
+    }
+    // WebUI 的 port (設定可能在 daemon 啟動後改過：重讀)
+    if load_cfg(ctx)?.web.port == port {
+        return Err(format!("port {port} is uran's WebUI port and cannot be forwarded"));
+    }
+    {
+        let list = forwards();
+        if list.len() >= MAX_FORWARDS + agents::MAX_ENVIRONMENTS * agents::MAX_ENV_FORWARDS {
+            return Err("too many forwards".into());
+        }
+        if list.iter().any(|f| f.port == port) {
+            return Err(format!("port {port} is already forwarded"));
+        }
+    }
+    let engine = ctx.engine().map_err(internal)?.clone();
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    forwards().push(Forward {
+        environment: env.to_string(),
+        port,
+        until_ms,
+        permanent,
+        stop: stop.clone(),
+    });
+    let args = super::forward::exec_args_in(&agents::container(env), port);
+    std::thread::spawn(move || {
+        let active = Arc::new(AtomicUsize::new(0));
+        while !stop.load(Ordering::SeqCst) && time::now_ms() < until_ms {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if active.fetch_add(1, Ordering::SeqCst) >= super::forward::MAX_CONNECTIONS {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let (engine, args, active) = (engine.clone(), args.clone(), active.clone());
+                    std::thread::spawn(move || {
+                        let mut cmd = engine.cli();
+                        cmd.args(&args);
+                        let _ = super::forward::relay_stream(stream, cmd);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        dlog!("forward: 127.0.0.1:{port} closed");
+    });
+    Ok(())
+}
+
+/// 永久轉送與設定對齊 (daemon 每 30 秒、設定變更後)：設定有、還沒開始的開始 (port 被占用時下次再試)；
+/// 設定已移除的停止。容器沒在執行時也開始 (連線時才 `exec`，失敗即關閉該連線)
+pub fn reconcile_forwards(ctx: &Context) {
+    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
+        return;
+    };
+    let want: Vec<(String, u16)> = cfg
+        .environments
+        .iter()
+        .flat_map(|(n, e)| e.forwards.iter().map(move |p| (n.clone(), *p)))
+        .collect();
+    for f in forwards().iter().filter(|f| f.permanent) {
+        if !want.iter().any(|(e, p)| *e == f.environment && *p == f.port) {
+            f.stop.store(true, Ordering::SeqCst);
+        }
+    }
+    let running: Vec<u16> = forwards().iter().map(|f| f.port).collect();
+    for (env, port) in want {
+        if running.contains(&port) {
+            continue;
+        }
+        match spawn_forward(ctx, &env, port, i64::MAX, true) {
+            Ok(()) => dlog!("forward: 127.0.0.1:{port} → {env} (permanent)"),
+            Err(e) => dlog!(
+                "forward: permanent 127.0.0.1:{port} → {env} not started: {}",
+                crate::sanitize::terminal_safe(&e)
+            ),
+        }
+    }
+}
+
+pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -> OpResult {
+    let env = a.environment.as_str().to_string();
+    if a.permanent {
+        // 永久：寫進 Environment 的 forwards (放寬，稽核記 loosening)，再對齊
+        let (_g, _lock, mut cfg) = write_lock(ctx)?;
+        if agents::environment(&cfg.environments, &env).is_none() {
+            return Err(format!("no environment {env}"));
+        }
+        // default 沒有設定段落時以預設值建立 (slot 0)
+        let e = cfg.environments.entry(env.clone()).or_default();
+        if e.forwards.contains(&a.port) {
+            return Err(format!("port {} is already forwarded", a.port));
+        }
+        e.forwards.push(a.port);
+        cfg.check().map_err(safe)?;
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": a.port, "loosening": true}),
+        )?;
+        save_config(ctx, cfg, false)?;
+        reconcile_forwards(ctx);
+        return Ok(json!({"until_ms": null}));
+    }
+    let cfg = load_cfg(ctx)?;
+    if agents::environment(&cfg.environments, &env).is_none() {
+        return Err(format!("no environment {env}"));
+    }
+    if a.minutes > FORWARD_MAX_MINUTES {
+        return Err("at most 480 minutes".into());
+    }
+    if forwards().iter().filter(|f| !f.permanent).count() >= MAX_FORWARDS {
+        return Err(format!("at most {MAX_FORWARDS} forwards at a time"));
+    }
+    if a.port < agents::MIN_FORWARD_PORT {
+        return Err("ports below 1024 cannot be forwarded to the host".into());
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "minutes": a.minutes, "loosening": true}),
+    )?;
+    let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
+    spawn_forward(ctx, &env, a.port, until_ms, false)?;
+    Ok(json!({"until_ms": until_ms}))
+}
+
+pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> OpResult {
+    // 永久轉送：從設定移除後對齊
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    if let Some((env, e)) = cfg.environments.iter_mut().find(|(_, e)| e.forwards.contains(&a.port)) {
+        let env = env.clone();
+        e.forwards.retain(|p| *p != a.port);
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": a.port}),
+        )?;
+        save_config(ctx, cfg, false)?;
+        reconcile_forwards(ctx);
+        return Ok(json!({}));
+    }
+    let list = forwards();
+    let Some(f) = list.iter().find(|f| f.port == a.port) else {
+        return Err(format!("port {} is not forwarded", a.port));
+    };
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "forward", "op": "stop", "environment": f.environment, "port": a.port}),
+    )?;
+    f.stop.store(true, Ordering::SeqCst);
+    Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listening_ports_come_from_listen_rows_only() {
+        let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+           0: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1\n\
+           1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2\n\
+           2: 0100007F:1F90 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 3\n\
+           0: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 0 0 0 0 0 0\n\
+           x: garbage\n";
+        // 3000 (0BB8) 重複、8080 (1F90)；ESTABLISHED (01) 不算
+        assert_eq!(listening(text), [3000, 8080]);
+        assert!(listening("").is_empty());
+    }
+}

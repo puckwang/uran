@@ -1,17 +1,19 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { Created, TaskDetail, TaskView } from "../api/types";
+import type { AgentView, Created, TaskDetail, TaskView } from "../api/types";
+import { Select } from "../components/Select";
+import { isMrTask, mrRef } from "../lib/auto";
 import { Icon } from "../components/Icon";
-import { href } from "../lib/router";
+import { go, href } from "../lib/router";
 import { useOverview } from "../components/OverviewContext";
-import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
+import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SelectField, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
-import { checkTaskBody, checkTaskTitle } from "../lib/validate";
+import { checkTaskBody, checkTaskTitle, checkText } from "../lib/validate";
 
 type Scope = "open" | "all";
 const SCOPES = [
@@ -19,6 +21,8 @@ const SCOPES = [
   { value: "all" as Scope, label: "全部" },
 ];
 const byTitle = (t: TaskView, f: { q: string }) => matchText(t.title, f.q);
+/** 失敗或取消的任務可以送回佇列 */
+export const canRequeue = (status: string) => status === "failed" || status === "cancelled";
 
 function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const [title, setTitle] = useState("");
@@ -55,6 +59,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   return (
     <Dialog open={open} title="新增任務" onClose={close}>
       <form onSubmit={submit} noValidate>
+        <div className="dialog-b">
         <Field label="標題" error={errors.title}>
           <input name="title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </Field>
@@ -62,6 +67,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
           <textarea name="body" rows={8} value={body} onChange={(e) => setBody(e.target.value)} />
         </Field>
         <MessageBar error={errors.form ?? null} />
+        </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
             新增
@@ -73,14 +79,115 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   );
 }
 
+/** MR 指定給 Agent 的對話框的初始值 (amend 任務：專案、iid、review 的結果) */
+export interface MrDraft {
+  project: string;
+  iid: string;
+  agent: string;
+  body: string;
+}
+
+const EMPTY_MR: MrDraft = { project: "", iid: "", agent: "", body: "" };
+
+/** 專案：id 或 `group/project` (不含空白，1..=255 字元) */
+export function checkProject(s: string): string | null {
+  return s.length >= 1 && s.length <= 255 && !/\s/.test(s) && checkText(s, false) === null ? null : "專案 id 或 group/project (不含空白)";
+}
+
+/** MR 的 iid：正整數 */
+export function checkIid(s: string): string | null {
+  return /^[1-9][0-9]{0,9}$/.test(s) ? null : "需為正整數";
+}
+
+/** 把 MR 指定給 Agent (建立 MR 任務，例如依 review 的結論 amend) */
+function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void }) {
+  const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
+  const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const { busy, run } = useBusy();
+  const agent = d.agent !== "" ? d.agent : (agents[0] ?? "");
+  const set = (k: keyof MrDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const local = { project: checkProject(d.project), iid: checkIid(d.iid), agent: agent === "" ? "請選擇 Agent" : null, body: checkTaskBody(d.body) };
+    setErrors(local);
+    if (Object.values(local).some(Boolean)) return;
+    await run(async () => {
+      try {
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { project: d.project, iid: Number(d.iid), agent, body: d.body } });
+        onCreated(r.id);
+        onClose();
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : "請求失敗";
+        const field = err instanceof ApiError ? err.field : undefined;
+        setErrors(field && field in local ? { [field]: msg } : { form: msg });
+      }
+    });
+  };
+  return (
+    <Dialog open title="指定 MR 給 Agent" onClose={onClose}>
+      <form onSubmit={(e) => void submit(e)} noValidate>
+        <div className="dialog-b">
+        <div className="tk-mr">
+          <Field label="專案" error={errors.project}>
+            <input name="project" className="mono" value={d.project} placeholder="group/project 或 id" onChange={(e) => set("project")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+          </Field>
+          <Field label="MR (iid)" error={errors.iid}>
+            <input name="iid" inputMode="numeric" value={d.iid} placeholder="34" onChange={(e) => set("iid")(e.target.value)} />
+          </Field>
+        </div>
+        <SelectField name="agent" label="Agent" value={agent} options={agents.map((a) => ({ value: a, label: a }))} onChange={set("agent")} />
+        {errors.agent && (
+          <span className="field-e" role="alert">
+            <Txt value={errors.agent} />
+          </span>
+        )}
+        <Field label="內容 (要做什麼，例如 review 的結論)" error={errors.body}>
+          <textarea name="body" rows={8} value={d.body} onChange={(e) => set("body")(e.target.value)} />
+        </Field>
+        <MessageBar error={errors.form ?? null} />
+        </div>
+        <div className="dialog-f">
+          <Btn type="submit" primary busy={busy}>
+            建立任務
+          </Btn>
+          <Btn onClick={onClose}>取消</Btn>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** claim 中的任務轉給另一個 Agent */
+function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[]; onDone: (msg: string) => void }) {
+  const others = agents.filter((a) => a !== task.agent);
+  const [to, setTo] = useState("");
+  const act = useAction();
+  const target = others.includes(to) ? to : (others[0] ?? "");
+  if (others.length === 0) return null;
+  return (
+    <div className="tk-actions tk-transfer">
+      <span>轉移給…</span>
+      <Select name="transfer" label="轉移給" value={target} options={others.map((a) => ({ value: a, label: a }))} onChange={setTo} />
+      <Btn busy={act.busy} onClick={() => void act.run(() => api("/api/tasks/transfer", { method: "POST", body: { id: task.id, to: target } })).then((ok) => ok && onDone(`已把任務 ${task.id} 轉給 ${target}`))}>
+        轉移
+      </Btn>
+      {act.error && (
+        <span className="field-e" role="alert">
+          <Txt value={act.error} />
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
 export function safeLink(url: string | null | undefined): string | null {
   return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
 }
 
 /** 任務詳情：事件時間軸、GitLab 連結、跳到稽核 (帶入篩選) */
-function TaskTimeline({ id }: { id: number }) {
-  const { data, error, initial } = useApi<TaskDetail>(`/api/tasks/${id}/events`);
+function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail | null; error: string | null; initial: boolean } }) {
+  const { data, error, initial } = detail;
   const link = safeLink(data?.url);
   return (
     <section className="tk-detail" aria-label="事件">
@@ -116,24 +223,87 @@ function TaskTimeline({ id }: { id: number }) {
   );
 }
 
-export function Tasks() {
+/** amend 任務的初始值：MR 的專案與 iid (網址或標題)、review 的結果 */
+export function amendDraft(task: TaskView, url: string | null | undefined): MrDraft {
+  const ref = mrRef(task.title, url);
+  const result = task.result ?? "";
+  return { ...ref, agent: "", body: result === "" ? "" : `依 review 的結果修改這個 MR：\n\n${result}` };
+}
+
+/** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
+function TaskBlade({ task, agents, busy, onClose, onRequeue, onAmend, onTransferred }: { task: TaskView; agents: string[]; busy: boolean; onClose: () => void; onRequeue: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void }) {
+  const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
+  const shown = task;
+  const amendable = shown.status === "done" && isMrTask(shown.title, detail.data?.url);
+  return (
+    <Blade title={<Txt value={shown.title} />} sub={<>任務 {shown.id} · {taskLabel(shown.status).text}</>} onClose={onClose}>
+      <dl className="kv">
+        <dt>來源</dt>
+        <dd>
+          <Txt value={shown.source} />
+          {shown.untrusted && <span className="tag warn">untrusted</span>}
+        </dd>
+        <dt>Agent</dt>
+        <dd>{shown.agent ? <a href={href({ page: "agent", name: shown.agent })}>{clean(shown.agent)}</a> : "—"}</dd>
+        <dt>建立時間</dt>
+        <dd>{formatTime(shown.created)}</dd>
+        <dt>更新時間</dt>
+        <dd>{formatTime(shown.updated)}</dd>
+      </dl>
+      {shown.body !== "" && <pre className="pre">{clean(shown.body)}</pre>}
+      {shown.result && (
+        <section aria-label={shown.status === "failed" ? "失敗原因" : "結果"}>
+          <h3 className="tk-h">{shown.status === "failed" ? "失敗原因" : "結果"}</h3>
+          <pre className={shown.status === "failed" ? "pre tk-fail" : "pre"}>{clean(shown.result)}</pre>
+        </section>
+      )}
+      {canRequeue(shown.status) && (
+        <div className="tk-actions">
+          <Btn busy={busy} onClick={onRequeue}>
+            重新排入
+          </Btn>
+          <span className="dim">同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)</span>
+        </div>
+      )}
+      {shown.status === "claimed" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
+      {amendable && (
+        <div className="tk-actions">
+          <Btn onClick={() => onAmend(amendDraft(shown, detail.data?.url))}>建立 amend 任務</Btn>
+          <span className="dim">把這個 MR 與 review 的結果指定給 Agent 修改</span>
+        </div>
+      )}
+      <TaskTimeline id={shown.id} detail={detail} />
+    </Blade>
+  );
+}
+
+export function Tasks({ id = null }: { id?: number | null }) {
   const [scope, setScope] = useState<Scope>("open");
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState(false);
-  const [detail, setDetail] = useState<number | null>(null);
-  const { data, error, initial, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: scope })}`);
+  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: scope })}`, { keep: true });
   const overview = useOverview();
   const action = useAction();
+  const agentList = useApi<AgentView[]>("/api/agents");
+  const agents = (agentList.data ?? []).map((a) => a.name);
+  const [mr, setMr] = useState<MrDraft | null>(null);
+
+  // 選取的任務 (網址的 ?id=)：不在目前的範圍 (例如已完成) 時另外讀全部
+  const inList = id !== null && (data ?? []).some((t) => t.id === id);
+  const all = useApi<TaskView[]>(id !== null && data !== null && !inList ? `/api/tasks${query({ status: "all" })}` : null);
+  const shown = id === null ? null : ((data ?? []).find((t) => t.id === id) ?? all.data?.find((t) => t.id === id) ?? null);
+  const select = (tid: number | null) => go({ page: "tasks", id: tid });
 
   const view = useFilteredPage(data, { q: filter }, byTitle);
   const rows = view.rows;
   const ids = useMemo(() => rows.map((t) => t.id), [rows]);
   const sel = useSelection(ids);
   const cancellable = rows.filter((t) => sel.selected.has(t.id) && isOpenTask(t.status));
-  const shown = (data ?? []).find((t) => t.id === detail) ?? null;
+  const requeueable = rows.filter((t) => sel.selected.has(t.id) && canRequeue(t.status));
 
   const refresh = () => {
     reload();
+    if (all.data) all.reload();
     overview.reload();
   };
 
@@ -145,21 +315,33 @@ export function Tasks() {
     refresh();
   };
 
+  /** 失敗或取消的任務送回佇列 (同一個任務) */
+  const requeue = async (list: TaskView[]) => {
+    const ok = await action.run(async () => {
+      for (const t of list) await api(`/api/tasks/${t.id}/requeue`, { method: "POST" });
+    }, `已重新排入 ${list.length} 個任務`);
+    if (ok) sel.clear();
+    refresh();
+  };
+
   return (
     <div className={shown ? "has-blade" : "no-blade"}>
       <div className="page">
         <PageTitle icon="list" title="任務" />
         <CmdBar>
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />
+          <Cmd icon="bot" label="指定 MR 給 Agent" onClick={() => setMr(EMPTY_MR)} />
           <Cmd icon="x" label="取消" onClick={cancel} disabled={cancellable.length === 0} busy={action.busy} />
+          <Cmd icon="refresh" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0} busy={action.busy} />
           <CmdSep />
-          <Cmd icon="refresh" label="重新整理" onClick={refresh} />
+          <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
-        <MessageBar error={action.error ?? error} onClose={action.error ? () => action.setError(null) : undefined} />
+        <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
         <Filters>
           <SearchBox value={filter} onChange={setFilter} placeholder="依標題篩選" />
           <Dropdown label="狀態" value={scope} options={SCOPES} onChange={setScope} />
         </Filters>
+        <LoadBar on={refreshing && !initial} />
         <div className="tablewrap">
           <table className="grid">
             <thead>
@@ -170,35 +352,39 @@ export function Tasks() {
                 <th>ID</th>
                 <th>標題</th>
                 <th>狀態</th>
-                <th>來源</th>
+                <th className="tk-opt">來源</th>
                 <th>Agent</th>
-                <th>建立時間</th>
+                <th className="tk-opt">結果</th>
+                <th className="tk-opt">建立時間</th>
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={7} loading={initial} />}
+              {rows.length === 0 && <Empty cols={8} loading={initial} />}
               {rows.map((t) => {
                 const l = taskLabel(t.status);
                 return (
-                  <tr key={t.id} className={sel.selected.has(t.id) || detail === t.id ? "picked" : undefined}>
+                  <tr key={t.id} className={sel.selected.has(t.id) || id === t.id ? "picked" : undefined}>
                     <td className="cb">
                       <input type="checkbox" aria-label={`選取 ${t.id}`} checked={sel.selected.has(t.id)} onChange={() => sel.toggle(t.id)} />
                     </td>
                     <td>{t.id}</td>
                     <td className="ellipsis wide">
-                      <button type="button" className="lnk" onClick={() => setDetail(t.id)}>
+                      <a className="lnk" href={href({ page: "tasks", id: t.id })}>
                         {clean(t.title)}
-                      </button>
+                      </a>
                     </td>
                     <td>
                       <Dot tone={l.tone}>{l.text}</Dot>
                     </td>
-                    <td>
+                    <td className="tk-opt">
                       <Txt value={t.source} />
                       {t.untrusted && <span className="tag warn">untrusted</span>}
                     </td>
                     <td>{t.agent ? <Txt value={t.agent} /> : <span className="mute">—</span>}</td>
-                    <td className="dim">{formatTime(t.created, false)}</td>
+                    <td className={t.status === "failed" ? "ellipsis tk-result tk-opt c-bad" : "ellipsis tk-result tk-opt dim"} title={t.result ? clean(t.result) : undefined}>
+                      {t.result ? clean(t.result) : <span className="mute">—</span>}
+                    </td>
+                    <td className="dim tk-opt">{formatTime(t.created, false)}</td>
                   </tr>
                 );
               })}
@@ -208,23 +394,30 @@ export function Tasks() {
         <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
       </div>
       {shown && (
-        <Blade title={<Txt value={shown.title} />} sub={<>任務 {shown.id} · {taskLabel(shown.status).text}</>} onClose={() => setDetail(null)}>
-          <dl className="kv">
-            <dt>來源</dt>
-            <dd>
-              <Txt value={shown.source} />
-              {shown.untrusted && <span className="tag warn">untrusted</span>}
-            </dd>
-            <dt>Agent</dt>
-            <dd>{shown.agent ? <Txt value={shown.agent} /> : "—"}</dd>
-            <dt>建立時間</dt>
-            <dd>{formatTime(shown.created)}</dd>
-            <dt>更新時間</dt>
-            <dd>{formatTime(shown.updated)}</dd>
-          </dl>
-          {shown.body !== "" && <pre className="pre">{clean(shown.body)}</pre>}
-          <TaskTimeline id={shown.id} />
-        </Blade>
+        <TaskBlade
+          key={shown.id}
+          task={shown}
+          agents={agents}
+          busy={action.busy}
+          onClose={() => select(null)}
+          onRequeue={() => void requeue([shown])}
+          onAmend={setMr}
+          onTransferred={(msg) => {
+            action.setNotice(msg);
+            refresh();
+          }}
+        />
+      )}
+      {mr && (
+        <MrDialog
+          initial={mr}
+          agents={agents}
+          onClose={() => setMr(null)}
+          onCreated={(id) => {
+            action.setNotice(`已建立任務 #${id}`);
+            refresh();
+          }}
+        />
       )}
       <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={refresh} />
     </div>

@@ -6,6 +6,7 @@
 //!
 //! 不持有任何秘密、不連外；所有驗證與狀態都在 core。這裡的 schema 檢查只是入口過濾。
 
+pub mod hook;
 pub mod mcp;
 pub mod relay;
 pub mod server;

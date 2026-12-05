@@ -43,6 +43,42 @@ pub struct Oberon {
     report_file: Mutex<Option<std::path::PathBuf>>,
     /// 上一次的輪詢錯誤：同樣的錯誤只寫一次 log
     last_error: Mutex<Option<String>>,
+    /// GitLab API 呼叫的稽核寫到這個資料目錄 (`state/audit`)；`None` 時不寫 (測試)
+    audit_root: Mutex<Option<std::path::PathBuf>>,
+}
+
+/// oberon 的 GitLab API 呼叫紀錄 (`{"event":"api",...}`)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiEvent {
+    #[allow(dead_code)]
+    event: String,
+    calls: Vec<ApiCall>,
+    dropped: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiCall {
+    ts_ms: i64,
+    method: String,
+    path: String,
+    status: u16,
+    ms: u64,
+}
+
+/// 一次最多的筆數 (oberon 每次送 500 筆)
+const MAX_API_CALLS: usize = 500;
+
+impl ApiCall {
+    /// method 只限 GitLab API 用到的；路徑為 `/` 開頭的可見 ASCII (oberon 不送 query)
+    fn valid(&self) -> bool {
+        matches!(self.method.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "HEAD")
+            && (1..=512).contains(&self.path.len())
+            && self.path.starts_with('/')
+            && self.path.bytes().all(|b| b.is_ascii_graphic() && b != b'?')
+            && self.status <= 599
+    }
 }
 
 #[derive(Deserialize)]
@@ -581,6 +617,36 @@ impl Oberon {
         }
     }
 
+    /// GitLab API 呼叫的稽核寫到 `root` 的 `state/audit` (daemon 啟動時設定)。
+    pub fn audit_to(&self, root: std::path::PathBuf) {
+        if let Ok(mut f) = self.audit_root.lock() {
+            *f = Some(root);
+        }
+    }
+
+    /// 格式不對時中斷連線 (與輪詢結果相同)
+    fn record_api(&self, ev: &ApiEvent) -> Result<()> {
+        if ev.calls.len() > MAX_API_CALLS || !ev.calls.iter().all(ApiCall::valid) {
+            return Err(Error::new("oberon: invalid API call report"));
+        }
+        let root = self.audit_root.lock().ok().and_then(|r| r.clone());
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let a = crate::audit::Audit::open_host(&root)?;
+        for c in &ev.calls {
+            a.record(
+                "gitlab_api",
+                json!({"at": crate::time::rfc3339(c.ts_ms), "method": c.method, "path": c.path,
+                    "status": c.status, "ms": c.ms}),
+            );
+        }
+        if ev.dropped > 0 {
+            a.record("gitlab_api_dropped", json!({"count": ev.dropped}));
+        }
+        Ok(())
+    }
+
     /// 輪詢結果寫到 `path` (daemon 啟動時設定)。
     pub fn report_to(&self, path: std::path::PathBuf) {
         if let Ok(mut f) = self.report_file.lock() {
@@ -652,6 +718,12 @@ impl Oberon {
                 Err(e) => return Err(Error::io("oberon control channel", e)),
             };
             let value: Value = serde_json::from_slice(&line).map_err(|_| Error::new("oberon: invalid line"))?;
+            if value.get("event").and_then(Value::as_str) == Some("api") {
+                let ev: ApiEvent =
+                    serde_json::from_value(value).map_err(|_| Error::new("oberon: invalid API call report"))?;
+                self.record_api(&ev)?;
+                continue;
+            }
             if value.get("event").and_then(Value::as_str) == Some("poll") {
                 let ev: PollEvent =
                     serde_json::from_value(value).map_err(|_| Error::new("oberon: invalid poll report"))?;
@@ -1337,6 +1409,68 @@ mod tests {
             .serve(&s, &cfg(), json!({}), &input[..], Box::new(Sink(tx)))
             .unwrap_err();
         assert!(err.0.contains("refused the configuration"), "{err}");
+    }
+
+    /// GitLab API 呼叫的稽核：合法的寫入 `state/audit` (gitlab_api)；格式不對 (query、控制字元、未知 method、
+    /// 未知欄位、超過筆數) 中斷連線 (fail closed)
+    #[test]
+    fn api_calls_are_audited() {
+        let (t, s) = store();
+        let link = Oberon::default();
+        let root = t.path().join("home");
+        std::fs::create_dir_all(&root).unwrap();
+        link.audit_to(root.clone());
+        let init = "{\"id\":1,\"ok\":true,\"result\":{}}\n";
+        let call = |c: &str| format!("{init}{{\"event\":\"api\",\"calls\":[{c}],\"dropped\":0}}\n");
+        let good = r#"{"ts_ms":1800000000000,"method":"GET","path":"/projects/7/merge_requests","status":200,"ms":12}"#;
+        let (tx, _rx) = mpsc::channel();
+        link.serve(&s, &cfg(), json!({}), call(good).as_bytes(), Box::new(Sink(tx)))
+            .unwrap();
+        let dropped = format!("{init}{{\"event\":\"api\",\"calls\":[],\"dropped\":3}}\n");
+        let (tx, _rx) = mpsc::channel();
+        link.serve(&s, &cfg(), json!({}), dropped.as_bytes(), Box::new(Sink(tx)))
+            .unwrap();
+        let text: String = std::fs::read_dir(root.join(crate::audit::HOST_DIR))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(
+            (
+                &lines[0]["event"],
+                &lines[0]["method"],
+                &lines[0]["path"],
+                &lines[0]["status"]
+            ),
+            (
+                &json!("gitlab_api"),
+                &json!("GET"),
+                &json!("/projects/7/merge_requests"),
+                &json!(200)
+            )
+        );
+        assert_eq!(
+            (&lines[1]["event"], &lines[1]["count"]),
+            (&json!("gitlab_api_dropped"), &json!(3))
+        );
+        let many = vec![good; MAX_API_CALLS + 1].join(",");
+        for bad in [
+            good.replace("merge_requests", "merge_requests?private_token=x"),
+            good.replace("/projects", "projects"),
+            good.replace("/projects/7", "/projects/7\\u001b[2J"),
+            good.replace("\"GET\"", "\"TRACE\""),
+            good.replace("\"ms\":12", "\"ms\":12,\"body\":\"x\""),
+            good.replace("200", "700"),
+            many,
+        ] {
+            let (tx, _rx) = mpsc::channel();
+            assert!(
+                link.serve(&s, &cfg(), json!({}), call(&bad).as_bytes(), Box::new(Sink(tx)))
+                    .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     /// 輪詢回報：寫狀態檔 (ok、錯誤、數量)；格式錯誤、未知欄位、過多的略過筆數中斷連線 (fail closed)

@@ -428,14 +428,21 @@ fn agent_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
     buf.extend_from_slice(ctx.engine()?.env_fingerprint().as_bytes());
     buf.extend_from_slice(crate::claude::fingerprint(&crate::claude::dir(&ctx.home))?.as_bytes());
-    hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
+    // managed-settings 依設定合成 (可設定的 git 規則)：內容改變時重建 (單檔 bind mount)
+    hash_files(
+        ctx,
+        &mut buf,
+        &["compose.yml", "compose.podman.yml", assets::MANAGED_SETTINGS],
+    )?;
     Ok(assets::sha256_hex(&buf))
 }
 
-/// 掛載配置：一般 agent 容器，或編輯容器 (`uran agent --edit-claude`：使用者層級的設定可寫)
+/// 掛載配置：一般 agent 容器、「讓 Agent 修改 Claude 設定」生效中的 agent 容器 (Environment 的 `~/.claude/CLAUDE.md`、
+/// `settings.json` 可寫)，或編輯容器 (`uran agent --edit-claude`：使用者層級的設定可寫)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     Agent,
+    AgentEditing,
     Edit,
 }
 
@@ -453,7 +460,9 @@ const MIRRORS: &str = "/mirrors";
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
 fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
-    let user = if layout == Layout::Agent { Want::Ro } else { Want::Rw };
+    let user = if layout == Layout::Edit { Want::Rw } else { Want::Ro };
+    // Environment 的 settings.json 與 CLAUDE.md：「讓 Agent 修改」期間可寫
+    let env_layer = if layout == Layout::Agent { Want::Ro } else { Want::Rw };
     let mut out = vec![
         ("/workspace".to_string(), Want::Any),
         ("/home/agent".to_string(), Want::Any),
@@ -464,7 +473,12 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
         .into_iter()
         .chain(crate::claude::SUBDIRS)
     {
-        out.push((format!("{CLAUDE_HOME}/{name}"), user));
+        let want = if matches!(name, crate::claude::SETTINGS | crate::claude::MEMORY) {
+            env_layer
+        } else {
+            user
+        };
+        out.push((format!("{CLAUDE_HOME}/{name}"), want));
     }
     for name in ["managed-settings.json", "managed-mcp.json", "CLAUDE.md"] {
         out.push((format!("{MANAGED_DIR}/{name}"), Want::Ro));
@@ -472,8 +486,11 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     for name in ["CLAUDE.md", "CLAUDE.local.md", ".claude"] {
         out.push((format!("/workspace/{name}"), Want::Ro));
     }
-    if layout == Layout::Agent {
+    if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
+        out.push((crate::claude::AGENTS_MOUNT.to_string(), Want::Ro));
+        out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
     }
     out
 }
@@ -591,50 +608,228 @@ fn ensure_services(ctx: &Context) -> Result<()> {
         up(ctx, &services, force)?;
         write_stamp(ctx, SERVICES_STAMP, &want)?;
     }
-    let want = agent_hash(ctx)?;
-    let agent_running = all_running(ctx, &[Service::Agent])?;
-    let changed = read_stamp(ctx, AGENT_STAMP) != want;
-    // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉) 時也重建
-    let broken = (agent_running && !changed)
-        .then(|| verify_mounts(ctx, agent::CONTAINER, Layout::Agent).err())
-        .flatten();
-    let broken_any = broken.is_some();
-    if !agent_running || changed || broken_any {
-        let sessions = agent::live_sessions(&ctx.path(home::STATE));
-        if agent_running && sessions > 0 {
-            if let Some(e) = broken {
-                // 不能讓新的 session 進入設定可能被改過的容器 (fail closed)；既有的 session 由使用者決定
-                return Err(Error::new(format!(
-                    "the agent container's mounts are not as expected ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
-                    e.0
-                )));
-            }
-            eprintln!(
-                "[uran] the agent container needs to be recreated (image, token or settings changed); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to apply"
-            );
-        } else {
-            if let Some(e) = broken {
-                eprintln!("[uran] recreating the agent container: {}", e.0);
-            }
-            let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
-            // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
-            agent::prepare_claude_mountpoints(&ctx.home)?;
-            up(
-                ctx,
-                &[Service::Agent],
-                up_plan(agent_running, changed || broken_any).unwrap_or(true),
-            )?;
-            if let Err(e) = verify_mounts(ctx, agent::CONTAINER, Layout::Agent) {
-                let _ = process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Agent.name()]));
-                return Err(Error::new(format!(
-                    "{}; the agent container was removed. Run `uran start` again (a mountpoint under ~/.uran/agent may have been replaced)",
-                    e.0
-                )));
-            }
-            write_stamp(ctx, AGENT_STAMP, &want)?;
+    ensure_agent_container(ctx, crate::agents::DEFAULT_ENV)?;
+    // 常駐的 Environment 一併啟動；已刪除的 Environment 的容器移除
+    for env in crate::agents::environment_names(&ctx.cfg.environments)
+        .into_iter()
+        .skip(1)
+    {
+        if crate::agents::environment(&ctx.cfg.environments, &env).is_some_and(|e| e.lifecycle == "always") {
+            ensure_agent_container(ctx, &env)?;
         }
     }
+    remove_stale_environments(ctx)?;
     require_services(ctx)
+}
+
+/// 一個 Environment 的 agent 容器 (`default` 為 compose 的 `agent`，其他在 `compose.environments.yml`)：
+/// 沒在執行、設定改變或掛載配置不符時建立或重建；仍有這個 Environment 的 session 時沿用 (掛載不符時拒絕)。
+pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
+    let service = crate::agents::service(env);
+    let container = crate::agents::container(env);
+    // 「讓 Agent 修改 Claude 設定」的開關改變掛載：狀態不同時重建 (等 session 結束由 daemon 進行)
+    let editing = crate::env_claude::editing(&ctx.home, env);
+    let layout = if editing { Layout::AgentEditing } else { Layout::Agent };
+    let (stamp, want) = env_stamp(ctx, env)?;
+    let agent_running = running_services(ctx)?.contains(&service);
+    let changed = read_stamp(ctx, &stamp) != want;
+    // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉) 時也重建
+    let broken = (agent_running && !changed)
+        .then(|| verify_mounts(ctx, &container, layout).err())
+        .flatten();
+    let broken_any = broken.is_some();
+    if agent_running && !changed && !broken_any {
+        return Ok(());
+    }
+    let sessions = agent::live_session_list(&ctx.path(home::STATE))
+        .iter()
+        .filter(|s| s.environment == env)
+        .count();
+    if agent_running && sessions > 0 {
+        if let Some(e) = broken {
+            // 不能讓新的 session 進入設定可能被改過的容器 (fail closed)；既有的 session 由使用者決定
+            return Err(Error::new(format!(
+                "the agent container of {env} has unexpected mounts ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
+                e.0
+            )));
+        }
+        eprintln!(
+            "[uran] the agent container of {env} needs to be recreated (image, token or settings changed); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to apply"
+        );
+        return Ok(());
+    }
+    if let Some(e) = broken {
+        eprintln!("[uran] recreating the agent container of {env}: {}", e.0);
+    }
+    let _ = std::fs::remove_file(ctx.path(&stamp));
+    // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
+    agent::prepare_claude_mountpoints(&ctx.home)?;
+    crate::claude::ensure_environment_memory(&ctx.home, env)?;
+    // 單檔掛載的來源要先存在 (不存在時引擎會建立目錄)：合併後的 settings.json
+    assets::write_claude_layers(&ctx.home.build_dir(), &ctx.cfg)?;
+    let force = up_plan(agent_running, changed || broken_any).unwrap_or(true);
+    let mut cmd = ctx.compose_all()?;
+    cmd.args(up_args(force)).arg(&service);
+    process::run(&mut cmd)?;
+    if let Err(e) = verify_mounts(ctx, &container, layout) {
+        let _ = process::run(ctx.compose_all()?.args(["rm", "-s", "-f", &service]));
+        return Err(Error::new(format!(
+            "{}; the agent container of {env} was removed. Run `uran start` again (a mountpoint under ~/.uran/agent may have been replaced)",
+            e.0
+        )));
+    }
+    write_stamp(ctx, &stamp, &want)
+}
+
+/// stamp 的位置與期望值 (設定、image、掛載的開關改變時不同)
+fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
+    let stamp = if env == crate::agents::DEFAULT_ENV {
+        AGENT_STAMP.to_string()
+    } else {
+        format!("state/agent-{env}.stamp")
+    };
+    let editing = crate::env_claude::editing(&ctx.home, env);
+    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}", agent_hash(ctx)?).as_bytes());
+    Ok((stamp, want))
+}
+
+/// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)
+pub fn outdated_environments(ctx: &Context) -> Vec<uran_web_proto::admin::OutdatedEnv> {
+    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
+        return Vec::new();
+    };
+    let fresh = super::web::fresh(ctx, cfg.clone());
+    let Ok(running) = running_services(&fresh) else {
+        return Vec::new();
+    };
+    let sessions = agent::live_session_list(&ctx.path(home::STATE));
+    crate::agents::environment_names(&cfg.environments)
+        .into_iter()
+        .filter(|env| running.contains(&crate::agents::service(env)))
+        .filter(|env| env_stamp(&fresh, env).is_ok_and(|(stamp, want)| read_stamp(&fresh, &stamp) != want))
+        .map(|env| uran_web_proto::admin::OutdatedEnv {
+            sessions: sessions.iter().filter(|s| s.environment == env).count() as u32,
+            environment: env,
+        })
+        .collect()
+}
+
+/// `uran agent`、Auto 開始前：這個 Environment 的容器在執行 (閒置停止的會再啟動)
+pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
+    if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
+        return Err(Error::new(format!("no environment {env}")));
+    }
+    ensure_agent_container(ctx, env)
+}
+
+/// 刪除 Environment 的前提：沒有 session (稽核前先確認，不留下沒發生的刪除)
+pub fn check_environment_removable(ctx: &Context, env: &str) -> Result<()> {
+    let sessions = agent::live_session_list(&ctx.path(home::STATE))
+        .iter()
+        .filter(|s| s.environment == env)
+        .count();
+    if sessions > 0 {
+        return Err(Error::new(format!(
+            "environment {env} has {sessions} session(s); exit them first"
+        )));
+    }
+    Ok(())
+}
+
+/// 刪除 Environment 前移除它的容器：有 session 時拒絕。容器留著的話，它的固定 IP 之後可能分給新的 Environment，
+/// 讓它套用新 Environment 的白名單
+pub fn remove_environment_container(ctx: &Context, env: &str) -> Result<()> {
+    check_environment_removable(ctx, env)?;
+    // 確認不了容器在不在就拒絕 (fail closed)：留著的容器會在 slot 重用時套用新 Environment 的白名單
+    let engine = ctx
+        .engine()
+        .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?;
+    let container = crate::agents::container(env);
+    let exists = process::output(engine.cli().args([
+        "ps",
+        "-a",
+        "--filter",
+        &format!("name=^{container}$"),
+        "--format",
+        "{{.Names}}",
+    ]))
+    .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?
+    .lines()
+    .any(|l| l.trim() == container);
+    if exists {
+        process::run(engine.cli().args(["rm", "-f", &container]))?;
+    }
+    Ok(())
+}
+
+/// 已刪除的 Environment 留下的容器 (compose 的服務名稱為 `agent-env-*`，設定中沒有的)：移除
+fn remove_stale_environments(ctx: &Context) -> Result<()> {
+    let out = process::output(ctx.engine()?.cli().args([
+        "ps",
+        "-a",
+        "--filter",
+        "label=com.docker.compose.project=uran",
+        "--format",
+        r#"{{.Label "com.docker.compose.service"}}"#,
+    ]))?;
+    let names = crate::agents::environment_names(&ctx.cfg.environments);
+    for svc in out.lines().map(str::trim) {
+        let Some(env) = svc.strip_prefix("agent-env-") else {
+            continue;
+        };
+        if names.iter().any(|n| n == env) || !crate::agents::valid_name(env) {
+            continue;
+        }
+        let sessions = agent::live_session_list(&ctx.path(home::STATE))
+            .iter()
+            .filter(|s| s.environment == env)
+            .count();
+        if sessions > 0 {
+            eprintln!("[uran] environment {env} was removed but has {sessions} session(s); its container is kept");
+            continue;
+        }
+        let _ = process::run(ctx.engine()?.cli().args(["rm", "-f", &crate::agents::container(env)]));
+    }
+    Ok(())
+}
+
+/// 閒置的 Environment 容器停止 (daemon 每分鐘)：`lifecycle = "idle"`、沒有 session、閒置超過 `idle_minutes`。
+/// `last_used` 記著每個 Environment 最後一次有 session 的時間 (daemon 的記憶體)
+pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::HashMap<String, std::time::Instant>) {
+    let cfg = match crate::config::Config::load_readonly(&ctx.home) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let sessions = agent::live_session_list(&ctx.path(home::STATE));
+    let Ok(running) = running_services(ctx) else { return };
+    let now = std::time::Instant::now();
+    for env in crate::agents::environment_names(&cfg.environments) {
+        let Some(e) = crate::agents::environment(&cfg.environments, &env) else {
+            continue;
+        };
+        let svc = crate::agents::service(&env);
+        if !running.contains(&svc) {
+            last_used.remove(&env);
+            continue;
+        }
+        let used = last_used.entry(env.clone()).or_insert(now);
+        // 有 session 或永久轉送：不算閒置 (停止容器會讓轉送失效)
+        if sessions.iter().any(|s| s.environment == env) || !e.forwards.is_empty() {
+            *used = now;
+            continue;
+        }
+        if e.lifecycle != "idle"
+            || now.duration_since(*used) < std::time::Duration::from_secs(u64::from(e.idle_minutes) * 60)
+        {
+            continue;
+        }
+        if let Ok(mut cmd) = ctx.compose_all()
+            && process::run(cmd.args(["stop", &svc])).is_ok()
+        {
+            dlog!("environment {env}: stopped after {} idle minutes", e.idle_minutes);
+            last_used.remove(&env);
+        }
+    }
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -803,7 +998,12 @@ pub fn status(ctx: &Context) -> Result<()> {
     let mounts = if created.is_none() || !all_running(ctx, &[Service::Agent]).unwrap_or(false) {
         String::new()
     } else {
-        match verify_mounts(ctx, agent::CONTAINER, Layout::Agent) {
+        let layout = if crate::env_claude::editing(&ctx.home, crate::agents::DEFAULT_ENV) {
+            Layout::AgentEditing
+        } else {
+            Layout::Agent
+        };
+        match verify_mounts(ctx, agent::CONTAINER, layout) {
             Ok(()) => "; mounted read-only".into(),
             Err(e) => format!("; WARNING: {} (exit all sessions and run `uran start`)", e.0),
         }
@@ -888,7 +1088,8 @@ pub fn status(ctx: &Context) -> Result<()> {
 
 pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()> {
     let mut cmd = ctx.compose_all()?;
-    cmd.arg("logs");
+    // 時間以主機時區顯示 (容器的 log 為 UTC)
+    cmd.args(["logs", "--timestamps"]);
     if follow {
         cmd.arg("-f");
     }
@@ -897,7 +1098,9 @@ pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()>
         None => cmd.args(ctx.services().into_iter().map(Service::name)),
     };
     // log 內容來自容器 (agent 可控制)：清除終端機控制序列、bidi 與零寬字元後才輸出
-    process::run_terminal_safe(&mut cmd)
+    process::run_terminal_safe_with(&mut cmd, |w| {
+        Box::new(super::monitor::LocalTimeLines::new(w, crate::time::display_offset()))
+    })
 }
 
 #[cfg(test)]
@@ -1396,13 +1599,14 @@ mod tests {
             .engine
             .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
         let (a0, s0) = (agent_hash(&ctx).unwrap(), services_hash(&ctx).unwrap());
+        // CLAUDE.md、settings.json 原地更新 (容器看得到)：不重建
         std::fs::write(dir.join("CLAUDE.md"), "# Puck\n").unwrap();
-        let a1 = agent_hash(&ctx).unwrap();
         std::fs::write(dir.join("settings.json"), "{\"effortLevel\":\"high\"}").unwrap();
-        let a2 = agent_hash(&ctx).unwrap();
+        assert_eq!(agent_hash(&ctx).unwrap(), a0);
+        // 其他項目 (目錄掛載的內容) 改變：重建
         std::fs::write(dir.join("rules/x.md"), "x").unwrap();
         let a3 = agent_hash(&ctx).unwrap();
-        assert!(a0 != a1 && a1 != a2 && a2 != a3);
+        assert_ne!(a0, a3);
         assert_eq!(services_hash(&ctx).unwrap(), s0, "other services are not recreated");
         std::fs::write(dir.join("settings.json"), "[]").unwrap();
         assert!(agent_hash(&ctx).is_err(), "invalid settings: refuse (fail closed)");

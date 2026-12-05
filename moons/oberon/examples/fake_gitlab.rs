@@ -356,11 +356,21 @@ fn api(st: &mut State, req: &Req) -> Resp {
             let pid = num(pid).unwrap_or(0);
             let src = req.query("source_branch").unwrap_or_default();
             let bot = st.user(&st.bot());
+            // scenario 的 MR (作者為 scenario 指定；`source_project` 為 fork 的來源專案) 與 bot 開的 MR
             let items = st
-                .created_mrs
-                .iter()
+                .list("mrs")
+                .into_iter()
                 .filter(|x| x["project"] == pid && x["source_branch"] == src.as_str())
-                .map(|x| json!({"iid": x["iid"], "author": bot}))
+                .map(|x| {
+                    json!({"iid": x["iid"], "author": st.user(x["author"].as_str().unwrap_or("")),
+                        "source_project_id": x.get("source_project").cloned().unwrap_or(json!(pid))})
+                })
+                .chain(
+                    st.created_mrs
+                        .iter()
+                        .filter(|x| x["project"] == pid && x["source_branch"] == src.as_str())
+                        .map(|x| json!({"iid": x["iid"], "author": bot, "source_project_id": pid})),
+                )
                 .collect();
             page(req, items)
         }
@@ -528,7 +538,17 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 return not_found();
             };
             match git(&repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]) {
-                Some(sha) => json_resp(200, json!({"name": branch, "commit": {"id": sha}})),
+                // scenario 的 `protected_branches` 列出的分支為受保護
+                Some(sha) => {
+                    let protected = st
+                        .list("protected_branches")
+                        .iter()
+                        .any(|b| b["project"] == num(pid).unwrap_or(0) && b["name"] == *branch);
+                    json_resp(
+                        200,
+                        json!({"name": branch, "commit": {"id": sha}, "protected": protected}),
+                    )
+                }
                 None => not_found(),
             }
         }
@@ -536,16 +556,6 @@ fn api(st: &mut State, req: &Req) -> Resp {
             let pid = num(pid).unwrap_or(0);
             let items = st
                 .list("labels")
-                .into_iter()
-                .filter(|l| l["project"] == pid)
-                .map(|l| json!({"name": l["name"]}))
-                .collect();
-            page(req, items)
-        }
-        ("GET", ["projects", pid, "protected_branches"]) => {
-            let pid = num(pid).unwrap_or(0);
-            let items = st
-                .list("protected")
                 .into_iter()
                 .filter(|l| l["project"] == pid)
                 .map(|l| json!({"name": l["name"]}))

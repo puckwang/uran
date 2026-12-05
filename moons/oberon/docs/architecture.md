@@ -21,7 +21,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | 條件 | 說明 |
 |---|---|
 | 類型 | MR：`review_requested`、`mentioned`、`directly_addressed`；Issue：`assigned`、`mentioned`、`directly_addressed` |
-| 範圍 | 專案在範圍內 (`scope`：id、路徑，或在群組底下)；該類型開啟 (`allow.review_mr`、`process_issue`) |
+| 範圍 | 專案在範圍內 (`scope`：id、路徑，或在群組底下) 且不在排除的專案與群組 (排除優先，所有 op 都適用)；該類型開啟 (`allow.review_mr`、`process_issue`) |
 | 觸發者 | 在 `trusted_users` (bot 本身也依名單判斷)；在該專案是 Developer 以上 (含繼承)、帳號與成員狀態為 active |
 | 建立者 | 在 `trusted_users`，或該類型 `allow_untrusted_creators`；不符的 To-Do 記住，不再重查 |
 | 時間 | To-Do 建立時間晚於第一次啟用 (`since`) |
@@ -63,11 +63,15 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 |---|---|
 | agent 的 repo | 路徑每一層是目錄 (不是 symlink)、`.git` 是目錄 (不是 gitfile)、沒有 `http-alternates`、`commondir`；`objects/info` 存在時必須是目錄。`objects/info/alternates` 只接受一般檔案 (≤ 4 KiB、UTF-8)，內容恰為一行 `/mirrors/<id>.git/objects` (`<id>` 為 1..=20 位數、不以 0 開頭、等於推送的專案；可有一個結尾換行)，且 `/mirrors/<id>.git/objects` 的每一層都是目錄 (不是 symlink)、該 mirror 沒有自己的 alternates、`http-alternates`、`commondir` (git 會遞迴讀取)。fetch 前後各檢查一次 |
 | 讀取 | 從不在 agent 的 repo 執行 git：在私有 tmpfs 建新 repo，以 `file://` fetch agent 的分支，對方只執行 `git-upload-pack` (不跑 hook)；我們的 `-c` (hooksPath、fsmonitor 等) 以 command scope 傳下去，蓋過對方的 repo 設定；不帶 token |
-| 分支 | `branch_prefix` 開頭、合法的 ref、不是預設分支、不符合受保護分支的 pattern；既有的開啟中 MR 必須是 bot 建立的 |
-| 內容 | 既有分支必須是祖先 (不可 force)；最多 50 個 commit、50 MB 新物件；diff hunk 內新增的行不可含秘密或 key 形狀 (`sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰) |
+| 分支 | `branch_prefix` 開頭、合法的 ref、不是預設分支；已存在的分支受保護時一律拒絕 (`GET /repository/branches/:branch` 的 `protected`，Developer 讀得到；沒有欄位時視為受保護。不讀受保護分支的設定清單：那需要 Maintainer 權限；新分支符合受保護的 pattern 時由 GitLab 依權限判斷)。分支有別人開的開啟中 MR 時：來源分支必須在同一個專案 (fork 拒絕：push 到這個專案不會更新那個 MR)、作者名稱合法、不是預設分支、只能 fast-forward (不可 force push)，不要求 `branch_prefix`；core 沒帶 `allow_foreign` 時回報 `needs_approval` (`foreign`) |
+| 內容 | 既有分支必須是祖先，除非分支符合 `force_push_branches` 且 core 允許 (`allow_force`)：force 時比對與掃描的基準改為預設分支，核准時的被覆蓋 commit (`expect_replaces`) 不同即拒絕；最多 50 個 commit、50 MB 新物件；diff hunk 內新增的行不可含秘密或 key 形狀 (`sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰) |
 | 秘密比對 | core 交付指紋 (原文、hex、base64 的長度、rolling hash 與 sha256)，oberon 不知道秘密本身；每個位置先比 rolling hash 再比 sha256 |
 | CI | 改到下列檔案時不 push，回報 `needs_approval`：`.gitlab-ci.yml`、`*.gitlab-ci.yml`、`.gitlab/`、專案自訂的設定檔 (`ci_config_path`)、根設定 (新舊版本) 以 `local:` 引用的檔案；根設定有 `include` 時任何 `.yml`／`.yaml` 都算 (fail closed)。core 取得使用者核准後帶 `allow_ci` 與核准時的 `expect_head` 再呼叫 |
-| 推送 | token 只在 push 的 git 環境變數；refspec 不帶 `+` |
+| 推送 | token 只在 push 的 git 環境變數；refspec 不帶 `+`；force 只以 `--force-with-lease=refs/heads/<分支>:<剛 fetch 到的 commit>` (期間有人 push 時 GitLab 拒絕) |
+
+## GitLab API 呼叫的紀錄
+
+每個 API 請求 (含失敗與分頁) 記下時間、method、不含 query 的路徑 (≤ 512 字元)、狀態碼 (連線失敗為 0) 與耗時，放在記憶體的佇列 (最多 2000 筆，滿時丟掉最舊的並計數)，每 5 秒以 [`api` 事件](protocol.md#gitlab-api-呼叫-api) 交給 core；不記 body、header 與 token。
 
 ## 已知限制
 

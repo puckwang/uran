@@ -25,7 +25,8 @@ const AGENT: Record<string, Label> = {
   working: { text: "執行中", tone: "run" },
   waiting: { text: "等待核准", tone: "warn" },
   session: { text: "使用中", tone: "run" },
-  idle: { text: "閒置", tone: "off" },
+  idle: { text: "閒置", tone: "ok" },
+  off: { text: "關閉", tone: "off" },
 };
 
 const SERVICE: Record<string, Label> = {
@@ -37,6 +38,7 @@ const SERVICE: Record<string, Label> = {
 const TODO: Record<string, Label> = {
   doing: { text: "進行中", tone: "run" },
   open: { text: "待辦", tone: "off" },
+  done: { text: "完成", tone: "ok" },
 };
 
 const lookup = (table: Record<string, Label>, v: string): Label =>
@@ -47,6 +49,15 @@ export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
 export const serviceLabel = (s: string) => lookup(SERVICE, s);
 export const todoLabel = (s: string) => lookup(TODO, s);
+
+const ENV_CONTAINER: Record<string, Label> = {
+  running: { text: "執行中", tone: "ok" },
+  stopped: { text: "已停止", tone: "off" },
+  unknown: { text: "不明", tone: "off" },
+};
+
+/** Environment 容器的狀態 */
+export const envContainerLabel = (s: string) => lookup(ENV_CONTAINER, s);
 
 /** 可以取消的任務狀態 */
 export const isOpenTask = (s: string) => s === "queued" || s === "claimed";
@@ -134,3 +145,38 @@ export function outcomeText(o: string): string {
 
 /** 失敗、封鎖、拒絕 */
 export const isBadOutcome = (o: string) => o === "failed" || o === "blocked" || o.startsWith("deny");
+
+// ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
+
+const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
+
+/**
+ * summary (`key=value` 以空白分隔) → 欄位；值可含空白 (到下一個已知的 `key=` 為止)。
+ * 只認 GITLAB_KEYS 的鍵；同名取第一個。
+ */
+export function gitlabFields(summary: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const re = new RegExp(`(?:^| )(${GITLAB_KEYS.join("|")})=`, "g");
+  const hits = [...summary.matchAll(re)];
+  hits.forEach((m, i) => {
+    const start = m.index! + m[0].length;
+    const end = i + 1 < hits.length ? hits[i + 1]!.index! : summary.length;
+    if (!out.has(m[1]!)) out.set(m[1]!, summary.slice(start, end));
+  });
+  return out;
+}
+
+export const isGitlabEvent = (e: string) => e === "gitlab" || e === "gitlab_api" || e === "gitlab_api_dropped";
+
+const GITLAB_EVENT: Record<string, string> = { gitlab: "GitLab 操作", gitlab_api: "GitLab API", gitlab_api_dropped: "GitLab API (略過)" };
+export const gitlabEventText = (e: string) => (Object.hasOwn(GITLAB_EVENT, e) ? GITLAB_EVENT[e]! : clean(e));
+
+const GITLAB_RESULT: Record<string, Label> = {
+  ok: { text: "成功", tone: "ok" },
+  pending: { text: "待核准", tone: "warn" },
+  error: { text: "錯誤", tone: "bad" },
+};
+export const gitlabResultLabel = (s: string) => lookup(GITLAB_RESULT, s);
+
+/** HTTP 狀態碼 ≥ 400 (或讀不出數字) 為失敗 */
+export const isBadStatus = (s: string | undefined) => s !== undefined && !(/^[0-9]{3}$/.test(s) && Number(s) < 400);

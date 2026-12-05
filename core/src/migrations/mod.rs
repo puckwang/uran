@@ -22,6 +22,8 @@ mod m2026110401;
 mod m2026111501;
 #[path = "2026120101_gitlab_single_scope.rs"]
 mod m2026120101;
+#[path = "2026120501_agents.rs"]
+mod m2026120501;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
@@ -45,7 +47,12 @@ pub struct Migration {
 }
 
 /// 所有設定遷移 (依 id 排序)
-pub const SETTINGS: &[Migration] = &[m2026110401::MIGRATION, m2026111501::MIGRATION, m2026120101::MIGRATION];
+pub const SETTINGS: &[Migration] = &[
+    m2026110401::MIGRATION,
+    m2026111501::MIGRATION,
+    m2026120101::MIGRATION,
+    m2026120501::MIGRATION,
+];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)
 pub fn latest() -> u64 {

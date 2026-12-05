@@ -1,9 +1,10 @@
 //! `uran forward <容器 port> [主機 port]`：把 agent 容器內的服務 (例如 dev server) 轉送到主機的
 //! `127.0.0.1`，讓使用者用瀏覽器測試。
 //!
-//! 不改容器的網路設定 (agent-net 仍是 internal、容器沒有發佈任何 port)：uran 在主機監聽 loopback，
+//! 不改容器的網路設定 (agents 仍是 internal、容器沒有發佈任何 port)：uran 在主機監聽 loopback，
 //! 每個連線以 `exec -i uran-agent /usr/local/bin/node -e <管道>` 接到容器內的 `127.0.0.1:<port>`。
-//! 只有使用者在主機上執行時才開，結束 (Ctrl-C) 即關閉；agent 無法自己開啟。
+//! 只有使用者在主機上執行時才開，結束 (Ctrl-C) 即關閉。WebUI 的轉送 (暫時、永久) 與 agent 的
+//! `request_forward` (經使用者核准) 由 core daemon 執行 (`web_agents.rs` 的 `spawn_forward`，共用這裡的管道)。
 //!
 //! 風險 (放寬)：頁面由 agent 產生、在主機的瀏覽器執行，不受 egress 白名單與稽核限制 (JavaScript 可把資料
 //! 送出去或帶進來)，也可對主機上其他 localhost 服務發請求。獨立的瀏覽器 profile 只隔離 cookie 與儲存。
@@ -39,7 +40,12 @@ pub fn db_exec_args() -> [&'static str; 6] {
 
 /// 每個連線執行的指令 (容器名稱之後只有固定的程式與 port 數字)。
 pub fn exec_args(container_port: u16) -> Vec<String> {
-    ["exec", "-i", agent::CONTAINER, NODE, "-e", PIPE]
+    exec_args_in(agent::CONTAINER, container_port)
+}
+
+/// 同 [`exec_args`]，指定 Environment 的容器
+pub fn exec_args_in(container: &str, container_port: u16) -> Vec<String> {
+    ["exec", "-i", container, NODE, "-e", PIPE]
         .iter()
         .map(|s| s.to_string())
         .chain([container_port.to_string()])
@@ -81,7 +87,7 @@ pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-/// `uran db forward [主機 port]`：db 轉送到主機的 127.0.0.1 (db 只在 internal 的 agent-net，不發佈 port)。
+/// `uran db forward [主機 port]`：db 轉送到主機的 127.0.0.1 (db 只在 internal 的 agents，不發佈 port)。
 pub fn run_db(ctx: &Context, host_port: u16) -> Result<()> {
     if !ctx.cfg.db.enabled {
         return Err(Error::new("the database is disabled (uran db enable, then uran start)"));
@@ -139,6 +145,11 @@ pub fn serve_counted(
             });
         }
     });
+}
+
+/// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay`]
+pub fn relay_stream(stream: TcpStream, cmd: Command) -> std::io::Result<()> {
+    relay(stream, cmd)
 }
 
 /// 一個連線：socket → 子程序 stdin、子程序 stdout → socket；任一端結束就關閉另一端。

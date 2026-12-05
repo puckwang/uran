@@ -29,6 +29,69 @@
   font-weight: 600;
 }
 
+/* 詳細頁的位置：上一層 › 名稱 */
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.crumb a {
+  color: var(--dim);
+  text-decoration: none;
+}
+
+.crumb a:hover {
+  color: var(--pri);
+  text-decoration: underline;
+}
+
+.crumb-sep {
+  color: var(--mute);
+}
+
+.crumb-i {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 詳細頁：區塊由上往下、占滿寬度 */
+.detail {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 20px 24px;
+}
+
+.dsec {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dsec > .ag-h:first-child,
+.dsec > h2:first-child {
+  margin-top: 0;
+}
+
+.dsec .grid th {
+  position: static;
+}
+
+.detail > .msgbar {
+  margin: 12px 0 0;
+}
+
 .title-ic {
   width: 28px;
   height: 28px;
@@ -93,6 +156,10 @@
 
 .cmd:disabled:not([aria-busy="true"]) .icon {
   color: var(--mute);
+}
+
+.cmd.danger:not(:disabled) .icon {
+  color: var(--bad);
 }
 
 .cmd-sep {
@@ -476,7 +543,7 @@ table {
   width: 140px;
 }
 
-/* 底部固定列：左側每頁筆數、範圍、已選；右側分頁 */
+/* 底部固定列：左側分頁；右側已選、範圍、每頁筆數 */
 .foot {
   flex: none;
   display: flex;
@@ -755,6 +822,17 @@ div.empty {
   filter: brightness(0.92);
 }
 
+/* 核准、套用：綠色 */
+.btn.ok {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: var(--ok-fg);
+}
+
+.btn.ok:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
 .btn:disabled {
   opacity: 0.6;
   cursor: default;
@@ -809,6 +887,89 @@ div.empty {
   flex: 1;
 }
 
+/* 成功訊息：右上角浮動 (頂端列下方)，幾秒後自動消失 */
+.toasts {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line));
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: var(--blade-shadow), 0 4px 14px rgba(0, 0, 0, 0.12);
+  word-break: break-word;
+  pointer-events: auto;
+  animation: toast-in 160ms ease-out;
+}
+
+.toast > svg {
+  flex: none;
+  color: var(--ok);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+/* 使用者觸發的載入：表格上方的細進度條 (不佔版面高度變化) */
+.loadbar {
+  flex: none;
+  height: 2px;
+  margin: 0 20px;
+  overflow: hidden;
+  position: relative;
+}
+
+.loadbar.on::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--pri);
+  animation: loadbar 1s ease-in-out infinite;
+}
+
+@keyframes loadbar {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadbar.on::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.6;
+  }
+}
+
 .msgbar-x {
   border: 0;
   border-radius: var(--radius);
@@ -840,11 +1001,37 @@ div.empty {
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.24);
 }
 
+/* 標題、底部按鈕固定；只有內容 (.dialog-b) 捲動 */
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+.dialog > form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog-b {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  /* 捲動區的邊緣不切掉輸入框的 focus 外框 */
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
 .dialog::backdrop {
   background: rgba(0, 0, 0, 0.4);
 }
 
 .dialog-h {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -861,6 +1048,7 @@ div.empty {
 }
 
 .dialog-f {
+  flex: none;
   display: flex;
   gap: 8px;
   margin-top: 16px;
@@ -922,12 +1110,13 @@ div.empty {
   gap: 8px;
 }
 
-/* 右側面板 */
+/* 右側面板：寬度 = --blade-w (拖曳後的 px，constructable stylesheet) 或預設 55%；
+   限制在 420px 與 min(75%, 清單留 360px) 之間 */
 .has-blade {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 480px;
+  grid-template-columns: minmax(0, 1fr) clamp(420px, var(--blade-w, 55%), max(420px, min(75%, 100% - 360px)));
   grid-template-rows: minmax(0, 1fr);
 }
 
@@ -939,12 +1128,54 @@ div.empty {
 }
 
 .blade {
+  position: relative;
   min-height: 0;
-  overflow: auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   border-left: 1px solid var(--line);
   box-shadow: var(--blade-shadow);
-  padding: 14px 20px;
   background: var(--surface);
+}
+
+.blade-in {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 20px;
+}
+
+/* 左緣的拖曳把手 (8px 寬，蓋住邊線兩側) */
+.blade-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.blade-grip::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color var(--ease);
+}
+
+.blade-grip:hover::after,
+.blade-grip:active::after,
+.blade-grip:focus-visible::after {
+  background: var(--pri);
+}
+
+.blade-grip:focus-visible {
+  outline: none;
 }
 
 .blade-h {
@@ -1014,6 +1245,10 @@ div.empty {
     border-left: 0;
     border-top: 1px solid var(--line);
     max-height: 50vh;
+  }
+
+  .blade-grip {
+    display: none;
   }
 }
 
@@ -1098,6 +1333,57 @@ div.empty {
   overflow-wrap: anywhere;
 }
 
+/* 警示框下的事實表與提醒 */
+.risk .lz-warn {
+  margin-bottom: 12px;
+}
+
+.risk-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0 0 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.risk-facts div {
+  display: contents;
+}
+
+.risk-facts dt,
+.risk-facts dd {
+  margin: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.risk-facts dt {
+  padding-right: 16px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.risk-facts dd {
+  overflow-wrap: anywhere;
+}
+
+.risk-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 12px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.risk-note > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--pri);
+}
+
 .lz-min {
   display: flex;
   align-items: center;
@@ -1119,3 +1405,82 @@ div.empty {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+.dsec .msgbar {
+  margin: 8px 0 0;
+}
+
+/* 一行的提示 (重建後生效、需要 uran start) */
+.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 10px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.hint > .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.hint.warn {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--fg);
+}
+
+.hint.warn > .icon {
+  color: var(--warn);
+}
+
+.hint code {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+/* 分頁籤 (Agent / 待辦) */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--dim);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  color: var(--fg);
+}
+
+.tabs a.on {
+  border-bottom-color: var(--pri);
+  color: var(--fg);
+}
+
+.tabs-n {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--pill);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+

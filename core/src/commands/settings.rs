@@ -104,6 +104,7 @@ const KEYS: &[&str] = &[
     "agent.apt_packages",
     "agent.npm_min_age_days",
     "agent.telemetry",
+    "agent.git_discard",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trusted_users",
@@ -133,15 +134,19 @@ const KEYS: &[&str] = &[
     "gitlab.issue.trusted_users",
     "gitlab.approval.push_ci",
     "gitlab.approval.approve",
+    "gitlab.force_push",
+    "gitlab.force_push_branches",
+    "gitlab.exclude.projects",
+    "gitlab.exclude.groups",
+    "gitlab.read_mr_out_of_scope",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
     "auto.duration_minutes",
-    "auto.max_agents",
-    "auto.task_minutes",
-    "auto.daily_limit",
     "web.enabled",
     "web.port",
     "web.user",
+    "web.idle_minutes",
+    "web.max_hours",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -168,6 +173,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.apt_packages", Level::ReadOnly),
     ("agent.npm_min_age_days", Level::Direct),
     ("agent.telemetry", Level::Direct),
+    ("agent.git_discard", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -198,17 +204,22 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.issue.trusted_users", Level::Direct),
     ("gitlab.approval.push_ci", Level::Direct),
     ("gitlab.approval.approve", Level::Direct),
+    ("gitlab.force_push", Level::Direct),
+    ("gitlab.force_push_branches", Level::Direct),
+    ("gitlab.exclude.projects", Level::Direct),
+    ("gitlab.exclude.groups", Level::Direct),
+    ("gitlab.read_mr_out_of_scope", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
     ("auto.duration_minutes", Level::Direct),
-    ("auto.max_agents", Level::Direct),
-    ("auto.task_minutes", Level::Direct),
-    ("auto.daily_limit", Level::Direct),
     ("db.enabled", Level::Direct),
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
+    // 登入的有效時間 (延長是放寬，稽核記 loosening)
+    ("web.idle_minutes", Level::Direct),
+    ("web.max_hours", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -285,7 +296,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
             }
             toml::Value::Array(names.into_iter().map(|n| toml::Value::String(n.to_string())).collect())
         }
-        "trusted_users" | "groups" | "keep" => {
+        "trusted_users" | "groups" | "keep" | "force_push_branches" => {
             toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect())
         }
         "port" => toml::Value::Integer(
@@ -302,9 +313,15 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "duration_minutes" | "max_agents" | "task_minutes" | "daily_limit" => toml::Value::Integer(
+        "duration_minutes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 6 && r.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|r| r.parse::<i64>().ok())
+                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
+        ),
+        "idle_minutes" | "max_hours" => toml::Value::Integer(
+            Some(raw)
+                .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
                 .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
         ),
@@ -351,6 +368,14 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || n.mr.max_related > o.mr.max_related
         // 保留更多 repo 的 Claude 設定 (agent 會讀到 repo 作者寫的設定)
         || n.repo_claude.keep.iter().any(|l| !o.repo_claude.keep.contains(l))
+        // 排除清單少了項目 (範圍變大)
+        || o.exclude.projects.iter().any(|p| !n.exclude.projects.contains(p))
+        || o.exclude
+            .groups
+            .iter()
+            .any(|g| !n.exclude.groups.iter().any(|x| x.eq_ignore_ascii_case(g)))
+        // 範圍外的 MR 從拒絕改為可申請核准
+        || (n.read_mr_out_of_scope == "ask" && o.read_mr_out_of_scope != "ask")
 }
 
 /// 改變 agent 可寫的範圍：workspace 移到預設以外的位置。
@@ -371,18 +396,57 @@ fn npm_cooldown_shortened(old: &Config, new: &Config) -> bool {
     new.agent.npm_min_age_days < old.agent.npm_min_age_days
 }
 
-/// `uran auto` 的上限提高 (無人看管的 agent 跑更久、更多、更常)。
+/// Auto 的放寬：預設期間變長；Agent 的並行數、分鐘數提高或多了規則 (無人看管的 agent 處理更多)；
+/// Environment 實際的網域或套件變多。
 fn auto_raised(old: &Config, new: &Config) -> bool {
-    new.auto
-        .entries()
-        .iter()
-        .zip(old.auto.entries())
-        .any(|((_, n, _), (_, o, _))| n > &o)
+    let agents = new.agents.iter().any(|(n, a)| match old.agents.get(n) {
+        None => !a.auto.rules.is_empty(),
+        Some(o) => {
+            a.auto.concurrency > o.auto.concurrency
+                || a.auto.task_minutes > o.auto.task_minutes
+                || a.auto.rules.iter().any(|r| !o.auto.rules.contains(r))
+        }
+    });
+    let envs = crate::agents::environment_names(&new.environments).iter().any(|n| {
+        let (Some(a), b) = (
+            crate::agents::environment(&new.environments, n),
+            crate::agents::environment(&old.environments, n),
+        ) else {
+            return false;
+        };
+        super::envs::loosened(old, &b.cloned().unwrap_or_default(), a)
+    });
+    new.auto.duration_minutes > old.auto.duration_minutes || agents || envs
 }
 
 /// WebUI 啟用或改 port (在本機開放管理介面)。
 fn web_opened(old: &Config, new: &Config) -> bool {
     (new.web.enabled && !old.web.enabled) || (new.web.enabled && new.web.port != old.web.port)
+}
+
+/// `deny` < `ask` < `allow`：數字越大越寬鬆 (不認得的值視為最嚴格)
+fn policy_rank(p: &str) -> u8 {
+    match p {
+        "allow" => 2,
+        "ask" => 1,
+        _ => 0,
+    }
+}
+
+/// git 的放寬：force push 或丟棄變更的政策變寬、可以 force push 的分支變多 (含清空清單回到預設以外的情況)
+fn git_loosened(old: &Config, new: &Config) -> bool {
+    policy_rank(&new.gitlab.force_push) > policy_rank(&old.gitlab.force_push)
+        || policy_rank(&new.agent.git_discard) > policy_rank(&old.agent.git_discard)
+        || new
+            .gitlab
+            .force_push_patterns()
+            .iter()
+            .any(|p| !old.gitlab.force_push_patterns().contains(p))
+}
+
+/// WebUI 的登入維持更久 (閒置或登入上限延長)。
+fn web_session_longer(old: &Config, new: &Config) -> bool {
+    new.web.idle_minutes > old.web.idle_minutes || new.web.max_hours > old.web.max_hours
 }
 
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
@@ -400,6 +464,8 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || telemetry_enabled(old, new)
         || auto_raised(old, new)
         || web_opened(old, new)
+        || web_session_longer(old, new)
+        || git_loosened(old, new)
         || (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
         || (n.bot_username != o.bot_username && !n.bot_username.is_empty())
@@ -736,12 +802,7 @@ mod tests {
     #[test]
     fn auto_limits_need_yes_only_when_raised() {
         let cfg = Config::default();
-        for key in [
-            "auto.duration_minutes",
-            "auto.max_agents",
-            "auto.task_minutes",
-            "auto.daily_limit",
-        ] {
+        for key in ["auto.duration_minutes"] {
             let low = apply_set(&cfg, key, Some("1")).unwrap();
             assert!(!loosening(&cfg, &low), "{key} lowered");
             assert!(loosening(&low, &cfg), "{key} raised back");
@@ -752,11 +813,7 @@ mod tests {
                 assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
             }
         }
-        assert!(apply_set(&cfg, "auto.max_agents", Some("5")).is_err());
-        assert_eq!(
-            apply_set(&cfg, "auto.max_agents", Some("4")).unwrap().auto.max_agents,
-            4
-        );
+        assert!(apply_set(&cfg, "auto.max_agents", Some("4")).is_err(), "removed");
         assert_eq!(
             apply_set(&cfg, "auto.duration_minutes", Some("1440"))
                 .unwrap()
@@ -765,6 +822,77 @@ mod tests {
             1440
         );
         assert!(apply_set(&cfg, "auto.duration_minutes", Some("1441")).is_err());
+    }
+
+    #[test]
+    fn web_session_limits_need_yes_only_when_longer() {
+        let cfg = Config::default();
+        for (key, longer, shorter, max) in [
+            ("web.idle_minutes", "60", "10", "480"),
+            ("web.max_hours", "24", "2", "72"),
+        ] {
+            let n = apply_web(&cfg, key, Some(longer)).unwrap();
+            assert!(loosening(&cfg, &n), "{key} longer");
+            let n = apply_web(&cfg, key, Some(shorter)).unwrap();
+            assert!(!loosening(&cfg, &n), "{key} shorter");
+            assert!(apply_set(&cfg, key, Some(max)).is_ok(), "{key} = {max}");
+            for bad in ["0", "-1", "+2", " 2", "2m", "", "99999", "9999"] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
+            }
+        }
+        assert_eq!(
+            apply_set(&cfg, "web.idle_minutes", Some("45"))
+                .unwrap()
+                .web
+                .idle_minutes,
+            45
+        );
+    }
+
+    #[test]
+    fn git_policies_need_yes_only_when_loosened() {
+        let cfg = Config::default();
+        for key in ["gitlab.force_push", "agent.git_discard"] {
+            let deny = apply_set(&cfg, key, Some("deny")).unwrap();
+            assert!(!loosening(&cfg, &deny), "{key}: ask -> deny");
+            assert!(loosening(&deny, &cfg), "{key}: deny -> ask");
+            let allow = apply_set(&cfg, key, Some("allow")).unwrap();
+            assert!(loosening(&cfg, &allow), "{key}: ask -> allow");
+            assert!(!loosening(&allow, &cfg), "{key}: allow -> ask");
+            for bad in ["Allow", "yes", "", "auto"] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
+            }
+        }
+        // 分支：增加或換成更寬的 pattern 是放寬；空清單 = <branch_prefix>*
+        // 排除清單：加入是收緊，移除是放寬；範圍外的 MR 改回 ask 是放寬
+        let ex = apply_set(&cfg, "gitlab.exclude.projects", Some("12, g/secret")).unwrap();
+        assert_eq!(ex.gitlab.exclude.projects.len(), 2);
+        assert!(!loosening(&cfg, &ex) && loosening(&ex, &cfg));
+        let exg = apply_set(&cfg, "gitlab.exclude.groups", Some("Hr")).unwrap();
+        assert!(!loosening(&cfg, &exg) && loosening(&exg, &cfg));
+        assert!(
+            !loosening(&exg, &apply_set(&cfg, "gitlab.exclude.groups", Some("hr")).unwrap()),
+            "case only"
+        );
+        let deny = apply_set(&cfg, "gitlab.read_mr_out_of_scope", Some("deny")).unwrap();
+        assert!(!loosening(&cfg, &deny) && loosening(&deny, &cfg));
+        assert!(apply_set(&cfg, "gitlab.read_mr_out_of_scope", Some("allow")).is_err());
+        let wide = apply_set(&cfg, "gitlab.force_push_branches", Some("uran/*, feature/*")).unwrap();
+        assert_eq!(wide.gitlab.force_push_branches, ["uran/*", "feature/*"]);
+        assert!(loosening(&cfg, &wide));
+        let same = apply_set(&cfg, "gitlab.force_push_branches", Some("uran/*")).unwrap();
+        assert!(!loosening(&cfg, &same), "the default pattern written out");
+        assert!(!loosening(&wide, &cfg), "back to the default");
+        for bad in ["uran/..", "a b", "-x", "x.lock"] {
+            assert!(
+                apply_set(&cfg, "gitlab.force_push_branches", Some(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        // deny 時不交給 oberon 任何 pattern
+        let deny = apply_set(&cfg, "gitlab.force_push", Some("deny")).unwrap();
+        assert!(deny.gitlab.force_push_patterns().is_empty());
+        assert_eq!(cfg.gitlab.force_push_patterns(), ["uran/*"]);
     }
 
     #[test]

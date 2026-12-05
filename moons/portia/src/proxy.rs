@@ -2,7 +2,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,10 +54,14 @@ struct Entry {
     adapter: Box<dyn Adapter>,
     hosts: Hosts,
     policy: Policy,
+    /// 依來源 IP 的白名單 (`[[clients]]`)：(名稱, IP, 白名單)
+    clients: Vec<(String, Vec<IpAddr>, Policy)>,
     /// (上游前綴, `/{eco}/` 之後的路徑)，長的在前
     rewrites: Vec<(String, String)>,
     /// 多個上游 (依序查詢)；空的時候走單一 `upstream` 與 `hosts` 的流程
     upstreams: Vec<Upstream>,
+    /// metadata 的內容不改寫 (npm 的 `restore_tarball_urls`)；redirect 仍改寫
+    keep_body_urls: bool,
 }
 
 /// 多個上游時的路由：資源根之下的相對路徑與它代表的套件。
@@ -110,7 +114,21 @@ impl AppState {
             (Ecosystem::Pypi, &cfg.pypi),
         ] {
             if c.enabled {
-                entries.push(Entry::new(eco, c, cfg.learn.until_unix)?);
+                let mut entry = Entry::new(eco, c, cfg.learn.until_unix)?;
+                entry.clients = cfg
+                    .clients
+                    .iter()
+                    .map(|cl| {
+                        let allow = cl
+                            .allow(eco.as_str())
+                            .iter()
+                            .map(|p| entry.adapter.normalize(p))
+                            .collect();
+                        let policy = Policy::new(c.mode, allow).with_learn_until(cfg.learn.until_unix);
+                        (cl.name.clone(), cl.ips.clone(), policy)
+                    })
+                    .collect();
+                entries.push(entry);
             }
         }
 
@@ -166,6 +184,21 @@ impl AppState {
         )
     }
 
+    /// TCP 連線的來源位址 (不看 header)
+    fn peer_ip(parts: &Parts) -> Option<IpAddr> {
+        parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<ConnectInfo<crate::tls::TlsPeer>>()
+                    .map(|c| c.0.0)
+            })
+            .map(|a| a.ip())
+    }
+
     fn client_ip(&self, parts: &Parts) -> String {
         if self.trust_forwarded
             && let Some(ip) = parts
@@ -215,8 +248,10 @@ impl Entry {
                 adapter,
                 hosts: Hosts::default(),
                 policy,
+                clients: Vec::new(),
                 rewrites: Vec::new(),
                 upstreams,
+                keep_body_urls: false,
             });
         }
         let hosts = Hosts::parse(&c.hosts.clone().unwrap_or_else(|| adapter.default_hosts()))?;
@@ -227,9 +262,29 @@ impl Entry {
             adapter,
             hosts,
             policy,
+            clients: Vec::new(),
             rewrites,
             upstreams: Vec::new(),
+            keep_body_urls: c.restore_tarball_urls,
         })
+    }
+
+    /// 來源 IP 對應的白名單：符合 `[[clients]]` 時用它的白名單並記下名稱，否則用生態系的 `allow`。
+    /// 只看 TCP 連線的來源位址 (不看 `X-Forwarded-For`)，客戶端無法以 header 冒用別的 client。
+    fn policy_for(&self, peer: Option<IpAddr>, ev: &mut Event) -> &Policy {
+        let found = peer.and_then(|ip| {
+            let ip = ip.to_canonical();
+            self.clients
+                .iter()
+                .find(|(_, ips, _)| ips.iter().any(|i| i.to_canonical() == ip))
+        });
+        match found {
+            Some((name, _, policy)) => {
+                ev.client_name = Some(name.clone());
+                policy
+            }
+            None => &self.policy,
+        }
     }
 
     /// 多個上游時，`/{eco}/` 之後的路徑 → 路由。路徑段含 `.`、`..`、`\` (含編碼形式) 或不認得時回 `None`。
@@ -349,9 +404,11 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         return deny(&st.audit, ev, StatusCode::FORBIDDEN, "index-not-allowed");
     }
     let package = route.target.package.as_deref().map(|p| entry.adapter.normalize(p));
-    let (decision, reason) = entry
-        .policy
-        .decide(package.as_deref(), route.is_index, crate::policy::now_unix());
+    let (decision, reason) = entry.policy_for(AppState::peer_ip(parts), &mut ev).decide(
+        package.as_deref(),
+        route.is_index,
+        crate::policy::now_unix(),
+    );
     ev.package = package;
     ev.version = route.target.version.clone();
     ev.reason = reason;
@@ -500,9 +557,10 @@ fn admit(entry: &Entry, rest: &str, parts: &Parts, ev: &mut Event) -> Result<Url
 
     let package = target.package.as_deref().map(|p| entry.adapter.normalize(p));
     let is_index = package.is_none() && entry.adapter.is_index(&url);
-    let (decision, reason) = entry
-        .policy
-        .decide(package.as_deref(), is_index, crate::policy::now_unix());
+    let (decision, reason) =
+        entry
+            .policy_for(AppState::peer_ip(parts), ev)
+            .decide(package.as_deref(), is_index, crate::policy::now_unix());
     ev.kind = target.kind;
     ev.package = package;
     ev.version = target.version;
@@ -590,6 +648,8 @@ async fn respond(
             }
         };
         let body = match std::str::from_utf8(&buf) {
+            // 不改寫：網址留在預設的上游 (registry.npmjs.org)，npm 以 replace-registry-host 換回 Portia
+            Ok(_) if entry.keep_body_urls => Bytes::from(buf),
             Ok(s) => Bytes::from(rewrite(s, &rules)),
             // 無法改寫，內含的上游網址會讓客戶端直連；enforce 模式下拒絕
             Err(_) if entry.policy.mode() == Mode::Enforce => {

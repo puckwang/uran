@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { ECOSYSTEMS, type AuditPage, type LearnView, type SessionItem, type ConfigEntry, type ConfigSaved, type ConfigView, type Ecosystem, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type LearnView, type SessionItem, type ConfigEntry, type ConfigSaved, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import { useOverview } from "../components/OverviewContext";
-import { BadText, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StatusBar, Switch, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StartHint, StatusBar, Switch, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
-import { formatTime, query } from "../lib/format";
+import { formatMs, formatTime, query } from "../lib/format";
+import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_ECO_OPTIONS, learnKey, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
+import { clean } from "../lib/text";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, startNeeded, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
+import { parseRefreshSeconds, REFRESH_PRESETS, useRefreshSeconds } from "../lib/prefs";
+import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { useSelection } from "../lib/useSelection";
 import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
 
@@ -25,6 +29,8 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "network", label: "網路白名單" },
   { id: "packages", label: "套件白名單" },
   { id: "secrets", label: "Secret" },
+  { id: "claude", label: "Claude" },
+  { id: "mirror", label: "Mirror" },
   { id: "version", label: "版本" },
 ];
 
@@ -94,8 +100,10 @@ function AddDialog({
     <>
       <Dialog open={open} title={title} onClose={close}>
         <form onSubmit={submit} noValidate>
+          <div className="dialog-b">
           {children}
           <MessageBar error={errors.form ?? null} />
+          </div>
           <div className="dialog-f">
             <button type="submit" className="btn pri" disabled={busy}>
               新增
@@ -120,19 +128,25 @@ function AddDialog({
   );
 }
 
-function ListCommands({ onAdd, onRemove, canRemove, onRefresh }: { onAdd: () => void; onRemove: () => void; canRemove: boolean; onRefresh: () => void }) {
+function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, extra }: { onAdd: () => void; onRemove: () => void; canRemove: boolean; onRefresh: () => void; refreshing: boolean; extra?: ReactNode }) {
   return (
     <CmdBar>
       <Cmd icon="add" label="新增" onClick={onAdd} />
       <Cmd icon="x" label="移除" onClick={onRemove} disabled={!canRemove} />
+      {extra && (
+        <>
+          <CmdSep />
+          {extra}
+        </>
+      )}
       <CmdSep />
-      <Cmd icon="refresh" label="重新整理" onClick={onRefresh} />
+      <Cmd icon="refresh" label="重新整理" onClick={onRefresh} busy={refreshing} />
     </CmdBar>
   );
 }
 
 function Network() {
-  const { data, error, loading, reload } = useApi<NetworkEntry[]>("/api/settings/network");
+  const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
   const [q, setQ] = useState("");
   const view = useFilteredPage(data, { q }, byDomain);
   const rows = view.rows;
@@ -154,18 +168,19 @@ function Network() {
   const remove = async () => {
     const ok = await action.run(async () => {
       for (const d of sel.selected) await api("/api/settings/network/remove", { method: "POST", body: { domain: d } });
-    });
+    }, `已移除 ${sel.selected.size} 個網域`);
     if (ok) sel.clear();
     reload();
   };
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} />
-      <MessageBar error={action.error ?? error} onClose={action.error ? () => action.setError(null) : undefined} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} />
+      <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
       </Filters>
+      <LoadBar on={refreshing} />
       <div className="tablewrap">
         <table className="grid">
           <thead>
@@ -204,6 +219,7 @@ function Network() {
         wide={() => (sub ? `允許 ${domain} 的所有子網域` : null)}
         send={async () => {
           await api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: sub } });
+          action.setNotice(`已新增 ${domain}`);
           reload();
         }}
       >
@@ -220,7 +236,7 @@ function Network() {
 }
 
 function Packages() {
-  const { data, error, loading, reload } = useApi<PackageEntry[]>("/api/settings/packages");
+  const { data, error, loading, refreshing, reload } = useApi<PackageEntry[]>("/api/settings/packages");
   const [q, setQ] = useState("");
   const [ecoFilter, setEcoFilter] = useState<EcoFilter>("all");
   const view = useFilteredPage(data, { q, eco: ecoFilter }, byPackage);
@@ -229,6 +245,7 @@ function Packages() {
   const keys = useMemo(() => rows.map(keyOf), [rows]);
   const sel = useSelection(keys);
   const action = useAction();
+  const learn = useLearn(reload);
   const [adding, setAdding] = useState(false);
   const [eco, setEco] = useState<Ecosystem>("npm");
   const [name, setName] = useState("");
@@ -244,20 +261,21 @@ function Packages() {
     const picked = rows.filter((p) => sel.selected.has(keyOf(p)));
     const ok = await action.run(async () => {
       for (const p of picked) await api("/api/settings/packages/remove", { method: "POST", body: { ecosystem: p.ecosystem, name: p.name } });
-    });
+    }, `已移除 ${picked.length} 個套件`);
     if (ok) sel.clear();
     reload();
   };
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} />
-      <MessageBar error={action.error ?? error} onClose={action.error ? () => action.setError(null) : undefined} />
-      <LearnBar onApplied={reload} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
+      <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+      <LearnPanel learn={learn} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
         <Dropdown label="生態系" value={ecoFilter} options={ECO_OPTIONS} onChange={setEcoFilter} />
       </Filters>
+      <LoadBar on={refreshing} />
       <div className="tablewrap">
         <table className="grid">
           <thead>
@@ -303,6 +321,7 @@ function Packages() {
         wide={() => (name.includes("*") ? `允許 ${eco} 中所有符合 ${name} 的套件` : null)}
         send={async () => {
           await api("/api/settings/packages", { method: "POST", body: { ecosystem: eco, name } });
+          action.setNotice(`已新增 ${name}`);
           reload();
         }}
       >
@@ -318,26 +337,13 @@ function Packages() {
 }
 
 /** 名稱旁的說明：滑鼠移上或鍵盤聚焦時顯示 */
-function Info({ id, text }: { id: string; text: string }) {
-  return (
-    <span className="set-info">
-      <button type="button" className="set-info-btn" aria-label="說明" aria-describedby={id}>
-        <Icon name="info" size={14} />
-      </button>
-      <span role="tooltip" id={id} className="set-info-tip">
-        {text}
-      </span>
-    </span>
-  );
-}
-
 /** 一列「名稱 | 控制項」；控制項與「待確認」在同一格垂直置中 */
 function FormRow({ label, labelId, children, error, help }: { label: string; labelId: string; children: ReactNode; error?: string | null; help?: string }) {
   return (
     <div className="frow">
       <span className="frow-k">
         <span id={labelId}>{label}</span>
-        {help && <Info id={`${labelId}-help`} text={help} />}
+        {help && <InfoTip id={`${labelId}-help`} text={help} />}
       </span>
       <div className="frow-c">
         {children}
@@ -379,6 +385,25 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
     const opts = k.options.some((o) => o.value === value) ? k.options : [...k.options, { value: String(value), label: String(value) }];
     return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
   }
+  if (k.t === "list") {
+    // 清單：多行輸入框 (一行一項，也接受逗號或空白分隔)；行數隨項目增加
+    const lines = String(value).split("\n").length;
+    return (
+      <textarea
+        className="inp area mono"
+        aria-labelledby={labelId}
+        name={row.key}
+        value={String(value)}
+        disabled={disabled}
+        rows={Math.min(10, Math.max(3, lines + 1))}
+        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : "同 GitLab 信任的使用者") : "一行一項"}
+        spellCheck={false}
+        autoCapitalize="none"
+        autoComplete="off"
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
+  }
   return (
     <input
       className={k.t === "text" && k.mono ? "inp mono" : "inp"}
@@ -387,7 +412,6 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
       value={String(value)}
       disabled={disabled}
       inputMode={k.t === "int" ? "numeric" : undefined}
-      placeholder={k.t === "list" && k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : "同 GitLab 信任的使用者") : undefined}
       spellCheck={false}
       autoCapitalize="none"
       autoComplete="off"
@@ -403,115 +427,228 @@ export function checkLearnMinutes(s: string): string | null {
   return checkMinutes(s, LEARN_MAX);
 }
 
-/**
- * 套件學習模式：開始 (確認)、結束、結束後勾選要加入的套件。
- * 開始或結束失敗時 (例如 core 已改狀態但重啟 portia 失敗) 也重新讀取，顯示真實的狀態。
- */
-function LearnBar({ onApplied }: { onApplied: () => void }) {
+/** 學習模式的狀態與操作 (操作在工具列，狀態與審查在工具列下方) */
+function useLearn(onApplied: () => void) {
   const { data, reload } = useApi<LearnView>("/api/learn");
   const overview = useOverview();
   const act = useAction();
   const [asking, setAsking] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const [review, setReview] = useState<PackageEntry[] | null>(null);
-  const keyOf = (p: PackageEntry) => `${p.ecosystem}\u0000${p.name}`;
-  const keys = useMemo(() => (review ?? []).map(keyOf), [review]);
-  const sel = useSelection(keys);
-  if (!data) return null;
-  const left = secondsLeft(data.until_ms);
-  /** 結束審查 (加入勾選的；空陣列為全部捨棄) */
-  const apply = (packages: PackageEntry[]) =>
-    void act.run(() => api("/api/learn/apply", { method: "POST", body: { packages } })).then((ok) => {
-      refresh();
-      if (ok) {
-        setReview(null);
-        onApplied();
-      }
-    });
+  const [review, setReview] = useState<LearnCandidate[] | null>(null);
   const refresh = () => {
     reload();
     overview.reload();
   };
+  /** 結束審查 (加入勾選的；空陣列為全部捨棄) */
+  const apply = (packages: { ecosystem: Ecosystem; name: string }[]) =>
+    void act
+      .run(() => api("/api/learn/apply", { method: "POST", body: { packages } }), packages.length > 0 ? `已加入 ${packages.length} 個套件到白名單` : "已捨棄這次學到的套件")
+      .then((ok) => {
+        refresh();
+        if (ok) {
+          setReview(null);
+          onApplied();
+        }
+      });
+  const stop = () => void act.run(() => api("/api/learn/stop", { method: "POST" }), "學習模式已結束").then(refresh);
+  const view = () => void act.run(async () => setReview(await api<LearnCandidate[]>("/api/learn/review")));
+  return { data, act, asking, setAsking, discarding, setDiscarding, review, setReview, refresh, apply, stop, view };
+}
+
+type Learn = ReturnType<typeof useLearn>;
+
+/** 工具列上的學習模式操作：關閉時「開始學習」、進行中「結束學習」、待勾選「檢視學到的套件」 */
+function LearnCommands({ learn }: { learn: Learn }) {
+  const s = learn.data?.state;
+  if (s === "off") return <Cmd icon="play" label="開始學習" onClick={() => learn.setAsking(true)} />;
+  if (s === "active") return <Cmd icon="stop" label="結束學習" onClick={learn.stop} busy={learn.act.busy} />;
+  if (s === "review" && learn.review === null) return <Cmd icon="list" label="檢視學到的套件" onClick={learn.view} busy={learn.act.busy} />;
+  return null;
+}
+
+/** 學習模式的狀態 (關閉時不顯示)、審查表格與對話框 */
+function LearnPanel({ learn }: { learn: Learn }) {
+  const { data, review } = learn;
+  if (!data) return null;
+  const left = secondsLeft(data.until_ms);
   const tone = data.state === "active" ? "warn" : data.state === "review" ? "run" : "off";
   const text = data.state === "active" ? "進行中" : data.state === "review" ? "已結束，待勾選" : "關閉";
   return (
     <div className="pk-learn" role="region" aria-label="學習模式">
-      <StatusBar
-        label="學習模式"
-        error={act.error}
-        actions={
-          <>
-            {data.state === "off" && <Btn onClick={() => setAsking(true)}>開始</Btn>}
-            {data.state === "active" && (
-              <Btn busy={act.busy} onClick={() => void act.run(() => api("/api/learn/stop", { method: "POST" })).then(refresh)}>
-                結束
-              </Btn>
-            )}
-            {data.state === "review" && review === null && (
-              <Btn primary busy={act.busy} onClick={() => void act.run(async () => setReview(await api<PackageEntry[]>("/api/learn/review")))}>
-                檢視
-              </Btn>
-            )}
-          </>
-        }
-      >
-        <Dot tone={tone}>學習模式 {text}</Dot>
-        {data.state === "active" && <span className="stbar-i">剩餘 {formatDuration(left)}</span>}
-      </StatusBar>
-      {review !== null && (
-        <div className="pk-learn-list">
-          {review.length === 0 && <div className="dim">沒有新的套件</div>}
-          {review.map((p) => {
-            const k = keyOf(p);
-            return (
-              <label key={k} className="check">
-                <input type="checkbox" checked={sel.selected.has(k)} onChange={() => sel.toggle(k)} />
-                <span className="mono">
-                  {p.ecosystem} <Txt value={p.name} />
-                </span>
-              </label>
-            );
-          })}
-          <div className="pk-learn-f">
-            <Btn primary busy={act.busy} disabled={sel.selected.size === 0} onClick={() => apply(review.filter((p) => sel.selected.has(keyOf(p))))}>
-              {sel.selected.size > 0 ? `加入 ${sel.selected.size} 個` : "加入"}
-            </Btn>
-            <Btn disabled={act.busy} onClick={() => setDiscarding(true)}>
-              全部捨棄
-            </Btn>
-            <Btn onClick={() => setReview(null)}>取消</Btn>
-          </div>
-        </div>
+      {data.state !== "off" && (
+        <StatusBar label="學習模式" error={learn.act.error}>
+          <Dot tone={tone}>學習模式 {text}</Dot>
+          {data.state === "active" && <span className="stbar-i">剩餘 {formatDuration(left)}</span>}
+        </StatusBar>
       )}
+      {data.state === "off" && <MessageBar error={learn.act.error} />}
+      {review !== null && <LearnReview list={review} busy={learn.act.busy} onApply={learn.apply} onDiscard={() => learn.setDiscarding(true)} onCancel={() => learn.setReview(null)} />}
       <Confirm
-        message={discarding ? "捨棄這次學到的所有套件並結束學習模式？捨棄後無法復原。" : null}
+        message={learn.discarding ? "捨棄這次學到的所有套件？" : null}
+        facts={[
+          ["之後", "結束學習模式"],
+          ["復原", "捨棄後無法復原"],
+        ]}
         title="全部捨棄"
         confirmLabel="全部捨棄"
         danger
-        onCancel={() => setDiscarding(false)}
+        onCancel={() => learn.setDiscarding(false)}
         onConfirm={() => {
-          setDiscarding(false);
-          apply([]);
+          learn.setDiscarding(false);
+          learn.apply([]);
         }}
       />
-      {asking && (
+      {learn.asking && (
         <MinutesDialog
-          open={asking}
+          open={learn.asking}
           title="開始學習模式"
           max={LEARN_MAX}
           initial={10}
           confirmLabel="確認開始"
-          message="期間內 agent 可以下載任何 npm、NuGet、PyPI 套件 (只記錄、不阻擋)；結束後勾選要加入白名單的套件。"
-          onClose={() => setAsking(false)}
+          risk={{
+            headline: "期間內 agent 可以下載任何套件。",
+            facts: [
+              ["範圍", "npm、NuGet、PyPI"],
+              ["記錄", "只記錄、不阻擋"],
+              ["結束後", "勾選要加入白名單的套件"],
+            ],
+          }}
+          onClose={() => learn.setAsking(false)}
           onSubmit={async (minutes) => {
             try {
               await api("/api/learn/start", { method: "POST", body: { minutes } });
             } finally {
-              refresh();
+              learn.refresh();
             }
           }}
         />
       )}
+    </div>
+  );
+}
+
+/** 截斷的清單：完整內容放在 title (清洗後) */
+function ListCell({ items, className }: { items: readonly string[]; className: string }) {
+  const text = clean(items.join(", "));
+  return (
+    <td className={className} title={text}>
+      {items.length === 0 ? "—" : text}
+    </td>
+  );
+}
+
+/**
+ * 學到的套件：篩選 (生態系、名稱)、表格勾選、加入白名單或全部捨棄。
+ * 全選只勾畫面上的列，且略過疑似 typosquat 的列 (需逐一勾選)；篩選隱藏的勾選保留，送出時一併加入。
+ */
+function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: LearnCandidate[]; busy: boolean; onApply: (p: { ecosystem: Ecosystem; name: string }[]) => void; onDiscard: () => void; onCancel: () => void }) {
+  const [eco, setEco] = useState<LearnEco>("all");
+  const [q, setQ] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const visible = useMemo(() => filterCandidates(list, { eco, q }), [list, eco, q]);
+  const head = headerState(visible, selected);
+  const picked = pickedPackages(list, selected);
+  const hidden = hiddenPicked(list, visible, selected);
+  const risky = list.some(isRisky);
+  const toggle = (k: string) =>
+    setSelected((p) => {
+      const n = new Set(p);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
+  return (
+    <div className="pk-review" role="group" aria-label="學到的套件">
+      <div className="pk-review-bar">
+        <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} label="篩選套件名稱" />
+        <Dropdown label="生態系" value={eco} options={LEARN_ECO_OPTIONS} onChange={setEco} />
+        <span className="pk-review-sp" />
+        <span className="pk-review-count" aria-live="polite">
+          已選 {picked.length} / 共 {list.length}
+          {hidden > 0 && ` (${hidden} 個不在篩選結果中)`}
+        </span>
+      </div>
+      <div className="pk-review-tw">
+        <table className="grid pk-review-t">
+          <thead>
+            <tr>
+              <th className="cb">
+                <input
+                  type="checkbox"
+                  aria-label="全選"
+                  ref={(el) => {
+                    if (el) el.indeterminate = head.indeterminate;
+                  }}
+                  checked={head.checked}
+                  disabled={head.disabled}
+                  onChange={() => setSelected((p) => toggleVisible(visible, p))}
+                />
+              </th>
+              <th className="pk-col-eco">生態系</th>
+              <th>套件</th>
+              <th>版本</th>
+              <th className="num">次數</th>
+              <th>第一次 / 最後一次</th>
+              <th>來源</th>
+              <th>風險</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.length === 0 && (
+              <tr>
+                <td colSpan={8} className="dim pk-review-empty">
+                  {list.length === 0 ? "沒有新的套件" : "沒有符合篩選的套件"}
+                </td>
+              </tr>
+            )}
+            {visible.map((c) => {
+              const k = learnKey(c);
+              const on = selected.has(k);
+              return (
+                <tr key={k} className={on ? "picked" : undefined}>
+                  <td className="cb">
+                    <input type="checkbox" aria-label={`選取 ${clean(c.name)}`} checked={on} onChange={() => toggle(k)} />
+                  </td>
+                  <td>
+                    <Txt value={ecoLabel(c.ecosystem)} />
+                  </td>
+                  <td className="mono pk-col-name" title={clean(c.name)}>
+                    <Txt value={c.name} />
+                  </td>
+                  <ListCell items={c.versions} className="mono pk-col-ver" />
+                  <td className="num">
+                    <Txt value={c.count} />
+                  </td>
+                  <td className="pk-col-time">
+                    {formatMs(c.first_ms)} / {formatMs(c.last_ms)}
+                  </td>
+                  <ListCell items={c.clients} className="pk-col-src" />
+                  <td>
+                    {isRisky(c) && (
+                      <span className="chip warn pk-risk">
+                        疑似 typosquat：像 <Txt className="mono" value={c.similar_to} />
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="pk-review-notes dim">
+        {risky && <p>「全選」不會勾選疑似 typosquat 的套件；確認名稱無誤後請逐一勾選。</p>}
+        <p>依賴關係分組尚未提供：Portia 只看得到請求，無法得知套件之間的依賴。</p>
+      </div>
+      <div className="pk-learn-f">
+        <Btn primary busy={busy} disabled={picked.length === 0} onClick={() => onApply(picked)}>
+          加入白名單 ({picked.length})
+        </Btn>
+        <Btn disabled={busy} onClick={onDiscard}>
+          全部捨棄
+        </Btn>
+        <Btn onClick={onCancel}>取消</Btn>
+      </div>
     </div>
   );
 }
@@ -602,15 +739,35 @@ function WebPassword() {
   );
 }
 
+const REFRESH_OPTIONS = REFRESH_PRESETS.map((v) => ({ value: String(v), label: v === 0 ? "關閉" : `${v} 秒` }));
+
+/** 這個瀏覽器的設定 (localStorage)：自動重新整理的間隔；改變時立即套用，不用按儲存 */
+function BrowserPrefs() {
+  const [seconds, setSeconds] = useRefreshSeconds();
+  return (
+    <section className="fcard" aria-label="這個瀏覽器的設定">
+      <h3>這個瀏覽器的設定</h3>
+      <FormRow
+        label="自動重新整理"
+        labelId="set-refresh"
+        help="背景輪詢的間隔：只存在這個瀏覽器，改變後立即套用。背景輪詢不算使用者操作，不會延長閒置登出的時間。"
+      >
+        <Select label="自動重新整理" name="refresh" value={String(seconds)} options={REFRESH_OPTIONS} onChange={(v) => setSeconds(parseRefreshSeconds(v))} />
+      </FormRow>
+    </section>
+  );
+}
+
 /** 一般、Agent、GitLab、Auto、資料庫、WebUI：分組卡片的表單 */
 function ConfigForm({ section }: { section: FormSection }) {
   const groups = FORMS[section];
-  const readOnly = section === "webui";
+  const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
   const entries = useMemo(() => new Map((data?.entries ?? []).map((e) => [e.key, e])), [data]);
   const base = useMemo(() => draftOf(groups, data?.entries ?? []), [groups, data]);
   const [draft, setDraft] = useState<Draft>(base);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [startItems, setStartItems] = useState<string[]>([]);
   const save = useAction();
   const cancel = useAction();
   // 讀取 (含儲存後重新讀取) 時以伺服器的值為準
@@ -630,8 +787,12 @@ function ConfigForm({ section }: { section: FormSection }) {
       return;
     }
     setErrors({});
-    const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }));
-    if (ok) reload();
+    const need = startNeeded(changed);
+    const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
+    if (ok) {
+      setStartItems(need);
+      reload();
+    }
   };
   const onCancel = async (key: string) => {
     if (await cancel.run(() => api("/api/settings/config/cancel", { method: "POST", body: { key } }))) reload();
@@ -642,6 +803,7 @@ function ConfigForm({ section }: { section: FormSection }) {
     <>
       <MessageBar
         error={msg}
+        notice={save.notice}
         onClose={
           save.error || cancel.error
             ? () => {
@@ -652,6 +814,7 @@ function ConfigForm({ section }: { section: FormSection }) {
         }
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
+        {startItems.length > 0 && <StartHint items={startItems} />}
         {groups.map((g) => (
           <section key={g.title} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
@@ -674,12 +837,13 @@ function ConfigForm({ section }: { section: FormSection }) {
                 </FormRow>
               );
             })}
-            {readOnly && <WebPassword />}
+            {webui && <WebPassword />}
           </section>
         ))}
-        {readOnly && <SessionCards />}
+        {webui && <BrowserPrefs />}
+        {webui && <SessionCards />}
       </div>
-      {!readOnly && (
+      {groups.some((g) => g.rows.some((r) => writable(r.key))) && (
         <SaveBar
           dirty={dirty}
           busy={save.busy}
@@ -727,12 +891,12 @@ function Secrets() {
       } finally {
         reload();
       }
-    });
+    }, "已儲存");
   };
 
   return (
     <>
-      <MessageBar error={save.error ?? error} onClose={save.error ? () => save.setError(null) : undefined} />
+      <MessageBar error={save.error ?? error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
         <section className="fcard" aria-label="Secret">
           <h3>Secret</h3>
@@ -821,6 +985,8 @@ export function Settings({ section }: { section: SettingsSection }) {
           {section === "network" && <Network />}
           {section === "packages" && <Packages />}
           {section === "secrets" && <Secrets />}
+          {section === "claude" && <ClaudeSettings />}
+          {section === "mirror" && <Mirrors />}
           {section === "version" && <Version />}
         </div>
       </div>
