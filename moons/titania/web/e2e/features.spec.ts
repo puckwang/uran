@@ -137,19 +137,36 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   const bar = page.getByRole("toolbar");
   await expect(form).toContainText("api.anthropic.com 與 platform.claude.com 一律允許");
   await expect(bar.getByRole("button", { name: "刪除 Environment" })).toHaveCount(0);
+  // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
+  const saveEnv = form.getByRole("button", { name: "儲存 Environment 設定" });
+  await expect(bar.getByRole("button")).toHaveText(["重新整理"]);
+  await expect(form.getByRole("button").last()).toHaveText("儲存 Environment 設定");
+  const formBox = (await form.boundingBox())!;
+  const boxBox = (await form.getByRole("region", { name: "容器" }).boundingBox())!;
+  const saveBox = (await saveEnv.boundingBox())!;
+  expect(saveBox.y).toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
+  expect(saveBox.y).toBeLessThan((await page.getByRole("region", { name: "Claude 設定" }).boundingBox())!.y);
+  expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
+  // 沒有修改時停用；改回原值也停用
+  await expect(saveEnv).toBeDisabled();
+  await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("31");
+  await expect(saveEnv).toBeEnabled();
+  await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("30");
+  await expect(saveEnv).toBeDisabled();
   await choose(page, "網域與全域白名單", "全域加上自己的");
+  await expect(saveEnv).toBeEnabled();
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("evil.test");
-  await bar.getByRole("button", { name: "儲存" }).click();
+  await saveEnv.click();
   await expect(page.locator(".msgbar")).toContainText("evil.test is not allowed");
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("docs.example.com\nregistry.example.com");
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("3");
-  await bar.getByRole("button", { name: "儲存" }).click();
+  await saveEnv.click();
   await expect(form).toContainText("5 到 1440 分鐘");
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("60");
   // CLAUDE.md 在下方的 Claude 設定編輯 (另外儲存)；表單送伺服器目前的內容
   await expect(form.getByRole("textbox", { name: /CLAUDE\.md/ })).toHaveCount(0);
   const save = page.waitForRequest((r) => r.url().endsWith("/api/environments/save"));
-  await bar.getByRole("button", { name: "儲存" }).click();
+  await saveEnv.click();
   expect((await save).postDataJSON()).toEqual({
     name: "default",
     domains_mode: "append",
@@ -165,6 +182,8 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   });
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存 default");
   await expect(page).toHaveURL(/#\/environments\/default$/);
+  // 儲存後重新讀取，回到停用
+  await expect(saveEnv).toBeDisabled();
   // 瀏覽器的上一頁回到清單
   await page.goBack();
   await expect(page).toHaveURL(/#\/environments$/);
@@ -179,8 +198,13 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await bar.getByRole("button", { name: "新增 Environment" }).click();
   await expect(page).toHaveURL(/#\/environments\/_new$/);
   await expect(page.locator("main h1")).toHaveText("新增 Environment");
+  // 新增：沒有操作列；「建立 Environment」不停用
+  await expect(bar).toHaveCount(0);
+  const create = form.getByRole("button", { name: "建立 Environment" });
+  await expect(create).toBeEnabled();
+  await expect(form.getByRole("button", { name: "儲存 Environment 設定" })).toHaveCount(0);
   await form.getByLabel("名稱").fill("-bad");
-  await bar.getByRole("button", { name: "儲存" }).click();
+  await create.click();
   await expect(form).toContainText("小寫英文字母開頭");
   await form.getByLabel("名稱").fill("data");
   await choose(page, "套件與全域白名單", "只用自己的");
@@ -188,10 +212,10 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await choose(page, "清單外的套件請求", "拒絕");
   await choose(page, "生命週期", "一直執行");
   await expect(form.getByLabel("閒置多久停止 (分鐘，5–1440)")).toBeDisabled();
-  await bar.getByRole("button", { name: "儲存" }).click();
+  await create.click();
   await expect(page).toHaveURL(/#\/environments\/data$/);
   await expect(page.locator("main h1")).toHaveText("data");
-  await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存 data");
+  await expect(page.locator("#toasts").getByRole("status")).toHaveText("已建立 data");
   // 刪除：確認後才送出，回到清單
   await bar.getByRole("button", { name: "刪除 Environment" }).click();
   const confirm = page.getByRole("dialog", { name: "刪除 Environment" });

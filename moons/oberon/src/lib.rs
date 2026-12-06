@@ -50,17 +50,20 @@ pub fn is_unsafe(c: char) -> bool {
 
 /// 移除不安全字元並截斷到 `max` 個字元 (單行時換行改為空白)。
 pub fn clean(s: &str, max: usize, single_line: bool) -> String {
-    s.chars()
-        .filter(|c| !is_unsafe(*c))
-        .map(|c| {
-            if single_line && (c == '\n' || c == '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .take(max)
-        .collect()
+    clean_clipped(s, max, single_line).0
+}
+
+/// 同 [`clean`]，另回傳是否因 `max` 截斷 (移除的不安全字元不算)。
+pub fn clean_clipped(s: &str, max: usize, single_line: bool) -> (String, bool) {
+    let mut chars = s.chars().filter(|c| !is_unsafe(*c)).map(|c| {
+        if single_line && (c == '\n' || c == '\t') {
+            ' '
+        } else {
+            c
+        }
+    });
+    let out = chars.by_ref().take(max).collect();
+    (out, chars.next().is_some())
 }
 
 #[cfg(test)]
@@ -150,5 +153,19 @@ mod tests {
         assert_eq!(clean("x\ny\tz", 100, true), "x y z");
         assert_eq!(clean("x\ny", 100, false), "x\ny");
         assert_eq!(clean("中文字串", 2, true), "中文");
+    }
+
+    /// 截斷以清除後的字元數判斷：剛好 `max` 不算截斷，移除的不安全字元不算
+    #[test]
+    fn clean_clipped_reports_only_real_cuts() {
+        assert_eq!(clean_clipped("中文字串", 4, true), ("中文字串".into(), false));
+        assert_eq!(clean_clipped("中文字串", 3, true), ("中文字".into(), true));
+        assert_eq!(
+            clean_clipped("ab\u{1b}\u{202E}\u{200B}", 2, false),
+            ("ab".into(), false)
+        );
+        assert_eq!(clean_clipped("ab\u{1b}c", 2, false), ("ab".into(), true));
+        assert_eq!(clean_clipped("", 0, false), (String::new(), false));
+        assert_eq!(clean_clipped("a", 0, false), (String::new(), true));
     }
 }

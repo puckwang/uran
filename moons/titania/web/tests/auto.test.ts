@@ -5,7 +5,9 @@ import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
 import { byExpiry } from "../src/pages/Approvals";
 import { amendDraft, checkIid, checkProject } from "../src/pages/Tasks";
-import { buildEnvironment } from "../src/pages/Environments";
+import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
+import { agentDirty } from "../src/pages/Agents";
+import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl } from "../src/lib/forwards";
 
 describe("Agent 與 Auto", () => {
@@ -115,6 +117,41 @@ describe("Environment", () => {
     expect(errs({ npm: "x".repeat(215) })).toEqual(["npm"]);
     expect(errs({ pypi: Array.from({ length: 501 }, (_, i) => `p${i}`).join(" ") })).toEqual(["pypi"]);
     expect(errs({ memory: "a‮b" })).toEqual(["memory"]);
+  });
+});
+
+describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
+  const detail = {
+    name: "main",
+    environment: "web",
+    concurrency: 2,
+    task_minutes: 30,
+    rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: [] }],
+  } as unknown as AgentDetail;
+  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }] };
+  it("Agent 設定：與伺服器的值相同時沒有修改", () => {
+    expect(agentDirty(detail, same)).toBe(false);
+  });
+  it("Agent 設定：任一欄位或規則不同就是修改", () => {
+    expect(agentDirty(detail, { ...same, environment: "default" })).toBe(true);
+    expect(agentDirty(detail, { ...same, concurrency: "3" })).toBe(true);
+    // 數字比對文字：「02」不等於 2
+    expect(agentDirty(detail, { ...same, concurrency: "02" })).toBe(true);
+    expect(agentDirty(detail, { ...same, task_minutes: "" })).toBe(true);
+    expect(agentDirty(detail, { ...same, rules: [] })).toBe(true);
+    expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, kinds: ["mr"] }] })).toBe(true);
+    expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, groups: "team" }] })).toBe(true);
+    expect(agentDirty(detail, { ...same, rules: [...same.rules, { kinds: ["mr"], projects: "", groups: "" }] })).toBe(true);
+  });
+  it("Environment 設定：CLAUDE.md 不算修改，其他欄位都算", () => {
+    const env = { ...NEW_ENV, name: "web", domains: "a.example.com" };
+    expect(envDirty(env, { ...env })).toBe(false);
+    // CLAUDE.md 在下方的 Claude 設定儲存
+    expect(envDirty(env, { ...env, memory: "# x" })).toBe(false);
+    for (const k of Object.keys(env) as (keyof typeof env)[]) {
+      if (k === "memory") continue;
+      expect(envDirty(env, { ...env, [k]: `${env[k]}x` }), k).toBe(true);
+    }
   });
 });
 

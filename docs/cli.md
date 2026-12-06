@@ -417,7 +417,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 核准後的絕對上限：5000 個 commit、500 MB |
 | | 含秘密或 key 形狀的拒絕 |
 | | 改到 CI 設定需要 `uran approval approve`，核准後只推核准時的 commit |
-| | CI 設定：`.gitlab-ci.yml`、`.gitlab/`、專案自訂的設定檔、被 `include` 的 YAML |
+| | CI 設定：`.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔、被 `include` 的 YAML |
 | | 只改到 CI 設定且 `gitlab.approval.push_ci = auto` 時，直接推剛檢查過的 commit |
 | | 分支與 force push 見下表 |
 | `create_mr` | 從這個任務 push 過的分支開 MR |

@@ -212,6 +212,9 @@ pub struct AuditQuery {
     /// 每頁筆數：只接受 [`AUDIT_PAGE_SIZES`]
     #[serde(deserialize_with = "page_size")]
     pub size: u16,
+    /// 排除查看類事件 (`web_view`、`web_view_suppressed`)，在篩選與分頁之前。只有總覽使用；省略為 `false`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_views: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1088,6 +1091,56 @@ mod tests {
             r#","size":20,"size":50"#,
             r#","Size":50"#,
             "",
+        ] {
+            rejected(&line(bad));
+        }
+    }
+
+    #[test]
+    fn audit_exclude_views_is_an_optional_bool() {
+        let line = |extra: &str| {
+            format!(
+                r#"{{"id":1,"op":"audit.query","actor":"uran","args":{{"source":"host","days":1,"q":"","page":1,"size":20{extra}}}}}"#
+            )
+        };
+        let flag = |extra: &str| match ok(&line(extra)).op {
+            Op::AuditQuery(q) => q.exclude_views,
+            other => panic!("{other:?}"),
+        };
+        // 省略為 false (稽核頁)；明確指定
+        assert!(!flag(""));
+        assert!(!flag(r#","exclude_views":false"#));
+        assert!(flag(r#","exclude_views":true"#));
+        // 序列化：false 省略，true 帶上 (與解析對稱)
+        let args = |exclude_views| {
+            Op::AuditQuery(AuditQuery {
+                source: AuditSource::Host,
+                days: 1,
+                q: Query::parse("").unwrap(),
+                page: 1,
+                size: 20,
+                exclude_views,
+            })
+            .args_json()
+        };
+        assert!(args(false).get("exclude_views").is_none());
+        assert_eq!(args(true)["exclude_views"], true);
+        // 繞過：型別混淆、重複的 key、大小寫與近似的名稱、未知欄位
+        for bad in [
+            r#","exclude_views":"true""#,
+            r#","exclude_views":1"#,
+            r#","exclude_views":0"#,
+            r#","exclude_views":null"#,
+            r#","exclude_views":[true]"#,
+            r#","exclude_views":{}"#,
+            r#","exclude_views":"""#,
+            r#","exclude_views":true,"exclude_views":true"#,
+            r#","exclude_views":false,"exclude_views":true"#,
+            r#","Exclude_views":true"#,
+            r#","exclude_view":true"#,
+            r#","excludeViews":true"#,
+            r#","exclude_views ":true"#,
+            r#","include_views":false"#,
         ] {
             rejected(&line(bad));
         }

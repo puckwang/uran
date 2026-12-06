@@ -251,6 +251,11 @@ pub struct FileDiff {
     pub deleted_file: bool,
     #[serde(default)]
     pub renamed_file: bool,
+    /// GitLab 沒有給完整的 diff (檔案太大或被收合)：`diff` 是空的或不完整
+    #[serde(default)]
+    pub too_large: bool,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

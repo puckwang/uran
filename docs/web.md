@@ -95,9 +95,11 @@ uran web open
 | core 的回應 | 結果 |
 |---|---|
 | 拒絕，例如已在白名單 | 409，回傳原因 |
+| 拒絕，原因是不認得的欄位 | 409，原因加上執行 `uran start` 的提示 |
 | 未連線 | 503 |
 | 讀取 15 秒內沒回覆 | 504 |
 | 寫入與啟動容器的讀取 90 秒內沒回覆 | 504 |
+| 回覆的結構不符 | 502，提示執行 `uran start` |
 
 cookie 不分 port，也會送給 localhost 的其他伺服器，例如 `uran forward` 的 agent 頁面。只有 cookie 沒有 token 一律拒絕。
 
@@ -274,7 +276,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | Agent | CPU、RAM，沒有用量資料時顯示 — |
 | | | 任務數 | 佇列中、處理中、今日完成、今日失敗 |
 | | | 待核准 | 動作名稱後緊接 agent 名稱 |
-| | | 最近的主機稽核 | |
+| | | 最近的主機稽核 | 24 小時內最新的 10 筆，不含查看類事件 `web_view`、`web_view_suppressed` |
 | | | widget 標題 | 連到對應頁面 |
 | | | 更新 | [自動重新整理](#顯示與操作) |
 | | | | 右上角顯示更新時間，沒有重新整理按鈕 |
@@ -295,6 +297,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | Agent 頁 | `#/agents/<名稱>` | 頂部 | 狀態、Auto、session 數、Environment 連結 |
 | | | 設定 | Environment、並行數、每個任務的分鐘數 |
 | | | Auto 規則 | 類型、專案、群組 |
+| | | | 設定與規則用底部的「儲存 Agent 設定」一起儲存 |
 | | | `CLAUDE.md` | `/workspace/<agent>/CLAUDE.md`，在 Environment 的容器內讀寫 |
 | | | Tool 權限 | `settings.json` |
 | | | 用量 | 近 7 天 |
@@ -303,11 +306,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 近 24 小時有超過 2 分鐘的 Auto 執行卻沒有回報時，警示 hook 可能無效 |
 | | | 待辦 | 沒有時也顯示，連到所有 Agent 的待辦 |
 | | | 資源與程序 | 有用量資料時：CPU 與 RAM 圓餅、程序表 |
-| | | 操作列 | 儲存設定：設定與規則 |
-| | | | 開啟或停止 Auto、重新整理 |
+| | | 操作列 | 開啟或停止 Auto、重新整理 |
 | | | | 刪除 Agent：確認後刪除設定與 Tool 權限 |
 | | | | 保留 workspace 與其中的 `CLAUDE.md` |
-| | | | `CLAUDE.md`、Tool 權限各自儲存 |
 | Auto | `#/auto` | GitLab 未就緒 | 提示 MR、Issue 不會交給 Auto |
 | | | | 連到 GitLab 設定或 Secret |
 | | | 每個 Agent | Environment、並行數、每個任務的分鐘數、規則數 |
@@ -362,10 +363,11 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 網域：模式、清單 |
 | | | | 套件：模式、npm、NuGet、PyPI、清單外的套件請求 |
 | | | | 容器：生命週期、閒置分鐘數 |
-| | | 操作列 | 儲存、刪除、重新整理 |
+| | | | 底部的「儲存 Environment 設定」，新增時為「建立 Environment」 |
+| | | 操作列 | 刪除、重新整理，新增時沒有 |
 | | | | `default` 與有 Agent 使用的不可刪除 |
 | | | | 刪除要確認，永久轉送一併移除 |
-| | | Claude 設定 | 儲存後才有 |
+| | | Claude 設定 | 建立後才有 |
 | | | | [讓 Agent 修改](#共用元件) |
 | | | | Environment 層的 `CLAUDE.md` 與 `settings.json` |
 | | | | 高風險欄位要確認，同「設定 → Claude」 |
@@ -556,6 +558,11 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 不合格的值用預設 |
 | | 改變後立即套用，不用按儲存 |
 | | 所有背景輪詢共用，分頁隱藏時暫停 |
+| 詳細頁的儲存 | Agent 頁、Environment 頁的每個表單各自儲存 |
+| | 按鈕在表單底部右側，名稱寫出儲存的範圍 |
+| | 沒有修改時停用，「建立 Environment」除外 |
+| | 儲存後提示「已儲存」加上範圍，建立 Environment 後提示「已建立」加上名稱 |
+| | 操作列只放整頁的動作 |
 | 開啟 Auto | 每個 Agent 各自開啟 |
 | | 確認對話框：一句風險 |
 | | 事實：處理的任務、同時執行、ask 視為拒絕、核准仍需要 |

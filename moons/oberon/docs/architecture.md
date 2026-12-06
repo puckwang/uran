@@ -206,7 +206,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 原文、hex、base64 的長度、rolling hash 與 sha256 |
 | | 每個位置先比 rolling hash，再比 sha256 |
 | CI | 改到下列檔案時不 push，回報 `needs_approval` |
-| | `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`.gitlab/` |
+| | `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/` |
 | | 專案自訂的設定檔 `ci_config_path` |
 | | 根設定的新舊版本以 `local:` 引用的檔案 |
 | | 根設定有 `include` 時，任何 `.yml`、`.yaml` 都算，fail closed |

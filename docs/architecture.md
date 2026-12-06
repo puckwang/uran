@@ -336,7 +336,9 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | log 輪替見 [cli.md](cli.md#uran-logs) |
 | | 每分鐘停止閒置的 Environment 容器 |
 | | `uran stop`、`uran down` 停止 daemon |
-| | GitLab 設定或秘密改變時，`uran start`、`uran agent` 重啟 daemon |
+| | GitLab 設定、秘密、workspace 位置、WebUI 設定或 uran binary 改變時，`uran start`、`uran agent` 重啟 daemon |
+| | binary 以版號、內嵌資源、執行檔的大小與修改時間判定 |
+| | 只有 binary 改變而 Auto 的 session 仍在執行時不重啟，改為警告 |
 | | miranda 與 oberon 兩條通道各自一個 thread 與 SQLite 連線 |
 | | 寫進 log 的衛星 stderr 與錯誤訊息，先清除控制字元與 bidi |
 | | 回給 agent 的錯誤含主機路徑時，只回通用訊息，細節只在 log |
@@ -469,7 +471,8 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | `held` 的任務不動 |
 | read_mr | `read_mr {project, iid}`：oberon 讀 MR 的描述、討論與檔案差異 |
 | | 每則討論上限 8 KiB，每個檔案上限 32 KiB |
-| | 合計約 512 KiB，超過時標 `truncated` |
+| | 合計約 512 KiB，超過時停止加入 |
+| | 任何內容因上限截斷或略過時標 `truncated` |
 | | 清除控制字元後回傳，core 標示為不可信 |
 | | 範圍內直接讀 |
 | | 範圍外依 `gitlab.read_mr_out_of_scope`；`ask` 時每個 MR、每個任務核准一次 |

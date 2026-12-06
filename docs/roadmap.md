@@ -61,7 +61,6 @@
 | API gateway | Envoy：token 不交給 agent、依 method 與路徑放行 |
 | osv-scanner | CI 從 github.com 下載固定版本的 release binary 並驗證 sha256 |
 | | 補上 GHSA 與 OSV MAL 資料 |
-| 容器內 clone | git clone 改在容器內執行，主機不處理外部 repo |
 | `uran tool` | 登記單一 binary 工具，存在 `settings.toml` |
 | | `uran tool add <name> --url-x86_64 <https URL> --sha256-x86_64 <hex> --url-aarch64 … --sha256-aarch64 … --yes`、`list`、`remove` |
 | | 建置 agent image 時安裝到 `/opt/uran/tools/<name>/`，在 PATH |

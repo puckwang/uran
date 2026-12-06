@@ -12,6 +12,9 @@
 | `GET /api/overview` | `{status: StatusView, approvals: ApprovalView[], agents: AgentView[], events: AuditEntry[]}` |
 | | `approvals` 為待核准的項目 |
 | | `events` 為最近 24 小時的主機稽核，最新的 10 筆 |
+| | 不含查看類事件：`web_view`、`web_view_suppressed` |
+| | `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除 |
+| | `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕 |
 | | 寫入後清除快取 |
 | `GET /api/agents` | `AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task}` |
 | | `state` 為 `waiting`、`working`、`session`、`idle`、`off` |
@@ -105,7 +108,8 @@
 | core 拒絕 | 409，`error` 為 core 的訊息 |
 | | 訊息最多 300 字元 |
 | | 訊息中的控制、bidi、零寬字元換成 `�`，換行換成空白 |
-| core 回覆結構不符 | 502 |
+| | 訊息含 `unknown field` 時，加上執行 `uran start` 的提示；提示不計入 300 字元 |
+| core 回覆結構不符 | 502，訊息提示執行 `uran start` |
 | 登入退避中 | 429 + `Retry-After` (秒) |
 
 ## 控制通道

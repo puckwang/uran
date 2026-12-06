@@ -95,7 +95,11 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 | | | `description`：≤ 65536 字元 |
 | | | `discussions`：非系統留言的 `author`、`created_at`、`file`、`body`，`body` ≤ 8192 字元 |
 | | | `diffs`：`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`diff`，`diff` ≤ 32768 字元 |
-| | | `truncated`：合計超過約 512 KiB 時停止加入 |
+| | | `truncated`：下列任一情況為 `true` |
+| | | `description`、`body`、`diff` 超過各自上限而截斷 |
+| | | GitLab 標記檔案差異 `too_large` 或 `collapsed` |
+| | | 合計超過約 512 KiB，停止加入後面的留言或檔案差異 |
+| | | 討論或檔案差異達 500 筆，後面的沒有讀取 |
 | | | 文字清除控制字元 |
 | | | 需要 `allow.review_mr` |
 | `comment` | `kind`、`project_id`、`iid` | |

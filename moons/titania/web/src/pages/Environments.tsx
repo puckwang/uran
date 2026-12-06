@@ -30,7 +30,7 @@ const optionText = (opts: readonly { value: string; label: string }[], v: string
 const LIST = "#/environments";
 
 /** 編輯中的值：清單為多行文字 */
-interface EnvDraft {
+export interface EnvDraft {
   name: string;
   domains_mode: string;
   domains: string;
@@ -44,9 +44,9 @@ interface EnvDraft {
   memory: string;
 }
 
-const NEW_ENV: EnvDraft = { name: "", domains_mode: "inherit", domains: "", packages_mode: "inherit", npm: "", nuget: "", pypi: "", package_requests: "approve", lifecycle: "idle", idle_minutes: "30", memory: "" };
+export const NEW_ENV: EnvDraft = { name: "", domains_mode: "inherit", domains: "", packages_mode: "inherit", npm: "", nuget: "", pypi: "", package_requests: "approve", lifecycle: "idle", idle_minutes: "30", memory: "" };
 
-const draftOf = (e: EnvironmentView): EnvDraft => ({
+export const draftOf = (e: EnvironmentView): EnvDraft => ({
   name: e.name,
   domains_mode: e.domains_mode,
   domains: e.domains.join("\n"),
@@ -59,6 +59,11 @@ const draftOf = (e: EnvironmentView): EnvDraft => ({
   idle_minutes: String(e.idle_minutes),
   memory: e.memory,
 });
+
+/** 表單是否與伺服器的值不同；CLAUDE.md 在 Claude 設定編輯，不算 */
+export function envDirty(initial: EnvDraft, d: EnvDraft): boolean {
+  return (Object.keys(initial) as (keyof EnvDraft)[]).some((k) => k !== "memory" && d[k] !== initial[k]);
+}
 
 /** 清單：最多 500 項，每項 1..=max bytes、不含隱藏字元 */
 function checkList(items: string[], max: number): string | null {
@@ -371,8 +376,6 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-const FORM_ID = "env-form";
-
 /** 新增 (name 為 null) 或編輯；預設的 default 不可刪除 */
 export function EnvironmentPage({ name }: { name: string | null }) {
   // 輪詢：「讓 Agent 修改」的狀態會隨 session 結束而改變
@@ -443,7 +446,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         throw err;
       }
       if (isNew) {
-        setFlash(`已儲存 ${d.name}`);
+        setFlash(`已建立 ${d.name}`);
         go({ page: "environment", name: d.name }, true);
       } else {
         save.setNotice(`已儲存 ${d.name}`);
@@ -459,21 +462,24 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
     });
   const listHint = (mode: string) => (mode === "inherit" ? "繼承全域時不使用這裡的清單" : undefined);
   const canDelete = !isNew && d.name !== "default";
+  // 新增時一律可按；編輯時沒有修改就停用
+  const dirty = isNew || envDirty(initial, d);
   return (
     <>
-      <CmdBar>
-        <Cmd icon="check" label="儲存" form={FORM_ID} busy={save.busy} />
-        {canDelete && <Cmd icon="x" label="刪除 Environment" danger busy={del.busy} disabled={agents.length > 0} onClick={() => setAsking(true)} />}
-        {!isNew && (
-          <>
-            <CmdSep />
-            <Cmd icon="refresh" label="重新整理" onClick={onReload} busy={reloading} />
-          </>
-        )}
-      </CmdBar>
-      <MessageBar error={save.error ?? del.error} notice={save.notice} onClose={save.error || del.error ? () => (save.setError(null), del.setError(null)) : undefined} />
+      {!isNew && (
+        <CmdBar>
+          {canDelete && (
+            <>
+              <Cmd icon="x" label="刪除 Environment" danger busy={del.busy} disabled={agents.length > 0} onClick={() => setAsking(true)} />
+              <CmdSep />
+            </>
+          )}
+          <Cmd icon="refresh" label="重新整理" onClick={onReload} busy={reloading} />
+        </CmdBar>
+      )}
+      <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
-        <form id={FORM_ID} aria-label="Environment 設定" onSubmit={(e) => void submit(e)} noValidate>
+        <form aria-label="Environment 設定" onSubmit={(e) => void submit(e)} noValidate>
           {canDelete && agents.length > 0 && <p className="env-note env-top">使用中的 Agent：{agents.map(clean).join("、")} (有 Agent 使用時無法刪除)</p>}
           {!canDelete && !isNew && agents.length > 0 && <p className="env-note env-top">使用中的 Agent：{agents.map(clean).join("、")}</p>}
           {isNew && (
@@ -505,7 +511,14 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </div>
           </Group>
-          {isNew && <p className="env-note">儲存後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。</p>}
+          {isNew && <p className="env-note">建立後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。</p>}
+          <div className="ag-actions">
+            <span className="sp" />
+            <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
+              {isNew ? "建立 Environment" : "儲存 Environment 設定"}
+            </Btn>
+          </div>
+          <MessageBar error={save.error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
         </form>
         {children}
       </div>

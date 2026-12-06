@@ -23,11 +23,11 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
-use crate::gitlab::{GitLab, Kind};
+use crate::gitlab::{GitLab, Kind, listing_complete};
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
-use crate::{MAX_COMMENT, MAX_LINE, clean, valid_agent};
+use crate::{MAX_COMMENT, MAX_LINE, clean, clean_clipped, valid_agent};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -709,31 +709,38 @@ impl Link {
                 if mr.iid != a.iid {
                     return Err("merge request was not found".into());
                 }
-                let mut size = 0usize;
+                // 任何內容因上限截斷或略過 (description、單則留言或 diff、合計、分頁) 時為 true
+                let (description, mut truncated) =
+                    clean_clipped(mr.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false);
+                let mut size = description.len();
                 let mut notes = Vec::new();
-                for d in r.gl.discussions(Kind::Mr, p.id, a.iid).await? {
-                    for n in d.notes.into_iter().filter(|n| !n.system) {
-                        if size > READ_MR_TOTAL {
-                            break;
-                        }
-                        let body = clean(&n.body, READ_MR_NOTE, false);
-                        size += body.len();
-                        notes.push(json!({
-                            "author": clean(&n.author.username, 255, true),
-                            "created_at": clean(&n.created_at, 40, true),
-                            "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
-                            "body": body,
-                        }));
-                    }
-                }
-                let mut diffs = Vec::new();
-                let mut truncated = false;
-                for f in r.gl.mr_diffs(p.id, a.iid).await? {
+                let discussions = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
+                truncated |= !listing_complete(discussions.len());
+                for n in discussions.into_iter().flat_map(|d| d.notes).filter(|n| !n.system) {
                     if size > READ_MR_TOTAL {
                         truncated = true;
                         break;
                     }
-                    let diff = clean(&f.diff, READ_MR_DIFF, false);
+                    let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
+                    truncated |= cut;
+                    size += body.len();
+                    notes.push(json!({
+                        "author": clean(&n.author.username, 255, true),
+                        "created_at": clean(&n.created_at, 40, true),
+                        "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
+                        "body": body,
+                    }));
+                }
+                let mut diffs = Vec::new();
+                let files = r.gl.mr_diffs(p.id, a.iid).await?;
+                truncated |= !listing_complete(files.len());
+                for f in files {
+                    if size > READ_MR_TOTAL {
+                        truncated = true;
+                        break;
+                    }
+                    let (diff, cut) = clean_clipped(&f.diff, READ_MR_DIFF, false);
+                    truncated |= cut || f.too_large || f.collapsed;
                     size += diff.len();
                     diffs.push(json!({
                         "old_path": clean(&f.old_path, 1024, true),
@@ -751,7 +758,7 @@ impl Link {
                     "state": clean(&mr.state, 32, true),
                     "author": author.unwrap_or_default(),
                     "title": clean(&mr.title, 255, true),
-                    "description": clean(mr.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false),
+                    "description": description,
                     "source_branch": clean(&mr.source_branch, 255, true),
                     "target_branch": clean(&mr.target_branch, 255, true),
                     "sha": mr.sha.filter(|s| git::valid_sha(s)),
