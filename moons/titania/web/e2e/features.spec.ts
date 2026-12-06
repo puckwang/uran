@@ -474,3 +474,44 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await expect(page.locator("table.grid tbody")).not.toContainText("GitLab 操作");
   await done();
 });
+
+test("看板：狀態列、處理序列 (需要處理的在前，就地處理；等待中接在最後)、最近完成", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "看板" }).click();
+  await expect(page).toHaveURL(/#\/board$/);
+  const states = page.getByRole("list", { name: "狀態" });
+  await expect(states.getByRole("listitem")).toHaveText([/等待中\s*\d+/, "處理中 1", "待核准 1", /已完成/, /已失敗/]);
+  await expect(page.getByRole("region", { name: "處理序列" }).getByText("待核准")).toBeVisible();
+  await expect(states.getByRole("link", { name: /待核准/ })).toHaveAttribute("href", "#/approvals");
+  const run = page.getByRole("region", { name: "處理序列" });
+  const cards = run.getByRole("article");
+  // 需要處理的在前：待核准 (沒有對應執行)、卡住，再來是執行中，最後是等待中
+  await expect(cards).toHaveCount(5);
+  await expect(cards.nth(0)).toContainText("核准");
+  await expect(cards.nth(1)).toContainText("卡住");
+  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/tasks?id=16");
+  await expect(cards.nth(2).getByRole("button")).toHaveCount(0);
+  await expect(cards.nth(2)).toContainText("執行中");
+  await expect(cards.nth(3)).toContainText("等待中");
+  // 正常排隊 (名額都在用) 不顯示原因
+  await expect(cards.nth(3).locator(".bd-tk-why")).toHaveCount(0);
+  await expect(cards.nth(4)).toContainText("未分派");
+  await expect(cards.nth(4).locator(".bd-tk-why.warn")).toHaveText("沒有 Agent 的規則符合");
+  // Agent 的第幾個執行，滑過看 session
+  await expect(cards.nth(2).getByTitle("auto-1 · session 3f9a2c71d04be58e")).toHaveText("auto-1-1");
+  const recent = page.getByRole("region", { name: "最近完成" });
+  await expect(recent.getByText("失敗", { exact: true })).toHaveCount(1);
+  await expect(recent).toContainText("timeout after 15 minutes");
+  await expect(recent.getByRole("button")).toHaveCount(0);
+  // 高風險的核准先確認，取消不送出
+  await cards.nth(0).getByRole("button", { name: "核准" }).click();
+  await expect(page.getByRole("dialog", { name: "核准高風險的操作" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  await expect(cards.nth(0).getByRole("button", { name: "核准" })).toBeVisible();
+  // 卡住的任務：取消先確認
+  await cards.nth(1).getByRole("button", { name: "取消任務" }).click();
+  await expect(page.getByRole("dialog", { name: "取消任務" })).toContainText("#15");
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  await done();
+});

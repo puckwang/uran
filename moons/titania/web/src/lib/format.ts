@@ -11,6 +11,9 @@ function parse(s: string): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** ISO 8601 時間 → epoch 毫秒；其他格式為 null */
+export const parseIso = (s: string): number | null => parse(s)?.getTime() ?? null;
+
 /** ISO 8601 時間 → 本地 `YYYY-MM-DD HH:mm:ss`；其他格式原樣 (清洗後) 顯示 */
 export function formatTime(s: string | null | undefined, withSeconds = true): string {
   if (!s) return "—";

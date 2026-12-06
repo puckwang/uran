@@ -65,7 +65,7 @@
 | `GET /api/tasks/{id}/events` | `{events: [{ts, actor, event}] (舊到新), url}` |
 | | `url` 只在 `gitlab.url` 之下時有值 |
 | `GET /api/auto` | `{agents: [{name, environment, until_ms, concurrency, task_minutes, rules, running: AutoRun[]}], order, duration_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason}], history: AutoRun[] (新的在前), toggles: [{ts, agent, op, minutes, via, actor}]}` |
-| | `AutoRun` 為 `{run_id, agent, task_id, task_title, started_ms, ended_ms, result}` |
+| | `AutoRun` 為 `{run_id, agent, session, slot, task_id, task_title, started_ms, ended_ms, result}`；`session` 為 16 個小寫 hex 或空字串，`slot` 為 0..=999 的整數 (0 為沒有編號)，其他值整個回覆拒絕 |
 | `GET /api/audit/summary?days=` | `{tool_calls, tool_failures, rejected_tools, egress, egress_blocked, package_requests, package_denied, unparsed, missing}` |
 | `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表 |
 | `GET /api/audit/host?…` | 同 `GET /api/audit` |

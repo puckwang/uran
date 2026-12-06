@@ -8,6 +8,7 @@ import { Approvals } from "./pages/Approvals";
 import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
 import { Auto } from "./pages/Auto";
+import { Board } from "./pages/Board";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
@@ -21,6 +22,8 @@ function PageFor({ route }: { route: Route }) {
   switch (route.page) {
     case "overview":
       return <Overview />;
+    case "board":
+      return <Board />;
     case "agents":
       return <Agents todos={route.todos === true} />;
     case "agent":

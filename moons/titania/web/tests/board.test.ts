@@ -1,0 +1,263 @@
+import { describe, expect, it } from "vitest";
+import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../src/api/types";
+import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket } from "../src/lib/board";
+
+// 本地時間 2026-12-06 15:00:00 (與時區無關)
+const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
+const MIN = 60_000;
+
+const run = (run_id: number, agent: string, task_id: number, startedAgo: number, endedAgo: number | null, result: string | null = null): AutoRunView => ({
+  run_id,
+  agent,
+  session: run_id.toString(16).padStart(16, "0"),
+  // 4 的倍數為 0 (舊紀錄，沒有編號)
+  slot: run_id % 4,
+  task_id,
+  task_title: `T${task_id}`,
+  started_ms: NOW - startedAgo * MIN,
+  ended_ms: endedAgo === null ? null : NOW - endedAgo * MIN,
+  result,
+});
+
+const agentView = (name: string, sessions: number, stuck: number | null = null): AgentView => ({
+  name,
+  state: "working",
+  task_id: stuck,
+  task_title: stuck === null ? null : `T${stuck}`,
+  environment: "default",
+  auto_until_ms: null,
+  sessions,
+  stuck_task: stuck,
+});
+
+const approval = (id: number, agent: string, task_id: number, expiresInMin: number, status = "pending", action = "push ci"): ApprovalView => ({
+  id,
+  action,
+  agent,
+  task_id,
+  summary: `第一行 ${id}\n第二行`,
+  status,
+  created: new Date(NOW - MIN).toISOString(),
+  expires: new Date(NOW + expiresInMin * MIN).toISOString(),
+});
+
+function status(): AutoStatusView {
+  return {
+    agents: [
+      { name: "dev", environment: "default", until_ms: NOW + 30 * MIN, concurrency: 4, task_minutes: 15, rules: 1, running: [run(10, "dev", 101, 5, null), run(11, "dev", 102, 14, null)] },
+      { name: "rev", environment: "default", until_ms: null, concurrency: 2, task_minutes: 10, rules: 1, running: [run(12, "rev", 103, 11, null)] },
+      { name: "iss", environment: "default", until_ms: NOW - MIN, concurrency: 3, task_minutes: 0, rules: 0, running: [run(13, "iss", 104, 1, null)] },
+    ],
+    order: ["rev", "dev"],
+    duration_minutes: 60,
+    gitlab_ready: true,
+    waiting: [
+      { task_id: 201, title: "W1", agent: "dev", reason: "忙碌 4/4" },
+      { task_id: 202, title: "W2", agent: null, reason: "沒有 Agent 的規則符合" },
+      { task_id: 203, title: "W3", agent: "rev", reason: "Auto 沒開" },
+      { task_id: 204, title: "W4", agent: "dev", reason: "保留中" },
+      { task_id: 205, title: "W5", agent: "ghost", reason: "Auto 沒開" },
+    ],
+    history: [
+      run(13, "iss", 104, 1, null),
+      run(9, "dev", 90, 30, 20, "done: 開 MR !7\n細節"),
+      run(8, "dev", 80, 40, 25, "failed: 測試失敗"),
+      run(7, "rev", 70, 50, 2, "done: approve"),
+      // 昨天結束：不算今日
+      run(6, "dev", 60, 24 * 60, 16 * 60, "done: 昨天"),
+    ],
+    toggles: [],
+  };
+}
+
+describe("buildBoard", () => {
+  const b = buildBoard(status(), [agentView("dev", 3), agentView("rev", 1, 150), agentView("iss", 0)], [approval(1, "dev", 102, 5), approval(2, "rev", 0, 2), approval(3, "dev", 101, 1, "approved")], NOW);
+
+  it("狀態列：等待中、處理中、待核准 (只算 pending)、今天已完成與已失敗", () => {
+    expect(b.counts).toEqual({ waiting: 5, running: 4, approvals: 2, done: 2, failed: 1 });
+  });
+
+  it("任務卡：需要處理的在前 (先到期的在前，卡住最後)，其餘跑最久的在前；沒有對應執行的待核准另成一張", () => {
+    expect(b.tickets.map((t) => [t.key, t.taskId, t.approvals.map((a) => a.id), t.stuck, needsYou(t)])).toEqual([
+      ["a2", null, [2], false, true],
+      ["r11", 102, [1], false, true],
+      ["srev", 150, [], true, true],
+      ["r12", 103, [], false, false],
+      ["r10", 101, [], false, false],
+      ["r13", 104, [], false, false],
+      // 等待中的任務接在最後，照 core 給的順序
+      ["w201", 201, [], false, false],
+      ["w202", 202, [], false, false],
+      ["w203", 203, [], false, false],
+      ["w204", 204, [], false, false],
+      ["w205", 205, [], false, false],
+    ]);
+    // 處理的 session 與編號只有 Auto 執行有
+    expect(b.tickets.slice(0, 6).map((t) => workerName(t.agent!, t.slot))).toEqual(["rev", "dev-3", "rev", "rev", "dev-2", "iss-1"]);
+    expect(b.tickets.slice(0, 6).map((t) => t.session)).toEqual([null, "000000000000000b", null, "000000000000000c", "000000000000000a", "000000000000000d"]);
+    expect(b.tickets.slice(6).map((t) => t.agent)).toEqual(["dev", null, "rev", "dev", "ghost"]);
+    expect(b.tickets.slice(6).every((t) => t.wait !== null && t.timer === null && t.session === null)).toBe(true);
+    expect(b.waitingMore).toBe(0);
+    expect(b.tickets.find((t) => t.key === "srev")!.title).toBe("T150");
+  });
+
+  it("計時：已執行、比例、剩餘、琥珀與超時；每個任務 0 分鐘時比例 1、超時", () => {
+    const timer = (k: string) => b.tickets.find((t) => t.key === k)!.timer;
+    expect(timer("r11")).toEqual({ elapsed: 840, ratio: 840 / 900, left: 60, warn: true, overtime: false });
+    expect(timer("r12")).toEqual({ elapsed: 660, ratio: 1, left: 0, warn: true, overtime: true });
+    expect(timer("r10")).toEqual({ elapsed: 300, ratio: 300 / 900, left: 600, warn: false, overtime: false });
+    expect(timer("r13")).toEqual({ elapsed: 60, ratio: 1, left: 0, warn: true, overtime: true });
+    expect(timer("a2")).toBeNull();
+  });
+
+  it("卡住：同一個 Agent 已有這個任務的執行時不算卡住 (兩個 API 分開輪詢)", () => {
+    const s = status();
+    const x = buildBoard(s, [agentView("dev", 2, 101)], [], NOW);
+    expect(x.tickets.filter((t) => t.stuck)).toEqual([]);
+  });
+
+  it("琥珀：剩餘少於 120 秒；超時：到達上限的那一刻", () => {
+    const s = status();
+    s.agents = [{ name: "dev", environment: "default", until_ms: null, concurrency: 1, task_minutes: 15, rules: 1, running: [run(1, "dev", 1, 13, null)] }];
+    const at = (ms: number) => buildBoard(s, [], [], NOW + ms).tickets[0]!.timer!;
+    expect(at(0)).toMatchObject({ left: 120, warn: false, overtime: false });
+    expect(at(1)).toMatchObject({ left: 119, warn: true, overtime: false });
+    expect(at(2 * MIN - 500)).toMatchObject({ left: 0, warn: true, overtime: false });
+    expect(at(2 * MIN)).toMatchObject({ left: 0, warn: true, overtime: true });
+  });
+
+  it("最近完成：只取已結束的，新的在前，結果去掉前綴只留第一行", () => {
+    expect(b.done.map((d) => [d.run.run_id, d.failed, d.text, d.seconds, d.ago])).toEqual([
+      [7, false, "approve", 48 * 60, 120],
+      [9, false, "開 MR !7", 600, 1200],
+      [8, true, "測試失敗", 900, 1500],
+      [6, false, "昨天", 8 * 3600, 16 * 3600],
+    ]);
+  });
+
+  it(`最近完成最多 ${DONE_LIMIT} 筆`, () => {
+    const s = status();
+    s.history = Array.from({ length: 15 }, (_, i) => run(100 + i, "dev", 300 + i, 60, 59 - i, "done: ok"));
+    const d = buildBoard(s, [], [], NOW).done;
+    expect(d.length).toBe(8);
+    expect(d[0]!.run.run_id).toBe(114);
+    expect(d[7]!.run.run_id).toBe(107);
+  });
+
+  it("沒有資料", () => {
+    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], history: [], toggles: [] }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
+  });
+});
+
+describe("earliest", () => {
+  it("最先到期的一筆；同時到期取 id 小的；讀不出期限的排最後；空的為 null", () => {
+    const x = approval(5, "dev", 1, 30);
+    const y = approval(3, "dev", 1, 10);
+    const z = approval(4, "dev", 1, 10);
+    const bad = { ...approval(1, "dev", 1, 0), expires: "?" };
+    expect(earliest([x, z, bad, y])?.id).toBe(3);
+    expect(earliest([bad, x])?.id).toBe(5);
+    expect(earliest([])).toBeNull();
+  });
+});
+
+describe("等待中", () => {
+  it("原因：core 的英文原因換成畫面文字，要你處理的標 attention；正常排隊不顯示；認不得的照原樣", () => {
+    // 正常排隊 (名額都在用) 不顯示原因
+    expect(waitReason("dev is busy (2/2)")).toEqual({ text: "", attention: false });
+    expect(waitReason("auto-1 is busy (2/2 tasks)")).toEqual({ text: "", attention: false });
+    expect(waitReason("held (waiting for the user's approval)")).toEqual({ text: "保留中，等你確認", attention: true });
+    expect(waitReason("untrusted: waiting for the user's approval")).toEqual({ text: "不受信任，等你核准", attention: true });
+    expect(waitReason("no agent's rules match")).toEqual({ text: "沒有 Agent 的規則符合", attention: true });
+    expect(waitReason("no agent rule matches")).toEqual({ text: "沒有 Agent 的規則符合", attention: true });
+    expect(waitReason("dev: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
+    // Agent 名稱以 held、untrusted 開頭時仍判斷為 Auto 沒開
+    expect(waitReason("held-bot: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
+    expect(waitReason("untrusted-x: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
+    expect(waitReason("something new")).toEqual({ text: "something new", attention: false });
+  });
+
+  it(`最多 ${WAIT_LIMIT} 張，其餘算在 waitingMore；已有卡片的任務 (例如等你核准) 不重複`, () => {
+    const s = status();
+    s.waiting = Array.from({ length: 15 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "dev is busy (4/4)" }));
+    s.waiting.unshift({ task_id: 102, title: "已在執行", agent: "dev", reason: "untrusted: waiting for the user's approval" });
+    const x = buildBoard(s, [], [], NOW);
+    const w = x.tickets.filter((t) => t.wait);
+    expect(w.length).toBe(WAIT_LIMIT);
+    expect(w[0]!.taskId).toBe(400);
+    expect(x.waitingMore).toBe(15 - WAIT_LIMIT);
+    expect(x.counts.waiting).toBe(16);
+  });
+});
+
+describe("結果", () => {
+  it("只有 done 開頭算成功；daemon 寫的原因、取消、重新排入都算沒有成功", () => {
+    expect([isDone("done"), isDone("done: 開 MR"), isDone("done:x"), isDone("done : x")]).toEqual([true, true, true, true]);
+    expect([isDone(null), isDone("failed: x"), isDone("cancelled: auto: stopped"), isDone("queued: auto: retry"), isDone("auto: the core daemon restarted"), isDone("doneness"), isDone("Done: x")]).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  it("最近完成與狀態列：沒有成功的結果算失敗，編號由 core 給 (0 為沒有編號)", () => {
+    const s = status();
+    s.history = [run(21, "dev", 1, 10, 1, "auto: the core daemon restarted"), run(22, "dev", 2, 10, 2, "cancelled: auto: stopped"), run(23, "dev", 3, 10, 3, "done")];
+    const x = buildBoard(s, [], [], NOW);
+    expect(x.done.map((d) => [d.run.run_id, d.failed, d.text, d.slot])).toEqual([
+      [21, true, "auto: the core daemon restarted", 1],
+      [22, true, "cancelled: auto: stopped", 2],
+      [23, false, "", 3],
+    ]);
+    expect([x.counts.done, x.counts.failed]).toEqual([1, 2]);
+    expect(buildBoard(status(), [], [], NOW).done.map((d) => d.slot)).toEqual([3, 1, null, 2]);
+  });
+});
+
+describe("keepOrder", () => {
+  const tk = (key: string): Ticket => ({ key, agent: "a", session: null, slot: null, taskId: null, title: null, timer: null, approvals: [], stuck: false, wait: null });
+  const keys = (ts: Ticket[]) => ts.map((t) => t.key);
+
+  it("照上次的順序，新的接在後面 (維持自身順序)，消失的移除", () => {
+    expect(keys(keepOrder([tk("c"), tk("a"), tk("x"), tk("b"), tk("y")], ["a", "b", "c", "d"]))).toEqual(["a", "b", "c", "x", "y"]);
+  });
+
+  it("沒有上次的順序時不變", () => {
+    expect(keys(keepOrder([tk("b"), tk("a")], []))).toEqual(["b", "a"]);
+  });
+});
+
+describe("格式", () => {
+  it("ago", () => {
+    expect(ago(0)).toBe("剛剛");
+    expect(ago(59)).toBe("剛剛");
+    expect(ago(60)).toBe("1 分前");
+    expect(ago(3599)).toBe("59 分前");
+    expect(ago(3600)).toBe("1 小時前");
+    expect(ago(86399)).toBe("23 小時前");
+    expect(ago(86400)).toBe("1 天前");
+  });
+
+  it("resultText", () => {
+    expect(resultText(null)).toBe("");
+    expect(resultText("done: 開 MR\n第二行")).toBe("開 MR");
+    expect(resultText("failed:逾時")).toBe("逾時");
+    expect(resultText("done")).toBe("");
+    expect(resultText("其他")).toBe("其他");
+    expect(resultText("doneness check")).toBe("doneness check");
+    expect(resultText("failed_over")).toBe("failed_over");
+  });
+
+  it("startOfDay", () => {
+    expect(startOfDay(NOW)).toBe(new Date(2026, 11, 6).getTime());
+    expect(startOfDay(new Date(2026, 11, 6, 0, 0, 0).getTime())).toBe(new Date(2026, 11, 6).getTime());
+  });
+
+  it("secondsUntil", () => {
+    expect(secondsUntil(new Date(NOW + 49 * MIN + 30_000).toISOString(), NOW)).toBe(49 * 60 + 30);
+    expect(secondsUntil(new Date(NOW - MIN).toISOString(), NOW)).toBe(0);
+    // 不足 1 秒算 1 秒 (到期那一刻前都還能決定)；到期當下為 0
+    expect(secondsUntil(new Date(NOW + 400).toISOString(), NOW)).toBe(1);
+    expect(secondsUntil(new Date(NOW).toISOString(), NOW)).toBe(0);
+    // 讀不出的期限為 null (期限不明)，與排序一致 (排最後)
+    expect(secondsUntil("不是時間", NOW)).toBeNull();
+    expect(secondsUntil("", NOW)).toBeNull();
+    expect(secondsUntil("1700000000", NOW)).toBeNull();
+  });
+});

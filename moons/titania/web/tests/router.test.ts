@@ -8,6 +8,9 @@ describe("parseRoute", () => {
     expect(parseRoute("#/agents")).toEqual({ page: "agents" });
     expect(parseRoute("#/tasks/")).toEqual({ page: "tasks", id: null });
     expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
+    expect(parseRoute("#/board")).toEqual({ page: "board" });
+    expect(parseRoute("#/board/x")).toEqual({ page: "overview" });
+    expect(parseRoute("#/board?id=1")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit")).toEqual({ page: "audit", tab: "summary", q: "" });
     expect(parseRoute("#/system")).toEqual({ page: "system" });
     expect(parseRoute("#/audit/hosts")).toEqual({ page: "audit", tab: "hosts", q: "" });
@@ -56,6 +59,7 @@ describe("parseRoute", () => {
       { page: "agents" },
       { page: "tasks", id: null },
       { page: "approvals" },
+      { page: "board" },
       { page: "system" },
       { page: "agent", name: "auto-1" },
       { page: "tasks", id: 12 },

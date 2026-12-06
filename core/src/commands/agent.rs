@@ -693,7 +693,7 @@ pub struct LiveSession {
 
 /// session id 的格式：16 個小寫 hex
 pub fn valid_session(s: &str) -> bool {
-    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    uran_web_proto::agents::session_ok(s)
 }
 
 /// 新的 session id (16 個小寫 hex)

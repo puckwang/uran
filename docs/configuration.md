@@ -736,6 +736,7 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | | `auto_runs`：Auto 的每一次執行 |
 | | 等待中的交接寫一筆任務事件後刪除 `handovers` |
 | `2026120502_usage` | `usage`：hook 回報的用量，保留 30 天 |
+| `2026120601_auto_run_slot` | `auto_runs.slot`：同一個 Agent 的第幾個執行，既有紀錄為 0 |
 
 ## 稽核
 

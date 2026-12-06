@@ -1,0 +1,243 @@
+// 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
+
+import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../api/types";
+import { approvalTask } from "./approvals";
+import { runSeconds, taskLeftSeconds } from "./auto";
+import { parseIso } from "./format";
+import { TASK_LEFT_WARN_S } from "./usage";
+
+/** 核准的期限剩餘不到這麼多秒時轉為琥珀 (要留時間讀內容，比執行的時限早) */
+export const APPROVAL_WARN_S = 600;
+
+/** 處理序列中最多顯示的等待中任務 (其餘寫「另有 n 筆」連到 Auto 頁) */
+export const WAIT_LIMIT = 12;
+
+/** 最近完成顯示的筆數 */
+export const DONE_LIMIT = 8;
+
+/** 上方的狀態列 */
+export interface Counts {
+  /** Auto 等待中的任務 */
+  waiting: number;
+  /** 執行中的 Auto 執行 */
+  running: number;
+  /** 待核准 */
+  approvals: number;
+  /** 今天成功 (`done`) 結束的執行 (最近 100 筆執行紀錄內) */
+  done: number;
+  /** 今天沒有成功結束的執行 (失敗、取消、重新排入、daemon 停止；同上) */
+  failed: number;
+}
+
+export interface Timer {
+  elapsed: number;
+  /** 已執行 / 每個任務的分鐘數，0..=1 */
+  ratio: number;
+  /** 剩餘秒數 */
+  left: number;
+  /** 剩餘不到 TASK_LEFT_WARN_S 秒 (含超時) */
+  warn: boolean;
+  overtime: boolean;
+}
+
+/** 等待中的原因：core 的英文原因 → 畫面的文字 (正常排隊為空字串，不顯示)；`attention` 為要你處理才會動的 (Auto 沒開、沒有規則、等你確認) */
+export interface WaitReason {
+  text: string;
+  attention: boolean;
+}
+
+/** 一張任務卡：Auto 的一個執行；沒有對應執行的待核准；卡住的任務；等待中的任務 */
+export interface Ticket {
+  key: string;
+  /** 等待中且沒有目標 Agent 時為 null (未分派) */
+  agent: string | null;
+  /** 處理的 session id (只有 Auto 執行有；舊紀錄為空字串) */
+  session: string | null;
+  /** 同一個 Agent 的第幾個執行 (core 在開始時記錄；只有 Auto 執行有，舊紀錄沒有) */
+  slot: number | null;
+  taskId: number | null;
+  title: string | null;
+  /** 只有 Auto 執行有 */
+  timer: Timer | null;
+  /** 這張卡片的待核准 */
+  approvals: ApprovalView[];
+  /** claim 中卻沒有 session */
+  stuck: boolean;
+  /** 只有等待中的任務有 */
+  wait: WaitReason | null;
+}
+
+export interface DoneItem {
+  run: AutoRunView;
+  slot: number | null;
+  failed: boolean;
+  /** 結果的第一行 (去掉 `done: `、`failed: `) */
+  text: string;
+  seconds: number;
+  /** 結束到現在的秒數 */
+  ago: number;
+}
+
+export interface Board {
+  counts: Counts;
+  /** 需要處理的 (待核准、卡住) 在前，其餘跑最久的在前 */
+  tickets: Ticket[];
+  /** 超過 WAIT_LIMIT 沒有顯示的等待中任務數 */
+  waitingMore: number;
+  done: DoneItem[];
+}
+
+/** 本地時間的今天 0 點 (epoch 毫秒) */
+export function startOfDay(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** `done: …`、`failed: …` → 第一行的說明 */
+export function resultText(result: string | null): string {
+  if (!result) return "";
+  const line = result.split("\n", 1)[0]!;
+  return /^(done|failed)\s*$/.test(line) ? "" : line.replace(/^(done|failed)\s*:\s*/, "");
+}
+
+/** 多久以前：`剛剛` (< 60 秒)、`n 分前`、`n 小時前`、`n 天前` */
+export function ago(s: number): string {
+  if (s < 60) return "剛剛";
+  if (s < 3600) return `${Math.floor(s / 60)} 分前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+/** `auto.status` 的等待原因 (core 的 `waiting_reason`)；認不得的照原樣顯示 */
+export function waitReason(reason: string): WaitReason {
+  const busy = /\bis busy \(\d+\/\d+/.exec(reason);
+  if (busy) return { text: "", attention: false };
+  // Agent 名稱可以是 held-*、untrusted-*：比對 core 的完整前綴，Auto 沒開先判斷
+  if (reason.endsWith(": auto is off")) return { text: "Auto 沒開", attention: true };
+  if (reason.startsWith("held (")) return { text: "保留中，等你確認", attention: true };
+  if (reason.startsWith("untrusted: ")) return { text: "不受信任，等你核准", attention: true };
+  if (/rules? match/.test(reason)) return { text: "沒有 Agent 的規則符合", attention: true };
+  return { text: reason, attention: false };
+}
+
+/** 只有 `done` 開頭的結果算成功；`failed`、`cancelled`、`queued`、daemon 寫的原因都算沒有成功 */
+export const isDone = (r: string | null) => r !== null && /^done\s*(:|$)/.test(r);
+
+/** 到 ISO 時間的剩餘秒數 (已過為 0；讀不出為 null，期限不明) */
+export function secondsUntil(iso: string, now: number = Date.now()): number | null {
+  const t = parseIso(iso);
+  // 到期的那一刻仍有效 (core：嚴格大於才過期)：無條件進位，不足 1 秒算 1 秒
+  return t === null ? null : Math.max(0, Math.ceil((t - now) / 1000));
+}
+
+/** 排序用的期限：讀不出的排最後 (與 secondsUntil 同一個解析) */
+const expiry = (a: ApprovalView) => parseIso(a.expires) ?? Number.MAX_SAFE_INTEGER;
+
+/** 最先到期的待核准 (同時到期取 id 小的) */
+export function earliest(list: readonly ApprovalView[]): ApprovalView | null {
+  return list.reduce<ApprovalView | null>((best, a) => (best === null || expiry(a) < expiry(best) || (expiry(a) === expiry(best) && a.id < best.id) ? a : best), null);
+}
+
+/** 卡片上的名稱：`dev-2` (沒有編號時只有 Agent) */
+export const workerName = (agent: string, slot: number | null) => (slot === null ? agent : `${agent}-${slot}`);
+
+export const needsYou = (t: Ticket) => t.stuck || t.approvals.length > 0;
+
+/** 需要處理的在前 (其中先到期的在前)；其餘跑最久的在前 */
+function byUrgency(x: Ticket, y: Ticket): number {
+  const nx = needsYou(x);
+  const ny = needsYou(y);
+  if (nx !== ny) return nx ? -1 : 1;
+  const ex = Math.min(...x.approvals.map(expiry), Number.MAX_SAFE_INTEGER);
+  const ey = Math.min(...y.approvals.map(expiry), Number.MAX_SAFE_INTEGER);
+  if (ex !== ey) return ex - ey;
+  return (y.timer?.elapsed ?? -1) - (x.timer?.elapsed ?? -1) || x.key.localeCompare(y.key);
+}
+
+export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
+  const pending = approvals.filter((a) => a.status === "pending");
+  const today = startOfDay(now);
+  const ended = auto.history.filter((r) => r.ended_ms !== null);
+
+  const running = auto.agents.flatMap((a) => a.running);
+  const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
+  const todays = ended.filter((r) => r.ended_ms! >= today);
+  const counts: Counts = {
+    waiting: auto.waiting.length,
+    running: running.length,
+    approvals: pending.length,
+    done: todays.filter((r) => isDone(r.result)).length,
+    failed: todays.filter((r) => !isDone(r.result)).length,
+  };
+
+  // 任務卡：每個 Auto 執行一張
+  const used = new Set<number>();
+  const tickets: Ticket[] = auto.agents.flatMap((a) =>
+    a.running.map((run) => {
+      const elapsed = runSeconds(run.started_ms, null, now);
+      const limit = a.task_minutes * 60;
+      const left = taskLeftSeconds(run.started_ms, a.task_minutes, now);
+      const overtime = now >= run.started_ms + a.task_minutes * 60_000;
+      const mine = pending.filter((p) => p.agent === run.agent && approvalTask(p.task_id) === run.task_id);
+      for (const p of mine) used.add(p.id);
+      return {
+        key: `r${run.run_id}`,
+        agent: run.agent,
+        session: run.session,
+        slot: slotOf(run),
+        taskId: run.task_id,
+        title: run.task_title,
+        timer: { elapsed, ratio: limit > 0 ? Math.min(1, elapsed / limit) : 1, left, warn: overtime || left < TASK_LEFT_WARN_S, overtime },
+        approvals: mine,
+        stuck: false,
+        wait: null,
+      };
+    }),
+  );
+  // 沒有對應執行的待核准 (互動 session、沒有任務)：各自一張
+  for (const p of pending) {
+    if (used.has(p.id)) continue;
+    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId: approvalTask(p.task_id), title: null, timer: null, approvals: [p], stuck: false, wait: null });
+  }
+  // 卡住的任務 (兩個 API 分開輪詢：已有執行的任務不算卡住)
+  for (const a of agents) {
+    if (a.stuck_task === null || tickets.some((t) => t.timer !== null && t.agent === a.name && t.taskId === a.stuck_task)) continue;
+    tickets.push({ key: `s${a.name}`, agent: a.name, session: null, slot: null, taskId: a.stuck_task, title: a.task_id === a.stuck_task ? a.task_title : null, timer: null, approvals: [], stuck: true, wait: null });
+  }
+  tickets.sort(byUrgency);
+  // 等待中的任務接在最後，依分派順序 (core 給的順序)；已有卡片的任務 (例如等你核准) 不重複
+  const shown = new Set(tickets.map((t) => t.taskId));
+  const queue = auto.waiting.filter((w) => !shown.has(w.task_id));
+  const waits = queue.slice(0, WAIT_LIMIT).map(
+    (w): Ticket => ({ key: `w${w.task_id}`, agent: w.agent, session: null, slot: null, taskId: w.task_id, title: w.title, timer: null, approvals: [], stuck: false, wait: waitReason(w.reason) }),
+  );
+  tickets.push(...waits);
+
+  // 最近完成：新的在前
+  const done: DoneItem[] = [...ended]
+    .sort((x, y) => y.ended_ms! - x.ended_ms! || y.run_id - x.run_id)
+    .slice(0, DONE_LIMIT)
+    .map((run) => ({
+      run,
+      slot: slotOf(run),
+      failed: !isDone(run.result),
+      text: resultText(run.result),
+      seconds: runSeconds(run.started_ms, run.ended_ms, now),
+      ago: Math.max(0, Math.floor((now - run.ended_ms!) / 1000)),
+    }));
+
+  return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT), done };
+}
+
+/**
+ * 滑鼠停在卡片區時固定順序 (避免自動重新整理讓要按的卡片移位)：
+ * 照上一次畫面的順序排，新出現的卡片接在後面 (維持自身順序)，消失的卡片移除。
+ */
+export function keepOrder(tickets: readonly Ticket[], prev: readonly string[]): Ticket[] {
+  const at = new Map(prev.map((k, i) => [k, i]));
+  return tickets
+    .map((t, i) => ({ t, i }))
+    .sort((x, y) => (at.get(x.t.key) ?? prev.length + x.i) - (at.get(y.t.key) ?? prev.length + y.i))
+    .map((x) => x.t);
+}

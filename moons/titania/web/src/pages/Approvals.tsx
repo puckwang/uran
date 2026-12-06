@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
-import { api } from "../api/client";
-import type { ApprovalView, ApproveResult } from "../api/types";
+import type { ApprovalView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
@@ -10,6 +9,7 @@ import { approvalLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
 type Scope = "pending" | "done";
 const SCOPES = [
@@ -71,8 +71,6 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
     </>
   );
 }
-
-type Verb = "approve" | "deny";
 
 /** 待核准的卡片：風險 (圖示與色調)、剩餘時間、Agent 與任務、摘要 (前 5 行，可展開)、拒絕與核准 */
 function PendingCard({ a, busy, deciding, onDecide }: { a: ApprovalView; busy: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
@@ -155,7 +153,6 @@ export function Approvals() {
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), actionLabel), [data]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent)), [data]);
-  const [deciding, setDeciding] = useState<{ id: number; verb: Verb } | null>(null);
   // 防呆：高風險的核准先確認 (拒絕與中低風險直接送出)
   const [confirming, setConfirming] = useState<ApprovalView | null>(null);
 
@@ -163,23 +160,7 @@ export function Approvals() {
     reload();
     overview.reload();
   };
-
-  const decide = async (a: ApprovalView, verb: Verb) => {
-    // 送出中再按會被 action.run 忽略 (不重複送出)
-    let applied: string | undefined;
-    const ok = await action.run(async () => {
-      setDeciding({ id: a.id, verb });
-      try {
-        const r = await api<ApproveResult | null>(`/api/approvals/${a.id}/${verb}`, { method: "POST" });
-        applied = typeof r?.applied === "string" && r.applied !== "" ? r.applied : undefined;
-      } finally {
-        setDeciding(null);
-      }
-    });
-    const name = clean(actionLabel(a.action));
-    if (ok) action.setNotice(verb === "deny" ? `已拒絕 ${name}` : applied ? `已核准：${clean(applied)}` : `已核准 ${name}`);
-    refresh();
-  };
+  const { deciding, decide } = useDecide(action, refresh);
 
   return (
     <div className="page">
@@ -216,19 +197,11 @@ export function Approvals() {
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} />
       <Confirm
-        message={confirming ? `確定核准「${clean(actionLabel(confirming.action))}」？這是高風險的操作。` : null}
+        message={confirming ? highRiskMessage(confirming) : null}
         title="核准高風險的操作"
         confirmLabel="確認核准"
         danger
-        facts={
-          confirming
-            ? [
-                ["Agent", <Txt value={confirming.agent} />],
-                ["風險", approvalRisk(confirming.action, confirming.summary).reason],
-                ["摘要", <Txt value={firstLines(confirming.summary, 3).head} />],
-              ]
-            : undefined
-        }
+        facts={confirming ? highRiskFacts(confirming) : undefined}
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           const a = confirming;

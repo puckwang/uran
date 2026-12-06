@@ -2038,6 +2038,64 @@ async fn agent_todos_are_read_only_and_strict() {
     }
 }
 
+/// Auto 執行的 session id (16 個小寫 hex 或空字串) 與編號 (0..=999) 照原樣回給畫面；其他 (大小寫、長度、非 hex、隱藏字元、
+/// 型別不符、缺少) 502，不轉送
+#[tokio::test]
+async fn auto_run_session_is_strict() {
+    let run = json!({"run_id": 1, "agent": "reviewer", "session": "3f9a2c71d04be58e", "slot": 1, "task_id": 2, "task_title": null,
+        "started_ms": 1, "ended_ms": null, "result": null});
+    let status = |run: Value| {
+        json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null, "concurrency": 1,
+            "task_minutes": 15, "rules": 1, "running": [run.clone()]}], "order": [], "duration_minutes": 30,
+            "gitlab_ready": true, "waiting": [], "history": [run], "toggles": []})
+    };
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut v = run.clone();
+        f(&mut v);
+        v
+    };
+    let cases = [
+        (run.clone(), 200),
+        (with(&|v| v["session"] = json!("")), 200),
+        (with(&|v| v["slot"] = json!(0)), 200),
+        (with(&|v| v["slot"] = json!(1000)), 502),
+        (with(&|v| v["slot"] = json!(-1)), 502),
+        (with(&|v| v["slot"] = json!("1")), 502),
+        (with(&|v| v["session"] = json!("3F9A2C71D04BE58E")), 502),
+        (with(&|v| v["session"] = json!("3f9a2c71d04be58")), 502),
+        (with(&|v| v["session"] = json!("3f9a2c71d04be58e0")), 502),
+        (with(&|v| v["session"] = json!("3f9a2c71d04be5\u{e9}")), 502),
+        (with(&|v| v["session"] = json!("3f9a2c71d04be58\u{202e}")), 502),
+        (with(&|v| v["session"] = json!("SECRET=xxxxxxxxx")), 502),
+        (with(&|v| v["session"] = json!(null)), 502),
+        (with(&|v| v["session"] = json!(1)), 502),
+        (
+            with(&|v| {
+                v.as_object_mut().unwrap().remove("session");
+            }),
+            502,
+        ),
+    ];
+    for (run, want) in cases {
+        let reply = status(run.clone());
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "auto.status" => reply_ok(req, reply.clone()),
+            _ => admin_answer()(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let r = send(h.addr, "GET", "/api/auto", &l.get(), "").await;
+        assert_eq!(r.status, want, "{run}: {}", r.body);
+        if want == 200 {
+            assert_eq!(r.json()["agents"][0]["running"][0]["session"], run["session"]);
+            assert_eq!(r.json()["history"][0]["session"], run["session"]);
+            assert_eq!(r.json()["history"][0]["slot"], run["slot"]);
+        } else {
+            assert!(!r.body.contains("SECRET"), "{}", r.body);
+        }
+    }
+}
+
 /// 查詢字串：key 白名單、全部必填、不可重複；值以 proto 的型別檢查並指出欄位；不合格的不送到 core
 #[tokio::test]
 async fn admin_queries_reject_bypass_attempts() {
