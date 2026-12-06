@@ -86,6 +86,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `reason`：1..=1000 字元 | 或 `pending_approval` | |
 | | | 別的 Environment 已轉送時為錯誤 | |
 | | | `port` 是 `web.port` 時為錯誤 | |
+| `request_approval` | `question`：1..=1000 字元 | `pending_approval` | |
+| | `task_id`：選用 | 等待中的 `ask` 超過 3 個、任務不是自己 claim 中的時為錯誤 | |
 | `request_package` | `ecosystem`：`npm`、`nuget`、`pypi` | `status: allowed`：已在白名單 | |
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
