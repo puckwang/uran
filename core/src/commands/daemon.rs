@@ -265,6 +265,13 @@ struct CreateMrArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AskArgs {
+    question: String,
+    task_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ApprovalArgs {
     approval_id: i64,
 }
@@ -1521,6 +1528,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "read_mr" => read_mr(store, env, agent, args(req.args)?),
         "request_package" => request_package(store, env, agent, args(req.args)?),
         "request_forward" => request_forward(store, env, agent, args(req.args)?),
+        "request_approval" => request_ask(store, agent, args(req.args)?),
         "approval_status" => {
             let a: ApprovalArgs = args(req.args)?;
             let ap = store
@@ -1542,7 +1550,11 @@ pub const READ_MR_ACTION: &str = "read mr";
 pub const PACKAGE_ACTION: &str = "package";
 /// `request_forward` 的核准 (detail：`<Environment> <port>`)
 pub const FORWARD_ACTION: &str = "forward";
-/// 相關 MR、套件請求的原因的字元數上限
+/// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
+pub const ASK_ACTION: &str = "ask";
+/// 每個 agent 等待中的 `ask` 上限
+const MAX_PENDING_ASKS: i64 = 3;
+/// 相關 MR、套件請求的原因、提問的字元數上限
 const MAX_REASON: usize = 1000;
 
 /// agent 可以直接接手 (不經核准)：任務指定給它，或任務符合它的 Auto 規則 (任務類型與專案)
@@ -1678,6 +1690,28 @@ fn request_forward(store: &Store, env: &Env, agent: &str, a: ForwardArgs) -> Res
     let ap = store.request_approval(task, agent, FORWARD_ACTION, &hash, &summary, &detail)?;
     Ok(json!({"pending_approval": ap,
         "message": format!("asked the user to approve (uran approval approve {ap}); once approved, the port is forwarded within 30 s")}))
+}
+
+/// `request_approval`：請使用者決定一件事。建立核准 `ask` (綁定指定的或自己 claim 中的第一個任務)；
+/// agent 以 `approval_status` 查結果 (approved = 同意、denied = 不同意、expired = 沒有回覆)
+fn request_ask(store: &Store, agent: &str, a: AskArgs) -> Result<Value> {
+    let question = crate::tasks::clean_text(&a.question, MAX_REASON, "question")?;
+    let claimed = store.claimed_by(agent)?;
+    let task = match a.task_id {
+        Some(id) if claimed.contains(&id) => id,
+        Some(id) => return Err(Error::new(format!("task {id} is not claimed by you"))),
+        None => claimed.first().copied().unwrap_or(0),
+    };
+    let hash = payload_hash(&json!({"op": "request_approval", "agent": agent, "task": task, "question": question}));
+    if store.pending_approvals(agent, ASK_ACTION, &hash)? >= MAX_PENDING_ASKS {
+        return Err(Error::new(format!(
+            "you already have {MAX_PENDING_ASKS} questions waiting for the user; wait for their answers (approval_status)"
+        )));
+    }
+    let summary = format!("{agent} asks: {question}");
+    let ap = store.request_approval(task, agent, ASK_ACTION, &hash, &summary, "")?;
+    Ok(json!({"pending_approval": ap,
+        "message": format!("asked the user (uran approval approve|deny {ap}); check approval_status: approved = yes, denied = no, expired = no answer within 24 hours")}))
 }
 
 fn read_mr_hash(agent: &str, a: &ReadMrArgs) -> String {
@@ -4919,6 +4953,85 @@ mod tests {
         let saved = crate::config::Config::load(&home).unwrap();
         assert_eq!(saved.environments["default"].forwards, [5173]);
         assert_eq!(saved.environments["other"].forwards, [3000]);
+    }
+
+    /// request_approval：建立 `ask` 核准 (綁定自己 claim 中的任務)；同一個問題沿用同一個 id；等待中最多 3 個；
+    /// 別人的任務、空白或控制字元的問題拒絕；核准只改狀態，不能當作其他 op 的核准
+    #[test]
+    fn questions_for_the_user() {
+        let (_t, s) = store();
+        let env = Env::default();
+        let call = |agent: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "request_approval", "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let id = |r: Value| {
+            r["result"]["pending_approval"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{r}"))
+        };
+        let mine = s.add("mine", "", "user").unwrap();
+        s.claim(mine, "a").unwrap();
+        let theirs = s.add("theirs", "", "user").unwrap();
+        s.claim(theirs, "b").unwrap();
+
+        let q1 = id(call("a", json!({"question": "drop the old table?"})));
+        let ap = s.approval(q1).unwrap().unwrap();
+        assert_eq!(
+            (ap.action.as_str(), ap.task_id, ap.agent.as_str()),
+            (ASK_ACTION, mine, "a")
+        );
+        assert_eq!(ap.summary, "a asks: drop the old table?");
+        assert_eq!(
+            id(call("a", json!({"question": "drop the old table?"}))),
+            q1,
+            "same question"
+        );
+        // 多行保留，控制、bidi、零寬字元移除
+        let q2 = id(call(
+            "a",
+            json!({"question": "A or B?\nA: fast\u{202e}\u{200b}\u{7}", "task_id": mine}),
+        ));
+        assert_eq!(s.approval(q2).unwrap().unwrap().summary, "a asks: A or B?\nA: fast");
+        // 不是自己 claim 中的任務、不存在的任務
+        for task in [theirs, 9999] {
+            let r = call("a", json!({"question": "q", "task_id": task}));
+            assert!(r["error"].as_str().unwrap().contains("not claimed by you"), "{r}");
+        }
+        // 只有空白或隱藏字元
+        for q in [" ", "\u{200b}\u{202e}", "\u{7}\n"] {
+            assert_eq!(call("a", json!({"question": q}))["ok"], false, "{q:?}");
+        }
+        // 沒有 claim 任務的 agent：任務為 0
+        let c = id(call("c", json!({"question": "q"})));
+        assert_eq!(s.approval(c).unwrap().unwrap().task_id, 0);
+        // 等待中最多 3 個 (同一個問題仍沿用；決定後就有空位)
+        id(call("a", json!({"question": "third"})));
+        let r = call("a", json!({"question": "fourth"}));
+        assert!(r["error"].as_str().unwrap().contains("3 questions waiting"), "{r}");
+        assert_eq!(id(call("a", json!({"question": "drop the old table?"}))), q1);
+        assert!(id(call("b", json!({"question": "fourth"}))) > 0, "per agent");
+        s.decide(q1, false).unwrap();
+        id(call("a", json!({"question": "fourth"})));
+        // 核准只代表同意：approval_status 看得到；別的 op 不接受 ask 的核准
+        s.decide(q2, true).unwrap();
+        let st = |agent: &str| -> Value {
+            let line =
+                json!({"id": 1, "op": "approval_status", "agent": agent, "args": {"approval_id": q2}}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(st("a")["result"]["status"], "approved");
+        // 已回答的問題再問一次是新的提問 (不沿用舊的同意)；拒絕的也一樣
+        let again = id(call("a", json!({"question": "A or B?\nA: fast", "task_id": mine})));
+        assert!(again != q2, "an answered question is asked again");
+        assert_eq!(s.approval(again).unwrap().unwrap().status, "pending");
+        assert_eq!(st("b")["ok"], false, "another agent's approval");
+        let claim_other = s.add("other", "", "user").unwrap();
+        let line = json!({"id": 1, "op": "claim_task", "agent": "a", "args": {"id": claim_other, "approval_id": q2}})
+            .to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert_eq!(r["ok"], false, "an ask approval is not a claim approval: {r}");
+        assert!(s.check_approved(q2, mine, "a", CLAIM_ACTION, "x").is_err());
     }
 
     #[test]

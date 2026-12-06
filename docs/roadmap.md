@@ -25,7 +25,9 @@
 | | 固定回覆的語言可設定 |
 | | 跨任務延續 agent 的對話 |
 | | 目前每個任務是新的 session，靠留言紀錄延續 |
-| 多層 agent | MCP tools `delegate`、`report`、`request_approval`，經 miranda |
+| 多層 agent | MCP tools `delegate`、`report`，經 miranda |
+| | `request_approval` 先交給上層 agent 決定，目前一律由使用者決定 |
+| | 回覆提問時附上文字，目前只有同意或不同意 |
 | | 給已結束 session 的待交付訊息 |
 | | 子任務權限為父任務與角色的交集 |
 | | 子樹預算：token、時間、併發、深度 |

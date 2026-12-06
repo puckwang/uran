@@ -182,6 +182,14 @@ struct ForwardArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct AskArgs {
+    question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct PackageArgs {
     ecosystem: Ecosystem,
     name: String,
@@ -664,6 +672,19 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "request_approval",
+            "description": "Ask the user to decide something you should not decide alone (for example deleting data, or choosing between two approaches). Write the question so it can be answered yes or no. Creates an approval that does nothing by itself; check the answer with approval_status: approved = yes, denied = no, expired = no answer within 24 hours. Do not use it in place of another tool's approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "minLength": 1, "maxLength": MAX_REASON},
+                    "task_id": {"type": "integer", "minimum": 1}
+                },
+                "required": ["question"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "approval_status",
             "description": "Check whether the user has approved a pending request (pending, approved, denied, expired, used).",
             "inputSchema": {
@@ -896,6 +917,13 @@ fn validate_call(params: Option<Value>) -> Result<(&'static str, Value, Option<D
             }
             Ok(("request_package", json!(a), None))
         }
+        "request_approval" => {
+            let a: AskArgs = serde_json::from_value(args).map_err(bad)?;
+            if a.task_id == Some(0) || !text_ok(&a.question, MAX_REASON) {
+                return Err("invalid arguments for request_approval".into());
+            }
+            Ok(("request_approval", json!(a), None))
+        }
         "approval_status" => {
             let a: ApprovalArgs = serde_json::from_value(args).map_err(bad)?;
             if a.approval_id == 0 {
@@ -1038,6 +1066,7 @@ mod tests {
                 "read_mr",
                 "request_package",
                 "request_forward",
+                "request_approval",
                 "approval_status"
             ]
         );
@@ -1338,6 +1367,26 @@ mod tests {
             json!({"port": 5173, "reason": "r", "host": "0.0.0.0"}),
         ] {
             assert!(v("request_forward", bad.clone()).is_err(), "{bad}");
+        }
+        // request_approval：問題 1..=MAX_REASON 字元、不可只有空白；task_id 選用且 >= 1；型別混淆、未知欄位拒絕
+        assert!(v("request_approval", json!({"question": "刪除舊的 migration？"})).is_ok());
+        assert!(v("request_approval", json!({"question": "a\nb", "task_id": 3})).is_ok());
+        assert!(v("request_approval", json!({"question": s(MAX_REASON)})).is_ok());
+        for bad in [
+            json!({}),
+            json!({"question": ""}),
+            json!({"question": " \n\t"}),
+            json!({"question": s(MAX_REASON + 1)}),
+            json!({"question": 1}),
+            json!({"question": ["q"]}),
+            json!({"question": "q", "task_id": 0}),
+            json!({"question": "q", "task_id": -1}),
+            json!({"question": "q", "task_id": "3"}),
+            json!({"question": "q", "agent": "main"}),
+            json!({"question": "q", "approval_id": 1}),
+            json!({"Question": "q"}),
+        ] {
+            assert!(v("request_approval", bad.clone()).is_err(), "{bad}");
         }
         assert!(v("claim_task", json!({"id": 1, "approval_id": 2})).is_ok());
         assert!(v("claim_task", json!({"id": 1, "approval_id": 0})).is_err());

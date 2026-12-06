@@ -13,6 +13,7 @@ describe("核准的動作名稱", () => {
       ["package", "套件申請"],
       ["forward", "轉送申請"],
       ["auto untrusted", "不可信任務交給 Auto"],
+      ["ask", "Agent 的提問"],
     ];
     for (const [a, l] of cases) expect(actionLabel(a), a).toBe(l);
   });
@@ -21,8 +22,10 @@ describe("核准的動作名稱", () => {
     for (const a of ["push", "Push CI", " approve", "approve ", "改 CI 的 push", "", "toString", "__proto__", "constructor", "hasOwnProperty"]) expect(actionLabel(a), a).toBe(a);
   });
 
-  it("較長的說明只有 push ci", () => {
+  it("較長的說明只有 push ci 與 ask", () => {
     expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push 或推送到別人的 MR");
+    expect(actionHint("ask")).toBe("核准代表同意、拒絕代表不同意；Agent 依你的回答決定下一步");
+    expect(actionHint("Ask")).toBeUndefined();
     expect(actionHint("approve")).toBeUndefined();
     expect(actionHint("toString")).toBeUndefined();
   });

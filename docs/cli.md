@@ -450,6 +450,14 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 否則建立核准 `forward`，摘要標明永久與「在你的瀏覽器執行、不受 egress 白名單限制」 |
 | | 核准就寫進 Environment 的 [`forwards`](configuration.md#environments名稱) |
 | | daemon 30 秒內開始轉送 |
+| `request_approval` | `request_approval {question, task_id}`：請你決定一件事 (同意或不同意) |
+| | `question`：1..=1000 字元，可多行 |
+| | `task_id`：選用，必須是自己 claim 中的任務；省略時綁定自己 claim 中的第一個任務，沒有則為 0 |
+| | 建立核准 `ask`，摘要為 `<agent> asks: <question>` |
+| | 同一個問題在等待中時回傳同一個 id；已回答的再問一次是新的提問 |
+| | 每個 agent 最多 3 個等待中的 `ask`，超過時拒絕 |
+| | 核准不執行任何操作；agent 以 `approval_status` 查結果：`approved` 同意、`denied` 不同意、`expired` 24 小時內沒有回覆 |
+| | 已核准的不過期 |
 | `request_package` | `request_package {ecosystem, name, reason}`：申請 Environment 白名單外的套件 |
 | | 一次一個，不可含 `*` |
 | | Environment 的 `package_requests = deny` 時拒絕 |
@@ -492,6 +500,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | `read mr` | `read_mr`：範圍外的 MR |
 | `package` | `request_package` |
 | `forward` | `request_forward` |
+| `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `auto untrusted` | [Auto](#uran-auto) 交給 Agent 不受信任的 MR、Issue 之前 |
 
 | 項目 | 說明 |
@@ -499,7 +508,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | 流程 | agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫 |
 | 綁定 | 核准綁定請求內容，push 綁定當時的 commit |
 | | 內容不同、別的 agent、超過 24 小時都不適用 |
-| | 只能用一次 |
+| | 只能用一次 (`ask` 除外：只供 `approval_status` 查詢，核准後不過期) |
 | | 相關 MR 的核准在每個 MR 都成功後才算用掉，之前可重試失敗的 MR |
 | `list` | 附到期時間 |
 | | CI push 的摘要先列 CI 設定本身 |

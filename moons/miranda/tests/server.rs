@@ -141,6 +141,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"project": "g/q", "iid": 4}),
         ),
         (
+            "request_approval",
+            r#"{"question":"drop table?","task_id":3}"#,
+            json!({"question": "drop table?", "task_id": 3}),
+        ),
+        (
             "request_package",
             r#"{"ecosystem":"npm","name":"left-pad","reason":"tests"}"#,
             json!({"ecosystem": "npm", "name": "left-pad", "reason": "tests"}),
@@ -173,6 +178,7 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         ("answer_handover", r#"{"handover_id":1,"accept":true}"#),
         ("list_agents", r#"{"session":"0123456789abcdef"}"#),
         ("transfer_task", r#"{"id":5,"to":"main","agent":"other"}"#),
+        ("request_approval", r#"{"question":"q","agent":"main"}"#),
         (
             "request_related_mrs",
             r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"r","agent":"main"}"#,

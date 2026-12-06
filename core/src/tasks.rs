@@ -1319,16 +1319,22 @@ impl Store {
     fn expire_at(&self, now_ms: i64) -> Result<()> {
         self.conn
             .execute(
-                // 已核准的大 MR 確認不過期：daemon 稍後才處理 (例如當時 oberon 沒連線) 時仍照使用者的決定放行
+                // 已核准的大 MR 確認不過期：daemon 稍後才處理 (例如當時 oberon 沒連線) 時仍照使用者的決定放行；
+                // 已核准的提問 (`ask`) 也不過期：agent 晚點查 approval_status 時仍是「同意」，不會變成「沒有回覆」
                 "UPDATE approvals SET status = 'expired' WHERE expires_ms < ?1
-                 AND (status = 'pending' OR (status = 'approved' AND action != ?2))",
-                params![now_ms, crate::commands::oberon::LARGE_MR_ACTION],
+                 AND (status = 'pending' OR (status = 'approved' AND action NOT IN (?2, ?3)))",
+                params![
+                    now_ms,
+                    crate::commands::oberon::LARGE_MR_ACTION,
+                    crate::commands::daemon::ASK_ACTION
+                ],
             )
             .map(drop)
             .map_err(|e| self.db(e))
     }
 
     /// agent 請求核准；同樣的請求 (任務、agent、操作、內容 hash) 已在等待或已核准時回傳既有的 id。
+    /// 提問 (`ask`) 只沿用等待中的：已回答的再問一次是新的提問 (已核准的提問不過期，不可永遠沿用舊的同意)。
     pub fn request_approval(
         &self,
         task_id: i64,
@@ -1343,8 +1349,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id FROM approvals WHERE task_id = ?1 AND agent = ?2 AND action = ?3 AND payload_hash = ?4
-                 AND status IN ('pending','approved') ORDER BY id DESC LIMIT 1",
-                params![task_id, agent, action, hash],
+                 AND (status = 'pending' OR (status = 'approved' AND action != ?5)) ORDER BY id DESC LIMIT 1",
+                params![task_id, agent, action, hash, crate::commands::daemon::ASK_ACTION],
                 |r| r.get::<_, i64>(0),
             )
             .optional()
@@ -1368,6 +1374,18 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.event(task_id, agent, &format!("approval_requested {id} {action}"))?;
         Ok(id)
+    }
+
+    /// agent 等待中的某個動作的核准數，不含內容 hash 相同的 (同樣的請求會沿用既有的 id)
+    pub fn pending_approvals(&self, agent: &str, action: &str, except_hash: &str) -> Result<i64> {
+        self.expire()?;
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE agent = ?1 AND action = ?2 AND payload_hash != ?3 AND status = 'pending'",
+                params![agent, action, except_hash],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
     }
 
     fn approval_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Approval>> {
@@ -2227,14 +2245,32 @@ mod tests {
         let waiting = s
             .request_approval(id, "uran", crate::commands::oberon::LARGE_MR_ACTION, "h9", "x", "")
             .unwrap();
+        // 已核准的提問 (ask) 也不過期；待核准的提問照常過期，拒絕的維持拒絕
+        let ask = crate::commands::daemon::ASK_ACTION;
+        let (yes, open, no) = (
+            s.request_approval(id, "main", ask, "a1", "x", "").unwrap(),
+            s.request_approval(id, "main", ask, "a2", "x", "").unwrap(),
+            s.request_approval(id, "main", ask, "a3", "x", "").unwrap(),
+        );
         s.decide(big, true).unwrap();
         s.decide(other, true).unwrap();
+        s.decide(yes, true).unwrap();
+        s.decide(no, false).unwrap();
         s.expire_at(i64::MAX).unwrap();
         let st = |a| s.approval(a).unwrap().unwrap().status;
         assert_eq!(
             (st(big), st(other), st(waiting)),
             ("approved".into(), "expired".into(), "expired".into())
         );
+        assert_eq!(
+            (st(yes), st(open), st(no)),
+            ("approved".into(), "expired".into(), "denied".into())
+        );
+        // 動作名稱比對位元組完全相等：大小寫或空白不同的不算提問
+        let fake = s.request_approval(id, "main", "Ask", "a4", "x", "").unwrap();
+        s.decide(fake, true).unwrap();
+        s.expire_at(i64::MAX).unwrap();
+        assert_eq!(st(fake), "expired");
         // 摘要最多 2000 個字元 (多位元組也以字元計)
         let e = s
             .request_approval(id, "main", "push", "h5", &"界".repeat(2001), "")

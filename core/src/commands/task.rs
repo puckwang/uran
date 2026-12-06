@@ -143,6 +143,12 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
             store.decide(id, true)?;
             match super::envs::after_approval(ctx, &store, id)? {
                 Some(done) => println!("approved {id}: {done}"),
+                None if store
+                    .approval(id)?
+                    .is_some_and(|a| a.action == super::daemon::ASK_ACTION) =>
+                {
+                    println!("approved {id}: the agent sees your answer (yes) with approval_status")
+                }
                 None => println!(
                     "approved {id}; the agent can now retry with approval_id = {id} (valid once, within 24 hours)"
                 ),
