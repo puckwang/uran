@@ -305,6 +305,8 @@ stateDiagram-v2
 | | | `deny`、`ask`、`allow` 寫進 agent 的 managed-settings：deny、ask 或不限制 |
 | | | 放寬需 `--yes`，下次 `uran start` 重建 agent 容器後生效 |
 | | | headless 的 auto 遇到 `ask` 等於拒絕 |
+| `agent.lsp` | 空 | 開 session 時載入的 LSP 語言 ([規則](#agentlsp)、[功能](code-analysis.md#lsp)) |
+| | | `uran config set` 時以空白或 `,` 分隔 |
 | `agent.npm_min_age_days` | `3` | 0..365 |
 | | | 建置 agent image 時 Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本 |
 | | | 縮短或設為 `0` 需 `--yes`，`0` 是不冷卻 |
@@ -327,6 +329,8 @@ stateDiagram-v2
 | | 這時 `package-lock.json` 的 `resolved` 保留 `registry.npmjs.org`，下載仍經 Portia ([Portia 設定](../moons/portia/docs/configuration.md#npmnugetpypi)) |
 | | 有私有 npm 上游時網址照常改寫成 Portia |
 | | PyPI 的 `uv.lock`、`poetry.lock` 記錄 Portia 的網址 |
+| 程式分析工具 | ast-grep 與 `uran-sinks` 一律安裝 ([功能](code-analysis.md)) |
+| | `agent.lsp` 的語言以 build arg `URAN_LSP` 傳入，Containerfile 的檢查腳本再以整個字串比對檢查 |
 | 額外 Ubuntu 套件 | 建置 agent image 時以 `apt-get install --no-install-recommends --` 安裝 `agent.apt_packages`，值為 TOML 字串陣列 |
 | | 名稱規則與 `--yes` 見[下方](#agentapt_packages) |
 | | CLI 檢查後設為 build arg `URAN_APT_PACKAGES`，Containerfile 內的 `check-apt-packages.sh` 再以整個字串比對檢查 |
@@ -369,6 +373,22 @@ stateDiagram-v2
 | 風險 | 套件的 postinst 在建置時以 root 執行 |
 | | 信任 Ubuntu 官方套件庫，簽章驗證不變 |
 | | 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗 |
+
+### `agent.lsp`
+
+例：`uran config set agent.lsp "typescript python csharp" --yes`
+
+| 項目 | 行為 |
+|---|---|
+| 值 | `typescript`、`python`、`csharp` 的子集合，TOML 字串陣列 |
+| | 只接受全小寫的這三個名稱，重複的只留一個 |
+| `--yes` | 加入 `csharp` 時需要，因為它會執行 repo 的程式 ([風險](architecture.md#已知風險)) |
+| | 其他語言與移除不需要 |
+| 套用 | 下次 `uran start` 或 `uran agent` 重建 agent image 與 agent 容器，只安裝設定的語言 |
+| | 有 session 時沿用舊容器並警告 |
+| | 下一個 session 依新設定載入 LSP |
+| 手動修改的錯誤值 | `uran start`、`uran agent` 在建置前拒絕執行 |
+| | `uran config unset agent.lsp` 仍可使用 |
 
 ## GitLab connector (oberon)
 

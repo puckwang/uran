@@ -584,12 +584,12 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await expect(card).toContainText("傳送使用統計");
   const tip = page.locator("#set-agent-telemetry-help");
   await expect(tip).toBeHidden();
-  await card.getByRole("button", { name: "說明" }).hover();
+  await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).hover();
   await expect(tip).toBeVisible();
   await expect(tip).toContainText("預設關閉");
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
-  await card.getByRole("button", { name: "說明" }).focus();
+  await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).focus();
   await expect(tip).toBeVisible();
   // 每一列都有說明
   await page.goto("/#/settings/gitlab");

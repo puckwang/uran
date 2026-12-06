@@ -31,7 +31,9 @@ uran audit --since week              # 稽核報表
 | 有哪些指令 | [CLI](docs/cli.md) |
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
 | 網頁管理介面 | [WebUI](docs/web.md) |
-| 怎麼編譯、測試、取得 binary | [開發](docs/development.md) |
+| agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
+| 怎麼編譯、測試、取得 binary、釋出版本 | [開發](docs/development.md) |
+| 各版本的變更 | [CHANGELOG](CHANGELOG.md) |
 | 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
 
 | 衛星 | 用途 | 文件 |

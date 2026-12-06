@@ -102,6 +102,7 @@ const KEYS: &[&str] = &[
     "agent.git_user_email",
     "agent.image_max_age_days",
     "agent.apt_packages",
+    "agent.lsp",
     "agent.npm_min_age_days",
     "agent.telemetry",
     "agent.git_discard",
@@ -171,6 +172,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.image_max_age_days", Level::Direct),
     // 建置時以 root 執行套件的 install script
     ("agent.apt_packages", Level::ReadOnly),
+    // 固定的三個語言；加入 csharp 是放寬 (稽核記 loosening)
+    ("agent.lsp", Level::Direct),
     ("agent.npm_min_age_days", Level::Direct),
     ("agent.telemetry", Level::Direct),
     ("agent.git_discard", Level::Direct),
@@ -283,8 +286,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 })
                 .collect(),
         ),
-        // 以空白或 `,` 分隔；重複的名稱只留第一個 (名稱由 apply_set 的 check_apt_packages 檢查)
-        "apt_packages" => {
+        // 以空白或 `,` 分隔；重複的名稱只留第一個 (名稱由 apply_set 的 check_apt_packages、check_lsp 檢查)
+        "apt_packages" | "lsp" => {
             let mut names: Vec<&str> = Vec::new();
             for n in raw
                 .split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -391,6 +394,12 @@ fn apt_packages_added(old: &Config, new: &Config) -> bool {
         .any(|p| !old.agent.apt_packages.contains(p))
 }
 
+/// 加入會執行 repo 程式的 LSP 語言 (C#：載入專案時跑 MSBuild)。
+fn lsp_runs_repo_code_added(old: &Config, new: &Config) -> bool {
+    let has = |c: &Config| c.agent.lsp.iter().any(|l| l == crate::config::LSP_RUNS_REPO_CODE);
+    has(new) && !has(old)
+}
+
 /// npm 冷卻期縮短 (更快裝到剛發佈、可能尚未被發現的惡意版本)。
 fn npm_cooldown_shortened(old: &Config, new: &Config) -> bool {
     new.agent.npm_min_age_days < old.agent.npm_min_age_days
@@ -454,12 +463,13 @@ fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
 }
 
-/// 放寬的變更 (需 `--yes`)：workspace 移到預設以外的位置；agent image 加入套件或縮短 npm 冷卻期；GitLab 的啟用、改網址、bot 或分支前綴、
+/// 放寬的變更 (需 `--yes`)：workspace 移到預設以外的位置；agent image 加入套件、載入 C# LSP 或縮短 npm 冷卻期；GitLab 的啟用、改網址、bot 或分支前綴、
 /// 加入 trusted_users、擴大範圍、改為公開留言。
 pub fn loosening(old: &Config, new: &Config) -> bool {
     let (o, n) = (&old.gitlab, &new.gitlab);
     workspace_moved(old, new)
         || apt_packages_added(old, new)
+        || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
         || auto_raised(old, new)
@@ -535,6 +545,7 @@ pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     let mut new = Config::from_current(table)?;
     // 讀取時不檢查的欄位：寫入前檢查 (存檔時也會再檢查)
     crate::config::check_apt_packages(&new.agent.apt_packages)?;
+    crate::config::check_lsp(&new.agent.lsp)?;
     // 第一次啟用時記下時間：之前就存在的 To-Do 不處理
     if new.gitlab.enabled && new.gitlab.since.is_empty() {
         new.gitlab.since = crate::time::rfc3339(crate::time::now_ms());
@@ -680,6 +691,8 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
             "moves the directory the agent can write"
         } else if apt_packages_added(&ctx.cfg, &new) {
             "adds packages to the agent image (their install scripts run as root at build time)"
+        } else if lsp_runs_repo_code_added(&ctx.cfg, &new) {
+            "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)"
         } else if npm_cooldown_shortened(&ctx.cfg, &new) {
             "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
         } else if web_opened(&ctx.cfg, &new) {
@@ -1165,6 +1178,42 @@ mod tests {
         assert!(!loosening(&on, &on), "unchanged");
         for bad in ["1", "yes", "True", "TRUE", " true", "true ", "on", ""] {
             assert!(apply_set(&cfg, "agent.telemetry", Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// agent.lsp：加入 csharp 需 --yes (放寬：MSBuild 執行 repo 的程式)；其他語言、移除、unset 不需；
+    /// 名稱以位元組完全相等比對，變形一律拒絕；WebUI 可直接改 (加入 csharp 時稽核記 loosening)
+    #[test]
+    fn lsp_key() {
+        let cfg = Config::default();
+        let ts = apply_set(&cfg, "agent.lsp", Some("python, typescript python")).unwrap();
+        assert_eq!(ts.agent.lsp, ["python", "typescript"]);
+        assert_eq!(ts.agent.lsp_arg().unwrap(), "typescript python");
+        assert!(!loosening(&cfg, &ts));
+        let cs = apply_set(&ts, "agent.lsp", Some("typescript python csharp")).unwrap();
+        assert!(loosening(&ts, &cs));
+        assert!(loosening(&cfg, &apply_web(&cfg, "agent.lsp", Some("csharp")).unwrap()));
+        for raw in [Some("typescript"), Some(""), None, Some("csharp python typescript")] {
+            let n = apply_set(&cs, "agent.lsp", raw).unwrap();
+            assert!(!loosening(&cs, &n), "{raw:?}");
+        }
+        assert!(apply_set(&cs, "agent.lsp", None).unwrap().agent.lsp.is_empty());
+        for bad in [
+            "CSharp",
+            "c#",
+            "python;id",
+            "$(id)",
+            "rust",
+            "../csharp",
+            "ｃsharp",
+            "python\ncsharp",
+        ] {
+            assert!(apply_set(&cfg, "agent.lsp", Some(bad)).is_err(), "{bad:?}");
+            assert!(apply_web(&cfg, "agent.lsp", Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(level("agent.lsp"), Some(Level::Direct));
+        for bad in ["agent.LSP", "agent.lsp ", "Agent.lsp"] {
+            assert_eq!(level(bad), None, "{bad:?}");
         }
     }
 

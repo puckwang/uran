@@ -23,6 +23,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// 0..=[`MAX_ITEMS`] 項，每項 1..=[`MAX_TEXT`] 個字元、不含 `,` 與空白
     List,
+    /// 列出的值的子集合：每項都是列出的值之一、不重複
+    Subset(&'static [&'static str]),
 }
 
 pub const MAX_INT: u64 = 1_000_000_000;
@@ -34,6 +36,7 @@ pub const MAX_CHANGES: usize = 64;
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
+const LSP: &[&str] = &["typescript", "python", "csharp"];
 
 /// 設定頁顯示的所有鍵 (順序即顯示順序)。core 的級別表必須涵蓋每一個 (core 有測試)。
 pub const SETTINGS: &[(&str, Kind)] = &[
@@ -45,6 +48,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.git_user_email", Kind::Text),
     ("agent.image_max_age_days", Kind::Int),
     ("agent.apt_packages", Kind::List),
+    ("agent.lsp", Kind::Subset(LSP)),
     ("agent.npm_min_age_days", Kind::Int),
     ("agent.telemetry", Kind::Bool),
     ("agent.git_discard", Kind::Choice(POLICY)),
@@ -170,6 +174,17 @@ impl SettingValue {
                     return Err(bad("value", "too many items"));
                 }
                 items.iter().try_for_each(|i| check_item(i))
+            }
+            (Kind::Subset(opts), SettingValue::List(items)) => {
+                for (i, item) in items.iter().enumerate() {
+                    if !opts.contains(&item.as_str()) {
+                        return Err(bad("value", "not one of the options"));
+                    }
+                    if items[..i].contains(item) {
+                        return Err(bad("value", "duplicate item"));
+                    }
+                }
+                Ok(())
             }
             _ => Err(bad("value", "wrong type for this setting")),
         }
@@ -406,6 +421,9 @@ mod tests {
             r#"{"changes":[{"key":"gitlab.trusted_users","value":[]}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":null}]}"#,
             r#"{"changes":[{"key":"workspace","value":"/Volumes/Work/中文"}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["typescript","python","csharp"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["csharp"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":[]}]}"#,
         ];
         for j in ok {
             set(j).unwrap_or_else(|e| panic!("{j}: {e}"));
@@ -426,6 +444,18 @@ mod tests {
             r#"{"changes":[{"key":"engine","value":"Docker"}]}"#,
             r#"{"changes":[{"key":"engine","value":"nerdctl"}]}"#,
             r#"{"changes":[{"key":"engine","value":"docker "}]}"#,
+            // 子集合：大小寫、空白、重複、不在選項、型別、跳脫與 NUL
+            r#"{"changes":[{"key":"agent.lsp","value":["CSharp"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["csharp "]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["python","python"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["rust"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["c#"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["\u0063sharp","csharp"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":["csharp\u0000"]}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":"csharp"}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":"typescript,python"}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":true}]}"#,
+            r#"{"changes":[{"key":"agent.lsp","value":[1]}]}"#,
             // 文字與清單的字元
             r#"{"changes":[{"key":"agent.git_user_name","value":"a\nb"}]}"#,
             r#"{"changes":[{"key":"agent.git_user_name","value":"a\u202eb"}]}"#,

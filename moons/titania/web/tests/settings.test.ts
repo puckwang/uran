@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, rowsOf, splitList, toValue, type Group } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 54 個鍵相同", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 55 個鍵相同", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).map((r) => r.key));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(54);
+    expect(keys.length).toBe(55);
   });
 
   it("草稿：清單以逗號連接、未設定為空字串、開關為布林", () => {
@@ -78,6 +78,21 @@ describe("設定表單", () => {
     expect("error" in toValue({ t: "text" }, "x".repeat(256))).toBe(true);
     expect(toValue({ t: "text" }, "x".repeat(255))).toEqual({ value: "x".repeat(255) });
     expect(splitList("a,,b  c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("LSP 語言：選項的子集合，依選項順序、不重複", () => {
+    const lsp = rowsOf(FORMS.agent).find((r) => r.key === "agent.lsp")!.kind as Extract<Kind, { t: "subset" }>;
+    expect(lsp.options.map((o) => o.value)).toEqual(["typescript", "python", "csharp"]);
+    expect(lsp.options.find((o) => o.value === "csharp")!.warn).toBeTruthy();
+    expect(toValue(lsp, "csharp\ntypescript\ncsharp")).toEqual({ value: ["typescript", "csharp"] });
+    expect(toValue(lsp, "")).toEqual({ value: [] });
+    for (const s of ["CSharp", "c#", "rust", "csharp\u0000", "ｃsharp"]) expect("error" in toValue(lsp, s)).toBe(true);
+    expect(toggleSubset(lsp, "csharp", "typescript", true)).toBe("typescript\ncsharp");
+    expect(toggleSubset(lsp, "typescript\ncsharp", "csharp", false)).toBe("typescript");
+    // 順序不同不算修改
+    const g: Group[] = [{ title: "", rows: [{ key: "agent.lsp", label: "", kind: lsp }] }];
+    expect(changedRows(g, () => true, { "agent.lsp": "python\ntypescript" }, { "agent.lsp": "typescript\npython" })).toEqual([]);
+    expect(changedRows(g, () => true, { "agent.lsp": "python" }, { "agent.lsp": "python\ncsharp" })).toHaveLength(1);
   });
 
   it("Secret 的值：1..=4095 個可見 ASCII", () => {

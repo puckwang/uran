@@ -222,6 +222,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_AGENT_MEMORY", cfg.agent.memory.clone()),
         ("URAN_AGENT_CPUS", cfg.agent.cpus.clone()),
         ("URAN_APT_PACKAGES", cfg.agent.apt_packages_arg()?),
+        ("URAN_LSP", cfg.agent.lsp_arg()?),
         ("URAN_NPM_MIN_AGE_DAYS", cfg.agent.npm_min_age_days.to_string()),
         ("POSTGRES_PASSWORD", db_secret("db-password")?),
         ("AGENT_DB_PASSWORD", db_secret("db-agent-password")?),

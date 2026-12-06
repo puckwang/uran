@@ -483,6 +483,8 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     let session = Session::start(&ctx.path(home::STATE), &session_label("agent", &name, &sid, &env, None))?;
     drop(lock);
     let interactive = std::io::stdin().is_terminal();
+    // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
+    let lsp = ctx.cfg.agent.lsp_languages(true);
     let status = process::status(&mut exec_command(
         ctx.engine()?,
         &Exec {
@@ -492,6 +494,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
             interactive,
             shell,
             telemetry: ctx.cfg.agent.telemetry,
+            lsp: &lsp,
         },
         args,
     ));
@@ -602,6 +605,20 @@ pub(super) struct Exec<'a> {
     pub interactive: bool,
     pub shell: bool,
     pub telemetry: bool,
+    /// claude 載入的 LSP plugin ([`lsp_args`])；shell 時不使用
+    pub lsp: &'a [&'static str],
+}
+
+/// image 內 LSP plugin 的位置 (`<目錄>/<語言>/.claude-plugin/plugin.json`，Containerfile 建立)
+pub(super) const LSP_PLUGIN_DIR: &str = "/opt/uran/lsp";
+
+/// claude 載入 LSP plugin 的參數：每個語言一組 `--plugin-dir <目錄>/<語言>`。
+/// 語言來自 [`crate::config::AgentConfig::lsp_languages`] (固定的名稱)，不含使用者輸入
+pub(super) fn lsp_args(langs: &[&str]) -> Vec<String> {
+    langs
+        .iter()
+        .flat_map(|l| ["--plugin-dir".to_string(), format!("{LSP_PLUGIN_DIR}/{l}")])
+        .collect()
 }
 
 /// 在 Environment 的 agent 容器內啟動 claude 或 bash。`exec` 在容器名稱之後就不再解析自己的選項，
@@ -628,6 +645,7 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
             cmd.arg("claude")
                 .arg("--settings")
                 .arg(format!("{}/{}/settings.json", crate::claude::AGENTS_MOUNT, x.agent))
+                .args(lsp_args(x.lsp))
                 .args(args);
         }
         // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
@@ -848,7 +866,38 @@ mod tests {
             interactive,
             shell,
             telemetry,
+            lsp: &[],
         }
+    }
+
+    /// LSP plugin 接在 --settings 之後、使用者參數之前；shell 不帶；沒有語言時不帶
+    #[test]
+    fn exec_loads_lsp_plugins() {
+        let engine = Engine::new(Kind::Docker, Path::new("/r"));
+        let user = [OsString::from("--plugin-dir"), OsString::from("/workspace/main/mine")];
+        let langs = ["typescript", "csharp"];
+        let cl = Exec {
+            lsp: &langs,
+            ..x("default", "main", false, false, false)
+        };
+        let a = args(&exec_command(&engine, &cl, &user));
+        assert!(a.ends_with(&[
+            "claude".into(),
+            "--settings".into(),
+            "/etc/uran/agents/main/settings.json".into(),
+            "--plugin-dir".into(),
+            "/opt/uran/lsp/typescript".into(),
+            "--plugin-dir".into(),
+            "/opt/uran/lsp/csharp".into(),
+            "--plugin-dir".into(),
+            "/workspace/main/mine".into(),
+        ]));
+        let sh = Exec {
+            lsp: &langs,
+            ..x("default", "main", false, true, false)
+        };
+        assert!(!args(&exec_command(&engine, &sh, &[])).iter().any(|a| a.contains("lsp")));
+        assert!(lsp_args(&[]).is_empty());
     }
 
     #[test]

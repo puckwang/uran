@@ -33,6 +33,8 @@ jobs:
         working-directory: ${{ matrix.dir }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
@@ -44,6 +46,33 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  # uran-sinks 的規則 (core/tests/sinks.rs)：以 agent image 相同版本的 ast-grep (比對 runtime/compose.yml 的 SHA-256) 實際掃描
+  sinks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: core
+      - run: |
+          set -eu
+          v=$(sed -n 's/^ *AST_GREP_VERSION: "\(.*\)"$/\1/p' ../runtime/compose.yml)
+          sha=$(sed -n 's/^ *AST_GREP_SHA256_X86_64: "\(.*\)"$/\1/p' ../runtime/compose.yml)
+          dir=$(mktemp -d)
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$dir/sg.tgz" "https://registry.npmjs.org/@ast-grep/cli-linux-x64-gnu/-/cli-linux-x64-gnu-$v.tgz"
+          echo "$sha  $dir/sg.tgz" | sha256sum -c -
+          tar -xzf "$dir/sg.tgz" -C "$dir"
+          echo "URAN_TEST_AST_GREP=$dir/package/ast-grep" >> "$GITHUB_ENV"
+      - run: URAN_REQUIRE_SINKS_TESTS=1 cargo test --locked --test sinks
+
   # 授權、來源與 RustSec advisory (根目錄的 deny.toml 套用到所有 crate)
   licenses:
     strategy:
@@ -53,6 +82,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@c3bbe7e4e3f7baeee1a3dd9aec0a3b2aded580fb # v2.1.1
         with:
           manifest-path: ${{ matrix.manifest }}
@@ -66,6 +97,8 @@ jobs:
         working-directory: moons/titania/web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
@@ -80,6 +113,8 @@ jobs:
         working-directory: moons/titania
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker build -f Containerfile -t titania:ci .
       - run: docker run -d --name titania --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true titania:ci
       - run: for i in $(seq 1 20); do docker exec titania /titania health && exit 0; sleep 1; done; exit 1
@@ -96,6 +131,8 @@ jobs:
         working-directory: moons/ariel
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker compose --profile smoke build
       - run: docker compose --profile smoke run --rm smoke
       - if: always()
@@ -110,6 +147,8 @@ jobs:
         working-directory: moons/oberon
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker build -f Containerfile -t oberon:ci .
       - run: docker run -d --name oberon --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true oberon:ci
       - run: for i in $(seq 1 20); do docker exec oberon /oberon health && exit 0; sleep 1; done; exit 1
@@ -127,6 +166,8 @@ jobs:
         working-directory: moons/miranda
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker build -f Containerfile -t miranda:ci .
       - run: docker run -d --name miranda --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true miranda:ci
       - run: for i in $(seq 1 20); do docker exec miranda /miranda health && exit 0; sleep 1; done; exit 1
@@ -143,6 +184,8 @@ jobs:
         working-directory: moons/portia
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker build -f Containerfile -t portia:ci .
 
   # Prospero：真實 collector 的冒煙測試
@@ -154,6 +197,8 @@ jobs:
         working-directory: moons/prospero
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker compose build egress
       - run: ENGINE=docker sh tests/smoke.sh
 
@@ -163,6 +208,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
@@ -199,6 +246,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable

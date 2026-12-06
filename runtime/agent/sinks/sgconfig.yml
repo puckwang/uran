@@ -1,0 +1,5 @@
+# uran-sinks 的 ast-grep 設定：只用這裡的規則 (repo 內的 sgconfig.yml 不會被讀取)
+ruleDirs: [rules]
+# tsx 的語法涵蓋 TypeScript 與 JavaScript (含 JSX)：一份規則套用到所有副檔名
+languageGlobs:
+  tsx: ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"]

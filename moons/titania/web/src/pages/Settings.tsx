@@ -12,7 +12,7 @@ import { clean } from "../lib/text";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, startNeeded, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { parseRefreshSeconds, REFRESH_PRESETS, useRefreshSeconds } from "../lib/prefs";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
@@ -384,6 +384,25 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
     // 伺服器的值不在選項中時照原樣顯示 (停用)
     const opts = k.options.some((o) => o.value === value) ? k.options : [...k.options, { value: String(value), label: String(value) }];
     return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
+  }
+  if (k.t === "subset") {
+    const on = new Set(splitList(String(value)));
+    const warns = k.options.filter((o) => o.warn && on.has(o.value));
+    return (
+      <div className="subset" role="group" aria-labelledby={labelId}>
+        {k.options.map((o) => (
+          <label key={o.value} className="check">
+            <input type="checkbox" name={`${row.key}.${o.value}`} checked={on.has(o.value)} disabled={disabled} onChange={(e) => onChange(toggleSubset(k, String(value), o.value, e.target.checked))} />
+            {o.label}
+          </label>
+        ))}
+        {warns.map((o) => (
+          <span key={o.value} className="tag warn" role="note">
+            <Txt value={o.warn!} />
+          </span>
+        ))}
+      </div>
+    );
   }
   if (k.t === "list") {
     // 清單：多行輸入框 (一行一項，也接受逗號或空白分隔)；行數隨項目增加

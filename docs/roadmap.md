@@ -61,6 +61,11 @@
 | | 欄位與 Portia 共用 `ts`、`client_ip`、`method`、`decision`、`reason`、`status`、`duration_ms` 等名稱 |
 | | 不稽核回應 body |
 | API gateway | Envoy：token 不交給 agent、依 method 與路徑放行 |
+| review 的強制掃描 | `checkout` MR 時先跑 `uran-sinks --diff`，結果寫進 `CONTEXT.md` 旁的 `FINDINGS.md` |
+| | `review` 要逐筆附上判定：真問題或誤報與一句理由，缺少時拒絕 |
+| | 目前只由規則要求 agent 自己執行 |
+| taint 分析 | Opengrep 追蹤使用者輸入流到 `uran-sinks` 的類別 |
+| | 規則來源與授權確定後再做 |
 | osv-scanner | CI 從 github.com 下載固定版本的 release binary 並驗證 sha256 |
 | | 補上 GHSA 與 OSV MAL 資料 |
 | `uran tool` | 登記單一 binary 工具，存在 `settings.toml` |

@@ -1,0 +1,129 @@
+# 程式分析工具
+
+agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫鏈，不必用 shell 搜尋；`uran-sinks` 列出程式中呼叫敏感 API 與不安全設定的位置，給 review 的 agent 逐筆審查。兩者都不連網。
+
+## LSP
+
+例：`uran config set agent.lsp "typescript python"` 後，下次 `uran start` 重建 agent image；之後開的 session 中，Claude Code 的 LSP tool 可以對 `.ts`、`.py` 檔查定義、找引用、看呼叫鏈。
+
+| 語言 | 檔案 | language server | 執行 repo 的程式 |
+|---|---|---|---|
+| `typescript` | `.ts`、`.tsx`、`.mts`、`.cts`、`.js`、`.jsx`、`.mjs`、`.cjs` | TypeScript 原生版的 `tsc`，以 LSP 模式執行 | 否 |
+| `python` | `.py`、`.pyi` | pyright | 否 |
+| `csharp` | `.cs` | Microsoft 的 roslyn-language-server | **會**，載入專案時執行 MSBuild |
+
+設定的規則見 [configuration.md](configuration.md#agentlsp)。
+
+### 哪些 session 有 LSP
+
+| session | 載入的語言 |
+|---|---|
+| `uran agent` | `agent.lsp` 的全部 |
+| Auto 處理的任務 | `agent.lsp` 的全部 |
+| Auto 處理標示 `untrusted` 的任務 | `agent.lsp` 中 `csharp` 以外的 |
+| `uran agent --edit-claude` 的編輯容器 | 無 |
+
+- 每種語言是一個 Claude Code plugin，放在 image 內，由 core 在開 session 時帶入。agent 改不到 plugin，也加不了其他語言。
+- 設定了語言、image 卻還沒重建時，那個語言的 LSP tool 回報找不到 server，其他功能照常。
+
+### 安全
+
+| 項目 | 設計 |
+|---|---|
+| TypeScript | 不載入 tsconfig 指定的 plugin，不使用 repo 內的 `node_modules/typescript` |
+| Python | pyright 不執行 repo 內的 Python 直譯器或 venv |
+| C# | MSBuild 會執行 repo 的 `.csproj`、`Directory.Build.*` 內的 target，等於執行 repo 的程式 |
+| | 所以加入 `csharp` 算放寬，見 [已知風險](architecture.md#已知風險) |
+| | 遙測關閉，不使用跨 session 共用的 daemon 模式，不載入額外的 extension |
+| 網路 | language server 在 image 建置時裝好，執行期不下載任何東西 |
+| 資源 | language server 佔用 agent 容器的記憶體 `agent.memory`，大型 repo 每種語言可能用到數 GB |
+
+## 敏感呼叫清單 `uran-sinks`
+
+例：review 一個 MR 時，在 repo 內執行
+
+```
+uran-sinks --diff origin/main
+```
+
+```
+uran-sinks: eval 0, process 1, http 1, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0
+[process] src/jobs/convert.py:31  subprocess.run(cmd, shell=True)
+[http] src/api/proxy.ts:18  fetch(req.query.url)
+[file] src/api/download.ts:40  fs.createReadStream(path.join(root, name))
+[xss] src/web/Comment.tsx:12  <div dangerouslySetInnerHTML={{ __html: body }} />
+```
+
+agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
+
+| 選項 | 行為 |
+|---|---|
+| `[路徑]` | 掃描的檔案或資料夾，預設 `.` |
+| `--diff <ref>` | 只列和 `<ref>` 相比新增或修改的行，包括還沒 commit 的修改 |
+| `--category <類別>` | 只列這個類別，可以重複 |
+| `--help` | 印出用法與類別，exit code 0 |
+
+### 類別
+
+| 類別 | TypeScript／JavaScript | Python | C# |
+|---|---|---|---|
+| `eval` | `eval`、`new Function`、字串形式的 `setTimeout`／`setInterval`、`vm.*` | `eval`、`exec`、`compile`、`__import__` | `CSharpScript.Evaluate*`／`RunAsync`、`Assembly.Load*`、`Activator.CreateInstance` |
+| | 參數不是常值的 `require`／`import()` | | 參數不是常值的 `Type.GetType` |
+| | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | | |
+| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*` | `Process.Start`、`new ProcessStartInfo` |
+| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp` | `HttpClient`、`WebClient`、`HttpWebRequest` |
+| `file` | `fs` 的讀、寫、刪除、搬移、`open*` | `open`、`Path.read_*`、`os.open` | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` |
+| | `res.sendFile`、`res.download` | | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` |
+| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*` | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` |
+| `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串 | `FromSqlRaw`、`ExecuteSqlRaw` |
+| | NoSQL 的 `$where`，或查詢條件含 `req.body`／`query`／`params` | | Dapper、`*Command`、`CommandText` 帶字串拼接 |
+| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` |
+| | `.html(內容)`、`dangerouslySetInnerHTML`、`bypassSecurityTrust*`、`SafeString` | | `Content(…, "text/html")` |
+| | `res.send`／`write`／`end` 帶組出來的字串 | | |
+| `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | | `Redirect*`、`Response.Redirect`、`new RedirectResult` |
+| `xml` | libxmljs 的 `noent: true` | | `DtdProcessing.Parse`、`ProhibitDtd = false`、`XmlUrlResolver`、啟用 script 的 XSLT |
+| | XPath 的 `select`／`evaluate` 帶組出來的字串 | | `SelectNodes` 等 XPath 查詢帶字串拼接 |
+| `ldap` | `filter` 是組出來的字串 | | `DirectorySearcher`、`Filter` 帶字串拼接 |
+| `regex` | `RegExp` 的 pattern 不是常值 | | `Regex` 的 pattern 不是常值 |
+| `proto` | `_.merge`／`set`／`defaultsDeep` 等、`$.extend(true, …)`、`obj[a][b] = v` | | |
+| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` |
+| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` |
+| | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` |
+| | `jwt.decode`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` |
+| | `postMessage(…, "*")`、`message` 事件的 listener | | |
+
+- 呼叫的 optional chaining (`a?.f()`)、中括號 (`a["f"]()`) 與完整命名空間 (`System.IO.File.Delete`) 都和一般寫法一樣列出。
+- 列出的不一定是漏洞：例如 `Math.random` 用在畫面效果就沒問題，由 agent 判斷用途。
+
+### 輸出
+
+| 情況 | 結果 |
+|---|---|
+| 有符合的呼叫 | 第一行是各類別的數量，之後一行一筆 |
+| 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
+| 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
+| 沒有符合的呼叫 | 只有數量那一行 |
+| 選項錯誤、`<ref>` 不存在 | 錯誤訊息，exit code 2 |
+| ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
+| `--diff` 時有檔名含控制字元、引號或反斜線 | 錯誤訊息，exit code 2；不加 `--diff` 時照常掃描 |
+| `--diff` 時路徑是絕對路徑 | 錯誤訊息，exit code 2 |
+
+有沒有符合的呼叫，exit code 都是 0。
+
+### 範圍與限制
+
+- 只解析原始碼，不執行 repo 的程式。規則是 uran 內建的，repo 加不了規則。
+- 依 `.gitignore` 略過檔案。
+- 底層的 ast-grep 也在 PATH 上，agent 可以直接用它做結構化搜尋。
+
+| 限制 | 例 |
+|---|---|
+| 別名與解構只涵蓋常見寫法 | `const { exec } = require('child_process')` 涵蓋，再轉手指派的不涵蓋 |
+| 專案自己包裝的函式 | `HttpHelper.Get(url)` 不列出 |
+| 動態呼叫 | `obj['ev' + 'al']` 不列出 |
+| 只看單一呼叫的寫法，不追資料流 | 組好的 SQL 字串存進變數再傳入，`sql` 不列出 |
+| 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
+
+## 版本
+
+language server 與 ast-grep 的版本與 SHA-256 都固定，升級時兩者一起改。建置時下載的套件比對 SHA-256，不符就建置失敗。下載來源見 [架構](architecture.md#agent-容器)。

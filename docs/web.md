@@ -222,7 +222,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用 |
@@ -418,6 +418,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 舊的 `#/settings/environment` 轉到 Environment |
 | | | 說明 icon | 每列名稱旁，hover、focus 時顯示做什麼、預設、副作用 |
 | | | `agent.telemetry` | 在 Agent 的「Claude Code」分組，傳送使用統計 |
+| | | `agent.lsp` | 在 Agent 的「Claude Code」分組，三個勾選框：TypeScript、Python、C# |
+| | | | 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true` |
 | | | Claude | 使用者層級 `CLAUDE.md`、`settings.json` 的前 8 行預覽與「編輯」 |
 | | | Mirror | 唯讀：每個 mirror 的專案 id 與路徑、大小、最後 fetch 時間、借用它的登記 repo 數 |
 | | | 套件白名單 | 操作列的學習模式：關閉時「開始學習」、進行中「結束學習」、待勾選「檢視學到的套件」 |

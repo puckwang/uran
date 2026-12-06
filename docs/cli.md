@@ -75,7 +75,7 @@ podman compose version   # 應顯示 Docker Compose version …
 | `uran status` | 容器狀態、開著的 session 數 | |
 | | Auto 開啟中的 Agent | |
 | | agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號 | |
-| | 有設定時：`agent.apt_packages` | |
+| | 有設定時：`agent.apt_packages`、`agent.lsp` | |
 | | npm 冷卻期 | |
 | | 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …` | |
 | | core daemon 是否執行 | |

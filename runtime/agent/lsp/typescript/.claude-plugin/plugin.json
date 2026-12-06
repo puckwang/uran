@@ -1,0 +1,21 @@
+{
+  "name": "uran-lsp-typescript",
+  "version": "1.0.0",
+  "description": "TypeScript/JavaScript LSP (TypeScript native tsc --lsp), installed in the uran agent image",
+  "lspServers": {
+    "typescript": {
+      "command": "/opt/uran/lsp/typescript/server/lib/tsc",
+      "args": ["--lsp", "--stdio"],
+      "extensionToLanguage": {
+        ".ts": "typescript",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".tsx": "typescriptreact",
+        ".js": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".jsx": "javascriptreact"
+      }
+    }
+  }
+}

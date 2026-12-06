@@ -2534,3 +2534,17 @@ a.bd-tk-n {
     grid-template-columns: 1fr;
   }
 }
+
+/* 子集合的勾選框：一行排開，警告在下一行 */
+.subset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 32px;
+}
+
+.subset > .tag {
+  flex-basis: 100%;
+  white-space: normal;
+}

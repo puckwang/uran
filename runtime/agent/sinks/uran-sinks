@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# uran-sinks：列出呼叫敏感 API 與不安全設定的位置 (類別見 CATEGORIES)，給 review 的 agent 逐筆審查。
+# 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
+set -euo pipefail
+
+CATEGORIES=(eval process http file deserialize sql xss redirect xml ldap regex proto crypto config)
+MAX_HITS=500
+MAX_SNIPPET=120
+CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}
+AST_GREP=${URAN_SINKS_AST_GREP:-ast-grep}
+
+usage() {
+	echo "usage: uran-sinks [--diff <ref>] [--category <name>]... [path]"
+	echo "categories: ${CATEGORIES[*]}"
+}
+die() {
+	echo "uran-sinks: $*" >&2
+	exit 2
+}
+
+path= ref= diff=0
+selected=()
+while (($#)); do
+	case $1 in
+	--diff)
+		(($# >= 2)) || { usage >&2; exit 2; }
+		ref=$2 diff=1
+		shift 2
+		;;
+	--category)
+		(($# >= 2)) || { usage >&2; exit 2; }
+		ok=0
+		for c in "${CATEGORIES[@]}"; do [[ $2 == "$c" ]] && ok=1; done
+		((ok)) || die "unknown category: $2 (expected one of: ${CATEGORIES[*]})"
+		selected+=("$2")
+		shift 2
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-*) die "unknown option: $1" ;;
+	*)
+		[[ -z $path ]] || die "only one path"
+		path=$1
+		shift
+		;;
+	esac
+done
+path=${path:-.}
+# 以 - 開頭的值會被 git、ast-grep 當成選項
+[[ $path != -* ]] || die "path must not start with -"
+[[ -e $path ]] || die "no such file or directory: $path"
+# --diff 的檔名是相對於目前目錄：絕對路徑會對不上
+((diff == 0)) || [[ $path != /* ]] || die "--diff needs a relative path"
+# 類別一律依固定順序，重複的只留一個
+cats=()
+for c in "${CATEGORIES[@]}"; do
+	if ((${#selected[@]} == 0)) || [[ " ${selected[*]} " == *" $c "* ]]; then cats+=("$c"); fi
+done
+
+# --diff：和 <ref> 相比新增或修改的行 ({"檔案": [[起, 迄], ...]})，包括還沒 commit 的修改與新檔案。
+# 不讓 repo 的設定在這裡執行程式：關掉 fsmonitor、外部 diff 與 textconv
+changed='{}'
+if ((diff)); then
+	[[ $ref != -* && -n $ref ]] || die "ref must not be empty or start with -"
+	# core.quotePath=false：非 ASCII 的檔名不加引號
+	git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false "$@"; }
+	git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "--diff needs a git repository"
+	git rev-parse --verify --quiet --end-of-options "$ref^{commit}" >/dev/null || die "unknown ref: $ref"
+	# 仍需加引號的檔名 (含控制字元、雙引號、反斜線) 對應不到 ast-grep 的結果：拒絕，不默默漏掉 (fail closed)
+	# grep -z：檔名以 NUL 分隔；C locale 的 [:cntrl:] 只有 ASCII 控制字元 (非 ASCII 的檔名不受影響)。
+	# 用 -c 讀完全部輸入 (-q 提早結束會讓 git 收到 SIGPIPE，pipefail 下反而判成沒有)
+	bad=$({
+		git diff --name-only -z --no-ext-diff --relative --end-of-options "$ref" -- "$path"
+		git ls-files --others --exclude-standard -z -- "$path"
+	} | LC_ALL=C grep -cz '[[:cntrl:]"\\]' || true)
+	((${bad:-0} == 0)) || die "--diff cannot handle file names with control characters, quotes or backslashes; run without --diff"
+	changed=$(
+		{
+			git diff -U0 --no-color --no-ext-diff --no-textconv --relative --end-of-options "$ref" -- "$path" |
+				awk '
+					/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
+					/^@@ / {
+						split($3, a, ","); s = substr(a[1], 2) + 0; n = (2 in a) ? a[2] + 0 : 1
+						if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
+					}'
+			git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
+		} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])'
+	)
+fi
+
+# 先收完 ast-grep 的輸出再彙整：ast-grep 失敗時不印出全是 0 的數量 (fail closed)
+hits=$("$AST_GREP" scan -c "$CONFIG" --json=stream "$path") || die "ast-grep failed"
+jq -rn \
+		--argjson changed "$changed" \
+		--argjson diff "$diff" \
+		--argjson max "$MAX_HITS" \
+		--argjson snip "$MAX_SNIPPET" \
+		--args '
+		# 控制字元換成 U+FFFD (檔名與程式碼都可能含有)
+		def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; "�");
+		($ARGS.positional) as $cats
+		| [inputs
+			| {cat: (.ruleId | split("-")[0]), file: (.file | ltrimstr("./")),
+			   start: (.range.start.line + 1), end: (.range.end.line + 1),
+			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}
+			| select(.cat as $c | $cats | index($c))
+			| select($diff == 0 or (.file as $f | .start as $s | .end as $e
+				| any(($changed[$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
+		| unique_by([.file, .start, .cat])
+		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
+		| . as $hits
+		| "uran-sinks: " + ([$cats[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ")),
+		  ($hits[:$max][] | "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])"),
+		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end)
+		' "${cats[@]}" <<<"$hits"

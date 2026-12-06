@@ -1,0 +1,537 @@
+//! `uran-sinks` (agent image 內的敏感呼叫清單，docs/code-analysis.md) 的整合測試：以 ast-grep 執行
+//! `runtime/agent/sinks` 的腳本與規則，比對完整輸出。
+//!
+//! 需要 ast-grep：`URAN_TEST_AST_GREP` 設為 binary 的路徑。沒有設定時略過並印出原因；
+//! `URAN_REQUIRE_SINKS_TESTS=1` (CI) 時改為失敗，不會默默略過。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn runtime() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/agent/sinks")
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sinks")
+}
+
+fn ast_grep() -> Option<PathBuf> {
+    match std::env::var_os("URAN_TEST_AST_GREP").map(PathBuf::from) {
+        Some(p) if p.is_file() => Some(p),
+        other => {
+            let msg = format!("URAN_TEST_AST_GREP is not set to an ast-grep binary ({other:?})");
+            if std::env::var("URAN_REQUIRE_SINKS_TESTS").as_deref() == Ok("1") {
+                panic!("{msg}");
+            }
+            eprintln!("skipping uran-sinks test: {msg}");
+            None
+        }
+    }
+}
+
+fn sinks(dir: &Path, args: &[&str]) -> Option<Output> {
+    let sg = ast_grep()?;
+    Some(
+        Command::new("bash")
+            .arg(runtime().join("uran-sinks"))
+            .args(args)
+            .current_dir(dir)
+            .env("URAN_SINKS_CONFIG", runtime().join("sgconfig.yml"))
+            .env("URAN_SINKS_AST_GREP", sg)
+            .output()
+            .unwrap(),
+    )
+}
+
+fn stdout(o: &Output) -> String {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// fixture 複製到新的 git repo (已 commit)
+fn repo(langs: &[&str]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    for l in langs {
+        let to = t.path().join(l);
+        fs::create_dir_all(&to).unwrap();
+        for e in fs::read_dir(fixtures().join(l)).unwrap() {
+            let e = e.unwrap();
+            fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+    git(t.path(), &["init", "-q", "-b", "main"]);
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
+    t
+}
+
+/// 每種語言、每個類別的規則：符合的行都列出，排除的寫法 (regex.exec、箭頭函式的 setTimeout、
+/// 參數化的 SQL、safe_load、TypeNameHandling.None) 不列出
+#[test]
+fn every_rule_matches_and_excludes() {
+    let t = repo(&["ts", "py", "cs"]);
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    let out = stdout(&o);
+    let expected = "\
+uran-sinks: eval 12, process 11, http 12, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0
+[eval] cs/All.cs:4  var r = await CSharpScript.EvaluateAsync(code);
+[eval] cs/All.cs:5  var asm = Assembly.LoadFrom(path);
+[eval] cs/All.cs:6  var o = Activator.CreateInstance(t);
+[process] cs/All.cs:7  Process.Start(\"cmd\", code);
+[process] cs/All.cs:8  var psi = new ProcessStartInfo { FileName = code };
+[http] cs/All.cs:9  var c = new HttpClient();
+[http] cs/All.cs:10  var w = new System.Net.WebClient();
+[http] cs/All.cs:11  var req = WebRequest.Create(path);
+[http] cs/All.cs:12  var h = factory.CreateClient(\"x\");
+[file] cs/All.cs:13  var t1 = File.ReadAllText(path);
+[file] cs/All.cs:14  using var fs = new FileStream(path, FileMode.Open);
+[file] cs/All.cs:15  File.WriteAllText(path, code);
+[deserialize] cs/All.cs:16  var bf = new BinaryFormatter();
+[deserialize] cs/All.cs:17  var s = new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All };
+[sql] cs/All.cs:19  ctx.Users.FromSqlRaw(\"SELECT * FROM u WHERE id = \" + id);
+[sql] cs/All.cs:20  var cmd = new SqlCommand($\"SELECT * FROM u WHERE id = {id}\", conn);
+[process] py/all.py:2  from subprocess import Popen as P
+[eval] py/all.py:4  eval(code)
+[eval] py/all.py:5  exec(code)
+[eval] py/all.py:6  compile(src, \"f\", \"exec\")
+[eval] py/all.py:8  __import__(name)
+[process] py/all.py:9  subprocess.run(cmd, shell=True)
+[process] py/all.py:10  os.system(cmd)
+[process] py/all.py:11  os.execvp(\"ls\", [\"ls\"])
+[process] py/all.py:12  Popen(cmd)
+[http] py/all.py:13  requests.get(url)
+[http] py/all.py:14  httpx.Client()
+[http] py/all.py:15  urlopen(url)
+[file] py/all.py:16  f = open(path)
+[file] py/all.py:17  data = p.read_text()
+[deserialize] py/all.py:18  obj = pickle.loads(blob)
+[deserialize] py/all.py:19  cfg = yaml.load(doc)
+[sql] py/all.py:21  cur.execute(f\"SELECT * FROM t WHERE id = {i}\")
+[sql] py/all.py:22  cur.execute(\"SELECT * FROM t WHERE id = %s\" % i)
+[sql] py/all.py:23  cur.execute(\"SELECT * FROM t WHERE id = {}\".format(i))
+[process] ts/all.ts:1  import { exec as run } from \"child_process\";
+[http] ts/all.ts:2  import axios from \"axios\";
+[eval] ts/all.ts:4  const vm = require(\"vm\");
+[eval] ts/all.ts:5  eval(userCode);
+[eval] ts/all.ts:6  const f = new Function(\"a\", body);
+[eval] ts/all.ts:7  setTimeout(\"alert(1)\", 10);
+[eval] ts/all.ts:9  vm.runInNewContext(src);
+[process] ts/all.ts:11  exec(cmd);
+[process] ts/all.ts:13  cp.exec(\"ls\");
+[process] ts/all.ts:14  child_process.spawnSync(\"ls\");
+[http] ts/all.ts:15  fetch(req.query.url);
+[http] ts/all.ts:16  axios.get(u);
+[http] ts/all.ts:17  https.request(opts);
+[http] ts/all.ts:18  const x = new XMLHttpRequest();
+[file] ts/all.ts:19  fs.readFileSync(p);
+[file] ts/all.ts:20  fs.promises.open(p);
+[file] ts/all.ts:21  readFile(p, cb);
+[deserialize] ts/all.ts:22  yaml.load(doc);
+[deserialize] ts/all.ts:23  unserialize(s);
+[sql] ts/all.ts:24  db.query(`SELECT * FROM t WHERE id = ${id}`);
+[sql] ts/all.ts:25  db.query(\"SELECT * FROM t WHERE id = \" + id);
+";
+    assert_eq!(out, expected);
+}
+
+/// 常見漏洞的類別 (xss、redirect、xml、ldap、regex、proto、crypto、config) 與 file 的寫入：符合的行都列出，
+/// 安全的寫法 (textContent、不帶參數的 .html()、參數化查詢、常值 regex、sha256、LocalRedirect、HttpOnly = true 等) 不列出
+#[test]
+fn vulnerability_rules_match_and_exclude() {
+    let t = repo(&["ts-vuln", "cs-vuln"]);
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    let expected = "\
+uran-sinks: eval 4, process 0, http 0, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18
+[xss] cs-vuln/Web.cs:3  var h = Html.Raw(s);
+[xss] cs-vuln/Web.cs:4  var hs = new HtmlString(s);
+[xss] cs-vuln/Web.cs:5  Response.Write(s);
+[xss] cs-vuln/Web.cs:6  var c = Content(s, \"text/html\");
+[xss] cs-vuln/Web.cs:7  var m = (MarkupString)s;
+[redirect] cs-vuln/Web.cs:8  var r1 = Redirect(url);
+[redirect] cs-vuln/Web.cs:9  Response.Redirect(url);
+[redirect] cs-vuln/Web.cs:10  var r2 = new RedirectResult(url);
+[file] cs-vuln/Web.cs:11  File.WriteAllText(p, s);
+[file] cs-vuln/Web.cs:12  System.IO.File.Delete(p);
+[file] cs-vuln/Web.cs:13  using var sw = new StreamWriter(p);
+[file] cs-vuln/Web.cs:14  ZipFile.ExtractToDirectory(p, dir);
+[file] cs-vuln/Web.cs:15  var pf = PhysicalFile(p, \"application/octet-stream\");
+[sql] cs-vuln/Web.cs:16  cmd.CommandText = \"SELECT * FROM u WHERE n = '\" + q + \"'\";
+[sql] cs-vuln/Web.cs:17  var us = conn.Query<User>($\"SELECT * FROM u WHERE n = '{q}'\");
+[sql] cs-vuln/Web.cs:18  var oc = new OleDbCommand(\"SELECT * FROM u WHERE n = '\" + q + \"'\", conn);
+[xml] cs-vuln/Web.cs:19  var xs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse };
+[xml] cs-vuln/Web.cs:20  doc.XmlResolver = new XmlUrlResolver();
+[xml] cs-vuln/Web.cs:21  var n = doc?.SelectNodes(\"//user[name='\" + q + \"']\");
+[xml] cs-vuln/Web.cs:22  var xt = new XsltSettings(true, true);
+[ldap] cs-vuln/Web.cs:23  var ds = new DirectorySearcher(entry);
+[ldap] cs-vuln/Web.cs:24  searcher.Filter = $\"(uid={q})\";
+[regex] cs-vuln/Web.cs:25  var re = new Regex(pat);
+[regex] cs-vuln/Web.cs:26  var ok1 = Regex.IsMatch(s, pat);
+[crypto] cs-vuln/Web.cs:27  var md5 = MD5.Create();
+[crypto] cs-vuln/Web.cs:28  var sha = new SHA1Managed();
+[crypto] cs-vuln/Web.cs:29  aes.Mode = CipherMode.ECB;
+[crypto] cs-vuln/Web.cs:30  var rnd = new Random();
+[config] cs-vuln/Web.cs:31  handler.ServerCertificateCustomValidationCallback = (a, b, c, d) => true;
+[config] cs-vuln/Web.cs:32  var co = new CookieOptions { HttpOnly = false };
+[config] cs-vuln/Web.cs:33  o.RequireHttpsMetadata = false;
+[config] cs-vuln/Web.cs:34  var tvp = new TokenValidationParameters { ValidateIssuer = false };
+[config] cs-vuln/Web.cs:35  policy.AllowAnyOrigin();
+[eval] cs-vuln/Web.cs:36  var t = Type.GetType(s);
+[deserialize] cs-vuln/Web.cs:37  var j = new JavaScriptSerializer(new SimpleTypeResolver());
+[xss] cs-vuln/Web.cs:38  var c3 = this.Content(s, MediaTypeNames.Text.Html);
+[xml] cs-vuln/Web.cs:39  xrs.ProhibitDtd = false;
+[config] cs-vuln/Web.cs:57  [AllowAnonymous] public void A() {}
+[config] cs-vuln/Web.cs:58  [IgnoreAntiforgeryToken] public void B() {}
+[config] cs-vuln/Web.cs:60  [ValidateInput(false)] public void D() {}
+[xss] ts-vuln/web.tsx:1  el.innerHTML = html;
+[xss] ts-vuln/web.tsx:2  el.outerHTML += part;
+[xss] ts-vuln/web.tsx:3  el.insertAdjacentHTML(\"beforeend\", s);
+[xss] ts-vuln/web.tsx:4  document.write(s);
+[xss] ts-vuln/web.tsx:5  $(\"#x\").html(s);
+[xss] ts-vuln/web.tsx:6  const v = <div dangerouslySetInnerHTML={{ __html: s }} />;
+[xss] ts-vuln/web.tsx:7  res.send(`<p>${name}</p>`);
+[xss] ts-vuln/web.tsx:8  this.sanitizer.bypassSecurityTrustHtml(s);
+[xss] ts-vuln/web.tsx:9  new Handlebars.SafeString(s);
+[xss] ts-vuln/web.tsx:10  frame.srcdoc = s;
+[redirect] ts-vuln/web.tsx:11  res.redirect(req.query.next);
+[redirect] ts-vuln/web.tsx:12  window.location = url;
+[redirect] ts-vuln/web.tsx:13  location.href = url;
+[redirect] ts-vuln/web.tsx:14  window.location.replace(url);
+[redirect] ts-vuln/web.tsx:15  window.open(url);
+[file] ts-vuln/web.tsx:16  fs.writeFileSync(p, data);
+[file] ts-vuln/web.tsx:17  res.sendFile(p);
+[file] ts-vuln/web.tsx:18  unlink(p, cb);
+[sql] ts-vuln/web.tsx:19  users.find({ $where: q });
+[sql] ts-vuln/web.tsx:20  users.findOne({ name: req.body.name });
+[sql] ts-vuln/web.tsx:21  users.find(req.query);
+[sql] ts-vuln/web.tsx:22  db.whereRaw(\"a = \" + b);
+[xml] ts-vuln/web.tsx:23  libxml.parseXml(s, { noent: true });
+[xml] ts-vuln/web.tsx:24  xpath.select(`//user[name='${n}']`, doc);
+[ldap] ts-vuln/web.tsx:25  client.search(base, { filter: `(uid=${u})` });
+[regex] ts-vuln/web.tsx:26  new RegExp(input);
+[regex] ts-vuln/web.tsx:27  RegExp(`^${p}$`, \"i\");
+[proto] ts-vuln/web.tsx:28  _.merge(target, req.body);
+[proto] ts-vuln/web.tsx:29  $.extend(true, a, b);
+[proto] ts-vuln/web.tsx:30  obj[k1][k2] = v;
+[crypto] ts-vuln/web.tsx:31  crypto.createHash(\"md5\");
+[crypto] ts-vuln/web.tsx:32  createHash('SHA1');
+[crypto] ts-vuln/web.tsx:33  crypto.createCipher(\"aes192\", k);
+[crypto] ts-vuln/web.tsx:34  crypto.createCipheriv(\"des-ede3-cbc\", k, iv);
+[crypto] ts-vuln/web.tsx:35  const r = Math.random();
+[config] ts-vuln/web.tsx:36  tls.connect({ rejectUnauthorized: false });
+[config] ts-vuln/web.tsx:37  process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";
+[config] ts-vuln/web.tsx:38  new BrowserWindow({ webPreferences: { nodeIntegration: true } });
+[config] ts-vuln/web.tsx:39  jwt.decode(token);
+[config] ts-vuln/web.tsx:40  jwt.verify(t, k, { algorithms: [\"none\"] });
+[config] ts-vuln/web.tsx:41  app.use(cors());
+[config] ts-vuln/web.tsx:42  app.use(cors({ origin: \"*\" }));
+[config] ts-vuln/web.tsx:43  w.postMessage(data, \"*\");
+[config] ts-vuln/web.tsx:44  window.addEventListener(\"message\", onMsg);
+[config] ts-vuln/web.tsx:45  res.cookie(\"s\", v, { httpOnly: false });
+[eval] ts-vuln/web.tsx:46  ejs.render(tpl, data);
+[eval] ts-vuln/web.tsx:47  require(name);
+[eval] ts-vuln/web.tsx:48  await import(mod);
+[file] ts-vuln/web.tsx:49  await rename(src, dst);
+[redirect] ts-vuln/web.tsx:50  location.href += \"?next=\" + n;
+";
+    assert_eq!(stdout(&o), expected);
+}
+
+/// 繞過寫法：optional chaining、中括號、eval?.()、完整命名空間、跨行，都和一般寫法一樣列出
+#[test]
+fn bypass_forms_are_matched() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(
+        t.path().join("b.ts"),
+        "fs?.writeFileSync(p, d);\nel[\"innerHTML\"] = x;\nel?.[\"insertAdjacentHTML\"](\"a\", s);\n\
+         res?.redirect(u);\ncrypto.createHash(`MD5`);\nnew  RegExp(\n  input\n);\n_?.merge(a, b);\neval?.(x);\n\
+         window?.location.assign(u);\nchild_process?.[\"exec\"](c);\nwindow[\"location\"] = u;\n",
+    )
+    .unwrap();
+    fs::write(
+        t.path().join("b.cs"),
+        "class A { void M() {\nctx?.Users?.FromSqlRaw(x);\nglobal::System.IO.File.Delete(p);\n\
+         var r = new System.Text.RegularExpressions.Regex(p);\nvar m = System.Security.Cryptography.MD5.Create();\n\
+         var z = Newtonsoft.Json.TypeNameHandling.All;\nvar h = Html?.Raw(s);\n} }\n",
+    )
+    .unwrap();
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 1, process 1, http 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0\n\
+         [sql] b.cs:2  ctx?.Users?.FromSqlRaw(x);\n\
+         [file] b.cs:3  global::System.IO.File.Delete(p);\n\
+         [regex] b.cs:4  var r = new System.Text.RegularExpressions.Regex(p);\n\
+         [crypto] b.cs:5  var m = System.Security.Cryptography.MD5.Create();\n\
+         [deserialize] b.cs:6  var z = Newtonsoft.Json.TypeNameHandling.All;\n\
+         [xss] b.cs:7  var h = Html?.Raw(s);\n\
+         [file] b.ts:1  fs?.writeFileSync(p, d);\n\
+         [xss] b.ts:2  el[\"innerHTML\"] = x;\n\
+         [xss] b.ts:3  el?.[\"insertAdjacentHTML\"](\"a\", s);\n\
+         [redirect] b.ts:4  res?.redirect(u);\n\
+         [crypto] b.ts:5  crypto.createHash(`MD5`);\n\
+         [regex] b.ts:6  new  RegExp(\n\
+         [proto] b.ts:9  _?.merge(a, b);\n\
+         [eval] b.ts:10  eval?.(x);\n\
+         [redirect] b.ts:11  window?.location.assign(u);\n\
+         [process] b.ts:12  child_process?.[\"exec\"](c);\n\
+         [redirect] b.ts:13  window[\"location\"] = u;\n"
+    );
+}
+
+/// JavaScript 的副檔名也用同一份規則
+#[test]
+fn javascript_extensions_use_the_same_rules() {
+    let t = tempfile::tempdir().unwrap();
+    for ext in ["js", "jsx", "mjs", "cjs", "tsx", "mts", "cts"] {
+        fs::write(t.path().join(format!("a.{ext}")), "eval(x);\n").unwrap();
+    }
+    let Some(o) = sinks(t.path(), &["--category", "eval"]) else {
+        return;
+    };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 7\n[eval] a.cjs:1  eval(x);\n[eval] a.cts:1  eval(x);\n[eval] a.js:1  eval(x);\n\
+         [eval] a.jsx:1  eval(x);\n[eval] a.mjs:1  eval(x);\n[eval] a.mts:1  eval(x);\n[eval] a.tsx:1  eval(x);\n"
+    );
+}
+
+/// --category：只列選的類別，依固定順序，重複的只留一個；不認得的類別、選項與多個路徑都拒絕
+#[test]
+fn category_filter_and_argument_errors() {
+    let t = repo(&["py"]);
+    let Some(o) = sinks(
+        t.path(),
+        &["--category", "sql", "--category", "eval", "--category", "sql", "py"],
+    ) else {
+        return;
+    };
+    let out = stdout(&o);
+    assert!(
+        out.starts_with("uran-sinks: eval 4, sql 3\n[eval] py/all.py:4  eval(code)\n"),
+        "{out}"
+    );
+    assert_eq!(out.lines().count(), 8, "{out}");
+    for bad in [
+        &["--category", "nope"][..],
+        &["--category", "EVAL"],
+        &["--category"],
+        &["--bogus"],
+        &["py", "py"],
+        &["missing-dir"],
+        &["--diff"],
+    ] {
+        let o = sinks(t.path(), bad).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{bad:?}");
+        assert!(o.stdout.is_empty(), "{bad:?}");
+    }
+    // --help：用法與類別印到 stdout，exit code 0
+    let o = sinks(t.path(), &["--help"]).unwrap();
+    assert!(
+        stdout(&o).contains("categories: eval process http file deserialize sql xss"),
+        "{o:?}"
+    );
+}
+
+/// 以 - 開頭的路徑與 ref 不會被當成 git、ast-grep 的選項 (例如 --output 寫檔)
+#[test]
+fn option_injection_is_refused() {
+    if ast_grep().is_none() {
+        return;
+    }
+    let t = repo(&["py"]);
+    fs::create_dir(t.path().join("-c")).unwrap();
+    for args in [
+        &["--", "py"][..],
+        &["-c"],
+        &["--diff", "--output=/tmp/uran-sinks-pwned", "py"],
+        &["--diff", "-p"],
+        &["--diff", ""],
+        &["--diff", "no-such-ref"],
+    ] {
+        let o = sinks(t.path(), args).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!Path::new("/tmp/uran-sinks-pwned").exists());
+}
+
+/// --diff：只列新增或修改的行，包括還沒 commit 的修改與新檔案；刪除的行與沒改的行不列；
+/// 跨多行的呼叫只要有一行被改就列出
+#[test]
+fn diff_lists_only_changed_lines() {
+    let t = repo(&["py"]);
+    let p = t.path().join("py/all.py");
+    let mut text = fs::read_to_string(&p).unwrap();
+    text = text.replace("eval(code)\n", "eval(code2)\n");
+    text = text.replace("os.system(cmd)\n", "");
+    text.push_str("requests.post(\n    url,\n    data=x,\n)\n");
+    fs::write(&p, text).unwrap();
+    fs::write(t.path().join("py/new.py"), "import pickle\npickle.load(f)\n").unwrap();
+    let Some(o) = sinks(t.path(), &["--diff", "HEAD"]) else {
+        return;
+    };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 1, process 0, http 1, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+         [eval] py/all.py:4  eval(code2)\n\
+         [http] py/all.py:25  requests.post(\n\
+         [deserialize] py/new.py:2  pickle.load(f)\n"
+    );
+    // 已 commit 的修改：和更早的 ref 比較
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "change"]);
+    let o = sinks(t.path(), &["--diff", "HEAD~1", "py/new.py"]).unwrap();
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+         [deserialize] py/new.py:2  pickle.load(f)\n"
+    );
+    let o = sinks(t.path(), &["--diff", "HEAD"]).unwrap();
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n"
+    );
+}
+
+/// --diff 的檔名繞過：非 ASCII 的檔名照常列出 (已追蹤與新檔案)；含控制字元、引號、反斜線的檔名與絕對路徑拒絕 (不默默漏掉)
+#[test]
+fn diff_file_names_cannot_hide_sinks() {
+    let t = repo(&[]);
+    fs::write(t.path().join("中文.py"), "x = 1\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "base"]);
+    fs::write(t.path().join("中文.py"), "x = 1\neval(x)\n").unwrap();
+    fs::write(t.path().join("新 檔.py"), "os.system(c)\n").unwrap();
+    let Some(o) = sinks(t.path(), &["--diff", "HEAD"]) else {
+        return;
+    };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 1, process 1, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+         [eval] 中文.py:2  eval(x)\n\
+         [process] 新 檔.py:1  os.system(c)\n"
+    );
+    for name in ["a\tb.py", "a\nb.py", "a\"b.py", "a\\b.py", "a\u{1b}b.py"] {
+        let d = repo(&[]);
+        fs::write(d.path().join(name), "eval(x)\n").unwrap();
+        let o = sinks(d.path(), &["--diff", "HEAD"]).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{name:?}");
+        assert!(o.stdout.is_empty(), "{name:?}");
+        // 已追蹤後修改也一樣
+        git(d.path(), &["add", "-A"]);
+        git(d.path(), &["commit", "-q", "-m", "x"]);
+        fs::write(d.path().join(name), "eval(y)\n").unwrap();
+        assert_eq!(
+            sinks(d.path(), &["--diff", "HEAD"]).unwrap().status.code(),
+            Some(2),
+            "{name:?}"
+        );
+        // 不用 --diff 時照常掃描
+        assert_eq!(sinks(d.path(), &[]).unwrap().status.code(), Some(0), "{name:?}");
+    }
+    let abs = t.path().display().to_string();
+    let o = sinks(t.path(), &["--diff", "HEAD", &abs]).unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
+
+/// ast-grep 失敗 (找不到、非 0 結束) 時 exit code 2，不印出全是 0 的數量
+#[test]
+fn ast_grep_failure_fails_closed() {
+    if ast_grep().is_none() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    for bin in ["/nonexistent/ast-grep", "false"] {
+        let o = Command::new("bash")
+            .arg(runtime().join("uran-sinks"))
+            .current_dir(t.path())
+            .env("URAN_SINKS_CONFIG", runtime().join("sgconfig.yml"))
+            .env("URAN_SINKS_AST_GREP", bin)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{bin}");
+        assert!(o.stdout.is_empty(), "{bin}");
+    }
+}
+
+/// --diff 需要 git repo
+#[test]
+fn diff_outside_git_fails() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    let Some(o) = sinks(t.path(), &["--diff", "HEAD"]) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(2));
+}
+
+/// repo 內的 sgconfig.yml 與規則不會被讀取；.gitignore 的檔案略過
+#[test]
+fn repo_rules_and_ignored_files_are_not_used() {
+    let t = repo(&[]);
+    fs::create_dir(t.path().join("rules")).unwrap();
+    fs::write(t.path().join("sgconfig.yml"), "ruleDirs: [rules]\n").unwrap();
+    fs::write(
+        t.path().join("rules/all.yml"),
+        "id: eval-everything\nlanguage: Python\nrule: { kind: identifier }\n",
+    )
+    .unwrap();
+    fs::write(t.path().join("ok.py"), "x = 1\n").unwrap();
+    fs::write(t.path().join(".gitignore"), "ignored.py\n").unwrap();
+    fs::write(t.path().join("ignored.py"), "eval(x)\n").unwrap();
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n"
+    );
+}
+
+/// 檔名與程式碼中的控制字元 (含跳脫序列) 換成 U+FFFD；程式碼最多 120 字元；超過 500 筆只列前 500 筆
+#[test]
+fn output_is_sanitized_and_capped() {
+    let t = tempfile::tempdir().unwrap();
+    let long = format!("eval(\"{}\")\n", "a".repeat(200));
+    fs::write(t.path().join("long.py"), &long).unwrap();
+    fs::write(t.path().join("esc\u{1b}[31m.py"), "eval(\"\u{1b}]0;title\u{7}\")\n").unwrap();
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    let out = stdout(&o);
+    assert!(
+        out.contains("[eval] esc\u{fffd}[31m.py:1  eval(\"\u{fffd}]0;title\u{fffd}\")\n"),
+        "{out}"
+    );
+    let line = out.lines().find(|l| l.contains("long.py")).unwrap();
+    assert_eq!(line, format!("[eval] long.py:1  {}", &long[..120]));
+    assert!(!out.contains('\u{1b}'));
+
+    let many = tempfile::tempdir().unwrap();
+    fs::write(many.path().join("m.py"), "eval(x)\n".repeat(503)).unwrap();
+    let o = sinks(many.path(), &["--category", "eval"]).unwrap();
+    let out = stdout(&o);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "uran-sinks: eval 503");
+    assert_eq!(lines.len(), 1 + 500 + 1);
+    assert_eq!(lines[500], "[eval] m.py:500  eval(x)");
+    assert_eq!(lines[501], "uran-sinks: 3 more not shown");
+}

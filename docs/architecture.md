@@ -195,6 +195,11 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 以 `apt-get install --` 傳入，關閉 glob |
 | | 清單納入 build stamp 與 compose 變數 |
 | | 檢查、重建、名稱規則、`--yes` 與風險見 [configuration.md](configuration.md#agentapt_packages) |
+| 程式分析工具 | LSP 依 `agent.lsp` 安裝，開 session 時由 core 帶入 plugin，見 [code-analysis.md](code-analysis.md) |
+| | ast-grep 與敏感呼叫清單 `uran-sinks` 一律安裝 |
+| | 建置時從 `registry.npmjs.org` 下載 TypeScript、pyright、ast-grep |
+| | 有 `csharp` 時另從 `api.nuget.org` 下載 roslyn-language-server |
+| | 版本與 SHA-256 固定，不符就建置失敗，不受 npm 冷卻期影響 |
 | Claude Code 對外流量 | 使用統計、錯誤回報、自動更新預設關閉 |
 | | `agent.telemetry` 只開啟使用統計，egress 白名單不變，見 [configuration.md](configuration.md#agent-容器) |
 | 套件 proxy 的 HTTPS | agent 經 `https://portia:8443` 安裝套件，因為 NuGet 要求 HTTPS |
@@ -694,6 +699,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 這類 ref 例如歷史中的 commit、之後 fetch 的新分支 |
 | | repo 的 hooks 仍可能被載入 |
 | | 未啟用 `allowManagedHooksOnly`，因為它也會停用使用者自訂的 hooks |
+| C# LSP 執行 repo 的程式 | `agent.lsp` 有 `csharp` 時，打開 C# 專案就會執行 MSBuild 與專案內的 target |
+| | `uran agent` 的 session 處理不受信任的 MR 時也一樣 |
+| | 只有 Auto 處理 `untrusted` 任務的 session 不載入 C# LSP |
+| | 程式以 agent 的身分在容器內執行，受容器與 egress 的限制 |
 | bot 觸發自己 | `bot_username` 加入信任名單時，agent 的輸出會成為下一個 agent 的可信指示 |
 | | 這些輸出包括留言、MR 描述、觸發 label |
 | | 被 prompt injection 時可能沿著任務鏈傳下去 |

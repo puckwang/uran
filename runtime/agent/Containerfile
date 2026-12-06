@@ -17,6 +17,18 @@ ARG RTK_VERSION=v1.0.0
 # 與 tar 同源，上游被入侵時會一起被換掉
 ARG RTK_SHA256_X86_64=
 ARG RTK_SHA256_AARCH64=
+# 程式分析工具 (docs/code-analysis.md)：ast-grep 一律安裝，language server 依 `agent.lsp`。版本與各架構的 SHA-256 都鎖定
+ARG AST_GREP_VERSION=
+ARG AST_GREP_SHA256_X86_64=
+ARG AST_GREP_SHA256_AARCH64=
+ARG TS_LSP_VERSION=
+ARG TS_LSP_SHA256_X86_64=
+ARG TS_LSP_SHA256_AARCH64=
+ARG PYRIGHT_VERSION=
+ARG PYRIGHT_SHA256=
+ARG ROSLYN_LS_VERSION=
+ARG ROSLYN_LS_SHA256_X86_64=
+ARG ROSLYN_LS_SHA256_AARCH64=
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -92,6 +104,16 @@ RUN set -eu; \
     cd /; rm -rf "$tmp"; \
     rtk --version
 
+# ast-grep (uran-sinks 的底層，agent 也可直接用)：從 registry.npmjs.org 下載平台套件並驗證 SHA-256
+COPY --chmod=755 check-lsp.sh /opt/uran/check-lsp.sh
+COPY --chmod=755 install-code-tools.sh /opt/uran/install-code-tools.sh
+RUN /opt/uran/install-code-tools.sh ast-grep
+
+# `agent.lsp` 的 language server (core 與 check-lsp.sh 都檢查語言名稱)。ARG 放在這一步前：清單改變時只重跑之後的步驟。
+# TypeScript、pyright 從 registry.npmjs.org，C# 從 api.nuget.org 下載，都驗證 SHA-256；plugin 的 manifest 一律放入 (見下方 COPY)
+ARG URAN_LSP=
+RUN /opt/uran/install-code-tools.sh lsp "${URAN_LSP}"
+
 # 使用者指定的額外 Ubuntu 套件 (`uran config set agent.apt_packages`)。ARG 放在最後的步驟前：
 # 清單改變時只重跑這一步。core 與 check-apt-packages.sh 都檢查名稱 (選項、版本、架構、shell 字元一律拒絕)；
 # `set -f` 關閉 glob，`--` 讓名稱不會被當成選項；來源與簽章驗證沿用 Ubuntu 官方套件庫的設定
@@ -121,6 +143,14 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 bin/claude /opt/uran/bin/claude
 COPY --chmod=644 nuget.config /opt/uran/nuget.config
+# LSP plugin 的 manifest (core 以 --plugin-dir 帶入) 與 uran-sinks 的規則：root 擁有、agent 唯讀。
+# 資料夾要可進入，所以不用 COPY --chmod (會套到資料夾)，複製後再設權限
+COPY lsp/ /opt/uran/lsp/
+COPY sinks/ /opt/uran/sinks/
+RUN chmod -R u=rwX,go=rX /opt/uran/lsp/typescript/.claude-plugin /opt/uran/lsp/python/.claude-plugin \
+      /opt/uran/lsp/csharp/.claude-plugin /opt/uran/sinks \
+ && mv /opt/uran/sinks/uran-sinks /opt/uran/bin/uran-sinks \
+ && chmod 755 /opt/uran/bin/uran-sinks
 
 USER agent
 # 安裝套件時不執行套件內的程式碼：npm 不跑 lifecycle script、pip 只裝 wheel (不執行 setup.py)。

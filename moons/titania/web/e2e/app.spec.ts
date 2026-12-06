@@ -1604,6 +1604,36 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   await expectClean(page, w);
 });
 
+test("設定：LSP 語言 (三個勾選框、C# 顯示警告、依選項順序送出、順序不同不算修改)", async ({ page }) => {
+  const w = await watch(page);
+  await login(page);
+  await page.goto("/#/settings/agent");
+  const group = page.getByRole("group", { name: "LSP 語言" });
+  const ts = group.getByRole("checkbox", { name: "TypeScript" });
+  const cs = group.getByRole("checkbox", { name: "C#" });
+  await expect(group.getByRole("checkbox")).toHaveCount(3);
+  await expect(group.getByRole("note")).toHaveCount(0);
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  await cs.check();
+  await expect(group.getByRole("note")).toContainText("repo 的程式");
+  await ts.check();
+  const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
+  await save.click();
+  expect((await post).postDataJSON()).toEqual({ changes: [{ key: "agent.lsp", value: ["typescript", "csharp"] }] });
+  await page.reload();
+  await expect(page.getByRole("group", { name: "LSP 語言" }).getByRole("checkbox", { name: "C#" })).toBeChecked();
+  // 取消再勾回：不算修改
+  await cs.uncheck();
+  await cs.check();
+  await expect(save).toBeDisabled();
+  // 恢復 (其他測試沿用預設值)
+  await cs.uncheck();
+  await ts.uncheck();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expectClean(page, w);
+});
+
 test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page }) => {
   const w = await watch(page);
   await login(page);

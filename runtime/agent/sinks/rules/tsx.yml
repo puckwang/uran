@@ -1,0 +1,264 @@
+# TypeScript／JavaScript (tsx 語法)。id 的第一段是 uran-sinks 的類別。
+# 呼叫一律以 kind 加上 callee 文字的 regex 比對，才涵蓋 optional chaining 與中括號寫法：
+#   成員：(^|\??\.|(\?\.)?\[\s*["'`])名稱(["'`]\s*\])?$  符合 a.f、a?.f、a["f"]、a?.["f"]、f
+#   指定物件：^物件(\??\.|(\?\.)?\[\s*["'`])名稱(["'`]\s*\])?$
+id: eval-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, regex: '^(Function|eval)$|(\??\.|(\?\.)?\[\s*["''`])eval(["''`]\s*\])?$|^vm(\??\.|(\?\.)?\[)' }
+    - kind: new_expression
+      has: { field: constructor, regex: '^(Function|vm\.Script)$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(require|import)$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: string, regex: '^.(node:)?vm.$' } }
+    - kind: import_statement
+      has: { field: source, regex: '^.(node:)?vm.$' }
+---
+# 字串形式的 setTimeout／setInterval
+id: eval-tsx-timer
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(setTimeout|setInterval)(["''`]\s*\])?$' }
+    - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string }, { kind: template_string }, { kind: binary_expression }] } }
+---
+# 動態載入模組：參數不是字串常值的 require、import()
+id: eval-tsx-dynamic-module
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '^(require|import)$' }
+    - has: { field: arguments, has: { nthChild: 1, not: { kind: string } } }
+---
+# 樣板引擎編譯或渲染樣板字串 (SSTI)
+id: eval-tsx-template
+language: Tsx
+rule:
+  kind: call_expression
+  has: { field: function, regex: '^(ejs|pug|jade|handlebars|Handlebars|nunjucks|mustache|Mustache|doT|dot|_|lodash)(\??\.|(\?\.)?\[\s*["''`])(render|renderFile|compile|compileFile|template|renderString|compileString|precompile)(["''`]\s*\])?$' }
+---
+id: process-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(require|import)$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: string, regex: '^.(node:)?child_process.$' } }
+    - kind: import_statement
+      has: { field: source, regex: '^.(node:)?child_process.$' }
+    # 解構後直接呼叫的 exec，和 child_process 物件的 exec (不含 regex.exec 這類方法呼叫)
+    - kind: call_expression
+      has: { field: function, regex: '^exec$|(?i)^(child_?process|cp|proc)(\??\.|(\?\.)?\[\s*["''`])exec(["''`]\s*\])?$' }
+    - kind: call_expression
+      has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(execSync|execFile|execFileSync|spawn|spawnSync|fork)(["''`]\s*\])?$' }
+---
+id: http-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])fetch(["''`]\s*\])?$|^axios$|^axios(\??\.|(\?\.)?\[)|^(http|https|http2)(\??\.|(\?\.)?\[\s*["''`])(request|get|connect)(["''`]\s*\])?$' }
+    - kind: new_expression
+      has: { field: constructor, regex: '^XMLHttpRequest$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(require|import)$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: string, regex: '^.(node:)?(http|https|http2|axios|got|undici|node-fetch|superagent|needle|request).$' } }
+    - kind: import_statement
+      has: { field: source, regex: '^.(node:)?(http|https|http2|axios|got|undici|node-fetch|superagent|needle|request).$' }
+---
+# 讀、寫、刪除檔案，以及把檔案送給 client (path traversal)
+id: file-tsx
+language: Tsx
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: '(^|\??\.|(\?\.)?\[\s*["''`])(readFile|readFileSync|createReadStream|writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|rename|renameSync|copyFile|copyFileSync|cp|cpSync|symlink|symlinkSync)(["''`]\s*\])?$|(\??\.|(\?\.)?\[\s*["''`])(sendFile|download)(["''`]\s*\])?$|^(fs|fsp|fsPromises|promises|fs\.promises)(\??\.|(\?\.)?\[\s*["''`])(open|openSync|opendir|opendirSync)(["''`]\s*\])?$'
+---
+id: deserialize-tsx
+language: Tsx
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])unserialize(["''`]\s*\])?$|^(yaml|jsyaml|jsYaml|YAML)(\??\.|(\?\.)?\[\s*["''`])load(["''`]\s*\])?$|^v8(\??\.|(\?\.)?\[\s*["''`])deserialize(["''`]\s*\])?$' }
+---
+# SQL 以組出來的字串查詢
+id: sql-tsx
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])(query|raw|execute|literal|whereRaw|orderByRaw|havingRaw|joinRaw|fromRaw|\$queryRawUnsafe|\$executeRawUnsafe)(["''`]\s*\])?$' }
+    - has:
+        field: arguments
+        has:
+          nthChild: 1
+          any:
+            - { kind: template_string, has: { kind: template_substitution } }
+            - { kind: binary_expression, regex: '\+' }
+---
+# NoSQL：$where，或把 req.body／query／params 直接放進查詢條件
+id: sql-tsx-nosql
+language: Tsx
+rule:
+  any:
+    - kind: pair
+      has: { field: key, regex: '^["'']?\$where["'']?$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])(find|findOne|findOneAndUpdate|findOneAndDelete|findOneAndReplace|updateOne|updateMany|replaceOne|deleteOne|deleteMany|countDocuments|aggregate|where)(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { stopBy: end, kind: member_expression, regex: '^req\??\.(body|query|params)' } }
+---
+# XSS：寫入 HTML 的 DOM 屬性與方法、jQuery 的 .html(內容)、React、Angular、Handlebars 的跳過跳脫、組出來的回應內容
+id: xss-tsx
+language: Tsx
+rule:
+  any:
+    - any: [{ kind: assignment_expression }, { kind: augmented_assignment_expression }]
+      has: { field: left, regex: '(\.|\[\s*["''`])(innerHTML|outerHTML|srcdoc)(["''`]\s*\])?$' }
+    - kind: call_expression
+      has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])(insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|bypassSecurityTrust(Html|Script|Url|ResourceUrl|Style))(["''`]\s*\])?$|^document(\??\.|(\?\.)?\[\s*["''`])(write|writeln)(["''`]\s*\])?$' }
+    # 不帶參數的讀取不列
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])html(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1 } }
+    - kind: jsx_attribute
+      has: { kind: property_identifier, regex: '^dangerouslySetInnerHTML$' }
+    - kind: new_expression
+      has: { field: constructor, regex: '(^|\.)SafeString$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])(send|write|end)(["''`]\s*\])?$' }
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+                - { kind: template_string, has: { kind: template_substitution } }
+                - { kind: binary_expression, regex: '\+' }
+---
+# open redirect
+id: redirect-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])redirect(["''`]\s*\])?$|^((window|document|self|top)\??\.)?location(\??\.|(\?\.)?\[\s*["''`])(assign|replace)(["''`]\s*\])?$|^window(\??\.|(\?\.)?\[\s*["''`])open(["''`]\s*\])?$' }
+    - any: [{ kind: assignment_expression }, { kind: augmented_assignment_expression }]
+      has: { field: left, regex: '^((window|document|self|top)(\.|\[\s*["''`]))?location(["''`]\s*\])?((\.|\[\s*["''`])href(["''`]\s*\])?)?$' }
+---
+# XXE (libxmljs 的 noent)、XPath 以組出來的字串查詢
+id: xml-tsx
+language: Tsx
+rule:
+  any:
+    - kind: pair
+      all:
+        - has: { field: key, regex: '^["'']?noent["'']?$' }
+        - has: { field: value, kind: 'true' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(select|select1|evaluate)(["''`]\s*\])?$' }
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+                - { kind: template_string, has: { kind: template_substitution } }
+                - { kind: binary_expression, regex: '\+' }
+---
+# LDAP filter 是組出來的字串
+id: ldap-tsx
+language: Tsx
+rule:
+  kind: pair
+  all:
+    - has: { field: key, regex: '^["'']?filter["'']?$' }
+    - has:
+        field: value
+        any:
+          - { kind: template_string, has: { kind: template_substitution } }
+          - { kind: binary_expression, regex: '\+' }
+---
+# 以變數或組出來的字串建立 regex (ReDoS、regex injection)
+id: regex-tsx
+language: Tsx
+rule:
+  any:
+    - { kind: new_expression, has: { field: constructor, regex: '^RegExp$' } }
+    - { kind: call_expression, has: { field: function, regex: '^RegExp$' } }
+  has:
+    field: arguments
+    has: { nthChild: 1, not: { any: [{ kind: string }, { kind: regex }, { kind: template_string, not: { has: { kind: template_substitution } } }] } }
+---
+# prototype pollution：深層合併、以路徑設值、兩層的動態 key 指派
+id: proto-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, regex: '^(_|lodash)(\??\.|(\?\.)?\[\s*["''`])(merge|mergeWith|defaultsDeep|set|setWith|zipObjectDeep)(["''`]\s*\])?$|^(merge|mergeWith|defaultsDeep|setWith|zipObjectDeep|deepmerge)$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])extend(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: 'true' } }
+    - kind: assignment_expression
+      has:
+        field: left
+        kind: subscript_expression
+        all:
+          - has: { field: index, not: { any: [{ kind: string }, { kind: number }] } }
+          - has: { field: object, kind: subscript_expression, has: { field: index, not: { any: [{ kind: string }, { kind: number }] } } }
+---
+# 弱的雜湊與加密演算法、不安全的亂數
+id: crypto-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(createHash|createHmac)(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string }, { kind: template_string }], regex: '(?i)^.(md2|md4|md5|sha1|sha-1|ripemd160).$' } }
+    - kind: call_expression
+      has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(createCipher|createDecipher)(["''`]\s*\])?$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(createCipheriv|createDecipheriv)(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string }, { kind: template_string }], regex: '(?i)(des|rc2|rc4|ecb|bf|blowfish)' } }
+    - kind: call_expression
+      has: { field: function, regex: '^Math(\??\.|(\?\.)?\[\s*["''`])random(["''`]\s*\])?$' }
+---
+# 關掉的安全檢查：TLS 驗證、cookie 旗標、Electron 隔離、JWT、CORS、跨視窗訊息
+id: config-tsx
+language: Tsx
+rule:
+  any:
+    - kind: pair
+      any:
+        - regex: '^["'']?(rejectUnauthorized|strictSSL|httpOnly|secure|contextIsolation|webSecurity|sandbox|contentSecurityPolicy|csrf)["'']?\s*:\s*false$'
+        - regex: '^["'']?(nodeIntegration|nodeIntegrationInWorker|nodeIntegrationInSubFrames|allowRunningInsecureContent|ignoreExpiration|insecureHTTPParser)["'']?\s*:\s*true$'
+        - regex: '^["'']?origin["'']?\s*:\s*(true|["''`]\*["''`])$'
+        - regex: '(?i)^["'']?algorithms["'']?\s*:[\s\S]*["''`]none["''`]'
+    - kind: assignment_expression
+      has: { field: left, regex: 'NODE_TLS_REJECT_UNAUTHORIZED' }
+    - kind: call_expression
+      has: { field: function, regex: '^(jwt|jsonwebtoken)(\??\.|(\?\.)?\[\s*["''`])decode(["''`]\s*\])?$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^cors$' }
+        - has: { field: arguments, not: { has: { nthChild: 1 } } }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])postMessage(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 2, regex: '^["''`]\*["''`]$' } }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])addEventListener(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1, regex: '^["''`]message["''`]$' } }
