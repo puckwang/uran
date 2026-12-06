@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { useRefreshSeconds } from "./prefs";
 
 export interface ApiState<T> {
   data: T | null;
@@ -12,12 +13,16 @@ export interface ApiState<T> {
   loading: boolean;
   /** 還沒有資料、正在載入 (第一次或換路徑)：顯示骨架 */
   initial: boolean;
+  /** 使用者觸發的載入進行中 (重新整理、換頁、篩選；背景輪詢不算)：按鈕轉圈、表格上方的進度條 */
+  refreshing: boolean;
   reload: () => void;
 }
 
 export interface ApiOptions {
-  /** 定時輪詢的間隔 */
+  /** 定時輪詢的間隔 (固定值) */
   intervalMs?: number;
+  /** 依使用者設定的間隔輪詢 (設定 → WebUI；關閉時不輪詢) */
+  poll?: boolean;
   /** 換路徑 (例如換頁) 時保留舊資料到新資料到達；`keepKey` 改變 (換來源、篩選) 時不保留 */
   keep?: boolean;
   keepKey?: string;
@@ -25,10 +30,13 @@ export interface ApiOptions {
 
 /** path 為 null 時不讀取 (data 維持 null) */
 export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): ApiState<T> {
-  const { intervalMs, keep = false, keepKey = "" } = typeof opts === "number" ? { intervalMs: opts } : opts;
+  const { intervalMs: fixed, poll: usePref = false, keep = false, keepKey = "" } = typeof opts === "number" ? { intervalMs: opts } : opts;
+  const [refreshS] = useRefreshSeconds();
+  const intervalMs = usePref ? refreshS * 1000 : fixed;
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [userLoad, setUserLoad] = useState(false);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
   const pathRef = useRef<string | null>(path);
@@ -55,6 +63,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
     }
     const ctl = new AbortController();
     setLoading(true);
+    if (!poll) setUserLoad(true);
     api<T>(path, { signal: ctl.signal, poll })
       .then((d) => {
         setData(d);
@@ -68,7 +77,10 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
         setError(e instanceof ApiError ? e.message : "請求失敗");
       })
       .finally(() => {
-        if (!ctl.signal.aborted) setLoading(false);
+        if (!ctl.signal.aborted) {
+          setLoading(false);
+          setUserLoad(false);
+        }
       });
     return () => ctl.abort();
   }, [path, tick, keep, keepKey]);
@@ -83,7 +95,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
     return () => window.clearInterval(id);
   }, [intervalMs]);
 
-  return { data, error, loading, initial: data === null && loading && error === null, reload };
+  return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, reload };
 }
 
 /**
@@ -107,16 +119,27 @@ export function useBusy() {
   return { busy, run };
 }
 
-/** 執行寫入類動作：忙碌狀態 (不重複送出) 與錯誤訊息 */
+/** 成功訊息顯示的時間 */
+export const NOTICE_MS = 4000;
+
+/** 執行寫入類動作：忙碌狀態 (不重複送出)、錯誤訊息與成功訊息 (`done` 有值時顯示，幾秒後自動消失) */
 export function useAction() {
   const { busy, run: once } = useBusy();
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (notice === null) return;
+    const id = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(id);
+  }, [notice]);
   const run = useCallback(
-    async (fn: () => Promise<unknown>): Promise<boolean> =>
+    async (fn: () => Promise<unknown>, done?: string): Promise<boolean> =>
       (await once(async () => {
         setError(null);
+        setNotice(null);
         try {
           await fn();
+          if (done) setNotice(done);
           return true;
         } catch (e) {
           setError(e instanceof ApiError ? e.message : "請求失敗");
@@ -125,5 +148,5 @@ export function useAction() {
       })) ?? false,
     [once],
   );
-  return { busy, error, setError, run };
+  return { busy, error, setError, notice, setNotice, run };
 }

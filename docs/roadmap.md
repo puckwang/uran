@@ -9,10 +9,10 @@
 | GitHub connector | GitHub 也改由 connector 代為 clone、push、開 PR，agent 不再持有 GitHub PAT |
 | daemon 監督 | core daemon 交給 launchd (macOS)／systemd user service：開機啟動、當掉重啟 |
 | 更多 GitLab 範圍 | commit message 改以 GitLab 的 commit 與使用者關聯判斷信任 (目前一律不可信)；大 MR 另以變更行數判斷；每個專案各自的 `allow` 開關與唯讀專案；固定回覆的語言可設定；跨任務延續 agent 的對話 (目前每個任務是新的 session，靠留言紀錄延續) |
-| 多層 agent | MCP tools `delegate`、`report`、`request_approval` (經 miranda)；待交付訊息、待核准事項、用量存在 core；子任務權限為父任務與角色的交集；子樹預算 (token、時間、併發、深度)；可自訂的核決權限表 (像公司一樣) |
-| agent 隔離 | 每個 agent 獨立容器與資料夾 |
+| 多層 agent | MCP tools `delegate`、`report`、`request_approval` (經 miranda)；給已結束 session 的待交付訊息；子任務權限為父任務與角色的交集；子樹預算 (token、時間、併發、深度)；可自訂的核決權限表 (像公司一樣) |
+| Environment 的檔案與網路隔離 | 每個 Environment 各自一個 internal network (只與 egress、portia、miranda、telemetry 相連)，容器之間連不到；每個 Environment 的容器只掛它的 Agent 的資料夾，agent home 與 `~/.claude` 各自一份 (目前所有 Environment 共用 workspace、home 與登入狀態)；agent 身分改由 core 發給每個 session 的 token 認證後，`list_agents` 不再公開其他 agent 的 session id |
 | 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告；`allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
-| WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條，以及 egress、Portia、GitLab、auto mode 的 widget；網頁調整 Claude 設定；自訂網域與憑證 (固定 port)；PWA manifest；可編輯的 widget；報告；任務樹 |
+| WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條，以及 egress、Portia、GitLab、Auto 的 widget；網頁管理 `uran claude add` 的 skill、rule 等；自訂網域與憑證 (固定 port)；PWA manifest；可編輯的 widget；報告；任務樹 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool，核准仍在 CLI 或網頁確認 |
 | 更多 connector | Slack、webhook (需要秒級反應或部署在可對外的主機時)；GitLab 的 reaction (👀、✅) 與處理結果通知 |
 | oberon 寫入範圍 | 每個 agent 的資料夾以獨立 volume 交給 oberon，或由 core 以 `exec` 搬移 clone 結果，避免 oberon 掛整個 workspace |
@@ -24,3 +24,11 @@
 | `uran tool` | 登記單一 binary 工具：`uran tool add <name> --url-x86_64 <https URL> --sha256-x86_64 <hex> --url-aarch64 … --sha256-aarch64 … --yes`、`list`、`remove`，存在 `settings.toml`。建置 agent image 時安裝到 `/opt/uran/tools/<name>/` (在 PATH)，驗證 SHA-256，不符或缺少架構時 build 失敗；檢查 name `[a-z0-9-]`、只接受 https、64 hex、URL 不含帳密／引號／空白，限制大小與個數；rtk 改為第一個內建項目；變更時重建 agent image。風險：信任只來自使用者提供的雜湊 |
 | 自訂 image | 換 base (Debian／Ubuntu)、加安裝指令；Alpine (不含 Playwright) |
 | 分發 | GitHub Releases、Homebrew；預建 image 並驗證簽章 |
+| 套件學習模式的相依分組 | 審查時依相依關係分組 (例如「`vite` 帶進的 40 個套件」)：Portia 需從 metadata (packument、`.nuspec`、PyPI 的 `requires_dist`) 記錄每個版本的相依清單 |
+| PyPI lock 檔的網址 | `uv.lock`、`poetry.lock` 記錄 index 給的網址 (Portia 的 `https://portia:8443/…`)，在 uran 以外無法使用；比照 npm 的 `restore_tarball_urls` 保留上游網址 (需要客戶端支援改寫 host) |
+
+## 待查
+
+| 項目 | 現況 | 需要 |
+|---|---|---|
+| `agent.telemetry = true` 時 feature flag 控制的功能 (例如 Advisor) 仍無法使用 | `uran agent` 已移除 `DISABLE_TELEMETRY`，功能仍未開放。懷疑：feature flag (statsig 等) 的 host 被 egress 擋下，或組織的 server-managed settings 強制 `DISABLE_TELEMETRY` | 以真實 session 讀 egress 的拒絕紀錄 (`uran audit --section denied`) 找出被擋的 host；需要時申請該端點 (新的外部端點需使用者核准) |

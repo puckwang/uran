@@ -2,7 +2,7 @@
 
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import { href, type Page, type Route } from "../lib/router";
+import { href, navPage, type Page, type Route } from "../lib/router";
 import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
@@ -12,15 +12,22 @@ import { Menu } from "./Menu";
 import { useOverview } from "./OverviewContext";
 import { Spinner } from "./ui";
 
-const NAV: { page: Page; to: Route; icon: IconName; label: string }[] = [
+type NavItem = { page: Page; to: Route; icon: IconName; label: string };
+
+const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
-  { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
   { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
-  { page: "tasks", to: { page: "tasks" }, icon: "list", label: "任務" },
+  { page: "auto", to: { page: "auto" }, icon: "play", label: "Auto" },
+  { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "approvals", to: { page: "approvals" }, icon: "shield", label: "核准" },
-  { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核" },
+  { page: "environments", to: { page: "environments" }, icon: "box", label: "Environment" },
+  { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
 ];
-const SETTINGS = { page: "settings" as const, to: { page: "settings", section: "general" } as Route, icon: "gear" as const, label: "設定" };
+/** 分隔線之後 (最下方)：設定、系統 */
+const NAV_BOTTOM: NavItem[] = [
+  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
+  { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
+];
 
 const THEME_ICON: Record<Theme, IconName> = { system: "contrast", light: "sun", dark: "moon" };
 
@@ -60,10 +67,10 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
   return (
     <Menu
       label="使用者選單"
+      title={name}
       buttonClass="hdr-user"
       button={
         <>
-          <span className="hdr-name">{name}</span>
           {avatar}
           <Icon name="down" size={14} />
         </>
@@ -140,8 +147,9 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     });
   };
 
-  const link = (item: typeof SETTINGS | (typeof NAV)[number]) => (
-    <a key={item.page} href={href(item.to)} className={route.page === item.page ? "on" : undefined} aria-current={route.page === item.page ? "page" : undefined} aria-label={collapsed ? item.label : undefined}>
+  const current = navPage(route);
+  const link = (item: NavItem) => (
+    <a key={item.page} href={href(item.to)} className={current === item.page ? "on" : undefined} aria-current={current === item.page ? "page" : undefined} aria-label={collapsed ? item.label : undefined}>
       <Icon name={item.icon} size={collapsed ? 18 : 16} />
       <span className="nav-label">{item.label}</span>
       {item.page === "approvals" && pending > 0 && (
@@ -171,7 +179,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         <nav className="nav" aria-label="主要">
           {NAV.map(link)}
           <hr />
-          {link(SETTINGS)}
+          {NAV_BOTTOM.map(link)}
         </nav>
         <main className="main">{children}</main>
       </div>

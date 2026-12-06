@@ -19,6 +19,7 @@ mod claude_cmd;
 mod claude_edit;
 mod confirm;
 pub mod daemon;
+pub mod envs;
 mod forward;
 mod learn;
 mod monitor;
@@ -29,6 +30,7 @@ mod settings;
 mod task;
 pub mod web;
 mod web_admin;
+mod web_agents;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -195,6 +197,14 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ),
         ("URAN_CLAUDE_DIR", crate::claude::dir(home).display().to_string()),
         (
+            "URAN_AGENTS_DIR",
+            home.path(crate::claude::AGENTS_DIR).display().to_string(),
+        ),
+        (
+            "URAN_ENVIRONMENTS_DIR",
+            home.path(crate::claude::ENVIRONMENTS_DIR).display().to_string(),
+        ),
+        (
             "URAN_CLAUDE_EDIT",
             claude_edit::staging_path(home).display().to_string(),
         ),
@@ -304,7 +314,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
             no_ask,
             ..
         } => return claude_edit::run(&ctx, !no_ask),
-        Command::Agent { name, shell, args, .. } => return agent::run(&ctx, name.as_deref(), shell, &args),
+        Command::Agent {
+            name: Some(name),
+            remove: true,
+            ..
+        } => agent::remove_cli(&mut ctx, &name),
+        Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
         Command::Forward {
             container_port,
             host_port,
@@ -313,7 +328,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
         Command::Todo { cmd } => task::todo(&ctx, cmd),
-        Command::Handover { cmd } => task::handover(&ctx, cmd),
+        Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),
@@ -338,7 +353,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
         Command::Confirm => confirm::run(&mut ctx),
-        Command::Auto { cmd } => auto::run(&ctx, cmd),
+        Command::Auto { cmd } => auto::run(&mut ctx, cmd),
         Command::Claude { cmd } => claude_cmd::run(&ctx, cmd),
         Command::Db { cmd } => settings::db(&mut ctx, cmd),
         Command::Web { cmd } => return web::run(&ctx, cmd),

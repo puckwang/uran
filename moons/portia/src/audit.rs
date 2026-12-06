@@ -22,6 +22,8 @@ pub struct Event {
     pub ts: String,
     pub request_id: String,
     pub client_ip: String,
+    /// 來源 IP 符合的 `[[clients]]` 名稱 (uran 的 Environment)；不符時為 null
+    pub client_name: Option<String>,
     pub user_agent: Option<String>,
     pub method: String,
     pub path: String,
@@ -51,6 +53,7 @@ impl Event {
             ts: rfc3339(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()),
             request_id,
             client_ip,
+            client_name: None,
             user_agent,
             method: method.to_string(),
             path: path.to_string(),

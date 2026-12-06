@@ -13,6 +13,58 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const PER_PAGE: usize = 100;
 /// 分頁上限：超過時只取前面的頁 (To-Do 會在處理後標為 done，下次輪詢再取)
 const MAX_PAGES: usize = 5;
+/// 尚未交給 core 的 API 呼叫紀錄上限 (core 斷線時丟掉最舊的並計數)
+const MAX_PENDING_CALLS: usize = 2000;
+
+/// GitLab API 呼叫的紀錄 (稽核)：method、路徑 (不含 query)、狀態碼 (連線失敗為 0)、耗時。不含 body 與 token
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct ApiCall {
+    pub ts_ms: i64,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub ms: u64,
+}
+
+static CALLS: std::sync::Mutex<(std::collections::VecDeque<ApiCall>, u64)> =
+    std::sync::Mutex::new((std::collections::VecDeque::new(), 0));
+
+fn log_call(method: &Method, path: &str, status: u16, started: std::time::Instant) {
+    let path = path.split('?').next().unwrap_or("").chars().take(512).collect();
+    let call = ApiCall {
+        ts_ms: crate::time::now_ms(),
+        method: method.as_str().to_string(),
+        path,
+        status,
+        ms: started.elapsed().as_millis() as u64,
+    };
+    let mut g = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0.len() >= MAX_PENDING_CALLS {
+        g.0.pop_front();
+        g.1 += 1;
+    }
+    g.0.push_back(call);
+}
+
+/// 取出尚未交給 core 的紀錄與期間丟掉的筆數
+pub fn take_calls() -> (Vec<ApiCall>, u64) {
+    let mut g = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    let calls = g.0.drain(..).collect();
+    (calls, std::mem::take(&mut g.1))
+}
+
+/// 交給 core 失敗 (斷線) 時放回去 (仍受上限)
+pub fn restore_calls(calls: Vec<ApiCall>, dropped: u64) {
+    let mut g = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    g.1 += dropped;
+    for c in calls.into_iter().rev() {
+        if g.0.len() >= MAX_PENDING_CALLS {
+            g.1 += 1;
+            continue;
+        }
+        g.0.push_front(c);
+    }
+}
 /// 分頁讀取最多的筆數：達到時可能不完整
 pub const MAX_ITEMS: usize = PER_PAGE * MAX_PAGES;
 
@@ -184,15 +236,30 @@ pub struct Label {
     pub name: String,
 }
 
+/// MR 的一個檔案的差異
 #[derive(Debug, Clone, Deserialize)]
-struct Protected {
-    name: String,
+pub struct FileDiff {
+    #[serde(default)]
+    pub old_path: String,
+    #[serde(default)]
+    pub new_path: String,
+    #[serde(default)]
+    pub diff: String,
+    #[serde(default)]
+    pub new_file: bool,
+    #[serde(default)]
+    pub deleted_file: bool,
+    #[serde(default)]
+    pub renamed_file: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MrRef {
     pub iid: u64,
     pub author: User,
+    /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有時為 0
+    #[serde(default)]
+    pub source_project_id: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -274,6 +341,13 @@ struct Member {
 #[derive(Debug, Clone, Deserialize)]
 struct Branch {
     commit: BranchCommit,
+    /// 受保護的分支 (Developer 權限讀得到；讀不到時視為受保護)
+    #[serde(default = "protected_unknown")]
+    protected: bool,
+}
+
+fn protected_unknown() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -374,11 +448,13 @@ impl GitLab {
             req = req.json(&b);
         }
         // reqwest 的錯誤含網址 (只有 host 與路徑)；不輸出 token
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("{method} {path}: {}", e.without_url()))?;
+        let started = std::time::Instant::now();
+        let resp = req.send().await.map_err(|e| {
+            log_call(&method, path, 0, started);
+            format!("{method} {path}: {}", e.without_url())
+        })?;
         let status = resp.status();
+        log_call(&method, path, status.as_u16(), started);
         if !status.is_success() {
             // redirect 不跟隨：3xx 一律視為錯誤
             return Err(format!("{method} {path}: HTTP {}", status.as_u16()));
@@ -546,6 +622,19 @@ impl GitLab {
             .map(|b| b.commit.id)
     }
 
+    /// 分支最新的 commit 與是否受保護 (`GET /repository/branches/:branch` 的 `protected`，Developer 讀得到；
+    /// 沒有這個欄位時視為受保護，fail closed)；分支不存在為 `None`。
+    pub async fn branch_state_opt(&self, project: u64, branch: &str) -> Result<Option<(String, bool)>, String> {
+        match self
+            .get::<Branch>(&format!("/projects/{project}/repository/branches/{}", encode(branch)))
+            .await
+        {
+            Ok(b) => Ok(Some((b.commit.id, b.protected))),
+            Err(e) if e.ends_with("HTTP 404") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// 分支最新的 commit；分支不存在為 `None`。
     pub async fn branch_head_opt(&self, project: u64, branch: &str) -> Result<Option<String>, String> {
         match self.branch_head(project, branch).await {
@@ -561,6 +650,12 @@ impl GitLab {
             .await
     }
 
+    /// MR 的檔案差異 (`/diffs`，GitLab 15.7 以上)，最多 [`MAX_PAGES`] 頁
+    pub async fn mr_diffs(&self, project: u64, iid: u64) -> Result<Vec<FileDiff>, String> {
+        self.get_pages(&format!("/projects/{project}/merge_requests/{iid}/diffs"))
+            .await
+    }
+
     pub async fn mr_commits(&self, project: u64, iid: u64) -> Result<Vec<Commit>, String> {
         self.get_pages(&format!("/projects/{project}/merge_requests/{iid}/commits"))
             .await
@@ -570,14 +665,6 @@ impl GitLab {
     pub async fn labels(&self, project: u64) -> Result<Vec<String>, String> {
         let v: Vec<Label> = self.get_pages(&format!("/projects/{project}/labels")).await?;
         Ok(v.into_iter().map(|l| l.name).collect())
-    }
-
-    /// 受保護分支的名稱或 pattern (`*` 萬用字元)。
-    pub async fn protected_branches(&self, project: u64) -> Result<Vec<String>, String> {
-        let v: Vec<Protected> = self
-            .get_pages(&format!("/projects/{project}/protected_branches"))
-            .await?;
-        Ok(v.into_iter().map(|p| p.name).collect())
     }
 
     /// 以 `branch` 為來源分支、尚未關閉的 MR。
@@ -669,13 +756,14 @@ impl GitLab {
             .collect()
     }
 
-    /// 送出 bot 在這個 MR 的所有 draft note (送出審查：GitLab 把 bot 的 reviewer 狀態設為 Reviewed)。
+    /// 送出 bot 在這個 MR 的所有 draft note，並以 `reviewer_state` 把 bot 的 reviewer 狀態設為 Reviewed
+    /// (沒帶這個欄位時 GitLab 只送出留言，不改狀態)。bot 不是 reviewer 時 GitLab 會忽略這個欄位。
     /// 呼叫前先清掉先前留下的 draft ([`GitLab::draft_notes`]、[`GitLab::delete_draft`])，只送出這次建立的。
     pub async fn bulk_publish(&self, project: u64, iid: u64) -> Result<(), String> {
         self.send(
             Method::POST,
             &format!("/projects/{project}/merge_requests/{iid}/draft_notes/bulk_publish"),
-            Some(json!({})),
+            Some(json!({"reviewer_state": "reviewed"})),
         )
         .await
         .map(drop)
@@ -803,5 +891,41 @@ mod bounds {
         assert!(listing_complete(499));
         assert!(!listing_complete(500), "5 full pages: maybe truncated");
         assert!(!listing_complete(501));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// API 呼叫的紀錄：不含 query (可能有搜尋字串)；斷線時放回且受上限
+    #[test]
+    fn api_calls_drop_the_query() {
+        let started = std::time::Instant::now();
+        log_call(
+            &Method::GET,
+            "/projects/77/merge_requests?source_branch=x",
+            200,
+            started,
+        );
+        let (calls, _) = take_calls();
+        let mine: Vec<ApiCall> = calls
+            .iter()
+            .filter(|c| c.path.starts_with("/projects/77/"))
+            .cloned()
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(
+            (mine[0].path.as_str(), mine[0].status),
+            ("/projects/77/merge_requests", 200)
+        );
+        restore_calls(calls, 0);
+        let (again, _) = take_calls();
+        assert!(again.iter().any(|c| c.path == "/projects/77/merge_requests"));
+        let flood: Vec<ApiCall> = (0..MAX_PENDING_CALLS + 5).map(|_| mine[0].clone()).collect();
+        restore_calls(flood, 0);
+        let (kept, dropped) = take_calls();
+        assert_eq!(kept.len(), MAX_PENDING_CALLS);
+        assert!(dropped >= 5);
     }
 }

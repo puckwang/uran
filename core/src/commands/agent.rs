@@ -438,6 +438,14 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     home::ensure_private_dir(&mirrors_path(&ctx.home))?;
     // 使用者層級的 Claude 設定 (唯讀掛載的來源)：第一次建立預設值；格式錯誤時拒絕啟動
     crate::claude::ensure(&ctx.home)?;
+    // Agent 的 Tool 權限與 Environment 的 CLAUDE.md (唯讀掛載的來源)：不存在時建立預設值
+    home::ensure_private_dir(&ctx.home.path(crate::claude::AGENTS_DIR))?;
+    for name in ctx.cfg.agents.keys() {
+        crate::claude::ensure_agent_settings(&ctx.home, name)?;
+    }
+    for env in crate::agents::environment_names(&ctx.cfg.environments) {
+        crate::claude::ensure_environment_memory(&ctx.home, &env)?;
+    }
     // Portia 的 HTTPS 憑證：缺少或快到期時產生 (變更由 services.stamp 偵測，重建 portia)
     crate::tls::ensure(&ctx.home)?;
     // 私有套件 registry 的憑證：缺少時 Portia 會拒絕啟動，先在這裡說明原因
@@ -451,30 +459,40 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     Ok(workspace)
 }
 
-/// `uran agent [name] [--shell] [-- args]`。
-pub fn run(ctx: &Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
-    let name = parse_name(name.unwrap_or(DEFAULT_NAME))?;
-    if super::auto::reserved(name) {
-        return Err(Error::new(format!(
-            "agent names starting with auto- are used by `uran auto`; choose another name than {name}"
-        )));
-    }
+/// `uran agent [name] [--shell] [-- args]`。沒有設定的名稱自動建立 Agent (Default Environment、預設的 Tool 權限)。
+pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
+    let name = parse_name(name.unwrap_or(DEFAULT_NAME))?.to_string();
+    // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
+    ctx.cfg.agent.apt_packages_arg()?;
+    ensure_agent(ctx, &name)?;
+    let env = ctx
+        .cfg
+        .agents
+        .get(&name)
+        .map(|a| a.environment.clone())
+        .unwrap_or_default();
     let workspace = prepare(ctx)?;
     // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
-    create_dirs_nofollow(&workspace, Path::new(name))?;
+    create_dirs_nofollow(&workspace, Path::new(&name))?;
     let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     services::start_locked(ctx)?;
+    services::ensure_environment(ctx, &env)?;
     services::ensure_daemon_or_warn(ctx);
     services::warn_if_image_stale(ctx);
-    let session = Session::start(&ctx.path(home::STATE), &format!("{AGENT_LABEL}{name}"))?;
+    let sid = new_session_id();
+    let session = Session::start(&ctx.path(home::STATE), &session_label("agent", &name, &sid, &env, None))?;
     drop(lock);
     let interactive = std::io::stdin().is_terminal();
     let status = process::status(&mut exec_command(
         ctx.engine()?,
-        name,
-        interactive,
-        shell,
-        ctx.cfg.agent.telemetry,
+        &Exec {
+            env: &env,
+            agent: &name,
+            session: &sid,
+            interactive,
+            shell,
+            telemetry: ctx.cfg.agent.telemetry,
+        },
         args,
     ));
     session.finish();
@@ -485,32 +503,132 @@ pub fn run(ctx: &Context, name: Option<&str>, shell: bool, args: &[OsString]) ->
     })
 }
 
-/// 在 agent 容器內啟動 claude 或 bash。`exec` 在容器名稱之後就不再解析自己的選項，
-/// 所以使用者參數原樣接在程式之後，只會成為該程式的參數 (不經 shell)。
-pub(super) fn exec_command(
-    engine: &Engine,
+/// 沒有設定的 Agent：以預設值加入 `settings.toml` (Default Environment) 並建立預設的 Tool 權限
+pub fn ensure_agent(ctx: &mut Context, name: &str) -> Result<()> {
+    if ctx.cfg.agents.contains_key(name) {
+        return Ok(());
+    }
+    if ctx.cfg.pending_migration.is_some() {
+        return Err(Error::new(
+            "confirm the pending settings migration first (uran config migrate)",
+        ));
+    }
+    // 全域鎖內重讀：不覆蓋同時的其他變更 (別的指令可能剛建立同名的 Agent)
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    if ctx.cfg.agents.contains_key(name) {
+        return Ok(());
+    }
+    let mut cfg = ctx.cfg.clone();
+    cfg.agents
+        .insert(name.to_string(), crate::agents::AgentEntry::default());
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    crate::claude::ensure_agent_settings(&ctx.home, name)?;
+    super::policy::audit(ctx, serde_json::json!({"key": "agents", "op": "create", "agent": name}));
+    eprintln!("[uran] created agent {name} (environment default)");
+    Ok(())
+}
+
+/// 刪除 Agent 前的檢查：有執行中的 session、Auto 開啟、claim 中或指定給它的任務時拒絕 (先結束、停止或轉移)
+pub fn check_removable(
+    home: &crate::home::Home,
+    cfg: &crate::config::Config,
+    store: &crate::tasks::Store,
     name: &str,
-    interactive: bool,
-    shell: bool,
-    telemetry: bool,
-    args: &[OsString],
-) -> Command {
+) -> Result<()> {
+    if !cfg.agents.contains_key(name) {
+        return Err(Error::new(format!("no agent {name}")));
+    }
+    let sessions = live_session_list(&home.path(crate::home::STATE))
+        .iter()
+        .filter(|s| s.agent == name)
+        .count();
+    if sessions > 0 {
+        return Err(Error::new(format!("{name} has {sessions} session(s); exit them first")));
+    }
+    if super::auto::active(home).contains_key(name) {
+        return Err(Error::new(format!(
+            "auto is on for {name}; stop it first (uran auto stop {name})"
+        )));
+    }
+    if let Some(id) = store.claimed_by(name)?.first() {
+        return Err(Error::new(format!(
+            "{name} holds task {id}; finish or transfer it first"
+        )));
+    }
+    if let Some(t) = store
+        .list(false)?
+        .into_iter()
+        .find(|t| t.assignee.as_deref() == Some(name) && t.status == crate::tasks::Status::Queued)
+    {
+        return Err(Error::new(format!(
+            "task {} is assigned to {name}; cancel it or assign it to another agent first",
+            t.id
+        )));
+    }
+    Ok(())
+}
+
+/// 刪除 Agent：設定 (`[agents.<名稱>]`、分派順序) 與 Tool 權限 (`~/.uran/agents/<名稱>/`)。
+/// workspace 的資料夾 (含 CLAUDE.md) 保留，同名的 Agent 之後可以再建立
+pub fn remove_agent(home: &crate::home::Home, cfg: &mut crate::config::Config, name: &str) -> Result<()> {
+    cfg.agents.remove(name);
+    cfg.auto.order.retain(|n| n != name);
+    cfg.check()?;
+    cfg.save(home)?;
+    crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
+}
+
+/// `uran agent <名稱> --remove`
+pub fn remove_cli(ctx: &mut Context, name: &str) -> Result<()> {
+    let name = parse_name(name)?.to_string();
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    let store = crate::tasks::Store::open(&ctx.home)?;
+    check_removable(&ctx.home, &ctx.cfg, &store, &name)?;
+    let mut cfg = ctx.cfg.clone();
+    remove_agent(&ctx.home, &mut cfg, &name)?;
+    ctx.cfg = cfg;
+    super::policy::audit(ctx, serde_json::json!({"key": "agents", "op": "remove", "agent": name}));
+    println!("removed agent {name}; its folder in the workspace is kept");
+    Ok(())
+}
+
+/// 一個 session 的執行參數
+pub(super) struct Exec<'a> {
+    pub env: &'a str,
+    pub agent: &'a str,
+    pub session: &'a str,
+    pub interactive: bool,
+    pub shell: bool,
+    pub telemetry: bool,
+}
+
+/// 在 Environment 的 agent 容器內啟動 claude 或 bash。`exec` 在容器名稱之後就不再解析自己的選項，
+/// 所以使用者參數原樣接在程式之後，只會成為該程式的參數 (不經 shell)。claude 一律帶 Agent 的 Tool 權限
+/// (`--settings`，唯讀掛載；優先於專案層的 `.claude/settings`)。
+pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> Command {
     let mut cmd = engine.cli();
     cmd.arg("exec");
-    cmd.arg(if interactive { "-it" } else { "-i" });
-    cmd.arg("-w").arg(format!("/workspace/{name}"));
+    cmd.arg(if x.interactive { "-it" } else { "-i" });
+    cmd.arg("-w").arg(format!("/workspace/{}", x.agent));
     // 稽核：OTel 的匯出設定在 managed-settings (agent 無法覆寫)；這裡只標記是哪個 agent
     cmd.arg("-e")
-        .arg(format!("OTEL_RESOURCE_ATTRIBUTES=uran.project={name}"));
-    // MCP (miranda) 以此辨識 session：managed-mcp.json 的 X-Uran-Agent header 展開這個值
-    cmd.arg("-e").arg(format!("URAN_AGENT={name}"));
-    cmd.arg(CONTAINER);
-    if telemetry {
+        .arg(format!("OTEL_RESOURCE_ATTRIBUTES=uran.project={}", x.agent));
+    // MCP (miranda) 以此辨識 agent 與 session：managed-mcp.json 的 X-Uran-Agent、X-Uran-Session header 展開這兩個值
+    cmd.arg("-e").arg(format!("URAN_AGENT={}", x.agent));
+    cmd.arg("-e").arg(format!("URAN_SESSION={}", x.session));
+    cmd.arg("-e").arg(format!("URAN_ENVIRONMENT={}", x.env));
+    cmd.arg(crate::agents::container(x.env));
+    if x.telemetry {
         cmd.args(TELEMETRY_ON);
     }
-    match (shell, args) {
+    match (x.shell, args) {
         (false, _) => {
-            cmd.arg("claude").args(args);
+            cmd.arg("claude")
+                .arg("--settings")
+                .arg(format!("{}/{}/settings.json", crate::claude::AGENTS_MOUNT, x.agent))
+                .args(args);
         }
         // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
         (true, []) => {
@@ -556,41 +674,113 @@ impl Session {
 
 /// `uran agent` 的 session 紀錄內容前綴 (後接 agent 名稱)
 pub const AGENT_LABEL: &str = "agent ";
+/// Auto 的 session 紀錄內容前綴 (後接 agent 名稱)
+pub const AUTO_LABEL: &str = "auto ";
 
-/// 開著 `uran agent` session 的 agent 名稱 (程序已不存在的紀錄不算；名稱不合規則的略過)。
-pub fn live_agent_names(state: &Path) -> Vec<String> {
+/// 執行中的 Session：Agent 的一次執行 (`uran agent` 的互動 session 或 Auto 的一次任務)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSession {
+    pub pid: u32,
+    /// 16 個小寫 hex (`URAN_SESSION`，miranda 的 `X-Uran-Session`)
+    pub id: String,
+    pub agent: String,
+    pub environment: String,
+    /// `agent` (互動) 或 `auto`
+    pub kind: &'static str,
+    /// Auto 處理的任務
+    pub task: Option<i64>,
+}
+
+/// session id 的格式：16 個小寫 hex
+pub fn valid_session(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 新的 session id (16 個小寫 hex)
+pub fn new_session_id() -> String {
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
+        .is_err()
+    {
+        // 讀不到亂數時以時間與 pid 組成 (只用來分辨 session 與統計用量，不是秘密)
+        let t = crate::time::now_ms() as u64 ^ (u64::from(std::process::id()) << 32);
+        b = t.to_le_bytes();
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// session 紀錄的內容：`<kind> <agent>`、`session <id>`、`env <environment>`、(Auto) `task <id>`，一行一項
+pub fn session_label(kind: &str, agent: &str, id: &str, env: &str, task: Option<i64>) -> String {
+    let mut s = format!("{kind} {agent}\nsession {id}\nenv {env}\n");
+    if let Some(t) = task {
+        s.push_str(&format!("task {t}\n"));
+    }
+    s
+}
+
+/// 紀錄的內容 → session (格式不符、名稱不合規則的為 `None`；舊版只有第一行的紀錄 session id 為空)
+pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
+    let mut lines = content.lines();
+    let first = lines.next()?;
+    let (kind, agent) = if let Some(n) = first.strip_prefix(AGENT_LABEL) {
+        ("agent", n)
+    } else {
+        let n = first.strip_prefix(AUTO_LABEL)?;
+        ("auto", n)
+    };
+    let agent = parse_name(agent).ok()?.to_string();
+    let (mut id, mut environment, mut task) = (String::new(), crate::agents::DEFAULT_ENV.to_string(), None);
+    for l in lines {
+        if let Some(v) = l.strip_prefix("session ") {
+            id = v.to_string();
+        } else if let Some(v) = l.strip_prefix("env ") {
+            environment = v.to_string();
+        } else if let Some(v) = l.strip_prefix("task ") {
+            task = v.parse().ok();
+        }
+    }
+    if !(id.is_empty() || (id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))))
+        || !crate::agents::valid_name(&environment)
+    {
+        return None;
+    }
+    Some(LiveSession {
+        pid,
+        id,
+        agent,
+        environment,
+        kind,
+        task,
+    })
+}
+
+/// 執行中的 session (程序已不存在的紀錄不算)
+pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
     let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = entries
+    let mut out: Vec<LiveSession> = entries
         .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.parse::<u32>().ok())
-                .is_some_and(lock::alive)
-        })
         .filter_map(|e| {
+            let pid = e
+                .file_name()
+                .to_str()?
+                .parse::<u32>()
+                .ok()
+                .filter(|p| lock::alive(*p))?;
             let content = std::fs::read(e.path()).ok()?;
-            let name = std::str::from_utf8(&content).ok()?.strip_prefix(AGENT_LABEL)?;
-            parse_name(name).ok().map(str::to_string)
+            parse_session(pid, std::str::from_utf8(&content).ok()?)
         })
         .collect();
-    names.sort();
-    names.dedup();
-    names
+    out.sort_by(|a, b| (a.agent.as_str(), a.pid).cmp(&(b.agent.as_str(), b.pid)));
+    out
 }
 
-/// 仍在執行的 `uran auto` session 數 (紀錄內容為 [`super::auto::SESSION_LABEL`])。
+/// 仍在執行的 Auto session 數
 pub fn live_auto_sessions(state: &Path) -> usize {
     live_sessions(state);
-    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|e| std::fs::read(e.path()).is_ok_and(|c| c == super::auto::SESSION_LABEL.as_bytes()))
-        .count()
+    live_session_list(state).iter().filter(|s| s.kind == "auto").count()
 }
 
 /// 仍在執行的 session 數；程序已不存在的紀錄一併清除。
@@ -650,11 +840,22 @@ mod tests {
         }
     }
 
+    fn x<'a>(env: &'a str, agent: &'a str, interactive: bool, shell: bool, telemetry: bool) -> Exec<'a> {
+        Exec {
+            env,
+            agent,
+            session: "0123456789abcdef",
+            interactive,
+            shell,
+            telemetry,
+        }
+    }
+
     #[test]
     fn exec_puts_user_args_after_the_program() {
         let engine = Engine::new(Kind::Docker, Path::new("/r"));
         let user = [OsString::from("-p"), OsString::from("x; rm -rf /")];
-        let cmd = exec_command(&engine, "reviewer", false, false, false, &user);
+        let cmd = exec_command(&engine, &x("default", "reviewer", false, false, false), &user);
         assert_eq!(
             args(&cmd),
             [
@@ -666,21 +867,27 @@ mod tests {
                 "OTEL_RESOURCE_ATTRIBUTES=uran.project=reviewer",
                 "-e",
                 "URAN_AGENT=reviewer",
+                "-e",
+                "URAN_SESSION=0123456789abcdef",
+                "-e",
+                "URAN_ENVIRONMENT=default",
                 "uran-agent",
                 "claude",
+                "--settings",
+                "/etc/uran/agents/reviewer/settings.json",
                 "-p",
                 "x; rm -rf /"
             ]
         );
-        let sh = exec_command(&engine, "main", true, true, false, &[]);
+        // 其他 Environment 的容器
+        let cmd = exec_command(&engine, &x("web", "reviewer", false, false, false), &user);
+        assert!(args(&cmd).contains(&"uran-agent-web".to_string()));
+        let sh = exec_command(&engine, &x("default", "main", true, true, false), &[]);
         assert_eq!(&args(&sh)[1..2], ["-it"]);
         assert!(args(&sh).ends_with(&["bash".into(), "--noprofile".into(), "--norc".into()]));
         let cmd = exec_command(
             &engine,
-            "main",
-            false,
-            true,
-            false,
+            &x("default", "main", false, true, false),
             &[OsString::from("npm"), OsString::from("test")],
         );
         assert!(args(&cmd).ends_with(&["uran-agent".into(), "npm".into(), "test".into()]));
@@ -696,25 +903,31 @@ mod tests {
     fn telemetry_only_unsets_its_own_variable() {
         let engine = Engine::new(Kind::Docker, Path::new("/r"));
         let user = [OsString::from("-p"), OsString::from("x")];
-        let off = args(&exec_command(&engine, "main", false, false, false, &user));
+        let off = args(&exec_command(
+            &engine,
+            &x("default", "main", false, false, false),
+            &user,
+        ));
         assert!(
             !off.iter()
                 .any(|a| a.contains("DISABLE_TELEMETRY") || a == "/usr/bin/env")
         );
-        let on = args(&exec_command(&engine, "main", false, false, true, &user));
+        let on = args(&exec_command(&engine, &x("default", "main", false, false, true), &user));
         assert!(on.ends_with(&[
             "uran-agent".into(),
             "/usr/bin/env".into(),
             "-u".into(),
             "DISABLE_TELEMETRY".into(),
             "claude".into(),
+            "--settings".into(),
+            "/etc/uran/agents/main/settings.json".into(),
             "-p".into(),
             "x".into()
         ]));
         for other in ["DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"] {
             assert!(!on.iter().any(|a| a == other), "{other} stays");
         }
-        let sh = args(&exec_command(&engine, "main", true, true, true, &[]));
+        let sh = args(&exec_command(&engine, &x("default", "main", true, true, true), &[]));
         assert!(sh.ends_with(&[
             "/usr/bin/env".into(),
             "-u".into(),
@@ -723,6 +936,34 @@ mod tests {
             "--noprofile".into(),
             "--norc".into()
         ]));
+    }
+
+    #[test]
+    fn session_records_round_trip_and_are_strict() {
+        let l = session_label("auto", "reviewer", "0123456789abcdef", "web", Some(12));
+        let s = parse_session(7, &l).unwrap();
+        assert_eq!(
+            (s.agent.as_str(), s.id.as_str(), s.environment.as_str(), s.kind, s.task),
+            ("reviewer", "0123456789abcdef", "web", "auto", Some(12))
+        );
+        // 舊版的紀錄 (只有第一行)
+        let old = parse_session(7, "agent main").unwrap();
+        assert_eq!(
+            (old.id.as_str(), old.environment.as_str(), old.kind),
+            ("", "default", "agent")
+        );
+        for bad in [
+            "auto",
+            "",
+            "agent Main",
+            "agent main\nsession ABC",
+            "agent main\nsession 0123456789abcdef\nenv ../x",
+            "user main",
+        ] {
+            assert!(parse_session(7, bad).is_none(), "{bad:?}");
+        }
+        assert_eq!(new_session_id().len(), 16);
+        assert_ne!(new_session_id(), new_session_id());
     }
 
     #[test]

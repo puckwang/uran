@@ -70,7 +70,9 @@ fn agent_has_no_outbound_route_and_no_escalation() {
     let compose = read("compose.yml");
     let svc = services(&compose);
     let agent = &svc["agent"];
-    assert!(has(agent, "networks: [agent-net]"));
+    // 固定 IP：egress 與 portia 以來源 IP 對應 Environment
+    let at = agent.iter().position(|l| l == "networks:").expect("networks");
+    assert_eq!(agent[at + 1..at + 3], ["agents:", "ipv4_address: 10.231.0.10"]);
     assert!(has(agent, "container_name: uran-agent"));
     assert!(has(agent, "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\""));
     assert!(has(agent, "cap_drop: [ALL]"));
@@ -79,12 +81,17 @@ fn agent_has_no_outbound_route_and_no_escalation() {
     for word in FORBIDDEN.iter().chain(&["ports:", "userns_mode", "profiles:"]) {
         assert!(!agent.iter().any(|l| l.contains(word)), "agent must not use {word}");
     }
-    // agent-net 沒有對外路由
-    assert!(compose.contains("  agent-net:\n    internal: true\n"));
-    // agent-net 上只有 agent 與它該連的服務；audit (Squid log 接收端) 不在其上
+    // agents 沒有對外路由
+    assert!(compose.contains("  agents:\n    internal: true\n"));
+    // agents 上只有 agent 與它該連的服務；audit (Squid log 接收端) 不在其上
     let on_agent_net: Vec<&str> = svc
         .iter()
-        .filter(|(_, b)| b.iter().any(|l| l.starts_with("networks:") && l.contains("agent-net")))
+        .filter(|(_, b)| {
+            b.iter().enumerate().any(|(i, l)| {
+                (l.starts_with("networks:") && l.contains("agents"))
+                    || (l == "networks:" && b.get(i + 1).is_some_and(|n| n == "agents:"))
+            })
+        })
         .map(|(n, _)| n.as_str())
         .collect();
     let mut on_agent_net = on_agent_net;
@@ -145,7 +152,7 @@ fn oberon_is_isolated_from_agents() {
         "TOKEN",
         "token",
         "secrets:",
-        "agent-net",
+        "agents",
         "URAN_AGENT_HOME",
         "URAN_AGENT_CLAUDE",
         "URAN_CLAUDE_DIR",
@@ -835,11 +842,21 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     ] {
         assert!(mounts.contains(&ro), "{ro}");
     }
-    // 使用者層級的 Claude 設定：每一項都以唯讀掛載，來源是資料目錄的 ~/.uran/claude (agent、oberon 都沒有掛載)
+    // 使用者層級的 Claude 設定：每一項都以唯讀掛載。settings.json 是全域 + Environment 合併的結果 (build/ 內，uran 產生)，
+    // CLAUDE.md 是 Environment 的；其他的來源是資料目錄的 ~/.uran/claude (agent、oberon 都沒有掛載)
     for item in CLAUDE_USER_ITEMS {
-        let want = format!("${{URAN_CLAUDE_DIR:-/nonexistent}}/{item}:/home/agent/.claude/{item}:ro");
+        let want = match item {
+            "settings.json" => "./claude/default/settings.json:/home/agent/.claude/settings.json:ro".to_string(),
+            "CLAUDE.md" => {
+                "${URAN_ENVIRONMENTS_DIR:-/nonexistent}/default/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro".to_string()
+            }
+            _ => format!("${{URAN_CLAUDE_DIR:-/nonexistent}}/{item}:/home/agent/.claude/{item}:ro"),
+        };
         assert!(mounts.contains(&want.as_str()), "{want}");
     }
+    // 全域的 CLAUDE.md：唯讀，managed CLAUDE.md 以 @ 引入
+    assert!(mounts.contains(&"${URAN_CLAUDE_DIR:-/nonexistent}/CLAUDE.md:/etc/uran/claude/CLAUDE.md:ro"));
+    assert!(read("workspace/CLAUDE.md").contains("@/etc/uran/claude/CLAUDE.md"));
     let under: Vec<&&str> = mounts.iter().filter(|m| m.contains(":/home/agent/.claude/")).collect();
     assert_eq!(under.len(), CLAUDE_USER_ITEMS.len(), "{under:?}");
     assert!(read("config/empty.md").is_empty());
@@ -862,7 +879,7 @@ fn edit_container_is_as_isolated_as_the_agent() {
         "image: localhost/uran-agent:latest",
         "container_name: uran-agent-edit",
         "restart: \"no\"",
-        "networks: [agent-net]",
+        "networks: [agents]",
         "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\"",
         "cap_drop: [ALL]",
         "security_opt: [no-new-privileges:true]",
@@ -1041,7 +1058,7 @@ fn gatekeepers_are_hardened() {
     assert!(has(&svc["portia"], "- ./config/portia.toml:/etc/portia/portia.toml:ro"));
     // db 選用、不 publish、只在 internal network
     assert!(has(&svc["db"], "profiles: [db]"));
-    assert!(has(&svc["db"], "networks: [agent-net]"));
+    assert!(has(&svc["db"], "networks: [agents]"));
     assert!(
         !svc["portia"]
             .iter()
@@ -1117,9 +1134,9 @@ fn miranda_is_transport_only() {
     let compose = read("compose.yml");
     let svc = services(&compose);
     let m = &svc["miranda"];
-    // core daemon 以固定名稱 exec；只在 internal 的 agent-net，不 publish、沒有掛載與秘密
+    // core daemon 以固定名稱 exec；只在 internal 的 agents，不 publish、沒有掛載與秘密
     assert!(has(m, "container_name: uran-miranda"));
-    assert!(has(m, "networks: [agent-net]"));
+    assert!(has(m, "networks: [agents]"));
     assert!(has(m, "tmpfs: [/tmp]"));
     for word in ["ports:", "volumes:", "environment:", "outbound", "audit"] {
         assert!(!m.iter().any(|l| l.contains(word)), "miranda must not use {word}");
@@ -1160,12 +1177,12 @@ fn audit_receivers_are_separated_from_agents() {
         svc["audit"]
             .iter()
             .filter(|l| l.ends_with(':') && !l.starts_with('-'))
-            .all(|l| !l.contains("agent-net") && !l.contains("telemetry"))
+            .all(|l| !l.contains("agents") && !l.contains("telemetry"))
     );
     assert!(has(&svc["audit"], "audit:"), "audit is only on the audit network");
-    assert!(has(&svc["egress"], "networks: [outbound, audit, agent-net]"));
+    assert!(has(&svc["egress"], "networks: [outbound, audit, agents]"));
     assert!(has(&svc["egress"], "condition: service_healthy"));
-    assert!(has(&svc["telemetry"], "networks: [agent-net]"));
+    assert!(has(&svc["telemetry"], "networks: [agents]"));
     // agent 沒有 audit network，也拿不到稽核 volume
     assert!(
         !svc["agent"].iter().any(|l| l.contains("audit")),

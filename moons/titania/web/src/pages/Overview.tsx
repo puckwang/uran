@@ -2,9 +2,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { SystemView, TaskCounts, PendingItem, UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { Icon, type IconName } from "../components/Icon";
-import { OVERVIEW_INTERVAL_MS, useOverview } from "../components/OverviewContext";
+import { POLL, useOverview } from "../components/OverviewContext";
 import { Dot, MessageBar, Txt, type Tone } from "../components/ui";
 import { formatClock, formatHm } from "../lib/format";
+import { actionLabel } from "../lib/approvals";
 import { agentLabel } from "../lib/labels";
 import { clean } from "../lib/text";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, percentOf, worstTone } from "../lib/usage";
@@ -66,13 +67,19 @@ const TASK_PARTS: { key: keyof TaskCounts; label: string; cls: string }[] = [
 export function TaskBar({ counts }: { counts: TaskCounts }) {
   const total = TASK_PARTS.reduce((s, p) => s + counts[p.key], 0);
   let x = 0;
+  const tip = TASK_PARTS.map((p) => `${p.label} ${counts[p.key]}`).join("、");
   return (
-    <svg className="taskbar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="任務比例">
+    <svg className="taskbar tip-svg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={`任務比例：${tip}`}>
+      <title>{tip}</title>
       <rect className="track" x={0} y={0} width={100} height={6} rx={1} />
       {total > 0 &&
         TASK_PARTS.map((p) => {
           const w = (counts[p.key] / total) * 100;
-          const r = <rect key={p.key} className={p.cls} x={x} y={0} width={w} height={6} />;
+          const r = (
+            <rect key={p.key} className={p.cls} x={x} y={0} width={w} height={6}>
+              <title>{`${p.label} ${counts[p.key]} (${Math.round((counts[p.key] / total) * 1000) / 10}%)`}</title>
+            </rect>
+          );
           x += w;
           return r;
         })}
@@ -141,6 +148,12 @@ function SystemWidget({ sys }: { sys: SystemView | null }) {
         <UsagePie percent={ram} title="RAM" sub={sys?.mem_total ? formatBytes(sys.mem_total) : undefined} />
         <UsagePie percent={swap} title="Swap" sub={sys?.swap_total ? formatBytes(sys.swap_total) : undefined} />
       </div>
+      {(sys?.outdated?.length ?? 0) > 0 && (
+        <a className="ov-outdated" href="#/system">
+          <Icon name="alert" size={14} />
+          {sys!.outdated!.length} 個 Environment 容器待重建
+        </a>
+      )}
       <table className="mini ov-usage">
         <UsageHead />
         <tbody>
@@ -162,21 +175,15 @@ function SystemWidget({ sys }: { sys: SystemView | null }) {
 }
 
 export function Overview() {
-  const { data, error, reload } = useOverview();
-  const sys = useApi<SystemView>("/api/system", OVERVIEW_INTERVAL_MS);
-  const usage = useApi<UsageView>("/api/agents/usage", OVERVIEW_INTERVAL_MS);
-  const pending = useApi<PendingItem[]>("/api/pending", OVERVIEW_INTERVAL_MS);
+  const { data, error } = useOverview();
+  const sys = useApi<SystemView>("/api/system", POLL);
+  const usage = useApi<UsageView>("/api/agents/usage", POLL);
+  const pending = useApi<PendingItem[]>("/api/pending", POLL);
   // 最後一次成功取得資料的時間 (含背景輪詢)
   const [updated, setUpdated] = useState<Date | null>(null);
   useEffect(() => {
     if (data) setUpdated(new Date());
   }, [data]);
-  const refresh = () => {
-    reload();
-    sys.reload();
-    usage.reload();
-    pending.reload();
-  };
   const usageOf = (name: string) => usage.data?.agents.find((a) => a.name === name);
   const pendingItems = pending.data ?? [];
 
@@ -185,10 +192,8 @@ export function Overview() {
       {/* 總覽不放標題列；標題只給螢幕閱讀器 */}
       <h1 className="sr-only">總覽</h1>
       <div className="ovtop">
+        {/* 背景輪詢自動更新：不放重新整理按鈕 */}
         {updated && <span>更新於 {formatHm(updated)}</span>}
-        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" onClick={refresh}>
-          <Icon name="refresh" />
-        </button>
       </div>
       <MessageBar error={error} />
       {!data && !error && <OverviewSkeleton />}
@@ -265,7 +270,7 @@ export function Overview() {
                 {data.approvals.slice(0, 4).map((a) => (
                   <tr key={a.id}>
                     <td className="ellipsis">
-                      <Txt value={a.action} />
+                      <Txt value={actionLabel(a.action)} />
                       <Txt className="tag" value={a.agent} />
                     </td>
                   </tr>

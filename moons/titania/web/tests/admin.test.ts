@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
-import { checkAutoMinutes, handoversOf, todosOf } from "../src/pages/Agents";
+import { autoOn, checkAutoMinutes, todosOf } from "../src/pages/Agents";
 import { todoLabel } from "../src/lib/labels";
 import { pendingText } from "../src/pages/Overview";
 import { checkLearnMinutes } from "../src/pages/Settings";
@@ -63,21 +63,17 @@ describe("輸入檢查", () => {
     expect(pendingText({ kind: "network_disallowed", count: 1 }).to).toBe("#/settings/network");
   });
 
-  it("agent 的待辦：只取自己的，進行中在前、同狀態依 id；交接取持有者或請求者", () => {
+  it("agent 的待辦：只取自己的，進行中在前、同狀態依 id", () => {
     const t = (agent: string, todo_id: number, status: string) => ({ agent, todo_id, text: "", status, task_id: null, updated: "" });
     const data = {
       todos: [t("main", 5, "open"), t("other", 1, "doing"), t("main", 9, "doing"), t("main", 2, "open"), t("main", 7, "doing")],
-      handovers: [
-        { handover_id: 1, task_id: 3, from: "main", to: "other", reason: "", created: "" },
-        { handover_id: 2, task_id: 4, from: "x", to: "y", reason: "", created: "" },
-      ],
     };
     expect(todosOf(data, "main").map((x) => x.todo_id)).toEqual([7, 9, 2, 5]);
     expect(todosOf(data, "nobody")).toEqual([]);
     expect(todosOf(null, "main")).toEqual([]);
-    expect(handoversOf(data, "other").map((h) => h.handover_id)).toEqual([1]);
-    expect(handoversOf(data, "main").map((h) => h.handover_id)).toEqual([1]);
-    expect(handoversOf(data, "z")).toEqual([]);
+    expect(autoOn({ auto_until_ms: null }, 1000)).toBe(false);
+    expect(autoOn({ auto_until_ms: 1000 }, 1000)).toBe(false);
+    expect(autoOn({ auto_until_ms: 1001 }, 1000)).toBe(true);
     expect(todoLabel("doing").text).toBe("進行中");
     expect(todoLabel("open").text).toBe("待辦");
     expect(todoLabel("done‮").text).toBe("done�");

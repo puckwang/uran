@@ -3,6 +3,7 @@
 //! 子指令見 `docs/cli.md`；架構見 `docs/architecture.md`。
 //! binary (`main.rs`) 只負責解析參數與輸出錯誤，邏輯都在這裡，整合測試也可直接呼叫。
 
+pub mod agents;
 pub mod assets;
 pub mod audit;
 pub mod claude;
@@ -10,6 +11,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod engine;
+pub mod env_claude;
 pub mod error;
 pub mod home;
 pub mod lock;

@@ -13,8 +13,10 @@
 uran secret set anthropic-api-key    # 或在容器內 /login
 uran start                           # 第一次會建置 image (數分鐘)，再啟動所有容器
 uran agent                           # agent「main」，工作目錄 ~/uran-workspace/main (workspace 可設定)
-uran agent reviewer                  # 另一個 agent (同一個容器、不同 session)
+uran agent reviewer                  # 另一個 agent (預設在同一個 Environment 的容器)
 uran task add "整理 README" < note.md  # Task List：agent 以 MCP 取得並完成
+uran auto rule add reviewer --kind mr  # Auto 規則：reviewer 處理範圍內的 MR
+uran auto start reviewer --yes       # 一段時間內無人看管地處理符合規則的任務
 uran network allow example.com       # 允許網站 (預設只有 api.anthropic.com、platform.claude.com)
 uran network allow github.com        # agent 要用 GitHub 時，另需 uran secret set github
 uran package allow npm react         # 允許套件

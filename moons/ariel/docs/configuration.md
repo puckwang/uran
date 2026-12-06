@@ -5,8 +5,20 @@
 | 路徑 | 必要 | 說明 |
 |---|---|---|
 | `/etc/squid/allowlist.txt` | 是 | 網域白名單，唯讀掛載；未掛載時使用內建的空白名單 (全部拒絕) |
+| `/etc/squid/access.conf` | 否 | 放行規則，以 `include` 載入 (位置在 port 檢查之後、`http_access deny all` 之前)；未掛載時為 image 內建的 `http_access allow allowlist` |
+| `/etc/squid/env/` | 否 | `access.conf` 引用的白名單檔 (uran 為每個 Environment 寫一個 `<名稱>.txt`，格式同 allowlist) |
 
 `config/squid.conf` 已建入 image，不開放覆寫。
+
+`access.conf` 只能用 `src` 與 `dstdomain -n` 的 ACL (不觸發 DNS)。uran 產生的內容 (每個 Environment 的固定 IP 對應自己的白名單；動態位址用 `allowlist`；其他來源沒有放行規則)：
+
+```
+acl uran_env_0 src 10.231.0.10/32
+acl uran_env_0_domains dstdomain -n "/etc/squid/env/default.txt"
+http_access allow uran_env_0 uran_env_0_domains
+acl uran_dynamic src 10.231.0.128/25
+http_access allow uran_dynamic allowlist
+```
 
 ## 稽核接收端
 
@@ -36,7 +48,7 @@
 | 只列需要的網域，避免 `.` 開頭的寬鬆項目 | 白名單網域本身就是外洩管道 |
 | 不可加入萬用 DNS 網域 (`nip.io`、`sslip.io` 等) 或可由他人自訂 DNS 的網域 | 白名單網域解析到內網也會放行，可被用來觸及 LAN |
 
-套用變更：
+套用變更 (uran 以重建 egress 套用)：
 
 ```sh
 podman compose exec egress kill -HUP 1

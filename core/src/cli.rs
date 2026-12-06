@@ -44,6 +44,9 @@ pub enum Command {
         /// 編輯容器內 agent 改檔或執行指令前不先詢問 (結束後仍需確認差異)
         #[arg(long, requires = "edit_claude")]
         no_ask: bool,
+        /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session、Auto 開啟或持有任務時拒絕
+        #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude"])]
+        remove: bool,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -70,10 +73,10 @@ pub enum Command {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// agent 之間的任務交接請求 (唯讀)
-    Handover {
+    /// Environment：agent 容器、對外網域與套件白名單 (繼承全域、append 或 ignore)、生命週期
+    Env {
         #[command(subcommand)]
-        cmd: HandoverCmd,
+        cmd: EnvCmd,
     },
     /// core daemon (由 `uran start` 在背景啟動；不需手動執行)
     #[command(hide = true)]
@@ -160,9 +163,16 @@ pub enum WebCmd {
 pub enum TaskCmd {
     /// 新增任務；內文從 --body-file 或 stdin 讀入 (上限 64 KB)
     Add {
-        title: String,
+        /// 標題 (--mr 時可省略)
+        title: Option<String>,
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
+        /// 指定 MR (`<專案>!<iid>`，專案為 id 或 group/project)：建立這個 MR 的任務 (core daemon 取得資訊後放行)
+        #[arg(long)]
+        mr: Option<String>,
+        /// 指定給 Agent (只有它能 claim，Auto 只交給它)
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// 列出未結束的任務 (--all 含已結束)
     List {
@@ -171,6 +181,8 @@ pub enum TaskCmd {
     },
     /// 取消任務 (queued 或 claimed)
     Cancel { id: i64 },
+    /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件)
+    Requeue { id: i64 },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -209,11 +221,57 @@ pub enum RepoCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum HandoverCmd {
-    /// 列出等待中的交接請求 (--all 含已結束)
-    List {
+pub enum EnvCmd {
+    /// 列出 Environment 與它的 Agent、實際的網域與套件數
+    List,
+    /// 新增 (網域與套件預設繼承全域)
+    Add { name: String },
+    /// 刪除 (還有 Agent 使用時拒絕)
+    Remove { name: String },
+    /// 設定一個欄位：domains_mode、packages_mode (inherit、append、ignore)、domains、npm、nuget、pypi
+    /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes
+    Set {
+        name: String,
+        key: String,
+        value: String,
+        /// 放寬 (多了網域或套件、改為 append／ignore 等) 時確認
         #[arg(long)]
-        all: bool,
+        yes: bool,
+    },
+    /// Environment 的 Claude 設定 (容器內的 ~/.claude/CLAUDE.md、settings.json)：狀態、讓 Agent 修改、檢視修改
+    Claude {
+        name: String,
+        #[command(subcommand)]
+        cmd: EnvClaudeCmd,
+    },
+    /// 把 Agent 移到 Environment (下一個 session 生效)；新的 Environment 能連到更多網域或套件時需 --yes
+    Assign {
+        agent: String,
+        env: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvClaudeCmd {
+    /// 各層的位置與「讓 Agent 修改」的狀態
+    Show,
+    /// 讓 Agent 修改 (放寬，需 --yes)：等這個 Environment 沒有 session 才生效
+    Edit {
+        #[arg(long, default_value_t = 30)]
+        minutes: u64,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 結束「讓 Agent 修改」(等沒有 session 才收回，之後檢視)
+    Stop,
+    /// 檢視 Agent 的修改：沒有旗標時顯示，`--apply` 套用、`--discard` 捨棄
+    Review {
+        #[arg(long, conflicts_with = "discard")]
+        apply: bool,
+        #[arg(long)]
+        discard: bool,
     },
 }
 
@@ -387,18 +445,57 @@ pub enum ConfigCmd {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum AutoCmd {
-    /// 開始 (無人看管的 agent 會 claim 並處理 queued 的 GitLab MR／Issue 任務)
+    /// 開啟一個 Agent 的 Auto (無人看管：claim 並處理符合它的規則的 queued 任務)
     Start {
+        agent: String,
         /// 分鐘 (1..=1440；預設 auto.duration_minutes)
         #[arg(long)]
         minutes: Option<u64>,
         #[arg(long)]
         yes: bool,
     },
-    /// 立即結束 (執行中的 agent 一併停止)
-    Stop,
-    /// 剩餘時間、執行中的 agent 與 24 小時內的任務數
+    /// 關閉 (執行中的 session 一併停止)
+    Stop {
+        agent: Option<String>,
+        /// 全部的 Agent
+        #[arg(long)]
+        all: bool,
+    },
+    /// 開啟中的 Agent 與執行中的任務
     Status,
+    /// Agent 的 Auto 規則與上限
+    Rule {
+        #[command(subcommand)]
+        cmd: AutoRuleCmd,
+    },
+    /// 分派順序 (同一個任務符合多個 Agent 時交給前面的；沒列出的依名稱排在後面)
+    Order { agents: Vec<String> },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum AutoRuleCmd {
+    /// 列出 (指定 Agent 時只列它的)
+    List { agent: Option<String> },
+    /// 新增規則：任務類型 (mr、issue、task，可重複)、專案 (id 或 group/project) 與群組 (都沒有時為 GitLab 範圍內的全部)
+    Add {
+        agent: String,
+        #[arg(long, required = true)]
+        kind: Vec<String>,
+        #[arg(long)]
+        project: Vec<String>,
+        #[arg(long)]
+        group: Vec<String>,
+    },
+    /// 刪除第 n 條 (從 1 開始)
+    Remove { agent: String, index: usize },
+    /// 並行數 (1..=4，互動 session 也佔一個) 與每個任務的分鐘數 (1..=120)
+    Limits {
+        agent: String,
+        #[arg(long)]
+        concurrency: Option<u32>,
+        #[arg(long)]
+        task_minutes: Option<u32>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -525,7 +622,7 @@ pub enum Service {
 }
 
 impl Service {
-    /// 一律啟動的服務 (db 依設定另加)。agent 只接 `agent-net`，`audit` 不在其上 (agent 無法偽造網站紀錄)。
+    /// 一律啟動的服務 (db 依設定另加)。agent 只接 `agents`，`audit` 不在其上 (agent 無法偽造網站紀錄)。
     pub const BASE: [Service; 6] = [
         Service::Audit,
         Service::Telemetry,
@@ -577,26 +674,72 @@ mod tests {
         assert_eq!(parse(&["down"]).unwrap(), Command::Down);
         assert_eq!(parse(&["stop"]).unwrap(), Command::Stop);
         assert_eq!(
-            parse(&["auto", "start", "--minutes", "45", "--yes"]).unwrap(),
+            parse(&["auto", "start", "reviewer", "--minutes", "45", "--yes"]).unwrap(),
             Command::Auto {
                 cmd: AutoCmd::Start {
+                    agent: "reviewer".into(),
                     minutes: Some(45),
                     yes: true
                 }
             }
         );
+        assert!(parse(&["auto", "start"]).is_err(), "the agent is required");
         assert_eq!(
-            parse(&["auto", "start"]).unwrap(),
+            parse(&["auto", "stop", "reviewer"]).unwrap(),
             Command::Auto {
-                cmd: AutoCmd::Start {
-                    minutes: None,
-                    yes: false
+                cmd: AutoCmd::Stop {
+                    agent: Some("reviewer".into()),
+                    all: false
                 }
             }
         );
-        assert_eq!(parse(&["auto", "stop"]).unwrap(), Command::Auto { cmd: AutoCmd::Stop });
+        assert_eq!(
+            parse(&["auto", "stop", "--all"]).unwrap(),
+            Command::Auto {
+                cmd: AutoCmd::Stop { agent: None, all: true }
+            }
+        );
         assert!(parse(&["auto", "stop", "--yes"]).is_err());
-        assert!(parse(&["auto", "start", "--minutes", "-5"]).is_err());
+        assert!(parse(&["auto", "start", "x", "--minutes", "-5"]).is_err());
+        assert_eq!(
+            parse(&["auto", "rule", "add", "reviewer", "--kind", "mr", "--group", "team"]).unwrap(),
+            Command::Auto {
+                cmd: AutoCmd::Rule {
+                    cmd: AutoRuleCmd::Add {
+                        agent: "reviewer".into(),
+                        kind: vec!["mr".into()],
+                        project: vec![],
+                        group: vec!["team".into()]
+                    }
+                }
+            }
+        );
+        assert!(
+            parse(&["auto", "rule", "add", "reviewer"]).is_err(),
+            "a kind is required"
+        );
+        assert_eq!(
+            parse(&["env", "set", "web", "domains", "github.com", "--yes"]).unwrap(),
+            Command::Env {
+                cmd: EnvCmd::Set {
+                    name: "web".into(),
+                    key: "domains".into(),
+                    value: "github.com".into(),
+                    yes: true
+                }
+            }
+        );
+        assert_eq!(
+            parse(&["task", "add", "--mr", "g/p!3", "--agent", "amend"]).unwrap(),
+            Command::Task {
+                cmd: TaskCmd::Add {
+                    title: None,
+                    body_file: None,
+                    mr: Some("g/p!3".into()),
+                    agent: Some("amend".into())
+                }
+            }
+        );
         assert_eq!(
             parse(&["logs", "auto"]).unwrap(),
             Command::Logs {
@@ -768,8 +911,10 @@ mod tests {
             parse(&["task", "add", "review MR", "--body-file", "b.md"]).unwrap(),
             Command::Task {
                 cmd: TaskCmd::Add {
-                    title: "review MR".into(),
-                    body_file: Some("b.md".into())
+                    title: Some("review MR".into()),
+                    body_file: Some("b.md".into()),
+                    mr: None,
+                    agent: None
                 }
             }
         );
@@ -794,18 +939,18 @@ mod tests {
         );
         assert!(parse(&["task", "cancel", "x"]).is_err());
         assert_eq!(
+            parse(&["task", "requeue", "3"]).unwrap(),
+            Command::Task {
+                cmd: TaskCmd::Requeue { id: 3 }
+            }
+        );
+        assert_eq!(
             parse(&["todo", "list", "--agent", "main", "--all"]).unwrap(),
             Command::Todo {
                 cmd: TodoCmd::List {
                     agent: Some("main".into()),
                     all: true
                 }
-            }
-        );
-        assert_eq!(
-            parse(&["handover", "list"]).unwrap(),
-            Command::Handover {
-                cmd: HandoverCmd::List { all: false }
             }
         );
         assert_eq!(
@@ -844,6 +989,7 @@ mod tests {
                 shell: false,
                 edit_claude: false,
                 no_ask: false,
+                remove: false,
                 args: vec![]
             }
         );
@@ -854,6 +1000,7 @@ mod tests {
                 shell: false,
                 edit_claude: false,
                 no_ask: false,
+                remove: false,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -864,11 +1011,20 @@ mod tests {
                 shell: true,
                 edit_claude: false,
                 no_ask: false,
+                remove: false,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
         // `--` 之前的未知選項不會被當成 claude 參數
         assert!(parse(&["agent", "-p", "x"]).is_err());
+        // --remove 要有名稱，不能與 --shell、參數一起
+        assert!(matches!(
+            parse(&["agent", "reviewer", "--remove"]).unwrap(),
+            Command::Agent { remove: true, .. }
+        ));
+        assert!(parse(&["agent", "--remove"]).is_err());
+        assert!(parse(&["agent", "reviewer", "--remove", "--shell"]).is_err());
+        assert!(parse(&["agent", "reviewer", "--remove", "--", "x"]).is_err());
     }
 
     #[test]

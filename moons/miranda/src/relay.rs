@@ -1,6 +1,6 @@
 //! 與 core 的控制通道：一次只有一條連線；已有連線時，新的連線直接關閉 (避免其他程序搶走 core 的通道)。
 //!
-//! miranda → core：`{"id":N,"op":"…","agent":"…","args":{…}}`
+//! miranda → core：`{"id":N,"op":"…","agent":"…","session":"…","args":{…}}` (`session` 沒有時為空字串)
 //! core → miranda：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
 //!
 //! 每行上限 [`MAX_LINE`]；超過、非 UTF-8 或格式錯誤的回覆一律丟棄並中斷連線 (fail closed)。
@@ -78,14 +78,14 @@ impl Relay {
     }
 
     /// 把請求交給 core 並等回覆 (逾時、未連線或連線中斷都是錯誤)。
-    pub async fn call(&self, op: &str, agent: &str, args: Value) -> Reply {
-        self.call_with(op, agent, args, self.timeout).await
+    pub async fn call(&self, op: &str, agent: &str, session: &str, args: Value) -> Reply {
+        self.call_with(op, agent, session, args, self.timeout).await
     }
 
     /// 同 [`Relay::call`]，指定等待上限 (`checkout` 需要 clone，比一般請求久)。
-    pub async fn call_with(&self, op: &str, agent: &str, args: Value, timeout: Duration) -> Reply {
+    pub async fn call_with(&self, op: &str, agent: &str, session: &str, args: Value, timeout: Duration) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let line = json!({"id": id, "op": op, "agent": agent, "args": args}).to_string();
+        let line = json!({"id": id, "op": op, "agent": agent, "session": session, "args": args}).to_string();
         let (otx, orx) = oneshot::channel();
         let tx = {
             let mut g = self.inner.lock().await;
@@ -226,7 +226,7 @@ mod tests {
         let relay = Relay::new(Duration::from_secs(5));
         assert!(!relay.connected().await);
         assert_eq!(
-            relay.call("list_tasks", "main", json!({})).await.unwrap_err(),
+            relay.call("list_tasks", "main", "", json!({})).await.unwrap_err(),
             "uran core is not connected"
         );
     }
@@ -267,15 +267,18 @@ mod tests {
         })
         .await;
         assert_eq!(
-            relay.call("list_tasks", "main", json!({})).await.unwrap(),
+            relay.call("list_tasks", "main", "", json!({})).await.unwrap(),
             json!([{"id": 1}])
         );
         assert_eq!(
-            relay.call("claim_task", "main", json!({"id": 1})).await.unwrap_err(),
+            relay
+                .call("claim_task", "main", "", json!({"id": 1}))
+                .await
+                .unwrap_err(),
             "not queued"
         );
         assert_eq!(
-            relay.call("complete_task", "main", json!({})).await.unwrap_err(),
+            relay.call("complete_task", "main", "", json!({})).await.unwrap_err(),
             "uran core did not answer in time"
         );
     }
@@ -292,7 +295,7 @@ mod tests {
         let (r, w) = tokio::io::split(theirs);
         assert!(!relay.attach(r, w).await);
         assert_eq!(
-            relay.call("list_tasks", "main", json!({})).await.unwrap(),
+            relay.call("list_tasks", "main", "", json!({})).await.unwrap(),
             json!("first")
         );
     }
@@ -304,7 +307,7 @@ mod tests {
             Some(format!("{{\"id\":{},\"ok\":true,\"extra\":1}}", req["id"]))
         })
         .await;
-        let err = relay.call("list_tasks", "main", json!({})).await.unwrap_err();
+        let err = relay.call("list_tasks", "main", "", json!({})).await.unwrap_err();
         assert_eq!(err, "uran core disconnected");
         assert!(!relay.connected().await);
     }

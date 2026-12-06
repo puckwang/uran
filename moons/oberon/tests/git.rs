@@ -146,8 +146,83 @@ async fn fetch_from_agent_repo_runs_nothing_from_it() {
         .unwrap_err();
     assert!(err.contains("fetch"), "{err}");
     assert!(!marker.exists());
-    // 不允許 force push
-    assert!(git.push(&stage, "file:///nowhere", "h", "+a:b").await.is_err());
+    // 不允許以 `+` force push；lease 必須是 SHA、目的地必須是分支
+    assert!(git.push(&stage, "file:///nowhere", "h", "+a:b", None).await.is_err());
+    let sha = "a".repeat(40);
+    for (refspec, lease) in [
+        ("a:refs/heads/b", "main"),
+        ("a:refs/tags/b", sha.as_str()),
+        ("a", sha.as_str()),
+    ] {
+        let e = git
+            .push(&stage, "file:///nowhere", "h", refspec, Some(lease))
+            .await
+            .unwrap_err();
+        assert!(e.contains("invalid force push"), "{refspec} {lease}: {e}");
+    }
+}
+
+/// force push 只覆蓋 lease 指定的 commit：遠端在那之後被別人更新時拒絕
+#[cfg(unix)]
+#[tokio::test]
+async fn force_push_uses_the_lease() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("remote.git");
+    std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .status()
+        .unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    sh(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("a"), "1").unwrap();
+    sh(&work, &["add", "a"]);
+    sh(&work, &["commit", "-q", "-m", "one"]);
+    let one = sh(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("a"), "2").unwrap();
+    sh(&work, &["commit", "-q", "-am", "two"]);
+    let two = sh(&work, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", remote.display());
+    let git = Git::FILE_FOR_TESTS;
+    git.push(&work, &url, "X-Test: 1", &format!("{two}:refs/heads/uran/x"), None)
+        .await
+        .unwrap();
+    // 不是 fast-forward：沒有 lease 時拒絕
+    assert!(
+        git.push(&work, &url, "X-Test: 1", &format!("{one}:refs/heads/uran/x"), None)
+            .await
+            .is_err()
+    );
+    // lease 不是遠端目前的 commit：拒絕
+    assert!(
+        git.push(
+            &work,
+            &url,
+            "X-Test: 1",
+            &format!("{one}:refs/heads/uran/x"),
+            Some(&one)
+        )
+        .await
+        .is_err()
+    );
+    // lease 正確：覆蓋
+    git.push(
+        &work,
+        &url,
+        "X-Test: 1",
+        &format!("{one}:refs/heads/uran/x"),
+        Some(&two),
+    )
+    .await
+    .unwrap();
+    let out = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(&remote)
+        .args(["rev-parse", "refs/heads/uran/x"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), one);
 }
 
 async fn sparse_clone(url: String, keep: Vec<String>, dir: std::path::PathBuf) -> (std::path::PathBuf, String) {

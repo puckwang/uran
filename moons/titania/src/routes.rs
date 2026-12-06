@@ -15,6 +15,7 @@ pub enum Route {
     Tasks,
     AddTask,
     CancelTask(Id),
+    RequeueTask(Id),
     Approvals,
     Decide(Id, bool),
     Audit,
@@ -38,6 +39,28 @@ pub enum Route {
     Auto,
     AutoStart,
     AutoStop,
+    AutoOrder,
+    AgentDetail,
+    AgentSave,
+    AgentFile,
+    Environments,
+    EnvironmentSave,
+    EnvironmentDelete,
+    AgentDelete,
+    TaskMr,
+    TaskTransfer,
+    Mirrors,
+    Claude,
+    ClaudeSave,
+    EnvClaudeSave,
+    EnvClaudeEdit,
+    EnvClaudeEditStop,
+    EnvClaudeReview,
+    SystemApply,
+    Forwards,
+    ForwardPorts,
+    ForwardStart,
+    ForwardStop,
     AuditSummary,
     AuditRecords,
     AuditHost,
@@ -73,14 +96,25 @@ pub const SECRET_BODY: usize = 8 * 1024;
 pub const CONFIG_BODY: usize = 64 * 1024;
 /// 學習模式的勾選：最多 500 個套件 (名稱最長 254 bytes)
 pub const LEARN_BODY: usize = 160 * 1024;
+/// Agent 的 CLAUDE.md、Tool 權限 (64 KB，跳脫後最多約兩倍)、MR 指定的內文
+pub const DOCUMENT_BODY: usize = 192 * 1024;
+/// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
+pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
+/// 使用者層級的 CLAUDE.md、settings.json (256 KB)
+pub const CLAUDE_BODY: usize = 640 * 1024;
+/// Agent 的設定：最多 20 條規則 (每條 200 個專案或群組)
+pub const AGENT_BODY: usize = 256 * 1024;
 
 impl Route {
     pub fn method(self) -> Method {
         use Route::*;
         match self {
-            Login | Logout | AddTask | CancelTask(_) | Decide(..) | NetworkAllow | NetworkRemove | PackagesAllow
-            | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart | AutoStop
-            | LearnStart | LearnStop | LearnApply | SessionsRevoke => Method::POST,
+            Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
+            | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart
+            | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
+            | TaskMr | TaskTransfer | ClaudeSave | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
+            | EnvClaudeReview | SystemApply | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply
+            | SessionsRevoke => Method::POST,
             _ => Method::GET,
         }
     }
@@ -98,6 +132,10 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave => CONFIG_BODY,
             Route::LearnApply => LEARN_BODY,
+            Route::AgentFile | Route::TaskMr => DOCUMENT_BODY,
+            Route::EnvironmentSave => ENVIRONMENT_BODY,
+            Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
+            Route::AgentSave => AGENT_BODY,
             r if r.method() == Method::POST => SMALL_BODY,
             _ => 0,
         }
@@ -112,6 +150,7 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
+            Route::AgentDetail => Some(&["name"]),
             Route::Asset | Route::Index => None,
             _ => Some(&[]),
         }
@@ -123,7 +162,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 35] = [
+pub const FIXED: [(&str, Route); 57] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -147,6 +186,28 @@ pub const FIXED: [(&str, Route); 35] = [
     ("/api/auto", Route::Auto),
     ("/api/auto/start", Route::AutoStart),
     ("/api/auto/stop", Route::AutoStop),
+    ("/api/auto/order", Route::AutoOrder),
+    ("/api/agents/detail", Route::AgentDetail),
+    ("/api/agents/save", Route::AgentSave),
+    ("/api/agents/file", Route::AgentFile),
+    ("/api/environments", Route::Environments),
+    ("/api/environments/save", Route::EnvironmentSave),
+    ("/api/environments/delete", Route::EnvironmentDelete),
+    ("/api/agents/delete", Route::AgentDelete),
+    ("/api/tasks/mr", Route::TaskMr),
+    ("/api/tasks/transfer", Route::TaskTransfer),
+    ("/api/mirrors", Route::Mirrors),
+    ("/api/settings/claude", Route::Claude),
+    ("/api/settings/claude/save", Route::ClaudeSave),
+    ("/api/environments/claude/save", Route::EnvClaudeSave),
+    ("/api/environments/claude/edit", Route::EnvClaudeEdit),
+    ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
+    ("/api/environments/claude/review", Route::EnvClaudeReview),
+    ("/api/system/apply", Route::SystemApply),
+    ("/api/forwards", Route::Forwards),
+    ("/api/forwards/ports", Route::ForwardPorts),
+    ("/api/forwards/start", Route::ForwardStart),
+    ("/api/forwards/stop", Route::ForwardStop),
     ("/api/audit/summary", Route::AuditSummary),
     ("/api/audit/records", Route::AuditRecords),
     ("/api/audit/host", Route::AuditHost),
@@ -162,8 +223,9 @@ pub const FIXED: [(&str, Route); 35] = [
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 4] = [
+pub const WITH_ID: [&str; 5] = [
     "/api/tasks/{id}/cancel",
+    "/api/tasks/{id}/requeue",
     "/api/tasks/{id}/events",
     "/api/approvals/{id}/approve",
     "/api/approvals/{id}/deny",
@@ -185,6 +247,7 @@ pub fn route(path: &str) -> Option<Route> {
     let seg: Vec<&str> = path.split('/').collect();
     match seg.as_slice() {
         ["", "api", "tasks", n, "cancel"] => Some(CancelTask(id(n)?)),
+        ["", "api", "tasks", n, "requeue"] => Some(RequeueTask(id(n)?)),
         ["", "api", "tasks", n, "events"] => Some(TaskEvents(id(n)?)),
         ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
         ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
@@ -216,6 +279,10 @@ mod tests {
             Some(Route::CancelTask(Id::new(12).unwrap()))
         );
         assert_eq!(
+            route("/api/tasks/12/requeue"),
+            Some(Route::RequeueTask(Id::new(12).unwrap()))
+        );
+        assert_eq!(
             route("/api/approvals/9007199254740991/approve"),
             Some(Route::Decide(Id::new(9007199254740991).unwrap(), true))
         );
@@ -236,6 +303,9 @@ mod tests {
             "/api/tasks/9007199254740992/cancel",
             "/api/tasks/%31/cancel",
             "/api/tasks/1/cancel/",
+            "/api/tasks/0/requeue",
+            "/api/tasks/1/requeue/",
+            "/api/tasks/1/Requeue",
             "/api/tasks/1",
             "/api/approvals/1/APPROVE",
             "/api/settings/secrets/set",

@@ -1,11 +1,11 @@
-//! `uran task add|list|cancel`、`uran approval`、`uran todo list`、`uran handover list`、`uran repo list|remove`：使用者管理 Task List
+//! `uran task add|list|cancel|requeue`、`uran approval`、`uran todo list`、`uran repo list|remove`：使用者管理 Task List
 //! (與 daemon 共用 [`Store`]，daemon 不必在執行)。
 
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use super::Context;
-use crate::cli::{ApprovalCmd, HandoverCmd, RepoCmd, TaskCmd, TodoCmd};
+use crate::cli::{ApprovalCmd, RepoCmd, TaskCmd, TodoCmd};
 use crate::error::{Error, Result};
 use crate::sanitize;
 use crate::tasks::{MAX_BODY, Store, Task};
@@ -58,10 +58,41 @@ fn line(t: &Task, clock: &crate::time::Clock) -> String {
 pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     match cmd {
-        TaskCmd::Add { title, body_file } => {
+        TaskCmd::Add {
+            title,
+            body_file,
+            mr,
+            agent,
+        } => {
+            let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
+            if let Some(a) = agent
+                && !ctx.cfg.agents.contains_key(a)
+            {
+                return Err(Error::new(format!("no agent {a} (it is created by `uran agent {a}`)")));
+            }
             let body = read_body(body_file.as_deref())?;
-            let id = store.add(&title, &body, "user")?;
-            println!("added task {id}");
+            let id = match (mr, title) {
+                (Some(mr), None) => {
+                    let agent = agent.ok_or_else(|| Error::new("--mr needs --agent"))?;
+                    let (project, iid) = mr
+                        .rsplit_once('!')
+                        .and_then(|(p, i)| Some((p, i.parse::<u64>().ok()?)))
+                        .ok_or_else(|| Error::new("--mr must be <project>!<iid> (project as id or group/project)"))?;
+                    let id = store.add_mr_request(project, iid, agent, &body)?;
+                    println!(
+                        "added task {id} for {agent}; the core daemon checks the merge request with GitLab and then queues it (uran task list)"
+                    );
+                    id
+                }
+                (Some(_), Some(_)) => return Err(Error::new("give a title or --mr, not both")),
+                (None, Some(title)) => {
+                    let id = store.add_for(&title, &body, "user", agent)?;
+                    println!("added task {id}");
+                    id
+                }
+                (None, None) => return Err(Error::new("give a title (or --mr)")),
+            };
+            let _ = id;
         }
         TaskCmd::List { all } => {
             println!(
@@ -76,6 +107,10 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Cancel { id } => {
             store.cancel(id)?;
             println!("cancelled task {id}");
+        }
+        TaskCmd::Requeue { id } => {
+            store.requeue(id, "user")?;
+            println!("queued task {id} again");
         }
     }
     Ok(())
@@ -106,7 +141,12 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
         }
         ApprovalCmd::Approve { id } => {
             store.decide(id, true)?;
-            println!("approved {id}; the agent can now retry with approval_id = {id} (valid once, within 24 hours)");
+            match super::envs::after_approval(ctx, &store, id)? {
+                Some(done) => println!("approved {id}: {done}"),
+                None => println!(
+                    "approved {id}; the agent can now retry with approval_id = {id} (valid once, within 24 hours)"
+                ),
+            }
         }
         ApprovalCmd::Deny { id } => {
             store.decide(id, false)?;
@@ -183,38 +223,6 @@ pub fn repo(ctx: &Context, cmd: RepoCmd) -> Result<()> {
                         terminal_safe(rel)
                     )));
                 }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// `uran handover list`：agent 之間的交接請求 (唯讀；回覆由持有的 agent 以 `answer_handover` 決定)。
-pub fn handover(ctx: &Context, cmd: HandoverCmd) -> Result<()> {
-    let store = Store::open(&ctx.home)?;
-    match cmd {
-        HandoverCmd::List { all } => {
-            println!(
-                "{:>5}  {:<9}  {:>5}  {:<12}  {:<12}  {:<34}  reason / reply",
-                "id", "status", "task", "from", "to", "expires"
-            );
-            let clock = crate::time::Clock::now();
-            for h in store.handovers(all)? {
-                let reply = if h.reply.is_empty() {
-                    String::new()
-                } else {
-                    format!(" / {}", terminal_safe(&h.reply))
-                };
-                println!(
-                    "{:>5}  {:<9}  {:>5}  {:<12}  {:<12}  {:<34}  {}{reply}",
-                    h.handover_id,
-                    terminal_safe(&h.status),
-                    h.task_id,
-                    terminal_safe(&h.from),
-                    terminal_safe(&h.to),
-                    when(&clock, &h.expires),
-                    terminal_safe(&h.reason)
-                );
             }
         }
     }

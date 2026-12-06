@@ -1,7 +1,8 @@
 // 唯一呼叫 fetch 的地方：同源、帶 cookie 與 X-Uran-CSRF (GET 也帶)、寫入類帶 JSON Content-Type。
 // cookie 不分 port (localhost 的其他伺服器也收得到)，所以伺服器的每個 API 都要 cookie 與 token 兩者。
-// token 只在 POST /api/login 的回應出現一次：存在這個模組的記憶體與 sessionStorage (只有本分頁、本 origin)，
-// 重新整理時從 sessionStorage 讀回再以 GET /api/session 確認；讀不到就視為未登入 (新分頁要重新登入)。
+// token 只在 POST /api/login 的回應出現一次：存在這個模組的記憶體與 localStorage (本 origin 的所有分頁共用，
+// 關閉瀏覽器後仍在，直到登出或 401、403)。每個請求送出前從 localStorage 讀最新的 (別的分頁重新登入後跟著換)；
+// 重新整理或新分頁時讀回再以 GET /api/session 確認；讀不到就視為未登入。
 // token 只放在 header，不放進 URL。
 
 import type { ApiErrorBody, LoginResponse, SessionInfo } from "./types";
@@ -17,7 +18,7 @@ export class ApiError extends Error {
   }
 }
 
-/** sessionStorage 的 key */
+/** localStorage 的 key */
 export const CSRF_KEY = "uran.csrf";
 /** 伺服器產生的 token：64 個小寫 hex */
 const TOKEN_RE = /^[0-9a-f]{64}$/;
@@ -46,27 +47,48 @@ export function subscribeActivity(fn: () => void): () => void {
   };
 }
 
-/** 設定或清除 token (記憶體與 sessionStorage)；storage 無法使用時只留在記憶體 */
+/** 設定或清除 token (記憶體與 localStorage)；storage 無法使用時只留在記憶體 */
 export function setCsrf(token: string | null): void {
   csrf = token;
   try {
-    if (token === null) globalThis.sessionStorage.removeItem(CSRF_KEY);
-    else globalThis.sessionStorage.setItem(CSRF_KEY, token);
+    if (token === null) globalThis.localStorage.removeItem(CSRF_KEY);
+    else globalThis.localStorage.setItem(CSRF_KEY, token);
   } catch {
-    // 私密模式、被封鎖的 storage：重新整理後就要重新登入
+    // 私密模式、被封鎖的 storage：只有本分頁，重新整理後就要重新登入
   }
 }
 
-/** 從 sessionStorage 讀回 token；讀不到、格式不符或 storage 例外時為未登入 */
-export function restoreCsrf(): boolean {
+/** localStorage 的 token；沒有、格式不符或 storage 例外時為 null */
+function storedCsrf(): string | null {
   let t: string | null = null;
   try {
-    t = globalThis.sessionStorage.getItem(CSRF_KEY);
+    t = globalThis.localStorage.getItem(CSRF_KEY);
   } catch {
     t = null;
   }
-  csrf = t !== null && TOKEN_RE.test(t) ? t : null;
+  return t !== null && TOKEN_RE.test(t) ? t : null;
+}
+
+/** 從 localStorage 讀回 token；讀不到、格式不符或 storage 例外時為未登入 */
+export function restoreCsrf(): boolean {
+  csrf = storedCsrf();
   return csrf !== null;
+}
+
+/** 這個請求要帶的 token：別的分頁換過 token 時用新的 (storage 無法使用時用記憶體的) */
+function currentCsrf(): string | null {
+  const stored = storedCsrf();
+  if (stored !== null) csrf = stored;
+  return csrf;
+}
+
+/** token 已不能用：只清掉這個請求用的那一個 (別的分頁可能已換成新的) */
+function dropCsrf(used: string | null): void {
+  if (used !== null && storedCsrf() !== null && storedCsrf() !== used) {
+    csrf = storedCsrf();
+    return;
+  }
+  setCsrf(null);
 }
 
 export function hasCsrf(): boolean {
@@ -127,7 +149,8 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   if (!isApiPath(path)) throw new ApiError(0, "invalid API path");
   const method = opts.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (csrf !== null) headers["X-Uran-CSRF"] = csrf;
+  const token = currentCsrf();
+  if (token !== null) headers["X-Uran-CSRF"] = token;
   if (opts.poll === true) headers["X-Uran-Poll"] = "1";
   let body: string | undefined;
   if (method === "POST") {
@@ -137,13 +160,20 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   const tracked = opts.poll !== true;
   if (tracked) setInflight(1);
   try {
-    return await send<T>(path, method, headers, body, opts);
+    return await send<T>(path, method, headers, body, opts, token);
   } finally {
     if (tracked) setInflight(-1);
   }
 }
 
-async function send<T>(path: string, method: string, headers: Record<string, string>, body: string | undefined, opts: ApiOptions): Promise<T> {
+async function send<T>(
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  opts: ApiOptions,
+  token: string | null,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -166,8 +196,9 @@ async function send<T>(path: string, method: string, headers: Record<string, str
   const data = await readJson(res);
   // 401 (session 失效) 與 403 (token 不符)：token 已不能用
   if ((res.status === 401 || res.status === 403) && opts.authRedirect !== false) {
-    setCsrf(null);
-    onUnauthorized();
+    dropCsrf(token);
+    // 別的分頁已重新登入：這個分頁沿用新的 token，不回登入頁
+    if (csrf === null) onUnauthorized();
   }
   if (!res.ok) {
     const err = asErrorBody(data);
@@ -176,7 +207,7 @@ async function send<T>(path: string, method: string, headers: Record<string, str
   return data as T;
 }
 
-/** 確認 session (token 從記憶體或 sessionStorage 取得)；沒有 token 或伺服器拒絕 (401、403) 時回 null */
+/** 確認 session (token 從記憶體或 localStorage 取得)；沒有 token 或伺服器拒絕 (401、403) 時回 null */
 export async function loadSession(): Promise<SessionInfo | null> {
   if (csrf === null && !restoreCsrf()) return null;
   try {

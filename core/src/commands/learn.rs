@@ -187,6 +187,265 @@ pub fn web_stop(ctx: &Context) -> Result<()> {
     save(&ctx.home, &s)
 }
 
+/// 學到的套件與它在 Portia 稽核的彙整 (WebUI 的審查表格)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub ecosystem: Ecosystem,
+    pub name: String,
+    pub versions: Vec<String>,
+    pub count: u64,
+    pub first_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+    pub clients: Vec<String>,
+    pub similar_to: Option<String>,
+}
+
+/// 疑似 typosquat 的比對對象 (只用本機的名單，不連外)：各生態系常見的套件
+const POPULAR_NPM: &[&str] = &[
+    "react",
+    "react-dom",
+    "lodash",
+    "express",
+    "axios",
+    "chalk",
+    "commander",
+    "debug",
+    "moment",
+    "vue",
+    "typescript",
+    "webpack",
+    "vite",
+    "eslint",
+    "prettier",
+    "jest",
+    "mocha",
+    "request",
+    "async",
+    "uuid",
+    "dotenv",
+    "yargs",
+    "glob",
+    "semver",
+    "minimist",
+    "body-parser",
+    "cors",
+    "jsonwebtoken",
+    "bcrypt",
+    "mongoose",
+    "redis",
+    "socket.io",
+    "next",
+    "nodemon",
+    "rxjs",
+    "tslib",
+    "classnames",
+    "underscore",
+    "jquery",
+    "bootstrap",
+    "colors",
+    "cross-env",
+    "electron",
+    "puppeteer",
+    "playwright",
+    "zod",
+];
+const POPULAR_PYPI: &[&str] = &[
+    "requests",
+    "numpy",
+    "pandas",
+    "django",
+    "flask",
+    "urllib3",
+    "setuptools",
+    "boto3",
+    "botocore",
+    "six",
+    "pyyaml",
+    "python-dateutil",
+    "certifi",
+    "idna",
+    "charset-normalizer",
+    "cryptography",
+    "pytest",
+    "jinja2",
+    "click",
+    "sqlalchemy",
+    "pillow",
+    "scipy",
+    "matplotlib",
+    "fastapi",
+    "pydantic",
+    "httpx",
+    "aiohttp",
+    "beautifulsoup4",
+    "lxml",
+    "selenium",
+    "tensorflow",
+    "torch",
+    "scikit-learn",
+    "openai",
+    "anthropic",
+    "colorama",
+    "tqdm",
+    "psycopg2",
+    "redis",
+    "celery",
+    "uvicorn",
+    "gunicorn",
+];
+const POPULAR_NUGET: &[&str] = &[
+    "newtonsoft.json",
+    "serilog",
+    "automapper",
+    "dapper",
+    "polly",
+    "xunit",
+    "nunit",
+    "moq",
+    "fluentvalidation",
+    "mediatr",
+    "swashbuckle.aspnetcore",
+    "microsoft.entityframeworkcore",
+    "microsoft.extensions.logging",
+    "microsoft.extensions.dependencyinjection",
+    "system.text.json",
+    "fluentassertions",
+    "nlog",
+    "restsharp",
+    "stackexchange.redis",
+    "npgsql",
+    "bogus",
+    "humanizer",
+];
+
+/// Damerau-Levenshtein 距離 (相鄰對調算一次)；超過 `max` 時回 `max + 1`
+fn edit_distance(a: &str, b: &str, max: usize) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > max {
+        return max + 1;
+    }
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()].min(max + 1)
+}
+
+/// 名稱與常見套件或白名單內的套件只差一點：分隔字元與大小寫不同，或 (4 個字元以上) 編輯距離 1。相同的不算
+fn similar_to(e: Ecosystem, name: &str, cfg: &crate::config::Config) -> Option<String> {
+    let squash = |s: &str| {
+        s.to_ascii_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | '.'))
+            .collect::<String>()
+    };
+    let popular: &[&str] = match e {
+        Ecosystem::Npm => POPULAR_NPM,
+        Ecosystem::Pypi => POPULAR_PYPI,
+        Ecosystem::Nuget => POPULAR_NUGET,
+    };
+    let allow = policy::allowlist(cfg, e);
+    let known = popular
+        .iter()
+        .map(|s| s.to_string())
+        .chain(allow.iter().filter(|p| !p.contains('*')).cloned());
+    let me = fold_name(e, name);
+    for k in known {
+        let kf = fold_name(e, &k);
+        if kf == me {
+            continue;
+        }
+        let close = squash(&kf) == squash(&me) || (me.chars().count() >= 4 && edit_distance(&kf, &me, 1) <= 1);
+        if close {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// 學到的套件 (`found`) 在報表中的彙整：版本、次數、第一次與最後一次的時間、來源；疑似 typosquat
+fn details(report: &Value, found: &[(Ecosystem, String)], cfg: &crate::config::Config) -> Vec<Candidate> {
+    let items = report
+        .pointer("/packages/downloaded")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    found
+        .iter()
+        .map(|(e, name)| {
+            let mut c = Candidate {
+                ecosystem: *e,
+                name: name.clone(),
+                versions: Vec::new(),
+                count: 0,
+                first_ms: None,
+                last_ms: None,
+                clients: Vec::new(),
+                similar_to: similar_to(*e, name, cfg),
+            };
+            for it in items.iter().filter(|it| {
+                it.get("ecosystem").and_then(Value::as_str) == Some(e.name())
+                    && it.get("package").and_then(Value::as_str) == Some(name.as_str())
+            }) {
+                c.count += it.get("count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(v) = it.get("version").and_then(Value::as_str)
+                    && c.versions.len() < 20
+                    && !c.versions.iter().any(|x| x == v)
+                {
+                    c.versions.push(v.to_string());
+                }
+                let ms = |k: &str| it.get(k).and_then(Value::as_i64);
+                if let Some(f) = ms("first_ms") {
+                    c.first_ms = Some(c.first_ms.map_or(f, |x| x.min(f)));
+                }
+                if let Some(l) = ms("last_ms") {
+                    c.last_ms = Some(c.last_ms.map_or(l, |x| x.max(l)));
+                }
+                for cl in it.get("clients").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(cl) = cl.as_str()
+                        && crate::agents::valid_name(cl)
+                        && !c.clients.iter().any(|x| x == cl)
+                    {
+                        c.clients.push(cl.to_string());
+                    }
+                }
+            }
+            c.clients.sort();
+            c
+        })
+        .collect()
+}
+
+/// 待審查時：學習期間下載、不在白名單的套件與它們的彙整 (確認 Portia 已恢復阻擋後才讀報表)
+pub fn web_candidate_details(ctx: &Context) -> Result<Vec<Candidate>> {
+    let Some(mut s) = load(&ctx.home).filter(|s| !s.active(now_unix())) else {
+        return Err(Error::new("nothing to review"));
+    };
+    if !s.ended {
+        web_apply(ctx)?;
+        s.ended = true;
+        save(&ctx.home, &s)?;
+    }
+    if ctx.engine.get().is_none() {
+        return Err(Error::new("the container engine is not available yet"));
+    }
+    let report = report(ctx, &s)?;
+    let found = learned(&report, &ctx.cfg).0;
+    Ok(details(&report, &found, &ctx.cfg))
+}
+
 /// 待審查時：學習期間下載、不在白名單的套件 (確認 Portia 已恢復阻擋後才讀報表)
 pub fn web_candidates(ctx: &Context) -> Result<Vec<(Ecosystem, String)>> {
     let Some(mut s) = load(&ctx.home).filter(|s| !s.active(now_unix())) else {
@@ -515,6 +774,70 @@ mod tests {
             std::os::unix::fs::symlink(&real, &path).unwrap();
             assert_eq!(load(&h), None, "symlink is not followed");
         }
+    }
+
+    /// 疑似 typosquat：常見套件或白名單的名稱只差一個字元、相鄰對調、分隔字元或大小寫；相同的、差很多的、太短的不算
+    #[test]
+    fn similar_names_are_flagged() {
+        let mut cfg = Config::default();
+        cfg.package.npm = vec!["company-ui".into(), "@types/*".into()];
+        let sim = |e, n: &str| similar_to(e, n, &cfg);
+        assert_eq!(
+            sim(Ecosystem::Npm, "lodahs").as_deref(),
+            Some("lodash"),
+            "transposition"
+        );
+        assert_eq!(sim(Ecosystem::Npm, "expres").as_deref(), Some("express"), "deletion");
+        assert_eq!(sim(Ecosystem::Npm, "reactt").as_deref(), Some("react"));
+        assert_eq!(
+            sim(Ecosystem::Npm, "company_ui").as_deref(),
+            Some("company-ui"),
+            "allowlist, separator"
+        );
+        assert_eq!(sim(Ecosystem::Pypi, "reqeusts").as_deref(), Some("requests"));
+        assert_eq!(
+            sim(Ecosystem::Pypi, "python_dateutil"),
+            None,
+            "same name after PEP 503 folding"
+        );
+        assert_eq!(sim(Ecosystem::Pypi, "py-yaml").as_deref(), Some("pyyaml"));
+        assert_eq!(
+            sim(Ecosystem::Nuget, "Newtonsoft.Jsom").as_deref(),
+            Some("newtonsoft.json")
+        );
+        assert_eq!(sim(Ecosystem::Npm, "lodash"), None, "the real one");
+        assert_eq!(sim(Ecosystem::Npm, "left-pad"), None);
+        assert_eq!(sim(Ecosystem::Npm, "vu"), None, "too short for distance 1");
+        assert_eq!(edit_distance("abcd", "abdc", 1), 1);
+        assert_eq!(edit_distance("abc", "xyz", 1), 2);
+        assert_eq!(edit_distance("a", "abcdef", 1), 2);
+    }
+
+    /// 審查表格的彙整：同名的各版本合併 (次數相加、時間取最早與最晚、來源不重複且依名稱)；不合法的來源名稱略過
+    #[test]
+    fn candidate_details_are_aggregated() {
+        let cfg = Config::default();
+        let report = json!({"packages": {"downloaded": [
+            {"ecosystem": "npm", "package": "left-pad", "version": "1.3.0", "count": 2,
+             "first_ms": 2000, "last_ms": 5000, "clients": ["web", "default"]},
+            {"ecosystem": "npm", "package": "left-pad", "version": "1.2.0", "count": 1,
+             "first_ms": 1000, "last_ms": 1000, "clients": ["web", "Bad Name"]},
+            {"ecosystem": "pypi", "package": "left-pad", "version": "9", "count": 7},
+        ]}});
+        let d = details(&report, &[(Ecosystem::Npm, "left-pad".into())], &cfg);
+        assert_eq!(
+            d,
+            [Candidate {
+                ecosystem: Ecosystem::Npm,
+                name: "left-pad".into(),
+                versions: vec!["1.3.0".into(), "1.2.0".into()],
+                count: 3,
+                first_ms: Some(1000),
+                last_ms: Some(5000),
+                clients: vec!["default".into(), "web".into()],
+                similar_to: None,
+            }]
+        );
     }
 
     #[test]

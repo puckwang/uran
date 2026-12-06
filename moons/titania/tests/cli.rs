@@ -215,3 +215,17 @@ async fn control_exits_when_serve_stops_even_if_stdin_stays_open() {
     let mut rest = Vec::new();
     control.stdout.take().unwrap().read_to_end(&mut rest).await.unwrap();
 }
+
+#[tokio::test]
+async fn serve_reports_why_the_socket_directory_cannot_be_created() {
+    // /tmp 不可寫時 (例如 Podman 的 tmpfs 擁有者為 root) 要回報真正的原因，不是之後 set_permissions 的 ENOENT
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"").unwrap();
+    let mut env = Env::new();
+    env.socket = blocker.join("t/control.sock");
+    let (code, err) = env.status("serve", b"").await;
+    assert_ne!(code, Some(0), "{err}");
+    assert!(err.contains("blocker/t"), "{err}");
+    assert!(!err.contains("No such file"), "{err}");
+}

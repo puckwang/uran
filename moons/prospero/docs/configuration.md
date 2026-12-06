@@ -42,6 +42,16 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | `--worker-stdin` | 關 | 由 stdin 讀 worker 稽核 JSONL (目前 uran 不傳入) |
 | `--worker-unreadable` | 關 | 摘要標示「worker (未讀取)」 |
 
+`--json` 的 `packages.downloaded` (放行的下載，依次數排序，最多 `--limit` 筆)：
+
+| 欄位 | 說明 |
+|---|---|
+| `ecosystem`、`package`、`version`、`count` | 生態系、套件、版本 (沒有時為 `-`)、下載次數 |
+| `first_ms`、`last_ms` | 區間內第一次與最後一次下載的時間 (epoch 毫秒) |
+| `clients` | 下載的來源：Portia 稽核的 `client_name` (uran 的 Environment)，依名稱排序、最多 20 個；沒有 `client_name` 的不列 |
+
+uran 的套件學習模式以這些欄位彙整每個學到的套件 ([WebUI](../../../docs/web.md#畫面))。
+
 | 環境變數 | 預設 |
 |---|---|
 | `PROSPERO_CLAUDE_DIR` | `/var/log/prospero/claude` |

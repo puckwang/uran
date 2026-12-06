@@ -9,14 +9,6 @@ use crate::wire::{Package, Query, bounded, page_size};
 
 // ---------------------------------------------------------------- 參數
 
-/// `auto.start`：期間 1 到 1440 分鐘 (同 `uran auto start --minutes`)
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoStart {
-    #[serde(deserialize_with = "bounded::<_, 1, 1440>")]
-    pub minutes: u16,
-}
-
 /// `learn.start`：期間 1 到 60 分鐘 (同 `uran package learn start --minutes`)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +157,8 @@ pub enum Category {
     Changes,
     Logins,
     Views,
+    /// GitLab 操作 (agent 的 GitLab tool：結果與被拒的原因) 與 oberon 的 GitLab API 呼叫
+    Gitlab,
     All,
 }
 
@@ -429,6 +423,33 @@ pub struct SystemView {
     pub mem_total: Option<u64>,
     pub swap_total: Option<u64>,
     pub swap_used: Option<u64>,
+    /// 執行中、但設定已改變需要重建的 Environment 容器 (WebUI 的「套用」；有 session 時等它們結束)
+    #[serde(default)]
+    pub outdated: Vec<OutdatedEnv>,
+}
+
+/// `approvals.decide` 的結果：核准時直接套用的變更 (套件、轉移、轉送) 的說明；其他為 `None`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DecideResult {
+    #[serde(default)]
+    pub applied: Option<String>,
+}
+
+/// `system.apply` 的結果：立即重建的、等 session 結束後重建的 Environment
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyResult {
+    pub applied: Vec<String>,
+    pub waiting: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OutdatedEnv {
+    pub environment: String,
+    /// 執行中的 session 數 (> 0 時重建會等它們結束)
+    pub sessions: u32,
 }
 
 /// agent 的一個程序 (指令已遮蔽秘密、清除控制字元、截斷)
@@ -459,35 +480,6 @@ pub struct AgentUsage {
 #[serde(deny_unknown_fields)]
 pub struct UsageView {
     pub agents: Vec<AgentUsage>,
-}
-
-/// 執行中的 auto agent
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoRun {
-    pub agent: String,
-    pub task_id: u64,
-    /// 任務剩餘時間 (`auto.task_minutes` − 已執行)；取不到開始時間時為 `None`
-    pub remaining_s: Option<u64>,
-}
-
-/// `auto.status`
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoView {
-    pub active: bool,
-    /// 到期時間 (epoch 毫秒)
-    pub until_ms: Option<i64>,
-    /// 最近 24 小時啟動的任務數與上限
-    pub started_24h: u64,
-    pub daily_limit: u64,
-    pub max_agents: u64,
-    pub task_minutes: u64,
-    /// 預設期間 (`auto.duration_minutes`)
-    pub duration_minutes: u64,
-    /// GitLab 已啟用且 bot token 已設定 (否則不能啟動)
-    pub ready: bool,
-    pub runs: Vec<AutoRun>,
 }
 
 /// `audit.summary`：Prospero 報表的摘要 (不含 prompt)
@@ -544,7 +536,17 @@ pub struct PendingItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LogView {
-    pub lines: Vec<String>,
+    /// 舊到新
+    pub entries: Vec<LogEntry>,
+}
+
+/// log 的一行：時間 (讀不出來時為 `None`)、來源 (compose 的服務名稱或 daemon 的 `[標籤]`)、訊息
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LogEntry {
+    pub ts_ms: Option<i64>,
+    pub source: String,
+    pub message: String,
 }
 
 /// `learn.status`
@@ -585,8 +587,6 @@ mod tests {
 
     #[test]
     fn minutes_are_bounded() {
-        assert_eq!(de::<AutoStart>(r#"{"minutes":1}"#).unwrap().minutes, 1);
-        assert_eq!(de::<AutoStart>(r#"{"minutes":1440}"#).unwrap().minutes, 1440);
         assert_eq!(de::<LearnStart>(r#"{"minutes":60}"#).unwrap().minutes, 60);
         for bad in [
             r#"{"minutes":0}"#,
@@ -598,7 +598,7 @@ mod tests {
             r#"{"minutes":30,"yes":true}"#,
             r#"{}"#,
         ] {
-            assert!(de::<AutoStart>(bad).is_err(), "{bad}");
+            assert!(de::<LearnStart>(bad).is_err(), "{bad}");
         }
         assert!(de::<LearnStart>(r#"{"minutes":61}"#).is_err());
     }

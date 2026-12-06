@@ -344,6 +344,9 @@ pub struct Report {
     pub limit: usize,
 }
 
+/// (生態系, 套件, 版本) → (第一次, 最後一次, 來源)
+type PackageSources = std::collections::HashMap<(String, String, String), (i64, i64, Vec<String>)>;
+
 impl Report {
     fn when(&self, ms: i64) -> String {
         time::format_local(ms, self.offset_s)
@@ -393,6 +396,31 @@ impl Report {
                 }),
             limit,
         )
+    }
+
+    /// 下載過的套件版本 → (第一次與最後一次的時間、請求的來源：Portia 的 `client_name`，最多 20 個，依名稱)
+    fn package_sources(d: &Data) -> PackageSources {
+        let mut out = PackageSources::new();
+        for p in d.packages.iter().filter(|p| p.allowed && p.kind == "download") {
+            let key = (
+                p.ecosystem.clone(),
+                p.package.clone(),
+                p.version.clone().unwrap_or_else(|| "-".into()),
+            );
+            let e = out.entry(key).or_insert((p.ms, p.ms, Vec::new()));
+            e.0 = e.0.min(p.ms);
+            e.1 = e.1.max(p.ms);
+            if let Some(c) = &p.client
+                && !e.2.contains(c)
+                && e.2.len() < 20
+            {
+                e.2.push(c.clone());
+            }
+        }
+        for v in out.values_mut() {
+            v.2.sort();
+        }
+        out
     }
 
     fn worker_jobs(d: &Data) -> usize {
@@ -589,7 +617,17 @@ impl Report {
                 Section::Packages => (
                     "packages",
                     json!({
-                        "downloaded": Self::packages(d, true, lim).into_iter().map(|((e, p, v), n, _)| json!({"ecosystem": e, "package": p, "version": v, "count": n})).collect::<Vec<_>>(),
+                        "downloaded": ({
+                            let sources = Self::package_sources(d);
+                            Self::packages(d, true, lim).into_iter().map(|((e, p, v), n, _)| {
+                                let (first, last, clients) = sources
+                                    .get(&(e.clone(), p.clone(), v.clone()))
+                                    .map(|(f, l, c)| (Some(*f), Some(*l), c.clone()))
+                                    .unwrap_or_default();
+                                json!({"ecosystem": e, "package": p, "version": v, "count": n,
+                                    "first_ms": first, "last_ms": last, "clients": clients})
+                            }).collect::<Vec<_>>()
+                        }),
                         "denied": Self::packages(d, false, lim).into_iter().map(|((e, p, r), n, _)| json!({"ecosystem": e, "package": p, "reason": r, "count": n})).collect::<Vec<_>>(),
                     }),
                 ),

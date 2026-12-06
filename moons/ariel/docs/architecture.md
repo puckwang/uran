@@ -15,7 +15,8 @@ agent 容器所在的 internal network 沒有對外路由，所有對外 HTTPS �
 agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
                          │ 1. 來源須在私有網段 (agent_net)
                          │ 2. port 須為 80／443；CONNECT 只允許 443
-                         │ 3. 目的網域須在 allowlist (dstdomain -n，不查 DNS)
+                         │ 3. 依 access.conf：來源 IP 對應的白名單須含目的網域 (dstdomain -n，不查 DNS)；
+                         │    未掛載 access.conf 時為 allowlist
                          ├─ 通過 ──▶ 上游
                          └─ 拒絕 ──▶ 403 + X-Squid-Error: ERR_ACCESS_DENIED
 ```
@@ -24,7 +25,8 @@ agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
 
 | 風險 | 做法 |
 |---|---|
-| 未設定白名單即放行 | image 內建空白名單，未掛載 allowlist 時全部拒絕 |
+| 未設定白名單即放行 | image 內建空白名單，未掛載 allowlist 時全部拒絕；`access.conf` 沒有符合的規則時落到 `http_access deny all` |
+| 冒用其他來源的白名單 | 依 TCP 來源 IP (`src`)，不採用 `X-Forwarded-For`；IP 的分配由部署端 (uran 的固定 IP) 保證 |
 | 經 DNS 帶出資料 | `http_access` 不使用 `dst` 類 ACL，白名單判斷前不做 DNS 查詢 |
 | 以 IP 繞過網域白名單 | `dstdomain -n`：目的地為 IP 時不反查 PTR，一律不符合 |
 | 子網域、前後綴混淆 | `dstdomain` 精確比對；只有 `.` 開頭的項目才包含子網域 |

@@ -15,6 +15,34 @@ pub struct Config {
     pub npm: EcoConfig,
     pub nuget: EcoConfig,
     pub pypi: EcoConfig,
+    /// 依來源 IP 套用的白名單 (uran 的 Environment)；不符任何 client 的請求用各生態系的 `allow`
+    pub clients: Vec<ClientConfig>,
+}
+
+/// 一組來源 IP 的白名單：取代 (不是附加) 各生態系的 `allow`；`mode` 與學習模式沿用生態系的設定。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientConfig {
+    /// 稽核紀錄的 `client_name`
+    pub name: String,
+    /// 來源 IP (完全相等，不支援網段)
+    pub ips: Vec<std::net::IpAddr>,
+    #[serde(default)]
+    pub npm: Vec<String>,
+    #[serde(default)]
+    pub nuget: Vec<String>,
+    #[serde(default)]
+    pub pypi: Vec<String>,
+}
+
+impl ClientConfig {
+    pub fn allow(&self, eco: &str) -> &[String] {
+        match eco {
+            "npm" => &self.npm,
+            "nuget" => &self.nuget,
+            _ => &self.pypi,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +116,10 @@ pub struct EcoConfig {
     pub allow: Vec<String>,
     /// 多個上游 (依序查詢，只限 npm、NuGet)；設定後不可再設 `upstream`、`hosts`
     pub upstreams: Vec<UpstreamConfig>,
+    /// npm 限定：metadata 內的網址不改寫成 Portia (lock 檔的 `resolved` 保留 `registry.npmjs.org`)。
+    /// 客戶端靠 npm 的 `replace-registry-host` (預設 `npmjs`，只換 `registry.npmjs.org`) 仍向 Portia 下載；
+    /// 只限單一上游 (不可與 `hosts`、`upstreams` 併用)
+    pub restore_tarball_urls: bool,
 }
 
 impl Default for EcoConfig {
@@ -99,6 +131,7 @@ impl Default for EcoConfig {
             mode: Mode::Record,
             allow: Vec::new(),
             upstreams: Vec::new(),
+            restore_tarball_urls: false,
         }
     }
 }
@@ -174,6 +207,11 @@ impl EcoConfig {
         {
             return Err(format!("{eco}.upstream must not contain credentials"));
         }
+        if self.restore_tarball_urls && (eco != "npm" || self.hosts.is_some() || !self.upstreams.is_empty()) {
+            return Err(format!(
+                "{eco}.restore_tarball_urls is only for npm with a single upstream"
+            ));
+        }
         if self.upstreams.is_empty() {
             return Ok(());
         }
@@ -219,7 +257,31 @@ impl Config {
         for (eco, e) in [("npm", &c.npm), ("nuget", &c.nuget), ("pypi", &c.pypi)] {
             e.check(eco).map_err(|why| format!("invalid config: {why}"))?;
         }
+        c.check_clients().map_err(|why| format!("invalid config: {why}"))?;
         Ok(c)
+    }
+
+    /// client 名稱同上游名稱的規則且不重複；同一個 IP 只能屬於一個 client，否則套用哪份白名單會不明確。
+    fn check_clients(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (i, c) in self.clients.iter().enumerate() {
+            let at = format!("clients[{i}]");
+            if !valid_upstream_name(&c.name) {
+                return Err(format!("{at}: invalid name"));
+            }
+            if self.clients[..i].iter().any(|o| o.name == c.name) {
+                return Err(format!("{at} ({}): duplicate name", c.name));
+            }
+            if c.ips.is_empty() {
+                return Err(format!("{at} ({}): ips is empty", c.name));
+            }
+            for ip in &c.ips {
+                if ip.is_unspecified() || !seen.insert(*ip) {
+                    return Err(format!("{at} ({}): {ip} is unspecified or used twice", c.name));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_learn(&self, now: u64) -> Result<(), String> {
@@ -262,6 +324,44 @@ mod tests {
     #[test]
     fn rejects_unknown_fields() {
         assert!(Config::parse("[npm]\nallowlist = []").is_err());
+    }
+
+    #[test]
+    fn restore_tarball_urls_is_npm_with_one_upstream_only() {
+        assert!(Config::parse("[npm]\nrestore_tarball_urls = true\n").is_ok());
+        assert!(Config::parse("[npm]\nupstream = \"https://r.corp/\"\nrestore_tarball_urls = true\n").is_ok());
+        for bad in [
+            "[pypi]\nrestore_tarball_urls = true\n",
+            "[nuget]\nrestore_tarball_urls = true\n",
+            "[npm]\nhosts = [\"cdn.corp\"]\nrestore_tarball_urls = true\n",
+            "[npm]\nrestore_tarball_urls = true\n[[npm.upstreams]]\nname = \"a\"\nurl = \"https://r.corp/\"\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn clients_are_strict() {
+        let ok = Config::parse(
+            "[[clients]]\nname = \"default\"\nips = [\"10.231.0.10\"]\nnpm = [\"left-pad\"]\n\
+             [[clients]]\nname = \"web\"\nips = [\"10.231.0.11\", \"fd00::1\"]\n",
+        )
+        .unwrap();
+        assert_eq!(ok.clients.len(), 2);
+        assert_eq!(ok.clients[0].allow("npm"), ["left-pad".to_string()]);
+        assert!(ok.clients[1].allow("pypi").is_empty());
+        for bad in [
+            "[[clients]]\nname = \"a\"\nips = []\n",
+            "[[clients]]\nname = \"A\"\nips = [\"10.0.0.1\"]\n",
+            "[[clients]]\nname = \"a\"\nips = [\"10.0.0.1/24\"]\n",
+            "[[clients]]\nname = \"a\"\nips = [\"0.0.0.0\"]\n",
+            "[[clients]]\nname = \"a\"\nips = [\"10.0.0.1\"]\nnpm = [\"x\"]\nextra = 1\n",
+            "[[clients]]\nname = \"a\"\nips = [\"10.0.0.1\"]\n[[clients]]\nname = \"a\"\nips = [\"10.0.0.2\"]\n",
+            "[[clients]]\nname = \"a\"\nips = [\"10.0.0.1\"]\n[[clients]]\nname = \"b\"\nips = [\"10.0.0.1\"]\n",
+            "[[clients]]\nname = \"a\"\nips = [\"10.0.0.1\", \"10.0.0.1\"]\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ const LIST: Kind = { t: "list" };
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
 const ASK_AUTO = choice(["ask", "詢問"], ["auto", "自動"]);
+const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 
 export const FORMS: Record<FormSection, Group[]> = {
   general: [
@@ -66,6 +67,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "Claude Code",
       rows: [{ key: "agent.telemetry", label: "傳送使用統計", kind: BOOL }],
     },
+    {
+      title: "Git",
+      rows: [{ key: "agent.git_discard", label: "reset --hard、clean -fd", kind: POLICY }],
+    },
   ],
   gitlab: [
     {
@@ -82,6 +87,9 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "gitlab.projects", label: "專案", kind: LIST },
         { key: "gitlab.groups", label: "群組", kind: LIST },
+        { key: "gitlab.exclude.projects", label: "排除的專案", kind: LIST },
+        { key: "gitlab.exclude.groups", label: "排除的群組", kind: LIST },
+        { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "禁止"]) },
         { key: "gitlab.trusted_users", label: "信任的使用者", kind: LIST },
       ],
     },
@@ -126,6 +134,13 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "Force push",
+      rows: [
+        { key: "gitlab.force_push", label: "Force push", kind: POLICY },
+        { key: "gitlab.force_push_branches", label: "可 force push 的分支", kind: LIST },
+      ],
+    },
+    {
       title: "其他",
       rows: [
         { key: "gitlab.branch_prefix", label: "分支前綴", kind: MONO },
@@ -140,9 +155,6 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "Auto",
       rows: [
         { key: "auto.duration_minutes", label: "期間 (分鐘)", kind: INT },
-        { key: "auto.max_agents", label: "同時執行的 Agent", kind: INT },
-        { key: "auto.task_minutes", label: "每個任務上限 (分鐘)", kind: INT },
-        { key: "auto.daily_limit", label: "每日任務上限", kind: INT },
       ],
     },
   ],
@@ -154,6 +166,8 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.enabled", label: "啟用", kind: BOOL },
         { key: "web.port", label: "Port", kind: INT },
         { key: "web.user", label: "帳號", kind: MONO },
+        { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
+        { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
       ],
     },
   ],
@@ -177,6 +191,9 @@ export const HELP: Record<string, string> = {
   "gitlab.poll_interval": "輪詢間隔 (秒，60 到 3600)。預設 60。",
   "gitlab.projects": "bot 管的專案 (路徑或 id，最多 100)。MR、Issue、clone、push 都只限範圍內。",
   "gitlab.groups": "bot 管的群組 (含子群組，最多 100)。",
+  "gitlab.exclude.projects": "排除的專案 (路徑或 id，最多 100)：即使在範圍內的群組中也不處理。移除排除項目會放寬。",
+  "gitlab.exclude.groups": "排除的群組 (含子群組，最多 100)：即使在範圍內也不處理。移除排除項目會放寬。",
+  "gitlab.read_mr_out_of_scope": "agent 讀取範圍外的 MR：詢問 (每次經 uran 核准) 或禁止。從禁止改為詢問會放寬。",
   "gitlab.trusted_users": "可觸發任務的使用者 (最多 100)；只有他們 @bot 的留言是對 agent 說的話。",
   "gitlab.allow.review_mr": "處理 MR。預設開啟。開啟需確認範圍。",
   "gitlab.allow.process_issue": "處理 Issue。預設開啟。",
@@ -198,19 +215,42 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.trusted_users": "Issue 的信任名單；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.approval.push_ci": "push 改到 CI 設定時：詢問 (需要核准) 或自動。預設詢問。",
   "gitlab.approval.approve": "bot approve 或 unapprove MR 時：詢問或自動。預設詢問。",
+  "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定 (詢問時 Claude Code 會詢問；auto 為 headless，等於禁止)。預設詢問；放寬需確認。",
+  "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
+  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
   "gitlab.branch_prefix": "agent 只能 push 這個前綴的分支。預設 uran/。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_dir、mcp。預設 claude_md；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",
-  "auto.duration_minutes": "啟動 Auto 時預設的期間 (1 到 1440 分鐘)。預設 30。",
-  "auto.max_agents": "同時執行的 agent (1 到 4)。預設 2。",
-  "auto.task_minutes": "每個任務的時間上限 (1 到 120 分鐘)，到了就停止 agent、任務標為失敗。預設 15。",
-  "auto.daily_limit": "24 小時內最多啟動的任務 (1 到 200)。預設 20。",
+  "auto.duration_minutes": "開啟 Agent 的 Auto 時預設的期間 (1 到 1440 分鐘)。預設 30。並行數、每個任務的分鐘數與規則在各 Agent 設定。",
   "db.enabled": "啟動 PostgreSQL (agent 可用)。預設關閉。下次啟動生效。",
   "web.enabled": "啟用 WebUI。網頁上唯讀。",
   "web.port": "WebUI 的 port。預設 1781。網頁上唯讀。",
   "web.user": "WebUI 的帳號。預設 uran。網頁上唯讀。",
+  "web.idle_minutes": "閒置多久自動登出 (5 到 480 分鐘)。預設 30。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
+  "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
 };
+
+/**
+ * 儲存後要在終端機執行 `uran start` 才生效的鍵 (重建 agent image、以新的資源限制或位置重建容器、重啟 core daemon)；
+ * 依 HELP 的說明。其他鍵 (例如 Environment 的 Claude 設定) 由系統頁的「套用」重建 Environment 容器
+ */
+export const START_KEYS: ReadonlySet<string> = new Set([
+  "workspace",
+  "agent.memory",
+  "agent.cpus",
+  "agent.npm_min_age_days",
+  "agent.apt_packages",
+  "gitlab.comment_visibility",
+  "db.enabled",
+  "web.idle_minutes",
+  "web.max_hours",
+]);
+
+/** 這次變更中需要 uran start 的列的名稱 */
+export function startNeeded(rows: readonly Row[]): string[] {
+  return rows.filter((r) => START_KEYS.has(r.key)).map((r) => r.label);
+}
 
 /** 表單的草稿：開關為布林，其他為輸入框的文字 */
 export type Draft = Record<string, string | boolean>;
@@ -219,7 +259,8 @@ export type Draft = Record<string, string | boolean>;
 export function toDraft(kind: Kind, v: SettingValue | null | undefined): string | boolean {
   if (kind.t === "bool") return v === true;
   if (v === null || v === undefined) return "";
-  if (Array.isArray(v)) return v.join(", ");
+  // 清單一行一項 (多行輸入框)
+  if (Array.isArray(v)) return v.join("\n");
   return String(v);
 }
 

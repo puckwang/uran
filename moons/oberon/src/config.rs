@@ -18,6 +18,13 @@ pub struct Scope {
     pub project_paths: Vec<String>,
     /// 群組 (含子群組)
     pub groups: Vec<String>,
+    /// 排除的專案 (id 或 `group/project`) 與群組 (含子群組)：優先於上面的範圍，所有能力都適用
+    #[serde(default)]
+    pub exclude_project_ids: Vec<u64>,
+    #[serde(default)]
+    pub exclude_project_paths: Vec<String>,
+    #[serde(default)]
+    pub exclude_groups: Vec<String>,
 }
 
 /// 各項能力的開關 (`[gitlab.allow]`)：關閉的能力由 oberon 再拒絕一次 (core 先檢查)。
@@ -78,6 +85,9 @@ pub struct Init {
     /// 以 `agent::queued`、`agent::working`、`agent::done`、`agent::needs-human` label 顯示處理狀態
     #[serde(default)]
     pub state_labels: bool,
+    /// 可以 force push 的分支 pattern (`*` 萬用字元)。別人開的 MR 的分支一律不可 force push。空清單：一律不可 force push
+    #[serde(default)]
+    pub force_push_branches: Vec<String>,
 }
 
 impl std::fmt::Debug for Init {
@@ -125,6 +135,11 @@ pub fn valid_branch_prefix(s: &str) -> bool {
         && crate::git::valid_branch(&format!("{s}x"))
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
+/// 分支 pattern：把 `*` 換成字母後是合法的分支名稱，1..=255 bytes
+pub fn valid_branch_pattern(s: &str) -> bool {
+    (1..=255).contains(&s.len()) && crate::git::valid_branch(&s.replace('*', "x"))
 }
 
 /// `https://host[:port]` 的 host 部分 (已驗證時)；其他格式為 `None`。
@@ -177,7 +192,22 @@ impl Scope {
         if self.project_ids.is_empty() && self.project_paths.is_empty() && self.groups.is_empty() {
             return bad("no projects or groups are set");
         }
+        if self.exclude_project_ids.len() + self.exclude_project_paths.len() > MAX_LIST
+            || self.exclude_groups.len() > MAX_LIST
+            || self.exclude_project_ids.contains(&0)
+            || !self.exclude_project_paths.iter().all(|p| valid_path(p, 2))
+            || !self.exclude_groups.iter().all(|g| valid_path(g, 1))
+        {
+            return bad("exclusions must be at most 100 project ids or paths and 100 group paths");
+        }
         Ok(())
+    }
+
+    /// 排除的專案：id 相同、路徑相同，或路徑在排除的群組底下 (不分大小寫)
+    pub fn excluded(&self, id: u64, path: &str) -> bool {
+        self.exclude_project_ids.contains(&id)
+            || self.exclude_project_paths.iter().any(|p| p.eq_ignore_ascii_case(path))
+            || self.exclude_groups.iter().any(|g| under(path, g))
     }
 
     /// 專案在範圍內：id 相同、路徑相同，或路徑在設定的群組底下 (不分大小寫)。
@@ -185,15 +215,21 @@ impl Scope {
         if !valid_path(path, 2) {
             return false;
         }
+        if self.excluded(id, path) {
+            return false;
+        }
         self.project_ids.contains(&id)
             || self.project_paths.iter().any(|p| p.eq_ignore_ascii_case(path))
-            || self.groups.iter().any(|g| {
-                path.len() > g.len()
-                    && path.is_char_boundary(g.len())
-                    && path[..g.len()].eq_ignore_ascii_case(g)
-                    && path.as_bytes()[g.len()] == b'/'
-            })
+            || self.groups.iter().any(|g| under(path, g))
     }
+}
+
+/// `path` 在群組 `g` (含子群組) 底下 (不分大小寫)
+fn under(path: &str, g: &str) -> bool {
+    path.len() > g.len()
+        && path.is_char_boundary(g.len())
+        && path[..g.len()].eq_ignore_ascii_case(g)
+        && path.as_bytes()[g.len()] == b'/'
 }
 
 impl KindConfig {
@@ -244,6 +280,13 @@ impl Init {
         }
         if !valid_branch_prefix(&self.branch_prefix) {
             return Err("invalid branch_prefix".into());
+        }
+        if self.force_push_branches.len() > MAX_LIST
+            || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
+        {
+            return Err(format!(
+                "force_push_branches must be at most {MAX_LIST} branch patterns"
+            ));
         }
         self.scope.validate()?;
         self.mr.validate("mr")?;
@@ -353,7 +396,36 @@ pub(crate) mod tests {
             since: "2026-11-01T00:00:00Z".into(),
             internal_notes: true,
             state_labels: false,
+            force_push_branches: vec!["uran/*".into()],
         }
+    }
+
+    #[test]
+    fn force_push_patterns_are_branch_names() {
+        let mut c = sample();
+        for ok in [
+            vec![],
+            vec!["uran/*".to_string()],
+            vec!["*".to_string(), "uran/fix-1".to_string()],
+        ] {
+            c.force_push_branches = ok.clone();
+            assert!(c.validate().is_ok(), "{ok:?}");
+        }
+        for bad in [
+            "",
+            "uran/..",
+            "uran/x.lock",
+            "-x",
+            "a b",
+            "a~1",
+            "uran/\u{0}",
+            &"a".repeat(256),
+        ] {
+            c.force_push_branches = vec![bad.to_string()];
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+        c.force_push_branches = vec!["x".to_string(); 101];
+        assert!(c.validate().is_err());
     }
 
     /// 觸發 label：一般的 label 可以；狀態 label、排除 label、含 `,` 或控制字元、過長的拒絕
@@ -527,6 +599,32 @@ pub(crate) mod tests {
             (99, "team/../x"),
         ] {
             assert!(!c.scope.contains(id, path), "{id} {path}");
+        }
+        // 排除優先於範圍 (id、路徑、群組；不分大小寫)
+        let mut c = sample();
+        c.scope.exclude_project_ids = vec![7];
+        c.scope.exclude_project_paths = vec!["team/secret".into()];
+        c.scope.exclude_groups = vec!["team/private".into()];
+        assert!(!c.scope.contains(7, "x/y"), "excluded id");
+        assert!(!c.scope.contains(99, "Team/Secret"), "excluded path");
+        assert!(!c.scope.contains(99, "team/private/app"), "excluded group");
+        assert!(!c.scope.contains(99, "TEAM/Private/sub/app"), "excluded subgroup");
+        assert!(c.scope.contains(99, "team/private-not/app"), "group prefix only at /");
+        assert!(c.scope.contains(98, "team/app"));
+        assert!(c.validate().is_ok());
+        for (ids, paths, groups) in [
+            (vec![0], vec![], vec![]),
+            (vec![], vec!["team".to_string()], vec![]),
+            (vec![], vec![], vec!["../x".to_string()]),
+            (vec![1; 101], vec![], vec![]),
+        ] {
+            let mut c = sample();
+            (
+                c.scope.exclude_project_ids,
+                c.scope.exclude_project_paths,
+                c.scope.exclude_groups,
+            ) = (ids, paths, groups);
+            assert!(c.validate().is_err());
         }
         assert!(valid_path("a/b-c/d.e", 2));
         for bad in ["a", "a//b", "/a/b", "a/b/", "a/../b", "a/.b", "a/b c", "a/-b"] {

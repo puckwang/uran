@@ -1,0 +1,598 @@
+//! `uran env`：Environment (agent 容器、對外網域與套件白名單、生命週期) 的管理，與核准後的設定變更
+//! (`request_package` 核准後加入白名單、`transfer_task` 核准後轉移)。
+//!
+//! Environment 的網域與套件改變時重寫 `build/` (egress 的 `access.conf`、`config/egress/`、portia.toml) 並重建
+//! egress 與 portia；新增的 Environment 的容器在第一次使用時建立 (`uran agent`、Auto)。
+
+use serde_json::json;
+
+use super::{Context, policy, services};
+use crate::agents::{self, EnvironmentConfig, Inherit};
+use crate::cli::{EnvCmd, Service};
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::sanitize::terminal_safe;
+use crate::tasks::Store;
+
+pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
+    // 變更：取得全域鎖並重讀 settings.toml (不覆蓋 WebUI 或其他指令同時的變更)
+    let _lock = match cmd {
+        EnvCmd::List => None,
+        _ => Some(policy::lock_and_reload(ctx)?),
+    };
+    match cmd {
+        EnvCmd::List => {
+            list(ctx);
+            Ok(())
+        }
+        EnvCmd::Add { name } => {
+            if !agents::valid_name(&name) || name == agents::DEFAULT_ENV {
+                return Err(Error::new(
+                    "environment names are [a-z][a-z0-9-]{0,31} (default always exists)",
+                ));
+            }
+            let mut cfg = ctx.cfg.clone();
+            if cfg.environments.contains_key(&name) {
+                return Err(Error::new(format!("environment {name} already exists")));
+            }
+            let slot = agents::next_slot(&cfg.environments)?;
+            cfg.environments.insert(
+                name.clone(),
+                EnvironmentConfig {
+                    slot,
+                    ..Default::default()
+                },
+            );
+            save(ctx, cfg, json!({"key": "environments", "op": "add", "value": name}))?;
+            crate::claude::ensure_environment_memory(&ctx.home, &name)?;
+            println!("added environment {name} (domains and packages inherit the global lists)");
+            Ok(())
+        }
+        EnvCmd::Remove { name } => {
+            let mut cfg = ctx.cfg.clone();
+            if name == agents::DEFAULT_ENV {
+                return Err(Error::new("the default environment cannot be removed"));
+            }
+            if let Some((a, _)) = cfg.agents.iter().find(|(_, a)| a.environment == name) {
+                return Err(Error::new(format!(
+                    "agent {a} uses {name}; move it first (uran env assign {a} default)"
+                )));
+            }
+            if cfg.environments.remove(&name).is_none() {
+                return Err(Error::new(format!("no environment {name}")));
+            }
+            services::remove_environment_container(ctx, &name)?;
+            save(ctx, cfg, json!({"key": "environments", "op": "remove", "value": name}))?;
+            println!("removed environment {name}");
+            Ok(())
+        }
+        EnvCmd::Set { name, key, value, yes } => {
+            let mut cfg = ctx.cfg.clone();
+            let old = agents::environment(&cfg.environments, &name)
+                .cloned()
+                .ok_or_else(|| Error::new(format!("no environment {name}")))?;
+            let new = set_field(&old, &key, &value)?;
+            new.check(&name)?;
+            if loosened(&ctx.cfg, &old, &new) && !yes {
+                return Err(Error::new(format!(
+                    "this lets agents in {name} reach more domains or packages; add --yes to confirm"
+                )));
+            }
+            cfg.environments.insert(name.clone(), new);
+            save(
+                ctx,
+                cfg,
+                json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value}),
+            )?;
+            println!("saved");
+            Ok(())
+        }
+        EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
+        EnvCmd::Assign { agent, env, yes } => {
+            let agent = super::agent::parse_name(&agent)?.to_string();
+            let mut cfg = ctx.cfg.clone();
+            if agents::environment(&cfg.environments, &env).is_none() {
+                return Err(Error::new(format!("no environment {env}")));
+            }
+            let from = cfg
+                .agents
+                .get(&agent)
+                .map_or(agents::DEFAULT_ENV.to_string(), |a| a.environment.clone());
+            let loosening = moving_loosens(&cfg, &from, &env);
+            if loosening && !yes {
+                return Err(Error::new(format!(
+                    "{env} lets {agent} reach more domains or packages than {from}; add --yes to confirm"
+                )));
+            }
+            cfg.agents.entry(agent.clone()).or_default().environment = env.clone();
+            save(
+                ctx,
+                cfg,
+                json!({"key": format!("agents.{agent}.environment"), "op": "set", "value": env, "loosening": loosening}),
+            )?;
+            println!("{agent} now runs in {env} (from its next session)");
+            Ok(())
+        }
+    }
+}
+
+fn list(ctx: &Context) {
+    for name in agents::environment_names(&ctx.cfg.environments) {
+        let env = agents::environment(&ctx.cfg.environments, &name)
+            .cloned()
+            .unwrap_or_default();
+        let members: Vec<&str> = ctx
+            .cfg
+            .agents
+            .iter()
+            .filter(|(_, a)| a.environment == name)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let pk = |eco| crate::assets::environment_packages(&ctx.cfg, &env, eco).len();
+        println!(
+            "{name}: domains {} ({}), packages {} (npm {}, nuget {}, pypi {}), requests {}, {}{}; agents: {}",
+            env.domains_mode.name(),
+            crate::assets::environment_domains(&ctx.cfg, &env).len(),
+            env.packages_mode.name(),
+            pk(uran_web_proto::Ecosystem::Npm),
+            pk(uran_web_proto::Ecosystem::Nuget),
+            pk(uran_web_proto::Ecosystem::Pypi),
+            env.package_requests,
+            env.lifecycle,
+            if env.lifecycle == "idle" {
+                format!(" after {} min", env.idle_minutes)
+            } else {
+                String::new()
+            },
+            if members.is_empty() {
+                "-".to_string()
+            } else {
+                members.join(", ")
+            }
+        );
+    }
+}
+
+/// 一個欄位的新值 (清單以空白或 `,` 分隔)
+pub fn set_field(old: &EnvironmentConfig, key: &str, value: &str) -> Result<EnvironmentConfig> {
+    let mut e = old.clone();
+    let list = || -> Vec<String> {
+        value
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mode = || match value {
+        "inherit" => Ok(Inherit::Inherit),
+        "append" => Ok(Inherit::Append),
+        "ignore" => Ok(Inherit::Ignore),
+        _ => Err(Error::new(format!("{key} must be inherit, append or ignore"))),
+    };
+    match key {
+        "domains_mode" => e.domains_mode = mode()?,
+        "packages_mode" => e.packages_mode = mode()?,
+        "domains" => {
+            e.domains = list()
+                .iter()
+                .map(|d| super::policy::parse_domain(d).map(|(d, _)| d))
+                .collect::<Result<_>>()?
+        }
+        "npm" => e.npm = list(),
+        "nuget" => e.nuget = list(),
+        "pypi" => e.pypi = list(),
+        "package_requests" => e.package_requests = value.to_string(),
+        "lifecycle" => e.lifecycle = value.to_string(),
+        "idle_minutes" => {
+            e.idle_minutes = value
+                .parse()
+                .map_err(|_| Error::new("idle_minutes must be a number of minutes"))?
+        }
+        "forwards" => {
+            e.forwards = list()
+                .iter()
+                .map(|p| p.parse::<u16>().map_err(|_| Error::new(format!("invalid port {p:?}"))))
+                .collect::<Result<_>>()?
+        }
+        _ => {
+            return Err(Error::new(
+                "key must be domains_mode, packages_mode, domains, npm, nuget, pypi, package_requests, lifecycle, idle_minutes or forwards",
+            ));
+        }
+    }
+    Ok(e)
+}
+
+/// Environment 的變更是放寬：實際的網域或套件多了任何一個
+pub fn loosened(cfg: &Config, old: &EnvironmentConfig, new: &EnvironmentConfig) -> bool {
+    let more = |a: Vec<String>, b: Vec<String>| b.iter().any(|x| !a.contains(x));
+    // 永久轉送多了 port
+    new.forwards.iter().any(|p| !old.forwards.contains(p))
+        || more(
+            crate::assets::environment_domains(cfg, old),
+            crate::assets::environment_domains(cfg, new),
+        )
+        || uran_web_proto::Ecosystem::ALL.into_iter().any(|eco| {
+            more(
+                crate::assets::environment_packages(cfg, old, eco),
+                crate::assets::environment_packages(cfg, new, eco),
+            )
+        })
+}
+
+/// `uran env claude <名稱> …`
+fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Result<()> {
+    use crate::cli::EnvClaudeCmd;
+    use crate::env_claude as ec;
+    if agents::environment(&ctx.cfg.environments, env).is_none() {
+        return Err(Error::new(format!("no environment {env}")));
+    }
+    match cmd {
+        EnvClaudeCmd::Show => {
+            let root = ctx.home.root.display().to_string();
+            println!("CLAUDE.md (all are loaded, later ones add to earlier ones):");
+            println!("  managed       /etc/claude-code/CLAUDE.md (uran's rules)");
+            println!("  global        {root}/claude/CLAUDE.md -> /etc/uran/claude/CLAUDE.md");
+            println!("  environment   {root}/environments/{env}/CLAUDE.md -> ~/.claude/CLAUDE.md");
+            println!("  agent         <workspace>/<agent>/CLAUDE.md");
+            println!("settings.json (higher wins for values; permissions: deny > ask > allow at any level):");
+            println!("  managed       /etc/claude-code/managed-settings.json");
+            println!("  agent         {root}/agents/<agent>/settings.json (--settings)");
+            println!(
+                "  global + env  {root}/claude/settings.json + {root}/environments/{env}/settings.json -> ~/.claude/settings.json (environment overrides)"
+            );
+            match ec::load(&ctx.home).envs.get(env) {
+                None => println!("agents can change them: no"),
+                Some(e) => println!("agents can change them: {:?} ({} min)", e.phase, e.minutes),
+            }
+            Ok(())
+        }
+        EnvClaudeCmd::Edit { minutes, yes } => {
+            if !yes {
+                return Err(Error::new(format!(
+                    "agents in {env} could change its ~/.claude/CLAUDE.md and settings.json (hooks, permissions, env) for {minutes} min; \
+                     you review the changes afterwards. Add --yes to confirm"
+                )));
+            }
+            ec::request_on(&ctx.home, env, minutes, "cli")?;
+            policy::audit(
+                ctx,
+                json!({"key": format!("environments.{env}.claude"), "op": "edit", "minutes": minutes, "loosening": true}),
+            );
+            println!(
+                "agents in {env} can change its Claude settings once its sessions end (the core daemon applies it within 30 s)"
+            );
+            Ok(())
+        }
+        EnvClaudeCmd::Stop => {
+            ec::request_off(&ctx.home, env)?;
+            policy::audit(
+                ctx,
+                json!({"key": format!("environments.{env}.claude"), "op": "edit_stop"}),
+            );
+            println!("stopping once the sessions of {env} end; then review with `uran env claude {env} review`");
+            Ok(())
+        }
+        EnvClaudeCmd::Review { apply, discard } => {
+            if apply || discard {
+                ec::decide(&ctx.home, env, apply)?;
+                policy::audit(
+                    ctx,
+                    json!({"key": format!("environments.{env}.claude"), "op": if apply { "review_apply" } else { "review_discard" }}),
+                );
+                println!(
+                    "{}",
+                    if apply {
+                        "applied (new sessions use it)"
+                    } else {
+                        "discarded"
+                    }
+                );
+                return Ok(());
+            }
+            let p = ec::read_proposal(&ctx.home, env)?;
+            println!(
+                "--- settings.json (environment layer)\n{}",
+                crate::sanitize::terminal_safe(&p.settings)
+            );
+            println!("--- CLAUDE.md\n{}", crate::sanitize::terminal_safe(&p.memory));
+            for l in &p.lost {
+                println!("not applied: {}", crate::sanitize::terminal_safe(l));
+            }
+            println!("apply with --apply, or --discard");
+            Ok(())
+        }
+    }
+}
+
+/// 「讓 Agent 修改 Claude 設定」的階段前進 (daemon 每 30 秒)：Environment 沒有 session 時才生效或收回；
+/// 收回時先讀回複本成為提案，再重寫 `build/` (掛載回到唯讀) 並重建執行中的容器
+pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
+    let sessions = super::agent::live_session_list(&ctx.path(crate::home::STATE));
+    let busy = |env: &str| sessions.iter().any(|s| s.environment == env);
+    let rebuild = crate::env_claude::advance(&ctx.home, crate::time::now_ms().max(0) as u64 / 1000, &busy)?;
+    if rebuild.is_empty() {
+        return Ok(());
+    }
+    let cfg = Config::load_readonly(&ctx.home)?;
+    let state = crate::env_claude::load(&ctx.home);
+    for env in &rebuild {
+        if state.envs.get(env).map(|e| e.phase) == Some(crate::env_claude::Phase::Review) {
+            let p = crate::env_claude::collect(&ctx.home, env)?;
+            policy::audit(
+                ctx,
+                json!({"key": format!("environments.{env}.claude"), "op": "edit_end", "lost": p.lost}),
+            );
+        } else {
+            policy::audit(
+                ctx,
+                json!({"key": format!("environments.{env}.claude"), "op": "edit_start"}),
+            );
+        }
+    }
+    crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))?;
+    let fresh = super::web::fresh(ctx, cfg);
+    let running = services::running_services(&fresh).unwrap_or_default();
+    for env in rebuild {
+        // 停止中的容器不啟動 (下次使用時以新的掛載建立)
+        if running.contains(&agents::service(&env)) {
+            services::ensure_agent_container(&fresh, &env)?;
+        }
+    }
+    Ok(())
+}
+
+/// Agent 從 `from` 移到 `to`：`to` 的網域或套件比 `from` 多 (放寬)
+pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
+    match (
+        agents::environment(&cfg.environments, from),
+        agents::environment(&cfg.environments, to),
+    ) {
+        (Some(a), Some(b)) => loosened(cfg, a, b),
+        _ => true,
+    }
+}
+
+/// 存檔、重寫 `build/`，並重建執行中的 egress 與 portia (白名單在掛載的檔案)
+pub fn save(ctx: &mut Context, cfg: Config, event: serde_json::Value) -> Result<()> {
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    policy::audit(ctx, event);
+    crate::assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home))?;
+    apply(ctx)
+}
+
+/// egress 與 portia 在執行時重建 (沒在執行時下次 `uran start` 套用)
+pub fn apply(ctx: &Context) -> Result<()> {
+    if ctx.engine().is_err() {
+        return Ok(());
+    }
+    for s in [Service::Egress, Service::Portia] {
+        services::recreate(ctx, s)?;
+    }
+    Ok(())
+}
+
+/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`transfer` 轉移任務。其他核准由 agent 重試時使用
+pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<String>> {
+    let Some(ap) = store.approval(id)? else { return Ok(None) };
+    if ap.status != "approved" {
+        return Ok(None);
+    }
+    match ap.action.as_str() {
+        super::daemon::PACKAGE_ACTION => {
+            let mut parts = ap.detail.splitn(3, ' ');
+            let (Some(env), Some(eco), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err(Error::new("invalid package approval"));
+            };
+            let eco = match eco {
+                "npm" => uran_web_proto::Ecosystem::Npm,
+                "nuget" => uran_web_proto::Ecosystem::Nuget,
+                "pypi" => uran_web_proto::Ecosystem::Pypi,
+                _ => return Err(Error::new("invalid package approval")),
+            };
+            // 與其他設定變更互斥，鎖內重讀 (核准期間可能有其他變更)
+            let _lock = crate::lock::Lock::wait_at(
+                &ctx.path(crate::lock::START_FILE),
+                "another uran is starting services",
+                30,
+            )?;
+            let mut cfg = Config::load(&ctx.home)?;
+            add_package(&mut cfg, env, eco, name)?;
+            cfg.check()?;
+            // 稽核寫不進去就不變更；存檔後立即消耗核准 (之後的步驟失敗也不重複套用)
+            audit_required(
+                ctx,
+                json!({"key": "package", "op": "allow", "ecosystem": eco.name(), "value": name, "environment": env, "approval": id}),
+            )?;
+            cfg.save(&ctx.home)?;
+            store.use_approval(id)?;
+            let mut msg = format!("allowed {} {} in {env}", eco.name(), terminal_safe(name));
+            let fresh = super::web::fresh(ctx, cfg);
+            let applied = crate::assets::write_build_dir(
+                &ctx.home.build_dir(),
+                &fresh.cfg,
+                super::learn::portia_until(&ctx.home),
+            )
+            .and_then(|_| match fresh.engine() {
+                Ok(_) => services::recreate(&fresh, Service::Portia).map(|_| ()),
+                Err(_) => Ok(()),
+            });
+            if let Err(e) = applied {
+                msg.push_str(&format!(
+                    " (saved; portia not reloaded: {}; run `uran start`)",
+                    terminal_safe(&e.0)
+                ));
+            }
+            Ok(Some(msg))
+        }
+        super::daemon::FORWARD_ACTION => {
+            let (Some(env), Some(port)) = ap
+                .detail
+                .split_once(' ')
+                .map(|(e, p)| (Some(e.to_string()), p.parse::<u16>().ok()))
+                .unwrap_or((None, None))
+            else {
+                return Err(Error::new("invalid forward approval"));
+            };
+            let _lock = crate::lock::Lock::wait_at(
+                &ctx.path(crate::lock::START_FILE),
+                "another uran is starting services",
+                30,
+            )?;
+            let mut cfg = Config::load(&ctx.home)?;
+            if agents::environment(&cfg.environments, &env).is_none() {
+                return Err(Error::new(format!("no environment {env}")));
+            }
+            let e = cfg.environments.entry(env.clone()).or_default();
+            if !e.forwards.contains(&port) {
+                e.forwards.push(port);
+            }
+            cfg.check()?;
+            audit_required(
+                ctx,
+                json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": port, "approval": id, "loosening": true}),
+            )?;
+            cfg.save(&ctx.home)?;
+            store.use_approval(id)?;
+            Ok(Some(format!(
+                "port {port} of {env} is forwarded to 127.0.0.1:{port} (permanent; starts within 30 s while uran runs)"
+            )))
+        }
+        super::daemon::TRANSFER_ACTION => {
+            store.transfer(ap.task_id, &ap.agent, &ap.detail, "user")?;
+            store.use_approval(id)?;
+            Ok(Some(format!(
+                "task {} is now claimed by {}",
+                ap.task_id,
+                terminal_safe(&ap.detail)
+            )))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// 變更前的稽核 (`settings_changed`)：寫不進去就拒絕
+fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
+    crate::audit::Audit::open_host(&ctx.home.root)
+        .and_then(|a| a.try_record("settings_changed", fields))
+        .map_err(|_| Error::new("the audit log cannot be written, so the change was refused"))
+}
+
+/// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
+pub fn add_package(cfg: &mut Config, env: &str, eco: uran_web_proto::Ecosystem, name: &str) -> Result<()> {
+    uran_web_proto::parse_package(eco, name).map_err(|why| Error::new(format!("invalid package: {why}")))?;
+    let mode = agents::environment(&cfg.environments, env)
+        .ok_or_else(|| Error::new(format!("no environment {env}")))?
+        .packages_mode;
+    let list = if mode == Inherit::Inherit {
+        match eco {
+            uran_web_proto::Ecosystem::Npm => &mut cfg.package.npm,
+            uran_web_proto::Ecosystem::Nuget => &mut cfg.package.nuget,
+            uran_web_proto::Ecosystem::Pypi => &mut cfg.package.pypi,
+        }
+    } else {
+        cfg.environments.entry(env.to_string()).or_default().packages_mut(eco)
+    };
+    if !list.iter().any(|p| p == name) {
+        list.push(name.to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_are_parsed_and_loosening_is_detected() {
+        let cfg = Config::default();
+        let base = EnvironmentConfig::default();
+        let e = set_field(&base, "domains", "GitHub.com, .crates.io").unwrap();
+        assert_eq!(e.domains, ["github.com", ".crates.io"]);
+        // inherit：自己的清單不生效 → 不算放寬
+        assert!(!loosened(&cfg, &base, &e));
+        let e2 = set_field(&e, "domains_mode", "append").unwrap();
+        assert!(loosened(&cfg, &e, &e2), "append adds the own list");
+        let e3 = set_field(&e2, "domains_mode", "ignore").unwrap();
+        // ignore：只剩自己的 + Claude 的網域；全域的預設 (api.anthropic.com 等) 仍在 → 多了 github.com 已在 e2
+        assert!(!loosened(&cfg, &e2, &e3));
+        assert!(set_field(&base, "domains_mode", "merge").is_err());
+        assert!(set_field(&base, "lifecycle", "never").unwrap().check("x").is_err());
+        assert_eq!(set_field(&base, "idle_minutes", "60").unwrap().idle_minutes, 60);
+        assert!(set_field(&base, "idle_minutes", "x").is_err());
+        assert!(set_field(&base, "unknown", "x").is_err());
+        // 永久轉送：port 清單；多了 port 是放寬，移除不是
+        let fw = set_field(&base, "forwards", "5173, 3000").unwrap();
+        assert_eq!(fw.forwards, [5173, 3000]);
+        assert!(loosened(&cfg, &base, &fw) && !loosened(&cfg, &fw, &base));
+        for bad in ["http", "70000", "-1"] {
+            assert!(set_field(&base, "forwards", bad).is_err(), "{bad}");
+        }
+        let p = set_field(&set_field(&base, "packages_mode", "append").unwrap(), "npm", "react").unwrap();
+        assert!(loosened(&cfg, &base, &p));
+    }
+
+    /// Agent 移到網域或套件較多的 Environment 是放寬；較少或相同不是；不存在的 Environment 視為放寬 (fail closed)
+    #[test]
+    fn moving_to_a_wider_environment_is_loosening() {
+        let mut cfg = Config::default();
+        cfg.environments.insert(
+            "narrow".into(),
+            EnvironmentConfig {
+                domains_mode: Inherit::Ignore,
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.environments.insert(
+            "wide".into(),
+            EnvironmentConfig {
+                domains_mode: Inherit::Append,
+                domains: vec!["example.com".into()],
+                slot: 2,
+                ..Default::default()
+            },
+        );
+        cfg.environments.insert(
+            "pkgs".into(),
+            EnvironmentConfig {
+                domains_mode: Inherit::Ignore,
+                packages_mode: Inherit::Append,
+                npm: vec!["react".into()],
+                slot: 3,
+                ..Default::default()
+            },
+        );
+        assert!(moving_loosens(&cfg, "default", "wide"));
+        assert!(!moving_loosens(&cfg, "wide", "default"));
+        assert!(!moving_loosens(&cfg, "default", "narrow"));
+        assert!(moving_loosens(&cfg, "narrow", "pkgs"), "packages");
+        assert!(!moving_loosens(&cfg, "pkgs", "narrow"));
+        assert!(!moving_loosens(&cfg, "wide", "wide"));
+        assert!(moving_loosens(&cfg, "default", "missing"));
+    }
+
+    #[test]
+    fn approved_packages_go_to_the_right_list() {
+        let mut cfg = Config::default();
+        add_package(&mut cfg, "default", uran_web_proto::Ecosystem::Npm, "react").unwrap();
+        assert_eq!(cfg.package.npm, ["react"], "default inherits: the global list");
+        cfg.environments.insert(
+            "web".into(),
+            EnvironmentConfig {
+                packages_mode: Inherit::Append,
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        add_package(&mut cfg, "web", uran_web_proto::Ecosystem::Pypi, "django").unwrap();
+        assert_eq!(cfg.environments["web"].pypi, ["django"]);
+        assert!(cfg.package.pypi.is_empty());
+        add_package(&mut cfg, "web", uran_web_proto::Ecosystem::Pypi, "django").unwrap();
+        assert_eq!(cfg.environments["web"].pypi.len(), 1, "no duplicates");
+        assert!(add_package(&mut cfg, "nope", uran_web_proto::Ecosystem::Npm, "x").is_err());
+        assert!(add_package(&mut cfg, "web", uran_web_proto::Ecosystem::Npm, "Bad Name").is_err());
+    }
+}

@@ -35,7 +35,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/entrypoint.sh", exec),
     asset!("agent/git-credential-env.sh", exec),
     asset!("agent/nuget.config"),
-    asset!("config/hooks/.gitkeep"),
+    asset!("config/hooks/report"),
     asset!("config/empty.md"),
     asset!("config/empty/.gitkeep"),
     asset!("config/managed-mcp.json"),
@@ -54,6 +54,67 @@ const DEFAULT_ALLOWLIST: &str = include_str!("../../runtime/config/allowlist.txt
 const PORTIA_TEMPLATE: &str = include_str!("../../runtime/config/portia.toml");
 
 pub const ALLOWLIST: &str = "config/allowlist.txt";
+/// agent 的 managed-settings：內嵌的版本再依設定調整可設定的 git 規則 ([`render_managed_settings`])
+pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
+const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
+
+/// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
+/// 丟棄未提交變更依 `agent.git_discard`。其他 git 規則 (remote、credential、`git config`、hooks、刪除分支等) 固定禁止
+pub const FORCE_PUSH_RULES: [&str; 8] = [
+    "Bash(git push *--force*)",
+    "Bash(rtk git push *--force*)",
+    "Bash(git push *-f *)",
+    "Bash(rtk git push *-f *)",
+    "Bash(git push * -f)",
+    "Bash(rtk git push * -f)",
+    "Bash(git push * +*)",
+    "Bash(rtk git push * +*)",
+];
+pub const DISCARD_RULES: [&str; 4] = [
+    "Bash(git reset --hard*)",
+    "Bash(rtk git reset --hard*)",
+    "Bash(git clean -fd*)",
+    "Bash(rtk git clean -fd*)",
+];
+
+/// managed-settings：可設定的規則依政策放到 deny、ask 或移除 (`allow`)；其餘與內嵌的相同。
+pub fn render_managed_settings(cfg: &Config) -> Result<String> {
+    let bad = || Error::new("embedded managed-settings.json: unexpected format");
+    let mut v: serde_json::Value = serde_json::from_str(MANAGED_TEMPLATE).map_err(|_| bad())?;
+    let perms = v
+        .get_mut("permissions")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(bad)?;
+    let take = |perms: &mut serde_json::Map<String, serde_json::Value>, key: &str| -> Result<Vec<serde_json::Value>> {
+        Ok(perms
+            .get(key)
+            .map(|l| l.as_array().cloned().ok_or_else(bad))
+            .transpose()?
+            .unwrap_or_default())
+    };
+    let mut deny = take(perms, "deny")?;
+    let mut ask = take(perms, "ask")?;
+    for (rules, policy) in [
+        (&FORCE_PUSH_RULES[..], cfg.gitlab.force_push.as_str()),
+        (&DISCARD_RULES[..], cfg.agent.git_discard.as_str()),
+    ] {
+        // 內嵌的必須都在 deny (測試確認)；不在時 fail closed：照樣放回 deny
+        deny.retain(|r| !rules.iter().any(|x| r.as_str() == Some(x)));
+        let target = match policy {
+            "allow" => None,
+            "ask" => Some(&mut ask),
+            _ => Some(&mut deny),
+        };
+        if let Some(t) = target {
+            t.extend(rules.iter().map(|r| serde_json::Value::String((*r).to_string())));
+        }
+    }
+    perms.insert("deny".into(), serde_json::Value::Array(deny));
+    perms.insert("ask".into(), serde_json::Value::Array(ask));
+    let mut out = serde_json::to_string_pretty(&v).map_err(|_| bad())?;
+    out.push('\n');
+    Ok(out)
+}
 /// oberon 專用 egress 的白名單：只有 `gitlab.url` 的 host (未啟用時為空，全部拒絕)
 pub const ALLOWLIST_OBERON: &str = "config/allowlist-oberon.txt";
 pub const PORTIA: &str = "config/portia.toml";
@@ -97,6 +158,182 @@ pub fn render_allowlist_oberon(cfg: &Config) -> String {
     out
 }
 
+/// egress 的放行規則 (`config/access.conf`，掛到 `/etc/squid/access.conf`) 與各 Environment 的網域白名單
+/// (`config/egress/<名稱>.txt`，掛到 `/etc/squid/env/`)：來源 IP 對應 Environment；動態位址 (編輯容器等) 用全域白名單
+pub const EGRESS_ACCESS: &str = "config/access.conf";
+pub const EGRESS_ENV_DIR: &str = "config/egress";
+
+pub fn render_access_conf(cfg: &Config) -> String {
+    let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\n");
+    for (i, name) in crate::agents::environment_names(&cfg.environments).iter().enumerate() {
+        let ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default();
+        out.push_str(&format!(
+            "acl uran_env_{i} src {ip}/32\nacl uran_env_{i}_domains dstdomain -n \"/etc/squid/env/{name}.txt\"\nhttp_access allow uran_env_{i} uran_env_{i}_domains\n",
+        ));
+    }
+    out.push_str(&format!(
+        "acl uran_dynamic src {}\nhttp_access allow uran_dynamic allowlist\n",
+        crate::agents::AGENT_DYNAMIC
+    ));
+    out
+}
+
+/// Environment 實際的網域白名單 (一律含 Claude Code 的網域)
+pub fn environment_domains(cfg: &Config, env: &crate::agents::EnvironmentConfig) -> Vec<String> {
+    env.effective_domains(&effective_allowlist(cfg))
+}
+
+/// Environment 實際的套件白名單
+pub fn environment_packages(
+    cfg: &Config,
+    env: &crate::agents::EnvironmentConfig,
+    eco: uran_web_proto::Ecosystem,
+) -> Vec<String> {
+    let global = match eco {
+        uran_web_proto::Ecosystem::Npm => &cfg.package.npm,
+        uran_web_proto::Ecosystem::Nuget => &cfg.package.nuget,
+        uran_web_proto::Ecosystem::Pypi => &cfg.package.pypi,
+    };
+    let own = env
+        .packages()
+        .into_iter()
+        .find(|(e, _)| *e == eco)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    env.packages_mode.merge(global, &own)
+}
+
+fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
+    let dir = home::create_dirs_nofollow(build, Path::new(EGRESS_ENV_DIR))?;
+    let names = crate::agents::environment_names(&cfg.environments);
+    for name in &names {
+        let env = crate::agents::environment(&cfg.environments, name)
+            .cloned()
+            .unwrap_or_default();
+        let mut text = format!("# 由 uran 依 environments.{name} 產生；請勿手動修改\n");
+        for d in environment_domains(cfg, &env) {
+            text.push_str(&d);
+            text.push('\n');
+        }
+        write_file(build, &format!("{EGRESS_ENV_DIR}/{name}.txt"), text.as_bytes(), false)?;
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
+        let entry = entry.map_err(|e| Error::io(dir.display(), e))?;
+        let keep = entry
+            .file_name()
+            .to_str()
+            .and_then(|f| f.strip_suffix(".txt"))
+            .is_some_and(|n| names.iter().any(|x| x == n));
+        if !keep {
+            remove_tree(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Environment 的 agent 容器 (`default` 以外)：`compose.environments.yml`，每個 Environment 一個以 `extends` 沿用
+/// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出 (沒有其他 Environment 時沒有服務)
+pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
+/// Podman 的覆寫 (keep-id，與 `compose.podman.yml` 的 agent 相同)：偵測到 podman 時再疊加
+pub const COMPOSE_ENVIRONMENTS_PODMAN: &str = "compose.environments.podman.yml";
+
+pub fn render_compose_environments(cfg: &Config, podman: bool) -> String {
+    render_compose_environments_with(cfg, podman, &Default::default())
+}
+
+/// `editing`：「讓 Agent 修改 Claude 設定」生效中的 Environment (`~/.claude/CLAUDE.md`、`settings.json` 改掛
+/// 可寫的複本，managed-settings 改用允許編輯這兩個檔案的版本)。`default` 生效中時覆寫 `agent` 服務的這三個掛載
+/// (compose 依容器內的路徑合併 volumes)
+pub fn render_compose_environments_with(
+    cfg: &Config,
+    podman: bool,
+    editing: &std::collections::BTreeSet<String>,
+) -> String {
+    let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\nservices:\n");
+    let names = crate::agents::environment_names(&cfg.environments);
+    let mut any = false;
+    if podman {
+        for name in names.iter().skip(1) {
+            any = true;
+            out.push_str(&format!(
+                "  {}:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n    user: \"1000:1000\"\n",
+                crate::agents::service(name)
+            ));
+        }
+    } else {
+        for name in &names {
+            let edit = editing.contains(name);
+            let mut volumes = String::new();
+            if name != crate::agents::DEFAULT_ENV {
+                volumes.push_str(&format!(
+                    "      - ${{URAN_ENVIRONMENTS_DIR:-/nonexistent}}/{name}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      \
+                     - ./claude/{name}/settings.json:/home/agent/.claude/settings.json:ro\n"
+                ));
+            }
+            if edit {
+                volumes = format!(
+                    "      - ./claude/{name}/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n      \
+                     - ./claude/{name}/edit/settings.json:/home/agent/.claude/settings.json\n      \
+                     - ./{MANAGED_SETTINGS_CLAUDE_EDIT}:/etc/claude-code/managed-settings.json:ro\n"
+                );
+            }
+            if name == crate::agents::DEFAULT_ENV {
+                if edit {
+                    any = true;
+                    out.push_str(&format!("  agent:\n    volumes:\n{volumes}"));
+                }
+                continue;
+            }
+            any = true;
+            out.push_str(&format!(
+                "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
+                 networks:\n      agents:\n        ipv4_address: {ip}\n    volumes:\n{volumes}",
+                svc = crate::agents::service(name),
+                container = crate::agents::container(name),
+                ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),
+            ));
+        }
+    }
+    if !any {
+        out = out.replace("services:\n", "services: {}\n");
+    }
+    out
+}
+
+/// 「讓 Agent 修改 Claude 設定」生效中的 Environment 用的 managed-settings：拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則
+/// (settings.json 平常是唯讀掛載，沒有對應的規則)
+pub const MANAGED_SETTINGS_CLAUDE_EDIT: &str = "config/managed-settings.claude-edit.json";
+
+pub fn render_managed_settings_claude_edit(cfg: &Config) -> Result<String> {
+    let mut v: serde_json::Value = serde_json::from_str(&render_managed_settings(cfg)?)
+        .map_err(|_| Error::new("managed-settings.json: unexpected format"))?;
+    if let Some(deny) = v.pointer_mut("/permissions/deny").and_then(|d| d.as_array_mut()) {
+        deny.retain(|r| r.as_str() != Some("Edit(~/.claude/CLAUDE.md)"));
+    }
+    // 編輯期間 settings.json 由 agent 可寫且立即生效：不讓它以 bypassPermissions 略過 managed 的 ask 規則
+    if let Some(p) = v.get_mut("permissions").and_then(|p| p.as_object_mut()) {
+        p.insert(
+            "disableBypassPermissionsMode".into(),
+            serde_json::Value::from("disable"),
+        );
+    }
+    serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))
+}
+
+/// 每個 Environment 的 `~/.claude/settings.json` (全域 + Environment 合併：`build/claude/<名稱>/settings.json`)。
+/// 原地覆寫 (同一個 inode)：執行中的容器的單檔 bind mount 看得到新內容 (新的 session 生效)
+pub fn write_claude_layers(build: &Path, cfg: &Config) -> Result<()> {
+    let Some(root) = build.parent() else {
+        return Ok(());
+    };
+    for name in crate::agents::environment_names(&cfg.environments) {
+        let text = crate::env_claude::merged_text_at(root, &name)?;
+        let dir = home::create_dirs_nofollow(build, &Path::new(crate::env_claude::BUILD_DIR).join(&name))?;
+        home::write_in_place(&dir.join(crate::claude::SETTINGS), text.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// `learn_until`：學習模式的到期時間 (`uran package learn`)，寫入 `[learn] until_unix`。
 pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
     let mut table: toml::Table = PORTIA_TEMPLATE
@@ -117,6 +354,40 @@ pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
             toml::Value::Array(list.iter().cloned().map(toml::Value::String).collect()),
         );
     }
+    // npm 的 lock 檔：resolved 保留 registry.npmjs.org (容器的 npm 以 replace-registry-host = npmjs 仍向 Portia 下載)。
+    // 有私有上游時不用 (replace-registry-host 只換 registry.npmjs.org，私有 registry 的網址會讓 npm 直連)
+    if cfg.package.upstreams.list(Ecosystem::Npm)?.is_empty()
+        && let Some(npm) = table.get_mut("npm").and_then(toml::Value::as_table_mut)
+    {
+        npm.insert("restore_tarball_urls".into(), toml::Value::Boolean(true));
+    }
+    // 各 Environment 的套件白名單 (portia 依來源 IP 對應；其他位址用上面的全域白名單)
+    let mut clients = Vec::new();
+    for name in crate::agents::environment_names(&cfg.environments) {
+        let env = crate::agents::environment(&cfg.environments, &name)
+            .cloned()
+            .unwrap_or_default();
+        let mut t = toml::Table::new();
+        t.insert(
+            "ips".into(),
+            toml::Value::Array(vec![crate::agents::env_ip(env.slot).into()]),
+        );
+        t.insert("name".into(), name.into());
+        for eco in uran_web_proto::Ecosystem::ALL {
+            let key = eco.name();
+            t.insert(
+                key.into(),
+                toml::Value::Array(
+                    environment_packages(cfg, &env, eco)
+                        .into_iter()
+                        .map(toml::Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        clients.push(toml::Value::Table(t));
+    }
+    table.insert("clients".into(), toml::Value::Array(clients));
     // 上游 registry：清單是空的時候不寫 (Portia 用內建的公有 registry)
     cfg.package.upstreams.check()?;
     for eco in [Ecosystem::Npm, Ecosystem::Nuget] {
@@ -281,7 +552,30 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     ] {
         remove_tree(&build.join(old))?;
     }
+    write_file(build, MANAGED_SETTINGS, render_managed_settings(cfg)?.as_bytes(), false)?;
+    write_file(
+        build,
+        MANAGED_SETTINGS_CLAUDE_EDIT,
+        render_managed_settings_claude_edit(cfg)?.as_bytes(),
+        false,
+    )?;
+    write_claude_layers(build, cfg)?;
     write_file(build, ALLOWLIST, render_allowlist(cfg).as_bytes(), false)?;
+    write_file(build, EGRESS_ACCESS, render_access_conf(cfg).as_bytes(), false)?;
+    write_egress_env_dir(build, cfg)?;
+    let editing = build.parent().map(crate::env_claude::editing_at).unwrap_or_default();
+    write_file(
+        build,
+        COMPOSE_ENVIRONMENTS,
+        render_compose_environments_with(cfg, false, &editing).as_bytes(),
+        false,
+    )?;
+    write_file(
+        build,
+        COMPOSE_ENVIRONMENTS_PODMAN,
+        render_compose_environments_with(cfg, true, &editing).as_bytes(),
+        false,
+    )?;
     write_file(build, ALLOWLIST_OBERON, render_allowlist_oberon(cfg).as_bytes(), false)?;
     write_file(build, PORTIA, render_portia(cfg, learn_until)?.as_bytes(), false)?;
     write_registry_dir(build, cfg)?;
@@ -421,6 +715,190 @@ mod tests {
         );
     }
 
+    fn with_envs() -> Config {
+        use crate::agents::{EnvironmentConfig, Inherit};
+        let mut cfg = Config {
+            network: Some(vec!["example.com".into()]),
+            ..Default::default()
+        };
+        cfg.package.npm = vec!["react".into()];
+        // 名稱順序 (api < web) 與 slot 順序相反：IP 依 slot，不依名稱
+        cfg.environments.insert(
+            "web".into(),
+            EnvironmentConfig {
+                slot: 1,
+                domains_mode: Inherit::Ignore,
+                domains: vec!["web.example".into()],
+                packages_mode: Inherit::Ignore,
+                npm: vec!["left-pad".into()],
+                ..Default::default()
+            },
+        );
+        cfg.environments.insert(
+            "api".into(),
+            EnvironmentConfig {
+                slot: 2,
+                ..Default::default()
+            },
+        );
+        cfg
+    }
+
+    /// 每個 Environment 只以自己的 /32 對應自己的白名單；動態位址用全域白名單；其他位址沒有放行規則
+    #[test]
+    fn egress_maps_each_environment_ip_to_its_own_list() {
+        let cfg = with_envs();
+        let conf = render_access_conf(&cfg);
+        let rules: Vec<&str> = conf.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            rules,
+            [
+                "acl uran_env_0 src 10.231.0.10/32",
+                "acl uran_env_0_domains dstdomain -n \"/etc/squid/env/default.txt\"",
+                "http_access allow uran_env_0 uran_env_0_domains",
+                "acl uran_env_1 src 10.231.0.12/32",
+                "acl uran_env_1_domains dstdomain -n \"/etc/squid/env/api.txt\"",
+                "http_access allow uran_env_1 uran_env_1_domains",
+                "acl uran_env_2 src 10.231.0.11/32",
+                "acl uran_env_2_domains dstdomain -n \"/etc/squid/env/web.txt\"",
+                "http_access allow uran_env_2 uran_env_2_domains",
+                "acl uran_dynamic src 10.231.0.128/25",
+                "http_access allow uran_dynamic allowlist",
+            ]
+        );
+        // 固定 IP 不在動態範圍內 (不會同時符合兩條規則)
+        for slot in 0..=crate::agents::MAX_ENVIRONMENTS as u32 {
+            let last: u32 = crate::agents::env_ip(slot).rsplit('.').next().unwrap().parse().unwrap();
+            assert!((10..128).contains(&last), "{slot}");
+        }
+        let web = environment_domains(&cfg, &cfg.environments["web"]);
+        assert_eq!(web, ["web.example", "api.anthropic.com", "platform.claude.com"]);
+        assert!(!web.contains(&"example.com".to_string()), "ignore: not the global list");
+        let api = environment_domains(&cfg, &cfg.environments["api"]);
+        assert!(api.contains(&"example.com".to_string()));
+        // 新增 Environment 不改變既有的 IP
+        let mut more = cfg.clone();
+        let slot = crate::agents::next_slot(&more.environments).unwrap();
+        assert_eq!(slot, 3);
+        more.environments.insert(
+            "aaa".into(),
+            crate::agents::EnvironmentConfig {
+                slot,
+                ..Default::default()
+            },
+        );
+        assert!(
+            render_access_conf(&more)
+                .contains("10.231.0.11/32\nacl uran_env_3_domains dstdomain -n \"/etc/squid/env/web.txt\"")
+        );
+    }
+
+    #[test]
+    fn environment_containers_get_their_fixed_ip() {
+        let cfg = with_envs();
+        let y = render_compose_environments(&cfg, false);
+        assert!(y.contains("  agent-env-web:\n    extends: { file: compose.yml, service: agent }\n    container_name: uran-agent-web\n    networks:\n      agents:\n        ipv4_address: 10.231.0.11\n"), "{y}");
+        assert!(y.contains("ipv4_address: 10.231.0.12\n"), "{y}");
+        assert!(!y.contains("agent-env-default"), "{y}");
+        assert_eq!(
+            render_compose_environments(&Config::default(), false).lines().last(),
+            Some("services: {}")
+        );
+        let p = render_compose_environments(&cfg, true);
+        assert!(
+            p.contains("  agent-env-api:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n"),
+            "{p}"
+        );
+    }
+
+    /// Environment 的 ~/.claude：CLAUDE.md 與合併後的 settings.json 唯讀；「讓 Agent 修改」期間改掛可寫的複本，
+    /// managed-settings 換成允許編輯 ~/.claude/CLAUDE.md 的版本 (其他規則不變)；default 生效中時覆寫 agent 服務
+    #[test]
+    fn environment_claude_layers_are_mounted() {
+        let cfg = with_envs();
+        let y = render_compose_environments(&cfg, false);
+        assert!(y.contains("      - ${URAN_ENVIRONMENTS_DIR:-/nonexistent}/web/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      - ./claude/web/settings.json:/home/agent/.claude/settings.json:ro\n"), "{y}");
+        assert!(!y.contains("  agent:\n"), "{y}");
+        let editing: std::collections::BTreeSet<String> = ["web".to_string(), "default".to_string()].into();
+        let y = render_compose_environments_with(&cfg, false, &editing);
+        assert!(
+            y.contains(
+                "  agent:\n    volumes:\n      - ./claude/default/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n"
+            ),
+            "{y}"
+        );
+        assert!(y.contains("      - ./claude/web/edit/settings.json:/home/agent/.claude/settings.json\n      - ./config/managed-settings.claude-edit.json:/etc/claude-code/managed-settings.json:ro\n"), "{y}");
+        // 其他 Environment 不受影響
+        assert!(
+            y.contains("      - ./claude/api/settings.json:/home/agent/.claude/settings.json:ro\n"),
+            "{y}"
+        );
+        let normal: serde_json::Value = serde_json::from_str(&render_managed_settings(&cfg).unwrap()).unwrap();
+        let edit: serde_json::Value =
+            serde_json::from_str(&render_managed_settings_claude_edit(&cfg).unwrap()).unwrap();
+        let deny = |v: &serde_json::Value| v["permissions"]["deny"].as_array().unwrap().clone();
+        assert!(deny(&normal).contains(&serde_json::json!("Edit(~/.claude/CLAUDE.md)")));
+        let mut expected = deny(&normal);
+        expected.retain(|r| r != "Edit(~/.claude/CLAUDE.md)");
+        assert_eq!(deny(&edit), expected, "only that rule is removed");
+        assert_eq!(edit["permissions"]["ask"], normal["permissions"]["ask"]);
+        assert_eq!(edit["hooks"], normal["hooks"]);
+        // agent 可寫的 settings.json 設 bypassPermissions 也略不過 ask
+        assert_eq!(edit["permissions"]["disableBypassPermissionsMode"], "disable");
+    }
+
+    /// 合併後的 settings.json 寫在 build/claude/<名稱>/ (原地覆寫：同一個 inode)
+    #[cfg(unix)]
+    #[test]
+    fn merged_settings_are_written_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        std::fs::write(crate::claude::dir(&home).join("settings.json"), "{\"model\": \"a\"}").unwrap();
+        let cfg = Config::default();
+        write_claude_layers(&home.build_dir(), &cfg).unwrap();
+        let path = home.build_dir().join("claude/default/settings.json");
+        let ino = std::fs::metadata(&path).unwrap().ino();
+        crate::env_claude::write_settings(&home, "default", "{\"model\": \"b\", \"theme\": \"dark\"}").unwrap();
+        let merged: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(merged, serde_json::json!({"model": "b", "theme": "dark"}));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().ino(),
+            ino,
+            "same inode: the running container sees it"
+        );
+        // 繞過：合併檔被換成 symlink 時拒絕寫入 (不寫到連結指向的檔案)
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(write_claude_layers(&home.build_dir(), &cfg).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x");
+    }
+
+    #[test]
+    fn portia_clients_follow_environments() {
+        let cfg = with_envs();
+        let t: toml::Table = render_portia(&cfg, None).unwrap().parse().unwrap();
+        let clients = t["clients"].as_array().unwrap();
+        let get = |n: &str| clients.iter().find(|c| c["name"].as_str() == Some(n)).unwrap();
+        assert_eq!(
+            get("default")["ips"].as_array().unwrap()[0].as_str(),
+            Some("10.231.0.10")
+        );
+        assert_eq!(get("default")["npm"].as_array().unwrap()[0].as_str(), Some("react"));
+        assert_eq!(get("web")["ips"].as_array().unwrap()[0].as_str(), Some("10.231.0.11"));
+        let web_npm: Vec<&str> = get("web")["npm"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(web_npm, ["left-pad"], "ignore: not the global list");
+        assert_eq!(get("api")["ips"].as_array().unwrap()[0].as_str(), Some("10.231.0.12"));
+    }
+
     #[test]
     fn portia_is_enforced_with_configured_packages() {
         let mut cfg = Config::default();
@@ -432,6 +910,8 @@ mod tests {
         assert_eq!(t["pypi"]["allow"].as_array().unwrap().len(), 0);
         assert_eq!(t["server"]["trust_forwarded"].as_bool(), Some(false));
         assert!(t.get("learn").is_none());
+        assert_eq!(t["npm"]["restore_tarball_urls"].as_bool(), Some(true));
+        assert!(t["pypi"].get("restore_tarball_urls").is_none());
         let t: toml::Table = render_portia(&cfg, Some(1_800_000_000)).unwrap().parse().unwrap();
         assert_eq!(t["learn"]["until_unix"].as_integer(), Some(1_800_000_000));
         assert_eq!(t["npm"]["mode"].as_str(), Some("enforce"));
@@ -473,6 +953,8 @@ mod tests {
         let t: toml::Table = text.parse().unwrap();
         let npm = t["npm"]["upstreams"].as_array().unwrap();
         assert_eq!(npm.len(), 2);
+        // 私有上游：網址照常改寫成 Portia (replace-registry-host 只換 registry.npmjs.org)
+        assert!(t["npm"].get("restore_tarball_urls").is_none());
         let want: toml::Table = "name = \"nexus\"\nurl = \"https://nexus.corp/repository/npm/\"\nauth = \"bearer\"\n\
              credential_file = \"/etc/portia/registry/nexus\"\nca_file = \"/etc/portia/registry/nexus.ca.pem\""
             .parse()
@@ -722,5 +1204,69 @@ mod tests {
             std::fs::read(build.join("config/managed-settings.json")).unwrap(),
             b"{}"
         );
+    }
+
+    #[test]
+    fn managed_settings_place_configurable_git_rules_by_policy() {
+        let embedded: serde_json::Value = serde_json::from_str(MANAGED_TEMPLATE).unwrap();
+        let list = |v: &serde_json::Value, k: &str| -> Vec<String> {
+            v["permissions"][k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_string())
+                .collect()
+        };
+        // 內嵌的版本：可設定的規則都在 deny (render 以此為前提)
+        let base_deny = list(&embedded, "deny");
+        for r in FORCE_PUSH_RULES.iter().chain(&DISCARD_RULES) {
+            assert!(base_deny.iter().any(|d| d == r), "{r}");
+        }
+        let render = |force: &str, discard: &str| {
+            let mut cfg = Config::default();
+            cfg.gitlab.force_push = force.into();
+            cfg.agent.git_discard = discard.into();
+            let v: serde_json::Value = serde_json::from_str(&render_managed_settings(&cfg).unwrap()).unwrap();
+            (list(&v, "deny"), list(&v, "ask"), v)
+        };
+        let has = |l: &[String], rules: &[&str]| rules.iter().all(|r| l.iter().any(|x| x == r));
+        let none = |l: &[String], rules: &[&str]| !rules.iter().any(|r| l.iter().any(|x| x == r));
+        // 預設：兩者都 ask
+        let (deny, ask, _) = render("ask", "ask");
+        assert!(none(&deny, &FORCE_PUSH_RULES) && has(&ask, &FORCE_PUSH_RULES));
+        assert!(none(&deny, &DISCARD_RULES) && has(&ask, &DISCARD_RULES));
+        // deny：與內嵌的 deny 相同 (數量也相同)
+        let (deny, ask, _) = render("deny", "deny");
+        assert!(has(&deny, &FORCE_PUSH_RULES) && has(&deny, &DISCARD_RULES));
+        assert_eq!(deny.len(), base_deny.len());
+        assert_eq!(ask, list(&embedded, "ask"));
+        // allow：兩邊都沒有
+        let (deny, ask, v) = render("allow", "allow");
+        assert!(none(&deny, &FORCE_PUSH_RULES) && none(&ask, &FORCE_PUSH_RULES));
+        assert!(none(&deny, &DISCARD_RULES) && none(&ask, &DISCARD_RULES));
+        // 固定禁止的規則不受影響 (刪除分支、mirror、remote、credential、git config、hooks)
+        for fixed in [
+            "Bash(git push * :*)",
+            "Bash(git push *--delete *)",
+            "Bash(git push *--mirror*)",
+            "Bash(git remote add*)",
+            "Bash(git remote set-url*)",
+            "Bash(git push*://*)",
+            "Bash(git config*credential*)",
+            "Bash(git config *)",
+            "Edit(//workspace/**/.git/hooks/**)",
+            "Edit(//workspace/**/.gitlab-ci.yml)",
+        ] {
+            assert!(deny.iter().any(|d| d == fixed), "{fixed}");
+        }
+        // 其他欄位 (env、hooks 等) 原樣保留
+        for key in embedded.as_object().unwrap().keys() {
+            if key != "permissions" {
+                assert_eq!(v[key], embedded[key], "{key}");
+            }
+        }
+        // 不認得的值 (設定檔被手動改壞、check 之前) 一律放回 deny
+        let (deny, _, _) = render("Allow", "yes");
+        assert!(has(&deny, &FORCE_PUSH_RULES) && has(&deny, &DISCARD_RULES));
     }
 }

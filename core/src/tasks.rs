@@ -22,7 +22,8 @@
 //! 24 小時未處理或未使用 → `expired`。核准綁定請求內容的 hash：內容不同即不適用。
 //!
 //! 其他表：`repos` (agent 資料夾內登記的 repo，push 的依據)、`todos` (agent 自己的待辦)、
-//! `handovers` (agent 之間的任務交接；接受時 claimed → claimed 改由請求者持有，同樣以單一 `UPDATE … WHERE` 完成)。
+//! `auto_runs` (Auto 的每一次執行)。
+//! 任務的轉移 ([`Store::transfer`]) 以單一 `UPDATE … WHERE claimed_by = 持有者` 完成。
 
 use std::path::{Path, PathBuf};
 
@@ -135,6 +136,9 @@ pub struct Task {
     /// 等待使用者確認 (agent 看不到、不能 claim)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// 指定的 Agent：只有它能 claim，Auto 只交給它
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
 }
 
 /// agent 資料夾內登記的 repo (`repos`)：push 只能推這裡的 repo，推到登記的專案
@@ -182,37 +186,127 @@ pub struct Todo {
     pub updated: String,
 }
 
-/// 交接請求的有效期 (未回覆)
-pub const HANDOVER_TTL_MS: i64 = 24 * 3600 * 1000;
-/// 交接的原因與回覆的字元數上限
-pub const MAX_HANDOVER_TEXT: usize = 1000;
-/// 每個請求者同時等待中的交接上限
-pub const MAX_PENDING_HANDOVERS: usize = 50;
-
-/// 交接請求 (`handovers`)：`to` 請求接手 `from` claim 中的任務
+/// Auto 的一次執行 (`auto_runs`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Handover {
-    pub handover_id: i64,
+pub struct AutoRun {
+    pub run_id: i64,
+    pub agent: String,
     pub task_id: i64,
-    /// 持有者
-    pub from: String,
-    /// 請求者
-    pub to: String,
-    pub reason: String,
-    pub reply: String,
-    /// `pending`、`accepted`、`declined`、`expired`、`cancelled`
-    pub status: String,
-    pub created: String,
-    pub expires: String,
+    pub session: String,
+    pub started_ms: i64,
+    pub ended_ms: Option<i64>,
+    pub result: Option<String>,
+}
+
+/// 每個 agent 每分鐘最多的用量紀錄 (超過的丟棄)
+pub const MAX_USAGE_PER_MINUTE: usize = 600;
+/// 用量保留的天數
+pub const USAGE_DAYS: i64 = 30;
+
+/// hook 回報的一筆用量 (miranda 的 `POST /hook`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageEvent {
+    pub kind: String,
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+}
+
+impl UsageEvent {
+    /// 與 miranda 相同的規則 (core 再檢查一次)
+    pub fn check(&self) -> Result<()> {
+        let name_ok = |s: &Option<String>| {
+            s.as_deref().is_none_or(|s| {
+                (1..=128).contains(&s.len())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'/' | b'-'))
+            })
+        };
+        let tokens_ok = [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_creation_tokens,
+        ]
+        .iter()
+        .all(|t| *t <= 1_000_000_000);
+        let shape = match self.kind.as_str() {
+            "tool" | "tool_failure" => self.tool.is_some() && self.model.is_none(),
+            "turn" => self.tool.is_none() && self.skill.is_none(),
+            _ => false,
+        };
+        if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && shape {
+            Ok(())
+        } else {
+            Err(Error::new("invalid usage event"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
+    pub turns: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageSummary {
+    /// (tool, 次數, 失敗次數)
+    pub tools: Vec<(String, i64, i64)>,
+    /// (skill, 次數)
+    pub skills: Vec<(String, i64)>,
+    pub tokens: Vec<TokenUsage>,
+    pub last_ms: Option<i64>,
 }
 
 /// agent 寫的一行文字：移除控制、bidi、零寬字元，換行與 tab 改為空白；去頭尾空白後必須 1..=`max` 個字元。
+/// 事件中引用的文字：清除控制字元、換行改空白，最多 `max` 字元 (截斷時加 `…`)
+pub fn clean_preview(s: &str, max: usize) -> String {
+    let flat: String = s
+        .chars()
+        .filter(|c| !crate::sanitize::is_unsafe(*c) || c.is_whitespace())
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > max {
+        format!("{}…", flat.chars().take(max).collect::<String>())
+    } else {
+        flat
+    }
+}
+
 pub fn clean_line(s: &str, max: usize, what: &str) -> Result<String> {
     let out: String = s
         .chars()
         .filter(|c| !crate::sanitize::is_unsafe(*c))
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
+    let out = out.trim();
+    if out.is_empty() || out.chars().count() > max {
+        return Err(Error::new(format!("{what} must be 1..={max} characters")));
+    }
+    Ok(out.to_string())
+}
+
+/// agent 寫的多行文字：移除控制、bidi、零寬字元 (保留換行與 tab)；去頭尾空白後必須 1..=`max` 個字元。
+pub fn clean_text(s: &str, max: usize, what: &str) -> Result<String> {
+    let out: String = s.chars().filter(|c| !crate::sanitize::is_unsafe(*c)).collect();
     let out = out.trim();
     if out.is_empty() || out.chars().count() > max {
         return Err(Error::new(format!("{what} must be 1..={max} characters")));
@@ -234,6 +328,7 @@ struct RawRow {
     untrusted: bool,
     ext: Option<String>,
     held: bool,
+    assignee: Option<String>,
 }
 
 pub struct Store {
@@ -322,6 +417,11 @@ impl Store {
 
     /// 使用者新增任務 (`source` 例如 `user`)。
     pub fn add(&self, title: &str, body: &str, source: &str) -> Result<i64> {
+        self.add_for(title, body, source, None)
+    }
+
+    /// 新增並指定 Agent：同一個 INSERT (不會在指定前被其他 Agent 領取)
+    pub fn add_for(&self, title: &str, body: &str, source: &str, assignee: Option<&str>) -> Result<i64> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > MAX_TITLE {
             return Err(Error::new(format!("title must be 1..={MAX_TITLE} characters")));
@@ -332,12 +432,15 @@ impl Store {
         let now = time::now_ms();
         self.conn
             .execute(
-                "INSERT INTO tasks (title, body, source, status, created_ms, updated_ms) VALUES (?1, ?2, ?3, 'queued', ?4, ?4)",
-                params![title, body, source, now],
+                "INSERT INTO tasks (title, body, source, status, assignee, created_ms, updated_ms) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?5)",
+                params![title, body, source, assignee, now],
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
         self.event(id, source, "add")?;
+        if let Some(a) = assignee {
+            self.event(id, source, &format!("assign {a}"))?;
+        }
         Ok(id)
     }
 
@@ -410,6 +513,7 @@ impl Store {
             untrusted: r.get(9)?,
             ext: r.get(10)?,
             held: r.get(11)?,
+            assignee: r.get(12)?,
         })
     }
 
@@ -431,6 +535,7 @@ impl Store {
                 result: r.result,
                 untrusted: r.untrusted,
                 held: r.held,
+                assignee: r.assignee,
                 ext: match r.ext {
                     None => None,
                     Some(j) => Some(serde_json::from_str(&j).map_err(|e| Error::new(format!("tasks.db: ext: {e}")))?),
@@ -441,7 +546,7 @@ impl Store {
     }
 
     const COLUMNS: &'static str =
-        "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held";
+        "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held, assignee";
 
     /// 使用者看的清單：預設只有未結束的任務。
     pub fn list(&self, all: bool) -> Result<Vec<Task>> {
@@ -460,7 +565,8 @@ impl Store {
     pub fn list_for(&self, agent: &str) -> Result<Vec<Task>> {
         self.query(
             &format!(
-                "SELECT {} FROM tasks WHERE (status = 'queued' AND held = 0) OR (status = 'claimed' AND claimed_by = ?1) ORDER BY id LIMIT {LIST_LIMIT}",
+                "SELECT {} FROM tasks WHERE (status = 'queued' AND held = 0 AND (assignee IS NULL OR assignee = ?1))
+                 OR (status = 'claimed' AND claimed_by = ?1) ORDER BY id LIMIT {LIST_LIMIT}",
                 Self::COLUMNS
             ),
             &[&agent],
@@ -486,13 +592,19 @@ impl Store {
         let n = self
             .conn
             .execute(
-                "UPDATE tasks SET status = 'claimed', claimed_by = ?2, updated_ms = ?3 WHERE id = ?1 AND status = 'queued' AND held = 0",
+                "UPDATE tasks SET status = 'claimed', claimed_by = ?2, updated_ms = ?3
+                 WHERE id = ?1 AND status = 'queued' AND held = 0 AND (assignee IS NULL OR assignee = ?2)",
                 params![id, agent, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
-            if self.get(id)?.is_some_and(|t| t.held) {
-                return Err(Error::new(format!("task {id} is waiting for the user's approval")));
+            if let Some(t) = self.get(id)? {
+                if t.held {
+                    return Err(Error::new(format!("task {id} is waiting for the user's approval")));
+                }
+                if t.status == Status::Queued && t.assignee.as_deref().is_some_and(|a| a != agent) {
+                    return Err(Error::new(format!("task {id} is assigned to another agent")));
+                }
             }
             return Err(match self.status_of(id)? {
                 None => Error::new(format!("task {id} does not exist")),
@@ -541,6 +653,62 @@ impl Store {
             });
         }
         self.event(id, "user", "cancel")
+    }
+
+    /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
+    /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
+    pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
+        let t = self
+            .get(id)?
+            .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+        if !matches!(t.status, Status::Failed | Status::Cancelled) {
+            return Err(Error::new(format!(
+                "task {id} is {} (only failed or cancelled tasks can be queued again)",
+                t.status.as_str()
+            )));
+        }
+        if let Some(e) = t.ext.as_ref().filter(|e| e.kind != "repo")
+            && let Some(other) = self.open_external(&e.kind, e.project_id, e.iid)?
+            && other != id
+        {
+            return Err(Error::new(format!(
+                "task {other} is already open for the same {}",
+                if e.kind == "mr" { "merge request" } else { "issue" }
+            )));
+        }
+        if t.ext.as_ref().is_some_and(|e| e.kind == "repo") {
+            return Err(Error::new(
+                "repository tasks cannot be queued again (use clone or link_repo)",
+            ));
+        }
+        let previous = t.result.as_deref().map(|r| clean_preview(r, 500)).unwrap_or_default();
+        let unresolved = t.source == "user" && t.ext.as_ref().is_some_and(|e| e.kind == "mr" && e.web_url.is_empty());
+        let n = self
+            .conn
+            .execute(
+                // 尚未解析的 MR 指定 (取消時 held 已清除)：重新保留，由 daemon 再解析 (範圍與信任的檢查)
+                "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, held = ?4, updated_ms = ?3
+                 WHERE id = ?1 AND status = ?2",
+                params![id, t.status.as_str(), time::now_ms(), unresolved],
+            )
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Err(Error::new(format!("task {id} changed; try again")));
+        }
+        let was = t.status.as_str();
+        self.event(
+            id,
+            actor,
+            &if previous.is_empty() {
+                format!("requeue (was {was})")
+            } else {
+                format!("requeue (was {was}: {previous})")
+            },
+        )?;
+        if t.source == "gitlab" {
+            self.event(id, "uran", "notice queued")?;
+        }
+        Ok(())
     }
 
     pub fn path(home: &Home) -> PathBuf {
@@ -765,7 +933,8 @@ impl Store {
         self.query(
             &format!(
                 "SELECT {} FROM tasks t WHERE status = 'cancelled' AND source = 'gitlab'
-                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND (e.event IN ('notified cancelled', 'notice cancelled') OR e.event LIKE 'close %'))
+                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND (e.event IN ('notified cancelled', 'notice cancelled') OR e.event LIKE 'close %')
+                   AND e.id > COALESCE((SELECT MAX(r.id) FROM events r WHERE r.task_id = t.id AND r.event LIKE 'requeue (%'), 0))
                  ORDER BY id LIMIT {LIST_LIMIT}",
                 Self::COLUMNS
             ),
@@ -1108,194 +1277,6 @@ impl Store {
         Ok(())
     }
 
-    /// 過期 (未回覆超過 [`HANDOVER_TTL_MS`]) 的標為 expired；任務已不是持有者 claim 中的標為 cancelled。
-    fn expire_handovers(&self, now_ms: i64) -> Result<()> {
-        self.conn
-            .execute(
-                "UPDATE handovers SET status = 'expired' WHERE status = 'pending' AND expires_ms < ?1",
-                [now_ms],
-            )
-            .and_then(|_| {
-                self.conn.execute(
-                    "UPDATE handovers SET status = 'cancelled' WHERE status = 'pending' AND NOT EXISTS
-                     (SELECT 1 FROM tasks t WHERE t.id = handovers.task_id AND t.status = 'claimed' AND t.claimed_by = handovers.from_agent)",
-                    [],
-                )
-            })
-            .map(drop)
-            .map_err(|e| self.db(e))
-    }
-
-    /// `to` 請求接手別的 agent claim 中的任務。同一個任務、持有者與請求者已在等待時回傳既有的 id。
-    pub fn request_handover(&self, task_id: i64, to: &str, reason: &str) -> Result<i64> {
-        let reason = clean_line(reason, MAX_HANDOVER_TEXT, "reason")?;
-        self.expire_handovers(time::now_ms())?;
-        let t = self
-            .get(task_id)?
-            .ok_or_else(|| Error::new(format!("task {task_id} does not exist")))?;
-        // 保留中 (等待使用者確認) 的任務只會是 queued (`set_held` 與 `claim` 都限 held = 0)；仍明確拒絕
-        let from = match (t.status, t.claimed_by) {
-            _ if t.held => return Err(Error::new(format!("task {task_id} is waiting for the user"))),
-            (Status::Claimed, Some(f)) if f != to => f,
-            (Status::Claimed, Some(_)) => return Err(Error::new(format!("task {task_id} is already yours"))),
-            _ => return Err(Error::new(format!("task {task_id} is not claimed by another agent"))),
-        };
-        let (id, new) = self.immediate(|| {
-            if let Some(id) = self
-                .conn
-                .query_row(
-                    "SELECT id FROM handovers WHERE task_id = ?1 AND to_agent = ?2 AND from_agent = ?3 AND status = 'pending'",
-                    params![task_id, to, from],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(|e| self.db(e))?
-            {
-                return Ok((id, false));
-            }
-            let pending: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COUNT(*) FROM handovers WHERE to_agent = ?1 AND status = 'pending'",
-                    [to],
-                    |r| r.get(0),
-                )
-                .map_err(|e| self.db(e))?;
-            if pending >= MAX_PENDING_HANDOVERS as i64 {
-                return Err(Error::new(format!(
-                    "at most {MAX_PENDING_HANDOVERS} pending handover requests per agent"
-                )));
-            }
-            let now = time::now_ms();
-            self.conn
-                .execute(
-                    "INSERT INTO handovers (task_id, from_agent, to_agent, reason, status, created_ms, expires_ms)
-                     VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
-                    params![task_id, from, to, reason, now, now + HANDOVER_TTL_MS],
-                )
-                .map_err(|e| self.db(e))?;
-            Ok((self.conn.last_insert_rowid(), true))
-        })?;
-        if new {
-            self.event(task_id, to, &format!("handover_requested {id}"))?;
-        }
-        Ok(id)
-    }
-
-    fn handover_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Handover>> {
-        self.expire_handovers(time::now_ms())?;
-        let mut stmt = self
-            .conn
-            .prepare(&format!(
-                "SELECT id, task_id, from_agent, to_agent, reason, reply, status, created_ms, expires_ms FROM handovers {filter} ORDER BY id"
-            ))
-            .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map(args, |r| {
-                Ok(Handover {
-                    handover_id: r.get(0)?,
-                    task_id: r.get(1)?,
-                    from: r.get(2)?,
-                    to: r.get(3)?,
-                    reason: r.get(4)?,
-                    reply: r.get(5)?,
-                    status: r.get(6)?,
-                    created: time::rfc3339(r.get(7)?),
-                    expires: time::rfc3339(r.get(8)?),
-                })
-            })
-            .map_err(|e| self.db(e))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
-    }
-
-    /// 與這個 agent 有關 (持有者或請求者)、等待中的交接。
-    pub fn handovers_for(&self, agent: &str) -> Result<Vec<Handover>> {
-        self.handover_rows(
-            "WHERE status = 'pending' AND (from_agent = ?1 OR to_agent = ?1)",
-            &[&agent],
-        )
-    }
-
-    /// 使用者看的交接清單 (預設只有等待中的；先把過期與任務已易手的標掉)。
-    pub fn handovers(&self, all: bool) -> Result<Vec<Handover>> {
-        self.expire_handovers(time::now_ms())?;
-        if all {
-            self.handover_rows("", &[])
-        } else {
-            self.handover_rows("WHERE status = 'pending'", &[])
-        }
-    }
-
-    /// 任務等待中的交接請求數。
-    pub fn pending_handovers(&self, task_id: i64) -> Result<u64> {
-        self.expire_handovers(time::now_ms())?;
-        self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM handovers WHERE task_id = ?1 AND status = 'pending'",
-                [task_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n.max(0) as u64)
-            .map_err(|e| self.db(e))
-    }
-
-    /// 持有者回覆交接請求。接受時以單一 `UPDATE … WHERE claimed_by = 持有者 AND held = 0` 把任務轉給請求者，
-    /// 同一個任務其他等待中的請求改為 cancelled。
-    pub fn answer_handover(&self, agent: &str, id: i64, accept: bool, reply: &str) -> Result<Handover> {
-        let reply = if reply.is_empty() {
-            String::new()
-        } else {
-            clean_line(reply, MAX_HANDOVER_TEXT, "reply")?
-        };
-        let h = self
-            .handover_rows(
-                "WHERE id = ?1 AND from_agent = ?2 AND status = 'pending'",
-                &[&id, &agent],
-            )?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::new(format!("no pending handover {id} for a task {agent} holds")))?;
-        let status = if accept { "accepted" } else { "declined" };
-        self.immediate(|| {
-            let now = time::now_ms();
-            if accept {
-                let n = self
-                    .conn
-                    .execute(
-                        "UPDATE tasks SET claimed_by = ?3, updated_ms = ?4 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND held = 0",
-                        params![h.task_id, h.from, h.to, now],
-                    )
-                    .map_err(|e| self.db(e))?;
-                if n != 1 {
-                    return Err(Error::new(format!("task {} is no longer claimed by {agent}", h.task_id)));
-                }
-                self.conn
-                    .execute(
-                        "UPDATE handovers SET status = 'cancelled', decided_ms = ?2 WHERE task_id = ?1 AND status = 'pending' AND id != ?3",
-                        params![h.task_id, now, id],
-                    )
-                    .map_err(|e| self.db(e))?;
-            }
-            let n = self
-                .conn
-                .execute(
-                    "UPDATE handovers SET status = ?2, reply = ?3, decided_ms = ?4 WHERE id = ?1 AND status = 'pending'",
-                    params![id, status, reply, now],
-                )
-                .map_err(|e| self.db(e))?;
-            if n != 1 {
-                return Err(Error::new(format!("handover {id} is no longer pending")));
-            }
-            Ok(())
-        })?;
-        self.event(h.task_id, agent, &format!("handover_{status} {id} to {}", h.to))?;
-        Ok(Handover {
-            status: status.into(),
-            reply,
-            ..h
-        })
-    }
-
     /// 核准後直接交給 agent 的 GitLab MR 任務 (`request_related_mrs`)：不經 queued，其他 agent 無法先 claim。
     /// `dedup_key` 已存在時不新增，回傳 `None`。
     pub fn add_claimed_gitlab(
@@ -1494,6 +1475,284 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 使用者把 queued 的任務指定給 Agent (`None` 取消指定)。
+    pub fn assign(&self, id: i64, agent: Option<&str>, actor: &str) -> Result<()> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE tasks SET assignee = ?2, updated_ms = ?3 WHERE id = ?1 AND status = 'queued'",
+                params![id, agent, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Err(match self.status_of(id)? {
+                None => Error::new(format!("task {id} does not exist")),
+                Some(s) => Error::new(format!("task {id} is {s} (only queued tasks can be assigned)")),
+            });
+        }
+        self.event(id, actor, &format!("assign {}", agent.unwrap_or("-")))
+    }
+
+    /// 使用者指定一個 MR 給 Agent (`uran task add --mr`、WebUI 的「建立 amend 任務」)：先保留 (held)，
+    /// core daemon 以 oberon 取得 MR 的資訊並檢查範圍、狀態與信任後放行 ([`Store::resolve_mr_request`])。
+    /// `project` 為 id 或 `group/project`。同一個 MR 已有進行中的任務時拒絕。
+    pub fn add_mr_request(&self, project: &str, iid: u64, agent: &str, note: &str) -> Result<i64> {
+        let (project_id, path) = match project.parse::<u64>() {
+            Ok(n) if n > 0 => (n, String::new()),
+            _ if crate::config::valid_gitlab_path(project, 2) => (0, project.to_string()),
+            _ => return Err(Error::new("project must be an id or group/project")),
+        };
+        if iid == 0 {
+            return Err(Error::new("invalid merge request iid"));
+        }
+        if note.len() > MAX_BODY {
+            return Err(Error::new(format!("body is larger than {MAX_BODY} bytes")));
+        }
+        if project_id > 0
+            && let Some(other) = self.open_external("mr", project_id, iid)?
+        {
+            return Err(Error::new(format!(
+                "task {other} is already open for this merge request"
+            )));
+        }
+        let ext = External {
+            kind: "mr".into(),
+            project_id,
+            iid,
+            note_id: None,
+            author: String::new(),
+            web_url: String::new(),
+            path: path.clone(),
+            creator: String::new(),
+        };
+        let ext_json = serde_json::to_string(&ext).map_err(|e| Error::new(e.to_string()))?;
+        let now = time::now_ms();
+        let label = if path.is_empty() { project_id.to_string() } else { path };
+        self.conn
+            .execute(
+                "INSERT INTO tasks (title, body, source, status, created_ms, updated_ms, untrusted, dedup_key, ext, held, assignee)
+                 VALUES (?1, ?2, 'user', 'queued', ?3, ?3, 0, ?4, ?5, 1, ?6)",
+                params![
+                    format!("MR {label}!{iid}"),
+                    note,
+                    now,
+                    format!("user:mr:{label}:{iid}:{now}"),
+                    ext_json,
+                    agent
+                ],
+            )
+            .map_err(|e| self.db(e))?;
+        let id = self.conn.last_insert_rowid();
+        self.event(id, "user", &format!("add mr request for {agent}"))?;
+        Ok(id)
+    }
+
+    /// 等待 daemon 補齊資訊的 MR 指定 ([`Store::add_mr_request`])
+    pub fn unresolved_mr_requests(&self) -> Result<Vec<Task>> {
+        Ok(self
+            .list(false)?
+            .into_iter()
+            .filter(|t| t.source == "user" && t.held && t.ext.as_ref().is_some_and(|e| e.web_url.is_empty()))
+            .collect())
+    }
+
+    /// daemon 取得 MR 的資訊後放行 (`ext` 為 oberon 回報、core 檢查過的；`title` 已清除控制字元)
+    pub fn resolve_mr_request(&self, id: i64, ext: &External, title: &str, untrusted: bool) -> Result<()> {
+        if let Some(other) = self.open_external("mr", ext.project_id, ext.iid)?
+            && other != id
+        {
+            self.close(
+                id,
+                "uran",
+                &format!("task {other} is already open for this merge request"),
+            )?;
+            return Ok(());
+        }
+        let ext_json = serde_json::to_string(ext).map_err(|e| Error::new(e.to_string()))?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET ext = ?2, title = ?3, untrusted = ?4, held = 0, updated_ms = ?5
+                 WHERE id = ?1 AND status = 'queued' AND held = 1",
+                params![id, ext_json, title, untrusted, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        self.event(id, "uran", "mr request resolved")
+    }
+
+    /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)。
+    pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
+        if from == to {
+            return Err(Error::new("the task is already yours"));
+        }
+        let n = self
+            .conn
+            .execute(
+                "UPDATE tasks SET claimed_by = ?3, assignee = NULL, updated_ms = ?4
+                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                params![id, from, to, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        if n != 1 {
+            return Err(Error::new(format!("task {id} is not claimed by {from}")));
+        }
+        self.event(id, actor, &format!("transfer {from} -> {to}"))
+    }
+
+    /// Auto 的一次執行開始
+    pub fn auto_run_start(&self, agent: &str, task_id: i64, session: &str) -> Result<i64> {
+        self.conn
+            .execute(
+                "INSERT INTO auto_runs (agent, task_id, session, started_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![agent, task_id, session, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        let id = self.conn.last_insert_rowid();
+        self.event(task_id, "uran", &format!("auto start {agent}"))?;
+        Ok(id)
+    }
+
+    /// Auto 的一次執行結束：任務的結果 (done、failed 與原因)
+    pub fn auto_run_end(&self, run: i64, result: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE auto_runs SET ended_ms = ?2, result = ?3 WHERE id = ?1 AND ended_ms IS NULL",
+                params![run, time::now_ms(), clean_preview(result, 1000)],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// Auto 的執行紀錄 (新的在前)；`open` 時只有還沒結束的
+    pub fn auto_runs(&self, open: bool, limit: usize) -> Result<Vec<AutoRun>> {
+        let filter = if open { "WHERE ended_ms IS NULL" } else { "" };
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, agent, task_id, session, started_ms, ended_ms, result FROM auto_runs {filter}
+                 ORDER BY id DESC LIMIT {}",
+                limit.min(1000)
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AutoRun {
+                    run_id: r.get(0)?,
+                    agent: r.get(1)?,
+                    task_id: r.get(2)?,
+                    session: r.get(3)?,
+                    started_ms: r.get(4)?,
+                    ended_ms: r.get(5)?,
+                    result: r.get(6)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// hook 回報的一筆用量 (格式已由 miranda 與 [`UsageEvent::check`] 檢查)。每個 agent 每分鐘最多
+    /// [`MAX_USAGE_PER_MINUTE`] 筆，超過的丟棄 (回傳 `false`)；順便刪除超過 [`USAGE_DAYS`] 天的紀錄
+    pub fn usage_add(&self, agent: &str, session: &str, ev: &UsageEvent) -> Result<bool> {
+        ev.check()?;
+        let now = time::now_ms();
+        self.immediate(|| {
+            let recent: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM usage WHERE agent = ?1 AND ts_ms > ?2",
+                    params![agent, now - 60_000],
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))?;
+            if recent as usize >= MAX_USAGE_PER_MINUTE {
+                return Ok(false);
+            }
+            self.conn
+                .execute(
+                    "DELETE FROM usage WHERE ts_ms < ?1",
+                    [now - USAGE_DAYS * time::DAY_MS],
+                )
+                .map_err(|e| self.db(e))?;
+            self.conn
+                .execute(
+                    "INSERT INTO usage (ts_ms, agent, session, kind, tool, skill, model, input_tokens, output_tokens,
+                        cache_read_tokens, cache_creation_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        now,
+                        agent,
+                        session,
+                        ev.kind,
+                        ev.tool,
+                        ev.skill,
+                        ev.model,
+                        ev.input_tokens as i64,
+                        ev.output_tokens as i64,
+                        ev.cache_read_tokens as i64,
+                        ev.cache_creation_tokens as i64
+                    ],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(true)
+        })
+    }
+
+    /// `agent` 自 `since_ms` 起的用量：tool (次數、失敗)、skill、各 model 的 token、最後一筆的時間
+    pub fn usage_summary(&self, agent: &str, since_ms: i64) -> Result<UsageSummary> {
+        let mut out = UsageSummary::default();
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT tool, COUNT(*), SUM(kind = 'tool_failure') FROM usage
+                 WHERE agent = ?1 AND ts_ms >= ?2 AND tool IS NOT NULL
+                 GROUP BY tool ORDER BY COUNT(*) DESC, tool LIMIT 50",
+            )
+            .map_err(|e| self.db(e))?;
+        out.tools = q
+            .query_map(params![agent, since_ms], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| self.db(e))?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| self.db(e))?;
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT skill, COUNT(*) FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND skill IS NOT NULL
+                 GROUP BY skill ORDER BY COUNT(*) DESC, skill LIMIT 50",
+            )
+            .map_err(|e| self.db(e))?;
+        out.skills = q
+            .query_map(params![agent, since_ms], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| self.db(e))?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| self.db(e))?;
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT COALESCE(model, ''), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
+                        SUM(cache_creation_tokens), COUNT(*)
+                 FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND kind = 'turn'
+                 GROUP BY COALESCE(model, '') ORDER BY 2 DESC LIMIT 20",
+            )
+            .map_err(|e| self.db(e))?;
+        out.tokens = q
+            .query_map(params![agent, since_ms], |r| {
+                Ok(TokenUsage {
+                    model: r.get(0)?,
+                    input: r.get::<_, i64>(1)?.max(0) as u64,
+                    output: r.get::<_, i64>(2)?.max(0) as u64,
+                    cache_read: r.get::<_, i64>(3)?.max(0) as u64,
+                    cache_creation: r.get::<_, i64>(4)?.max(0) as u64,
+                    turns: r.get::<_, i64>(5)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| self.db(e))?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| self.db(e))?;
+        out.last_ms = self
+            .conn
+            .query_row("SELECT MAX(ts_ms) FROM usage WHERE agent = ?1", [agent], |r| r.get(0))
+            .map_err(|e| self.db(e))?;
+        Ok(out)
+    }
+
     /// 使用一次核准：必須已核准、未過期，且任務、agent、操作、內容 hash 都相同。
     pub fn consume(&self, id: i64, task_id: i64, agent: &str, action: &str, hash: &str) -> Result<()> {
         self.expire()?;
@@ -1573,6 +1832,69 @@ mod tests {
         (tmp, s)
     }
 
+    /// hook 的用量：彙整 tool (含失敗)、skill、各 model 的 token；格式不對拒絕；每分鐘上限外丟棄
+    #[test]
+    fn usage_is_summarized_and_bounded() {
+        let (_t, s) = store();
+        let ev = |kind: &str, tool: Option<&str>, skill: Option<&str>| UsageEvent {
+            kind: kind.into(),
+            tool: tool.map(Into::into),
+            skill: skill.map(Into::into),
+            ..Default::default()
+        };
+        assert!(s.usage_add("main", "", &ev("tool", Some("Bash"), None)).unwrap());
+        assert!(s.usage_add("main", "", &ev("tool", Some("Bash"), None)).unwrap());
+        assert!(
+            s.usage_add("main", "", &ev("tool_failure", Some("Bash"), None))
+                .unwrap()
+        );
+        assert!(
+            s.usage_add("main", "", &ev("tool", Some("Skill"), Some("pdf")))
+                .unwrap()
+        );
+        let turn = UsageEvent {
+            kind: "turn".into(),
+            model: Some("m1".into()),
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_tokens: 5,
+            cache_creation_tokens: 1,
+            ..Default::default()
+        };
+        assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
+        assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
+        assert!(s.usage_add("other", "", &ev("tool", Some("Read"), None)).unwrap());
+        let u = s.usage_summary("main", 0).unwrap();
+        assert_eq!(u.tools, [("Bash".to_string(), 3, 1), ("Skill".to_string(), 1, 0)]);
+        assert_eq!(u.skills, [("pdf".to_string(), 1)]);
+        assert_eq!(
+            u.tokens,
+            [TokenUsage {
+                model: "m1".into(),
+                input: 200,
+                output: 40,
+                cache_read: 10,
+                cache_creation: 2,
+                turns: 2
+            }]
+        );
+        assert!(u.last_ms.is_some());
+        assert!(s.usage_summary("main", i64::MAX).unwrap().tools.is_empty());
+        for bad in [
+            ev("tool", None, None),
+            ev("turn", Some("Bash"), None),
+            ev("other", Some("Bash"), None),
+            ev("tool", Some("Ba sh"), None),
+            ev("tool", Some("x"), Some("a\u{202e}b")),
+        ] {
+            assert!(s.usage_add("main", "", &bad).is_err(), "{bad:?}");
+        }
+        for _ in 0..MAX_USAGE_PER_MINUTE {
+            s.usage_add("flood", "", &ev("tool", Some("Bash"), None)).unwrap();
+        }
+        assert!(!s.usage_add("flood", "", &ev("tool", Some("Bash"), None)).unwrap());
+    }
+
     #[test]
     fn lifecycle() {
         let (_t, s) = store();
@@ -1592,6 +1914,15 @@ mod tests {
         assert_eq!((t.status, t.result.as_deref()), (Status::Done, Some("LGTM")));
         assert!(s.list(false).unwrap().is_empty());
         assert_eq!(s.list(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_for_assigns_in_the_same_insert() {
+        let (_t, s) = store();
+        let id = s.add_for("t", "", "user", Some("a")).unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().assignee.as_deref(), Some("a"));
+        assert!(s.claim(id, "b").is_err(), "other agents cannot claim it");
+        s.claim(id, "a").unwrap();
     }
 
     #[test]
@@ -1714,6 +2045,93 @@ mod tests {
         assert!(!t.untrusted && t.ext.is_none());
         assert!(s.add_external("", "", "gitlab", "k", &ext(1), true).is_err());
         assert!(s.add_external("t", "", "gitlab", "", &ext(1), true).is_err());
+    }
+
+    #[test]
+    fn failed_and_cancelled_tasks_can_be_queued_again() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        assert!(
+            s.requeue(id, "user")
+                .unwrap_err()
+                .0
+                .contains("only failed or cancelled")
+        );
+        s.claim(id, "a").unwrap();
+        assert!(s.requeue(id, "user").is_err(), "claimed");
+        s.complete(id, "a", Status::Failed, "boom\nsecond line\u{1b}[2J")
+            .unwrap();
+        s.requeue(id, "user").unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!((t.status, t.claimed_by, t.result), (Status::Queued, None, None));
+        // 舊的結果留在事件 (單行、清除控制字元)
+        let ev = s.task_events(id, 50).unwrap();
+        assert!(
+            ev.iter()
+                .any(|(_, _, e)| e == "requeue (was failed: boom second line[2J)"),
+            "{ev:?}"
+        );
+        // 再 claim (任何 agent)；done 的不能送回
+        s.claim(id, "b").unwrap();
+        s.complete(id, "b", Status::Done, "ok").unwrap();
+        assert!(s.requeue(id, "user").is_err());
+        // 取消的也可以；保留 (held) 一併放行
+        let c = s.add("c", "", "user").unwrap();
+        s.cancel(c).unwrap();
+        s.requeue(c, "web").unwrap();
+        assert_eq!(s.get(c).unwrap().unwrap().status, Status::Queued);
+        assert!(s.requeue(999, "user").unwrap_err().0.contains("does not exist"));
+        // 長的結果截斷
+        assert_eq!(clean_preview(&"x".repeat(600), 500).chars().count(), 501);
+    }
+
+    /// 繞過：被取消的 MR 指定 (範圍外等，尚未解析) 重新排入後仍保留，要再經 daemon 解析 (範圍與信任的檢查)
+    #[test]
+    fn requeued_mr_requests_are_resolved_again() {
+        let (_t, s) = store();
+        let id = s.add_mr_request("other/secret", 5, "main", "").unwrap();
+        s.close(id, "uran", "merge request not usable").unwrap();
+        s.requeue(id, "user").unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.status == Status::Queued);
+        assert!(s.unresolved_mr_requests().unwrap().iter().any(|x| x.id == id));
+        assert!(s.claim(id, "main").is_err(), "held tasks cannot be claimed");
+    }
+
+    #[test]
+    fn requeued_gitlab_tasks_are_relabeled_and_not_duplicated() {
+        let (_t, s) = store();
+        let (a, _) = s.add_external("MR !3", "", "gitlab", "k1", &ext(3), false).unwrap();
+        s.cancel(a).unwrap();
+        // 取消的通知 (之前已送出)
+        s.event(a, "uran", "notice cancelled").unwrap();
+        s.event(a, "uran", "notified cancelled").unwrap();
+        // 同一個 MR 已有新的任務：拒絕
+        let (b, _) = s.add_external("MR !3", "", "gitlab", "k2", &ext(3), false).unwrap();
+        assert!(
+            s.requeue(a, "user")
+                .unwrap_err()
+                .0
+                .contains(&format!("task {b} is already open"))
+        );
+        s.cancel(b).unwrap();
+        s.requeue(a, "user").unwrap();
+        // 送 agent::queued
+        assert!(
+            s.pending_notices()
+                .unwrap()
+                .iter()
+                .any(|(t, st, _)| t.id == a && st == "queued")
+        );
+        // 再次取消：雖然之前通知過 cancelled，送回佇列之後的取消要再通知
+        s.cancel(a).unwrap();
+        assert!(s.cancelled_unnotified().unwrap().iter().any(|t| t.id == a));
+        // repo 任務不能送回
+        let mut r = ext(9);
+        r.kind = "repo".into();
+        let id = s.add_claimed_external("repo", "k3", &r, "main").unwrap();
+        s.complete(id, "main", Status::Failed, "x").unwrap();
+        assert!(s.requeue(id, "user").unwrap_err().0.contains("repository tasks"));
     }
 
     #[test]
@@ -2041,117 +2459,7 @@ mod tests {
         assert!(s.todo_add("main", "one more", None).is_ok());
     }
 
-    /// 交接：只能請求別的 agent claim 中的任務；只有持有者能回覆；接受以單一 UPDATE 轉移 (持有者已換人時失敗)、
-    /// 同一個任務其他請求取消；24 小時過期；同一請求沿用；請求者的等待中上限
-    #[test]
-    fn handovers_move_a_claim_only_from_its_holder() {
-        let (_t, s) = store();
-        let task = s.add("t", "", "user").unwrap();
-        assert!(
-            s.request_handover(task, "main", "r")
-                .unwrap_err()
-                .to_string()
-                .contains("not claimed")
-        );
-        s.claim(task, "holder").unwrap();
-        assert!(
-            s.request_handover(task, "holder", "r")
-                .unwrap_err()
-                .to_string()
-                .contains("already yours")
-        );
-        assert!(s.request_handover(999, "main", "r").is_err());
-        for bad in ["", " \n ", "\u{202e}", &"x".repeat(MAX_HANDOVER_TEXT + 1)] {
-            assert!(s.request_handover(task, "main", bad).is_err(), "{bad:?}");
-        }
-        let h = s.request_handover(task, "main", "need\u{202e} it\nnow").unwrap();
-        assert_eq!(s.request_handover(task, "main", "again").unwrap(), h, "reused");
-        let h3 = s.request_handover(task, "third", "me too").unwrap();
-        let mine = s.handovers_for("holder").unwrap();
-        assert_eq!(mine.len(), 2);
-        assert_eq!(
-            (mine[0].reason.as_str(), mine[0].from.as_str(), mine[0].to.as_str()),
-            ("need it now", "holder", "main")
-        );
-        assert_eq!(s.handovers_for("main").unwrap().len(), 1);
-        assert_eq!(s.pending_handovers(task).unwrap(), 2);
-        // 請求者、第三者不能回覆 (包含接受自己的請求)
-        for who in ["main", "third", "nobody"] {
-            assert!(s.answer_handover(who, h, true, "").is_err(), "{who}");
-        }
-        assert!(
-            s.answer_handover("holder", h, true, "\u{202e}").is_err(),
-            "reply cleaned to empty"
-        );
-        let a = s.answer_handover("holder", h, true, "ok\u{200b}!").unwrap();
-        assert_eq!((a.status.as_str(), a.reply.as_str()), ("accepted", "ok!"));
-        let t = s.get(task).unwrap().unwrap();
-        assert_eq!((t.status, t.claimed_by.as_deref()), (Status::Claimed, Some("main")));
-        // 其他請求已取消：原持有者不能再接受、重複接受也不行
-        assert!(s.answer_handover("holder", h3, true, "").is_err());
-        assert!(s.answer_handover("holder", h, true, "").is_err());
-        let all = s.handovers(true).unwrap();
-        assert_eq!(
-            all.iter().map(|h| h.status.as_str()).collect::<Vec<_>>(),
-            ["accepted", "cancelled"]
-        );
-        assert!(s.handovers(false).unwrap().is_empty());
-        // 持有者已不是 claim 中 (完成、或先被別的方式移轉)：等待中的請求取消，接受失敗
-        let h4 = s.request_handover(task, "third", "r").unwrap();
-        s.complete(task, "main", Status::Done, "ok").unwrap();
-        assert!(s.answer_handover("main", h4, true, "").is_err());
-        assert_eq!(s.handovers(true).unwrap().last().unwrap().status, "cancelled");
-        // 拒絕：任務不動
-        let t2 = s.add("t2", "", "user").unwrap();
-        s.claim(t2, "holder").unwrap();
-        let h5 = s.request_handover(t2, "main", "r").unwrap();
-        assert_eq!(
-            s.answer_handover("holder", h5, false, "busy").unwrap().status,
-            "declined"
-        );
-        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
-        // 保留中 (等待使用者確認)：claim 中的任務不會被保留 (set_held 只對 queued)；即使資料庫被改成保留，
-        // 請求與接受都拒絕、任務不動
-        let h_held = s.request_handover(t2, "main", "r").unwrap();
-        s.set_held(t2, true).unwrap();
-        assert!(!s.get(t2).unwrap().unwrap().held, "a claimed task is never held");
-        s.conn.execute("UPDATE tasks SET held = 1 WHERE id = ?1", [t2]).unwrap();
-        assert!(
-            s.request_handover(t2, "third", "r")
-                .unwrap_err()
-                .to_string()
-                .contains("waiting for the user")
-        );
-        assert!(s.answer_handover("holder", h_held, true, "").is_err());
-        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
-        s.conn.execute("UPDATE tasks SET held = 0 WHERE id = ?1", [t2]).unwrap();
-        s.answer_handover("holder", h_held, false, "").unwrap();
-        // 24 小時過期
-        let h6 = s.request_handover(t2, "main", "r").unwrap();
-        assert_ne!(h6, h5);
-        s.conn
-            .execute("UPDATE handovers SET expires_ms = 1 WHERE id = ?1", [h6])
-            .unwrap();
-        assert!(s.answer_handover("holder", h6, true, "").is_err());
-        assert_eq!(s.handovers(true).unwrap().last().unwrap().status, "expired");
-        assert_eq!(s.get(t2).unwrap().unwrap().claimed_by.as_deref(), Some("holder"));
-        // 請求者的等待中上限
-        for i in 0..MAX_PENDING_HANDOVERS {
-            let t = s.add(&format!("x{i}"), "", "user").unwrap();
-            s.claim(t, "holder").unwrap();
-            s.request_handover(t, "greedy", "r").unwrap();
-        }
-        let t = s.add("last", "", "user").unwrap();
-        s.claim(t, "holder").unwrap();
-        assert!(
-            s.request_handover(t, "greedy", "r")
-                .unwrap_err()
-                .to_string()
-                .contains("at most")
-        );
-    }
-
-    /// 相關 MR 的任務：直接 claim (不經 queued)，dedup key 重複時不新增
+    /// 相關 MR：直接以 claimed 建立 (不經佇列)；同一個 MR 已有開啟中的任務時不重複建立
     #[test]
     fn claimed_gitlab_tasks_skip_the_queue() {
         let (_t, s) = store();

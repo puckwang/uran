@@ -59,7 +59,12 @@ pub async fn run(
 fn control_socket(socket: &std::path::Path, core: Arc<Core>) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = socket.parent().ok_or("invalid socket path")?;
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        // 例如 /tmp 不可寫 (tmpfs 的擁有者或權限不對)：回報真正的原因，不讓之後的 set_permissions 以 ENOENT 掩蓋
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
     // 既有的目錄也收緊權限 (只有 titania 自己可以進入)
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("{}: {e}", dir.display()))?;

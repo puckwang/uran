@@ -33,6 +33,7 @@ pub const MAX_CHANGES: usize = 64;
 
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
+const POLICY: &[&str] = &["deny", "ask", "allow"];
 
 /// 設定頁顯示的所有鍵 (順序即顯示順序)。core 的級別表必須涵蓋每一個 (core 有測試)。
 pub const SETTINGS: &[(&str, Kind)] = &[
@@ -46,6 +47,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.apt_packages", Kind::List),
     ("agent.npm_min_age_days", Kind::Int),
     ("agent.telemetry", Kind::Bool),
+    ("agent.git_discard", Kind::Choice(POLICY)),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trusted_users", Kind::List),
@@ -75,16 +77,20 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.issue.trusted_users", Kind::List),
     ("gitlab.approval.push_ci", Kind::Choice(ASK_AUTO)),
     ("gitlab.approval.approve", Kind::Choice(ASK_AUTO)),
+    ("gitlab.force_push", Kind::Choice(POLICY)),
+    ("gitlab.force_push_branches", Kind::List),
+    ("gitlab.exclude.projects", Kind::List),
+    ("gitlab.exclude.groups", Kind::List),
+    ("gitlab.read_mr_out_of_scope", Kind::Choice(&["ask", "deny"])),
     ("gitlab.repo_claude.keep", Kind::List),
     ("gitlab.state_labels", Kind::Bool),
     ("auto.duration_minutes", Kind::Int),
-    ("auto.max_agents", Kind::Int),
-    ("auto.task_minutes", Kind::Int),
-    ("auto.daily_limit", Kind::Int),
     ("db.enabled", Kind::Bool),
     ("web.enabled", Kind::Bool),
     ("web.port", Kind::Int),
     ("web.user", Kind::Text),
+    ("web.idle_minutes", Kind::Int),
+    ("web.max_hours", Kind::Int),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {
@@ -392,7 +398,7 @@ mod tests {
     fn values_follow_the_kind() {
         let ok = [
             r#"{"changes":[{"key":"agent.telemetry","value":true}]}"#,
-            r#"{"changes":[{"key":"auto.max_agents","value":3}]}"#,
+            r#"{"changes":[{"key":"auto.duration_minutes","value":3}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":"16g"}]}"#,
             r#"{"changes":[{"key":"gitlab.mr.label","value":""}]}"#,
             r#"{"changes":[{"key":"engine","value":"docker"}]}"#,
@@ -408,10 +414,10 @@ mod tests {
             // 型別混淆
             r#"{"changes":[{"key":"agent.telemetry","value":"true"}]}"#,
             r#"{"changes":[{"key":"agent.telemetry","value":1}]}"#,
-            r#"{"changes":[{"key":"auto.max_agents","value":"3"}]}"#,
-            r#"{"changes":[{"key":"auto.max_agents","value":3.0}]}"#,
-            r#"{"changes":[{"key":"auto.max_agents","value":-1}]}"#,
-            r#"{"changes":[{"key":"auto.max_agents","value":1000000001}]}"#,
+            r#"{"changes":[{"key":"auto.duration_minutes","value":"3"}]}"#,
+            r#"{"changes":[{"key":"auto.duration_minutes","value":3.0}]}"#,
+            r#"{"changes":[{"key":"auto.duration_minutes","value":-1}]}"#,
+            r#"{"changes":[{"key":"auto.duration_minutes","value":1000000001}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":16}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":["16g"]}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":{"a":1}}]}"#,

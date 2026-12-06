@@ -1119,6 +1119,36 @@ pub fn update_sparse(
     info.write_new("sparse-checkout", patterns.as_bytes())
 }
 
+/// 專案 id 或路徑 → bot 看得到的專案 (不限範圍，`read_mr` 經使用者核准後用)：仍限設定的 GitLab、扣掉排除的專案與群組
+pub async fn visible_project(gl: &GitLab, cfg: &Init, reference: &str) -> Result<Project, String> {
+    let p = if !reference.is_empty() && reference.len() <= 20 && reference.bytes().all(|b| b.is_ascii_digit()) {
+        let id: u64 = reference.parse().map_err(|_| "invalid project")?;
+        if id == 0 {
+            return Err("invalid project".into());
+        }
+        let p = gl.project(id).await?;
+        if p.id != id {
+            return Err(format!("project {id} was not found"));
+        }
+        p
+    } else if crate::config::valid_path(reference, 2) {
+        let p: Project = gl.project_by_path(reference).await?;
+        if !p.path_with_namespace.eq_ignore_ascii_case(reference) {
+            return Err(format!("project {reference} was not found"));
+        }
+        p
+    } else {
+        return Err("project must be a numeric id or a group/project path".into());
+    };
+    if cfg.scope.excluded(p.id, &p.path_with_namespace) {
+        return Err(format!("project {} is excluded", p.path_with_namespace));
+    }
+    if !cfg.repo_url_allowed(&p.http_url_to_repo) {
+        return Err("repository URL is not under the configured GitLab".into());
+    }
+    Ok(p)
+}
+
 /// `clone` 的專案：數字 id 或 `group/project` 路徑；必須在範圍內。
 pub async fn resolve_project(gl: &GitLab, cfg: &Init, reference: &str) -> Result<Project, String> {
     let id = if !reference.is_empty() && reference.len() <= 20 && reference.bytes().all(|b| b.is_ascii_digit()) {

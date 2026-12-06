@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::admin::{
-    AuditSummary, AutoRun, AutoView, Category, HostQuery, LearnApply, LearnView, LogoutReason, Origin, PendingItem,
-    Record, RecordPage, RecordQuery, SessionLogout, TaskDetail, TaskEvent, WebSuppressed, WebView,
+    AuditSummary, Category, HostQuery, LearnApply, LearnView, LogoutReason, Origin, PendingItem, Record, RecordPage,
+    RecordQuery, SessionLogout, TaskDetail, TaskEvent, WebSuppressed, WebView,
 };
 use uran_web_proto::wire::{self, PackageEntry};
 
@@ -17,7 +17,7 @@ use super::web::{
     Masker, OpResult, apply_settings, audit_first, fresh, host_entry, host_lines, id_i64, internal, load_cfg, paginate,
     to_value, write_lock,
 };
-use super::{Context, auto, learn, policy, services};
+use super::{Context, learn, policy, services};
 use crate::cli::Service;
 use crate::error::Error;
 use crate::tasks::Store;
@@ -44,6 +44,7 @@ pub fn category_of(event: &str) -> Category {
         | "web_session_suppressed"
         | "web_events_suppressed" => Category::Logins,
         "web_view" | "web_view_suppressed" => Category::Views,
+        "gitlab" | "gitlab_api" | "gitlab_api_dropped" => Category::Gitlab,
         _ => Category::Changes,
     }
 }
@@ -53,7 +54,7 @@ pub fn origin_of(obj: &serde_json::Map<String, Value>) -> Origin {
     let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
     if s("via") == "web" || s("event").starts_with("web_") {
         Origin::Web
-    } else if s("event") == "task" && s("actor") != "user" {
+    } else if (s("event") == "task" && s("actor") != "user") || category_of(s("event")) == Category::Gitlab {
         Origin::Daemon
     } else {
         Origin::Cli
@@ -279,72 +280,6 @@ pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire:
     to_value(TaskDetail { events, url })
 }
 
-// ---------------------------------------------------------------- auto
-
-pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
-    let cfg = load_cfg(ctx)?;
-    let a = &cfg.auto;
-    let (runs, started) = auto::running(store).map_err(safe)?;
-    let now = time::now_ms();
-    let runs = runs
-        .into_iter()
-        .map(|(agent, task)| {
-            let remaining_s = store
-                .auto_started_at(task, &agent)
-                .ok()
-                .flatten()
-                .map(|t| (a.task_minutes as i64 * 60 - (now - t).max(0) / 1000).max(0) as u64);
-            AutoRun {
-                agent: mask.text(&agent, 40),
-                task_id: task.max(0) as u64,
-                remaining_s,
-            }
-        })
-        .collect();
-    let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
-    let until = auto::active_until(&ctx.home);
-    to_value(AutoView {
-        active: until.is_some(),
-        until_ms: until.map(|u| u as i64 * 1000),
-        started_24h: started,
-        daily_limit: a.daily_limit,
-        max_agents: a.max_agents,
-        task_minutes: a.task_minutes,
-        duration_minutes: a.duration_minutes,
-        ready: cfg.gitlab.enabled && token,
-        runs,
-    })
-}
-
-pub(super) fn auto_start(ctx: &Context, actor: &Username, minutes: u16) -> OpResult {
-    let (_g, _lock, cfg) = write_lock(ctx)?;
-    let m = u64::from(minutes);
-    auto::check_start(&cfg, &ctx.home, m).map_err(safe)?;
-    audit_first(
-        ctx,
-        "settings_changed",
-        Some(actor),
-        json!({"key": "auto", "op": "start", "minutes": m, "loosening": true}),
-    )?;
-    auto::save_window(&ctx.home, m).map_err(internal)?;
-    Ok(json!({}))
-}
-
-pub(super) fn auto_stop(ctx: &Context, actor: &Username) -> OpResult {
-    let (_g, _lock, _cfg) = write_lock(ctx)?;
-    if auto::load(&ctx.home).is_none() {
-        return Err("auto mode is off".into());
-    }
-    audit_first(
-        ctx,
-        "settings_changed",
-        Some(actor),
-        json!({"key": "auto", "op": "stop"}),
-    )?;
-    auto::clear(&ctx.home).map_err(internal)?;
-    Ok(json!({}))
-}
-
 // ---------------------------------------------------------------- 套件學習模式
 
 pub(super) fn learn_status(ctx: &Context) -> OpResult {
@@ -415,9 +350,33 @@ fn candidates(
         .collect())
 }
 
-pub(super) fn learn_review(ctx: &Context, actor: &Username) -> OpResult {
+/// 學到的套件與它們的彙整 (版本、次數、時間、來源 Environment、疑似 typosquat)
+pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> OpResult {
     let (_g, _lock, cfg) = write_lock(ctx)?;
-    to_value(candidates(ctx, &cfg, actor)?)
+    if learn::web_needs_end(&ctx.home) {
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "package.learn", "op": "end", "reason": "expired"}),
+        )?;
+    }
+    let found = learn::web_candidate_details(&fresh(ctx, cfg.clone())).map_err(safe)?;
+    to_value(
+        found
+            .into_iter()
+            .map(|c| uran_web_proto::wire::LearnCandidate {
+                ecosystem: policy::proto_ecosystem(c.ecosystem),
+                name: c.name,
+                versions: c.versions.iter().map(|v| mask.field(v)).collect(),
+                count: c.count,
+                first_ms: c.first_ms,
+                last_ms: c.last_ms,
+                clients: c.clients,
+                similar_to: c.similar_to,
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// 勾選的套件必須都在這次學習到的清單中 (不能藉此加入其他套件)；全部加入後結束審查。
@@ -574,6 +533,9 @@ mod tests {
         assert_eq!(category_of("web_logout"), Category::Logins);
         assert_eq!(category_of("web_view"), Category::Views);
         assert_eq!(category_of("settings_changed"), Category::Changes);
+        assert_eq!(category_of("gitlab"), Category::Gitlab);
+        assert_eq!(category_of("gitlab_api"), Category::Gitlab);
+        assert_eq!(category_of("GITLAB_API"), Category::Changes);
         // 大小寫與前後空白不等於登入事件
         assert_eq!(category_of("WEB_LOGIN"), Category::Changes);
         assert_eq!(category_of("web_login "), Category::Changes);

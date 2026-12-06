@@ -22,7 +22,12 @@ async fn start(core: bool) -> u16 {
             while let Ok(Some(line)) = read_line(&mut cr, MAX_LINE).await {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 // 回傳收到的內容，讓測試確認轉送的欄位
-                let reply = json!({"id": req["id"], "ok": true, "result": {"op": req["op"], "agent": req["agent"], "args": req["args"]}});
+                let mut result = json!({"op": req["op"], "agent": req["agent"], "args": req["args"]});
+                // session 有值時一併回傳 (空字串為沒有 header)
+                if req["session"].as_str().is_some_and(|s| !s.is_empty()) {
+                    result["session"] = req["session"].clone();
+                }
+                let reply = json!({"id": req["id"], "ok": true, "result": result});
                 cw.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
             }
         });
@@ -38,9 +43,13 @@ async fn start(core: bool) -> u16 {
 
 /// 送出原始 HTTP 請求，回傳 (status, body)。
 async fn http(port: u16, method: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) {
+    http_to(port, "/mcp", method, headers, body).await
+}
+
+async fn http_to(port: u16, path: &str, method: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) {
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut req = format!(
-        "{method} /mcp HTTP/1.1\r\nHost: miranda\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: miranda\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
     for (k, v) in headers {
@@ -120,21 +129,26 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"todo_id": 2, "status": "done"}),
         ),
         ("todo_list", r#"{}"#, json!({})),
-        ("list_handovers", r#"{}"#, json!({})),
+        ("list_agents", r#"{}"#, json!({})),
+        (
+            "transfer_task",
+            r#"{"id":5,"to":"main"}"#,
+            json!({"id": 5, "to": "main"}),
+        ),
+        (
+            "read_mr",
+            r#"{"project":"g/q","iid":4}"#,
+            json!({"project": "g/q", "iid": 4}),
+        ),
+        (
+            "request_package",
+            r#"{"ecosystem":"npm","name":"left-pad","reason":"tests"}"#,
+            json!({"ecosystem": "npm", "name": "left-pad", "reason": "tests"}),
+        ),
         (
             "request_related_mrs",
             r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"same feature"}"#,
             json!({"id": 3, "mrs": [{"project": "g/q", "iid": 4}], "reason": "same feature"}),
-        ),
-        (
-            "request_handover",
-            r#"{"id":5,"reason":"related"}"#,
-            json!({"id": 5, "reason": "related"}),
-        ),
-        (
-            "answer_handover",
-            r#"{"handover_id":1,"accept":true}"#,
-            json!({"handover_id": 1, "accept": true}),
         ),
         (
             "checkout",
@@ -155,9 +169,10 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         ("todo_update", r#"{"todo_id":2,"status":"done","agent":"main"}"#),
         ("todo_delete", r#"{"todo_id":2,"agent":"main"}"#),
         ("todo_list", r#"{"agent":"main"}"#),
-        ("request_handover", r#"{"id":5,"reason":"r","to":"main"}"#),
-        ("answer_handover", r#"{"handover_id":1,"accept":true,"to":"main"}"#),
-        ("answer_handover", r#"{"handover_id":1,"accept":1}"#),
+        ("request_handover", r#"{"id":5,"reason":"r"}"#),
+        ("answer_handover", r#"{"handover_id":1,"accept":true}"#),
+        ("list_agents", r#"{"session":"0123456789abcdef"}"#),
+        ("transfer_task", r#"{"id":5,"to":"main","agent":"other"}"#),
         (
             "request_related_mrs",
             r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"r","agent":"main"}"#,
@@ -166,7 +181,7 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             "request_related_mrs",
             r#"{"id":3,"mrs":{"project":"g/q","iid":4},"reason":"r"}"#,
         ),
-        ("list_handovers", r#"{"all":true}"#),
+        ("list_agents", r#"{"all":true}"#),
         ("release_clone", r#"{"lease":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
         ("checkout", r#"{"id":3,"path":""}"#),
     ] {
@@ -230,9 +245,47 @@ async fn entry_checks_cannot_be_bypassed() {
         vec![JSON, ("X-Uran-Agent", "main%0a")],
         vec![JSON, ("X-Uran-Agent", "")],
         vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Agent", "other")],
+        // session header：16 個小寫 hex；大寫、未展開的變數、換行編碼、重複都拒絕
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789ABCDEF")],
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "${URAN_SESSION}")],
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789abcde%0a")],
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789abcdef0")],
+        vec![
+            JSON,
+            ("X-Uran-Agent", "main"),
+            ("X-Uran-Session", "0123456789abcdef"),
+            ("X-Uran-Session", "fedcba9876543210"),
+        ],
     ] {
         assert_eq!(http(port, "POST", &bad, ok).await.0, 400, "{bad:?}");
     }
+    // session header：正確的值或空字串可以 (空字串為沒有 session)
+    for good in ["0123456789abcdef", ""] {
+        assert_eq!(
+            http(
+                port,
+                "POST",
+                &[JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", good)],
+                ok
+            )
+            .await
+            .0,
+            200,
+            "{good:?}"
+        );
+    }
+    // 轉送給 core 的 session 來自 header (tool 參數不能指定)
+    let call = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}"#;
+    let (_, out) = http(
+        port,
+        "POST",
+        &[JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789abcdef")],
+        call,
+    )
+    .await;
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let text: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["session"], "0123456789abcdef");
     // 瀏覽器來源
     assert_eq!(
         http(
@@ -275,4 +328,46 @@ async fn entry_checks_cannot_be_bypassed() {
     // 沒有 SSE stream 與 session
     assert_eq!(http(port, "GET", &[("X-Uran-Agent", "main")], b"").await.0, 405);
     assert_eq!(http(port, "DELETE", &[("X-Uran-Agent", "main")], b"").await.0, 405);
+}
+
+/// hook 的用量：/hook 與 /mcp 相同的入口檢查 (agent、session、Origin、Content-Type)；格式不對回 400；core 斷線時 503
+#[tokio::test]
+async fn hook_events_are_forwarded_and_strict() {
+    let port = start(true).await;
+    let ok = br#"{"kind":"tool","tool":"Skill","skill":"pdf"}"#;
+    let id = [JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789abcdef")];
+    assert_eq!(http_to(port, "/hook", "POST", &id, ok).await.0, 204);
+    for bad in [
+        vec![JSON],
+        vec![JSON, ("X-Uran-Agent", "Main")],
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Agent", "other")],
+        vec![JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "${URAN_SESSION}")],
+        vec![("Content-Type", "text/plain"), ("X-Uran-Agent", "main")],
+    ] {
+        let status = http_to(port, "/hook", "POST", &bad, ok).await.0;
+        assert!(matches!(status, 400 | 415), "{bad:?}: {status}");
+    }
+    assert_eq!(
+        http_to(
+            port,
+            "/hook",
+            "POST",
+            &[JSON, ("X-Uran-Agent", "main"), ("Origin", "http://x")],
+            ok
+        )
+        .await
+        .0,
+        403
+    );
+    for body in [
+        &br#"{"kind":"tool","tool":"Bash","extra":1}"#[..],
+        br#"{"kind":"tool"}"#,
+        br#"{"kind":"turn","input_tokens":"5"}"#,
+        br#"not json"#,
+    ] {
+        assert_eq!(http_to(port, "/hook", "POST", &id, body).await.0, 400);
+    }
+    assert_eq!(http_to(port, "/hook", "GET", &id, b"").await.0, 405);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook", "POST", &id, ok).await.0, 503);
 }

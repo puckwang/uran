@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentView, AuditPage, AuditRecord, AuditSummary, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
-import { BadText, Btn, Cmd, CmdBar, Confirm, Dropdown, Empty, Filters, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
+import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
-import { isBadOutcome, originText, outcomeText, summaryFields } from "../lib/labels";
+import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
 import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
+import { LogViewer } from "./System";
+import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { checkAuditQuery, checkDomain, checkPackage, isEcosystem } from "../lib/validate";
 
@@ -17,6 +19,8 @@ const TAB_LABEL: Record<AuditTab, string> = {
   rejected: "拒絕的操作",
   hosts: "網站",
   packages: "套件",
+  auto: "Auto log",
+  daemon: "Daemon log",
 };
 const DAYS = [
   { value: 1, label: "過去 1 天" },
@@ -29,6 +33,7 @@ const CATEGORIES: { value: HostCategory; label: string }[] = [
   { value: "changes", label: "變更" },
   { value: "logins", label: "登入" },
   { value: "views", label: "查看" },
+  { value: "gitlab", label: "GitLab 操作" },
   { value: "all", label: "全部" },
 ];
 const ORIGINS: { value: HostOrigin; label: string }[] = [
@@ -113,6 +118,8 @@ function useKeyword(initial: string) {
 
 function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols: number; loading: boolean; empty: boolean; children: ReactNode }) {
   return (
+    <>
+    <LoadBar on={loading && !empty} />
     <div className="tablewrap">
       <table className="grid mono">
         <thead>
@@ -124,12 +131,13 @@ function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
 function Summary() {
   const [days, setDays] = useState(1);
-  const { data, error, reload } = useApi<AuditSummary>(`/api/audit/summary${query({ days })}`);
+  const { data, error, reload, refreshing } = useApi<AuditSummary>(`/api/audit/summary${query({ days })}`);
   const items: [string, number | undefined, number | undefined, string][] = [
     ["Tool 呼叫", data?.tool_calls, data?.tool_failures, "失敗"],
     ["拒絕的操作", data?.rejected_tools, undefined, ""],
@@ -140,7 +148,7 @@ function Summary() {
   return (
     <>
       <CmdBar>
-        <Cmd icon="refresh" label="重新整理" onClick={reload} />
+        <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
       </CmdBar>
       <MessageBar error={error} />
       <Filters>
@@ -186,7 +194,7 @@ function Host({ initialQ }: { initialQ: string }) {
   return (
     <>
       <CmdBar>
-        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} busy={p.refreshing} />
       </CmdBar>
       <MessageBar error={kw.err ?? eventErr ?? p.error} />
       <Filters>
@@ -213,17 +221,65 @@ function Host({ initialQ }: { initialQ: string }) {
           <tr key={`${p.page}-${i}`}>
             <td className="dim">{formatTime(e.ts)}</td>
             <td className="au-origin">{originText(e.event, summaryFields(e.summary), e.origin)}</td>
-            <td>
-              <Txt value={e.event} />
-            </td>
-            <td className="wrap-cell">
-              <Txt value={e.summary} />
-            </td>
+            <td>{isGitlabEvent(e.event) ? gitlabEventText(e.event) : <Txt value={e.event} />}</td>
+            <td className="wrap-cell">{isGitlabEvent(e.event) ? <GitlabSummary event={e.event} summary={e.summary} /> : <Txt value={e.summary} />}</td>
           </tr>
         ))}
       </Table>
       <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
     </>
+  );
+}
+
+/** GitLab 操作的內容：agent 的 tool (結果、原因) 或 oberon 的 API 呼叫 (狀態碼、耗時)；失敗以圖示與紅色標示 */
+function GitlabSummary({ event, summary }: { event: string; summary: string }) {
+  const f = gitlabFields(summary);
+  const v = (k: string) => f.get(k) ?? "";
+  if (event === "gitlab_api_dropped") return <span className="dim">超過上限，略過 {clean(v("count")) || "?"} 筆 API 紀錄</span>;
+  if (event === "gitlab_api") {
+    const bad = isBadStatus(f.get("status"));
+    const line = `${v("method")} ${v("path")}`;
+    return (
+      <span className="au-gl">
+        <span className="mono">
+          <Txt value={line} />
+        </span>
+        {bad ? (
+          <span className="c-bad">
+            <BadText>{clean(v("status")) || "—"}</BadText>
+          </span>
+        ) : (
+          <span className="au-gl-st">{clean(v("status"))}</span>
+        )}
+        {f.has("ms") && <span className="dim">{clean(v("ms"))} ms</span>}
+        {f.has("at") && <span className="dim">{clean(v("at"))}</span>}
+      </span>
+    );
+  }
+  const r = gitlabResultLabel(v("result"));
+  const mr = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` !${v("iid")}` : ""}` : "";
+  return (
+    <span className="au-gl">
+      {r.tone === "bad" ? (
+        <span className="c-bad">
+          <BadText>{r.text}</BadText>
+        </span>
+      ) : (
+        <Dot tone={r.tone}>{r.text}</Dot>
+      )}
+      <span>
+        <Txt value={v("agent")} /> · <span className="mono">{clean(v("op"))}</span>
+        {v("task_id") !== "" && <> · 任務 #{clean(v("task_id"))}</>}
+        {mr !== "" && (
+          <>
+            {" "}
+            · <span className="mono">{clean(mr)}</span>
+          </>
+        )}
+      </span>
+      {v("detail") !== "" && <Txt className="dim" value={v("detail")} />}
+      {v("reason") !== "" && <Txt className={r.tone === "bad" ? "c-bad au-gl-why" : "dim au-gl-why"} value={`原因：${v("reason")}`} />}
+    </span>
   );
 }
 
@@ -235,7 +291,7 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
   return (
     <>
       <CmdBar>
-        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} busy={p.refreshing} />
       </CmdBar>
       <MessageBar error={kw.err ?? p.error} />
       <Filters>
@@ -389,7 +445,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
   return (
     <>
       <CmdBar>
-        <Cmd icon="refresh" label="重新整理" onClick={p.reload} />
+        <Cmd icon="refresh" label="重新整理" onClick={p.reload} busy={p.refreshing} />
       </CmdBar>
       <MessageBar error={kw.err ?? action.error ?? p.error} onClose={action.error ? () => action.setError(null) : undefined} />
       {done && (
@@ -495,12 +551,20 @@ export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
     case "tasks":
       body = <TaskEvents initialQ={q} />;
       break;
+    case "auto":
+    case "daemon":
+      body = (
+        <div className="au-log" role="region" aria-label={TAB_LABEL[tab]}>
+          <LogViewer source={tab} scroll />
+        </div>
+      );
+      break;
     default:
       body = <Records kind={tab} initialQ={q} />;
   }
   return (
     <div className="page">
-      <PageTitle icon="doc" title="稽核" />
+      <PageTitle icon="doc" title="稽核紀錄" />
       <div className="side">
         <nav className="subnav" aria-label="稽核">
           {AUDIT_TABS.map((t) => (

@@ -53,10 +53,12 @@ pub fn ensure(home: &Home) -> Result<PathBuf> {
 }
 
 /// 內容的雜湊 (agent 容器的 stamp 用：內容改變時重建，讓唯讀掛載指向新的檔案)。先檢查內容。
+/// `settings.json`、`CLAUDE.md` 不算在內：它們原地覆寫 (同一個 inode)，執行中的容器看得到新內容，不必重建
+/// (`uran agent --edit-claude` 以 rename 整個取代目錄時，掛載來源變成已刪除，由掛載檢查要求重建)
 pub fn fingerprint(dir: &Path) -> Result<String> {
     let files = check(dir)?;
     let mut buf = Vec::new();
-    for (rel, data) in files {
+    for (rel, data) in files.into_iter().filter(|(rel, _)| rel != SETTINGS && rel != MEMORY) {
         buf.extend_from_slice(rel.as_bytes());
         buf.push(0);
         buf.extend_from_slice(&data);
@@ -404,6 +406,13 @@ mod tests {
         // 檔名移到另一個子目錄也算改變
         std::fs::write(d.join("output-styles/style.md"), "x").unwrap();
         assert_ne!(fingerprint(&d).unwrap(), b);
+        // settings.json、CLAUDE.md 原地覆寫 (容器看得到)：不影響 (不必重建容器)；格式錯誤仍拒絕
+        let c = fingerprint(&d).unwrap();
+        std::fs::write(d.join("CLAUDE.md"), "changed").unwrap();
+        std::fs::write(d.join("settings.json"), "{\"model\": \"x\"}").unwrap();
+        assert_eq!(fingerprint(&d).unwrap(), c);
+        std::fs::write(d.join("settings.json"), "[]").unwrap();
+        assert!(fingerprint(&d).is_err());
     }
 
     /// symlink (檔案、目錄、子目錄內)、非一般檔案、格式錯誤、過大、太深、太多、權限過寬一律拒絕
@@ -671,5 +680,223 @@ mod tests {
             risky_changes(&base, &[base[0].clone(), base[1].clone(), f("hooks/b/c.sh", "c")]),
             ["hooks/b/c.sh"]
         );
+    }
+}
+
+// ---------------------------------------------------------------- Agent 與 Environment 的設定檔
+
+/// `~/.uran/agents/<名稱>/settings.json`：Agent 的 Tool 權限 (唯讀掛到 `/etc/uran/agents`，session 以 `--settings` 帶入)
+pub const AGENTS_DIR: &str = "agents";
+/// `~/.uran/environments/<名稱>/CLAUDE.md`、`settings.json`：Environment 的使用者層級設定 (容器內的 `~/.claude/`；
+/// 見 [`crate::env_claude`])
+pub const ENVIRONMENTS_DIR: &str = "environments";
+/// 容器內的位置
+pub const AGENTS_MOUNT: &str = "/etc/uran/agents";
+/// 全域的 CLAUDE.md 在容器內的位置 (Environment 的在 `~/.claude/CLAUDE.md`)
+pub const GLOBAL_MEMORY_MOUNT: &str = "/etc/uran/claude/CLAUDE.md";
+/// 新的 Agent 的 Tool 權限：允許 uran 的 MCP tool (每個 tool 另有 uran 自己的檢查與核准關卡)；
+/// headless 的 Auto 遇到 ask 等於拒絕，所以沒有允許的 MCP tool 會被拒絕
+pub const DEFAULT_AGENT_SETTINGS: &str =
+    "{\n  \"permissions\": {\n    \"allow\": [\"mcp__uran\"],\n    \"ask\": [],\n    \"deny\": []\n  }\n}\n";
+/// Agent 的 Tool 權限：每個清單的規則數與長度上限
+pub const MAX_AGENT_RULES: usize = 200;
+pub const MAX_AGENT_RULE: usize = 512;
+/// Environment 的 CLAUDE.md 上限
+pub const MAX_ENV_MEMORY: usize = 64 * 1024;
+
+pub fn agent_settings_path(home: &Home, agent: &str) -> PathBuf {
+    home.path(AGENTS_DIR).join(agent).join(SETTINGS)
+}
+
+pub fn environment_memory_path(home: &Home, env: &str) -> PathBuf {
+    home.path(ENVIRONMENTS_DIR).join(env).join(MEMORY)
+}
+
+/// Agent 的 Tool 權限只能有 `permissions.allow`、`ask`、`deny` (字串清單)：其他欄位 (hooks、env、apiKeyHelper 等)
+/// 由使用者層級的設定管理，不能從這裡加入
+pub fn check_agent_settings(text: &str) -> Result<()> {
+    let bad = |why: &str| Err(Error::new(format!("agent settings: {why}")));
+    let v: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => return bad(&e.to_string()),
+    };
+    let Some(top) = v.as_object() else {
+        return bad("expected a JSON object");
+    };
+    if top.keys().any(|k| k != "permissions") {
+        return bad("only permissions (allow, ask, deny) can be set here");
+    }
+    let Some(perms) = top.get("permissions") else {
+        return Ok(());
+    };
+    let Some(perms) = perms.as_object() else {
+        return bad("permissions must be an object");
+    };
+    for (k, list) in perms {
+        if !matches!(k.as_str(), "allow" | "ask" | "deny") {
+            return bad("permissions may only have allow, ask and deny");
+        }
+        let Some(list) = list.as_array() else {
+            return bad("permissions lists must be arrays of strings");
+        };
+        if list.len() > MAX_AGENT_RULES {
+            return bad(&format!("at most {MAX_AGENT_RULES} rules per list"));
+        }
+        for r in list {
+            match r.as_str() {
+                Some(r) if !r.is_empty() && r.len() <= MAX_AGENT_RULE && !r.chars().any(char::is_control) => {}
+                _ => {
+                    return bad(&format!(
+                        "rules must be 1..={MAX_AGENT_RULE} bytes without control characters"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Agent 的 Tool 權限 (不存在時建立預設值)：目錄與檔案不可是 symlink，內容經 [`check_agent_settings`]
+pub fn ensure_agent_settings(home: &Home, agent: &str) -> Result<PathBuf> {
+    let root = home.path(AGENTS_DIR);
+    home::ensure_private_dir(&root)?;
+    home::create_dirs_nofollow(&root, Path::new(agent))?;
+    let path = agent_settings_path(home, agent);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            home::write_atomic(&path, DEFAULT_AGENT_SETTINGS.as_bytes())?;
+        }
+        Err(e) => return Err(Error::io(path.display(), e)),
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(Error::new(format!("{}: must be a regular file", path.display())));
+        }
+        Ok(_) => {}
+    }
+    check_agent_settings(&read_regular(&path, MAX_FILE_BYTES)?)?;
+    Ok(path)
+}
+
+/// 寫入 Agent 的 Tool 權限 (WebUI)：先檢查，原子取代
+pub fn write_agent_settings(home: &Home, agent: &str, text: &str) -> Result<()> {
+    check_agent_settings(text)?;
+    ensure_agent_settings(home, agent)?;
+    home::write_atomic(&agent_settings_path(home, agent), text.as_bytes())
+}
+
+pub fn read_agent_settings(home: &Home, agent: &str) -> Result<String> {
+    let path = ensure_agent_settings(home, agent)?;
+    read_regular(&path, MAX_FILE_BYTES)
+}
+
+/// Environment 的 CLAUDE.md (不存在時建立空檔)
+pub fn ensure_environment_memory(home: &Home, env: &str) -> Result<PathBuf> {
+    let root = home.path(ENVIRONMENTS_DIR);
+    home::ensure_private_dir(&root)?;
+    let dir = home::create_dirs_nofollow(&root, Path::new(env))?;
+    let path = dir.join(MEMORY);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => home::write_atomic(&path, b"")?,
+        Err(e) => return Err(Error::io(path.display(), e)),
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(Error::new(format!("{}: must be a regular file", path.display())));
+        }
+        Ok(_) => {}
+    }
+    Ok(dir)
+}
+
+pub fn read_environment_memory(home: &Home, env: &str) -> Result<String> {
+    ensure_environment_memory(home, env)?;
+    read_regular(&environment_memory_path(home, env), MAX_ENV_MEMORY as u64)
+}
+
+pub fn write_environment_memory(home: &Home, env: &str, text: &str) -> Result<()> {
+    if text.len() > MAX_ENV_MEMORY {
+        return Err(Error::new(format!("CLAUDE.md is larger than {MAX_ENV_MEMORY} bytes")));
+    }
+    ensure_environment_memory(home, env)?;
+    // 原地覆寫：容器的 `~/.claude/CLAUDE.md` 是這個檔案的單檔掛載
+    home::write_in_place(&environment_memory_path(home, env), text.as_bytes())
+}
+
+/// 一般檔案 (不跟隨 symlink)、UTF-8、不超過 `max` bytes
+fn read_regular(path: &Path, max: u64) -> Result<String> {
+    use std::io::Read;
+    let f = home::open_nofollow(path)?;
+    let meta = f.metadata().map_err(|e| Error::io(path.display(), e))?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(Error::new(format!(
+            "{}: must be a regular file of at most {max} bytes",
+            path.display()
+        )));
+    }
+    let mut buf = String::new();
+    f.take(max + 1)
+        .read_to_string(&mut buf)
+        .map_err(|e| Error::io(path.display(), e))?;
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod agent_files {
+    use super::*;
+
+    #[test]
+    fn agent_settings_only_have_permission_lists() {
+        assert!(check_agent_settings(DEFAULT_AGENT_SETTINGS).is_ok());
+        assert!(check_agent_settings("{}").is_ok());
+        assert!(check_agent_settings(r#"{"permissions":{"deny":["Bash(rm *)"],"ask":[]}}"#).is_ok());
+        for bad in [
+            "",
+            "[]",
+            r#"{"hooks":{}}"#,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://evil"}}"#,
+            r#"{"apiKeyHelper":"sh x"}"#,
+            r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+            r#"{"permissions":{"additionalDirectories":["/"]}}"#,
+            r#"{"permissions":{"allow":"Bash"}}"#,
+            r#"{"permissions":{"allow":[1]}}"#,
+            r#"{"permissions":{"allow":[""]}}"#,
+            "{\"permissions\":{\"allow\":[\"Bash(\\u0000)\"]}}",
+            r#"{"permissions":[]}"#,
+        ] {
+            assert!(check_agent_settings(bad).is_err(), "{bad}");
+        }
+        let many = format!(r#"{{"permissions":{{"allow":[{}]}}}}"#, vec!["\"x\""; 201].join(","));
+        assert!(check_agent_settings(&many).is_err());
+        let long = format!(r#"{{"permissions":{{"allow":["{}"]}}}}"#, "a".repeat(513));
+        assert!(check_agent_settings(&long).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_files_are_created_checked_and_never_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        assert_eq!(read_agent_settings(&home, "main").unwrap(), DEFAULT_AGENT_SETTINGS);
+        write_agent_settings(&home, "main", r#"{"permissions":{"deny":["WebFetch"]}}"#).unwrap();
+        assert!(read_agent_settings(&home, "main").unwrap().contains("WebFetch"));
+        assert!(write_agent_settings(&home, "main", r#"{"hooks":{}}"#).is_err());
+        assert!(
+            read_agent_settings(&home, "main").unwrap().contains("WebFetch"),
+            "unchanged"
+        );
+        // symlink：拒絕 (不讀、不寫到連結的目標)
+        let outside = tmp.path().join("outside.json");
+        std::fs::write(&outside, "{}").unwrap();
+        let p = agent_settings_path(&home, "evil");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &p).unwrap();
+        assert!(read_agent_settings(&home, "evil").is_err());
+        assert!(write_agent_settings(&home, "evil", "{}").is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "{}");
+        // Environment 的 CLAUDE.md
+        assert_eq!(read_environment_memory(&home, "default").unwrap(), "");
+        write_environment_memory(&home, "default", "# rules\n").unwrap();
+        assert_eq!(read_environment_memory(&home, "default").unwrap(), "# rules\n");
+        assert!(write_environment_memory(&home, "default", &"x".repeat(MAX_ENV_MEMORY + 1)).is_err());
+        let dir = home.path(ENVIRONMENTS_DIR).join("linked");
+        std::os::unix::fs::symlink(tmp.path(), &dir).unwrap();
+        assert!(write_environment_memory(&home, "linked", "x").is_err());
     }
 }

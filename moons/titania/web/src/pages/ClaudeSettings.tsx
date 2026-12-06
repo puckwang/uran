@@ -1,0 +1,142 @@
+// 設定 → Claude (使用者層級的 CLAUDE.md、settings.json：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
+
+import type { AgentFileKind, ClaudeView, MirrorView } from "../api/types";
+import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
+import { ClaudeLayers } from "../components/ClaudeLayers";
+import { Icon } from "../components/Icon";
+import { Cmd, LiveHint, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
+import { firstLines } from "../lib/approvals";
+import { formatMs } from "../lib/format";
+import { go, href } from "../lib/router";
+import { formatBytes } from "../lib/usage";
+import { useApi } from "../lib/useApi";
+
+const NOTE: Record<AgentFileKind, string> = {
+  memory: "所有 Environment 共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
+  settings: "所有 Environment 共用的 Claude Code 設定 (~/.uran/claude/settings.json)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
+};
+/** 卡片上的預覽行數 */
+const PREVIEW_LINES = 8;
+const BACK = href({ page: "settings", section: "claude" });
+
+/** 設定 → Claude：兩個檔案的預覽，編輯在整頁 */
+function ClaudeCard({ file, text }: { file: AgentFileKind; text: string }) {
+  const { head, more } = firstLines(text, PREVIEW_LINES);
+  const to = href({ page: "claudeFile", file });
+  return (
+    <section className="fcard cl-card" aria-label={FILE_TITLE[file]}>
+      <h3>{FILE_TITLE[file]}</h3>
+      <div className="cl-body">
+        <p className="ag-note">{NOTE[file]}</p>
+        {text.trim() === "" ? <p className="mute cl-empty">(空白)</p> : <pre className="pre cl-pre">{head}{more ? "\n…" : ""}</pre>}
+        <div className="ag-actions">
+          <a className="btn pri" href={to} aria-label={`編輯 ${FILE_TITLE[file]}`}>
+            <Icon name="doc" />
+            編輯
+          </a>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function ClaudeSettings() {
+  const { data, error } = useApi<ClaudeView>("/api/settings/claude");
+  return (
+    <>
+      <MessageBar error={error} />
+      <div className="form" aria-busy={!data || undefined}>
+        <LiveHint />
+        {data && (
+          <>
+            <ClaudeCard file="memory" text={data.memory} />
+            <ClaudeCard file="settings" text={data.settings} />
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** 設定 → Claude → CLAUDE.md 或 settings.json (整頁編輯) */
+export function ClaudeFilePage({ file }: { file: AgentFileKind }) {
+  const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
+  return (
+    <div className="page">
+      <DetailTitle icon="gear" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />
+      <MessageBar error={error} />
+      {!data && !error && (
+        <div className="detail">
+          <span className="skel skel-line" aria-hidden="true" />
+        </div>
+      )}
+      {data && <ClaudeFileEditor file={file} text={data[file]} onSaved={reload} />}
+    </div>
+  );
+}
+
+function ClaudeFileEditor({ file, text, onSaved }: { file: AgentFileKind; text: string; onSaved: () => void }) {
+  const s = useClaudeFile({ file, text, path: "/api/settings/claude/save", onSaved });
+  return (
+    <>
+      <CmdBar>
+        <Cmd icon="check" label="儲存" busy={s.act.busy} disabled={!s.dirty} onClick={() => void s.save()} />
+        <Cmd icon="x" label="取消" disabled={s.act.busy} onClick={() => go({ page: "settings", section: "claude" })} />
+      </CmdBar>
+      <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；新的 session 立即生效` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
+      <div className="detail cl-full" aria-label={FILE_TITLE[file]} role="region">
+        <p className="ag-note">{NOTE[file]}</p>
+        <LiveHint />
+        <ClaudeLayers file={file} scope="global" />
+        <div className="field cl-field">
+          <textarea className="mono cl-area" name={file} aria-label={FILE_TITLE[file]} value={s.draft} spellCheck={false} autoCapitalize="none" onChange={(e) => s.setDraft(e.target.value)} />
+          {s.err && (
+            <span className="field-e" role="alert">
+              <Txt value={s.err} />
+            </span>
+          )}
+        </div>
+      </div>
+      <RiskyConfirm s={s} impact="套用到所有 Environment 的 Agent" />
+    </>
+  );
+}
+
+export function Mirrors() {
+  const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");
+  const rows = data ?? [];
+  return (
+    <>
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+      </CmdBar>
+      <MessageBar error={error} />
+      <LoadBar on={refreshing && !initial} />
+      <div className="tablewrap">
+        <table className="grid">
+          <thead>
+            <tr>
+              <th className="num">專案 ID</th>
+              <th>專案</th>
+              <th className="num">大小</th>
+              <th>最後 fetch</th>
+              <th className="num">Repo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && <Empty cols={5} loading={initial} />}
+            {rows.map((m) => (
+              <tr key={m.project_id}>
+                <td className="num">{m.project_id}</td>
+                <td className="mono">{m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}</td>
+                <td className="num">{formatBytes(m.bytes)}</td>
+                <td className="dim">{formatMs(m.fetched_ms)}</td>
+                <td className="num">{m.repos}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}

@@ -37,6 +37,8 @@ export interface TaskView {
   untrusted: boolean;
   created: string;
   updated: string;
+  /** agent 寫的結果或失敗原因 */
+  result?: string | null;
 }
 
 /** `pending`、`approved`、`denied`、`used`、`expired` */
@@ -53,14 +55,23 @@ export interface ApprovalView {
   expires: string;
 }
 
-/** `working` (有 claim 的任務)、`waiting` (有待核准)、`idle` */
-export type AgentState = "working" | "waiting" | "session" | "idle";
+/**
+ * `waiting` (有待核准)、`working` (有 claim 的任務且有執行中的 session)、`session` (開著 `uran agent` session)、
+ * `idle` (Auto 開啟中、沒有任務)、`off` (沒有 session、Auto 關閉)
+ */
+export type AgentState = "waiting" | "working" | "session" | "idle" | "off";
 
 export interface AgentView {
   name: string;
   state: AgentState | string;
   task_id: number | null;
   task_title: string | null;
+  environment: string;
+  /** Auto 開啟時的到期時間 (epoch 毫秒) */
+  auto_until_ms: number | null;
+  sessions: number;
+  /** claim 中但沒有執行中的 session 的任務 */
+  stuck_task: number | null;
 }
 
 export interface AuditEntry {
@@ -227,7 +238,7 @@ export interface Responses {
   "POST /api/tasks": Created;
   "POST /api/tasks/{id}/cancel": Record<string, never>;
   "GET /api/approvals": ApprovalView[];
-  "POST /api/approvals/{id}/approve": Record<string, never>;
+  "POST /api/approvals/{id}/approve": ApproveResult;
   "POST /api/approvals/{id}/deny": Record<string, never>;
   "GET /api/audit": AuditPage;
   "GET /api/settings/network": NetworkEntry[];
@@ -246,9 +257,31 @@ export interface Responses {
   "GET /api/agents/usage": UsageView;
   "GET /api/agents/todos": AgentTodos;
   "GET /api/tasks/{id}/events": TaskDetail;
-  "GET /api/auto": AutoView;
+  "GET /api/auto": AutoStatusView;
   "POST /api/auto/start": Record<string, never>;
   "POST /api/auto/stop": Record<string, never>;
+  "POST /api/auto/order": Record<string, never>;
+  "GET /api/agents/detail": AgentDetail;
+  "POST /api/agents/save": Record<string, never>;
+  "POST /api/agents/file": Record<string, never>;
+  "POST /api/agents/delete": Record<string, never>;
+  "GET /api/environments": EnvironmentView[];
+  "POST /api/environments/save": Record<string, never>;
+  "POST /api/environments/delete": Record<string, never>;
+  "POST /api/environments/claude/save": ClaudeSaved;
+  "POST /api/environments/claude/edit": Record<string, never>;
+  "POST /api/environments/claude/edit/stop": Record<string, never>;
+  "POST /api/environments/claude/review": Record<string, never>;
+  "POST /api/system/apply": SystemApplied;
+  "POST /api/tasks/mr": Created;
+  "POST /api/tasks/transfer": Record<string, never>;
+  "GET /api/mirrors": MirrorView[];
+  "GET /api/settings/claude": ClaudeView;
+  "POST /api/settings/claude/save": ClaudeSaved;
+  "GET /api/forwards": ForwardView[];
+  "GET /api/forwards/ports": ListeningPort[];
+  "POST /api/forwards/start": Record<string, never>;
+  "POST /api/forwards/stop": Record<string, never>;
   "GET /api/audit/summary": AuditSummary;
   "GET /api/audit/records": RecordPage;
   "GET /api/audit/host": AuditPage;
@@ -257,13 +290,13 @@ export interface Responses {
   "GET /api/learn": LearnView;
   "POST /api/learn/start": Record<string, never>;
   "POST /api/learn/stop": Record<string, never>;
-  "GET /api/learn/review": PackageEntry[];
+  "GET /api/learn/review": LearnCandidate[];
   "POST /api/learn/apply": Record<string, never>;
   "GET /api/sessions": SessionItem[];
   "POST /api/sessions/revoke-others": { revoked: number };
 }
 
-// ---- 系統、Agent 資源、auto、稽核頁、log、學習模式、session (proto 的 admin 模組) ----
+// ---- 系統、Agent 資源、稽核頁、log、學習模式、session (proto 的 admin 模組) ----
 
 /** 一個 uran 容器；取不到的為 null。cpu_x10 為 CPU% × 10 */
 export interface ContainerStat {
@@ -286,6 +319,20 @@ export interface SystemView {
   mem_total: number | null;
   swap_total: number | null;
   swap_used: number | null;
+  /** 執行中、但設定已改變需要重建的 Environment 容器 (伺服器沒給時視為空) */
+  outdated?: OutdatedEnv[];
+}
+
+export interface OutdatedEnv {
+  environment: string;
+  /** 執行中的 session 數 (> 0 時重建會等它們結束) */
+  sessions: number;
+}
+
+/** POST /api/system/apply：立即重建的與等 session 結束的 Environment (伺服器沒給時視為空) */
+export interface SystemApplied {
+  applied?: string[];
+  waiting?: string[];
 }
 
 export interface ProcView {
@@ -318,37 +365,211 @@ export interface AgentTodo {
   updated: string;
 }
 
-/** 等待中的交接：`to` 請求接手 `from` claim 中的任務 */
-export interface HandoverView {
-  handover_id: number;
-  task_id: number;
-  from: string;
-  to: string;
-  reason: string;
-  created: string;
-}
-
 export interface AgentTodos {
   todos: AgentTodo[];
-  handovers: HandoverView[];
 }
 
-export interface AutoRun {
+// ---- Agent、Environment、Auto、mirror、使用者層級的 Claude 設定、轉送 (proto 的 agents 模組) ----
+
+/** Auto 規則的任務類型 */
+export type TaskKind = "mr" | "issue" | "task";
+export const TASK_KINDS: readonly TaskKind[] = ["mr", "issue", "task"];
+
+export interface RuleView {
+  kinds: string[];
+  /** 專案 id 或 `group/project` */
+  projects: string[];
+  groups: string[];
+}
+
+/** GET /api/agents/detail?name= */
+export interface AgentDetail {
+  name: string;
+  environment: string;
+  concurrency: number;
+  task_minutes: number;
+  rules: RuleView[];
+  /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
+  memory: string;
+  /** Tool 權限 (settings.json) */
+  settings: string;
+  auto_until_ms: number | null;
+  /** 近 7 天的用量 (Claude Code 的 hook 回報) */
+  usage: HookUsage;
+}
+
+/** hook 回報的用量 (agent 可以偽造，只用於統計) */
+export interface HookUsage {
+  tools: { name: string; count: number; failures: number }[];
+  skills: { name: string; count: number }[];
+  tokens: { model: string; input: number; output: number; cache_read: number; cache_creation: number; turns: number }[];
+  last_ms: number | null;
+  /** 近 24 小時有超過 2 分鐘的 Auto 執行，卻沒有任何回報 */
+  hook_warning: boolean;
+}
+
+/** POST /api/agents/save (也用來新增) */
+export interface AgentSave {
+  name: string;
+  environment: string;
+  concurrency: number;
+  task_minutes: number;
+  rules: RuleView[];
+}
+
+export type AgentFileKind = "memory" | "settings";
+
+/** 網域、套件清單與全域的關係：繼承全域、全域加上自己的、只用自己的 */
+export type ListMode = "inherit" | "append" | "ignore";
+
+export interface EnvironmentView {
+  name: string;
+  domains_mode: ListMode | string;
+  domains: string[];
+  packages_mode: ListMode | string;
+  npm: string[];
+  nuget: string[];
+  pypi: string[];
+  /** `approve` (建立核准)、`deny` (拒絕) */
+  package_requests: "approve" | "deny" | string;
+  /** `idle` (閒置時停止)、`always` (一直執行) */
+  lifecycle: "idle" | "always" | string;
+  idle_minutes: number;
+  /** Environment 的 CLAUDE.md */
+  memory: string;
+  effective_domains: number;
+  effective_packages: number;
+  agents: string[];
+  /** `running`、`stopped`、`unknown` */
+  container: string;
+  /** 永久轉送的 port (寫在設定；以 /api/forwards/start、stop 變更) */
+  forwards: number[];
+  /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
+  settings?: string;
+  /** 「讓 Agent 修改」的狀態；沒有時為 null */
+  claude_edit?: ClaudeEditView | null;
+}
+
+/** `pending_on` (等 session 結束後開始)、`on` (修改中)、`pending_off` (等 session 結束後收回)、`review` (待檢視) */
+export type ClaudeEditPhase = "pending_on" | "on" | "pending_off" | "review";
+
+export interface ClaudeEditView {
+  phase: ClaudeEditPhase | string;
+  minutes: number;
+  /** 修改中時的到期時間 (epoch 毫秒) */
+  until_ms: number | null;
+  /** 待檢視：Environment 層的新內容、無法套用的變更與高風險的欄位 */
+  proposal: ClaudeProposal | null;
+}
+
+export interface ClaudeProposal {
+  settings: string;
+  memory: string;
+  lost: string[];
+  risky: string[];
+}
+
+/** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
+export type EnvironmentSave = Omit<EnvironmentView, "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "settings" | "claude_edit">;
+
+export interface AutoRunView {
+  run_id: number;
   agent: string;
   task_id: number;
-  remaining_s: number | null;
+  task_title: string | null;
+  started_ms: number;
+  ended_ms: number | null;
+  /** `done: …`、`failed: …` */
+  result: string | null;
 }
 
-export interface AutoView {
-  active: boolean;
+export interface AutoAgentView {
+  name: string;
+  environment: string;
   until_ms: number | null;
-  started_24h: number;
-  daily_limit: number;
-  max_agents: number;
+  concurrency: number;
   task_minutes: number;
+  /** 規則數 */
+  rules: number;
+  running: AutoRunView[];
+}
+
+export interface AutoWaiting {
+  task_id: number;
+  title: string;
+  agent: string | null;
+  reason: string;
+}
+
+export interface AutoToggle {
+  ts: string;
+  agent: string;
+  op: "start" | "stop" | string;
+  minutes: number | null;
+  via: "cli" | "web" | string;
+  actor: string;
+}
+
+/** GET /api/auto */
+export interface AutoStatusView {
+  agents: AutoAgentView[];
+  order: string[];
   duration_minutes: number;
-  ready: boolean;
-  runs: AutoRun[];
+  gitlab_ready: boolean;
+  waiting: AutoWaiting[];
+  /** 新的在前 */
+  history: AutoRunView[];
+  toggles: AutoToggle[];
+}
+
+export interface MirrorView {
+  project_id: number;
+  project: string;
+  bytes: number;
+  fetched_ms: number | null;
+  repos: number;
+}
+
+/** GET /api/settings/claude */
+export interface ClaudeView {
+  memory: string;
+  settings: string;
+}
+
+/** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */
+export interface ClaudeSaved {
+  saved: boolean;
+  needs_confirm: string[];
+}
+
+export interface ForwardView {
+  environment: string;
+  port: number;
+  /** 暫時轉送的結束時間；永久轉送為 null */
+  until_ms: number | null;
+  /** 永久轉送 (寫在設定，重啟後仍會轉送) */
+  permanent: boolean;
+  /** 正在轉送；false 時容器沒在執行或 port 被占用 (每 30 秒重試) */
+  active: boolean;
+}
+
+/** POST /api/forwards/start */
+export interface ForwardStart {
+  environment: string;
+  port: number;
+  minutes: number;
+  permanent: boolean;
+}
+
+export interface ListeningPort {
+  environment: string;
+  port: number;
+  process: string;
+}
+
+/** POST /api/approvals/{id}/approve：套件請求、轉移等核准後立即套用的結果 */
+export interface ApproveResult {
+  applied?: string;
 }
 
 export interface AuditSummary {
@@ -380,7 +601,7 @@ export interface RecordPage {
   total: number;
 }
 
-export type HostCategory = "main" | "changes" | "logins" | "views" | "all";
+export type HostCategory = "main" | "changes" | "logins" | "views" | "gitlab" | "all";
 export type HostOrigin = "all" | "cli" | "web" | "daemon";
 
 export interface PendingItem {
@@ -390,8 +611,32 @@ export interface PendingItem {
 
 export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "auto" | "daemon";
 
+export interface LogEntry {
+  /** epoch 毫秒；讀不出時間的行為 null */
+  ts_ms: number | null;
+  source: string;
+  message: string;
+}
+
 export interface LogView {
-  lines: string[];
+  /** 舊到新 */
+  entries: LogEntry[];
+}
+
+/** GET /api/learn/review：學習期間 Portia 看到的一個套件 */
+export interface LearnCandidate {
+  ecosystem: Ecosystem;
+  name: string;
+  /** 下載過的版本 (最多 20 個) */
+  versions: string[];
+  /** 下載次數 (所有版本) */
+  count: number;
+  first_ms: number | null;
+  last_ms: number | null;
+  /** 發出請求的 Environment */
+  clients: string[];
+  /** 名稱像這個熱門或已允許套件的 typosquat；沒有為 null */
+  similar_to: string | null;
 }
 
 export interface LearnView {

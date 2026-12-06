@@ -4,6 +4,7 @@
 //! 原則：不符就拒絕，不自動修正或刪除字元；不接受未知欄位與重複的 key；型別精確。
 
 pub mod admin;
+pub mod agents;
 pub mod domain;
 pub mod json;
 pub mod settings;

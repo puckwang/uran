@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWri
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
 use uran_web_proto::Username;
-use uran_web_proto::wire::{Init, InitLine, MAX_LINE, Op, Reply, Request};
+use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_LINE, Op, Reply, Request};
 
 /// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
 const WRITE_FACTOR: u32 = 6;
@@ -31,6 +31,8 @@ pub struct Config {
     pub password_hash: String,
     pub tls: Arc<ServerConfig>,
     pub port: u16,
+    /// session 的閒置上限與登入後的有效時間
+    pub limits: crate::session::Limits,
     /// 帳號或密碼雜湊每次改變就加 1 (舊的 session 隨之失效)
     pub credentials: u64,
 }
@@ -118,6 +120,13 @@ fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
     if init.port < 1024 {
         return Err("port must be 1024..65535".into());
     }
+    if !IDLE_MINUTES.contains(&init.idle_minutes) || !MAX_HOURS.contains(&init.max_hours) {
+        return Err("session limits out of range".into());
+    }
+    let limits = crate::session::Limits {
+        idle: Duration::from_secs(u64::from(init.idle_minutes) * 60),
+        max_age: Duration::from_secs(u64::from(init.max_hours) * 3600),
+    };
     let tls = tls_config(&init.cert_pem, &init.key_pem)?;
     let credentials = match previous {
         Some(p) if p.user == init.user && p.password_hash == init.password_hash => p.credentials,
@@ -129,6 +138,7 @@ fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
         password_hash: init.password_hash,
         tls,
         port: init.port,
+        limits,
         credentials,
     })
 }
@@ -346,6 +356,8 @@ mod tests {
             cert_pem: cert.into(),
             key_pem: "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n".into(),
             port: 1781,
+            idle_minutes: 30,
+            max_hours: 12,
         };
         for hash in [
             "",
@@ -358,5 +370,15 @@ mod tests {
         }
         let ok_hash = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
         assert!(configure(init(ok_hash, "not pem"), None).is_err());
+        // session 的時間超出範圍：在檢查憑證之前拒絕
+        for (idle, max) in [(4, 12), (481, 12), (30, 0), (30, 73), (0, 0)] {
+            let mut i = init(ok_hash, "not pem");
+            (i.idle_minutes, i.max_hours) = (idle, max);
+            assert_eq!(
+                configure(i, None).err().unwrap(),
+                "session limits out of range",
+                "{idle} {max}"
+            );
+        }
     }
 }

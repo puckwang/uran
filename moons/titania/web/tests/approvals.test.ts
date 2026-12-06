@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+import { actionHint, actionLabel, approvalTask } from "../src/lib/approvals";
+
+describe("核准的動作名稱", () => {
+  it("core 的固定名稱 → 中文", () => {
+    const cases: [string, string][] = [
+      ["push ci", "推送"],
+      ["approve", "核准 MR"],
+      ["related mrs", "相關 MR"],
+      ["claim", "接手任務"],
+      ["transfer", "轉移任務"],
+      ["read mr", "讀取範圍外的 MR"],
+      ["package", "套件申請"],
+      ["forward", "轉送申請"],
+      ["auto untrusted", "不可信任務交給 Auto"],
+    ];
+    for (const [a, l] of cases) expect(actionLabel(a), a).toBe(l);
+  });
+
+  it("不認得的照原樣 (含大小寫不同、前後空白、原型鏈的名稱)", () => {
+    for (const a of ["push", "Push CI", " approve", "approve ", "改 CI 的 push", "", "toString", "__proto__", "constructor", "hasOwnProperty"]) expect(actionLabel(a), a).toBe(a);
+  });
+
+  it("較長的說明只有 push ci", () => {
+    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push 或推送到別人的 MR");
+    expect(actionHint("approve")).toBeUndefined();
+    expect(actionHint("toString")).toBeUndefined();
+  });
+
+  it("任務 0 (沒有任務) 不顯示", () => {
+    expect(approvalTask(0)).toBeNull();
+    expect(approvalTask(-1)).toBeNull();
+    expect(approvalTask(1.5)).toBeNull();
+    expect(approvalTask(Number.NaN)).toBeNull();
+    expect(approvalTask(12)).toBe(12);
+  });
+});

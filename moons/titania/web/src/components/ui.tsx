@@ -1,7 +1,9 @@
 // 共用的小元件：純文字、狀態點、標題列、操作列、按鈕 (送出中)、訊息列、篩選列、下拉與開關、骨架、底部列 (分頁)
 
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
+import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
 import { endAt } from "../lib/format";
 import { PAGE_SIZES, pageItems, rangeText, usePageSize } from "../lib/paging";
 import { clean } from "../lib/text";
@@ -31,6 +33,28 @@ export function PageTitle({ icon, title }: { icon: IconName; title: string }) {
   );
 }
 
+/** 詳細頁的標題：上一層的連結 › 名稱 (瀏覽器的上一頁也可以回去)；`more` 為更多層 (依序接在 parent 後) */
+export function DetailTitle({ icon, parent, parentHref, more = [], title }: { icon: IconName; parent: string; parentHref: string; more?: readonly { label: string; href: string }[]; title: ReactNode }) {
+  return (
+    <div className="title">
+      <span className="title-ic">
+        <Icon name={icon} />
+      </span>
+      <nav className="crumb" aria-label="位置">
+        {[{ label: parent, href: parentHref }, ...more].map((c) => (
+          <span key={c.href} className="crumb-i">
+            <a href={c.href}>{c.label}</a>
+            <span className="crumb-sep" aria-hidden="true">
+              ›
+            </span>
+          </span>
+        ))}
+      </nav>
+      <h1>{title}</h1>
+    </div>
+  );
+}
+
 export function CmdBar({ children }: { children: ReactNode }) {
   return (
     <div className="cmdbar" role="toolbar">
@@ -49,10 +73,10 @@ export function Spinner({ size = 16 }: { size?: number }) {
   );
 }
 
-/** 操作列的按鈕；busy 時圖示換成轉圈並停用 */
-export function Cmd({ icon, label, onClick, disabled, busy = false }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; busy?: boolean }) {
+/** 操作列的按鈕；busy 時圖示換成轉圈並停用；`form` 時為該表單的送出按鈕 */
+export function Cmd({ icon, label, onClick, disabled, busy = false, form, danger = false }: { icon: IconName; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; form?: string; danger?: boolean }) {
   return (
-    <button type="button" className="cmd" onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button type={form ? "submit" : "button"} form={form} className={danger ? "cmd danger" : "cmd"} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
       {busy ? <Spinner /> : <Icon name={icon} />}
       {label}
     </button>
@@ -60,9 +84,9 @@ export function Cmd({ icon, label, onClick, disabled, busy = false }: { icon: Ic
 }
 
 /** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出 */
-export function Btn({ primary = false, busy = false, disabled, className, children, type = "button", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; busy?: boolean }) {
+export function Btn({ primary = false, success = false, busy = false, disabled, className, children, type = "button", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; success?: boolean; busy?: boolean }) {
   return (
-    <button {...rest} type={type} className={["btn", primary ? "pri" : "", className ?? ""].filter(Boolean).join(" ")} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button {...rest} type={type} className={["btn", primary ? "pri" : "", success ? "ok" : "", className ?? ""].filter(Boolean).join(" ")} disabled={disabled || busy} aria-busy={busy || undefined}>
       {busy && <Spinner />}
       {children}
     </button>
@@ -73,7 +97,29 @@ export function CmdSep() {
   return <span className="cmd-sep" aria-hidden="true" />;
 }
 
-export function MessageBar({ error, onClose }: { error: string | null; onClose?: () => void }) {
+/** 成功訊息的浮動提示 (右上角，疊在一起時往下排)：放在 body 底下的共用容器 */
+function toastRoot(): HTMLElement {
+  let el = document.getElementById("toasts");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "toasts";
+    el.className = "toasts";
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+export function MessageBar({ error, notice, onClose }: { error: string | null; notice?: string | null; onClose?: () => void }) {
+  // 成功訊息：右上角浮動 (幾秒後由 useAction 清除)；錯誤留在原位，直到下次操作或關閉
+  if (!error && notice) {
+    return createPortal(
+      <div className="toast" role="status">
+        <Icon name="check" />
+        <Txt value={notice} />
+      </div>,
+      toastRoot(),
+    );
+  }
   if (!error) return null;
   return (
     <div className="msgbar" role="alert">
@@ -159,6 +205,20 @@ export function SearchBox({
   );
 }
 
+/** 說明的提示 (hover 與鍵盤 focus 顯示；CSS 控制，沒有 style 屬性) */
+export function InfoTip({ id, text, label = "說明" }: { id: string; text: string; label?: string }) {
+  return (
+    <span className="set-info">
+      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id}>
+        <Icon name="info" size={14} />
+      </button>
+      <span role="tooltip" id={id} className="set-info-tip">
+        {text}
+      </span>
+    </span>
+  );
+}
+
 /** 失敗、封鎖、拒絕：圖示加文字 (不只靠顏色) */
 export function BadText({ children }: { children: ReactNode }) {
   return (
@@ -187,6 +247,74 @@ export function StatusBar({ label, className, children, actions, error }: { labe
   );
 }
 
+
+/** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器) */
+export function LiveHint() {
+  return (
+    <p className="hint">
+      <Icon name="info" size={14} />
+      <span>儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。</span>
+    </p>
+  );
+}
+
+/** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等) */
+export function StartHint({ items }: { items: readonly string[] }) {
+  return (
+    <p className="hint warn" role="note">
+      <Icon name="alert" size={14} />
+      <span>
+        需要在終端機執行 <code>uran start</code> 才會生效{items.length > 0 ? `：${items.join("、")}` : ""}。
+      </span>
+    </p>
+  );
+}
+
+/** 一列事實：[標籤, 內容] */
+export type Fact = readonly [string, ReactNode];
+
+export interface Risk {
+  /** 一句話的風險 (警示框) */
+  headline: ReactNode;
+  /** 事實：一列一項 */
+  facts?: readonly Fact[];
+  /** 有條件的提醒 (資訊圖示，不在警示框內)；空字串、null 不顯示 */
+  notes?: readonly (string | null | false | undefined)[];
+}
+
+/** 警示框 (一句話) + 事實表 + 提醒；放寬或刪除類的對話框共用 */
+export function RiskNote({ headline, facts = [], notes = [], tone = "warn" }: Risk & { tone?: "warn" | "plain" }) {
+  const shown = notes.filter((n): n is string => typeof n === "string" && n !== "");
+  return (
+    <div className="risk">
+      {tone === "warn" ? (
+        <div className="lz-warn">
+          <Icon name="alert" />
+          <p>{headline}</p>
+        </div>
+      ) : (
+        <p className="dialog-msg">{headline}</p>
+      )}
+      {facts.length > 0 && (
+        <dl className="risk-facts">
+          {facts.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {shown.map((n) => (
+        <p key={n} className="risk-note">
+          <Icon name="info" size={14} />
+          <span>{n}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /**
  * 放寬類操作 (啟動 auto、開始學習模式) 的確認對話框：警示說明、分鐘數 (範圍與單位)、預計結束時間。
  * onSubmit 丟出錯誤時顯示在欄位下方，成功才關閉。
@@ -194,7 +322,7 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 export function MinutesDialog({
   open,
   title,
-  message,
+  risk,
   max,
   initial,
   confirmLabel,
@@ -203,7 +331,7 @@ export function MinutesDialog({
 }: {
   open: boolean;
   title: string;
-  message: ReactNode;
+  risk: Risk;
   max: number;
   initial: number;
   confirmLabel: string;
@@ -234,10 +362,8 @@ export function MinutesDialog({
   return (
     <Dialog open={open} title={title} onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} noValidate>
-        <div className="lz-warn">
-          <Icon name="alert" />
-          <p>{message}</p>
-        </div>
+        <div className="dialog-b">
+        <RiskNote {...risk} />
         <div className="field">
           <label className="field-c">
             <span className="field-l">期間</span>
@@ -254,6 +380,7 @@ export function MinutesDialog({
               <Txt value={err} />
             </span>
           )}
+        </div>
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -274,6 +401,10 @@ export function Pager({ page, pages, total, onPage, selected = 0 }: { page: numb
   const [size, setSize] = usePageSize();
   return (
     <div className="foot">
+      <PageNav page={page} pages={pages} onPage={onPage} />
+      <span className="foot-sp" />
+      {selected > 0 && <span className="foot-sel">已選 {selected} 筆</span>}
+      <span className="foot-range">{rangeText(page, size, total)}</span>
       <label className="foot-size">
         每頁
         <select aria-label="每頁筆數" value={String(size)} onChange={(e) => setSize(PAGE_SIZES.find((s) => String(s) === e.target.value) ?? size)}>
@@ -285,9 +416,12 @@ export function Pager({ page, pages, total, onPage, selected = 0 }: { page: numb
         </select>
         筆
       </label>
-      <span className="foot-range">{rangeText(page, size, total)}</span>
-      {selected > 0 && <span className="foot-sel">已選 {selected} 筆</span>}
-      <span className="foot-sp" />
+    </div>
+  );
+}
+
+function PageNav({ page, pages, onPage }: { page: number; pages: number; onPage: (p: number) => void }) {
+  return (
       <nav className="pager" aria-label="分頁">
         <button type="button" className="pg" aria-label="上一頁" disabled={page <= 1} onClick={() => onPage(page - 1)}>
           <Icon name="prev" />
@@ -307,8 +441,12 @@ export function Pager({ page, pages, total, onPage, selected = 0 }: { page: numb
           <Icon name="next" />
         </button>
       </nav>
-    </div>
   );
+}
+
+/** 使用者觸發的載入進行中 (重新整理、換頁、篩選)：表格上方的細進度條；背景輪詢不顯示 */
+export function LoadBar({ on }: { on: boolean }) {
+  return <div className={on ? "loadbar on" : "loadbar"} role={on ? "progressbar" : undefined} aria-label={on ? "載入中" : undefined} />;
 }
 
 /** 骨架列 (第一次載入)：寬度由 CSS 依欄位位置變化 */
@@ -342,8 +480,12 @@ export function Empty({ cols, loading }: { cols: number; loading: boolean }) {
   );
 }
 
-/** 原生 <dialog> (showModal)：Esc 與取消會呼叫 onClose */
-export function Dialog({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+/**
+ * 原生 <dialog> (showModal)：Esc 與取消會呼叫 onClose。
+ * 標題與底部按鈕 (`.dialog-f`) 一直看得到；內容放在 `.dialog-b`，比視窗高時只有它捲動
+ * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
+ */
+export function Dialog({ open, title, onClose, children, wide = false }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -352,7 +494,7 @@ export function Dialog({ open, title, onClose, children }: { open: boolean; titl
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} className="dialog" aria-label={title} onClose={onClose}>
+    <dialog ref={ref} className={wide ? "dialog wide" : "dialog"} aria-label={title} onClose={onClose}>
       {open && (
         <>
           <div className="dialog-h">
@@ -368,13 +510,34 @@ export function Dialog({ open, title, onClose, children }: { open: boolean; titl
   );
 }
 
-/** 確認對話框：`message` 不為 null 時開啟；只有按「確認」才呼叫 onConfirm (取消、Esc、關閉都不會) */
-export function Confirm({ message, title, confirmLabel, onConfirm, onCancel, danger = false }: { message: string | null; title: string; confirmLabel: string; onConfirm: () => void; onCancel: () => void; danger?: boolean }) {
+/**
+ * 確認對話框：`message` 不為 null 時開啟；只有按「確認」才呼叫 onConfirm (取消、Esc、關閉都不會)。
+ * message 是一句話 (danger 時放在警示框)；facts、notes 同 RiskNote。
+ */
+export function Confirm({
+  message,
+  title,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+  danger = false,
+  facts,
+  notes,
+}: {
+  message: string | null;
+  title: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  danger?: boolean;
+  facts?: readonly Fact[];
+  notes?: Risk["notes"];
+}) {
   return (
     <Dialog open={message !== null} title={title} onClose={onCancel}>
-      <p className="dialog-msg">
-        <Txt value={message} />
-      </p>
+      <div className="dialog-b">
+        <RiskNote headline={<Txt value={message} />} facts={facts} notes={notes} tone={danger ? "warn" : "plain"} />
+      </div>
       <div className="dialog-f">
         <Btn primary={!danger} className={danger ? "danger" : undefined} onClick={onConfirm}>
           {confirmLabel}
@@ -403,18 +566,100 @@ export function Field({ label, error, children }: { label: string; error?: strin
   );
 }
 
-/** 右側面板 */
-export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
+/**
+ * 下拉的欄位：外框不用 <label> (點選項時 label 會把點擊轉給下拉按鈕，又把它打開)；名稱由 Select 的 label 提供
+ */
+export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
   return (
-    <aside className="blade" aria-label="詳細">
-      <div className="blade-h">
-        <h2>{title}</h2>
-        <button type="button" className="icon-btn" aria-label="關閉" onClick={onClose}>
-          <Icon name="x" />
-        </button>
+    <div className="field">
+      <div className="field-c">
+        <span className="field-l" aria-hidden="true">
+          {label}
+        </span>
+        <Select name={name} label={label} value={value} options={options} onChange={onChange} disabled={disabled} />
       </div>
-      {sub && <div className="blade-sub">{sub}</div>}
-      {children}
+    </div>
+  );
+}
+
+/**
+ * 右側面板：左緣可以拖曳調整寬度 (鍵盤：左右鍵 32px、Home、End；雙擊回到預設 55%)，寬度存在 localStorage。
+ * 寬度以 constructable stylesheet 的 CSS 變數套用 (lib/bladeWidth)，不產生 style 屬性 (CSP)。
+ */
+export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const drag = useRef(false);
+  const [size, setSize] = useState<{ now: number; max: number } | null>(null);
+  const total = () => ref.current?.parentElement?.clientWidth ?? 0;
+  const measure = useCallback(() => {
+    const el = ref.current;
+    const parent = el?.parentElement;
+    if (!el || !parent) return;
+    setSize({ now: Math.round(el.getBoundingClientRect().width), max: bladeMax(parent.clientWidth) });
+  }, []);
+  useLayoutEffect(() => {
+    loadBladeWidth();
+    measure();
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (el.parentElement) ro.observe(el.parentElement);
+    return () => ro.disconnect();
+  }, [measure]);
+  const resize = (px: number, persist = true) => setBladeWidth(clampBlade(px, total()), persist);
+  const fromPointer = (x: number) => (ref.current?.parentElement?.getBoundingClientRect().right ?? x) - x;
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // 目前的實際寬度 (連按時 state 可能還沒更新)
+    const now = ref.current?.getBoundingClientRect().width ?? BLADE_MIN;
+    const next = { ArrowLeft: now + BLADE_STEP, ArrowRight: now - BLADE_STEP, Home: BLADE_MIN, End: bladeMax(total()) }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    resize(next);
+  };
+  return (
+    <aside ref={ref} className="blade" aria-label="詳細">
+      <div
+        className="blade-grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="調整面板寬度"
+        aria-valuemin={BLADE_MIN}
+        aria-valuemax={size?.max ?? BLADE_MIN}
+        aria-valuenow={size?.now ?? BLADE_MIN}
+        tabIndex={0}
+        title="拖曳調整寬度；雙擊回到預設"
+        onKeyDown={onKey}
+        onDoubleClick={() => setBladeWidth(null)}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = true;
+        }}
+        onPointerMove={(e) => {
+          if (drag.current) resize(fromPointer(e.clientX), false);
+        }}
+        onPointerUp={(e) => {
+          if (!drag.current) return;
+          drag.current = false;
+          e.currentTarget.releasePointerCapture(e.pointerId);
+          resize(fromPointer(e.clientX));
+        }}
+        onPointerCancel={() => {
+          drag.current = false;
+        }}
+      />
+      <div className="blade-in">
+        <div className="blade-h">
+          <h2>{title}</h2>
+          <button type="button" className="icon-btn" aria-label="關閉" onClick={onClose}>
+            <Icon name="x" />
+          </button>
+        </div>
+        {sub && <div className="blade-sub">{sub}</div>}
+        {children}
+      </div>
     </aside>
   );
 }

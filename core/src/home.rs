@@ -187,6 +187,25 @@ fn open_new_private(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
+/// 唯讀開啟一般檔案，不跟隨 symlink：開啟前 `lstat` 必須是一般檔案，開啟後的檔案 (dev、inode) 必須是同一個
+/// (期間被換成 symlink 時拒絕)
+pub fn open_nofollow(path: &Path) -> Result<std::fs::File> {
+    let before = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    if !before.file_type().is_file() {
+        return Err(Error::new(format!("{}: must be a regular file", path.display())));
+    }
+    let f = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let after = f.metadata().map_err(|e| Error::io(path.display(), e))?;
+        if (after.dev(), after.ino()) != (before.dev(), before.ino()) {
+            return Err(Error::new(format!("{}: changed while opening", path.display())));
+        }
+    }
+    Ok(f)
+}
+
 /// 新檔 (`O_EXCL`、0600、不跟隨 symlink)：已存在即失敗 (例如備份檔)。
 pub fn write_new_private(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = open_new_private(path).map_err(|e| Error::io(path.display(), e))?;
@@ -217,6 +236,48 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     std::fs::rename(&tmp.0, path).map_err(|e| Error::io(path.display(), e))?;
     std::mem::forget(tmp);
     Ok(())
+}
+
+/// 原地覆寫 (同一個 inode；不存在時建立)：單檔 bind mount 進容器的檔案 (容器看得到新內容)。
+/// 不跟隨 symlink、只接受一般檔案；只用在 agent 寫不到的位置 (`build/`)
+pub fn write_in_place(path: &Path, data: &[u8]) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return write_atomic(path, data),
+        Err(e) => return Err(Error::io(path.display(), e)),
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(Error::new(format!("{}: must be a regular file", path.display())));
+        }
+        Ok(_) => {}
+    }
+    let f = open_nofollow_write(path)?;
+    f.set_len(0).map_err(|e| Error::io(path.display(), e))?;
+    let mut f = f;
+    f.write_all(data).map_err(|e| Error::io(path.display(), e))?;
+    f.sync_all().map_err(|e| Error::io(path.display(), e))
+}
+
+#[cfg(unix)]
+fn open_nofollow_write(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let before = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| Error::io(path.display(), e))?;
+    let after = f.metadata().map_err(|e| Error::io(path.display(), e))?;
+    // 開啟期間被換成 symlink 或其他檔案：拒絕
+    if before.file_type().is_symlink() || before.dev() != after.dev() || before.ino() != after.ino() {
+        return Err(Error::new(format!("{}: changed while opening", path.display())));
+    }
+    Ok(f)
+}
+
+#[cfg(not(unix))]
+fn open_nofollow_write(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| Error::io(path.display(), e))
 }
 
 /// `state/<file>` 的 TOML 狀態檔 (只有主機可寫)：不是一般檔案 (symlink 等)、讀不到或格式錯誤時為 `None` (fail closed)。

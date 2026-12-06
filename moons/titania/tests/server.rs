@@ -1219,8 +1219,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 42 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 42, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 65 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 65, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1578,7 +1578,7 @@ async fn settings_config_round_trip() {
     let changes = json!({"changes": [
         {"key": "engine", "value": "docker"},
         {"key": "agent.telemetry", "value": false},
-        {"key": "auto.max_agents", "value": 3},
+        {"key": "auto.duration_minutes", "value": 3},
         {"key": "gitlab.trusted_users", "value": ["alice", "bob"]},
         {"key": "agent.memory", "value": null},
         {"key": "workspace", "value": "/Volumes/Work"}
@@ -1664,9 +1664,9 @@ async fn settings_config_rejects_bypass_attempts() {
         // 型別混淆與選項
         (one("agent.telemetry", json!("true")), Some("value")),
         (one("agent.telemetry", json!(1)), Some("value")),
-        (one("auto.max_agents", json!("3")), Some("value")),
-        (one("auto.max_agents", json!(3.0)), Some("value")),
-        (one("auto.max_agents", json!(-1)), Some("value")),
+        (one("auto.duration_minutes", json!("3")), Some("value")),
+        (one("auto.duration_minutes", json!(3.0)), Some("value")),
+        (one("auto.duration_minutes", json!(-1)), Some("value")),
         (one("agent.memory", json!(["16g"])), Some("value")),
         (one("agent.memory", json!({"a": 1})), Some("value")),
         (one("engine", json!("Docker")), Some("value")),
@@ -1861,8 +1861,26 @@ fn admin_answer() -> Answer {
             "tasks.detail" => {
                 json!({"events": [{"ts": "2026-12-02T00:00:00Z", "actor": "user", "event": "added"}], "url": null})
             }
-            "auto.status" => json!({"active": false, "until_ms": null, "started_24h": 0, "daily_limit": 20,
-                "max_agents": 2, "task_minutes": 15, "duration_minutes": 30, "ready": true, "runs": []}),
+            "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null,
+                "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
+                "gitlab_ready": true, "waiting": [], "history": [], "toggles": []}),
+            "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
+                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "memory": "", "settings": "{}",
+                "auto_until_ms": null, "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
+                "skills": [{"name": "pdf", "count": 1}], "tokens": [{"model": "m", "input": 1, "output": 2,
+                "cache_read": 3, "cache_creation": 4, "turns": 1}], "last_ms": 1, "hook_warning": false}}),
+            "environments.list" => json!([{"name": "default", "domains_mode": "inherit", "domains": [],
+                "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
+                "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
+                "agents": ["reviewer"], "forwards": [5173], "settings": "{}", "claude_edit": {"phase": "review",
+                "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
+                "container": "running"}]),
+            "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
+            "claude.get" => json!({"memory": "# m", "settings": "{}"}),
+            "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
+            "forward.list" => json!([]),
+            "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
+            "tasks.mr" => json!({"id": 9}),
             "audit.summary" => json!({"tool_calls": 1, "tool_failures": 0, "rejected_tools": 0, "egress": 0,
                 "egress_blocked": 0, "package_requests": 0, "package_denied": 0, "unparsed": 0, "missing": []}),
             "audit.records" => json!({"entries": [{"ts": "2026-12-02T00:00:00Z", "agent": "main", "name": "Bash",
@@ -1871,13 +1889,26 @@ fn admin_answer() -> Answer {
             "pending.list" => json!([{"kind": "proposals", "count": 1}]),
             "agents.todos" => {
                 json!({"todos": [{"agent": "main", "todo_id": 1, "text": "write tests", "status": "doing",
-                "task_id": 3, "updated": "2026-12-02T00:00:00Z"}], "handovers": [{"handover_id": 2, "task_id": 3,
-                "from": "main", "to": "reviewer", "reason": "r", "created": "2026-12-02T00:00:00Z"}]})
+                "task_id": 3, "updated": "2026-12-02T00:00:00Z"}]})
             }
-            "logs.get" => json!({"lines": ["a", "b"]}),
+            "logs.get" => json!({"entries": [{"ts_ms": 1, "source": "egress-1", "message": "a"}]}),
             "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
-            "learn.review" => json!([{"ecosystem": "npm", "name": "left-pad"}]),
-            "auto.start" | "auto.stop" | "learn.start" | "learn.stop" | "learn.apply" => json!({}),
+            "learn.review" => {
+                json!([{"ecosystem": "npm", "name": "left-pad", "versions": ["1.3.0"], "count": 2, "first_ms": 1, "last_ms": 2, "clients": ["default"], "similar_to": null}])
+            }
+            "auto.start"
+            | "auto.stop"
+            | "auto.order"
+            | "learn.start"
+            | "learn.stop"
+            | "learn.apply"
+            | "agents.save"
+            | "agents.file"
+            | "environments.save"
+            | "environments.delete"
+            | "tasks.transfer"
+            | "forward.start"
+            | "forward.stop" => json!({}),
             "session.login" | "session.logout" | "web.view" | "web.suppressed" => json!({}),
             _ => return base(req),
         };
@@ -1907,6 +1938,12 @@ async fn admin_views_have_a_fixed_structure() {
         ("/api/agents/todos", "agents.todos"),
         ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
         ("/api/learn", "learn.status"),
+        ("/api/agents/detail?name=reviewer", "agents.get"),
+        ("/api/environments", "environments.list"),
+        ("/api/mirrors", "mirrors.list"),
+        ("/api/settings/claude", "claude.get"),
+        ("/api/forwards", "forward.list"),
+        ("/api/forwards/ports", "forward.ports"),
         ("/api/learn/review", "learn.review"),
     ] {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
@@ -1943,7 +1980,6 @@ async fn agent_todos_are_read_only_and_strict() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(h.core.last()["args"], json!({}));
     assert_eq!(r.json()["todos"][0]["status"], "doing");
-    assert_eq!(r.json()["handovers"][0]["to"], "reviewer");
     let n = h.core.ops().len();
     for (m, path, status) in [
         ("GET", "/api/agents/todos?agent=main", 400),
@@ -1963,22 +1999,20 @@ async fn agent_todos_are_read_only_and_strict() {
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
 
     let todo = json!({"agent": "main", "todo_id": 1, "text": "t", "status": "open", "task_id": null, "updated": "x"});
-    let ho = json!({"handover_id": 2, "task_id": 3, "from": "a", "to": "b", "reason": "r", "created": "x"});
     let with = |f: &dyn Fn(&mut Value)| {
-        let mut v = json!({"todos": [todo.clone()], "handovers": [ho.clone()]});
+        let mut v = json!({"todos": [todo.clone()]});
         f(&mut v);
         v
     };
     for bad in [
         with(&|v| v["todos"][0]["environ"] = json!("SECRET=x")),
-        with(&|v| v["handovers"][0]["reply"] = json!("SECRET=x")),
+        with(&|v| v["handovers"] = json!([{"reply": "SECRET=x"}])),
         with(&|v| v["extra"] = json!("SECRET=x")),
         with(&|v| v["todos"][0]["status"] = json!("done")),
         with(&|v| v["todos"][0]["status"] = json!("Open")),
         with(&|v| v["todos"][0]["todo_id"] = json!("1")),
-        with(&|v| v["handovers"][0]["task_id"] = json!(-3)),
         with(&|v| {
-            v.as_object_mut().unwrap().remove("handovers");
+            v.as_object_mut().unwrap().remove("todos");
         }),
         json!([]),
     ] {
@@ -2055,14 +2089,41 @@ async fn auto_and_learn_writes_are_strict() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
     for (path, body) in [
-        ("/api/auto/start", r#"{"minutes":0}"#),
-        ("/api/auto/start", r#"{"minutes":1441}"#),
-        ("/api/auto/start", r#"{"minutes":"30"}"#),
-        ("/api/auto/start", r#"{"minutes":30.0}"#),
-        ("/api/auto/start", r#"{"minutes":30,"task":1}"#),
-        ("/api/auto/start", r#"{"minutes":30,"minutes":10}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":0}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":1441}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":"30"}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":30.0}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":30,"task":1}"#),
+        ("/api/auto/start", r#"{"agent":"rev","minutes":30,"minutes":10}"#),
+        ("/api/auto/start", r#"{"minutes":30}"#),
+        ("/api/auto/start", r#"{"agent":"Rev","minutes":30}"#),
         ("/api/auto/start", r#"[30]"#),
-        ("/api/auto/stop", r#"{"agent":"auto-1"}"#),
+        ("/api/auto/stop", r#"{"agent":"Auto-1"}"#),
+        ("/api/auto/stop", r#"{"agent":"a","agent":"b"}"#),
+        ("/api/auto/order", r#"{"agents":["a",1]}"#),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"x":1}"#,
+        ),
+        ("/api/agents/file", r#"{"name":"a","file":"hooks","text":""}"#),
+        ("/api/agents/file", r#"{"name":"a","file":"memory","text":"a\u202eb"}"#),
+        ("/api/environments/delete", r#"{"name":"../x"}"#),
+        ("/api/tasks/transfer", r#"{"id":0,"to":"a"}"#),
+        ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
+        ("/api/settings/claude/save", r#"{"file":"rules","text":""}"#),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"default","port":3000,"minutes":481}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"default","port":0,"minutes":30}"#,
+        ),
+        ("/api/forwards/stop", r#"{"port":"3000"}"#),
         ("/api/learn/start", r#"{"minutes":61}"#),
         ("/api/learn/stop", r#"{"now":true}"#),
         ("/api/learn/apply", r#"{"packages":[{"ecosystem":"npm","name":"*"}]}"#),
@@ -2091,11 +2152,55 @@ async fn auto_and_learn_writes_are_strict() {
     for (path, body, op, args) in [
         (
             "/api/auto/start",
-            r#"{"minutes":30}"#,
+            r#"{"agent":"reviewer","minutes":30}"#,
             "auto.start",
-            json!({"minutes": 30}),
+            json!({"agent": "reviewer", "minutes": 30}),
         ),
-        ("/api/auto/stop", "{}", "auto.stop", json!({})),
+        ("/api/auto/stop", "{}", "auto.stop", json!({"agent": null})),
+        ("/api/auto/stop", "", "auto.stop", json!({"agent": null})),
+        (
+            "/api/auto/stop",
+            r#"{"agent":"reviewer"}"#,
+            "auto.stop",
+            json!({"agent": "reviewer"}),
+        ),
+        (
+            "/api/auto/order",
+            r#"{"agents":["b","a"]}"#,
+            "auto.order",
+            json!({"agents": ["b", "a"]}),
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}]}"#,
+            "agents.save",
+            json!({"name": "rev", "environment": "web", "concurrency": 2, "task_minutes": 30,
+                   "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}]}),
+        ),
+        (
+            "/api/agents/file",
+            r##"{"name":"rev","file":"memory","text":"# review rules\n- be strict"}"##,
+            "agents.file",
+            json!({"name": "rev", "file": "memory", "text": "# review rules\n- be strict"}),
+        ),
+        (
+            "/api/environments/delete",
+            r#"{"name":"web"}"#,
+            "environments.delete",
+            json!({"name": "web"}),
+        ),
+        (
+            "/api/tasks/transfer",
+            r#"{"id":3,"to":"rev"}"#,
+            "tasks.transfer",
+            json!({"id": 3, "to": "rev"}),
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"default","port":3000,"minutes":30}"#,
+            "forward.start",
+            json!({"environment": "default", "port": 3000, "minutes": 30, "permanent": false}),
+        ),
         (
             "/api/learn/start",
             r#"{"minutes":60}"#,
@@ -2284,4 +2389,34 @@ async fn dropped_logins_are_recorded_later() {
     let ops: Vec<&str> = ev.iter().map(|v| v["op"].as_str().unwrap()).collect();
     assert_eq!(ops, ["session.login", "web.view", "web.suppressed"], "{ev:?}");
     assert_eq!(ev[2]["args"], json!({"logins": 1, "logouts": 0, "views": 0}));
+}
+
+/// 核准的結果：套用的說明換掉隱藏字元後回給畫面；多的欄位 (core 被攻破時夾帶的資料) → 502
+#[tokio::test]
+async fn approve_result_is_cleaned_and_strict() {
+    for (reply, status) in [
+        (json!({"applied": "added left-pad\u{202e}\u{1b}[31m"}), 200),
+        (json!({}), 200),
+        (json!({"applied": "x", "token": "SECRET"}), 502),
+        (json!({"applied": 3}), 502),
+    ] {
+        let reply2 = reply.clone();
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "approvals.decide" => reply_ok(req, reply2.clone()),
+            _ => reply_ok(req, json!({})),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let r = send(h.addr, "POST", "/api/approvals/4/approve", &l.post(), "{}").await;
+        assert_eq!(r.status, status, "{reply}: {}", r.body);
+        assert!(
+            !r.body.contains('\u{202e}') && !r.body.contains('\u{1b}') && !r.body.contains("SECRET"),
+            "{}",
+            r.body
+        );
+        if status == 200 && reply.get("applied").is_some() {
+            let v: Value = serde_json::from_str(&r.body).unwrap();
+            assert!(v["applied"].as_str().unwrap().starts_with("added left-pad"), "{v}");
+        }
+    }
 }
