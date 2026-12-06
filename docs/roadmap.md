@@ -25,6 +25,33 @@
 | | 固定回覆的語言可設定 |
 | | 跨任務延續 agent 的對話 |
 | | 目前每個任務是新的 session，靠留言紀錄延續 |
+| CI 回饋 | oberon 輪詢 bot 推送的分支與 MR 的 pipeline 狀態 |
+| | pipeline 失敗時建立任務，交給推送的 Agent |
+| | 唯讀的 MCP tool `read_pipeline`：狀態、失敗的 job 與截斷的 log |
+| | job log 不可信：經 core 清洗並標示 |
+| | 同一個 MR 自動修復的次數有上限，超過要使用者核准 |
+| | agent 重跑失敗的 job 可設定，預設關閉 |
+| | 目前 agent 讀不到 pipeline 結果，只能靠 push 間接觸發 CI |
+| review 用的 GitLab tool | 都是 MCP tool，經 oberon 取得，範圍與黑名單比照 `read_mr` |
+| | 回傳的內容都標為不可信，有大小上限 |
+| | `read_threads`：bot 留下的 thread 是否已解決、有沒有回覆 |
+| | `resolve_thread`：只能關閉 bot 自己開的 thread |
+| | `mr_versions`：MR 兩次 push 之間的差異，force push 後仍可比對 |
+| | `read_issue`：MR 關聯的 Issue 的標題、描述與留言 |
+| | `read_reports`：pipeline 的 test report、coverage、code quality、SAST 結果 |
+| | `search_code`：在範圍內的專案搜尋程式碼 |
+| | pipeline 的狀態與 job log 見「CI 回饋」 |
+| 套件文件查詢 | agent 經 MCP tool 查詢套件的文件，來源是 Context7 |
+| | 由 uran 的 connector 代為連線，agent 的 egress 白名單不變 |
+| | 查詢內容會送到外部：寫入稽核，有長度與頻率上限 |
+| | 回傳的文件標為不可信 |
+| | 預設關閉 |
+| | Context7 是新的外部端點，啟用前要使用者核准 |
+| 磁碟配額與清理 | WebUI 顯示各 Agent 資料夾與各 mirror 的磁碟用量 |
+| | 用量超過設定的門檻時在 WebUI 警示 |
+| | 清除指定 Agent 已完成任務的 repo，CLI 與 WebUI 都可操作 |
+| | repo 有未推送的 commit 或未提交的變更時拒絕清除 |
+| | 目前只限制 CPU、RAM、PIDs，磁碟滿時寫入失敗只記 log |
 | 多層 agent | MCP tools `delegate`、`report`，經 miranda |
 | | `request_approval` 先交給上層 agent 決定，目前一律由使用者決定 |
 | | 回覆提問時附上文字，目前只有同意或不同意 |
