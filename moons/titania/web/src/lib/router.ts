@@ -1,4 +1,4 @@
-// hash 路由：#/、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/、#/board (看板)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -9,6 +9,7 @@ export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "ho
 
 export type Route =
   | { page: "overview" }
+  | { page: "board" }
   | { page: "system" }
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
@@ -67,6 +68,7 @@ export function parseRoute(hash: string): Route {
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
   if (search !== "" && page !== "audit" && page !== "tasks") return { page: "overview" };
   switch (page) {
+    case "board":
     case "system":
     case "auto":
     case "approvals":

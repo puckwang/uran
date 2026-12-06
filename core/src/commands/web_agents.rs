@@ -16,7 +16,8 @@ use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
     AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeSaved, ClaudeSet, ClaudeView, EnvironmentSave,
-    EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MirrorView, RuleView, TaskMr, TaskTransfer,
+    EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT, MirrorView, RuleView, TaskMr,
+    TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -695,6 +696,14 @@ fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker) -> AutoRunV
     AutoRunView {
         run_id: r.run_id.max(0) as u64,
         agent: mask.field(&r.agent),
+        // 格式不符的 (不應發生) 給空字串，不轉送原值
+        session: if super::agent::valid_session(&r.session) {
+            r.session.clone()
+        } else {
+            String::new()
+        },
+        // 範圍外 (不應發生) 視為沒有編號
+        slot: u16::try_from(r.slot).ok().filter(|n| *n <= MAX_RUN_SLOT).unwrap_or(0),
         task_id: r.task_id.max(0) as u64,
         task_title: store.get(r.task_id).ok().flatten().map(|t| mask.field(&t.title)),
         started_ms: r.started_ms,
@@ -1277,5 +1286,31 @@ mod tests {
         // 3000 (0BB8) 重複、8080 (1F90)；ESTABLISHED (01) 不算
         assert_eq!(listening(text), [3000, 8080]);
         assert!(listening("").is_empty());
+    }
+
+    #[test]
+    fn run_view_passes_only_valid_session_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        let mask = Masker::new(&[]);
+        let id = store.add("t", "", "cli").unwrap();
+        for (session, want) in [
+            ("3f9a2c71d04be58e", "3f9a2c71d04be58e"),
+            ("3F9A2C71D04BE58E", ""),
+            ("3f9a2c71d04be58", ""),
+            ("3f9a2c71d04be58e0", ""),
+            ("3f9a2c71d04be5\u{e9}", ""),
+            ("../../etc/passwd", ""),
+            ("", ""),
+        ] {
+            let run = store.auto_run_start("dev", id, session).unwrap();
+            let r = store
+                .auto_runs(false, 1000)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.run_id == run)
+                .unwrap();
+            assert_eq!(run_view(&store, &r, &mask).session, want, "{session}");
+        }
     }
 }

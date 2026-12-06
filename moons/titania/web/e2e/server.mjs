@@ -376,7 +376,7 @@ const agentTodos = () => ({
 const autoActive = (a) => a.until !== null && a.until > Date.now();
 
 /** auto-1 執行中的任務 (開始 8 分鐘前、每個任務 15 分鐘：剩 7 分) */
-const runs = () => [{ run_id: 41, agent: "auto-1", task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null }];
+const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null }];
 
 const agents = () =>
   Object.entries(state.agents).map(([name, a]) => {
@@ -407,8 +407,8 @@ function autoStatus() {
     ],
     history: [
       ...runs(),
-      { run_id: 40, agent: "auto-1", task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM" },
-      { run_id: 39, agent: "reviewer", task_id: 7, task_title: "失敗的任務", started_ms: now - 120 * 60_000, ended_ms: now - 105 * 60_000, result: "failed: timeout after 15 minutes" },
+      { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM" },
+      { run_id: 39, agent: "reviewer", session: "", slot: 0, task_id: 7, task_title: "失敗的任務", started_ms: now - 120 * 60_000, ended_ms: now - 105 * 60_000, result: "failed: timeout after 15 minutes" },
     ],
     toggles: state.toggles,
   };

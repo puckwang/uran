@@ -475,6 +475,10 @@ export type EnvironmentSave = Omit<EnvironmentView, "effective_domains" | "effec
 export interface AutoRunView {
   run_id: number;
   agent: string;
+  /** headless session id (16 個小寫 hex；舊紀錄為空字串) */
+  session: string;
+  /** 同一個 Agent 的第幾個執行 (core 在開始時取執行中沒用到的最小編號；舊紀錄為 0) */
+  slot: number;
   task_id: number;
   task_title: string | null;
   started_ms: number;

@@ -193,6 +193,8 @@ pub struct AutoRun {
     pub agent: String,
     pub task_id: i64,
     pub session: String,
+    /// 同一個 Agent 的第幾個執行 (1..；舊紀錄為 0)
+    pub slot: i64,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
     pub result: Option<String>,
@@ -1599,10 +1601,19 @@ impl Store {
     }
 
     /// Auto 的一次執行開始
+    /// 編號取這個 Agent 執行中沒用到的最小正整數 (候選為 1 與每個執行中編號 + 1)，在同一個 INSERT 內算出
     pub fn auto_run_start(&self, agent: &str, task_id: i64, session: &str) -> Result<i64> {
         self.conn
             .execute(
-                "INSERT INTO auto_runs (agent, task_id, session, started_ms) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO auto_runs (agent, task_id, session, started_ms, slot) VALUES (?1, ?2, ?3, ?4, (
+                    SELECT MIN(c.n) FROM (
+                        SELECT 1 AS n UNION ALL
+                        SELECT slot + 1 FROM auto_runs WHERE agent = ?1 AND ended_ms IS NULL AND slot > 0
+                    ) c
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM auto_runs o WHERE o.agent = ?1 AND o.ended_ms IS NULL AND o.slot = c.n
+                    )
+                ))",
                 params![agent, task_id, session, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
@@ -1628,7 +1639,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, agent, task_id, session, started_ms, ended_ms, result FROM auto_runs {filter}
+                "SELECT id, agent, task_id, session, slot, started_ms, ended_ms, result FROM auto_runs {filter}
                  ORDER BY id DESC LIMIT {}",
                 limit.min(1000)
             ))
@@ -1640,9 +1651,10 @@ impl Store {
                     agent: r.get(1)?,
                     task_id: r.get(2)?,
                     session: r.get(3)?,
-                    started_ms: r.get(4)?,
-                    ended_ms: r.get(5)?,
-                    result: r.get(6)?,
+                    slot: r.get(4)?,
+                    started_ms: r.get(5)?,
+                    ended_ms: r.get(6)?,
+                    result: r.get(7)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -1830,6 +1842,47 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
         (tmp, s)
+    }
+
+    /// Auto 執行的編號：同一個 Agent 執行中沒用到的最小正整數，結束後釋出；各 Agent 分開；
+    /// 執行中的編號不因別的執行結束而改變；舊紀錄 (slot 0) 不佔編號
+    #[test]
+    fn auto_run_slots_take_the_lowest_free_number() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "cli").unwrap();
+        let slot = |run: i64| {
+            s.auto_runs(false, 1000)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.run_id == run)
+                .unwrap()
+                .slot
+        };
+        let a = s.auto_run_start("dev", id, "a").unwrap();
+        let b = s.auto_run_start("dev", id, "b").unwrap();
+        let c = s.auto_run_start("dev", id, "c").unwrap();
+        let r = s.auto_run_start("rev", id, "r").unwrap();
+        assert_eq!([slot(a), slot(b), slot(c), slot(r)], [1, 2, 3, 1]);
+        // 2 結束：3 不變，新的拿 2
+        s.auto_run_end(b, "done: x").unwrap();
+        let d = s.auto_run_start("dev", id, "d").unwrap();
+        assert_eq!([slot(a), slot(c), slot(d)], [1, 3, 2]);
+        // 1 結束：新的拿 1；全部結束後從 1 開始
+        s.auto_run_end(a, "failed: x").unwrap();
+        let e = s.auto_run_start("dev", id, "e").unwrap();
+        assert_eq!(slot(e), 1);
+        for run in [c, d, e] {
+            s.auto_run_end(run, "done").unwrap();
+        }
+        // 遷移前的紀錄 (slot 0) 執行中也不佔編號
+        s.conn
+            .execute(
+                "INSERT INTO auto_runs (agent, task_id, session, started_ms) VALUES ('dev', ?1, 'old', 1)",
+                [id],
+            )
+            .unwrap();
+        let f = s.auto_run_start("dev", id, "f").unwrap();
+        assert_eq!(slot(f), 1);
     }
 
     /// hook 的用量：彙整 tool (含失敗)、skill、各 model 的 token；格式不對拒絕；每分鐘上限外丟棄

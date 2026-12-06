@@ -263,6 +263,24 @@ pub struct ForwardStop {
     pub port: u16,
 }
 
+/// 執行編號的上限 (並行數最多 4，留餘裕)
+pub const MAX_RUN_SLOT: u16 = 999;
+
+/// session id：16 個小寫 hex (core 的 `uran agent` session 也用這個規則)
+pub fn session_ok(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 結果中的 session id：空字串或 [`session_ok`]，其他一律拒絕
+fn session_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.is_empty() || session_ok(&s) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid session id"))
+    }
+}
+
 fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     let v = u16::deserialize(d)?;
     if v >= 1 {
@@ -411,6 +429,12 @@ pub struct AutoAgentView {
 pub struct AutoRunView {
     pub run_id: u64,
     pub agent: String,
+    /// 執行的 headless session id (16 個小寫 hex；格式不符的舊紀錄為空字串)
+    #[serde(deserialize_with = "session_id")]
+    pub session: String,
+    /// 同一個 Agent 的第幾個執行 (1..=[`MAX_RUN_SLOT`]；舊紀錄為 0)
+    #[serde(deserialize_with = "bounded::<_, 0, MAX_RUN_SLOT>")]
+    pub slot: u16,
     pub task_id: u64,
     pub task_title: Option<String>,
     pub started_ms: i64,
@@ -518,6 +542,63 @@ mod tests {
 
     fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
         serde_json::from_str(s)
+    }
+
+    #[test]
+    fn auto_run_session_is_strict() {
+        let ok = r#"{"run_id":1,"agent":"dev","session":"3f9a2c71d04be58e","slot":2,"task_id":2,"task_title":null,
+            "started_ms":1,"ended_ms":null,"result":null}"#;
+        assert_eq!(de::<AutoRunView>(ok).unwrap().session, "3f9a2c71d04be58e");
+        assert_eq!(
+            de::<AutoRunView>(&ok.replace("3f9a2c71d04be58e", "")).unwrap().session,
+            ""
+        );
+        for bad in [
+            "3F9A2C71D04BE58E",       // 大寫
+            "3f9a2c71d04be58",        // 15 碼
+            "3f9a2c71d04be58e0",      // 17 碼
+            "3f9a2c71d04be58g",       // 非 hex
+            "3f9a2c71 04be58e",       // 空白
+            r"3f9a2c71d04be5\u00e9",  // 非 ASCII (位元組數相同的變形)
+            r"3f9a2c71d04be58\u202e", // 隱藏字元
+            "../../../etc/pa",        // 路徑
+            "<img src=x>12345",       // HTML
+        ] {
+            assert!(
+                de::<AutoRunView>(&ok.replace("3f9a2c71d04be58e", bad)).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            ok.replace("\"3f9a2c71d04be58e\"", "null"),
+            ok.replace("\"3f9a2c71d04be58e\"", "123"),
+            ok.replace("\"session\":\"3f9a2c71d04be58e\",", ""),
+            ok.replace("\"session\"", "\"Session\""),
+            ok.replace(
+                "\"session\":\"3f9a2c71d04be58e\",",
+                "\"session\":\"\",\"session\":\"3f9a2c71d04be58e\",",
+            ),
+        ] {
+            assert!(de::<AutoRunView>(&bad).is_err(), "{bad}");
+        }
+        // 編號：0 (舊紀錄) ..= MAX_RUN_SLOT 的整數
+        assert_eq!(
+            de::<AutoRunView>(&ok.replace("\"slot\":2", "\"slot\":0")).unwrap().slot,
+            0
+        );
+        assert_eq!(
+            de::<AutoRunView>(&ok.replace("\"slot\":2", "\"slot\":999"))
+                .unwrap()
+                .slot,
+            999
+        );
+        for bad in ["-1", "1000", "65536", "2.5", "\"2\"", "null", "true"] {
+            let v = ok.replace("\"slot\":2", &format!("\"slot\":{bad}"));
+            assert!(de::<AutoRunView>(&v).is_err(), "{v}");
+        }
+        assert!(de::<AutoRunView>(&ok.replace("\"slot\":2,", "")).is_err());
+        assert!(session_ok("0123456789abcdef"));
+        assert!(!session_ok(""));
     }
 
     #[test]

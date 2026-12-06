@@ -16,6 +16,7 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
+  { page: "board", to: { page: "board" }, icon: "grid", label: "看板" },
   { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
   { page: "auto", to: { page: "auto" }, icon: "play", label: "Auto" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },

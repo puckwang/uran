@@ -37,6 +37,10 @@
   --warn: #bc4b09;
   --warn-dot: #e8a600;
   --warn-bg: #fff4ce;
+  /* 等你核准 (黃)：外框與文字；與時限的琥珀 (--late) 分開 */
+  --ask: #b38400;
+  --ask-fg: #7a5800;
+  --late: #bc4b09;
   --run: #0f6cbd;
   --off: #9aa0a8;
   --pill: #f0f0f0;
@@ -88,6 +92,9 @@
     --warn: #f5b941;
     --warn-dot: #f5b941;
     --warn-bg: #3d3119;
+    --ask: #f2d64b;
+    --ask-fg: #f2d64b;
+    --late: #ff9a52;
     --run: #4c9aff;
     --off: #6f7a8e;
     --pill: #26304a;
@@ -133,6 +140,9 @@
   --warn: #f5b941;
   --warn-dot: #f5b941;
   --warn-bg: #3d3119;
+  --ask: #f2d64b;
+  --ask-fg: #f2d64b;
+  --late: #ff9a52;
   --run: #4c9aff;
   --off: #6f7a8e;
   --pill: #26304a;
