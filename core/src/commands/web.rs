@@ -863,6 +863,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::AuditQuery(q) => {
             let page = match q.source {
                 AuditSource::Host => host_audit(ctx, mask, q),
+                // 只有主機稽核有查看類事件；其他來源帶這個旗標是呼叫端的錯誤 (fail closed)
+                AuditSource::Tasks if q.exclude_views => return Err("exclude_views only applies to source host".into()),
                 AuditSource::Tasks => task_audit(&store()?, mask, q),
             }?;
             to_value(page)
@@ -1458,14 +1460,18 @@ pub(super) fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page:
     AuditPage { entries: out, total }
 }
 
-/// 主機稽核 (`state/audit/YYYY-MM-DD.jsonl`) 最近 `days` 天，新到舊。
+/// 主機稽核 (`state/audit/YYYY-MM-DD.jsonl`) 最近 `days` 天，新到舊；`exclude_views` 時不含查看類事件。
 fn host_audit(ctx: &Context, mask: &Masker, query: &AuditQuery) -> std::result::Result<AuditPage, String> {
     let since = time::now_ms() - i64::from(query.days) * time::DAY_MS;
     let lines = host_lines(ctx, query.days)?;
     let recent = lines
         .iter()
         .filter_map(|l| host_entry(l, mask))
-        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since));
+        .filter(|e| time::parse_rfc3339(&e.ts).is_some_and(|ts| ts >= since))
+        // 總覽：查看類事件在篩選與分頁前排除 (total 與分頁都不算)
+        .filter(|e| {
+            !(query.exclude_views && super::web_admin::category_of(&e.event) == uran_web_proto::admin::Category::Views)
+        });
     Ok(paginate(recent, query.q.as_str(), query.page, query.size))
 }
 
@@ -2177,6 +2183,72 @@ mod tests {
         );
         assert_eq!(r["result"]["total"], 1, "{r}");
         assert_eq!(r["result"]["entries"][0]["summary"], "task=1 actor=user");
+    }
+
+    #[test]
+    fn overview_audit_excludes_views_before_paging() {
+        let (_t, c) = ctx();
+        let a = Audit::open_host(&c.home.root).unwrap();
+        a.record("web_login", json!({"via": "web", "actor": "uran"}));
+        a.record("settings_changed", json!({"via": "web", "key": "web.idle_minutes"}));
+        for i in 0..100 {
+            a.record("web_view", json!({"via": "web", "path": "/api/overview", "n": i}));
+        }
+        a.record("web_view_suppressed", json!({"via": "web", "per_minute": 60}));
+        a.record("web_logout", json!({"via": "web", "reason": "user"}));
+        let query = |extra: &str| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":1,"op":"audit.query","actor":"uran","args":{{"source":"host","days":1,"q":"","page":1,"size":20{extra}}}}}"#
+                ),
+            )
+        };
+        let events = |r: &Value| -> Vec<String> {
+            r["result"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["event"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // 總覽：查看類事件不算進 total 與分頁，其他事件新到舊
+        let r = query(r#","exclude_views":true"#);
+        assert_eq!(r["result"]["total"], 3, "{r}");
+        assert_eq!(events(&r), ["web_logout", "settings_changed", "web_login"]);
+        // 關鍵字在排除之後篩選：搜尋 web_view 只剩其他事件中符合的 (`web_login`、`web_logout` 不含 web_view)
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"host","days":1,"q":"WEB_VIEW","page":1,"size":20,"exclude_views":true}}"#,
+        );
+        assert_eq!(r["result"]["total"], 0, "{r}");
+        // 稽核頁 (省略或 false)：全部事件，最新的是查看
+        for extra in ["", r#","exclude_views":false"#] {
+            let r = query(extra);
+            assert_eq!(r["result"]["total"], 104, "{r}");
+            let e = events(&r);
+            assert_eq!(e.len(), 20);
+            assert_eq!(e[0], "web_logout");
+            assert_eq!(e[1], "web_view_suppressed");
+            assert!(e[2..].iter().all(|x| x == "web_view"), "{e:?}");
+        }
+        // 型別混淆與重複的 key：core 端同樣拒絕
+        for bad in [
+            r#","exclude_views":"true""#,
+            r#","exclude_views":1"#,
+            r#","exclude_views":true,"exclude_views":true"#,
+            r#","Exclude_views":true"#,
+        ] {
+            let r = query(bad);
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+        // 任務稽核沒有查看類事件：帶旗標是呼叫端的錯誤，拒絕而非默默忽略
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"audit.query","actor":"uran","args":{"source":"tasks","days":1,"q":"","page":1,"size":20,"exclude_views":true}}"#,
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("exclude_views"), "{r}");
     }
 
     #[test]

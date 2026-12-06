@@ -30,7 +30,8 @@ allow = []
 # 額外允許的上游主機；tarball 與 upstream 不同主機時才需要
 # hosts = []
 
-# 多個上游 (npm、nuget)：依序查詢，第一個有該套件的為準；設定後不可再設 upstream、hosts
+# 多個上游 (npm、nuget)：依序查詢，第一個有該套件的為準
+# 使用時先刪掉或註解掉上面的 upstream 與 hosts：兩者不可與 upstreams 併用，否則拒絕啟動
 # 只有 404 才問下一個；公有排在私有之前時，別人可在公有 registry 註冊同名套件
 # [[npm.upstreams]]
 # name = "nexus"

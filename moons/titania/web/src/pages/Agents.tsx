@@ -216,10 +216,23 @@ function RuleEditor({ index, rule, onChange, onRemove }: { index: number; rule: 
   );
 }
 
-export const AGENT_FORM = "agent-form";
+/** Agent 設定表單的編輯中的值 */
+export interface AgentDraft {
+  environment: string;
+  concurrency: string;
+  task_minutes: string;
+  rules: RuleDraft[];
+}
 
-/** Agent 的設定：Environment、並行數、每個任務的分鐘數、Auto 規則；由操作列的「儲存設定」送出 */
-function AgentSettings({ detail, envs, act, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; act: ReturnType<typeof useAction>; onSaved: () => void }) {
+/** 表單是否與伺服器的值不同 (沒有修改時停用「儲存 Agent 設定」) */
+export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
+  const rulesKey = (rs: readonly RuleDraft[]) => JSON.stringify(rs.map((r) => [r.kinds, r.projects, r.groups]));
+  return x.environment !== detail.environment || x.concurrency !== String(detail.concurrency) || x.task_minutes !== String(detail.task_minutes) || rulesKey(x.rules) !== rulesKey(detail.rules.map(ruleDraft));
+}
+
+/** Agent 的設定：Environment、並行數、每個任務的分鐘數、Auto 規則；由表單底部的「儲存 Agent 設定」送出 */
+function AgentSettings({ detail, envs, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; onSaved: () => void }) {
+  const act = useAction();
   const [env, setEnv] = useState(detail.environment);
   const [concurrency, setConcurrency] = useState(String(detail.concurrency));
   const [minutes, setMinutes] = useState(String(detail.task_minutes));
@@ -233,6 +246,7 @@ function AgentSettings({ detail, envs, act, onSaved }: { detail: AgentDetail; en
     setMinutes(String(detail.task_minutes));
     setRules(detail.rules.map(ruleDraft));
   }, [sig]);
+  const dirty = agentDirty(detail, { environment: env, concurrency, task_minutes: minutes, rules });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -247,7 +261,7 @@ function AgentSettings({ detail, envs, act, onSaved }: { detail: AgentDetail; en
     if (ok) onSaved();
   };
   return (
-    <form id={AGENT_FORM} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
+    <form className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
       <section className="dsec" aria-label="設定">
         <h2 className="ag-h">設定</h2>
         <div className="ag-nums3">
@@ -264,7 +278,7 @@ function AgentSettings({ detail, envs, act, onSaved }: { detail: AgentDetail; en
         <h2 className="ag-h">
           Auto 規則 <span className="ag-h-n">{rules.length}</span>
         </h2>
-        <p className="ag-note">符合任一條規則的 MR、Issue、任務才會交給這個 Agent；沒有規則時只處理指定給它的任務。專案與群組都空白時為所有專案。修改後按操作列的「儲存設定」。</p>
+        <p className="ag-note">符合任一條規則的 MR、Issue、任務才會交給這個 Agent；沒有規則時只處理指定給它的任務。專案與群組都空白時為所有專案。</p>
         <div className="ag-rules">
           {rules.map((r, i) => (
             <RuleEditor key={i} index={i} rule={r} onChange={(n) => setRules((rs) => rs.map((x, j) => (j === i ? n : x)))} onRemove={() => setRules((rs) => rs.filter((_, j) => j !== i))} />
@@ -279,6 +293,13 @@ function AgentSettings({ detail, envs, act, onSaved }: { detail: AgentDetail; en
           <Btn onClick={() => setRules((rs) => [...rs, { kinds: ["mr"], projects: "", groups: "" }])}>新增規則</Btn>
         </div>
       </section>
+      <div className="ag-actions">
+        <span className="sp" />
+        <Btn type="submit" primary busy={act.busy} disabled={!dirty}>
+          儲存 Agent 設定
+        </Btn>
+      </div>
+      <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
     </form>
   );
 }
@@ -429,7 +450,6 @@ export function AgentPage({ name }: { name: string }) {
   const todos = useApi<AgentTodos>("/api/agents/todos", POLL);
   const envs = useApi<EnvironmentView[]>("/api/environments");
   const overview = useOverview();
-  const save = useAction();
   const act = useAction();
   useFlash(act.setNotice);
   const [asking, setAsking] = useState(false);
@@ -458,29 +478,16 @@ export function AgentPage({ name }: { name: string }) {
       go({ page: "agents" });
     });
   const stopAuto = () => void act.run(() => api("/api/auto/stop", { method: "POST", body: { agent: name } }), `已停止 ${name} 的 Auto`).then(refresh);
-  const error = save.error ?? act.error;
   return (
     <div className="page">
       <DetailTitle icon="bot" parent="Agent" parentHref={href({ page: "agents" })} title={<Txt value={name} />} />
       <CmdBar>
-        <Cmd icon="check" label="儲存設定" form={AGENT_FORM} busy={save.busy} disabled={!d} />
         {on ? <Cmd icon="stop" label="停止 Auto" onClick={stopAuto} disabled={act.busy} /> : <Cmd icon="play" label="開啟 Auto" onClick={() => setStarting(true)} disabled={!view} />}
         <Cmd icon="x" label="刪除 Agent" danger onClick={() => setAsking(true)} disabled={!d || act.busy} />
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
       </CmdBar>
-      <MessageBar
-        error={error ?? detail.error}
-        notice={save.notice ?? act.notice}
-        onClose={
-          error
-            ? () => {
-                save.setError(null);
-                act.setError(null);
-              }
-            : undefined
-        }
-      />
+      <MessageBar error={act.error ?? detail.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="detail">
         {d && (
           <p className="ag-meta">
@@ -505,7 +512,6 @@ export function AgentPage({ name }: { name: string }) {
             <AgentSettings
               detail={d}
               envs={envs.data ?? []}
-              act={save}
               onSaved={() => {
                 detail.reload();
                 list.reload();

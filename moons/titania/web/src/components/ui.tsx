@@ -73,10 +73,10 @@ export function Spinner({ size = 16 }: { size?: number }) {
   );
 }
 
-/** 操作列的按鈕；busy 時圖示換成轉圈並停用；`form` 時為該表單的送出按鈕 */
-export function Cmd({ icon, label, onClick, disabled, busy = false, form, danger = false }: { icon: IconName; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; form?: string; danger?: boolean }) {
+/** 操作列的按鈕；busy 時圖示換成轉圈並停用 */
+export function Cmd({ icon, label, onClick, disabled, busy = false, danger = false }: { icon: IconName; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; danger?: boolean }) {
   return (
-    <button type={form ? "submit" : "button"} form={form} className={danger ? "cmd danger" : "cmd"} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button type="button" className={danger ? "cmd danger" : "cmd"} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
       {busy ? <Spinner /> : <Icon name={icon} />}
       {label}
     </button>

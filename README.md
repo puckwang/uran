@@ -4,7 +4,7 @@
 
 給 AI agent 的沙箱：`uran start` 啟動整個系統，`uran agent` 就在隔離的容器內開一個 Claude Code session。
 
-> 名稱取自天王星 (Ouranos)；周邊服務以其衛星命名：[Ariel](moons/ariel) (egress)、[Portia](moons/portia) (套件)、[Prospero](moons/prospero) (稽核)、[Miranda](moons/miranda) (agent 與 core 之間的訊息轉送)、[Oberon](moons/oberon) (GitLab connector，選用)、[Titania](moons/titania) (WebUI，選用)。
+> 名稱取自天王星 (Ouranos)，周邊服務以其衛星命名，見下方的衛星表。
 
 ## 快速開始
 
@@ -34,14 +34,14 @@ uran audit --since week              # 稽核報表
 | 怎麼編譯、測試、取得 binary | [開發](docs/development.md) |
 | 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
 
-| 衛星 | 文件 |
-|---|---|
-| [Ariel](moons/ariel) | [架構](moons/ariel/docs/architecture.md)、[設定](moons/ariel/docs/configuration.md)、[稽核紀錄](moons/ariel/docs/audit-log.md)、[開發](moons/ariel/docs/development.md) |
-| [Portia](moons/portia) | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
-| [Prospero](moons/prospero) | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
-| [Miranda](moons/miranda) | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
-| [Oberon](moons/oberon) | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
-| [Titania](moons/titania) | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
+| 衛星 | 用途 | 文件 |
+|---|---|---|
+| [Ariel](moons/ariel) | egress | [架構](moons/ariel/docs/architecture.md)、[設定](moons/ariel/docs/configuration.md)、[稽核紀錄](moons/ariel/docs/audit-log.md)、[開發](moons/ariel/docs/development.md) |
+| [Portia](moons/portia) | 套件 | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
+| [Prospero](moons/prospero) | 稽核 | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
+| [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
+| [Oberon](moons/oberon) | 選用的 GitLab connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
+| [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
 
 ## 授權
 

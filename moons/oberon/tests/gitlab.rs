@@ -1655,6 +1655,172 @@ async fn mr_info_is_scoped_and_cleaned() {
     }
 }
 
+/// read_mr：任何內容因上限截斷或略過時 `truncated` 為 true (description、單則留言、單一 diff、合計、分頁上限)；
+/// 剛好在上限、或只移除不安全字元時為 false
+#[tokio::test]
+async fn read_mr_marks_every_truncation() {
+    const TEXT: usize = 65_536;
+    const NOTE: usize = 8_192;
+    const DIFF: usize = 32_768;
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri()),
+            "default_branch": "main"
+        })))
+        .mount(&s)
+        .await;
+    let note = |id: u64, body: String| {
+        json!({"id": id, "body": body, "author": {"id": 10, "username": "alice"},
+               "created_at": "2026-11-02T00:00:00Z", "system": false})
+    };
+    let notes = |n: u64, len: usize| -> Value {
+        (0..n)
+            .map(|i| json!({"id": format!("d{i}"), "notes": [note(i + 1, "n".repeat(len))]}))
+            .collect()
+    };
+    let diff = |len: usize| json!({"old_path": "a.rs", "new_path": "a.rs", "diff": "+".repeat(len)});
+    let diffs = |n: usize, len: usize| -> Value { (0..n).map(|_| diff(len)).collect() };
+    // 不安全字元在上限之外：清除後剛好在上限
+    let unsafe_tail = "\u{1b}\u{202e}\u{200b}";
+    let cases: Vec<(u64, &str, String, Value, Value, bool)> = vec![
+        // 留言合計超過上限而停止加入，且沒有 diff (原本的 bug)
+        (
+            20,
+            "notes over total, no diffs",
+            String::new(),
+            notes(70, 8_000),
+            json!([]),
+            true,
+        ),
+        (21, "one note cut", String::new(), notes(1, NOTE + 1), json!([]), true),
+        (22, "description cut", "d".repeat(TEXT + 1), json!([]), json!([]), true),
+        (23, "one diff cut", String::new(), json!([]), diffs(1, DIFF + 1), true),
+        (24, "diffs over total", String::new(), json!([]), diffs(20, DIFF), true),
+        // GitLab 沒有給完整的 diff
+        (
+            40,
+            "diff too large",
+            String::new(),
+            json!([]),
+            json!([{"old_path": "a", "new_path": "a", "diff": "", "too_large": true}]),
+            true,
+        ),
+        (
+            41,
+            "diff collapsed",
+            String::new(),
+            json!([]),
+            json!([{"old_path": "a", "new_path": "a", "diff": "", "collapsed": true}]),
+            true,
+        ),
+        // description 計入合計：加上留言後超過，diff 不加入
+        (
+            25,
+            "description counts to total",
+            "d".repeat(TEXT),
+            notes(57, NOTE),
+            diffs(1, 1),
+            true,
+        ),
+        // 每頁 100 筆，達 5 頁的分頁上限，後面可能還有
+        (
+            26,
+            "discussions hit page limit",
+            String::new(),
+            notes(100, 1),
+            json!([]),
+            true,
+        ),
+        (
+            27,
+            "diffs hit page limit",
+            String::new(),
+            json!([]),
+            diffs(100, 1),
+            true,
+        ),
+        (
+            28,
+            "exactly at limits",
+            format!("{}{unsafe_tail}", "d".repeat(TEXT)),
+            json!([{"id": "d", "notes": [note(1, format!("{}{unsafe_tail}", "n".repeat(NOTE))),
+                                         {"id": 2, "body": "x".repeat(NOTE + 1), "author": {"id": 1, "username": "x"},
+                                          "created_at": "", "system": true}]}]),
+            json!([{"old_path": "a", "new_path": "a", "diff": format!("{}{unsafe_tail}", "+".repeat(DIFF))}]),
+            false,
+        ),
+        // 最後一筆讓合計超過上限，但沒有內容被略過
+        (
+            29,
+            "last item crosses total",
+            String::new(),
+            notes(64, NOTE),
+            diffs(1, DIFF),
+            false,
+        ),
+        (30, "empty", String::new(), json!([]), json!([]), false),
+    ];
+    for (iid, _, description, discussions, files, _) in &cases {
+        let base = format!("/api/v4/projects/7/merge_requests/{iid}");
+        Mock::given(method("GET"))
+            .and(path(base.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "iid": iid, "title": "t", "description": description, "state": "opened",
+                "author": {"id": 10, "username": "alice"}, "sha": null,
+                "source_branch": "f", "target_branch": "main"
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/discussions")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(discussions))
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/diffs")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(files))
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (iid, name, _, _, _, want) in &cases {
+        let req = json!({"id": 2, "op": "read_mr", "args": {"project": "7", "iid": iid}});
+        let v = call(&mut cw, &mut cr, &req.to_string()).await;
+        let r = &v["result"];
+        assert_eq!(r["truncated"], *want, "{name}: {}", v["error"]);
+        let len = |k: &str| r[k].as_array().unwrap().len();
+        match *iid {
+            20 => assert!((60..70).contains(&len("discussions")) && len("diffs") == 0, "{name}"),
+            21 => assert_eq!(r["discussions"][0]["body"].as_str().unwrap().len(), NOTE, "{name}"),
+            22 => assert_eq!(r["description"].as_str().unwrap().len(), TEXT, "{name}"),
+            23 => assert_eq!(r["diffs"][0]["diff"].as_str().unwrap().len(), DIFF, "{name}"),
+            24 => assert!(len("diffs") < 20, "{name}"),
+            25 => assert_eq!((len("discussions"), len("diffs")), (57, 0), "{name}"),
+            26 => assert_eq!(len("discussions"), 500, "{name}"),
+            27 => assert_eq!(len("diffs"), 500, "{name}"),
+            28 => {
+                assert_eq!(r["description"].as_str().unwrap().len(), TEXT, "{name}");
+                assert_eq!((len("discussions"), len("diffs")), (1, 1), "{name}");
+                assert_eq!(r["discussions"][0]["body"].as_str().unwrap().len(), NOTE, "{name}");
+                assert_eq!(r["diffs"][0]["diff"].as_str().unwrap().len(), DIFF, "{name}");
+            }
+            29 => assert_eq!((len("discussions"), len("diffs")), (64, 1), "{name}"),
+            _ => {}
+        }
+    }
+}
+
 /// review 的 reviewed：殘留的 draft 先刪除，draft note 後 bulk_publish；送出失敗時刪除剛建立的；範圍外不呼叫
 #[tokio::test]
 async fn reviewed_publishes_a_draft_note() {

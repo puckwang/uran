@@ -2728,7 +2728,7 @@ pub fn run(ctx: &Context) -> Result<()> {
     let _lock = Lock::acquire_at(&ctx.path(PID_FILE), "uran daemon is already running")?;
     log_to(&ctx.path(LOG_FILE))?;
     let token = gitlab_token(ctx)?;
-    crate::home::write_atomic(&ctx.path(STAMP_FILE), format!("{}\n", config_stamp(ctx)?).as_bytes())?;
+    crate::home::write_atomic(&ctx.path(STAMP_FILE), Stamp::current(ctx)?.render().as_bytes())?;
     let link = token.as_ref().map(|_| {
         let link = Arc::new(Oberon::default());
         link.report_to(ctx.path(oberon::POLL_FILE));
@@ -3022,9 +3022,80 @@ pub fn ensure_running(ctx: &Context) -> Result<()> {
     )))
 }
 
-/// daemon 讀入的設定 (GitLab 設定、已設定的秘密、workspace 的位置) 的 hash：daemon 啟動時寫入 [`STAMP_FILE`]。
+/// daemon 啟動時寫入的 [`Stamp`]
 pub const STAMP_FILE: &str = "state/daemon.stamp";
 
+/// 執行中的 daemon 是哪個 binary、讀入了哪些設定。任一項與現在不同時 [`restart_if_changed`] 重啟 daemon。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    /// [`binary_id`]
+    pub binary: String,
+    /// [`config_stamp`]
+    pub config: String,
+}
+
+impl Stamp {
+    pub fn current(ctx: &Context) -> Result<Self> {
+        Ok(Self {
+            binary: binary_id().to_string(),
+            config: config_stamp(ctx)?,
+        })
+    }
+
+    pub fn render(&self) -> String {
+        format!("binary {}\nconfig {}\n", self.binary, self.config)
+    }
+
+    /// 解析不了 (含舊版只有一行 config hash 的格式) 時為 `None`。
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        let binary = lines.next()?.strip_prefix("binary ")?;
+        let config = lines.next()?.strip_prefix("config ")?;
+        lines.next().is_none().then(|| Self {
+            binary: binary.to_string(),
+            config: config.to_string(),
+        })
+    }
+
+    /// 執行中的 daemon 寫的 stamp (`recorded`) 與現在不同時，回傳重啟的原因。
+    /// 讀不到或格式不同時視為 binary 換了：舊版 binary 的 daemon 寫的是另一種格式。
+    pub fn restart_reason(&self, recorded: &str) -> Option<&'static str> {
+        let Some(old) = Self::parse(recorded) else {
+            return Some("the uran binary changed");
+        };
+        match (old.binary == self.binary, old.config == self.config) {
+            (true, true) => None,
+            (false, true) => Some("the uran binary changed"),
+            (true, false) => Some("GitLab settings, secrets or the workspace changed"),
+            (false, false) => Some("the uran binary and settings changed"),
+        }
+    }
+}
+
+/// 這個 binary 的識別：版號、內嵌資源，以及執行檔的大小與修改時間。
+/// 同版號重新建置、只改 core 的 Rust 程式時，執行檔也會不同。
+/// 讀不到執行檔時只用版號與內嵌資源。
+pub fn binary_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let exe = std::env::current_exe().and_then(std::fs::metadata).ok().map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (m.len(), mtime)
+        });
+        binary_id_from(&crate::assets::all_assets_hash(), exe)
+    })
+}
+
+fn binary_id_from(assets: &str, exe: Option<(u64, u128)>) -> String {
+    let exe = exe.map_or_else(|| "unknown".to_string(), |(len, mtime)| format!("{len}:{mtime}"));
+    crate::assets::sha256_hex(format!("{}\0{assets}\0{exe}", env!("CARGO_PKG_VERSION")).as_bytes())
+}
+
+/// daemon 讀入的設定 (GitLab 與 WebUI 設定、已設定的秘密、workspace 的位置) 的 hash
 pub fn config_stamp(ctx: &Context) -> Result<String> {
     let mut buf = toml::to_string(&ctx.cfg.gitlab)
         .map_err(|e| Error::new(e.to_string()))?
@@ -3055,12 +3126,29 @@ pub fn restart_if_changed(ctx: &Context) -> Result<()> {
     if running(ctx).ok().flatten().is_none() {
         return Ok(());
     }
-    let current = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
-    if current.trim() == config_stamp(ctx)? {
+    let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
+    let current = Stamp::current(ctx)?;
+    let Some(reason) = current.restart_reason(&recorded) else {
+        return Ok(());
+    };
+    let auto = super::agent::live_auto_sessions(&ctx.path(crate::home::STATE));
+    if defer_restart(&current, &recorded, auto) {
+        eprintln!(
+            "[uran] warning: {reason}, but {auto} auto session(s) are running; the core daemon keeps the old version \
+             until they finish (`uran auto stop`, then `uran start`)"
+        );
         return Ok(());
     }
-    eprintln!("[uran] restarting the core daemon (GitLab settings, secrets or the workspace changed)");
+    eprintln!("[uran] restarting the core daemon ({reason})");
     stop(ctx)
+}
+
+/// 只有 binary 換了而 Auto 的 session 仍在執行時，延後重啟：重啟會讓執行中的 Auto 任務失敗。
+/// 設定改變 (GitLab、秘密、workspace、WebUI) 時照常重啟，daemon 必須讀入新的設定。
+/// 舊版 binary 的 stamp 只有一行設定的 hash (算法相同)；讀不到時設定視為改變 (fail closed)。
+fn defer_restart(current: &Stamp, recorded: &str, live_auto: usize) -> bool {
+    let old_config = Stamp::parse(recorded).map_or_else(|| recorded.trim().to_string(), |old| old.config);
+    live_auto > 0 && !old_config.is_empty() && old_config == current.config
 }
 
 /// `uran stop`、`uran down`：停止 daemon (SIGTERM，最多等 5 秒)。
@@ -5862,6 +5950,91 @@ mod tests {
             config_stamp(&ctx("/Volumes/Other/agents")).unwrap()
         );
         assert!(config_stamp(&ctx("relative")).is_err(), "invalid value fails closed");
+    }
+
+    /// binary 換了 (版號、內嵌資源或執行檔不同) 時 stamp 不同，daemon 重新啟動；相同時不重啟
+    #[test]
+    fn daemon_stamp_tracks_the_binary() {
+        let assets = crate::assets::all_assets_hash();
+        let id = |exe| binary_id_from(&assets, exe);
+        assert_eq!(id(Some((10, 7))), id(Some((10, 7))));
+        assert_ne!(id(Some((10, 7))), id(Some((10, 8))), "rebuilt: new mtime");
+        assert_ne!(id(Some((10, 7))), id(Some((11, 7))), "rebuilt: new size");
+        assert_ne!(id(Some((10, 7))), id(None));
+        assert_ne!(id(None), binary_id_from("other assets", None));
+        assert_eq!(binary_id(), binary_id(), "stable within one process");
+
+        let stamp = |binary: &str, config: &str| Stamp {
+            binary: binary.into(),
+            config: config.into(),
+        };
+        let now = stamp("b1", "c1");
+        assert_eq!(Stamp::parse(&now.render()), Some(now.clone()));
+        assert_eq!(now.restart_reason(&now.render()), None);
+        assert_eq!(
+            now.restart_reason(&stamp("b0", "c1").render()),
+            Some("the uran binary changed")
+        );
+        assert_eq!(
+            now.restart_reason(&stamp("b1", "c0").render()),
+            Some("GitLab settings, secrets or the workspace changed")
+        );
+        assert_eq!(
+            now.restart_reason(&stamp("b0", "c0").render()),
+            Some("the uran binary and settings changed")
+        );
+        // 舊版 daemon 的 stamp 只有一行 config hash：即使 hash 相同也重啟
+        for old in [
+            "c1\n",
+            "c1",
+            "",
+            "binary b1\n",
+            "binary b1\nconfig c1\nextra\n",
+            "config c1\nbinary b1\n",
+        ] {
+            assert_eq!(now.restart_reason(old), Some("the uran binary changed"), "{old:?}");
+        }
+    }
+
+    /// Auto 執行中只換了 binary 時延後重啟；設定改變或沒有 Auto 時照常重啟
+    #[test]
+    fn binary_only_restart_waits_for_auto_sessions() {
+        let cur = Stamp {
+            binary: "new".into(),
+            config: "c".into(),
+        };
+        let same_cfg = Stamp {
+            binary: "old".into(),
+            config: "c".into(),
+        }
+        .render();
+        let other_cfg = Stamp {
+            binary: "old".into(),
+            config: "d".into(),
+        }
+        .render();
+        // Auto 執行中：只有 binary 換了 (含舊版只有設定 hash 的 stamp) 時延後
+        assert!(defer_restart(&cur, &same_cfg, 1));
+        assert!(defer_restart(&cur, "c\n", 2));
+        // 設定也換了、舊版 stamp 的設定不同、讀不到 stamp：照常重啟
+        assert!(!defer_restart(&cur, &other_cfg, 1));
+        assert!(!defer_restart(&cur, "d\n", 1));
+        assert!(!defer_restart(&cur, "", 1));
+        assert!(!defer_restart(&cur, "\n", 1));
+        // 沒有 Auto：照常重啟
+        assert!(!defer_restart(&cur, &same_cfg, 0));
+        assert!(!defer_restart(&cur, "", 0));
+    }
+
+    /// 現在的 stamp 寫入後讀回，與重新計算的相同 (同一個 binary、同樣的設定不重啟)
+    #[test]
+    fn current_stamp_round_trips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = super::super::Context::for_test(home, crate::config::Config::with_workspace(Some("/w")));
+        let s = Stamp::current(&ctx).unwrap();
+        assert_eq!(s.binary, binary_id());
+        assert_eq!(s.restart_reason(&Stamp::current(&ctx).unwrap().render()), None);
     }
 
     #[test]

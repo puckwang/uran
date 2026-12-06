@@ -195,14 +195,27 @@ pub fn core_message(e: &str) -> String {
     text::visible(&cut).replace('\n', " ")
 }
 
+/// core 拒絕的訊息；core 比 titania 舊時不認得新的欄位，提示重新執行 uran start
+fn rejected_message(e: &str) -> String {
+    let msg = core_message(e);
+    if e.contains("unknown field") {
+        format!("{msg}; if uran was just updated, run uran start")
+    } else {
+        msg
+    }
+}
+
 fn core_error(e: CallError) -> Response<Body> {
     match e {
         CallError::NotConnected | CallError::Disconnected => {
             error(StatusCode::SERVICE_UNAVAILABLE, "uran core is not connected")
         }
         CallError::Timeout => error(StatusCode::GATEWAY_TIMEOUT, "uran core did not answer in time"),
-        CallError::BadReply => error(StatusCode::BAD_GATEWAY, "unexpected reply from uran core"),
-        CallError::Rejected(msg) => error(StatusCode::CONFLICT, &core_message(&msg)),
+        CallError::BadReply => error(
+            StatusCode::BAD_GATEWAY,
+            "unexpected reply from uran core; if uran was just updated, run uran start",
+        ),
+        CallError::Rejected(msg) => error(StatusCode::CONFLICT, &rejected_message(&msg)),
     }
 }
 
@@ -1213,6 +1226,8 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
         page: 1,
         // 只取前 OVERVIEW_AUDIT 筆：最小的一頁就夠
         size: AUDIT_PAGE_SIZES[0],
+        // 每次查看都記 `web_view`：不排除時總覽只剩查看
+        exclude_views: true,
     };
     let (status, approvals, agents, audit) = tokio::join!(
         core.call::<StatusView>(user, Op::Status(Empty {})),
@@ -1308,6 +1323,20 @@ mod tests {
         assert_eq!(core_message("not queued"), "not queued");
         assert_eq!(core_message("a\u{1b}[31mb\u{202e}c\nd"), "a\u{FFFD}[31mb\u{FFFD}c d");
         assert_eq!(core_message(&"字".repeat(1000)).chars().count(), MAX_ERROR);
+    }
+
+    #[test]
+    fn rejected_messages_hint_at_an_old_core() {
+        assert_eq!(rejected_message("not queued"), "not queued");
+        assert_eq!(
+            rejected_message("unknown field `exclude_views`, expected one of `source`"),
+            "unknown field `exclude_views`, expected one of `source`; if uran was just updated, run uran start"
+        );
+        // 提示附在限制長度、換掉隱藏字元之後
+        let long = format!("unknown field \u{202e}{}", "x".repeat(1000));
+        let m = rejected_message(&long);
+        assert!(m.ends_with("; if uran was just updated, run uran start"));
+        assert!(!m.contains('\u{202e}'));
     }
 
     #[test]

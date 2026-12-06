@@ -240,8 +240,20 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   const blade = page.locator("main");
   const toolbar = page.getByRole("toolbar");
   const form = blade.getByRole("form", { name: "Agent 設定" });
+  // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
+  const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
+  await expect(toolbar.getByRole("button")).toHaveText(["開啟 Auto", "刪除 Agent", "重新整理"]);
+  await expect(form.getByRole("button").last()).toHaveText("儲存 Agent 設定");
+  const formBox = (await form.boundingBox())!;
+  const rulesBox = (await form.getByRole("region", { name: "Auto 規則" }).boundingBox())!;
+  const saveBox = (await saveAgent.boundingBox())!;
+  expect(saveBox.y).toBeGreaterThanOrEqual(rulesBox.y + rulesBox.height);
+  expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
+  // 沒有修改時停用
+  await expect(saveAgent).toBeDisabled();
   await form.getByLabel("並行數 (1–4)").fill("5");
-  await toolbar.getByRole("button", { name: "儲存設定" }).click();
+  await expect(saveAgent).toBeEnabled();
+  await saveAgent.click();
   await expect(form).toContainText("1 到 4");
   await form.getByLabel("並行數 (1–4)").fill("2");
   await form.getByLabel("每個任務 (分鐘，1–120)").fill("30");
@@ -251,13 +263,15 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   await rule.getByLabel(/^專案/).fill("group/app\n42");
   await rule.getByLabel(/^群組/).fill("team");
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
-  await toolbar.getByRole("button", { name: "儲存設定" }).click();
+  await saveAgent.click();
   expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", concurrency: 2, task_minutes: 30, rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: ["team"] }] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
+  // 儲存後重新讀取，回到停用
+  await expect(saveAgent).toBeDisabled();
   // 規則沒有任務類型：前端擋下
   await rule.getByLabel("MR").uncheck();
   await rule.getByLabel("Issue").uncheck();
-  await toolbar.getByRole("button", { name: "儲存設定" }).click();
+  await saveAgent.click();
   await expect(form).toContainText("規則 1：至少選一種任務類型");
   await rule.getByRole("button", { name: "移除" }).click();
   await expect(form.getByRole("group", { name: "規則 1" })).toHaveCount(0);

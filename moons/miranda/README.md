@@ -4,7 +4,8 @@ Uran System 的 MCP relay：agent 經 MCP 呼叫 Task List，miranda 轉給主�
 
 | 功能 | 說明 |
 |---|---|
-| agent 端 | MCP over HTTP (`POST /mcp`)，只在 internal 的 agent network |
+| agent 端 | MCP over HTTP `POST /mcp`，只在 internal 的 agent network |
+| | 用量回報 `POST /hook` |
 | core 端 | core 以 `exec -i uran-miranda /miranda control` 接上，一行一個 JSON |
 | 部署 | scratch image、非 root、唯讀根檔案系統、`cap_drop: ALL`，不連外 |
 

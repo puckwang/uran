@@ -202,7 +202,7 @@ pub struct CiRules {
     pub has_include: bool,
 }
 
-/// 改到 GitLab CI 的設定：`.gitlab-ci.yml`、`*.gitlab-ci.yml`、`.gitlab/` 底下、自訂的設定檔、`local:` 引用的檔案；
+/// 改到 GitLab CI 的設定：`.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/` 底下、自訂的設定檔、`local:` 引用的檔案；
 /// 根設定有 `include` 時，任何 `.yml`／`.yaml`。
 pub fn touches_ci(files: &[String], rules: &CiRules) -> Vec<String> {
     files

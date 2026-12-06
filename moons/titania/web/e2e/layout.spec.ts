@@ -44,7 +44,7 @@ test("導覽：順序與名稱 (Environment 獨立、稽核紀錄、分隔線後
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
   // 核准後面可能有待核准數 (前面的測試留下的)
-  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", "Auto", "任務", /^核准( \d+)?$/, "Environment", "稽核紀錄", "設定", "系統"]);
+  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "設定", "系統"]);
   // 分隔線在「稽核紀錄」與「設定」之間；系統是最後一個
   expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "Agent", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "設定", "系統"]);
   await expect(nav.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");

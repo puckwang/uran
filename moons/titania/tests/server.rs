@@ -895,6 +895,9 @@ async fn json_is_strict() {
         "/api/audit?source=host&days=1&q=&page=1&size=20&size=100",
         "/api/audit?source=host&days=1&q=&page=1&Size=50",
         "/api/audit?source=host&days=1&q=&page=1&size=50&siz%65=50",
+        // 排除查看類事件只給總覽：稽核頁不接受
+        "/api/audit?source=host&days=1&q=&page=1&size=50&exclude_views=true",
+        "/api/audit?source=host&days=1&q=&page=1&size=50&exclude_views=false",
     ] {
         let r = send(h.addr, "GET", p, &l.get(), "").await;
         assert_eq!(r.status, 400, "{p}");
@@ -933,7 +936,8 @@ async fn api_results_have_a_fixed_structure() {
     assert_eq!(r.json().as_object().unwrap().len(), 2, "entries and total only");
     assert_eq!(
         h.core.last()["args"],
-        json!({"source": "tasks", "days": 7, "q": "修 bug", "page": 2, "size": 100})
+        json!({"source": "tasks", "days": 7, "q": "修 bug", "page": 2, "size": 100}),
+        "the audit page never excludes views"
     );
     let r = send(h.addr, "GET", "/api/settings/secrets", &l.get(), "").await;
     assert_eq!(r.json(), json!([{"name": "github", "set": true, "updated": null}]));
@@ -964,6 +968,11 @@ async fn api_results_have_a_fixed_structure() {
     let r = send(h.addr, "GET", "/api/settings/network", &l.get(), "").await;
     assert_eq!(r.status, 502);
     assert!(!r.body.contains("secret"));
+    // 舊版 core 的回覆也是這種情況：提示重新執行 uran start
+    assert_eq!(
+        r.json()["error"],
+        "unexpected reply from uran core; if uran was just updated, run uran start"
+    );
     // core 的錯誤：長度限制、控制字元換成 �
     let r = send(h.addr, "POST", "/api/tasks/7/cancel", &l.post(), "").await;
     assert_eq!(r.status, 409);
@@ -1000,7 +1009,7 @@ async fn overview_is_aggregated_and_cached() {
         .unwrap();
     assert_eq!(
         audit["args"],
-        json!({"source": "host", "days": 1, "q": "", "page": 1, "size": 20})
+        json!({"source": "host", "days": 1, "q": "", "page": 1, "size": 20, "exclude_views": true})
     );
     let pending = h
         .core

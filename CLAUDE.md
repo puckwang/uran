@@ -71,7 +71,7 @@ npm run e2e -- --trace off                     # Playwright (需要 Chromium；C
 (cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 URAN_TEST_MIRANDA_BIN=$PWD/../moons/miranda/target/debug/miranda \
   URAN_TEST_OBERON_BIN=$PWD/../moons/oberon/target/debug/oberon URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
   URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab cargo test --locked --test protocol)
-(cd core && cargo build --release --locked) && bash core/tests/e2e/run.sh   # 需要 docker
+(cd core && cargo build --release --locked) && URAN_E2E_LOCAL=1 bash core/tests/e2e/run.sh   # 需要 docker；會取代本機 uran 的 image 與容器，先 uran down (CI 以 CI=true 執行)
 ```
 
 衛星的 image 與冒煙測試 (在各衛星目錄執行)：
