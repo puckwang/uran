@@ -5,7 +5,7 @@ Uran System 的 egress proxy：agent 容器對外的唯一出口，以網域白�
 | 功能 | 說明 |
 |---|---|
 | 過濾 | CONNECT 網域白名單，未設定時全部拒絕 |
-| 稽核 | Squid access log (stdout＋TCP 送往稽核服務) |
+| 稽核 | Squid access log，送到 stdout 與 TCP 稽核服務 |
 | 部署 | Alpine＋Squid，非 root、唯讀 root filesystem、`cap_drop: ALL` |
 
 ## 快速開始

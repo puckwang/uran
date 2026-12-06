@@ -13,11 +13,11 @@ Portia ────────────────────────�
 | `summary` | tool 呼叫、拒絕、prompt、對外連線、套件請求的數量 |
 | `tools`、`bash` | 各 tool 次數與失敗數、最常執行的 Bash 指令 |
 | `rejected` | 被權限規則拒絕的 tool 呼叫與參數 |
-| `prompts` | 使用者 prompt (預設不顯示) |
-| `hosts`、`denied` | 放行與被封鎖的網站 (只記 host) |
+| `prompts` | 使用者 prompt，預設不顯示 |
+| `hosts`、`denied` | 放行與被封鎖網站的 host |
 | `packages` | 下載過的套件與被拒絕的套件 |
 
-`prospero records` 另輸出逐筆紀錄 (篩選、分頁，供 WebUI 查詢)，見[設定](docs/configuration.md#逐筆紀錄-webui)。
+`prospero records` 另輸出可篩選、分頁的逐筆紀錄，供 WebUI 查詢，見[設定](docs/configuration.md#逐筆紀錄-webui)。
 
 ## 文件
 

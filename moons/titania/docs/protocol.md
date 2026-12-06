@@ -2,49 +2,89 @@
 
 ## 前端 API 的回應
 
-請求的路徑、參數與必帶的 header 見 [docs/web.md](../../../docs/web.md#前端-api)；這裡是回應的 JSON 結構 (與 `web/src/api` 一致)。view 的欄位見 `proto` 的 `wire`、`agents` 模組。
+請求的路徑、參數與必帶的 header 見 [docs/web.md](../../../docs/web.md#前端-api)。這裡是回應的 JSON 結構，與 `web/src/api` 一致。view 的欄位見 `proto` 的 `wire`、`agents` 模組。
 
 | 請求 | 成功 (200) |
 |---|---|
 | `POST /api/login` `{user, password}` | `{csrf}` + `Set-Cookie` |
 | `GET /api/session` | `{user}` |
-| `POST /api/logout` | `{}` + `Clear-Site-Data` + 清除 cookie (`Max-Age=0`) |
-| `GET /api/overview` | `{status: StatusView, approvals: ApprovalView[] (待核准), agents: AgentView[], events: AuditEntry[] (今天的主機稽核前 10 筆)}`；寫入後清除快取 |
-| `GET /api/agents` | `AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task}`；`state` 為 `waiting`、`working`、`session`、`idle`、`off` |
+| `POST /api/logout` | `{}` + `Clear-Site-Data` + 以 `Max-Age=0` 清除 cookie |
+| `GET /api/overview` | `{status: StatusView, approvals: ApprovalView[], agents: AgentView[], events: AuditEntry[]}` |
+| | `approvals` 為待核准的項目 |
+| | `events` 為最近 24 小時的主機稽核，最新的 10 筆 |
+| | 寫入後清除快取 |
+| `GET /api/agents` | `AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task}` |
+| | `state` 為 `waiting`、`working`、`session`、`idle`、`off` |
 | `GET /api/agents/detail?name=` | `AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], memory, settings, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}` |
-| `GET /api/environments` | `EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}`；`container` 為 `running`、`stopped`、`unknown`；`forwards` 為永久轉送的 port；`claude_edit` 為 `{phase, minutes, until_ms, proposal}` 或 `null` (`phase`：`pending_on`、`on`、`pending_off`、`review`；`proposal` 只在 `review` 時為 `{settings, memory, lost, risky}`) |
+| `GET /api/environments` | `EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}` |
+| | `container` 為 `running`、`stopped`、`unknown` |
+| | `forwards` 為永久轉送的 port |
+| | `claude_edit` 為 `{phase, minutes, until_ms, proposal}` 或 `null` |
+| | `phase` 為 `pending_on`、`on`、`pending_off`、`review` |
+| | `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}` |
 | `GET /api/mirrors` | `MirrorView[]`：`{project_id, project, bytes, fetched_ms, repos}` |
 | `GET /api/settings/claude` | `{memory, settings}` |
-| `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}` | `{saved, needs_confirm}`：有未確認的高風險欄位時 `saved: false`，`needs_confirm` 列出欄位 (不寫入) |
-| `GET /api/forwards`、`/api/forwards/ports` | `[{environment, port, until_ms, permanent, active}]` (永久轉送的 `until_ms` 為 `null`)、`[{environment, port, process}]` |
+| `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}` | `{saved, needs_confirm}` |
+| | 有未確認的高風險欄位時 `saved: false`，不寫入 |
+| | `needs_confirm` 列出這些欄位 |
+| `GET /api/forwards` | `[{environment, port, until_ms, permanent, active}]` |
+| | 永久轉送的 `until_ms` 為 `null` |
+| `GET /api/forwards/ports` | `[{environment, port, process}]` |
+| | `process` 為空字串 |
 | `POST /api/tasks/mr` | `{id}` |
-| `GET /api/tasks?status=open\|all` | `TaskView[]` (含 `result`) |
+| `GET /api/tasks?status=open\|all` | `TaskView[]`，含 `result` |
 | `POST /api/tasks` `{title, body}` | `{id}` |
 | `GET /api/approvals?status=pending\|all` | `ApprovalView[]` |
+| `POST /api/approvals/{id}/approve\|deny` | `{applied}` |
+| | `applied` 為直接套用的變更說明，沒有時為 `null` |
 | `GET /api/audit?source=&days=&q=&page=&size=` | `{entries: AuditEntry[] (最多 size 筆), total}` |
 | `GET /api/settings/network`、`/packages`、`/secrets` | `NetworkEntry[]`、`PackageEntry[]`、`SecretView[]` |
-| `GET /api/settings/config` | `{entries: [{key, value, writable, pending}]}`：`value` 為 boolean、number、string、string[] 或 `null` (未設定)；`writable` 為 false 時唯讀；`pending` 為有未過期、未作廢的提案 |
-| `POST /api/settings/config` `{changes: [{key, value}]}` | `{saved, proposed}` (直接寫入與存成提案的鍵數)；`value: null` 恢復預設 |
+| `GET /api/settings/config` | `{entries: [{key, value, writable, pending}]}` |
+| | `value` 為 boolean、number、string、string[]，未設定時為 `null` |
+| | `writable` 為 false 時唯讀 |
+| | `pending` 表示有未過期、未作廢的提案 |
+| `POST /api/settings/config` `{changes: [{key, value}]}` | `{saved, proposed}`：直接寫入與存成提案的鍵數 |
+| | `value: null` 恢復預設 |
 | `POST /api/settings/config/cancel` `{key}` | `{}` |
-| `POST /api/settings/secrets` `{name, value}` | `{}` (不回傳值) |
-| `GET /api/settings/version` | `{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days}`：取不到的為 `null`；`agent_image_stale_days` 只在超過 `agent.image_max_age_days` 時有值 |
-| `GET /api/system` | `SystemView`：`{containers: ContainerStat[], cpus, mem_total, swap_total, swap_used, outdated: [{environment, sessions}]}` (`outdated`：設定已變更、待重建的 Environment 容器)；`ContainerStat` 為 `{name, state, cpu_x10, mem_used, mem_limit, swap_used, swap_total, net_rx, net_tx, pids, ports}` (`cpu_x10` 為 CPU% × 10；取不到的為 `null`) |
+| `POST /api/settings/secrets` `{name, value}` | `{}`，不回傳值 |
+| `GET /api/settings/version` | `{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days}` |
+| | 取不到的為 `null` |
+| | `agent_image_stale_days` 只在超過 `agent.image_max_age_days` 時有值 |
+| `GET /api/system` | `SystemView`：`{containers: ContainerStat[], cpus, mem_total, swap_total, swap_used, outdated: [{environment, sessions}]}` |
+| | `outdated` 為設定已變更、待重建的 Environment 容器 |
+| | `ContainerStat` 為 `{name, state, cpu_x10, mem_used, mem_limit, swap_used, swap_total, net_rx, net_tx, pids, ports}` |
+| | `cpu_x10` 為 CPU% × 10 |
+| | `ContainerStat` 取不到的欄位為 `null` |
 | `GET /api/agents/usage` | `{agents: [{name, cpu_x10, mem, background, procs: [{pid, command, cpu_x10, mem, seconds}]}]}` |
-| `GET /api/agents/todos` | `{todos: [{agent, todo_id, text, status, task_id, updated}]}`：`status` 只有 `open`、`doing` (其他值 502)；`task_id` 沒有連到任務時為 `null` |
-| `GET /api/tasks/{id}/events` | `{events: [{ts, actor, event}] (舊到新), url}`：`url` 只在 `gitlab.url` 之下時有值 |
-| `GET /api/auto` | `{agents: [{name, environment, until_ms, concurrency, task_minutes, rules, running: AutoRun[]}], order, duration_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason}], history: AutoRun[] (新的在前), toggles: [{ts, agent, op, minutes, via, actor}]}`；`AutoRun` 為 `{run_id, agent, task_id, task_title, started_ms, ended_ms, result}` |
+| `GET /api/agents/todos` | `{todos: [{agent, todo_id, text, status, task_id, updated}]}` |
+| | `status` 只有 `open`、`doing`，其他值回 502 |
+| | `task_id` 沒有連到任務時為 `null` |
+| `GET /api/tasks/{id}/events` | `{events: [{ts, actor, event}] (舊到新), url}` |
+| | `url` 只在 `gitlab.url` 之下時有值 |
+| `GET /api/auto` | `{agents: [{name, environment, until_ms, concurrency, task_minutes, rules, running: AutoRun[]}], order, duration_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason}], history: AutoRun[] (新的在前), toggles: [{ts, agent, op, minutes, via, actor}]}` |
+| | `AutoRun` 為 `{run_id, agent, task_id, task_title, started_ms, ended_ms, result}` |
 | `GET /api/audit/summary?days=` | `{tool_calls, tool_failures, rejected_tools, egress, egress_blocked, package_requests, package_denied, unparsed, missing}` |
-| `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}` (見下表) |
+| `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表 |
 | `GET /api/audit/host?…` | 同 `GET /api/audit` |
-| `GET /api/pending` | `[{kind, count}]`：`image_stale` (天數)、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review` |
-| `GET /api/logs?service=&lines=` | `{entries: [{ts_ms, source, message}]}` (舊到新；`ts_ms` 讀不出時間時為 `null`) |
-| `GET /api/learn` | `{state, started_ms, until_ms}`：`state` 為 `off`、`active`、`review` |
-| `GET /api/learn/review` | `[{ecosystem, name, versions, count, first_ms, last_ms, clients, similar_to}]`：`versions` 最多 20 個；`clients` 為來源 Environment；`similar_to` 為疑似 typosquat 的比對對象 (沒有時 `null`) |
-| `POST /api/auto/start` `{agent, minutes}`、`/api/learn/start` `{minutes}`；`POST /api/learn/apply` `{packages: [{ecosystem, name}]}` | `{}` |
+| `GET /api/pending` | `[{kind, count}]` |
+| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review` |
+| | `image_stale`：天數 |
+| `GET /api/logs?service=&lines=` | `{entries: [{ts_ms, source, message}]}`，舊到新 |
+| | `ts_ms` 讀不出時間時為 `null` |
+| `GET /api/learn` | `{state, started_ms, until_ms}` |
+| | `state` 為 `off`、`active`、`review` |
+| `GET /api/learn/review` | `[{ecosystem, name, versions, count, first_ms, last_ms, clients, similar_to}]` |
+| | `versions` 最多 20 個 |
+| | `clients` 為來源 Environment |
+| | `similar_to` 為疑似 typosquat 的比對對象，沒有時為 `null` |
+| `POST /api/auto/start` `{agent, minutes}`、`/api/learn/start` `{minutes}`、`POST /api/learn/apply` `{packages: [{ecosystem, name}]}` | `{}` |
 | `POST /api/system/apply` | `{applied, waiting}`：立即重建的、等 session 結束後重建的 Environment |
-| `GET /api/sessions` | `[{current, created_ms, last_ms}]` (新登入的在前；不含 id 與 token) |
+| `GET /api/sessions` | `[{current, created_ms, last_ms}]` |
+| | 新登入的在前，不含 id 與 token |
 | `POST /api/sessions/revoke-others` | `{revoked}` |
-| 其他 POST (取消、送回佇列、轉移、核准、拒絕、白名單的加入與移除、Agent 與 Environment 的儲存與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告) | `{}` (core 的結果不轉送) |
+| 其他 POST | `{}`，不轉送 core 的結果 |
+
+其他 POST 是：取消、送回佇列、轉移、白名單的加入與移除、Agent 與 Environment 的儲存與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告。
 
 `audit.records` 的欄位：
 
@@ -55,26 +95,47 @@
 | `hosts` | 來源 IP | host[:port] | method | bytes | `allowed`、`blocked` |
 | `packages` | — | 套件 | 生態系 | `<kind> <版本>` | `allow`、`deny:<原因>` |
 
-沒有參數的 POST 送 `{}` (空 body 也接受)。
+沒有參數的 POST 送 `{}`，空 body 也接受。
 
 | 錯誤 | body |
 |---|---|
-| 4xx、5xx | `{error, field?}`；`field` 為不合格的欄位 (`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages`)；結構不符 (未知欄位、重複的 key、型別) 時沒有 `field` |
-| core 拒絕 | 409；`error` 為 core 的訊息 (最多 300 字元，控制、bidi、零寬字元換成 `�`，換行換成空白) |
+| 4xx、5xx | `{error, field?}` |
+| | `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages` |
+| | 未知欄位、重複的 key、型別等結構不符時，沒有 `field` |
+| core 拒絕 | 409，`error` 為 core 的訊息 |
+| | 訊息最多 300 字元 |
+| | 訊息中的控制、bidi、零寬字元換成 `�`，換行換成空白 |
 | core 回覆結構不符 | 502 |
 | 登入退避中 | 429 + `Retry-After` (秒) |
 
 ## 控制通道
 
-訊息的方向、格式與每行上限見 [docs/web.md](../../../docs/web.md#控制通道-core--titania)；訊息型別在 `proto` 的 `wire` 模組。titania 端的細節：
+訊息的方向、格式與每行上限見 [docs/web.md](../../../docs/web.md#控制通道-core--titania)。訊息型別在 `proto` 的 `wire` 模組。titania 端的細節：
 
 | 項目 | 內容 |
 |---|---|
-| init | `{"init":{"user","password_hash","cert_pem","key_pem","port","idle_minutes","max_hours"}}` (後兩項省略時為 30、12) |
-| init 不合格 | 不是 argon2id 的 PHC 字串、憑證或私鑰不能用、port < 1024、`idle_minutes` 不在 5..=480 或 `max_hours` 不在 1..=72：關閉連線，不更新設定 |
-| 回覆不合格 | `ok` 與 `result` / `error` 不一致、未知欄位、超過上限或非 UTF-8：中斷通道 (fail closed) |
-| 未知 `id` 的回覆 | 忽略 (例如逾時後才到) |
-| 結果解析 | 以 proto 的 view 嚴格解析；不符時該請求回 502 |
-| `csp.report` 的 actor | init 的帳號 (報告由瀏覽器送出，沒有 session) |
-| WebUI 事件 | `session.login` (登入成功後)、`session.logout` (`{reason, count}`；`reason`：`user`、`idle`、`expired`、`others`、`evicted`、`replaced`)、`web.view` (`{path, query}`：路徑與正規化的參數，最多 512 bytes)、`web.suppressed` (`{logins, logouts, views}`：沒送到的數量，各 0 到 1,000,000、至少一項大於 0)；不等回覆，core 斷線時操作照常 |
-| 等待時間 | 寫入類，以及 `audit.summary`、`audit.records`、`learn.review` (啟動報表容器或重建 Portia) 為 90 秒，其他 15 秒 |
+| init | `{"init":{"user","password_hash","cert_pem","key_pem","port","idle_minutes","max_hours"}}` |
+| | `idle_minutes`、`max_hours` 省略時為 30、12 |
+| init 不合格：關閉連線，不更新設定 | 不是 argon2id 的 PHC 字串 |
+| | 憑證或私鑰不能用 |
+| | port < 1024 |
+| | `idle_minutes` 不在 5..=480 |
+| | `max_hours` 不在 1..=72 |
+| 回覆不合格：中斷通道，fail closed | `ok` 與 `result` / `error` 不一致 |
+| | 未知欄位 |
+| | 超過上限或非 UTF-8 |
+| 未知 `id` 的回覆 | 忽略，例如逾時後才到的回覆 |
+| 結果解析 | 以 proto 的 view 嚴格解析 |
+| | 不符時該請求回 502 |
+| `csp.report` 的 actor | init 的帳號 |
+| | 報告由瀏覽器送出，沒有 session |
+| WebUI 事件 | 不等回覆，core 斷線時操作照常 |
+| | `session.login`：登入成功後 |
+| | `session.logout`：`{reason, count}` |
+| | `reason` 為 `user`、`idle`、`expired`、`others`、`evicted`、`replaced` |
+| | `web.view`：`{path, query}`，路徑與正規化的參數，最多 512 bytes |
+| | `web.suppressed`：`{logins, logouts, views}`，沒送到的數量 |
+| | `web.suppressed` 各項 0 到 1,000,000，至少一項大於 0 |
+| 等待時間 | 寫入類 90 秒 |
+| | `audit.summary`、`audit.records`、`learn.review` 要啟動報表容器或重建 Portia，90 秒 |
+| | 其他 15 秒 |
