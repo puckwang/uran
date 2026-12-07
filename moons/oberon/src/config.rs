@@ -71,6 +71,9 @@ pub struct Init {
     pub bot_username: String,
     /// bot 可以 push 的分支前綴
     pub branch_prefix: String,
+    /// 另外可以 push 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
+    #[serde(default)]
+    pub extra_branch_prefixes: Vec<String>,
     pub scope: Scope,
     pub allow: Allow,
     pub mr: KindConfig,
@@ -127,6 +130,9 @@ pub fn valid_path(s: &str, min_segments: usize) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
 }
+
+/// `extra_branch_prefixes` 的上限 (與 core 相同)
+pub const MAX_BRANCH_PREFIXES: usize = 10;
 
 /// 分支前綴：`[a-z0-9._-]` 加上 `/`，以 `/` 或 `-` 結尾，1..=64 字元 (例：`uran/`)。
 pub fn valid_branch_prefix(s: &str) -> bool {
@@ -281,6 +287,13 @@ impl Init {
         if !valid_branch_prefix(&self.branch_prefix) {
             return Err("invalid branch_prefix".into());
         }
+        if self.extra_branch_prefixes.len() > MAX_BRANCH_PREFIXES
+            || !self.extra_branch_prefixes.iter().all(|p| valid_branch_prefix(p))
+        {
+            return Err(format!(
+                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} branch prefixes"
+            ));
+        }
         if self.force_push_branches.len() > MAX_LIST
             || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
         {
@@ -373,6 +386,7 @@ pub(crate) mod tests {
             trusted_users: vec!["alice".into()],
             bot_username: "uran-bot".into(),
             branch_prefix: "uran/".into(),
+            extra_branch_prefixes: Vec::new(),
             scope: Scope {
                 project_ids: vec![7],
                 groups: vec!["team".into()],
@@ -557,6 +571,20 @@ pub(crate) mod tests {
             c.branch_prefix = bad.into();
             assert!(c.validate().is_err(), "{bad:?}");
         }
+        for bad in [
+            vec!["main"],
+            vec!["Fix/"],
+            vec!["../"],
+            vec!["a b/"],
+            vec!["x/"; MAX_BRANCH_PREFIXES + 1],
+        ] {
+            let mut c = sample();
+            c.extra_branch_prefixes = bad.iter().map(|s| s.to_string()).collect();
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+        let mut c = sample();
+        c.extra_branch_prefixes = vec!["fix/".into()];
+        assert!(c.validate().is_ok());
         let mut c = sample();
         c.poll_secs = 5;
         assert!(c.validate().is_err());

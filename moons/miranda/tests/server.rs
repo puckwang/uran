@@ -140,6 +140,28 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"project":"g/q","iid":4}"#,
             json!({"project": "g/q", "iid": 4}),
         ),
+        ("read_threads", r#"{"id":3}"#, json!({"id": 3})),
+        (
+            "resolve_thread",
+            r#"{"id":3,"discussion_id":"ab12","resolved":false}"#,
+            json!({"id": 3, "discussion_id": "ab12", "resolved": false}),
+        ),
+        (
+            "mr_versions",
+            r#"{"id":3,"from":1,"to":2}"#,
+            json!({"id": 3, "from": 1, "to": 2}),
+        ),
+        (
+            "read_issue",
+            r#"{"project":"g/q","iid":4}"#,
+            json!({"project": "g/q", "iid": 4}),
+        ),
+        ("read_reports", r#"{"id":3}"#, json!({"id": 3})),
+        (
+            "search_code",
+            r#"{"project":"7","query":"fn main"}"#,
+            json!({"project": "7", "query": "fn main"}),
+        ),
         (
             "request_approval",
             r#"{"question":"drop table?","task_id":3}"#,

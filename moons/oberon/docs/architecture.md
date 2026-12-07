@@ -182,7 +182,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 對方只執行 `git-upload-pack`，不跑 hook |
 | | 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor |
 | | 不帶 token |
-| 分支 | `branch_prefix` 開頭、合法的 ref、不是預設分支 |
+| 分支 | `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)、合法的 ref、不是預設分支 |
 | | 已存在的分支受保護時一律拒絕 |
 | | 依 `GET /repository/branches/:branch` 的 `protected`，Developer 讀得到 |
 | | 沒有欄位時視為受保護 |
@@ -200,7 +200,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | force 時，比對與掃描的基準改為預設分支 |
 | | 被覆蓋的 commit 與核准時的 `expect_replaces` 不同就拒絕 |
 | | 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求) |
-| | diff hunk 內新增的行不可含秘密或 key 形狀 |
+| | 新增的行與 commit 訊息不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與作者、committer 的名稱和 email 都掃描 |
+| | 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史 |
+| | 任一項超過 64 MB 時拒絕 |
 | | 如 `sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰 |
 | 秘密比對 | core 交付指紋，oberon 不知道秘密本身 |
 | | 原文、hex、base64 的長度、rolling hash 與 sha256 |

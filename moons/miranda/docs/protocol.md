@@ -79,6 +79,19 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `read_mr` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, merge_request}`：描述、討論、檔案差異 | 600 秒 |
 | | `iid` | 範圍外的 MR 依設定回傳 `pending_approval` 或錯誤 | |
 | | `approval_id`：選用 | | |
+| `read_threads` | `id` | `{untrusted: true, note, threads}` | 600 秒 |
+| | | `threads`：`discussion_id`、`by_bot`、`resolvable`、`resolved`、`file`、`line`、`replies`、`notes` | |
+| `resolve_thread` | `id`：MR 任務 | `{discussion_id, resolved}` | 60 秒 |
+| | `discussion_id`：1..=64 個 hex 字元 | 只能處理 bot 開的 thread | |
+| | `resolved`：選用，預設 `true`，`false` 為重新開啟 | | |
+| `mr_versions` | `id`：MR 任務 | `{untrusted: true, note, versions}` | 600 秒 |
+| | `from`、`to`：選用，版本 id，兩個都給或都不給 | 都不給：版本清單；都給：兩次 push 之間的 `diffs` | |
+| `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述、公開留言 | 600 秒 |
+| | `iid` | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
+| `read_reports` | `id`：MR 任務 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字、失敗的測試 | 600 秒 |
+| | | 沒有 pipeline 時 `pipeline: null` | |
+| `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data` | 600 秒 |
+| | `query`：2..=200 字元，不可有控制字元 | 只限範圍內，搜尋預設分支 | |
 | `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]` | |
 | `transfer_task` | `id` | `{id, claimed_by}` | 60 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |

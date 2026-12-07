@@ -22,6 +22,7 @@ pub mod daemon;
 pub mod envs;
 mod forward;
 mod github;
+mod gitlab_src;
 mod learn;
 mod monitor;
 pub mod oberon;
@@ -32,6 +33,7 @@ mod task;
 pub mod web;
 mod web_admin;
 mod web_agents;
+mod web_claude;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

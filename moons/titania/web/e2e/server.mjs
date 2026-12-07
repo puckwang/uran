@@ -125,6 +125,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.trusted_users": ["alice", "bob"],
   "gitlab.bot_username": "uran-bot",
   "gitlab.branch_prefix": "uran/",
+  "gitlab.extra_branch_prefixes": "",
   "gitlab.poll_interval": 60,
   "gitlab.comment_visibility": "internal",
   "gitlab.projects": ["group/app"],
@@ -228,10 +229,11 @@ const state = {
     memory: "# 使用者層級的規則\n\n- 使用台灣繁體中文\n",
     settings: '{\n  "permissions": { "deny": ["Bash(curl:*)"] }\n}\n',
     items: [
-      { key: "plugins/review-kit", files: 4, bytes: 5120 },
+      { key: "plugins/review-kit", files: 4, bytes: 5120, source: `github:acme/review-kit@${"1".repeat(40)}/plugins/review-kit` },
       { key: "skills/pdf", files: 12, bytes: 68603 },
     ],
   },
+  claudeAdds: {},
   // 轉送：web 的永久轉送 (容器停止中：尚未開始)
   forwards: [{ environment: "web", port: 8080, until_ms: null, permanent: true }],
   toggles: [
@@ -674,6 +676,9 @@ async function handleApi(req, res, url) {
         ...(t.agent ? [{ ts: t.updated, actor: t.agent, event: "claimed" }] : []),
       ],
       url: t.source === "gitlab" ? `https://gitlab.example.com/group/app/-/merge_requests/${/!(\d+)/.exec(t.title)?.[1] ?? 34}` : null,
+      kind: t.source === "gitlab" ? "mr" : "manual",
+      iid: t.source === "gitlab" ? Number(/!(\d+)/.exec(t.title)?.[1] ?? 34) : null,
+      repo_url: t.source === "gitlab" ? "https://gitlab.example.com/group/app" : null,
     });
   }
   if (path === "/api/auto" && method === "GET") return send(res, 200, autoStatus());
@@ -904,6 +909,44 @@ async function handleApi(req, res, url) {
     }
     state.claude[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  // 新增：source 的 path 決定內容 (plugins/hooked 帶 hook，要輸入來源的 repo)；token 只能用一次
+  if (path === "/api/settings/claude/add" && method === "POST") {
+    const b = await readBody(req);
+    const m = typeof b.source === "string" ? /^(github|gitlab):[A-Za-z0-9._\-/]+@[0-9a-f]{40}(?:\/(.*))?$/.exec(b.source) : null;
+    if (!m) return send(res, 400, { error: "invalid value", field: "source" });
+    const rel = (m[2] ?? "").replace(/\/$/, "");
+    if (rel.includes("not-found")) return send(res, 409, { error: "no files at this path and commit" });
+    const last = b.name ?? rel.split("/").pop() ?? "x";
+    const plugin = rel.startsWith("plugins/") || b.kind === "plugin";
+    const item = `${plugin ? "plugins" : "skills"}/${last}`;
+    const token = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
+    const files = plugin
+      ? [{ path: `${item}/.claude-plugin/plugin.json`, bytes: 40 }, ...(rel.includes("hooked") ? [{ path: `${item}/hooks/hooks.json`, bytes: 80, text: '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"./lint.sh"}]}]}}' }] : [])]
+      : [{ path: `${item}/SKILL.md`, bytes: 1200 }];
+    const repo = b.source.slice(7).split("@")[0];
+    state.claudeAdds[token] = { item, files, repo, source: b.source };
+    return send(res, 200, {
+      token, item, replacing: state.claude.items.some((i) => i.key === item), files,
+      runs_code: rel.includes("hooked") ? ["plugin hooks (hooks/hooks.json)"] : [],
+      confirm: rel.includes("hooked") ? repo : undefined,
+      note: m[1] === "github" ? "the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA" : null, expires_in: 600,
+    });
+  }
+  if (path === "/api/settings/claude/add/confirm" && method === "POST") {
+    const b = await readBody(req);
+    const p = state.claudeAdds[b.token];
+    if (!p) return send(res, 409, { error: "this preview has expired; add it again" });
+    if (p.files.some((f) => f.path.includes("hooks/")) && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
+    delete state.claudeAdds[b.token];
+    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source }].sort((a, c) => a.key.localeCompare(c.key));
+    return send(res, 200, { item: p.item });
+  }
+  if (path === "/api/settings/claude/remove" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.claude.items.some((i) => i.key === b.item)) return send(res, 409, { error: `${b.item} is not installed` });
+    state.claude.items = state.claude.items.filter((i) => i.key !== b.item);
+    return send(res, 200, { item: b.item });
   }
   if (path === "/api/forwards" && method === "GET") {
     const running = (env) => state.environments.find((e) => e.name === env)?.container === "running";

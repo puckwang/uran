@@ -257,6 +257,17 @@ pub fn gitlab_link(web_url: &str, gitlab_url: &str) -> Option<String> {
     ok.then(|| web_url.to_string())
 }
 
+/// 專案頁的網址：`<gitlab.url>/<group>/<project>` (path 只允許英數、`.`、`_`、`-`、`/`，不可有空段或 `..`)
+pub fn project_link(path: &str, gitlab_url: &str) -> Option<String> {
+    let ok = !path.is_empty()
+        && path.len() <= 255
+        && path.split('/').all(|s| {
+            !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        });
+    ok.then(|| gitlab_link(&format!("{}/{path}", gitlab_url.trim_end_matches('/')), gitlab_url))
+        .flatten()
+}
+
 pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire::Id) -> OpResult {
     let Some(t) = store.get(id_i64(id)).map_err(internal)? else {
         return Err(format!("task {} does not exist", id.get()));
@@ -272,12 +283,24 @@ pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire:
             event: mask.text(&event, 300),
         })
         .collect();
-    let url = t
-        .ext
-        .as_ref()
+    let safe = |u: String| (mask.text(&u, 2000) == u).then_some(u);
+    let ext = t.ext.as_ref();
+    let url = ext
         .and_then(|e| gitlab_link(&e.web_url, &cfg.gitlab.url))
-        .filter(|u| mask.text(u, 2000) == *u);
-    to_value(TaskDetail { events, url })
+        .and_then(safe);
+    let repo_url = ext.and_then(|e| project_link(&e.path, &cfg.gitlab.url)).and_then(safe);
+    let kind = Some(match ext.map(|e| e.kind.as_str()) {
+        Some(k @ ("mr" | "issue" | "repo")) => k.to_string(),
+        _ => "manual".to_string(),
+    });
+    let iid = ext.filter(|e| e.kind != "repo" && e.iid > 0).map(|e| e.iid);
+    to_value(TaskDetail {
+        events,
+        url,
+        kind,
+        iid,
+        repo_url,
+    })
 }
 
 // ---------------------------------------------------------------- 套件學習模式
@@ -608,6 +631,23 @@ mod tests {
             (s.tool_calls, s.egress, s.missing.clone()),
             (4, 0, vec!["claude".to_string()])
         );
+    }
+
+    #[test]
+    fn project_links_are_built_from_safe_paths() {
+        let base = "https://gitlab.example.com/";
+        assert_eq!(
+            project_link("g/sub/p", base).as_deref(),
+            Some("https://gitlab.example.com/g/sub/p")
+        );
+        for bad in [
+            "", "g//p", "/g/p", "g/p/", "../x", "g/../x", "g/.git", "g/p?x=1", "g/p#a", "g p", "g/p@evil", "g\\p",
+            "g/%2e%2e",
+        ] {
+            assert_eq!(project_link(bad, base), None, "{bad}");
+        }
+        assert_eq!(project_link("g/p", "http://gitlab.example.com"), None);
+        assert_eq!(project_link(&"a/".repeat(200), base), None);
     }
 
     #[test]

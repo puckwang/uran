@@ -1067,6 +1067,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
         Op::ClaudeGet(_) => super::web_agents::claude_get(ctx, mask),
         Op::ClaudeSet(a) => super::web_agents::claude_set(ctx, mask, actor, a),
+        Op::ClaudeAdd(a) => super::web_claude::claude_add(ctx, mask, actor, a),
+        Op::ClaudeAddConfirm(a) => super::web_claude::claude_add_confirm(ctx, actor, a),
+        Op::ClaudeRemove(a) => super::web_claude::claude_remove(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -2592,15 +2595,26 @@ mod tests {
 
     #[test]
     fn limited_requests_never_reach_the_store() {
-        let (_t, c) = ctx();
-        let m = Masker::new(&[]);
-        let l = Limiter::default();
-        let line = br#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#;
-        for _ in 0..60 {
-            assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
+        let minute = || crate::time::now_ms().div_euclid(60_000);
+        // 上限以整分鐘計：跨分鐘時重來 (測試並行時可能剛好跨過)
+        for _ in 0..3 {
+            let (_t, c) = ctx();
+            let m = Masker::new(&[]);
+            let l = Limiter::default();
+            let line = br#"{"id":1,"op":"tasks.add","actor":"uran","args":{"title":"x","body":""}}"#;
+            let start = minute();
+            for _ in 0..60 {
+                assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
+            }
+            let limited = handle(&c, &m, &l, line);
+            if minute() != start {
+                continue;
+            }
+            assert!(limited.contains("too many requests"), "{limited}");
+            assert_eq!(Store::open(&c.home).unwrap().list(true).unwrap().len(), 60);
+            return;
         }
-        assert!(handle(&c, &m, &l, line).contains("too many requests"));
-        assert_eq!(Store::open(&c.home).unwrap().list(true).unwrap().len(), 60);
+        panic!("every attempt crossed a minute");
     }
 
     #[test]
@@ -3393,6 +3407,38 @@ mod tests {
         assert_eq!(ev.len(), 2, "{r}");
         assert_eq!(ev[1]["actor"], "main");
         assert_eq!(r["result"]["url"], Value::Null);
+        assert_eq!(r["result"]["kind"], "manual");
+        assert_eq!(r["result"]["repo_url"], Value::Null);
+        // MR：MR 與專案的網址、iid；專案路徑不安全時不給專案網址
+        let ext = |path: &str| crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 3,
+            note_id: None,
+            author: "alice".into(),
+            web_url: "https://gitlab.example.com/g/p/-/merge_requests/3".into(),
+            path: path.into(),
+            creator: "alice".into(),
+        };
+        for (i, (path, repo)) in [
+            ("g/p", json!("https://gitlab.example.com/g/p")),
+            ("g/../x", Value::Null),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mr, _) = s
+                .add_external("MR !3", "", "gitlab", &format!("k{i}"), &ext(path), false)
+                .unwrap();
+            let r = call(
+                &c,
+                &format!(r#"{{"id":1,"op":"tasks.detail","actor":"uran","args":{{"id":{mr}}}}}"#),
+            );
+            assert_eq!(r["result"]["kind"], "mr", "{r}");
+            assert_eq!(r["result"]["iid"], 3);
+            assert_eq!(r["result"]["url"], "https://gitlab.example.com/g/p/-/merge_requests/3");
+            assert_eq!(r["result"]["repo_url"], repo, "{path}");
+        }
         let r = call(&c, r#"{"id":2,"op":"tasks.detail","actor":"uran","args":{"id":999}}"#);
         assert_eq!(r["error"], "task 999 does not exist");
     }

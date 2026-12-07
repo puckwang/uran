@@ -422,3 +422,89 @@ fn sparse_patterns_escape_and_refuse() {
     let p = oberon::checkout::sparse_patterns(&["claude_md".into()], &["sub/CLAUDE.md".into()]).unwrap();
     assert!(!p.to_lowercase().contains("claude.md"), "{p}");
 }
+
+/// 逐 commit 掃描：中間 commit 加入又刪除的秘密、只出現在 commit 訊息的秘密、merge 帶進來的秘密，最終差異看不到但仍會擋下
+#[tokio::test]
+async fn secrets_in_intermediate_commits_and_messages_are_found() {
+    use oberon::push::{MAX_DIFF_BYTES, SecretDigest, leaks, rolling};
+    use sha2::{Digest, Sha256};
+    let digest = |s: &str| SecretDigest {
+        len: s.len(),
+        rk: rolling(s.as_bytes()),
+        sha256: Sha256::digest(s.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("r");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sh(&repo, &["rev-parse", "HEAD"]);
+    let secret = "s3cr3t-value-123456";
+    let git = Git::FILE_FOR_TESTS;
+    let digests = [digest(secret)];
+    async fn scan(git: &Git, repo: &Path, range: String, digests: &[SecretDigest]) -> (bool, bool, bool) {
+        let base = range.split("..").next().unwrap();
+        let final_diff = git.diff(repo, base, "HEAD", MAX_DIFF_BYTES).await.unwrap();
+        let patches = git.log_patches(repo, &range, MAX_DIFF_BYTES).await.unwrap();
+        let messages = git.messages(repo, &range, MAX_DIFF_BYTES).await.unwrap();
+        (
+            leaks(&final_diff, digests),
+            leaks(&patches, digests),
+            leaks(&messages, digests),
+        )
+    }
+    // 1. 加入又刪除：最終差異沒有，逐 commit 有
+    sh(&repo, &["checkout", "-q", "-b", "uran/a"]);
+    std::fs::write(repo.join("a.txt"), format!("base\ntoken={secret}\n")).unwrap();
+    sh(&repo, &["commit", "-qam", "add"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "ok\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-qm", "remove"]);
+    assert_eq!(
+        scan(&git, &repo, format!("{base}..HEAD"), &digests).await,
+        (false, true, false)
+    );
+    // 2. 只在 commit 訊息
+    sh(&repo, &["checkout", "-q", "-b", "uran/b", &base]);
+    std::fs::write(repo.join("c.txt"), "x\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-qm", &format!("fix\n\npassword: {secret}")]);
+    assert_eq!(
+        scan(&git, &repo, format!("{base}..HEAD"), &digests).await,
+        (false, false, true)
+    );
+    // 2b. 只在作者 (agent 可以設定 user.name、user.email)
+    sh(&repo, &["checkout", "-q", "-b", "uran/b2", &base]);
+    std::fs::write(repo.join("c2.txt"), "x\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(
+        &repo,
+        &["commit", "-qm", "fix", &format!("--author=a <{secret}@x.test>")],
+    );
+    assert_eq!(
+        scan(&git, &repo, format!("{base}..HEAD"), &digests).await,
+        (false, false, true)
+    );
+    // 3. 乾淨的歷史：都沒有
+    sh(&repo, &["checkout", "-q", "-b", "uran/c", &base]);
+    std::fs::write(repo.join("d.txt"), "clean\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-qm", "clean"]);
+    assert_eq!(
+        scan(&git, &repo, format!("{base}..HEAD"), &digests).await,
+        (false, false, false)
+    );
+    // 4. merge 帶進加入又刪除的歷史：merge 的第一個 parent 之外的 commit 也逐一掃描
+    sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "uran/a"]);
+    assert!(scan(&git, &repo, format!("{base}..HEAD"), &digests).await.1);
+    // 5. range 以 `-` 開頭不會被當成選項
+    assert!(git.log_patches(&repo, "--output=/tmp/x", MAX_DIFF_BYTES).await.is_err());
+    // 6. 超過上限：錯誤 (拒絕 push)
+    assert!(git.log_patches(&repo, &format!("{base}..HEAD"), 10).await.is_err());
+}

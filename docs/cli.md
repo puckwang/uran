@@ -98,7 +98,7 @@ podman compose version   # 應顯示 Docker Compose version …
 | `uran config migrate [--yes]` | 顯示會放寬權限、等待確認的設定遷移，`--yes` 套用 | [說明](configuration.md#設定遷移) |
 | `uran confirm` | 逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 | [說明](#uran-confirm) |
 | `uran config edit claude\|claude-settings` | 編輯所有 agent 共用的 `~/.uran/claude/CLAUDE.md`、`settings.json` | [說明](configuration.md#claude-設定的層級) |
-| `uran claude add <路徑>\|github:<owner>/<repo>@<commit SHA>[/<路徑>] [--as 種類] [--name 名稱] [--yes]`、`list`、`remove <種類>/<名稱>` | 把主機上或 GitHub 公開 repo 的 skill、rule、command、agent、output style、hook、plugin 加入 `~/.uran/claude/` | [說明](#uran-claude) |
+| `uran claude add <路徑>\|github:<owner>/<repo>@<commit SHA>[/<路徑>]\|gitlab:<專案>@<commit SHA>[/<路徑>] [--as 種類] [--name 名稱] [--yes]`、`list`、`remove <種類>/<名稱>` | 把主機上、GitHub 公開 repo 或範圍內 GitLab 專案的 skill、rule、command、agent、output style、hook、plugin 加入 `~/.uran/claude/` | [說明](#uran-claude) |
 | `uran approval list [--all]\|approve <id>\|deny <id>` | 核准 agent 的高風險操作 | [說明](#核准) |
 | `uran db enable\|disable`、`forward [主機 port]`、`url [主機 port]` | 內建 PostgreSQL | [說明](#uran-db) |
 | `uran web passwd\|trust\|open\|cert` | WebUI | [說明](#uran-web) |
@@ -467,6 +467,15 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 同一個任務內可重複讀，任務不再是自己的就失效 |
 | | `deny`：拒絕 |
 | | 需要 `gitlab.allow.review_mr` |
+| `read_threads` | `read_threads {id}`：任務的 MR 或 Issue 的討論串，含 bot 開的、是否已解決、回覆數 |
+| `resolve_thread` | `resolve_thread {id, discussion_id, resolved?}`：解決或重新開啟 bot 自己開的 thread |
+| | 需要 `gitlab.allow.comment` |
+| `mr_versions` | `mr_versions {id, from?, to?}`：MR 的版本 (每次 push)，給 `from`、`to` 時回傳兩次 push 之間的差異 |
+| `read_issue` | `read_issue {project, iid}`：範圍內 Issue 的標題、label、描述與公開留言 |
+| | 機密 Issue 與 internal note 不回傳 |
+| `read_reports` | `read_reports {id}`：MR 最新 pipeline 的狀態、coverage、測試數字與失敗的測試 |
+| `search_code` | `search_code {project, query}`：在範圍內的專案搜尋程式碼，最多 50 筆 |
+| | 這些 tool 的結果都標示為不可信 |
 | `request_forward` | `request_forward {port, reason}`：申請把 Agent 所屬 Environment 容器內的 port 永久轉送到主機的 `127.0.0.1:<port>` |
 | | port 為 1024..=65535，WebUI 的 `web.port` 拒絕 |
 | | 已由這個 Environment 轉送時回 `forwarded` |
@@ -493,7 +502,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 
 | 分支 | 規則 |
 |---|---|
-| bot 的分支 | `gitlab.branch_prefix` 開頭，預設 `uran/` |
+| bot 的分支 | `gitlab.branch_prefix` (預設 `uran/`) 或 `gitlab.extra_branch_prefixes` 任一個開頭 |
 | | 不是預設分支 |
 | | 已存在的分支沒有保護：GitLab 分支的 `protected` |
 | | 新分支由 GitLab 依權限判斷 |
@@ -896,6 +905,7 @@ uran claude add ~/my-skills/review                                         # 本
 uran claude add github:anthropics/skills@<40 位 commit SHA>/skills/pdf     # GitHub 公開 repo 的子目錄
 uran claude add github:<owner>/<repo>@<commit SHA>/plugins/review-kit      # plugin
 uran claude add github:<owner>/<repo>@<commit SHA>/rules/style.md --as rule
+uran claude add gitlab:<group>/<project>@<commit SHA>/skills/review        # 範圍內的 GitLab 專案
 uran claude list
 uran claude remove plugins/review-kit
 ```
@@ -915,16 +925,26 @@ uran claude remove plugins/review-kit
 | | 輸出到 `~/.uran/github/<隨機>/`，讀完即刪除；egress-github 用完即移除 |
 | | symlink、submodule、不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
 | | 稽核 `claude_github_fetch`：`source`、`ok` |
+| 來源：`gitlab:` | `<專案 id 或 group/project>@<commit SHA>[/<路徑>]`，同樣只接受完整的 40 位小寫 commit SHA |
+| | 需要 `gitlab.enabled`、`gitlab.allow.clone` 與執行中的 core daemon；專案要在範圍內 (`gitlab.projects`、`groups`，扣除排除的專案與群組) |
+| | CLI 經 `~/.uran/gitlab-fetch/` 的佇列交給 daemon，由 oberon 以 bot token 依 commit SHA 讀取，agent 拿不到 token |
+| | 輸出到 `~/.uran/gitlab/<隨機>/` (WebUI) 或佇列內 (CLI)，讀完即刪除 |
+| | symlink、submodule、不安全的路徑、超過 1024 個檔案、單檔 256 KiB 時整個拒絕 |
+| | daemon 10 秒內沒有接手或 10 分鐘內沒有完成時錯誤；WebUI 也等 10 分鐘 |
+| | 稽核 `claude_gitlab_fetch`：`source`、`ok` |
 | 檢查 | symlink、擁有者、大小、UTF-8 與數量：每個檔案 256 KiB 以內、`~/.uran/claude/` 合計 1024 個檔案 |
 | 套用 | 列出內容，確認後整個取代，同名的取代 |
-| | 會在 agent 容器內執行程式的內容要完整輸入 `yes`：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`、`plugin.json` 的 `hooks`、`mcpServers`、`lspServers` (解析不了的 `plugin.json` 也算)、Markdown frontmatter 頂層的 `hooks`、`mcpServers` (沒有結尾 `---` 也算)；檔名不分大小寫 |
+| | 會在 agent 容器內執行程式的內容要完整輸入來源的 repo (`github:` 為 `owner/repo`，`gitlab:` 為 oberon 回報的專案路徑，即使以數字 ID 指定)，本機路徑為 `yes`；大小寫、空白都要相同。範圍：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`、`plugin.json` 的 `hooks`、`mcpServers`、`lspServers` (解析不了的 `plugin.json` 也算)、Markdown frontmatter 頂層的 `hooks`、`mcpServers` (沒有結尾 `---` 也算)；檔名不分大小寫 |
 | | `--yes` 略過確認；非終端機時沒有 `--yes` 拒絕 |
 | | 下次 `uran start` 重建 agent 容器 |
+| 來源紀錄 | `github:`、`gitlab:` 加入的項目記下來源 (含 commit SHA) 在 `~/.uran/state/claude-sources.toml` (只有主機可寫，不掛進容器)；本機路徑不記，移除時刪除 |
+| | `list` 在項目後顯示 `from <來源>`；格式不符的紀錄 (被改過的檔案) 不顯示 |
+| | 更新：以新的 commit SHA 再 `add` 一次同一個路徑與名稱，即取代 |
 | plugin | 存在 `~/.uran/claude/plugins/<名稱>/`，唯讀掛在 agent 容器的 `/etc/uran/plugins` |
 | | session 與 Auto 啟動 claude 時以 `--plugin-dir /etc/uran/plugins/<名稱>` 載入，不經 `~/.claude/plugins`，不在容器內執行 `claude plugin install` |
 | `remove <種類>/<名稱>` | 種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins` |
 
-WebUI 的「設定 → Claude」只列出已加入的項目，沒有新增與移除。
+WebUI 的「設定 → Claude」可從 `github:`、`gitlab:` 新增、更新 (先預覽、確認) 與移除，見 [web.md](web.md)；主機上的路徑只能用 CLI。
 
 ## `uran logs`
 

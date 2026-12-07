@@ -553,12 +553,59 @@ impl Git {
             base,
             head,
         ]);
+        self.capture(c, "git diff", max).await
+    }
+
+    /// `range` 中每個 commit 的差異 (`log -p -U0`；merge 以第一個 parent 為準)，以 hunk 格式給秘密掃描：
+    /// commit 的分隔行為 `commit <sha>` (不含訊息)，訊息另以 [`Git::messages`] 取得。超過 `max` bytes 為錯誤。
+    pub async fn log_patches(&self, dir: &Path, range: &str, max: usize) -> Result<String, String> {
+        let mut c = self.command(dir);
+        c.args([
+            "log",
+            "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--diff-merges=first-parent",
+            "-U0",
+            "--text",
+            "--no-color",
+            "--format=commit %H",
+            "--end-of-options",
+            range,
+        ]);
+        self.capture(c, "git log", max).await
+    }
+
+    /// `range` 中每個 commit 的作者、committer 與訊息，轉成新增行的 hunk (給秘密掃描)。超過 `max` bytes 為錯誤。
+    pub async fn messages(&self, dir: &Path, range: &str, max: usize) -> Result<String, String> {
+        let mut c = self.command(dir);
+        // 作者與 committer 的名稱、email 也由 agent 決定：一併掃描
+        c.args([
+            "log",
+            "--no-color",
+            "--format=%an <%ae>%n%cn <%ce>%n%B",
+            "--end-of-options",
+            range,
+        ]);
+        let text = self.capture(c, "git log", max).await?;
+        let mut out = String::with_capacity(text.len() * 2 + 4);
+        out.push_str("@@\n");
+        for line in text.split('\n') {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    async fn capture(&self, mut c: tokio::process::Command, what: &str, max: usize) -> Result<String, String> {
         let out = tokio::time::timeout(FETCH_TIMEOUT, c.output())
             .await
-            .map_err(|_| "git diff: timed out".to_string())?
-            .map_err(|e| format!("git diff: {e}"))?;
+            .map_err(|_| format!("{what}: timed out"))?
+            .map_err(|e| format!("{what}: {e}"))?;
         if !out.status.success() {
-            return Err("git diff failed".into());
+            return Err(format!("{what} failed"));
         }
         check_diff_len(out.stdout.len(), max)?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

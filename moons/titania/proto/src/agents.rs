@@ -544,7 +544,7 @@ pub struct MirrorView {
 pub struct ClaudeView {
     pub memory: String,
     pub settings: String,
-    /// `uran claude add` 加入的項目 (唯讀；新增與移除在 CLI，需要終端機確認)
+    /// 加入的項目 (`uran claude add` 或 WebUI 的 `claude.add`)
     #[serde(default)]
     pub items: Vec<ClaudeItem>,
 }
@@ -556,6 +556,192 @@ pub struct ClaudeItem {
     pub key: String,
     pub files: u64,
     pub bytes: u64,
+    /// 加入時的來源 (`github:`、`gitlab:`；本機路徑加入的沒有)，「更新」以它為預設值
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// 以字串規則檢查的參數 (`parse` 與 Deserialize 共用)
+macro_rules! checked_string {
+    ($(#[$m:meta])* $name:ident, $field:literal, $reason:literal, $ok:expr) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn parse(s: &str) -> Result<Self, Invalid> {
+                let ok: fn(&str) -> bool = $ok;
+                if ok(s) {
+                    Ok(Self(s.to_string()))
+                } else {
+                    Err(Invalid { field: $field, reason: $reason })
+                }
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                $name::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+/// 使用者層級 Claude 設定的種類 (`~/.uran/claude/` 底下的資料夾)
+pub const CLAUDE_TREES: [&str; 7] = [
+    "rules",
+    "output-styles",
+    "skills",
+    "commands",
+    "agents",
+    "hooks",
+    "plugins",
+];
+
+/// 項目名稱：英數與 `._-`，不以 `.` 或 `-` 開頭，1..=64 bytes
+pub fn claude_name_ok(n: &str) -> bool {
+    (1..=64).contains(&n.len())
+        && !n.starts_with(['.', '-'])
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+checked_string!(
+    /// `claude.add` 的來源：`github:<owner>/<repo>@<SHA>[/<路徑>]` 或 `gitlab:<專案>@<SHA>[/<路徑>]`
+    /// (只檢查前綴與字元；完整的格式由 core 檢查)。不接受本機路徑
+    ClaudeSource,
+    "source",
+    "must be github:<owner>/<repo>@<commit SHA>[/<path>] or gitlab:<project>@<commit SHA>[/<path>]",
+    |s| {
+        let rest = s.strip_prefix("github:").or_else(|| s.strip_prefix("gitlab:"));
+        rest.is_some_and(|r| {
+            (1..=1200).contains(&r.len())
+                && !r.starts_with('-')
+                && r.contains('@')
+                && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@'))
+        })
+    }
+);
+
+checked_string!(
+    /// 項目名稱 (`--name`)
+    ClaudeName,
+    "name",
+    "letters, digits, . _ - (not starting with . or -), at most 64",
+    claude_name_ok
+);
+
+checked_string!(
+    /// 已加入的項目 `<種類>/<名稱>` (例 `skills/review`)
+    ClaudeKey,
+    "item",
+    "must be <kind>/<name>, e.g. skills/review",
+    |s| s.split_once('/').is_some_and(|(k, n)| CLAUDE_TREES.contains(&k) && claude_name_ok(n))
+);
+
+checked_string!(
+    /// `claude.add` 預覽的代號 (32 個小寫 hex)
+    AddToken,
+    "token",
+    "must be 32 lowercase hex characters",
+    |s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+);
+
+/// 加入的種類 (省略時依內容判斷：有 `SKILL.md` 是 skill，有 `.claude-plugin/plugin.json` 是 plugin)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClaudeAddKind {
+    Skill,
+    Rule,
+    Command,
+    Agent,
+    OutputStyle,
+    Hook,
+    Plugin,
+}
+
+/// `claude.add`：取得來源並預覽 (不寫入)；`claude.add_confirm` 才寫入
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeAdd {
+    pub source: ClaudeSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ClaudeAddKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<ClaudeName>,
+}
+
+/// `claude.add_confirm`：寫入預覽的內容。會執行程式的內容 (`runs_code` 非空) 要 `typed` 與預覽的 `confirm` (來源的 repo) 完全相同
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeAddConfirm {
+    pub token: AddToken,
+    #[serde(default, deserialize_with = "short_text")]
+    pub typed: String,
+}
+
+fn short_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.len() > 256 {
+        return Err(serde::de::Error::custom("typed is too long"));
+    }
+    Ok(s)
+}
+
+/// `claude.remove`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeRemove {
+    pub item: ClaudeKey,
+}
+
+/// `claude.add` 的預覽
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeAddPreview {
+    pub token: String,
+    /// `<種類>/<名稱>`
+    pub item: String,
+    /// 取代同名的項目
+    pub replacing: bool,
+    pub files: Vec<ClaudeFile>,
+    /// 會執行程式的原因 (非空時確認要輸入 `yes`)
+    pub runs_code: Vec<String>,
+    /// 給使用者的提醒 (GitHub 的 fork、hook)
+    #[serde(default)]
+    pub note: Option<String>,
+    /// 預覽的有效時間 (秒)
+    pub expires_in: u32,
+    /// `runs_code` 非空時要輸入的字 (來源的 repo，例 `acme/kit`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeFile {
+    pub path: String,
+    pub bytes: u64,
+    /// 會執行程式的檔案的內容 (確認前給使用者看；超過 [`CLAUDE_CODE_TEXT`] bytes 時截斷，秘密遮蔽)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// 預覽中每個會執行程式的檔案顯示的內容上限 (bytes)
+pub const CLAUDE_CODE_TEXT: usize = 16 * 1024;
+/// 預覽中會執行程式的檔案內容合計上限 (bytes)：JSON 跳脫後最多約 6 倍，整個回覆仍在 [`crate::wire::MAX_LINE`] 以內
+pub const CLAUDE_CODE_TOTAL: usize = 128 * 1024;
+
+/// `claude.add_confirm`、`claude.remove` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeChanged {
+    pub item: String,
 }
 
 /// `claude.set` 的結果：`needs_confirm` 為高風險的欄位 (未確認時不寫入)
@@ -729,5 +915,74 @@ mod tests {
         ] {
             assert!(de::<ForwardStart>(bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod claude_add_tests {
+    use super::*;
+
+    /// 來源只接受 github: 與 gitlab: (不接受本機路徑)、名稱與項目不能穿越、代號固定格式、未知欄位拒絕
+    #[test]
+    fn claude_add_arguments_are_strict() {
+        let sha = "a".repeat(40);
+        for ok in [
+            format!("github:o/r@{sha}/skills/x"),
+            format!("gitlab:g/p@{sha}"),
+            format!("gitlab:7@{sha}/a"),
+        ] {
+            assert!(ClaudeSource::parse(&ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "/etc/passwd".to_string(),
+            "./skill".into(),
+            format!("file:o/r@{sha}"),
+            format!("GitHub:o/r@{sha}"),
+            format!("github:-o/r@{sha}"),
+            "github:o/r".into(),
+            format!("github:o/r@{sha}/a b"),
+            format!("gitlab:g/p@{sha}/a%2F.."),
+            format!("gitlab:g/p@{sha}/a\\b"),
+            format!("gitlab:g/p@{sha}/\u{202e}x"),
+            format!("github:{}@{sha}", "a".repeat(1200)),
+        ] {
+            assert!(ClaudeSource::parse(&bad).is_err(), "{bad}");
+        }
+        for bad in ["", ".x", "-x", "a/b", "..", "a b", &"a".repeat(65)] {
+            assert!(ClaudeName::parse(bad).is_err(), "{bad}");
+        }
+        assert!(ClaudeKey::parse("skills/review").is_ok());
+        for bad in [
+            "skills",
+            "skills/",
+            "skills/../x",
+            "etc/passwd",
+            "Skills/x",
+            "skills/a/b",
+            "settings.json",
+        ] {
+            assert!(ClaudeKey::parse(bad).is_err(), "{bad}");
+        }
+        assert!(AddToken::parse(&"0a".repeat(16)).is_ok());
+        for bad in ["", "0A".repeat(16).as_str(), "0".repeat(31).as_str()] {
+            assert!(AddToken::parse(bad).is_err(), "{bad}");
+        }
+        let add: Result<ClaudeAdd, _> =
+            serde_json::from_value(serde_json::json!({"source": format!("gitlab:g/p@{sha}"), "kind": "output-style"}));
+        assert_eq!(add.unwrap().kind, Some(ClaudeAddKind::OutputStyle));
+        for bad in [
+            serde_json::json!({"source": format!("gitlab:g/p@{sha}"), "path": "/etc"}),
+            serde_json::json!({"source": format!("gitlab:g/p@{sha}"), "kind": "Skill"}),
+            serde_json::json!({"source": 1}),
+        ] {
+            assert!(serde_json::from_value::<ClaudeAdd>(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(
+            serde_json::from_value::<ClaudeAddConfirm>(
+                serde_json::json!({"token": "0".repeat(32), "typed": "y".repeat(257)})
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_value::<ClaudeAddConfirm>(serde_json::json!({"token": "0".repeat(32)})).is_ok());
     }
 }

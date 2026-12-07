@@ -9,7 +9,7 @@
 ├── settings.toml            設定
 ├── secrets/                 秘密 (0600)；WebUI 的密碼雜湊 web-password
 ├── tls/                     Portia 與 WebUI 的憑證 (見下表)
-├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、全域鎖
+├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、全域鎖
 ├── agent/home/              agent 的 home (agent 可寫；~/.claude.json、~/.gitconfig；其中的 .claude/ 只是掛載點)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── agents/<名稱>/           Agent 的 Tool 權限 settings.json (agent 唯讀)
@@ -437,7 +437,9 @@ stateDiagram-v2
 | `gitlab.since` | 第一次啟用時自動寫入 | 例：`2026-11-27T00:00:00.000Z` |
 | | | 之前建立的 To-Do、加上的 label 不處理 |
 | `gitlab.poll_interval` | `60` | 輪詢間隔，60..3600 秒 |
-| `gitlab.branch_prefix` | `uran/` | agent 只能 push 這個前綴的分支 |
+| `gitlab.branch_prefix` | `uran/` | agent 只能 push 這個前綴 (或 `gitlab.extra_branch_prefixes`) 的分支 |
+| `gitlab.extra_branch_prefixes` | 空 | 另外允許 push 的分支前綴 (例：`fix/`、`feat-`)，最多 10 個，規則同 `branch_prefix`，不可重複 |
+| | | 增加需 `--yes` |
 | | | 小寫，以 `/` 或 `-` 結尾 |
 | | | 改變需 `--yes` |
 | | | 例外是別人開的 MR 的來源分支，每次 push 都要核准 ([cli.md](cli.md#gitlab-oberon) 的 `push`) |
@@ -494,7 +496,7 @@ stateDiagram-v2
 | `gitlab.force_push_branches` | 空 | 可以 force push 的分支 pattern，`*` 為萬用字元，最多 100 |
 | | | pattern 不限於 `branch_prefix` |
 | | | 別人開的 MR 的分支一律不可 force push |
-| | | 空為 `<branch_prefix>*` |
+| | | 空為每個分支前綴加 `*` (`branch_prefix` 與 `extra_branch_prefixes`) |
 | | | `force_push = deny` 時不交給 oberon 任何 pattern |
 | | | 增加需 `--yes` |
 | `gitlab.repo_claude.keep` | `claude_md` | clone 的 repo 保留哪些 Claude 設定 |
@@ -786,10 +788,10 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | GitLab 稽核事件 | 欄位 |
 |---|---|
 | `gitlab` | core 處理 agent 的每個 GitLab tool 呼叫後寫一筆 |
-| | tool：`checkout`、`fetch_discussion`、`clone`、`comment`、`review`、`issue_update`、`mr_update`、`link_repo`、`push`、`create_mr`、`request_related_mrs`、`read_mr` |
+| | tool：`checkout`、`fetch_discussion`、`clone`、`comment`、`review`、`issue_update`、`mr_update`、`link_repo`、`push`、`create_mr`、`request_related_mrs`、`read_mr`、`read_threads`、`resolve_thread`、`mr_versions`、`read_issue`、`read_reports`、`search_code` |
 | | 欄位：`agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason` |
 | | `project`：任務的專案路徑，沒有任務時為參數 |
-| | `detail`：`review` 的 `action` 或 `push` 的分支 |
+| | `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id` |
 | | `result`：`ok`、`pending`、`error`，`pending` 是建立了核准 |
 | | `reason`：錯誤原因，主機路徑換成通用訊息 |
 | | 不含留言與描述的內容 |

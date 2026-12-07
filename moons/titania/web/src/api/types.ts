@@ -280,6 +280,9 @@ export interface Responses {
   "GET /api/mirrors": MirrorView[];
   "GET /api/settings/claude": ClaudeView;
   "POST /api/settings/claude/save": ClaudeSaved;
+  "POST /api/settings/claude/add": ClaudeAddPreview;
+  "POST /api/settings/claude/add/confirm": ClaudeChanged;
+  "POST /api/settings/claude/remove": ClaudeChanged;
   "GET /api/forwards": ForwardView[];
   "GET /api/forwards/ports": ListeningPort[];
   "POST /api/forwards/start": Record<string, never>;
@@ -563,7 +566,7 @@ export interface MirrorView {
 export interface ClaudeView {
   memory: string;
   settings: string;
-  /** uran claude add 加入的項目 (唯讀) */
+  /** 加入的項目 (uran claude add 或 WebUI 的新增) */
   items?: ClaudeItem[];
 }
 
@@ -572,6 +575,30 @@ export interface ClaudeItem {
   key: string;
   files: number;
   bytes: number;
+  /** 加入時的來源 (github:、gitlab:；本機路徑加入的沒有)，「更新」以它為預設值 */
+  source?: string;
+}
+
+export type ClaudeAddKind = "skill" | "rule" | "command" | "agent" | "output-style" | "hook" | "plugin";
+
+/** POST /api/settings/claude/add：取得來源並預覽 (不寫入)；token 10 分鐘內以 /add/confirm 寫入 */
+export interface ClaudeAddPreview {
+  token: string;
+  /** `<種類>/<名稱>` */
+  item: string;
+  replacing: boolean;
+  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽) */
+  files: { path: string; bytes: number; text?: string | null }[];
+  /** 會執行程式的原因 (非空時確認要輸入 yes) */
+  runs_code: string[];
+  note?: string | null;
+  expires_in: number;
+  /** runs_code 非空時要輸入的字 (來源的 repo，例 `acme/kit`) */
+  confirm?: string | null;
+}
+
+export interface ClaudeChanged {
+  item: string;
 }
 
 /** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */
@@ -692,7 +719,13 @@ export interface TaskEvent {
 
 export interface TaskDetail {
   events: TaskEvent[];
+  /** MR、Issue 的 GitLab 網址 (只在 gitlab.url 之下時提供) */
   url: string | null;
+  /** `mr`、`issue`、`repo`、`manual` (舊版 core 沒有) */
+  kind?: string | null;
+  iid?: number | null;
+  /** 專案的 GitLab 網址 (只在 gitlab.url 之下時提供) */
+  repo_url?: string | null;
 }
 
 /** GET /api/sessions：不含 session id 與 token */

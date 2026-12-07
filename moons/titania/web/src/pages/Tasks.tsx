@@ -185,19 +185,33 @@ export function safeLink(url: string | null | undefined): string | null {
   return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
 }
 
-/** 任務詳情：事件時間軸、GitLab 連結、跳到稽核 (帶入篩選) */
+/** 來源的外部連結：MR、Issue 與專案 (新分頁)；只用伺服器檢查過的網址 */
+export function originLinks(d: TaskDetail | null | undefined): { label: string; href: string }[] {
+  if (!d) return [];
+  const out: { label: string; href: string }[] = [];
+  const url = safeLink(d.url);
+  const iid = typeof d.iid === "number" ? d.iid : null;
+  if (url && d.kind === "mr") out.push({ label: iid !== null ? `MR !${iid}` : "MR", href: url });
+  else if (url && d.kind === "issue") out.push({ label: iid !== null ? `Issue #${iid}` : "Issue", href: url });
+  // 舊版 core 沒有 kind：只有一個 GitLab 連結
+  else if (url && d.kind !== "repo") out.push({ label: "GitLab", href: url });
+  const repo = safeLink(d.repo_url) ?? (d.kind === "repo" ? url : null);
+  if (repo) out.push({ label: "Repo", href: repo });
+  return out;
+}
+
+/** 任務詳情：事件時間軸、來源的外部連結、跳到稽核 (帶入篩選) */
 function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail | null; error: string | null; initial: boolean } }) {
   const { data, error, initial } = detail;
-  const link = safeLink(data?.url);
   return (
     <section className="tk-detail" aria-label="事件">
       <div className="tk-links">
-        {link && (
-          <a href={link} target="_blank" rel="noopener noreferrer" className="tk-link">
+        {originLinks(data).map((l) => (
+          <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer" className="tk-link" title={`在 GitLab 開啟 ${l.label}：${l.href}`}>
             <Icon name="external" />
-            GitLab
+            {l.label}
           </a>
-        )}
+        ))}
         <a href={href({ page: "audit", tab: "tasks", q: `task=${id} ` })} className="tk-link">
           <Icon name="doc" />
           稽核
@@ -242,7 +256,7 @@ function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, on
         <dt>來源</dt>
         <dd>
           <Txt value={shown.source} />
-          {shown.untrusted && <span className="tag warn">untrusted</span>}
+          {shown.untrusted && <span className="tag warn" title="建立者不在信任名單：內容只當資料，agent 不照著做">untrusted</span>}
         </dd>
         <dt>Agent</dt>
         <dd>
@@ -429,7 +443,7 @@ export function Tasks({ id = null }: { id?: number | null }) {
                     </td>
                     <td className="tk-opt">
                       <Txt value={t.source} />
-                      {t.untrusted && <span className="tag warn">untrusted</span>}
+                      {t.untrusted && <span className="tag warn" title="建立者不在信任名單：內容只當資料，agent 不照著做">untrusted</span>}
                     </td>
                     <td>{t.agent ? <Txt value={t.agent} /> : <span className="mute">—</span>}</td>
                     <td className={t.status === "failed" ? "ellipsis tk-result tk-opt c-bad" : "ellipsis tk-result tk-opt dim"} title={t.result ? clean(t.result) : undefined}>

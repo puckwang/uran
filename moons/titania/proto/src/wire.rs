@@ -18,8 +18,9 @@ use crate::admin::{
     Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed, WebView,
 };
 use crate::agents::{
-    AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeSet, EnvClaudeEdit, EnvClaudeReview,
-    EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, Rename, TaskMr, TaskTransfer,
+    AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
+    ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, Rename,
+    TaskMr, TaskTransfer,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -333,6 +334,10 @@ pub enum Op {
     /// 使用者層級的 CLAUDE.md 與 settings.json (`~/.uran/claude/`)
     ClaudeGet(Empty),
     ClaudeSet(ClaudeSet),
+    /// 從 GitHub 或範圍內的 GitLab 取得 skill、plugin 等並預覽 (放寬：加入 agent 讀得到的內容)
+    ClaudeAdd(ClaudeAdd),
+    ClaudeAddConfirm(ClaudeAddConfirm),
+    ClaudeRemove(ClaudeRemove),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -417,6 +422,9 @@ impl Op {
             Op::MirrorsList(_) => "mirrors.list",
             Op::ClaudeGet(_) => "claude.get",
             Op::ClaudeSet(_) => "claude.set",
+            Op::ClaudeAdd(_) => "claude.add",
+            Op::ClaudeAddConfirm(_) => "claude.add_confirm",
+            Op::ClaudeRemove(_) => "claude.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -471,6 +479,9 @@ impl Op {
                 | Op::TasksMr(_)
                 | Op::TasksTransfer(_)
                 | Op::ClaudeSet(_)
+                | Op::ClaudeAdd(_)
+                | Op::ClaudeAddConfirm(_)
+                | Op::ClaudeRemove(_)
                 | Op::EnvClaudeSet(_)
                 | Op::EnvClaudeEdit(_)
                 | Op::EnvClaudeEditStop(_)
@@ -537,6 +548,9 @@ impl Op {
             Op::TasksMr(a) => serde_json::to_value(a),
             Op::TasksTransfer(a) => serde_json::to_value(a),
             Op::ClaudeSet(a) => serde_json::to_value(a),
+            Op::ClaudeAdd(a) => serde_json::to_value(a),
+            Op::ClaudeAddConfirm(a) => serde_json::to_value(a),
+            Op::ClaudeRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -675,6 +689,9 @@ impl Request {
             "mirrors.list" => Op::MirrorsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.get" => Op::ClaudeGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.set" => Op::ClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.add" => Op::ClaudeAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.add_confirm" => Op::ClaudeAddConfirm(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.remove" => Op::ClaudeRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),

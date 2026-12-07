@@ -33,14 +33,8 @@
 | | 同一個 MR 自動修復的次數有上限，超過要使用者核准 |
 | | agent 重跑失敗的 job 可設定，預設關閉 |
 | | 目前 agent 讀不到 pipeline 結果，只能靠 push 間接觸發 CI |
-| review 用的 GitLab tool | 都是 MCP tool，經 oberon 取得，範圍與黑名單比照 `read_mr` |
-| | 回傳的內容都標為不可信，有大小上限 |
-| | `read_threads`：bot 留下的 thread 是否已解決、有沒有回覆 |
-| | `resolve_thread`：只能關閉 bot 自己開的 thread |
-| | `mr_versions`：MR 兩次 push 之間的差異，force push 後仍可比對 |
-| | `read_issue`：MR 關聯的 Issue 的標題、描述與留言 |
-| | `read_reports`：pipeline 的 test report、coverage、code quality、SAST 結果 |
-| | `search_code`：在範圍內的專案搜尋程式碼 |
+| review 的進階報告 | `read_reports` 另讀 code quality 與 SAST 結果 |
+| | 這兩者在 GitLab 是付費版的 MR widget，沒有公開的 REST API，需另找取得方式 |
 | | pipeline 的狀態與 job log 見「CI 回饋」 |
 | 套件文件查詢 | agent 經 MCP tool 查詢套件的文件，來源是 Context7 |
 | | 由 uran 的 connector 代為連線，agent 的 egress 白名單不變 |
@@ -69,7 +63,6 @@
 | 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告 |
 | | `allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
 | WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條與 egress、Portia、GitLab、Auto 的 widget |
-| | 網頁新增、移除 `uran claude add` 的 skill、rule、plugin，目前網頁只列出 |
 | | PWA manifest、可編輯的 widget、報告、任務樹 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool |
 | | 核准仍在 CLI 或網頁確認 |
@@ -77,8 +70,6 @@
 | | GitLab 的 reaction 👀、✅ 與處理結果通知 |
 | oberon 寫入範圍 | 每個 agent 的資料夾以獨立 volume 交給 oberon，或由 core 以 `exec` 搬移 clone 結果 |
 | | 避免 oberon 掛整個 workspace |
-| push 逐 commit 掃描 | 秘密指紋與 key 形狀改為逐一掃描每個 commit 的差異，不只掃最終差異 |
-| | 含 `link_repo` 的整段歷史 |
 | egress body 稽核 | Ariel 加 Squid `ssl_bump` 與 Rust ICAP REQMOD server |
 | | `bypass=off`，稽核失效時拒絕 |
 | | 以 JSON Lines 記錄 request header 與 body |
@@ -91,17 +82,21 @@
 | | 有路徑規則的網域才攔截，其餘 (含 `api.anthropic.com`、`platform.claude.com`) 維持 splice |
 | | agent 容器信任 uran 的 CA，CA 私鑰只在 Ariel；certificate pinning 的工具在攔截的網域會失效 |
 | | 比對前正規化路徑 (編碼變形、大小寫、`..`、重複斜線)，不符時拒絕 |
-| 多組分支前綴 | `gitlab.branch_prefix` 改為可設定多組 (例：`uran/`、`fix/`)，push 只允許符合任一組的分支 |
-| | 仍不可是預設分支與受保護分支；force push 的 pattern 設定跟著調整 |
-| Task 的外部連結 | WebUI 的 Task 頁與任務面板加按鈕，開啟來源的 MR、Issue 或 GitLab repo (看板卡片目前只有來源的文字連結) |
-| | 連結沿用 `gitlab_link` 的檢查 (https、在 `gitlab.url` 底下) |
-| agent 內的 `/code-review`、`/security-review` | agent repo 可直接使用 Claude Code 內建的這兩個指令 |
-| | 實測它們需要的 git 狀態 (`origin/HEAD`、歷史深度) 與工具 (`gh`)；既有 repo 補上 `origin/HEAD` |
-| | 需要的 git 指令不可放寬 managed-settings 的 deny |
 | API gateway | Envoy：token 不交給 agent、依 method 與路徑放行 |
-| review 的強制掃描 | `checkout` MR 時先跑 `uran-sinks --diff`，結果寫進 `CONTEXT.md` 旁的 `FINDINGS.md` |
+| review 的強制掃描 | `checkout` MR 時由 uran 先跑 `uran-sinks --diff`，結果寫進 `CONTEXT.md` 旁的 `FINDINGS.md` |
 | | `review` 要逐筆附上判定：真問題或誤報與一句理由，缺少時拒絕 |
-| | 目前只由規則要求 agent 自己執行 |
+| | 目前由 agent 自己執行並寫 `FINDINGS.md` (`CONTEXT.md` 與規則提示) |
+| `uran-sinks` 的 `net` 類別 | http 以外的對外連線 (可繞過 http 類別外連或外洩資料) |
+| | TS/JS：`net`、`dgram`、`tls.connect`、`WebSocket`／`ws`、`nodemailer`、`dns` |
+| | Python：`socket`、`asyncio.open_connection`、`ssl.wrap_socket`、`websockets`、`smtplib`、`ftplib`、`dns.resolver` |
+| | C#：`TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`Dns.GetHostAddresses` |
+| `uran-sinks` 的動態載入 | 併入 `eval`：`require`／`import()` 的參數不是常值、`importlib.import_module`、`ctypes`、`DllImport`、`NativeLibrary.Load` |
+| | 每條規則附命中、排除與繞過寫法的測試 (`core/tests/sinks.rs`)，更新 `docs/code-analysis.md` |
+| | 讀環境變數不單獨列 (合法用途多，雜訊大)，留給 taint 分析 |
+| `uran-sinks` 的 Rust 規則 | 新增 `rules/rust.yml`，先只列高風險呼叫：`Command::new` 的程式或參數不是常數、`unsafe`、`set_permissions`、`from_utf8_unchecked` |
+| | 之後視雜訊再考慮 `std::fs` 的路徑、`reqwest` 的網址 |
+| | 也可用來掃 uran 自己的程式 (目前規則只涵蓋 C#、Python、TS/TSX) |
+| | `core/tests/sinks.rs` 補命中、排除與繞過寫法；更新 `docs/code-analysis.md` |
 | taint 分析 | Opengrep 追蹤使用者輸入流到 `uran-sinks` 的類別 |
 | | 規則來源與授權確定後再做 |
 | osv-scanner | CI 從 github.com 下載固定版本的 release binary 並驗證 sha256 |

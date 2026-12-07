@@ -379,7 +379,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 指定 MR 給 Agent：專案、iid、Agent、內容 |
 | | | [右側面板](#共用元件) | 點任務開啟 |
 | | | | 內容、結果或失敗原因、事件時間軸 |
-| | | | GitLab 連結，開新分頁 |
+| | | | 來源的按鈕：`MR !<iid>`、`Issue #<iid>`、`Repo` (專案頁)，開新分頁；只用 `gitlab.url` 之下的 https 網址，專案路徑不安全時不顯示 `Repo` |
 | | | | 跳到稽核的任務事件，帶入 `task=<id>` |
 | | | | claim 中的任務可轉移給其他 Agent |
 | | | | 重新排入 |
@@ -448,7 +448,13 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | `agent.lsp` | 在 Agent 的「Claude Code」分組，三個勾選框：TypeScript、Python、C# |
 | | | | 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true` |
 | | | Claude | 使用者層級 `CLAUDE.md`、`settings.json` 的前 8 行預覽與「編輯」 |
-| | | | 「Skill、Rule 與 Plugin」唯讀卡片：已加入的項目 (種類、名稱、檔案數、大小) 與 [`uran claude add`](cli.md#uran-claude) 的指令範例；沒有安裝、移除按鈕 (需要終端機確認) |
+| | | | 「Skill、Rule 與 Plugin」卡片：已加入的項目 (種類、名稱、來源、檔案數、大小)，每列有移除按鈕 (確認後移除) |
+| | | | 來源：`github:`、`gitlab:` 加入的項目才有，commit SHA 縮成 8 字元，完整的在提示 |
+| | | | 有來源的項目另有「更新」：開啟「新增」對話框，預填原本的來源並選取其中的 commit SHA，名稱與種類沿用原本的 (不顯示欄位)；之後的預覽、確認與新增相同 (動作為「取代」) |
+| | | | 「新增」：來源只接受 `github:` 與範圍內的 `gitlab:` (以 commit SHA 固定)，可選種類與名稱；先列出檔案再按「加入」或「取代」 |
+| | | | 會執行程式的內容 (hook、MCP server 等) 列出位置並直接顯示檔案內容 (每個 16 KiB、合計 128 KiB 內，超過的截斷並標示)，要輸入來源的 repo (例 `acme/kit`，大小寫、空白都要相同) 才能加入；預覽 10 分鐘內有效、只能用一次 |
+| | | | 主機上的路徑只能在終端機加入：卡片下方收合的 [`uran claude add`](cli.md#uran-claude) 指令範例 |
+| | | | 下次 `uran start` 生效 |
 | | | Mirror | 唯讀：每個 mirror 的專案 id 與路徑、大小、最後 fetch 時間、借用它的登記 repo 數 |
 | | | 套件白名單 | 操作列的學習模式：關閉時「開始學習」、進行中「結束學習」、待勾選「檢視學到的套件」 |
 | | | | 進行中與待勾選時，操作列下方顯示狀態 |
@@ -710,15 +716,18 @@ claim 中卻沒有 session 的任務標為卡住。
 | `GET /api/system` | 系統：每個容器的資源用量 |
 | `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Background 與程序 |
 | `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
-| `GET /api/tasks/{id}/events` | 任務的事件與 GitLab 連結 |
+| `GET /api/tasks/{id}/events` | 任務的事件、來源類型與 GitLab 連結 (MR／Issue、專案) |
 | `GET /api/auto` | Auto 的狀態 |
 | `POST /api/auto/start` | 開啟：`{agent, minutes}` |
 | `POST /api/auto/stop` | 關閉：`{agent}` |
 | | 空 body 或沒有 `agent` 時關閉全部 |
 | `POST /api/auto/order` | 分派順序：`{agents}` |
 | `GET /api/mirrors` | mirror 清單 |
-| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`，與 `uran claude add` 加入的項目 (`items`，唯讀) |
+| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`，與加入的 Skill、Rule、Plugin 等 (`items`) |
 | `POST /api/settings/claude/save` | 儲存：`{file, text, confirmed}` |
+| `POST /api/settings/claude/add` | 取得並預覽，不寫入：`{source, kind?, name?}` |
+| `POST /api/settings/claude/add/confirm` | 寫入預覽過的內容：`{token, typed}` |
+| `POST /api/settings/claude/remove` | 移除：`{item}` |
 | `GET /api/forwards` | 執行中的轉送 |
 | | 永久轉送尚未開始時 `active` 為 false |
 | `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
@@ -833,6 +842,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | 查看 Agent 的設定與用量、Environment、mirror、使用者層級的 Claude 設定、轉送與 listen 的 port | `agents.get`、`environments.list`、`mirrors.list`、`claude.get`、`forward.list`、`forward.ports` |
 | 開啟、關閉 Auto，分派順序 | `auto.start`、`auto.stop`、`auto.order` |
 | 新增、修改、改名、刪除 Agent，寫入它的 `CLAUDE.md` 與 Tool 權限；新增、修改、改名、刪除 Environment；寫入使用者層級的 `CLAUDE.md`、`settings.json` | `agents.save`、`agents.rename`、`agents.delete`、`agents.file`、`environments.save`、`environments.rename`、`environments.delete`、`claude.set` |
+| 從 GitHub 或範圍內的 GitLab 加入 Skill、Rule、Plugin 等 (預覽後確認)，移除 | `claude.add`、`claude.add_confirm`、`claude.remove` |
 | 寫入 Environment 的 `CLAUDE.md`、`settings.json`；讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_set`、`environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.stop` |
@@ -843,7 +853,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。
-- 只在 CLI 的操作：啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 (`uran web cert`)、唯讀的鍵、`uran claude add` 與 `remove` 的 skill、rule、plugin 等、終端機…
+- 只在 CLI 的操作：啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 (`uran web cert`)、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
 
 ### WebUI 的稽核
 
@@ -853,6 +863,7 @@ claim 中卻沒有 session 的任務標為卡住。
 |---|---|
 | `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
 | `web` | 任務與核准 |
+| `claude_add_preview`、`claude_added`、`claude_removed` | 加入 Skill 等的預覽 (`source`)、確認 (`item`、`source`、`replacing`、`files`、`runs_code`)、移除 (`item`) |
 | `web_login`、`web_login_failed` | 登入成功、失敗 |
 | `web_logout` | `reason`：`user`，登出 |
 | | `idle`：閒置超過 `web.idle_minutes` |

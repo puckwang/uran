@@ -812,6 +812,27 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::ClaudeAdd => {
+            let args: ag::ClaudeAdd = try_parse!(structure(body));
+            match core.call::<ag::ClaudeAddPreview>(user, Op::ClaudeAdd(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::ClaudeAddConfirm => {
+            let args: ag::ClaudeAddConfirm = try_parse!(structure(body));
+            match core.call::<ag::ClaudeChanged>(user, Op::ClaudeAddConfirm(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::ClaudeRemove => {
+            let args: ag::ClaudeRemove = try_parse!(structure(body));
+            match core.call::<ag::ClaudeChanged>(user, Op::ClaudeRemove(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {

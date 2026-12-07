@@ -1821,6 +1821,482 @@ async fn read_mr_marks_every_truncation() {
     }
 }
 
+/// review 用的讀取 tool 與 resolve_thread：範圍外、別人的 thread、不是這個 MR 的版本、機密 Issue、internal note、
+/// 不合法的 discussion id (路徑穿越、編碼) 與查詢都被拒絕；開關關閉時拒絕
+#[tokio::test]
+async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
+    let s = server().await;
+    let get = |p: String, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    get(
+        "/api/v4/projects/7".into(),
+        json!({"id": 7, "path_with_namespace": "g/p",
+        "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main"}),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/8".into(),
+        json!({"id": 8, "path_with_namespace": "g/other",
+        "http_url_to_repo": format!("{}/g/other.git", s.uri())}),
+    )
+    .mount(&s)
+    .await;
+    let note = |author: &str, body: &str, resolvable: bool, resolved: bool| {
+        json!({"id": 1, "body": body, "author": {"id": 1, "username": author}, "created_at": "2026-11-02T00:00:00Z",
+               "system": false, "resolvable": resolvable, "resolved": resolved})
+    };
+    let bot_thread = "a".repeat(40);
+    let alice_thread = "b".repeat(40);
+    get(
+        "/api/v4/projects/7/merge_requests/3/discussions".into(),
+        json!([
+            {"id": bot_thread, "notes": [note("uran-bot", "fix this\u{202e}", true, false), note("alice", "done", true, false)]},
+            {"id": alice_thread, "notes": [note("alice", "question", true, true)]},
+            {"id": "c".repeat(40), "notes": [note("uran-bot", "summary", false, false)]},
+            {"id": "d".repeat(40), "notes": [{"id": 9, "body": "changed", "author": {"id": 1, "username": "x"},
+                "created_at": "", "system": true}]},
+        ]),
+    )
+    .mount(&s)
+    .await;
+    Mock::given(method("PUT"))
+        .and(path(format!(
+            "/api/v4/projects/7/merge_requests/3/discussions/{bot_thread}"
+        )))
+        .and(query_param("resolved", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let (v1, v2) = ("1".repeat(40), "2".repeat(40));
+    get(
+        "/api/v4/projects/7/merge_requests/3/versions".into(),
+        json!([{"id": 12, "head_commit_sha": v2, "base_commit_sha": "0".repeat(40), "created_at": "2026-11-03T00:00:00Z"},
+               {"id": 11, "head_commit_sha": v1, "base_commit_sha": "0".repeat(40), "created_at": "2026-11-02T00:00:00Z"},
+               {"id": 10, "head_commit_sha": "--output=/tmp/x"}]),
+    )
+    .mount(&s)
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/repository/compare"))
+        .and(query_param("from", v1.as_str()))
+        .and(query_param("to", v2.as_str()))
+        .and(query_param("straight", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"diffs": [
+            {"old_path": "a.rs", "new_path": "a.rs", "diff": "+x"}]})))
+        .mount(&s)
+        .await;
+    get(
+        "/api/v4/projects/7/issues/5".into(),
+        json!({"iid": 5, "title": "Bug", "description": "steps",
+        "state": "opened", "author": {"id": 1, "username": "alice"}, "labels": ["bug"], "confidential": false}),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/7/issues/5/notes".into(),
+        json!([
+        {"id": 2, "body": "secret plan", "author": {"id": 1, "username": "alice"}, "created_at": "", "internal": true},
+        {"id": 1, "body": "public", "author": {"id": 1, "username": "bob"}, "created_at": ""}]),
+    )
+    .mount(&s)
+    .await;
+    // 沒有 confidential 欄位的 Issue 視為機密 (fail closed)
+    get(
+        "/api/v4/projects/7/issues/6".into(),
+        json!({"iid": 6, "title": "x", "state": "opened",
+        "author": {"id": 1, "username": "alice"}}),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/7/merge_requests/4".into(),
+        json!({"iid": 4, "title": "t", "state": "opened",
+        "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+        "head_pipeline": {"id": 50, "status": "failed", "sha": "e".repeat(40), "coverage": "87.5"}}),
+    )
+    .mount(&s)
+    .await;
+    get("/api/v4/projects/7/pipelines/50/test_report".into(), json!({"total_count": 3, "success_count": 1,
+        "failed_count": 1, "skipped_count": 0, "error_count": 1, "test_suites": [{"name": "rust", "total_count": 3,
+        "failed_count": 1, "error_count": 1, "test_cases": [
+            {"status": "success", "name": "ok", "classname": "a"},
+            {"status": "failed", "name": "adds", "classname": "math", "file": "src/a.rs", "system_output": "left 1\nright 2"},
+            {"status": "error", "name": "boom", "classname": "math"}]}]}))
+    .mount(&s)
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/search"))
+        .and(query_param("scope", "blobs"))
+        .and(query_param("search", "fn main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"path": "src/main.rs", "startline": 3, "data": "fn main() {}\u{1b}[31m"}])))
+        .mount(&s)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let req = |op: &str, args: Value| json!({"id": 2, "op": op, "args": args}).to_string();
+
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_threads", json!({"kind": "mr", "project_id": 7, "iid": 3})),
+    )
+    .await;
+    let t = &v["result"]["threads"];
+    assert_eq!(t.as_array().unwrap().len(), 3, "system-only thread is skipped: {v}");
+    assert_eq!(
+        (
+            t[0]["by_bot"].clone(),
+            t[0]["resolved"].clone(),
+            t[0]["replies"].clone()
+        ),
+        (json!(true), json!(false), json!(1))
+    );
+    assert_eq!(t[0]["notes"][0]["body"], "fix this", "unsafe characters are removed");
+    assert_eq!(
+        (t[1]["by_bot"].clone(), t[1]["resolved"].clone()),
+        (json!(false), json!(true))
+    );
+    assert_eq!(t[2]["resolvable"], false);
+
+    let resolve = |id: &str| json!({"project_id": 7, "iid": 3, "discussion_id": id, "resolved": true});
+    let v = call(&mut cw, &mut cr, &req("resolve_thread", resolve(&bot_thread))).await;
+    assert_eq!(v["result"]["resolved"], true, "{v}");
+    for (args, why) in [
+        (resolve(&alice_thread), "only threads started by the bot"),
+        (resolve(&"c".repeat(40)), "cannot be resolved"),
+        (resolve(&"f".repeat(40)), "no such thread"),
+        (resolve("../../../projects/8"), "invalid"),
+        (resolve("aa%2F.."), "invalid"),
+        (resolve(""), "invalid"),
+        (resolve(&"a".repeat(65)), "invalid"),
+        (
+            json!({"project_id": 8, "iid": 3, "discussion_id": bot_thread, "resolved": true}),
+            "not in the gitlab scope",
+        ),
+        (
+            json!({"project_id": 7, "iid": 3, "discussion_id": bot_thread, "resolved": true, "x": 1}),
+            "unknown field",
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, &req("resolve_thread", args.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
+    }
+
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("mr_versions", json!({"project_id": 7, "iid": 3})),
+    )
+    .await;
+    assert_eq!(
+        v["result"]["versions"].as_array().unwrap().len(),
+        2,
+        "invalid sha is dropped: {v}"
+    );
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("mr_versions", json!({"project_id": 7, "iid": 3, "from": 11, "to": 12})),
+    )
+    .await;
+    assert_eq!(v["result"]["diffs"][0]["diff"], "+x", "{v}");
+    for (args, why) in [
+        (
+            json!({"project_id": 7, "iid": 3, "from": 11, "to": 99}),
+            "not a version of this merge request",
+        ),
+        (
+            json!({"project_id": 7, "iid": 3, "from": 10, "to": 12}),
+            "not a version of this merge request",
+        ),
+        (json!({"project_id": 7, "iid": 3, "from": 11}), "both from and to"),
+        (json!({"project_id": 8, "iid": 3}), "not in the gitlab scope"),
+    ] {
+        let v = call(&mut cw, &mut cr, &req("mr_versions", args.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
+    }
+
+    let v = call(&mut cw, &mut cr, &req("read_issue", json!({"project": "7", "iid": 5}))).await;
+    let notes = v["result"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "internal notes are dropped: {v}");
+    assert_eq!(
+        (notes[0]["body"].clone(), v["result"]["labels"].clone()),
+        (json!("public"), json!(["bug"]))
+    );
+    for (args, why) in [
+        (json!({"project": "7", "iid": 6}), "confidential"),
+        (json!({"project": "8", "iid": 5}), "not in the gitlab scope"),
+        (json!({"project": "../8", "iid": 5}), "project must be"),
+    ] {
+        let v = call(&mut cw, &mut cr, &req("read_issue", args.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
+    }
+
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 4})),
+    )
+    .await;
+    let r = &v["result"];
+    assert_eq!(
+        (r["pipeline"]["coverage"].clone(), r["tests"]["failed"].clone()),
+        (json!("87.5"), json!(1)),
+        "{v}"
+    );
+    assert_eq!(r["failures"].as_array().unwrap().len(), 2);
+    assert_eq!(r["failures"][0]["output"], "left 1\nright 2");
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 3})),
+    )
+    .await;
+    assert_eq!(v["result"]["pipeline"], Value::Null, "no pipeline: {v}");
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_reports", json!({"kind": "issue", "project_id": 7, "iid": 3})),
+    )
+    .await;
+    assert!(v["error"].as_str().unwrap().contains("only for merge requests"));
+
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("search_code", json!({"project": "7", "query": "fn main"})),
+    )
+    .await;
+    assert_eq!(v["result"]["results"][0]["data"], "fn main() {}[31m", "{v}");
+    for (args, why) in [
+        (json!({"project": "8", "query": "fn main"}), "not in the gitlab scope"),
+        (json!({"project": "7", "query": "x"}), "2 to 200"),
+        (json!({"project": "7", "query": "a\nb"}), "2 to 200"),
+        (json!({"project": "7", "query": "a".repeat(201)}), "2 to 200"),
+    ] {
+        let v = call(&mut cw, &mut cr, &req("search_code", args.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
+    }
+
+    // 開關關閉：comment 關閉時不能 resolve，review_mr 與 process_issue 都關閉時不能讀
+    let mut c = cfg(&s.uri());
+    c.allow.comment = false;
+    c.allow.review_mr = false;
+    c.allow.process_issue = false;
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (op, args) in [
+        ("resolve_thread", resolve(&bot_thread)),
+        ("read_threads", json!({"kind": "mr", "project_id": 7, "iid": 3})),
+        ("mr_versions", json!({"project_id": 7, "iid": 3})),
+        ("read_issue", json!({"project": "7", "iid": 5})),
+        ("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 4})),
+        ("search_code", json!({"project": "7", "query": "fn main"})),
+    ] {
+        let v = call(&mut cw, &mut cr, &req(op, args)).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains("is off"), "{op}: {v}");
+    }
+}
+
+/// repo_tree、repo_blob (加入 skill、plugin)：範圍內、完整 SHA、路徑穿越、tree 外的路徑、symlink 與 submodule、
+/// 檔案大小上限 (超過時不讀完)、hex 內容；allow.clone 關閉時拒絕
+#[tokio::test]
+async fn repo_files_are_fetched_by_sha_in_scope_only() {
+    let s = server().await;
+    let get = |p: &str, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(p.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    get(
+        "/api/v4/projects/7",
+        json!({"id": 7, "path_with_namespace": "g/p",
+        "http_url_to_repo": format!("{}/g/p.git", s.uri())}),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/8",
+        json!({"id": 8, "path_with_namespace": "g/other",
+        "http_url_to_repo": format!("{}/g/other.git", s.uri())}),
+    )
+    .mount(&s)
+    .await;
+    let sha = "c".repeat(40);
+    let (b1, b2, big) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+    let tree = |p: &str, entries: Value| {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/repository/tree"))
+            .and(query_param("path", p.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(entries))
+    };
+    tree(
+        "skills/review",
+        json!([
+        {"id": "0".repeat(40), "type": "tree", "path": "skills/review/docs", "mode": "040000"},
+        {"id": b1, "type": "blob", "path": "skills/review/SKILL.md", "mode": "100644"},
+        {"id": b2, "type": "blob", "path": "skills/review/docs/x.sh", "mode": "100755"}]),
+    )
+    .mount(&s)
+    .await;
+    tree(
+        "skills/link",
+        json!([{"id": b1, "type": "blob", "path": "skills/link/a", "mode": "120000"}]),
+    )
+    .mount(&s)
+    .await;
+    tree(
+        "skills/sub",
+        json!([{"id": b1, "type": "commit", "path": "skills/sub/m", "mode": "160000"}]),
+    )
+    .mount(&s)
+    .await;
+    tree(
+        "skills/escape",
+        json!([{"id": b1, "type": "blob", "path": "skills/other/a", "mode": "100644"}]),
+    )
+    .mount(&s)
+    .await;
+    tree(
+        "skills/dots",
+        json!([{"id": b1, "type": "blob", "path": "skills/dots/../x", "mode": "100644"}]),
+    )
+    .mount(&s)
+    .await;
+    tree("empty", json!([])).mount(&s).await;
+    for (p, status) in [
+        ("skills%2Freview", 404),
+        ("skills%2Flink", 404),
+        ("skills%2Fsub", 404),
+        ("skills%2Fescape", 404),
+        ("skills%2Fdots", 404),
+        ("empty", 404),
+    ] {
+        Mock::given(method("HEAD"))
+            .and(path(format!("/api/v4/projects/7/repository/files/{p}")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("HEAD"))
+        .and(path("/api/v4/projects/7/repository/files/rules%2Fstyle.md"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("X-Gitlab-Blob-Id", b1.as_str())
+                .insert_header("X-Gitlab-Size", "5"),
+        )
+        .mount(&s)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/api/v4/projects/7/repository/files/rules%2Fbig.md"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("X-Gitlab-Blob-Id", big.as_str())
+                .insert_header("X-Gitlab-Size", "262145"),
+        )
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v4/projects/7/repository/blobs/{b1}/raw")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"hi\n\x00".to_vec()))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v4/projects/7/repository/blobs/{big}/raw")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 262_145]))
+        .mount(&s)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 21);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let req = |op: &str, args: Value| json!({"id": 2, "op": op, "args": args}).to_string();
+    let tree_req =
+        |project: &str, sha: &str, p: &str| req("repo_tree", json!({"project": project, "sha": sha, "path": p}));
+
+    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "skills/review/")).await;
+    assert_eq!(v["result"]["single_file"], false, "{v}");
+    assert_eq!(
+        v["result"]["files"],
+        json!([{"path": "SKILL.md", "blob": b1}, {"path": "docs/x.sh", "blob": b2}])
+    );
+    assert_eq!(v["result"]["path"], "g/p");
+    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "rules/style.md")).await;
+    assert_eq!(v["result"]["files"], json!([{"path": "", "blob": b1}]), "{v}");
+    for (project, sha2, p, why) in [
+        ("7", sha.as_str(), "rules/big.md", "larger than 256 KiB"),
+        ("7", sha.as_str(), "skills/link", "not a regular file"),
+        ("7", sha.as_str(), "skills/sub", "not a regular file"),
+        ("7", sha.as_str(), "skills/escape", "unexpected path"),
+        ("7", sha.as_str(), "skills/dots", "unexpected path"),
+        ("7", sha.as_str(), "empty", "no files"),
+        ("7", sha.as_str(), "../8", "invalid path"),
+        ("7", sha.as_str(), "skills/./review", "invalid path"),
+        ("7", sha.as_str(), "/etc", "invalid path"),
+        ("7", "main", "skills/review", "full 40-character"),
+        ("7", &"C".repeat(40), "skills/review", "full 40-character"),
+        ("8", sha.as_str(), "skills/review", "not in the gitlab scope"),
+        ("g/missing", sha.as_str(), "", "HTTP 404"),
+    ] {
+        let v = call(&mut cw, &mut cr, &tree_req(project, sha2, p)).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains(why),
+            "{project} {p}: {v}"
+        );
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("repo_blob", json!({"project_id": 7, "blob": b1})),
+    )
+    .await;
+    assert_eq!(v["result"]["hex"], "68690a00", "{v}");
+    for (args, why) in [
+        (json!({"project_id": 7, "blob": big}), "larger than 256 KiB"),
+        (json!({"project_id": 8, "blob": b1}), "not in the gitlab scope"),
+        (json!({"project_id": 7, "blob": "../../x"}), "invalid blob"),
+    ] {
+        let v = call(&mut cw, &mut cr, &req("repo_blob", args.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
+    }
+    let mut c = cfg(&s.uri());
+    c.allow.clone = false;
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for line in [
+        tree_req("7", &sha, "skills/review"),
+        req("repo_blob", json!({"project_id": 7, "blob": b1})),
+    ] {
+        let v = call(&mut cw, &mut cr, &line).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains("allow.clone is off"),
+            "{v}"
+        );
+    }
+}
+
 /// review 的 reviewed：殘留的 draft 先刪除，draft note 後 bulk_publish；送出失敗時刪除剛建立的；範圍外不呼叫
 #[tokio::test]
 async fn reviewed_publishes_a_draft_note() {

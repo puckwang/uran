@@ -1292,8 +1292,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 67 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 67, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 70 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 70, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2253,6 +2253,37 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/tasks/transfer", r#"{"id":0,"to":"a"}"#),
         ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
         ("/api/settings/claude/save", r#"{"file":"rules","text":""}"#),
+        // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
+        ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
+        ("/api/settings/claude/add", r#"{"source":"file:///etc/passwd"}"#),
+        ("/api/settings/claude/add", r#"{"source":"GitHub:o/r@aaaa"}"#),
+        ("/api/settings/claude/add", r#"{"source":"gitlab:g/p@aaaa/../x y"}"#),
+        ("/api/settings/claude/add", r#"{"source":"gitlab:g/p@aaaa/a%2F.."}"#),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"gitlab:g/p@aaaa","source":"/etc"}"#,
+        ),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"gitlab:g/p@aaaa","path":"/etc"}"#,
+        ),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"gitlab:g/p@aaaa","name":"../x"}"#,
+        ),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"gitlab:g/p@aaaa","kind":"Skill"}"#,
+        ),
+        ("/api/settings/claude/add", r#"{"source":["gitlab:g/p@aaaa"]}"#),
+        ("/api/settings/claude/add/confirm", r#"{"token":"../x"}"#),
+        (
+            "/api/settings/claude/add/confirm",
+            r#"{"token":"00000000000000000000000000000000","typed":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}"#,
+        ),
+        ("/api/settings/claude/remove", r#"{"item":"skills/../x"}"#),
+        ("/api/settings/claude/remove", r#"{"item":"settings.json"}"#),
+        ("/api/settings/claude/remove", r#"{"item":"SKILLS/x"}"#),
         (
             "/api/forwards/start",
             r#"{"environment":"default","port":3000,"minutes":481}"#,

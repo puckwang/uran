@@ -30,6 +30,8 @@ pub struct Fetched {
     pub name: String,
     /// 路徑是一個檔案時的檔名 (`dir` 底下唯一的一般檔案)
     pub file: Option<PathBuf>,
+    /// 來源的 repo (`owner/repo`；GitLab 為專案路徑)：加入會執行程式的內容時要輸入它確認
+    pub repo: String,
 }
 
 impl Drop for Fetched {
@@ -82,7 +84,13 @@ pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
     let dir = base.join(super::agent::new_session_id());
     std::fs::create_dir(&dir).map_err(|e| Error::io(dir.display(), e))?;
     // 之後的任何錯誤都會在 drop 時刪除輸出目錄
-    let mut fetched = Fetched { dir, name, file: None };
+    let repo = spec.split('@').next().unwrap_or_default().to_string();
+    let mut fetched = Fetched {
+        dir,
+        name,
+        file: None,
+        repo,
+    };
     eprintln!(
         "[uran] fetching github.com/{} (oberon-github, only github.com)",
         spec.split('@').next().unwrap_or_default()
@@ -220,6 +228,7 @@ mod tests {
                 dir: dir.clone(),
                 name: "x".into(),
                 file: None,
+                repo: "o/r".into(),
             };
             assert_eq!(f.source(), dir.as_path());
         }

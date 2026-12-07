@@ -6,7 +6,7 @@ import { autoOn, checkAutoMinutes, todosOf } from "../src/pages/Agents";
 import { todoLabel } from "../src/lib/labels";
 import { pendingText } from "../src/pages/Overview";
 import { checkLearnMinutes } from "../src/pages/Settings";
-import { safeLink } from "../src/pages/Tasks";
+import { originLinks, safeLink } from "../src/pages/Tasks";
 
 describe("設定說明", () => {
   it("每個設定列都有說明，使用統計在 Claude Code 分組", () => {
@@ -56,6 +56,22 @@ describe("輸入檢查", () => {
     for (const bad of ["javascript:alert(1)", "http://gitlab.example.com/x", "https://u@evil.test/x", "//evil.test/x", "https://gitlab.example.com", "https://a b/x", null]) {
       expect(safeLink(bad)).toBeNull();
     }
+  });
+
+  it("任務來源的外部連結：MR、Issue、Repo；不安全的網址與手動任務沒有連結", () => {
+    const mr = "https://gitlab.example.com/g/p/-/merge_requests/3";
+    const repo = "https://gitlab.example.com/g/p";
+    expect(originLinks({ events: [], url: mr, kind: "mr", iid: 3, repo_url: repo })).toEqual([
+      { label: "MR !3", href: mr },
+      { label: "Repo", href: repo },
+    ]);
+    expect(originLinks({ events: [], url: mr, kind: "issue", iid: 5, repo_url: null })).toEqual([{ label: "Issue #5", href: mr }]);
+    expect(originLinks({ events: [], url: repo, kind: "repo", iid: null, repo_url: null })).toEqual([{ label: "Repo", href: repo }]);
+    // 舊版 core：只有 url
+    expect(originLinks({ events: [], url: mr })).toEqual([{ label: "GitLab", href: mr }]);
+    expect(originLinks({ events: [], url: "javascript:alert(1)", kind: "mr", iid: 1, repo_url: "http://x/y" })).toEqual([]);
+    expect(originLinks({ events: [], url: null, kind: "manual", iid: null, repo_url: null })).toEqual([]);
+    expect(originLinks(null)).toEqual([]);
   });
 
   it("待處理項目", () => {

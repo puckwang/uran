@@ -57,6 +57,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.trusted_users", Kind::List),
     ("gitlab.bot_username", Kind::Text),
     ("gitlab.branch_prefix", Kind::Text),
+    ("gitlab.extra_branch_prefixes", Kind::List),
     ("gitlab.poll_interval", Kind::Int),
     ("gitlab.comment_visibility", Kind::Choice(&["internal", "public"])),
     ("gitlab.projects", Kind::List),

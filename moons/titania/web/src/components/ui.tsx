@@ -253,11 +253,11 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 
 
 /** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器) */
-export function LiveHint() {
+export function LiveHint({ subject = "" }: { subject?: string }) {
   return (
     <p className="hint">
       <Icon name="info" size={14} />
-      <span>儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。</span>
+      <span>{subject}儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。</span>
     </p>
   );
 }

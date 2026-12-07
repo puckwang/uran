@@ -512,7 +512,9 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
                     .unwrap_or("?");
                 out.push_str(&format!(
                     "- 目標分支 `origin/{target}`；以 `git diff origin/{target}...HEAD` 檢視變更 (新建的 repo 的 `origin/HEAD` 指向它)。\
-                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 時更新\n",
+                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 時更新\n\
+                     - Claude Code 內建的 `/code-review`、`/security-review` 以 `origin/HEAD` 為基準：已存在的 repo 先執行 `git remote set-head origin {target}`\n\
+                     - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果要涵蓋每一筆\n",
                     m.iid
                 ));
             } else {
@@ -1808,6 +1810,8 @@ mod tests {
             position: None,
             internal: false,
             confidential: false,
+            resolvable: false,
+            resolved: false,
         }
     }
 
@@ -1900,6 +1904,8 @@ mod tests {
         assert!(text.contains("這次要回應的留言"), "trigger is marked");
         assert!(text.contains("/workspace/main/gitlab/g/p/-/mr-3/repo"));
         assert!(text.contains("`origin/main`") && text.contains("origin/merge-requests/3"));
+        assert!(text.contains("`uran-sinks --diff origin/main`") && text.contains("FINDINGS.md"));
+        assert!(text.contains("`git remote set-head origin main`"));
         assert!(!text.contains("repo 已存在"));
         let existing = Doc::Context {
             trigger: Some(13),

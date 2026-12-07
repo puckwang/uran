@@ -1,0 +1,197 @@
+// 設定 → Claude 的「新增」：輸入來源 (GitHub 或範圍內的 GitLab，完整的 commit SHA) → 取得並預覽 → 確認才寫入。
+// 會執行程式的內容 (hook、MCP server 等) 要輸入來源的 repo (例 acme/kit)，與 `uran claude add` 相同。
+// 「更新」：以原本的來源、種類與名稱開啟，只換 commit SHA (取代同一個項目，流程相同)
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api, ApiError } from "../api/client";
+import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/types";
+import { codeText, confirmWord, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
+import { formatBytes } from "../lib/usage";
+import { useBusy } from "../lib/useApi";
+import { Btn, Dialog, Field, MessageBar, RiskNote, SelectField, Txt } from "./ui";
+
+export function ClaudeAddDialog({
+  open,
+  update = null,
+  onClose,
+  onAdded,
+}: {
+  open: boolean;
+  /** 更新已加入的項目 (父元件以 key 換掉整個對話框，預設值只在建立時讀) */
+  update?: UpdateDraft | null;
+  onClose: () => void;
+  onAdded: (item: string) => void;
+}) {
+  const [source, setSource] = useState(update?.source ?? "");
+  const [kind, setKind] = useState<ClaudeAddKind | "">(update?.kind ?? "");
+  const [name, setName] = useState(update?.name ?? "");
+  const [typed, setTyped] = useState("");
+  const [preview, setPreview] = useState<ClaudeAddPreview | null>(null);
+  const [errors, setErrors] = useState<{ source?: string | null; name?: string | null; form?: string | null }>({});
+  const { busy, run } = useBusy();
+  const sourceRef = useRef<HTMLInputElement>(null);
+  // 更新：開啟時選取來源裡的 commit SHA，直接貼上新的 (在 Dialog 開啟並聚焦之後執行)
+  useEffect(() => {
+    const el = sourceRef.current;
+    const r = open && update && el ? shaRange(el.value) : null;
+    if (el && r) {
+      el.focus();
+      el.setSelectionRange(r[0], r[1]);
+    }
+  }, [open, update]);
+  const close = () => {
+    setSource("");
+    setKind("");
+    setName("");
+    setTyped("");
+    setPreview(null);
+    setErrors({});
+    onClose();
+  };
+  const fail = (err: unknown) => setErrors({ form: err instanceof ApiError ? err.message : "請求失敗" });
+  const fetchPreview = async (e: FormEvent) => {
+    e.preventDefault();
+    const local = { source: sourceError(source), name: nameError(name.trim()) };
+    setErrors(local);
+    if (local.source || local.name) return;
+    await run(async () => {
+      try {
+        const body: Record<string, string> = { source: source.trim() };
+        if (kind) body.kind = kind;
+        if (name.trim()) body.name = name.trim();
+        setPreview(await api<ClaudeAddPreview>("/api/settings/claude/add", { method: "POST", body }));
+        setTyped("");
+      } catch (err) {
+        fail(err);
+      }
+    });
+  };
+  const confirm = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!preview) return;
+    await run(async () => {
+      try {
+        const done = await api<ClaudeChanged>("/api/settings/claude/add/confirm", { method: "POST", body: { token: preview.token, typed } });
+        onAdded(done.item);
+        close();
+      } catch (err) {
+        fail(err);
+      }
+    });
+  };
+  const word = preview === null ? null : confirmWord(preview);
+  const yes = word !== null;
+  const shown = preview === null ? [] : shownFiles(preview.files);
+  return (
+    <Dialog open={open} title={update ? `更新 ${update.item}` : "新增 Skill、Rule 或 Plugin"} onClose={close} wide>
+      {!preview ? (
+        <form onSubmit={(e) => void fetchPreview(e)} noValidate>
+          <div className="dialog-b">
+            <Field label="來源" error={errors.source}>
+              <input
+                name="source"
+                className="mono"
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                placeholder="github:<owner>/<repo>@<commit SHA>/skills/<名稱>"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoFocus
+                ref={sourceRef}
+              />
+            </Field>
+            {!update && (
+              <>
+                <SelectField label="種類" name="kind" value={kind} options={KIND_OPTIONS} onChange={setKind} />
+                <Field label="名稱 (選填，預設為路徑的最後一段)" error={errors.name}>
+                  <input name="name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" />
+                </Field>
+              </>
+            )}
+            <RiskNote
+              tone="plain"
+              headline={update ? "把來源的 commit SHA 換成新的，取得並列出內容，確認後才取代。" : "先取得並列出內容，確認後才加入。"}
+              facts={update ? [
+                ["項目", <Txt key="i" className="mono" value={update.item} />],
+                ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
+                ["生效", "下次 uran start (沒有 session 時重建 agent)"],
+              ] : [
+                ["GitHub", "github:<owner>/<repo>@<commit SHA>[/<路徑>]：只連 github.com 的公開 repo"],
+                ["GitLab", "gitlab:<專案 ID 或 group/project>@<commit SHA>[/<路徑>]：只限 GitLab 範圍內的專案"],
+                ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
+                ["生效", "下次 uran start (沒有 session 時重建 agent)"],
+              ]}
+              notes={update ? ["名稱與種類沿用原本的：換了路徑也是取代這個項目。"] : undefined}
+            />
+            <MessageBar error={errors.form ?? null} />
+          </div>
+          <div className="dialog-f">
+            <Btn type="submit" primary busy={busy}>
+              取得並預覽
+            </Btn>
+            <Btn onClick={close}>取消</Btn>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={(e) => void confirm(e)} noValidate>
+          <div className="dialog-b">
+            <RiskNote
+              tone={yes ? "warn" : "plain"}
+              headline={
+                yes ? (
+                  <>
+                    會在每個 agent 容器內執行程式：<Txt value={preview.runs_code.map(zh).join("、")} />
+                  </>
+                ) : (
+                  <>
+                    {preview.replacing ? "取代" : "加入"} <Txt className="mono" value={preview.item} />：所有 Agent 讀得到。
+                  </>
+                )
+              }
+              facts={[
+                ["項目", <Txt key="i" className="mono" value={preview.item} />],
+                ["動作", preview.replacing ? "取代同名的項目" : "新增"],
+                ["檔案", `${preview.files.length} 個 · ${formatBytes(preview.files.reduce((n, f) => n + f.bytes, 0))}`],
+              ]}
+              notes={[preview.note ? zh(preview.note) : null, yes ? `確認前先看下方標示「會執行」的檔案內容 (設定檔呼叫的腳本不一定在其中，請到來源查看)；信任來源 ${word} 才輸入它 (大小寫、空白都要相同)。` : null]}
+            />
+            <ul className="cl-files" aria-label="檔案">
+              {shown.map((f) => (
+                <li key={f.path}>
+                  <Txt className="mono" value={f.path} />
+                  <span className="mute">{formatBytes(f.bytes)}</span>
+                  {typeof f.text === "string" && (
+                    <details className="cl-code" open>
+                      <summary>會執行：內容</summary>
+                      <pre className="pre" aria-label={`${f.path} 的內容`}>{codeText(f.text)}</pre>
+                    </details>
+                  )}
+                </li>
+              ))}
+              {preview.files.length > shown.length && <li className="mute">… 另有 {preview.files.length - shown.length} 個檔案</li>}
+            </ul>
+            {yes && (
+              <Field label={`輸入 ${word} 確認`}>
+                <input name="typed" className="mono" value={typed} onChange={(e) => setTyped(e.target.value)} spellCheck={false} autoCapitalize="none" autoComplete="off" />
+              </Field>
+            )}
+            <MessageBar error={errors.form ?? null} />
+          </div>
+          <div className="dialog-f">
+            <Btn type="submit" primary={!yes} className={yes ? "danger" : undefined} busy={busy} disabled={yes && typed !== word}>
+              {preview.replacing ? "取代" : "加入"}
+            </Btn>
+            <Btn
+              onClick={() => {
+                setPreview(null);
+                setErrors({});
+              }}
+            >
+              返回
+            </Btn>
+          </div>
+        </form>
+      )}
+    </Dialog>
+  );
+}

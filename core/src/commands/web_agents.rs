@@ -1047,10 +1047,12 @@ pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     // 檢查不過 (權限、編碼、數量) 時清單為空：CLAUDE.md 與 settings.json 仍可在網頁上檢視與修正
     let files = crate::claude::check(&dir).unwrap_or_default();
+    let sources = super::claude_cmd::sources(&ctx.home);
     let items = super::claude_cmd::items(&files)
         .into_iter()
         .filter(|(k, _, _)| k.contains('/'))
         .map(|(key, n, bytes)| ClaudeItem {
+            source: sources.get(&key).map(|s| mask.text(s, 2000)),
             key: mask.text(&key, 200),
             files: n as u64,
             bytes: bytes as u64,

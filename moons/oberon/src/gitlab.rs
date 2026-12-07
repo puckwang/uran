@@ -190,6 +190,115 @@ pub struct MergeRequest {
     pub changes_count: Option<String>,
     #[serde(default)]
     pub reviewers: Vec<User>,
+    /// 來源分支最新的 pipeline (沒有時為 `None`)
+    #[serde(default)]
+    pub head_pipeline: Option<PipelineRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PipelineRef {
+    pub id: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub sha: String,
+    /// 覆蓋率 (字串，例如 `"87.5"`)
+    #[serde(default)]
+    pub coverage: Option<String>,
+}
+
+/// MR 的一個版本 (每次 push 一個)
+#[derive(Debug, Clone, Deserialize)]
+pub struct MrVersion {
+    pub id: u64,
+    pub head_commit_sha: String,
+    #[serde(default)]
+    pub base_commit_sha: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// `repository/compare` 的結果
+#[derive(Debug, Clone, Deserialize)]
+pub struct Compare {
+    #[serde(default)]
+    pub diffs: Vec<FileDiff>,
+}
+
+/// pipeline 的 test report
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TestReport {
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default)]
+    pub success_count: u64,
+    #[serde(default)]
+    pub failed_count: u64,
+    #[serde(default)]
+    pub skipped_count: u64,
+    #[serde(default)]
+    pub error_count: u64,
+    #[serde(default)]
+    pub test_suites: Vec<TestSuite>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TestSuite {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default)]
+    pub failed_count: u64,
+    #[serde(default)]
+    pub error_count: u64,
+    #[serde(default)]
+    pub test_cases: Vec<TestCase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TestCase {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub classname: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub system_output: Option<String>,
+}
+
+/// repo tree 的一個項目 (`recursive=true`：只有 blob、submodule (`commit`) 與目錄)
+#[derive(Debug, Clone, Deserialize)]
+pub struct TreeEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+/// `repository/files/:path` 的 header
+#[derive(Debug, Clone)]
+pub struct FileInfo {
+    pub blob_id: String,
+    pub size: u64,
+}
+
+/// 程式碼搜尋的一筆結果
+#[derive(Debug, Clone, Deserialize)]
+pub struct Blob {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub startline: u64,
+    #[serde(default)]
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -284,6 +393,15 @@ pub struct Issue {
     pub author: User,
     #[serde(default)]
     pub web_url: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// 機密 Issue (沒有這個欄位時視為機密，fail closed)
+    #[serde(default = "yes")]
+    pub confidential: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -301,6 +419,11 @@ pub struct Note {
     pub internal: bool,
     #[serde(default)]
     pub(crate) confidential: bool,
+    /// 可解決的留言 (MR 的討論串)；`resolved` 為目前是否已解決
+    #[serde(default)]
+    pub resolvable: bool,
+    #[serde(default)]
+    pub resolved: bool,
 }
 
 impl Note {
@@ -358,6 +481,14 @@ fn protected_unknown() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 struct BranchCommit {
     id: String,
+}
+
+/// 程式碼搜尋一次取得的筆數
+pub const SEARCH_RESULTS: usize = 50;
+
+/// GitLab 的 discussion id：1 到 64 個 hex 字元
+pub fn valid_discussion_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// 放進 URL 路徑或 query 的字串：英數與 `-_.` 以外一律 percent-encoding。
@@ -855,6 +986,147 @@ impl GitLab {
             .ok_or_else(|| "POST note: no id in response".to_string())
     }
 
+    /// MR 的版本 (新到舊)，最多 [`MAX_PAGES`] 頁
+    pub async fn mr_versions(&self, project: u64, iid: u64) -> Result<Vec<MrVersion>, String> {
+        self.get_pages(&format!("/projects/{project}/merge_requests/{iid}/versions"))
+            .await
+    }
+
+    /// 兩個 commit 的差異 (`straight=true`：`git diff from to`，不取 merge base)；SHA 已驗證
+    pub async fn compare(&self, project: u64, from: &str, to: &str) -> Result<Compare, String> {
+        if !crate::git::valid_sha(from) || !crate::git::valid_sha(to) {
+            return Err("invalid commit".into());
+        }
+        self.get(&format!(
+            "/projects/{project}/repository/compare?from={from}&to={to}&straight=true"
+        ))
+        .await
+    }
+
+    /// 解決或重新開啟 MR 的討論串
+    pub async fn resolve_discussion(
+        &self,
+        project: u64,
+        iid: u64,
+        discussion: &str,
+        resolved: bool,
+    ) -> Result<(), String> {
+        if !valid_discussion_id(discussion) {
+            return Err("invalid discussion id".into());
+        }
+        self.send(
+            Method::PUT,
+            &format!("/projects/{project}/merge_requests/{iid}/discussions/{discussion}?resolved={resolved}"),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// pipeline 的 test report (沒有 report 時各數字為 0)
+    pub async fn test_report(&self, project: u64, pipeline: u64) -> Result<TestReport, String> {
+        self.get(&format!("/projects/{project}/pipelines/{pipeline}/test_report"))
+            .await
+    }
+
+    /// 專案內搜尋程式碼 (預設分支)，只取第一頁 [`SEARCH_RESULTS`] 筆
+    pub async fn search_blobs(&self, project: u64, query: &str) -> Result<Vec<Blob>, String> {
+        self.get(&format!(
+            "/projects/{project}/search?scope=blobs&search={}&per_page={SEARCH_RESULTS}",
+            encode(query)
+        ))
+        .await
+    }
+
+    /// commit `sha` 底下 `path` 的所有項目 (遞迴)，最多 [`MAX_ITEMS`] 筆；`path` 不存在時為空
+    pub async fn tree(&self, project: u64, sha: &str, path: &str) -> Result<Vec<TreeEntry>, String> {
+        if !crate::git::valid_sha(sha) {
+            return Err("invalid commit".into());
+        }
+        let mut q = format!("/projects/{project}/repository/tree?ref={sha}&recursive=true");
+        if !path.is_empty() {
+            q.push_str(&format!("&path={}", encode(path)));
+        }
+        match self.get_pages(&q).await {
+            Err(e) if e.ends_with("HTTP 404") => Ok(Vec::new()),
+            r => r,
+        }
+    }
+
+    /// commit `sha` 的檔案 `path`；不是檔案 (目錄或不存在) 時為 `None`。
+    /// 以 HEAD 只讀 header (`X-Gitlab-Blob-Id`、`X-Gitlab-Size`)：GET 會連內容 (base64) 一起回傳
+    pub async fn file_info(&self, project: u64, sha: &str, path: &str) -> Result<Option<FileInfo>, String> {
+        if !crate::git::valid_sha(sha) {
+            return Err("invalid commit".into());
+        }
+        let api_path = format!("/projects/{project}/repository/files/{}?ref={sha}", encode(path));
+        let started = std::time::Instant::now();
+        let resp = self
+            .http
+            .head(format!("{}{api_path}", self.api))
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await
+            .map_err(|e| {
+                log_call(&Method::HEAD, &api_path, 0, started);
+                format!("HEAD {api_path}: {}", e.without_url())
+            })?;
+        let status = resp.status();
+        log_call(&Method::HEAD, &api_path, status.as_u16(), started);
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(format!("HEAD {api_path}: HTTP {}", status.as_u16()));
+        }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let blob_id = header("x-gitlab-blob-id").unwrap_or_default();
+        let size = header("x-gitlab-size")
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| format!("HEAD {api_path}: missing X-Gitlab-Size"))?;
+        Ok(Some(FileInfo { blob_id, size }))
+    }
+
+    /// blob 的內容 (超過 `max` bytes 時錯誤，不讀完)
+    pub async fn blob(&self, project: u64, blob: &str, max: usize) -> Result<Vec<u8>, String> {
+        if !crate::git::valid_sha(blob) {
+            return Err("invalid blob".into());
+        }
+        let path = format!("/projects/{project}/repository/blobs/{blob}/raw");
+        let started = std::time::Instant::now();
+        let mut resp = self
+            .http
+            .get(format!("{}{path}", self.api))
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await
+            .map_err(|e| {
+                log_call(&Method::GET, &path, 0, started);
+                format!("GET {path}: {}", e.without_url())
+            })?;
+        log_call(&Method::GET, &path, resp.status().as_u16(), started);
+        if !resp.status().is_success() {
+            return Err(format!("GET {path}: HTTP {}", resp.status().as_u16()));
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("GET {path}: {}", e.without_url()))?
+        {
+            if out.len() + chunk.len() > max {
+                return Err(format!("a file is larger than {} KiB", max / 1024));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
     /// 回覆在既有的 discussion (thread)；`discussion` 為 GitLab 回傳的 hex id。
     pub async fn reply_note(
         &self,
@@ -864,7 +1136,7 @@ impl GitLab {
         discussion: &str,
         body: &str,
     ) -> Result<u64, String> {
-        if discussion.is_empty() || discussion.len() > 64 || !discussion.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_discussion_id(discussion) {
             return Err("invalid discussion id".into());
         }
         let v = self

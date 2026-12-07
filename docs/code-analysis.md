@@ -56,6 +56,17 @@ uran-sinks: eval 0, process 1, http 1, file 1, deserialize 0, sql 0, xss 1, redi
 
 agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
 
+MR 的 `CONTEXT.md` 與 agent 的規則要求：review 前執行 `uran-sinks --diff origin/<目標分支>`，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果涵蓋每一筆。由 agent 自己執行，uran 不檢查。
+
+Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
+
+| 需要 | 狀態 |
+|---|---|
+| `origin/HEAD` 指向基準分支 | `checkout`、`clone` 新建的 repo 已指向目標分支 (MR) 或預設分支；已存在的 repo 由 agent 執行 `git remote set-head origin <分支>` (`CONTEXT.md` 會提示) |
+| 完整歷史 | agent 的 repo 經 mirror 取得完整歷史，`merge-base` 可用 |
+| git 指令 | 只用到 `status`、`diff`、`log`，不受 managed-settings 的 deny 與 ask 影響 |
+| `gh` | 不需要：不帶參數時審查本機的變更 |
+
 | 選項 | 行為 |
 |---|---|
 | `[路徑]` | 掃描的檔案或資料夾，預設 `.` |

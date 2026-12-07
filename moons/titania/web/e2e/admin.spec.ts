@@ -418,7 +418,7 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   await expect(page.locator(".ag-meta")).toContainText("front");
   // 轉送的說明：頁面上沒有段落，在「轉送」旁的 ⓘ (focus 顯示)
   await page.goto("/#/environments");
-  await expect(page.getByText("轉送把容器內 listen 的 port")).toBeHidden();
+  await expect(page.getByText("轉送把容器內 listen 的 port").first()).toBeHidden();
   const info = page.getByRole("button", { name: "轉送的說明" }).first();
   await info.focus();
   await expect(page.getByRole("tooltip").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
@@ -602,7 +602,7 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await done();
 });
 
-test("任務詳情：事件時間軸、GitLab 連結 (新分頁、noopener)、跳到稽核並帶入篩選", async ({ page }) => {
+test("任務詳情：事件時間軸、MR 與 Repo 的連結 (新分頁、noopener)、跳到稽核並帶入篩選", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/tasks");
@@ -612,10 +612,11 @@ test("任務詳情：事件時間軸、GitLab 連結 (新分頁、noopener)、�
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade.locator(".tk-tl li")).toHaveCount(2);
   await expect(blade.locator(".tk-tl li").nth(1)).toContainText("claimed");
-  const gl = blade.getByRole("link", { name: "GitLab" });
+  const gl = blade.getByRole("link", { name: "MR !34" });
   await expect(gl).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/34");
   await expect(gl).toHaveAttribute("target", "_blank");
   await expect(gl).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(blade.getByRole("link", { name: "Repo" })).toHaveAttribute("href", "https://gitlab.example.com/group/app");
   await blade.getByRole("link", { name: "稽核" }).click();
   await expect(page).toHaveURL(/#\/audit\/tasks\?q=task%3D12%20$/);
   await expect(page.getByLabel("關鍵字")).toHaveValue("task=12 ");
@@ -625,7 +626,7 @@ test("任務詳情：事件時間軸、GitLab 連結 (新分頁、noopener)、�
   await expect(page.getByRole("complementary", { name: "詳細" }).getByRole("heading", { level: 2 })).toHaveText("MR !34 review: 修正登入流程");
   await page.getByRole("link", { name: "整理 roadmap" }).click();
   await expect(page).toHaveURL(/#\/tasks\?id=18$/);
-  await expect(page.getByRole("complementary", { name: "詳細" }).getByRole("link", { name: "GitLab" })).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "詳細" }).locator(".tk-link[target=_blank]")).toHaveCount(0);
   // 關閉：網址回到清單；直接開網址 (不在「未結束」範圍的任務) 也會開面板
   await page.getByRole("complementary", { name: "詳細" }).getByRole("button", { name: "關閉" }).click();
   await expect(page).toHaveURL(/#\/tasks$/);

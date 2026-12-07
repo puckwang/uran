@@ -306,16 +306,17 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | `gitlab.approval` 設為 `auto` 的關卡不建立核准，直接執行並寫進 events |
 | | 這類關卡是改 CI 的 push 與 approve |
 | GitLab tools | 只能用在自己 claim 中的 GitLab 任務 |
-| | 例外：`read_mr` 讀範圍內的 MR 不需要任務 |
+| | 例外：`read_mr`、`read_issue`、`search_code` 讀範圍內的內容不需要任務 |
 | | 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核) |
 | | 留言、MR 描述先比對已知秘密與 key 形狀，命中就拒絕 |
 | | 已知秘密是 `uran secret` 的秘密，與 `settings.toml` 的私有套件 registry 憑證 `registry-<名稱>` |
 | | basic 憑證另比對密碼本身 |
+| | push 逐 commit 掃描差異與訊息 (不只最終差異)，見 [oberon](../moons/oberon/docs/architecture.md) |
 | | 有設定的秘密讀不到時，留言、push、開 MR 一律拒絕 |
 | | 比對後由 core 清洗，再交給 oberon |
 | | 清洗 quick actions、圖片與 HTML、mention 白名單，上限 64 KB |
 | | 清洗時保留 `suggestion` 區塊 |
-| | `push` 的分支要符合 `branch_prefix`，或是別人開的 MR 的來源分支 |
+| | `push` 的分支要符合 `branch_prefix` 或 `extra_branch_prefixes` 任一個，或是別人開的 MR 的來源分支 |
 | | 推到別人 MR 的來源分支時，每次都要核准 |
 | | `create_mr` 只能用這個任務 push 過的分支 |
 | 核准 | 記在 `approvals` 表，使用者以 `uran approval approve` 核准，見[動作一覽](cli.md#核准) |
@@ -495,6 +496,11 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | 範圍外依 `gitlab.read_mr_out_of_scope`；`ask` 時每個 MR、每個任務核准一次 |
 | | 範圍外的 MR，oberon 只確認 bot 看得到、在設定的 GitLab 之下、未被排除 |
 | | 需要 `allow.review_mr` |
+| review 用的讀取 | `read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務；`read_issue`、`search_code` 只限範圍內 |
+| | oberon 依 GitLab API 讀取並套用 `read_mr` 的上限，core 再檢查範圍與排除，標示為不可信 |
+| | `read_issue` 不回傳機密 Issue 與 internal note |
+| resolve_thread | 只能解決或重新開啟 bot 自己開的 thread：oberon 重新讀取討論串確認第一則留言是 bot |
+| | 需要 `allow.comment`，寫進任務的 events |
 | push | 只能推這個 agent 登記在 `repos` 的 repo，推到登記的專案 |
 | | push 與任務脫鉤：`id` 可以是自己 claim 中的任何 GitLab 任務 |
 | | 目標專案不必是任務的專案，見[已知風險](#已知風險) |
@@ -556,8 +562,28 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
 | 取得 | `git fetch --depth 1` 指定的 commit，`ls-tree` 先檢查全部項目再寫出 |
 | | symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
 | 寫入 Claude 設定 | 之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/` |
-| | 含 hook 或 MCP server 時要完整輸入 `yes` |
+| | 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo` |
 | 稽核 | 主機稽核 `claude_github_fetch`：`source`、`ok`；egress-github 的連線記在 Squid access log |
+
+## Claude 設定的 GitLab 來源
+
+`uran claude add gitlab:<專案>@<commit SHA>[/<路徑>]` 與 WebUI 的新增，由既有的 oberon 連線取得，不另開容器。
+
+```
+WebUI ─ claude.add ─▶ core daemon ─ repo_tree、repo_blob ─▶ oberon ─▶ egress-oberon ─▶ GitLab
+uran CLI ─ ~/.uran/gitlab-fetch/<id>.req ─▶ core daemon (每秒處理佇列)
+core ◀─ 檢查、列出內容、使用者確認 ── ~/.uran/gitlab/<隨機>/ 或佇列的輸出目錄 (讀完即刪除)
+```
+
+| 項目 | 設計 |
+|---|---|
+| 條件 | `gitlab.enabled`、`gitlab.allow.clone`；oberon 與 core 各檢查一次範圍 (扣除排除的專案與群組) |
+| 取得 | oberon 以 bot token 依 commit SHA 讀 tree 與 blob；只接受一般檔案 (100644、100755)，symlink、submodule 拒絕 |
+| | 單檔 256 KiB、1024 個檔案；內容以 hex 經控制通道傳回，core 再檢查路徑與大小 |
+| 寫入 Claude 設定 | 同 `github:`：core 檢查、列出內容，確認才寫入；含 hook 或 MCP server 時要完整輸入專案路徑 (oberon 回報的，不是使用者寫的數字 ID) |
+| WebUI | 來源只接受 `github:`、`gitlab:`，不能讀主機上的路徑 |
+| | 預覽的內容留在 daemon 記憶體 (最多 4 筆、10 分鐘、一次性)，確認時寫入的就是預覽過的內容 |
+| 稽核 | `claude_gitlab_fetch`：`source`、`ok`；WebUI 另記 `claude_add_preview`、`claude_added`、`claude_removed` |
 
 ## 信任邊界
 
@@ -843,7 +869,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | WebUI 的自備憑證 | titania 持有自備憑證的私鑰；被攻破時可能被拿去冒充該憑證涵蓋的名稱 |
 | | 請用只涵蓋 WebUI 名稱的憑證 |
 | 加入的 plugin、hook | `uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行 |
-| | 寫入前列出內容，含這些時要完整輸入 `yes`；uran 不審查程式內容 |
+| | 寫入前列出內容，含這些時要完整輸入來源的 repo (本機路徑為 `yes`)；uran 不審查程式內容 |
 | | GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變 |
 | | commit SHA 不保證出處：GitHub 的 fork 共用物件，上游 repo 的網址也取得到只在 fork 裡的 commit；`uran claude add` 會提示，SHA 要來自信任的地方 |
 | 套件學習模式 | 期間 agent 可下載任何套件 |

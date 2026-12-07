@@ -147,8 +147,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "Force push",
+      title: "Push 的分支",
       rows: [
+        { key: "gitlab.branch_prefix", label: "分支前綴", kind: MONO },
+        { key: "gitlab.extra_branch_prefixes", label: "其他分支前綴", kind: LIST },
         { key: "gitlab.force_push", label: "Force push", kind: POLICY },
         { key: "gitlab.force_push_branches", label: "可 force push 的分支", kind: LIST },
       ],
@@ -156,7 +158,6 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "其他",
       rows: [
-        { key: "gitlab.branch_prefix", label: "分支前綴", kind: MONO },
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
         { key: "gitlab.repo_claude.keep", label: "保留的 Claude 設定", kind: LIST },
         { key: "gitlab.state_labels", label: "狀態 label", kind: BOOL },
@@ -215,7 +216,7 @@ export const HELP: Record<string, string> = {
   "gitlab.allow.comment": "在 GitLab 留言。預設開啟。",
   "gitlab.allow.issue_update": "更新 Issue。預設關閉。",
   "gitlab.allow.clone": "clone 範圍內的 repo。預設開啟。",
-  "gitlab.allow.push": "push 到 branch_prefix 開頭的分支。預設開啟。",
+  "gitlab.allow.push": "push 到分支前綴開頭的分支。預設開啟。",
   "gitlab.allow.create_mr": "開 MR (需要 push)。預設開啟。",
   "gitlab.allow.approve": "approve MR。預設關閉。",
   "gitlab.allow.mr_update": "設定 MR 的 reviewer。預設關閉。",
@@ -233,7 +234,8 @@ export const HELP: Record<string, string> = {
   "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定 (詢問時 Claude Code 會詢問；auto 為 headless，等於禁止)。預設詢問；放寬需確認。",
   "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
   "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
-  "gitlab.branch_prefix": "agent 只能 push 這個前綴的分支。預設 uran/。",
+  "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
+  "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_dir、mcp。預設 claude_md；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",

@@ -332,12 +332,12 @@ pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
 /// 分支名稱：bot 前綴、合法的 ref、不是預設分支。受保護分支不查 (需要 Maintainer 權限讀取設定；GitLab 本身會拒絕
 /// 沒有權限的 push)。
 pub fn branch_allowed(cfg: &Init, branch: &str, default: &str) -> Result<(), String> {
-    if !branch.starts_with(&cfg.branch_prefix) || branch.len() <= cfg.branch_prefix.len() || !git::valid_branch(branch)
-    {
-        return Err(format!(
-            "branch must start with {:?} and be a valid name",
-            cfg.branch_prefix
-        ));
+    let prefixes = || std::iter::once(&cfg.branch_prefix).chain(&cfg.extra_branch_prefixes);
+    // 前綴之後至少一個字元 (前綴本身不是分支)
+    let prefixed = prefixes().any(|p| branch.starts_with(p.as_str()) && branch.len() > p.len());
+    if !prefixed || !git::valid_branch(branch) {
+        let list: Vec<&String> = prefixes().collect();
+        return Err(format!("branch must start with one of {list:?} and be a valid name"));
     }
     if branch == default {
         return Err("cannot push to the default branch".into());
@@ -487,9 +487,12 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         let ci_files = touches_ci(&files, &rules);
         let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
+        // 最終的差異，加上逐 commit 的差異與訊息：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         let diff = git.diff(&work, base, &head, MAX_DIFF_BYTES).await?;
+        let patches = git.log_patches(&work, &range, MAX_DIFF_BYTES).await?;
+        let messages = git.messages(&work, &range, MAX_DIFF_BYTES).await?;
         let digests = req.digests.to_vec();
-        let leaked = tokio::task::spawn_blocking(move || leaks(&diff, &digests))
+        let leaked = tokio::task::spawn_blocking(move || [diff, patches, messages].iter().any(|d| leaks(d, &digests)))
             .await
             .map_err(|_| "secret scan failed".to_string())?;
         if leaked {
@@ -595,6 +598,26 @@ mod tests {
             assert!(branch_allowed(&cfg, bad, "main").is_err(), "{bad}");
         }
         assert!(branch_allowed(&cfg, "uran/x", "uran/x").is_err(), "default branch");
+        // 多組前綴：符合任一組即可；前綴本身、相似的前綴、大小寫、穿越都拒絕；預設分支仍拒絕
+        let mut cfg = sample();
+        cfg.extra_branch_prefixes = vec!["fix/".into(), "bot-".into()];
+        for ok in ["uran/a", "fix/a", "bot-1"] {
+            assert!(branch_allowed(&cfg, ok, "main").is_ok(), "{ok}");
+        }
+        for bad in [
+            "fix/",
+            "bot-",
+            "fixx/a",
+            "Fix/a",
+            "fix/../main",
+            "fix//a",
+            "fix/.a",
+            "bot/1",
+            "fi/x",
+        ] {
+            assert!(branch_allowed(&cfg, bad, "main").is_err(), "{bad}");
+        }
+        assert!(branch_allowed(&cfg, "fix/a", "fix/a").is_err(), "default branch");
         assert!(glob("*", "x") && glob("a*c", "abbc") && !glob("a*c", "abd"));
     }
 

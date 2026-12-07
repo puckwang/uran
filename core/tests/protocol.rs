@@ -264,6 +264,12 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "list_agents",
         "transfer_task",
         "read_mr",
+        "read_threads",
+        "resolve_thread",
+        "mr_versions",
+        "read_issue",
+        "read_reports",
+        "search_code",
         "request_package",
     ] {
         assert!(names.contains(&want), "{names:?}");

@@ -27,8 +27,16 @@
 | | `phase` 為 `pending_on`、`on`、`pending_off`、`review` |
 | | `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}` |
 | `GET /api/mirrors` | `MirrorView[]`：`{project_id, project, bytes, fetched_ms, repos}` |
-| `GET /api/settings/claude` | `{memory, settings, items: [{key, files, bytes}]}` |
-| | `items` 為 `uran claude add` 加入的項目，`key` 為 `<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)，名稱中的秘密遮蔽 |
+| `GET /api/settings/claude` | `{memory, settings, items: [{key, files, bytes, source?}]}` |
+| | `items` 為加入的項目，`key` 為 `<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)，名稱中的秘密遮蔽 |
+| | `source`：`github:`、`gitlab:` 加入時的來源 (秘密遮蔽)，前端「更新」的預設值；本機路徑加入的沒有 |
+| `POST /api/settings/claude/add` `{source, kind?, name?}` | `{token, item, replacing, files: [{path, bytes, text?}], runs_code, note, expires_in, confirm?}` |
+| | `text` 只在會執行程式的檔案：內容 (秘密遮蔽後，每個 16 KiB、合計 128 KiB 內；超過時截斷並在結尾標示 `… (truncated; read the rest in the source)`) |
+| | `source` 只接受 `github:`、`gitlab:`；`kind` 為 `skill`、`rule`、`command`、`agent`、`output-style`、`hook`、`plugin` |
+| | 不寫入；`token` 一次性，`expires_in` 秒內有效 |
+| `POST /api/settings/claude/add/confirm` `{token, typed}` | `{item}` |
+| | `runs_code` 不為空時 `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes |
+| `POST /api/settings/claude/remove` `{item}` | `{item}`；`item` 為 `<種類>/<名稱>` |
 | `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}` | `{saved, needs_confirm}` |
 | | 有未確認的高風險欄位時 `saved: false`，不寫入 |
 | | `needs_confirm` 列出這些欄位 |
@@ -64,7 +72,7 @@
 | `GET /api/agents/todos` | `{todos: [{agent, todo_id, text, status, task_id, updated}]}` |
 | | `status` 只有 `open`、`doing`，其他值回 502 |
 | | `task_id` 沒有連到任務時為 `null` |
-| `GET /api/tasks/{id}/events` | `{events: [{ts, actor, event}] (舊到新), url}` |
+| `GET /api/tasks/{id}/events` | `{events: [{ts, actor, event}] (舊到新), url, kind, iid, repo_url}` (`kind`：`mr`、`issue`、`repo`、`manual`) |
 | | `url` 只在 `gitlab.url` 之下時有值 |
 | `GET /api/auto` | `{agents: [{name, environment, until_ms, concurrency, task_minutes, rules, running: AutoRun[]}], order, duration_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason, origin}], history: AutoRun[] (新的在前), toggles: [{ts, agent, op, minutes, via, actor}]}` |
 | | `AutoRun` 為 `{run_id, agent, session, slot, task_id, task_title, started_ms, ended_ms, result, origin, usage}`；`session` 為 16 個小寫 hex 或空字串，`slot` 為 0..=999 的整數 (0 為沒有編號)，其他值整個回覆拒絕 |
@@ -149,4 +157,5 @@
 | | `web.suppressed` 各項 0 到 1,000,000，至少一項大於 0 |
 | 等待時間 | 寫入類 90 秒 |
 | | `audit.summary`、`audit.records`、`learn.review` 要啟動報表容器或重建 Portia，90 秒 |
+| | `claude.add` 要啟動 oberon-github 或逐檔讀取 GitLab，10 分鐘 |
 | | 其他 15 秒 |

@@ -1991,6 +1991,28 @@ a.ag-todo-n {
   white-space: nowrap;
 }
 
+/* 來源 (SHA 縮短，完整的在 title)：檔案數接在它後面 */
+.cl-items .cl-src {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+/* 有來源時名稱不折行 (長名稱最多佔四成)，先縮來源 */
+.cl-items li:has(.cl-src) > .mono:not(.cl-src) {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cl-items .cl-src + .mute {
+  margin-left: 0;
+}
+
 .cl-full {
   display: flex;
   flex-direction: column;
@@ -2604,4 +2626,62 @@ a.bd-tk-n {
 .subset > .tag {
   flex-basis: 100%;
   white-space: normal;
+}
+
+.cl-items .icon-btn {
+  flex: none;
+}
+
+.cl-files {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.cl-files li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 會執行程式的檔案：內容整行顯示在檔名下方 */
+.cl-code {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.cl-code summary {
+  cursor: pointer;
+  color: var(--warn);
+}
+
+.cl-code .pre {
+  max-height: 200px;
+  overflow: auto;
+  margin: 4px 0 0;
+  white-space: pre;
+}
+
+.cl-files .mono {
+  overflow-wrap: anywhere;
+}
+
+.cl-files .mute {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cl-cli {
+  margin-top: 10px;
+}
+
+.cl-cli summary {
+  cursor: pointer;
+  font-size: 13px;
 }
