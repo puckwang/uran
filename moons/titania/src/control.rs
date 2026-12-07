@@ -16,8 +16,8 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
-use uran_web_proto::Username;
 use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_LINE, Op, Reply, Request};
+use uran_web_proto::{Username, WebHost};
 
 /// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
 const WRITE_FACTOR: u32 = 6;
@@ -31,6 +31,8 @@ pub struct Config {
     pub password_hash: String,
     pub tls: Arc<ServerConfig>,
     pub port: u16,
+    /// Host 與 Origin 比對的網域
+    pub hostname: WebHost,
     /// session 的閒置上限與登入後的有效時間
     pub limits: crate::session::Limits,
     /// 帳號或密碼雜湊每次改變就加 1 (舊的 session 隨之失效)
@@ -89,8 +91,10 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) ->
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"))
 }
 
-/// init 的 TLS 設定：TLS 1.3、ALPN 只有 `http/1.1` (不提供 HTTP/2)
-pub fn tls_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>, String> {
+/// init 的 TLS 設定：TLS 1.3、ALPN 只有 `http/1.1` (不提供 HTTP/2)。
+/// 憑證的 SAN 必須涵蓋 `hostname` (使用者自備的憑證填錯名稱時拒絕，不讓瀏覽器顯示警告後被略過)；
+/// 私鑰必須與憑證配對 (`with_single_cert` 比對公鑰)。
+pub fn tls_config(cert_pem: &str, key_pem: &str, hostname: &WebHost) -> Result<Arc<ServerConfig>, String> {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use tokio_rustls::rustls::{crypto, version};
@@ -99,6 +103,15 @@ pub fn tls_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>, St
         .map_err(|_| "invalid certificate PEM".to_string())?;
     if certs.is_empty() {
         return Err("no certificate".into());
+    }
+    {
+        use tokio_rustls::rustls::client::verify_server_name;
+        use tokio_rustls::rustls::pki_types::ServerName;
+        use tokio_rustls::rustls::server::ParsedCertificate;
+        let leaf = ParsedCertificate::try_from(&certs[0]).map_err(|_| "unsupported certificate".to_string())?;
+        let name = ServerName::try_from(hostname.as_str()).map_err(|_| "invalid hostname".to_string())?;
+        verify_server_name(&leaf, &name)
+            .map_err(|_| format!("the certificate is not valid for {}", hostname.as_str()))?;
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|_| "invalid private key PEM".to_string())?;
     let mut cfg = ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
@@ -127,7 +140,7 @@ fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
         idle: Duration::from_secs(u64::from(init.idle_minutes) * 60),
         max_age: Duration::from_secs(u64::from(init.max_hours) * 3600),
     };
-    let tls = tls_config(&init.cert_pem, &init.key_pem)?;
+    let tls = tls_config(&init.cert_pem, &init.key_pem, &init.hostname)?;
     let credentials = match previous {
         Some(p) if p.user == init.user && p.password_hash == init.password_hash => p.credentials,
         Some(p) => p.credentials + 1,
@@ -138,6 +151,7 @@ fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
         password_hash: init.password_hash,
         tls,
         port: init.port,
+        hostname: init.hostname,
         limits,
         credentials,
     })
@@ -356,6 +370,7 @@ mod tests {
             cert_pem: cert.into(),
             key_pem: "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n".into(),
             port: 1781,
+            hostname: WebHost::parse("localhost").unwrap(),
             idle_minutes: 30,
             max_hours: 12,
         };
@@ -379,6 +394,41 @@ mod tests {
                 "session limits out of range",
                 "{idle} {max}"
             );
+        }
+    }
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tls_requires_the_hostname_in_san_and_a_matching_key() {
+        let host = |h: &str| WebHost::parse(h).unwrap();
+        let (lc, lk) = (fixture("localhost.pem"), fixture("localhost.key"));
+        let (cc, ck) = (fixture("custom.pem"), fixture("custom.key"));
+        assert!(tls_config(&lc, &lk, &host("localhost")).is_ok());
+        assert!(tls_config(&cc, &ck, &host("uran.home.test")).is_ok());
+        // 名稱不符 (含子網域、上層網域、相近名稱)
+        for (cert, key, h) in [
+            (&lc, &lk, "uran.home.test"),
+            (&cc, &ck, "localhost"),
+            (&cc, &ck, "x.uran.home.test"),
+            (&cc, &ck, "home.test"),
+            (&cc, &ck, "uran.home.test.evil"),
+            (&cc, &ck, "uran-home.test"),
+        ] {
+            let e = tls_config(cert, key, &host(h)).err().unwrap();
+            assert!(e.contains("not valid for"), "{h}: {e}");
+        }
+        // 私鑰與憑證不配對
+        for (cert, key, h) in [(&cc, &lk, "uran.home.test"), (&lc, &ck, "localhost")] {
+            let e = tls_config(cert, key, &host(h)).err().unwrap();
+            assert!(e.contains("do not match"), "{h}: {e}");
         }
     }
 }

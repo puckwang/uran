@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 55 個鍵相同", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 56 個鍵相同", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).map((r) => r.key));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(55);
+    expect(keys.length).toBe(56);
   });
 
   it("草稿：清單以逗號連接、未設定為空字串、開關為布林", () => {

@@ -26,7 +26,7 @@ use uran_web_proto::wire::{
     NetworkEntry, Op, PackageEntry, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView,
     TodoStatus, VersionView,
 };
-use uran_web_proto::{Password, Username};
+use uran_web_proto::{Password, Username, WebHost};
 
 use super::settings::{self, Level};
 use super::{Context, agent, daemon, forward, services};
@@ -75,6 +75,7 @@ pub fn run(ctx: &Context, cmd: WebCmd) -> Result<ExitCode> {
         WebCmd::Passwd => passwd(ctx).map(|()| ExitCode::SUCCESS),
         WebCmd::Trust => trust(ctx).map(|()| ExitCode::SUCCESS),
         WebCmd::Open => open(ctx),
+        WebCmd::Cert { cert, key, remove } => cert_cmd(ctx, cert, key, remove).map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -192,7 +193,55 @@ fn passwd(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
+/// `uran web cert`：複製或移除自備憑證 (下次 `uran start` 生效)
+fn cert_cmd(
+    ctx: &Context,
+    cert: Option<std::path::PathBuf>,
+    key: Option<std::path::PathBuf>,
+    remove: bool,
+) -> Result<()> {
+    let audit = |op: &str, extra: Value| {
+        if let Ok(a) = Audit::open_host(&ctx.home.root) {
+            let mut f = json!({"key": "web.cert", "op": op});
+            if let (Some(m), Value::Object(e)) = (f.as_object_mut(), extra) {
+                m.extend(e);
+            }
+            a.record("settings_changed", f);
+        }
+    };
+    if remove {
+        if tls::remove_custom_web(&ctx.home)? {
+            audit("remove", json!({}));
+            println!("removed; the WebUI uses uran's local CA for `localhost` from the next `uran start`");
+        } else {
+            println!("no certificate was set");
+        }
+        if ctx.cfg.web.hostname != uran_web_proto::wire::DEFAULT_HOSTNAME {
+            eprintln!(
+                "web.hostname is {}: the WebUI will not start without a certificate (uran config set web.hostname localhost --yes)",
+                ctx.cfg.web.hostname
+            );
+        }
+        return Ok(());
+    }
+    let (Some(cert), Some(key)) = (cert, key) else {
+        return Err(Error::new("usage: uran web cert <cert.pem> <key.pem> (or --remove)"));
+    };
+    let sha = tls::set_custom_web(&ctx.home, &cert, &key)?;
+    audit("set", json!({"cert_sha256": sha}));
+    println!(
+        "saved; applies on the next `uran start`. its names must include web.hostname ({}); \
+         if not, the WebUI does not start (see `uran logs daemon`)",
+        ctx.cfg.web.hostname
+    );
+    Ok(())
+}
+
 fn trust(ctx: &Context) -> Result<()> {
+    if tls::custom_web(&ctx.home)?.is_some() {
+        println!("the WebUI uses your own certificate (uran web cert); uran's local CA is not used");
+        return Ok(());
+    }
     let t = tls::ensure_web(&ctx.home)?;
     let ca = t.ca_path.display();
     println!(
@@ -211,8 +260,8 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-pub fn url(port: u16) -> String {
-    format!("https://localhost:{port}/")
+pub fn url(hostname: &str, port: u16) -> String {
+    format!("https://{hostname}:{port}/")
 }
 
 fn open(ctx: &Context) -> Result<ExitCode> {
@@ -230,7 +279,7 @@ fn open(ctx: &Context) -> Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let target = url(port);
+    let target = url(&ctx.cfg.web.hostname, port);
     process::run(Command::new(opener).arg(&target))?;
     println!("{target}");
     Ok(ExitCode::SUCCESS)
@@ -243,6 +292,7 @@ pub struct Web {
     pub user: Username,
     pub password_hash: String,
     pub port: u16,
+    pub hostname: WebHost,
     pub idle_minutes: u32,
     pub max_hours: u32,
 }
@@ -271,6 +321,17 @@ pub fn prepare(ctx: &Context) -> std::result::Result<Option<Web>, String> {
         return Err(format!("the WebUI is not started: {why}"));
     }
     let user = Username::parse(&w.user).map_err(|e| format!("web.user: {e}"))?;
+    let hostname = WebHost::parse(&w.hostname).map_err(|e| format!("web.hostname: {e}"))?;
+    match tls::custom_web(&ctx.home) {
+        Err(e) => return Err(format!("the WebUI is not started: {}", e.0)),
+        Ok(None) if hostname.as_str() != uran_web_proto::wire::DEFAULT_HOSTNAME => {
+            return Err(format!(
+                "the WebUI is not started: web.hostname is {} but no certificate is set (uran web cert <cert> <key>)",
+                hostname.as_str()
+            ));
+        }
+        Ok(_) => {}
+    }
     let hash = match secrets::get(&ctx.home, PASSWORD_SECRET) {
         Ok(Some(h)) => h,
         Ok(None) => return Err("the WebUI is not started: no password is set (uran web passwd)".into()),
@@ -281,6 +342,7 @@ pub fn prepare(ctx: &Context) -> std::result::Result<Option<Web>, String> {
         user,
         password_hash: hash,
         port: w.port,
+        hostname,
         idle_minutes: w.idle_minutes,
         max_hours: w.max_hours,
     }))
@@ -333,7 +395,11 @@ pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
             return;
         }
     };
-    dlog!("WebUI listening on {}", url(web.port));
+    dlog!(
+        "WebUI listening on 127.0.0.1 and [::1] port {} ({})",
+        web.port,
+        url(web.hostname.as_str(), web.port)
+    );
     let engine = match ctx.engine() {
         Ok(e) => e,
         Err(e) => {
@@ -385,8 +451,16 @@ pub fn pipe_args() -> [&'static str; 5] {
 
 fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
     check_label(ctx)?;
-    let t = tls::ensure_web(&ctx.home)?;
-    let init = init_line(web, t.cert_pem, t.key_pem);
+    // 自備憑證優先 (prepare 已確認非 localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
+    let (cert_pem, key_pem) = match tls::custom_web(&ctx.home)? {
+        Some(pair) => pair,
+        None if web.hostname.as_str() == uran_web_proto::wire::DEFAULT_HOSTNAME => {
+            let t = tls::ensure_web(&ctx.home)?;
+            (t.cert_pem, t.key_pem)
+        }
+        None => return Err(Error::new("web.hostname needs a certificate (uran web cert)")),
+    };
+    let init = init_line(web, cert_pem, key_pem);
     let child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
     let mask = Masker::new(secrets);
     let limiter = Limiter::default();
@@ -401,6 +475,7 @@ pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
             cert_pem,
             key_pem,
             port: web.port,
+            hostname: web.hostname.clone(),
             idle_minutes: web.idle_minutes,
             max_hours: web.max_hours,
         },
@@ -985,6 +1060,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvironmentsSave(a) => super::web_agents::environment_save(ctx, mask, actor, a),
         Op::EnvironmentsDelete(a) => super::web_agents::environment_delete(ctx, actor, a.name.as_str()),
         Op::AgentsDelete(a) => super::web_agents::agent_delete(ctx, actor, a.name.as_str()),
+        Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
+        Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
         Op::TasksMr(a) => super::web_agents::tasks_mr(ctx, &store()?, actor, a),
         Op::TasksTransfer(a) => super::web_agents::tasks_transfer(ctx, &store()?, actor, a),
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
@@ -1659,12 +1736,14 @@ mod tests {
             user: Username::parse("uran").unwrap(),
             password_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into(),
             port: 1781,
+            hostname: WebHost::parse("uran.home.test").unwrap(),
             idle_minutes: 90,
             max_hours: 24,
         };
         let line = init_line(&web, "CERT".into(), "KEY".into());
         let parsed: InitLine = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed.init.port, 1781);
+        assert_eq!(parsed.init.hostname.as_str(), "uran.home.test");
         assert_eq!((parsed.init.idle_minutes, parsed.init.max_hours), (90, 24));
         assert_eq!(parsed.init.key_pem, "KEY");
         let dbg = format!("{:?}", parsed.init);
@@ -1836,6 +1915,29 @@ mod tests {
             s.push_str(&std::fs::read_to_string(e.path()).unwrap());
         }
         s
+    }
+
+    /// claude.get：加入的 skill 與 plugin 以 `<種類>/<名稱>` 列出 (唯讀)，名稱中的秘密遮蔽
+    #[test]
+    fn claude_items_are_listed_read_only() {
+        let (_t, c) = ctx();
+        let dir = crate::claude::ensure(&c.home).unwrap();
+        for (rel, data) in [
+            ("skills/pdf/SKILL.md", "x"),
+            ("skills/pdf/ref.md", "yy"),
+            ("plugins/kit/.claude-plugin/plugin.json", "{}"),
+            ("rules/topsecretvalue.md", "r"),
+        ] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        }
+        let r = call(&c, r#"{"id":1,"op":"claude.get","actor":"uran","args":{}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let items = &r["result"]["items"];
+        assert_eq!(items[0], json!({"key": "plugins/kit", "files": 1, "bytes": 2}));
+        assert!(items.to_string().contains("skills/pdf"), "{items}");
+        assert!(!items.to_string().contains("topsecretvalue"), "{items}");
     }
 
     /// 繞過：查看的查詢字串含秘密時，主機稽核寫的是遮蔽後的值；未送出的事件數與新的登出原因都有紀錄
@@ -2622,7 +2724,7 @@ mod tests {
         assert_eq!(
             r["result"],
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "auto_until_ms":null,"sessions":1,"stuck_task":null}]),
+                    "auto_until_ms":null,"sessions":1,"stuck_task":null,"configured":false}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
@@ -2947,6 +3049,147 @@ mod tests {
             )["ok"],
             false
         );
+    }
+
+    /// Agent 改名：持有任務、待核准時拒絕；搬移 workspace 與 Tool 權限，改寫設定、分派順序、repo 登記、todo、
+    /// 指定給它的任務；已結束的任務維持舊名。繞過：目的地已存在 (含 symlink)、來源是 symlink、名稱格式
+    #[test]
+    fn agents_are_renamed_only_when_idle() {
+        let (t, c) = ctx();
+        let ws = t.path().join("ws");
+        std::fs::create_dir_all(ws.join("x/gitlab")).unwrap();
+        std::fs::write(ws.join("x/CLAUDE.md"), "memory").unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.workspace = Some(ws.display().to_string());
+        cfg.agents.insert("x".into(), crate::agents::AgentEntry::default());
+        cfg.agents.insert("y".into(), crate::agents::AgentEntry::default());
+        cfg.auto.order = vec!["x".into(), "y".into()];
+        cfg.save(&c.home).unwrap();
+        crate::claude::ensure_agent_settings(&c.home, "x").unwrap();
+        let rename = |to: &str| {
+            call(
+                &c,
+                &format!(r#"{{"id":1,"op":"agents.rename","actor":"uran","args":{{"name":"x","to":"{to}"}}}}"#),
+            )
+        };
+        let s = Store::open(&c.home).unwrap();
+        let held = s.add("held", "", "user").unwrap();
+        s.claim(held, "x").unwrap();
+        assert!(rename("z").to_string().contains("holds task"));
+        s.close(held, "x", "done").unwrap();
+        let ap = s.request_approval(0, "x", "push", "h", "push", "").unwrap();
+        assert!(rename("z").to_string().contains("pending approval"));
+        s.decide(ap, false).unwrap();
+        // 轉移給 x 的待核准 (由 y 發出，detail 是目標 Agent)：拒絕
+        let tr = s
+            .request_approval(0, "y", crate::commands::daemon::TRANSFER_ACTION, "t", "transfer", "x")
+            .unwrap();
+        assert!(rename("z").to_string().contains("pending approval"));
+        s.decide(tr, false).unwrap();
+        // 移除的 Agent 留下的 repo 登記：改名成它會合併資料，拒絕
+        s.register_repo("v", "gitlab/g/p/2/repo", 6, "g/p").unwrap();
+        assert!(rename("v").to_string().contains("remains"));
+        assert!(Config::load(&c.home).unwrap().agents.contains_key("x"));
+        // 已存在的 Agent、同名、格式不對
+        assert!(rename("y").to_string().contains("already exists"));
+        assert!(rename("x").to_string().contains("same"));
+        for bad in ["../z", "Z", "z/../y", ""] {
+            assert_eq!(rename(bad)["ok"], false, "{bad}");
+        }
+        // 目的地已存在 (agent 先放的 symlink)：拒絕，什麼都不動
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(c.home.path("."), ws.join("z")).unwrap();
+            assert!(rename("z").to_string().contains("already exists"));
+            assert!(ws.join("x/CLAUDE.md").exists());
+            assert!(Config::load(&c.home).unwrap().agents.contains_key("x"));
+            std::fs::remove_file(ws.join("z")).unwrap();
+        }
+        s.register_repo("x", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
+        s.todo_add("x", "todo", None).unwrap();
+        let queued = s.add("queued", "", "user").unwrap();
+        s.assign(queued, Some("x"), "user").unwrap();
+        assert_eq!(rename("z")["ok"], true);
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("z"));
+        assert_eq!(cfg.auto.order, ["z", "y"]);
+        assert_eq!(std::fs::read_to_string(ws.join("z/CLAUDE.md")).unwrap(), "memory");
+        assert!(!ws.join("x").exists());
+        let tools = c.home.path(crate::claude::AGENTS_DIR);
+        assert!(tools.join("z/settings.json").exists() && !tools.join("x").exists());
+        assert_eq!(s.repos(Some("z")).unwrap().len(), 1);
+        assert_eq!(s.todos(Some("z"), false).unwrap().len(), 1);
+        assert_eq!(s.get(queued).unwrap().unwrap().assignee.as_deref(), Some("z"));
+        // 已結束的任務維持舊名
+        assert_eq!(s.get(held).unwrap().unwrap().claimed_by.as_deref(), Some("x"));
+        assert!(audit_lines(&c).contains(r#""op":"rename""#));
+        // 來源是 symlink (agent 把自己的資料夾換掉)：拒絕
+        #[cfg(unix)]
+        {
+            std::fs::rename(ws.join("z"), ws.join("real")).unwrap();
+            std::os::unix::fs::symlink(ws.join("real"), ws.join("z")).unwrap();
+            let r = call(
+                &c,
+                r#"{"id":1,"op":"agents.rename","actor":"uran","args":{"name":"z","to":"w"}}"#,
+            );
+            assert!(r.to_string().contains("must be a directory"), "{r}");
+            assert!(Config::load(&c.home).unwrap().agents.contains_key("z"));
+        }
+    }
+
+    /// Environment 改名：default 不可改、新名稱已存在、格式不對時拒絕；確認不了容器狀態時拒絕 (fail closed)，設定不變
+    #[test]
+    fn environments_are_renamed_fail_closed() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        for (n, slot) in [("web", 1), ("api", 2)] {
+            cfg.environments.insert(
+                n.into(),
+                crate::agents::EnvironmentConfig {
+                    slot,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&c.home).unwrap();
+        let rename = |from: &str, to: &str| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":1,"op":"environments.rename","actor":"uran","args":{{"name":"{from}","to":"{to}"}}}}"#
+                ),
+            )
+        };
+        assert!(rename("default", "x").to_string().contains("cannot be renamed"));
+        assert!(rename("web", "api").to_string().contains("already exists"));
+        assert!(rename("web", "default").to_string().contains("default always exists"));
+        assert!(rename("nope", "x").to_string().contains("no environment"));
+        assert_eq!(rename("web", "../x")["ok"], false);
+        // package 與轉送的待核准 (detail 以 Environment 開頭)：拒絕；別的 Environment 的不影響判斷
+        let s = Store::open(&c.home).unwrap();
+        for action in [
+            crate::commands::daemon::PACKAGE_ACTION,
+            crate::commands::daemon::FORWARD_ACTION,
+        ] {
+            let id = s.request_approval(0, "a", action, action, action, "web 3000").unwrap();
+            assert!(
+                rename("web", "front").to_string().contains("decide it first"),
+                "{action}"
+            );
+            s.decide(id, false).unwrap();
+        }
+        let other = s
+            .request_approval(0, "a", crate::commands::daemon::FORWARD_ACTION, "o", "o", "webx 3000")
+            .unwrap();
+        assert!(!rename("web", "front").to_string().contains("decide it first"));
+        s.decide(other, false).unwrap();
+        // 測試沒有容器引擎：確認不了容器在不在 → 拒絕
+        assert!(
+            rename("web", "front")
+                .to_string()
+                .contains("cannot check the container")
+        );
+        assert!(Config::load(&c.home).unwrap().environments.contains_key("web"));
     }
 
     #[test]

@@ -85,6 +85,15 @@ impl Tree {
     }
 }
 
+/// [`Git::ls_tree`] 的一個項目
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeItem {
+    pub mode: String,
+    pub id: String,
+    pub size: Option<u64>,
+    pub path: String,
+}
+
 pub struct Git {
     /// 唯一允許的傳輸協定；正式為 `https`，測試以本機 `file` 代替。
     pub protocol: &'static str,
@@ -623,6 +632,74 @@ impl Git {
             return Err(format!("repository has more than {max} files"));
         }
         Ok(paths)
+    }
+
+    /// 只取一個 commit (`--depth 1`；以 SHA fetch，不需要分支名稱)
+    pub async fn fetch_commit(&self, dir: &Path, url: &str, sha: &str) -> Result<(), String> {
+        if !valid_sha(sha) {
+            return Err("invalid commit".into());
+        }
+        let mut c = self.command(dir);
+        c.args(["fetch", "-q", "--no-tags", "--depth", "1", "--", url, sha]);
+        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// `rev` 底下 `path` 的所有項目 (遞迴)：(mode, 物件 id, 大小, 路徑)。超過 `max` 個為錯誤。
+    /// 路徑為空時是整個 tree。非 UTF-8 的路徑為錯誤 (不以替代字元寫出另一個名稱)。
+    pub async fn ls_tree(&self, dir: &Path, rev: &str, path: &str, max: usize) -> Result<Vec<TreeItem>, String> {
+        let mut c = self.command(dir);
+        c.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "--end-of-options", rev]);
+        if !path.is_empty() {
+            c.args(["--", path]);
+        }
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git ls-tree: timed out".to_string())?
+            .map_err(|e| format!("git ls-tree: {e}"))?;
+        if !out.status.success() {
+            return Err("git ls-tree failed".into());
+        }
+        let mut items = Vec::new();
+        for rec in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            if items.len() == max {
+                return Err(format!("more than {max} files"));
+            }
+            let tab = rec.iter().position(|b| *b == b'\t').ok_or("git ls-tree: malformed")?;
+            let head = std::str::from_utf8(&rec[..tab]).map_err(|_| "git ls-tree: malformed")?;
+            let path = String::from_utf8(rec[tab + 1..].to_vec()).map_err(|_| "a path is not UTF-8".to_string())?;
+            let f: Vec<&str> = head.split_whitespace().collect();
+            let [mode, _kind, id, size] = f[..] else {
+                return Err("git ls-tree: malformed".into());
+            };
+            items.push(TreeItem {
+                mode: mode.to_string(),
+                id: id.to_string(),
+                // submodule、tree 的大小為 `-`
+                size: size.parse().ok(),
+                path,
+            });
+        }
+        Ok(items)
+    }
+
+    /// blob 的內容 (`max` bytes 以上為錯誤)
+    pub async fn blob(&self, dir: &Path, id: &str, max: u64) -> Result<Vec<u8>, String> {
+        if !valid_sha(id) {
+            return Err("invalid object".into());
+        }
+        let mut c = self.command(dir);
+        c.args(["cat-file", "blob", id]);
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?
+            .map_err(|e| format!("git cat-file: {e}"))?;
+        if !out.status.success() {
+            return Err("git cat-file failed".into());
+        }
+        if out.stdout.len() as u64 > max {
+            return Err(format!("a file is larger than {max} bytes"));
+        }
+        Ok(out.stdout)
     }
 
     pub async fn head(&self, dir: &Path) -> Result<String, String> {

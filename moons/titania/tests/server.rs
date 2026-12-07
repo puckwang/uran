@@ -19,6 +19,8 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
 
 const PORT: u16 = 1781;
+/// 自訂網域 (`web.hostname`) 的測試名稱；憑證為 `tests/fixtures/custom.pem`
+const CUSTOM_HOST: &str = "uran.home.test";
 const USER: &str = "uran";
 const PASSWORD: &str = "correct horse battery";
 /// 獨立驗算：`openssl dgst -sha384 -binary tests/fixtures/web/assets/index-test.js | base64`
@@ -204,8 +206,11 @@ async fn start() -> Harness {
 
 fn tls(alpn: &[&[u8]]) -> TlsConnector {
     let mut roots = RootCertStore::empty();
-    for c in CertificateDer::pem_file_iter(fixture("ca.pem")).unwrap() {
-        roots.add(c.unwrap()).unwrap();
+    // custom.pem：自訂網域的自簽憑證 (使用者自備憑證的情境)
+    for f in ["ca.pem", "custom.pem"] {
+        for c in CertificateDer::pem_file_iter(fixture(f)).unwrap() {
+            roots.add(c.unwrap()).unwrap();
+        }
     }
     let mut cfg = ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
@@ -236,8 +241,14 @@ impl Resp {
 /// 送出原始請求 (一條連線一個請求) 並解析回應
 async fn raw(addr: SocketAddr, request: &[u8]) -> Resp {
     let tcp = TcpStream::connect(addr).await.unwrap();
+    // 自訂網域的測試：SNI 與憑證驗證用 Host 指定的名稱
+    let sni = if request.windows(CUSTOM_HOST.len()).any(|w| w == CUSTOM_HOST.as_bytes()) {
+        CUSTOM_HOST
+    } else {
+        "localhost"
+    };
     let mut s = tls(&[b"http/1.1"])
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .connect(ServerName::try_from(sni).unwrap(), tcp)
         .await
         .unwrap();
     s.write_all(request).await.unwrap();
@@ -1085,6 +1096,59 @@ async fn new_init_with_other_port_and_password_takes_effect() {
     assert_eq!(r.status, 401, "credentials changed: old sessions end");
 }
 
+/// 自訂網域：Host 與 Origin 改比對 init 的 hostname，localhost 與相近名稱一律拒絕
+#[tokio::test]
+async fn custom_hostname_replaces_localhost() {
+    let h = start().await;
+    h.core.task.abort();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut init: Value = serde_json::from_str(&init_line(PORT)).unwrap();
+    init["init"]["hostname"] = json!(CUSTOM_HOST);
+    init["init"]["cert_pem"] = json!(std::fs::read_to_string(fixture("custom.pem")).unwrap());
+    init["init"]["key_pem"] = json!(std::fs::read_to_string(fixture("custom.key")).unwrap());
+    let _core = FakeCore::connect(&h.socket, init.to_string(), default_answer()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let host = format!("Host: {CUSTOM_HOST}:{PORT}");
+    let origin = format!("Origin: https://{CUSTOM_HOST}:{PORT}");
+    let mut w = vec![
+        host.clone(),
+        "Sec-Fetch-Site: same-origin".into(),
+        origin.clone(),
+        "Content-Type: application/json".into(),
+    ];
+    let body = json!({"user": USER, "password": PASSWORD}).to_string();
+    let r = send(h.addr, "POST", "/api/login", &w, &body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // Origin 是 localhost (舊網址的頁面) 或相近名稱：拒絕
+    for bad in [
+        format!("Origin: https://localhost:{PORT}"),
+        format!("Origin: https://x.{CUSTOM_HOST}:{PORT}"),
+        format!("Origin: https://{CUSTOM_HOST}.:{PORT}"),
+        format!("Origin: https://URAN.home.test:{PORT}"),
+        format!("Origin: http://{CUSTOM_HOST}:{PORT}"),
+    ] {
+        w[2] = bad.clone();
+        assert_eq!(send(h.addr, "POST", "/api/login", &w, &body).await.status, 403, "{bad}");
+    }
+    // Host 是 localhost 或變形 (SNI 仍是自訂網域)：421
+    for bad in [
+        format!("Host: localhost:{PORT} {CUSTOM_HOST}"),
+        format!("Host: {CUSTOM_HOST}.:{PORT}"),
+        format!("Host: x.{CUSTOM_HOST}:{PORT}"),
+        format!("Host: {CUSTOM_HOST}:{}", PORT + 1),
+    ] {
+        let r = send(
+            h.addr,
+            "GET",
+            "/api/session",
+            &[bad.clone(), "Sec-Fetch-Site: same-origin".into()],
+            "",
+        )
+        .await;
+        assert!(r.status == 421 || r.status == 400, "{bad}: {}", r.status);
+    }
+}
+
 #[tokio::test]
 async fn csp_reports_are_forwarded_and_rate_limited() {
     let h = start().await;
@@ -1228,8 +1292,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 65 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 65, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 67 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 67, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2179,6 +2243,13 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/agents/file", r#"{"name":"a","file":"hooks","text":""}"#),
         ("/api/agents/file", r#"{"name":"a","file":"memory","text":"a\u202eb"}"#),
         ("/api/environments/delete", r#"{"name":"../x"}"#),
+        ("/api/agents/rename", r#"{"name":"a","to":"../b"}"#),
+        ("/api/agents/rename", r#"{"name":"a","to":"B"}"#),
+        ("/api/agents/rename", r#"{"name":"a"}"#),
+        ("/api/agents/rename", r#"{"name":"a","to":"b","x":1}"#),
+        ("/api/agents/rename", r#"{"name":"a","to":"b","to":"c"}"#),
+        ("/api/environments/rename", r#"{"name":"a","to":"b\u200b"}"#),
+        ("/api/environments/rename", r#"{"name":["a"],"to":"b"}"#),
         ("/api/tasks/transfer", r#"{"id":0,"to":"a"}"#),
         ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
         ("/api/settings/claude/save", r#"{"file":"rules","text":""}"#),
@@ -2255,6 +2326,18 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"name":"web"}"#,
             "environments.delete",
             json!({"name": "web"}),
+        ),
+        (
+            "/api/agents/rename",
+            r#"{"name":"rev","to":"reviewer"}"#,
+            "agents.rename",
+            json!({"name": "rev", "to": "reviewer"}),
+        ),
+        (
+            "/api/environments/rename",
+            r#"{"name":"web","to":"front"}"#,
+            "environments.rename",
+            json!({"name": "web", "to": "front"}),
         ),
         (
             "/api/tasks/transfer",

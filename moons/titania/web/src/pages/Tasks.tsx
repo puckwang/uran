@@ -5,7 +5,7 @@ import { Select } from "../components/Select";
 import { isMrTask, mrRef } from "../lib/auto";
 import { Icon } from "../components/Icon";
 import { go, href } from "../lib/router";
-import { useOverview } from "../components/OverviewContext";
+import { POLL, useOverview } from "../components/OverviewContext";
 import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SelectField, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
@@ -231,12 +231,13 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 }
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, busy, onClose, onRequeue, onAmend, onTransferred }: { task: TaskView; agents: string[]; busy: boolean; onClose: () => void; onRequeue: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void }) {
+function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, onAmend, onTransferred }: { task: TaskView; agents: string[]; busy: boolean; error: string | null; onClose: () => void; onRequeue: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   const shown = task;
   const amendable = shown.status === "done" && isMrTask(shown.title, detail.data?.url);
   return (
     <Blade title={<Txt value={shown.title} />} sub={<>任務 {shown.id} · {taskLabel(shown.status).text}</>} onClose={onClose}>
+      <MessageBar error={error} />
       <dl className="kv">
         <dt>來源</dt>
         <dd>
@@ -244,7 +245,17 @@ function TaskBlade({ task, agents, busy, onClose, onRequeue, onAmend, onTransfer
           {shown.untrusted && <span className="tag warn">untrusted</span>}
         </dd>
         <dt>Agent</dt>
-        <dd>{shown.agent ? <a href={href({ page: "agent", name: shown.agent })}>{clean(shown.agent)}</a> : "—"}</dd>
+        <dd>
+          {shown.agent === null ? (
+            "—"
+          ) : agents.includes(shown.agent) ? (
+            <a href={href({ page: "agent", name: shown.agent })}>{clean(shown.agent)}</a>
+          ) : (
+            <>
+              {clean(shown.agent)} <span className="tag warn">已移除</span>
+            </>
+          )}
+        </dd>
         <dt>建立時間</dt>
         <dd>{formatTime(shown.created)}</dd>
         <dt>更新時間</dt>
@@ -265,6 +276,14 @@ function TaskBlade({ task, agents, busy, onClose, onRequeue, onAmend, onTransfer
           <span className="dim">同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)</span>
         </div>
       )}
+      {shown.status === "claimed" && shown.agent !== null && !agents.includes(shown.agent) && (
+        <div className="tk-actions">
+          <Btn busy={busy} onClick={onCancel}>
+            釋放任務
+          </Btn>
+          <span className="dim">Agent 已從設定移除：取消這個任務，之後可以重新排入</span>
+        </div>
+      )}
       {shown.status === "claimed" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
       {amendable && (
         <div className="tk-actions">
@@ -277,6 +296,44 @@ function TaskBlade({ task, agents, busy, onClose, onRequeue, onAmend, onTransfer
   );
 }
 
+/**
+ * 任務的右側面板 (任務頁與看板共用)：依 id 找任務、重新排入、轉移、建立 amend 任務。
+ * `tasks` 是頁面已有的清單 (null：還在讀取；省略：沒有清單，直接讀全部)；找不到時另外讀全部 (例如已完成)。
+ */
+export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks?: TaskView[] | null; onClose: () => void; onChanged: (msg: string) => void }) {
+  const inList = (tasks ?? []).some((t) => t.id === id);
+  // 沒有頁面的清單 (看板) 時跟著輪詢，狀態才會跟看板一起更新
+  const all = useApi<TaskView[]>(tasks === null || inList ? null : `/api/tasks${query({ status: "all" })}`, POLL);
+  const agentList = useApi<AgentView[]>("/api/agents");
+  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const action = useAction();
+  const [mr, setMr] = useState<MrDraft | null>(null);
+  const shown = (tasks ?? []).find((t) => t.id === id) ?? all.data?.find((t) => t.id === id) ?? null;
+  const changed = (msg: string) => {
+    if (all.data) all.reload();
+    onChanged(msg);
+  };
+  const requeue = async (t: TaskView) => {
+    if (await action.run(() => api(`/api/tasks/${t.id}/requeue`, { method: "POST" }))) changed(`已重新排入任務 #${t.id}`);
+  };
+  const cancel = async (t: TaskView) => {
+    if (await action.run(() => api(`/api/tasks/${t.id}/cancel`, { method: "POST" }))) changed(`已取消任務 #${t.id}`);
+  };
+  const loading = !shown && (tasks === null || (all.data === null && all.error === null));
+  return (
+    <>
+      {shown ? (
+        <TaskBlade key={shown.id} task={shown} agents={agents} busy={action.busy} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onCancel={() => void cancel(shown)} onAmend={setMr} onTransferred={changed} />
+      ) : (
+        <Blade title={`任務 ${id}`} onClose={onClose}>
+          {loading ? <p className="dim">讀取中…</p> : <MessageBar error={all.error ?? `找不到任務 #${id}`} />}
+        </Blade>
+      )}
+      {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(`已建立任務 #${nid}`)} />}
+    </>
+  );
+}
+
 export function Tasks({ id = null }: { id?: number | null }) {
   const [scope, setScope] = useState<Scope>("open");
   const [filter, setFilter] = useState("");
@@ -285,13 +342,8 @@ export function Tasks({ id = null }: { id?: number | null }) {
   const overview = useOverview();
   const action = useAction();
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = (agentList.data ?? []).map((a) => a.name);
+  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
   const [mr, setMr] = useState<MrDraft | null>(null);
-
-  // 選取的任務 (網址的 ?id=)：不在目前的範圍 (例如已完成) 時另外讀全部
-  const inList = id !== null && (data ?? []).some((t) => t.id === id);
-  const all = useApi<TaskView[]>(id !== null && data !== null && !inList ? `/api/tasks${query({ status: "all" })}` : null);
-  const shown = id === null ? null : ((data ?? []).find((t) => t.id === id) ?? all.data?.find((t) => t.id === id) ?? null);
   const select = (tid: number | null) => go({ page: "tasks", id: tid });
 
   const view = useFilteredPage(data, { q: filter }, byTitle);
@@ -303,7 +355,6 @@ export function Tasks({ id = null }: { id?: number | null }) {
 
   const refresh = () => {
     reload();
-    if (all.data) all.reload();
     overview.reload();
   };
 
@@ -325,7 +376,7 @@ export function Tasks({ id = null }: { id?: number | null }) {
   };
 
   return (
-    <div className={shown ? "has-blade" : "no-blade"}>
+    <div className={id !== null ? "has-blade" : "no-blade"}>
       <div className="page">
         <PageTitle icon="list" title="任務" />
         <CmdBar>
@@ -393,16 +444,12 @@ export function Tasks({ id = null }: { id?: number | null }) {
         </div>
         <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
       </div>
-      {shown && (
-        <TaskBlade
-          key={shown.id}
-          task={shown}
-          agents={agents}
-          busy={action.busy}
+      {id !== null && (
+        <TaskPanel
+          id={id}
+          tasks={data}
           onClose={() => select(null)}
-          onRequeue={() => void requeue([shown])}
-          onAmend={setMr}
-          onTransferred={(msg) => {
+          onChanged={(msg) => {
             action.setNotice(msg);
             refresh();
           }}

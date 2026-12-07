@@ -92,6 +92,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("db.enabled", Kind::Bool),
     ("web.enabled", Kind::Bool),
     ("web.port", Kind::Int),
+    ("web.hostname", Kind::Text),
     ("web.user", Kind::Text),
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),

@@ -178,6 +178,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "web.enabled", label: "啟用", kind: BOOL },
         { key: "web.port", label: "Port", kind: INT },
+        { key: "web.hostname", label: "網域", kind: MONO },
         { key: "web.user", label: "帳號", kind: MONO },
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
@@ -240,6 +241,7 @@ export const HELP: Record<string, string> = {
   "db.enabled": "啟動 PostgreSQL (agent 可用)。預設關閉。下次啟動生效。",
   "web.enabled": "啟用 WebUI。網頁上唯讀。",
   "web.port": "WebUI 的 port。預設 1781。網頁上唯讀。",
+  "web.hostname": "WebUI 網址的網域。預設 localhost；改成其他名稱時要以 uran web cert 設定自備憑證，並讓名稱解析到 127.0.0.1。仍只監聽本機。網頁上唯讀。",
   "web.user": "WebUI 的帳號。預設 uran。網頁上唯讀。",
   "web.idle_minutes": "閒置多久自動登出 (5 到 480 分鐘)。預設 30。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",

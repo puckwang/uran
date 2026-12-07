@@ -200,6 +200,47 @@ services:
     volumes:
       - ./config/allowlist-oberon.txt:/etc/squid/allowlist.txt:ro
 
+  # oberon-github：GitHub connector (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
+  # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
+  # 依 commit SHA 取得公開 repo 的子目錄，只寫出一般檔案。不在 agents、oberon-net；對外只經 egress-github。
+  oberon-github:
+    <<: *hardened
+    profiles: [github]
+    restart: "no"
+    image: localhost/uran-oberon:latest
+    networks: [github-net]             # internal：只有 egress-github 在上面
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]            # git 的暫存區 (完成後刪除)
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-github:
+        condition: service_started
+    environment:
+      HOME: /tmp
+      HTTPS_PROXY: http://egress-github:3128
+      https_proxy: http://egress-github:3128
+      OBERON_GITHUB_OUT: /out
+      OBERON_GITHUB_WORK: /tmp/github
+    volumes:
+      - ${URAN_GITHUB_OUT:-/nonexistent}:/out
+    command: ["health"]                # 正式的參數由 uran 在 compose run 時指定
+
+  # oberon-github 專用的 egress (Ariel)：白名單固定只有 github.com，與 agent、oberon 的 egress 分開
+  egress-github:
+    <<: *hardened
+    profiles: [github]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, github-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
+
   # PostgreSQL (選用，uran db enable)：只在 internal network，不 publish；agent 只拿到一般 role
   # agent 不可是 superuser (否則可用 COPY ... PROGRAM 執行指令)；密碼由 uran 自動產生
   db:
@@ -347,6 +388,8 @@ services:
       - ${URAN_CLAUDE_DIR:-/nonexistent}/commands:/home/agent/.claude/commands:ro
       - ${URAN_CLAUDE_DIR:-/nonexistent}/agents:/home/agent/.claude/agents:ro
       - ${URAN_CLAUDE_DIR:-/nonexistent}/hooks:/home/agent/.claude/hooks:ro
+      # plugin (uran claude add --as plugin)：claude 以 --plugin-dir 載入，不經 ~/.claude/plugins
+      - ${URAN_CLAUDE_DIR:-/nonexistent}/plugins:/etc/uran/plugins:ro
       - ./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro
       # MCP server 只有 miranda (managed：agent 不能修改或新增 MCP server)
       - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
@@ -422,6 +465,9 @@ networks:
     internal: true
   # oberon 與它的 egress；agent 不在此網路
   oberon-net:
+    internal: true
+  # oberon-github 與它的 egress；agent、oberon 不在此網路
+  github-net:
     internal: true
 
 volumes:

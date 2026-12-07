@@ -98,6 +98,14 @@ pub struct ByName {
     pub name: Name,
 }
 
+/// 改名：Agent 或 Environment 的舊名與新名
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Rename {
+    pub name: Name,
+    pub to: Name,
+}
+
 /// Auto 規則
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -441,6 +449,37 @@ pub struct AutoRunView {
     pub ended_ms: Option<i64>,
     /// `done: …`、`failed: …` (agent 寫的結果或失敗原因)
     pub result: Option<String>,
+    /// 任務的來源 (看板的卡片)
+    #[serde(default)]
+    pub origin: Option<TaskOrigin>,
+    /// 這個 session 的用量 (hook 回報；沒有 session id 或沒有回報時為 null)
+    #[serde(default)]
+    pub usage: Option<RunUsage>,
+}
+
+/// 任務的來源：`kind` 為 `mr`、`issue`、`repo` (agent 以 clone 建立) 或 `manual` (CLI、WebUI 手動新增)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskOrigin {
+    pub kind: String,
+    /// GitLab 的 `group/project`
+    pub project: Option<String>,
+    pub iid: Option<u64>,
+    /// 只在 `gitlab.url` 之下的 https 網址
+    pub url: Option<String>,
+}
+
+/// 一次執行的用量：hook 回報，agent 可以偽造或不送，僅供參考
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RunUsage {
+    /// tool 的次數 (含失敗)
+    pub tools: u64,
+    pub failures: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub last_tool: Option<String>,
+    pub last_ms: Option<i64>,
 }
 
 /// queued 的任務沒有交給 Auto 的原因
@@ -451,6 +490,8 @@ pub struct AutoWaiting {
     pub title: String,
     pub agent: Option<String>,
     pub reason: String,
+    #[serde(default)]
+    pub origin: Option<TaskOrigin>,
 }
 
 /// Auto 的開關紀錄 (主機稽核)
@@ -503,6 +544,18 @@ pub struct MirrorView {
 pub struct ClaudeView {
     pub memory: String,
     pub settings: String,
+    /// `uran claude add` 加入的項目 (唯讀；新增與移除在 CLI，需要終端機確認)
+    #[serde(default)]
+    pub items: Vec<ClaudeItem>,
+}
+
+/// 一個已加入的項目：`<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeItem {
+    pub key: String,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 /// `claude.set` 的結果：`needs_confirm` 為高風險的欄位 (未確認時不寫入)
@@ -604,6 +657,18 @@ mod tests {
     #[test]
     fn names_and_lists_are_strict() {
         assert!(de::<ByName>(r#"{"name":"main"}"#).is_ok());
+        assert!(de::<Rename>(r#"{"name":"main","to":"dev"}"#).is_ok());
+        for bad in [
+            r#"{"name":"main"}"#,
+            r#"{"name":"main","to":"../x"}"#,
+            r#"{"name":"main","to":"Dev"}"#,
+            r#"{"name":"main","to":"dev","x":1}"#,
+            r#"{"name":"main","to":"dev","to":"web"}"#,
+            r#"{"name":"main","to":["dev"]}"#,
+            r#"{"name":"main","to":"dev\u202e"}"#,
+        ] {
+            assert!(de::<Rename>(bad).is_err(), "{bad}");
+        }
         for bad in [
             r#"{"name":"Main"}"#,
             r#"{"name":""}"#,

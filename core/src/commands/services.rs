@@ -503,6 +503,8 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
         out.push((crate::claude::AGENTS_MOUNT.to_string(), Want::Ro));
         out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
+        // 使用者加入的 plugin (--plugin-dir)：唯讀
+        out.push((crate::claude::PLUGINS_MOUNT.to_string(), Want::Ro));
     }
     out
 }
@@ -690,7 +692,23 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
             e.0
         )));
     }
+    // 這個容器掛載的 plugin (session 只帶這些 --plugin-dir：之後加入的要等容器重建才會掛進去)
+    let plugins = crate::claude::installed_plugins(&ctx.home);
+    write_stamp(ctx, &plugins_stamp(env), &plugins.join("\n"))?;
     write_stamp(ctx, &stamp, &want)
+}
+
+fn plugins_stamp(env: &str) -> String {
+    format!("state/plugins-{env}.list")
+}
+
+/// Environment 的 agent 容器建立時掛載的 plugin 名稱 (沒有紀錄時為空：不帶 --plugin-dir)
+pub fn container_plugins(ctx: &Context, env: &str) -> Vec<String> {
+    read_stamp(ctx, &plugins_stamp(env))
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// stamp 的位置與期望值 (設定、image、掛載的開關改變時不同)
@@ -746,6 +764,26 @@ pub fn check_environment_removable(ctx: &Context, env: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Environment 的容器是否在執行；確認不了時回錯誤 (fail closed)
+pub fn environment_running(ctx: &Context, env: &str) -> Result<bool> {
+    let engine = ctx
+        .engine()
+        .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?;
+    let container = crate::agents::container(env);
+    Ok(process::output(engine.cli().args([
+        "ps",
+        "--filter",
+        &format!("name=^{container}$"),
+        "--filter",
+        "status=running",
+        "--format",
+        "{{.Names}}",
+    ]))
+    .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?
+    .lines()
+    .any(|l| l.trim() == container))
 }
 
 /// 刪除 Environment 前移除它的容器：有 session 時拒絕。容器留著的話，它的固定 IP 之後可能分給新的 Environment，

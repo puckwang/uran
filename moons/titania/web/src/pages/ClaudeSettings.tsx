@@ -1,6 +1,6 @@
 // 設定 → Claude (使用者層級的 CLAUDE.md、settings.json：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
-import type { AgentFileKind, ClaudeView, MirrorView } from "../api/types";
+import type { AgentFileKind, ClaudeItem, ClaudeView, MirrorView } from "../api/types";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
@@ -40,6 +40,59 @@ function ClaudeCard({ file, text }: { file: AgentFileKind; text: string }) {
   );
 }
 
+/** 種類的顯示名稱 (key 的第一段) */
+const KIND_LABEL: Record<string, string> = {
+  skills: "Skill",
+  rules: "Rule",
+  commands: "Command",
+  agents: "Subagent",
+  "output-styles": "Output style",
+  hooks: "Hook",
+  plugins: "Plugin",
+};
+
+/** 加入的方式 (CLI)：經 oberon-github 取得 github.com 的公開 repo (只接受完整的 commit SHA)，或主機上的路徑 */
+const ADD_EXAMPLES = [
+  "uran claude add github:<owner>/<repo>@<commit SHA>/skills/<名稱>",
+  "uran claude add github:<owner>/<repo>@<commit SHA>/plugins/<名稱>",
+  "uran claude add github:<owner>/<repo>@<commit SHA>/rules/<檔名>.md --as rule",
+  "uran claude add ~/my-skills/review",
+];
+
+/** 設定 → Claude：已加入的 Skill、Rule、Plugin 等 (唯讀)。新增與移除在終端機 (列出內容後確認；含 hook 或 MCP 要輸入 yes) */
+function ClaudeItems({ items }: { items: ClaudeItem[] }) {
+  return (
+    <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
+      <h3>Skill、Rule 與 Plugin</h3>
+      <div className="cl-body">
+        <p className="ag-note">
+          所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。新增與移除要在終端機執行並確認內容；含 hook 或 MCP server 的要輸入 yes。下次 uran start 生效。
+        </p>
+        {items.length === 0 ? (
+          <p className="mute cl-empty">尚未加入</p>
+        ) : (
+          <ul className="cl-items">
+            {items.map((it) => {
+              const [kind, ...rest] = it.key.split("/");
+              return (
+                <li key={it.key}>
+                  <span className="chip">{(kind && KIND_LABEL[kind]) ?? kind}</span>
+                  <Txt className="mono" value={rest.join("/")} />
+                  <span className="mute">
+                    {it.files} 個檔案 · {formatBytes(it.bytes)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <pre className="pre cl-pre" aria-label="加入的指令">{ADD_EXAMPLES.join("\n")}</pre>
+        <p className="mute cl-empty">移除：uran claude remove &lt;種類&gt;/&lt;名稱&gt; (例：uran claude remove plugins/review-kit)</p>
+      </div>
+    </section>
+  );
+}
+
 export function ClaudeSettings() {
   const { data, error } = useApi<ClaudeView>("/api/settings/claude");
   return (
@@ -51,6 +104,7 @@ export function ClaudeSettings() {
           <>
             <ClaudeCard file="memory" text={data.memory} />
             <ClaudeCard file="settings" text={data.settings} />
+            <ClaudeItems items={data.items ?? []} />
           </>
         )}
       </div>

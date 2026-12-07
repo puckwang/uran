@@ -129,7 +129,7 @@ test("Agent 的待辦：清單頁的「待辦」分頁 (依 Agent 分組、狀�
   await login(page);
   await page.goto("/#/agents");
   const tabs = page.getByRole("navigation", { name: "檢視" });
-  await expect(tabs.getByRole("link")).toHaveText(["Agent 3", "待辦 4"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Agent 4", "待辦 4"]);
   await page.locator(".acard").filter({ has: page.getByRole("heading", { name: "main", exact: true }) }).getByRole("link", { name: "main 的待辦 3 項" }).click();
   await expect(page).toHaveURL(/#\/agents\?view=todos$/);
   await expect(tabs.getByRole("link", { name: /^待辦/ })).toHaveAttribute("aria-current", "page");
@@ -156,7 +156,7 @@ test("Agent 的待辦：清單頁的「待辦」分頁 (依 Agent 分組、狀�
   await todo.getByRole("link", { name: "所有 Agent 的待辦" }).click();
   await expect(page).toHaveURL(/#\/agents\?view=todos$/);
   await tabs.getByRole("link", { name: /^Agent/ }).click();
-  await expect(page.locator(".acard")).toHaveCount(3);
+  await expect(page.locator(".acard")).toHaveCount(4);
   await done();
 });
 

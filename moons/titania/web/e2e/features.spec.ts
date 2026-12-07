@@ -475,6 +475,25 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await done();
 });
 
+test("看板的任務面板：Esc 關閉並把焦點還給卡片、找不到的任務顯示訊息並可關閉", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/board");
+  const link = page.getByRole("region", { name: "處理序列" }).getByRole("link", { name: /^#16/ });
+  await link.click();
+  await expect(page).toHaveURL(/#\/board\?task=16$/);
+  await expect(page.locator("aside")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/#\/board$/);
+  await expect(link).toBeFocused();
+  await page.goto("/#/board?task=999");
+  const blade = page.locator("aside");
+  await expect(blade).toContainText("找不到任務 #999");
+  await blade.getByRole("button", { name: "關閉" }).click();
+  await expect(page).toHaveURL(/#\/board$/);
+  await done();
+});
+
 test("看板：狀態列、處理序列 (需要處理的在前，就地處理；等待中接在最後)、最近完成", async ({ page }) => {
   const done = await guard(page);
   await login(page);
@@ -490,7 +509,13 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await expect(cards).toHaveCount(5);
   await expect(cards.nth(0)).toContainText("核准");
   await expect(cards.nth(1)).toContainText("卡住");
-  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/tasks?id=16");
+  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/board?task=16");
+  // 來源、時間、最新動作、用量
+  await expect(cards.nth(2).getByRole("link", { name: "team/app!34" })).toHaveAttribute("href", "https://gitlab.example.com/team/app/-/merge_requests/34");
+  await expect(cards.nth(2)).toContainText("開始");
+  await expect(cards.nth(2)).toContainText("Bash");
+  await expect(cards.nth(2)).toContainText("tool 12");
+  await expect(cards.nth(2)).toContainText("token 12.3k / 2.1k");
   await expect(cards.nth(2).getByRole("button")).toHaveCount(0);
   await expect(cards.nth(2)).toContainText("執行中");
   await expect(cards.nth(3)).toContainText("等待中");
@@ -504,6 +529,26 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await expect(recent.getByText("失敗", { exact: true })).toHaveCount(1);
   await expect(recent).toContainText("timeout after 15 minutes");
   await expect(recent.getByRole("button")).toHaveCount(0);
+  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("token 1.5M / 40k");
+  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("手動");
+  // 最近完成在處理序列下方
+  const yRun = (await run.boundingBox())!.y;
+  expect((await recent.boundingBox())!.y).toBeGreaterThan(yRun);
+  // 點任務：在看板右側開任務面板，不切到任務頁；關閉後留在看板
+  await recent.getByRole("link", { name: /^#9/ }).click();
+  await expect(page).toHaveURL(/#\/board\?task=9$/);
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  await expect(blade).toContainText("已完成的任務");
+  await expect(blade).toContainText("LGTM");
+  await blade.getByRole("button", { name: /關閉/ }).click();
+  await expect(page).toHaveURL(/#\/board$/);
+  await expect(blade).toHaveCount(0);
+  // 卡片的最小寬度：存在這個瀏覽器，重新整理後仍在
+  const width = page.getByRole("slider", { name: "卡片最小寬度" });
+  await width.fill("500");
+  await expect(page.getByText("500 px")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("slider", { name: "卡片最小寬度" })).toHaveValue("500");
   // 高風險的核准先確認，取消不送出
   await cards.nth(0).getByRole("button", { name: "核准" }).click();
   await expect(page.getByRole("dialog", { name: "核准高風險的操作" })).toBeVisible();
@@ -513,5 +558,22 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await cards.nth(1).getByRole("button", { name: "取消任務" }).click();
   await expect(page.getByRole("dialog", { name: "取消任務" })).toContainText("#15");
   await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  await done();
+});
+
+test("Claude 設定：已加入的 Skill 與 Plugin 唯讀列出，附 github: 與移除的 CLI 指令 (網頁上沒有安裝按鈕)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/claude");
+  const card = page.getByRole("region", { name: "Skill、Rule 與 Plugin" });
+  const rows = card.locator(".cl-items li");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Plugin");
+  await expect(rows.nth(0)).toContainText("review-kit");
+  await expect(rows.nth(1)).toContainText("Skill");
+  await expect(rows.nth(1)).toContainText("pdf");
+  await expect(card.getByLabel("加入的指令")).toContainText("uran claude add github:<owner>/<repo>@<commit SHA>/plugins/<名稱>");
+  await expect(card).toContainText("uran claude remove plugins/review-kit");
+  await expect(card.getByRole("button")).toHaveCount(0);
   await done();
 });

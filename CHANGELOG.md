@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+### Added
+- 新增 WebUI 自訂網域 `web.hostname` 與自備憑證 `uran web cert`，仍只監聽本機
+- 新增 Agent 與 Environment 改名：`uran agent <名稱> --rename`、`uran env rename`，WebUI 的 Agent 頁與 Environment 頁也可改名 (只限閒置時)
+- 新增從 GitHub 公開 repo 加入 skill、rule 與 plugin：`uran claude add github:<owner>/<repo>@<commit SHA>[/<路徑>]`，經一次性的 oberon-github 只連 `github.com`；新增種類 `--as plugin`，session 與 Auto 以 `--plugin-dir` 載入
+- 新增 WebUI「設定 → Claude」的「Skill、Rule 與 Plugin」唯讀清單
+- 新增看板的「卡片最小寬度」設定，欄數依視窗自動計算
+
+### Changed
+- 變更看板：點任務在看板右側開任務面板 (`#/board?task=<id>`)；「最近完成」移到處理序列下方並改為卡片 (最多 12 張)；卡片顯示來源與 GitLab 連結、開始與剩餘時間、最新動作、結果摘要與用量
+- 變更 WebUI 的 Agent 列表只列設定內的 Agent，已移除的名稱只在仍有 session、claim 中任務或待核准時標「已移除」出現
+- 變更 Environment 頁的轉送說明改為每張卡片「轉送」標題旁的 ⓘ 提示
+- 變更 `uran claude add` 加入含 hook 或 MCP server 的內容時要完整輸入 `yes`；`~/.uran/claude/` 的檔案上限由 256 改為 1024
+- 變更 agent 自己執行 `claude plugin`、修改 `~/.claude/plugins/` 由詢問改為拒絕
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

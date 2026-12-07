@@ -9,8 +9,13 @@ describe("parseRoute", () => {
     expect(parseRoute("#/tasks/")).toEqual({ page: "tasks", id: null });
     expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
     expect(parseRoute("#/board")).toEqual({ page: "board" });
+    expect(parseRoute("#/board?task=7")).toEqual({ page: "board", task: 7 });
+    // 格式不對時只開看板：0 開頭、負數、非數字、多餘參數、編碼變形
+    for (const h of ["#/board?task=07", "#/board?task=-1", "#/board?task=x", "#/board?task=1&task=2", "#/board?task=%31", "#/board?id=1", `#/board?task=${"9".repeat(11)}`]) {
+      expect(parseRoute(h)).toEqual({ page: "board" });
+    }
+    expect(parseRoute("#/board/x?task=1")).toEqual({ page: "overview" });
     expect(parseRoute("#/board/x")).toEqual({ page: "overview" });
-    expect(parseRoute("#/board?id=1")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit")).toEqual({ page: "audit", tab: "summary", q: "" });
     expect(parseRoute("#/system")).toEqual({ page: "system" });
     expect(parseRoute("#/audit/hosts")).toEqual({ page: "audit", tab: "hosts", q: "" });
@@ -60,6 +65,7 @@ describe("parseRoute", () => {
       { page: "tasks", id: null },
       { page: "approvals" },
       { page: "board" },
+      { page: "board", task: 7 },
       { page: "system" },
       { page: "agent", name: "auto-1" },
       { page: "tasks", id: 12 },

@@ -242,7 +242,7 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   const form = blade.getByRole("form", { name: "Agent 設定" });
   // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
-  await expect(toolbar.getByRole("button")).toHaveText(["開啟 Auto", "刪除 Agent", "重新整理"]);
+  await expect(toolbar.getByRole("button")).toHaveText(["開啟 Auto", "改名", "刪除 Agent", "重新整理"]);
   await expect(form.getByRole("button").last()).toHaveText("儲存 Agent 設定");
   const formBox = (await form.boundingBox())!;
   const rulesBox = (await form.getByRole("region", { name: "Auto 規則" }).boundingBox())!;
@@ -361,8 +361,67 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、Auto 開啟�
   expect(await del()).toEqual({ name: "tmp" });
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已刪除 tmp" })).toBeVisible();
-  await expect(page.locator(".acard")).toHaveCount(3);
+  await expect(page.locator(".acard")).toHaveCount(4);
   await expect(page.locator(".msgbar")).toHaveCount(0);
+  await page.request.get("/__e2e/reset");
+  await done();
+});
+
+test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送的說明在 ⓘ", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  // 已移除的 Agent：標示「已移除」，沒有詳細連結與 Auto 開關
+  await page.goto("/#/agents");
+  const old = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "old-bot", exact: true }) });
+  await expect(old.locator(".tag.warn")).toHaveText("已移除");
+  await expect(old.locator(".ag-open")).toHaveCount(0);
+  await expect(old.locator(".ag-autorow")).toHaveCount(0);
+  await expect(old.locator(".ag-removed")).toContainText("釋放任務");
+  // 直接進入已移除的 Agent：不能開啟 Auto
+  await page.goto("/#/agents/old-bot");
+  await expect(page.getByRole("toolbar").getByRole("button", { name: "開啟 Auto" })).toBeDisabled();
+  // 改名：格式不對在前端擋下；伺服器拒絕 (有 session) 顯示在對話框
+  await page.goto("/#/agents/main");
+  await expect(page.locator("main h1")).toHaveText("main");
+  const open = async () => {
+    await page.getByRole("toolbar").getByRole("button", { name: "改名" }).click();
+    return page.getByRole("dialog", { name: /改名$/ });
+  };
+  let dlg = await open();
+  // 開啟時焦點在輸入欄位 (不是關閉鈕)
+  await expect(dlg.getByLabel("新名稱")).toBeFocused();
+  await expect(dlg.locator(".risk-facts dt")).toHaveText(["跟著改", "維持舊名", "無法改名"]);
+  await dlg.getByLabel("新名稱").fill("../x");
+  await dlg.getByRole("button", { name: "改名" }).click();
+  await expect(dlg.locator(".field-e")).toBeVisible();
+  await dlg.getByLabel("新名稱").fill("lead");
+  await dlg.getByRole("button", { name: "改名" }).click();
+  await expect(dlg.locator(".msgbar")).toContainText("main has 1 session(s)");
+  await dlg.getByRole("button", { name: "取消" }).click();
+  // 成功：切到新名稱的頁面
+  await page.goto("/#/agents/reviewer");
+  await expect(page.locator("main h1")).toHaveText("reviewer");
+  dlg = await open();
+  await dlg.getByLabel("新名稱").fill("checker");
+  await dlg.getByRole("button", { name: "改名" }).click();
+  await expect(page).toHaveURL(/#\/agents\/checker$/);
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已把 reviewer 改名為 checker" })).toBeVisible();
+  // Environment：default 沒有改名；web 改名後 Agent 跟著改
+  await page.goto("/#/environments/default");
+  await expect(page.getByRole("toolbar").getByRole("button", { name: "改名" })).toHaveCount(0);
+  await page.goto("/#/environments/web");
+  dlg = await open();
+  await dlg.getByLabel("新名稱").fill("front");
+  await dlg.getByRole("button", { name: "改名" }).click();
+  await expect(page).toHaveURL(/#\/environments\/front$/);
+  await page.goto("/#/agents/checker");
+  await expect(page.locator(".ag-meta")).toContainText("front");
+  // 轉送的說明：頁面上沒有段落，在「轉送」旁的 ⓘ (focus 顯示)
+  await page.goto("/#/environments");
+  await expect(page.getByText("轉送把容器內 listen 的 port")).toBeHidden();
+  const info = page.getByRole("button", { name: "轉送的說明" }).first();
+  await info.focus();
+  await expect(page.getByRole("tooltip").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });
@@ -495,7 +554,7 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await expect(page.locator("table.grid tbody tr").first()).toContainText("<img src=x onerror=alert(1)>");
   // Agent 篩選是下拉 (agent 清單)
   await page.getByRole("combobox", { name: "Agent", exact: true }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "main", "auto-1", "reviewer"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "main", "auto-1", "reviewer", "old-bot"]);
   await page.getByRole("option", { name: "main" }).click();
   await expect(range).toHaveText("1 - 22 / 22");
   // 失敗有圖示 (不只靠顏色)

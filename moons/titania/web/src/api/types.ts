@@ -72,6 +72,8 @@ export interface AgentView {
   sessions: number;
   /** claim 中但沒有執行中的 session 的任務 */
   stuck_task: number | null;
+  /** false：已從設定移除，但還有 session、claim 中的任務或待核准 (不可進入詳情) */
+  configured: boolean;
 }
 
 export interface AuditEntry {
@@ -485,6 +487,28 @@ export interface AutoRunView {
   ended_ms: number | null;
   /** `done: …`、`failed: …` */
   result: string | null;
+  /** 任務的來源 (舊版 core 沒有) */
+  origin?: TaskOrigin | null;
+  /** 這個 session 的用量 (hook 回報，僅供參考) */
+  usage?: RunUsage | null;
+}
+
+/** 任務的來源：`mr`、`issue`、`repo` 或 `manual` */
+export interface TaskOrigin {
+  kind: string;
+  project: string | null;
+  iid: number | null;
+  /** 只在 gitlab.url 之下的 https 網址 */
+  url: string | null;
+}
+
+export interface RunUsage {
+  tools: number;
+  failures: number;
+  input_tokens: number;
+  output_tokens: number;
+  last_tool: string | null;
+  last_ms: number | null;
 }
 
 export interface AutoAgentView {
@@ -503,6 +527,7 @@ export interface AutoWaiting {
   title: string;
   agent: string | null;
   reason: string;
+  origin?: TaskOrigin | null;
 }
 
 export interface AutoToggle {
@@ -538,6 +563,15 @@ export interface MirrorView {
 export interface ClaudeView {
   memory: string;
   settings: string;
+  /** uran claude add 加入的項目 (唯讀) */
+  items?: ClaudeItem[];
+}
+
+/** 已加入的項目：key 為 `<種類>/<名稱>` (skills/pdf、plugins/review-kit) */
+export interface ClaudeItem {
+  key: string;
+  files: number;
+  bytes: number;
 }
 
 /** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */

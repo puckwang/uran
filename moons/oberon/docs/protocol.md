@@ -2,6 +2,8 @@
 
 core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/tmp/oberon/control.sock`，0600。
 
+oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
+
 | 規則 | 內容 |
 |---|---|
 | 連線 | 一次只有一條 |

@@ -1165,6 +1165,7 @@ fn titania_control_channel_end_to_end() {
         user: uran_web_proto::Username::parse("puck").unwrap(),
         password_hash: web::hash_password(&pw).unwrap(),
         port,
+        hostname: uran_web_proto::WebHost::parse("localhost").unwrap(),
         idle_minutes: 30,
         max_hours: 12,
     };

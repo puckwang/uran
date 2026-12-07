@@ -19,6 +19,8 @@ const DEFAULT_WORKSPACE: &str = "/workspace";
 const DEFAULT_STAGE: &str = "/tmp/stage";
 /// 唯讀 mirror (oberon 可寫、agent 唯讀；兩邊的路徑相同，agent repo 的 alternates 才有效)
 const DEFAULT_MIRRORS: &str = "/mirrors";
+const DEFAULT_GITHUB_OUT: &str = "/out";
+const DEFAULT_GITHUB_WORK: &str = "/tmp/github";
 
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_string())
@@ -31,7 +33,8 @@ async fn main() -> ExitCode {
         ["serve"] | [] => serve().await,
         ["control"] => control().await,
         ["health"] => health(),
-        _ => Err("usage: oberon serve | control | health".to_string()),
+        ["github-fetch", spec] => github_fetch(spec).await,
+        _ => Err("usage: oberon serve | control | health | github-fetch <owner>/<repo>@<sha>[/<path>]".to_string()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -40,6 +43,22 @@ async fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `oberon-github` 容器 (一次性)：依 commit SHA 取得 github.com 公開 repo 的子目錄，寫到 `OBERON_GITHUB_OUT`。
+/// 成功時 stdout 印一行 JSON (`{"files":…,"bytes":…}`)。
+async fn github_fetch(spec: &str) -> Result<(), String> {
+    let spec = oberon::github::Spec::parse(spec)?;
+    let out = PathBuf::from(env("OBERON_GITHUB_OUT", DEFAULT_GITHUB_OUT));
+    let work = PathBuf::from(env("OBERON_GITHUB_WORK", DEFAULT_GITHUB_WORK));
+    let sum = oberon::github::fetch(&Git::HTTPS, &spec.url(), &spec, &work, &out).await;
+    let _ = std::fs::remove_dir_all(&work);
+    let sum = sum?;
+    println!(
+        "{}",
+        serde_json::json!({"files": sum.files, "bytes": sum.bytes, "single_file": sum.single_file})
+    );
+    Ok(())
 }
 
 #[cfg(unix)]

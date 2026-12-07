@@ -18,6 +18,7 @@
 | | 目前不做：agent 權限相同、高風險操作另有使用者核准，冒名只影響任務歸屬 |
 | | 出現角色與 ACL、核准綁定 agent 身分，或稽核歸屬需要作為證據時再做 |
 | GitHub connector | GitHub 也改由 connector 代為 clone、push、開 PR，agent 不再持有 GitHub PAT |
+| | 目前 oberon-github 只在 `uran claude add github:…` 時取得公開 repo 的內容 |
 | daemon 監督 | core daemon 交給 macOS launchd／systemd user service：開機啟動、當掉重啟 |
 | 更多 GitLab 範圍 | commit message 改以 GitLab 的 commit 與使用者關聯判斷信任，目前一律不可信 |
 | | 大 MR 另以變更行數判斷 |
@@ -68,8 +69,7 @@
 | 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告 |
 | | `allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
 | WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條與 egress、Portia、GitLab、Auto 的 widget |
-| | 網頁管理 `uran claude add` 的 skill、rule 等 |
-| | 自訂網域與憑證 |
+| | 網頁新增、移除 `uran claude add` 的 skill、rule、plugin，目前網頁只列出 |
 | | PWA manifest、可編輯的 widget、報告、任務樹 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool |
 | | 核准仍在 CLI 或網頁確認 |
@@ -87,6 +87,17 @@
 | | 超過時截斷，記錄完整大小、完整 sha256 與 `truncated: true` |
 | | 欄位與 Portia 共用 `ts`、`client_ip`、`method`、`decision`、`reason`、`status`、`duration_ms` 等名稱 |
 | | 不稽核回應 body |
+| egress 路徑過濾 | agent 的 egress 白名單可加路徑 (例：`github.com/myorg/*`)，與「egress body 稽核」共用 `ssl_bump` |
+| | 有路徑規則的網域才攔截，其餘 (含 `api.anthropic.com`、`platform.claude.com`) 維持 splice |
+| | agent 容器信任 uran 的 CA，CA 私鑰只在 Ariel；certificate pinning 的工具在攔截的網域會失效 |
+| | 比對前正規化路徑 (編碼變形、大小寫、`..`、重複斜線)，不符時拒絕 |
+| 多組分支前綴 | `gitlab.branch_prefix` 改為可設定多組 (例：`uran/`、`fix/`)，push 只允許符合任一組的分支 |
+| | 仍不可是預設分支與受保護分支；force push 的 pattern 設定跟著調整 |
+| Task 的外部連結 | WebUI 的 Task 頁與任務面板加按鈕，開啟來源的 MR、Issue 或 GitLab repo (看板卡片目前只有來源的文字連結) |
+| | 連結沿用 `gitlab_link` 的檢查 (https、在 `gitlab.url` 底下) |
+| agent 內的 `/code-review`、`/security-review` | agent repo 可直接使用 Claude Code 內建的這兩個指令 |
+| | 實測它們需要的 git 狀態 (`origin/HEAD`、歷史深度) 與工具 (`gh`)；既有 repo 補上 `origin/HEAD` |
+| | 需要的 git 指令不可放寬 managed-settings 的 deny |
 | API gateway | Envoy：token 不交給 agent、依 method 與路徑放行 |
 | review 的強制掃描 | `checkout` MR 時先跑 `uran-sinks --diff`，結果寫進 `CONTEXT.md` 旁的 `FINDINGS.md` |
 | | `review` 要逐筆附上判定：真問題或誤報與一句理由，缺少時拒絕 |

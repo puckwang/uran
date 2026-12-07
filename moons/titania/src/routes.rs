@@ -47,6 +47,8 @@ pub enum Route {
     EnvironmentSave,
     EnvironmentDelete,
     AgentDelete,
+    EnvironmentRename,
+    AgentRename,
     TaskMr,
     TaskTransfer,
     Mirrors,
@@ -112,9 +114,9 @@ impl Route {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart
             | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
-            | TaskMr | TaskTransfer | ClaudeSave | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
-            | EnvClaudeReview | SystemApply | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply
-            | SessionsRevoke => Method::POST,
+            | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | ClaudeSave | EnvClaudeSave | EnvClaudeEdit
+            | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardStop | LearnStart
+            | LearnStop | LearnApply | SessionsRevoke => Method::POST,
             _ => Method::GET,
         }
     }
@@ -162,7 +164,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 57] = [
+pub const FIXED: [(&str, Route); 59] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -194,6 +196,8 @@ pub const FIXED: [(&str, Route); 57] = [
     ("/api/environments/save", Route::EnvironmentSave),
     ("/api/environments/delete", Route::EnvironmentDelete),
     ("/api/agents/delete", Route::AgentDelete),
+    ("/api/environments/rename", Route::EnvironmentRename),
+    ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/transfer", Route::TaskTransfer),
     ("/api/mirrors", Route::Mirrors),

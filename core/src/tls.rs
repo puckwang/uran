@@ -306,6 +306,111 @@ fn publish(dir: &Path, build: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 使用者自備的 WebUI 憑證與私鑰 (`uran web cert`；`~/.uran/tls/`，私鑰 0600)
+pub const CUSTOM_CRT: &str = "web-custom.crt";
+pub const CUSTOM_KEY: &str = "web-custom.key";
+/// 自備憑證、私鑰檔的大小上限 (含中繼憑證的鏈也遠小於此)
+const CUSTOM_MAX: u64 = 64 * 1024;
+
+/// 自備憑證的 PEM 外觀檢查；完整的驗證 (SAN 涵蓋 `web.hostname`、私鑰配對) 由 titania 在 init 時做。
+/// 錯誤時拒絕：憑證檔夾帶私鑰、加密的私鑰、不是 PEM、太大。
+pub fn check_custom_pem(cert: &[u8], key: &[u8]) -> Result<(String, String)> {
+    let text = |what: &str, b: &[u8]| -> Result<String> {
+        if b.len() as u64 > CUSTOM_MAX {
+            return Err(Error::new(format!("{what}: larger than {CUSTOM_MAX} bytes")));
+        }
+        String::from_utf8(b.to_vec()).map_err(|_| Error::new(format!("{what}: not PEM text")))
+    };
+    let (c, k) = (text("certificate", cert)?, text("private key", key)?);
+    if !c.contains("-----BEGIN CERTIFICATE-----") {
+        return Err(Error::new("certificate: no PEM CERTIFICATE block"));
+    }
+    if c.contains("PRIVATE KEY") {
+        return Err(Error::new(
+            "certificate: contains a private key; pass the key as the second file",
+        ));
+    }
+    if k.contains("ENCRYPTED") {
+        return Err(Error::new("private key: encrypted keys are not supported"));
+    }
+    let key_blocks = [
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+    ];
+    if !key_blocks.iter().any(|b| k.contains(b)) {
+        return Err(Error::new("private key: no PEM PRIVATE KEY block"));
+    }
+    Ok((c, k))
+}
+
+/// 讀使用者指定的來源檔 (可為 symlink，例如 certbot 的 `live/`)：必須是一般檔案且不超過上限
+fn read_source(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let m = std::fs::metadata(path).map_err(|e| Error::io(path.display(), e))?;
+    if !m.is_file() {
+        return Err(Error::new(format!("{}: must be a regular file", path.display())));
+    }
+    let f = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let mut buf = Vec::new();
+    f.take(CUSTOM_MAX + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::io(path.display(), e))?;
+    Ok(buf)
+}
+
+/// 複製自備憑證到資料目錄；回傳憑證的 SHA-256 (稽核用)
+pub fn set_custom_web(home: &Home, cert: &Path, key: &Path) -> Result<String> {
+    let (c, k) = check_custom_pem(&read_source(cert)?, &read_source(key)?)?;
+    let dir = home.path(DIR);
+    home::ensure_private_dir(&dir)?;
+    write_key(&dir.join(CUSTOM_KEY), &k)?;
+    write_cert(&dir.join(CUSTOM_CRT), &c)?;
+    Ok(sha256(c.as_bytes()))
+}
+
+/// 移除自備憑證；回傳是否有檔案被移除
+pub fn remove_custom_web(home: &Home) -> Result<bool> {
+    let dir = home.path(DIR);
+    let mut removed = false;
+    for f in [CUSTOM_CRT, CUSTOM_KEY] {
+        let p = dir.join(f);
+        if std::fs::symlink_metadata(&p).is_ok() {
+            std::fs::remove_file(&p).map_err(|e| Error::io(p.display(), e))?;
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
+/// 目前的自備憑證：兩個檔都沒有為 `None`；只有一個、不是一般檔案 (symlink 也拒絕)、內容不對時錯誤
+/// (fail closed：不退回本機 CA 的 `localhost` 憑證)
+pub fn custom_web(home: &Home) -> Result<Option<(String, String)>> {
+    let dir = home.path(DIR);
+    let (cp, kp) = (dir.join(CUSTOM_CRT), dir.join(CUSTOM_KEY));
+    let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    match (exists(&cp), exists(&kp)) {
+        (false, false) => return Ok(None),
+        (true, true) => {}
+        _ => {
+            return Err(Error::new(format!(
+                "tls/{CUSTOM_CRT} and tls/{CUSTOM_KEY} must both exist (uran web cert)"
+            )));
+        }
+    }
+    home::check_private(&kp, false)?;
+    let read = |p: &Path| -> Result<Vec<u8>> {
+        use std::io::Read;
+        let f = home::open_nofollow(p)?;
+        let mut buf = Vec::new();
+        f.take(CUSTOM_MAX + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::io(p.display(), e))?;
+        Ok(buf)
+    };
+    check_custom_pem(&read(&cp)?, &read(&kp)?).map(Some)
+}
+
 /// build 目錄裡會掛進容器的 TLS 檔 (services、agent 的 stamp 用)。
 pub fn published(build: &Path) -> Vec<PathBuf> {
     let mut out = vec![
@@ -571,5 +676,80 @@ mod tests {
         assert_eq!(day(-1, 0), -1);
         assert_eq!(ymd(1), (1970, 1, 2));
         assert_eq!(ymd(20_788), (2026, 12, 1));
+    }
+
+    const CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    const KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGH\n-----END PRIVATE KEY-----\n";
+
+    #[test]
+    fn custom_pem_is_checked() {
+        assert!(check_custom_pem(CERT.as_bytes(), KEY.as_bytes()).is_ok());
+        let ec = "-----BEGIN EC PRIVATE KEY-----\nx\n-----END EC PRIVATE KEY-----\n";
+        assert!(check_custom_pem(CERT.as_bytes(), ec.as_bytes()).is_ok());
+        let enc = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nx\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let both = format!("{CERT}{KEY}");
+        let big = format!("{CERT}{}", "A".repeat(70_000));
+        for (c, k, why) in [
+            (CERT, enc, "encrypted"),
+            (KEY, KEY, "no PEM CERTIFICATE"),
+            (both.as_str(), KEY, "contains a private key"),
+            (CERT, CERT, "no PEM PRIVATE KEY"),
+            (big.as_str(), KEY, "larger than"),
+            (CERT, "", "no PEM PRIVATE KEY"),
+        ] {
+            let e = check_custom_pem(c.as_bytes(), k.as_bytes()).unwrap_err().0;
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        assert!(
+            check_custom_pem(&[0xff, 0xfe], KEY.as_bytes())
+                .unwrap_err()
+                .0
+                .contains("not PEM")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_cert_is_copied_private_and_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, h) = home();
+        assert!(custom_web(&h).unwrap().is_none());
+        let (c, k) = (tmp.path().join("c.pem"), tmp.path().join("k.pem"));
+        std::fs::write(&c, CERT).unwrap();
+        std::fs::write(&k, KEY).unwrap();
+        // 來源可以是 symlink (certbot 的 live/)
+        let link = tmp.path().join("live.pem");
+        std::os::unix::fs::symlink(&k, &link).unwrap();
+        let sha = set_custom_web(&h, &c, &link).unwrap();
+        assert_eq!(sha.len(), 64);
+        let dir = h.path(DIR);
+        let mode = std::fs::metadata(dir.join(CUSTOM_KEY)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(custom_web(&h).unwrap(), Some((CERT.to_string(), KEY.to_string())));
+        // 來源是目錄：拒絕
+        assert!(set_custom_web(&h, tmp.path(), &k).is_err());
+        // 私鑰權限太寬、被換成 symlink、只剩一個檔：錯誤 (不退回本機 CA)
+        std::fs::set_permissions(dir.join(CUSTOM_KEY), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(custom_web(&h).is_err());
+        std::fs::remove_file(dir.join(CUSTOM_KEY)).unwrap();
+        assert!(custom_web(&h).unwrap_err().0.contains("must both exist"));
+        std::os::unix::fs::symlink(&k, dir.join(CUSTOM_KEY)).unwrap();
+        assert!(custom_web(&h).is_err(), "symlinked key");
+        std::fs::remove_file(dir.join(CUSTOM_CRT)).unwrap();
+        std::os::unix::fs::symlink(&c, dir.join(CUSTOM_CRT)).unwrap();
+        assert!(custom_web(&h).is_err(), "symlinked cert and key");
+        // 重新設定會取代 symlink (不寫到 symlink 指向的檔)
+        set_custom_web(&h, &c, &k).unwrap();
+        assert!(
+            !std::fs::symlink_metadata(dir.join(CUSTOM_KEY))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&k).unwrap(), KEY);
+        assert!(custom_web(&h).unwrap().is_some());
+        assert!(remove_custom_web(&h).unwrap());
+        assert!(!remove_custom_web(&h).unwrap());
+        assert!(custom_web(&h).unwrap().is_none());
     }
 }

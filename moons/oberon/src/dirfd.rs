@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
         target_arch = "powerpc64"
     )
 ))]
-const NOFOLLOW: i32 = 0o100000;
+pub(crate) const NOFOLLOW: i32 = 0o100000;
 #[cfg(all(
     target_os = "linux",
     any(
@@ -45,7 +45,7 @@ const FLAGS: i32 = 0o40000 /* O_DIRECTORY */ | NOFOLLOW;
         target_arch = "powerpc64"
     ))
 ))]
-const NOFOLLOW: i32 = 0o400000;
+pub(crate) const NOFOLLOW: i32 = 0o400000;
 #[cfg(all(
     target_os = "linux",
     not(any(

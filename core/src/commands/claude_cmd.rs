@@ -1,6 +1,8 @@
-//! `uran claude add|list|remove`：把主機上的 skill、rule、command、agent、output style、hook 加入
-//! 所有 agent 共用的使用者層級設定 (`~/.uran/claude/`，容器內唯讀掛載為 `~/.claude/`)。
-//! 只接受本機路徑 (不連網路)；檢查後列出內容，確認才整個取代 (中斷時復原)，下次 `uran start` 重建 agent 容器。
+//! `uran claude add|list|remove`：把 skill、rule、command、agent、output style、hook、plugin 加入
+//! 所有 agent 共用的使用者層級設定 (`~/.uran/claude/`，容器內唯讀掛載為 `~/.claude/`；plugin 掛在
+//! `/etc/uran/plugins`，以 `--plugin-dir` 載入)。來源是本機路徑，或 `github:` (經 oberon-github 取得，見 [`super::github`])；
+//! 檢查後列出內容，確認才整個取代 (中斷時復原)，下次 `uran start` 重建 agent 容器。
+//! 含 hook 或 MCP server (會在 agent 容器內執行程式) 時要輸入 `yes` 才寫入。
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -27,7 +29,95 @@ fn subdir(kind: ClaudeKind) -> &'static str {
         ClaudeKind::Agent => "agents",
         ClaudeKind::OutputStyle => "output-styles",
         ClaudeKind::Hook => "hooks",
+        ClaudeKind::Plugin => claude::PLUGINS,
     }
+}
+
+const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
+const MARKETPLACE_MANIFEST: &str = ".claude-plugin/marketplace.json";
+
+/// Markdown frontmatter (`---` 之間) 有沒有頂層的 `hooks`、`mcpServers` (skill、subagent、command 可在此宣告 hook)。
+/// 頂層只接受 `key:`、`"key":`、`'key':` (key 為英數、`_`、`-`)、註解與空行；其他 YAML 寫法 (flow mapping、`?`、
+/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。
+fn frontmatter_runs_code(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return false;
+    }
+    for line in lines {
+        if line.trim_end() == "---" {
+            return false;
+        }
+        if line.starts_with([' ', '\t']) || line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // 頂層的 key (不論大小寫)：`hooks:`、`"mcpServers":`；看不懂的寫法視為有
+        let Some((raw, _)) = line.split_once(':') else {
+            return true;
+        };
+        let raw = raw.trim_end();
+        let key = match raw.as_bytes() {
+            [q @ (b'"' | b'\''), .., e] if q == e && raw.len() >= 2 => &raw[1..raw.len() - 1],
+            _ => raw,
+        };
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return true;
+        }
+        if ["hooks", "mcpservers"].contains(&key.to_ascii_lowercase().as_str()) {
+            return true;
+        }
+    }
+    true
+}
+
+/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook 與 MCP server (`hooks/hooks.json`、`.mcp.json`，
+/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`。
+/// 檔名不分大小寫 (macOS 的掛載不分大小寫)。回傳原因 (空的表示沒有)。
+pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let mut why = Vec::new();
+    if base.to_ascii_lowercase().starts_with("hooks/") {
+        why.push("a hook script".to_string());
+    }
+    for (rel, data) in files {
+        // 單一檔案 (rule、command 等) 的相對路徑是空的
+        let tail = if rel.is_empty() || rel == base {
+            base.to_string()
+        } else {
+            match rel.strip_prefix(&format!("{base}/")) {
+                Some(t) => t.to_string(),
+                None => continue,
+            }
+        };
+        let tail = tail.to_ascii_lowercase();
+        let tail = tail.as_str();
+        if tail.ends_with(".md") && frontmatter_runs_code(data) {
+            why.push(format!(
+                "hooks or MCP servers in the frontmatter of {}",
+                terminal_safe(if rel.is_empty() { base } else { rel })
+            ));
+        }
+        if tail == "hooks/hooks.json" {
+            why.push("plugin hooks (hooks/hooks.json)".into());
+        }
+        if tail == ".mcp.json" {
+            why.push("MCP servers (.mcp.json)".into());
+        }
+        if tail == ".lsp.json" {
+            why.push("LSP servers (.lsp.json)".into());
+        }
+        if tail == PLUGIN_MANIFEST {
+            // 解析失敗時視為可能含有 (fail closed)
+            let v: serde_json::Value = serde_json::from_slice(data).unwrap_or(serde_json::Value::Null);
+            for key in ["hooks", "mcpServers", "lspServers"] {
+                if v.is_null() || v.get(key).is_some() {
+                    why.push(format!("{key} in plugin.json"));
+                }
+            }
+        }
+    }
+    why.dedup();
+    why
 }
 
 /// (相對路徑, 內容) 的清單
@@ -38,15 +128,25 @@ type Files = Vec<(String, Vec<u8>)>;
 pub fn plan(src: &Path, kind: Option<ClaudeKind>, name: Option<&str>) -> Result<(String, Files)> {
     let files = claude::read_source(src)?;
     let is_file = files.len() == 1 && files[0].0.is_empty();
+    let has = |p: &str| files.iter().any(|(r, _)| r == p);
     let kind = match kind {
         Some(k) => k,
-        None if !is_file && files.iter().any(|(r, _)| r == "SKILL.md") => ClaudeKind::Skill,
+        None if !is_file && has(PLUGIN_MANIFEST) => ClaudeKind::Plugin,
+        None if !is_file && has("SKILL.md") => ClaudeKind::Skill,
+        None if !is_file && has(MARKETPLACE_MANIFEST) => {
+            return Err(Error::new(
+                "this is a plugin marketplace; add one plugin's folder instead (e.g. github:<owner>/<repo>@<sha>/plugins/<name>)",
+            ));
+        }
         None => {
             return Err(Error::new(
-                "cannot tell what this is; add --as skill|rule|command|agent|output-style|hook",
+                "cannot tell what this is; add --as skill|rule|command|agent|output-style|hook|plugin",
             ));
         }
     };
+    if kind == ClaudeKind::Plugin && (is_file || !has(PLUGIN_MANIFEST)) {
+        return Err(Error::new("a plugin must be a folder with .claude-plugin/plugin.json"));
+    }
     if kind == ClaudeKind::Skill && (is_file || !files.iter().any(|(r, _)| r == "SKILL.md")) {
         return Err(Error::new("a skill must be a folder with SKILL.md"));
     }
@@ -118,6 +218,24 @@ pub fn items(files: &[(String, Vec<u8>)]) -> Vec<(String, usize, usize)> {
     out
 }
 
+/// 一般內容 `y`；會執行程式的內容要完整輸入 `yes`
+fn confirm_level(risky: &[String]) -> Result<bool> {
+    if risky.is_empty() {
+        return confirm("apply?");
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::new("not a terminal; add --yes to confirm"));
+    }
+    eprint!("type yes to apply: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| Error::io("stdin", e))?;
+    Ok(line.trim() == "yes")
+}
+
 fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("not a terminal; add --yes to confirm"));
@@ -139,7 +257,9 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
         ClaudeCmd::List => {
             let list = items(&current);
             if list.is_empty() {
-                println!("no skills, rules, commands, agents, output styles or hooks (uran claude add <path>)");
+                println!(
+                    "no skills, rules, commands, agents, output styles, hooks or plugins (uran claude add <path>)"
+                );
             }
             for (key, n, bytes) in list {
                 println!(
@@ -151,9 +271,21 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
             Ok(())
         }
         ClaudeCmd::Add { path, kind, name, yes } => {
+            let fetched = match path.strip_prefix(super::github::PREFIX) {
+                Some(spec) => Some(super::github::fetch(ctx, spec)?),
+                None => None,
+            };
+            if fetched.is_some() {
+                // GitHub 的 fork 共用物件：上游 repo 的網址也取得到只在 fork 裡的 commit
+                println!(
+                    "note: the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA"
+                );
+            }
+            let src = fetched.as_ref().map_or(Path::new(&path), |f| f.source());
+            let name = name.or_else(|| fetched.as_ref().map(|f| f.name.clone()));
             // agent 可寫的 workspace 內的來源：讀取途中可被換成 symlink，把主機的檔案帶進所有 agent 讀得到的設定 (拒絕)
-            let src = Path::new(&path);
-            if let Ok(ws) = super::agent::workspace_path(&ctx.cfg)
+            if fetched.is_none()
+                && let Ok(ws) = super::agent::workspace_path(&ctx.cfg)
                 && inside(src, &ws)
             {
                 return Err(Error::new(format!(
@@ -177,7 +309,14 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
             if base.starts_with("hooks/") {
                 println!("note: hooks run commands inside the agent container; settings.json must reference them");
             }
-            if !yes && !confirm("apply?")? {
+            let risky = runs_code(&base, &add);
+            if !risky.is_empty() {
+                println!(
+                    "warning: this runs programs inside every agent container: {}",
+                    risky.join(", ")
+                );
+            }
+            if !yes && !confirm_level(&risky)? {
                 return Err(Error::new("cancelled"));
             }
             claude::replace(&ctx.home, &merged(current, &base, add))?;
@@ -190,7 +329,7 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
         ClaudeCmd::Remove { item, yes } => {
             let (kind, name) = item
                 .split_once('/')
-                .filter(|(k, n)| claude::SUBDIRS.contains(k) && valid_name(n))
+                .filter(|(k, n)| claude::TREES.contains(k) && valid_name(n))
                 .ok_or_else(|| {
                     Error::new("item must be <kind>/<name> as shown by `uran claude list` (e.g. skills/review)")
                 })?;
@@ -302,5 +441,140 @@ mod tests {
         assert!(plan(&link, Some(ClaudeKind::Rule), None).is_err());
         std::os::unix::fs::symlink("/etc/passwd", skill.join("docs/p.md")).unwrap();
         assert!(plan(&skill, None, None).is_err());
+    }
+
+    fn put(dir: &Path, rel: &str, data: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    /// plugin：.claude-plugin/plugin.json 的資料夾自動判斷；marketplace 拒絕 (要指定其中一個 plugin)；
+    /// 檔案或缺 manifest 的 --as plugin 拒絕
+    #[test]
+    fn plugins_are_detected_and_marketplaces_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kit = tmp.path().join("review-kit");
+        put(&kit, ".claude-plugin/plugin.json", r#"{"name":"review-kit"}"#);
+        put(&kit, "skills/a/SKILL.md", "x");
+        let (base, files) = plan(&kit, None, None).unwrap();
+        assert_eq!(base, "plugins/review-kit");
+        assert!(
+            files
+                .iter()
+                .any(|(r, _)| r == "plugins/review-kit/.claude-plugin/plugin.json")
+        );
+        assert!(runs_code(&base, &files).is_empty());
+        let mkt = tmp.path().join("mkt");
+        put(&mkt, ".claude-plugin/marketplace.json", "{}");
+        assert!(plan(&mkt, None, None).unwrap_err().0.contains("marketplace"));
+        assert!(
+            plan(&mkt, Some(ClaudeKind::Plugin), None)
+                .unwrap_err()
+                .0
+                .contains("plugin.json")
+        );
+        let file = tmp.path().join("p.json");
+        put(tmp.path(), "p.json", "{}");
+        assert!(plan(&file, Some(ClaudeKind::Plugin), Some("p.json")).is_err());
+        // 名稱：--name 或 github 的預設名稱也要合法 (不能變成其他路徑或 --plugin-dir 以外的參數)
+        for bad in ["../x", "--x", ".x", "a/b"] {
+            assert!(plan(&kit, None, Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// 會執行程式的 plugin 要輸入 yes：hooks.json、.mcp.json、plugin.json 的 hooks、mcpServers、lspServers，
+    /// 以及解析不了的 plugin.json (fail closed)；只比對這個項目底下的檔案
+    #[test]
+    fn code_running_plugins_are_flagged() {
+        let f = |r: &str, d: &str| (r.to_string(), d.as_bytes().to_vec());
+        let base = "plugins/p";
+        for (files, want) in [
+            (vec![f("plugins/p/hooks/hooks.json", "{}")], "hooks.json"),
+            (vec![f("plugins/p/.mcp.json", "{}")], ".mcp.json"),
+            (vec![f("plugins/p/.lsp.json", "{}")], ".lsp.json"),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"hooks":"./h.json"}"#)],
+                "hooks in",
+            ),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"mcpServers":{}}"#)],
+                "mcpServers",
+            ),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"lspServers":{}}"#)],
+                "lspServers",
+            ),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", "not json")],
+                "plugin.json",
+            ),
+        ] {
+            let why = runs_code(base, &files);
+            assert!(why.iter().any(|w| w.contains(want)), "{want}: {why:?}");
+        }
+        assert!(
+            runs_code(
+                base,
+                &[f("plugins/pp/.mcp.json", "{}"), f("plugins/p/skills/a/SKILL.md", "x")]
+            )
+            .is_empty()
+        );
+        assert!(
+            runs_code(base, &[f("plugins/p/x/hooks/hooks.json", "{}")]).is_empty(),
+            "nested is not loaded"
+        );
+        assert_eq!(runs_code("hooks/check.sh", &[]), ["a hook script"]);
+        assert!(runs_code("skills/a", &[f("skills/a/SKILL.md", "x")]).is_empty());
+        // frontmatter 的 hooks、mcpServers (skill、subagent、command、單一檔案)：大小寫、引號、BOM、沒結尾都算
+        for (base, rel, body) in [
+            (
+                "skills/a",
+                "skills/a/SKILL.md",
+                "---\nname: a\nhooks:\n  PreToolUse: []\n---\n",
+            ),
+            ("skills/a", "skills/a/SKILL.md", "\u{feff}---\nHooks: x\n---\n"),
+            ("agents/r.md", "agents/r.md", "---\n\"mcpServers\": {}\n---\n"),
+            ("commands/c.md", "", "---\nname: c\n"),
+            ("plugins/p", "plugins/p/skills/s/SKILL.md", "---\nhooks: {}\n---\n"),
+        ] {
+            assert!(!runs_code(base, &[f(rel, body)]).is_empty(), "{rel}: {body:?}");
+        }
+        // YAML 的其他寫法 (flow mapping、跳脫、explicit key、merge key、anchor、tag)：看不懂就算
+        for body in [
+            "---\n{hooks: {}, name: x}\n---\n",
+            "---\n\"hoo\\x6bs\": {}\n---\n",
+            "---\n? hooks\n: {}\n---\n",
+            "---\n<<: {hooks: {}}\n---\n",
+            "---\n&a hooks: {}\n---\n",
+            "---\n!!str hooks: {}\n---\n",
+            "---\nname x\n---\n",
+        ] {
+            assert!(
+                !runs_code("skills/a", &[f("skills/a/SKILL.md", body)]).is_empty(),
+                "{body:?}"
+            );
+        }
+        // 不在 frontmatter 內、縮排的 (不是頂層)、沒有 frontmatter、註解與空行：不算
+        for body in [
+            "---\n# hooks: x\nname: a\n\ndescription: \"b: c\"\n---\n",
+            "# hooks: x\n",
+            "---\nname: a\n---\nhooks: x\n",
+            "---\nx:\n  hooks: 1\n---\n",
+        ] {
+            assert!(
+                runs_code("skills/a", &[f("skills/a/SKILL.md", body)]).is_empty(),
+                "{body:?}"
+            );
+        }
+        // 檔名大小寫變形 (macOS 的掛載不分大小寫)
+        for rel in [
+            "plugins/p/Hooks/hooks.json",
+            "plugins/p/.MCP.json",
+            "plugins/p/.Lsp.JSON",
+        ] {
+            assert!(!runs_code("plugins/p", &[f(rel, "{}")]).is_empty(), "{rel}");
+        }
+        assert!(!runs_code("Hooks/x.sh", &[]).is_empty());
     }
 }

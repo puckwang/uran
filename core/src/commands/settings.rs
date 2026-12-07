@@ -145,6 +145,7 @@ const KEYS: &[&str] = &[
     "auto.duration_minutes",
     "web.enabled",
     "web.port",
+    "web.hostname",
     "web.user",
     "web.idle_minutes",
     "web.max_hours",
@@ -219,6 +220,7 @@ const LEVELS: &[(&str, Level)] = &[
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
+    ("web.hostname", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
     ("web.idle_minutes", Level::Direct),
@@ -428,9 +430,9 @@ fn auto_raised(old: &Config, new: &Config) -> bool {
     new.auto.duration_minutes > old.auto.duration_minutes || agents || envs
 }
 
-/// WebUI 啟用或改 port (在本機開放管理介面)。
+/// WebUI 啟用或改 port、網域 (在本機開放管理介面；網域改變時 Origin 比對的對象也跟著變)。
 fn web_opened(old: &Config, new: &Config) -> bool {
-    (new.web.enabled && !old.web.enabled) || (new.web.enabled && new.web.port != old.web.port)
+    new.web.enabled && (!old.web.enabled || new.web.port != old.web.port || new.web.hostname != old.web.hostname)
 }
 
 /// `deny` < `ask` < `allow`：數字越大越寬鬆 (不認得的值視為最嚴格)
@@ -860,6 +862,35 @@ mod tests {
                 .idle_minutes,
             45
         );
+    }
+
+    /// web.hostname：改網域 (WebUI 啟用時) 需要 --yes；IP、大寫、尾點、埠號、萬用字元拒絕
+    #[test]
+    fn web_hostname_is_validated_and_needs_yes() {
+        let on = apply_set(&Config::default(), "web.enabled", Some("true")).unwrap();
+        let named = apply_set(&on, "web.hostname", Some("uran.home.test")).unwrap();
+        assert_eq!(named.web.hostname, "uran.home.test");
+        assert!(
+            loosening(&on, &named) && loosening(&named, &on),
+            "a new origin either way"
+        );
+        let off = Config::default();
+        assert!(!loosening(
+            &off,
+            &apply_set(&off, "web.hostname", Some("uran.home.test")).unwrap()
+        ));
+        for bad in [
+            "127.0.0.1",
+            "Uran.home.test",
+            "uran.home.test.",
+            "uran.home.test:443",
+            "*.home.test",
+            "uran",
+            "",
+            " uran.home.test",
+        ] {
+            assert!(apply_set(&on, "web.hostname", Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1400,7 +1431,16 @@ mod tests {
             .filter(|(_, l)| *l == Level::ReadOnly)
             .map(|(k, _)| *k)
             .collect();
-        assert_eq!(ro, ["agent.apt_packages", "web.enabled", "web.port", "web.user"]);
+        assert_eq!(
+            ro,
+            [
+                "agent.apt_packages",
+                "web.enabled",
+                "web.port",
+                "web.hostname",
+                "web.user"
+            ]
+        );
         for bad in [
             "gitlab.URL",
             "Engine",
@@ -1424,6 +1464,7 @@ mod tests {
         for (k, v) in [
             ("web.enabled", Some("true")),
             ("web.port", Some("2000")),
+            ("web.hostname", Some("evil.example")),
             ("web.user", Some("admin")),
             ("agent.apt_packages", Some("curl")),
             // unset (恢復預設) 走同一張表

@@ -126,6 +126,36 @@ fn check_username(s: &str) -> Result<(), Invalid> {
     }
 }
 
+fn check_web_host(s: &str) -> Result<(), Invalid> {
+    let bad = |reason| {
+        Err(Invalid {
+            field: "hostname",
+            reason,
+        })
+    };
+    if s.is_empty() || s.len() > 253 || s.ends_with('.') {
+        return bad("must be 1-253 characters without a trailing dot");
+    }
+    let labels: Vec<&str> = s.split('.').collect();
+    let label_ok = |l: &&str| {
+        (1..=63).contains(&l.len())
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    if !labels.iter().all(label_ok) {
+        return bad("use lowercase letters, digits and '-' (IDN as punycode)");
+    }
+    if labels.len() < 2 && s != "localhost" {
+        return bad("use localhost or a name with a dot");
+    }
+    if !labels[labels.len() - 1].bytes().any(|b| b.is_ascii_lowercase()) {
+        return bad("IP addresses are not allowed");
+    }
+    Ok(())
+}
+
 fn check_title(s: &str) -> Result<(), Invalid> {
     let n = s.chars().count();
     if n == 0 || n > 200 {
@@ -158,6 +188,12 @@ text_type!(
     /// 帳號：`[a-z][a-z0-9-]{2,31}`
     Username,
     check_username
+);
+text_type!(
+    /// WebUI 的網域 (`web.hostname`)：`localhost` 或小寫的 DNS 名稱，不接受 IP、尾點、萬用字元。
+    /// Host 與 Origin 以它位元組完全相等比對。
+    WebHost,
+    check_web_host
 );
 text_type!(
     /// 任務標題：1 到 200 個字元，不含換行
@@ -224,7 +260,7 @@ macro_rules! debug_str {
         }
     )*};
 }
-debug_str!(Username, TaskTitle, TaskBody);
+debug_str!(Username, WebHost, TaskTitle, TaskBody);
 
 /// 顯示用：把控制、bidi、零寬字元換成可見的 `�` (保留 `\n`)，不刪除，讓使用者知道原本有這些字元。
 pub fn visible(s: &str) -> String {
@@ -257,6 +293,49 @@ mod tests {
         ] {
             assert!(Username::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn web_hosts() {
+        for ok in [
+            "localhost",
+            "uran.localhost",
+            "uran.home.example",
+            "a-1.b2.io",
+            "xn--fiq228c.tw",
+        ] {
+            assert!(WebHost::parse(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "uran",
+            "Localhost",
+            "localhost.",
+            "uran.example.",
+            ".example.com",
+            "*.example.com",
+            "127.0.0.1",
+            "1.2.3.4",
+            "[::1]",
+            "::1",
+            "a..b",
+            "-a.com",
+            "a-.com",
+            "a.com:443",
+            "a.com/x",
+            "user@a.com",
+            "a com.tw",
+            " a.com",
+            "a.com\n",
+            "ａ.com",
+            "a\u{200B}.com",
+            "a%2ecom",
+        ] {
+            assert!(WebHost::parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(WebHost::parse(&format!("{}.com", "a".repeat(64))).is_err());
+        let long = format!("{}.com", vec!["a".repeat(63); 4].join("."));
+        assert!(long.len() > 253 && WebHost::parse(&long).is_err());
     }
 
     #[test]

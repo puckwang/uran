@@ -66,12 +66,14 @@ podman compose version   # 應顯示 Docker Compose version …
 | | 保留 workspace 的資料夾，含 CLAUDE.md | |
 | | 有 session、Auto 開啟、持有或被指定 queued 任務時拒絕 | |
 | | 稽核 `agents` `remove` | |
+| `uran agent <名稱> --rename <新名稱>` | Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定 | [說明](#改名) |
+| | 有 session、Auto 開啟、持有任務或待核准時拒絕 | |
 | `uran agent --edit-claude [--no-ask]` | 在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/` | [說明](configuration.md#uran-agent---edit-claude) |
 | | 確認差異後套用 | |
 | `uran forward <容器 port> [主機 port]` | 把 default Environment 的 agent 容器內的服務轉送到主機 `127.0.0.1` | [說明](#uran-forward) |
 | `uran auto start <agent> [--minutes N] --yes`、`stop <agent>\|--all`、`status`、`rule list\|add\|remove\|limits`、`order` | 一段時間內由 core daemon 以 Agent 的名義處理 | [說明](#uran-auto) |
 | | 指定給它或符合它的規則的 queued 任務 | |
-| `uran env list\|add\|remove\|set\|assign`、`claude <名稱> show\|edit\|stop\|review` | Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定 | [說明](#uran-env) |
+| `uran env list\|add\|remove\|rename\|set\|assign`、`claude <名稱> show\|edit\|stop\|review` | Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定 | [說明](#uran-env) |
 | `uran status` | 容器狀態、開著的 session 數 | |
 | | Auto 開啟中的 Agent | |
 | | agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號 | |
@@ -96,10 +98,10 @@ podman compose version   # 應顯示 Docker Compose version …
 | `uran config migrate [--yes]` | 顯示會放寬權限、等待確認的設定遷移，`--yes` 套用 | [說明](configuration.md#設定遷移) |
 | `uran confirm` | 逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 | [說明](#uran-confirm) |
 | `uran config edit claude\|claude-settings` | 編輯所有 agent 共用的 `~/.uran/claude/CLAUDE.md`、`settings.json` | [說明](configuration.md#claude-設定的層級) |
-| `uran claude add <路徑> [--as 種類] [--name 名稱] [--yes]`、`list`、`remove <種類>/<名稱>` | 把主機上的 skill、rule、command、agent、output style、hook 加入 `~/.uran/claude/` | [說明](#uran-claude) |
+| `uran claude add <路徑>\|github:<owner>/<repo>@<commit SHA>[/<路徑>] [--as 種類] [--name 名稱] [--yes]`、`list`、`remove <種類>/<名稱>` | 把主機上或 GitHub 公開 repo 的 skill、rule、command、agent、output style、hook、plugin 加入 `~/.uran/claude/` | [說明](#uran-claude) |
 | `uran approval list [--all]\|approve <id>\|deny <id>` | 核准 agent 的高風險操作 | [說明](#核准) |
 | `uran db enable\|disable`、`forward [主機 port]`、`url [主機 port]` | 內建 PostgreSQL | [說明](#uran-db) |
-| `uran web passwd\|trust\|open` | WebUI | [說明](#uran-web) |
+| `uran web passwd\|trust\|open\|cert` | WebUI | [說明](#uran-web) |
 
 ## `uran start --rebuild` 與 Claude Code 版本
 
@@ -145,6 +147,8 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 | | 容器內的環境變數為 `URAN_AGENT`、`URAN_SESSION`、`URAN_ENVIRONMENT` |
 | Tool 權限 | claude 一律帶 `--settings /etc/uran/agents/<名稱>/settings.json`，[規則](configuration.md#claude-設定的層級) |
 | | `--shell` 不帶 |
+| plugin | claude 另帶每個[已加入的 plugin](#uran-claude) 的 `--plugin-dir /etc/uran/plugins/<名稱>`，接在 LSP plugin 之後；Auto 啟動的也一樣 |
+| | `--shell` 不帶 |
 | workspace | 掛在 `/workspace`，[檢查規則](architecture.md#安裝與資料) |
 | | agent 的資料夾被換成 symlink 時拒絕 |
 | home | `~/.uran/agent/home`，所有 session 共用 |
@@ -165,6 +169,26 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 - 執行 `Makefile`、scripts。
 
 請在 `uran agent --shell` 內檢查，或 push 到 GitHub 後在別處 review。
+
+### 改名
+
+```
+uran agent reviewer --rename review    # 只有閒置時
+```
+
+| 項目 | 行為 |
+|---|---|
+| 條件 | 新名稱符合名稱規則、與舊名不同、沒有被其他 Agent 使用 |
+| | 沒有 session、Auto 關閉、沒有 claim 中的任務、沒有待核准，否則拒絕 |
+| 搬移 | `<workspace>/<舊名>/` (含 CLAUDE.md、repo) 與 Tool 權限 `~/.uran/agents/<舊名>/` |
+| | 來源必須是真的目錄 (symlink 拒絕)，目的地已存在 (含 symlink) 時拒絕 |
+| | 任一步失敗時還原已搬移的資料夾 |
+| 跟著改 | `[agents.<名稱>]`、`auto.order` |
+| | Task List：登記的 repo、todo、指定給它的未結束任務 (`queued`、`claimed`)，每個任務各記一筆事件 |
+| 維持舊名 | 已結束的任務、Auto 執行紀錄、用量、核准、稽核、Claude 的對話紀錄 (`--resume`) |
+| 稽核 | `settings_changed`：`key: agents`、`op: rename`、`agent` (舊名)、`value` (新名) |
+
+WebUI 的 Agent 頁「改名」相同。
 
 ## `uran task`
 
@@ -590,6 +614,7 @@ uran env set frontend lifecycle always
 uran env set frontend forwards 5173 --yes             # 永久轉送到主機的 127.0.0.1:5173
 uran env assign web frontend --yes                     # Agent web 移到 frontend (下一個 session 生效)
 uran env list
+uran env rename frontend web-ui                       # 改名 (容器沒在執行時)
 uran env remove frontend
 ```
 
@@ -610,6 +635,13 @@ uran env remove frontend
 | | 還有 Agent 屬於它、或有執行中的 session 時拒絕 |
 | | 移除它的容器 |
 | | 確認不了容器是否存在時拒絕：留下的容器會在固定 IP 重用時套用新 Environment 的白名單 |
+| `rename <名稱> <新名稱>` | `default` 不能改名，新名稱不可為 `default` 或已存在的名稱，規則同 `add` |
+| | 容器在執行、有 session、正在「讓 Agent 修改」或有未檢視的修改、有待核准的套件或轉送請求時拒絕 |
+| | 確認不了容器狀態時拒絕 (fail closed) |
+| | 移除停止的容器 (容器名稱含 Environment 名稱)，下次使用時以新名稱建立，`/tmp` 與背景程序不保留 |
+| | 搬移 `~/.uran/environments/<名稱>/` (CLAUDE.md、settings.json) |
+| | 使用它的 Agent、永久轉送跟著改；暫時轉送在 CLI 改名時停止 (WebUI 改名時跟著改) |
+| | 稽核 `environments` `rename`，`value` 為舊名、`to` 為新名 |
 | `claude <名稱> show` | 各層 CLAUDE.md、settings.json 的[位置](configuration.md#claude-設定的層級)與「讓 Agent 修改」的階段 |
 | `claude <名稱> edit [--minutes N] --yes` | [讓 Agent 修改](configuration.md#讓-agent-修改-environment-的-claude-設定) Environment 的 Claude 設定 N 分鐘 |
 | | N 為 1..=480，預設 30 |
@@ -651,7 +683,16 @@ uran env remove frontend
 | `trust` | 本機 CA 不存在時先產生 |
 | | 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令 |
 | | uran 不自己修改鑰匙圈 |
-| `open` | 確認 `127.0.0.1:<web.port>` 有在監聽後，以預設瀏覽器開啟 `https://localhost:<web.port>` |
+| | 已設定自備憑證時只說明不使用本機 CA |
+| `cert <cert.pem> <key.pem>` | 使用自備的憑證 (可含中繼憑證) 與未加密的私鑰，SAN 要涵蓋 [`web.hostname`](configuration.md#web) |
+| | 來源必須是一般檔案 (可經 symlink，例如 certbot 的 `live/`)，各 64 KiB 以內 |
+| | 憑證檔含私鑰、私鑰加密、不是 PEM 時拒絕 |
+| | 複製到 `~/.uran/tls/web-custom.crt`、`web-custom.key` (0600)，下次 `uran start` 生效 |
+| | SAN 與私鑰配對由 titania 在 init 時檢查，不符時 WebUI 不啟動，原因在 `uran logs daemon` |
+| | 稽核 `settings_changed`：`key: web.cert`、`op: set`、`cert_sha256` |
+| `cert --remove` | 刪除自備憑證，改回本機 CA 的 `localhost` 憑證；稽核 `op: remove` |
+| | `web.hostname` 不是 `localhost` 時提醒 WebUI 不會啟動 |
+| `open` | 確認 `127.0.0.1:<web.port>` 有在監聽後，以預設瀏覽器開啟 `https://<web.hostname>:<web.port>/` |
 | | macOS 用 `open`，其他用 `xdg-open` |
 | | WebUI 沒有啟用、daemon 沒有監聽時說明原因並結束，exit 2 |
 
@@ -848,15 +889,42 @@ apply? [yes/no/skip]: yes
 
 ## `uran claude`
 
-把主機上的 skill、rule、command、agent、output style、hook 加入所有 agent 共用的 `~/.uran/claude/`。有 `SKILL.md` 的資料夾自動判斷為 skill。
+把 skill、rule、command、agent、output style、hook、plugin 加入所有 agent 共用的 `~/.uran/claude/`。
+
+```
+uran claude add ~/my-skills/review                                         # 本機路徑
+uran claude add github:anthropics/skills@<40 位 commit SHA>/skills/pdf     # GitHub 公開 repo 的子目錄
+uran claude add github:<owner>/<repo>@<commit SHA>/plugins/review-kit      # plugin
+uran claude add github:<owner>/<repo>@<commit SHA>/rules/style.md --as rule
+uran claude list
+uran claude remove plugins/review-kit
+```
 
 | 項目 | 行為 |
 |---|---|
-| 來源 | 只接受本機路徑，不連網路 |
-| | agent workspace 內的來源拒絕：agent 可在檢查與複製之間把它換成 symlink |
-| 檢查 | symlink、擁有者、大小、UTF-8 與數量 |
+| 種類 | 有 `.claude-plugin/plugin.json` 的資料夾自動判斷為 plugin，有 `SKILL.md` 的為 skill |
+| | 其他以 `--as skill\|rule\|command\|agent\|output-style\|hook\|plugin` 指定，單一檔案必填 |
+| | 只有 `.claude-plugin/marketplace.json` 的 marketplace 拒絕，提示改加其中一個 plugin 的資料夾 |
+| 名稱 | `--name`，省略時為來源的最後一段 (GitHub 沒有路徑時為 repo 名稱) |
+| | 英數與 `._-`，1 到 64 字元，不以 `.`、`-` 開頭 |
+| 來源：本機路徑 | agent workspace 內的來源拒絕：agent 可在檢查與複製之間把它換成 symlink |
+| 來源：`github:` | `<owner>/<repo>@<commit SHA>[/<路徑>]`，只接受完整的 40 位小寫 commit SHA (分支與 tag 會移動) |
+| | SHA 只固定內容、不保證出處 (GitHub 也提供只在 fork 裡的 commit)，加入前會提示 |
+| | 需要 `uran start` 過 (image 與稽核服務) |
+| | 以一次性容器 [oberon-github](architecture.md#github-connector-oberon-github) 取得：不放 token，只經 egress-github 連 `github.com` |
+| | 輸出到 `~/.uran/github/<隨機>/`，讀完即刪除；egress-github 用完即移除 |
+| | symlink、submodule、不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
+| | 稽核 `claude_github_fetch`：`source`、`ok` |
+| 檢查 | symlink、擁有者、大小、UTF-8 與數量：每個檔案 256 KiB 以內、`~/.uran/claude/` 合計 1024 個檔案 |
 | 套用 | 列出內容，確認後整個取代，同名的取代 |
+| | 會在 agent 容器內執行程式的內容要完整輸入 `yes`：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`、`plugin.json` 的 `hooks`、`mcpServers`、`lspServers` (解析不了的 `plugin.json` 也算)、Markdown frontmatter 頂層的 `hooks`、`mcpServers` (沒有結尾 `---` 也算)；檔名不分大小寫 |
+| | `--yes` 略過確認；非終端機時沒有 `--yes` 拒絕 |
 | | 下次 `uran start` 重建 agent 容器 |
+| plugin | 存在 `~/.uran/claude/plugins/<名稱>/`，唯讀掛在 agent 容器的 `/etc/uran/plugins` |
+| | session 與 Auto 啟動 claude 時以 `--plugin-dir /etc/uran/plugins/<名稱>` 載入，不經 `~/.claude/plugins`，不在容器內執行 `claude plugin install` |
+| `remove <種類>/<名稱>` | 種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins` |
+
+WebUI 的「設定 → Claude」只列出已加入的項目，沒有新增與移除。
 
 ## `uran logs`
 

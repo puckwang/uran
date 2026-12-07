@@ -66,6 +66,21 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             println!("removed environment {name}");
             Ok(())
         }
+        EnvCmd::Rename { name, new } => {
+            let store = Store::open(&ctx.home)?;
+            let mut cfg = ctx.cfg.clone();
+            rename_environment(ctx, &mut cfg, &store, &name, &new)?;
+            if let Err(e) = save(
+                ctx,
+                cfg,
+                json!({"key": "environments", "op": "rename", "value": name, "to": new}),
+            ) {
+                revert_rename(ctx, &name, &new);
+                return Err(e);
+            }
+            println!("renamed environment {name} to {new}");
+            Ok(())
+        }
         EnvCmd::Set { name, key, value, yes } => {
             let mut cfg = ctx.cfg.clone();
             let old = agents::environment(&cfg.environments, &name)
@@ -151,6 +166,90 @@ fn list(ctx: &Context) {
             }
         );
     }
+}
+
+/// Environment 改名 (呼叫端已持有全域鎖；存檔、稽核、重建由呼叫端做)：default 不可改名；
+/// 容器在執行、有 session、正在讓 Agent 修改 Claude 設定或有待核准的套件請求時拒絕。
+/// 停止的容器先移除 (容器名稱含 Environment 名稱)，搬移 `~/.uran/environments/<名稱>/`，
+/// 再改寫設定 (Environment、使用它的 Agent；轉送在 Environment 的設定內，跟著改)
+pub fn rename_environment(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
+    check_rename_names(cfg, old, new)?;
+    rename_checked(ctx, cfg, store, old, new)
+}
+
+/// 改名後儲存設定失敗時，把 `~/.uran/environments/<new>/` 搬回 `<old>` (設定仍是舊名稱)
+pub fn revert_rename(ctx: &Context, old: &str, new: &str) {
+    let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
+    let (from, to) = (root.join(new), root.join(old));
+    if std::fs::symlink_metadata(&to).is_err() && std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir())
+    {
+        let _ = std::fs::rename(&from, &to);
+    }
+}
+
+/// 改名的名稱檢查 (不讀檔案系統、不碰容器)
+pub fn check_rename_names(cfg: &Config, old: &str, new: &str) -> Result<()> {
+    if old == agents::DEFAULT_ENV {
+        return Err(Error::new("the default environment cannot be renamed"));
+    }
+    if !agents::valid_name(new) || new == agents::DEFAULT_ENV {
+        return Err(Error::new(
+            "environment names are [a-z][a-z0-9-]{0,31} (default always exists)",
+        ));
+    }
+    if old == new {
+        return Err(Error::new("the new name is the same as the old one"));
+    }
+    if !cfg.environments.contains_key(old) {
+        return Err(Error::new(format!("no environment {old}")));
+    }
+    if cfg.environments.contains_key(new) {
+        return Err(Error::new(format!("environment {new} already exists")));
+    }
+    Ok(())
+}
+
+fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
+    // package 與轉送的待核准 (detail：`<Environment> …`)：核准後會作用在舊名稱 (或之後同名的另一個 Environment)
+    let prefix = format!("{old} ");
+    if let Some(a) = store.approvals(false)?.iter().find(|a| {
+        matches!(
+            a.action.as_str(),
+            super::daemon::PACKAGE_ACTION | super::daemon::FORWARD_ACTION
+        ) && a.detail.starts_with(&prefix)
+    }) {
+        return Err(Error::new(format!(
+            "{old} has pending {} request {}; decide it first",
+            a.action, a.id
+        )));
+    }
+    services::check_environment_removable(ctx, old)?;
+    if services::environment_running(ctx, old)? {
+        return Err(Error::new(format!(
+            "the container of {old} is running; stop it first (uran stop, or wait for its idle stop)"
+        )));
+    }
+    if crate::env_claude::editing(&ctx.home, old) || crate::env_claude::proposal_dir(&ctx.home, old).exists() {
+        return Err(Error::new(format!(
+            "agents are allowed to edit the Claude settings of {old}; finish it first"
+        )));
+    }
+    let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
+    let (from, to) = (root.join(old), root.join(new));
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return Err(Error::new(format!("{} already exists", to.display())));
+    }
+    services::remove_environment_container(ctx, old)?;
+    if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir()) {
+        std::fs::rename(&from, &to).map_err(|e| Error::io(from.display(), e))?;
+    }
+    let entry = cfg.environments.remove(old).expect("checked above");
+    cfg.environments.insert(new.to_string(), entry);
+    for a in cfg.agents.values_mut().filter(|a| a.environment == old) {
+        a.environment = new.to_string();
+    }
+    crate::claude::ensure_environment_memory(&ctx.home, new)?;
+    Ok(())
 }
 
 /// 一個欄位的新值 (清單以空白或 `,` 分隔)

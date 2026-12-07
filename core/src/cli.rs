@@ -47,6 +47,9 @@ pub enum Command {
         /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session、Auto 開啟或持有任務時拒絕
         #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude"])]
         remove: bool,
+        /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、Auto 開啟、持有任務或待核准時拒絕
+        #[arg(long, value_name = "NEW", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove"])]
+        rename: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -142,7 +145,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: DbCmd,
     },
-    /// WebUI (https://localhost:<web.port>)：密碼、本機 CA、開啟瀏覽器
+    /// WebUI (https://<web.hostname>:<web.port>)：密碼、憑證、開啟瀏覽器
     Web {
         #[command(subcommand)]
         cmd: WebCmd,
@@ -157,6 +160,17 @@ pub enum WebCmd {
     Trust,
     /// 以預設瀏覽器開啟 WebUI
     Open,
+    /// 使用自備的憑證與私鑰 (PEM；SAN 需涵蓋 web.hostname)，複製到資料目錄；--remove 改回本機 CA
+    Cert {
+        /// 憑證 (可含中繼憑證)
+        #[arg(required_unless_present = "remove", requires = "key", conflicts_with = "remove")]
+        cert: Option<std::path::PathBuf>,
+        /// 私鑰 (未加密)
+        #[arg(conflicts_with = "remove")]
+        key: Option<std::path::PathBuf>,
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -228,6 +242,8 @@ pub enum EnvCmd {
     Add { name: String },
     /// 刪除 (還有 Agent 使用時拒絕)
     Remove { name: String },
+    /// 改名 (容器沒在執行時；default 不可改名)：Agent、轉送與 CLAUDE.md、settings.json 跟著改
+    Rename { name: String, new: String },
     /// 設定一個欄位：domains_mode、packages_mode (inherit、append、ignore)、domains、npm、nuget、pypi
     /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes
     Set {
@@ -502,7 +518,8 @@ pub enum AutoRuleCmd {
 pub enum ClaudeCmd {
     /// 列出已加入的項目
     List,
-    /// 加入主機上的檔案或資料夾 (有 SKILL.md 的資料夾自動視為 skill)；列出內容，確認才寫入
+    /// 加入主機上的檔案或資料夾，或 github:<owner>/<repo>@<commit SHA>[/<path>] (有 .claude-plugin/plugin.json 的
+    /// 資料夾自動視為 plugin，有 SKILL.md 的視為 skill)；列出內容，確認才寫入 (含 hook 或 MCP 時要輸入 yes)
     Add {
         path: String,
         /// 種類 (單一檔案時必填)
@@ -531,6 +548,7 @@ pub enum ClaudeKind {
     Agent,
     OutputStyle,
     Hook,
+    Plugin,
 }
 
 /// `uran config edit` 的對象
@@ -654,6 +672,39 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, clap::Error> {
         Cli::try_parse_from(std::iter::once("uran").chain(args.iter().copied())).map(|c| c.command)
+    }
+
+    #[test]
+    fn web_cert_needs_both_files_or_remove() {
+        assert_eq!(
+            parse(&["web", "cert", "c.pem", "k.pem"]).unwrap(),
+            Command::Web {
+                cmd: WebCmd::Cert {
+                    cert: Some("c.pem".into()),
+                    key: Some("k.pem".into()),
+                    remove: false
+                }
+            }
+        );
+        assert_eq!(
+            parse(&["web", "cert", "--remove"]).unwrap(),
+            Command::Web {
+                cmd: WebCmd::Cert {
+                    cert: None,
+                    key: None,
+                    remove: true
+                }
+            }
+        );
+        for bad in [
+            &["web", "cert"][..],
+            &["web", "cert", "c.pem"],
+            &["web", "cert", "c.pem", "k.pem", "--remove"],
+            &["web", "cert", "c.pem", "--remove"],
+            &["web", "cert", "a", "b", "c"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -990,6 +1041,7 @@ mod tests {
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
+                rename: None,
                 args: vec![]
             }
         );
@@ -1001,6 +1053,7 @@ mod tests {
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
+                rename: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1012,6 +1065,7 @@ mod tests {
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
+                rename: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
@@ -1025,6 +1079,19 @@ mod tests {
         assert!(parse(&["agent", "--remove"]).is_err());
         assert!(parse(&["agent", "reviewer", "--remove", "--shell"]).is_err());
         assert!(parse(&["agent", "reviewer", "--remove", "--", "x"]).is_err());
+        // --rename 要有名稱與新名稱，不能與 --remove、--shell 一起
+        assert!(matches!(
+            parse(&["agent", "reviewer", "--rename", "dev"]).unwrap(),
+            Command::Agent { rename: Some(n), .. } if n == "dev"
+        ));
+        assert!(parse(&["agent", "--rename", "dev"]).is_err());
+        assert!(parse(&["agent", "reviewer", "--rename"]).is_err());
+        assert!(parse(&["agent", "reviewer", "--rename", "dev", "--remove"]).is_err());
+        assert!(parse(&["agent", "reviewer", "--rename", "dev", "--shell"]).is_err());
+        assert!(matches!(
+            parse(&["env", "rename", "web", "api"]).unwrap(),
+            Command::Env { cmd: EnvCmd::Rename { name, new } } if name == "web" && new == "api"
+        ));
     }
 
     #[test]

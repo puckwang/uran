@@ -40,7 +40,7 @@ titania serve：uran-titania 容器，network_mode: none
 | 順序 | 檢查 |
 |---|---|
 | 1 | request target 為 origin-form，拒絕 absolute-form 與 authority-form |
-| 2 | `Host` 正好一個 |
+| 2 | `Host` 正好一個，等於 init 的 `<hostname>:<port>` |
 | | 沒有 `Upgrade`、`HTTP2-Settings` |
 | 3 | `Sec-Fetch-Site` |
 | 4 | 路徑白名單，未知的 API 路徑 404 |
@@ -83,7 +83,7 @@ titania serve：uran-titania 容器，network_mode: none
 | 一條控制通道 | 已有通道時，新的連線直接關閉 |
 | | 通道中斷時，等待中的請求立即失敗 |
 | | 通道中斷後的 API 回 503，session 保留 |
-| init 更新 | 新通道的 init 可更新帳密、憑證、port 與 session 的時間上限 |
+| init 更新 | 新通道的 init 可更新帳密、憑證、port、網域與 session 的時間上限 |
 | | 已存在的 session 立即套用新的上限 |
 | 靜態檔 | 啟動時讀進記憶體 |
 | | 有符號連結時拒絕啟動 |

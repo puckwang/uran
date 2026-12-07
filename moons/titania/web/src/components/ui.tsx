@@ -207,9 +207,13 @@ export function SearchBox({
 
 /** 說明的提示 (hover 與鍵盤 focus 顯示；CSS 控制，沒有 style 屬性) */
 export function InfoTip({ id, text, label = "說明" }: { id: string; text: string; label?: string }) {
+  // Esc 收起提示 (WCAG 1.4.13)：提示以 :focus-within 顯示，移開焦點即收起
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "Escape") e.currentTarget.blur();
+  };
   return (
     <span className="set-info">
-      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id}>
+      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id} onKeyDown={onKey}>
         <Icon name="info" size={14} />
       </button>
       <span role="tooltip" id={id} className="set-info-tip">
@@ -490,7 +494,11 @@ export function Dialog({ open, title, onClose, children, wide = false }: { open:
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      d.showModal();
+      // showModal 會把焦點移到第一個可聚焦的元素 (關閉鈕)：改到第一個輸入欄位 (React 的 autoFocus 在 showModal 前就執行了)
+      d.querySelector<HTMLElement>(".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
+    }
     if (!open && d.open) d.close();
   }, [open]);
   return (
@@ -607,6 +615,21 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
     if (el.parentElement) ro.observe(el.parentElement);
     return () => ro.disconnect();
   }, [measure]);
+  // Esc 關閉 (有開著的對話框時讓對話框處理)；關閉後焦點回到開啟前的元素 (例如看板的卡片連結)
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      close.current();
+    };
+    document.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("keydown", onEsc);
+      if (opener?.isConnected && (document.activeElement === document.body || document.activeElement === null)) opener.focus();
+    };
+  }, []);
   const resize = (px: number, persist = true) => setBladeWidth(clampBlade(px, total()), persist);
   const fromPointer = (x: number) => (ref.current?.parentElement?.getBoundingClientRect().right ?? x) - x;
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {

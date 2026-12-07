@@ -12,4 +12,4 @@ pub mod text;
 pub mod wire;
 
 pub use domain::{Ecosystem, parse_domain, parse_package};
-pub use text::{Invalid, Password, TaskBody, TaskTitle, Username};
+pub use text::{Invalid, Password, TaskBody, TaskTitle, Username, WebHost};

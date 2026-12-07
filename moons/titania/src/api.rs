@@ -438,7 +438,7 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
     if !checks::origin_form(&parts.uri) {
         return error(StatusCode::BAD_REQUEST, "only origin-form request targets are accepted");
     }
-    if !checks::host(headers, cfg.port) {
+    if !checks::host(headers, cfg.hostname.as_str(), cfg.port) {
         return error(StatusCode::MISDIRECTED_REQUEST, "misdirected request");
     }
     // 不支援協定升級 (h2c、WebSocket)
@@ -464,7 +464,7 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
         return res;
     }
     let post = route.method() == Method::POST;
-    if post && !checks::origin(headers, cfg.port) {
+    if post && !checks::origin(headers, cfg.hostname.as_str(), cfg.port) {
         return error(StatusCode::FORBIDDEN, "origin not allowed");
     }
     // 背景輪詢不延長閒置時間；值不正確時拒絕 (在驗證 session 之前，不延長也不放行)
@@ -791,6 +791,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::EnvironmentSave => write_op!(Op::EnvironmentsSave(try_parse!(structure(body)))),
         Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),
         Route::AgentDelete => write_op!(Op::AgentsDelete(try_parse!(structure(body)))),
+        Route::EnvironmentRename => write_op!(Op::EnvironmentsRename(try_parse!(structure(body)))),
+        Route::AgentRename => write_op!(Op::AgentsRename(try_parse!(structure(body)))),
         Route::TaskMr => {
             let args: ag::TaskMr = try_parse!(structure(body));
             let r = core.call::<Created>(user, Op::TasksMr(args)).await;

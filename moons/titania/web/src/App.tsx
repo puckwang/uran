@@ -23,7 +23,7 @@ function PageFor({ route }: { route: Route }) {
     case "overview":
       return <Overview />;
     case "board":
-      return <Board />;
+      return <Board task={route.task ?? null} />;
     case "agents":
       return <Agents todos={route.todos === true} />;
     case "agent":

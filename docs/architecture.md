@@ -8,14 +8,14 @@
 flowchart LR
   subgraph EXT["外部"]
     ANT["api.anthropic.com"]
-    GH["github.com<br/>使用者加入白名單時"]
+    GH["github.com<br/>使用者加入白名單時、uran claude add github:"]
     REG["npm／NuGet／PyPI"]
     GL["GitLab<br/>設定的 host"]
   end
 
   subgraph HOST["uran 主機"]
     CLI["uran CLI<br/>start／down／agent／task／auto／env／network／package／secret"]
-    BR["瀏覽器<br/>https://localhost:1781"]
+    BR["瀏覽器<br/>https://&lt;web.hostname&gt;:1781<br/>預設 localhost"]
     CORE["core daemon<br/>Task List、SQLite、驗證、稽核"]
     DATA[("~/.uran<br/>設定、秘密、agent home、Agent 的 Tool 權限、Environment 的 CLAUDE.md")]
     WS[("workspace<br/>預設 ~/uran-workspace<br/>每個 agent 一個資料夾")]
@@ -33,6 +33,10 @@ flowchart LR
       subgraph ONET["oberon-net：internal、選用"]
         OB["oberon<br/>GitLab connector<br/>持有 bot token"]
         EGO["egress-oberon (Ariel)<br/>白名單：GitLab host"]
+      end
+      subgraph GNET["github-net：internal、一次性"]
+        OBG["oberon-github<br/>同 oberon 的 image，無 token"]
+        EGG["egress-github (Ariel)<br/>白名單：github.com"]
       end
       TI["titania<br/>WebUI<br/>network_mode: none"]
       AUD["audit (Prospero)<br/>Squid access log"]
@@ -53,6 +57,11 @@ flowchart LR
   EGO -- "access log：TCP" --> AUD
   OB -. "CONTEXT.md、repo 到 agent 資料夾" .-> WS
   OB -. "fetch，可寫" .-> MRR
+  CORE -- "compose run --rm" --> OBG
+  OBG --> EGG
+  EGG --> GH
+  EGG -- "access log：TCP" --> AUD
+  OBG -. "~/.uran/github/&lt;隨機&gt;" .-> DATA
   MRR -. "/mirrors，唯讀" .-> AG
   AG --> EG
   AG --> PO
@@ -85,6 +94,7 @@ flowchart LR
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 輪詢 bot 的 To-Do，寫入 Task List |
 | | | clone MR／Issue 到 agent 的資料夾，並發留言 |
+| oberon-github | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器：依 commit SHA 取得 `github.com` 公開 repo 的子目錄，不持有 token，見 [GitHub connector](#github-connector-oberon-github) |
 | agent image、compose、設定 | [`runtime/`](../runtime) | 內嵌在 binary，寫到 `~/.uran/build` |
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
@@ -133,7 +143,8 @@ flowchart LR
 | compose | 在 `~/.uran/build` 執行，所有變數由 CLI 設定 |
 | | 不讀 `.env` 或 override 檔 |
 | Claude 設定 | managed 層 `/etc/claude-code/` 由 uran 決定 |
-| | 使用者層級來自 `~/.uran/claude/`，唯讀掛給 agent，oberon 沒有掛載 |
+| | 使用者層級來自 `~/.uran/claude/`，唯讀掛給 agent，oberon、oberon-github 沒有掛載 |
+| | plugin 在 `~/.uran/claude/plugins/`，唯讀掛在 `/etc/uran/plugins`，claude 以 `--plugin-dir` 載入 |
 | | 層級、修改方式與掛載檢查見 [configuration.md](configuration.md#claude-設定的層級) |
 | `~/.claude` | 獨立的掛載點，來源是 `~/.uran/agent/claude`，不在 agent home 裡 |
 | | agent 換不掉來源，在容器內也不能改名或刪除。其上的唯讀掛載搬不走 |
@@ -164,6 +175,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | `lifecycle = always`：由 `uran start` 啟動 |
 | session | `uran agent <名稱>` 以 `exec` 在 Agent 所屬 Environment 的容器開 claude |
 | | `--settings` 帶入 Agent 的 Tool 權限 |
+| | `--plugin-dir` 帶入 LSP 與使用者加入的 plugin (名稱只接受英數與 `._-`)；Auto 也一樣 |
 | | 工作目錄是 `/workspace/<名稱>` |
 | | session 紀錄 `state/sessions/<pid>` 記下 Agent、session id、Environment 與 Auto 的任務 |
 | 規則 | `runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory `/etc/claude-code/CLAUDE.md` |
@@ -519,6 +531,34 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | 重試 20 次、約 10 分鐘後放棄，並寫進 events |
 | | 放行後已被 claim 的任務，不再送過時的 `queued` |
 
+## GitHub connector (oberon-github)
+
+`uran claude add github:<owner>/<repo>@<commit SHA>[/<路徑>]` 時才執行，指令見 [cli.md](cli.md#uran-claude)。oberon 內部見 [oberon 架構](../moons/oberon/docs/architecture.md#github-fetch)。
+
+```
+core ─ compose --profile github run --rm oberon-github github-fetch <spec> ─▶ oberon-github ─▶ egress-github ─▶ github.com
+                                                                                │ 只寫一般檔案
+                                                                                ▼
+core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨機>/ (讀完即刪除)
+```
+
+| 項目 | 設計 |
+|---|---|
+| 容器 | 與 oberon 同一個 image，`compose run --rm` 一次性，結束即移除；egress-github 用完由 core 移除 |
+| | 不放任何 token；不掛 workspace、mirror、Claude 設定 |
+| | 只掛輸出目錄 `~/.uran/github/<隨機>/` (0700，空目錄) 為 `/out`；平常掛 `/nonexistent` |
+| | 根檔案系統唯讀、`/tmp` 為 tmpfs、cap_drop ALL、非 root |
+| 網路 | 只在 internal 的 `github-net`；對外只經 egress-github |
+| | egress-github 的白名單固定只有 `github.com` (`config/allowlist-github.txt`)，與 agent、oberon 的 egress 分開，access log 送稽核 |
+| 參數 | spec 是 `compose run` 的最後一個參數，不經 shell |
+| | core 先粗略檢查 (英數與 `._-/@`、不以 `-` 開頭)，oberon 再完整檢查 owner、repo、路徑 |
+| | 只接受完整的 40 位小寫 commit SHA：分支與 tag 會移動 |
+| 取得 | `git fetch --depth 1` 指定的 commit，`ls-tree` 先檢查全部項目再寫出 |
+| | symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
+| 寫入 Claude 設定 | 之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/` |
+| | 含 hook 或 MCP server 時要完整輸入 `yes` |
+| 稽核 | 主機稽核 `claude_github_fetch`：`source`、`ok`；egress-github 的連線記在 Squid access log |
+
 ## 信任邊界
 
 | 邊界 | 內側 | 外側 | 隔開的方式 |
@@ -574,10 +614,14 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | | | 可寫的只有 workspace 與 `~/.uran/mirrors` |
 | | | | 被攻破時可用 bot token 讀寫 GitLab、寫入 workspace 與 mirror |
 | | | | 但碰不到主機、容器引擎與其他秘密 |
+| oberon-github | github.com 的公開內容 | core、主機、agent | 一次性容器，不持有 token，不掛 workspace、mirror |
+| | | | 只連 `github.com`，只寫出一般檔案到這一次的輸出目錄 |
+| | | | 內容由 core 檢查並經使用者確認才寫入 Claude 設定 |
+| | | | 被攻破時只能改變這一次取得的內容 |
 | titania | 瀏覽器的請求、網頁 session | core、主機 | titania 沒有網路：`network_mode: none` |
 | | | | 不掛資料目錄 |
 | | | | 不持有秘密，只有記憶體中的密碼雜湊與 TLS 私鑰 |
-| | | | 連線由 core 監聽 `127.0.0.1`、`[::1]`，再經 `exec` 轉送 |
+| | | | 連線由 core 監聽 `127.0.0.1`、`[::1]`，再經 `exec` 轉送；`web.hostname` 只改 Host、Origin 比對的名稱，不改監聽位址 |
 | | | | 控制通道由 core 建立 |
 | | | | core 只接受 op 白名單，並再驗證每個請求，見 [web.md](web.md#權限) |
 | | | | 可改日常設定與寫入 Secret |
@@ -617,10 +661,11 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | 編輯容器、egress、portia、telemetry、miranda | |
 | | db，啟用時才有 | |
 | | 固定 IP 以外從 `10.231.0.128/25` 動態分配 | |
-| `outbound` | egress、portia、egress-oberon | 有 |
+| `outbound` | egress、portia、egress-oberon、egress-github | 有 |
 | | | portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路 |
-| `audit` | egress、egress-oberon、audit | 無，internal |
+| `audit` | egress、egress-oberon、egress-github、audit | 無，internal |
 | `oberon-net` | oberon、egress-oberon | 無，internal |
+| `github-net` | oberon-github、egress-github，只在 `uran claude add github:…` 時 | 無，internal |
 | 無：`network_mode: none` | titania | 無 |
 | | | 瀏覽器的連線由 core 經 `exec` 轉送 |
 
@@ -641,6 +686,10 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | token 只在 oberon 的記憶體中，不在環境變數、檔案、image、log |
 | | 連線中斷就丟棄 |
 | | agent 拿不到：clone 與留言都由 oberon 代為執行 |
+| WebUI | 預設由 uran 的本機 CA 簽 `localhost` 憑證，見 [web.md](web.md#設定與資料) |
+| | `uran web cert` 的自備憑證：存在 `~/.uran/tls/web-custom.*`，私鑰 0600，在 `init` 交給 titania |
+| | titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對 |
+| oberon-github | 不持有 token，只取公開 repo |
 | 私有套件 registry | 憑證 `registry-<名稱>` 只交給 portia |
 | | core 寫到 `build/config/registry/`，唯讀掛進 portia 容器 |
 | | 不在環境變數、`portia.toml`、image、稽核、log |
@@ -791,6 +840,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | titania 持有 `localhost` 葉憑證的私鑰 |
 | | titania 被攻破時，本機其他程式可能拿它冒充 `https://localhost:<任意 port>` |
 | | session cookie 單獨外洩仍無法使用 |
+| WebUI 的自備憑證 | titania 持有自備憑證的私鑰；被攻破時可能被拿去冒充該憑證涵蓋的名稱 |
+| | 請用只涵蓋 WebUI 名稱的憑證 |
+| 加入的 plugin、hook | `uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行 |
+| | 寫入前列出內容，含這些時要完整輸入 `yes`；uran 不審查程式內容 |
+| | GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變 |
+| | commit SHA 不保證出處：GitHub 的 fork 共用物件，上游 repo 的網址也取得到只在 fork 裡的 commit；`uran claude add` 會提示，SHA 要來自信任的地方 |
 | 套件學習模式 | 期間 agent 可下載任何套件 |
 | | 期間最長 60 分鐘，Portia 端上限 24 小時 |
 | | 到期由 Portia 自行恢復阻擋 |

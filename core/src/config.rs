@@ -127,6 +127,9 @@ pub const DEFAULT_WEB_PORT: u16 = 1781;
 pub struct WebConfig {
     pub enabled: bool,
     pub port: u16,
+    /// 瀏覽器網址的網域 (Host 與 Origin 以它比對；仍只監聽 loopback)。不是 `localhost` 時需要
+    /// `uran web cert` 的自備憑證，並由使用者讓它解析到 `127.0.0.1` (例如 `/etc/hosts`)
+    pub hostname: String,
     /// 登入帳號
     pub user: String,
     /// 閒置多久登出 (分鐘)
@@ -143,6 +146,7 @@ impl Default for WebConfig {
         Self {
             enabled: false,
             port: DEFAULT_WEB_PORT,
+            hostname: uran_web_proto::wire::DEFAULT_HOSTNAME.into(),
             user: "uran".into(),
             idle_minutes: 30,
             max_hours: 12,
@@ -155,6 +159,8 @@ impl WebConfig {
         if self.port < 1024 {
             return Err(Error::new(format!("web.port: expected 1024..=65535: {}", self.port)));
         }
+        uran_web_proto::WebHost::parse(&self.hostname)
+            .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
         for (key, v, range) in [
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),

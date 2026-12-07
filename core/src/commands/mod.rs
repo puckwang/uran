@@ -15,12 +15,13 @@ mod agent;
 mod audit;
 pub mod auto;
 mod build;
-mod claude_cmd;
+pub(crate) mod claude_cmd;
 mod claude_edit;
 mod confirm;
 pub mod daemon;
 pub mod envs;
 mod forward;
+mod github;
 mod learn;
 mod monitor;
 pub mod oberon;
@@ -47,6 +48,8 @@ pub const DB_PROFILE: &str = "db";
 pub const GITLAB_PROFILE: &str = "gitlab";
 /// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
 pub const EDIT_PROFILE: &str = "edit";
+/// oberon-github 與 egress-github (一次性；`uran claude add github:…`)
+pub const GITHUB_PROFILE: &str = "github";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
 
@@ -127,6 +130,8 @@ impl Context {
             EDIT_PROFILE,
             "--profile",
             WEB_PROFILE,
+            "--profile",
+            GITHUB_PROFILE,
         ]);
         Ok(cmd)
     }
@@ -212,6 +217,8 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
             "URAN_CLAUDE_EDIT_WORKSPACE",
             claude_edit::workspace_path(home).display().to_string(),
         ),
+        // oberon-github 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
+        ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         ("URAN_UID", uid.to_string()),
         ("URAN_GID", gid.to_string()),
         ("URAN_GITHUB_TOKEN", secret("github")?),
@@ -320,6 +327,11 @@ pub fn run(command: Command) -> Result<ExitCode> {
             remove: true,
             ..
         } => agent::remove_cli(&mut ctx, &name),
+        Command::Agent {
+            name: Some(name),
+            rename: Some(new),
+            ..
+        } => agent::rename_cli(&mut ctx, &name, &new),
         Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
         Command::Forward {
             container_port,
