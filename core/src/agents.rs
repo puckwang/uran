@@ -306,6 +306,12 @@ impl Default for AgentAuto {
 pub struct AgentEntry {
     pub environment: String,
     pub auto: AgentAuto,
+    /// claude 的 `--model` (session 與 Auto)；省略時用 Claude Code 的預設
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 監督的 Agent (只觀察與給建議，見 docs/architecture.md)；被監督的 Agent 不能再監督別人 (兩層)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub supervises: Vec<String>,
 }
 
 impl Default for AgentEntry {
@@ -313,6 +319,8 @@ impl Default for AgentEntry {
         Self {
             environment: DEFAULT_ENV.into(),
             auto: AgentAuto::default(),
+            model: None,
+            supervises: Vec::new(),
         }
     }
 }
@@ -322,6 +330,20 @@ impl AgentEntry {
     pub fn accepts(&self, kind: &str, project_id: u64, path: &str) -> bool {
         self.auto.rules.iter().any(|r| r.matches(kind, project_id, path))
     }
+}
+
+/// 一個 supervisor 最多監督幾個 Agent
+pub const MAX_SUPERVISES: usize = 16;
+
+/// claude 的模型名稱或別名 (例：`opus`、`sonnet`、`claude-opus-5-5`、`opus[1m]`)：
+/// 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 bytes (當成 `--model` 的值，不會被當成選項)
+pub fn valid_model(m: &str) -> bool {
+    (1..=64).contains(&m.len())
+        && m.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && m.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'[' | b']'))
 }
 
 /// 全部的 Environment 與 Agent 設定的檢查 (由 [`crate::config::Config::check`] 呼叫)。
@@ -393,6 +415,38 @@ pub fn check(
         }
         for (i, r) in a.auto.rules.iter().enumerate() {
             r.check(&format!("agents.{name}.auto.rules[{i}]"))?;
+        }
+        if a.model.as_deref().is_some_and(|m| !valid_model(m)) {
+            return Err(Error::new(format!(
+                "agents.{name}.model must be a model name or alias (a-z, 0-9 and .-_[], at most 64)"
+            )));
+        }
+        if a.supervises.len() > MAX_SUPERVISES {
+            return Err(Error::new(format!(
+                "agents.{name}.supervises: at most {MAX_SUPERVISES} agents"
+            )));
+        }
+        for (i, s) in a.supervises.iter().enumerate() {
+            let target = agents
+                .get(s)
+                .ok_or_else(|| Error::new(format!("agents.{name}.supervises: no agent {s:?}")))?;
+            if s == name || a.supervises[..i].contains(s) {
+                return Err(Error::new(format!(
+                    "agents.{name}.supervises: {s} is itself or listed twice"
+                )));
+            }
+            if !target.supervises.is_empty() {
+                return Err(Error::new(format!(
+                    "agents.{name}.supervises: {s} supervises other agents (only two levels)"
+                )));
+            }
+        }
+        if !a.supervises.is_empty()
+            && let Some((other, _)) = agents.iter().find(|(_, o)| o.supervises.contains(name))
+        {
+            return Err(Error::new(format!(
+                "agents.{name} is supervised by {other}, so it cannot supervise (only two levels)"
+            )));
         }
     }
     let mut seen = Vec::new();
@@ -485,7 +539,64 @@ mod tests {
                 rules,
                 ..Default::default()
             },
+            ..Default::default()
         }
+    }
+
+    /// 模型名稱與兩層的監督：自己、重複、不存在、被監督者再監督、supervisor 被監督都拒絕
+    #[test]
+    fn models_and_supervisors_are_checked() {
+        for ok in ["opus", "sonnet", "claude-opus-5-5", "opus[1m]", "claude-haiku-5-5"] {
+            assert!(valid_model(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "-p",
+            "--dangerously-skip-permissions",
+            "Opus",
+            "a b",
+            "a;b",
+            "a\nb",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_model(bad), "{bad}");
+        }
+        let envs = BTreeMap::new();
+        let with = |list: &[(&str, &[&str])]| {
+            let agents: BTreeMap<String, AgentEntry> = list
+                .iter()
+                .map(|(n, s)| {
+                    let a = AgentEntry {
+                        supervises: s.iter().map(|x| x.to_string()).collect(),
+                        ..Default::default()
+                    };
+                    (n.to_string(), a)
+                })
+                .collect();
+            check(&envs, &agents, &[])
+        };
+        assert!(with(&[("lead", &["a", "b"]), ("a", &[]), ("b", &[])]).is_ok());
+        assert!(
+            with(&[("lead", &["a"]), ("lead2", &["a"]), ("a", &[])]).is_ok(),
+            "two supervisors"
+        );
+        assert!(with(&[("lead", &["lead"])]).is_err());
+        assert!(with(&[("lead", &["a", "a"]), ("a", &[])]).is_err());
+        assert!(with(&[("lead", &["ghost"])]).is_err());
+        assert!(
+            with(&[("top", &["lead"]), ("lead", &["a"]), ("a", &[])]).is_err(),
+            "three levels"
+        );
+        assert!(with(&[("a", &["b"]), ("b", &["a"])]).is_err(), "cycle");
+        let mut bad_model = BTreeMap::new();
+        bad_model.insert(
+            "a".to_string(),
+            AgentEntry {
+                model: Some("--help".into()),
+                ..Default::default()
+            },
+        );
+        assert!(check(&envs, &bad_model, &[]).is_err());
     }
 
     /// runtime/compose.yml 的 agents 網路與這裡的常數一致 (default 的固定 IP 為 slot 0)

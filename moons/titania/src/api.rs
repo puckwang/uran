@@ -16,9 +16,11 @@ use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uran_web_proto::admin::{
-    AuditSummary, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView, LogoutReason, PendingItem,
-    RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, UsageView, WebSuppressed, WebView,
+    AuditSummary, DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView, LogoutReason,
+    PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, UsageView,
+    WebSuppressed, WebView,
 };
+use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue, SettingKey,
     SettingValue,
@@ -900,6 +902,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::Pending => list!(PendingItem, Op::PendingList(Empty {})),
+        Route::Quota => view!(QuotaView, Op::QuotaGet(Empty {})),
+        Route::Dashboard => {
+            let args: DashboardArgs = try_parse!(typed(json!({"range": param(q, "range")}), "range"));
+            view!(DashboardView, Op::DashboardGet(args))
+        }
+        Route::DecoyAck => write_op!(Op::DecoyAck(try_parse!(structure(body)))),
         Route::Logs => {
             let args: LogQuery = try_parse!(query_args(
                 json!({"service": "egress", "lines": 100}),

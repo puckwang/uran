@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod agents;
+pub mod dashboard;
 pub mod domain;
 pub mod json;
 pub mod settings;

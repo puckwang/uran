@@ -1,6 +1,6 @@
 // 共用的小元件：純文字、狀態點、標題列、操作列、按鈕 (送出中)、訊息列、篩選列、下拉與開關、骨架、底部列 (分頁)
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
 import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
@@ -219,6 +219,28 @@ export function InfoTip({ id, text, label = "說明" }: { id: string; text: stri
       <span role="tooltip" id={id} className="set-info-tip">
         {text}
       </span>
+    </span>
+  );
+}
+
+/** 代替文字標籤的圖示：滑過與螢幕閱讀器讀出名稱 (例：開始時間、剩餘時間、tool 次數) */
+export function Ii({ name, label, size = 14 }: { name: IconName; label: string; size?: number }) {
+  return (
+    <span className="ii" role="img" aria-label={label} title={label}>
+      <Icon name={name} size={size} />
+    </span>
+  );
+}
+
+/**
+ * 提示：圓形的 `!` (警示，黃；`bad` 為紅) 或 `i` (說明)；文字在 hover 或鍵盤 focus 時以 tooltip 顯示，不佔版面。
+ * 用來代替直接寫在畫面上的錯誤原因、等待原因與說明
+ */
+export function Tip({ text, tone = "warn" }: { text: string; tone?: "warn" | "bad" | "info" }) {
+  const t = clean(text);
+  return (
+    <span className={`tipb tip ${tone}`} tabIndex={0} role="img" aria-label={t} data-tip={t}>
+      {tone === "info" ? "i" : "!"}
     </span>
   );
 }
@@ -590,6 +612,9 @@ export function SelectField<V extends string | number>({ label, name, value, opt
   );
 }
 
+/** 右側面板標題列額外的按鈕 (總覽：放大到視窗的 50%)；有提供時寬度由頁面決定，不顯示拖曳的握把 */
+export const BladeTools = createContext<ReactNode>(null);
+
 /**
  * 右側面板：左緣可以拖曳調整寬度 (鍵盤：左右鍵 32px、Home、End；雙擊回到預設 55%)，寬度存在 localStorage。
  * 寬度以 constructable stylesheet 的 CSS 變數套用 (lib/bladeWidth)，不產生 style 屬性 (CSP)。
@@ -597,6 +622,7 @@ export function SelectField<V extends string | number>({ label, name, value, opt
 export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   const drag = useRef(false);
+  const tools = useContext(BladeTools);
   const [size, setSize] = useState<{ now: number; max: number } | null>(null);
   const total = () => ref.current?.parentElement?.clientWidth ?? 0;
   const measure = useCallback(() => {
@@ -620,6 +646,8 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
   close.current = onClose;
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 焦點移進側邊欄 (鍵盤使用者不必 Tab 過整頁)；關閉時回到開啟前的元素
+    if (!ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>(".blade-h h2")?.focus({ preventScroll: true });
     const onEsc = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       close.current();
@@ -644,6 +672,7 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
     <aside ref={ref} className="blade" aria-label="詳細">
       <div
         className="blade-grip"
+        hidden={tools !== null}
         role="separator"
         aria-orientation="vertical"
         aria-label="調整面板寬度"
@@ -675,7 +704,8 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
       />
       <div className="blade-in">
         <div className="blade-h">
-          <h2>{title}</h2>
+          <h2 tabIndex={-1}>{title}</h2>
+          {tools}
           <button type="button" className="icon-btn" aria-label="關閉" onClick={onClose}>
             <Icon name="x" />
           </button>

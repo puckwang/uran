@@ -47,7 +47,7 @@ uran-sinks --diff origin/main
 ```
 
 ```
-uran-sinks: eval 0, process 1, http 1, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0
+uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0
 [process] src/jobs/convert.py:31  subprocess.run(cmd, shell=True)
 [http] src/api/proxy.ts:18  fetch(req.query.url)
 [file] src/api/download.ts:40  fs.createReadStream(path.join(root, name))
@@ -76,34 +76,38 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 
 ### 類別
 
-| 類別 | TypeScript／JavaScript | Python | C# |
-|---|---|---|---|
-| `eval` | `eval`、`new Function`、字串形式的 `setTimeout`／`setInterval`、`vm.*` | `eval`、`exec`、`compile`、`__import__` | `CSharpScript.Evaluate*`／`RunAsync`、`Assembly.Load*`、`Activator.CreateInstance` |
-| | 參數不是常值的 `require`／`import()` | | 參數不是常值的 `Type.GetType` |
-| | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | | |
-| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*` | `Process.Start`、`new ProcessStartInfo` |
-| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp` | `HttpClient`、`WebClient`、`HttpWebRequest` |
-| `file` | `fs` 的讀、寫、刪除、搬移、`open*` | `open`、`Path.read_*`、`os.open` | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` |
-| | `res.sendFile`、`res.download` | | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` |
-| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*` | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` |
-| `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串 | `FromSqlRaw`、`ExecuteSqlRaw` |
-| | NoSQL 的 `$where`，或查詢條件含 `req.body`／`query`／`params` | | Dapper、`*Command`、`CommandText` 帶字串拼接 |
-| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` |
-| | `.html(內容)`、`dangerouslySetInnerHTML`、`bypassSecurityTrust*`、`SafeString` | | `Content(…, "text/html")` |
-| | `res.send`／`write`／`end` 帶組出來的字串 | | |
-| `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | | `Redirect*`、`Response.Redirect`、`new RedirectResult` |
-| `xml` | libxmljs 的 `noent: true` | | `DtdProcessing.Parse`、`ProhibitDtd = false`、`XmlUrlResolver`、啟用 script 的 XSLT |
-| | XPath 的 `select`／`evaluate` 帶組出來的字串 | | `SelectNodes` 等 XPath 查詢帶字串拼接 |
-| `ldap` | `filter` 是組出來的字串 | | `DirectorySearcher`、`Filter` 帶字串拼接 |
-| `regex` | `RegExp` 的 pattern 不是常值 | | `Regex` 的 pattern 不是常值 |
-| `proto` | `_.merge`／`set`／`defaultsDeep` 等、`$.extend(true, …)`、`obj[a][b] = v` | | |
-| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` |
-| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` |
-| | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` |
-| | `jwt.decode`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` |
-| | `postMessage(…, "*")`、`message` 事件的 listener | | |
+| 類別 | TypeScript／JavaScript | Python | C# | Rust |
+|---|---|---|---|---|
+| `eval` | `eval`、`new Function`、字串形式的 `setTimeout`／`setInterval`、`vm.*` | `eval`、`exec`、`compile`、`__import__` | `CSharpScript.Evaluate*`／`RunAsync`、`Assembly.Load*`、`Activator.CreateInstance` | |
+| | | `ctypes` 的 import、`CDLL`／`WinDLL`／`PyDLL`、`LoadLibrary` | `[DllImport]`、`[LibraryImport]`、`NativeLibrary.Load`／`TryLoad` | |
+| | 參數不是常值的 `require`／`import()` | | 參數不是常值的 `Type.GetType` | |
+| | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | | | |
+| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*` | `Process.Start`、`new ProcessStartInfo` | `Command::new` 的程式或 `.arg`／`.args` 不是常數 (全大寫常數與字串常值不列) |
+| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp` | `HttpClient`、`WebClient`、`HttpWebRequest` | |
+| `net` | `net`、`dgram`、`tls`、`dns`、`ws`、`nodemailer` 的 import 與連線、`new WebSocket` | `socket`、`smtplib`／`ftplib`／`telnetlib`／`poplib`／`imaplib`、`websockets`、`dns.resolver` 的 import 與連線、`asyncio.open_connection`、`wrap_socket` | `TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`SslStream`、`Dns.GetHost*` | |
+| `file` | `fs` 的讀、寫、刪除、搬移、`open*` | `open`、`Path.read_*`、`os.open` | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` | `set_permissions` |
+| | `res.sendFile`、`res.download` | | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` | |
+| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*` | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` | |
+| `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串 | `FromSqlRaw`、`ExecuteSqlRaw` | |
+| | NoSQL 的 `$where`，或查詢條件含 `req.body`／`query`／`params` | | Dapper、`*Command`、`CommandText` 帶字串拼接 | |
+| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` | |
+| | `.html(內容)`、`dangerouslySetInnerHTML`、`bypassSecurityTrust*`、`SafeString` | | `Content(…, "text/html")` | |
+| | `res.send`／`write`／`end` 帶組出來的字串 | | | |
+| `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | | `Redirect*`、`Response.Redirect`、`new RedirectResult` | |
+| `xml` | libxmljs 的 `noent: true` | | `DtdProcessing.Parse`、`ProhibitDtd = false`、`XmlUrlResolver`、啟用 script 的 XSLT | |
+| | XPath 的 `select`／`evaluate` 帶組出來的字串 | | `SelectNodes` 等 XPath 查詢帶字串拼接 | |
+| `ldap` | `filter` 是組出來的字串 | | `DirectorySearcher`、`Filter` 帶字串拼接 | |
+| `regex` | `RegExp` 的 pattern 不是常值 | | `Regex` 的 pattern 不是常值 | |
+| `proto` | `_.merge`／`set`／`defaultsDeep` 等、`$.extend(true, …)`、`obj[a][b] = v` | | | |
+| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` | |
+| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` | |
+| | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` | |
+| | `jwt.decode`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` | |
+| | `postMessage(…, "*")`、`message` 事件的 listener | | | |
+| `memory` | | | | `unsafe` 區塊、`unsafe fn`、`unsafe impl`、`transmute`、`from_utf8_unchecked` |
 
-- 呼叫的 optional chaining (`a?.f()`)、中括號 (`a["f"]()`) 與完整命名空間 (`System.IO.File.Delete`) 都和一般寫法一樣列出。
+- 呼叫的 optional chaining (`a?.f()`)、中括號 (`a["f"]()`) 與完整命名空間 (`System.IO.File.Delete`、`std::process::Command::new`) 都和一般寫法一樣列出。
+- `net` 是 `http` 以外的對外連線，可用來繞過 `http` 類別外連或外洩資料；`dns` 查詢本身也能帶出資料。
 - 列出的不一定是漏洞：例如 `Math.random` 用在畫面效果就沒問題，由 agent 判斷用途。
 
 ### 輸出

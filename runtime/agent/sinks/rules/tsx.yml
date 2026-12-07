@@ -73,6 +73,22 @@ rule:
     - kind: import_statement
       has: { field: source, regex: '^.(node:)?(http|https|http2|axios|got|undici|node-fetch|superagent|needle|request).$' }
 ---
+# http 以外的對外連線 (TCP、UDP、TLS、WebSocket、SMTP、DNS)：可繞過 http 類別外連或外洩資料
+id: net-tsx
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(require|import)$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: string, regex: '^.(node:)?(net|dgram|tls|dns|dns/promises|ws|nodemailer).$' } }
+    - kind: import_statement
+      has: { field: source, regex: '^.(node:)?(net|dgram|tls|dns|dns/promises|ws|nodemailer).$' }
+    - kind: call_expression
+      has: { field: function, regex: '^(net|tls)(\??\.|(\?\.)?\[\s*["''`])(connect|createConnection)(["''`]\s*\])?$|^dgram(\??\.|(\?\.)?\[\s*["''`])createSocket(["''`]\s*\])?$|^nodemailer(\??\.|(\?\.)?\[\s*["''`])createTransport(["''`]\s*\])?$|^dns(\??\.|(\?\.)?\[\s*["''`])(lookup|resolve\w*|reverse)(["''`]\s*\])?$' }
+    - kind: new_expression
+      has: { field: constructor, regex: '^(WebSocket|WebSocketStream|net\.Socket|tls\.TLSSocket|dgram\.Socket)$' }
+---
 # 讀、寫、刪除檔案，以及把檔案送給 client (path traversal)
 id: file-tsx
 language: Tsx

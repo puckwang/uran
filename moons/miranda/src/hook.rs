@@ -26,6 +26,39 @@ pub struct HookEvent {
     pub cache_creation_tokens: u64,
 }
 
+/// Claude 訂閱的用量配額 (statusLine 的 `rate_limits`，`/opt/uran/hooks/statusline` 回報)：5 小時與每週的
+/// 使用百分比與重置時間 (epoch 秒)。agent 可以偽造，只用於顯示
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour: Option<QuotaWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day: Option<QuotaWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaWindow {
+    pub used_percentage: f64,
+    pub resets_at: u64,
+}
+
+impl QuotaReport {
+    /// 至少一個區間；百分比 0..=100，重置時間在 2020..2100 年之間 (core 再以目前時間檢查)
+    pub fn valid(&self) -> bool {
+        let ok = |w: &QuotaWindow| {
+            w.used_percentage.is_finite()
+                && (0.0..=100.0).contains(&w.used_percentage)
+                && (1_577_836_800..4_102_444_800).contains(&w.resets_at)
+        };
+        (self.five_hour.is_some() || self.seven_day.is_some())
+            && [&self.five_hour, &self.seven_day]
+                .iter()
+                .all(|w| w.as_ref().is_none_or(ok))
+    }
+}
+
 /// tool、skill、model 名稱：1 到 128 個 `[A-Za-z0-9_.:@/-]`
 pub fn valid_name(s: &str) -> bool {
     (1..=128).contains(&s.len())
@@ -64,6 +97,31 @@ mod tests {
 
     fn parse(s: &str) -> Option<HookEvent> {
         serde_json::from_str::<HookEvent>(s).ok().filter(HookEvent::valid)
+    }
+
+    #[test]
+    fn quota_reports_are_strict() {
+        let q = |s: &str| serde_json::from_str::<QuotaReport>(s).ok().filter(QuotaReport::valid);
+        assert!(q(r#"{"five_hour":{"used_percentage":42.5,"resets_at":1796700000}}"#).is_some());
+        assert!(
+            q(r#"{"five_hour":{"used_percentage":0,"resets_at":1796700000},"seven_day":{"used_percentage":100,"resets_at":1797000000}}"#)
+                .is_some()
+        );
+        for bad in [
+            r#"{}"#,
+            r#"{"five_hour":{"used_percentage":-1,"resets_at":1796700000}}"#,
+            r#"{"five_hour":{"used_percentage":100.1,"resets_at":1796700000}}"#,
+            r#"{"five_hour":{"used_percentage":"42","resets_at":1796700000}}"#,
+            r#"{"five_hour":{"used_percentage":42,"resets_at":1796700000000}}"#,
+            r#"{"five_hour":{"used_percentage":42,"resets_at":5}}"#,
+            r#"{"five_hour":{"used_percentage":42,"resets_at":-5}}"#,
+            r#"{"five_hour":{"used_percentage":42}}"#,
+            r#"{"five_hour":{"used_percentage":42,"resets_at":1796700000,"x":1}}"#,
+            r#"{"one_hour":{"used_percentage":42,"resets_at":1796700000}}"#,
+            r#"{"five_hour":{"used_percentage":1e999,"resets_at":1796700000}}"#,
+        ] {
+            assert!(q(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

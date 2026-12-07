@@ -220,27 +220,50 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let now = time::now_ms();
     let mut out = Vec::new();
-    let mut push = |kind: &str, count: u64| {
+    // `at`：發生的時間 (有的才給；總覽的待處理顯示)
+    let mut push = |kind: &str, count: u64, at: Option<i64>| {
         if count > 0 {
             out.push(PendingItem {
                 kind: kind.into(),
                 count,
+                at_ms: at.filter(|t| *t > 0).map(|t| t as u64),
             });
         }
     };
-    let stale = image_created(ctx)
+    let created = image_created(ctx);
+    let stale = created
         .and_then(|c| services::stale_days(c, now, cfg.agent.image_max_age_days))
         .unwrap_or(0);
-    push("image_stale", stale.max(0) as u64);
-    push("network_disallowed", policy::disallowed_entries(&cfg).len() as u64);
-    push("migration", u64::from(cfg.pending_migration.is_some()));
+    push("image_stale", stale.max(0) as u64, created);
+    push(
+        "network_disallowed",
+        policy::disallowed_entries(&cfg).len() as u64,
+        None,
+    );
+    push("migration", u64::from(cfg.pending_migration.is_some()), None);
     let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
-    push("secret_missing", u64::from(cfg.gitlab.enabled && !token));
+    push("secret_missing", u64::from(cfg.gitlab.enabled && !token), None);
+    let proposed = proposals::valid(&ctx.home, now).map_err(internal)?;
     push(
         "proposals",
-        proposals::valid(&ctx.home, now).map_err(internal)?.len() as u64,
+        proposed.len() as u64,
+        proposed.iter().map(|p| p.created_ms).max(),
     );
-    push("learn_review", u64::from(learn::web_state(&ctx.home).0 == "review"));
+    let (learn_state, learn) = learn::web_state(&ctx.home);
+    push(
+        "learn_review",
+        u64::from(learn_state == "review"),
+        learn.map(|s| (s.until_unix as i64).saturating_mul(1000)),
+    );
+    // 誘餌檔被碰到而鎖住的 Environment (鎖檔讀不到時也算一筆：要使用者處理)
+    let locks = super::decoy::locks(&ctx.home);
+    push(
+        "decoy",
+        locks.as_ref().map_or(1, |l| l.len() as u64),
+        locks
+            .ok()
+            .and_then(|l| l.values().filter_map(|x| time::parse_rfc3339(&x.at)).max()),
+    );
     to_value(out)
 }
 

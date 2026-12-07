@@ -8,6 +8,12 @@
 ## [Unreleased]
 
 ### Added
+- 新增誘餌檔：agent 容器內建立看起來像秘密的檔案並監看，被碰到時寫稽核、停止並鎖住整個 Environment，以 `uran decoy ack` 或 WebUI 解除 (`agent.decoys`，預設開啟)
+- 新增 Claude 訂閱配額 (5 小時、每週與重置時間)：managed statusLine 回報，WebUI 總覽的頂端列顯示，用到 80% 以上時列入待處理
+- 新增 Agent 的模型設定 `[agents.<名稱>] model`，session 與 Auto 以 `--model` 帶入；`uran agent <名稱> --model`
+- 新增 supervisor：`[agents.<名稱>] supervises` (最多兩層)，以 MCP 的 `supervise_status` 觀察、`guide` 給建議，建議由被監督 Agent 的 hook 交給 claude；`uran agent <名稱> --supervise`
+- 新增 review checklist 的 MCP tool：`checklist_gen` 由 `git diff <基準>` 產生 (一個 hunk 一項)、`checklist_tag` 標記、`checklist_list` 以 tag 或缺少的 tag 篩選
+- 新增 `uran-sinks` 的 `net` 類別 (TCP／UDP、TLS、WebSocket、SMTP、DNS 等 http 以外的連線)、動態載入原生程式庫 (`ctypes`、`DllImport`、`LibraryImport`、`NativeLibrary.Load`，列在 `eval`) 與 Rust 規則 (`process`、`file`、新的 `memory` 類別)
 - 新增 WebUI 自訂網域 `web.hostname` 與自備憑證 `uran web cert`，仍只監聽本機
 - 新增 Agent 與 Environment 改名：`uran agent <名稱> --rename`、`uran env rename`，WebUI 的 Agent 頁與 Environment 頁也可改名 (只限閒置時)
 - 新增從 GitHub 公開 repo 加入 skill、rule 與 plugin：`uran claude add github:<owner>/<repo>@<commit SHA>[/<路徑>]`，經一次性的 oberon-github 只連 `github.com`；新增種類 `--as plugin`，session 與 Auto 以 `--plugin-dir` 載入
@@ -20,9 +26,15 @@
 - 新增 review 用的 GitLab tool：`read_threads`、`resolve_thread` (只限 bot 開的 thread，需要 `gitlab.allow.comment`)、`mr_versions`、`read_issue`、`read_reports` (test report 與 coverage)、`search_code`，結果標示為不可信
 
 ### Changed
+- WebUI 的總覽與看板合併為可自訂的總覽：4 欄格線的 widget (待處理、處理序列、完成序列、系統、任務、安全事件、Agent、Repo、Review 進度、Supervisor、GitLab、網路、Logs 等)，可拖拉排序、調大小、隱藏，存在瀏覽器；頂端列固定顯示狀態、配額、時間範圍 (1 小時、24 小時、7 天)；細節在右側的側邊欄開啟 (可放大到視窗的 50%)；導覽移除「看板」，舊的 `#/board` 轉到總覽
+- WebUI 總覽的系統改為 CPU、RAM、HDD、Swap 的堆疊長條 (依 Agent、Environment 容器本身、其他容器、系統分色) 與依 Environment 分組的表格，滑過看趨勢；新增主機磁碟用量與整台的 CPU、可用 RAM；WebUI 啟用時 daemon 每分鐘取樣系統用量 (`state/trend/`，保留 8 天)
+- WebUI 總覽的系統顯示各 Agent 的 Swap (容器的 swap 改讀 cgroup)、所有 Environment 的 Agent 用量，workspace 在另一個磁碟時分開顯示；趨勢與長條同為整台的用量
+- WebUI 總覽：頂端列的狀態在側邊欄列出任務 (已完成、已失敗為時間範圍內)；側邊欄改為浮層並可返回；清單的列都可在側邊欄看詳細；待處理加入 review checklist 提醒、可還原略過的項目；GitLab 顯示操作的中文名稱、編號與失敗原因；安全事件標示停止失敗；Logs 的等級判斷改進並加入 agent 服務；處理序列與完成序列的齒輪可選等待中與其餘的顯示方式
+- WebUI 總覽的 Repo 顯示 agent repo 的狀態 (未提交的變更、未推送的 commit 數、推送狀態) 與大小 (只在主機上讀 `.git`，不執行 git)；Logs 可看全部服務；待處理顯示發生的時間；清單的列可在側邊欄看詳細；新增 Portia 套件 widget (預設隱藏)
+- WebUI 左側導覽的系統與設定移到最下方 (設定在最下面)
 - 變更 MR 的 `CONTEXT.md` 與 agent 規則：review 前執行 `uran-sinks --diff`，逐筆判定寫進 `FINDINGS.md`；提示 Claude Code 內建 `/code-review`、`/security-review` 的用法 (`origin/HEAD` 指向目標分支)
 - 變更 push 的秘密掃描：除了最終差異，也逐一掃描每個 commit 的差異、訊息與作者、committer
-- 變更看板：點任務在看板右側開任務面板 (`#/board?task=<id>`)；「最近完成」移到處理序列下方並改為卡片 (最多 12 張)；卡片顯示來源與 GitLab 連結、開始與剩餘時間、最新動作、結果摘要與用量
+- 變更處理序列與完成序列 (原看板)：點任務在右側開任務面板 (`#/?task=<id>`)；完成序列改為卡片 (最多 12 張)；卡片顯示來源與 GitLab 連結、開始與剩餘時間、最新動作、結果摘要與用量
 - 變更 WebUI 的 Agent 列表只列設定內的 Agent，已移除的名稱只在仍有 session、claim 中任務或待核准時標「已移除」出現
 - 變更 Environment 頁的轉送說明改為每張卡片「轉送」標題旁的 ⓘ 提示
 - 變更 `uran claude add` 加入含 hook 或 MCP server 的內容時要完整輸入來源的 repo (例 `acme/kit`，本機路徑為 `yes`)；`~/.uran/claude/` 的檔案上限由 256 改為 1024

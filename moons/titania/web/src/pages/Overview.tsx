@@ -1,49 +1,155 @@
-import { useEffect, useState, type ReactNode } from "react";
-import type { SystemView, TaskCounts, PendingItem, UsageView } from "../api/types";
-import { BarCell, UsagePie } from "../components/Charts";
+// 總覽 (#/)：可自訂的 widget (4 欄格線)。順序、大小、隱藏、時間範圍與各 widget 的設定存在這個瀏覽器 (lib/dashboard.ts)。
+// 頂端列固定 (不是 widget)：狀態、訂閱配額、更新、時間範圍、自訂。
+// 細節在右側的側邊欄 (widget 標題、Agent、Environment、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
+// 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
+
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import type { DashboardView, PendingItem, QuotaView, SystemView, UsageView } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Dot, MessageBar, Txt, type Tone } from "../components/ui";
+import { Blade, BladeTools, Btn, InfoTip, LoadBar, MessageBar, Tip, Txt } from "../components/ui";
+import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setItem, TALL, type Layout, type WidgetId, type WidgetItem, type WidgetSize } from "../lib/dashboard";
 import { formatClock, formatHm } from "../lib/format";
-import { actionLabel } from "../lib/approvals";
-import { agentLabel } from "../lib/labels";
-import { clean } from "../lib/text";
-import { agentMemLimit, cpuShare, formatBytes, formatCpu, percentOf, worstTone } from "../lib/usage";
-import { useApi } from "../lib/useApi";
+import { loadPref, savePref, useRefreshSeconds } from "../lib/prefs";
+import { go } from "../lib/router";
+import { useAction, useApi } from "../lib/useApi";
+import { StateBar, STATES, useBoard } from "./BoardWidgets";
+import { CARD_DEFAULT, DONE_DEFAULT, useCardMin, useDoneMin } from "../lib/cardWidth";
+import {
+  AgentBlade,
+  AgentsBody,
+  AgentsSettings,
+  AlertsBody,
+  alertsOf,
+  AuditBody,
+  EnvBlade,
+  StatusBlade,
+  QueueSettings,
+  RecentSettings,
+  EnvsBody,
+  ForwardBody,
+  GitlabBody,
+  LogsBody,
+  NetworkBody,
+  PortiaBody,
+  RowBlade,
+  QuotaBody,
+  QuotaRow,
+  RANGE_LABEL,
+  ReposBody,
+  ReviewBody,
+  SecurityBody,
+  SupervisorBody,
+  SystemAside,
+  SystemBody,
+  SystemSettings,
+  TrendBody,
+  TrendSettings,
+  type BladeTarget,
+  type Shared,
+} from "./OverviewWidgets";
+import { TaskPanel } from "./Tasks";
 
-/** widget：標題可點，跳到對應的頁面 */
-function Widget({ icon, title, to, span = 1, aside, className, children }: { icon: IconName; title: string; to?: string; span?: 1 | 2 | 4; aside?: ReactNode; className?: string; children: ReactNode }) {
-  return (
-    <section className={[span === 4 ? "w w4" : span === 2 ? "w w2" : "w", className ?? ""].filter(Boolean).join(" ")} aria-label={title}>
-      <div className="wh">
-        <Icon name={icon} />
-        <h2>
-          {to ? (
-            <a className="ov-title" href={to}>
-              {title}
-            </a>
-          ) : (
-            title
-          )}
-        </h2>
-        <span className="sp" />
-        {aside}
-      </div>
-      {children}
-    </section>
-  );
+export { pendingText } from "./OverviewWidgets";
+export { systemHealth } from "../lib/dashboard";
+
+const SIZE_LABEL: Record<WidgetSize, string> = { 1: "小", 2: "中", 4: "大" };
+/** 側邊欄是否放大到視窗的 50% (存在這個瀏覽器) */
+const BLADE_HALF_KEY = "uran.dashBladeHalf";
+
+interface WidgetDef {
+  name: string;
+  icon: IconName;
+  /** 完整頁面 (側邊欄的「開啟頁面」) */
+  to?: string;
+  /** 說明 (標題旁的 ⓘ) */
+  info?: string;
+  /** 沒有內容時整個 widget 隱藏 (自訂模式仍顯示) */
+  empty?: (s: Shared) => boolean;
+  /** 右上角 (標題同一列) */
+  aside?: (s: Shared) => ReactNode;
+  /** 齒輪：widget 的設定 (浮動視窗) */
+  settings?: (s: Shared) => ReactNode;
+  /** `full`：側邊欄的完整版 */
+  body: (s: Shared, full: boolean) => ReactNode;
 }
 
-/** 第一次載入 (資料到達前) 的骨架：與實際 widget 相同的格線 */
+const WIDGETS: Record<WidgetId, WidgetDef> = {
+  alerts: {
+    name: "待處理",
+    icon: "bell",
+    to: "#/settings",
+    info: "需要你處理的事：按右側的按鈕到處理的頁面，× 略過 24 小時 (側邊欄可還原)。誘餌檔停止的 Environment 要解除後才會再啟動，不能略過。",
+    empty: (s) => s.pending !== null && s.dash !== null && s.sys !== null && alertsOf(s).length === 0,
+    body: (s, full) => <AlertsBody s={s} full={full} />,
+  },
+  queue: {
+    name: "處理序列",
+    icon: "grid",
+    to: "#/tasks",
+    info: "需要處理的與執行中的 session 各一張卡片 (最多兩列)，等待中的任務用縮小版列在下方 (! 為要你處理才會動的原因)。只在需要處理的卡片上就地核准、拒絕、取消。",
+    settings: (s) => <QueueSettings s={s} />,
+    aside: (s) =>
+      s.board.queueHidden > 0 ? (
+        <Btn className="sm" onClick={() => s.open({ kind: "widget", id: "queue" })}>
+          展開全部 (另有 {s.board.queueHidden} 張)
+        </Btn>
+      ) : null,
+    body: (s, full) => s.board.queue(full),
+  },
+  recent: { name: "完成序列", icon: "check", to: "#/tasks", info: "最近 12 筆結束的執行，新的在前：第一列為卡片，其餘一行一筆 (齒輪可改縮小版或卡片)；點 # 在側邊欄開啟。", settings: (s) => <RecentSettings s={s} />, body: (s, full) => s.board.recent(full) },
+  system: {
+    name: "系統",
+    icon: "server",
+    to: "#/system",
+    info: "CPU、RAM、Swap 依 Agent、Environment 容器本身、uran 其他容器、系統 (容器以外) 分色；HDD 為主機上資料目錄所在的磁碟 (workspace 在另一個磁碟時另列一條)。滑過長條看趨勢 (虛線為警示門檻)，點列在側邊欄開啟。門檻在齒輪調整。",
+    aside: (s) => <SystemAside s={s} />,
+    settings: (s) => <SystemSettings s={s} />,
+    body: (s) => <SystemBody s={s} />,
+  },
+  trend: {
+    name: "任務",
+    icon: "chart",
+    to: "#/tasks",
+    info: "每格由下而上為完成、失敗 (紅)、送出的核准請求 (黃)，滑過看數量。失敗率達 20% 時標示。待核准的請求可直接核准或拒絕，等太久的以紅字標示 (門檻在齒輪)。",
+    settings: (s) => <TrendSettings s={s} />,
+    body: (s, full) => <TrendBody s={s} full={full} />,
+  },
+  security: { name: "安全事件", icon: "shield", to: "#/audit/host", info: "最近 7 天的誘餌檔、秘密掃描擋下的 GitLab 操作、WebUI 登入失敗 (主機稽核)；被拒的連線在「網路」。", body: (s, full) => <SecurityBody s={s} full={full} /> },
+  agents: {
+    name: "Agent",
+    icon: "bot",
+    to: "#/agents",
+    info: "時間範圍內的執行時間、任務 (完成 / 失敗)、tool 次數 / 失敗、token；tool 與 token 為 hook 回報，agent 可以偽造，僅供參考。點欄位標題排序；列數在齒輪調整。",
+    settings: (s) => <AgentsSettings s={s} />,
+    body: (s, full) => <AgentsBody s={s} full={full} />,
+  },
+  repos: { name: "Repo", icon: "branch", to: "#/agents", info: "GitLab 專案的 bare mirror 與 agent 登記的 repo。", body: (s, full) => <ReposBody s={s} full={full} /> },
+  review: { name: "Review 進度", icon: "checklist", to: "#/tasks", info: "agent 的 review checklist：已標記 tag 的項目 / 全部 (agent 回報，僅供參考)。", body: (s, full) => <ReviewBody s={s} full={full} /> },
+  supervisor: { name: "Supervisor", icon: "org", to: "#/agents", info: "supervisor agent 給被監督 Agent 的建議：agent 寫的文字，只是建議，不改權限。", body: (s, full) => <SupervisorBody s={s} full={full} /> },
+  gitlab: { name: "GitLab", icon: "gitlab", to: "#/audit/host", info: "agent 經 oberon 的 GitLab 操作 (主機稽核)：Pull 為 clone、checkout、取得討論。", body: (s, full) => <GitlabBody s={s} full={full} /> },
+  network: {
+    name: "網路",
+    icon: "globe",
+    to: "#/audit/hosts",
+    info: "egress 最近 24 小時的網站紀錄 (最新 100 筆，依網域彙整)；因不在白名單而被拒的網域可按「允許」加入白名單。要啟動報表容器，不自動更新。",
+    body: (s, full) => <NetworkBody s={s} full={full} />,
+  },
+  logs: { name: "Logs", icon: "log", to: "#/system", info: "等級依訊息中的字樣分類 (error、warn、info)；點列在側邊欄看完整訊息。", body: (s, full) => <LogsBody s={s} full={full} /> },
+  quota: { name: "訂閱配額", icon: "clock", to: "#/settings", info: "Claude 訂閱的用量 (agent 的 statusLine 回報，僅供參考)；頂端列也有。", body: (s) => <QuotaBody s={s} /> },
+  envs: { name: "Environment", icon: "box", to: "#/environments", info: "各 Environment 的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
+  portia: { name: "Portia 套件", icon: "box", to: "#/audit/packages", info: "最近 24 小時的套件請求與拒絕 (要啟動報表容器，不自動更新)；學習模式結束後待勾選時標示。", body: () => <PortiaBody /> },
+  forward: { name: "轉送", icon: "external", to: "#/environments", info: "Environment 的 port 轉送到主機的 127.0.0.1。", body: (s) => <ForwardBody s={s} /> },
+  audit: { name: "主機稽核", icon: "doc", to: "#/audit/host", info: "主機稽核的最近事件 (側邊欄為最近 1 天 50 筆)；點列看全部欄位。", body: (s, full) => <AuditBody s={s} full={full} /> },
+};
+
+/** 第一次載入 (總覽資料到達前) 的骨架：與實際 widget 相同的格線 */
 function OverviewSkeleton() {
-  const lines = (n: number) =>
-    Array.from({ length: n }, (_, i) => (
-      <span key={i} className="skel skel-line" aria-hidden="true" />
-    ));
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => <span key={i} className="skel skel-line" aria-hidden="true" />);
   return (
     <div className="wg" aria-busy="true">
       <span className="sr-only">載入中</span>
-      {[2, 2, 2, 2, 4].map((span, i) => (
+      {[4, 4, 2, 2, 4].map((span, i) => (
         <section key={i} className={span === 4 ? "w w4 w-skel" : "w w2 w-skel"} aria-hidden="true">
           <div className="wh">
             <span className="skel skel-title" />
@@ -56,248 +162,395 @@ function OverviewSkeleton() {
   );
 }
 
-const TASK_PARTS: { key: keyof TaskCounts; label: string; cls: string }[] = [
-  { key: "queued", label: "佇列中", cls: "c-off" },
-  { key: "claimed", label: "處理中", cls: "c-run" },
-  { key: "done_today", label: "今日完成", cls: "c-ok" },
-  { key: "failed_today", label: "今日失敗", cls: "c-bad" },
-];
-
-/** 以 SVG 畫比例條 (屬性設定寬度，不用 style) */
-export function TaskBar({ counts }: { counts: TaskCounts }) {
-  const total = TASK_PARTS.reduce((s, p) => s + counts[p.key], 0);
-  let x = 0;
-  const tip = TASK_PARTS.map((p) => `${p.label} ${counts[p.key]}`).join("、");
+function Frame({
+  item,
+  def,
+  s,
+  editing,
+  first,
+  last,
+  onDrag,
+  onDrop,
+}: {
+  item: WidgetItem;
+  def: WidgetDef;
+  s: Shared;
+  editing: boolean;
+  first: boolean;
+  last: boolean;
+  onDrag: (id: WidgetId | null) => void;
+  onDrop: (target: WidgetId) => void;
+}) {
+  const [settings, setSettings] = useState(false);
+  const [over, setOver] = useState(false);
+  const pop = useRef<HTMLDivElement | null>(null);
+  // 齒輪的浮動視窗：點外面或 Esc 關閉
+  useEffect(() => {
+    if (!settings) return;
+    const outside = (e: MouseEvent) => {
+      if (pop.current && !pop.current.contains(e.target as Node)) setSettings(false);
+    };
+    // Esc：先關浮動視窗 (側邊欄同時開著時不一起關)
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        setSettings(false);
+      }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", esc, true);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", esc, true);
+    };
+  }, [settings]);
+  const [dragged, setDragged] = useState(false);
+  const cls = ["w", item.size === 4 ? "w4" : item.size === 2 ? "w2" : "", item.size !== 4 && TALL.has(item.id) ? "tall" : "", editing ? "w-edit" : "", over ? "w-over" : "", dragged ? "w-drag" : ""].filter(Boolean).join(" ");
+  const drag = editing
+    ? {
+        draggable: true,
+        onDragStart: (e: DragEvent) => {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", item.id);
+          setDragged(true);
+          onDrag(item.id);
+        },
+        onDragEnd: () => {
+          setDragged(false);
+          onDrag(null);
+        },
+        onDragOver: (e: DragEvent) => {
+          e.preventDefault();
+          setOver(true);
+        },
+        onDragLeave: () => setOver(false),
+        onDrop: (e: DragEvent) => {
+          e.preventDefault();
+          setOver(false);
+          onDrop(item.id);
+        },
+      }
+    : {};
   return (
-    <svg className="taskbar tip-svg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={`任務比例：${tip}`}>
-      <title>{tip}</title>
-      <rect className="track" x={0} y={0} width={100} height={6} rx={1} />
-      {total > 0 &&
-        TASK_PARTS.map((p) => {
-          const w = (counts[p.key] / total) * 100;
-          const r = (
-            <rect key={p.key} className={p.cls} x={x} y={0} width={w} height={6}>
-              <title>{`${p.label} ${counts[p.key]} (${Math.round((counts[p.key] / total) * 1000) / 10}%)`}</title>
-            </rect>
-          );
-          x += w;
-          return r;
-        })}
-    </svg>
-  );
-}
-
-/** 待處理項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
-export function pendingText(t: PendingItem): { text: string; to: string } {
-  switch (t.kind) {
-    case "image_stale":
-      return { text: `Agent image 已建置 ${t.count} 天`, to: "#/settings/version" };
-    case "network_disallowed":
-      return { text: `網路白名單有 ${t.count} 個現在不允許的網域`, to: "#/settings/network" };
-    case "migration":
-      return { text: "設定遷移待確認", to: "#/settings/general" };
-    case "secret_missing":
-      return { text: "GitLab bot token 未設定", to: "#/settings/secrets" };
-    case "proposals":
-      return { text: `${t.count} 個設定變更待確認`, to: "#/settings/general" };
-    case "learn_review":
-      return { text: "套件學習已結束，待勾選加入", to: "#/settings/packages" };
-    default:
-      return { text: clean(t.kind), to: "#/" };
-  }
-}
-
-/**
- * 系統 widget 右上角的狀態：已停止的服務 (未建立的不算) 優先，其次為所有用量 (圓餅與每個容器的 CPU、RAM) 中最嚴重的色調。
- */
-export function systemHealth(down: number, percents: readonly (number | null)[]): { tone: Tone; text: string } {
-  if (down > 0) return { tone: "bad", text: `${down} 個服務停止` };
-  const t = worstTone(percents);
-  return t === "bad" ? { tone: "bad", text: "用量過高" } : t === "warn" ? { tone: "warn", text: "用量偏高" } : { tone: "ok", text: "正常" };
-}
-
-/** 用量表的欄頭 (CPU、RAM) */
-function UsageHead() {
-  return (
-    <thead>
-      <tr>
-        <th className="ov-col-name">
-          <span className="sr-only">名稱</span>
-        </th>
-        <th>CPU</th>
-        <th>RAM</th>
-      </tr>
-    </thead>
-  );
-}
-
-function SystemWidget({ sys }: { sys: SystemView | null }) {
-  const { data } = useOverview();
-  const services = data?.status.services ?? [];
-  // missing (未建立，例如選用的 db) 不算異常
-  const down = services.filter((s) => s.state === "stopped").length;
-  const rows = sys?.containers.filter((c) => c.state === "running") ?? [];
-  const cpu = sys ? cpuShare(rows.reduce((s, c) => s + (c.cpu_x10 ?? 0), 0), sys.cpus) : null;
-  const ram = sys ? percentOf(rows.reduce((s, c) => s + (c.mem_used ?? 0), 0), sys.mem_total) : null;
-  const swap = sys ? percentOf(sys.swap_used, sys.swap_total) : null;
-  const health = systemHealth(down, [cpu, ram, swap, ...rows.flatMap((c) => [cpuShare(c.cpu_x10, sys?.cpus), percentOf(c.mem_used, c.mem_limit)])]);
-  return (
-    <Widget icon="server" title="系統" to="#/system" span={2} aside={services.length > 0 && <Dot tone={health.tone}>{health.text}</Dot>}>
-      <div className="ov-pies">
-        <UsagePie percent={cpu} title="CPU" sub={sys?.cpus ? `${sys.cpus} 核` : undefined} />
-        <UsagePie percent={ram} title="RAM" sub={sys?.mem_total ? formatBytes(sys.mem_total) : undefined} />
-        <UsagePie percent={swap} title="Swap" sub={sys?.swap_total ? formatBytes(sys.swap_total) : undefined} />
+    <section className={cls} aria-label={def.name} {...drag}>
+      <div className="wh">
+        <Icon name={def.icon} />
+        <h2>
+          {/* 標題：在側邊欄看完整內容 */}
+          <button type="button" className="ov-title" title={editing ? undefined : "在側邊欄開啟"} onClick={() => !editing && s.open({ kind: "widget", id: item.id })}>
+            {def.name}
+            <Icon name="next" size={12} />
+          </button>
+        </h2>
+        {def.info && <InfoTip id={`w-info-${item.id}`} text={def.info} />}
+        <span className="sp" />
+        {!editing && def.aside?.(s)}
+        {def.settings && (
+          <span className="w-gear" ref={pop}>
+            <button type="button" className="w-tb gear" aria-label={`${def.name} 設定`} aria-expanded={settings} title="設定" onClick={() => setSettings((v) => !v)}>
+              <Icon name="gear" size={14} />
+            </button>
+            {settings && (
+              <div className="w-pop" role="dialog" aria-label={`${def.name} 設定`}>
+                <div className="w-pop-h">
+                  <b>{def.name} 設定</b>
+                  <button type="button" className="w-tb" aria-label="關閉" onClick={() => setSettings(false)}>
+                    <Icon name="x" size={12} />
+                  </button>
+                </div>
+                {def.settings(s)}
+              </div>
+            )}
+          </span>
+        )}
+        {editing && (
+          <span className="w-tools">
+            <select aria-label={`${def.name} 大小`} value={item.size} onChange={(e) => s.setLayout(setItem(s.layout, item.id, { size: Number(e.currentTarget.value) as WidgetSize }))}>
+              {([1, 2, 4] as const).map((v) => (
+                <option key={v} value={v}>
+                  {SIZE_LABEL[v]}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="w-tb" aria-label={`${def.name} 往前`} disabled={first} onClick={() => s.setLayout(moveItem(s.layout, item.id, -1))}>
+              <Icon name="up" size={14} />
+            </button>
+            <button type="button" className="w-tb" aria-label={`${def.name} 往後`} disabled={last} onClick={() => s.setLayout(moveItem(s.layout, item.id, 1))}>
+              <Icon name="down" size={14} />
+            </button>
+            <button type="button" className="w-tb" aria-label={`隱藏 ${def.name}`} onClick={() => s.setLayout(setItem(s.layout, item.id, { hide: true }))}>
+              <Icon name="x" size={14} />
+            </button>
+          </span>
+        )}
       </div>
-      {(sys?.outdated?.length ?? 0) > 0 && (
-        <a className="ov-outdated" href="#/system">
-          <Icon name="alert" size={14} />
-          {sys!.outdated!.length} 個 Environment 容器待重建
-        </a>
-      )}
-      <table className="mini ov-usage">
-        <UsageHead />
-        <tbody>
-          {rows.map((c) => (
-            <tr key={c.name}>
-              <td className="ov-col-name">{c.name}</td>
-              <td>
-                <BarCell percent={cpuShare(c.cpu_x10, sys?.cpus)} text={formatCpu(c.cpu_x10, sys?.cpus)} label={`${c.name} CPU`} />
-              </td>
-              <td>
-                <BarCell percent={percentOf(c.mem_used, c.mem_limit)} text={formatBytes(c.mem_used)} label={`${c.name} RAM`} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Widget>
+      <div className="w-body">{def.body(s, false)}</div>
+    </section>
   );
 }
 
-export function Overview() {
-  const { data, error } = useOverview();
-  const sys = useApi<SystemView>("/api/system", POLL);
-  const usage = useApi<UsageView>("/api/agents/usage", POLL);
-  const pending = useApi<PendingItem[]>("/api/pending", POLL);
+/** 側邊欄標題列的按鈕：放大到視窗的 50% / 還原 */
+function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () => void; onBack: (() => void) | null }) {
+  return (
+    <>
+      {onBack && (
+        <button type="button" className="icon-btn" aria-label="返回" title="返回" onClick={onBack}>
+          <Icon name="prev" />
+        </button>
+      )}
+      <button type="button" className="icon-btn blade-half" aria-pressed={half} aria-label={half ? "還原側邊欄寬度" : "放大側邊欄到視窗的 50%"} title={half ? "還原寬度" : "放大到 50%"} onClick={onToggle}>
+        <Icon name={half ? "shrink" : "expand"} />
+      </button>
+    </>
+  );
+}
+
+/** 連結的頁名 (側邊欄的「開啟 X 頁」) */
+function pageName(href: string): string {
+  const p = href.replace(/^#\//, "").split(/[/?]/)[0] ?? "";
+  const names: Record<string, string> = { tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: " Environment ", auto: " Auto ", approvals: "核准", settings: "設定" };
+  return names[p] ?? "";
+}
+
+export function Overview({ task = null }: { task?: number | null }) {
+  const overview = useOverview();
+  const { data, error } = overview;
+  const [layout, setLayoutState] = useState<Layout>(loadLayout);
+  const setLayout = (l: Layout) => {
+    setLayoutState(l);
+    saveLayout(l);
+  };
+  const [editing, setEditing] = useState(false);
+  const [, setCardMin] = useCardMin();
+  const [, setDoneMin] = useDoneMin();
+  const [dragging, setDragging] = useState<WidgetId | null>(null);
+  // 側邊欄的堆疊：從側邊欄內再開 (列、Agent、Environment) 時疊上去，可返回；從總覽開時重新開始
+  const [stack, setStack] = useState<BladeTarget[]>([]);
+  const target = stack.length > 0 ? stack[stack.length - 1]! : null;
+  const setTarget = (t: BladeTarget | null) => setStack(t === null ? [] : [t]);
+  const [half, setHalf] = useState(() => loadPref(BLADE_HALF_KEY) === "1");
+  // 側邊欄一次一個：開任務時收起其他的，開其他的時離開任務；自訂模式中不開 (避免拖拉時誤開)
+  // 來源由點擊的元素判斷 (Safari 點按鈕不取得焦點，不能看 document.activeElement)
+  const [source, setSource] = useState<string | null>(null);
+  const open = (t: BladeTarget, from?: EventTarget | null) => {
+    if (editing) return;
+    const el = from instanceof Element ? from : null;
+    const inBlade = el?.closest(".blade") != null;
+    setSource(el?.closest("section.w")?.getAttribute("aria-label") ?? null);
+    setStack((p) => (inBlade && p.length > 0 ? [...p, t].slice(-10) : [t]));
+    if (task !== null) go({ page: "overview" });
+  };
+  const back = stack.length > 1 ? () => setStack((p) => p.slice(0, -1)) : null;
+  useEffect(() => {
+    if (task !== null) setTarget(null);
+  }, [task]);
+  const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide).map((x) => x.id)), [layout]);
+  const bladeWidget = target?.kind === "widget" ? target.id : null;
+  const needs = (...ids: WidgetId[]) => ids.some((id) => visible.has(id) || id === bladeWidget) || target?.kind === "agent" || target?.kind === "env";
+  const dash = useApi<DashboardView>(needs("alerts", "system", "trend", "security", "agents", "repos", "review", "supervisor", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
+  const sys = useApi<SystemView>(needs("system", "agents", "alerts", "envs") ? "/api/system" : null, POLL);
+  const usage = useApi<UsageView>(needs("system", "agents") ? "/api/agents/usage" : null, POLL);
+  const pending = useApi<PendingItem[]>(needs("alerts") ? "/api/pending" : null, POLL);
+  // 頂端列的配額：一律讀取
+  const quota = useApi<QuotaView>("/api/quota", POLL);
+  // 頂端列的狀態計數也用得到
+  const board = useBoard(true, (name, from) => open({ kind: "agent", name }, from), { wait: layout.opts.waitMode, recent: layout.opts.recentMode });
+  const action = useAction();
   // 最後一次成功取得資料的時間 (含背景輪詢)
   const [updated, setUpdated] = useState<Date | null>(null);
+  const [spin, setSpin] = useState(false);
+  const [refreshS] = useRefreshSeconds();
+  // 任一份資料成功更新時記下時間 (隱藏的 widget 不讀的資料不算)
   useEffect(() => {
-    if (data) setUpdated(new Date());
-  }, [data]);
-  const usageOf = (name: string) => usage.data?.agents.find((a) => a.name === name);
-  const pendingItems = pending.data ?? [];
+    if (data || dash.data || sys.data || usage.data || pending.data || quota.data) setUpdated(new Date());
+  }, [data, dash.data, sys.data, usage.data, pending.data, quota.data]);
+  const failed = [error && "總覽", dash.error && "總覽資料", sys.error && "系統", usage.error && "用量", pending.error && "待處理", quota.error && "配額"].filter(Boolean) as string[];
+  const refreshAll = () => {
+    overview.reload();
+    dash.reload();
+    sys.reload();
+    usage.reload();
+    pending.reload();
+    quota.reload();
+    board.refresh();
+  };
+
+  const s: Shared = {
+    range: layout.range,
+    layout,
+    setLayout,
+    board,
+    dash: dash.data,
+    reloadDash: dash.reload,
+    sys: sys.data,
+    usage: usage.data,
+    pending: pending.data,
+    reloadPending: pending.reload,
+    quota: quota.data,
+    overview: data,
+    action,
+    open,
+    errors: [pending.error && "待處理", dash.error && "總覽資料", sys.error && "系統"].filter((x): x is string => typeof x === "string"),
+  };
+  const shown = layout.items.filter((x) => !x.hide && (editing || !WIDGETS[x.id].empty?.(s)));
+  const hidden = layout.items.filter((x) => x.hide);
+  const err = action.error ?? board.error ?? error ?? dash.error;
+  const nowS = Math.floor(Date.now() / 1000);
+  const blade = task !== null || target !== null;
+  const toggleHalf = () => {
+    setHalf((h) => {
+      savePref(BLADE_HALF_KEY, h ? "" : "1");
+      return !h;
+    });
+  };
+  const bladeTitle =
+    target === null ? "" : target.kind === "widget" ? WIDGETS[target.id].name : target.kind === "row" ? target.title : target.kind === "status" ? (STATES.find((x) => x.key === target.key)?.label ?? "") : target.name;
+  // 標題下的種類：widget、Agent、Environment；清單的列為來源 widget (堆疊中前一個) 的名稱
+  const from = stack.length > 1 ? stack[stack.length - 2] : null;
+  const bladeSub =
+    target === null
+      ? undefined
+      : target.kind === "agent"
+        ? "Agent"
+        : target.kind === "env"
+          ? "Environment"
+          : target.kind === "widget"
+            ? "Widget"
+            : target.kind === "status"
+              ? "狀態"
+            : from?.kind === "widget"
+              ? WIDGETS[from.id].name
+              : (source ?? "詳細");
+  const page =
+    target?.kind === "widget" ? WIDGETS[target.id].to : target?.kind === "row" ? target.to : target?.kind === "status" ? (target.key === "approvals" ? "#/approvals" : "#/tasks") : undefined;
 
   return (
-    <div className="page page-body">
-      {/* 總覽不放標題列；標題只給螢幕閱讀器 */}
-      <h1 className="sr-only">總覽</h1>
-      <div className="ovtop">
-        {/* 背景輪詢自動更新：不放重新整理按鈕 */}
-        {updated && <span>更新於 {formatHm(updated)}</span>}
-      </div>
-      <MessageBar error={error} />
-      {!data && !error && <OverviewSkeleton />}
-      {data && (
-        <div className="wg">
-          {pendingItems.length > 0 && (
-            <Widget icon="bell" title="待處理" span={4}>
-              <ul className="ov-pending">
-                {pendingItems.map((t) => {
-                  const x = pendingText(t);
-                  return (
-                    <li key={t.kind}>
-                      <Dot tone="warn" />
-                      <a href={x.to}>{x.text}</a>
-                    </li>
-                  );
-                })}
-              </ul>
-            </Widget>
+    <div className={["ov-split", blade ? "has-blade" : "no-blade", half ? "half" : ""].filter(Boolean).join(" ")}>
+      <div className="page page-body">
+        {/* 總覽不放標題列；標題只給螢幕閱讀器 */}
+        <h1 className="sr-only">總覽</h1>
+        <div className="ovtop">
+          {board.counts && (
+            <StateBar
+              // 完成與失敗：時間範圍內的合計 (總覽的任務趨勢)；其餘為目前
+              counts={dash.data ? { ...board.counts, done: dash.data.trend.reduce((a, b) => a + b.done, 0), failed: dash.data.trend.reduce((a, b) => a + b.failed, 0) } : board.counts}
+              range={RANGE_LABEL[layout.range]}
+              onOpen={(key) => open({ kind: "status", key })}
+            />
           )}
-
-          <SystemWidget sys={sys.data} />
-
-          <Widget icon="bot" title="Agent" to="#/agents" span={2} className="ov-agents">
-            <table className="mini ov-usage">
-              <UsageHead />
-              <tbody>
-                {data.agents.map((a) => {
-                  const u = usageOf(a.name);
-                  return (
-                    <tr key={a.name}>
-                      <td className="ov-col-name">
-                        <Dot tone={agentLabel(a.state).tone}>
-                          <Txt value={a.name} />
-                        </Dot>
-                      </td>
-                      {u ? (
-                        <>
-                          <td>
-                            <BarCell percent={cpuShare(u.cpu_x10, sys.data?.cpus)} text={formatCpu(u.cpu_x10, sys.data?.cpus)} label={`${a.name} CPU`} />
-                          </td>
-                          <td>
-                            <BarCell percent={percentOf(u.mem, agentMemLimit(sys.data))} text={formatBytes(u.mem)} label={`${a.name} RAM`} />
-                          </td>
-                        </>
-                      ) : (
-                        <td colSpan={2} className="dim">
-                          —
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </Widget>
-
-          <Widget icon="list" title="任務" to="#/tasks" span={2}>
-            <div className="pair">
-              {TASK_PARTS.map((p) => (
-                <div key={p.key}>
-                  <div className={`big ${p.key === "queued" ? "" : p.cls}`}>{data.status.tasks[p.key]}</div>
-                  <div className="cap">{p.label}</div>
-                </div>
-              ))}
-            </div>
-            <TaskBar counts={data.status.tasks} />
-          </Widget>
-
-          <Widget icon="shield" title="待核准" to="#/approvals" span={2}>
-            <div className={data.status.approvals_pending > 0 ? "big c-warn" : "big"}>{data.status.approvals_pending}</div>
-            <table className="mini">
-              <tbody>
-                {data.approvals.slice(0, 4).map((a) => (
-                  <tr key={a.id}>
-                    <td className="ellipsis">
-                      <Txt value={actionLabel(a.action)} />
-                      <Txt className="tag" value={a.agent} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Widget>
-
-          <Widget icon="doc" title="最近的主機稽核" to="#/audit/host" span={4}>
-            <table className="mini mono">
-              <tbody>
-                {data.events.slice(0, 8).map((e, i) => (
-                  <tr key={`${e.ts}-${i}`}>
-                    <td className="dim col-time">{formatClock(e.ts)}</td>
-                    <td className="col-event">
-                      <Txt value={e.event} />
-                    </td>
-                    <td className="ellipsis dim">
-                      <Txt value={e.summary} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Widget>
+          <span className="sp" />
+          {quota.data && (quota.data.five_hour || quota.data.seven_day) && (
+            // 整塊是一個按鈕：在側邊欄看訂閱配額
+            <button type="button" className="ov-quota" aria-label="訂閱配額 (在側邊欄開啟)" onClick={() => open({ kind: "widget", id: "quota" })}>
+              <QuotaRow label="5 小時" w={quota.data.five_hour} nowS={nowS} o={layout.opts} />
+              <QuotaRow label="每週" w={quota.data.seven_day} nowS={nowS} o={layout.opts} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={spin ? "ov-refresh spin" : "ov-refresh"}
+            aria-label="立即更新"
+            title={updated ? `更新於 ${formatClock(updated.toISOString())}:${String(updated.getSeconds()).padStart(2, "0")}，每 ${refreshS} 秒自動重新整理；點擊立即重新整理` : "點擊立即重新整理"}
+            onClick={() => {
+              setSpin(true);
+              refreshAll();
+            }}
+            onAnimationEnd={() => setSpin(false)}
+          >
+            <Icon name="refresh" size={14} />
+            <span className="num">{updated ? formatHm(updated) : "—"}</span>
+          </button>
+          {failed.length > 0 && <Tip tone="bad" text={`更新失敗：${failed.join("、")}`} />}
+          <div className="seg" role="group" aria-label="時間範圍">
+            {RANGES.map((r) => (
+              <button key={r} type="button" className={layout.range === r ? "on" : undefined} aria-pressed={layout.range === r} onClick={() => setLayout({ ...layout, range: r })}>
+                {RANGE_LABEL[r]}
+              </button>
+            ))}
+          </div>
+          <Btn aria-pressed={editing} onClick={() => setEditing(!editing)}>
+            <Icon name="edit" size={14} /> 自訂
+          </Btn>
         </div>
-      )}
+        {editing && (
+          <div className="ov-editbar" role="region" aria-label="自訂總覽">
+            <b>自訂中</b>
+            <span className="dim">拖拉 widget 排序，或用 ↑↓；右上可調大小與隱藏</span>
+            {hidden.length > 0 && <span className="dim">加回：</span>}
+            {hidden.map((x) => (
+              <button key={x.id} type="button" className="ov-chip" onClick={() => setLayout(setItem(layout, x.id, { hide: false }))}>
+                + {WIDGETS[x.id].name}
+              </button>
+            ))}
+            <span className="sp" />
+            <Btn
+              onClick={() => {
+                // 版面、時間範圍、設定、卡片寬度回到預設；略過 24 小時的待處理保留
+                setLayout({ ...defaultLayout(), dismissed: layout.dismissed });
+                setCardMin(CARD_DEFAULT);
+                setDoneMin(DONE_DEFAULT);
+              }}
+            >
+              重設為預設
+            </Btn>
+            <Btn primary onClick={() => setEditing(false)}>
+              完成
+            </Btn>
+          </div>
+        )}
+        <MessageBar error={err} notice={action.notice ?? board.action.notice} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
+        <LoadBar on={board.refreshing} />
+        {!data && !error && <OverviewSkeleton />}
+        {data && (
+          <div className="wg">
+            {shown.map((x, i) => (
+              <Frame
+                key={x.id}
+                item={x}
+                def={WIDGETS[x.id]}
+                s={s}
+                editing={editing}
+                first={i === 0}
+                last={i === shown.length - 1}
+                onDrag={setDragging}
+                onDrop={(to) => {
+                  if (dragging) setLayout(dropItem(layout, dragging, to));
+                  setDragging(null);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+      <BladeTools.Provider value={<HalfToggle half={half} onToggle={toggleHalf} onBack={back} />}>
+        {task !== null && (
+          <TaskPanel
+            id={task}
+            onClose={() => go({ page: "overview" })}
+            onChanged={(msg) => {
+              board.action.setNotice(msg);
+              board.refresh();
+            }}
+          />
+        )}
+        {task === null && target !== null && (
+          <Blade title={<Txt value={bladeTitle} />} sub={bladeSub} onClose={() => setTarget(null)}>
+            {page && (
+              <p className="ov-blade-go">
+                <a className="btn sm pri" href={page}>
+                  開啟{pageName(page)}頁 <Icon name="next" size={12} />
+                </a>
+              </p>
+            )}
+            {target.kind === "widget" && <div className="w-body">{WIDGETS[target.id].body(s, true)}</div>}
+            {target.kind === "agent" && <AgentBlade s={s} name={target.name} />}
+            {target.kind === "env" && <EnvBlade s={s} name={target.name} />}
+            {target.kind === "row" && <RowBlade fields={target.fields} />}
+            {target.kind === "status" && <StatusBlade s={s} k={target.key} />}
+          </Blade>
+        )}
+      </BladeTools.Provider>
+      {board.dialogs}
     </div>
   );
 }

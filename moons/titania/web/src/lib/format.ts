@@ -35,6 +35,15 @@ export function formatHm(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** epoch 毫秒 → 同一天 `HH:mm` (`seconds` 時 `HH:mm:ss`)，其他天前面加 `MM/DD` */
+export function shortTime(ms: number, now: number = Date.now(), seconds = false): string {
+  const d = new Date(ms);
+  const n = new Date(now);
+  const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  const t = formatHm(d) + (seconds ? `:${pad(d.getSeconds())}` : "");
+  return sameDay ? t : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${t}`;
+}
+
 /** 從 now 起 minutes 分鐘後的本地時間：同一天 `HH:mm`，跨日 `MM/DD HH:mm` */
 export function endAt(minutes: number, now: number = Date.now()): string {
   const start = new Date(now);

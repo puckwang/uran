@@ -239,7 +239,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp`、`agent.decoys` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用 |
@@ -287,50 +287,57 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 頁面 | 路徑 | 區塊 | 內容 |
 |---|---|---|---|
 | 登入 | — | | 帳號、密碼 |
-| 總覽 | `#/` | 待處理 | 有項目時 |
-| | | 系統 | 三個圓餅、待重建的 Environment 容器數、執行中容器的 CPU、RAM |
-| | | | 待重建數連到系統頁 |
-| | | Agent | CPU、RAM，沒有用量資料時顯示 — |
-| | | 任務數 | 佇列中、處理中、今日完成、今日失敗 |
-| | | 待核准 | 動作名稱後緊接 agent 名稱 |
-| | | 最近的主機稽核 | 24 小時內最新的 10 筆，不含查看類事件 `web_view`、`web_view_suppressed` |
-| | | widget 標題 | 連到對應頁面 |
-| | | 更新 | [自動重新整理](#顯示與操作) |
-| | | | 右上角顯示更新時間，沒有重新整理按鈕 |
-| 看板 | `#/board`、`#/board?task=<id>` | 用途 | 一頁看出每個 Agent 在處理哪些任務、哪裡要你處理、完成了什麼 |
-| | | 資料 | `auto.status`、`agents.list`、`approvals.list` (待核准)，[自動重新整理](#顯示與操作) |
-| | | 狀態列 | 頂部一行，依流程排列，每項為圓點、名稱、數字；0 的項目只淡化圓點，數字改為一般字重 |
-| | | | 右側為「卡片最小寬度」滑桿：200–600 px，每格 20，預設 300；存在這個瀏覽器的 `localStorage` (`uran.boardCardMin`)，格式不對時用預設值 |
-| | | | 等待中 (空心圓)：Auto 等待中的任務數，連到 Auto 頁 (看原因) |
-| | | | 處理中 (藍)：執行中的 Auto 執行數 |
-| | | | 待核准 (黃)：待核准數，連到核准頁 |
-| | | | 已完成 (綠)：今天結果為 `done` 的執行數；已失敗 (紅)：今天其他結果 (失敗、取消、重新排入、daemon 停止) 的執行數；只算最近 100 筆執行紀錄 |
-| | | 處理序列 | 卡片格狀排列，欄數依視窗寬度與卡片最小寬度自動計算 |
-| | | | 一張任務卡為一個 Auto 執行 (一個 session)；另外，沒有對應執行的待核准、卡住的任務 (claim 中卻沒有 session)、Auto 等待中的任務各一張 |
-| | | | 順序：需要處理的在前 (待核准先到期的在前，卡住在後)，再來是執行中 (跑最久的在前)，最後是等待中 (照分派順序，最多 12 張，其餘寫「另有 n 筆等待中」連到 Auto 頁；已有卡片的任務不重複) |
+| 總覽 | `#/`、`#/?task=<id>` | 用途 | 一頁看出系統狀態、每個 Agent 在做什麼、哪裡要你處理；看板已併入 (舊的 `#/board`、`#/board?task=<id>` 轉到這裡) |
+| | | 頂端列 | 固定在最上方，不是 widget：狀態 (等待中、處理中、待核准、已完成、已失敗)、訂閱配額、更新、時間範圍、「自訂」 |
+| | | | 狀態：每項為圓點、名稱、數字；0 的項目淡化；點擊在側邊欄列出該狀態的任務；等待中、處理中、待核准為目前，已完成、已失敗為時間範圍內的合計 (側邊欄列最近結束的 12 筆) |
+| | | | 訂閱配額：5 小時、每週的已用百分比細條，一般為淺灰藍，超過系統的門檻 (齒輪) 時黃、紅 (數字同色)；滑過看重置的時刻與剩餘；整塊點擊在側邊欄開啟；agent 的 statusLine 回報，僅供參考；沒有回報時不顯示 |
+| | | | 更新：↻ 與最後一次有資料更新的時間 (`HH:mm`，滑過看到秒)，按下立即更新並轉一圈；讀取失敗時旁邊以 `!` 列出失敗的資料；平常[自動重新整理](#顯示與操作) |
+| | | | 時間範圍：1 小時、24 小時、7 天 (預設 1 小時)，影響系統的趨勢、任務、Agent、Supervisor、GitLab |
+| | | 版面 | 4 欄格線的 widget，寬度為 1、2、4 欄 (小、中、大)；視窗窄時欄數減少 |
+| | | | 不留空格：系統與 Repo 在小或中時跨兩列，旁邊疊兩個 widget |
+| | | | 「自訂」：拖拉或 ↑↓ 排序、調大小、× 隱藏；編輯列「加回」隱藏的 widget、「重設為預設」(版面、時間範圍、設定、卡片寬度回到預設；略過的待處理保留)、「完成」結束；自訂中點標題與列不開側邊欄 |
+| | | | 順序、大小、隱藏、時間範圍、略過的待處理、各 widget 的設定存在這個瀏覽器 (`uran.dashboard`)；逐項驗證，不認得的 widget 丟掉、缺的補在最後、其他欄位不對時用預設值 |
+| | | | 隱藏的 widget 不讀取資料；沒有內容的「待處理」不顯示 (自訂時仍顯示) |
+| | | widget 共用 | 標題：在側邊欄開啟完整內容；ⓘ：說明 (滑過或 focus 顯示，內文不放說明文字)；齒輪：這個 widget 的設定 (標題列下方的浮動視窗，有標題與 ×，點外面或 Esc 關閉；Esc 先關浮動視窗) |
+| | | | 能用圖示的用圖示 (開始時間、剩餘時間、用時、結束、最新動作、tool 次數、token、來源類型、GitLab 的類型)，滑過與螢幕閱讀器讀出名稱 |
+| | | | 原因、錯誤與注意事項用 `!` (黃為注意、紅為嚴重) 或 `i` 的提示，內容在滑過或 focus 時顯示，不直接寫在畫面上 |
+| | | | 一般資料用淺灰藍，只有異常用紅、黃；清單在 widget 內捲動，可搜尋與篩選 (比對畫面上的文字)，筆數為「篩選後 / 全部」，篩選後沒有時寫「沒有符合的項目」；第一次載入顯示骨架 |
+| | | | 時間：當天為 `HH:mm`，其他天前面加 `MM/DD`；完整時間 (`YYYY-MM-DD HH:mm:ss`) 在滑過與側邊欄 |
+| | | 側邊欄 | widget 標題、頂端列的狀態、Agent 名稱、Environment 名稱、任務、清單的列 (安全事件、Agent、Repo、Review 進度、Supervisor、GitLab、網路、Logs、Environment、主機稽核) 都在右側的側邊欄開啟，不切頁；要更詳細再按「開啟 X 頁」 |
+| | | | 從側邊欄內再開 (列、Agent、Environment) 時疊上去，標題列的 ← 返回 (最多 10 層)；從總覽開時重新開始；標題下寫種類 (Widget、Agent、Environment、狀態，清單的列為來源 widget 的名稱) |
+| | | | 清單的列：點擊或 Enter，側邊欄列出這一列的全部欄位；列內的按鈕照常動作 (不開側邊欄) |
+| | | | 任務：[任務面板](#共用元件) (`#/?task=<id>`)；Agent：時間範圍內的活動條 (圖例、時間軸)、狀態、Environment、模型、Auto、目前的任務 (處理中、待核准、卡住、等待中的清單)、用量、Supervisor 最近的指導；Environment：容器、用量、固定 IP、其中的 Agent |
+| | | | 浮在畫面上 (不擠壓 widget)，寬 540 px；標題列的按鈕放大到視窗的 50% (至少 540 px)，再按還原；狀態存在這個瀏覽器 (`uran.dashBladeHalf`)；寬 960 px 以下為全寬、沒有放大鈕；開啟時焦點移進側邊欄；Esc 關閉 |
+| | | 處理序列、完成序列的資料 | `auto.status`、`agents.list`、`approvals.list` (待核准)，[自動重新整理](#顯示與操作) |
+| | | 卡片寬度 | 「卡片最小寬度」：處理序列 200–600 px (預設 300，`uran.boardCardMin`)、完成序列 180–480 px (預設 260，`uran.doneCardMin`)，每格 20；存在這個瀏覽器的 `localStorage`，格式不對時用預設值 |
+| | | 處理序列 | 需要處理的與執行中的為卡片，格狀排列，欄數依寬度與卡片最小寬度自動計算；最多 2 列，超過時標題列顯示「展開全部」，在側邊欄看全部 |
+| | | | 齒輪：卡片最小寬度、等待中的任務 (縮小 (預設)、完整卡片、不顯示) |
+| | | | 一張卡片為一個 Auto 執行 (一個 session)；另外，沒有對應執行的待核准、卡住的任務 (claim 中卻沒有 session) 各一張 |
+| | | | 順序：需要處理的在前 (待核准先到期的在前，卡住在後)，再來是執行中 (跑最久的在前) |
 | | | | 滑鼠停在卡片區或焦點在卡片內時固定順序，自動重新整理不讓卡片移位 (新的接在後面) |
-| | | | 所有卡片等高 (撐到最高的卡片)，底部列貼齊卡片底 |
-| | | | 卡片頭：Agent 與第幾個執行 (`dev-2`，連到 Agent 頁，滑過看 session id)；執行中加上藍點「● 執行中」與已執行時間 (`n 分`) |
+| | | | 同一列的卡片等高 (撐到最高的卡片)，底部列貼齊卡片底 |
+| | | | 卡片頭：Agent 與第幾個執行 (`dev-2`，點擊在側邊欄看 Agent，滑過看 session id)；執行中加上藍點「● 執行中」與已執行時間 (`n 分`) |
 | | | | 編號：core 在執行開始時記錄，取同一個 Agent 執行中沒用到的最小編號，結束後釋出；執行中的編號不會變；遷移前的紀錄沒有編號，只顯示 Agent |
 | | | | 細條：已執行 / 每個任務的分鐘數 |
 | | | | 時間每 15 秒與每次資料更新時重算；剩餘不到 2 分鐘時細條與時間轉為琥珀色；到達上限時加上「· 超時」 (daemon 隨即停止這個執行) |
-| | | | 內文：任務編號與標題，點擊在看板右側開[任務面板](#共用元件) (`#/board?task=<id>`，與任務頁共用；取消、轉移、重新排入都在那裡)，不切到任務頁 |
+| | | | 內文：任務編號與標題，點擊在右側開任務面板 (取消、轉移、重新排入都在那裡) |
 | | | | 來源：類型 (MR、Issue、Repo、手動) 與 `group/project!iid` (MR)、`group/project#iid` (Issue)；有 `gitlab.url` 之下的 https 網址時連到 GitLab，開新分頁 |
 | | | | 執行中另有：開始時間 (`HH:mm`) 與剩餘時間 (`剩 n 分`，到達上限為「已超時」)、最新動作 (最後使用的 tool 與多久以前) |
 | | | | 用量：tool 次數 (失敗另以紅字標示)、token 輸入 / 輸出 (`1.2k`、`3.4M`)；hook 回報，agent 可以偽造或不送，僅供參考；沒有回報時不顯示 |
 | | | | 待核准：黃框；底部為「待核准」標籤、動作 (連到核准頁)、高風險標示 (中性外框標籤)、核准的剩餘時間 (`剩 n 分`；不到 10 分鐘轉為琥珀，到期寫「已逾期」並停用拒絕與核准；期限讀不出時寫「期限不明」，排在最後)、摘要第一行、拒絕 (紅框紅字) 與核准；高風險的核准先確認 (同核准頁) |
 | | | | 一張卡片有多筆待核准時只顯示最先到期的一筆，其餘寫「另有 n 筆」連到核准頁 |
 | | | | 沒有對應執行的待核准：內文為摘要第一行 |
-| | | | 卡住：紅框；底部為「卡住」標籤、「沒有 session」、取消任務 (先確認) |
-| | | | 等待中：虛線框；卡片頭為目標 Agent (沒有時寫「未分派」) 與「○ 等待中」，沒有細條進度；底部為要你處理才會動的等待原因 (黃字粗體：「Auto 沒開」「沒有 Agent 的規則符合」「保留中，等你確認」「不受信任，等你核准」；正常排隊 (Agent 的名額都在用) 不顯示原因) |
+| | | | 卡住：紅框；底部為「卡住」標籤、`!` (滑過看「沒有執行中的 session」)、取消任務 (先確認) |
+| | | | 等待中的任務 (Auto 排隊中) 用縮小版列在卡片下方：編號與標題 (點擊開任務面板)、目標 Agent (沒有時寫「未分派」)；照分派順序，最多 12 筆，其餘寫「另有 n 筆」連到 Auto 頁；已有卡片的任務不重複 |
+| | | | 要你處理才會動的等待原因以 ! 標示，滑過或 focus 顯示 (「Auto 沒開」「沒有 Agent 的規則符合」「保留中，等你確認」「不受信任，等你核准」)；正常排隊 (Agent 的名額都在用) 不標示；認不得的原因照原樣放在 `i` |
 | | | | 其他卡片沒有底部列與按鈕 |
-| | | 最近完成 | 處理序列下方，與處理序列相同的卡片格狀：最近 12 筆結束的執行，新的在前 |
-| | | | 卡片頭：Agent 與編號 (滑過看 session id)、完成 (綠字，結果為 `done`) 或失敗 (紅字、紅色左條，其他結果) |
+| | | 完成序列 | 最近 12 筆結束的執行，新的在前：第一列為卡片，其餘依齒輪：一行一筆 (預設；結果、任務、Agent、來源、用時、結束、tool、token)、縮小版 (結果圖示、編號、標題、Agent、多久以前) 或卡片；滑過看結果摘要 |
+| | | | 卡片頭：Agent 與編號 (點擊在側邊欄看 Agent，滑過看 session id)、完成 (綠字，結果為 `done`) 或失敗 (紅字、紅框，其他結果) |
 | | | | 內容：任務 (點擊開任務面板)、來源、開始時間、用時、多久以前、結果摘要、用量 |
 | | | 顏色 | 正常為灰白；藍為處理中、黃為等你核准、琥珀為接近時限 (兩者是不同的色票，深色主題也分得開)、綠為完成；紅只用於錯誤的外框、標籤、拒絕按鈕、失敗的文字與圓點，不用紅色底 |
 | Agent | `#/agents`、`#/agents?view=todos` | 分頁 | Agent、待辦 |
 | | | 列出 | 設定的 Agent |
-| | | | 已從設定移除的名稱只在仍有 session、claim 中的任務或待核准時列出：標「已移除」，不可進入 Agent 頁 (看板與任務面板也不給連結)、沒有 Auto 開關；結束 session、在任務面板「釋放任務」(取消它 claim 中的任務，之後可重新排入) 後就不再列出 |
+| | | | 已從設定移除的名稱只在仍有 session、claim 中的任務或待核准時列出：標「已移除」，不可進入 Agent 頁 (總覽與任務面板也不給連結)、沒有 Auto 開關；結束 session、在任務面板「釋放任務」(取消它 claim 中的任務，之後可重新排入) 後就不再列出 |
 | | | | 只在任務歷史出現過的名稱不列出 |
 | | | 卡片 | 狀態、session 數、目前任務、Environment |
 | | | | Auto 的狀態與剩餘時間，可開啟或停止 |
@@ -498,6 +505,62 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 讀不出時間的行顯示 — |
 | | | | 開啟時表格只留服務與狀態 |
 
+總覽預設的 widget (由上而下；最後四個預設隱藏)：
+
+| Widget | 預設寬度 | 內容 |
+|---|---|---|
+| 待處理 | 4 | 一列一項：`!` (紅為嚴重、黃為注意)、時間 (`pending.list` 的 `at_ms`、鎖住或回報的時間；沒有的留空)、說明、到處理頁面的按鈕、× |
+| | | 誘餌檔的鎖 (紅)：列出被停的 Agent；「查看」到主機稽核、「解除」確認後送 `decoy.ack`；不能略過；鎖檔讀不到時顯示「所有 Environment 不會啟動」 |
+| | | 訂閱配額：5 小時或每週用到 80% 以上時列入 |
+| | | 設定已變更、待重建的 Environment 容器：「套用」到系統頁 |
+| | | review checklist 還有未標記的項目：「查看」在側邊欄開啟 Review 進度 |
+| | | [`pending.list`](#顯示與操作) 的項目，按鈕為重建 (image 過舊)、查看 (白名單)、確認 (遷移、提案)、設定 (bot token)、勾選 (學習模式) |
+| | | × 略過 24 小時 (最多記 100 筆；image 過舊以種類記，天數變了仍略過)；側邊欄另列略過的項目 (淡色)，可「還原」 |
+| | | 說明單行顯示 (滑過看全文)，側邊欄換行顯示全文；資料還沒到齊時顯示骨架，讀不到時以 `!` 說明 |
+| 處理序列 | 4 | 見上表；齒輪調卡片最小寬度與等待中的任務 |
+| 完成序列 | 4 | 見上表；齒輪調卡片最小寬度與其餘的顯示方式 |
+| 系統 | 2，跨兩列 | CPU、RAM、HDD、Swap 各一條堆疊長條與百分比；超過門檻時百分比標色並加 ! (預設提醒 70%、警示 85%，齒輪可調，須提醒 < 警示) |
+| | | CPU、RAM 依 Agent、Environment 容器本身、uran 其他容器、系統分段：Environment 依序用一個色系 (4 個後重複)，其中各 Agent 用同色系的不同深淺，容器本身最淺；段之間有細縫 |
+| | | 各 Environment 容器內的 Agent 程序都算 (每個執行中的 Environment 容器各取一次)；Agent 的合計超過容器時等比例縮到容器的量 |
+| | | 容器本身 = 容器的用量 − 其中各 Agent 程序的合計；系統 = 整台 (容器引擎的 VM 或主機) 的用量 − 所有容器：CPU 為 agent 容器內隔 1 秒取兩次 `/proc/stat`，RAM 為 MemTotal − MemAvailable；讀不到時不列 |
+| | | HDD：主機上資料目錄 (`~/.uran`) 所在磁碟的已用 / 大小；workspace 在另一個磁碟時多一條 workspace 的 (沒有趨勢) |
+| | | 滑過或 focus 長條：時間範圍內的趨勢折線 (core 每分鐘取樣，與長條相同的整台用量，分格取平均；沒有取樣的格斷開；虛線為警示門檻) 與各段的圖例、占比 |
+| | | 表格依 Environment 分組：CPU (占全部 CPU 的整數百分比)、RAM、Swap；展開時列出各 Agent 與容器本身，收合時只列子項的顏色對應 (收合的狀態存在這個瀏覽器，`uran.sysClosed`)；另列 uran 其他容器、系統、可用 |
+| | | Swap：Environment 容器為容器的 cgroup (`memory.swap.current`)，Agent 為其程序的 VmSwap 合計，容器本身 = 容器 − 各 Agent；長條的其他 = 整台已用 − Environment 的容器；容器沒在執行、待重建的 Environment 以 `i`、`!` 標示 |
+| | | 右上為[系統狀態](#顯示與操作) (與長條相同的百分比；正常時不顯示)；`system.stats` 讀不到時以 `!` 說明；門檻的輸入框離開或 Enter 時才檢查，不合格時還原並以 `!` 說明範圍 |
+| 任務 | 2 | 一行摘要：完成、失敗、待核准數，核准的平均回應時間、過期數；失敗率 (失敗 / (完成 + 失敗)，四捨五入) ≥ 20% 時紅字標示 |
+| | | 密集長條：1 小時每格 1 分 (60 格)、24 小時每格 20 分 (72 格)、7 天每格 2 小時 (84 格)；每格由下而上為完成 (淺灰藍)、失敗 (紅)、送出的核准請求 (黃)，下方有基線；滑過或 focus 每一格看時段與數量 (核准請求為 0 時不寫) |
+| | | 待核准清單 (最多 4 筆，其餘在側邊欄)：動作、Agent、摘要第一行 (縮短，滑過看全部)、等了多久 (超過門檻時紅字；預設 30 分，齒輪可調 1–1440)、核准、拒絕 (高風險先確認；期限到了停用)；按鈕與數字不換行；點列在任務面板開啟 |
+| | | 失敗率標示與核准的處理數、過期數在 `!` 與滑過的提示 |
+| 安全事件 | 2 | 主機稽核最近 7 天、最新 100 筆 (滿 100 筆時標示)：讀取誘餌、誘餌監看失敗、WebUI 登入失敗、秘密掃描擋下的 GitLab 操作；欄位為時間、類型、對象、處置；可搜尋、依類型篩選 |
+| | | 處置：停止 (列出該 Environment 的 Agent)、停止失敗 (紅，`!` 說明)、未監看 (`!` 說明原因)、拒絕 (登入失敗的帳號後面加次數 `×n`)、擋下 |
+| Agent | 4 | 設定的 Agent 一列：狀態 (圓點，滑過看狀態) 與名稱、Environment、模型 (沒設定寫「預設」)、auto (▶，開啟中為藍色，滑過看並行數與到期時間)、執行時間與任務 (細長條加數字，失敗為紅)、tool 次數 / 失敗 (滑過看失敗次數)、token 入 / 出、CPU · RAM、repo 數、活動條 |
+| | | 活動條：時間範圍分成與任務長條相同的格數，每格取最嚴重的狀態：tool 失敗 (紅) > 等待核准 (黃) > 有活動 (淺灰藍)；圖例在欄位標題 |
+| | | 點欄位標題排序 (每一欄都可以；預設執行時間由多到少；存在這個瀏覽器，widget 與側邊欄共用)；最多顯示幾個 Agent 在齒輪調整 (預設 8，3–30)，其餘按「還有 n 個 Agent」在側邊欄看；點列在側邊欄開 Agent；已移除的 Agent 淡色 |
+| | | 活動條：「有活動」為 hook 回報的用量與 Auto 執行中的時間；「等待核准」從送出到決定 (還在等的到現在) |
+| | | tool 與 token 為 hook 回報，僅供參考 |
+| Repo | 2，跨兩列 | GitLab 專案的 bare mirror (大小、最後更新；沒有專案名稱時寫 `#<id>`) 與 agent 登記的 repo (路徑、Agent、大小、最後更新 (`.git` 的 index、HEAD 的修改時間)、狀態)；時間為「n 分前」；可搜尋 (路徑、Agent、種類、狀態)、依種類與 Agent 篩選 |
+| | | 狀態 (依序取第一個成立的)：有未提交的變更 (黃)、index 可能有未提交的變更 (黃，`i` 說明：git add 之後還沒 commit；加進後又還原也會這樣，到下次 commit 為止)、n 個未推送 commit (黃)、已推送、與 origin 不同 (黃)、未推送過 (黃)、不在分支上、不明；core 只在主機上讀 `.git`，不執行 git (見[架構](architecture.md#repo-的狀態與大小)) |
+| | | agent repo 的大小：一般檔案的合計，不跟隨 symlink；超過 20 萬個項目或還沒算好時寫 —；快取 5 分鐘 |
+| Review 進度 | 2 | 最近 20 份 review checklist：repo 與名稱、Agent、已標記 tag 的項目 / 全部 (全部標記時加 ✓)、各 tag 的數量 (多的在前)；點列在側邊欄看詳細 |
+| Supervisor | 2 | 時間範圍內最近 20 筆指導：supervisor、對象、內容 (最多 300 字；未送達的 `i` 在文字前)、時間；點列在側邊欄看全文與送達狀態 |
+| GitLab | 2 | 時間範圍內 agent 經 oberon 的操作 (最新 200 筆)：Issue、MR、Push、Pull (clone、checkout、取得討論) 與其他的數量 (core 在清單截斷前計)，oberon 最後一次呼叫 GitLab API 多久以前 |
+| | | 留言、連結 repo 依任務的來源歸 MR 或 Issue |
+| | | 清單：時間、類型 (圖示)、專案 (加上 `!iid`、`#iid`)、Agent、操作 (中文名稱與動作，例如 review 的 action、push 的分支) 與結果 (完成、待核准為黃、被拒或失敗為紅，原因在 `!`)；可搜尋、依類型與 Agent 篩選 |
+| 網路 | 2 | 最近 24 小時：允許、拒絕、套件請求的數量 (`audit.summary`)，連線數的直方圖 (最新 100 筆的紀錄，每格 30 分；被拒的紅色在上；滑過看數量) |
+| | | 清單：egress 網站紀錄最新 100 筆，依網域 (小寫，80、443 的 port 不寫)、Environment (由來源 IP 對應)、結果彙整，被拒的在前，再依次數；可搜尋、依 Environment 與結果篩選 |
+| | | 因不在白名單而被拒的列可「允許」，規則同[一鍵允許](#顯示與操作)；仿冒的網域 (xn--、非 ASCII) 在確認對話框以紅色警示放最上面，並寫明加入後所有 Environment 都能連線；不能一鍵允許的列以 `i` 說明原因 |
+| | | 要啟動報表容器：只在開啟時讀一次，不自動更新，按重新讀取再讀 |
+| Logs | 4 | 時間 (到秒)、服務、等級、訊息；服務可選全部 (預設) 或 egress、portia、miranda、oberon、titania、agent、auto、daemon，每個服務最後 100 行 (側邊欄 500 行)，新的在上，可搜尋、依等級篩選；讀不到的服務以 `!` 列出 |
+| | | 讀不出時間的行 (多行訊息的後續行) 跟著同一服務的前一行 |
+| | | 等級：先看結構化的等級 (`level=warn`、`"level":"error"`、`[WARN]`、` ERROR `)，沒有時看字樣：error (`error`、`exception`、`panic`、`fatal`、`fail`、`failed`)、warn (`warn`、`denied`、`blocked`、`refused`、`timeout`、`timed out`)，其他 info；字樣前後不是英數 (`_` 也算分隔)，路徑中的、「0 failed」「no error」「errors=0」不算 |
+| 訂閱配額 | 2 | 5 小時與每週的已用百分比與重置時刻 (剩餘在滑過的提示；隱藏；頂端列也有) |
+| Environment | 2 | 名稱與容器狀態、Agent、CPU、RAM (細長條)、Swap；點列在側邊欄開啟 (隱藏) |
+| Portia 套件 | 1 | 最近 24 小時的套件請求與拒絕 (`audit.summary`，要啟動報表容器，不自動更新)；學習模式結束、待勾選時以 `!` 標示 (隱藏) |
+| 轉送 | 1 | Environment、`:port → 127.0.0.1:port`、剩餘時間或永久；沒有在轉送時以 `!` 說明 (隱藏) |
+| 主機稽核 | 4 | 24 小時內最新 8 筆，不含查看類事件 (側邊欄為最近 1 天 50 筆)；時間、事件、內容；可搜尋、依事件篩選，點列看全部欄位 (隱藏) |
+
+
 Agent 的狀態由上而下判斷：
 
 | 條件 | 狀態 |
@@ -517,8 +580,8 @@ claim 中卻沒有 session 的任務標為卡住。
 
 | 項目 | 行為 |
 |---|---|
-| 左側導覽 | 總覽、看板、Agent、Auto、任務、核准、Environment、稽核紀錄 |
-| | 分隔線之後是設定、系統 |
+| 左側導覽 | 總覽、Agent、Auto、任務、核准、Environment、稽核紀錄 |
+| | 分隔線之後貼齊導覽的最下方：系統、設定 (設定在最下面) |
 | | 核准旁顯示待核准數 |
 | | 可收合 |
 | 使用者選單 | 頂列右上只顯示頭像：帳號的第一個字 |
@@ -529,15 +592,15 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 標題是麵包屑：上一層 › 名稱 |
 | | 標題下方是操作列 |
 | | 瀏覽器的上一頁也可回去 |
-| 右側面板 | 任務詳情 (任務頁與看板)、系統的 log |
-| | 預設為主內容區的 55% |
+| 右側面板 | 任務詳情 (任務頁與總覽)、系統的 log |
+| | 預設為主內容區的 55% (總覽的側邊欄為固定寬度，見[總覽](#畫面)) |
 | | 可拖曳左緣，或用鍵盤：左右鍵每次 32px、Home、End |
 | | 雙擊回到預設 |
 | | 寬度限制在 420px 與 min(75%, 清單留 360px) 之間 |
 | | 視窗 960px 以下時疊在清單下方，最高 50vh，不能拖曳 |
 | | Esc 關閉 (有對話框時先關對話框)；關閉後焦點回到開啟它的元素 |
 | | 任務還在讀取時顯示「讀取中」，找不到時顯示訊息，都可以關閉 |
-| | 看板開啟的任務面板跟著輪詢更新 |
+| | 總覽開啟的任務面板跟著輪詢更新 |
 | 對話框 | 標題與底部按鈕一直看得到，只有內容捲動 |
 | | 開啟時焦點在第一個輸入欄位 |
 | | 放寬、刪除類的確認：一句話的警示框、一列一項的事實表 |
@@ -602,20 +665,22 @@ claim 中卻沒有 session 的任務標為卡住。
 | | Agent 的卡片、Agent 頁、總覽的 Agent 用 agent 容器的上限 |
 | 系統 widget 的狀態 | 有已停止的服務：「N 個服務停止」，紅 |
 | | 未建立的不算 |
-| | 否則取三個圓餅與每個容器 CPU、RAM 中最嚴重的色調 |
+| | 否則取 CPU、RAM、Swap、HDD 中最嚴重的色調，門檻為系統 widget 齒輪的設定 (預設 70%、85%) |
 | | 紅：「用量過高」 |
 | | 黃：「用量偏高」 |
-| | 其他：「正常」 |
-| 總覽的圓餅 | CPU：執行中容器 CPU% 的合計 |
-| | RAM：執行中容器 RAM 的合計 / MemTotal |
-| | Swap：agent 容器 `/proc/meminfo` 的 SwapTotal − SwapFree |
+| | 正常時不顯示 |
+| 總覽的系統用量 | CPU：整台的用量 (`host_cpu_x10`；讀不到時為執行中容器 CPU% 的合計，取兩者較大的) 占全部 CPU 的比例 |
+| | RAM：MemTotal − MemAvailable (讀不到時為執行中容器 RAM 的合計，取兩者較大的) / MemTotal |
+| | Swap：整台的 SwapTotal − SwapFree (agent 容器 `/proc/meminfo`)；各 Environment 容器的量另讀 cgroup |
+| | HDD：主機上 `df` 回報的資料目錄所在磁碟 |
 | 待處理：`pending.list` | agent image 過舊 |
 | | 網路白名單有現在不允許的網域 |
 | | 設定遷移待確認 |
 | | GitLab 啟用但 bot token 未設定 |
 | | 待確認的設定提案 |
 | | 學習模式待勾選 |
-| | 各自連到設定頁 |
+| | 誘餌檔被碰到而停止的 Environment 數 (`decoy`，連到主機稽核) |
+| | 其他各自連到設定頁 |
 | 待核准提醒 | 分頁標題 `(N) uran` |
 | | 開啟使用者選單的「核准通知」時，瀏覽器詢問權限 |
 | | 開啟後筆數增加時發通知，只寫筆數 |
@@ -669,7 +734,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | `uran.notify` | 核准通知 |
 | `uran.refreshSeconds` | 自動重新整理 |
 | `uran.bladeWidth` | 右側面板寬度 |
-| `uran.boardCardMin` | 看板卡片的最小寬度 (px) |
+| `uran.boardCardMin` | 總覽處理序列、完成序列卡片的最小寬度 (px) |
+| `uran.dashboard` | 總覽的版面：widget 的順序、大小、隱藏，時間範圍，略過的待處理，各 widget 的設定 (用量門檻、逾期分鐘數、Agent 列數) |
+| `uran.dashBladeHalf` | 總覽的側邊欄是否放大到視窗的 50% |
 
 ### 前端 API
 
@@ -681,6 +748,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | `POST /api/logout` | 登出 |
 | `GET /api/session` | 確認 session，只回帳號 |
 | `GET /api/overview` | 總覽，快取 5 秒 |
+| `GET /api/dashboard?range=` | 總覽的 widget 資料：`range` 只接受 `1h`、`24h`、`7d` (位元組完全相等) |
+| `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比 (0–100 的整數) 與重置時間 |
+| `POST /api/decoy/ack` | 解除誘餌檔的鎖：`{name}` (Environment)，放寬；沒有鎖時拒絕；先寫稽核 `decoy` (`action: ack`)，寫不進去就不解除 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
 | `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則 |
@@ -713,8 +783,8 @@ claim 中卻沒有 session 的任務標為卡住。
 | `GET /api/settings/version` | 版本 |
 | `POST /api/csp-report` | CSP 違規寫入 `daemon.log` 與主機稽核 |
 | | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
-| `GET /api/system` | 系統：每個容器的資源用量 |
-| `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Background 與程序 |
+| `GET /api/system` | 系統：每個容器的資源用量、主機上資料目錄所在磁碟的用量 |
+| `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Swap、Background 與程序 (所有 Environment 容器) |
 | `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
 | `GET /api/tasks/{id}/events` | 任務的事件、來源類型與 GitLab 連結 (MR／Issue、專案) |
 | `GET /api/auto` | Auto 的狀態 |
@@ -840,6 +910,8 @@ claim 中卻沒有 session 的任務標為卡住。
 | 寫入 4 個 Secret | `secrets.set` |
 | 查看系統、Agent 的資源與程序、Agent 的 todo、任務詳情、Auto 狀態、稽核摘要與紀錄、主機稽核篩選、待處理、log、學習模式狀態與學到的套件 | `system.stats`、`agents.usage`、`agents.todos`、`tasks.detail`、`auto.status`、`audit.summary`、`audit.records`、`audit.host`、`pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror、使用者層級的 Claude 設定、轉送與 listen 的 port | `agents.get`、`environments.list`、`mirrors.list`、`claude.get`、`forward.list`、`forward.ports` |
+| 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
+| 解除誘餌檔的鎖 | `decoy.ack` |
 | 開啟、關閉 Auto，分派順序 | `auto.start`、`auto.stop`、`auto.order` |
 | 新增、修改、改名、刪除 Agent，寫入它的 `CLAUDE.md` 與 Tool 權限；新增、修改、改名、刪除 Environment；寫入使用者層級的 `CLAUDE.md`、`settings.json` | `agents.save`、`agents.rename`、`agents.delete`、`agents.file`、`environments.save`、`environments.rename`、`environments.delete`、`claude.set` |
 | 從 GitHub 或範圍內的 GitLab 加入 Skill、Rule、Plugin 等 (預覽後確認)，移除 | `claude.add`、`claude.add_confirm`、`claude.remove` |
@@ -849,7 +921,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式。
+- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。
@@ -863,6 +935,7 @@ claim 中卻沒有 session 的任務標為卡住。
 |---|---|
 | `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
 | `web` | 任務與核准 |
+| `decoy` | 解除誘餌檔的鎖：`environment`、`action: ack`、`path`；先寫入，寫不進去就不解除 |
 | `claude_add_preview`、`claude_added`、`claude_removed` | 加入 Skill 等的預覽 (`source`)、確認 (`item`、`source`、`replacing`、`files`、`runs_code`)、移除 (`item`) |
 | `web_login`、`web_login_failed` | 登入成功、失敗 |
 | `web_logout` | `reason`：`user`，登出 |

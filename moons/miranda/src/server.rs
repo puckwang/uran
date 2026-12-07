@@ -1,13 +1,14 @@
-//! HTTP：`POST /mcp` (agent) 與 `GET /healthz` (compose healthcheck)。
+//! HTTP：`POST /mcp` (agent)、`POST /hook`、`POST /hook/guidance` (Claude Code 的 hook)、`POST /hook/quota` (statusLine) 與 `GET /healthz` (compose healthcheck)。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 
 use crate::relay::Relay;
 use crate::{MAX_BODY, mcp, valid_agent};
@@ -21,6 +22,8 @@ pub fn router(relay: Arc<Relay>) -> Router {
     Router::new()
         .route("/mcp", post(mcp_post).get(not_allowed).delete(not_allowed))
         .route("/hook", post(hook_post))
+        .route("/hook/guidance", post(guidance_post))
+        .route("/hook/quota", post(quota_post))
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(relay)
@@ -96,12 +99,74 @@ async fn hook_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: By
     }
 }
 
-async fn mcp_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
+/// 確認送達的建議 id：1 到 5 個正整數 (與 core 一次給的上限相同)
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuidanceAck {
+    ack: Vec<u64>,
+}
+
+/// hook (`/opt/uran/hooks/guidance`)：body `{}` 取得 supervisor 給這個 agent 的建議；交給 claude 後以
+/// `{"ack": [id, …]}` 確認送達 (沒確認的下次再給)。其他 body 回 400；core 斷線時回 503，hook 不輸出任何東西
+async fn guidance_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
     let (agent, session) = match identity(&headers) {
         Ok(id) => id,
         Err((status, msg)) => return plain(status, msg),
     };
-    match mcp::handle(&body, agent, session, &relay).await {
+    // 直接以 struct 解析 (重複的 key、未知欄位都拒絕)；不是 ack 時必須是空的物件
+    let (op, args) = match serde_json::from_slice::<GuidanceAck>(&body) {
+        Ok(a) if (1..=5).contains(&a.ack.len()) && a.ack.iter().all(|i| *i > 0 && *i <= i64::MAX as u64) => {
+            ("guidance_ack", serde_json::json!({"ids": a.ack}))
+        }
+        Ok(_) => return plain(StatusCode::BAD_REQUEST, "ack must be 1 to 5 positive ids"),
+        Err(_) => {
+            let empty = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.as_object().map(|o| o.is_empty()))
+                .unwrap_or(false);
+            if !empty {
+                return plain(StatusCode::BAD_REQUEST, "body must be {} or {\"ack\": [ids]}");
+            }
+            ("guidance_take", serde_json::json!({}))
+        }
+    };
+    match relay.call(op, agent, session, args).await {
+        Ok(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
+        Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
+    }
+}
+
+/// statusLine (`/opt/uran/hooks/statusline`) 回報的訂閱配額。格式不對回 400；core 斷線時 503
+async fn quota_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
+    let (agent, session) = match identity(&headers) {
+        Ok(id) => id,
+        Err((status, msg)) => return plain(status, msg),
+    };
+    let Some(q) = serde_json::from_slice::<crate::hook::QuotaReport>(&body)
+        .ok()
+        .filter(crate::hook::QuotaReport::valid)
+    else {
+        return plain(StatusCode::BAD_REQUEST, "invalid quota report");
+    };
+    let args = serde_json::to_value(&q).unwrap_or_default();
+    match relay.call("quota_report", agent, session, args).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
+    }
+}
+
+async fn mcp_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (agent, session) = match identity(&headers) {
+        Ok(id) => id,
+        Err((status, msg)) => return plain(status, msg),
+    };
+    let source = peer.map(|Extension(ConnectInfo(a))| a.ip());
+    match mcp::handle(&body, agent, session, &relay, source).await {
         None => StatusCode::ACCEPTED.into_response(),
         Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
     }

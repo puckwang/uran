@@ -76,6 +76,10 @@ pub enum Route {
     LearnStop,
     LearnReview,
     LearnApply,
+    /// 總覽：訂閱配額、彙總、解除誘餌檔的鎖
+    Quota,
+    Dashboard,
+    DecoyAck,
     /// 這個帳號的 session (titania 自己處理，不經 core)
     Sessions,
     SessionsRevoke,
@@ -119,7 +123,9 @@ impl Route {
             | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
             | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm
             | ClaudeRemove | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply | SessionsRevoke => Method::POST,
+            | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -156,6 +162,7 @@ impl Route {
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
             Route::AgentDetail => Some(&["name"]),
+            Route::Dashboard => Some(&["range"]),
             Route::Asset | Route::Index => None,
             _ => Some(&[]),
         }
@@ -167,7 +174,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 62] = [
+pub const FIXED: [(&str, Route); 65] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -223,6 +230,9 @@ pub const FIXED: [(&str, Route); 62] = [
     ("/api/audit/host", Route::AuditHost),
     ("/api/pending", Route::Pending),
     ("/api/logs", Route::Logs),
+    ("/api/quota", Route::Quota),
+    ("/api/dashboard", Route::Dashboard),
+    ("/api/decoy/ack", Route::DecoyAck),
     ("/api/learn", Route::Learn),
     ("/api/learn/start", Route::LearnStart),
     ("/api/learn/stop", Route::LearnStop),

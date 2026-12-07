@@ -299,7 +299,7 @@ test("Mirror：唯讀表格 (專案 id、專案、大小、最後 fetch 的本�
   const rows = page.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, "3"]);
-  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900.0 KiB", "—", "0"]);
+  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0"]);
   await expect(page.getByRole("button", { name: /刪除|移除/ })).toHaveCount(0);
   await page.getByRole("button", { name: "重新整理" }).click();
   await expect(rows).toHaveCount(2);
@@ -475,80 +475,123 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await done();
 });
 
-test("看板的任務面板：Esc 關閉並把焦點還給卡片、找不到的任務顯示訊息並可關閉", async ({ page }) => {
+test("總覽的任務面板：Esc 關閉並把焦點還給卡片、找不到的任務顯示訊息並可關閉", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/board");
+  // 舊的看板網址導到總覽
+  await expect(page.getByRole("region", { name: "處理序列" })).toBeVisible();
   const link = page.getByRole("region", { name: "處理序列" }).getByRole("link", { name: /^#16/ });
   await link.click();
-  await expect(page).toHaveURL(/#\/board\?task=16$/);
+  await expect(page).toHaveURL(/#\/\?task=16$/);
   await expect(page.locator("aside")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page).toHaveURL(/#\/board$/);
+  await expect(page).toHaveURL(/#\/$/);
   await expect(link).toBeFocused();
-  await page.goto("/#/board?task=999");
+  await page.goto("/#/?task=999");
   const blade = page.locator("aside");
   await expect(blade).toContainText("找不到任務 #999");
   await blade.getByRole("button", { name: "關閉" }).click();
-  await expect(page).toHaveURL(/#\/board$/);
+  await expect(page).toHaveURL(/#\/$/);
   await done();
 });
 
-test("看板：狀態列、處理序列 (需要處理的在前，就地處理；等待中接在最後)、最近完成", async ({ page }) => {
+test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (就地處理；等待中接在最後)、最近完成", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "看板" }).click();
-  await expect(page).toHaveURL(/#\/board$/);
+  // 看板已併入總覽：導覽沒有看板
+  await expect(page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "看板" })).toHaveCount(0);
   const states = page.getByRole("list", { name: "狀態" });
   await expect(states.getByRole("listitem")).toHaveText([/等待中\s*\d+/, "處理中 1", "待核准 1", /已完成/, /已失敗/]);
-  await expect(page.getByRole("region", { name: "處理序列" }).getByText("待核准")).toBeVisible();
-  await expect(states.getByRole("link", { name: /待核准/ })).toHaveAttribute("href", "#/approvals");
+  await expect(page.getByRole("region", { name: "處理序列" }).locator(".bd-lbl", { hasText: "待核准" })).toBeVisible();
+  await expect(states.getByRole("button", { name: /待核准/ })).toBeVisible();
   const run = page.getByRole("region", { name: "處理序列" });
   const cards = run.getByRole("article");
-  // 需要處理的在前：待核准 (沒有對應執行)、卡住，再來是執行中，最後是等待中
-  await expect(cards).toHaveCount(5);
+  // 需要處理的在前：待核准 (沒有對應執行)、卡住，再來是執行中；等待中的任務用縮小版列在下方
+  await expect(cards).toHaveCount(3);
   await expect(cards.nth(0)).toContainText("核准");
   await expect(cards.nth(1)).toContainText("卡住");
-  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/board?task=16");
+  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/?task=16");
   // 來源、時間、最新動作、用量
   await expect(cards.nth(2).getByRole("link", { name: "team/app!34" })).toHaveAttribute("href", "https://gitlab.example.com/team/app/-/merge_requests/34");
-  await expect(cards.nth(2)).toContainText("開始");
+  // 時間、tool、token 用圖示代替文字 (滑過與螢幕閱讀器讀出名稱)；tool 的失敗以 ! 提示
+  await expect(cards.nth(2).getByRole("img", { name: "開始" })).toBeVisible();
+  await expect(cards.nth(2).getByRole("img", { name: "剩餘" })).toBeVisible();
+  await expect(cards.nth(2).getByRole("img", { name: "最新動作" })).toBeVisible();
   await expect(cards.nth(2)).toContainText("Bash");
-  await expect(cards.nth(2)).toContainText("tool 12");
-  await expect(cards.nth(2)).toContainText("token 12.3k / 2.1k");
-  await expect(cards.nth(2).getByRole("button")).toHaveCount(0);
+  await expect(cards.nth(2).locator(".bd-meta").filter({ has: page.getByRole("img", { name: /^tool 次數/ }) })).toContainText("12");
+  await expect(cards.nth(2).getByRole("img", { name: "1 次失敗" })).toBeVisible();
+  await expect(cards.nth(2)).toContainText("12.3k / 2.1k");
+  await expect(cards.nth(2).getByRole("img", { name: "MR" })).toBeVisible();
+  // 卡住、高風險：說明在 ! 的 tooltip，不直接寫在卡片上
+  await expect(cards.nth(1)).not.toContainText("沒有 session");
+  await expect(cards.nth(1).getByRole("img", { name: /沒有執行中的 session/ })).toBeVisible();
+  await expect(cards.nth(0).getByRole("img", { name: /^高風險/ })).toBeVisible();
+  // 不需要處理的卡片沒有動作按鈕 (只有 Agent 名稱可點)
+  await expect(cards.nth(2).getByRole("button")).toHaveText(["auto-1-1"]);
+  await expect(cards.nth(2).locator("footer")).toHaveCount(0);
   await expect(cards.nth(2)).toContainText("執行中");
-  await expect(cards.nth(3)).toContainText("等待中");
+  const waiting = run.getByRole("list", { name: "等待中的任務" }).getByRole("listitem");
+  await expect(waiting).toHaveCount(2);
+  await expect(waiting.nth(0).getByRole("link", { name: /^#18/ })).toHaveAttribute("href", "#/?task=18");
   // 正常排隊 (名額都在用) 不顯示原因
-  await expect(cards.nth(3).locator(".bd-tk-why")).toHaveCount(0);
-  await expect(cards.nth(4)).toContainText("未分派");
-  await expect(cards.nth(4).locator(".bd-tk-why.warn")).toHaveText("沒有 Agent 的規則符合");
+  await expect(waiting.nth(0).locator(".bd-chip-why")).toHaveCount(0);
+  await expect(waiting.nth(1)).toContainText("未分派");
+  // 要你處理才會動的原因：! 圖示，滑過或 focus 看原因
+  await expect(waiting.nth(1).getByRole("img", { name: "沒有 Agent 的規則符合" })).toBeVisible();
+  // 點 Agent 名稱：在側邊欄看 Agent (不切頁)，可放大到視窗的 50% (存在這個瀏覽器)
+  await cards.nth(2).getByRole("button", { name: "auto-1-1" }).click();
+  const side = page.getByRole("complementary", { name: "詳細" });
+  await expect(side.getByRole("heading", { level: 2 })).toHaveText("auto-1");
+  await expect(side).toContainText("Environment");
+  const narrow = (await side.boundingBox())!.width;
+  await side.getByRole("button", { name: "放大側邊欄到視窗的 50%" }).click();
+  expect((await side.boundingBox())!.width).toBeGreaterThan(narrow);
+  expect(Math.round((await side.boundingBox())!.width)).toBe(Math.round(page.viewportSize()!.width / 2));
+  await page.reload();
+  await page.getByRole("region", { name: "處理序列" }).getByRole("article").nth(2).getByRole("button", { name: "auto-1-1" }).click();
+  await expect(side.getByRole("button", { name: "還原側邊欄寬度" })).toHaveAttribute("aria-pressed", "true");
+  await side.getByRole("button", { name: "還原側邊欄寬度" }).click();
+  await expect(side.getByRole("link", { name: /開啟 Agent 頁/ })).toHaveAttribute("href", "#/agents/auto-1");
+  // Esc 關閉側邊欄
+  await page.keyboard.press("Escape");
+  await expect(side).toHaveCount(0);
   // Agent 的第幾個執行，滑過看 session
   await expect(cards.nth(2).getByTitle("auto-1 · session 3f9a2c71d04be58e")).toHaveText("auto-1-1");
-  const recent = page.getByRole("region", { name: "最近完成" });
+  const recent = page.getByRole("region", { name: "完成序列" });
   await expect(recent.getByText("失敗", { exact: true })).toHaveCount(1);
   await expect(recent).toContainText("timeout after 15 minutes");
-  await expect(recent.getByRole("button")).toHaveCount(0);
-  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("token 1.5M / 40k");
+  // 完成的卡片沒有動作 (只有 Agent 名稱可點)
+  await expect(recent.locator(".w-body footer")).toHaveCount(0);
+  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("1.5M / 40k");
   await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("手動");
   // 最近完成在處理序列下方
   const yRun = (await run.boundingBox())!.y;
   expect((await recent.boundingBox())!.y).toBeGreaterThan(yRun);
-  // 點任務：在看板右側開任務面板，不切到任務頁；關閉後留在看板
+  // 點任務：在總覽右側開任務面板，不切到任務頁；關閉後留在總覽
   await recent.getByRole("link", { name: /^#9/ }).click();
-  await expect(page).toHaveURL(/#\/board\?task=9$/);
+  await expect(page).toHaveURL(/#\/\?task=9$/);
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade).toContainText("已完成的任務");
   await expect(blade).toContainText("LGTM");
   await blade.getByRole("button", { name: /關閉/ }).click();
-  await expect(page).toHaveURL(/#\/board$/);
+  await expect(page).toHaveURL(/#\/$/);
   await expect(blade).toHaveCount(0);
-  // 卡片的最小寬度：存在這個瀏覽器，重新整理後仍在
-  const width = page.getByRole("slider", { name: "卡片最小寬度" });
+  // 卡片的最小寬度 (widget 的齒輪)：存在這個瀏覽器，重新整理後仍在
+  await page.getByRole("button", { name: "處理序列 設定" }).click();
+  const width = page.getByRole("dialog", { name: "處理序列 設定" }).getByRole("slider", { name: "卡片最小寬度" });
   await width.fill("500");
   await expect(page.getByText("500 px")).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: "處理序列 設定" }).click();
   await expect(page.getByRole("slider", { name: "卡片最小寬度" })).toHaveValue("500");
+  await page.keyboard.press("Escape");
+  // 重新整理後不開齒輪，存過的寬度也已套用 (處理序列與完成序列)
+  await page.reload();
+  await expect(page.getByRole("region", { name: "完成序列" })).toBeVisible();
+  const rootVar = (n: string) => page.evaluate((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim(), n);
+  expect(await rootVar("--bd-card-min")).toBe("500px");
+  expect(await rootVar("--bd-done-min")).toBe("260px");
   // 高風險的核准先確認，取消不送出
   await cards.nth(0).getByRole("button", { name: "核准" }).click();
   await expect(page.getByRole("dialog", { name: "核准高風險的操作" })).toBeVisible();
@@ -671,5 +714,59 @@ test("Claude 設定：從 GitHub、GitLab 加入的項目顯示來源，可「�
   await dialog.getByRole("button", { name: "取消" }).click();
   await card.getByRole("button", { name: "新增" }).click();
   await expect(page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" }).getByLabel("來源")).toHaveValue("");
+  await done();
+});
+
+test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器；時間範圍；誘餌檔的鎖可解除；頂端列的配額與配額提醒；網路的一鍵允許", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  // 頂列的配額 (5 小時、每週)
+  const quota = page.getByRole("button", { name: "訂閱配額 (在側邊欄開啟)" });
+  await expect(quota).toContainText("42%");
+  await expect(quota).toContainText("87%");
+  // 待處理：誘餌檔停止的 Environment，解除前先確認
+  const alerts = page.getByRole("region", { name: "待處理" });
+  await expect(alerts).toContainText("sandbox 讀取誘餌");
+  await alerts.getByRole("button", { name: "解除" }).click();
+  await page.getByRole("dialog", { name: "解除誘餌檔的鎖" }).getByRole("button", { name: "解除" }).click();
+  await expect(alerts).not.toContainText("sandbox");
+  // 配額用到 80% 以上列入待處理；× 略過 24 小時 (存在這個瀏覽器)
+  await expect(alerts).toContainText("訂閱配額每週已用 87%");
+  await alerts.getByRole("button", { name: /^略過：訂閱配額/ }).click();
+  await expect(alerts).not.toContainText("訂閱配額");
+  await page.reload();
+  await expect(alerts).toContainText("Agent image");
+  await expect(alerts).not.toContainText("訂閱配額");
+  // 網路：依網域彙整，被拒的在前；一鍵允許先確認
+  const net = page.getByRole("region", { name: "網路" });
+  await expect(net.locator("tbody tr").first()).toContainText("blocked0.example.com");
+  await expect(net.locator("tbody tr").first()).toContainText("default");
+  await net.locator("tbody tr").first().getByRole("button", { name: "允許" }).click();
+  await expect(page.getByRole("dialog", { name: "加入網路白名單" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  // 時間範圍
+  await page.getByRole("group", { name: "時間範圍" }).getByRole("button", { name: "7 天" }).click();
+  await expect(page.getByRole("group", { name: "時間範圍" }).getByRole("button", { name: "7 天" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "Review 進度" })).toContainText("14/20");
+  await expect(page.getByRole("region", { name: "Supervisor" })).toContainText("先跑完單元測試再 push");
+  // 自訂：隱藏 Logs、加回訂閱配額、把系統改成大
+  await page.locator(".ovtop").getByRole("button", { name: "自訂" }).click();
+  await page.getByRole("button", { name: "隱藏 Logs" }).click();
+  await expect(page.getByRole("region", { name: "Logs" })).toHaveCount(0);
+  await page.getByRole("button", { name: "+ 訂閱配額" }).click();
+  await page.getByRole("combobox", { name: "系統 大小" }).selectOption("4");
+  await page.getByRole("button", { name: "系統 往前" }).click();
+  await page.locator(".ovtop").getByRole("button", { name: "完成" }).click();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Logs" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "訂閱配額" })).toContainText("42%");
+  await expect(page.getByRole("region", { name: "系統" })).toHaveClass(/w4/);
+  await expect(page.getByRole("group", { name: "時間範圍" }).getByRole("button", { name: "7 天" })).toHaveAttribute("aria-pressed", "true");
+  // 重設回預設
+  await page.locator(".ovtop").getByRole("button", { name: "自訂" }).click();
+  await page.getByRole("button", { name: "重設" }).click();
+  await page.locator(".ovtop").getByRole("button", { name: "完成" }).click();
+  await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "訂閱配額" })).toHaveCount(0);
   await done();
 });

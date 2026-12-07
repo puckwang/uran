@@ -15,7 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::admin::{
-    Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed, WebView,
+    DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed,
+    WebView,
 };
 use crate::agents::{
     AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
@@ -157,6 +158,16 @@ pub(crate) fn bounded<'de, D: Deserializer<'de>, const LO: u16, const HI: u16>(d
         Ok(v)
     } else {
         Err(serde::de::Error::custom("out of range"))
+    }
+}
+
+/// 同 [`bounded`]，可為 null
+pub(crate) fn bounded_opt<'de, D: Deserializer<'de>, const LO: u16, const HI: u16>(
+    d: D,
+) -> Result<Option<u16>, D::Error> {
+    match Option::<u16>::deserialize(d)? {
+        Some(v) if !(LO..=HI).contains(&v) => Err(serde::de::Error::custom("out of range")),
+        v => Ok(v),
     }
 }
 
@@ -372,6 +383,12 @@ pub enum Op {
     WebView(WebView),
     /// (titania 自動送出) 沒有送到 core 的登入、登出、查看的數量 (之後補一筆)
     WebSuppressed(WebSuppressed),
+    /// 訂閱配額 (agent 的 statusLine 回報的最新一筆；agent 可以偽造，僅供參考)
+    QuotaGet(Empty),
+    /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、supervisor 的指導、誘餌檔的鎖
+    DashboardGet(DashboardArgs),
+    /// 解除誘餌檔觸發後的 Environment 鎖 (放寬：允許再次啟動)；與 `uran decoy ack` 相同
+    DecoyAck(ByName),
 }
 
 impl Op {
@@ -448,6 +465,9 @@ impl Op {
             Op::SessionLogout(_) => "session.logout",
             Op::WebView(_) => "web.view",
             Op::WebSuppressed(_) => "web.suppressed",
+            Op::QuotaGet(_) => "quota.get",
+            Op::DashboardGet(_) => "dashboard.get",
+            Op::DecoyAck(_) => "decoy.ack",
         }
     }
 
@@ -492,6 +512,7 @@ impl Op {
                 | Op::LearnStart(_)
                 | Op::LearnStop(_)
                 | Op::LearnApply(_)
+                | Op::DecoyAck(_)
         )
     }
 
@@ -535,7 +556,10 @@ impl Op {
             | Op::LearnStatus(a)
             | Op::LearnStop(a)
             | Op::LearnReview(a)
-            | Op::SessionLogin(a) => serde_json::to_value(a),
+            | Op::SessionLogin(a)
+            | Op::QuotaGet(a) => serde_json::to_value(a),
+            Op::DashboardGet(a) => serde_json::to_value(a),
+            Op::DecoyAck(a) => serde_json::to_value(a),
             Op::TasksDetail(a) => serde_json::to_value(a),
             Op::AutoStart(a) => serde_json::to_value(a),
             Op::AutoStop(a) => serde_json::to_value(a),
@@ -715,6 +739,9 @@ impl Request {
             "session.logout" => Op::SessionLogout(args(raw.args).map_err(|e| (Some(id), e))?),
             "web.view" => Op::WebView(args(raw.args).map_err(|e| (Some(id), e))?),
             "web.suppressed" => Op::WebSuppressed(args(raw.args).map_err(|e| (Some(id), e))?),
+            "quota.get" => Op::QuotaGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "dashboard.get" => Op::DashboardGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "decoy.ack" => Op::DecoyAck(args(raw.args).map_err(|e| (Some(id), e))?),
             _ => {
                 return Err((
                     Some(id),
@@ -1007,6 +1034,10 @@ mod tests {
             r#"{"id":31,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":32,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":2,"views":3}}"#,
             r#"{"id":33,"op":"session.logout","actor":"uran","args":{"reason":"evicted","count":2}}"#,
+            r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
+            r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
+            r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
+            r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
         ];
         for l in lines {
             let r = ok(l);
@@ -1028,6 +1059,20 @@ mod tests {
             r#"{"id":1,"op":"config.set","actor":"uran","args":{"changes":[{"key":"gitlab.URL","value":"https://x.example"}]}}"#,
             r#"{"id":1,"op":"config.set","actor":"uran","args":{"changes":[["agent.memory","8g"]]}}"#,
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
+            // 總覽與誘餌檔：範圍只有三種 (大小寫、空白、數字都不收)，名稱照 Agent / Environment 的規則
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":" 1h"}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"30d"}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":1}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h","agent":"x"}}"#,
+            r#"{"id":1,"op":"quota.get","actor":"uran","args":{"agent":"main"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"../default"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"Default"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"default","name":"x"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"default","all":true}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":["default"]}"#,
             r#"{"id":1,"op":"start","actor":"uran","args":{}}"#,
             // auto、學習模式：期間有上限；沒有「指定任務」「類型」的參數
             r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"a","minutes":1441}}"#,
@@ -1204,6 +1249,17 @@ mod tests {
                 .writes()
         );
         assert!(!ok(r#"{"id":1,"op":"status","actor":"uran","args":{}}"#).op.writes());
+        assert!(
+            ok(r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#)
+                .op
+                .writes()
+        );
+        assert!(
+            !ok(r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"24h"}}"#)
+                .op
+                .writes()
+        );
+        assert!(!ok(r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#).op.writes());
     }
 
     #[test]

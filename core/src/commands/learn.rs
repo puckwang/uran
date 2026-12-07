@@ -67,7 +67,7 @@ fn report_truncated(entries: usize) -> bool {
     entries >= REPORT_LIMIT
 }
 
-fn save(home: &Home, s: &State) -> Result<()> {
+pub(crate) fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, FILE, s)
 }
 

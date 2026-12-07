@@ -1,12 +1,11 @@
-/* 總覽：右上角的更新時間與重新整理 */
+/* 總覽的頂端列 (固定，不是 widget)：狀態、配額、更新、時間範圍、自訂 */
 .ovtop {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--mute);
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  font-size: 13px;
 }
 
 /* 總覽 widget */
@@ -14,10 +13,13 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
+  /* 不留空格：跨兩列的 widget (系統、Repo) 旁邊疊兩個元件 */
+  grid-auto-flow: row dense;
 }
 
 .w {
-  min-height: 150px;
+  min-width: 0;
+  min-height: 120px;
   display: flex;
   flex-direction: column;
   padding: 14px 16px;
@@ -467,7 +469,8 @@
 }
 
 .ch-bar .ch-track,
-.ch-pie .ch-track {
+.ch-pie .ch-track,
+.ov-q-m .ch-track {
   fill: var(--track);
 }
 
@@ -571,11 +574,22 @@
 }
 
 .ov-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
   color: inherit;
   border-radius: var(--radius);
   padding: 2px 4px;
   margin: -2px -4px;
   transition: background-color var(--ease);
+}
+
+.ov-title .icon {
+  color: var(--fg);
 }
 
 .ov-title:hover {
@@ -619,15 +633,262 @@
   padding: 0;
   list-style: none;
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 24px;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .ov-pending li {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 32px;
+}
+
+.ov-pending li .sp,
+.ov-sum .sp,
+.ov-aplist .sp,
+.ov-list .sp,
+.ov-editbar .sp,
+.ovtop .sp {
+  flex: 1;
+}
+
+/* widget 的框架：工具列、自訂模式、拖拉 */
+.w-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.w-tb {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.w-tb:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.w-tb:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.w-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.w-tools select {
+  height: 26px;
+  font-size: 12px;
+}
+
+.w-edit {
+  outline: 1px dashed var(--pri);
+  outline-offset: 2px;
+  cursor: grab;
+}
+
+/* 拖曳中的 widget */
+.w-drag {
+  opacity: 0.4;
+}
+
+.w-over {
+  outline: 2px solid var(--run);
+}
+
+.ov-editbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--pri);
+  border-radius: var(--radius);
+  background: var(--pri-bg, var(--surface));
+}
+
+/* 自訂模式：加回的 widget (虛線 chip) */
+.ov-chip {
+  border: 1px dashed var(--pri);
+  color: var(--pri);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ov-chip:hover {
+  background: var(--hover);
+}
+
+
+/* 摘要列 (數字、說明、右側的按鈕) */
+.ov-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.ov-sum input[type="search"] {
   height: 28px;
+  min-width: 0;
+  flex: 1;
+}
+
+/* 任務趨勢：SVG 長條 (完成、失敗、核准請求) */
+.ov-trend {
+  display: block;
+  width: 100%;
+  height: 90px;
+}
+
+.ov-trend-hit {
+  fill: transparent;
+}
+
+.ov-trend g:hover .ov-trend-hit {
+  fill: var(--hover);
+}
+
+.c-ok-f {
+  fill: var(--mute);
+}
+
+.c-bad-f {
+  fill: var(--bad);
+}
+
+.c-warn-f {
+  fill: var(--ask);
+}
+
+.c-run-f {
+  fill: var(--run);
+  opacity: 0.55;
+}
+
+.ov-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.ov-aplist,
+.ov-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ov-aplist li,
+.ov-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+/* 清單：widget 內捲動 (高度有上限)；側邊欄的完整版不限高度 */
+.ov-scroll {
+  max-height: 232px;
+  overflow: auto;
+}
+
+.ov-scroll.tall {
+  max-height: 520px;
+}
+
+.ov-scroll.wide {
+  max-height: none;
+}
+
+.ov-scroll.full {
+  max-height: none;
+}
+
+.ov-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+
+.ov-sort {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-sort:hover {
+  text-decoration: underline;
+}
+
+.ov-col-strip {
+  width: 28%;
+  min-width: 160px;
+}
+
+.ov-strip {
+  display: block;
+  width: 100%;
+  height: 12px;
+}
+
+.ov-strip .track {
+  fill: var(--track);
+}
+
+/* 訂閱配額 (widget 與頂列) */
+.ov-q {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ov-q-m {
+  width: 56px;
+  height: 6px;
+}
+
+.ov-qg {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.ov-qg .ov-q {
+  display: grid;
+  grid-template-columns: 4em 1fr 3em;
+}
+
+.ov-qg .ov-q-m {
+  width: 100%;
 }
 
 @media (max-width: 640px) {
@@ -2369,14 +2630,6 @@ a.ag-todo-n {
   white-space: nowrap;
 }
 
-/* 完成的卡片：只有失敗加紅色左條 */
-.bd-tk.bd-done {
-  border-left: 3px solid var(--line);
-}
-
-.bd-tk.bd-done.bad {
-  border-left-color: var(--bad);
-}
 
 /* 所有卡片等高 (撐到最高的卡片)；底部列貼齊卡片底 */
 .bd-tk {
@@ -2409,9 +2662,9 @@ a.ag-todo-n {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 5px 8px;
-  background: var(--pill);
-  font-size: 12px;
+  padding: 6px 10px;
+  background: var(--surface2);
+  font-size: 13px;
 }
 
 .bd-tk-a {
@@ -2468,11 +2721,12 @@ a.ag-todo-n {
   display: block;
   width: 100%;
   height: 3px;
-  background: var(--track);
+  border-top: 1px solid var(--line2);
+  box-sizing: content-box;
 }
 
 .bd-tk-bar rect {
-  fill: var(--dim);
+  fill: var(--run);
 }
 
 .bd-tk-bar rect.warn {
@@ -2481,8 +2735,7 @@ a.ag-todo-n {
 
 .bd-tk-b {
   display: -webkit-box;
-  min-height: 2lh;
-  margin: 10px;
+  margin: 10px 10px 6px;
   overflow: hidden;
   font-size: 14px;
   font-weight: 600;
@@ -2492,6 +2745,8 @@ a.ag-todo-n {
 
 .bd-tk footer:first-of-type {
   margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line2);
 }
 
 .bd-tk footer {
@@ -2591,7 +2846,8 @@ a.bd-tk-n {
   flex: none;
   margin-left: auto;
   color: var(--ok);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .bd-d-s.bad {
@@ -2684,4 +2940,1206 @@ a.bd-tk-n {
 .cl-cli summary {
   cursor: pointer;
   font-size: 13px;
+}
+
+/* ------------------------------------------------------------------ 總覽：對齊定案的元件 */
+
+/* 一般資料用淺灰藍；異常才用紅、黃 */
+.c-data-f {
+  fill: light-dark(#b7c9dc, #4a5f7d);
+}
+
+.c-data-b {
+  background: light-dark(#b7c9dc, #4a5f7d);
+}
+
+.c-warn-b {
+  background: var(--ask);
+}
+
+/* Agent：模型 (外框標籤)、auto (實心三角形)、數字欄靠左 */
+.ov-model {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.ov-auto path {
+  fill: currentColor;
+}
+
+.ov-auto.off {
+  color: var(--line);
+}
+
+.mini td.ov-n {
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.c-bad-b {
+  background: var(--bad);
+}
+
+.c-run {
+  color: var(--run);
+}
+
+.c-ok {
+  color: var(--ok);
+}
+
+/* 系統長條的分色：Agent、Environment 容器本身、uran 其他容器、系統、磁碟、可用 */
+.k-agent {
+  fill: light-dark(#0f6cbd, #4c9aff);
+  background: light-dark(#0f6cbd, #4c9aff);
+}
+
+.k-env {
+  fill: light-dark(#00a2ad, #3fd0d8);
+  background: light-dark(#00a2ad, #3fd0d8);
+}
+
+.k-uran {
+  fill: light-dark(#8764b8, #b69ce8);
+  background: light-dark(#8764b8, #b69ce8);
+}
+
+.k-sys {
+  fill: light-dark(#8a8a8a, #6f7a8e);
+  background: light-dark(#8a8a8a, #6f7a8e);
+}
+
+.k-hdd {
+  fill: light-dark(#b38400, #c9a93a);
+  background: light-dark(#b38400, #c9a93a);
+}
+
+.k-free {
+  background: var(--track);
+}
+
+.sq {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: -1px;
+  flex: none;
+}
+
+svg .track {
+  fill: var(--track);
+}
+
+/* 像連結的按鈕 (在側邊欄開啟) */
+.linkish {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkish:hover {
+  color: var(--pri);
+  text-decoration: underline;
+}
+
+.btn.sm {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg);
+}
+
+a.btn:hover {
+  text-decoration: none;
+}
+
+/* 頂端列 */
+.ovtop .bd-states {
+  margin: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+/* 狀態：在側邊欄開啟該狀態的任務 */
+.bd-state-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--radius);
+}
+
+.bd-state-b:hover {
+  background: var(--hover);
+}
+
+.ov-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ov-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-refresh:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+/* 跨兩列的 widget */
+.w.tall {
+  grid-row: span 2;
+}
+
+.w-tb.gear {
+  color: var(--mute);
+}
+
+/* 待處理：圖示、時間、文字、動作 */
+.ov-pending li {
+  min-height: 30px;
+  font-size: 13px;
+}
+
+.ov-pending-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-pending .icon,
+.ov-sum .icon {
+  vertical-align: -2px;
+}
+
+/* 處理序列、完成序列的縮小版 */
+.bd-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px dashed var(--line);
+  list-style: none;
+}
+
+.bd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px dashed var(--input-line);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.bd-chip a {
+  min-width: 0;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bd-chip.bad {
+  border-color: var(--bad);
+}
+
+.bd-chip-why {
+  display: inline-flex;
+  color: var(--ask-fg);
+}
+
+.bd-tks.one {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+button.bd-tk-a {
+  font-weight: 600;
+}
+
+/* 篩選列 */
+.ov-lf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.ov-lf .fsearch {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+/* 系統：堆疊長條 */
+.ov-meter {
+  position: relative;
+  margin-bottom: 10px;
+  border-radius: var(--radius);
+  outline-offset: 2px;
+}
+
+.ov-meter-h {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+.ov-meter-h b {
+  min-width: 3.2em;
+}
+
+.ov-meter-h .sp {
+  flex: 1;
+}
+
+.ov-stk {
+  display: block;
+  width: 100%;
+  height: 10px;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+/* 段之間的細縫 (相鄰的同色系仍分得開) */
+.ov-stk rect:not(.track) {
+  stroke: var(--surface);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+/* 趨勢的警示門檻 (虛線) */
+.ov-thr {
+  stroke: var(--bad);
+  stroke-width: 1px;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.6;
+}
+
+/* 滑過或鍵盤 focus 時的浮動卡片 (趨勢與圖例) */
+.hovercard {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  width: 240px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+  font-size: 12px;
+}
+
+.hovercard-host:hover .hovercard,
+.hovercard-host:focus-visible .hovercard {
+  display: flex;
+}
+
+.ov-spark {
+  display: block;
+  width: 100%;
+  height: 44px;
+  border-radius: 4px;
+  background: var(--surface2);
+}
+
+.ov-spark polyline {
+  fill: none;
+  stroke: var(--pri);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.ov-lg {
+  display: flex;
+  align-items: center;
+  color: var(--dim);
+}
+
+.ov-outdated {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.mini.ov-envs tr.grp td {
+  font-weight: 600;
+  border-top: 1px solid var(--line2);
+}
+
+.mini.ov-envs tr.sub td:first-child {
+  padding-left: 26px;
+  font-weight: 400;
+}
+
+.mini.ov-envs tr.free td {
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.mini.ov-envs th {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.mini th.num,
+.mini td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mute);
+  white-space: nowrap;
+}
+
+.ov-tg {
+  width: 18px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.ov-tg:hover {
+  color: var(--fg);
+}
+
+/* 齒輪的設定 */
+.ov-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ov-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ov-opt input {
+  width: 88px;
+  height: 32px;
+}
+
+/* 任務：密集長條與待核准清單 */
+.ov-trend {
+  height: 64px;
+}
+
+.ov-aplist li .ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Agent 表 */
+.mini.ov-agents-t td {
+  height: 30px;
+  white-space: nowrap;
+}
+
+.ov-barcell {
+  white-space: nowrap;
+}
+
+.ov-mb {
+  display: inline-block;
+  width: 56px;
+  height: 4px;
+  margin-right: 6px;
+  border-radius: 1px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.ov-lgs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 11px;
+}
+
+.ov-lgs span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ov-strip {
+  display: block;
+  width: 100%;
+  height: 16px;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ov-more {
+  margin-top: 8px;
+}
+
+/* 網路：直方圖 */
+.ov-hist {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin-bottom: 8px;
+}
+
+.ov-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 側邊欄 (總覽)：浮在畫面上 (不擠壓 widget 的格線)，寬 540px，可放大到視窗的 50% */
+.ov-split.has-blade {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ov-split > .blade {
+  position: fixed;
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  width: min(540px, 100vw);
+}
+
+.ov-split.half > .blade {
+  width: min(max(540px, 50vw), 100vw);
+}
+
+.ov-blade-go {
+  margin: 0 0 12px;
+}
+
+.ov-dl {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.ov-dl dt {
+  color: var(--dim);
+}
+
+.ov-dl dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.ov-h3 {
+  margin: 16px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+@media (max-width: 960px) {
+  .ov-split.has-blade,
+  .ov-split.has-blade.half {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 窄螢幕：全寬的浮層 (放大沒有意義，按鈕隱藏) */
+  .ov-split > .blade,
+  .ov-split.half > .blade {
+    width: 100vw;
+    max-height: none;
+    border-top: 0;
+  }
+
+  .ov-split .blade-half {
+    display: none;
+  }
+
+  .w.tall {
+    grid-row: auto;
+  }
+}
+
+/* 欄寬：時間與短標籤固定，其餘的欄吃剩餘寬度 */
+.mini th.col-time,
+.mini td.col-time {
+  width: 56px;
+}
+
+.mini th.col-kind {
+  width: 110px;
+}
+
+.mini.auto {
+  table-layout: auto;
+}
+
+.mini.auto td {
+  overflow: visible;
+  padding: 0 8px 0 4px;
+}
+
+.mini.auto .ov-col-strip {
+  width: 26%;
+  min-width: 180px;
+}
+
+/* 代替文字的圖示與 ! / i 提示 */
+.ii {
+  display: inline-flex;
+  align-items: center;
+  color: var(--mute);
+  vertical-align: -2px;
+  flex: none;
+}
+
+.tipb {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  flex: none;
+  vertical-align: middle;
+  border: 1px solid var(--ask);
+  background: var(--warn-bg);
+  color: var(--ask-fg);
+}
+
+.tipb.bad {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.tipb.info {
+  border-color: var(--input-line, var(--line));
+  background: none;
+  color: var(--dim);
+  font-style: italic;
+  font-family: Georgia, serif;
+}
+
+/* tooltip 文字長時換行 (tip 的預設不換行) */
+.tipb.tip::after {
+  white-space: normal;
+  width: max-content;
+  max-width: 280px;
+  text-align: left;
+}
+
+/* 嚴重度：待處理的 ! (紅為嚴重、黃為注意) */
+.sev {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  flex: none;
+}
+
+.sev.bad {
+  background: var(--bad);
+}
+
+.sev.warn {
+  background: var(--ask);
+}
+
+/* 系統：Environment 依序用一個色系，其中各 Agent 用同色系的不同深淺，容器本身用最淺的 (超過 4 個 Environment 時重複使用) */
+.k-e0-a0 {
+  fill: light-dark(#0f6cbd, #4c9aff);
+  background: light-dark(#0f6cbd, #4c9aff);
+}
+
+.k-e0-a1 {
+  fill: light-dark(#3a96dd, #78b4ff);
+  background: light-dark(#3a96dd, #78b4ff);
+}
+
+.k-e0-a2 {
+  fill: light-dark(#7fb8ea, #a4ccff);
+  background: light-dark(#7fb8ea, #a4ccff);
+}
+
+.k-e0-a3 {
+  fill: light-dark(#2b5f99, #3a7fd6);
+  background: light-dark(#2b5f99, #3a7fd6);
+}
+
+.k-e0-a4 {
+  fill: light-dark(#5aa7e6, #8fc0ff);
+  background: light-dark(#5aa7e6, #8fc0ff);
+}
+
+.k-e0-a5 {
+  fill: light-dark(#9cc9f0, #bcd9ff);
+  background: light-dark(#9cc9f0, #bcd9ff);
+}
+
+.k-e0-self {
+  fill: light-dark(#c3ddf5, #2a4a75);
+  background: light-dark(#c3ddf5, #2a4a75);
+}
+
+.k-e1-a0 {
+  fill: light-dark(#00897b, #3fd0d8);
+  background: light-dark(#00897b, #3fd0d8);
+}
+
+.k-e1-a1 {
+  fill: light-dark(#3fb8ad, #6fdde3);
+  background: light-dark(#3fb8ad, #6fdde3);
+}
+
+.k-e1-a2 {
+  fill: light-dark(#26a69a, #2fb6be);
+  background: light-dark(#26a69a, #2fb6be);
+}
+
+.k-e1-a3 {
+  fill: light-dark(#00695c, #9ae8ec);
+  background: light-dark(#00695c, #9ae8ec);
+}
+
+.k-e1-a4 {
+  fill: light-dark(#4db6ac, #1f9aa1);
+  background: light-dark(#4db6ac, #1f9aa1);
+}
+
+.k-e1-a5 {
+  fill: light-dark(#80cbc4, #c0f1f3);
+  background: light-dark(#80cbc4, #c0f1f3);
+}
+
+.k-e1-self {
+  fill: light-dark(#a8ddd7, #1f4c4f);
+  background: light-dark(#a8ddd7, #1f4c4f);
+}
+
+.k-e2-a0 {
+  fill: light-dark(#2e7d32, #5fd068);
+  background: light-dark(#2e7d32, #5fd068);
+}
+
+.k-e2-a1 {
+  fill: light-dark(#66bb6a, #8ee095);
+  background: light-dark(#66bb6a, #8ee095);
+}
+
+.k-e2-a2 {
+  fill: light-dark(#43a047, #3fb84a);
+  background: light-dark(#43a047, #3fb84a);
+}
+
+.k-e2-a3 {
+  fill: light-dark(#1b5e20, #b0ecb4);
+  background: light-dark(#1b5e20, #b0ecb4);
+}
+
+.k-e2-a4 {
+  fill: light-dark(#81c784, #2f9a38);
+  background: light-dark(#81c784, #2f9a38);
+}
+
+.k-e2-a5 {
+  fill: light-dark(#a5d6a7, #cdf4d0);
+  background: light-dark(#a5d6a7, #cdf4d0);
+}
+
+.k-e2-self {
+  fill: light-dark(#c8e6c9, #244a28);
+  background: light-dark(#c8e6c9, #244a28);
+}
+
+.k-e3-a0 {
+  fill: light-dark(#c25e00, #ffa24c);
+  background: light-dark(#c25e00, #ffa24c);
+}
+
+.k-e3-a1 {
+  fill: light-dark(#ef8a2b, #ffbd7f);
+  background: light-dark(#ef8a2b, #ffbd7f);
+}
+
+.k-e3-a2 {
+  fill: light-dark(#e07b12, #ff8f26);
+  background: light-dark(#e07b12, #ff8f26);
+}
+
+.k-e3-a3 {
+  fill: light-dark(#8f4500, #ffd3a8);
+  background: light-dark(#8f4500, #ffd3a8);
+}
+
+.k-e3-a4 {
+  fill: light-dark(#f4a95c, #e27a12);
+  background: light-dark(#f4a95c, #e27a12);
+}
+
+.k-e3-a5 {
+  fill: light-dark(#f8c48f, #ffe2c4);
+  background: light-dark(#f8c48f, #ffe2c4);
+}
+
+.k-e3-self {
+  fill: light-dark(#fbdcb8, #4f3420);
+  background: light-dark(#fbdcb8, #4f3420);
+}
+
+/* 系統：Environment 收合時的子項圖例 */
+.mini.ov-envs tr.lgr td {
+  padding: 0 6px 6px 30px;
+  font-weight: 400;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: normal;
+}
+
+.mini.ov-envs tr.lgr span {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 12px;
+}
+
+.ov-tg {
+  display: inline-block;
+  width: 18px;
+}
+
+.mini th.grow,
+.mini td.grow {
+  width: 100%;
+}
+
+.ov-lg .sp {
+  flex: 1;
+}
+
+/* 待處理與待核准的列：小按鈕、略過、時間；只有說明的文字會縮短 */
+.apb {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.apb:hover:not(:disabled) {
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.apb.ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.apb.ok:hover:not(:disabled) {
+  background: var(--ok);
+  color: var(--ok-fg);
+}
+
+.apb.no:hover:not(:disabled) {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.apb:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ax {
+  width: 20px;
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ax:hover {
+  color: var(--fg);
+}
+
+.ov-time {
+  width: 3em;
+  flex: none;
+}
+
+.ov-pending li {
+  gap: 8px;
+}
+
+.ov-pending-t {
+  flex: 1;
+}
+
+.ov-aplist li > * {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ov-aplist li > .apt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nw {
+  white-space: nowrap;
+}
+
+/* widget 設定的浮動視窗 (齒輪) */
+.w-gear {
+  position: relative;
+  display: inline-flex;
+}
+
+.w-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* 清單的列：點擊在側邊欄開啟 */
+.ov-row {
+  cursor: pointer;
+}
+
+.ov-row:hover,
+.ov-row:focus-visible {
+  background: var(--hover);
+}
+
+.mini th.col-icon,
+.mini td.col-icon {
+  width: 40px;
+}
+
+.ov-state {
+  display: inline-flex;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.mini.ov-agents-t th {
+  padding: 0 10px 0 4px;
+}
+
+/* 欄寬依內容，主要欄位 (ov-grow) 吃剩餘寬度 */
+.mini.ov-fit {
+  table-layout: auto;
+}
+
+.mini.ov-fit th,
+.mini.ov-fit td {
+  width: 1%;
+  padding-right: 12px;
+  white-space: nowrap;
+}
+
+.mini.ov-fit td.ov-grow {
+  width: 100%;
+  max-width: 0;
+}
+
+.mini.ov-fit td.ov-grow:not(.ellipsis) {
+  white-space: normal;
+}
+
+/* 可點但不是一般連結的文字 (表格內的名稱) */
+a.ov-plain {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.ov-plain:hover {
+  text-decoration: underline;
+}
+
+/* Review 進度：進度條加寬，數字靠右 */
+.ov-prog .ov-mb {
+  width: 110px;
+  height: 6px;
+}
+
+.ov-prog .num {
+  display: inline-block;
+  min-width: 5.5em;
+  text-align: right;
+}
+
+/* Agent 側邊欄：活動條的時間軸、目前的任務 */
+.ov-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  margin: 2px 0 10px;
+}
+
+.ov-tasks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ov-tasks li + li {
+  margin-top: 2px;
+}
+
+.ov-h3 .ov-lgs {
+  margin-left: auto;
+  font-weight: 400;
+}
+
+.ov-h3:has(.ov-lgs) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ov-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+/* 長條的 tooltip：疊在長條上的一排等寬格子 */
+.ov-bars {
+  position: relative;
+}
+
+.ov-bartips {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.ov-bartips > .tip {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 滑過的格子：外框 (不蓋住長條) */
+.ov-bartips > .tip:hover {
+  box-shadow: inset 0 0 0 1px var(--pri);
+}
+
+.ov-bartips > .tip.l::after {
+  left: 0;
+  transform: none;
+}
+
+.ov-bartips > .tip.r::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.ov-base {
+  stroke: var(--line);
+  stroke-width: 0.4;
+  vector-effect: non-scaling-stroke;
+}
+
+/* 配額：一般為淺灰藍 (異常才紅、黃)；頂端列整塊是按鈕 */
+.ov-q.ch-ok .ch-fill {
+  fill: light-dark(#b7c9dc, #4a5f7d);
+}
+
+button.ov-quota {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+}
+
+button.ov-quota:hover {
+  background: var(--hover);
+}
+
+/* ↻：點擊後轉一圈 */
+.ov-refresh.spin .icon {
+  animation: ov-spin 0.6s linear;
+}
+
+@keyframes ov-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-refresh.spin .icon {
+    animation: none;
+  }
+}
+
+/* 完成序列：卡片寬度與處理序列分開 (--bd-done-min) */
+.bd-tks.done {
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--bd-done-min, 260px), 100%), 1fr));
+}
+
+/* 側邊欄的完整版維持單欄 (蓋過上面的 .done) */
+.bd-tks.done.one {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.bd-donelist {
+  margin-top: 8px;
+}
+
+/* 卡片底部列的空白撐開 (按鈕與剩餘時間靠右) */
+.bd-tk .sp {
+  flex: 1;
+}
+
+/* 齒輪浮動視窗：標籤與數值不換行 */
+.w-pop .bd-width,
+.w-pop .bd-width span {
+  white-space: nowrap;
+}
+
+.w-pop .bd-width input {
+  width: 110px;
+}
+
+/* 待處理：列的 hover、側邊欄內換行顯示全文、略過的項目淡色 */
+.ov-pending li:hover {
+  background: var(--hover);
+}
+
+.ov-pending.full .ov-pending-t {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ov-pending li.skipped {
+  opacity: 0.7;
+}
+
+.sev.off {
+  background: var(--mute);
+}
+
+/* 窄螢幕：列可換行，按鈕不被裁掉 */
+@media (max-width: 640px) {
+  .ov-pending li {
+    flex-wrap: wrap;
+  }
+}
+
+/* 齒輪浮動視窗：標題列與關閉；不超出 widget 太多 */
+.w-pop {
+  max-width: min(320px, calc(100vw - 32px));
+}
+
+.w-pop-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 轉送：窄的 widget 不壓縮名稱與右側文字 */
+.ov-list li > * {
+  white-space: nowrap;
+}
+
+.ov-list li {
+  flex-wrap: wrap;
 }

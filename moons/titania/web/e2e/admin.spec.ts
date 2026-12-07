@@ -48,7 +48,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await expect(agent).toContainText("45.9%");
   await expect(agent).toContainText("執行中");
   await expect(page.locator("table.sys-grid")).not.toContainText("running");
-  await expect(agent).toContainText("512.0 MiB / 2.0 GiB");
+  await expect(agent).toContainText("512 MiB / 2.0 GiB");
   // agent RAM 6.9 / 8 GiB = 86% → 黃；portia 7.3 / 7.6 = 96% → 紅；egress 低 → 一般
   await expect(agent.locator(".ch-bar").nth(1)).toHaveClass(/ch-warn/);
   await expect(row("portia").locator(".ch-bar").nth(1)).toHaveClass(/ch-bad/);
@@ -103,41 +103,161 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await done();
 });
 
-test("總覽：沒有「全部」連結、標題可點、待處理、三個圓餅、每服務與每個 agent 的長條；分頁標題有待核准數", async ({ page }) => {
+test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組、任務的密集長條、Agent 的活動、各清單的篩選；分頁標題有待核准數", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await expect(page).toHaveTitle("(1) uran");
   await expect(page.locator("main a.more")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "全部" })).toHaveCount(0);
-  const titles = page.locator(".wh h2 a");
-  await expect(titles).toHaveText(["系統", "Agent", "任務", "待核准", "最近的主機稽核"]);
-  await expect(page.locator(".ov-pending li")).toHaveText(["Agent image 已建置 9 天", "1 個設定變更待確認", "套件學習已結束，待勾選加入"]);
-  const sys = page.locator(".w").filter({ has: page.getByRole("link", { name: "系統" }) });
-  await expect(sys.locator("figure.ch-pie")).toHaveCount(3);
-  await expect(sys.locator("figcaption .ch-pie-t")).toHaveText(["CPU", "RAM", "Swap"]);
-  // Swap 512 MiB / 2 GiB = 25%
-  await expect(sys.locator("figure.ch-pie").nth(2)).toContainText("25%");
-  await expect(sys.locator(".ov-usage tbody tr")).toHaveCount(8);
-  // 欄頭 CPU、RAM
-  await expect(sys.locator(".ov-usage thead th").nth(1)).toHaveText("CPU");
-  await expect(sys.locator(".ov-usage thead th").nth(2)).toHaveText("RAM");
-  // 狀態取最嚴重的用量 (RAM 90%、portia 96%)，不是「正常」
-  await expect(sys.locator(".wh .st")).toHaveText("用量過高");
-  await expect(sys.locator(".wh .st")).toHaveClass(/st-bad/);
-  const ag = page.locator(".w").filter({ has: page.getByRole("link", { name: "Agent" }) });
-  await expect(ag.locator(".ov-usage thead th").nth(1)).toHaveText("CPU");
-  // 4 核、單核 152% → 38.0%；RAM 2.4 GiB / agent 容器上限 8 GiB = 30%
-  const mainRow = ag.locator("tbody tr").filter({ hasText: "main" });
-  await expect(mainRow).toContainText("38.0%");
-  expect(Number(await mainRow.locator(".ch-bar").nth(1).locator(".ch-fill").getAttribute("width"))).toBeCloseTo(30, 5);
-  // 沒有資料的 agent 不畫空長條
-  await expect(ag.locator("tbody tr").filter({ hasText: "reviewer" }).locator(".ch-bar")).toHaveCount(0);
-  // 待核准：agent 名稱緊接在動作之後
-  const ap = page.locator(".w").filter({ has: page.getByRole("link", { name: "待核准" }) });
-  await expect(ap.locator("tbody tr").first().locator("td")).toHaveCount(1);
-  await expect(ap.locator("tbody tr").first().locator(".tag")).toHaveText("main");
-  await titles.filter({ hasText: "系統" }).click();
+  // 預設顯示的 widget，順序依定案
+  await expect(page.locator(".wh h2 .ov-title")).toHaveText(["待處理", "處理序列", "完成序列", "系統", "任務", "安全事件", "Agent", "Repo", "Review 進度", "Supervisor", "GitLab", "網路", "Logs"]);
+  // 頂端列 (不是 widget)：狀態、配額、更新、時間範圍、自訂
+  const top = page.locator(".ovtop");
+  // 已完成、已失敗為時間範圍內的合計 (任務趨勢)
+  await expect(top.locator(".bd-state")).toHaveText(["等待中 2", "處理中 1", "待核准 1", /^已完成 \d+$/, /^已失敗 \d+$/]);
+  // 點狀態：在側邊欄列出該狀態的任務
+  await top.getByRole("button", { name: /^待核准/ }).click();
+  const statusSide = page.getByRole("complementary", { name: "詳細" });
+  await expect(statusSide.getByRole("heading", { level: 2 })).toHaveText("待核准");
+  await expect(statusSide.getByRole("link", { name: /^#12/ })).toHaveAttribute("href", "#/?task=12");
+  await page.keyboard.press("Escape");
+  await expect(top.locator(".ov-quota .ov-q")).toHaveText(["5 小時42%", "每週87%"]);
+  await expect(top.getByRole("button", { name: "立即更新" })).toBeVisible();
+  // 待處理：誘餌檔 (紅，不能略過)、配額、設定類提醒；右側是到處理頁面的按鈕
+  const alerts = page.getByRole("region", { name: "待處理" });
+  await expect(alerts.locator(".ov-pending-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個 Environment 容器的設定已變更/, /^訂閱配額每週已用 87%/, "Agent image 已建置 9 天", "1 個設定變更待確認", "套件學習已結束，待勾選加入", "1 份 review checklist 還有未標記的項目"]);
+  await expect(alerts.locator(".ov-pending li a.apb")).toHaveText(["查看", "套用", "重建", "確認", "勾選"]);
+  // review checklist：在側邊欄開啟 Review 進度
+  await alerts.getByRole("button", { name: "查看" }).click();
+  await expect(page.getByRole("complementary", { name: "詳細" }).getByRole("heading", { level: 2 })).toHaveText("Review 進度");
+  await page.keyboard.press("Escape");
+  // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
+  await expect(alerts.locator(".sev.bad")).toHaveCount(1);
+  await expect(alerts.locator(".ov-pending li").first().locator(".ov-time")).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(alerts.locator(".ov-pending li").first().getByRole("button", { name: /^略過/ })).toHaveCount(0);
+  // 系統：CPU、RAM、HDD、Swap 各一條堆疊長條 (沒有圓餅)，下方依 Environment 分組
+  const sys = page.getByRole("region", { name: "系統" });
+  await expect(sys.locator("figure.ch-pie")).toHaveCount(0);
+  await expect(sys.locator(".ov-meter-h b")).toHaveText(["CPU", "RAM", "HDD", "Swap"]);
+  // HDD 365 / 500 GiB = 73%；Swap 512 MiB / 2 GiB = 25%
+  await expect(sys.locator(".ov-meter").nth(2)).toContainText("73%");
+  await expect(sys.locator(".ov-meter").nth(2)).toContainText("365 GiB / 主機 500 GiB");
+  await expect(sys.locator(".ov-meter").nth(3)).toContainText("25%");
+  // CPU 的長條依 Agent (同一個 Environment 同色系的不同深淺)、容器本身、uran 其他容器、系統分段
+  const cpuBar = sys.locator(".ov-meter").first();
+  await expect(cpuBar.locator("rect.k-e0-a0")).toHaveCount(1);
+  await expect(cpuBar.locator("rect.k-e0-a1")).toHaveCount(1);
+  await expect(cpuBar.locator("rect.k-uran")).toHaveCount(1);
+  // 系統 = 整台 240.0% − 容器的合計 190.2% (main 152 + auto-1 31.5 + 容器本身 0 + 其他 6.7) = 49.8%，占 4 核 (400%) 的 12.45% → 12%
+  await expect(cpuBar.locator("rect.k-sys")).toHaveCount(1);
+  await expect(sys.locator(".ov-envs tr.grp", { hasText: "系統" })).toContainText("12%");
+  // 收合時列出子項的顏色對應
+  await sys.getByRole("button", { name: "收合 default" }).click();
+  await expect(sys.locator(".ov-envs tr.lgr")).toContainText("main");
+  await sys.getByRole("button", { name: "展開 default" }).click();
+  // 4 核、main 單核 152% → 38.0%
+  const mainRow = sys.locator(".ov-envs tr.sub").filter({ hasText: "main" });
+  // 依 demo：表格的 CPU 為占全部 CPU 的整數百分比
+  await expect(mainRow).toContainText("38%");
+  await expect(mainRow).toContainText("2.4 GiB");
+  // Swap：Agent 為程序的 VmSwap 合計，容器本身 = 512 − 128 MiB
+  await expect(mainRow.locator("td").last()).toHaveText("128 MiB");
+  await expect(sys.locator(".ov-envs tr.sub").filter({ hasText: "容器本身" }).first().locator("td").last()).toHaveText("384 MiB");
+  // Environment 群組可收合
+  await sys.getByRole("button", { name: "收合 default" }).click();
+  await expect(sys.locator(".ov-envs tr.sub").filter({ hasText: "main" })).toHaveCount(0);
+  await sys.getByRole("button", { name: "展開 default" }).click();
+  // 狀態取最嚴重的用量 (RAM 90% 超過 85%)
+  await expect(sys.locator(".wh .tipb.bad")).toHaveAttribute("data-tip", "用量過高");
+  // 滑過長條：趨勢與圖例
+  await sys.locator(".ov-meter").first().hover();
+  await expect(sys.locator(".ov-meter").first().locator(".hovercard")).toBeVisible();
+  await expect(sys.locator(".ov-meter").first().locator(".ov-spark polyline").first()).toBeAttached();
+  // 門檻在齒輪調整：警示門檻調到 95 以上後 RAM 90% 不再是「用量過高」
+  await sys.getByRole("button", { name: "系統 設定" }).click();
+  await page.getByRole("dialog").getByLabel("警示門檻 (%)").fill("99");
+  await page.getByRole("dialog").getByLabel("提醒門檻 (%)").fill("95");
+  await page.keyboard.press("Escape");
+  await expect(sys.locator(".wh .st")).toHaveCount(0);
+  // Agent：Environment、模型、活動 (hook 回報)；reviewer 執行 20 分、完成 4 失敗 1、活動條最後一格是 tool 失敗
+  const ag = page.getByRole("region", { name: "Agent" });
+  const rev = ag.locator("tbody tr").filter({ hasText: "reviewer" });
+  await expect(rev).toContainText("20 分");
+  await expect(rev.locator(".c-bad").first()).toHaveText("/ 1");
+  await expect(rev.locator(".ov-strip rect.c-bad-f")).toHaveCount(1);
+  await expect(ag.locator("tbody tr").filter({ hasText: "main" })).toContainText("38% · 2.4 GiB");
+  await expect(ag.locator("thead .ov-lgs")).toHaveText("有活動等待核准tool 失敗");
+  // 任務：密集長條 (60 格中有資料的才畫)、待核准可直接處理、顯示等了多久
+  const trend = page.getByRole("region", { name: "任務" });
+  expect(await trend.locator(".ov-trend g").count()).toBeGreaterThan(20);
+  await expect(trend.locator(".ov-trend rect.c-data-f").first()).toBeAttached();
+  await expect(trend.locator(".ov-aplist li").first()).toContainText("main");
+  await expect(trend.locator(".ov-aplist li").first()).toContainText(/等 \d+ 分/);
+  // 安全事件：類型篩選與搜尋
+  const sec = page.getByRole("region", { name: "安全事件" });
+  await expect(sec.locator("tbody tr")).toHaveCount(5);
+  // 停止失敗 (紅、! 說明)；監看失敗：處置為「未監看」，原因在 ! 裡 (不直接顯示)；登入失敗加次數
+  await expect(sec.locator("tbody tr").filter({ hasText: "停止失敗" }).locator(".tipb.bad")).toHaveCount(1);
+  const unwatched = sec.locator("tbody tr").filter({ hasText: "誘餌監看失敗" });
+  await expect(unwatched).toContainText("未監看");
+  await expect(unwatched).not.toContainText("onerror");
+  await expect(unwatched.locator(".tipb")).toHaveAttribute("data-tip", /onerror/);
+  await expect(sec.locator("tbody tr").filter({ hasText: "mallory" })).toContainText("mallory ×3");
+  await sec.getByRole("searchbox").fill("mallory");
+  await expect(sec.locator("tbody tr")).toHaveText([/登入失敗.*mallory.*拒絕/]);
+  // 搜尋比對畫面上的文字 (處置)
+  await sec.getByRole("searchbox").fill("擋下");
+  await expect(sec.locator("tbody tr")).toHaveCount(1);
+  await sec.getByRole("searchbox").fill("未監看");
+  await expect(sec.locator("tbody tr")).toHaveCount(1);
+  // GitLab：類型計數與篩選
+  const gl = page.getByRole("region", { name: "GitLab" });
+  await expect(gl.locator(".ov-sum")).toContainText("Issue 1");
+  await expect(gl.locator(".ov-sum")).toContainText("API 2 分前");
+  // 中文的操作名稱；篩選後顯示「n / 總數 筆」
+  await expect(gl.locator("tbody")).toContainText("讀取討論");
+  await gl.getByRole("searchbox").fill("group/web");
+  await expect(gl.locator("tbody tr")).toHaveCount(1);
+  await expect(gl.locator(".ov-lf")).toContainText("1 / 5 筆");
+  // 失敗的列以 ! 圖示說明原因
+  await expect(gl.locator("tbody tr").first().locator(".tipb.bad")).toHaveCount(1);
+  await gl.getByRole("searchbox").fill("nothing-matches");
+  await expect(gl.locator("tbody")).toContainText("沒有符合的項目");
+  // Repo：mirror 與 agent 登記的 repo
+  const repo = page.getByRole("region", { name: "Repo" });
+  await expect(repo.locator("tbody tr").filter({ hasText: "mirror" })).toHaveCount(2);
+  await expect(repo.locator("tbody tr").filter({ hasText: "gitlab/group/app/1/repo" })).toContainText("main");
+  // 狀態：未推送的 commit 數 (reflog)、未提交的變更 (index)；路徑不截斷；最後更新為相對時間
+  await expect(repo.locator("tbody tr").filter({ hasText: "gitlab/group/app/1/repo" }).locator("td").last()).toHaveText("1 個未推送 commit");
+  await expect(repo.locator("tbody tr").filter({ hasText: "gitlab/group/app/2/repo" }).locator("td").last()).toHaveText("有未提交的變更");
+  await expect(repo.locator("tbody tr").filter({ hasText: "gitlab/group/app/1/repo" })).toContainText("1 小時前");
+  // Logs：預設全部服務，新的在前，有服務欄
+  const logs = page.getByRole("region", { name: "Logs" });
+  await expect(logs.getByRole("combobox", { name: "服務" })).toContainText("全部");
+  const svcs = await logs.locator("tbody tr td:nth-child(2)").allTextContents();
+  expect(new Set(svcs).size).toBeGreaterThan(1);
+  // 標題在側邊欄開啟完整內容，再到該頁
+  await sys.locator(".ov-title").click();
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  await expect(blade.getByRole("heading")).toHaveText("系統");
+  await blade.getByRole("link", { name: /^開啟.*頁/ }).click();
   await expect(page).toHaveURL(/#\/system$/);
+  await done();
+});
+
+test("總覽：workspace 在另一個磁碟時 HDD 分兩條 (資料目錄、workspace)", async ({ page }) => {
+  const done = await guard(page);
+  await page.route("**/api/system", async (route) => {
+    const res = await route.fetch({ headers: { ...(await route.request().allHeaders()), "sec-fetch-site": "same-origin" } });
+    const body = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...body, ws_disk_total: 1024 ** 4, ws_disk_used: 0.9 * 1024 ** 4 } });
+  });
+  await login(page);
+  const sys = page.getByRole("region", { name: "系統" });
+  const hdd = sys.locator(".ov-meter").filter({ hasText: "HDD" });
+  await expect(hdd).toHaveCount(2);
+  await expect(hdd.nth(0)).toContainText("365 GiB / 資料目錄 500 GiB");
+  await expect(hdd.nth(1)).toContainText("922 GiB / workspace 1.0 TiB");
   await done();
 });
 

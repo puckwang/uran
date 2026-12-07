@@ -26,6 +26,20 @@
 | | `claude_edit` 為 `{phase, minutes, until_ms, proposal}` 或 `null` |
 | | `phase` 為 `pending_on`、`on`、`pending_off`、`review` |
 | | `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}` |
+| `GET /api/quota` | `QuotaView`：`{agent, updated, five_hour, seven_day}`，沒有回報時全部為 `null` |
+| | `five_hour`、`seven_day` 為 `{used, resets_at}` 或 `null`：`used` 為 0..=100 的整數，`resets_at` 為 epoch 秒 |
+| `GET /api/dashboard?range=` | `DashboardView`：`{from_ms, bucket_ms, trend, approvals, agents, reviews, guidance, decoys, agent_meta, env_ips, security, gitlab, gitlab_polled_ms, repos, system}` |
+| | `trend` 為 `[{done, failed, approvals}]`，由舊到新，每格 `bucket_ms` (1 小時 60 格、24 小時 72 格、7 天 84 格) |
+| | `approvals` 為 `{requested, decided, avg_response_s, expired}`；`avg_response_s` 沒有決定時為 `null` |
+| | `agents` 為 `[{name, run_ms, done, failed, tools, tool_failures, input_tokens, output_tokens, strip}]`，只列範圍內有活動的；`strip` 每格 0 沒有、1 有活動、2 等核准、3 tool 失敗 |
+| | `reviews` 為最近 20 份 checklist `[{agent, name, repo, items, tagged, tags}]`；`guidance` 為範圍內最近 20 筆 `[{from, to, text, created_ms, delivered}]` |
+| | `decoys` 為誘餌檔的鎖 `[{environment, path, events, at}]`，鎖檔讀不到時為 `null` |
+| | `agent_meta` 為設定中的 Agent `[{name, environment, model, concurrency, repos}]`；`env_ips` 為 Environment 的固定 IP `[{environment, ip}]` |
+| | `security` 為最近 7 天的安全事件，新到舊，最多 100 筆 `[{ts_ms, kind, target, action, environment, detail}]`；`kind` 為 `decoy`、`watch_failed`、`login_failed`、`secret`；`action` 為 `stopped`、`stop_failed`、`unwatched`、`refused`、`blocked`；`environment` 為誘餌的 Environment，`detail` 為監看失敗的原因或登入失敗的次數 (沒有時為空字串) |
+| | `gitlab` 為範圍內的 GitLab 操作，新到舊，最多 200 筆 `[{ts_ms, kind, op, project, agent, result, iid, detail, reason}]`；`kind` 為 `issue`、`mr`、`push`、`pull`、`other`，`result` 為 `ok`、`pending`、`error`；`iid` 為 MR 或 Issue 的編號 (沒有時為 `null`)，`detail` 為動作 (review 的 action、push 的分支等)，`reason` 為被拒或失敗的原因 (沒有時為空字串)；`gitlab_counts` 為範圍內各類型的數量 `{issue, mr, push, pull, other}` (截斷前)；`gitlab_polled_ms` 為最後一次 GitLab API 呼叫 |
+| | `repos` 為 agent 登記的 repo `[{agent, path, project, created_ms, state, ahead, dirty, index_only, updated_ms, bytes}]`；`state` 為 `synced`、`diverged`、`no_remote`、`detached`、`unknown`；`ahead` 為未推送的 commit 數、`dirty` 為有沒有未提交的變更 (已追蹤的檔案、未追蹤的、只加進 index 的)，算不出來時為 `null`；`index_only` 為 `dirty` 只因 index 改過還沒寫成 tree；`updated_ms` 為 `.git` 的 index、HEAD 的修改時間；`bytes` 讀不到、檔案太多或還沒算好時為 `null` |
+| | `system` 與 `trend` 同格數：每格為 `{cpu, ram, swap, disk}` (取樣的平均，千分比 0..=1000 或 `null`)，沒有取樣的格為 `null` |
+| | agent 寫的文字：名稱類最多 100 字元、`text` 最多 300 字元，隱藏字元已換掉 |
 | `GET /api/mirrors` | `MirrorView[]`：`{project_id, project, bytes, fetched_ms, repos}` |
 | `GET /api/settings/claude` | `{memory, settings, items: [{key, files, bytes, source?}]}` |
 | | `items` 為加入的項目，`key` 為 `<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)，名稱中的秘密遮蔽 |
@@ -63,12 +77,15 @@
 | `GET /api/settings/version` | `{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days}` |
 | | 取不到的為 `null` |
 | | `agent_image_stale_days` 只在超過 `agent.image_max_age_days` 時有值 |
-| `GET /api/system` | `SystemView`：`{containers: ContainerStat[], cpus, mem_total, swap_total, swap_used, outdated: [{environment, sessions}]}` |
+| `GET /api/system` | `SystemView`：`{containers: ContainerStat[], cpus, mem_total, swap_total, swap_used, disk_total, disk_used, outdated: [{environment, sessions}]}` |
+| | `disk_total`、`disk_used`：主機上資料目錄所在磁碟的大小與已用 (bytes)，讀不到時為 `null` |
+| | `ws_disk_total`、`ws_disk_used`：workspace 在另一個磁碟時該磁碟的大小與已用，同一個磁碟或讀不到時為 `null` |
+| | `mem_available`：agent 容器內 `/proc/meminfo` 的 MemAvailable；`host_cpu_x10`：整台的 CPU 用量 (CPU% × 10)；讀不到時為 `null` |
 | | `outdated` 為設定已變更、待重建的 Environment 容器 |
 | | `ContainerStat` 為 `{name, state, cpu_x10, mem_used, mem_limit, swap_used, swap_total, net_rx, net_tx, pids, ports}` |
 | | `cpu_x10` 為 CPU% × 10 |
 | | `ContainerStat` 取不到的欄位為 `null` |
-| `GET /api/agents/usage` | `{agents: [{name, cpu_x10, mem, background, procs: [{pid, command, cpu_x10, mem, seconds}]}]}` |
+| `GET /api/agents/usage` | `{agents: [{name, cpu_x10, mem, swap, background, procs: [{pid, command, cpu_x10, mem, seconds}]}]}`；`swap` 為程序的 VmSwap 合計 (bytes) |
 | `GET /api/agents/todos` | `{todos: [{agent, todo_id, text, status, task_id, updated}]}` |
 | | `status` 只有 `open`、`doing`，其他值回 502 |
 | | `task_id` 沒有連到任務時為 `null` |
@@ -81,9 +98,10 @@
 | `GET /api/audit/summary?days=` | `{tool_calls, tool_failures, rejected_tools, egress, egress_blocked, package_requests, package_denied, unparsed, missing}` |
 | `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表 |
 | `GET /api/audit/host?…` | 同 `GET /api/audit` |
-| `GET /api/pending` | `[{kind, count}]` |
-| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review` |
-| | `image_stale`：天數 |
+| `GET /api/pending` | `[{kind, count, at_ms}]` |
+| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`decoy` |
+| | `image_stale`：天數；`decoy`：鎖住的 Environment 數 |
+| | `at_ms`：發生的時間 (image 的建置、最新提案的建立、學習模式的結束、最新的鎖)，沒有時為 `null` |
 | `GET /api/logs?service=&lines=` | `{entries: [{ts_ms, source, message}]}`，舊到新 |
 | | `ts_ms` 讀不出時間時為 `null` |
 | `GET /api/learn` | `{state, started_ms, until_ms}` |
@@ -99,7 +117,7 @@
 | `POST /api/sessions/revoke-others` | `{revoked}` |
 | 其他 POST | `{}`，不轉送 core 的結果 |
 
-其他 POST 是：取消、送回佇列、轉移、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告。
+其他 POST 是：取消、送回佇列、轉移、解除誘餌檔的鎖 (`{name}`)、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告。
 
 `audit.records` 的欄位：
 
@@ -115,7 +133,7 @@
 | 錯誤 | body |
 |---|---|
 | 4xx、5xx | `{error, field?}` |
-| | `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages` |
+| | `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages`、`range` |
 | | 未知欄位、重複的 key、型別等結構不符時，沒有 `field` |
 | core 拒絕 | 409，`error` 為 core 的訊息 |
 | | 訊息最多 300 字元 |

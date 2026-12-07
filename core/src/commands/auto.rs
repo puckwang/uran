@@ -442,16 +442,16 @@ fn prompt(session: &str, agent: &str, id: i64, kind: &str, minutes: u64) -> Stri
     )
 }
 
+/// `claude` 的額外參數：LSP、plugin 與模型 (Agent 的 `model`)
+struct Extras<'a> {
+    lsp: &'a [&'a str],
+    plugins: &'a [String],
+    model: Option<&'a str>,
+}
+
 /// `timeout` 包住 `claude -p` (帶 Agent 的 Tool 權限)：daemon 不在 (重啟、停止) 時，容器內的 agent 也會在期限後停止。
-fn agent_args(
-    session: &str,
-    agent: &str,
-    id: i64,
-    kind: &str,
-    minutes: u64,
-    lsp: &[&str],
-    plugins: &[String],
-) -> Vec<OsString> {
+fn agent_args(session: &str, agent: &str, id: i64, kind: &str, minutes: u64, x: Extras) -> Vec<OsString> {
+    let Extras { lsp, plugins, model } = x;
     [
         "/usr/bin/timeout".to_string(),
         "-k".into(),
@@ -464,6 +464,7 @@ fn agent_args(
     .into_iter()
     .chain(agent::lsp_args(lsp))
     .chain(crate::claude::plugin_args(plugins))
+    .chain(agent::model_args(model, &[]))
     .chain(["-p".into(), prompt(session, agent, id, kind, minutes)])
     .map(OsString::from)
     .collect()
@@ -832,6 +833,7 @@ fn spawn(
             telemetry: cfg.agent.telemetry,
             lsp: &[],
             plugins: &[],
+            model: None,
         },
         // untrusted 任務不載入會執行 repo 程式的 LSP (C#)
         &agent_args(
@@ -840,8 +842,11 @@ fn spawn(
             id,
             kind,
             minutes,
-            &cfg.agent.lsp_languages(!untrusted),
-            &super::services::container_plugins(ctx, environment),
+            Extras {
+                lsp: &cfg.agent.lsp_languages(!untrusted),
+                plugins: &super::services::container_plugins(ctx, environment),
+                model: cfg.agents.get(name).and_then(|a| a.model.as_deref()),
+            },
         ),
     );
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1101,7 +1106,18 @@ mod tests {
         assert!(p.contains("GitLab merge request") && p.contains("15 minutes") && p.contains("checkout {\"id\": 12}"));
         assert!(prompt(sid, "x", 3, "issue", 1).contains("GitLab issue"));
         assert!(prompt(sid, "x", 3, "task", 1).contains("task added by the user"));
-        let args = agent_args(sid, "reviewer", 12, "mr", 15, &[], &[]);
+        let args = agent_args(
+            sid,
+            "reviewer",
+            12,
+            "mr",
+            15,
+            Extras {
+                lsp: &[],
+                plugins: &[],
+                model: None,
+            },
+        );
         let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             &args[..8],
@@ -1131,8 +1147,11 @@ mod tests {
                 1,
                 "mr",
                 1,
-                &cfg.agent.lsp_languages(!untrusted),
-                &[],
+                Extras {
+                    lsp: &cfg.agent.lsp_languages(!untrusted),
+                    plugins: &[],
+                    model: None,
+                },
             )
             .iter()
             .map(|a| a.to_str().unwrap().to_string())
@@ -1152,7 +1171,34 @@ mod tests {
         let untrusted = run(true, &cfg);
         assert_eq!(&untrusted[7..10], ["--plugin-dir", "/opt/uran/lsp/python", "-p"]);
         // 使用者加入的 plugin 接在 LSP 之後
-        let with = agent_args("0123456789abcdef", "main", 1, "mr", 1, &[], &["review".into()]);
+        let with = agent_args(
+            "0123456789abcdef",
+            "main",
+            1,
+            "mr",
+            1,
+            Extras {
+                lsp: &[],
+                plugins: &["review".into()],
+                model: None,
+            },
+        );
+        // Agent 的模型：-p 之前帶 --model
+        let m = agent_args(
+            "0123456789abcdef",
+            "main",
+            1,
+            "mr",
+            1,
+            Extras {
+                lsp: &[],
+                plugins: &[],
+                model: Some("opus"),
+            },
+        );
+        let i = m.iter().position(|a| a == "--model").unwrap();
+        assert_eq!(m[i + 1], "opus");
+        assert!(i < m.iter().position(|a| a == "-p").unwrap());
         assert_eq!(&with[7..10], ["--plugin-dir", "/etc/uran/plugins/review", "-p"]);
         assert!(!untrusted.iter().any(|a| a.contains("csharp")));
         for bad in [

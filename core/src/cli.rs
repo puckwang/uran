@@ -50,6 +50,12 @@ pub enum Command {
         /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、Auto 開啟、持有任務或待核准時拒絕
         #[arg(long, value_name = "NEW", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove"])]
         rename: Option<String>,
+        /// 設定 Agent 的模型 (claude 的 `--model`，例：opus、sonnet)；`default` 清除。下一個 session 生效
+        #[arg(long, value_name = "MODEL", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        model: Option<String>,
+        /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
+        #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        supervise: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -70,6 +76,11 @@ pub enum Command {
     Todo {
         #[command(subcommand)]
         cmd: TodoCmd,
+    },
+    /// 誘餌檔：被碰到而停止、鎖住的 Environment
+    Decoy {
+        #[command(subcommand)]
+        cmd: DecoyCmd,
     },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
@@ -221,6 +232,14 @@ pub enum TodoCmd {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum DecoyCmd {
+    /// 列出被鎖住的 Environment (時間、誘餌檔、事件)
+    List,
+    /// 確認後解除鎖住：下一個 session 或 Auto 再啟動這個 Environment
+    Ack { environment: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -1042,6 +1061,8 @@ mod tests {
                 no_ask: false,
                 remove: false,
                 rename: None,
+                model: None,
+                supervise: None,
                 args: vec![]
             }
         );
@@ -1054,6 +1075,8 @@ mod tests {
                 no_ask: false,
                 remove: false,
                 rename: None,
+                model: None,
+                supervise: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1066,9 +1089,20 @@ mod tests {
                 no_ask: false,
                 remove: false,
                 rename: None,
+                model: None,
+                supervise: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
+        // --model、--supervise 要有名稱，不能與 session 的選項一起
+        assert!(matches!(
+            parse(&["agent", "lead", "--model", "opus", "--supervise", "a,b"]).unwrap(),
+            Command::Agent { model: Some(m), supervise: Some(s), .. } if m == "opus" && s == "a,b"
+        ));
+        assert!(parse(&["agent", "--model", "opus"]).is_err());
+        assert!(parse(&["agent", "lead", "--model", "opus", "--shell"]).is_err());
+        assert!(parse(&["agent", "lead", "--model", "opus", "--", "-p", "x"]).is_err());
+        assert!(parse(&["agent", "lead", "--supervise", "a", "--remove"]).is_err());
         // `--` 之前的未知選項不會被當成 claude 參數
         assert!(parse(&["agent", "-p", "x"]).is_err());
         // --remove 要有名稱，不能與 --shell、參數一起

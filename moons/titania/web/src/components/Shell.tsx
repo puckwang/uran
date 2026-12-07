@@ -16,7 +16,6 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
-  { page: "board", to: { page: "board" }, icon: "grid", label: "看板" },
   { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
   { page: "auto", to: { page: "auto" }, icon: "play", label: "Auto" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
@@ -24,10 +23,10 @@ const NAV: NavItem[] = [
   { page: "environments", to: { page: "environments" }, icon: "box", label: "Environment" },
   { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
 ];
-/** 分隔線之後 (最下方)：設定、系統 */
+/** 分隔線之後 (貼齊導覽的最下方)：系統、設定 (設定在最下面) */
 const NAV_BOTTOM: NavItem[] = [
-  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
   { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
+  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
 ];
 
 const THEME_ICON: Record<Theme, IconName> = { system: "contrast", light: "sun", dark: "moon" };
@@ -179,7 +178,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <div className={collapsed ? "wrap col" : "wrap"}>
         <nav className="nav" aria-label="主要">
           {NAV.map(link)}
-          <hr />
+          <hr className="push" />
           {NAV_BOTTOM.map(link)}
         </nav>
         <main className="main">{children}</main>

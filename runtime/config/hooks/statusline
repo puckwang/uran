@@ -1,0 +1,38 @@
+#!/bin/sh
+# uran：managed 的 statusLine。把 Claude 訂閱的配額 (rate_limits：5 小時、每週的使用百分比與重置時間)
+# 交給 miranda (POST /hook/quota，有變化時才送，背景送出)，再印出狀態列：使用者設定 (~/.claude/settings.json)
+# 有自己的 statusLine 指令時改由它輸出，否則印出模型與配額。失敗不影響 Claude Code。
+set -u
+input=$(head -c 1048576) || exit 0
+if [ -n "${URAN_AGENT:-}" ]; then
+	# 只有一個區間時也回報 (另一個不放進 body)
+	body=$(printf '%s' "$input" | jq -c '
+		def w: if type == "object" and (.used_percentage | type) == "number" and (.resets_at | type) == "number"
+			then {used_percentage, resets_at: (.resets_at | floor)} else null end;
+		(.rate_limits // {}) as $r
+		| [["five_hour", ($r.five_hour | w)], ["seven_day", ($r.seven_day | w)]]
+		| map(select(.[1] != null) | {(.[0]): .[1]}) | add // {}
+		| select(length > 0)' 2>/dev/null) || body=
+	if [ -n "$body" ]; then
+		state="${HOME:-/tmp}/.cache/uran-hook"
+		last="$state/quota-${URAN_AGENT}"
+		if [ "$(cat "$last" 2>/dev/null)" != "$body" ] && mkdir -p "$state" 2>/dev/null; then
+			printf '%s' "$body" >"$last" 2>/dev/null
+			(curl -s -m 3 --noproxy '*' -o /dev/null -X POST "http://miranda:8080/hook/quota" \
+				-H 'Content-Type: application/json' -H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION:-}" \
+				--data-binary "$body" >/dev/null 2>&1 &)
+		fi
+	fi
+fi
+own=$(jq -r 'if (.statusLine | type) == "object" and .statusLine.type == "command" and (.statusLine.command | type) == "string" then .statusLine.command else empty end' \
+	"${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null) || own=
+if [ -n "$own" ]; then
+	printf '%s' "$input" | timeout 5 sh -c "$own" 2>/dev/null
+	exit 0
+fi
+printf '%s' "$input" | jq -r '
+	def pct(w): if (w.used_percentage | type) == "number" then "\(w.used_percentage | floor)%" else null end;
+	[(.model.display_name // empty),
+	 (pct(.rate_limits.five_hour // {}) | if . then "5h \(.)" else empty end),
+	 (pct(.rate_limits.seven_day // {}) | if . then "7d \(.)" else empty end)] | join(" · ")' 2>/dev/null
+exit 0

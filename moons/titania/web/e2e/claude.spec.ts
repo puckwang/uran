@@ -48,8 +48,10 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 完整顯示", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  // 總覽的系統 widget 也提示
-  await expect(page.getByRole("region", { name: "系統" }).getByRole("link", { name: "2 個 Environment 容器待重建" })).toBeVisible();
+  // 總覽的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
+  const alert = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "2 個 Environment 容器的設定已變更" });
+  await expect(alert.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
+  await expect(page.getByRole("region", { name: "系統" }).getByRole("img", { name: /容器待重建/ }).first()).toBeVisible();
   await page.goto("/#/system");
   const banner = page.getByRole("region", { name: "待重建的 Environment" });
   await expect(banner).toContainText("2 個 Environment 容器的設定已變更，重建後才生效");

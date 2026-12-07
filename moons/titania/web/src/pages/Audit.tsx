@@ -316,7 +316,7 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
   );
 }
 
-type Allow = { what: string; send: () => Promise<unknown> };
+type Allow = { what: string; send: () => Promise<unknown>; warn?: boolean };
 
 /** 確認對話框的提醒：網域與套件名稱來自 agent 的請求，可能是仿冒或外洩用的名稱 */
 export const FROM_AGENT = "名稱來自 agent 的請求，請確認確實需要。";
@@ -332,14 +332,14 @@ export function lookalikeDomain(domain: string): boolean {
  * 先在前端以白名單的規則檢查，確認後才送出 (與設定頁相同的 API 與規則)；已在白名單的顯示「已允許」。
  * 名稱來自 agent 的請求：確認對話框提醒使用者確認，網域含 `xn--` 或非 ASCII 字元時另外標示。
  */
-function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: NetworkEntry[] | null; packages: PackageEntry[] | null }): Allow | "done" | string | null {
+export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: NetworkEntry[] | null; packages: PackageEntry[] | null }): Allow | "done" | string | null {
   if (kind === "hosts" && r.outcome === "blocked") {
     const b = blockedByAllowlist(r.name, r.group);
     if ("why" in b) return b.why;
     const domain = b.domain;
     if (domainCovered(domain, lists.network)) return "done";
     const warn = lookalikeDomain(domain) ? IDN_WARNING : "";
-    return { what: `允許 agent 連線到 ${domain}？${FROM_AGENT}${warn}`, send: () => api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: false } }) };
+    return { what: `允許 agent 連線到 ${domain}？${FROM_AGENT}${warn}`, warn: warn !== "", send: () => api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: false } }) };
   }
   if (kind === "packages" && r.outcome === "deny:not-allowlisted") {
     if (!isEcosystem(r.group)) return "不認得的生態系";

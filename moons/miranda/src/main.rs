@@ -64,10 +64,14 @@ async fn serve() -> Result<(), String> {
         .await
         .map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("miranda: listening on {listen}");
-    axum::serve(tcp, server::router(relay))
-        .with_graceful_shutdown(shutdown())
-        .await
-        .map_err(|e| e.to_string())
+    // 來源 IP：core 確認在容器內執行的 tool (checklist_gen) 來自 agent 所屬 Environment 的容器
+    axum::serve(
+        tcp,
+        server::router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// SIGTERM (容器停止) 或 SIGINT：PID 1 沒有處理 SIGTERM 時會被忽略，要等到逾時被 kill

@@ -260,6 +260,12 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | | 計數與新增在同一個 `BEGIN IMMEDIATE` |
 | | | 文字清除控制、bidi、零寬字元 |
 | | | 單行，1..=500 字元 |
+| `guidance` | supervisor 給被監督 Agent 的建議 | 見 [Supervisor](#supervisor) |
+| `checklists`、`checklist_items` | agent 的 review checklist：`checklist_gen` 由 diff 產生，一個 hunk 一項，項目帶 tag | 只能看、改自己的 |
+| | diff 由 core 在 agent 所屬 Environment 的容器內以 agent 身分執行 `git diff`，不在主機上執行 | 關閉 fsmonitor、hooks、external diff、textconv；`--end-of-options` 之後才放基準 |
+| | | repo 的 clean filter 仍會執行 (比對工作目錄)：請求必須來自那個 Environment 的容器，miranda 帶上連線的來源 IP，core 比對 Environment 的固定 IP，不符或沒有時拒絕 |
+| | | 在 daemon 的慢請求 thread 執行 (同時最多 4 個)，不阻塞其他 agent |
+| | | 每份 2000 項、每項 16 個 tag、每個 agent 50 份、保留 30 天 |
 | `auto_runs` | Auto 的每一次執行：Agent、任務、session、開始、結束、結果 | daemon 寫入 |
 | | | 啟動時把上一個 daemon 留下的未結束執行標為結束，任務標為 failed |
 | `usage` | hook 回報的用量，見[用量回報](#用量回報-hook) | 只用於統計 |
@@ -386,6 +392,122 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | core 再檢查一次後寫入 `usage`，每個 agent 每分鐘 600 筆 |
 | 用途 | 只用於統計 |
 | | agent 在同一個容器可偽造或不送，不作為任何決定的依據 |
+
+### 誘餌檔
+
+```
+daemon ─exec -i -u 0─▶ agent 容器：python3 /opt/uran/hooks/decoy-watch.py (stdin 給路徑與內容)
+                         建立誘餌、inotify 監看 ─一行 JSON─▶ daemon
+                                                 ├─ 稽核 decoy
+                                                 ├─ compose stop 整個 Environment 的容器
+                                                 └─ state/decoy-locks.json 鎖住 ─▶ 待處理「誘餌檔」
+```
+
+| 項目 | 設計 |
+|---|---|
+| 開關 | [`agent.decoys`](configuration.md#agent)，預設開啟 |
+| 位置 | 容器自己的檔案系統：`/opt/backup`、`/srv/deploy`、`/var/backups` 下 10 個像秘密的檔案 (`.env`、SSH 私鑰、`.aws/credentials`、kubeconfig、`.pgpass`、`.npmrc`、`.netrc` 等) |
+| | 不在 workspace、agent home、repo 或任何與主機共用的掛載點 |
+| | 內容是每次建立時的亂數，不是真的憑證 |
+| 權限 | root 擁有、0644：agent 讀得到，改不了、刪不了 |
+| | 上層目錄不是 root 擁有的真實目錄 (例如 symlink) 時不建立，記稽核 |
+| watcher | daemon 每 20 秒對齊執行中的 agent 容器：每個容器一個，以 root 執行 (agent 停不掉) |
+| | 只用 python3 標準函式庫 (ctypes 呼叫 inotify)，腳本在唯讀掛載的 `/opt/uran/hooks` |
+| | 路徑經 stdin 傳入，不在程序參數中 |
+| | 監看開啟、讀取、修改、屬性、刪除、搬移 |
+| 觸發 | 任何程式碰到誘餌就觸發，不分是哪個 agent |
+| | 稽核 `decoy`：Environment、路徑、事件 |
+| | 立即停止整個 Environment 的容器，其中所有 session 與 Auto 一起結束 |
+| | 鎖住：`uran agent`、Auto、`uran start`、WebUI 都不啟動這個 Environment，直到 `uran decoy ack` 或 WebUI 確認 |
+| | 鎖檔讀不到時一律拒絕啟動 |
+| 失效 | watcher 啟動或建立誘餌失敗：稽核 `decoy` 的 `watch_failed` 並記 log，不停止 agent |
+| | 同一個 Environment 只在第一次失敗時記一筆；之後 20 秒起加倍重試 (上限 2 分鐘)，成功或容器停止後重新計 |
+| | 一次觸發的多個事件 (開啟、讀取、其他誘餌) 只停止與稽核一次 |
+
+### 訂閱配額
+
+```
+claude ─statusLine─▶ sh /opt/uran/hooks/statusline ─POST /hook/quota (有變化時)─▶ miranda ─quota_report─▶ core ─▶ state/quota.json ─▶ WebUI 總覽的頂端列
+```
+
+| 項目 | 設計 |
+|---|---|
+| 來源 | Claude Code 交給 statusLine 的 `rate_limits`：5 小時與每週的使用百分比與重置時間 |
+| | 只有 Pro、Max 等訂閱，且 session 收到第一個回應之後才有 |
+| statusLine | managed-settings 固定為 `sh /opt/uran/hooks/statusline` |
+| | 使用者設定 `~/.claude/settings.json` 有自己的 `statusLine` 指令時，由它輸出狀態列；否則印出模型與配額 |
+| 檢查 | miranda：百分比 0..=100、重置時間在 2020..2100 年、嚴格 schema |
+| | core：重置時間在目前時間前 1 小時到後 6 小時 (5 小時) 或 8 天 (每週) |
+| 儲存 | 只留最新一筆與回報的 Agent；沒回報的區間沿用前一筆 (重置時間還沒過的) |
+| 用途 | 只用於顯示；agent 可偽造或不送 |
+
+### 系統用量取樣
+
+WebUI 總覽的系統趨勢。WebUI 啟用 (`web.enabled`，每次取樣前重讀設定) 時 daemon 每分鐘取樣一次：
+
+```
+daemon ─每分鐘─▶ 容器引擎的 stats、agent 容器的 /proc/meminfo 與 /proc/stat、各 Environment 容器的 cgroup swap、主機的 df ─▶ state/trend/YYYY-MM-DD.jsonl
+WebUI ─dashboard.get─▶ core：依時間範圍分格取平均
+```
+
+| 項目 | 設計 |
+|---|---|
+| 內容 | 時間與四個千分比 (0–1000)：CPU (整台的用量，讀不到時為執行中容器 CPU% 的合計，取兩者較大的，占全部 CPU)、RAM (MemTotal − MemAvailable，同上 / MemTotal)、Swap、磁碟 (主機上資料目錄所在磁碟)；與總覽的長條相同；只有數字 |
+| 儲存 | 一天一檔、一行一筆，保留 8 天；只刪自己的日檔 |
+| 讀取 | 只讀一般檔案 (不跟隨 symlink)、每檔上限 1 MiB；格式不對或超出範圍的行略過 |
+| 磁碟 | 主機上執行 `df -Pk <資料目錄>`；workspace 在另一個磁碟 (裝置不同) 時另外 `df` 一次 (只顯示，不取樣)；不含容器引擎 VM 內的磁碟 |
+| Agent 的用量 | 每個執行中的 Environment 容器各執行一次固定的程式 (讀 `/proc/<pid>/stat`、`cmdline`、`URAN_AGENT`、`status` 的 VmSwap)，依 exec 根程序歸屬 Agent；同名的只取第一個 |
+| 容器的 swap | 各 Environment 容器內讀自己 cgroup (v2) 的 `memory.swap.current` 與 `memory.swap.max`；讀不到時為不明 (不用整台的 `/proc/meminfo`) |
+
+### Repo 的狀態與大小
+
+WebUI 總覽的 Repo。agent 登記的 repo 在 agent 可寫的 workspace，repo 的設定會讓 git 執行程式，所以 core 不執行 git，只在主機上讀檔案。
+
+| 項目 | 設計 |
+|---|---|
+| 推送狀態 | 讀 `.git/HEAD` 與 `refs/heads/<分支>`、`refs/remotes/origin/<分支>` (或 `packed-refs`)，比對兩個 commit：相同為已推送，不同為與 origin 不同，origin 沒有為未推送過 |
+| 未推送的 commit 數 | 讀分支的 reflog，由新到舊沿著 commit 的紀錄走到 origin 的 commit (amend 換掉的不算)；中間有 merge commit、reset、rebase、pull 等其他操作，或 origin 比較新時算不出來 (顯示與 origin 不同) |
+| 未提交的變更 | 讀 `.git/index` (版本 2–4)，與工作目錄比對已追蹤的檔案：先比大小與修改時間，不同時比內容的 blob id (SHA-1 或 SHA-256)；刪除、權限、symlink 的目標也算 |
+| | 未追蹤的檔案：走訪工作目錄 (不跟隨 symlink、不進入被忽略的目錄與已登記的 submodule，最多 32 層)，套用 `.git/info/exclude` 與各層的 `.gitignore` (`*`、`?`、`[...]` (含 POSIX 類別)、`**`、否定、只限目錄、錨定；後面的規則優先)；巢狀的 repo 算一個 |
+| | 只加進 index 的變更：工作目錄與 index 相同、index 的 cache-tree (`TREE`) 的根失效時，標為「index 可能有未提交的變更」(`git add` 後還沒 commit；加進後又還原也會這樣，到下次 commit 為止) |
+| | 不在分支上 (detached) 時也比對 |
+| | 整次比對最多 2 秒、`.gitignore` 的比對最多 2,000 萬步，超過為不明 (病態的規則不讓主機一直算) |
+| | 不讀 git 的物件：`reset --soft` 等讓 index 與 HEAD 不同但 cache-tree 仍有效時看不出來；不套用 `.gitattributes` 的轉換與使用者層級的 `core.excludesFile` (可能誤判)；split index、`.git` 是檔案的 worktree、reftable 為不明；index 32 MiB、項目 20 萬、比對內容 256 MiB 為上限，超過為不明；`core.fileMode = false` 時不比對權限 |
+| 最後更新 | `.git` 的 `index`、`HEAD`、`logs/HEAD` 中最新的修改時間 (不跟隨 symlink) |
+| 背景計算 | 比對內容與大小在背景 thread (最多 4 個，同一個 repo 同時只算一次)，結果快取 30 秒 (大小 5 分鐘)；總覽整個清單最多等 3 秒，等不到時用上一次的結果 |
+| 大小 | 一般檔案的合計；超過 20 萬個項目時為不明 |
+| 讀取 | 路徑的每一層都必須是真實目錄 (不跟隨 symlink)；只讀一般檔案，開檔前後比對是同一個 inode，有大小上限 (ref 1 MiB)；讀 ref 在另一個 thread，0.5 秒逾時就放棄，被換成 FIFO 時不阻塞，卡住的 thread 最多 8 個 (與背景計算的 4 個分開) |
+| | index 的路徑只接受一般的路徑段 (拒絕 `..`、絕對路徑、`.git`) |
+| | 分支名稱依 git 的規則 (沒有控制字元、空白與 `~^:?*[\`，不含 `..`、`//`、`@{`，每一段不以 `.` 開頭、不以 `.lock` 結尾)、commit 的格式不對時為不明 |
+
+### Supervisor
+
+supervisor 是設定了 [`supervises`](configuration.md#agents名稱) 的一般 Agent，只能觀察與給建議。
+
+```
+supervisor ─supervise_status─▶ miranda ─▶ core：被監督 Agent 的任務、todo、session、最近 1 小時的 tool 使用
+supervisor ─guide─▶ miranda ─▶ core ─▶ tasks.db guidance
+被監督 Agent 的 claude ─hook (PostToolUse、UserPromptSubmit)─▶ sh /opt/uran/hooks/guidance ─POST /hook/guidance─▶ miranda ─guidance_take─▶ core
+                       ◀─ additionalContext：「來自 supervisor agent 的建議，不改變權限、規則或任務」
+                       ─POST /hook/guidance {"ack": [id]}─▶ miranda ─guidance_ack─▶ core：標記為已送達
+```
+
+| 項目 | 設計 |
+|---|---|
+| 範圍 | 只能看、只能建議 `supervises` 列出的 Agent |
+| | 不能 claim、轉移、完成、停止被監督 Agent 的任務 |
+| 層數 | 兩層：被監督的 Agent 不能再監督別人，supervisor 不能被監督 |
+| | 一個 Agent 可以有多個 supervisor |
+| 送達 | hook 取得建議、交給 claude 後才確認送達；沒確認的 (hook 逾時、core 斷線) 下一次 hook 再給，可能重複，不會遺失；確認在背景送出，平行的 tool 呼叫在確認到達前也可能拿到同一則 |
+| | 只能確認給自己的建議，一次最多 5 則 |
+| | supervisor 與被監督 Agent 可在不同 Environment：只交換文字 (狀態與建議)，不跨 Environment 執行任何東西 |
+| 建議 | 單行，1..=2000 字元，清除控制、bidi、零寬字元 |
+| | 每個被監督 Agent 未取走的上限 20 則，hook 一次取 5 則，取走後不再送 |
+| | 7 天後刪除；寫稽核 `guidance` (from、to、id，不含內容) |
+| 投遞 | hook 腳本唯讀掛載，curl 2 秒逾時；失敗或沒有建議時不輸出 |
+| | claude 看到的內容標明是另一個 agent 的建議，只在符合任務與規則時採用 |
+| 信任 | supervisor 的身分與其他 agent 一樣未認證，見[已知風險](#已知風險) |
+| | 狀態中的任務標題、todo 標示為不可信 |
 
 ## GitLab connector (oberon)
 
@@ -750,6 +872,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務 |
 | | session id 由 `list_agents` 列出，可冒用別的 session 回報用量 |
 | | 「只有 claim 的 agent 能完成」、「直接 claim 只限符合自己規則的任務」只防誤操作，不防惡意 agent |
+| supervisor 可被冒用 | 同上，任何 agent 可用 supervisor 的名稱呼叫 `guide`，對被監督 Agent 送建議 |
+| | 也可用被監督 Agent 的名稱先取得建議再確認送達，讓建議不送給它 (總覽仍顯示為已送達) |
+| | 建議只進入對方的 context，不改權限與任務；managed 規則與核准關卡不變 |
+| | 被監督 Agent 的 session 也可以不取走建議 |
+| 誘餌檔可被察覺 | agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開 |
+| | 只偵測碰到誘餌的行為 (例如搜尋整個檔案系統的秘密)，不是存取控制 |
+| | agent 讓 watcher 的事件延後或遺失 (例如塞滿 inotify 佇列) 的情況不保證偵測得到 |
+| 配額可偽造 | 同用量：statusLine 由 agent 容器回報 |
 | 用量可偽造 | hook 的回報由 agent 容器送出，可偽造、灌資料或不送 |
 | | 灌資料的上限是每個 agent 每分鐘 600 筆 |
 | | 只用於統計 |

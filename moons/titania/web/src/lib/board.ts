@@ -117,6 +117,12 @@ export function originText(o: TaskOrigin): { kind: string; ref: string | null } 
   return { kind, ref: o.iid === null ? o.project : `${o.project}${o.kind === "mr" ? "!" : "#"}${o.iid}` };
 }
 
+/** 來源的一格文字：有 ref 顯示 ref，否則顯示類型 */
+export function originLabel(o: TaskOrigin): string {
+  const { kind, ref } = originText(o);
+  return ref ?? kind;
+}
+
 /** 數量的簡寫：999、1.2k、12k、1.2M (小數一位，無條件捨去，不顯示 .0) */
 export function compactCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";

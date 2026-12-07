@@ -231,6 +231,8 @@
 }
 
 .nav {
+  display: flex;
+  flex-direction: column;
   background: var(--nav);
   border-right: 1px solid var(--line);
   padding: 8px 0;
@@ -239,6 +241,7 @@
 
 .nav a {
   position: relative;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -289,6 +292,11 @@
   margin: 8px 0;
 }
 
+/* 系統、設定貼齊導覽的最下方 */
+.nav hr.push {
+  margin-top: auto;
+}
+
 .wrap.col .nav {
   overflow: visible;
 }
@@ -336,7 +344,9 @@
   color: #1b2130;
 }
 
+/* position: relative：絕對定位的內容 (.sr-only 等) 以這裡為基準，被 overflow 裁切，不撐高整頁 */
 .main {
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;

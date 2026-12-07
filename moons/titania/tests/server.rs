@@ -1272,6 +1272,7 @@ async fn cookie_alone_is_useless_on_every_api() {
                     "/api/audit/host?days=1&q=&category=main&origin=all&event=&page=1&size=20".to_string()
                 }
                 "/api/logs" => "/api/logs?service=auto&lines=100".to_string(),
+                "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
                 p => p.to_string(),
             };
             let forged = |site: &str| {
@@ -1292,8 +1293,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 70 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 70, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 73 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 73, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1314,6 +1315,9 @@ async fn cookie_alone_is_useless_on_every_api() {
         "POST /api/settings/config/cancel",
         "POST /api/settings/secrets",
         "GET /api/settings/version",
+        "GET /api/quota",
+        "GET /api/dashboard",
+        "POST /api/decoy/ack",
     ] {
         assert!(tested.contains(&t.to_string()), "{t}");
     }
@@ -1960,6 +1964,23 @@ fn admin_answer() -> Answer {
                 "group": "", "detail": "ls", "outcome": "ok"}], "total": 1}),
             "audit.host" => json!({"entries": [], "total": 0}),
             "pending.list" => json!([{"kind": "proposals", "count": 1}]),
+            "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
+                "seven_day": null}),
+            "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
+                "approvals": 2}], "approvals": {"requested": 2, "decided": 1, "avg_response_s": 60, "expired": 0},
+                "agents": [{"name": "main", "run_ms": 1, "done": 1, "failed": 0, "tools": 3, "tool_failures": 1,
+                "input_tokens": 10, "output_tokens": 5, "strip": [0, 1, 2, 3]}], "reviews": [{"agent": "main",
+                "name": "mr-34", "repo": "team/app", "items": 4, "tagged": 2, "tags": {"security": 2}}],
+                "guidance": [{"from": "lead", "to": "main", "text": "run tests", "created_ms": 1, "delivered": true}],
+                "decoys": [{"environment": "default", "path": "/opt/backup/.env", "events": ["open"],
+                "at": "2026-12-07T00:00:00Z"}],
+                "agent_meta": [{"name": "main", "environment": "default", "model": "opus", "concurrency": 2,
+                "repos": 1}], "env_ips": [{"environment": "default", "ip": "10.231.0.10"}],
+                "security": [{"ts_ms": 1, "kind": "decoy", "target": "default: /opt/backup/.env",
+                "action": "stopped"}], "gitlab": [{"ts_ms": 1, "kind": "push", "op": "push", "project": "g/p",
+                "agent": "main", "result": "ok"}], "gitlab_polled_ms": 1, "repos": [{"agent": "main",
+                "path": "gitlab/g/p/1/repo", "project": "g/p", "created_ms": 1, "state": "synced", "ahead": 0, "dirty": true, "bytes": 1024}],
+                "system": [{"cpu": 480, "ram": 500, "swap": null, "disk": 730}, null]}),
             "agents.todos" => {
                 json!({"todos": [{"agent": "main", "todo_id": 1, "text": "write tests", "status": "doing",
                 "task_id": 3, "updated": "2026-12-02T00:00:00Z"}]})
@@ -1981,7 +2002,8 @@ fn admin_answer() -> Answer {
             | "environments.delete"
             | "tasks.transfer"
             | "forward.start"
-            | "forward.stop" => json!({}),
+            | "forward.stop"
+            | "decoy.ack" => json!({}),
             "session.login" | "session.logout" | "web.view" | "web.suppressed" => json!({}),
             _ => return base(req),
         };
@@ -2017,6 +2039,8 @@ async fn admin_views_have_a_fixed_structure() {
         ("/api/settings/claude", "claude.get"),
         ("/api/forwards", "forward.list"),
         ("/api/forwards/ports", "forward.ports"),
+        ("/api/quota", "quota.get"),
+        ("/api/dashboard?range=24h", "dashboard.get"),
         ("/api/learn/review", "learn.review"),
     ] {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
@@ -2212,6 +2236,76 @@ async fn admin_queries_reject_bypass_attempts() {
     assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
     let r = send(h.addr, "GET", &format!("/api/audit/records?{ok}"), &l.get(), "").await;
     assert_eq!(r.status, 200);
+}
+
+/// 總覽：範圍只有三種 (大小寫、編碼、重複、多的參數都不送到 core)；解除誘餌檔的鎖是寫入 (POST、CSRF)，
+/// 名稱照 Agent / Environment 的規則；core 的結果有多的欄位或百分比超出範圍時 502
+#[tokio::test]
+async fn dashboard_and_decoy_ack_are_strict() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    for range in ["1h", "24h", "7d"] {
+        let r = send(h.addr, "GET", &format!("/api/dashboard?range={range}"), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{range}: {}", r.body);
+        assert_eq!(h.core.last()["args"], json!({"range": range}));
+    }
+    let n = h.core.ops().len();
+    for path in [
+        "/api/dashboard",
+        "/api/dashboard?range=1H",
+        "/api/dashboard?range=30d",
+        "/api/dashboard?range=1h&range=7d",
+        "/api/dashboard?range=1h&agent=main",
+        "/api/dashboard?range=",
+        "/api/quota?agent=main",
+    ] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{path}: {}", r.body);
+    }
+    for body in [
+        r#"{}"#,
+        r#"{"name":"Default"}"#,
+        r#"{"name":"../default"}"#,
+        r#"{"name":"default","name":"web"}"#,
+        r#"{"name":"default","all":true}"#,
+        r#"{"name":["default"]}"#,
+        r#"["default"]"#,
+    ] {
+        let r = send(h.addr, "POST", "/api/decoy/ack", &l.post(), body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+    }
+    // GET 不行
+    let r = send(h.addr, "GET", "/api/decoy/ack", &l.get(), "").await;
+    assert_ne!(r.status, 200);
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", "/api/decoy/ack", &l.post(), r#"{"name":"default"}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "decoy.ack");
+    assert_eq!(h.core.last()["args"], json!({"name": "default"}));
+}
+
+/// core 的總覽結果多欄位或百分比超出範圍：502 (不轉送)
+#[tokio::test]
+async fn dashboard_results_are_checked() {
+    let h = start_with(Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 101, "resets_at": 2},
+                "seven_day": null}),
+            "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 1, "trend": [], "approvals": {"requested": 0,
+                "decided": 0, "avg_response_s": null, "expired": 0}, "agents": [], "reviews": [], "guidance": [],
+                "decoys": null, "agent_meta": [], "env_ips": [], "security": [], "gitlab": [],
+                "gitlab_polled_ms": null, "repos": [], "system": [], "secret": "x"}),
+            _ => return default_answer()(req),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    for path in ["/api/quota", "/api/dashboard?range=1h"] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 502, "{path}: {}", r.body);
+        assert!(!r.body.contains("secret"), "{path}");
+    }
 }
 
 /// auto 與學習模式的寫入：期間的範圍、型別混淆、未知欄位、重複的 key；勾選的套件不可有萬用字元或重複

@@ -8,11 +8,15 @@ describe("parseRoute", () => {
     expect(parseRoute("#/agents")).toEqual({ page: "agents" });
     expect(parseRoute("#/tasks/")).toEqual({ page: "tasks", id: null });
     expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
-    expect(parseRoute("#/board")).toEqual({ page: "board" });
-    expect(parseRoute("#/board?task=7")).toEqual({ page: "board", task: 7 });
-    // 格式不對時只開看板：0 開頭、負數、非數字、多餘參數、編碼變形
-    for (const h of ["#/board?task=07", "#/board?task=-1", "#/board?task=x", "#/board?task=1&task=2", "#/board?task=%31", "#/board?id=1", `#/board?task=${"9".repeat(11)}`]) {
-      expect(parseRoute(h)).toEqual({ page: "board" });
+    // 看板併入總覽：舊的 #/board 導到總覽，任務面板一樣以 ?task= 開啟
+    expect(parseRoute("#/board")).toEqual({ page: "overview" });
+    expect(parseRoute("#/board?task=7")).toEqual({ page: "overview", task: 7 });
+    expect(parseRoute("#/?task=7")).toEqual({ page: "overview", task: 7 });
+    // 格式不對時只開總覽：0 開頭、負數、非數字、多餘參數、編碼變形
+    for (const p of ["#/", "#/board"]) {
+      for (const q of ["task=07", "task=-1", "task=x", "task=1&task=2", "task=%31", "id=1", `task=${"9".repeat(11)}`]) {
+        expect(parseRoute(`${p}?${q}`)).toEqual({ page: "overview" });
+      }
     }
     expect(parseRoute("#/board/x?task=1")).toEqual({ page: "overview" });
     expect(parseRoute("#/board/x")).toEqual({ page: "overview" });
@@ -64,8 +68,7 @@ describe("parseRoute", () => {
       { page: "agents" },
       { page: "tasks", id: null },
       { page: "approvals" },
-      { page: "board" },
-      { page: "board", task: 7 },
+      { page: "overview", task: 7 },
       { page: "system" },
       { page: "agent", name: "auto-1" },
       { page: "tasks", id: 12 },

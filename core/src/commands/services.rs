@@ -598,8 +598,8 @@ fn all_running(ctx: &Context, services: &[Service]) -> Result<bool> {
 /// 需要的服務都在執行 (稽核不在時不啟動 agent，fail closed)。
 pub fn require_services(ctx: &Context) -> Result<()> {
     let running = running_services(ctx)?;
-    let missing: Vec<&str> = ctx
-        .services()
+    let default_locked = super::decoy::check_unlocked(&ctx.home, crate::agents::DEFAULT_ENV).is_err();
+    let missing: Vec<&str> = required(ctx.services(), default_locked)
         .into_iter()
         .map(Service::name)
         .filter(|s| !running.iter().any(|r| r == s))
@@ -609,6 +609,15 @@ pub fn require_services(ctx: &Context) -> Result<()> {
     } else {
         Err(Error::new(format!("services not running: {}", missing.join(", "))))
     }
+}
+
+/// 必須在執行的服務：誘餌檔鎖住 default 時不含它的 agent 容器 (其他 Environment 照常使用；
+/// default 的 session 與 Auto 由 [`ensure_environment`] 以鎖拒絕)
+fn required(services: Vec<Service>, default_locked: bool) -> Vec<Service> {
+    services
+        .into_iter()
+        .filter(|s| !(default_locked && *s == Service::Agent))
+        .collect()
 }
 
 /// 服務與 agent 分開判斷：agent 內有 session 時，其他服務照樣套用新設定 (白名單、Portia、image)，
@@ -622,13 +631,22 @@ fn ensure_services(ctx: &Context) -> Result<()> {
         up(ctx, &services, force)?;
         write_stamp(ctx, SERVICES_STAMP, &want)?;
     }
-    ensure_agent_container(ctx, crate::agents::DEFAULT_ENV)?;
+    // 誘餌檔鎖住的 default 不啟動 (其他服務與 Environment 照常，require_services 不要求它；
+    // default 的 session 與 Auto 在 ensure_environment 拒絕)
+    match super::decoy::check_unlocked(&ctx.home, crate::agents::DEFAULT_ENV) {
+        Ok(()) => ensure_agent_container(ctx, crate::agents::DEFAULT_ENV)?,
+        Err(e) => eprintln!("warning: {}", e.0),
+    }
     // 常駐的 Environment 一併啟動；已刪除的 Environment 的容器移除
     for env in crate::agents::environment_names(&ctx.cfg.environments)
         .into_iter()
         .skip(1)
     {
         if crate::agents::environment(&ctx.cfg.environments, &env).is_some_and(|e| e.lifecycle == "always") {
+            if let Err(e) = super::decoy::check_unlocked(&ctx.home, &env) {
+                eprintln!("warning: {}", e.0);
+                continue;
+            }
             ensure_agent_container(ctx, &env)?;
         }
     }
@@ -639,6 +657,8 @@ fn ensure_services(ctx: &Context) -> Result<()> {
 /// 一個 Environment 的 agent 容器 (`default` 為 compose 的 `agent`，其他在 `compose.environments.yml`)：
 /// 沒在執行、設定改變或掛載配置不符時建立或重建；仍有這個 Environment 的 session 時沿用 (掛載不符時拒絕)。
 pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
+    // 誘餌檔被碰到後鎖住的 Environment：使用者確認前不啟動
+    super::decoy::check_unlocked(&ctx.home, env)?;
     let service = crate::agents::service(env);
     let container = crate::agents::container(env);
     // 「讓 Agent 修改 Claude 設定」的開關改變掛載：狀態不同時重建 (等 session 結束由 daemon 進行)
@@ -1162,6 +1182,27 @@ pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 誘餌檔鎖住 default：不再要求它的 agent 容器 (其他 Environment 的 session 與 Auto 仍可啟動)，其他服務照常要求；
+    /// default 與別的 Environment 被鎖住、鎖檔壞掉時，鎖住的 Environment 都由 check_unlocked 拒絕
+    #[test]
+    fn a_locked_default_does_not_block_other_environments() {
+        let t = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let cfg = crate::config::Config::default();
+        let all = crate::commands::services_for(&home, &cfg);
+        assert!(all.contains(&Service::Agent));
+        assert_eq!(required(all.clone(), false), all);
+        let locked = required(all.clone(), true);
+        assert!(!locked.contains(&Service::Agent));
+        assert_eq!(locked.len(), all.len() - 1, "only the default agent is dropped");
+        super::super::decoy::lock(&home, crate::agents::DEFAULT_ENV, "/opt/backup/.env", &["open".into()]).unwrap();
+        assert!(super::super::decoy::check_unlocked(&home, crate::agents::DEFAULT_ENV).is_err());
+        assert!(super::super::decoy::check_unlocked(&home, "web").is_ok());
+        // 鎖檔壞掉：全部拒絕 (fail closed)
+        std::fs::write(home.path(crate::home::STATE).join(super::super::decoy::LOCK_FILE), b"[").unwrap();
+        assert!(super::super::decoy::check_unlocked(&home, "web").is_err());
+    }
     use crate::config::Config;
     use crate::engine::{Engine, Kind};
 

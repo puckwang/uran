@@ -106,6 +106,7 @@ const KEYS: &[&str] = &[
     "agent.npm_min_age_days",
     "agent.telemetry",
     "agent.git_discard",
+    "agent.decoys",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trusted_users",
@@ -179,6 +180,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.npm_min_age_days", Level::Direct),
     ("agent.telemetry", Level::Direct),
     ("agent.git_discard", Level::Direct),
+    // 關閉是放寬 (--yes，WebUI 稽核記 loosening)
+    ("agent.decoys", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -273,7 +276,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
     let boolean = key.starts_with("gitlab.allow.")
         || matches!(
             field,
-            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels"
+            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -476,6 +479,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
+        || (old.agent.decoys && !new.agent.decoys)
         || auto_raised(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
@@ -1213,6 +1217,19 @@ mod tests {
         for bad in ["1", "yes", "True", "TRUE", " true", "true ", "on", ""] {
             assert!(apply_set(&cfg, "agent.telemetry", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// agent.decoys：預設開啟；關閉需 --yes (放寬)，開啟不需
+    #[test]
+    fn decoys_key() {
+        let cfg = Config::default();
+        assert!(cfg.agent.decoys, "on by default");
+        let off = apply_set(&cfg, "agent.decoys", Some("false")).unwrap();
+        assert!(!off.agent.decoys && loosening(&cfg, &off));
+        let on = apply_set(&off, "agent.decoys", Some("true")).unwrap();
+        assert!(on.agent.decoys && !loosening(&off, &on));
+        assert!(apply_set(&off, "agent.decoys", None).unwrap().agent.decoys);
+        assert!(apply_set(&cfg, "agent.decoys", Some("no")).is_err());
     }
 
     /// agent.lsp：加入 csharp 需 --yes (放寬：MSBuild 執行 repo 的程式)；其他語言、移除、unset 不需；

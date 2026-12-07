@@ -51,6 +51,37 @@ impl<'de> Deserialize<'de> for LearnApply {
     }
 }
 
+/// 總覽的時間範圍 (只有這三種)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Range {
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "24h")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+}
+
+impl Range {
+    /// 範圍的長度與每格的長度 (毫秒)：約 60 根的密集長條；1 小時每格 1 分 (60 格)、24 小時每格 20 分 (72 格)、
+    /// 7 天每格 2 小時 (84 格)
+    pub fn span_ms(self) -> (i64, i64) {
+        const MIN: i64 = 60_000;
+        match self {
+            Range::Hour => (60 * MIN, MIN),
+            Range::Day => (24 * 60 * MIN, 20 * MIN),
+            Range::Week => (7 * 24 * 60 * MIN, 120 * MIN),
+        }
+    }
+}
+
+/// `dashboard.get`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardArgs {
+    pub range: Range,
+}
+
 /// `audit.summary`：最近 1 到 90 天
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -423,6 +454,22 @@ pub struct SystemView {
     pub mem_total: Option<u64>,
     pub swap_total: Option<u64>,
     pub swap_used: Option<u64>,
+    /// 主機上資料目錄 (`~/.uran`) 所在磁碟的大小與已用 (bytes)；讀不到時為 null
+    #[serde(default)]
+    pub disk_total: Option<u64>,
+    #[serde(default)]
+    pub disk_used: Option<u64>,
+    /// workspace 在另一個磁碟時，該磁碟的大小與已用 (bytes)；同一個磁碟或讀不到時為 null
+    #[serde(default)]
+    pub ws_disk_total: Option<u64>,
+    #[serde(default)]
+    pub ws_disk_used: Option<u64>,
+    /// agent 容器內 `/proc/meminfo` 的 MemAvailable：MemTotal − MemAvailable 為整台已用的 RAM
+    #[serde(default)]
+    pub mem_available: Option<u64>,
+    /// 整台的 CPU 用量 (CPU% × 10，單核 100%)：隔 1 秒取兩次 `/proc/stat`；容器以外的用量 = 這個值 − 各容器的合計
+    #[serde(default)]
+    pub host_cpu_x10: Option<u64>,
     /// 執行中、但設定已改變需要重建的 Environment 容器 (WebUI 的「套用」；有 session 時等它們結束)
     #[serde(default)]
     pub outdated: Vec<OutdatedEnv>,
@@ -470,6 +517,9 @@ pub struct AgentUsage {
     pub name: String,
     pub cpu_x10: u64,
     pub mem: u64,
+    /// 程序的 swap 合計 (`/proc/<pid>/status` 的 VmSwap，bytes)
+    #[serde(default)]
+    pub swap: u64,
     /// exec 根程序以外的程序數
     pub background: u64,
     pub procs: Vec<ProcView>,
@@ -524,12 +574,15 @@ pub struct RecordPage {
     pub total: u64,
 }
 
-/// 總覽的待處理項目 (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`)
+/// 總覽的待處理項目 (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`decoy` (鎖住的 Environment 數))
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PendingItem {
     pub kind: String,
     pub count: u64,
+    /// 發生的時間 (epoch 毫秒；image 的建置時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間)；沒有時為 null
+    #[serde(default)]
+    pub at_ms: Option<u64>,
 }
 
 /// `logs.get`：新到舊排列前的原順序 (舊到新)，每行已遮蔽與截斷
