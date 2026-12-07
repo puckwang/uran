@@ -1,0 +1,96 @@
+# Python。id 的第一段是 uran-sinks 的類別；有 constraints 的規則只放一個 pattern (見 tsx.yml)
+id: eval-python
+language: Python
+rule:
+  any:
+    - pattern: eval($$$)
+    - pattern: exec($$$)
+    - pattern: compile($$$)
+    - pattern: __import__($$$)
+    - pattern: importlib.import_module($$$)
+---
+id: process-python-subprocess
+language: Python
+rule: { pattern: 'subprocess.$M($$$)' }
+constraints:
+  M: { regex: '^(run|call|check_call|check_output|Popen|getoutput|getstatusoutput)$' }
+---
+id: process-python-os
+language: Python
+rule: { pattern: 'os.$M($$$)' }
+constraints:
+  M: { regex: '^(system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?)$' }
+---
+id: process-python
+language: Python
+rule:
+  any:
+    - pattern: Popen($$$)
+    - kind: import_from_statement
+      has: { field: module_name, regex: '^subprocess$' }
+---
+id: http-python
+language: Python
+rule: { pattern: '$LIB.$M($$$)' }
+constraints:
+  LIB: { regex: '^(requests|httpx)$' }
+  M: { regex: '^(get|post|put|patch|delete|head|options|request|stream|Session|Client|AsyncClient)$' }
+---
+id: http-python-other
+language: Python
+rule:
+  any:
+    - pattern: urllib.request.urlopen($$$)
+    - pattern: urlopen($$$)
+    - pattern: aiohttp.ClientSession($$$)
+    - pattern: urllib3.PoolManager($$$)
+---
+id: file-python
+language: Python
+rule:
+  any:
+    - pattern: open($$$)
+    - pattern: io.open($$$)
+    - pattern: os.open($$$)
+    - pattern: codecs.open($$$)
+---
+id: file-python-path
+language: Python
+rule: { pattern: '$P.$M($$$)' }
+constraints:
+  M: { regex: '^(read_text|read_bytes)$' }
+---
+id: deserialize-python
+language: Python
+rule: { pattern: '$LIB.$M($$$)' }
+constraints:
+  LIB: { regex: '^(pickle|cPickle|_pickle|dill|marshal|shelve)$' }
+  M: { regex: '^(load|loads|open|Unpickler)$' }
+---
+id: deserialize-python-yaml
+language: Python
+rule: { pattern: 'yaml.$M($$$)' }
+constraints:
+  M: { regex: '^(load|load_all|unsafe_load|unsafe_load_all|full_load|full_load_all)$' }
+---
+id: sql-python
+language: Python
+rule: { pattern: '$C.$M($SQL, $$$)' }
+constraints:
+  M: { regex: '^(execute|executemany|executescript|raw)$' }
+  SQL:
+    any:
+      - { kind: string, has: { kind: interpolation } }
+      - { kind: binary_operator }
+      - { kind: call, has: { field: function, kind: attribute, regex: '\.format$' } }
+---
+id: sql-python-single
+language: Python
+rule: { pattern: '$C.$M($SQL)' }
+constraints:
+  M: { regex: '^(execute|executemany|executescript|raw)$' }
+  SQL:
+    any:
+      - { kind: string, has: { kind: interpolation } }
+      - { kind: binary_operator }
+      - { kind: call, has: { field: function, kind: attribute, regex: '\.format$' } }

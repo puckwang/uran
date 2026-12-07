@@ -6,7 +6,9 @@ import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui";
 
-export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean };
+export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
+  /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
+  | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] };
 
 export interface Row {
   key: string;
@@ -29,6 +31,14 @@ const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
 const ASK_AUTO = choice(["ask", "詢問"], ["auto", "自動"]);
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
+const LSP: Kind = {
+  t: "subset",
+  options: [
+    { value: "typescript", label: "TypeScript" },
+    { value: "python", label: "Python" },
+    { value: "csharp", label: "C#", warn: "C# 的 language server 會執行 repo 的 MSBuild 與 .csproj targets (repo 的程式)。Auto 的 untrusted 任務不載入。" },
+  ],
+};
 
 export const FORMS: Record<FormSection, Group[]> = {
   general: [
@@ -65,7 +75,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "Claude Code",
-      rows: [{ key: "agent.telemetry", label: "傳送使用統計", kind: BOOL }],
+      rows: [
+        { key: "agent.telemetry", label: "傳送使用統計", kind: BOOL },
+        { key: "agent.lsp", label: "LSP 語言", kind: LSP },
+      ],
     },
     {
       title: "Git",
@@ -184,6 +197,7 @@ export const HELP: Record<string, string> = {
   "agent.image_max_age_days": "agent image 建置超過這麼多天時提醒重建。預設 7，0 為不提醒。",
   "agent.npm_min_age_days": "建置 agent image 時，Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本。預設 3；縮短或 0 會放寬。改變後下次啟動重建 image。",
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
+  "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
   "agent.telemetry": "傳送 Claude Code 的使用統計到 Anthropic。預設關閉；關閉時依 feature gate 開放的功能 (例如 Advisor) 無法使用。下一個 session 生效。",
   "gitlab.enabled": "啟用 GitLab connector (oberon)。預設關閉；還需要設定 bot token。",
   "gitlab.url": "GitLab 的網址 (https://host[:port])。預設無。儲存後為待確認。",
@@ -241,6 +255,7 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "agent.cpus",
   "agent.npm_min_age_days",
   "agent.apt_packages",
+  "agent.lsp",
   "gitlab.comment_visibility",
   "db.enabled",
   "web.idle_minutes",
@@ -283,6 +298,17 @@ const MAX_INT = 1_000_000_000;
 const MAX_TEXT = 255;
 const MAX_ITEMS = 100;
 
+/** 子集合的草稿切換一個選項 (結果依選項順序) */
+export function toggleSubset(kind: Extract<Kind, { t: "subset" }>, d: string, value: string, on: boolean): string {
+  const cur = new Set(splitList(d));
+  if (on) cur.add(value);
+  else cur.delete(value);
+  return kind.options
+    .map((o) => o.value)
+    .filter((v) => cur.has(v))
+    .join("\n");
+}
+
 /** 草稿 → 送出的值；格式不對時回錯誤訊息 (伺服器仍會再檢查) */
 export function toValue(kind: Kind, d: string | boolean): { value: SettingValue | null } | { error: string } {
   if (kind.t === "bool") return { value: d === true };
@@ -294,6 +320,12 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
     }
     case "choice":
       return kind.options.some((o) => o.value === s) ? { value: s } : { error: "不在選項中" };
+    case "subset": {
+      const items = splitList(s);
+      if (items.some((x) => !kind.options.some((o) => o.value === x))) return { error: "不在選項中" };
+      // 依選項順序、不重複
+      return { value: kind.options.map((o) => o.value).filter((v) => items.includes(v)) };
+    }
     case "list": {
       const items = splitList(s);
       if (kind.inherit && items.length === 0) return { value: null };
@@ -320,6 +352,7 @@ function checkLength(s: string): Check {
 /** 比較用的正規化：清單忽略分隔方式 */
 function same(kind: Kind, a: string | boolean, b: string | boolean): boolean {
   if (kind.t === "list") return splitList(String(a)).join(",") === splitList(String(b)).join(",");
+  if (kind.t === "subset") return [...new Set(splitList(String(a)))].sort().join(",") === [...new Set(splitList(String(b)))].sort().join(",");
   return a === b;
 }
 

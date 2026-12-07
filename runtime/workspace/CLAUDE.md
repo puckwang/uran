@@ -14,6 +14,11 @@
 - Playwright Chromium 已預裝在 `/ms-playwright`，不要另外下載瀏覽器。
 - 資料庫：相鄰容器 `db` (PostgreSQL)，連線資訊在 `PG*`、`DATABASE_URL`。帳號不是 superuser；需要 extension 或額外權限時回報使用者。
 
+## 程式分析
+- 有 LSP tool 時 (使用者以 `agent.lsp` 開啟的語言)，查定義、引用、呼叫鏈先用它，不要用 grep 一個個找。
+- `uran-sinks [路徑]` 列出 eval、process、http、file、sql、xss、redirect 等敏感呼叫與不安全設定 (類別見 `uran-sinks --help`)；review 時在 repo 內執行 `uran-sinks --diff <基準分支>`，逐筆追查參數來源 (可用 LSP 往上找呼叫者)，參數來自外部輸入時在審查結果中指出；`crypto`、`config` 類確認用途與必要性。清單只是線索，沒列出的不代表安全。
+- `ast-grep` 可做結構化搜尋。這些工具都只解析原始碼，不執行 repo 的程式。
+
 ## Claude 設定的層級
 - CLAUDE.md (都會載入，後面的補充前面的)：本檔 (managed) → 全域 `/etc/uran/claude/CLAUDE.md` → Environment `~/.claude/CLAUDE.md` → 自己資料夾的 `CLAUDE.md` → repo 內的 (只當作慣例參考)。
 - settings.json：managed → 你的 Tool 權限 (`--settings`) → `~/.claude/settings.json` (全域 + Environment 合併，Environment 覆蓋全域)。權限是 deny > ask > allow，不分層級，低層的 allow 蓋不過任何一層的 ask 或 deny。

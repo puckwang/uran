@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::{Context, agent, build, daemon};
 use crate::assets;
 use crate::cli::Service;
+use crate::config;
 use crate::error::{Error, Result};
 use crate::home;
 use crate::lock::{self, Lock};
@@ -338,12 +339,21 @@ fn read_stamp(ctx: &Context, rel: &str) -> String {
         .to_string()
 }
 
+/// `uran status` 的 LSP 一行；含 C# 時註明會執行 repo 的程式
+fn lsp_status(langs: &str) -> String {
+    if langs.split(' ').any(|l| l == config::LSP_RUNS_REPO_CODE) {
+        format!("agent lsp: {langs} (csharp runs MSBuild on the repo; not for untrusted auto tasks)")
+    } else {
+        format!("agent lsp: {langs}")
+    }
+}
+
 fn write_stamp(ctx: &Context, rel: &str, value: &str) -> Result<()> {
     home::write_atomic(&ctx.path(rel), format!("{value}\n").as_bytes())
 }
 
 /// image 的輸入：內嵌原始碼 ([`assets::image_inputs_hash`]) 與 agent image 的 build arg (`agent.apt_packages`、
-/// `agent.npm_min_age_days`)。
+/// `agent.npm_min_age_days`、`agent.lsp`)。
 /// 清單不合法時失敗 (不建置)。
 fn build_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
@@ -351,6 +361,8 @@ fn build_hash(ctx: &Context) -> Result<String> {
     buf.extend_from_slice(ctx.cfg.agent.apt_packages_arg()?.as_bytes());
     buf.push(0);
     buf.extend_from_slice(ctx.cfg.agent.npm_min_age_days.to_string().as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(ctx.cfg.agent.lsp_arg()?.as_bytes());
     // WebUI 啟用時才建置 titania：啟用後第一次 `uran start` 要重新建置
     buf.push(0);
     buf.push(u8::from(ctx.cfg.web.enabled));
@@ -990,6 +1002,12 @@ pub fn status(ctx: &Context) -> Result<()> {
         println!("agent apt packages: {pkgs}");
     }
     println!("{}", cooldown_status(ctx.cfg.agent.npm_min_age_days));
+    // 檢查通過才輸出 (固定的語言名稱)
+    if let Ok(langs) = ctx.cfg.agent.lsp_arg()
+        && !langs.is_empty()
+    {
+        println!("{}", lsp_status(&langs));
+    }
     if ctx.cfg.agent.telemetry {
         println!("claude code telemetry: on (agent.telemetry; usage data is sent to Anthropic)");
     }
@@ -1324,6 +1342,39 @@ mod tests {
             engine: std::sync::OnceLock::new(),
         };
         assert!(build_hash(&ctx).is_err());
+    }
+
+    /// agent.lsp 改變時 build.stamp 改變 (重建 image)，順序不影響；不合法的清單不產生 hash (不建置)
+    #[test]
+    fn build_stamp_changes_with_lsp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hash = |langs: &[&str]| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            cfg.agent.lsp = langs.iter().map(|p| p.to_string()).collect();
+            let env = super::super::compose_env(&home, &cfg);
+            let ctx = Context::for_test(home, cfg);
+            (
+                env.map(|e| e.into_iter().find(|(k, _)| k == "URAN_LSP").unwrap().1),
+                build_hash(&ctx),
+            )
+        };
+        let (e0, b0) = hash(&[]);
+        let (e1, b1) = hash(&["python", "typescript"]);
+        let (e2, b2) = hash(&["typescript", "python"]);
+        let (_, b3) = hash(&["typescript", "python", "csharp"]);
+        assert_eq!(e0.unwrap(), "");
+        assert_eq!(e1.unwrap(), "typescript python");
+        assert_eq!(e2.unwrap(), "typescript python");
+        let (b0, b1, b2, b3) = (b0.unwrap(), b1.unwrap(), b2.unwrap(), b3.unwrap());
+        assert_eq!(b1, b2);
+        assert!(b0 != b1 && b1 != b3);
+        for bad in [&["CSharp"][..], &["python", "python"], &["rust"], &["csharp\u{0}"]] {
+            let (e, b) = hash(bad);
+            assert!(e.is_err() && b.is_err(), "{bad:?}");
+        }
+        assert_eq!(lsp_status("typescript python"), "agent lsp: typescript python");
+        assert!(lsp_status("python csharp").contains("runs MSBuild"));
     }
 
     /// agent.npm_min_age_days 改變時 build.stamp 改變 (以新的冷卻期重建 image)，其他服務不重建

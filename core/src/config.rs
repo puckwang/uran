@@ -81,6 +81,9 @@ pub struct AgentConfig {
     /// 讀取時不檢查 (設定錯了也能 `uran config unset agent.apt_packages`)；存檔、`uran start`、`uran agent`、
     /// 建置前由 [`AgentConfig::apt_packages_arg`] 檢查
     pub apt_packages: Vec<String>,
+    /// 開 session 時載入的 LSP 語言 ([`LSP_LANGUAGES`] 的子集合，docs/code-analysis.md)：建置 agent image 時只安裝這些
+    /// language server。讀取時不檢查 (同 `apt_packages`)；存檔、建置前由 [`AgentConfig::lsp_arg`] 檢查
+    pub lsp: Vec<String>,
     /// agent image 建置時，Claude Code 與 Playwright (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
     /// 0 為不冷卻。Chromium 版本隨 Playwright，一併冷卻
     pub npm_min_age_days: u32,
@@ -107,6 +110,7 @@ impl Default for AgentConfig {
             git_user_email: "claude-agent@localhost".into(),
             image_max_age_days: 7,
             apt_packages: Vec::new(),
+            lsp: Vec::new(),
             npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
             telemetry: false,
             git_discard: "ask".into(),
@@ -237,7 +241,52 @@ pub fn check_apt_packages(list: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `agent.lsp` 可用的語言 (順序即 build arg 與 session 參數的順序)
+pub const LSP_LANGUAGES: [&str; 3] = ["typescript", "python", "csharp"];
+/// 會執行 repo 程式的 LSP 語言 (載入專案時跑 MSBuild)：加入時需 `--yes`，Auto 處理 untrusted 任務時不載入
+pub const LSP_RUNS_REPO_CODE: &str = "csharp";
+
+/// LSP 語言清單：每個都是 [`LSP_LANGUAGES`] 之一 (位元組完全相等)、不重複 (Containerfile 的 check-lsp.sh 再檢查一次)。
+pub fn check_lsp(list: &[String]) -> Result<()> {
+    for (i, l) in list.iter().enumerate() {
+        if !LSP_LANGUAGES.contains(&l.as_str()) {
+            return Err(Error::new(format!(
+                "agent.lsp: unknown language {l:?} (expected {})",
+                LSP_LANGUAGES.join(", ")
+            )));
+        }
+        if list[..i].contains(l) {
+            return Err(Error::new(format!("agent.lsp: duplicate language {l:?}")));
+        }
+    }
+    Ok(())
+}
+
 impl AgentConfig {
+    /// agent image 的 build arg `URAN_LSP` (依 [`LSP_LANGUAGES`] 的順序，以單一空白分隔)；清單不合法時失敗 (fail closed)。
+    pub fn lsp_arg(&self) -> Result<String> {
+        check_lsp(&self.lsp).map_err(|e| {
+            Error::new(format!(
+                "{} in settings.toml; fix it with `uran config set agent.lsp \"<languages>\"` (add --yes for csharp) or `uran config unset agent.lsp`",
+                e.0
+            ))
+        })?;
+        Ok(self.lsp_languages(true).join(" "))
+    }
+
+    /// session 要載入的 LSP 語言 (依 [`LSP_LANGUAGES`] 的順序)；`repo_code = false` 時不含會執行 repo 程式的語言。
+    /// 清單不合法時為空 (fail closed：建置前已拒絕)。
+    pub fn lsp_languages(&self, repo_code: bool) -> Vec<&'static str> {
+        if check_lsp(&self.lsp).is_err() {
+            return Vec::new();
+        }
+        LSP_LANGUAGES
+            .into_iter()
+            .filter(|l| self.lsp.iter().any(|x| x == l))
+            .filter(|l| repo_code || *l != LSP_RUNS_REPO_CODE)
+            .collect()
+    }
+
     /// agent image 的 build arg `URAN_APT_PACKAGES` (以單一空白分隔)；清單不合法時失敗 (fail closed)。
     pub fn apt_packages_arg(&self) -> Result<String> {
         check_apt_packages(&self.apt_packages).map_err(|e| {
@@ -929,6 +978,7 @@ impl Config {
         }
         self.check()?;
         check_apt_packages(&self.agent.apt_packages)?;
+        check_lsp(&self.agent.lsp)?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(
@@ -1184,6 +1234,50 @@ mod tests {
                 .npm_min_age_days,
             3
         );
+    }
+
+    /// agent.lsp：只接受三個固定名稱 (位元組完全相等)；build arg 依固定順序；大小寫、空白、shell 字元、
+    /// 路徑、重複一律拒絕；手動修改的錯誤值在使用前 (`lsp_arg`) 拒絕，session 參數為空 (fail closed)
+    #[test]
+    fn lsp_reject_bypasses() {
+        let one = |items: &[&str]| {
+            let list: Vec<String> = items.iter().map(|s| format!("{s:?}")).collect();
+            Config::parse(&format!("[agent]\nlsp = [{}]", list.join(", ")))
+                .and_then(|c| c.agent.lsp_arg().map(|a| (c, a)))
+        };
+        let (cfg, arg) = one(&["csharp", "typescript"]).unwrap();
+        assert_eq!(arg, "typescript csharp");
+        assert_eq!(cfg.agent.lsp_languages(true), ["typescript", "csharp"]);
+        assert_eq!(cfg.agent.lsp_languages(false), ["typescript"]);
+        assert_eq!(one(&["python"]).unwrap().1, "python");
+        assert_eq!(one(&[]).unwrap().1, "");
+        for bad in [
+            &["TypeScript"][..],
+            &["CSHARP"],
+            &["c#"],
+            &["csharp "],
+            &[" python"],
+            &["python;id"],
+            &["python typescript"],
+            &["../csharp"],
+            &["/opt/uran/lsp/csharp"],
+            &["ｃsharp"],
+            &["csharp\u{0}"],
+            &["rust"],
+            &[""],
+            &["python", "python"],
+        ] {
+            assert!(one(bad).is_err(), "{bad:?}");
+        }
+        let mut cfg = Config::default();
+        cfg.agent.lsp = vec!["python".into(), "--evil".into()];
+        assert!(cfg.agent.lsp_arg().is_err());
+        assert!(cfg.agent.lsp_languages(true).is_empty());
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        assert!(cfg.save(&home).is_err(), "never saved");
+        assert!(Config::parse("[agent]\nlsp = \"python\"").is_err());
+        assert_eq!(AgentConfig::default().lsp_arg().unwrap(), "");
     }
 
     /// agent.apt_packages：名稱會成為 `apt-get install --` 的參數 (以 root 執行)，選項、版本、架構、

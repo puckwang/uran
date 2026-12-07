@@ -118,6 +118,7 @@ const CONFIG_DEFAULTS = {
   "agent.apt_packages": [],
   "agent.npm_min_age_days": 3,
   "agent.telemetry": false,
+  "agent.lsp": [],
   "agent.git_discard": "ask",
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",

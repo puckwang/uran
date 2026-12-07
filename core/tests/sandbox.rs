@@ -189,13 +189,17 @@ fn images_and_tool_versions_are_pinned() {
     assert!(compose.contains("postgres:17@sha256:"));
     // Claude Code 與 Playwright (Chromium 隨 Playwright) 可以是 latest (使用者核准)；其他工具一律固定版本
     let versions: Vec<&str> = compose.lines().filter(|l| l.contains("_VERSION:")).collect();
-    assert_eq!(versions.len(), 3, "{versions:?}");
+    assert_eq!(versions.len(), 7, "{versions:?}");
     for line in &versions {
         let (key, value) = line.trim().split_once(": ").unwrap();
         match key {
             "URAN_CLAUDE_CODE_VERSION" => assert_eq!(value, r#""latest""#),
             "URAN_PLAYWRIGHT_VERSION" => assert_eq!(value, r#""latest""#),
             "RTK_VERSION" => assert_eq!(value, r#""v1.0.0""#),
+            "AST_GREP_VERSION" => assert_eq!(value, r#""0.51.3""#),
+            "TS_LSP_VERSION" => assert_eq!(value, r#""7.0.2""#),
+            "PYRIGHT_VERSION" => assert_eq!(value, r#""1.1.414""#),
+            "ROSLYN_LS_VERSION" => assert_eq!(value, r#""5.13.0-1.26514.10""#),
             other => panic!("unexpected version key {other}"),
         }
     }
@@ -257,7 +261,7 @@ fn images_and_tool_versions_are_pinned() {
     // 版本隨 binary 固定，不由環境變數決定
     for line in compose
         .lines()
-        .filter(|l| l.contains("_VERSION:") || l.contains("RTK_SHA256_"))
+        .filter(|l| l.contains("_VERSION:") || l.contains("_SHA256"))
     {
         assert!(!line.contains("${"), "{line}");
     }
@@ -1565,4 +1569,298 @@ fn dev_container_cannot_see_secrets_or_data() {
         assert!(allowed.contains(&host), "unexpected dev mount: {m}");
     }
     assert_eq!(binds, allowed.len());
+}
+
+fn check_lsp(arg: &str) -> std::process::Output {
+    std::process::Command::new("sh")
+        .arg(format!("{}/../runtime/agent/check-lsp.sh", env!("CARGO_MANIFEST_DIR")))
+        .arg(arg)
+        .output()
+        .unwrap()
+}
+
+/// 建置時的 agent.lsp 檢查 (Containerfile 執行的同一支腳本)：與 core 的規則相同，比對整個字串；
+/// 大小寫、未知語言、重複、空白、換行、shell 字元、路徑、全形字都拒絕
+#[test]
+fn lsp_check_rejects_bypasses() {
+    let ok = |a: &str| check_lsp(a).status.success();
+    for good in [
+        "",
+        "typescript",
+        "python csharp",
+        "typescript python csharp",
+        "csharp typescript",
+    ] {
+        assert!(ok(good), "{good:?}");
+    }
+    for bad in [
+        "TypeScript",
+        "CSHARP",
+        "rust",
+        "c#",
+        "csharp csharp",
+        "python typescript python",
+        " python",
+        "python ",
+        "python  csharp",
+        "python\ncsharp",
+        "python\tcsharp",
+        "python;id",
+        "$(id)",
+        "`id`",
+        "*",
+        "../csharp",
+        "/opt/uran/lsp/csharp",
+        "csharp/../../x",
+        "ｃsharp",
+        "python-",
+        "-python",
+    ] {
+        assert!(!ok(bad), "{bad:?}");
+    }
+    assert!(String::from_utf8_lossy(&check_lsp("rust").stderr).contains("URAN_LSP"));
+    for args in [&[][..], &["python", "csharp"]] {
+        let out = std::process::Command::new("sh")
+            .arg(format!("{}/../runtime/agent/check-lsp.sh", env!("CARGO_MANIFEST_DIR")))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+}
+
+/// 在 sh 中載入 install-code-tools.sh 的函式 (不執行 main) 後執行 `script`
+fn code_tools(dir: &Path, script: &str) -> std::process::Output {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(". \"$0\"\n{script}"))
+        .arg(format!(
+            "{}/../runtime/agent/install-code-tools.sh",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .env("URAN_CODE_TOOLS_NO_MAIN", "1")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+/// 用 python 的 tarfile／zipfile 做測試用的套件 (含 tar 指令做不出來的 `..`、絕對路徑、link)
+fn make_archive(dir: &Path, script: &str) {
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(format!("import io, tarfile, zipfile\n{script}"))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// 安裝工具的檢查：版本固定、SHA-256 格式、只用 https；npm tarball 與 nupkg 只解出前綴底下的一般檔案，
+/// `..`、絕對路徑、symlink、hard link 與前綴外的檔案都拒絕，也不會寫到目的地以外
+#[test]
+fn code_tools_install_rejects_bypasses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let sh_ok = |s: &str| code_tools(d, s).status.success();
+    // 版本與雜湊
+    for good in ["0.51.3", "7.0.2", "5.13.0-1.26514.10"] {
+        assert!(sh_ok(&format!("check_version V '{good}'")), "{good}");
+    }
+    for bad in [
+        "",
+        "latest",
+        "v1.0.0",
+        "1.0.0/../../x",
+        "1.0.0?x=1",
+        "1.0.0#",
+        "1.0 .0",
+        "1.0.0\n",
+        "1.0.0;id",
+        "$(id)",
+    ] {
+        assert!(!sh_ok(&format!("check_version V '{bad}'")), "{bad:?}");
+    }
+    let sha = "a".repeat(64);
+    assert!(sh_ok(&format!("check_sha S {sha}")));
+    for bad in [
+        String::new(),
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        format!("{}g", "a".repeat(63)),
+    ] {
+        assert!(!sh_ok(&format!("check_sha S '{bad}'")), "{bad:?}");
+    }
+    // https 以外的來源 (file://、http://) 不下載
+    std::fs::write(d.join("f"), "x").unwrap();
+    for url in [format!("file://{}/f", d.display()), "http://127.0.0.1:9/f".into()] {
+        assert!(!sh_ok(&format!("fetch '{url}' {sha} out")), "{url}");
+    }
+
+    // npm tarball
+    make_archive(
+        d,
+        r#"
+def tgz(name, entries):
+    with tarfile.open(name, "w:gz") as t:
+        for n, kind, data in entries:
+            i = tarfile.TarInfo(n)
+            if kind == "f":
+                i.size = len(data); t.addfile(i, io.BytesIO(data))
+            elif kind == "d":
+                i.type = tarfile.DIRTYPE; t.addfile(i)
+            elif kind == "l":
+                i.type = tarfile.SYMTYPE; i.linkname = data; t.addfile(i)
+            elif kind == "h":
+                i.type = tarfile.LNKTYPE; i.linkname = data; t.addfile(i)
+            elif kind == "c":
+                i.type = tarfile.CHRTYPE; i.devmajor = 1; i.devminor = 3; t.addfile(i)
+tgz("good.tgz", [("package", "d", b""), ("package/bin", "d", b""), ("package/bin/tool", "f", b"ok")])
+tgz("dotdot.tgz", [("package/../evil", "f", b"x")])
+tgz("abs.tgz", [("/tmp/evil", "f", b"x")])
+tgz("outside.tgz", [("package/a", "f", b"x"), ("other/b", "f", b"x")])
+tgz("symlink.tgz", [("package/link", "l", "/etc"), ("package/link/x", "f", b"x")])
+tgz("hardlink.tgz", [("package/h", "h", "/etc/passwd")])
+tgz("device.tgz", [("package/null", "c", b"")])
+"#,
+    );
+    let out = code_tools(d, "untar_npm good.tgz dest");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(d.join("dest/bin/tool")).unwrap(), b"ok");
+    for bad in ["dotdot", "abs", "outside", "symlink", "hardlink", "device"] {
+        let out = code_tools(d, &format!("untar_npm {bad}.tgz out-{bad}"));
+        assert!(!out.status.success(), "{bad}");
+        assert!(!d.join(format!("out-{bad}")).exists(), "{bad}: nothing extracted");
+    }
+    assert!(!d.parent().unwrap().join("evil").exists());
+
+    // nupkg：只解 tools/net10.0/linux-x64/ 底下
+    make_archive(
+        d,
+        r#"
+def nupkg(name, entries):
+    with zipfile.ZipFile(name, "w") as z:
+        for n, data, attr in entries:
+            i = zipfile.ZipInfo(n)
+            if attr: i.external_attr = attr << 16
+            z.writestr(i, data)
+P = "tools/net10.0/linux-x64/"
+nupkg("good.nupkg", [(P + "server", b"bin", 0), (P + "sub/lib.dll", b"dll", 0), ("tools/net10.0/linux-arm64/other", b"x", 0), ("x.nuspec", b"x", 0)])
+nupkg("dotdot.nupkg", [(P + "../../../evil", b"x", 0)])
+nupkg("dotdot2.nupkg", [(P + "a/../../evil", b"x", 0)])
+nupkg("abs.nupkg", [(P + "/etc/evil", b"x", 0)])
+nupkg("backslash.nupkg", [(P + "..\\evil", b"x", 0)])
+nupkg("symlink.nupkg", [(P + "link", b"/etc", 0o120777)])
+nupkg("empty.nupkg", [("tools/net10.0/linux-arm64/other", b"x", 0)])
+"#,
+    );
+    let p = "tools/net10.0/linux-x64/";
+    let out = code_tools(d, &format!("mkdir zdest && unzip_prefix good.nupkg {p} zdest"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(d.join("zdest/server")).unwrap(), b"bin");
+    assert_eq!(std::fs::read(d.join("zdest/sub/lib.dll")).unwrap(), b"dll");
+    assert!(!d.join("zdest/other").exists() && !d.join("zdest/x.nuspec").exists());
+    for bad in ["dotdot", "dotdot2", "abs", "backslash", "symlink", "empty"] {
+        let out = code_tools(d, &format!("mkdir z-{bad} && unzip_prefix {bad}.nupkg {p} z-{bad}"));
+        assert!(!out.status.success(), "{bad}");
+    }
+    assert!(!d.join("evil").exists() && !d.parent().unwrap().join("evil").exists());
+}
+
+/// 程式分析工具的建置步驟：ast-grep 一律安裝；language server 依 URAN_LSP，先檢查再安裝；
+/// 下載只用固定版本、各架構的 SHA-256；plugin manifest 與規則由 root 擁有 (agent 唯讀)
+#[test]
+fn code_tools_step_is_pinned() {
+    let containerfile = read("agent/Containerfile");
+    assert!(containerfile.contains("RUN /opt/uran/install-code-tools.sh ast-grep\n"));
+    let arg = containerfile.find("\nARG URAN_LSP=\n").expect("arg");
+    let run = containerfile
+        .find("RUN /opt/uran/install-code-tools.sh lsp \"${URAN_LSP}\"\n")
+        .expect("lsp step");
+    assert!(arg < run);
+    assert_eq!(
+        containerfile.matches("URAN_LSP").count(),
+        2,
+        "only the ARG and the checked step"
+    );
+    let user = containerfile.find("\nUSER agent\n").unwrap();
+    let copy = containerfile.find("COPY lsp/ /opt/uran/lsp/\n").expect("manifests");
+    let perms = containerfile
+        .find("RUN chmod -R u=rwX,go=rX /opt/uran/lsp/typescript/.claude-plugin")
+        .expect("perms");
+    assert!(
+        run < copy && copy < perms && perms < user,
+        "copied after the servers, as root, before USER agent"
+    );
+    assert!(containerfile.contains("COPY sinks/ /opt/uran/sinks/\n"));
+    // COPY --chmod 會套到資料夾 (agent 進不去)：程式分析工具的檔案不用
+    assert!(!containerfile.contains("--chmod=644 lsp/") && !containerfile.contains("--chmod=644 sinks/"));
+    for lang in ["typescript", "python", "csharp"] {
+        assert!(
+            containerfile.contains(&format!("/opt/uran/lsp/{lang}/.claude-plugin")),
+            "{lang}"
+        );
+        // manifest 的 command 只指向 image 內的固定路徑
+        let manifest: serde_json::Value =
+            serde_json::from_str(&read(&format!("agent/lsp/{lang}/.claude-plugin/plugin.json"))).unwrap();
+        let servers = manifest["lspServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        let cmd = servers.values().next().unwrap()["command"].as_str().unwrap();
+        assert!(
+            cmd.starts_with("/opt/uran/lsp/") || cmd == "/usr/local/bin/node",
+            "{cmd}"
+        );
+        assert!(!read(&format!("agent/lsp/{lang}/.claude-plugin/plugin.json")).contains("/workspace"));
+    }
+    let cs = read("agent/lsp/csharp/.claude-plugin/plugin.json");
+    assert!(cs.contains(r#""--telemetryLevel", "off""#));
+    let script = read("agent/install-code-tools.sh");
+    assert!(script.contains("curl -fsSL --proto '=https'"));
+    assert!(script.contains(r#""${0%/*}/check-lsp.sh" "$2""#));
+    let check = script.find(r#""${0%/*}/check-lsp.sh" "$2""#).unwrap();
+    assert!(check < script.find(r#""install_$l""#).unwrap());
+    for host in ["https://registry.npmjs.org/", "https://api.nuget.org/"] {
+        assert!(script.contains(host));
+    }
+    assert_eq!(
+        script.matches("https://").count(),
+        4,
+        "ast-grep, TypeScript, pyright, roslyn only"
+    );
+    let compose = read("compose.yml");
+    for (key, value) in [
+        (
+            "AST_GREP_SHA256_X86_64",
+            "0a09b936b32c7fa2eef27f90c07dc404eac154f62e7772b126408ce0a4278b7b",
+        ),
+        (
+            "AST_GREP_SHA256_AARCH64",
+            "e32c74873e27b9960c2d0800bbe719f4a8f67d5d5230db3e2ad30ecd6712cdf9",
+        ),
+        (
+            "TS_LSP_SHA256_X86_64",
+            "7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3",
+        ),
+        (
+            "TS_LSP_SHA256_AARCH64",
+            "c83d931ac9dd7549cde6e71246aa9d6a9812843023df3e277fe3b5dcf41dd0ea",
+        ),
+        (
+            "PYRIGHT_SHA256",
+            "bf5f473f6167c0d14175492c3263d783b4489a6956e1c06c18e15228e3a3fa42",
+        ),
+        (
+            "ROSLYN_LS_SHA256_X86_64",
+            "f8f880a763af02082ea07bd70923eace61bc2c5d03ed762fa5b2db95877ccf14",
+        ),
+        (
+            "ROSLYN_LS_SHA256_AARCH64",
+            "7358caa7b7bf678e9b6f952afeaa95d4f5e899926b99edf82852f57b382d3a1a",
+        ),
+    ] {
+        assert!(compose.contains(&format!("{key}: \"{value}\"\n")), "{key}");
+        assert!(containerfile.contains(&format!("\nARG {key}=\n")), "{key}");
+    }
+    assert!(compose.contains("URAN_LSP: ${URAN_LSP:-}"));
 }

@@ -46,6 +46,10 @@
 | | `check-versions.sh` 的繞過案例：換行、空白、shell 字元、大小寫、範圍、tag |
 | | `check-apt-packages.sh` 的繞過案例：選項、版本、架構、路徑、shell 字元、換行、大小寫、長度、個數、重複 |
 | | 套件安裝步驟有 `--` 且無不安全的 apt 選項 |
+| | `check-lsp.sh` 的繞過案例：大小寫、未知語言、重複、空白、shell 字元、路徑 |
+| | `install-code-tools.sh`：版本與 SHA-256 固定、只用 https，套件中的 `..`、絕對路徑、link、裝置檔一律拒絕 |
+| `core/tests/sinks.rs` | `uran-sinks` 的規則與輸出：每條規則的命中與排除、繞過寫法、`--diff`、選項注入、ast-grep 失敗、輸出清洗與上限 |
+| | 需要 ast-grep：`URAN_TEST_AST_GREP` 指向執行檔，沒有時略過 |
 | | 白名單預設只有 `api.anthropic.com` 與 `platform.claude.com` |
 | | GitHub 的大小寫、結尾 `.`、子網域變形一律拒絕 |
 | | `agents` 網路：internal、固定網段與 agent 的固定 IP |
@@ -157,7 +161,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 
 | 模式 | job | 時間 |
 |---|---|---|
-| 預設 | 快速檢查：`check`、`licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
+| 預設 | 快速檢查：`check`、`sinks`、`licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
 | 勾選 `full` | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
 
 - 只在必要時勾選，例如合併前、改了 compose 或 Containerfile。
@@ -165,6 +169,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | job | 內容 |
 |---|---|
 | `check` | `core`、`moons/miranda`、`moons/oberon`、`moons/portia`、`moons/prospero`、`moons/titania`、`moons/titania/proto`：fmt、clippy、test |
+| `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` |
 | `licenses` | 同上七個 crate 的 cargo-deny，用根目錄 `deny.toml` |
 | `web` | WebUI 前端 `moons/titania/web`：在 digest 鎖定的 node image 內 `npm ci --ignore-scripts`、typecheck、vitest、build |
 | `ariel` | image 建置與繞過測試 |
@@ -206,8 +211,11 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。
 |---|---|
 | GitHub Release | 推送 `v*` tag 時，`.github/workflows/release.yml` 在 macOS arm64 runner 上建置 |
 | | tag 要與 `core/Cargo.toml` 的 `version` 相同 |
-| | `cargo test`、`cargo build --release --locked` |
-| | 上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation |
+| | 以固定的 Rust 版本 `cargo test`、`cargo build --release --locked` |
+| | Rust 版本是 `release.yml` 的 `RUST_VERSION`，升級相依套件後要確認能建置 |
+| | 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token |
+| | 另一個 job 比對 SHA-256 後，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation |
+| | release notes 取 `CHANGELOG.md` 中該版本的段落，沒有就不發佈 |
 | | 只有對 repo 有寫入權限的人能推 tag |
 | macOS VM 原生建置 | `cd core && cargo build --release --locked`，產出 `core/target/release/uran` |
 
@@ -222,3 +230,27 @@ gh attestation verify uran-macos-arm64.tar.gz --repo puckwang/uran
 shasum -a 256 -c uran-macos-arm64.tar.gz.sha256
 tar -xzf uran-macos-arm64.tar.gz && xattr -d com.apple.quarantine uran 2>/dev/null; mv uran ~/.local/bin/
 ```
+
+### 釋出版本
+
+在 `master` 上釋出，版本號遵循 Semantic Versioning。
+
+| 步驟 | 做法 |
+|---|---|
+| 1. 準備 | 在功能分支把 `CHANGELOG.md` 的 `[Unreleased]` 移到新版本段落 `## [x.y.z] - 日期` |
+| | `core/Cargo.toml` 的 `version` 改成 `x.y.z`，`cargo build` 更新 `Cargo.lock` |
+| 2. 合併 | 跑 CI (勾選 `full`)，PR 經 approve 後合併進 `master` |
+| 3. 推 tag | 在 `master` 的合併 commit 上 `git tag vx.y.z` 並推送 |
+| 4. 確認 | Actions 的 Release 成功，GitHub Release 有 binary、`.sha256` 與 release notes |
+
+```sh
+git switch master && git pull --ff-only
+git tag vx.y.z && git push origin vx.y.z
+```
+
+| 情況 | 結果 |
+|---|---|
+| tag 與 `core/Cargo.toml` 的版本不同 | Release 失敗 |
+| `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
+| 測試失敗 | Release 失敗，不上傳任何檔案 |
+
