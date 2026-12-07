@@ -13,6 +13,7 @@ pub mod config;
 pub mod control;
 pub mod dirfd;
 pub mod git;
+pub mod github;
 pub mod gitlab;
 pub mod mirror;
 pub mod poll;

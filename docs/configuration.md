@@ -9,12 +9,13 @@
 ├── settings.toml            設定
 ├── secrets/                 秘密 (0600)；WebUI 的密碼雜湊 web-password
 ├── tls/                     Portia 與 WebUI 的憑證 (見下表)
-├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、全域鎖
+├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、全域鎖
 ├── agent/home/              agent 的 home (agent 可寫；~/.claude.json、~/.gitconfig；其中的 .claude/ 只是掛載點)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── agents/<名稱>/           Agent 的 Tool 權限 settings.json (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json，掛載方式見下方「掛載」
-├── claude/                  全域的 Claude 設定 (所有 Environment 共用，agent 唯讀)
+├── claude/                  全域的 Claude 設定 (所有 Environment 共用，agent 唯讀)；plugin 在 plugins/<名稱>/
+├── github/                  uran claude add github:… 的暫存輸出 (0700，讀完即刪除)
 ├── claude-edit/             uran agent --edit-claude 進行中的複本與空的 workspace (結束後移除)
 ├── mirrors/                 GitLab 專案的 bare mirror <project_id>.git (oberon 可寫、agent 唯讀；只增不減)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼 moons/
@@ -27,7 +28,7 @@
 |---|---|
 | `build/` | 每次執行都由 binary 重新寫出，改了也會被蓋回 |
 | `tls/` | Portia 的 CA 與憑證，見下表 |
-| `tls/web-ca.*`、`web.*`、`web-state.json` | WebUI 的憑證，見 [web.md](web.md#設定與資料) |
+| `tls/web-ca.*`、`web.*`、`web-state.json`、`web-custom.*` | WebUI 的憑證 (`web-custom.*` 為 `uran web cert` 的自備憑證)，見 [web.md](web.md#設定與資料) |
 
 | Portia 的憑證 | 說明 |
 |---|---|
@@ -46,6 +47,7 @@
 | 全域：所有 Environment 共用 | CLAUDE.md：`/etc/uran/claude/CLAUDE.md` | `~/.uran/claude/` | 使用者，在 WebUI「設定 → Claude」或 `--edit-claude` | 唯讀 |
 | | settings.json：合併進 Environment 的 | | | |
 | | `rules/`、`output-styles/`、`skills/`、`commands/`、`agents/`、`hooks/`：在 `~/.claude/` 底下 | | | |
+| | `plugins/`：`/etc/uran/plugins`，claude 以 `--plugin-dir` 逐一載入 | | | |
 | Environment | `~/.claude/CLAUDE.md` | `~/.uran/environments/<名稱>/CLAUDE.md` | 使用者，在 WebUI 的 Environment 頁或 `uran env claude` | 唯讀 |
 | | `~/.claude/settings.json`：全域與 Environment 合併的 `build/claude/<名稱>/settings.json` | `~/.uran/environments/<名稱>/settings.json` | | |
 | | | | 開啟[讓 Agent 修改](#讓-agent-修改-environment-的-claude-設定)時：agent | 可寫複本 |
@@ -61,6 +63,7 @@
 
 | 項目 | 說明 |
 |---|---|
+| 加入項目 | [`uran claude add`](cli.md#uran-claude)：本機路徑或 `github:` 的 skill、rule、command、agent、output style、hook、plugin |
 | 在主機上編輯 | `uran config edit claude` 編輯 CLAUDE.md，`claude-settings` 編輯 settings.json |
 | | 以 `$VISUAL`、`$EDITOR` 編輯複本，都沒設定時用 `vi` |
 | | 檢查通過才取代原檔 |
@@ -83,8 +86,8 @@
 | 檢查 | 目錄與檔案不可是 symlink 或硬連結 |
 | | 擁有者為目前使用者，group、other 不可寫 |
 | | UTF-8，每檔最多 256 KiB |
-| | `settings.json`、`CLAUDE.md` 以外合計最多 256 個檔案 |
-| | 目錄最多 8 層，`rules/` 等本身算第 1 層 |
+| | `settings.json`、`CLAUDE.md` 以外合計最多 1024 個檔案 |
+| | 目錄最多 8 層，`rules/`、`plugins/` 等本身算第 1 層 |
 | | `settings.json` 必須是 JSON object |
 | | 不符合時拒絕啟動，不改用預設值 |
 | 優先 | managed 設定一律優先，deny 規則、hook、telemetry 改不掉 |
@@ -211,6 +214,7 @@ stateDiagram-v2
 | `config/registry/` | portia | 私有套件 registry 的憑證 `<名稱>` 與 CA `<名稱>.ca.pem`，唯讀 |
 | | | 沒有設定時是空目錄 |
 | `config/allowlist-oberon.txt` | egress-oberon | 由 `gitlab.url` 產生，未啟用時為空 |
+| `config/allowlist-github.txt` | egress-github | 固定只有 `github.com` (`uran claude add github:…`) |
 | `config/managed-settings.json`、`managed-mcp.json` | agent | 掛在 `/etc/claude-code/` |
 | | | managed-settings 內嵌的版本依 `gitlab.force_push`、`agent.git_discard` 調整 git 規則 |
 | `config/managed-settings.claude-edit.json` | agent | 「讓 Agent 修改」生效中的 Environment 改掛在 `/etc/claude-code/managed-settings.json` |
@@ -222,16 +226,18 @@ stateDiagram-v2
 | `workspace/CLAUDE.md` | agent | 掛為 `/etc/claude-code/CLAUDE.md` |
 | `db/init/` | db | |
 
-| 資料目錄、workspace 的掛載 | agent | 編輯容器 | oberon |
-|---|---|---|---|
-| workspace → `/workspace` | 可寫 | `claude-edit/` 的空專用目錄 | 可寫 |
-| `agent/home` → `/home/agent`、`agent/claude` → `~/.claude` | 可寫 | 可寫 | — |
-| `claude/` → `~/.claude/` 底下的使用者設定 | 唯讀 | 複本，可寫 | — |
-| `agents/` → `/etc/uran/agents` | 唯讀 | — | — |
-| `claude/CLAUDE.md` → `/etc/uran/claude/CLAUDE.md` | 唯讀 | — | — |
-| `environments/<Environment>/CLAUDE.md` → `~/.claude/CLAUDE.md` | 唯讀 | — | — |
-| `build/claude/<Environment>/settings.json` → `~/.claude/settings.json` | 唯讀 | — | — |
-| `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 |
+| 資料目錄、workspace 的掛載 | agent | 編輯容器 | oberon | oberon-github |
+|---|---|---|---|---|
+| workspace → `/workspace` | 可寫 | `claude-edit/` 的空專用目錄 | 可寫 | — |
+| `agent/home` → `/home/agent`、`agent/claude` → `~/.claude` | 可寫 | 可寫 | — | — |
+| `claude/` → `~/.claude/` 底下的使用者設定 | 唯讀 | 複本，可寫 | — | — |
+| `claude/plugins/` → `/etc/uran/plugins` | 唯讀 | — | — | — |
+| `agents/` → `/etc/uran/agents` | 唯讀 | — | — | — |
+| `claude/CLAUDE.md` → `/etc/uran/claude/CLAUDE.md` | 唯讀 | — | — | — |
+| `environments/<Environment>/CLAUDE.md` → `~/.claude/CLAUDE.md` | 唯讀 | — | — | — |
+| `build/claude/<Environment>/settings.json` → `~/.claude/settings.json` | 唯讀 | — | — | — |
+| `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — |
+| `github/<隨機>/` → `/out` | — | — | — | 可寫，只在執行的那一次 |
 
 - 「讓 Agent 修改」生效中，agent 的 `~/.claude/CLAUDE.md`、`settings.json` 改掛 `build/claude/<Environment>/edit/` 的可寫複本。
 - agent 與編輯容器的掛載建立後以 mountinfo 驗證。
@@ -431,7 +437,9 @@ stateDiagram-v2
 | `gitlab.since` | 第一次啟用時自動寫入 | 例：`2026-11-27T00:00:00.000Z` |
 | | | 之前建立的 To-Do、加上的 label 不處理 |
 | `gitlab.poll_interval` | `60` | 輪詢間隔，60..3600 秒 |
-| `gitlab.branch_prefix` | `uran/` | agent 只能 push 這個前綴的分支 |
+| `gitlab.branch_prefix` | `uran/` | agent 只能 push 這個前綴 (或 `gitlab.extra_branch_prefixes`) 的分支 |
+| `gitlab.extra_branch_prefixes` | 空 | 另外允許 push 的分支前綴 (例：`fix/`、`feat-`)，最多 10 個，規則同 `branch_prefix`，不可重複 |
+| | | 增加需 `--yes` |
 | | | 小寫，以 `/` 或 `-` 結尾 |
 | | | 改變需 `--yes` |
 | | | 例外是別人開的 MR 的來源分支，每次 push 都要核准 ([cli.md](cli.md#gitlab-oberon) 的 `push`) |
@@ -488,7 +496,7 @@ stateDiagram-v2
 | `gitlab.force_push_branches` | 空 | 可以 force push 的分支 pattern，`*` 為萬用字元，最多 100 |
 | | | pattern 不限於 `branch_prefix` |
 | | | 別人開的 MR 的分支一律不可 force push |
-| | | 空為 `<branch_prefix>*` |
+| | | 空為每個分支前綴加 `*` (`branch_prefix` 與 `extra_branch_prefixes`) |
 | | | `force_push = deny` 時不交給 oberon 任何 pattern |
 | | | 增加需 `--yes` |
 | `gitlab.repo_claude.keep` | `claude_md` | clone 的 repo 保留哪些 Claude 設定 |
@@ -691,6 +699,11 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 | `web.enabled` | `false` | 啟用需 `--yes` |
 | `web.port` | `1781` | 1024..65535 |
 | | | WebUI 啟用時改變需 `--yes` |
+| `web.hostname` | `localhost` | 瀏覽器網址的網域；Host 與 Origin 以 `<web.hostname>:<web.port>` 比對 |
+| | | 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode；不接受 IP、尾點、萬用字元、埠號 |
+| | | 仍只監聽 `127.0.0.1` 與 `[::1]`；名稱由使用者解析到 `127.0.0.1`，例如 `/etc/hosts` |
+| | | 不是 `localhost` 時需要 [`uran web cert`](cli.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
+| | | WebUI 啟用時改變需 `--yes`；WebUI 上唯讀 |
 | `web.user` | `uran` | 登入帳號：`[a-z][a-z0-9-]{2,31}` |
 | `web.idle_minutes` | `30` | 閒置多久登出：5..=480 |
 | | | 延長需 `--yes` |
@@ -765,6 +778,7 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | Claude Code | tool 與參數、拒絕、prompt |
 | egress | 每個連線的 host、放行或封鎖 |
 | egress-oberon | oberon 連 GitLab 的 host、放行或封鎖 |
+| egress-github | oberon-github 連 `github.com` 的 host、放行或封鎖 |
 | Portia | 套件、版本、決策 |
 | uran：`state/audit/` | 設定變更、Task List 的狀態轉換 |
 | | GitLab 操作：`gitlab`、`gitlab_api`、`gitlab_api_dropped`，見下表 |
@@ -774,10 +788,10 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | GitLab 稽核事件 | 欄位 |
 |---|---|
 | `gitlab` | core 處理 agent 的每個 GitLab tool 呼叫後寫一筆 |
-| | tool：`checkout`、`fetch_discussion`、`clone`、`comment`、`review`、`issue_update`、`mr_update`、`link_repo`、`push`、`create_mr`、`request_related_mrs`、`read_mr` |
+| | tool：`checkout`、`fetch_discussion`、`clone`、`comment`、`review`、`issue_update`、`mr_update`、`link_repo`、`push`、`create_mr`、`request_related_mrs`、`read_mr`、`read_threads`、`resolve_thread`、`mr_versions`、`read_issue`、`read_reports`、`search_code` |
 | | 欄位：`agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason` |
 | | `project`：任務的專案路徑，沒有任務時為參數 |
-| | `detail`：`review` 的 `action` 或 `push` 的分支 |
+| | `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id` |
 | | `result`：`ok`、`pending`、`error`，`pending` 是建立了核准 |
 | | `reason`：錯誤原因，主機路徑換成通用訊息 |
 | | 不含留言與描述的內容 |

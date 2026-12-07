@@ -182,7 +182,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 對方只執行 `git-upload-pack`，不跑 hook |
 | | 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor |
 | | 不帶 token |
-| 分支 | `branch_prefix` 開頭、合法的 ref、不是預設分支 |
+| 分支 | `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)、合法的 ref、不是預設分支 |
 | | 已存在的分支受保護時一律拒絕 |
 | | 依 `GET /repository/branches/:branch` 的 `protected`，Developer 讀得到 |
 | | 沒有欄位時視為受保護 |
@@ -200,7 +200,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | force 時，比對與掃描的基準改為預設分支 |
 | | 被覆蓋的 commit 與核准時的 `expect_replaces` 不同就拒絕 |
 | | 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求) |
-| | diff hunk 內新增的行不可含秘密或 key 形狀 |
+| | 新增的行與 commit 訊息不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與作者、committer 的名稱和 email 都掃描 |
+| | 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史 |
+| | 任一項超過 64 MB 時拒絕 |
 | | 如 `sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰 |
 | 秘密比對 | core 交付指紋，oberon 不知道秘密本身 |
 | | 原文、hex、base64 的長度、rolling hash 與 sha256 |
@@ -219,6 +221,35 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 ## GitLab API 呼叫的紀錄
 
 oberon 把每個 API 請求記在記憶體的佇列，含失敗與分頁，每 5 秒以 [`api` 事件](protocol.md#gitlab-api-呼叫-api) 交給 core。欄位與上限見該節。不記 body、header 與 token。
+
+## github-fetch
+
+oberon-github 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
+
+```
+github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─▶ /out (~/.uran/github/<隨機>/)
+```
+
+| 項目 | 設計 |
+|---|---|
+| 啟動 | core 以 `compose --profile github run --rm oberon-github github-fetch <spec>` 執行，結束即移除 |
+| | 不持有 token、沒有控制通道；不掛 workspace 與 mirror |
+| | 可寫的只有 `/out` (`OBERON_GITHUB_OUT`) 與 tmpfs 的 git 暫存區 `/tmp/github` (`OBERON_GITHUB_WORK`，結束時刪除) |
+| spec | owner：英數與 `-`，1..=39 字元，不以 `-` 開頭或結尾 |
+| | repo：英數與 `._-`，1..=100 字元，不以 `.` 開頭 |
+| | commit：完整的 40 位小寫 hex |
+| | 路徑：每段非空、不是 `.`、`..`，不含 `\`、控制、bidi、零寬字元，最多 1024 bytes、16 層 |
+| 取得 | `git init` 後以 `https://github.com/<owner>/<repo>.git` `fetch --depth 1` 指定的 commit，沿用 [隔離的 git 設定](#checkout) |
+| | `ls-tree -r -l -z` 列出全部項目，先全部檢查再寫出：任何一項不符就什麼都不寫 |
+| 拒絕 | symlink、submodule、其他非一般檔案 |
+| | 非 UTF-8 或不安全的路徑、只差大小寫的路徑 (APFS 不分大小寫)、檔案與資料夾同名 |
+| | 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層；路徑底下沒有檔案 |
+| 寫出 | `/out` 必須是已存在的空目錄、不是 symlink |
+| | 只建立新檔 (`O_NOFOLLOW`、`create_new`)，途中每一層都必須是自己建立的目錄 |
+| | 保留可執行位元 (0755)，其他 0644 |
+| | 路徑指向單一檔案時只寫出該檔名 |
+| 結果 | 成功時 stdout 印 `{"files":N,"bytes":N}` |
+| | 內容不檢查：core 列出內容、經使用者確認才寫入 Claude 設定 |
 
 ## 已知限制
 

@@ -575,6 +575,15 @@ pub struct TaskDetail {
     pub events: Vec<TaskEvent>,
     /// GitLab 的 MR／Issue 網址 (只在 `gitlab.url` 之下時提供)
     pub url: Option<String>,
+    /// 來源：`mr`、`issue`、`repo`、`manual` (舊版 core 沒有)
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// iid (MR、Issue；舊版 core 沒有)
+    #[serde(default)]
+    pub iid: Option<u64>,
+    /// 專案的 GitLab 網址 (只在 `gitlab.url` 之下時提供；舊版 core 沒有)
+    #[serde(default)]
+    pub repo_url: Option<String>,
 }
 
 #[cfg(test)]

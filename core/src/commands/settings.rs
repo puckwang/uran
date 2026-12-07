@@ -111,6 +111,7 @@ const KEYS: &[&str] = &[
     "gitlab.trusted_users",
     "gitlab.bot_username",
     "gitlab.branch_prefix",
+    "gitlab.extra_branch_prefixes",
     "gitlab.poll_interval",
     "gitlab.comment_visibility",
     "gitlab.projects",
@@ -145,6 +146,7 @@ const KEYS: &[&str] = &[
     "auto.duration_minutes",
     "web.enabled",
     "web.port",
+    "web.hostname",
     "web.user",
     "web.idle_minutes",
     "web.max_hours",
@@ -183,6 +185,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.trusted_users", Level::Direct),
     ("gitlab.bot_username", Level::Direct),
     ("gitlab.branch_prefix", Level::Direct),
+    ("gitlab.extra_branch_prefixes", Level::Direct),
     ("gitlab.poll_interval", Level::Direct),
     ("gitlab.comment_visibility", Level::Direct),
     ("gitlab.projects", Level::Direct),
@@ -219,6 +222,7 @@ const LEVELS: &[(&str, Level)] = &[
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
+    ("web.hostname", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
     ("web.idle_minutes", Level::Direct),
@@ -299,7 +303,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
             }
             toml::Value::Array(names.into_iter().map(|n| toml::Value::String(n.to_string())).collect())
         }
-        "trusted_users" | "groups" | "keep" | "force_push_branches" => {
+        "trusted_users" | "groups" | "keep" | "force_push_branches" | "extra_branch_prefixes" => {
             toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect())
         }
         "port" => toml::Value::Integer(
@@ -428,9 +432,9 @@ fn auto_raised(old: &Config, new: &Config) -> bool {
     new.auto.duration_minutes > old.auto.duration_minutes || agents || envs
 }
 
-/// WebUI 啟用或改 port (在本機開放管理介面)。
+/// WebUI 啟用或改 port、網域 (在本機開放管理介面；網域改變時 Origin 比對的對象也跟著變)。
 fn web_opened(old: &Config, new: &Config) -> bool {
-    (new.web.enabled && !old.web.enabled) || (new.web.enabled && new.web.port != old.web.port)
+    new.web.enabled && (!old.web.enabled || new.web.port != old.web.port || new.web.hostname != old.web.hostname)
 }
 
 /// `deny` < `ask` < `allow`：數字越大越寬鬆 (不認得的值視為最嚴格)
@@ -480,6 +484,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || (n.url != o.url && !n.url.is_empty())
         || (n.bot_username != o.bot_username && !n.bot_username.is_empty())
         || n.branch_prefix != o.branch_prefix
+        || n.extra_branch_prefixes.iter().any(|p| !o.extra_branch_prefixes.contains(p))
         // 每一類實際使用的名單 (類型自己的或全域的) 多了人
         || ["mr", "issue"].iter().any(|k| {
             n.trusted_list(k)
@@ -860,6 +865,35 @@ mod tests {
                 .idle_minutes,
             45
         );
+    }
+
+    /// web.hostname：改網域 (WebUI 啟用時) 需要 --yes；IP、大寫、尾點、埠號、萬用字元拒絕
+    #[test]
+    fn web_hostname_is_validated_and_needs_yes() {
+        let on = apply_set(&Config::default(), "web.enabled", Some("true")).unwrap();
+        let named = apply_set(&on, "web.hostname", Some("uran.home.test")).unwrap();
+        assert_eq!(named.web.hostname, "uran.home.test");
+        assert!(
+            loosening(&on, &named) && loosening(&named, &on),
+            "a new origin either way"
+        );
+        let off = Config::default();
+        assert!(!loosening(
+            &off,
+            &apply_set(&off, "web.hostname", Some("uran.home.test")).unwrap()
+        ));
+        for bad in [
+            "127.0.0.1",
+            "Uran.home.test",
+            "uran.home.test.",
+            "uran.home.test:443",
+            "*.home.test",
+            "uran",
+            "",
+            " uran.home.test",
+        ] {
+            assert!(apply_set(&on, "web.hostname", Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1289,6 +1323,7 @@ mod tests {
             ("gitlab.trusted_users", "alice,bob"),
             ("gitlab.bot_username", "uran-bot"),
             ("gitlab.branch_prefix", "bot/"),
+            ("gitlab.extra_branch_prefixes", "fix/, feat-"),
             ("gitlab.mr.allow_untrusted_creators", "true"),
             ("gitlab.issue.allow_untrusted_creators", "true"),
         ] {
@@ -1296,6 +1331,24 @@ mod tests {
             assert!(loosening(&cfg, &new), "{k}");
             cfg = new;
         }
+        assert_eq!(cfg.gitlab.extra_branch_prefixes, ["fix/", "feat-"]);
+        // 移除前綴是收緊；重複、與主要前綴相同、格式不對、超過上限都拒絕
+        let fewer = apply_set(&cfg, "gitlab.extra_branch_prefixes", Some("fix/")).unwrap();
+        assert!(!loosening(&cfg, &fewer));
+        for bad in [
+            "fix/,fix/",
+            "bot/",
+            "Fix/",
+            "../",
+            "main",
+            &(0..11).map(|i| format!("p{i}/")).collect::<Vec<_>>().join(","),
+        ] {
+            assert!(
+                apply_set(&cfg, "gitlab.extra_branch_prefixes", Some(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(cfg.gitlab.force_push_patterns(), ["bot/*", "fix/*", "feat-*"]);
         assert_eq!(
             cfg.gitlab.projects,
             [ProjectRef::Id(7), ProjectRef::Path("team/app".into())]
@@ -1400,7 +1453,16 @@ mod tests {
             .filter(|(_, l)| *l == Level::ReadOnly)
             .map(|(k, _)| *k)
             .collect();
-        assert_eq!(ro, ["agent.apt_packages", "web.enabled", "web.port", "web.user"]);
+        assert_eq!(
+            ro,
+            [
+                "agent.apt_packages",
+                "web.enabled",
+                "web.port",
+                "web.hostname",
+                "web.user"
+            ]
+        );
         for bad in [
             "gitlab.URL",
             "Engine",
@@ -1424,6 +1486,7 @@ mod tests {
         for (k, v) in [
             ("web.enabled", Some("true")),
             ("web.port", Some("2000")),
+            ("web.hostname", Some("evil.example")),
             ("web.user", Some("admin")),
             ("agent.apt_packages", Some("curl")),
             // unset (恢復預設) 走同一張表

@@ -1,8 +1,8 @@
 // 右側面板的寬度：預設為主內容區的 55%；拖曳 (或鍵盤) 調整後存在 localStorage。
-// CSP 不允許 style 屬性：寬度寫在一個 constructable stylesheet (document.adoptedStyleSheets) 的 `--blade-w`，
-// 不在任何元素上產生 style 屬性；CSS 再以 clamp() 限制在最小值、75% 與「清單至少 360px」之間。
+// 寬度寫在 :root 的 `--blade-w` (lib/rootVars，不產生 style 屬性)；CSS 再以 clamp() 限制在最小值、75% 與「清單至少 360px」之間。
 
 import { loadPref, savePref } from "./prefs";
+import { setRootVar } from "./rootVars";
 
 export const BLADE_KEY = "uran.bladeWidth";
 export const BLADE_MIN = 420;
@@ -35,15 +35,8 @@ export function bladeDefault(total: number): number {
   return clampBlade(total * BLADE_DEFAULT_RATIO, total);
 }
 
-let sheet: CSSStyleSheet | null = null;
-
 function apply(px: number | null) {
-  if (typeof document === "undefined" || !("adoptedStyleSheets" in document)) return;
-  if (sheet === null) {
-    sheet = new CSSStyleSheet();
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  }
-  sheet.replaceSync(px === null ? "" : `:root { --blade-w: ${Math.round(px)}px; }`);
+  setRootVar("--blade-w", px);
 }
 
 /** 目前存的寬度 (沒有時 null)；同時套用到畫面 */

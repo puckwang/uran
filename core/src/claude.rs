@@ -19,10 +19,24 @@ pub const MEMORY: &str = "CLAUDE.md";
 /// 掛載為目錄的部分：規則片段、輸出風格、skill、slash command、subagent、hook 腳本 (settings.json 的 hook
 /// 以 `~/.claude/hooks/…` 參照，agent 改不到)
 pub const SUBDIRS: [&str; 6] = ["rules", "output-styles", "skills", "commands", "agents", "hooks"];
+/// plugin (`plugins/<名稱>/.claude-plugin/plugin.json`)：不掛在 `~/.claude/plugins` (Claude Code 自己的快取)，
+/// 唯讀掛在 [`PLUGINS_MOUNT`]，claude 以 `--plugin-dir` 逐一載入 ([`plugin_args`])
+pub const PLUGINS: &str = "plugins";
+pub const PLUGINS_MOUNT: &str = "/etc/uran/plugins";
+/// 檢查與寫入的所有目錄 ([`SUBDIRS`] 與 [`PLUGINS`])
+pub const TREES: [&str; 7] = [
+    "rules",
+    "output-styles",
+    "skills",
+    "commands",
+    "agents",
+    "hooks",
+    PLUGINS,
+];
 
 /// 每個檔案、[`SUBDIRS`] 底下的檔案總數、目錄層數 (`SUBDIRS` 本身為第 1 層) 的上限
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
-pub const MAX_FILES: usize = 256;
+pub const MAX_FILES: usize = 1024;
 pub const MAX_DEPTH: usize = 8;
 
 const DEFAULT_SETTINGS: &str = include_str!("../../runtime/claude-defaults/settings.json");
@@ -45,7 +59,7 @@ pub fn ensure(home: &Home) -> Result<PathBuf> {
             Ok(_) => {}
         }
     }
-    for sub in SUBDIRS {
+    for sub in TREES {
         home::create_dirs_nofollow(&dir, Path::new(sub))?;
     }
     check(&dir)?;
@@ -77,14 +91,18 @@ pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         let path = dir.join(name);
         files.push((name.to_string(), read_file(&path)?));
     }
-    for sub in SUBDIRS {
+    for sub in TREES {
+        // 舊版的資料目錄沒有 plugins/ (ensure 會建立；編輯容器的複本也可能沒有)
+        if sub == PLUGINS && std::fs::symlink_metadata(dir.join(sub)).is_err() {
+            continue;
+        }
         walk(dir, &dir.join(sub), 1, &mut files)?;
     }
     if files.len() > MAX_FILES + 2 {
         return Err(Error::new(format!(
             "{}: at most {MAX_FILES} files under {}",
             dir.display(),
-            SUBDIRS.join(" and ")
+            TREES.join(" and ")
         )));
     }
     check_settings(std::str::from_utf8(&files[0].1).unwrap_or_default())
@@ -253,11 +271,11 @@ pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
     crate::assets::remove_tree(&old)
 }
 
-/// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`SUBDIRS`] 一律建立)。相對路徑只接受一般的路徑段。
+/// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`TREES`] 一律建立)。相對路徑只接受一般的路徑段。
 pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
     crate::assets::remove_tree(dir)?;
     home::ensure_private_dir(dir)?;
-    for sub in SUBDIRS {
+    for sub in TREES {
         home::create_dirs_nofollow(dir, Path::new(sub))?;
     }
     for (rel, data) in files {
@@ -271,6 +289,39 @@ pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
         home::write_atomic(&dir.join(rel), data)?;
     }
     Ok(())
+}
+
+/// 資料目錄裡已加入的 plugin 名稱 (session 啟動時讀取；讀不到時為空，plugin 不載入)
+pub fn installed_plugins(home: &Home) -> Vec<String> {
+    let base = dir(home).join(PLUGINS);
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| {
+            std::fs::symlink_metadata(e.path().join(".claude-plugin/plugin.json")).is_ok_and(|m| m.is_file())
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    out.sort();
+    out
+}
+
+/// claude 載入 plugin 的參數：每個 plugin 一組 `--plugin-dir /etc/uran/plugins/<名稱>`。
+/// 名稱來自檢查過的目錄名 (`uran claude add` 限制為英數與 `._-`)；不符的名稱不帶入 (不讓它成為其他選項)
+pub fn plugin_args(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| {
+            !n.is_empty()
+                && !n.starts_with(['.', '-'])
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .flat_map(|n| ["--plugin-dir".to_string(), format!("{PLUGINS_MOUNT}/{n}")])
+        .collect()
 }
 
 /// agent 的 managed 層裡保護使用者層級設定的規則 (一般 agent 容器內這些檔案是唯讀掛載；編輯容器要能改)。
@@ -630,8 +681,14 @@ mod tests {
             ] {
                 assert!(deny.contains(&r.to_string()), "{r}");
             }
-            for r in ["Edit(~/.claude/plugins/**)", "Edit(~/.claude.json)"] {
-                assert!(asks.contains(&r.to_string()), "{r}");
+            assert!(asks.contains(&"Edit(~/.claude.json)".to_string()));
+            // agent 不能自己安裝 plugin (編輯容器也一樣)：deny
+            for r in [
+                "Edit(~/.claude/plugins/**)",
+                "Bash(claude plugin *)",
+                "Bash(claude plugins *)",
+            ] {
+                assert!(deny.contains(&r.to_string()), "{r}");
             }
             assert_eq!(v["env"], orig["env"]);
             assert_eq!(v["hooks"], orig["hooks"]);
@@ -898,5 +955,43 @@ mod agent_files {
         let dir = home.path(ENVIRONMENTS_DIR).join("linked");
         std::os::unix::fs::symlink(tmp.path(), &dir).unwrap();
         assert!(write_environment_memory(&home, "linked", "x").is_err());
+    }
+
+    #[test]
+    fn plugins_are_loaded_by_directory_name_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        let base = ensure(&h).unwrap().join(PLUGINS);
+        for rel in [
+            "review/.claude-plugin/plugin.json",
+            "lint/.claude-plugin/plugin.json",
+            "nomanifest/skills/x/SKILL.md",
+            "deep/x/.claude-plugin/plugin.json",
+        ] {
+            let p = base.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "{}").unwrap();
+        }
+        // manifest 是目錄、plugin 本身是 symlink：不載入
+        std::fs::create_dir_all(base.join("dirmanifest/.claude-plugin/plugin.json")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("review"), base.join("linked")).unwrap();
+        let names = installed_plugins(&h);
+        assert_eq!(names, ["lint", "review"]);
+        assert_eq!(
+            plugin_args(&names),
+            [
+                "--plugin-dir",
+                "/etc/uran/plugins/lint",
+                "--plugin-dir",
+                "/etc/uran/plugins/review"
+            ]
+        );
+        // 看起來像選項或路徑的名稱不帶入
+        let bad: Vec<String> = ["--dangerously-skip-permissions", "../x", "a/b", ".hidden", "a b", ""]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(plugin_args(&bad).is_empty());
     }
 }

@@ -3,6 +3,7 @@ import { api, ApiError } from "../api/client";
 import { TASK_KINDS, type AgentDetail, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type PendingItem, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
+import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
@@ -453,6 +454,7 @@ export function AgentPage({ name }: { name: string }) {
   const act = useAction();
   useFlash(act.setNotice);
   const [asking, setAsking] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [starting, setStarting] = useState(false);
   const d = detail.data;
   const view = list.data?.find((a) => a.name === name);
@@ -482,7 +484,8 @@ export function AgentPage({ name }: { name: string }) {
     <div className="page">
       <DetailTitle icon="bot" parent="Agent" parentHref={href({ page: "agents" })} title={<Txt value={name} />} />
       <CmdBar>
-        {on ? <Cmd icon="stop" label="停止 Auto" onClick={stopAuto} disabled={act.busy} /> : <Cmd icon="play" label="開啟 Auto" onClick={() => setStarting(true)} disabled={!view} />}
+        {on ? <Cmd icon="stop" label="停止 Auto" onClick={stopAuto} disabled={act.busy} /> : <Cmd icon="play" label="開啟 Auto" onClick={() => setStarting(true)} disabled={!view?.configured} />}
+        <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
         <Cmd icon="x" label="刪除 Agent" danger onClick={() => setAsking(true)} disabled={!d || act.busy} />
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
@@ -538,6 +541,19 @@ export function AgentPage({ name }: { name: string }) {
         </section>
         {agentUsage && <ProcSection agent={agentUsage} sys={sys.data} />}
       </div>
+      <RenameDialog
+        open={renaming}
+        kind="Agent"
+        name={name}
+        path="/api/agents/rename"
+        facts={AGENT_RENAME_FACTS}
+        onClose={() => setRenaming(false)}
+        onRenamed={(to) => {
+          setFlash(`已把 ${name} 改名為 ${to}`);
+          overview.reload();
+          go({ page: "agent", name: to });
+        }}
+      />
       <Confirm
         message={asking ? `刪除 Agent ${name}？` : null}
         facts={[
@@ -568,6 +584,13 @@ export function AgentPage({ name }: { name: string }) {
 }
 
 /** 新增 Agent：名稱與 Environment (其他設定在面板) */
+/** Agent 改名的說明 */
+const AGENT_RENAME_FACTS = [
+  ["跟著改", "workspace 的資料夾 (含 CLAUDE.md、repo)、Tool 權限、Auto 設定與分派順序、todo、指定給它的任務"],
+  ["維持舊名", "已結束的任務、執行紀錄、稽核與 Claude 的對話紀錄 (--resume)"],
+  ["無法改名", "有 session、Auto 開啟、持有任務或有待核准時"],
+] as const;
+
 function NewAgentDialog({ open, envs, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; onClose: () => void; onCreated: (name: string) => void }) {
   const [name, setName] = useState("");
   const [env, setEnv] = useState("default");
@@ -700,13 +723,16 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                 const todoCount = todos.data ? todosOf(todos.data, a.name).length : null;
                 return (
                   <article key={a.name} className={["acard", a.state === "off" ? "idle" : ""].filter(Boolean).join(" ")}>
-                    <a className="ag-open" href={href({ page: "agent", name: a.name })} aria-label={`${a.name} 的詳細`} />
+                    {a.configured && <a className="ag-open" href={href({ page: "agent", name: a.name })} aria-label={`${a.name} 的詳細`} />}
                     <div className="ah">
                       <Dot tone={l.tone} />
-                      <h2>
+                      <h2 title={clean(a.name)}>
                         <Txt value={a.name} />
                       </h2>
                       {a.sessions > 0 && <span className="tag">session {a.sessions}</span>}
+                      {!a.configured && (
+                        <span className="tag warn">已移除</span>
+                      )}
                       <span className="sp" />
                       <span className={CHIP[l.tone] ?? "chip"}>{l.text}</span>
                     </div>
@@ -723,7 +749,10 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                     ) : (
                       <div className="at dim">—</div>
                     )}
-                    <div className="ag-autorow">
+                    {!a.configured && (
+                      <p className="dim ag-removed">已從設定移除：結束它的 session，並在任務面板「釋放任務」後就不再列出</p>
+                    )}
+                    {a.configured && <div className="ag-autorow">
                       <Dot tone={on ? "run" : "off"}>Auto {on ? "開啟" : "關閉"}</Dot>
                       {on && <span className="ag-left">剩餘 {formatDuration(secondsLeft(a.auto_until_ms))}</span>}
                       <span className="sp" />
@@ -736,7 +765,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                           開啟
                         </Btn>
                       )}
-                    </div>
+                    </div>}
                     <div className="ag-usage">
                       <span className="ag-k">Environment</span>
                       <Txt className="ag-env" value={a.environment || "—"} />

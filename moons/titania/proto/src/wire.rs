@@ -18,8 +18,9 @@ use crate::admin::{
     Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed, WebView,
 };
 use crate::agents::{
-    AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeSet, EnvClaudeEdit, EnvClaudeReview,
-    EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, TaskMr, TaskTransfer,
+    AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
+    ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, Rename,
+    TaskMr, TaskTransfer,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -52,6 +53,9 @@ pub struct Init {
     pub cert_pem: String,
     pub key_pem: String,
     pub port: u16,
+    /// Host 與 Origin 比對的網域 (`web.hostname`)；仍只監聽 loopback
+    #[serde(default = "default_hostname")]
+    pub hostname: crate::WebHost,
     /// 範圍見 [`IDLE_MINUTES`]、[`MAX_HOURS`] (titania 再檢查一次)
     #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u32,
@@ -64,8 +68,16 @@ impl fmt::Debug for Init {
         f.debug_struct("Init")
             .field("user", &self.user)
             .field("port", &self.port)
+            .field("hostname", &self.hostname)
             .finish_non_exhaustive()
     }
+}
+
+/// `web.hostname` 的預設值
+pub const DEFAULT_HOSTNAME: &str = "localhost";
+
+fn default_hostname() -> crate::WebHost {
+    crate::WebHost::parse(DEFAULT_HOSTNAME).expect("valid default")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -312,6 +324,8 @@ pub enum Op {
     EnvironmentsSave(EnvironmentSave),
     EnvironmentsDelete(ByName),
     AgentsDelete(ByName),
+    EnvironmentsRename(Rename),
+    AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
     TasksMr(TaskMr),
     TasksTransfer(TaskTransfer),
@@ -320,6 +334,10 @@ pub enum Op {
     /// 使用者層級的 CLAUDE.md 與 settings.json (`~/.uran/claude/`)
     ClaudeGet(Empty),
     ClaudeSet(ClaudeSet),
+    /// 從 GitHub 或範圍內的 GitLab 取得 skill、plugin 等並預覽 (放寬：加入 agent 讀得到的內容)
+    ClaudeAdd(ClaudeAdd),
+    ClaudeAddConfirm(ClaudeAddConfirm),
+    ClaudeRemove(ClaudeRemove),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -397,11 +415,16 @@ impl Op {
             Op::EnvironmentsSave(_) => "environments.save",
             Op::EnvironmentsDelete(_) => "environments.delete",
             Op::AgentsDelete(_) => "agents.delete",
+            Op::EnvironmentsRename(_) => "environments.rename",
+            Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
             Op::TasksTransfer(_) => "tasks.transfer",
             Op::MirrorsList(_) => "mirrors.list",
             Op::ClaudeGet(_) => "claude.get",
             Op::ClaudeSet(_) => "claude.set",
+            Op::ClaudeAdd(_) => "claude.add",
+            Op::ClaudeAddConfirm(_) => "claude.add_confirm",
+            Op::ClaudeRemove(_) => "claude.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -451,9 +474,14 @@ impl Op {
                 | Op::EnvironmentsSave(_)
                 | Op::EnvironmentsDelete(_)
                 | Op::AgentsDelete(_)
+                | Op::EnvironmentsRename(_)
+                | Op::AgentsRename(_)
                 | Op::TasksMr(_)
                 | Op::TasksTransfer(_)
                 | Op::ClaudeSet(_)
+                | Op::ClaudeAdd(_)
+                | Op::ClaudeAddConfirm(_)
+                | Op::ClaudeRemove(_)
                 | Op::EnvClaudeSet(_)
                 | Op::EnvClaudeEdit(_)
                 | Op::EnvClaudeEditStop(_)
@@ -513,12 +541,16 @@ impl Op {
             Op::AutoStop(a) => serde_json::to_value(a),
             Op::AutoOrder(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
+            Op::EnvironmentsRename(a) | Op::AgentsRename(a) => serde_json::to_value(a),
             Op::AgentsSave(a) => serde_json::to_value(a),
             Op::AgentsFile(a) => serde_json::to_value(a),
             Op::EnvironmentsSave(a) => serde_json::to_value(a),
             Op::TasksMr(a) => serde_json::to_value(a),
             Op::TasksTransfer(a) => serde_json::to_value(a),
             Op::ClaudeSet(a) => serde_json::to_value(a),
+            Op::ClaudeAdd(a) => serde_json::to_value(a),
+            Op::ClaudeAddConfirm(a) => serde_json::to_value(a),
+            Op::ClaudeRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -650,11 +682,16 @@ impl Request {
             "environments.save" => Op::EnvironmentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.delete" => Op::EnvironmentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.delete" => Op::AgentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
+            "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.transfer" => Op::TasksTransfer(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.list" => Op::MirrorsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.get" => Op::ClaudeGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.set" => Op::ClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.add" => Op::ClaudeAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.add_confirm" => Op::ClaudeAddConfirm(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.remove" => Op::ClaudeRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -795,6 +832,9 @@ pub struct AgentView {
     pub sessions: u32,
     #[serde(default)]
     pub stuck_task: Option<u64>,
+    /// 設定內的 Agent；`false` 是已從設定移除、但還有 session 或 claim 中任務的名稱 (不可進入詳情)
+    #[serde(default)]
+    pub configured: bool,
 }
 
 /// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
@@ -942,6 +982,8 @@ mod tests {
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.delete","actor":"uran","args":{"name":"web"}}"#,
+            r#"{"id":23,"op":"agents.rename","actor":"uran","args":{"name":"web","to":"dev"}}"#,
+            r#"{"id":23,"op":"environments.rename","actor":"uran","args":{"name":"web","to":"dev"}}"#,
             r#"{"id":24,"op":"environments.claude_set","actor":"uran","args":{"name":"web","file":"settings","text":"{}","confirmed":false}}"#,
             r#"{"id":25,"op":"environments.claude_edit","actor":"uran","args":{"name":"web","minutes":30}}"#,
             r#"{"id":26,"op":"environments.claude_edit_stop","actor":"uran","args":{"name":"web"}}"#,
@@ -1172,11 +1214,38 @@ mod tests {
             cert_pem: "CERT".into(),
             key_pem: "PRIVATE KEY".into(),
             port: 1781,
+            hostname: crate::WebHost::parse("localhost").unwrap(),
             idle_minutes: 30,
             max_hours: 12,
         };
         let s = format!("{init:?}");
         assert!(!s.contains("argon2") && !s.contains("PRIVATE"), "{s}");
+    }
+
+    /// init 的 hostname：沒有時為 localhost；不合法 (IP、大寫、尾點、型別混淆) 時整行拒絕
+    #[test]
+    fn init_hostname_defaults_and_is_validated() {
+        let line = |extra: &str| {
+            format!(
+                r#"{{"init":{{"user":"uran","password_hash":"h","cert_pem":"c","key_pem":"k","port":1781{extra}}}}}"#
+            )
+        };
+        let v: InitLine = serde_json::from_str(&line("")).unwrap();
+        assert_eq!(v.init.hostname.as_str(), "localhost");
+        let v: InitLine = serde_json::from_str(&line(r#","hostname":"uran.home.test""#)).unwrap();
+        assert_eq!(v.init.hostname.as_str(), "uran.home.test");
+        for bad in [
+            r#","hostname":"127.0.0.1""#,
+            r#","hostname":"Uran.home.test""#,
+            r#","hostname":"uran.home.test.""#,
+            r#","hostname":"uran.home.test:1781""#,
+            r#","hostname":"""#,
+            r#","hostname":null"#,
+            r#","hostname":["localhost"]"#,
+            r#","hostname":"localhost","hostname":"evil.example""#,
+        ] {
+            assert!(serde_json::from_str::<InitLine>(&line(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

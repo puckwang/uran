@@ -304,7 +304,7 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade.getByRole("region", { name: "失敗原因" })).toContainText("timeout");
   await blade.getByRole("button", { name: "重新排入" }).click();
-  await expect(page.getByRole("status")).toContainText("已重新排入 1 個任務");
+  await expect(page.getByRole("status")).toContainText("已重新排入任務 #7");
   await expect(failed).toContainText("佇列中");
   await expect(blade.getByRole("button", { name: "重新排入" })).toHaveCount(0);
   // 工具列：取消的任務可以一次選取多個送回

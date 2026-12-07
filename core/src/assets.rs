@@ -45,6 +45,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/sinks/rules/python.yml"),
     asset!("agent/sinks/rules/csharp.yml"),
     asset!("agent/sinks/uran-sinks", exec),
+    asset!("config/allowlist-github.txt"),
     asset!("config/hooks/report"),
     asset!("config/empty.md"),
     asset!("config/empty/.gitkeep"),

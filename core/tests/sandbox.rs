@@ -100,14 +100,14 @@ fn agent_has_no_outbound_route_and_no_escalation() {
         on_agent_net,
         ["agent", "agent-edit", "db", "egress", "miranda", "portia", "telemetry"]
     );
-    // 只有 egress、portia 與 oberon 專用的 egress 有對外網路
+    // 只有 egress、portia 與 oberon、oberon-github 專用的 egress 有對外網路
     for (name, block) in &svc {
         if block
             .iter()
             .any(|l| l.starts_with("networks:") && l.contains("outbound"))
         {
             assert!(
-                ["egress", "portia", "egress-oberon"].contains(&name.as_str()),
+                ["egress", "portia", "egress-oberon", "egress-github"].contains(&name.as_str()),
                 "{name} has outbound"
             );
         }
@@ -176,6 +176,70 @@ fn oberon_is_isolated_from_agents() {
         .collect();
     on.sort();
     assert_eq!(on, ["egress-oberon", "oberon"]);
+}
+
+/// oberon-github (一次性的 GitHub 取得)：不放任何 token、不掛 workspace、mirror 與 Claude 設定，只掛輸出目錄；
+/// 只在 github-net (internal)，對外只經 egress-github (白名單固定只有 github.com)。agent、oberon 都不在 github-net。
+#[test]
+fn oberon_github_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let gh = &svc["oberon-github"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [github]",
+        "restart: \"no\"",
+        "networks: [github-net]",
+        "read_only: true",
+        "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\"",
+        "HTTPS_PROXY: http://egress-github:3128",
+        "image: localhost/uran-oberon:latest",
+    ] {
+        assert!(has(gh, want), "{want}");
+    }
+    assert_eq!(volumes(gh), ["${URAN_GITHUB_OUT:-/nonexistent}:/out"]);
+    for word in FORBIDDEN.iter().chain(&[
+        "ports:",
+        "TOKEN",
+        "token",
+        "secrets:",
+        "agents",
+        "oberon-net",
+        "URAN_WORKSPACE",
+        "URAN_MIRRORS",
+        "URAN_AGENT_HOME",
+        "URAN_CLAUDE_DIR",
+        "URAN_CLAUDE_EDIT",
+        "container_name",
+    ]) {
+        assert!(
+            !gh.iter().any(|l| l.contains(word)),
+            "oberon-github must not use {word}"
+        );
+    }
+    let egress = &svc["egress-github"];
+    assert!(has(egress, "networks: [outbound, audit, github-net]"));
+    assert!(has(
+        egress,
+        "- ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro"
+    ));
+    assert!(has(egress, "profiles: [github]"));
+    assert!(compose.contains("  github-net:\n    internal: true\n"));
+    let mut on: Vec<&str> = svc
+        .iter()
+        .filter(|(_, b)| b.iter().any(|l| l.starts_with("networks:") && l.contains("github-net")))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    on.sort();
+    assert_eq!(on, ["egress-github", "oberon-github"]);
+    // 白名單只有 github.com (子網域、其他 host 都沒有)
+    let entries: Vec<String> = read("config/allowlist-github.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    assert_eq!(entries, ["github.com"]);
 }
 
 #[test]
@@ -861,6 +925,9 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     // 全域的 CLAUDE.md：唯讀，managed CLAUDE.md 以 @ 引入
     assert!(mounts.contains(&"${URAN_CLAUDE_DIR:-/nonexistent}/CLAUDE.md:/etc/uran/claude/CLAUDE.md:ro"));
     assert!(read("workspace/CLAUDE.md").contains("@/etc/uran/claude/CLAUDE.md"));
+    // 使用者加入的 plugin：唯讀，不在 ~/.claude/plugins (Claude Code 的快取，agent 也不能自己安裝)
+    assert!(mounts.contains(&"${URAN_CLAUDE_DIR:-/nonexistent}/plugins:/etc/uran/plugins:ro"));
+    assert!(!mounts.iter().any(|m| m.contains(":/home/agent/.claude/plugins")));
     let under: Vec<&&str> = mounts.iter().filter(|m| m.contains(":/home/agent/.claude/")).collect();
     assert_eq!(under.len(), CLAUDE_USER_ITEMS.len(), "{under:?}");
     assert!(read("config/empty.md").is_empty());
@@ -1231,9 +1298,9 @@ fn telemetry_is_forced_by_managed_settings() {
 fn podman_override_only_sets_userns() {
     let text = read("compose.podman.yml");
     let svc = services(&text);
-    // agent、編輯容器與 oberon (寫入 workspace)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 3);
-    for name in ["agent", "agent-edit", "oberon"] {
+    // agent、編輯容器、oberon (寫入 workspace) 與 oberon-github (寫入輸出目錄)：容器內 uid 對應主機使用者
+    assert_eq!(svc.len(), 4);
+    for name in ["agent", "agent-edit", "oberon", "oberon-github"] {
         assert_eq!(
             svc[name],
             ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"1000:1000\""],

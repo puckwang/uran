@@ -1,6 +1,6 @@
 // 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
 
-import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../api/types";
+import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
 import { runSeconds, taskLeftSeconds } from "./auto";
 import { parseIso } from "./format";
@@ -13,7 +13,7 @@ export const APPROVAL_WARN_S = 600;
 export const WAIT_LIMIT = 12;
 
 /** 最近完成顯示的筆數 */
-export const DONE_LIMIT = 8;
+export const DONE_LIMIT = 12;
 
 /** 上方的狀態列 */
 export interface Counts {
@@ -65,6 +65,12 @@ export interface Ticket {
   stuck: boolean;
   /** 只有等待中的任務有 */
   wait: WaitReason | null;
+  /** 任務的來源 (core 有回報時) */
+  origin: TaskOrigin | null;
+  /** 這個 session 的用量 (只有 Auto 執行有) */
+  usage: RunUsage | null;
+  /** 開始時間 (epoch 毫秒；只有 Auto 執行有) */
+  startedMs: number | null;
 }
 
 export interface DoneItem {
@@ -99,6 +105,28 @@ export function resultText(result: string | null): string {
   if (!result) return "";
   const line = result.split("\n", 1)[0]!;
   return /^(done|failed)\s*$/.test(line) ? "" : line.replace(/^(done|failed)\s*:\s*/, "");
+}
+
+/** 來源的類型 → 畫面的文字 */
+const ORIGIN_KIND: Record<string, string> = { mr: "MR", issue: "Issue", repo: "Repo", manual: "手動" };
+
+/** 來源的顯示：類型與 `group/project!iid` (MR)、`group/project#iid` (Issue)；沒有專案時只有類型 */
+export function originText(o: TaskOrigin): { kind: string; ref: string | null } {
+  const kind = ORIGIN_KIND[o.kind] ?? o.kind;
+  if (o.project === null) return { kind, ref: o.iid === null ? null : `${o.kind === "mr" ? "!" : "#"}${o.iid}` };
+  return { kind, ref: o.iid === null ? o.project : `${o.project}${o.kind === "mr" ? "!" : "#"}${o.iid}` };
+}
+
+/** 數量的簡寫：999、1.2k、12k、1.2M (小數一位，無條件捨去，不顯示 .0) */
+export function compactCount(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "—";
+  const unit = (v: number, suffix: string) => {
+    const x = Math.floor(v * 10) / 10;
+    return `${x >= 100 ? Math.floor(x) : x}${suffix}`;
+  };
+  if (n < 1000) return String(Math.floor(n));
+  if (n < 1_000_000) return unit(n / 1000, "k");
+  return unit(n / 1_000_000, "M");
 }
 
 /** 多久以前：`剛剛` (< 60 秒)、`n 分前`、`n 小時前`、`n 天前` */
@@ -192,25 +220,28 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
         approvals: mine,
         stuck: false,
         wait: null,
+        origin: run.origin ?? null,
+        usage: run.usage ?? null,
+        startedMs: run.started_ms,
       };
     }),
   );
   // 沒有對應執行的待核准 (互動 session、沒有任務)：各自一張
   for (const p of pending) {
     if (used.has(p.id)) continue;
-    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId: approvalTask(p.task_id), title: null, timer: null, approvals: [p], stuck: false, wait: null });
+    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId: approvalTask(p.task_id), title: null, timer: null, approvals: [p], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
   }
   // 卡住的任務 (兩個 API 分開輪詢：已有執行的任務不算卡住)
   for (const a of agents) {
     if (a.stuck_task === null || tickets.some((t) => t.timer !== null && t.agent === a.name && t.taskId === a.stuck_task)) continue;
-    tickets.push({ key: `s${a.name}`, agent: a.name, session: null, slot: null, taskId: a.stuck_task, title: a.task_id === a.stuck_task ? a.task_title : null, timer: null, approvals: [], stuck: true, wait: null });
+    tickets.push({ key: `s${a.name}`, agent: a.name, session: null, slot: null, taskId: a.stuck_task, title: a.task_id === a.stuck_task ? a.task_title : null, timer: null, approvals: [], stuck: true, wait: null, origin: null, usage: null, startedMs: null });
   }
   tickets.sort(byUrgency);
   // 等待中的任務接在最後，依分派順序 (core 給的順序)；已有卡片的任務 (例如等你核准) 不重複
   const shown = new Set(tickets.map((t) => t.taskId));
   const queue = auto.waiting.filter((w) => !shown.has(w.task_id));
   const waits = queue.slice(0, WAIT_LIMIT).map(
-    (w): Ticket => ({ key: `w${w.task_id}`, agent: w.agent, session: null, slot: null, taskId: w.task_id, title: w.title, timer: null, approvals: [], stuck: false, wait: waitReason(w.reason) }),
+    (w): Ticket => ({ key: `w${w.task_id}`, agent: w.agent, session: null, slot: null, taskId: w.task_id, title: w.title, timer: null, approvals: [], stuck: false, wait: waitReason(w.reason), origin: w.origin ?? null, usage: null, startedMs: null }),
   );
   tickets.push(...waits);
 

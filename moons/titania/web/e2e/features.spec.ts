@@ -475,6 +475,25 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await done();
 });
 
+test("看板的任務面板：Esc 關閉並把焦點還給卡片、找不到的任務顯示訊息並可關閉", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/board");
+  const link = page.getByRole("region", { name: "處理序列" }).getByRole("link", { name: /^#16/ });
+  await link.click();
+  await expect(page).toHaveURL(/#\/board\?task=16$/);
+  await expect(page.locator("aside")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/#\/board$/);
+  await expect(link).toBeFocused();
+  await page.goto("/#/board?task=999");
+  const blade = page.locator("aside");
+  await expect(blade).toContainText("找不到任務 #999");
+  await blade.getByRole("button", { name: "關閉" }).click();
+  await expect(page).toHaveURL(/#\/board$/);
+  await done();
+});
+
 test("看板：狀態列、處理序列 (需要處理的在前，就地處理；等待中接在最後)、最近完成", async ({ page }) => {
   const done = await guard(page);
   await login(page);
@@ -490,7 +509,13 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await expect(cards).toHaveCount(5);
   await expect(cards.nth(0)).toContainText("核准");
   await expect(cards.nth(1)).toContainText("卡住");
-  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/tasks?id=16");
+  await expect(cards.nth(2).getByRole("link", { name: /^#16/ })).toHaveAttribute("href", "#/board?task=16");
+  // 來源、時間、最新動作、用量
+  await expect(cards.nth(2).getByRole("link", { name: "team/app!34" })).toHaveAttribute("href", "https://gitlab.example.com/team/app/-/merge_requests/34");
+  await expect(cards.nth(2)).toContainText("開始");
+  await expect(cards.nth(2)).toContainText("Bash");
+  await expect(cards.nth(2)).toContainText("tool 12");
+  await expect(cards.nth(2)).toContainText("token 12.3k / 2.1k");
   await expect(cards.nth(2).getByRole("button")).toHaveCount(0);
   await expect(cards.nth(2)).toContainText("執行中");
   await expect(cards.nth(3)).toContainText("等待中");
@@ -504,6 +529,26 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await expect(recent.getByText("失敗", { exact: true })).toHaveCount(1);
   await expect(recent).toContainText("timeout after 15 minutes");
   await expect(recent.getByRole("button")).toHaveCount(0);
+  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("token 1.5M / 40k");
+  await expect(recent.getByRole("article", { name: /任務 #9/ })).toContainText("手動");
+  // 最近完成在處理序列下方
+  const yRun = (await run.boundingBox())!.y;
+  expect((await recent.boundingBox())!.y).toBeGreaterThan(yRun);
+  // 點任務：在看板右側開任務面板，不切到任務頁；關閉後留在看板
+  await recent.getByRole("link", { name: /^#9/ }).click();
+  await expect(page).toHaveURL(/#\/board\?task=9$/);
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  await expect(blade).toContainText("已完成的任務");
+  await expect(blade).toContainText("LGTM");
+  await blade.getByRole("button", { name: /關閉/ }).click();
+  await expect(page).toHaveURL(/#\/board$/);
+  await expect(blade).toHaveCount(0);
+  // 卡片的最小寬度：存在這個瀏覽器，重新整理後仍在
+  const width = page.getByRole("slider", { name: "卡片最小寬度" });
+  await width.fill("500");
+  await expect(page.getByText("500 px")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("slider", { name: "卡片最小寬度" })).toHaveValue("500");
   // 高風險的核准先確認，取消不送出
   await cards.nth(0).getByRole("button", { name: "核准" }).click();
   await expect(page.getByRole("dialog", { name: "核准高風險的操作" })).toBeVisible();
@@ -513,5 +558,118 @@ test("看板：狀態列、處理序列 (需要處理的在前，就地處理；
   await cards.nth(1).getByRole("button", { name: "取消任務" }).click();
   await expect(page.getByRole("dialog", { name: "取消任務" })).toContainText("#15");
   await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  await done();
+});
+
+test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽、確認；hook 要輸入來源的 repo) 與移除", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/claude");
+  const card = page.getByRole("region", { name: "Skill、Rule 與 Plugin" });
+  const rows = card.locator(".cl-items li");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Plugin");
+  await expect(rows.nth(0)).toContainText("review-kit");
+  await expect(rows.nth(1)).toContainText("pdf");
+  await expect(card.getByLabel("加入的指令")).toContainText("uran claude add gitlab:<group>/<project>@<commit SHA>/plugins/<名稱>");
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const dialog = page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" });
+
+  // 前端先檢查格式 (分支名稱、本機路徑)
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill("github:o/r@main/skills/x");
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("完整的 40 字元小寫 SHA");
+  await dialog.getByLabel("來源").fill("~/skills/x");
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("來源要以 github: 或 gitlab: 開頭");
+
+  // GitLab 的 skill：預覽 → 加入
+  await dialog.getByLabel("來源").fill(`gitlab:g/p@${sha}/skills/review`);
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog.getByLabel("檔案")).toContainText("skills/review/SKILL.md");
+  await dialog.getByRole("button", { name: "加入", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("status").filter({ hasText: "已加入 skills/review" })).toBeVisible();
+  await expect(rows).toHaveCount(3);
+
+  // 帶 hook 的 plugin：輸入來源的 repo 才能加入 (yes、大小寫不同都不行)
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill(`github:acme/kit@${sha}/plugins/hooked`);
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("會在每個 agent 容器內執行程式");
+  await expect(dialog).toContainText("plugin 的 hook (hooks/hooks.json)");
+  await expect(dialog).toContainText("只在 fork 裡的 commit");
+  // 會執行程式的檔案直接顯示內容
+  await expect(dialog.getByLabel("plugins/hooked/hooks/hooks.json 的內容")).toContainText("./lint.sh");
+  const add = dialog.getByRole("button", { name: "加入", exact: true });
+  await expect(add).toBeDisabled();
+  for (const wrong of ["yes", "ACME/KIT", "kit", "acme/kit "]) {
+    await dialog.getByLabel("輸入 acme/kit 確認").fill(wrong);
+    await expect(add).toBeDisabled();
+  }
+  await expect(add).toBeDisabled();
+  await dialog.getByLabel("輸入 acme/kit 確認").fill("acme/kit");
+  await add.click();
+  await expect(rows).toHaveCount(4);
+
+  // 伺服器的錯誤顯示在對話框內
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill(`gitlab:g/p@${sha}/skills/not-found`);
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("no files at this path and commit");
+  await dialog.getByRole("button", { name: "取消" }).click();
+
+  // 移除：確認後才送出
+  await card.getByRole("button", { name: "移除 skills/review" }).click();
+  await page.getByRole("dialog", { name: "移除" }).getByRole("button", { name: "取消" }).click();
+  await expect(rows).toHaveCount(4);
+  await card.getByRole("button", { name: "移除 skills/review" }).click();
+  await page.getByRole("dialog", { name: "移除" }).getByRole("button", { name: "移除" }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole("status").filter({ hasText: "已移除 skills/review" })).toBeVisible();
+  await done();
+});
+
+test("Claude 設定：從 GitHub、GitLab 加入的項目顯示來源，可「更新」(預填來源並選取 SHA，取代同一個項目)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/claude");
+  const card = page.getByRole("region", { name: "Skill、Rule 與 Plugin" });
+  const kit = card.locator(".cl-items li").filter({ hasText: "review-kit" });
+  const old = "1".repeat(40);
+  const source = `github:acme/review-kit@${old}/plugins/review-kit`;
+  // SHA 縮成 8 字元，完整的在 title；本機路徑加入的 (pdf) 沒有來源，也沒有「更新」
+  await expect(kit.locator(".cl-src")).toHaveText("github:acme/review-kit@11111111/plugins/review-kit");
+  await expect(kit.locator(".cl-src")).toHaveAttribute("title", `來源：${source}`);
+  await expect(card.getByRole("button", { name: "更新 skills/pdf" })).toHaveCount(0);
+
+  await card.getByRole("button", { name: "更新 plugins/review-kit" }).click();
+  const dialog = page.getByRole("dialog", { name: "更新 plugins/review-kit" });
+  const input = dialog.getByLabel("來源");
+  await expect(input).toHaveValue(source);
+  // 開啟時選取 SHA：直接貼上就換掉
+  await expect(input).toBeFocused();
+  expect(await input.evaluate((e: HTMLInputElement) => [e.selectionStart, e.selectionEnd])).toEqual([23, 63]);
+  // 名稱與種類沿用原本的 (不顯示欄位)
+  await expect(dialog.getByLabel("名稱 (選填，預設為路徑的最後一段)")).toHaveCount(0);
+  const sha = "abcdef0123456789abcdef0123456789abcdef01";
+  const req = page.waitForRequest((r) => r.url().endsWith("/api/settings/claude/add"));
+  await page.keyboard.type(sha);
+  await expect(input).toHaveValue(`github:acme/review-kit@${sha}/plugins/review-kit`);
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  expect((await req).postDataJSON()).toEqual({ source: `github:acme/review-kit@${sha}/plugins/review-kit`, kind: "plugin", name: "review-kit" });
+  await expect(dialog).toContainText("取代同名的項目");
+  await dialog.getByRole("button", { name: "取代", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("status").filter({ hasText: "已更新 plugins/review-kit" })).toBeVisible();
+  await expect(kit.locator(".cl-src")).toHaveText("github:acme/review-kit@abcdef01/plugins/review-kit");
+  await expect(card.locator(".cl-items li")).toHaveCount(2);
+
+  // 取消後再開「新增」：不帶更新的預設值
+  await card.getByRole("button", { name: "更新 plugins/review-kit" }).click();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await card.getByRole("button", { name: "新增" }).click();
+  await expect(page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" }).getByLabel("來源")).toHaveValue("");
   await done();
 });

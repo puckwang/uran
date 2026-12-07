@@ -1,15 +1,19 @@
 // 設定 → Claude (使用者層級的 CLAUDE.md、settings.json：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
-import type { AgentFileKind, ClaudeView, MirrorView } from "../api/types";
+import { useState } from "react";
+import { api } from "../api/client";
+import type { AgentFileKind, ClaudeItem, ClaudeView, MirrorView } from "../api/types";
+import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Cmd, LiveHint, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, Confirm, LiveHint, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
 import { firstLines } from "../lib/approvals";
+import { shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
 import { formatMs } from "../lib/format";
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
-import { useApi } from "../lib/useApi";
+import { useAction, useApi } from "../lib/useApi";
 
 const NOTE: Record<AgentFileKind, string> = {
   memory: "所有 Environment 共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
@@ -40,17 +44,132 @@ function ClaudeCard({ file, text }: { file: AgentFileKind; text: string }) {
   );
 }
 
+/** 種類的顯示名稱 (key 的第一段) */
+const KIND_LABEL: Record<string, string> = {
+  skills: "Skill",
+  rules: "Rule",
+  commands: "Command",
+  agents: "Subagent",
+  "output-styles": "Output style",
+  hooks: "Hook",
+  plugins: "Plugin",
+};
+
+/** CLI 的加入方式 (主機上的路徑只能在終端機加入) */
+const CLI_EXAMPLES = [
+  "uran claude add github:<owner>/<repo>@<commit SHA>/skills/<名稱>",
+  "uran claude add gitlab:<group>/<project>@<commit SHA>/plugins/<名稱>",
+  "uran claude add ~/my-skills/review",
+];
+
+/** 設定 → Claude：已加入的 Skill、Rule、Plugin 等；新增 (GitHub、範圍內的 GitLab，預覽後確認) 與移除 */
+function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () => void }) {
+  const [adding, setAdding] = useState(false);
+  const [updating, setUpdating] = useState<UpdateDraft | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const act = useAction();
+  const remove = (item: string) =>
+    void act.run(async () => {
+      await api("/api/settings/claude/remove", { method: "POST", body: { item } });
+      onChanged();
+    }, `已移除 ${item}；下次 uran start 生效`);
+  return (
+    <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
+      <h3>Skill、Rule 與 Plugin</h3>
+      <div className="cl-body">
+        <p className="ag-note">所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。新增與更新 (換 commit SHA) 都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。</p>
+        <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+        {items.length === 0 ? (
+          <p className="mute cl-empty">尚未加入</p>
+        ) : (
+          <ul className="cl-items">
+            {items.map((it) => {
+              const [kind, ...rest] = it.key.split("/");
+              const draft = updateDraft(it);
+              return (
+                <li key={it.key}>
+                  <span className="chip">{(kind && KIND_LABEL[kind]) ?? kind}</span>
+                  <Txt className="mono" value={rest.join("/")} />
+                  {it.source && (
+                    <span className="mono mute cl-src" title={`來源：${it.source}`}>
+                      <Txt value={shortSource(it.source)} />
+                    </span>
+                  )}
+                  <span className="mute">
+                    {it.files} 個檔案 · {formatBytes(it.bytes)}
+                  </span>
+                  {draft && (
+                    <button type="button" className="icon-btn" aria-label={`更新 ${it.key}`} title="更新 (換 commit SHA)" disabled={act.busy} onClick={() => setUpdating(draft)}>
+                      <Icon name="refresh" />
+                    </button>
+                  )}
+                  <button type="button" className="icon-btn" aria-label={`移除 ${it.key}`} title="移除" disabled={act.busy} onClick={() => setRemoving(it.key)}>
+                    <Icon name="x" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="ag-actions">
+          <Btn primary onClick={() => setAdding(true)}>
+            <Icon name="add" />
+            新增
+          </Btn>
+        </div>
+        <details className="cl-cli">
+          <summary>在終端機加入 (主機上的資料夾只能用 CLI 加入)</summary>
+          <pre className="pre cl-pre" aria-label="加入的指令">{CLI_EXAMPLES.join("\n")}</pre>
+          <p className="mute cl-empty">移除：uran claude remove &lt;種類&gt;/&lt;名稱&gt;</p>
+        </details>
+      </div>
+      <ClaudeAddDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        onAdded={(item) => {
+          act.setNotice(`已加入 ${item}；下次 uran start 生效`);
+          onChanged();
+        }}
+      />
+      <ClaudeAddDialog
+        key={updating?.item ?? ""}
+        open={updating !== null}
+        update={updating}
+        onClose={() => setUpdating(null)}
+        onAdded={(item) => {
+          act.setNotice(`已更新 ${item}；下次 uran start 生效`);
+          onChanged();
+        }}
+      />
+      <Confirm
+        message={removing === null ? null : `移除 ${removing}？`}
+        title="移除"
+        confirmLabel="移除"
+        danger
+        facts={[["生效", "下次 uran start"]]}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const item = removing;
+          setRemoving(null);
+          if (item) remove(item);
+        }}
+      />
+    </section>
+  );
+}
+
 export function ClaudeSettings() {
-  const { data, error } = useApi<ClaudeView>("/api/settings/claude");
+  const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
   return (
     <>
       <MessageBar error={error} />
       <div className="form" aria-busy={!data || undefined}>
-        <LiveHint />
+        <LiveHint subject="CLAUDE.md、settings.json " />
         {data && (
           <>
             <ClaudeCard file="memory" text={data.memory} />
             <ClaudeCard file="settings" text={data.settings} />
+            <ClaudeItems items={data.items ?? []} onChanged={reload} />
           </>
         )}
       </div>

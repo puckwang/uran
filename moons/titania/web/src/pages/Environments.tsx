@@ -5,8 +5,9 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, LoadBar, MessageBar, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, modeText } from "../lib/auto";
+import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
 import { FORWARD_MAX, forwardable, forwardPeriod, forwardUrl } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
@@ -106,6 +107,17 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
 }
 
 // ---------- 清單頁：每個 Environment 的摘要、listen 的 port 與轉送 ----------
+
+/** Environment 改名的說明 */
+const ENV_RENAME_FACTS = [
+  ["跟著改", "使用它的 Agent、轉送、CLAUDE.md 與 settings.json"],
+  ["容器", "停止的容器先移除，下次使用時以新名稱建立 (/tmp 與背景程序不保留)"],
+  ["無法改名", "容器在執行、讓 Agent 修改 Claude 設定中，或有待核准的套件請求時"],
+] as const;
+
+/** 轉送的說明 (「轉送」標題旁的 ⓘ) */
+const FORWARD_HELP =
+  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1，只能轉送 1024 以上的 port。暫時轉送到期後自動停止；永久轉送寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
 
 /** 轉送的事實 (暫時與永久共用) */
 const forwardFacts = (p: ListeningPort, period: string): Fact[] => [
@@ -246,7 +258,9 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
           <PortsTable env={e.name} ports={ports} forwards={forwards} running={e.container === "running"} onAsk={onAsk} />
         </div>
         <div>
-          <h3 className="ag-h">轉送</h3>
+          <h3 className="ag-h">
+            轉送 <InfoTip id={`env-fwd-${clean(e.name)}`} text={FORWARD_HELP} label="轉送的說明" />
+          </h3>
           <ForwardsTable env={e.name} forwards={forwards} stopping={stopping} busy={busy} onStop={onStop} />
         </div>
       </div>
@@ -293,9 +307,6 @@ export function Environments() {
       <MessageBar error={act.error ?? envs.error ?? ports.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !envs.initial} />
       <div className="page-body">
-        <p className="env-intro">
-          轉送把容器內 listen 的 port 轉到主機的 127.0.0.1，只能轉送 1024 以上的 port。暫時轉送到期後自動停止；永久轉送寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool <code>request_forward</code> 要求永久轉送，會出現在 <a href={href({ page: "approvals" })}>核准</a>。
-        </p>
         {envs.initial && <span className="skel skel-line" aria-hidden="true" />}
         {rows.map((e) => (
           <EnvCard
@@ -421,6 +432,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
   useEffect(() => setD((x) => ({ ...x, memory: initial.memory })), [initial.memory]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const save = useAction();
   const del = useAction();
   useFlash(save.setNotice);
@@ -470,6 +482,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         <CmdBar>
           {canDelete && (
             <>
+              <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={del.busy} />
               <Cmd icon="x" label="刪除 Environment" danger busy={del.busy} disabled={agents.length > 0} onClick={() => setAsking(true)} />
               <CmdSep />
             </>
@@ -522,6 +535,20 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         </form>
         {children}
       </div>
+      {canDelete && (
+        <RenameDialog
+          open={renaming}
+          kind="Environment"
+          name={d.name}
+          path="/api/environments/rename"
+          facts={ENV_RENAME_FACTS}
+          onClose={() => setRenaming(false)}
+          onRenamed={(to) => {
+            setFlash(`已把 ${d.name} 改名為 ${to}`);
+            go({ page: "environment", name: to }, true);
+          }}
+        />
+      )}
       <Confirm
         message={asking ? `刪除 Environment ${d.name}？` : null}
         facts={[

@@ -267,6 +267,17 @@ pub struct TokenUsage {
     pub turns: u64,
 }
 
+/// 一個 session 的用量 (看板的卡片)：hook 回報，agent 可以偽造或不送
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUsage {
+    pub tools: u64,
+    pub failures: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// 最後一次使用的 tool 與時間
+    pub last_tool: Option<(String, i64)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageSummary {
     /// (tool, 次數, 失敗次數)
@@ -785,20 +796,42 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// `since_ms` 之後處理過任務的 agent (名稱排序)。
-    pub fn recent_agents(&self, since_ms: i64) -> Result<Vec<String>> {
-        let mut stmt = self
+    /// Agent 改名：它的 repo 登記、todo 與指定給它的未結束任務跟著改名 (各寫一筆事件)；
+    /// 已結束的任務、執行紀錄、用量與核准維持舊名 (歷史)。呼叫端先確認沒有 claim 中的任務與待核准
+    /// `name` 在 repos 或 todos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
+    pub fn has_agent_rows(&self, name: &str) -> Result<bool> {
+        let n: i64 = self
             .conn
-            .prepare(
-                "SELECT claimed_by FROM tasks WHERE claimed_by IS NOT NULL AND (status = 'claimed' OR updated_ms >= ?1)
-                 UNION SELECT agent FROM approvals WHERE status = 'pending' OR created_ms >= ?1
-                 ORDER BY 1",
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM repos WHERE agent = ?1) + (SELECT COUNT(*) FROM todos WHERE agent = ?1)",
+                [name],
+                |r| r.get(0),
             )
             .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map([since_ms], |r| r.get::<_, String>(0))
-            .map_err(|e| self.db(e))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+        Ok(n > 0)
+    }
+
+    pub fn rename_agent(&self, old: &str, new: &str, actor: &str) -> Result<()> {
+        self.immediate(|| {
+            let exec = |sql: &str| self.conn.execute(sql, params![old, new]).map_err(|e| self.db(e));
+            exec("UPDATE repos SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE todos SET agent = ?2 WHERE agent = ?1")?;
+            let ids: Vec<i64> = {
+                let mut q = self
+                    .conn
+                    .prepare("SELECT id FROM tasks WHERE assignee = ?1 AND status IN ('queued', 'claimed') ORDER BY id")
+                    .map_err(|e| self.db(e))?;
+                q.query_map([old], |r| r.get(0))
+                    .map_err(|e| self.db(e))?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(|e| self.db(e))?
+            };
+            exec("UPDATE tasks SET assignee = ?2 WHERE assignee = ?1 AND status IN ('queued', 'claimed')")?;
+            for id in ids {
+                self.event(id, actor, &format!("assignee renamed: {old} → {new}"))?;
+            }
+            Ok(())
+        })
     }
 
     /// `since_ms` 之後的任務事件 (新到舊，最多 `limit` 筆)：(時間, task id, actor, event)。
@@ -1725,6 +1758,51 @@ impl Store {
         })
     }
 
+    /// `agent` 的 `session` 自 `since_ms` 起的用量 (session 為空時沒有歸屬，回 `None`)
+    pub fn session_usage(&self, agent: &str, session: &str, since_ms: i64) -> Result<Option<SessionUsage>> {
+        if session.is_empty() {
+            return Ok(None);
+        }
+        let n = |v: Option<i64>| v.unwrap_or(0).max(0) as u64;
+        let (count, tools, failures, input, output) = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*), SUM(kind != 'turn'), SUM(kind = 'tool_failure'), SUM(input_tokens), SUM(output_tokens)
+                 FROM usage WHERE agent = ?1 AND session = ?2 AND ts_ms >= ?3",
+                params![agent, session, since_ms],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                    ))
+                },
+            )
+            .map_err(|e| self.db(e))?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let last_tool = self
+            .conn
+            .query_row(
+                "SELECT tool, ts_ms FROM usage WHERE agent = ?1 AND session = ?2 AND ts_ms >= ?3 AND tool IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                params![agent, session, since_ms],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(Some(SessionUsage {
+            tools: n(tools),
+            failures: n(failures),
+            input_tokens: n(input),
+            output_tokens: n(output),
+            last_tool,
+        }))
+    }
+
     /// `agent` 自 `since_ms` 起的用量：tool (次數、失敗)、skill、各 model 的 token、最後一筆的時間
     pub fn usage_summary(&self, agent: &str, since_ms: i64) -> Result<UsageSummary> {
         let mut out = UsageSummary::default();
@@ -1901,6 +1979,38 @@ mod tests {
             .unwrap();
         let f = s.auto_run_start("dev", id, "f").unwrap();
         assert_eq!(slot(f), 1);
+    }
+
+    /// 一個 session 的用量：只算同一個 agent 與 session，空的 session 與沒有紀錄回 None
+    #[test]
+    fn session_usage_counts_one_session() {
+        let (_t, s) = store();
+        let sid = "0123456789abcdef";
+        let tool = |t: &str, kind: &str| UsageEvent {
+            kind: kind.into(),
+            tool: Some(t.into()),
+            ..Default::default()
+        };
+        let turn = UsageEvent {
+            kind: "turn".into(),
+            input_tokens: 100,
+            output_tokens: 20,
+            ..Default::default()
+        };
+        assert_eq!(s.session_usage("main", sid, 0).unwrap(), None);
+        s.usage_add("main", sid, &tool("Read", "tool")).unwrap();
+        s.usage_add("main", sid, &tool("Bash", "tool_failure")).unwrap();
+        s.usage_add("main", sid, &turn).unwrap();
+        s.usage_add("main", sid, &turn).unwrap();
+        // 其他 session 與其他 agent 不算
+        s.usage_add("main", "fedcba9876543210", &tool("Edit", "tool")).unwrap();
+        s.usage_add("other", sid, &tool("Edit", "tool")).unwrap();
+        let u = s.session_usage("main", sid, 0).unwrap().unwrap();
+        assert_eq!((u.tools, u.failures, u.input_tokens, u.output_tokens), (2, 1, 200, 40));
+        assert_eq!(u.last_tool.map(|(t, _)| t).as_deref(), Some("Bash"));
+        assert_eq!(s.session_usage("main", "", 0).unwrap(), None);
+        // 開始之後才算
+        assert_eq!(s.session_usage("main", sid, time::now_ms() + 60_000).unwrap(), None);
     }
 
     /// hook 的用量：彙整 tool (含失敗)、skill、各 model 的 token；格式不對拒絕；每分鐘上限外丟棄

@@ -485,6 +485,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     let interactive = std::io::stdin().is_terminal();
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
+    let plugins = services::container_plugins(ctx, &env);
     let status = process::status(&mut exec_command(
         ctx.engine()?,
         &Exec {
@@ -495,6 +496,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
             shell,
             telemetry: ctx.cfg.agent.telemetry,
             lsp: &lsp,
+            plugins: &plugins,
         },
         args,
     ));
@@ -597,6 +599,150 @@ pub fn remove_cli(ctx: &mut Context, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// 改名前的檢查：閒置 (沒有 session、Auto 關閉、沒有 claim 中的任務與待核准) 且新名稱沒有被使用
+pub fn check_renamable(
+    home: &crate::home::Home,
+    cfg: &crate::config::Config,
+    store: &crate::tasks::Store,
+    old: &str,
+    new: &str,
+) -> Result<()> {
+    parse_name(new)?;
+    if old == new {
+        return Err(Error::new("the new name is the same as the old one"));
+    }
+    if !cfg.agents.contains_key(old) {
+        return Err(Error::new(format!("no agent {old}")));
+    }
+    if cfg.agents.contains_key(new) {
+        return Err(Error::new(format!("agent {new} already exists")));
+    }
+    let sessions = live_session_list(&home.path(crate::home::STATE))
+        .iter()
+        .filter(|s| s.agent == old)
+        .count();
+    if sessions > 0 {
+        return Err(Error::new(format!("{old} has {sessions} session(s); exit them first")));
+    }
+    if super::auto::active(home).contains_key(old) {
+        return Err(Error::new(format!(
+            "auto is on for {old}; stop it first (uran auto stop {old})"
+        )));
+    }
+    if let Some(id) = store.claimed_by(old)?.first() {
+        return Err(Error::new(format!(
+            "{old} holds task {id}; finish or transfer it first"
+        )));
+    }
+    // 轉移給它的待核准 (detail 是目標 Agent)：核准後會交給已不存在的名稱
+    if let Some(a) = store
+        .approvals(false)?
+        .iter()
+        .find(|a| a.agent == old || (a.action == super::daemon::TRANSFER_ACTION && a.detail == old))
+    {
+        return Err(Error::new(format!(
+            "{old} has pending approval {}; decide it first",
+            a.id
+        )));
+    }
+    if store.has_agent_rows(new)? {
+        return Err(Error::new(format!(
+            "tasks data of a removed agent named {new} remains (repos or todos); choose another name"
+        )));
+    }
+    Ok(())
+}
+
+/// 搬移一個目錄 (存在時)：來源必須是真的目錄 (不是 symlink)，目的地不可存在。
+/// 目的地在檢查後才出現 (例如 agent 放上的 symlink) 時 rename(2) 失敗 (ENOTDIR、ENOTEMPTY)，碰不到它指向的地方
+fn move_dir(from: &Path, to: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(from) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(Error::io(from.display(), e)),
+        Ok(m) if !m.file_type().is_dir() => {
+            return Err(Error::new(format!("{}: must be a directory", from.display())));
+        }
+        Ok(_) => {}
+    }
+    match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(to.display(), e)),
+        Ok(_) => return Err(Error::new(format!("{} already exists", to.display()))),
+    }
+    std::fs::rename(from, to).map_err(|e| Error::io(from.display(), e))?;
+    Ok(true)
+}
+
+/// Agent 改名 (呼叫端已持有全域鎖並通過 [`check_renamable`])：搬移 workspace 的資料夾與 Tool 權限，
+/// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、todo、指定給它的未結束任務)。
+/// 任一步失敗時還原已搬移的資料夾；已結束的任務、稽核與 Claude 的對話紀錄維持舊名
+pub fn rename_agent(
+    home: &crate::home::Home,
+    cfg: &mut crate::config::Config,
+    store: &crate::tasks::Store,
+    old: &str,
+    new: &str,
+    actor: &str,
+) -> Result<()> {
+    let ws = workspace_path(cfg)?;
+    let tools = home.path(crate::claude::AGENTS_DIR);
+    let moves = [(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))];
+    let mut done: Vec<(&Path, &Path)> = Vec::new();
+    let undo = |done: &[(&Path, &Path)]| {
+        for (from, to) in done.iter().rev() {
+            let _ = std::fs::rename(to, from);
+        }
+    };
+    for (from, to) in &moves {
+        match move_dir(from, to) {
+            Ok(true) => done.push((from, to)),
+            Ok(false) => {}
+            Err(e) => {
+                undo(&done);
+                return Err(e);
+            }
+        }
+    }
+    let mut next = cfg.clone();
+    let Some(entry) = next.agents.remove(old) else {
+        undo(&done);
+        return Err(Error::new(format!("no agent {old}")));
+    };
+    next.agents.insert(new.to_string(), entry);
+    for n in next.auto.order.iter_mut().filter(|n| *n == old) {
+        *n = new.to_string();
+    }
+    if let Err(e) = next.check().and_then(|()| next.save(home)) {
+        undo(&done);
+        return Err(e);
+    }
+    // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)
+    if let Err(e) = store.rename_agent(old, new, actor) {
+        let _ = cfg.save(home);
+        undo(&done);
+        return Err(e);
+    }
+    *cfg = next;
+    Ok(())
+}
+
+/// `uran agent <名稱> --rename <新名稱>`
+pub fn rename_cli(ctx: &mut Context, old: &str, new: &str) -> Result<()> {
+    let old = parse_name(old)?.to_string();
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    let store = crate::tasks::Store::open(&ctx.home)?;
+    check_renamable(&ctx.home, &ctx.cfg, &store, &old, new)?;
+    let mut cfg = ctx.cfg.clone();
+    rename_agent(&ctx.home, &mut cfg, &store, &old, new, "cli")?;
+    ctx.cfg = cfg;
+    super::policy::audit(
+        ctx,
+        serde_json::json!({"key": "agents", "op": "rename", "agent": old, "value": new}),
+    );
+    println!("renamed agent {old} to {new}");
+    Ok(())
+}
+
 /// 一個 session 的執行參數
 pub(super) struct Exec<'a> {
     pub env: &'a str,
@@ -607,6 +753,8 @@ pub(super) struct Exec<'a> {
     pub telemetry: bool,
     /// claude 載入的 LSP plugin ([`lsp_args`])；shell 時不使用
     pub lsp: &'a [&'static str],
+    /// 使用者加入的 plugin ([`crate::claude::plugin_args`])；shell 時不使用
+    pub plugins: &'a [String],
 }
 
 /// image 內 LSP plugin 的位置 (`<目錄>/<語言>/.claude-plugin/plugin.json`，Containerfile 建立)
@@ -646,6 +794,7 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
                 .arg("--settings")
                 .arg(format!("{}/{}/settings.json", crate::claude::AGENTS_MOUNT, x.agent))
                 .args(lsp_args(x.lsp))
+                .args(crate::claude::plugin_args(x.plugins))
                 .args(args);
         }
         // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
@@ -867,6 +1016,7 @@ mod tests {
             shell,
             telemetry,
             lsp: &[],
+            plugins: &[],
         }
     }
 
@@ -876,8 +1026,10 @@ mod tests {
         let engine = Engine::new(Kind::Docker, Path::new("/r"));
         let user = [OsString::from("--plugin-dir"), OsString::from("/workspace/main/mine")];
         let langs = ["typescript", "csharp"];
+        let plugins = ["review".to_string()];
         let cl = Exec {
             lsp: &langs,
+            plugins: &plugins,
             ..x("default", "main", false, false, false)
         };
         let a = args(&exec_command(&engine, &cl, &user));
@@ -890,13 +1042,17 @@ mod tests {
             "--plugin-dir".into(),
             "/opt/uran/lsp/csharp".into(),
             "--plugin-dir".into(),
+            "/etc/uran/plugins/review".into(),
+            "--plugin-dir".into(),
             "/workspace/main/mine".into(),
         ]));
         let sh = Exec {
             lsp: &langs,
+            plugins: &plugins,
             ..x("default", "main", false, true, false)
         };
-        assert!(!args(&exec_command(&engine, &sh, &[])).iter().any(|a| a.contains("lsp")));
+        let shell = args(&exec_command(&engine, &sh, &[]));
+        assert!(!shell.iter().any(|a| a.contains("lsp") || a.contains("plugin")));
         assert!(lsp_args(&[]).is_empty());
     }
 

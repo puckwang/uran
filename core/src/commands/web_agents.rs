@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
-    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeSaved, ClaudeSet, ClaudeView, EnvironmentSave,
-    EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT, MirrorView, RuleView, TaskMr,
-    TaskTransfer,
+    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeView,
+    EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT, MirrorView,
+    Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -52,22 +52,21 @@ fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result
 
 // ---------------------------------------------------------------- Agent
 
-/// Agent 的狀態：設定的 Agent 加上有 session 或最近 7 天有任務的名稱
+/// Agent 的狀態：設定的 Agent，加上已從設定移除、但還有 session 或 claim 中任務的名稱 (`configured: false`)
 pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     store.expire().map_err(internal)?;
     let cfg = load_cfg(ctx)?;
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
-    let mut names: Vec<String> = cfg.agents.keys().cloned().collect();
-    names.extend(
-        store
-            .recent_agents(time::now_ms() - 7 * time::DAY_MS)
-            .map_err(internal)?,
-    );
-    names.extend(sessions.iter().map(|s| s.agent.clone()));
-    names.sort();
-    names.dedup();
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
+    let names = agent_names(
+        cfg.agents.keys().cloned(),
+        sessions.iter().map(|s| s.agent.clone()),
+        open.iter()
+            .filter(|t| t.status == Status::Claimed)
+            .filter_map(|t| t.claimed_by.clone())
+            .chain(pending.iter().map(|a| a.agent.clone())),
+    );
     let on = auto::active(&ctx.home);
     let views: Vec<AgentView> = names
         .iter()
@@ -105,10 +104,24 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 auto_until_ms: until,
                 sessions: mine as u32,
                 stuck_task: stuck,
+                configured: cfg.agents.contains_key(name),
             }
         })
         .collect();
     to_value(views)
+}
+
+/// 列表的名稱：設定的 Agent 加上還在使用中 (session、claim 中的任務、待核准) 的名稱；排序、不重複。
+/// 只在任務歷史出現過的名稱 (例如已移除的 Agent) 不列出。
+fn agent_names(
+    configured: impl Iterator<Item = String>,
+    sessions: impl Iterator<Item = String>,
+    busy: impl Iterator<Item = String>,
+) -> Vec<String> {
+    let mut names: Vec<String> = configured.chain(sessions).chain(busy).collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn rule_view(r: &agents::AutoRule) -> RuleView {
@@ -666,6 +679,56 @@ pub(super) fn agent_delete(ctx: &Context, actor: &Username, name: &str) -> OpRes
     Ok(json!({}))
 }
 
+/// Agent 改名 (`uran agent <名稱> --rename` 相同的檢查與步驟)
+pub(super) fn agent_rename(ctx: &Context, actor: &Username, a: &Rename) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let (old, new) = (a.name.as_str(), a.to.as_str());
+    let store = crate::tasks::Store::open(&ctx.home).map_err(internal)?;
+    super::agent::check_renamable(&ctx.home, &cfg, &store, old, new).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "agents", "op": "rename", "agent": old, "value": new}),
+    )?;
+    super::agent::rename_agent(
+        &ctx.home,
+        &mut cfg,
+        &store,
+        old,
+        new,
+        &format!("web:{}", actor.as_str()),
+    )
+    .map_err(safe)?;
+    Ok(json!({}))
+}
+
+/// Environment 改名 (`uran env rename` 相同的檢查與步驟)；改名後重寫 `build/`、重建 egress 與 portia
+pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let (old, new) = (a.name.as_str(), a.to.as_str());
+    let store = crate::tasks::Store::open(&ctx.home).map_err(internal)?;
+    let c = fresh(ctx, cfg.clone());
+    // 稽核在搬移之前：先做不會改變任何東西的名稱檢查 (其餘檢查在 rename_environment 內)
+    super::envs::check_rename_names(&cfg, old, new).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "environments", "op": "rename", "value": old, "to": new}),
+    )?;
+    super::envs::rename_environment(&c, &mut cfg, &store, old, new).map_err(safe)?;
+    if let Err(e) = save_config(ctx, cfg, true) {
+        super::envs::revert_rename(ctx, old, new);
+        return Err(e);
+    }
+    // 暫時轉送跟著 Environment (永久轉送在設定內)
+    for f in forwards().iter_mut().filter(|f| f.environment == old) {
+        f.environment = new.to_string();
+    }
+    Ok(json!({}))
+}
+
 pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     if name == agents::DEFAULT_ENV {
@@ -692,7 +755,41 @@ pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) ->
 
 // ---------------------------------------------------------------- Auto
 
-fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker) -> AutoRunView {
+/// 任務的來源 (類型、專案、iid、GitLab 網址)；網址只在 `gitlab.url` 之下時提供
+fn task_origin(t: &crate::tasks::Task, gitlab_url: &str, mask: &Masker) -> TaskOrigin {
+    match &t.ext {
+        Some(e) => TaskOrigin {
+            kind: match e.kind.as_str() {
+                k @ ("mr" | "issue" | "repo") => k.to_string(),
+                _ => "manual".to_string(),
+            },
+            project: (!e.path.is_empty()).then(|| mask.field(&e.path)),
+            iid: (e.iid > 0).then_some(e.iid),
+            url: super::web_admin::gitlab_link(&e.web_url, gitlab_url).filter(|u| mask.text(u, 2000) == *u),
+        },
+        None => TaskOrigin {
+            kind: "manual".to_string(),
+            project: None,
+            iid: None,
+            url: None,
+        },
+    }
+}
+
+fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker, gitlab_url: &str) -> AutoRunView {
+    let task = store.get(r.task_id).ok().flatten();
+    let usage = store
+        .session_usage(&r.agent, &r.session, r.started_ms)
+        .ok()
+        .flatten()
+        .map(|u| RunUsage {
+            tools: u.tools,
+            failures: u.failures,
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            last_ms: u.last_tool.as_ref().map(|(_, ts)| *ts),
+            last_tool: u.last_tool.map(|(t, _)| mask.field(&t)),
+        });
     AutoRunView {
         run_id: r.run_id.max(0) as u64,
         agent: mask.field(&r.agent),
@@ -705,10 +802,12 @@ fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker) -> AutoRunV
         // 範圍外 (不應發生) 視為沒有編號
         slot: u16::try_from(r.slot).ok().filter(|n| *n <= MAX_RUN_SLOT).unwrap_or(0),
         task_id: r.task_id.max(0) as u64,
-        task_title: store.get(r.task_id).ok().flatten().map(|t| mask.field(&t.title)),
+        task_title: task.as_ref().map(|t| mask.field(&t.title)),
         started_ms: r.started_ms,
         ended_ms: r.ended_ms,
         result: r.result.as_deref().map(|x| mask.text(x, 1000)),
+        origin: task.as_ref().map(|t| task_origin(t, gitlab_url, mask)),
+        usage,
     }
 }
 
@@ -730,7 +829,7 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 running: open
                     .iter()
                     .filter(|r| r.agent == n)
-                    .map(|r| run_view(store, r, mask))
+                    .map(|r| run_view(store, r, mask, &cfg.gitlab.url))
                     .collect(),
             })
         })
@@ -748,6 +847,7 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 title: mask.field(&t.title),
                 agent: auto::target_agent(&cfg, &t),
                 reason: mask.field(&reason),
+                origin: Some(task_origin(&t, &cfg.gitlab.url, mask)),
             })
         })
         .take(100)
@@ -756,7 +856,7 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         .auto_runs(false, 100)
         .map_err(internal)?
         .iter()
-        .map(|r| run_view(store, r, mask))
+        .map(|r| run_view(store, r, mask, &cfg.gitlab.url))
         .collect();
     // 開關紀錄：主機稽核的 `key = "auto"` (CLI 與 WebUI)，最近 7 天、新的在前
     let mut toggles: Vec<AutoToggle> = host_lines(ctx, 7)?
@@ -945,9 +1045,23 @@ fn dir_size(p: &std::path::Path, depth: usize) -> u64 {
 pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
     let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    // 檢查不過 (權限、編碼、數量) 時清單為空：CLAUDE.md 與 settings.json 仍可在網頁上檢視與修正
+    let files = crate::claude::check(&dir).unwrap_or_default();
+    let sources = super::claude_cmd::sources(&ctx.home);
+    let items = super::claude_cmd::items(&files)
+        .into_iter()
+        .filter(|(k, _, _)| k.contains('/'))
+        .map(|(key, n, bytes)| ClaudeItem {
+            source: sources.get(&key).map(|s| mask.text(s, 2000)),
+            key: mask.text(&key, 200),
+            files: n as u64,
+            bytes: bytes as u64,
+        })
+        .collect();
     to_value(ClaudeView {
         memory: mask.editable(&read(crate::claude::MEMORY)),
         settings: mask.editable(&read(crate::claude::SETTINGS)),
+        items,
     })
 }
 
@@ -1172,8 +1286,14 @@ pub fn reconcile_forwards(ctx: &Context) {
         .iter()
         .flat_map(|(n, e)| e.forwards.iter().map(move |p| (n.clone(), *p)))
         .collect();
-    for f in forwards().iter().filter(|f| f.permanent) {
-        if !want.iter().any(|(e, p)| *e == f.environment && *p == f.port) {
+    for f in forwards().iter() {
+        // 永久轉送：設定中沒有了就停止；暫時轉送：Environment 不在了 (刪除、CLI 改名) 就停止
+        let gone = if f.permanent {
+            !want.iter().any(|(e, p)| *e == f.environment && *p == f.port)
+        } else {
+            !cfg.environments.contains_key(&f.environment) && f.environment != agents::DEFAULT_ENV
+        };
+        if gone {
             f.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -1289,6 +1409,18 @@ mod tests {
     }
 
     #[test]
+    fn agent_names_skip_history_only_names() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // auto-1 只出現在任務歷史 → 不列；removed 還有 claim 中的任務 → 列
+        let names = agent_names(
+            s(&["dev", "amend"]).into_iter(),
+            s(&["dev"]).into_iter(),
+            s(&["removed", "dev"]).into_iter(),
+        );
+        assert_eq!(names, s(&["amend", "dev", "removed"]));
+    }
+
+    #[test]
     fn run_view_passes_only_valid_session_ids() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
@@ -1310,7 +1442,7 @@ mod tests {
                 .into_iter()
                 .find(|r| r.run_id == run)
                 .unwrap();
-            assert_eq!(run_view(&store, &r, &mask).session, want, "{session}");
+            assert_eq!(run_view(&store, &r, &mask, "").session, want, "{session}");
         }
     }
 }

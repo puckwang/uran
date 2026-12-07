@@ -118,6 +118,115 @@ struct ReadMrArgs {
     out_of_scope: bool,
 }
 
+/// 任務的 MR 或 Issue (core 已確認任務是 agent claim 中的)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemArgs {
+    kind: String,
+    project_id: u64,
+    iid: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveThreadArgs {
+    project_id: u64,
+    iid: u64,
+    discussion_id: String,
+    resolved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionsArgs {
+    project_id: u64,
+    iid: u64,
+    /// 兩個版本 (`mr_versions` 列出的 id)：都有時回傳兩者 head 之間的差異
+    #[serde(default)]
+    from: Option<u64>,
+    #[serde(default)]
+    to: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    query: String,
+}
+
+/// 檔案差異清洗並套用上限 (每個檔案 [`READ_MR_DIFF`]、合計 [`READ_MR_TOTAL`])；`size` 為已用掉的大小。
+/// 有任何截斷、略過或 GitLab 沒有給完整的 diff 時第二個值為 true
+fn clip_diffs_from(files: Vec<crate::gitlab::FileDiff>, mut size: usize) -> (Vec<Value>, bool) {
+    let mut truncated = false;
+    let mut diffs = Vec::new();
+    for f in files {
+        if size > READ_MR_TOTAL {
+            truncated = true;
+            break;
+        }
+        let (diff, cut) = clean_clipped(&f.diff, READ_MR_DIFF, false);
+        truncated |= cut || f.too_large || f.collapsed;
+        size += diff.len();
+        diffs.push(json!({
+            "old_path": clean(&f.old_path, 1024, true),
+            "new_path": clean(&f.new_path, 1024, true),
+            "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
+            "diff": diff,
+        }));
+    }
+    (diffs, truncated)
+}
+
+fn clip_diffs(files: Vec<crate::gitlab::FileDiff>) -> (Vec<Value>, bool) {
+    clip_diffs_from(files, 0)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoTreeArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    sha: String,
+    /// repo 內的路徑 (空字串為整個 repo)
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoBlobArgs {
+    project_id: u64,
+    blob: String,
+}
+
+/// `repo_tree`、`repo_blob` (加入 Claude 的 skill、plugin)：檔案數與每個檔案的上限 (同 core 的 `~/.uran/claude/`)
+const REPO_FILES: usize = 1024;
+const REPO_BLOB: usize = 256 * 1024;
+
+/// repo 內的路徑：`valid_file_path` 且沒有 `.` 段
+fn valid_repo_path(p: &str) -> bool {
+    valid_file_path(p) && !p.split('/').any(|s| s == ".")
+}
+
+/// bytes 轉小寫 hex (控制通道只傳 UTF-8)
+fn hex(data: &[u8]) -> String {
+    const D: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(data.len() * 2);
+    for b in data {
+        s.push(D[(b >> 4) as usize] as char);
+        s.push(D[(b & 15) as usize] as char);
+    }
+    s
+}
+
+/// `search_code` 的查詢字數
+const SEARCH_QUERY: std::ops::RangeInclusive<usize> = 2..=200;
+/// `read_reports` 列出的失敗測試數與每筆輸出的字元數
+const REPORT_FAILURES: usize = 50;
+const REPORT_OUTPUT: usize = 2 * 1024;
+
 /// `read_mr` 的上限：描述、每則留言、每個檔案差異的字元數，與整個結果的大小
 const READ_MR_TEXT: usize = 64 * 1024;
 const READ_MR_NOTE: usize = 8 * 1024;
@@ -731,24 +840,10 @@ impl Link {
                         "body": body,
                     }));
                 }
-                let mut diffs = Vec::new();
                 let files = r.gl.mr_diffs(p.id, a.iid).await?;
                 truncated |= !listing_complete(files.len());
-                for f in files {
-                    if size > READ_MR_TOTAL {
-                        truncated = true;
-                        break;
-                    }
-                    let (diff, cut) = clean_clipped(&f.diff, READ_MR_DIFF, false);
-                    truncated |= cut || f.too_large || f.collapsed;
-                    size += diff.len();
-                    diffs.push(json!({
-                        "old_path": clean(&f.old_path, 1024, true),
-                        "new_path": clean(&f.new_path, 1024, true),
-                        "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
-                        "diff": diff,
-                    }));
-                }
+                let (diffs, cut) = clip_diffs_from(files, size);
+                truncated |= cut;
                 let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
                 Ok(json!({
                     "project_id": p.id,
@@ -765,6 +860,356 @@ impl Link {
                     "web_url": crate::poll::safe_url(&mr.web_url, &r.cfg),
                     "discussions": notes,
                     "diffs": diffs,
+                    "truncated": truncated,
+                }))
+            }
+            "read_threads" => {
+                let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(
+                    if kind == Kind::Mr {
+                        r.cfg.allow.review_mr
+                    } else {
+                        r.cfg.allow.process_issue
+                    },
+                    if kind == Kind::Mr { "review_mr" } else { "process_issue" },
+                )?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let discussions = r.gl.discussions(kind, a.project_id, a.iid).await?;
+                let mut truncated = !listing_complete(discussions.len());
+                let mut size = 0;
+                let mut threads = Vec::new();
+                for d in discussions {
+                    let notes: Vec<_> = d.notes.iter().filter(|n| !n.system).collect();
+                    let Some(first) = notes.first() else { continue };
+                    if size > READ_MR_TOTAL {
+                        truncated = true;
+                        break;
+                    }
+                    let resolvable = notes.iter().any(|n| n.resolvable);
+                    let mut out = Vec::new();
+                    for n in &notes {
+                        let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
+                        truncated |= cut;
+                        size += body.len();
+                        out.push(json!({
+                            "author": clean(&n.author.username, 255, true),
+                            "created_at": clean(&n.created_at, 40, true),
+                            "body": body,
+                        }));
+                    }
+                    let pos = first.position.as_ref();
+                    threads.push(json!({
+                        "discussion_id": crate::gitlab::valid_discussion_id(&d.id).then(|| d.id.clone()),
+                        // 第一則留言是 bot 的：resolve_thread 只能處理這種
+                        "by_bot": first.author.username.eq_ignore_ascii_case(&r.cfg.bot_username),
+                        "resolvable": resolvable,
+                        "resolved": resolvable && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved),
+                        "file": pos.and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
+                        "line": pos.and_then(|p| p.new_line.or(p.old_line)),
+                        "replies": notes.len() - 1,
+                        "notes": out,
+                    }));
+                }
+                Ok(json!({"threads": threads, "truncated": truncated}))
+            }
+            "resolve_thread" => {
+                let a: ResolveThreadArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.comment, "comment")?;
+                if a.iid == 0 || !crate::gitlab::valid_discussion_id(&a.discussion_id) {
+                    return Err("invalid iid or discussion id".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let discussions = r.gl.discussions(Kind::Mr, a.project_id, a.iid).await?;
+                let d = discussions
+                    .iter()
+                    .find(|d| d.id.eq_ignore_ascii_case(&a.discussion_id))
+                    .ok_or("no such thread on this merge request")?;
+                let first = d
+                    .notes
+                    .iter()
+                    .find(|n| !n.system)
+                    .ok_or("no such thread on this merge request")?;
+                // 只能處理 bot 自己開的 thread (別人的 thread 由開的人決定)
+                if !first.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
+                    return Err("only threads started by the bot can be resolved".into());
+                }
+                if !d.notes.iter().any(|n| n.resolvable) {
+                    return Err("this thread cannot be resolved".into());
+                }
+                r.gl.resolve_discussion(a.project_id, a.iid, &d.id, a.resolved).await?;
+                Ok(json!({"discussion_id": d.id, "resolved": a.resolved}))
+            }
+            "mr_versions" => {
+                let a: VersionsArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                if a.iid == 0 || a.from.is_some() != a.to.is_some() {
+                    return Err("invalid iid, or give both from and to".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let versions = r.gl.mr_versions(a.project_id, a.iid).await?;
+                let list: Vec<Value> = versions
+                    .iter()
+                    .filter(|v| git::valid_sha(&v.head_commit_sha))
+                    .map(|v| {
+                        json!({
+                            "id": v.id,
+                            "head_sha": v.head_commit_sha,
+                            "base_sha": Some(&v.base_commit_sha).filter(|s| git::valid_sha(s)),
+                            "created_at": clean(&v.created_at, 40, true),
+                        })
+                    })
+                    .collect();
+                let (Some(from), Some(to)) = (a.from, a.to) else {
+                    return Ok(json!({"versions": list, "truncated": !listing_complete(versions.len())}));
+                };
+                // 只比對這個 MR 自己的版本 (force push 前的版本 GitLab 仍保留)
+                let head = |id: u64| {
+                    versions
+                        .iter()
+                        .find(|v| v.id == id && git::valid_sha(&v.head_commit_sha))
+                        .map(|v| v.head_commit_sha.clone())
+                        .ok_or_else(|| format!("version {id} is not a version of this merge request"))
+                };
+                let (from_sha, to_sha) = (head(from)?, head(to)?);
+                let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
+                let (diffs, truncated) = clip_diffs(cmp.diffs);
+                Ok(json!({"from": from_sha, "to": to_sha, "diffs": diffs, "truncated": truncated}))
+            }
+            "read_issue" => {
+                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(
+                    r.cfg.allow.review_mr || r.cfg.allow.process_issue,
+                    "review_mr or process_issue",
+                )?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let issue = r.gl.issue(p.id, a.iid).await?;
+                if issue.iid != a.iid {
+                    return Err("issue was not found".into());
+                }
+                // 機密 Issue 與 internal note 不交給 agent (留言會公開)
+                if issue.confidential {
+                    return Err("confidential issues cannot be read".into());
+                }
+                let (description, mut truncated) =
+                    clean_clipped(issue.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false);
+                let mut size = description.len();
+                let all = r.gl.notes(Kind::Issue, p.id, a.iid).await?;
+                truncated |= !listing_complete(all.len());
+                let mut notes = Vec::new();
+                for n in all.iter().filter(|n| !n.system && !n.is_internal()) {
+                    if size > READ_MR_TOTAL {
+                        truncated = true;
+                        break;
+                    }
+                    let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
+                    truncated |= cut;
+                    size += body.len();
+                    notes.push(json!({
+                        "author": clean(&n.author.username, 255, true),
+                        "created_at": clean(&n.created_at, 40, true),
+                        "body": body,
+                    }));
+                }
+                Ok(json!({
+                    "project_id": p.id,
+                    "path": clean(&p.path_with_namespace, 255, true),
+                    "iid": issue.iid,
+                    "state": clean(&issue.state, 32, true),
+                    "author": clean(&issue.author.username, 255, true),
+                    "title": clean(&issue.title, 255, true),
+                    "labels": issue.labels.iter().take(50).map(|l| clean(l, 255, true)).collect::<Vec<_>>(),
+                    "description": description,
+                    "web_url": crate::poll::safe_url(&issue.web_url, &r.cfg),
+                    "notes": notes,
+                    "truncated": truncated,
+                }))
+            }
+            "read_reports" => {
+                let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                if a.kind != "mr" {
+                    return Err("reports are only for merge requests".into());
+                }
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let mr = r.gl.merge_request(a.project_id, a.iid).await?;
+                let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
+                    return Ok(json!({"pipeline": null}));
+                };
+                let report = r.gl.test_report(a.project_id, p.id).await?;
+                let mut failures = Vec::new();
+                let mut truncated = false;
+                for c in report.test_suites.iter().flat_map(|s| &s.test_cases) {
+                    if c.status != "failed" && c.status != "error" {
+                        continue;
+                    }
+                    if failures.len() >= REPORT_FAILURES {
+                        truncated = true;
+                        break;
+                    }
+                    let (output, cut) =
+                        clean_clipped(c.system_output.as_deref().unwrap_or_default(), REPORT_OUTPUT, false);
+                    truncated |= cut;
+                    failures.push(json!({
+                        "status": clean(&c.status, 16, true),
+                        "name": clean(&c.name, 512, true),
+                        "classname": clean(&c.classname, 512, true),
+                        "file": c.file.as_deref().map(|f| clean(f, 1024, true)),
+                        "output": output,
+                    }));
+                }
+                let suites: Vec<Value> = report
+                    .test_suites
+                    .iter()
+                    .take(100)
+                    .map(|s| {
+                        json!({"name": clean(&s.name, 255, true), "total": s.total_count,
+                        "failed": s.failed_count, "error": s.error_count})
+                    })
+                    .collect();
+                truncated |= report.test_suites.len() > 100;
+                Ok(json!({
+                    "pipeline": {
+                        "id": p.id,
+                        "status": clean(&p.status, 32, true),
+                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                    },
+                    "tests": {"total": report.total_count, "success": report.success_count,
+                        "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count},
+                    "suites": suites,
+                    "failures": failures,
+                    "truncated": truncated,
+                }))
+            }
+            "repo_tree" => {
+                let a: RepoTreeArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.clone, "clone")?;
+                if !git::valid_sha(&a.sha) {
+                    return Err("the commit must be a full 40-character lowercase SHA".into());
+                }
+                let path = a.path.trim_end_matches('/');
+                if !path.is_empty() && !valid_repo_path(path) {
+                    return Err("invalid path".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let head = json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true)});
+                // 路徑是檔案：只有這個檔案
+                if !path.is_empty()
+                    && let Some(f) = r.gl.file_info(p.id, &a.sha, path).await?
+                {
+                    if !git::valid_sha(&f.blob_id) {
+                        return Err("invalid blob".into());
+                    }
+                    if f.size > REPO_BLOB as u64 {
+                        return Err(format!("{path} is larger than {} KiB", REPO_BLOB / 1024));
+                    }
+                    let mut out = head;
+                    out["single_file"] = json!(true);
+                    out["files"] = json!([{"path": "", "blob": f.blob_id}]);
+                    return Ok(out);
+                }
+                let entries = r.gl.tree(p.id, &a.sha, path).await?;
+                if !listing_complete(entries.len()) {
+                    return Err(format!("too many entries (max {})", crate::gitlab::MAX_ITEMS - 1));
+                }
+                let prefix = if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("{path}/")
+                };
+                let mut files = Vec::new();
+                for e in &entries {
+                    let rel = e
+                        .path
+                        .strip_prefix(&prefix)
+                        .filter(|r| !r.is_empty() && valid_repo_path(r));
+                    let rel =
+                        rel.ok_or_else(|| format!("unexpected path {:?} in the tree", clean(&e.path, 200, true)))?;
+                    match (e.kind.as_str(), e.mode.as_str()) {
+                        ("tree", _) => continue,
+                        ("blob", "100644" | "100755") if git::valid_sha(&e.id) => {
+                            files.push(json!({"path": rel, "blob": e.id}));
+                        }
+                        // symlink、submodule 與其他：不交付 (與本機來源相同，拒絕)
+                        _ => {
+                            return Err(format!(
+                                "{} is not a regular file (symlink or submodule)",
+                                clean(rel, 200, true)
+                            ));
+                        }
+                    }
+                    if files.len() > REPO_FILES {
+                        return Err(format!("too many files (max {REPO_FILES})"));
+                    }
+                }
+                if files.is_empty() {
+                    return Err("no files at this path and commit".into());
+                }
+                let mut out = head;
+                out["single_file"] = json!(false);
+                out["files"] = json!(files);
+                Ok(out)
+            }
+            "repo_blob" => {
+                let a: RepoBlobArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.clone, "clone")?;
+                if !git::valid_sha(&a.blob) {
+                    return Err("invalid blob".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let data = r.gl.blob(a.project_id, &a.blob, REPO_BLOB).await?;
+                Ok(json!({"hex": hex(&data)}))
+            }
+            "search_code" => {
+                let a: SearchArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(
+                    r.cfg.allow.review_mr || r.cfg.allow.process_issue,
+                    "review_mr or process_issue",
+                )?;
+                if !SEARCH_QUERY.contains(&a.query.chars().count()) || a.query.chars().any(char::is_control) {
+                    return Err("query must be 2 to 200 characters on one line".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let blobs = r.gl.search_blobs(p.id, &a.query).await?;
+                let mut truncated = blobs.len() >= crate::gitlab::SEARCH_RESULTS;
+                let mut size = 0;
+                let mut results = Vec::new();
+                for b in blobs.iter().take(crate::gitlab::SEARCH_RESULTS) {
+                    if size > READ_MR_TOTAL {
+                        truncated = true;
+                        break;
+                    }
+                    let (data, cut) = clean_clipped(&b.data, REPORT_OUTPUT, false);
+                    truncated |= cut;
+                    size += data.len();
+                    results.push(json!({"path": clean(&b.path, 1024, true), "line": b.startline, "data": data}));
+                }
+                Ok(json!({
+                    "project_id": p.id,
+                    "path": clean(&p.path_with_namespace, 255, true),
+                    "results": results,
                     "truncated": truncated,
                 }))
             }

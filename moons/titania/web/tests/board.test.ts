@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../src/api/types";
-import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket } from "../src/lib/board";
+import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, originText } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -28,6 +28,7 @@ const agentView = (name: string, sessions: number, stuck: number | null = null):
   auto_until_ms: null,
   sessions,
   stuck_task: stuck,
+  configured: true,
 });
 
 const approval = (id: number, agent: string, task_id: number, expiresInMin: number, status = "pending", action = "push ci"): ApprovalView => ({
@@ -139,9 +140,9 @@ describe("buildBoard", () => {
     const s = status();
     s.history = Array.from({ length: 15 }, (_, i) => run(100 + i, "dev", 300 + i, 60, 59 - i, "done: ok"));
     const d = buildBoard(s, [], [], NOW).done;
-    expect(d.length).toBe(8);
+    expect(d.length).toBe(12);
     expect(d[0]!.run.run_id).toBe(114);
-    expect(d[7]!.run.run_id).toBe(107);
+    expect(d[11]!.run.run_id).toBe(103);
   });
 
   it("沒有資料", () => {
@@ -211,7 +212,7 @@ describe("結果", () => {
 });
 
 describe("keepOrder", () => {
-  const tk = (key: string): Ticket => ({ key, agent: "a", session: null, slot: null, taskId: null, title: null, timer: null, approvals: [], stuck: false, wait: null });
+  const tk = (key: string): Ticket => ({ key, agent: "a", session: null, slot: null, taskId: null, title: null, timer: null, approvals: [], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
   const keys = (ts: Ticket[]) => ts.map((t) => t.key);
 
   it("照上次的順序，新的接在後面 (維持自身順序)，消失的移除", () => {
@@ -259,5 +260,34 @@ describe("格式", () => {
     expect(secondsUntil("不是時間", NOW)).toBeNull();
     expect(secondsUntil("", NOW)).toBeNull();
     expect(secondsUntil("1700000000", NOW)).toBeNull();
+  });
+});
+
+describe("originText", () => {
+  const o = (kind: string, project: string | null, iid: number | null) => ({ kind, project, iid, url: null });
+  it("MR 用 !、Issue 用 #；沒有專案只顯示 iid；手動只有類型", () => {
+    expect(originText(o("mr", "g/p", 12))).toEqual({ kind: "MR", ref: "g/p!12" });
+    expect(originText(o("issue", "g/p", 3))).toEqual({ kind: "Issue", ref: "g/p#3" });
+    expect(originText(o("repo", "g/p", null))).toEqual({ kind: "Repo", ref: "g/p" });
+    expect(originText(o("mr", null, 5))).toEqual({ kind: "MR", ref: "!5" });
+    expect(originText(o("manual", null, null))).toEqual({ kind: "手動", ref: null });
+    expect(originText(o("other", null, null))).toEqual({ kind: "other", ref: null });
+  });
+});
+
+describe("compactCount", () => {
+  it("小數一位無條件捨去，100 以上不顯示小數", () => {
+    expect(compactCount(0)).toBe("0");
+    expect(compactCount(999)).toBe("999");
+    expect(compactCount(1000)).toBe("1k");
+    expect(compactCount(1099)).toBe("1k");
+    expect(compactCount(1250)).toBe("1.2k");
+    expect(compactCount(99_999)).toBe("99.9k");
+    expect(compactCount(123_456)).toBe("123k");
+    expect(compactCount(999_999)).toBe("999k");
+    expect(compactCount(1_000_000)).toBe("1M");
+    expect(compactCount(12_345_678)).toBe("12.3M");
+    expect(compactCount(-1)).toBe("—");
+    expect(compactCount(Number.NaN)).toBe("—");
   });
 });

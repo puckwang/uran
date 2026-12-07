@@ -1,0 +1,2 @@
+# oberon-github 專用 egress 的白名單 (固定；只在 uran claude add github:… 時使用)
+github.com

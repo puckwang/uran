@@ -72,6 +72,8 @@ export interface AgentView {
   sessions: number;
   /** claim 中但沒有執行中的 session 的任務 */
   stuck_task: number | null;
+  /** false：已從設定移除，但還有 session、claim 中的任務或待核准 (不可進入詳情) */
+  configured: boolean;
 }
 
 export interface AuditEntry {
@@ -278,6 +280,9 @@ export interface Responses {
   "GET /api/mirrors": MirrorView[];
   "GET /api/settings/claude": ClaudeView;
   "POST /api/settings/claude/save": ClaudeSaved;
+  "POST /api/settings/claude/add": ClaudeAddPreview;
+  "POST /api/settings/claude/add/confirm": ClaudeChanged;
+  "POST /api/settings/claude/remove": ClaudeChanged;
   "GET /api/forwards": ForwardView[];
   "GET /api/forwards/ports": ListeningPort[];
   "POST /api/forwards/start": Record<string, never>;
@@ -485,6 +490,28 @@ export interface AutoRunView {
   ended_ms: number | null;
   /** `done: …`、`failed: …` */
   result: string | null;
+  /** 任務的來源 (舊版 core 沒有) */
+  origin?: TaskOrigin | null;
+  /** 這個 session 的用量 (hook 回報，僅供參考) */
+  usage?: RunUsage | null;
+}
+
+/** 任務的來源：`mr`、`issue`、`repo` 或 `manual` */
+export interface TaskOrigin {
+  kind: string;
+  project: string | null;
+  iid: number | null;
+  /** 只在 gitlab.url 之下的 https 網址 */
+  url: string | null;
+}
+
+export interface RunUsage {
+  tools: number;
+  failures: number;
+  input_tokens: number;
+  output_tokens: number;
+  last_tool: string | null;
+  last_ms: number | null;
 }
 
 export interface AutoAgentView {
@@ -503,6 +530,7 @@ export interface AutoWaiting {
   title: string;
   agent: string | null;
   reason: string;
+  origin?: TaskOrigin | null;
 }
 
 export interface AutoToggle {
@@ -538,6 +566,39 @@ export interface MirrorView {
 export interface ClaudeView {
   memory: string;
   settings: string;
+  /** 加入的項目 (uran claude add 或 WebUI 的新增) */
+  items?: ClaudeItem[];
+}
+
+/** 已加入的項目：key 為 `<種類>/<名稱>` (skills/pdf、plugins/review-kit) */
+export interface ClaudeItem {
+  key: string;
+  files: number;
+  bytes: number;
+  /** 加入時的來源 (github:、gitlab:；本機路徑加入的沒有)，「更新」以它為預設值 */
+  source?: string;
+}
+
+export type ClaudeAddKind = "skill" | "rule" | "command" | "agent" | "output-style" | "hook" | "plugin";
+
+/** POST /api/settings/claude/add：取得來源並預覽 (不寫入)；token 10 分鐘內以 /add/confirm 寫入 */
+export interface ClaudeAddPreview {
+  token: string;
+  /** `<種類>/<名稱>` */
+  item: string;
+  replacing: boolean;
+  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽) */
+  files: { path: string; bytes: number; text?: string | null }[];
+  /** 會執行程式的原因 (非空時確認要輸入 yes) */
+  runs_code: string[];
+  note?: string | null;
+  expires_in: number;
+  /** runs_code 非空時要輸入的字 (來源的 repo，例 `acme/kit`) */
+  confirm?: string | null;
+}
+
+export interface ClaudeChanged {
+  item: string;
 }
 
 /** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */
@@ -658,7 +719,13 @@ export interface TaskEvent {
 
 export interface TaskDetail {
   events: TaskEvent[];
+  /** MR、Issue 的 GitLab 網址 (只在 gitlab.url 之下時提供) */
   url: string | null;
+  /** `mr`、`issue`、`repo`、`manual` (舊版 core 沒有) */
+  kind?: string | null;
+  iid?: number | null;
+  /** 專案的 GitLab 網址 (只在 gitlab.url 之下時提供) */
+  repo_url?: string | null;
 }
 
 /** GET /api/sessions：不含 session id 與 token */

@@ -35,9 +35,9 @@ pub fn origin_form(uri: &Uri) -> bool {
     uri.scheme().is_none() && uri.authority().is_none() && uri.path().starts_with('/')
 }
 
-/// Host 必須正好是 `localhost:<port>`
-pub fn host(headers: &HeaderMap, port: u16) -> bool {
-    single(headers, "host") == Some(format!("localhost:{port}").as_bytes())
+/// Host 必須正好是 `<hostname>:<port>` (hostname 為 init 的 `web.hostname`，預設 `localhost`)
+pub fn host(headers: &HeaderMap, hostname: &str, port: u16) -> bool {
+    single(headers, "host") == Some(format!("{hostname}:{port}").as_bytes())
 }
 
 /// API 只接受 `same-origin`；頁面與靜態檔另可為 `none` (網址列、書籤)。沒有這個 header 一律拒絕。
@@ -49,9 +49,9 @@ pub fn sec_fetch_site(headers: &HeaderMap, api: bool) -> bool {
     }
 }
 
-/// 寫入類請求的 Origin 必須正好是 `https://localhost:<port>`
-pub fn origin(headers: &HeaderMap, port: u16) -> bool {
-    single(headers, "origin") == Some(format!("https://localhost:{port}").as_bytes())
+/// 寫入類請求的 Origin 必須正好是 `https://<hostname>:<port>`
+pub fn origin(headers: &HeaderMap, hostname: &str, port: u16) -> bool {
+    single(headers, "origin") == Some(format!("https://{hostname}:{port}").as_bytes())
 }
 
 /// JSON API 接受的 Content-Type (位元組完全相等)：前端送 `application/json`
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn host_is_exact() {
-        assert!(host(&h(&[("host", b"localhost:1781")]), 1781));
+        assert!(host(&h(&[("host", b"localhost:1781")]), "localhost", 1781));
         for bad in [
             &b"LOCALHOST:1781"[..],
             b"Localhost:1781",
@@ -194,14 +194,25 @@ mod tests {
             b"localhost%2e:1781",
             b"",
         ] {
-            assert!(!host(&h(&[("host", bad)]), 1781), "{:?}", String::from_utf8_lossy(bad));
+            assert!(
+                !host(&h(&[("host", bad)]), "localhost", 1781),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
-        assert!(!host(&HeaderMap::new(), 1781), "missing");
+        assert!(!host(&HeaderMap::new(), "localhost", 1781), "missing");
         assert!(
-            !host(&h(&[("host", b"localhost:1781"), ("host", b"localhost:1781")]), 1781),
+            !host(
+                &h(&[("host", b"localhost:1781"), ("host", b"localhost:1781")]),
+                "localhost",
+                1781
+            ),
             "duplicate"
         );
-        assert!(!host(&h(&[("host", b"localhost:1781")]), 1782), "port from init");
+        assert!(
+            !host(&h(&[("host", b"localhost:1781")]), "localhost", 1782),
+            "port from init"
+        );
     }
 
     #[test]
@@ -242,7 +253,7 @@ mod tests {
 
     #[test]
     fn origin_is_exact() {
-        assert!(origin(&h(&[("origin", b"https://localhost:1781")]), 1781));
+        assert!(origin(&h(&[("origin", b"https://localhost:1781")]), "localhost", 1781));
         for bad in [
             &b"http://localhost:1781"[..],
             b"https://localhost:1781/",
@@ -254,16 +265,52 @@ mod tests {
             b"null",
             b"",
         ] {
-            assert!(!origin(&h(&[("origin", bad)]), 1781), "{bad:?}");
+            assert!(!origin(&h(&[("origin", bad)]), "localhost", 1781), "{bad:?}");
         }
-        assert!(!origin(&HeaderMap::new(), 1781));
+        assert!(!origin(&HeaderMap::new(), "localhost", 1781));
         assert!(!origin(
             &h(&[
                 ("origin", b"https://localhost:1781"),
                 ("origin", b"https://localhost:1781")
             ]),
+            "localhost",
             1781
         ));
+    }
+
+    /// 自訂網域：只接受 init 的網域；localhost 與相近的名稱都拒絕
+    #[test]
+    fn custom_hostname_is_exact() {
+        let name = "uran.home.test";
+        assert!(host(&h(&[("host", b"uran.home.test:1781")]), name, 1781));
+        assert!(origin(&h(&[("origin", b"https://uran.home.test:1781")]), name, 1781));
+        for bad in [
+            &b"localhost:1781"[..],
+            b"URAN.home.test:1781",
+            b"uran.home.test.:1781",
+            b"x.uran.home.test:1781",
+            b"home.test:1781",
+            b"uran.home.test.evil:1781",
+            b"uran.home.test:1781.evil",
+            b"uran%2ehome.test:1781",
+            b"uran.home.test",
+            b"uran.home.test:443",
+            b"127.0.0.1:1781",
+        ] {
+            assert!(
+                !host(&h(&[("host", bad)]), name, 1781),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+            let o = [&b"https://"[..], bad].concat();
+            assert!(
+                !origin(&h(&[("origin", &o)]), name, 1781),
+                "{:?}",
+                String::from_utf8_lossy(&o)
+            );
+        }
+        assert!(!origin(&h(&[("origin", b"http://uran.home.test:1781")]), name, 1781));
+        assert!(!host(&h(&[("host", b"localhost:1781")]), "localhost", 1782));
     }
 
     #[test]

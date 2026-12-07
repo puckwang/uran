@@ -127,6 +127,9 @@ pub const DEFAULT_WEB_PORT: u16 = 1781;
 pub struct WebConfig {
     pub enabled: bool,
     pub port: u16,
+    /// 瀏覽器網址的網域 (Host 與 Origin 以它比對；仍只監聽 loopback)。不是 `localhost` 時需要
+    /// `uran web cert` 的自備憑證，並由使用者讓它解析到 `127.0.0.1` (例如 `/etc/hosts`)
+    pub hostname: String,
     /// 登入帳號
     pub user: String,
     /// 閒置多久登出 (分鐘)
@@ -143,6 +146,7 @@ impl Default for WebConfig {
         Self {
             enabled: false,
             port: DEFAULT_WEB_PORT,
+            hostname: uran_web_proto::wire::DEFAULT_HOSTNAME.into(),
             user: "uran".into(),
             idle_minutes: 30,
             max_hours: 12,
@@ -155,6 +159,8 @@ impl WebConfig {
         if self.port < 1024 {
             return Err(Error::new(format!("web.port: expected 1024..=65535: {}", self.port)));
         }
+        uran_web_proto::WebHost::parse(&self.hostname)
+            .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
         for (key, v, range) in [
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
@@ -318,6 +324,8 @@ pub struct GitlabConfig {
     pub bot_username: String,
     /// bot 可以 push 的分支前綴
     pub branch_prefix: String,
+    /// 另外可以 push 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
+    pub extra_branch_prefixes: Vec<String>,
     /// 輪詢間隔 (秒)
     pub poll_interval: u64,
     /// `internal` (預設) 或 `public`
@@ -549,6 +557,7 @@ impl Default for GitlabConfig {
             trusted_users: Vec::new(),
             bot_username: String::new(),
             branch_prefix: "uran/".into(),
+            extra_branch_prefixes: Vec::new(),
             poll_interval: 60,
             comment_visibility: "internal".into(),
             since: String::new(),
@@ -579,15 +588,27 @@ pub fn valid_branch_pattern(s: &str) -> bool {
 }
 
 impl GitlabConfig {
-    /// 交給 oberon 的 force push 分支：`deny` 時為空 (一律不可)，沒設定時為 `<branch_prefix>*`
+    /// bot 可以 push 的所有分支前綴 (`branch_prefix` 在前)
+    pub fn branch_prefixes(&self) -> Vec<String> {
+        std::iter::once(self.branch_prefix.clone())
+            .chain(self.extra_branch_prefixes.iter().cloned())
+            .collect()
+    }
+
+    /// 交給 oberon 的 force push 分支：`deny` 時為空 (一律不可)，沒設定時為每個分支前綴加 `*`
     pub fn force_push_patterns(&self) -> Vec<String> {
         match self.force_push.as_str() {
             "deny" => Vec::new(),
-            _ if self.force_push_branches.is_empty() => vec![format!("{}*", self.branch_prefix)],
+            _ if self.force_push_branches.is_empty() => {
+                self.branch_prefixes().iter().map(|p| format!("{p}*")).collect()
+            }
             _ => self.force_push_branches.clone(),
         }
     }
 }
+
+/// `extra_branch_prefixes` 的上限 (與 oberon 相同)
+pub const MAX_BRANCH_PREFIXES: usize = 10;
 
 /// 白名單上限 (與 oberon 相同)
 pub const MAX_GITLAB_LIST: usize = 100;
@@ -823,6 +844,15 @@ impl GitlabConfig {
         }
         if !valid_branch_prefix(&self.branch_prefix) {
             return bad("branch_prefix must be lowercase like uran/ (ending with / or -)");
+        }
+        let prefixes = self.branch_prefixes();
+        if self.extra_branch_prefixes.len() > MAX_BRANCH_PREFIXES
+            || !self.extra_branch_prefixes.iter().all(|p| valid_branch_prefix(p))
+            || prefixes.iter().enumerate().any(|(i, p)| prefixes[..i].contains(p))
+        {
+            return bad(&format!(
+                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes like fix/ (lowercase, ending with / or -)"
+            ));
         }
         if !(60..=3600).contains(&self.poll_interval) {
             return bad("poll_interval must be 60..=3600 seconds");

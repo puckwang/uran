@@ -264,6 +264,12 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "list_agents",
         "transfer_task",
         "read_mr",
+        "read_threads",
+        "resolve_thread",
+        "mr_versions",
+        "read_issue",
+        "read_reports",
+        "search_code",
         "request_package",
     ] {
         assert!(names.contains(&want), "{names:?}");
@@ -1165,6 +1171,7 @@ fn titania_control_channel_end_to_end() {
         user: uran_web_proto::Username::parse("puck").unwrap(),
         password_hash: web::hash_password(&pw).unwrap(),
         port,
+        hostname: uran_web_proto::WebHost::parse("localhost").unwrap(),
         idle_minutes: 30,
         max_hours: 12,
     };

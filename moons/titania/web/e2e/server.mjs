@@ -125,6 +125,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.trusted_users": ["alice", "bob"],
   "gitlab.bot_username": "uran-bot",
   "gitlab.branch_prefix": "uran/",
+  "gitlab.extra_branch_prefixes": "",
   "gitlab.poll_interval": 60,
   "gitlab.comment_visibility": "internal",
   "gitlab.projects": ["group/app"],
@@ -160,11 +161,12 @@ const CONFIG_DEFAULTS = {
   "db.enabled": false,
   "web.enabled": true,
   "web.port": 1781,
+  "web.hostname": "localhost",
   "web.user": "uran",
   "web.idle_minutes": 30,
   "web.max_hours": 12,
 };
-const READ_ONLY = new Set(["web.enabled", "web.port", "web.user", "agent.apt_packages"]);
+const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
 const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
 
@@ -223,7 +225,15 @@ const state = {
     { environment: "default", sessions: 1 },
     { environment: "web", sessions: 0 },
   ],
-  claude: { memory: "# 使用者層級的規則\n\n- 使用台灣繁體中文\n", settings: '{\n  "permissions": { "deny": ["Bash(curl:*)"] }\n}\n' },
+  claude: {
+    memory: "# 使用者層級的規則\n\n- 使用台灣繁體中文\n",
+    settings: '{\n  "permissions": { "deny": ["Bash(curl:*)"] }\n}\n',
+    items: [
+      { key: "plugins/review-kit", files: 4, bytes: 5120, source: `github:acme/review-kit@${"1".repeat(40)}/plugins/review-kit` },
+      { key: "skills/pdf", files: 12, bytes: 68603 },
+    ],
+  },
+  claudeAdds: {},
   // 轉送：web 的永久轉送 (容器停止中：尚未開始)
   forwards: [{ environment: "web", port: 8080, until_ms: null, permanent: true }],
   toggles: [
@@ -377,16 +387,21 @@ const agentTodos = () => ({
 const autoActive = (a) => a.until !== null && a.until > Date.now();
 
 /** auto-1 執行中的任務 (開始 8 分鐘前、每個任務 15 分鐘：剩 7 分) */
-const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null }];
+const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null, origin: { kind: "mr", project: "team/app", iid: 34, url: "https://gitlab.example.com/team/app/-/merge_requests/34" }, usage: { tools: 12, failures: 1, input_tokens: 12_345, output_tokens: 2_100, last_tool: "Bash", last_ms: Date.now() - 2 * 60_000 } }];
 
-const agents = () =>
-  Object.entries(state.agents).map(([name, a]) => {
+/** 已從設定移除、但還有 claim 中任務的 Agent (core 以 configured: false 回報) */
+const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false }];
+
+const agents = () => [
+  ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
-  });
+  }),
+  ...removedAgents(),
+];
 
 function autoStatus() {
   return {
@@ -408,7 +423,7 @@ function autoStatus() {
     ],
     history: [
       ...runs(),
-      { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM" },
+      { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM", origin: { kind: "manual", project: null, iid: null, url: null }, usage: { tools: 30, failures: 0, input_tokens: 1_500_000, output_tokens: 40_000, last_tool: "Edit", last_ms: now - 51 * 60_000 } },
       { run_id: 39, agent: "reviewer", session: "", slot: 0, task_id: 7, task_title: "失敗的任務", started_ms: now - 120 * 60_000, ended_ms: now - 105 * 60_000, result: "failed: timeout after 15 minutes" },
     ],
     toggles: state.toggles,
@@ -661,6 +676,9 @@ async function handleApi(req, res, url) {
         ...(t.agent ? [{ ts: t.updated, actor: t.agent, event: "claimed" }] : []),
       ],
       url: t.source === "gitlab" ? `https://gitlab.example.com/group/app/-/merge_requests/${/!(\d+)/.exec(t.title)?.[1] ?? 34}` : null,
+      kind: t.source === "gitlab" ? "mr" : "manual",
+      iid: t.source === "gitlab" ? Number(/!(\d+)/.exec(t.title)?.[1] ?? 34) : null,
+      repo_url: t.source === "gitlab" ? "https://gitlab.example.com/group/app" : null,
     });
   }
   if (path === "/api/auto" && method === "GET") return send(res, 200, autoStatus());
@@ -725,6 +743,22 @@ async function handleApi(req, res, url) {
       if (Object.keys(v).some((k) => k !== "permissions")) return send(res, 409, { error: "only permissions.allow, ask and deny are allowed" });
     }
     a[b.file] = b.text;
+    return send(res, 200, {});
+  }
+  if (path === "/api/agents/rename" && method === "POST") {
+    const b = await readBody(req);
+    if (typeof b.to !== "string" || !NAME_RE.test(b.to)) return send(res, 400, { error: "invalid value", field: "to" });
+    const a = state.agents[b.name];
+    if (!a) return send(res, 409, { error: `no agent ${b.name}` });
+    if (b.to in state.agents) return send(res, 409, { error: `agent ${b.to} already exists` });
+    if ((a.sessions ?? 0) > 0) return send(res, 409, { error: `${b.name} has ${a.sessions} session(s); exit them first` });
+    if (autoActive(a)) return send(res, 409, { error: `auto is on for ${b.name}; stop it first` });
+    const claimed = state.tasks.find((t) => t.agent === b.name && t.status === "claimed");
+    if (claimed) return send(res, 409, { error: `${b.name} holds task ${claimed.id}; finish or transfer it first` });
+    state.agents[b.to] = a;
+    delete state.agents[b.name];
+    state.auto.order = state.auto.order.map((n) => (n === b.name ? b.to : n));
+    for (const t of state.tasks) if (t.agent === b.name && t.status === "queued") t.agent = b.to;
     return send(res, 200, {});
   }
   if (path === "/api/agents/delete" && method === "POST") {
@@ -824,6 +858,19 @@ async function handleApi(req, res, url) {
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
   }
+  if (path === "/api/environments/rename" && method === "POST") {
+    const b = await readBody(req);
+    if (typeof b.to !== "string" || !NAME_RE.test(b.to)) return send(res, 400, { error: "invalid value", field: "to" });
+    if (b.name === "default") return send(res, 409, { error: "the default environment cannot be renamed" });
+    const e = state.environments.find((x) => x.name === b.name);
+    if (!e) return send(res, 409, { error: `no environment ${b.name}` });
+    if (state.environments.some((x) => x.name === b.to)) return send(res, 409, { error: `environment ${b.to} already exists` });
+    if (e.container === "running") return send(res, 409, { error: `the container of ${b.name} is running; stop it first` });
+    e.name = b.to;
+    for (const a of Object.values(state.agents)) if (a.environment === b.name) a.environment = b.to;
+    for (const f of state.forwards) if (f.environment === b.name) f.environment = b.to;
+    return send(res, 200, {});
+  }
   if (path === "/api/environments/delete" && method === "POST") {
     const b = await readBody(req);
     if (b.name === "default") return send(res, 409, { error: "the default environment cannot be deleted" });
@@ -862,6 +909,44 @@ async function handleApi(req, res, url) {
     }
     state.claude[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  // 新增：source 的 path 決定內容 (plugins/hooked 帶 hook，要輸入來源的 repo)；token 只能用一次
+  if (path === "/api/settings/claude/add" && method === "POST") {
+    const b = await readBody(req);
+    const m = typeof b.source === "string" ? /^(github|gitlab):[A-Za-z0-9._\-/]+@[0-9a-f]{40}(?:\/(.*))?$/.exec(b.source) : null;
+    if (!m) return send(res, 400, { error: "invalid value", field: "source" });
+    const rel = (m[2] ?? "").replace(/\/$/, "");
+    if (rel.includes("not-found")) return send(res, 409, { error: "no files at this path and commit" });
+    const last = b.name ?? rel.split("/").pop() ?? "x";
+    const plugin = rel.startsWith("plugins/") || b.kind === "plugin";
+    const item = `${plugin ? "plugins" : "skills"}/${last}`;
+    const token = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
+    const files = plugin
+      ? [{ path: `${item}/.claude-plugin/plugin.json`, bytes: 40 }, ...(rel.includes("hooked") ? [{ path: `${item}/hooks/hooks.json`, bytes: 80, text: '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"./lint.sh"}]}]}}' }] : [])]
+      : [{ path: `${item}/SKILL.md`, bytes: 1200 }];
+    const repo = b.source.slice(7).split("@")[0];
+    state.claudeAdds[token] = { item, files, repo, source: b.source };
+    return send(res, 200, {
+      token, item, replacing: state.claude.items.some((i) => i.key === item), files,
+      runs_code: rel.includes("hooked") ? ["plugin hooks (hooks/hooks.json)"] : [],
+      confirm: rel.includes("hooked") ? repo : undefined,
+      note: m[1] === "github" ? "the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA" : null, expires_in: 600,
+    });
+  }
+  if (path === "/api/settings/claude/add/confirm" && method === "POST") {
+    const b = await readBody(req);
+    const p = state.claudeAdds[b.token];
+    if (!p) return send(res, 409, { error: "this preview has expired; add it again" });
+    if (p.files.some((f) => f.path.includes("hooks/")) && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
+    delete state.claudeAdds[b.token];
+    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source }].sort((a, c) => a.key.localeCompare(c.key));
+    return send(res, 200, { item: p.item });
+  }
+  if (path === "/api/settings/claude/remove" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.claude.items.some((i) => i.key === b.item)) return send(res, 409, { error: `${b.item} is not installed` });
+    state.claude.items = state.claude.items.filter((i) => i.key !== b.item);
+    return send(res, 200, { item: b.item });
   }
   if (path === "/api/forwards" && method === "GET") {
     const running = (env) => state.environments.find((e) => e.name === env)?.container === "running";

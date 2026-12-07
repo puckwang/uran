@@ -2,6 +2,8 @@
 
 core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/tmp/oberon/control.sock`，0600。
 
+oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
+
 | 規則 | 內容 |
 |---|---|
 | 連線 | 一次只有一條 |
@@ -31,7 +33,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 
 | op | `args`、`result` | 說明 |
 |---|---|---|
-| `init` | `url`、`token`、`trusted_users`、`bot_username`、`branch_prefix` | |
+| `init` | `url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`extra_branch_prefixes` (選用，最多 10 個) | |
 | | `scope` | `project_ids`、`project_paths`、`groups`，不可全空 |
 | | | 專案合計最多 100，群組最多 100 |
 | | | 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍 |
@@ -102,6 +104,50 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 | | | 討論或檔案差異達 500 筆，後面的沒有讀取 |
 | | | 文字清除控制字元 |
 | | | 需要 `allow.review_mr` |
+| `read_threads` | `kind`、`project_id`、`iid` | 任務的 MR 或 Issue |
+| | `result` | `threads`：非系統留言的討論串，`truncated` 同 `read_mr` |
+| | | `discussion_id`：hex，不合法時 `null` |
+| | | `by_bot`：第一則留言是 `bot_username` |
+| | | `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved` |
+| | | `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`) |
+| | | 需要 `allow.review_mr` (MR) 或 `allow.process_issue` (Issue) |
+| `resolve_thread` | `project_id`、`iid`、`discussion_id`、`resolved` | MR 的討論串 |
+| | | 重新讀取討論串：第一則非系統留言必須是 `bot_username`、討論串可解決 |
+| | | `discussion_id` 為 1..=64 個 hex 字元 |
+| | `result` | `discussion_id`、`resolved` |
+| | | 需要 `allow.comment` |
+| `mr_versions` | `project_id`、`iid` | |
+| | `from`、`to` | 選用，兩個都給或都不給 |
+| | `result` | 都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated` |
+| | | 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`diffs`、`truncated` |
+| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，上限同 `read_mr` |
+| | | 需要 `allow.review_mr` |
+| `read_issue` | `project`、`iid` | 範圍內的 Issue |
+| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description`、`web_url`、`notes`、`truncated` |
+| | | 機密 Issue (或沒有 `confidential` 欄位) 拒絕 |
+| | | `notes` 不含系統留言與 internal note；上限同 `read_mr` |
+| | | 需要 `allow.review_mr` 或 `allow.process_issue` |
+| `read_reports` | `kind`：`mr`、`project_id`、`iid` | |
+| | `result` | MR 沒有 `head_pipeline` 時 `pipeline: null` |
+| | | `pipeline`：`id`、`status`、`sha`、`coverage` |
+| | | `tests`：`total`、`success`、`failed`、`skipped`、`error`；`suites`：最多 100 個 |
+| | | `failures`：`failed` 或 `error` 的測試最多 50 筆，`output` ≤ 2048 字元 |
+| | | 來源為 pipeline 的 `test_report` |
+| | | 需要 `allow.review_mr` |
+| `search_code` | `project`、`query` | `query` 2..=200 字元，不可有控制字元 |
+| | `result` | `project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2048 字元)、`truncated` |
+| | | 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆 |
+| | | 需要 `allow.review_mr` 或 `allow.process_issue` |
+| `repo_tree` | `project`、`sha`、`path` | 加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI) |
+| | | 範圍內的專案；`sha` 為 40 位小寫 hex；`path` 為 repo 內的相對路徑，空字串為整個 repo |
+| | `result` | `project_id`、`path`、`single_file`、`files` (`path`、`blob`) |
+| | | `path` 是檔案時 `single_file: true`，`files` 只有一筆、`path` 為空字串 |
+| | | 資料夾：`path` 之下的一般檔案 (100644、100755)，路徑相對於 `path`；symlink、submodule 或不安全的路徑整個拒絕 |
+| | | 最多 1024 個檔案，單檔 256 KiB |
+| | | 需要 `allow.clone` |
+| `repo_blob` | `project_id`、`blob` | 範圍內的專案；`blob` 為 40 位小寫 hex |
+| | `result` | `hex`：檔案內容，超過 256 KiB 拒絕 |
+| | | 需要 `allow.clone` |
 | `comment` | `kind`、`project_id`、`iid` | |
 | | `body` | core 已清洗，≤ 512 KiB |
 | | `position` | 選用，只限 MR：`path`、`line`、`side` `new`\|`old` |
