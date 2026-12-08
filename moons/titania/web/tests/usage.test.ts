@@ -61,6 +61,10 @@ describe("usage", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KiB");
     expect(formatBytes(1_610_612_736)).toBe("1.5 GiB");
+    // 100 以上不顯示小數
+    expect(formatBytes(310 * 1024 * 1024)).toBe("310 MiB");
+    expect(formatBytes(104_805_171)).toBe("99.9 MiB");
+    expect(formatBytes(104_815_657)).toBe("100 MiB");
     expect(formatBytes(-1)).toBe("—");
     expect(formatDuration(59)).toBe("59 秒");
     expect(formatDuration(60)).toBe("1 分");

@@ -96,6 +96,83 @@ pub fn parse_meminfo(text: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
     (total, swap, swap.zip(free).map(|(t, f)| t.saturating_sub(f)))
 }
 
+/// `/proc/meminfo` 的 MemAvailable (bytes)：MemTotal − MemAvailable 為整台 (容器引擎的 VM 或主機) 已用的 RAM
+pub fn parse_mem_available(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| {
+        let rest = l.strip_prefix("MemAvailable:")?;
+        rest.trim()
+            .strip_suffix("kB")?
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    })
+}
+
+/// `/proc/stat` 的第一行 (`cpu  user nice system idle iowait irq softirq steal …`) → (忙碌, 全部) jiffies；
+/// 忙碌 = 全部 − idle − iowait。格式不對時為 `None`
+pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
+    let mut it = line.split_whitespace();
+    if it.next()? != "cpu" {
+        return None;
+    }
+    // 只取前 8 欄 (guest 已含在 user 內)
+    let v: Vec<u64> = it.take(8).map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    if v.len() < 5 {
+        return None;
+    }
+    let total = v.iter().try_fold(0u64, |a, x| a.checked_add(*x))?;
+    let idle = v[3].checked_add(v[4])?;
+    Some((total.checked_sub(idle)?, total))
+}
+
+/// 兩次取樣之間整台的 CPU 用量：CPU% × 10 (單核 100%，與容器的 `cpu_x10` 同單位)。
+/// 取樣沒有前進、倒退或格式不對時為 `None`
+pub fn host_cpu_x10(first: &str, second: &str, cpus: u32) -> Option<u64> {
+    let (b1, t1) = parse_cpu_line(first)?;
+    let (b2, t2) = parse_cpu_line(second)?;
+    let (busy, total) = (b2.checked_sub(b1)?, t2.checked_sub(t1)?);
+    if total == 0 || busy > total || cpus == 0 {
+        return None;
+    }
+    Some((u128::from(busy) * u128::from(cpus) * 1000 / u128::from(total)) as u64)
+}
+
+/// agent 容器內執行的固定程式 (沒有任何外部輸入)：meminfo，再隔 1 秒取兩次 `/proc/stat` 的第一行
+const HOST_SCRIPT: &str =
+    "PATH=/usr/bin:/bin; cat /proc/meminfo; echo ---; head -n 1 /proc/stat; sleep 1; echo ---; head -n 1 /proc/stat";
+
+/// Environment 容器內讀自己 cgroup (v2) 的 swap：已用、上限 (`max` 為不限)。固定的程式，沒有外部輸入
+const CGROUP_SWAP_SCRIPT: &str =
+    "PATH=/usr/bin:/bin; cat /sys/fs/cgroup/memory.swap.current; echo ---; cat /sys/fs/cgroup/memory.swap.max";
+
+/// [`CGROUP_SWAP_SCRIPT`] 的輸出 → (已用, 上限)；上限為 `max` 時為 None，已用讀不出時整個為 None
+pub fn parse_cgroup_swap(text: &str) -> Option<(u64, Option<u64>)> {
+    let (cur, max) = text.split_once("\n---\n")?;
+    let cur = cur.trim().parse::<u64>().ok()?;
+    Some((cur, max.trim().parse::<u64>().ok()))
+}
+
+/// [`HOST_SCRIPT`] 的輸出 → (MemTotal, SwapTotal, 已用 Swap, MemAvailable, 兩行 /proc/stat)
+type HostInfo = (
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<(String, String)>,
+);
+
+pub fn parse_host(text: &str) -> HostInfo {
+    let mut parts = text.split("\n---\n");
+    let mem = parts.next().unwrap_or_default();
+    let (total, swap_total, swap_used) = parse_meminfo(mem);
+    let stat = parts
+        .next()
+        .zip(parts.next())
+        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()));
+    (total, swap_total, swap_used, parse_mem_available(mem), stat)
+}
+
 /// 一個 uran 容器 (`ps` 的一行：名稱、狀態、compose 服務、port)
 #[derive(Debug, PartialEq, Eq)]
 pub struct PsRow {
@@ -186,6 +263,11 @@ pub fn system(ctx: &Context, mask: &Masker) -> SystemView {
     cached(&SYSTEM, || collect_system(ctx, mask))
 }
 
+/// 系統趨勢的取樣 (daemon 每分鐘一次)：不經快取 (不把沒遮蔽的結果留給 WebUI 的回覆)，只取數字
+pub fn sample(ctx: &Context) -> crate::trend::Sample {
+    crate::trend::Sample::from_system(&collect_system(ctx, &Masker::new(&[])), crate::time::now_ms())
+}
+
 fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
     let empty = SystemView {
         containers: Vec::new(),
@@ -193,6 +275,12 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_total: None,
         swap_total: None,
         swap_used: None,
+        disk_total: None,
+        disk_used: None,
+        ws_disk_total: None,
+        ws_disk_used: None,
+        mem_available: None,
+        host_cpu_x10: None,
         outdated: Vec::new(),
     };
     let Some(engine) = ctx.engine.get() else {
@@ -215,45 +303,89 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
     let rows = parse_ps(&String::from_utf8_lossy(&ps.unwrap_or_default()));
     let running = running_names(&rows);
     let agent_running = running.contains(&agent::CONTAINER);
-    // stats 與 meminfo 平行執行 (最壞情況 PS_STEP + STEP，在 titania 的等待時間內)
-    let (stats, (mem_total, swap_total, swap_used)) = std::thread::scope(|scope| {
-        let stats = scope.spawn(|| {
-            if running.is_empty() {
-                return HashMap::new();
-            }
-            process::output_bytes_within(engine.cli().args(stats_args(&running)), STEP)
-                .map(|b| parse_stats(&String::from_utf8_lossy(&b)))
-                .unwrap_or_default()
-        });
-        let mem = if agent_running {
-            process::output_bytes_within(
-                engine
-                    .cli()
-                    .args(["exec", "-e", SAFE_PATH, agent::CONTAINER, "/bin/cat", "/proc/meminfo"]),
-                STEP,
+    // stats、agent 容器的 /proc、各 Environment 容器的 cgroup swap、主機的 df 同時執行
+    // (最慢為 ps 加上一個 STEP，在 titania 的等待之內)
+    let ws = other_disk(ctx);
+    let env_names: Vec<&str> = rows
+        .iter()
+        // 名稱英數開頭 (不會被當成選項)，同 running_names
+        .filter(|r| {
+            r.state == "running"
+                && r.name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && (r.service == "agent" || r.service.starts_with("agent-env-"))
+        })
+        .map(|r| r.name.as_str())
+        .collect();
+    let (stats, (mem_total, swap_total, swap_used, mem_available, stat), disk, ws_disk, cg) =
+        std::thread::scope(|scope| {
+            let disk = scope.spawn(|| disk_usage(&ctx.home.root));
+            let ws_disk = scope.spawn(|| ws.as_deref().and_then(disk_usage));
+            let cg: Vec<_> = env_names
+                .iter()
+                .map(|&name| {
+                    scope.spawn(move || {
+                        let out = process::output_bytes_within(
+                            engine
+                                .cli()
+                                .args(["exec", "-e", SAFE_PATH, name, "/bin/sh", "-c", CGROUP_SWAP_SCRIPT]),
+                            STEP,
+                        );
+                        (
+                            name.to_string(),
+                            out.and_then(|b| parse_cgroup_swap(&String::from_utf8_lossy(&b))),
+                        )
+                    })
+                })
+                .collect();
+            let stats = scope.spawn(|| {
+                if running.is_empty() {
+                    return HashMap::new();
+                }
+                process::output_bytes_within(engine.cli().args(stats_args(&running)), STEP)
+                    .map(|b| parse_stats(&String::from_utf8_lossy(&b)))
+                    .unwrap_or_default()
+            });
+            let mem = if agent_running {
+                process::output_bytes_within(
+                    engine
+                        .cli()
+                        .args(["exec", "-e", SAFE_PATH, agent::CONTAINER, "/bin/sh", "-c", HOST_SCRIPT]),
+                    STEP,
+                )
+                .map(|b| parse_host(&String::from_utf8_lossy(&b)))
+                .unwrap_or((None, None, None, None, None))
+            } else {
+                (None, None, None, None, None)
+            };
+            let cg: HashMap<String, (u64, Option<u64>)> = cg
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .filter_map(|(n, v)| v.map(|v| (n, v)))
+                .collect();
+            (
+                stats.join().unwrap_or_default(),
+                mem,
+                disk.join().ok().flatten(),
+                ws_disk.join().ok().flatten(),
+                cg,
             )
-            .map(|b| parse_meminfo(&String::from_utf8_lossy(&b)))
-            .unwrap_or((None, None, None))
-        } else {
-            (None, None, None)
-        };
-        (stats.join().unwrap_or_default(), mem)
-    });
+        });
     let kind = engine.kind;
     let cpus = *CPUS.get_or_init(|| super::engine_cpus(kind));
     let mut containers: Vec<ContainerStat> = rows
         .iter()
         .map(|r| {
             let s = stats.get(&r.name).copied().unwrap_or_default();
-            let is_agent = r.name == agent::CONTAINER;
+            // Environment 容器的 swap：容器自己的 cgroup (讀不到時為 null；不用整台的 /proc/meminfo)
+            let swap = cg.get(&r.name).copied();
             ContainerStat {
                 name: r.service.clone(),
                 state: mask.text(&r.state, 20),
                 cpu_x10: s.0,
                 mem_used: s.1,
                 mem_limit: s.2,
-                swap_used: if is_agent { swap_used } else { None },
-                swap_total: if is_agent { swap_total } else { None },
+                swap_used: swap.map(|s| s.0),
+                swap_total: swap.and_then(|s| s.1),
                 net_rx: s.3,
                 net_tx: s.4,
                 pids: s.5,
@@ -268,8 +400,52 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_total,
         swap_total,
         swap_used,
+        disk_total: disk.map(|d| d.0),
+        disk_used: disk.map(|d| d.1),
+        ws_disk_total: ws_disk.map(|d| d.0),
+        ws_disk_used: ws_disk.map(|d| d.1),
+        mem_available,
+        host_cpu_x10: stat.zip(cpus).and_then(|((a, b), n)| host_cpu_x10(&a, &b, n)),
         outdated: super::services::outdated_environments(ctx),
     }
+}
+
+/// workspace 與資料目錄在不同磁碟 (裝置不同) 時回傳 workspace 的路徑
+fn other_disk(ctx: &Context) -> Option<std::path::PathBuf> {
+    let cfg = crate::config::Config::load(&ctx.home).ok()?;
+    let ws = super::agent::workspace_path(&cfg).ok()?;
+    different_device(&ctx.home.root, &ws).then_some(ws)
+}
+
+#[cfg(unix)]
+fn different_device(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() != y.dev())
+}
+
+#[cfg(not(unix))]
+fn different_device(_: &std::path::Path, _: &std::path::Path) -> bool {
+    false
+}
+
+/// 主機上 `path` 所在磁碟的大小與已用 (bytes)：`df -Pk` (macOS 與 Linux 相同的 POSIX 格式)。讀不到時為 `None`
+pub fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
+    let mut cmd = std::process::Command::new("df");
+    cmd.arg("-Pk").arg(path);
+    process::output_bytes_within(&mut cmd, STEP).and_then(|b| parse_df(&String::from_utf8_lossy(&b)))
+}
+
+/// `df -Pk` 的輸出 → (大小, 已用) bytes。裝置名稱與掛載點可能有空白：以容量欄 (`73%`) 定位，往前是可用、已用、大小
+pub fn parse_df(out: &str) -> Option<(u64, u64)> {
+    let line = out.lines().nth(1)?;
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let cap = f.iter().position(|x| {
+        x.strip_suffix('%')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })?;
+    let num = |i: usize| -> Option<u64> { f.get(i)?.parse::<u64>().ok()?.checked_mul(1024) };
+    let (total, used) = (num(cap.checked_sub(3)?)?, num(cap.checked_sub(2)?)?);
+    (used <= total && total > 0).then_some((total, used))
 }
 
 // ---------------------------------------------------------------- agent 的程序
@@ -278,7 +454,8 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
 /// 另輸出每個程序的指令列與 `URAN_AGENT` 的值 (只有名稱，不輸出整個 environ)。
 /// PATH 固定為系統目錄 (不使用 agent 可寫的目錄)；`URAN_AGENT` 的值最多 64 bytes。
 /// 全部輸出經 `tr` 換掉換行以外的非可見 ASCII，一行一筆：
-/// `K <CLK_TCK> <PAGESIZE>`、`U <uptime>`、`S <stat>`、`C <pid> <指令列>`、`E <pid> <URAN_AGENT>`、`T` (第二次取樣開始)
+/// `K <CLK_TCK> <PAGESIZE>`、`U <uptime>`、`S <stat>`、`C <pid> <指令列>`、`E <pid> <URAN_AGENT>`、
+/// `W <pid> <VmSwap 的 kB>`、`T` (第二次取樣開始)
 pub const PROCS_SCRIPT: &str = r#"PATH=/usr/bin:/bin; export PATH; {
 s() { read -r u _ < /proc/uptime; echo "U $u"; for d in /proc/[0-9]*; do read -r st < "$d/stat" 2>/dev/null && printf 'S %s\n' "$st"; done; }
 echo "K $(getconf CLK_TCK) $(getconf PAGESIZE)"
@@ -286,6 +463,7 @@ s
 for d in /proc/[0-9]*; do p=${d#/proc/}
 c=$(tr '\000\n' '  ' < "$d/cmdline" 2>/dev/null | head -c 600) && printf 'C %s %s\n' "$p" "$c"
 a=$(tr '\000' '\n' < "$d/environ" 2>/dev/null | grep -m1 '^URAN_AGENT=' | cut -c12-75) && [ -n "$a" ] && printf 'E %s %s\n' "$p" "$a"
+w=$(grep -m1 '^VmSwap:' "$d/status" 2>/dev/null | tr -cd '0-9' | head -c 12) && [ -n "$w" ] && printf 'W %s %s\n' "$p" "$w"
 done
 sleep 1
 echo T
@@ -331,6 +509,8 @@ pub struct Snapshot {
     second: Sample,
     commands: HashMap<u64, String>,
     agents: HashMap<u64, String>,
+    /// 程序的 swap (bytes)
+    swaps: HashMap<u64, u64>,
 }
 
 pub fn parse_procs(text: &str) -> Option<Snapshot> {
@@ -359,6 +539,14 @@ pub fn parse_procs(text: &str) -> Option<Snapshot> {
                 }
             }
             "T" => second = true,
+            "W" => {
+                let mut f = rest.split_whitespace().map(|v| v.parse::<u64>().ok());
+                if let (Some(Some(pid)), Some(Some(kb))) = (f.next(), f.next())
+                    && let Some(b) = kb.checked_mul(1024)
+                {
+                    s.swaps.insert(pid, b);
+                }
+            }
             "C" | "E" => {
                 let Some((pid, v)) = rest.split_once(' ') else { continue };
                 let Ok(pid) = pid.parse::<u64>() else { continue };
@@ -405,11 +593,13 @@ pub fn usage(s: &Snapshot, mask: &Masker) -> Vec<AgentUsage> {
             name: name.clone(),
             cpu_x10: 0,
             mem: 0,
+            swap: 0,
             background: 0,
             procs: Vec::new(),
         });
         e.cpu_x10 += cpu_x10;
         e.mem = e.mem.saturating_add(mem);
+        e.swap = e.swap.saturating_add(s.swaps.get(&pid).copied().unwrap_or(0));
         if pid == root {
             *roots.entry(name.clone()).or_default() += 1;
         }
@@ -439,23 +629,53 @@ pub fn usage(s: &Snapshot, mask: &Masker) -> Vec<AgentUsage> {
     out
 }
 
-/// agent 容器內執行 [`PROCS_SCRIPT`] 的參數 (PATH 固定為系統目錄)
-pub fn procs_args() -> [&'static str; 7] {
-    ["exec", "-e", SAFE_PATH, agent::CONTAINER, "/bin/sh", "-c", PROCS_SCRIPT]
+/// Environment 容器 `container` 內執行 [`PROCS_SCRIPT`] 的參數 (PATH 固定為系統目錄)
+pub fn procs_args_in(container: &str) -> [&str; 7] {
+    ["exec", "-e", SAFE_PATH, container, "/bin/sh", "-c", PROCS_SCRIPT]
+}
+
+/// 各 Environment 容器的用量合併：同名的 Agent 只取第一個 (依 Environment 的順序)
+fn merge_usage(parts: Vec<Vec<AgentUsage>>) -> Vec<AgentUsage> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<AgentUsage> = parts
+        .into_iter()
+        .flatten()
+        .filter(|a| seen.insert(a.name.clone()))
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 static USAGE: Mutex<Option<(Instant, UsageView)>> = Mutex::new(None);
 
+/// 每個 Environment 容器內的 Agent 程序 (同時執行；沒在執行的容器略過)
 pub fn agents_usage(ctx: &Context, mask: &Masker) -> UsageView {
     cached(&USAGE, || {
-        let agents = ctx
-            .engine
-            .get()
-            .and_then(|e| process::output_bytes_within(e.cli().args(procs_args()), STEP))
-            .and_then(|b| parse_procs(&String::from_utf8_lossy(&b)))
-            .map(|s| usage(&s, mask))
-            .unwrap_or_default();
-        UsageView { agents }
+        let Some(engine) = ctx.engine.get() else {
+            return UsageView { agents: Vec::new() };
+        };
+        let cfg = crate::config::Config::load_readonly(&ctx.home).unwrap_or_else(|_| ctx.cfg.clone());
+        let containers: Vec<String> = crate::agents::environment_names(&cfg.environments)
+            .iter()
+            .map(|e| crate::agents::container(e))
+            .collect();
+        let parts = std::thread::scope(|scope| {
+            let hs: Vec<_> = containers
+                .iter()
+                .map(|c| {
+                    scope.spawn(move || {
+                        process::output_bytes_within(engine.cli().args(procs_args_in(c)), STEP)
+                            .and_then(|b| parse_procs(&String::from_utf8_lossy(&b)))
+                            .map(|s| usage(&s, mask))
+                            .unwrap_or_default()
+                    })
+                })
+                .collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>()
+        });
+        UsageView {
+            agents: merge_usage(parts),
+        }
     })
 }
 
@@ -644,6 +864,72 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
 mod tests {
     use super::*;
 
+    /// 整台的 CPU：兩次 /proc/stat 之間忙碌的比例 × CPU 數 × 1000。
+    /// 第一次 total 1000、busy 400；第二次 total 1400、busy 500 → 忙 100 / 400 = 25%，4 核 → 1000 (= 單核 100%)
+    #[test]
+    fn host_cpu_is_computed_from_two_samples() {
+        let a = "cpu  300 0 100 500 100 0 0 0 0 0";
+        let b = "cpu  360 0 140 780 120 0 0 0 0 0";
+        assert_eq!(parse_cpu_line(a), Some((400, 1000)));
+        assert_eq!(parse_cpu_line(b), Some((500, 1400)));
+        assert_eq!(host_cpu_x10(a, b, 4), Some(1000));
+        assert_eq!(host_cpu_x10(a, b, 1), Some(250));
+        // 沒有前進、倒退、格式不對、欄位不足、溢位、0 核
+        for (x, y, n) in [
+            (a, a, 4),
+            (b, a, 4),
+            ("cpu0 1 2 3 4 5", b, 4),
+            ("cpu 1 2 3", b, 4),
+            ("cpu a b c d e", b, 4),
+            ("cpu 18446744073709551615 1 1 1 1", b, 4),
+            (a, b, 0),
+            ("", "", 4),
+        ] {
+            assert_eq!(host_cpu_x10(x, y, n), None, "{x:?} {y:?} {n}");
+        }
+        let text = "MemTotal:       16000000 kB\nMemAvailable:    4000000 kB\nSwapTotal:  2000 kB\nSwapFree: 500 kB\n---\ncpu  300 0 100 500 100 0 0 0\n---\ncpu  360 0 140 780 120 0 0 0\n";
+        let (total, swap, used, avail, stat) = parse_host(text);
+        assert_eq!(
+            (total, swap, used, avail),
+            (
+                Some(16000000 * 1024),
+                Some(2000 * 1024),
+                Some(1500 * 1024),
+                Some(4000000 * 1024)
+            )
+        );
+        let (x, y) = stat.unwrap();
+        assert_eq!(host_cpu_x10(&x, &y, 4), Some(1000));
+        // 只有 meminfo (舊的輸出、head 失敗)：其他欄位照常
+        assert_eq!(parse_host("MemTotal: 8 kB\n").4, None);
+        assert_eq!(parse_host("MemTotal: 8 kB\n").0, Some(8192));
+        assert_eq!(parse_mem_available("MemAvailable: x kB"), None);
+    }
+
+    /// df 的輸出：大小與已用 (KiB → bytes)；裝置名稱與掛載點有空白時以容量欄定位；格式不對、已用大於大小時為 None
+    #[test]
+    fn df_output_is_parsed_strictly() {
+        let linux = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sda1        488245288 356213812 107208080      77% /\n";
+        assert_eq!(parse_df(linux), Some((488245288 * 1024, 356213812 * 1024)));
+        let mac = "Filesystem 1024-blocks Used Available Capacity Mounted on\nmap auto home 976490576 712345678 264144898 73% /System/Volumes/Data/home dir\n";
+        assert_eq!(parse_df(mac), Some((976490576 * 1024, 712345678 * 1024)));
+        for bad in [
+            "",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 x y z 77% /\n",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 10 20 0 100% /\n",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 0 0 0 0% /\n",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n77% /\n",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 18446744073709551615 1 1 1% /\n",
+        ] {
+            assert_eq!(parse_df(bad), None, "{bad:?}");
+        }
+        // 實際執行 (這台機器的 df)：有值時已用不大於大小
+        if let Some((t, u)) = disk_usage(std::path::Path::new("/")) {
+            assert!(u <= t && t > 0);
+        }
+    }
+
     #[test]
     fn sizes_and_percents_are_exact() {
         assert_eq!(parse_percent("12.34%"), Some(123));
@@ -714,6 +1000,7 @@ mod tests {
          S 70 (sh) S 0 70 70 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99500 0 512\n\
          C 50 claude --resume\nC 51 node server.js --token topsecretvalue\nC 61 sh -c x\n\
          E 50 main\nE 51 main\nE 60 auto-1\nE 61 main\nE 70 ../x\n\
+         W 50 1024\nW 51 12\nW 60 0\nW 61 x\nW 70 999999999999999999\n\
          T\nU 1001.00 5\n\
          S 1 (init) S 0 1 1 0 -1 0 0 0 0 0 10 10 0 0 20 0 1 0 0 0 100\n\
          S 50 (claude) S 0 50 50 0 -1 0 0 0 0 0 120 55 0 0 20 0 1 0 50000 0 25600\n\
@@ -740,6 +1027,9 @@ mod tests {
         assert_eq!(main.cpu_x10, 750);
         // RSS：(25600 + 256) 頁 × 4096
         assert_eq!(main.mem, 105_906_176);
+        // swap：(1024 + 12) kB；數字以外與溢位的不採用
+        assert_eq!(main.swap, 1_060_864);
+        assert_eq!(u[0].swap, 0);
         assert_eq!(main.background, 1);
         // 執行時間：1001 − 90000/100 = 101 秒
         assert_eq!(main.procs[0].seconds, 101);
@@ -769,7 +1059,10 @@ mod tests {
         assert!(PROCS_SCRIPT.ends_with("| LC_ALL=C tr -c '\\n -~' '?'"));
         // PATH 在 exec 與腳本開頭都固定為系統目錄
         assert!(PROCS_SCRIPT.starts_with("PATH=/usr/bin:/bin; export PATH;"));
-        assert_eq!(&procs_args()[..4], ["exec", "-e", SAFE_PATH, agent::CONTAINER]);
+        assert_eq!(
+            &procs_args_in(agent::CONTAINER)[..4],
+            ["exec", "-e", SAFE_PATH, agent::CONTAINER]
+        );
     }
 
     /// 繞過：agent 在可寫的 PATH 目錄放假的 `tr`、`grep` 等，或設超長的 `URAN_AGENT`
@@ -919,5 +1212,46 @@ mod tests {
         assert_eq!(split_log_line("db | [x] y", "db"), (None, "db", "[x] y"));
         assert_eq!(split_log_line("[] y", "daemon"), (None, "daemon", "[] y"));
         assert_eq!(split_log_line(&format!("[{}] y", "a".repeat(65)), "daemon").1, "daemon");
+    }
+
+    /// 不同磁碟：同一個目錄為否；Linux 的 /proc 是另一個檔案系統
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn different_device_compares_the_device() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("ws")).unwrap();
+        assert!(!different_device(t.path(), &t.path().join("ws")));
+        assert!(different_device(t.path(), std::path::Path::new("/proc")));
+        assert!(!different_device(t.path(), &t.path().join("missing")));
+    }
+
+    /// cgroup 的 swap：已用與上限 (`max` 為不限)；讀不出時為 None
+    #[test]
+    fn cgroup_swap_is_parsed() {
+        assert_eq!(parse_cgroup_swap("1048576\n---\nmax\n"), Some((1_048_576, None)));
+        assert_eq!(
+            parse_cgroup_swap("0\n---\n2147483648\n"),
+            Some((0, Some(2_147_483_648)))
+        );
+        assert_eq!(parse_cgroup_swap("cat: no such file\n---\n"), None);
+        assert_eq!(parse_cgroup_swap(""), None);
+    }
+
+    /// 各 Environment 的用量合併：同名只取第一個，依名稱排序
+    #[test]
+    fn usage_from_environments_is_merged() {
+        let u = |name: &str, mem: u64| AgentUsage {
+            name: name.into(),
+            cpu_x10: 0,
+            mem,
+            swap: 0,
+            background: 0,
+            procs: Vec::new(),
+        };
+        let m = merge_usage(vec![vec![u("main", 1), u("lead", 2)], vec![u("web", 3), u("main", 9)]]);
+        assert_eq!(
+            m.iter().map(|a| (a.name.as_str(), a.mem)).collect::<Vec<_>>(),
+            [("lead", 2), ("main", 1), ("web", 3)]
+        );
     }
 }

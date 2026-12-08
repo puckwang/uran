@@ -291,6 +291,9 @@ export interface Responses {
   "GET /api/audit/records": RecordPage;
   "GET /api/audit/host": AuditPage;
   "GET /api/pending": PendingItem[];
+  "GET /api/quota": QuotaView;
+  "GET /api/dashboard": DashboardView;
+  "POST /api/decoy/ack": Record<string, never>;
   "GET /api/logs": LogView;
   "GET /api/learn": LearnView;
   "POST /api/learn/start": Record<string, never>;
@@ -324,6 +327,15 @@ export interface SystemView {
   mem_total: number | null;
   swap_total: number | null;
   swap_used: number | null;
+  /** 主機上資料目錄所在磁碟的大小與已用 (bytes；讀不到或伺服器沒給時沒有) */
+  disk_total?: number | null;
+  disk_used?: number | null;
+  /** workspace 在另一個磁碟時的大小與已用 */
+  ws_disk_total?: number | null;
+  ws_disk_used?: number | null;
+  /** 整台 (容器引擎的 VM 或主機) 的可用 RAM 與 CPU 用量 (CPU% × 10)；容器以外的用量 = 整台 − 各容器 */
+  mem_available?: number | null;
+  host_cpu_x10?: number | null;
   /** 執行中、但設定已改變需要重建的 Environment 容器 (伺服器沒給時視為空) */
   outdated?: OutdatedEnv[];
 }
@@ -352,6 +364,8 @@ export interface AgentUsage {
   name: string;
   cpu_x10: number;
   mem: number;
+  /** 程序的 VmSwap 合計 (bytes；舊的 core 沒有) */
+  swap?: number;
   background: number;
   procs: ProcView[];
 }
@@ -672,6 +686,8 @@ export type HostOrigin = "all" | "cli" | "web" | "daemon";
 export interface PendingItem {
   kind: string;
   count: number;
+  /** 發生的時間 (epoch 毫秒)；沒有時為 null (伺服器沒給時也沒有) */
+  at_ms?: number | null;
 }
 
 export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "auto" | "daemon";
@@ -733,4 +749,136 @@ export interface SessionItem {
   current: boolean;
   created_ms: number;
   last_ms: number;
+}
+
+// ---- 總覽 (proto 的 dashboard 模組) ----
+
+/** 配額窗口：已用 0..100 (整數)、重置時間 (epoch 秒) */
+export interface QuotaWindow {
+  used: number;
+  resets_at: number;
+}
+
+/** GET /api/quota：agent 的 statusLine 回報的最新一筆 (agent 可以偽造，僅供參考) */
+export interface QuotaView {
+  agent: string | null;
+  /** epoch 秒 */
+  updated: number | null;
+  five_hour: QuotaWindow | null;
+  seven_day: QuotaWindow | null;
+}
+
+export type DashboardRange = "1h" | "24h" | "7d";
+
+export interface TrendBucket {
+  done: number;
+  failed: number;
+  approvals: number;
+}
+
+export interface DashboardAgent {
+  name: string;
+  run_ms: number;
+  done: number;
+  failed: number;
+  tools: number;
+  tool_failures: number;
+  input_tokens: number;
+  output_tokens: number;
+  /** 每格：0 無、1 有活動、2 送出核准請求、3 tool 失敗 */
+  strip: number[];
+}
+
+export interface ReviewView {
+  agent: string;
+  name: string;
+  repo: string;
+  items: number;
+  tagged: number;
+  tags: Record<string, number>;
+}
+
+export interface GuidanceView {
+  from: string;
+  to: string;
+  text: string;
+  created_ms: number;
+  delivered: boolean;
+}
+
+export interface DecoyLock {
+  environment: string;
+  path: string;
+  events: string[];
+  at: string;
+}
+
+/** GET /api/dashboard?range= */
+export interface DashboardView {
+  from_ms: number;
+  bucket_ms: number;
+  trend: TrendBucket[];
+  approvals: { requested: number; decided: number; avg_response_s: number | null; expired: number };
+  agents: DashboardAgent[];
+  reviews: ReviewView[];
+  guidance: GuidanceView[];
+  /** 鎖檔讀不到時為 null */
+  decoys: DecoyLock[] | null;
+  /** 設定中的 Agent */
+  agent_meta: AgentMeta[];
+  /** Environment 的固定 IP (egress 紀錄的來源 IP → Environment) */
+  env_ips: { environment: string; ip: string }[];
+  /** 安全事件 (最近 7 天，新到舊)：kind 為 decoy、watch_failed、login_failed、secret */
+  security: SecurityEvent[];
+  /** GitLab 操作 (範圍內，新到舊)：kind 為 issue、mr、push、pull、other；result 為 ok、pending、error */
+  gitlab: GitlabEvent[];
+  /** 範圍內各類型的數量 (清單截斷前；舊的 core 沒有) */
+  gitlab_counts?: { issue: number; mr: number; push: number; pull: number; other: number };
+  gitlab_polled_ms: number | null;
+  /** agent 登記的 repo */
+  /** state：synced、diverged (與 origin 不同)、no_remote、detached、unknown */
+  repos: { agent: string; path: string; project: string; created_ms: number; state: string; ahead?: number | null; dirty?: boolean | null; index_only?: boolean; updated_ms?: number | null; bytes: number | null }[];
+  /** 系統用量的趨勢 (千分比，與 trend 同格數；沒有取樣的格為 null) */
+  system: (SystemPoint | null)[];
+}
+
+export interface SystemPoint {
+  cpu: number | null;
+  ram: number | null;
+  swap: number | null;
+  disk: number | null;
+}
+
+export interface AgentMeta {
+  name: string;
+  environment: string;
+  model: string | null;
+  concurrency: number;
+  repos: number;
+}
+
+/** 安全事件：action 為 stopped、stop_failed、unwatched、refused、blocked */
+export interface SecurityEvent {
+  ts_ms: number;
+  kind: string;
+  target: string;
+  action: string;
+  /** 相關的 Environment (誘餌) */
+  environment?: string;
+  /** 原因 (監看失敗) 或次數 (登入失敗) */
+  detail?: string;
+}
+
+export interface GitlabEvent {
+  ts_ms: number;
+  kind: string;
+  op: string;
+  project: string;
+  agent: string;
+  result: string;
+  iid?: number | null;
+  detail?: string;
+  reason?: string;
+  /** 任務的來源：mr、issue、repo */
+  source?: string;
 }

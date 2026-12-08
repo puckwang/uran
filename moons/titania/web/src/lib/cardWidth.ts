@@ -28,3 +28,23 @@ export function useCardMin(): [number, (px: number) => void] {
   const [px, set] = store.use();
   return [px, (v: number) => set(parseCardMin(String(v)))];
 }
+
+// 完成序列的卡片 (與處理序列分開；預設較窄)
+export const DONE_KEY = "uran.doneCardMin";
+export const DONE_MIN = 180;
+export const DONE_MAX = 480;
+export const DONE_DEFAULT = 260;
+
+export function parseDoneMin(raw: string | null): number {
+  if (raw === null || !/^[1-9][0-9]{2}$/.test(raw)) return DONE_DEFAULT;
+  const n = Number(raw);
+  return n >= DONE_MIN && n <= DONE_MAX && n % CARD_STEP === 0 ? n : DONE_DEFAULT;
+}
+
+const doneStore = prefStore<number>(DONE_KEY, parseDoneMin);
+
+/** 完成序列的卡片最小寬度 */
+export function useDoneMin(): [number, (px: number) => void] {
+  const [px, set] = doneStore.use();
+  return [px, (v: number) => set(parseDoneMin(String(v)))];
+}

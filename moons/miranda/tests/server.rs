@@ -8,6 +8,9 @@ use miranda::{MAX_BODY, MAX_LINE, server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 
+/// 假 core 收到的 (agent, op, source)：確認來源 IP 只由連線決定
+static SEEN: std::sync::Mutex<Vec<(String, String, Value)>> = std::sync::Mutex::new(Vec::new());
+
 /// 啟動 server；`core` 為 true 時接上會照實回覆的假 core。回傳 port。
 async fn start(core: bool) -> u16 {
     let relay = Relay::new(Duration::from_secs(2));
@@ -21,6 +24,11 @@ async fn start(core: bool) -> u16 {
             let mut cr = BufReader::new(cr);
             while let Ok(Some(line)) = read_line(&mut cr, MAX_LINE).await {
                 let req: Value = serde_json::from_str(&line).unwrap();
+                SEEN.lock().unwrap().push((
+                    req["agent"].as_str().unwrap_or_default().to_string(),
+                    req["op"].as_str().unwrap_or_default().to_string(),
+                    req["source"].clone(),
+                ));
                 // 回傳收到的內容，讓測試確認轉送的欄位
                 let mut result = json!({"op": req["op"], "agent": req["agent"], "args": req["args"]});
                 // session 有值時一併回傳 (空字串為沒有 header)
@@ -37,7 +45,14 @@ async fn start(core: bool) -> u16 {
     }
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = tcp.local_addr().unwrap().port();
-    tokio::spawn(async move { axum::serve(tcp, server::router(relay)).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            tcp,
+            server::router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     port
 }
 
@@ -84,6 +99,59 @@ async fn tool_call_is_forwarded_with_the_session_agent() {
     );
 }
 
+/// tool 呼叫帶上連線的來源 IP (core 以它確認 Environment)；header、參數、hook 都不能指定
+#[tokio::test]
+async fn tool_calls_carry_the_connection_source_only() {
+    let port = start(true).await;
+    let call = |extra: &'static [(&'static str, &'static str)], args: &'static str| async move {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"checklist_list","arguments":{args}}}}}"#
+        );
+        let mut h = vec![JSON, ("X-Uran-Agent", "srcprobe")];
+        h.extend_from_slice(extra);
+        http(port, "POST", &h, body.as_bytes()).await
+    };
+    assert_eq!(call(&[], "{}").await.0, 200);
+    // 偽造的 header 不影響來源；參數帶 source 被拒絕 (不轉送)
+    assert_eq!(
+        call(
+            &[("X-Uran-Source", "10.231.0.11"), ("X-Forwarded-For", "10.231.0.11")],
+            "{}"
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, out) = call(&[], r#"{"source":"10.231.0.11"}"#).await;
+    assert!(out.contains("error") || out.contains(r#""isError":true"#), "{out}");
+    let (status, _) = http_to(
+        port,
+        "/hook/guidance",
+        "POST",
+        &[JSON, ("X-Uran-Agent", "srcprobe"), ("X-Uran-Source", "10.231.0.11")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let seen: Vec<_> = SEEN
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(a, _, _)| a == "srcprobe")
+        .cloned()
+        .collect();
+    let tools: Vec<_> = seen.iter().filter(|(_, op, _)| op == "checklist_list").collect();
+    assert_eq!(tools.len(), 2, "{seen:?}");
+    assert!(tools.iter().all(|(_, _, s)| s == "127.0.0.1"), "{seen:?}");
+    // hook 不帶來源 (core 只在 checklist_gen 使用)
+    assert!(
+        seen.iter()
+            .filter(|(_, op, _)| op == "guidance_take")
+            .all(|(_, _, s)| s.is_null()),
+        "{seen:?}"
+    );
+}
+
 /// clone 只轉送專案參照，agent 名稱來自 session header (參數裡帶 agent 會被拒絕)
 #[tokio::test]
 async fn clone_is_forwarded_with_the_session_agent() {
@@ -112,7 +180,7 @@ async fn tool(port: u16, name: &str, args: &str) -> Option<Value> {
     Some(serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap())
 }
 
-/// todo、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
+/// todo、checklist、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
 /// 冒用其他 agent (參數帶 agent、to)、未知欄位、型別混淆、release_clone (已移除) 都不轉送
 #[tokio::test]
 async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
@@ -129,6 +197,21 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"todo_id": 2, "status": "done"}),
         ),
         ("todo_list", r#"{}"#, json!({})),
+        (
+            "checklist_gen",
+            r#"{"repo":"work/app","base":"origin/main"}"#,
+            json!({"repo": "work/app", "base": "origin/main"}),
+        ),
+        (
+            "checklist_tag",
+            r#"{"checklist_id":1,"items":[2,3],"tag":"reviewed"}"#,
+            json!({"checklist_id": 1, "items": [2, 3], "tag": "reviewed"}),
+        ),
+        (
+            "checklist_list",
+            r#"{"checklist_id":1,"missing":"reviewed"}"#,
+            json!({"checklist_id": 1, "missing": "reviewed"}),
+        ),
         ("list_agents", r#"{}"#, json!({})),
         (
             "transfer_task",
@@ -196,6 +279,9 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         ("todo_update", r#"{"todo_id":2,"status":"done","agent":"main"}"#),
         ("todo_delete", r#"{"todo_id":2,"agent":"main"}"#),
         ("todo_list", r#"{"agent":"main"}"#),
+        ("checklist_gen", r#"{"repo":"a","base":"HEAD","agent":"main"}"#),
+        ("checklist_tag", r#"{"checklist_id":1,"tag":"x","agent":"main"}"#),
+        ("checklist_list", r#"{"agent":"main"}"#),
         ("request_handover", r#"{"id":5,"reason":"r"}"#),
         ("answer_handover", r#"{"handover_id":1,"accept":true}"#),
         ("list_agents", r#"{"session":"0123456789abcdef"}"#),
@@ -398,4 +484,88 @@ async fn hook_events_are_forwarded_and_strict() {
     assert_eq!(http_to(port, "/hook", "GET", &id, b"").await.0, 405);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook", "POST", &id, ok).await.0, 503);
+}
+
+/// supervisor 的建議：/hook/guidance 與 /hook 相同的入口檢查；body 只接受 `{}`；agent 名稱來自 header；core 斷線時 503
+#[tokio::test]
+async fn guidance_is_taken_and_acked_with_the_session_agent_and_strict() {
+    let port = start(true).await;
+    let id = [JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Session", "0123456789abcdef")];
+    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, b"{}").await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (v["op"].as_str(), v["agent"].as_str()),
+        (Some("guidance_take"), Some("dev"))
+    );
+    assert_eq!(v["args"], json!({}));
+    // 確認送達：只轉送 ids (agent 來自 header)
+    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, br#"{"ack":[3,4]}"#).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (v["op"].as_str(), v["agent"].as_str()),
+        (Some("guidance_ack"), Some("dev"))
+    );
+    assert_eq!(v["args"], json!({"ids": [3, 4]}));
+    for body in [
+        &br#"{"agent":"lead"}"#[..],
+        b"",
+        b"[]",
+        b"null",
+        b"not json",
+        br#"{"ack":[]}"#,
+        br#"{"ack":[0]}"#,
+        br#"{"ack":[-1]}"#,
+        br#"{"ack":["1"]}"#,
+        br#"{"ack":[1.5]}"#,
+        br#"{"ack":[1,2,3,4,5,6]}"#,
+        br#"{"ack":[18446744073709551615]}"#,
+        br#"{"ack":[1],"agent":"lead"}"#,
+        br#"{"ack":[1],"ack":[2]}"#,
+        br#"{"ack":1}"#,
+        br#"{"ids":[1]}"#,
+    ] {
+        assert_eq!(
+            http_to(port, "/hook/guidance", "POST", &id, body).await.0,
+            400,
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    for bad in [
+        vec![JSON],
+        vec![JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Agent", "lead")],
+        vec![("Content-Type", "text/plain"), ("X-Uran-Agent", "dev")],
+    ] {
+        let status = http_to(port, "/hook/guidance", "POST", &bad, b"{}").await.0;
+        assert!(matches!(status, 400 | 415), "{bad:?}: {status}");
+    }
+    let origin = [JSON, ("X-Uran-Agent", "dev"), ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/guidance", "POST", &origin, b"{}").await.0, 403);
+    assert_eq!(http_to(port, "/hook/guidance", "GET", &id, b"").await.0, 405);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/guidance", "POST", &id, b"{}").await.0, 503);
+}
+
+/// statusLine 的配額：/hook/quota 與 /hook 相同的入口檢查；嚴格 schema；core 斷線時 503
+#[tokio::test]
+async fn quota_reports_are_forwarded_and_strict() {
+    let port = start(true).await;
+    let id = [JSON, ("X-Uran-Agent", "main"), ("X-Uran-Session", "0123456789abcdef")];
+    let ok = br#"{"five_hour":{"used_percentage":42,"resets_at":1796700000}}"#;
+    assert_eq!(http_to(port, "/hook/quota", "POST", &id, ok).await.0, 204);
+    for body in [
+        &br#"{}"#[..],
+        br#"{"five_hour":{"used_percentage":420,"resets_at":1796700000}}"#,
+        br#"{"five_hour":{"used_percentage":42,"resets_at":1796700000},"agent":"x"}"#,
+        br#"not json"#,
+    ] {
+        assert_eq!(http_to(port, "/hook/quota", "POST", &id, body).await.0, 400, "{body:?}");
+    }
+    let origin = [JSON, ("X-Uran-Agent", "main"), ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/quota", "POST", &origin, ok).await.0, 403);
+    assert_eq!(http_to(port, "/hook/quota", "POST", &[JSON], ok).await.0, 400);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/quota", "POST", &id, ok).await.0, 503);
 }

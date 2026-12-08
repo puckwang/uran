@@ -71,6 +71,22 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `text`、`status`，至少一個 | | |
 | | `status`：`open`、`doing`、`done` | | |
 | `todo_delete` | `todo_id` | | |
+| `supervise_status` | `agent`：選用，Agent 名稱；省略時為全部被監督的 | `{untrusted: true, note, agents}`：每個 Agent 的 `claimed_tasks`、`todos`、`sessions`、`tools_last_hour`、`last_activity`、`undelivered_guidance` | |
+| | | 不在自己的 `supervises` 時拒絕 | |
+| `guide` | `agent`：Agent 名稱 | `guidance_id`、`agent`、`pending` | |
+| | `text`：1..=2000 字元，不可只有空白 | 不在自己的 `supervises`、未取走的超過 20 則時拒絕 | |
+| `checklist_gen` | `repo`：agent 資料夾內的 repo，規則同 `checkout` 的 `path` | `checklist_id`、`items`、`files`、`truncated` | 90 秒 |
+| | `base`：1..=255，英數與 `._/~^-`，不以 `-` 開頭、不含 `..` (miranda 只擋開頭的 `-`，其餘由 core 檢查) | 一個 hunk 一項，含未 commit 的修改，不含未追蹤的檔案 | |
+| | `name`：選用，1..=100 字元 | 超過 2000 項只留前 2000 項，`truncated: true` | |
+| | | 不是從 agent 所屬 Environment 的容器呼叫 (來源 IP 不符) 時拒絕 | |
+| | | 每個 agent 保留最新 50 份，30 天後刪除 | |
+| `checklist_tag` | `checklist_id`、`tag`：1..=32，小寫英數開頭，之後為小寫英數與 `-`、`:` | `changed`：變更的項目數 | |
+| | `items`：選用，1..=500 個項目 id，省略為全部 | 不在這份 checklist 的項目、每項超過 16 個 tag 時拒絕 | |
+| | `remove`：選用，移除 tag | | |
+| `checklist_list` | 都選用：`checklist_id`；有 `checklist_id` 時可加 `tag`、`missing` | 無 `checklist_id`：自己的 checklist 與各 tag 的項目數 | |
+| | | 項目太多 (回覆超過 512 KiB) 時只回前面的，`truncated: true`；以 `tag`、`missing` 篩選取得其餘的 | |
+| | | 有 `checklist_id`：項目的 `item_id`、`file`、`start`、`end` (新版的行號)、`tags`，依檔案與行號排序 | |
+| | | 其他 agent 的 checklist 回報不存在 | |
 | `request_related_mrs` | `id` | 每個 MR 都符合自己的 Auto 規則時直接處理 | 1300 秒 |
 | | `mrs`：1..=20 個 `{project, iid}` | 否則第一次回傳 `pending_approval` | |
 | | `reason`：1..=1000 字元 | 每個 MR 的 `status` 與 `task_id` | |
@@ -138,14 +154,33 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | core 收下，含超過每分鐘上限而丟棄的 | 204 |
 | core 沒有連線或拒絕 | 503 |
 
+`POST /hook/guidance`：hook `/opt/uran/hooks/guidance` 取得 supervisor 給自己的建議 ([uran 架構](../../../docs/architecture.md#supervisor))，交給 claude 後確認送達。入口檢查同 `/mcp`。body 為 `{}` (取得還沒確認的建議，每則有 `id`) 或 `{"ack": [id, …]}` (確認送達：1 到 5 個正整數；重複的 key、其他欄位拒絕)；其他 body 回 400。
+
+| 結果 | 回應 |
+|---|---|
+| 格式不符 | 400 |
+| 成功 | 200，`{"guidance": [{from, text, created}]}`，最多 5 則，取走後不再回傳 |
+| core 沒有連線或拒絕 | 503 |
+
+`POST /hook/quota`：statusLine `/opt/uran/hooks/statusline` 回報的訂閱配額 ([uran 架構](../../../docs/architecture.md#訂閱配額))。入口檢查同 `/mcp`。
+
+| 欄位 | 規則 |
+|---|---|
+| `five_hour`、`seven_day` | 選用，至少一個：`{used_percentage, resets_at}` |
+| `used_percentage` | 0..=100 的數字 |
+| `resets_at` | epoch 秒，2020..2100 年 |
+| 其他欄位、型別不符 | 400 |
+
+成功 204；core 沒有連線或拒絕 503。
+
 ## 控制通道 (miranda ↔ core)
 
 一行一個 JSON，每行上限 1 MiB。超過、非 UTF-8 或格式錯誤時中斷連線。core 在「等 core」的上限內沒有回覆時，tool 結果為錯誤 `isError: true`。
 
 ```
-miranda → core  {"id":1,"op":"claim_task","agent":"main","session":"0123456789abcdef","args":{"id":3}}
+miranda → core  {"id":1,"op":"claim_task","agent":"main","session":"0123456789abcdef","source":"10.231.0.10","args":{"id":3}}
 core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
 
-`session` 是 `X-Uran-Session` 的值。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/guidance` 以 op `guidance_take` (args 為 `{}`) 或 `guidance_ack` (args 為 `{"ids": […]}`) 轉送；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。

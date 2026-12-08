@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 
 fn read(rel: &str) -> String {
     std::fs::read_to_string(format!("{}/../runtime/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -1930,4 +1931,177 @@ fn code_tools_step_is_pinned() {
         assert!(containerfile.contains(&format!("\nARG {key}=\n")), "{key}");
     }
     assert!(compose.contains("URAN_LSP: ${URAN_LSP:-}"));
+}
+
+/// managed-settings：statusLine 與 guidance hook 指向唯讀掛載的固定腳本 (`/opt/uran/hooks`)，以 sh 執行
+/// (不依賴執行權限)；PostToolUse 保留用量回報 (report)，UserPromptSubmit 只有 guidance
+#[test]
+fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
+    let v: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    assert_eq!(
+        v["statusLine"],
+        serde_json::json!({"type": "command", "command": "sh /opt/uran/hooks/statusline"})
+    );
+    let commands = |event: &str| -> Vec<String> {
+        v["hooks"][event]
+            .as_array()
+            .unwrap_or_else(|| panic!("hooks.{event}"))
+            .iter()
+            .flat_map(|m| m["hooks"].as_array().unwrap().iter())
+            .map(|h| {
+                assert_eq!(h["type"], "command", "{h}");
+                assert!(h["timeout"].as_u64().is_some_and(|t| t <= 5), "{h}");
+                h["command"].as_str().unwrap().to_string()
+            })
+            .collect()
+    };
+    let post = commands("PostToolUse");
+    assert!(post.contains(&"sh /opt/uran/hooks/report".to_string()), "{post:?}");
+    assert!(post.contains(&"sh /opt/uran/hooks/guidance".to_string()), "{post:?}");
+    assert_eq!(commands("UserPromptSubmit"), ["sh /opt/uran/hooks/guidance"]);
+    // uran 的 hook 腳本都在唯讀掛載的 /opt/uran/hooks，且隨 binary 內嵌 (runtime/config/hooks)
+    for c in ["statusline", "guidance", "report"] {
+        assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
+    }
+}
+
+/// hook 腳本在 core (miranda) 連不上時不輸出、exit 0 (不影響 Claude Code)；statusLine 只採用使用者設定中
+/// type 為 command 的 statusLine，其他型別與壞掉的設定改印預設的狀態列。需要 sh、jq、curl，沒有時略過
+#[test]
+fn hook_scripts_fail_quietly_and_status_line_is_strict() {
+    let have = |b: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("command -v {b}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !(have("jq") && have("curl")) {
+        eprintln!("hook scripts: jq or curl missing; skipped");
+        return;
+    }
+    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
+    let home = tempfile::tempdir().unwrap();
+    let run = |script: &str, stdin: &str| -> (bool, String) {
+        let mut c = Command::new("sh")
+            .arg(format!("{hooks}/{script}"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("URAN_AGENT", "main")
+            .env("URAN_SESSION", "0123456789abcdef")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    // guidance：miranda 連不上 (名稱解析失敗) 時不輸出；不認得的事件不呼叫
+    for event in ["PostToolUse", "UserPromptSubmit", "Stop", "\"; rm -rf / #"] {
+        let input = serde_json::json!({"hook_event_name": event}).to_string();
+        assert_eq!(run("guidance", &input), (true, String::new()), "{event}");
+    }
+    assert_eq!(run("guidance", "not json"), (true, String::new()));
+    // statusLine：預設印出模型與配額 (配額送不出去也不影響)
+    let status = serde_json::json!({
+        "model": {"display_name": "Opus"},
+        "rate_limits": {"five_hour": {"used_percentage": 42.7, "resets_at": 1796700000}, "seven_day": {"used_percentage": "x"}}
+    })
+    .to_string();
+    assert_eq!(run("statusline", &status), (true, "Opus · 5h 42%\n".to_string()));
+    assert!(run("statusline", "not json").0);
+    // 配額送給 miranda 的內容 (以假的 curl 記下 --data-binary)：只有一個區間時也送、重置時間取整數、
+    // 不合格的區間不放；內容沒變時不重送
+    let bin = tempfile::tempdir().unwrap();
+    let sent = bin.path().join("sent");
+    std::fs::write(
+        bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\n",
+            sent.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let post = |stdin: &str| {
+        let mut c = Command::new("sh")
+            .arg(format!("{hooks}/statusline"))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .env("HOME", home.path())
+            .env("URAN_AGENT", "quota")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        c.wait().unwrap();
+    };
+    let read_sent = |want: usize| -> Vec<String> {
+        // curl 在背景送出：等到有 want 行 (最多 5 秒)
+        for _ in 0..100 {
+            let lines: Vec<String> = std::fs::read_to_string(&sent)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() >= want {
+                return lines;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::fs::read_to_string(&sent)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let one = r#"{"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1796700000.9}}}"#;
+    post(one);
+    assert_eq!(
+        read_sent(1),
+        [r#"{"five_hour":{"used_percentage":42.5,"resets_at":1796700000}}"#]
+    );
+    post(one);
+    post(
+        r#"{"rate_limits":{"five_hour":{"used_percentage":"x","resets_at":1},"seven_day":{"used_percentage":7,"resets_at":1797000000}}}"#,
+    );
+    post(r#"{"rate_limits":{}}"#);
+    post("not json");
+    assert_eq!(
+        read_sent(2),
+        [
+            r#"{"five_hour":{"used_percentage":42.5,"resets_at":1796700000}}"#,
+            r#"{"seven_day":{"used_percentage":7,"resets_at":1797000000}}"#
+        ],
+        "unchanged, empty and broken input send nothing"
+    );
+    // 使用者自己的 statusLine：只採用 type command
+    std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"statusLine": {"type": "command", "command": "echo own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(run("statusline", &status), (true, "own\n".to_string()));
+    for other in [
+        r#"{"statusLine": {"type": "static", "command": "echo own"}}"#,
+        r#"{"statusLine": "echo own"}"#,
+        r#"{"statusLine": {"type": "command", "command": ["echo", "own"]}}"#,
+        "{broken",
+    ] {
+        std::fs::write(&settings, other).unwrap();
+        assert_eq!(
+            run("statusline", &status),
+            (true, "Opus · 5h 42%\n".to_string()),
+            "{other}"
+        );
+    }
 }

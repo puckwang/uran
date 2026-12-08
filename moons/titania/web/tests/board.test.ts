@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../src/api/types";
-import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, originText } from "../src/lib/board";
+import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -289,5 +289,14 @@ describe("compactCount", () => {
     expect(compactCount(12_345_678)).toBe("12.3M");
     expect(compactCount(-1)).toBe("—");
     expect(compactCount(Number.NaN)).toBe("—");
+  });
+});
+
+describe("originLabel", () => {
+  const o = (kind: string, project: string | null, iid: number | null) => ({ kind, project, iid, url: null });
+  it("有 ref 顯示 ref，否則顯示類型 (不會是 [object Object])", () => {
+    expect(originLabel(o("mr", "g/p", 12))).toBe("g/p!12");
+    expect(originLabel(o("repo", "g/p", null))).toBe("g/p");
+    expect(originLabel(o("manual", null, null))).toBe("手動");
   });
 });

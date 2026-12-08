@@ -261,8 +261,11 @@ test("含 HTML、bidi、零寬字元的任務標題只顯示成文字", async ({
   // 總覽與 Agent 卡片也一樣
   await page.goto("/#/agents");
   await expect(page.locator(".acard").filter({ hasText: "auto-1" })).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
+  // 主機稽核 widget 預設隱藏：以存在這個瀏覽器的版面打開
   await page.goto("/#/");
-  await expect(page.locator(".w").filter({ hasText: "最近的主機稽核" })).toContainText("onerror=alert(1)");
+  await page.evaluate(() => localStorage.setItem("uran.dashboard", JSON.stringify({ items: [{ id: "audit", size: 4, hide: false }] })));
+  await page.reload();
+  await expect(page.getByRole("region", { name: "主機稽核" })).toContainText("onerror=alert(1)");
   await page.goto("/#/audit/host");
   await expect(page.locator("table.grid")).toContainText("note=<img src=x onerror=alert(1)> �gnp.exe�尾");
   expect(await page.locator("main img, main script").count()).toBe(0);
@@ -599,12 +602,11 @@ test("版型：沒有麵包屑；標題 → 操作列 → 篩選列 → 表格 (
     await expect(page.locator(".crumb")).toHaveCount(0);
     await expect(page.locator("main")).not.toContainText("›");
   }
-  // 總覽：沒有標題列與操作列；右上角是更新時間
+  // 總覽：沒有標題列與操作列；上方是固定的頂端列 (狀態、配額、更新時間的按鈕、時間範圍、自訂)
   await page.goto("/#/");
   await expect(page.locator(".title, .cmdbar")).toHaveCount(0);
-  await expect(page.locator(".ovtop")).toHaveText(/^更新於 \d{2}:\d{2}$/);
-  // 背景輪詢自動更新：沒有重新整理按鈕
-  await expect(page.getByRole("button", { name: "重新整理" })).toHaveCount(0);
+  await expect(page.locator(".ovtop").getByRole("button", { name: "立即更新" })).toHaveText(/\d{2}:\d{2}/);
+  await expect(page.locator(".ovtop").getByRole("button", { name: "自訂" })).toBeVisible();
   const top = await page.locator(".ovtop").boundingBox();
   const firstWidget = await page.locator(".w").first().boundingBox();
   expect(top && firstWidget && firstWidget.y > top.y).toBe(true);
@@ -670,7 +672,7 @@ test("窄螢幕 (< 900px)：篩選列換行，整頁不水平捲動", async ({ p
   await expectClean(page, w);
 });
 
-test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點除外)", async ({ page }) => {
+test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! / i 圖示除外)", async ({ page }) => {
   const w = await watch(page);
   // 其他測試可能已處理掉待核准：總覽固定回 3 筆待核准，讓導覽的未讀數一定出現
   await page.route("**/api/overview", async (route) => {
@@ -700,6 +702,8 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點除外
       };
       for (const el of document.querySelectorAll("body *")) {
         const r = el.getBoundingClientRect();
+        // 狀態圓點 (處理序列的狀態列與卡片)、總覽的 ! / i 圖示 (定案的 demo) 維持正圓
+        if ((el.classList.contains("bd-dot") || el.classList.contains("tipb") || el.classList.contains("sev")) && !includeDots) continue;
         check(el, getComputedStyle(el), r.width, r.height, "");
         // 狀態圓點 (.st 的 ::before) 維持正圓
         if (el.classList.contains("st") && !includeDots) continue;
@@ -1190,7 +1194,7 @@ test("載入中：資料到達前顯示骨架；重新整理時保留舊資料�
   await expect(page.locator(".wg[aria-busy=true]")).toBeAttached();
   await expect(page.locator(".toprog.on")).toBeAttached();
   await expect(page.locator(".w-skel")).toHaveCount(0, { timeout: 5000 });
-  await expect(page.locator(".w").filter({ hasText: "待核准" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "處理序列" })).toBeVisible();
   await delay(page, "GET", "/api/overview", 0);
 
   // 表格的骨架列

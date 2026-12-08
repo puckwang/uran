@@ -171,6 +171,8 @@ const CONFIRM = new Set(["workspace", "gitlab.url"]);
 const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
 
 const state = {
+  /** 誘餌檔被碰到而鎖住的 Environment */
+  decoys: [{ environment: "sandbox", path: "/opt/backup/.env", events: ["open", "read"], at: iso(-30) }],
   sessions: new Map(), // sid -> { csrf, last }
   requests: [], // { method, path, poll } (測試確認哪些請求是背景輪詢)
   cspReports: [],
@@ -296,6 +298,10 @@ function system() {
     mem_total: 16 * GiB,
     swap_total: 2 * GiB,
     swap_used: 512 * MiB,
+    disk_total: 500 * GiB,
+    disk_used: 365 * GiB,
+    mem_available: 1.2 * GiB,
+    host_cpu_x10: 2400,
     outdated: state.outdated,
   };
 }
@@ -307,6 +313,7 @@ function usage() {
         name: "main",
         cpu_x10: 1520,
         mem: 2.4 * GiB,
+        swap: 128 * MiB,
         background: 2,
         procs: [
           { pid: 412, command: "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", cpu_x10: 820, mem: 1.1 * GiB, seconds: 5400 },
@@ -314,7 +321,7 @@ function usage() {
           { pid: 1011, command: `sh -c ${XSS_TITLE}`, cpu_x10: 100, mem: 4 * MiB, seconds: 30 },
         ],
       },
-      { name: "auto-1", cpu_x10: 315, mem: 1.2 * GiB, background: 0, procs: [{ pid: 2001, command: "claude -p", cpu_x10: 315, mem: 1.2 * GiB, seconds: 300 }] },
+      { name: "auto-1", cpu_x10: 315, mem: 1.2 * GiB, swap: 0, background: 0, procs: [{ pid: 2001, command: "claude -p", cpu_x10: 315, mem: 1.2 * GiB, seconds: 300 }] },
     ],
   };
 }
@@ -325,7 +332,7 @@ const records = (kind) =>
     // 網站：i = 3 為 port 造成的封鎖 (加白名單也沒用)；i = 6 與 i = 0 同網域 (允許後兩列都顯示「已允許」)
     if (kind === "hosts") {
       const host = i === 3 ? "blocked3.example.com:22" : i === 6 ? "blocked0.example.com:443" : `blocked${i}.example.com:443`;
-      return { ts, agent: "172.19.0.5", name: i % 3 === 0 ? host : "api.anthropic.com:443", group: "CONNECT", detail: String(1200 + i), outcome: i % 3 === 0 ? "blocked" : "allowed" };
+      return { ts, agent: "10.231.0.10", name: i % 3 === 0 ? host : "api.anthropic.com:443", group: "CONNECT", detail: String(1200 + i), outcome: i % 3 === 0 ? "blocked" : "allowed" };
     }
     // 套件：i = 8 為白名單以外的拒絕原因 (沒有允許)
     if (kind === "packages")
@@ -1010,10 +1017,60 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/pending") {
     return send(res, 200, [
-      { kind: "image_stale", count: 9 },
-      { kind: "proposals", count: 1 },
-      ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1 }] : []),
+      { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
+      { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
+      ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1, at_ms: now - 80 * 60_000 }] : []),
     ]);
+  }
+  if (path === "/api/quota") {
+    const t = Math.floor(now / 1000);
+    return send(res, 200, { agent: "main", updated: t, five_hour: { used: 42, resets_at: t + 3600 }, seven_day: { used: 87, resets_at: t + 3 * 86400 } });
+  }
+  if (path === "/api/dashboard") {
+    const range = url.searchParams.get("range");
+    if (!["1h", "24h", "7d"].includes(range)) return send(res, 400, { error: "invalid", field: "range" });
+    const n = range === "1h" ? 60 : range === "24h" ? 72 : 84;
+    const bucket = range === "1h" ? 60_000 : range === "24h" ? 1_200_000 : 7_200_000;
+    return send(res, 200, {
+      from_ms: now - n * bucket,
+      bucket_ms: bucket,
+      trend: Array.from({ length: n }, (_, i) => ({ done: i % 3 === 0 ? 2 : i % 7 === 0 ? 1 : 0, failed: i === n - 2 || i === 8 ? 1 : 0, approvals: i === n - 1 ? 1 : 0 })),
+      approvals: { requested: 1, decided: 3, avg_response_s: 240, expired: 0 },
+      agents: [{ name: "reviewer", run_ms: 1_200_000, done: 4, failed: 1, tools: 21, tool_failures: 1, input_tokens: 18_200, output_tokens: 3_100, strip: Array.from({ length: n }, (_, i) => (i === n - 1 ? 3 : i > n - 5 ? 1 : 0)) }],
+      reviews: [{ agent: "reviewer", name: "mr-34", repo: "team/app", items: 20, tagged: 14, tags: { security: 9, perf: 5 } }],
+      guidance: [{ from: "lead", to: "reviewer", text: "先跑完單元測試再 push", created_ms: now - 600_000, delivered: true }],
+      decoys: state.decoys,
+      agent_meta: agents()
+        .filter((a) => a.configured)
+        .map((a, i) => ({ name: a.name, environment: a.environment, model: i % 2 === 0 ? "opus" : null, concurrency: 2, repos: i })),
+      env_ips: state.environments.map((e, i) => ({ environment: e.name, ip: `10.231.0.${10 + i}` })),
+      security: [
+        ...state.decoys.map((d) => ({ ts_ms: Date.parse(d.at), kind: "decoy", target: `${d.environment}: ${d.path}`, action: "stopped", environment: d.environment, detail: "" })),
+        { ts_ms: now - 120 * 60_000, kind: "secret", target: "main push group/app", action: "blocked", environment: "", detail: "" },
+        { ts_ms: now - 200 * 60_000, kind: "decoy", target: "default: /srv/.aws/credentials", action: "stop_failed", environment: "default", detail: "" },
+        { ts_ms: now - 300 * 60_000, kind: "login_failed", target: "mallory", action: "refused", environment: "", detail: "3" },
+        { ts_ms: now - 400 * 60_000, kind: "watch_failed", target: "sandbox", action: "unwatched", environment: "sandbox", detail: XSS_TITLE },
+      ],
+      gitlab: [
+        { ts_ms: now - 2 * 60_000, kind: "mr", op: "read_threads", project: "group/app", agent: "reviewer", result: "ok" },
+        { ts_ms: now - 4 * 60_000, kind: "push", op: "push", project: "group/app", agent: "main", result: "pending" },
+        { ts_ms: now - 9 * 60_000, kind: "pull", op: "checkout", project: "group/app", agent: "reviewer", result: "ok" },
+        { ts_ms: now - 15 * 60_000, kind: "issue", op: "read_issue", project: "group/web", agent: "main", result: "error" },
+        { ts_ms: now - 21 * 60_000, kind: "other", op: "comment", project: XSS_TITLE, agent: "main", result: "ok" },
+      ],
+      gitlab_polled_ms: now - 120_000,
+      repos: [
+        { agent: "main", path: "gitlab/group/app/1/repo", project: "group/app", created_ms: now - 3_600_000, state: "diverged", ahead: 1, dirty: false, bytes: 310 * MiB },
+        { agent: "reviewer", path: "gitlab/group/app/2/repo", project: "group/app", created_ms: now - 7_200_000, state: "synced", ahead: 0, dirty: true, bytes: null },
+      ],
+      system: Array.from({ length: n }, (_, i) => (i % 9 === 4 ? null : { cpu: 300 + ((i * 37) % 300), ram: 880 + (i % 5) * 4, swap: 250, disk: 730 })),
+    });
+  }
+  if (path === "/api/decoy/ack" && method === "POST") {
+    const body = await readBody(req);
+    const before = state.decoys.length;
+    state.decoys = state.decoys.filter((d) => d.environment !== body.name);
+    return before === state.decoys.length ? send(res, 400, { error: `environment ${body.name} is not locked` }) : send(res, 200, {});
   }
   if (path === "/api/logs") {
     const service = url.searchParams.get("service");

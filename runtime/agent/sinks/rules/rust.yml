@@ -1,0 +1,56 @@
+# Rust。id 的第一段是 uran-sinks 的類別。先只列高風險的呼叫，雜訊大的 (std::fs 的路徑、reqwest 的網址) 不列。
+# 「不是常數」：引數含小寫開頭的識別字 (變數、函式、format! 等巨集)；字串常值與全大寫的常數不算
+# 執行外部程式：Command::new 的程式，或 arg／args 的參數不是常數
+id: process-rust
+language: Rust
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '(^|::)Command::new$' }
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+                - { kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } }
+                - { has: { stopBy: end, kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } } }
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            kind: field_expression
+            all:
+              - has: { field: field, regex: '^(arg|args)$' }
+              - has:
+                  field: value
+                  any:
+                    - { kind: call_expression, has: { field: function, regex: '(^|::)Command::new$' } }
+                    - { has: { stopBy: end, kind: call_expression, has: { field: function, regex: '(^|::)Command::new$' } } }
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+                - { kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } }
+                - { has: { stopBy: end, kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } } }
+---
+# 改檔案權限
+id: file-rust
+language: Rust
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::|\.)set_permissions$' }
+---
+# 繞過編譯器的記憶體安全檢查
+id: memory-rust
+language: Rust
+rule:
+  any:
+    - kind: unsafe_block
+    - kind: function_item
+      has: { kind: function_modifiers, regex: '\bunsafe\b' }
+    - kind: impl_item
+      regex: '^unsafe\s+impl\b'
+    - kind: call_expression
+      has: { field: function, regex: '(^|::|\.)(from_utf8_unchecked|from_utf8_unchecked_mut|transmute|transmute_copy)$' }

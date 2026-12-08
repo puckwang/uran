@@ -61,7 +61,8 @@ export function formatBytes(n: number | null | undefined): string {
     v /= 1024;
     i++;
   }
-  return i === 0 ? `${v} B` : `${v.toFixed(1)} ${UNITS[i]}`;
+  // 100 以上不顯示小數 (`310 MiB`)
+  return i === 0 ? `${v} B` : `${v >= 99.95 ? Math.round(v) : v.toFixed(1)} ${UNITS[i]}`;
 }
 
 /** 秒 → `45 秒`、`12 分`、`3 小時 5 分`、`2 天 4 小時` */
@@ -72,8 +73,9 @@ export function formatDuration(s: number | null | undefined): string {
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min} 分`;
   const h = Math.floor(min / 60);
-  if (h < 24) return `${h} 小時 ${min % 60} 分`;
-  return `${Math.floor(h / 24)} 天 ${h % 24} 小時`;
+  // 整點不寫「0 分」、整天不寫「0 小時」
+  if (h < 24) return min % 60 === 0 ? `${h} 小時` : `${h} 小時 ${min % 60} 分`;
+  return h % 24 === 0 ? `${Math.floor(h / 24)} 天` : `${Math.floor(h / 24)} 天 ${h % 24} 小時`;
 }
 
 /** 到 `untilMs` 還剩多少秒 (已過為 0) */

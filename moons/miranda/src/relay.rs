@@ -73,6 +73,11 @@ impl Relay {
         })
     }
 
+    /// 一般請求的等待上限
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     pub async fn connected(&self) -> bool {
         self.inner.lock().await.tx.is_some()
     }
@@ -84,8 +89,26 @@ impl Relay {
 
     /// 同 [`Relay::call`]，指定等待上限 (`checkout` 需要 clone，比一般請求久)。
     pub async fn call_with(&self, op: &str, agent: &str, session: &str, args: Value, timeout: Duration) -> Reply {
+        self.call_from(op, agent, session, args, timeout, None).await
+    }
+
+    /// 同 [`Relay::call_with`]，加上連線的來源 IP (`source`)：core 用來確認請求來自 agent 所屬 Environment 的
+    /// 容器 (agent 網路的固定 IP；容器沒有 NET_ADMIN、NET_RAW，改不了自己的 IP)
+    pub async fn call_from(
+        &self,
+        op: &str,
+        agent: &str,
+        session: &str,
+        args: Value,
+        timeout: Duration,
+        source: Option<std::net::IpAddr>,
+    ) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let line = json!({"id": id, "op": op, "agent": agent, "session": session, "args": args}).to_string();
+        let mut line = json!({"id": id, "op": op, "agent": agent, "session": session, "args": args});
+        if let Some(ip) = source {
+            line["source"] = json!(ip.to_canonical().to_string());
+        }
+        let line = line.to_string();
         let (otx, orx) = oneshot::channel();
         let tx = {
             let mut g = self.inner.lock().await;

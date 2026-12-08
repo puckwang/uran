@@ -93,6 +93,9 @@ pub struct AgentConfig {
     /// 容器內丟棄未提交變更的 git 指令 (`git reset --hard`、`git clean -fd`)：`deny`、`ask` (預設)、`allow`
     /// (寫進 managed-settings 的 deny 或 ask；headless 的 auto 遇到 ask 等於拒絕)
     pub git_discard: String,
+    /// 誘餌檔 (docs/architecture.md)：執行中的 agent 容器內建立看起來像秘密的檔案並監看，被碰到時停止並鎖住
+    /// 整個 Environment。預設開啟
+    pub decoys: bool,
 }
 
 /// `agent.image_max_age_days` 的上限 (天)
@@ -114,6 +117,7 @@ impl Default for AgentConfig {
             npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
             telemetry: false,
             git_discard: "ask".into(),
+            decoys: true,
         }
     }
 }

@@ -12,6 +12,16 @@ rule:
         - has: { field: function, regex: '(^|[.:])Type\??\.GetType$' }
         - has: { field: arguments, has: { kind: argument, nthChild: 1, not: { has: { kind: string_literal } } } }
 ---
+# 載入原生程式庫：P/Invoke 與 NativeLibrary
+id: eval-csharp-native
+language: CSharp
+rule:
+  any:
+    - kind: attribute
+      has: { field: name, regex: '(^|[.:])(DllImport|LibraryImport)(Attribute)?$' }
+    - kind: invocation_expression
+      has: { field: function, regex: '(^|[.:])NativeLibrary\??\.(Load|TryLoad)$' }
+---
 id: process-csharp
 language: CSharp
 rule:
@@ -29,6 +39,16 @@ rule:
       has: { field: type, regex: '(^|[.:])(HttpClient|WebClient)$' }
     - kind: invocation_expression
       has: { field: function, regex: '(^|[.:])(Http)?WebRequest\??\.Create$|\??\.CreateClient$' }
+---
+# http 以外的對外連線 (TCP、UDP、WebSocket、SMTP、DNS)
+id: net-csharp
+language: CSharp
+rule:
+  any:
+    - kind: object_creation_expression
+      has: { field: type, regex: '(^|[.:])(TcpClient|UdpClient|Socket|ClientWebSocket|SmtpClient|SslStream)$' }
+    - kind: invocation_expression
+      has: { field: function, regex: '(^|[.:])Dns\??\.(GetHostAddresses|GetHostAddressesAsync|GetHostEntry|GetHostEntryAsync|Resolve|BeginGetHostAddresses)$' }
 ---
 # 讀、寫、刪除檔案，解壓縮 (zip slip)，以及把檔案送給 client (path traversal)
 id: file-csharp

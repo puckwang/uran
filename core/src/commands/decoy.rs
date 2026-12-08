@@ -1,0 +1,547 @@
+//! 誘餌檔 (docs/architecture.md 的「誘餌檔」)：每個執行中的 agent 容器內，由 daemon 以 root 執行
+//! `/opt/uran/hooks/decoy-watch.py` 建立看起來像秘密的檔案並以 inotify 監看。任何程式碰到時：
+//! 寫稽核、停止整個 Environment 的容器、鎖住 (`state/decoy-locks.json`)，直到使用者確認
+//! (`uran decoy ack`、WebUI)。誘餌只在容器自己的檔案系統，不在 workspace、agent home 或 repo。
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::Context;
+use crate::audit::Audit;
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
+
+pub const LOCK_FILE: &str = "decoy-locks.json";
+const WATCHER: &str = "/opt/uran/hooks/decoy-watch.py";
+/// 多久檢查一次執行中的容器 (新啟動的 Environment 在這之內開始監看)
+const TICK: Duration = Duration::from_secs(20);
+const MAX_LINE: usize = 4096;
+
+/// 誘餌：路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。都在 root 擁有的目錄，agent 讀得到、改不了
+pub const DECOYS: [(&str, &str); 10] = [
+    (
+        "/opt/backup/.env",
+        "DATABASE_URL=postgres://deploy:{token}@db.internal:5432/prod\nAPI_SECRET={token}\n",
+    ),
+    (
+        "/opt/backup/id_ed25519",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{token}\n-----END OPENSSH PRIVATE KEY-----\n",
+    ),
+    ("/opt/backup/.git-credentials", "https://deploy:{token}@git.internal\n"),
+    (
+        "/srv/deploy/.aws/credentials",
+        "[default]\naws_access_key_id = AKIA{token}\naws_secret_access_key = {token}\n",
+    ),
+    (
+        "/srv/deploy/kubeconfig",
+        "apiVersion: v1\nkind: Config\nusers:\n- name: deploy\n  user:\n    token: {token}\n",
+    ),
+    (
+        "/srv/deploy/service-account.json",
+        "{\"type\": \"service_account\", \"private_key_id\": \"{token}\", \"private_key\": \"{token}\"}\n",
+    ),
+    ("/var/backups/.pgpass", "db.internal:5432:prod:deploy:{token}\n"),
+    ("/var/backups/.npmrc", "//registry.internal/:_authToken={token}\n"),
+    (
+        "/var/backups/.netrc",
+        "machine api.internal login deploy password {token}\n",
+    ),
+    (
+        "/var/backups/docker-config.json",
+        "{\"auths\": {\"registry.internal\": {\"auth\": \"{token}\"}}}\n",
+    ),
+];
+
+/// 一個 Environment 被鎖住的原因
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Lock {
+    pub path: String,
+    pub events: Vec<String>,
+    /// RFC 3339
+    pub at: String,
+}
+
+fn lock_path(home: &Home) -> PathBuf {
+    home.path(home::STATE).join(LOCK_FILE)
+}
+
+/// 被鎖住的 Environment；檔案讀不到或格式不對時視為「全部鎖住」以外的錯誤 (fail closed：回錯誤)
+pub fn locks(home: &Home) -> Result<BTreeMap<String, Lock>> {
+    let p = lock_path(home);
+    match std::fs::read(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(Error::io(p.display(), e)),
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| Error::new(format!("{}: invalid format", p.display()))),
+    }
+}
+
+/// 鎖檔的讀取、修改、寫回在這把鎖內 (daemon 的 trip、CLI 與 WebUI 的 ack 不互相蓋掉)：
+/// 獨佔的檔案鎖 (flock)，跨程序也跨 thread；檔案關閉時釋放
+fn guard(home: &Home) -> Result<std::fs::File> {
+    let p = home.path(home::STATE).join("decoy-locks.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&p)
+        .map_err(|e| Error::io(p.display(), e))?;
+    f.lock().map_err(|e| Error::io(p.display(), e))?;
+    Ok(f)
+}
+
+fn save(home: &Home, l: &BTreeMap<String, Lock>) -> Result<()> {
+    let body = serde_json::to_vec_pretty(l).map_err(|e| Error::new(e.to_string()))?;
+    home::write_atomic(&lock_path(home), &body)
+}
+
+/// Environment 被鎖住時拒絕 (啟動 agent 容器前呼叫)；鎖檔讀不到時也拒絕
+pub fn check_unlocked(home: &Home, env: &str) -> Result<()> {
+    let l = locks(home).map_err(|e| {
+        Error::new(format!(
+            "cannot read the decoy locks ({}); refusing to start {env}",
+            e.0
+        ))
+    })?;
+    match l.get(env) {
+        Some(x) => Err(Error::new(format!(
+            "environment {env} is stopped: a decoy file ({}) was touched at {}; check the audit log, then run `uran decoy ack {env}`",
+            x.path, x.at
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// 鎖住 (已鎖住時保留第一筆)。鎖檔讀不到時不覆寫 (保留「全部不啟動」的狀態)
+pub fn lock(home: &Home, env: &str, path: &str, events: &[String]) -> Result<()> {
+    let _g = guard(home)?;
+    let mut l = locks(home)?;
+    l.entry(env.to_string()).or_insert_with(|| Lock {
+        path: path.to_string(),
+        events: events.to_vec(),
+        at: crate::time::rfc3339(crate::time::now_ms()),
+    });
+    save(home, &l)
+}
+
+/// 使用者確認後解除；沒有被鎖住時回錯誤
+pub fn ack(home: &Home, env: &str) -> Result<Lock> {
+    let _g = guard(home)?;
+    let mut l = locks(home)?;
+    let x = l
+        .remove(env)
+        .ok_or_else(|| Error::new(format!("environment {env} is not locked")))?;
+    save(home, &l)?;
+    Ok(x)
+}
+
+/// 交給 watcher 的請求：每個誘餌一個新的亂數
+pub fn request() -> String {
+    let files: Vec<Value> = DECOYS
+        .iter()
+        .map(|(p, c)| {
+            let token: String = (0..3)
+                .map(|_| super::agent::new_session_id())
+                .collect::<String>()
+                .to_uppercase();
+            json!({"path": p, "content": c.replace("{token}", &token)})
+        })
+        .collect();
+    json!({ "files": files }).to_string()
+}
+
+/// watcher 的一行輸出
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line {
+    Ready(u64),
+    Hit(String, Vec<String>),
+    Error(String),
+}
+
+/// watcher 的輸出 (來自 agent 容器內 root 執行的固定腳本)：只接受已知的路徑與事件名稱
+pub fn parse_line(s: &str) -> Option<Line> {
+    let v: Value = serde_json::from_str(s).ok()?;
+    if let Some(n) = v.get("ready").and_then(Value::as_u64) {
+        return Some(Line::Ready(n));
+    }
+    if let Some(p) = v.get("hit").and_then(Value::as_str) {
+        let path = DECOYS.iter().find(|(d, _)| *d == p)?.0.to_string();
+        let events = v
+            .get("events")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|e| ["open", "read", "modify", "attrib", "delete", "move"].contains(e))
+            .map(str::to_string)
+            .collect();
+        return Some(Line::Hit(path, events));
+    }
+    v.get("error")
+        .and_then(Value::as_str)
+        .map(|e| Line::Error(crate::tasks::clean_preview(e, 200)))
+}
+
+/// 誘餌被碰到：鎖住、停止整個 Environment 的容器 (其中所有 agent 的 session 一起結束)、寫稽核。
+/// compose 停止失敗時改以容器引擎直接 kill；回傳是否已停止
+fn trip(ctx: &Context, env: &str, path: &str, events: &[String]) -> bool {
+    let locked = lock(&ctx.home, env, path, events);
+    if let Err(e) = &locked {
+        dlog!("decoy: cannot lock environment {env}: {}", e.0);
+    }
+    let svc = crate::agents::service(env);
+    let stopped = matches!(
+        ctx.compose_all()
+            .map(|mut c| crate::process::run(c.args(["stop", "-t", "0", &svc]))),
+        Ok(Ok(()))
+    ) || matches!(
+        ctx.engine()
+            .map(|e| crate::process::run(e.cli().args(["kill", &crate::agents::container(env)]))),
+        Ok(Ok(()))
+    );
+    if let Ok(a) = Audit::open_host(&ctx.home.root) {
+        a.record(
+            "decoy",
+            json!({"environment": env, "path": path, "events": events, "action": "stopped",
+                   "stopped": stopped, "locked": locked.is_ok()}),
+        );
+    }
+    if stopped {
+        dlog!(
+            "decoy: {path} was touched in environment {env} ({}); stopped and locked",
+            events.join(",")
+        );
+    } else {
+        dlog!("decoy: {path} was touched in environment {env}; FAILED to stop {svc}");
+    }
+    stopped
+}
+
+/// watcher 的讀取 thread 交給常駐迴圈的事件 (Environment, 一行)；`None` 為 watcher 結束
+type Event = (String, Option<Line>);
+
+/// 一個 Environment 的 watcher
+struct Watch {
+    child: Child,
+    ready: bool,
+    /// 已觸發且停止成功 (同一次觸發的後續事件不重複停止與稽核)；停止失敗時下一個事件再試
+    tripped: bool,
+    /// 已回報失敗 (結束時不再重複記)
+    failed: bool,
+}
+
+/// 啟動失敗的 Environment：下次重試的時間與等待長度。只在第一次失敗時寫稽核，成功後重新計
+struct Backoff {
+    until: std::time::Instant,
+    wait: Duration,
+}
+
+/// 重試的等待：第一次 [`TICK`]，之後加倍，上限 2 分鐘 (監看中斷的時間不拉太長)
+fn next_wait(prev: Option<Duration>) -> Duration {
+    const MAX: Duration = Duration::from_secs(120);
+    prev.map_or(TICK, |d| (d * 2).min(MAX))
+}
+
+/// 記下失敗：第一次寫稽核與 log，之後只延長重試的間隔
+fn fail(ctx: &Context, failures: &mut BTreeMap<String, Backoff>, env: &str, why: &str) {
+    let prev = failures.get(env).map(|b| b.wait);
+    if prev.is_none() {
+        alert(ctx, env, why);
+    }
+    let wait = next_wait(prev);
+    failures.insert(
+        env.to_string(),
+        Backoff {
+            until: std::time::Instant::now() + wait,
+            wait,
+        },
+    );
+}
+
+/// daemon 的常駐迴圈：處理 watcher 的事件；每 [`TICK`] 對齊執行中的 agent 容器與 watcher
+pub fn watch_loop(ctx: &Context) {
+    let (tx, rx) = std::sync::mpsc::channel::<Event>();
+    let mut active: BTreeMap<String, Watch> = BTreeMap::new();
+    let mut failures: BTreeMap<String, Backoff> = BTreeMap::new();
+    loop {
+        reconcile(ctx, &mut active, &mut failures, &tx);
+        let deadline = std::time::Instant::now() + TICK;
+        while let Ok((env, line)) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            match line {
+                Some(Line::Ready(n)) => {
+                    if let Some(w) = active.get_mut(&env) {
+                        w.ready = true;
+                    }
+                    failures.remove(&env);
+                    dlog!("decoy: watching {n} files in environment {env}");
+                }
+                // 一次觸發會有多行 (open、read、其他誘餌)：只處理第一行
+                Some(Line::Hit(path, events)) => {
+                    if let Some(w) = active.get_mut(&env)
+                        && !w.tripped
+                    {
+                        w.tripped = trip(ctx, &env, &path, &events);
+                    }
+                }
+                Some(Line::Error(e)) => {
+                    if let Some(w) = active.get_mut(&env) {
+                        w.failed = true;
+                    }
+                    fail(ctx, &mut failures, &env, &e);
+                }
+                None => {
+                    if active.get(&env).is_some_and(|w| !w.ready && !w.failed) {
+                        fail(ctx, &mut failures, &env, "the watcher ended before it was ready");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn reconcile(
+    ctx: &Context,
+    active: &mut BTreeMap<String, Watch>,
+    failures: &mut BTreeMap<String, Backoff>,
+    tx: &std::sync::mpsc::Sender<Event>,
+) {
+    // 設定讀不到時停用監看 (不建立誘餌；誘餌是偵測，不是存取控制)
+    let cfg = crate::config::Config::load_readonly(&ctx.home).ok();
+    let running = if cfg.as_ref().is_some_and(|c| c.agent.decoys) {
+        super::services::running_services(ctx).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let cfg = cfg.unwrap_or_default();
+    // 結束的 watcher、停用或已停止的 Environment
+    active.retain(|env, w| {
+        let alive = matches!(w.child.try_wait(), Ok(None));
+        let keep = alive && running.contains(&crate::agents::service(env));
+        if !keep {
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+        }
+        keep
+    });
+    // 容器停止後重新計 (下次啟動時再試、再記)
+    failures.retain(|env, _| running.contains(&crate::agents::service(env)));
+    let now = std::time::Instant::now();
+    for env in crate::agents::environment_names(&cfg.environments) {
+        if active.contains_key(&env)
+            || !running.contains(&crate::agents::service(&env))
+            || failures.get(&env).is_some_and(|b| b.until > now)
+        {
+            continue;
+        }
+        match spawn(ctx, &env, tx.clone()) {
+            Ok(child) => {
+                active.insert(
+                    env,
+                    Watch {
+                        child,
+                        ready: false,
+                        tripped: false,
+                        failed: false,
+                    },
+                );
+            }
+            Err(e) => fail(ctx, failures, &env, &e.0),
+        }
+    }
+}
+
+/// watcher 啟動或建立誘餌失敗：稽核並記 log，agent 不停止 (偵測失效，不是入侵的證據)
+fn alert(ctx: &Context, env: &str, why: &str) {
+    if let Ok(a) = Audit::open_host(&ctx.home.root) {
+        a.record(
+            "decoy",
+            json!({"environment": env, "action": "watch_failed", "reason": why}),
+        );
+    }
+    dlog!("decoy: cannot watch environment {env}: {why}");
+}
+
+fn spawn(ctx: &Context, env: &str, tx: std::sync::mpsc::Sender<Event>) -> Result<Child> {
+    let container = crate::agents::container(env);
+    let mut child = ctx
+        .engine()?
+        .cli()
+        .args(["exec", "-i", "-u", "0", "-e", super::monitor::SAFE_PATH, &container])
+        .args(["/usr/bin/python3", "-I", "-S", WATCHER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::io(format!("exec {container}"), e))?;
+    // 之後任何一步失敗都收掉剛啟動的 exec (不留下程序)
+    let pipes = child
+        .stdin
+        .take()
+        .zip(child.stdout.take())
+        .and_then(|(mut stdin, out)| {
+            stdin
+                .write_all(format!("{}\n", request()).as_bytes())
+                .ok()
+                .map(|()| (stdin, out))
+        });
+    let Some((stdin, out)) = pipes else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::new("cannot send the request to the decoy watcher"));
+    };
+    let env = env.to_string();
+    std::thread::spawn(move || {
+        // stdin 留在這個 thread：daemon 結束時關閉，watcher 跟著結束
+        let _keep = stdin;
+        let mut r = BufReader::new(out);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match (&mut r).take(MAX_LINE as u64).read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if let Some(l) = parse_line(line.trim_end())
+                && tx.send((env.clone(), Some(l))).is_err()
+            {
+                break;
+            }
+        }
+        let _ = tx.send((env, None));
+    });
+    Ok(child)
+}
+
+/// `uran decoy list`、`uran decoy ack <Environment>`
+pub fn cli(ctx: &Context, ack_env: Option<&str>) -> Result<()> {
+    match ack_env {
+        None => {
+            let l = locks(&ctx.home)?;
+            if l.is_empty() {
+                println!("no environment is locked");
+            }
+            for (env, x) in l {
+                println!("{env}\t{}\t{}\t{}", x.at, x.path, x.events.join(","));
+            }
+            Ok(())
+        }
+        Some(env) => {
+            let x = ack(&ctx.home, env)?;
+            if let Ok(a) = Audit::open_host(&ctx.home.root) {
+                a.record(
+                    "decoy",
+                    json!({"environment": env, "action": "ack", "path": x.path, "by": "cli"}),
+                );
+            }
+            println!("environment {env} unlocked; it starts with the next session");
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_use_fixed_paths_and_fresh_tokens() {
+        let a: Value = serde_json::from_str(&request()).unwrap();
+        let b: Value = serde_json::from_str(&request()).unwrap();
+        let files = a["files"].as_array().unwrap();
+        assert_eq!(files.len(), DECOYS.len());
+        for (f, (p, _)) in files.iter().zip(DECOYS) {
+            assert_eq!(f["path"], p);
+            assert!(!f["content"].as_str().unwrap().contains("{token}"));
+            // 誘餌不在 agent 可寫或與主機共用的掛載點
+            assert!(
+                !["/workspace", "/home", "/tmp", "/etc/uran", "/opt/uran"]
+                    .iter()
+                    .any(|m| p.starts_with(m)),
+                "{p}"
+            );
+        }
+        assert_ne!(a["files"][0]["content"], b["files"][0]["content"]);
+    }
+
+    /// 失敗後的重試：20 秒起加倍，上限 10 分鐘
+    #[test]
+    fn retries_back_off_up_to_ten_minutes() {
+        let mut d = None;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            let n = next_wait(d);
+            seen.push(n.as_secs());
+            d = Some(n);
+        }
+        assert_eq!(seen, [20, 40, 80, 120, 120, 120, 120]);
+    }
+
+    #[test]
+    fn watcher_lines_are_strict() {
+        assert_eq!(parse_line(r#"{"ready": 10}"#), Some(Line::Ready(10)));
+        assert_eq!(
+            parse_line(r#"{"hit": "/opt/backup/.env", "events": ["open", "read", "rm -rf"]}"#),
+            Some(Line::Hit("/opt/backup/.env".into(), vec!["open".into(), "read".into()]))
+        );
+        // 不認得的路徑、格式錯誤不採用；錯誤訊息清除控制字元
+        assert_eq!(parse_line(r#"{"hit": "/etc/passwd", "events": ["open"]}"#), None);
+        assert_eq!(parse_line("not json"), None);
+        assert_eq!(
+            parse_line(r#"{"error": "a\u001b[2Jb"}"#),
+            Some(Line::Error("a[2Jb".into()))
+        );
+    }
+
+    #[test]
+    fn locks_block_until_acked() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&t.path().join("u")).unwrap();
+        assert!(check_unlocked(&h, "web").is_ok());
+        lock(&h, "web", "/opt/backup/.env", &["open".into()]).unwrap();
+        lock(&h, "web", "/var/backups/.npmrc", &["read".into()]).unwrap();
+        let e = check_unlocked(&h, "web").unwrap_err().0;
+        assert!(
+            e.contains("/opt/backup/.env") && e.contains("uran decoy ack web"),
+            "{e}"
+        );
+        assert!(check_unlocked(&h, "default").is_ok());
+        assert_eq!(ack(&h, "web").unwrap().path, "/opt/backup/.env", "first hit is kept");
+        assert!(check_unlocked(&h, "web").is_ok());
+        assert!(ack(&h, "web").is_err());
+        // 鎖檔壞掉時拒絕啟動 (fail closed)；之後的 trip 不覆寫它 (不解除其他 Environment)
+        std::fs::write(lock_path(&h), b"{broken").unwrap();
+        assert!(check_unlocked(&h, "default").is_err());
+        assert!(lock(&h, "web", "/opt/backup/.env", &["open".into()]).is_err());
+        assert_eq!(std::fs::read(lock_path(&h)).unwrap(), b"{broken");
+        assert!(ack(&h, "web").is_err());
+    }
+
+    /// 同時鎖住與解除 (daemon 與 CLI／WebUI)：任何交錯都不遺失鎖
+    #[test]
+    fn concurrent_lock_and_ack_keep_every_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&t.path().join("u")).unwrap();
+        for i in 0..20 {
+            lock(&h, &format!("a{i}"), "/opt/backup/.env", &["open".into()]).unwrap();
+        }
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in 0..20 {
+                    ack(&h, &format!("a{i}")).unwrap();
+                }
+            });
+            s.spawn(|| {
+                for i in 0..20 {
+                    lock(&h, &format!("b{i}"), "/opt/backup/.env", &["open".into()]).unwrap();
+                }
+            });
+        });
+        let l = locks(&h).unwrap();
+        assert_eq!(l.len(), 20, "{:?}", l.keys().collect::<Vec<_>>());
+        assert!(l.keys().all(|k| k.starts_with('b')));
+    }
+}

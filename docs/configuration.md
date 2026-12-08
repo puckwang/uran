@@ -9,7 +9,7 @@
 ├── settings.toml            設定
 ├── secrets/                 秘密 (0600)；WebUI 的密碼雜湊 web-password
 ├── tls/                     Portia 與 WebUI 的憑證 (見下表)
-├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、全域鎖
+├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、訂閱配額 quota.json、誘餌檔的鎖 decoy-locks.json、系統用量的取樣 trend/、全域鎖
 ├── agent/home/              agent 的 home (agent 可寫；~/.claude.json、~/.gitconfig；其中的 .claude/ 只是掛載點)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── agents/<名稱>/           Agent 的 Tool 權限 settings.json (agent 唯讀)
@@ -91,7 +91,8 @@
 | | `settings.json` 必須是 JSON object |
 | | 不符合時拒絕啟動，不改用預設值 |
 | 優先 | managed 設定一律優先，deny 規則、hook、telemetry 改不掉 |
-| | 使用者設定可以加 hook、statusLine、權限規則 |
+| | 使用者設定可以加 hook、權限規則 |
+| | statusLine 固定由 managed 設定提供 ([訂閱配額](architecture.md#訂閱配額))；使用者設定的 `statusLine` 指令仍由它輸出狀態列 |
 | | hook 腳本放在 `hooks/`，以 `~/.claude/hooks/…` 參照，agent 改不到 |
 | 掛載檢查 | 建立 agent 容器前，`~/.uran/agent/` 下的掛載點被換成 symlink 或型別不符時換回並警告 |
 | | 建立後以容器內 root 讀 mountinfo：每個掛載點恰好一個、讀寫方式正確，`~/.claude` 底下與 `/etc/claude-code` 沒有多出的掛載 |
@@ -311,6 +312,8 @@ stateDiagram-v2
 | | | `deny`、`ask`、`allow` 寫進 agent 的 managed-settings：deny、ask 或不限制 |
 | | | 放寬需 `--yes`，下次 `uran start` 重建 agent 容器後生效 |
 | | | headless 的 auto 遇到 `ask` 等於拒絕 |
+| `agent.decoys` | `true` | [誘餌檔](architecture.md#誘餌檔)：碰到時停止並鎖住整個 Environment |
+| | | 關閉是放寬，需 `--yes`；daemon 20 秒內套用 |
 | `agent.lsp` | 空 | 開 session 時載入的 LSP 語言 ([規則](#agentlsp)、[功能](code-analysis.md#lsp)) |
 | | | `uran config set` 時以空白或 `,` 分隔 |
 | `agent.npm_min_age_days` | `3` | 0..365 |
@@ -592,7 +595,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran auto rule`、`uran env assign` 或 WebUI 的 Agent 面板修改。最多 64 個 Agent。
+以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--supervise` 或 WebUI 的 Agent 面板修改。最多 64 個 Agent。
 
 | key | 預設 | 說明 |
 |---|---|---|
@@ -601,6 +604,13 @@ flowchart LR
 | `auto.concurrency` | `1` | 1..=4：Auto 同時執行的任務數 |
 | | | 這個 Agent 執行中的互動 session 也各佔一個 |
 | `auto.task_minutes` | `15` | 1..=120：Auto 每個任務的時間上限 |
+| `model` | 無 | claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5` |
+| | | 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 |
+| | | session 與 Auto 都帶；使用者在 `uran agent -- --model …` 自己指定時以使用者的為準 |
+| | | 下一個 session 生效 |
+| `supervises` | 空 | 監督的 Agent，最多 16 個，見 [Supervisor](architecture.md#supervisor) |
+| | | 必須存在，不能是自己或重複 |
+| | | 兩層：列出的 Agent 不能再有 `supervises`，自己也不能被別人監督 |
 | `auto.rules` | 空 | 最多 20 條 `{kinds, projects, groups}` |
 | | | `kinds`：`mr`、`issue`、`task`，至少一個 |
 | | | `projects`：id 或 `group/project`，最多 100 |
@@ -770,6 +780,8 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | | 等待中的交接寫一筆任務事件後刪除 `handovers` |
 | `2026120502_usage` | `usage`：hook 回報的用量，保留 30 天 |
 | `2026120601_auto_run_slot` | `auto_runs.slot`：同一個 Agent 的第幾個執行，既有紀錄為 0 |
+| `2026120701_checklists` | `checklists`、`checklist_items`：review checklist |
+| `2026120702_guidance` | `guidance`：supervisor 的建議 |
 
 ## 稽核
 

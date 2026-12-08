@@ -140,8 +140,12 @@ describe("auto、學習模式、系統狀態", () => {
 
   it("系統 widget 的狀態取最嚴重的", () => {
     expect(systemHealth(0, [10, 20, null])).toEqual({ tone: "ok", text: "正常" });
-    expect(systemHealth(0, [10, 85])).toEqual({ tone: "warn", text: "用量偏高" });
-    expect(systemHealth(0, [10, 89.6])).toEqual({ tone: "bad", text: "用量過高" });
+    // 預設門檻 70%、85% (四捨五入到整數後比較)；可在系統 widget 的齒輪調整
+    expect(systemHealth(0, [10, 69.4])).toEqual({ tone: "ok", text: "正常" });
+    expect(systemHealth(0, [10, 69.5])).toEqual({ tone: "warn", text: "用量偏高" });
+    expect(systemHealth(0, [10, 84.4])).toEqual({ tone: "warn", text: "用量偏高" });
+    expect(systemHealth(0, [10, 84.6])).toEqual({ tone: "bad", text: "用量過高" });
+    expect(systemHealth(0, [10, 84.6], { warn: 90, bad: 95 })).toEqual({ tone: "ok", text: "正常" });
     expect(systemHealth(2, [10])).toEqual({ tone: "bad", text: "2 個服務停止" });
   });
 });

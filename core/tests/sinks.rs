@@ -95,7 +95,7 @@ fn every_rule_matches_and_excludes() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     let out = stdout(&o);
     let expected = "\
-uran-sinks: eval 12, process 11, http 12, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0
+uran-sinks: eval 12, process 11, http 12, net 0, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0
 [eval] cs/All.cs:4  var r = await CSharpScript.EvaluateAsync(code);
 [eval] cs/All.cs:5  var asm = Assembly.LoadFrom(path);
 [eval] cs/All.cs:6  var o = Activator.CreateInstance(t);
@@ -163,7 +163,7 @@ fn vulnerability_rules_match_and_exclude() {
     let t = repo(&["ts-vuln", "cs-vuln"]);
     let Some(o) = sinks(t.path(), &[]) else { return };
     let expected = "\
-uran-sinks: eval 4, process 0, http 0, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18
+uran-sinks: eval 4, process 0, http 0, net 2, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18, memory 0
 [xss] cs-vuln/Web.cs:3  var h = Html.Raw(s);
 [xss] cs-vuln/Web.cs:4  var hs = new HtmlString(s);
 [xss] cs-vuln/Web.cs:5  Response.Write(s);
@@ -239,6 +239,7 @@ uran-sinks: eval 4, process 0, http 0, file 9, deserialize 1, sql 7, xss 16, red
 [crypto] ts-vuln/web.tsx:33  crypto.createCipher(\"aes192\", k);
 [crypto] ts-vuln/web.tsx:34  crypto.createCipheriv(\"des-ede3-cbc\", k, iv);
 [crypto] ts-vuln/web.tsx:35  const r = Math.random();
+[net] ts-vuln/web.tsx:36  tls.connect({ rejectUnauthorized: false });
 [config] ts-vuln/web.tsx:36  tls.connect({ rejectUnauthorized: false });
 [config] ts-vuln/web.tsx:37  process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";
 [config] ts-vuln/web.tsx:38  new BrowserWindow({ webPreferences: { nodeIntegration: true } });
@@ -254,11 +255,70 @@ uran-sinks: eval 4, process 0, http 0, file 9, deserialize 1, sql 7, xss 16, red
 [eval] ts-vuln/web.tsx:48  await import(mod);
 [file] ts-vuln/web.tsx:49  await rename(src, dst);
 [redirect] ts-vuln/web.tsx:50  location.href += \"?next=\" + n;
+[net] ts-vuln/web.tsx:69  tls.connect({ rejectUnauthorized: true });
 ";
     assert_eq!(stdout(&o), expected);
 }
 
 /// 繞過寫法：optional chaining、中括號、eval?.()、完整命名空間、跨行，都和一般寫法一樣列出
+/// net 類別、動態載入 (ctypes、DllImport、LibraryImport、NativeLibrary) 與 Rust 規則：命中與繞過寫法
+/// (`System.Net.Sockets.UdpClient`、`std::process::Command::new`、`net?.createConnection`、`import socket as sk`)
+/// 都列出；`db.connect()`、`import os.path`、`new DateTime()`、常值的 `Command::new("ls").arg("-l")`、
+/// 全大寫常數的 `.arg("--version")`、`from_utf8` 不列出
+#[test]
+fn net_dynamic_loading_and_rust_rules() {
+    let t = repo(&["net"]);
+    let Some(o) = sinks(t.path(), &[]) else { return };
+    let expected = "\
+uran-sinks: eval 9, process 4, http 0, net 26, file 1, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 4
+[eval] net/Net.cs:2  [DllImport(\"user32.dll\")] static extern int A();
+[eval] net/Net.cs:3  [LibraryImport(\"lib\")] static partial int B();
+[net] net/Net.cs:5  var c = new TcpClient(h, p);
+[net] net/Net.cs:6  var u = new System.Net.Sockets.UdpClient();
+[net] net/Net.cs:7  var w = new ClientWebSocket();
+[net] net/Net.cs:8  var m = new SmtpClient(h);
+[net] net/Net.cs:9  var a = Dns.GetHostAddresses(h);
+[eval] net/Net.cs:10  var l = NativeLibrary.Load(p);
+[eval] net/Net.cs:11  NativeLibrary.TryLoad(p, out var x);
+[process] net/lib.rs:3  Command::new(c).output();
+[process] net/lib.rs:4  std::process::Command::new(\"git\").arg(repo).status();
+[process] net/lib.rs:5  Command::new(PROG).args(args).status();
+[process] net/lib.rs:6  Command::new(format!(\"{c}\")).spawn();
+[memory] net/lib.rs:7  let s = unsafe { std::str::from_utf8_unchecked(b) };
+[file] net/lib.rs:8  std::fs::set_permissions(p, perm);
+[memory] net/lib.rs:9  let t: u32 = unsafe { std::mem::transmute(x) };
+[memory] net/lib.rs:11  unsafe fn g() {}
+[memory] net/lib.rs:12  unsafe impl Send for S {}
+[net] net/net.py:1  import socket
+[net] net/net.py:2  import socket as sk, os
+[net] net/net.py:3  from smtplib import SMTP
+[eval] net/net.py:4  import ctypes
+[eval] net/net.py:5  from ctypes.util import find_library
+[net] net/net.py:6  s = socket.socket()
+[net] net/net.py:7  socket.create_connection((h, p))
+[net] net/net.py:8  asyncio.open_connection(h, p)
+[net] net/net.py:9  websockets.connect(u)
+[net] net/net.py:10  smtplib.SMTP_SSL(h)
+[net] net/net.py:11  ctx.wrap_socket(s)
+[net] net/net.py:12  dns.resolver.resolve(n)
+[eval] net/net.py:13  ctypes.CDLL(path)
+[eval] net/net.py:14  ctypes.cdll.LoadLibrary(path)
+[eval] net/net.py:15  CDLL(path)
+[net] net/net.ts:1  import net from \"node:net\";
+[net] net/net.ts:2  import { createSocket } from \"dgram\";
+[net] net/net.ts:3  const ws = require(\"ws\");
+[net] net/net.ts:4  const s = new WebSocket(url);
+[net] net/net.ts:5  net.connect(port, host);
+[net] net/net.ts:6  tls.connect({ host });
+[net] net/net.ts:7  dns.lookup(name, cb);
+[net] net/net.ts:8  dns.resolveTxt(name, cb);
+[net] net/net.ts:9  nodemailer.createTransport(opts);
+[net] net/net.ts:10  net?.createConnection(port);
+[net] net/net.ts:11  const sk = new net.Socket();
+";
+    assert_eq!(stdout(&o), expected);
+}
+
 #[test]
 fn bypass_forms_are_matched() {
     let t = tempfile::tempdir().unwrap();
@@ -279,7 +339,7 @@ fn bypass_forms_are_matched() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0, memory 0\n\
          [sql] b.cs:2  ctx?.Users?.FromSqlRaw(x);\n\
          [file] b.cs:3  global::System.IO.File.Delete(p);\n\
          [regex] b.cs:4  var r = new System.Text.RegularExpressions.Regex(p);\n\
@@ -349,7 +409,7 @@ fn category_filter_and_argument_errors() {
     // --help：用法與類別印到 stdout，exit code 0
     let o = sinks(t.path(), &["--help"]).unwrap();
     assert!(
-        stdout(&o).contains("categories: eval process http file deserialize sql xss"),
+        stdout(&o).contains("categories: eval process http net file deserialize sql xss"),
         "{o:?}"
     );
 }
@@ -393,7 +453,7 @@ fn diff_lists_only_changed_lines() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 0, http 1, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+        "uran-sinks: eval 1, process 0, http 1, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
          [eval] py/all.py:4  eval(code2)\n\
          [http] py/all.py:25  requests.post(\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
@@ -404,13 +464,13 @@ fn diff_lists_only_changed_lines() {
     let o = sinks(t.path(), &["--diff", "HEAD~1", "py/new.py"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
     );
     let o = sinks(t.path(), &["--diff", "HEAD"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n"
     );
 }
 
@@ -428,7 +488,7 @@ fn diff_file_names_cannot_hide_sinks() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
          [eval] 中文.py:2  eval(x)\n\
          [process] 新 檔.py:1  os.system(c)\n"
     );
@@ -504,7 +564,7 @@ fn repo_rules_and_ignored_files_are_not_used() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n"
     );
 }
 

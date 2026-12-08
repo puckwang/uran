@@ -62,8 +62,14 @@
 | | agent 身分改由 core 發給每個 session 的 token 認證後，`list_agents` 不再公開其他 agent 的 session id |
 | 主機端防護 | workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告 |
 | | `allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
-| WebUI 第二階段 | 總覽加上 agent 的 60 分鐘活動條與 egress、Portia、GitLab、Auto 的 widget |
-| | PWA manifest、可編輯的 widget、報告、任務樹 |
+| WebUI 第二階段 | 總覽的 Portia (套件請求) widget |
+| | PWA manifest、報告、任務樹 |
+| WebUI 即時更新 (SSE) | 前端的定時輪詢 (預設 10 秒，每個 widget 各自 GET) 改為 Server-Sent Events：core 有變更時經控制通道通知 titania，titania 推給瀏覽器 |
+| | 一條連線涵蓋所有 widget，沒有變更時不送資料 |
+| | 推送的連線不延長 session 閒置時間，session 到期或登出時關閉 |
+| | 計入 titania 的連線上限，每個 session 的條數有上限 (多個分頁共用同一個 session) |
+| | 斷線時退回輪詢，並以退避重連 |
+| | 需附繞過測試：未登入、跨來源、session 失效後的連線 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool |
 | | 核准仍在 CLI 或網頁確認 |
 | 更多 connector | Slack、webhook：需要秒級反應或部署在可對外的主機時 |
@@ -86,17 +92,6 @@
 | review 的強制掃描 | `checkout` MR 時由 uran 先跑 `uran-sinks --diff`，結果寫進 `CONTEXT.md` 旁的 `FINDINGS.md` |
 | | `review` 要逐筆附上判定：真問題或誤報與一句理由，缺少時拒絕 |
 | | 目前由 agent 自己執行並寫 `FINDINGS.md` (`CONTEXT.md` 與規則提示) |
-| `uran-sinks` 的 `net` 類別 | http 以外的對外連線 (可繞過 http 類別外連或外洩資料) |
-| | TS/JS：`net`、`dgram`、`tls.connect`、`WebSocket`／`ws`、`nodemailer`、`dns` |
-| | Python：`socket`、`asyncio.open_connection`、`ssl.wrap_socket`、`websockets`、`smtplib`、`ftplib`、`dns.resolver` |
-| | C#：`TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`Dns.GetHostAddresses` |
-| `uran-sinks` 的動態載入 | 併入 `eval`：`require`／`import()` 的參數不是常值、`importlib.import_module`、`ctypes`、`DllImport`、`NativeLibrary.Load` |
-| | 每條規則附命中、排除與繞過寫法的測試 (`core/tests/sinks.rs`)，更新 `docs/code-analysis.md` |
-| | 讀環境變數不單獨列 (合法用途多，雜訊大)，留給 taint 分析 |
-| `uran-sinks` 的 Rust 規則 | 新增 `rules/rust.yml`，先只列高風險呼叫：`Command::new` 的程式或參數不是常數、`unsafe`、`set_permissions`、`from_utf8_unchecked` |
-| | 之後視雜訊再考慮 `std::fs` 的路徑、`reqwest` 的網址 |
-| | 也可用來掃 uran 自己的程式 (目前規則只涵蓋 C#、Python、TS/TSX) |
-| | `core/tests/sinks.rs` 補命中、排除與繞過寫法；更新 `docs/code-analysis.md` |
 | taint 分析 | Opengrep 追蹤使用者輸入流到 `uran-sinks` 的類別 |
 | | 規則來源與授權確定後再做 |
 | osv-scanner | CI 從 github.com 下載固定版本的 release binary 並驗證 sha256 |

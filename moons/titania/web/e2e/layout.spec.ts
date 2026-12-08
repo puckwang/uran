@@ -39,15 +39,20 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("導覽：順序與名稱 (Environment 獨立、稽核紀錄、分隔線後設定與系統在最下方)；詳細頁標示所屬項目", async ({ page }) => {
+test("導覽：順序與名稱 (Environment 獨立、稽核紀錄、分隔線後系統與設定在最下方)；詳細頁標示所屬項目", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
   // 核准後面可能有待核准數 (前面的測試留下的)
-  await expect(nav.getByRole("link")).toHaveText(["總覽", "看板", "Agent", "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "設定", "系統"]);
-  // 分隔線在「稽核紀錄」與「設定」之間；系統是最後一個
-  expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "看板", "Agent", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "設定", "系統"]);
+  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "系統", "設定"]);
+  // 分隔線在「稽核紀錄」與「系統」之間；設定是最後一個 (貼齊導覽的最下方)
+  expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "Agent", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "系統", "設定"]);
   await expect(nav.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");
+  // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗，系統與設定貼齊最下方；絕對定位的內容 (.sr-only 等) 不撐高整頁
+  await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
+  const doc = await page.evaluate(() => ({ sh: document.scrollingElement!.scrollHeight, ch: innerHeight, nav: document.querySelector(".nav")!.getBoundingClientRect().bottom }));
+  expect(doc.sh).toBe(doc.ch);
+  expect(doc.nav).toBe(doc.ch);
   // 詳細頁 (整頁)：所屬的導覽項目為目前頁
   await page.goto("/#/agents/main");
   await expect(nav.getByRole("link", { name: "Agent" })).toHaveAttribute("aria-current", "page");

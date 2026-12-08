@@ -1092,6 +1092,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SessionLogout(a) => super::web_admin::session_logout(ctx, actor, a),
         Op::WebView(v) => super::web_admin::web_view(ctx, mask, actor, v),
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
+        Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
+        Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
+        Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
     }
 }
 
@@ -3037,7 +3040,13 @@ mod tests {
         let (_t, c) = ctx();
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.agents.insert("x".into(), crate::agents::AgentEntry::default());
-        cfg.agents.insert("y".into(), crate::agents::AgentEntry::default());
+        cfg.agents.insert(
+            "y".into(),
+            crate::agents::AgentEntry {
+                supervises: vec!["x".into()],
+                ..Default::default()
+            },
+        );
         cfg.auto.order = vec!["x".into(), "y".into()];
         cfg.save(&c.home).unwrap();
         crate::claude::ensure_agent_settings(&c.home, "x").unwrap();
@@ -3053,6 +3062,10 @@ mod tests {
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("y"));
         assert_eq!(cfg.auto.order, ["y"]);
+        assert!(
+            cfg.agents["y"].supervises.is_empty(),
+            "the supervisor no longer lists it"
+        );
         assert!(!c.home.path(crate::claude::AGENTS_DIR).join("x").exists());
         assert!(audit_lines(&c).contains(r#""op":"remove""#));
         assert!(call(&c, del)["error"].as_str().unwrap().contains("no agent"));
@@ -3076,7 +3089,13 @@ mod tests {
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.workspace = Some(ws.display().to_string());
         cfg.agents.insert("x".into(), crate::agents::AgentEntry::default());
-        cfg.agents.insert("y".into(), crate::agents::AgentEntry::default());
+        cfg.agents.insert(
+            "y".into(),
+            crate::agents::AgentEntry {
+                supervises: vec!["x".into()],
+                ..Default::default()
+            },
+        );
         cfg.auto.order = vec!["x".into(), "y".into()];
         cfg.save(&c.home).unwrap();
         crate::claude::ensure_agent_settings(&c.home, "x").unwrap();
@@ -3121,12 +3140,24 @@ mod tests {
         }
         s.register_repo("x", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
         s.todo_add("x", "todo", None).unwrap();
+        s.guidance_add("y", "x", "advice").unwrap();
+        let hunk = crate::tasks::checklists::Hunk {
+            file: "a.rs".into(),
+            start: 1,
+            end: 1,
+        };
+        s.checklist_add("x", "c", "work/app", "HEAD", &[hunk]).unwrap();
         let queued = s.add("queued", "", "user").unwrap();
         s.assign(queued, Some("x"), "user").unwrap();
         assert_eq!(rename("z")["ok"], true);
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("z"));
         assert_eq!(cfg.auto.order, ["z", "y"]);
+        assert_eq!(cfg.agents["y"].supervises, ["z"], "the supervisor follows the rename");
+        assert_eq!(s.guidance_pending("z").unwrap(), 1);
+        assert_eq!(s.guidance_pending("x").unwrap(), 0);
+        assert_eq!(s.checklists(Some("z")).unwrap().len(), 1);
+        assert!(s.checklists(Some("x")).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(ws.join("z/CLAUDE.md")).unwrap(), "memory");
         assert!(!ws.join("x").exists());
         let tools = c.home.path(crate::claude::AGENTS_DIR);
@@ -3510,6 +3541,162 @@ mod tests {
         }
     }
 
+    /// quota.get：沒有回報時全部 null；有回報時百分比取整數，Agent 名稱中的秘密遮蔽
+    #[test]
+    fn quota_get_reports_the_latest_window() {
+        let (_t, c) = ctx();
+        let r = call(&c, r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#);
+        assert_eq!(
+            r["result"],
+            json!({"agent": null, "updated": null, "five_hour": null, "seven_day": null}),
+            "{r}"
+        );
+        let now = 1_800_000_000u64;
+        let report = crate::quota::Report {
+            five_hour: Some(crate::quota::Window {
+                used_percentage: 41.6,
+                resets_at: now + 3600,
+            }),
+            seven_day: None,
+        };
+        crate::quota::record(&c.home, "main", report, now).unwrap();
+        let r = call(&c, r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"]["agent"], "main", "{r}");
+        assert_eq!(
+            r["result"]["five_hour"],
+            json!({"used": 42, "resets_at": now + 3600}),
+            "{r}"
+        );
+        assert_eq!(r["result"]["seven_day"], Value::Null, "{r}");
+        // 參數一律拒絕 (不能指定 Agent)
+        let r = call(&c, r#"{"id":1,"op":"quota.get","actor":"uran","args":{"agent":"x"}}"#);
+        assert_eq!(r["ok"], false, "{r}");
+    }
+
+    /// dashboard.get：格數依範圍、誘餌鎖與指導文字都經遮蔽
+    #[test]
+    fn dashboard_get_aggregates_and_masks() {
+        let (_t, c) = ctx();
+        for (range, n) in [("1h", 60), ("24h", 72), ("7d", 84)] {
+            let r = call(
+                &c,
+                &format!(r#"{{"id":1,"op":"dashboard.get","actor":"uran","args":{{"range":"{range}"}}}}"#),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(r["result"]["trend"].as_array().unwrap().len(), n, "{range}");
+            assert_eq!(r["result"]["decoys"], json!([]), "{r}");
+        }
+        let store = Store::open(&c.home).unwrap();
+        store
+            .guidance_add("lead", "main", "token topsecretvalue\u{202e}x")
+            .unwrap();
+        drop(store);
+        super::super::decoy::lock(&c.home, "web", "/opt/backup/.env", &["open".into()]).unwrap();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
+        );
+        let text = r["result"]["guidance"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("topsecretvalue"), "{text}");
+        assert_eq!(r["result"]["guidance"][0]["from"], "lead");
+        assert_eq!(r["result"]["decoys"][0]["environment"], "web");
+        assert_eq!(r["result"]["decoys"][0]["events"], json!(["open"]));
+        // 設定中的 Agent、Environment 的固定 IP、登記的 repo、系統趨勢 (與長條同格數)
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.insert(
+            "lead".into(),
+            crate::agents::AgentEntry {
+                model: Some("opus".into()),
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
+        let store = Store::open(&c.home).unwrap();
+        store.register_repo("lead", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
+        drop(store);
+        let now = time::now_ms();
+        crate::trend::record(
+            &c.home,
+            &crate::trend::Sample {
+                t: now - 30_000,
+                cpu: Some(480),
+                ram: Some(500),
+                swap: None,
+                disk: Some(730),
+            },
+        )
+        .unwrap();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
+        );
+        let meta = r["result"]["agent_meta"].as_array().unwrap();
+        let lead = meta.iter().find(|m| m["name"] == "lead").unwrap();
+        assert_eq!(
+            lead,
+            &json!({"name": "lead", "environment": "default", "model": "opus", "concurrency": 1, "repos": 1})
+        );
+        assert_eq!(
+            r["result"]["env_ips"][0],
+            json!({"environment": "default", "ip": "10.231.0.10"})
+        );
+        assert_eq!(r["result"]["repos"][0]["path"], "gitlab/g/p/1/repo");
+        assert_eq!(r["result"]["repos"][0]["project"], "g/p");
+        // workspace 裡沒有這個 repo：推送狀態不明
+        assert_eq!(r["result"]["repos"][0]["state"], "unknown");
+        let system = r["result"]["system"].as_array().unwrap();
+        assert_eq!(system.len(), 60);
+        assert_eq!(
+            system.iter().rev().find(|p| !p.is_null()).unwrap(),
+            &json!({"cpu": 480, "ram": 500, "swap": null, "disk": 730})
+        );
+        // 誘餌的稽核 → 安全事件
+        assert!(r["result"]["security"].is_array() && r["result"]["gitlab"].is_array());
+        for bad in [
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"90d"}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h","range":"7d"}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+    }
+
+    /// decoy.ack：先寫稽核再解除；沒有鎖、名稱變形都拒絕，其他 Environment 的鎖不受影響
+    #[test]
+    fn decoy_ack_unlocks_only_the_named_environment() {
+        let (_t, c) = ctx();
+        let lock = |env: &str| super::super::decoy::lock(&c.home, env, "/opt/backup/.env", &["open".into()]).unwrap();
+        lock("web");
+        lock("api");
+        for bad in [
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"Web"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"web "}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"../web"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"w%65b"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"other"}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"web","all":true}}"#,
+            r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":["web"]}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        let left = super::super::decoy::locks(&c.home).unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["api", "web"]);
+        let r = call(&c, r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"web"}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        let left = super::super::decoy::locks(&c.home).unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["api"]);
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(r#""event":"decoy""#) && log.contains(r#""action":"ack""#),
+            "{log}"
+        );
+        assert!(log.contains(r#""via":"web""#), "{log}");
+        // 已解除的再送一次：拒絕
+        let r = call(&c, r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"web"}}"#);
+        assert_eq!(r["ok"], false, "{r}");
+    }
+
     #[test]
     fn pending_lists_disallowed_entries_and_missing_secrets() {
         let (_t, mut c) = ctx();
@@ -3522,9 +3709,47 @@ mod tests {
         let r = call(&c, r#"{"id":1,"op":"pending.list","actor":"uran","args":{}}"#);
         assert_eq!(
             r["result"],
-            json!([{"kind": "network_disallowed", "count": 1}, {"kind": "secret_missing", "count": 1}]),
+            json!([{"kind": "network_disallowed", "count": 1, "at_ms": null}, {"kind": "secret_missing", "count": 1, "at_ms": null}]),
             "{r}"
         );
+        // 誘餌檔的鎖：時間為鎖住的時間
+        super::super::decoy::lock(&c.home, "web", "/opt/backup/.env", &["open".into()]).unwrap();
+        let r = call(&c, r#"{"id":1,"op":"pending.list","actor":"uran","args":{}}"#);
+        let decoy = r["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["kind"] == "decoy")
+            .unwrap()
+            .clone();
+        assert_eq!(decoy["count"], 1);
+        let at = decoy["at_ms"].as_u64().unwrap() as i64;
+        assert!((time::now_ms() - at).abs() < 5_000, "{decoy}");
+        // 提案：最新一筆的建立時間；學習模式結束：結束的時間 (秒 → 毫秒)
+        let now = time::now_ms();
+        crate::proposals::propose(&c.home, "workspace", Some("/tmp/ws-x".into()), "uran", now - 7_000).unwrap();
+        let now_s = (now / 1000) as u64;
+        super::super::learn::save(
+            &c.home,
+            &super::super::learn::State {
+                started_unix: now_s - 600,
+                until_unix: now_s - 60,
+                ended: true,
+            },
+        )
+        .unwrap();
+        let r = call(&c, r#"{"id":1,"op":"pending.list","actor":"uran","args":{}}"#);
+        let find = |k: &str| {
+            r["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["kind"] == k)
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(find("proposals")["at_ms"], json!(now - 7_000), "{r}");
+        assert_eq!(find("learn_review")["at_ms"], json!((now_s - 60) * 1000), "{r}");
     }
 
     #[test]

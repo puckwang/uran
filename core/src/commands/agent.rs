@@ -486,6 +486,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
     let plugins = services::container_plugins(ctx, &env);
+    let model = ctx.cfg.agents.get(&name).and_then(|a| a.model.clone());
     let status = process::status(&mut exec_command(
         ctx.engine()?,
         &Exec {
@@ -497,6 +498,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
             telemetry: ctx.cfg.agent.telemetry,
             lsp: &lsp,
             plugins: &plugins,
+            model: model.as_deref(),
         },
         args,
     ));
@@ -580,9 +582,51 @@ pub fn check_removable(
 pub fn remove_agent(home: &crate::home::Home, cfg: &mut crate::config::Config, name: &str) -> Result<()> {
     cfg.agents.remove(name);
     cfg.auto.order.retain(|n| n != name);
+    // 監督它的 supervisor 不再監督它
+    for a in cfg.agents.values_mut() {
+        a.supervises.retain(|n| n != name);
+    }
     cfg.check()?;
     cfg.save(home)?;
     crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
+}
+
+/// `uran agent <名稱> --model <模型>`、`--supervise <Agent,…>`：沒有設定的 Agent 以預設值建立；
+/// 設定經 [`crate::config::Config::check`] (模型名稱、兩層的監督) 後才存檔，並寫稽核
+pub fn set_cli(ctx: &mut Context, name: &str, model: Option<&str>, supervise: Option<&str>) -> Result<()> {
+    let name = parse_name(name)?.to_string();
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    ensure_agent(ctx, &name)?;
+    let mut cfg = ctx.cfg.clone();
+    let entry = cfg
+        .agents
+        .get_mut(&name)
+        .ok_or_else(|| Error::new(format!("no agent {name}")))?;
+    if let Some(m) = model {
+        entry.model = (m != "default").then(|| m.to_string());
+    }
+    if let Some(s) = supervise {
+        entry.supervises = s
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    let (m, s) = (entry.model.clone(), entry.supervises.clone());
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    super::policy::audit(
+        ctx,
+        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "supervises": s}),
+    );
+    println!(
+        "agent {name}: model {}, supervises {}",
+        m.as_deref().unwrap_or("default"),
+        if s.is_empty() { "none".to_string() } else { s.join(", ") }
+    );
+    Ok(())
 }
 
 /// `uran agent <名稱> --remove`
@@ -709,7 +753,13 @@ pub fn rename_agent(
         return Err(Error::new(format!("no agent {old}")));
     };
     next.agents.insert(new.to_string(), entry);
-    for n in next.auto.order.iter_mut().filter(|n| *n == old) {
+    for n in next
+        .auto
+        .order
+        .iter_mut()
+        .chain(next.agents.values_mut().flat_map(|a| a.supervises.iter_mut()))
+        .filter(|n| *n == old)
+    {
         *n = new.to_string();
     }
     if let Err(e) = next.check().and_then(|()| next.save(home)) {
@@ -755,6 +805,19 @@ pub(super) struct Exec<'a> {
     pub lsp: &'a [&'static str],
     /// 使用者加入的 plugin ([`crate::claude::plugin_args`])；shell 時不使用
     pub plugins: &'a [String],
+    /// Agent 的 `model` ([`model_args`])；shell 時不使用
+    pub model: Option<&'a str>,
+}
+
+/// claude 的 `--model <模型>`：Agent 有設定，且使用者的參數沒有自己的 `--model` 時
+pub(super) fn model_args(model: Option<&str>, user: &[OsString]) -> Vec<String> {
+    let own = user
+        .iter()
+        .any(|a| a == "--model" || a.to_str().is_some_and(|s| s.starts_with("--model=")));
+    match model {
+        Some(m) if !own && crate::agents::valid_model(m) => vec!["--model".into(), m.into()],
+        _ => Vec::new(),
+    }
 }
 
 /// image 內 LSP plugin 的位置 (`<目錄>/<語言>/.claude-plugin/plugin.json`，Containerfile 建立)
@@ -795,6 +858,7 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
                 .arg(format!("{}/{}/settings.json", crate::claude::AGENTS_MOUNT, x.agent))
                 .args(lsp_args(x.lsp))
                 .args(crate::claude::plugin_args(x.plugins))
+                .args(model_args(x.model, args))
                 .args(args);
         }
         // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
@@ -1017,7 +1081,35 @@ mod tests {
             telemetry,
             lsp: &[],
             plugins: &[],
+            model: None,
         }
+    }
+
+    /// Agent 的模型：使用者參數之前帶 `--model`；使用者自己給 `--model` 時、shell、不合法的值都不帶
+    #[test]
+    fn exec_uses_the_agent_model_unless_overridden() {
+        let engine = Engine::new(Kind::Docker, Path::new("/r"));
+        let with = |model, user: &[&str], shell| {
+            let user: Vec<OsString> = user.iter().map(OsString::from).collect();
+            let e = Exec {
+                model,
+                ..x("default", "main", false, shell, false)
+            };
+            args(&exec_command(&engine, &e, &user))
+        };
+        let a = with(Some("opus"), &["-c"], false);
+        assert!(a.ends_with(&["--model".into(), "opus".into(), "-c".into()]), "{a:?}");
+        assert_eq!(
+            with(Some("opus"), &["--model", "haiku"], false)
+                .iter()
+                .filter(|s| *s == "--model")
+                .count(),
+            1
+        );
+        assert!(!with(Some("opus"), &["--model=haiku"], false).contains(&"opus".to_string()));
+        assert!(!with(Some("opus"), &[], true).contains(&"--model".to_string()));
+        assert!(!with(Some("--dangerously-skip-permissions"), &[], false).contains(&"--model".to_string()));
+        assert!(!with(None, &[], false).contains(&"--model".to_string()));
     }
 
     /// LSP plugin 接在 --settings 之後、使用者參數之前；shell 不帶；沒有語言時不帶

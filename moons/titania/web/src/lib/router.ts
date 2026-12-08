@@ -1,4 +1,4 @@
-// hash 路由：#/、#/board[?task=<id> (右側的任務面板)] (看板)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -8,9 +8,8 @@ export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "auto" | "daemon";
 
 export type Route =
-  | { page: "overview" }
   /** task：右側面板顯示的任務 (省略或 null：不開) */
-  | { page: "board"; task?: number | null }
+  | { page: "overview"; task?: number | null }
   | { page: "system" }
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
@@ -67,14 +66,14 @@ export function parseRoute(hash: string): Route {
   }
   if (rest.length > 0) return { page: "overview" };
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "board") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "board" && page !== "") return { page: "overview" };
   switch (page) {
+    // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
+    case "":
     case "board": {
-      if (sub !== "") return { page: "overview" };
-      if (search === "") return { page };
-      // 格式不對時只開看板
+      if (sub !== "" || search === "") return { page: "overview" };
       const id = /^task=([^&=]*)$/.exec(search)?.[1] ?? "";
-      return ID_RE.test(id) ? { page, task: Number(id) } : { page };
+      return ID_RE.test(id) ? { page: "overview", task: Number(id) } : { page: "overview" };
     }
     case "system":
     case "auto":
@@ -113,7 +112,7 @@ export function parseRoute(hash: string): Route {
 export function href(route: Route): string {
   switch (route.page) {
     case "overview":
-      return "#/";
+      return route.task === undefined || route.task === null ? "#/" : `#/?task=${route.task}`;
     case "settings":
       return `#/settings/${route.section}`;
     case "claudeFile":
@@ -126,8 +125,6 @@ export function href(route: Route): string {
       return `#/agents/${encodeURIComponent(route.name)}`;
     case "tasks":
       return route.id === null ? "#/tasks" : `#/tasks?id=${route.id}`;
-    case "board":
-      return route.task === undefined || route.task === null ? "#/board" : `#/board?task=${route.task}`;
     case "environment":
       return `#/environments/${route.name === null ? NEW_ENV : encodeURIComponent(route.name)}`;
     default:

@@ -3,7 +3,7 @@
 # 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
 set -euo pipefail
 
-CATEGORIES=(eval process http file deserialize sql xss redirect xml ldap regex proto crypto config)
+CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory)
 MAX_HITS=500
 MAX_SNIPPET=120
 CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}

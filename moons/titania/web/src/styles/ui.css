@@ -9,6 +9,7 @@
 
 /* 表格以外的內容區 (總覽、Agent 卡片) */
 .page-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -1186,6 +1187,8 @@ div.empty {
 }
 
 .blade-h h2 {
+  flex: 1;
+  outline: none;
   font-size: 18px;
   line-height: 26px;
   font-weight: 600;

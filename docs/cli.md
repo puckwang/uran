@@ -66,6 +66,10 @@ podman compose version   # 應顯示 Docker Compose version …
 | | 保留 workspace 的資料夾，含 CLAUDE.md | |
 | | 有 session、Auto 開啟、持有或被指定 queued 任務時拒絕 | |
 | | 稽核 `agents` `remove` | |
+| `uran agent <名稱> --model <模型>` | 設定 Agent 的 [`model`](configuration.md#agents名稱)；`default` 清除 | |
+| | 沒有設定的名稱自動建立 Agent；稽核 `agents` `set` | |
+| `uran agent <名稱> --supervise <Agent,…>` | 設定 Agent 的 [`supervises`](configuration.md#agents名稱)；空字串清除 | |
+| | 不符合兩層的規則時拒絕；可與 `--model` 一起 | |
 | `uran agent <名稱> --rename <新名稱>` | Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定 | [說明](#改名) |
 | | 有 session、Auto 開啟、持有任務或待核准時拒絕 | |
 | `uran agent --edit-claude [--no-ask]` | 在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/` | [說明](configuration.md#uran-agent---edit-claude) |
@@ -84,6 +88,10 @@ podman compose version   # 應顯示 Docker Compose version …
 | | 啟用時：GitLab 輪詢狀態 | |
 | `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid> --agent 名稱`、`list [--all]`、`cancel <id>`、`requeue <id>` | Task List | [說明](#uran-task) |
 | `uran todo list [--agent 名稱] [--all]` | agent 的 todo，唯讀 | [說明](#uran-todo) |
+| `uran decoy list`、`ack <Environment>` | [誘餌檔](architecture.md#誘餌檔)被碰到而鎖住的 Environment | |
+| | `list`：Environment、時間、誘餌檔、事件 | |
+| | `ack`：解除鎖住，下一個 session 或 Auto 再啟動；稽核 `decoy` `ack` | |
+| | 沒有被鎖住時 `ack` 錯誤 | |
 | `uran repo list [--agent 名稱]`、`remove <agent> <路徑>` | 列出 agent 登記的 repo、刪除登記 | [說明](#uran-repo) |
 | `uran audit [--since today\|week\|all\|日期] [--section …] [--json]` | 稽核報表 | |
 | `uran logs [-f] [服務]` | 服務 log | [說明](#uran-logs) |

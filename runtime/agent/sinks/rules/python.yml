@@ -9,6 +9,25 @@ rule:
     - pattern: __import__($$$)
     - pattern: importlib.import_module($$$)
 ---
+# 載入原生程式庫 (ctypes)
+id: eval-python-ctypes
+language: Python
+rule:
+  any:
+    - pattern: ctypes.$M($$$)
+    - pattern: ctypes.$L.LoadLibrary($$$)
+    - pattern: cdll.LoadLibrary($$$)
+    - pattern: windll.LoadLibrary($$$)
+    - pattern: CDLL($$$)
+    - pattern: WinDLL($$$)
+    - pattern: PyDLL($$$)
+    - kind: import_from_statement
+      has: { field: module_name, regex: '^ctypes(\.util)?$' }
+    - kind: import_statement
+      has: { stopBy: end, kind: dotted_name, regex: '^ctypes(\.util)?$' }
+constraints:
+  M: { regex: '^(CDLL|WinDLL|OleDLL|PyDLL|LoadLibrary)$' }
+---
 id: process-python-subprocess
 language: Python
 rule: { pattern: 'subprocess.$M($$$)' }
@@ -44,6 +63,37 @@ rule:
     - pattern: urlopen($$$)
     - pattern: aiohttp.ClientSession($$$)
     - pattern: urllib3.PoolManager($$$)
+---
+# http 以外的對外連線 (socket、TLS、WebSocket、SMTP、FTP、DNS)
+id: net-python
+language: Python
+rule:
+  any:
+    - pattern: socket.socket($$$)
+    - pattern: socket.create_connection($$$)
+    - pattern: socket.socketpair($$$)
+    - pattern: asyncio.open_connection($$$)
+    - pattern: asyncio.open_unix_connection($$$)
+    - pattern: websockets.connect($$$)
+    - pattern: websockets.client.connect($$$)
+    - pattern: dns.resolver.resolve($$$)
+    - pattern: dns.resolver.query($$$)
+    - pattern: create_connection($$$)
+    - kind: import_from_statement
+      has: { field: module_name, regex: '^(socket|smtplib|ftplib|telnetlib|poplib|imaplib|websockets(\.\w+)*|dns\.resolver)$' }
+    - kind: import_statement
+      has: { stopBy: end, kind: dotted_name, regex: '^(socket|smtplib|ftplib|telnetlib|poplib|imaplib|websockets(\.\w+)*|dns\.resolver)$' }
+---
+id: net-python-wrap
+language: Python
+rule: { pattern: '$S.wrap_socket($$$)' }
+---
+id: net-python-lib
+language: Python
+rule: { pattern: '$LIB.$M($$$)' }
+constraints:
+  LIB: { regex: '^(smtplib|ftplib|telnetlib|poplib|imaplib)$' }
+  M: { regex: '^(SMTP|SMTP_SSL|LMTP|FTP|FTP_TLS|Telnet|POP3|POP3_SSL|IMAP4|IMAP4_SSL)$' }
 ---
 id: file-python
 language: Python

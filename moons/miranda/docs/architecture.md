@@ -4,7 +4,7 @@ miranda 只負責傳輸：轉送、格式與大小檢查，不保存任務狀態
 
 ```
 agent (每個 Environment 的 agent 容器)
-  └─ POST http://miranda:8080/mcp、/hook   (agents，internal)
+  └─ POST http://miranda:8080/mcp、/hook、/hook/guidance、/hook/quota   (agents，internal)
        X-Uran-Agent: <agent 名稱>
        X-Uran-Session: <session id>
 miranda (uran-miranda 容器)

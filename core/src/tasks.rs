@@ -36,6 +36,13 @@ use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::time;
 
+#[path = "checklists.rs"]
+pub mod checklists;
+#[path = "dashboard.rs"]
+pub mod dashboard;
+#[path = "guidance.rs"]
+pub mod guidance;
+
 pub const FILE: &str = "state/tasks.db";
 /// 核准的有效期 (未處理、或核准後未使用)
 pub const APPROVAL_TTL_MS: i64 = 24 * 3600 * 1000;
@@ -816,6 +823,9 @@ impl Store {
             let exec = |sql: &str| self.conn.execute(sql, params![old, new]).map_err(|e| self.db(e));
             exec("UPDATE repos SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE todos SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE guidance SET from_agent = ?2 WHERE from_agent = ?1")?;
+            exec("UPDATE guidance SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn

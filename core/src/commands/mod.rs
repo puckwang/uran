@@ -19,6 +19,7 @@ pub(crate) mod claude_cmd;
 mod claude_edit;
 mod confirm;
 pub mod daemon;
+mod decoy;
 pub mod envs;
 mod forward;
 mod github;
@@ -34,6 +35,7 @@ pub mod web;
 mod web_admin;
 mod web_agents;
 mod web_claude;
+mod web_dashboard;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -334,6 +336,14 @@ pub fn run(command: Command) -> Result<ExitCode> {
             rename: Some(new),
             ..
         } => agent::rename_cli(&mut ctx, &name, &new),
+        Command::Agent {
+            name: Some(name),
+            model,
+            supervise,
+            ..
+        } if model.is_some() || supervise.is_some() => {
+            agent::set_cli(&mut ctx, &name, model.as_deref(), supervise.as_deref())
+        }
         Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
         Command::Forward {
             container_port,
@@ -343,6 +353,15 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
         Command::Todo { cmd } => task::todo(&ctx, cmd),
+        Command::Decoy { cmd } => match cmd {
+            crate::cli::DecoyCmd::List => decoy::cli(&ctx, None),
+            crate::cli::DecoyCmd::Ack { environment } if crate::agents::valid_name(&environment) => {
+                decoy::cli(&ctx, Some(&environment))
+            }
+            crate::cli::DecoyCmd::Ack { environment } => Err(crate::error::Error::new(format!(
+                "invalid environment name {environment:?}"
+            ))),
+        },
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),

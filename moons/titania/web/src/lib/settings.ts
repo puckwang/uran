@@ -84,6 +84,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "Git",
       rows: [{ key: "agent.git_discard", label: "reset --hard、clean -fd", kind: POLICY }],
     },
+    {
+      title: "偵測",
+      rows: [{ key: "agent.decoys", label: "誘餌檔", kind: BOOL }],
+    },
   ],
   gitlab: [
     {
@@ -200,6 +204,7 @@ export const HELP: Record<string, string> = {
   "agent.npm_min_age_days": "建置 agent image 時，Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本。預設 3；縮短或 0 會放寬。改變後下次啟動重建 image。",
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
   "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
+  "agent.decoys": "在每個執行中的 Environment 放誘餌檔 (repo 之外的固定路徑)；有程式開啟、讀取、修改時立即停止整個 Environment、寫稽核並在總覽提醒，解除後才會再啟動。關閉時不放也不監看。",
   "agent.telemetry": "傳送 Claude Code 的使用統計到 Anthropic。預設關閉；關閉時依 feature gate 開放的功能 (例如 Advisor) 無法使用。下一個 session 生效。",
   "gitlab.enabled": "啟用 GitLab connector (oberon)。預設關閉；還需要設定 bot token。",
   "gitlab.url": "GitLab 的網址 (https://host[:port])。預設無。儲存後為待確認。",
