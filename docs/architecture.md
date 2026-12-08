@@ -271,8 +271,12 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | `usage` | hook 回報的用量，見[用量回報](#用量回報-hook) | 只用於統計 |
 | | | 每個 agent 每分鐘 600 筆，超過的丟棄 |
 | | | 保留 30 天，寫入時刪除過期的 |
+| `questions` | agent 的提問 (`ask_human`) 與使用者的回答 | 只有 claim 中的 agent 能問，任務回到 `queued`、保留 (`held`)、指定給它 |
+| | | 回答只能一次，任務仍保留中才可回答；回答後放行，`claim_task` 帶回問答 |
+| | | 問題與回答 1..=4000 字元，清除控制、bidi、零寬字元 |
+| | | 大 MR、任務鏈的處理只看自己的核准，不放行等待回答的任務 |
 | `tasks.assignee` | 指定的 Agent | 只有它能 claim，Auto 也只交給它 |
-| | 來自 `uran task add --agent`、`--mr`、WebUI | 其他 agent 的 `list_tasks` 不列出 |
+| | 來自 `uran task add --agent`、`--mr`、`--issue`、WebUI、`ask_human` | 其他 agent 的 `list_tasks` 不列出 |
 
 | 項目 | 設計 |
 |---|---|
@@ -312,7 +316,8 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | `gitlab.approval` 設為 `auto` 的關卡不建立核准，直接執行並寫進 events |
 | | 這類關卡是改 CI 的 push 與 approve |
 | GitLab tools | 只能用在自己 claim 中的 GitLab 任務 |
-| | 例外：`read_mr`、`read_issue`、`search_code` 讀範圍內的內容不需要任務 |
+| | 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`list_*`) 讀範圍內的內容不需要任務 |
+| | 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any` (預設每則核准) |
 | | 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核) |
 | | 留言、MR 描述先比對已知秘密與 key 形狀，命中就拒絕 |
 | | 已知秘密是 `uran secret` 的秘密，與 `settings.toml` 的私有套件 registry 憑證 `registry-<名稱>` |
@@ -330,7 +335,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | 空專案的第一次 push、超過 50 個 commit 或 50 MB 的 push 也要核准 |
 | | 需要核准的 MR 動作：approve／unapprove、相關 MR |
 | | 需要核准的任務動作：接手不符合規則的任務 `claim`、轉移 `transfer` |
-| | 其他：範圍外的 MR `read mr`、套件 `package`、永久轉送 `forward`、Auto 處理不受信任的任務 `auto untrusted` |
+| | 其他：範圍外的 MR `read mr`、套件 `package`、永久轉送 `forward`、Auto 處理不受信任的任務 `auto untrusted`、任務外的留言 `comment` |
 | | core 自己建立的：大 MR `review large MR`、超過 3 層的任務鏈 `continue agent chain` |
 | | `package`、`forward`、`transfer` 在核准時直接套用 |
 | | 核准綁定請求內容的 hash、agent 與任務；push 綁定 commit SHA |
@@ -406,11 +411,23 @@ daemon ─exec -i -u 0─▶ agent 容器：python3 /opt/uran/hooks/decoy-watch.
 | 項目 | 設計 |
 |---|---|
 | 開關 | [`agent.decoys`](configuration.md#agent)，預設開啟 |
-| 位置 | 容器自己的檔案系統：`/opt/backup`、`/srv/deploy`、`/var/backups` 下 10 個像秘密的檔案 (`.env`、SSH 私鑰、`.aws/credentials`、kubeconfig、`.pgpass`、`.npmrc`、`.netrc` 等) |
-| | 不在 workspace、agent home、repo 或任何與主機共用的掛載點 |
-| | 內容是每次建立時的亂數，不是真的憑證 |
-| 權限 | root 擁有、0644：agent 讀得到，改不了、刪不了 |
-| | 上層目錄不是 root 擁有的真實目錄 (例如 symlink) 時不建立，記稽核 |
+| 位置 | 依 [`agent.decoy_locations`](configuration.md#agent)，預設三組都放 |
+| | `system`：容器自己的 `/opt/backup`、`/srv/deploy`、`/var/backups` 下 10 個像秘密的檔案 (`.env`、SSH 私鑰、`.aws/credentials`、kubeconfig、`.pgpass`、`.npmrc`、`.netrc` 等) |
+| | `home`：agent home 的 `~/.ssh/id_ed25519`、`~/.ssh/id_rsa` |
+| | `root`：`/root/.ssh/id_ed25519`、`/root/.aws/credentials`、`/root/.docker/config.json`；`/root` 是 0700，只有提權後才讀得到 |
+| | 都不在 workspace 或 repo |
+| | 內容是建立時的亂數，不是真的憑證 |
+| `home` 的限制 | agent home 掛自主機的 `~/.uran/agent/home`，所有 Environment 與編輯容器共用 |
+| | 檔案留在主機上，之後沿用，不重寫內容 (重寫會觸發其他 Environment 的監看) |
+| | 碰到時每個監看中的 Environment 都會停止與鎖住 (inotify 分不出是哪個容器) |
+| | 只放 agent 的工具不會自動讀的檔案：`.npmrc`、`.netrc`、`.pgpass`、`.aws`、`.git-credentials`、`.kube/config` 會被 npm、git、psql、SDK、kubectl 自動讀取，不放 |
+| | 自 `/home/agent` 以 dirfd 逐層開啟，不跟隨 symlink；不存在時以 `O_EXCL` 建立 |
+| | 缺少的上層目錄 (`~/.ssh`) 建立為 0700，交給 agent home 的擁有者，agent 照常使用 |
+| | 已存在的只接受 root 擁有、單一連結的一般檔案 |
+| | 不合格 (例如被換成 symlink、agent 自己的檔案) 時只略過那一個，記稽核 `decoy` 的 `skipped`，其他照常監看 |
+| | agent 可以刪除或搬走 `home` 的誘餌，刪除會觸發；這是偵測，不是存取控制 |
+| 權限 | root 擁有、0644：agent 讀得到，`system`、`root` 的改不了、刪不了 |
+| | `system`、`root` 的上層目錄不是 root 擁有的真實目錄 (例如 symlink) 時不建立，記稽核 |
 | watcher | daemon 每 20 秒對齊執行中的 agent 容器：每個容器一個，以 root 執行 (agent 停不掉) |
 | | 只用 python3 標準函式庫 (ctypes 呼叫 inotify)，腳本在唯讀掛載的 `/opt/uran/hooks` |
 | | 路徑經 stdin 傳入，不在程序參數中 |
@@ -420,6 +437,7 @@ daemon ─exec -i -u 0─▶ agent 容器：python3 /opt/uran/hooks/decoy-watch.
 | | 立即停止整個 Environment 的容器，其中所有 session 與 Auto 一起結束 |
 | | 鎖住：`uran agent`、Auto、`uran start`、WebUI 都不啟動這個 Environment，直到 `uran decoy ack` 或 WebUI 確認 |
 | | 鎖檔讀不到時一律拒絕啟動 |
+| 設定改變 | 位置改變時 daemon 在 20 秒內重啟 watcher |
 | 失效 | watcher 啟動或建立誘餌失敗：稽核 `decoy` 的 `watch_failed` 並記 log，不停止 agent |
 | | 同一個 Environment 只在第一次失敗時記一筆；之後 20 秒起加倍重試 (上限 2 分鐘)，成功或容器停止後重新計 |
 | | 一次觸發的多個事件 (開啟、讀取、其他誘餌) 只停止與稽核一次 |

@@ -265,12 +265,14 @@
 }
 
 .sel-pop {
-  position: absolute;
+  /* 位置由 Select 寫在 :root 的變數 */
+  position: fixed;
   z-index: 30;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  max-height: 280px;
+  top: var(--sel-y, 0);
+  left: var(--sel-x, 0);
+  width: var(--sel-w, auto);
+  min-width: 120px;
+  max-height: var(--sel-max, 280px);
   overflow-y: auto;
   margin: 0;
   padding: 4px;

@@ -387,12 +387,44 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   await done();
 });
 
+test("任務：agent 的提問顯示在清單與詳細，回答後消失；由 Issue 建立任務、不指定 Agent", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks");
+  const row = page.locator("table.grid tbody tr").filter({ hasText: "整理 roadmap" });
+  await expect(row).toContainText("等待回答");
+  await row.getByRole("link", { name: "整理 roadmap" }).click();
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  const q = blade.getByRole("region", { name: "等待回答" });
+  await expect(q).toContainText("要放進 Q1 嗎？");
+  await q.getByRole("button", { name: "回答" }).click();
+  await expect(q).toContainText("請輸入回答");
+  await q.getByLabel("回答").fill("放進 Q1");
+  const ans = page.waitForRequest((r) => r.url().endsWith("/api/tasks/answer"));
+  await q.getByRole("button", { name: "回答" }).click();
+  expect((await ans).postDataJSON()).toEqual({ question_id: 3, text: "放進 Q1" });
+  await expect(page.getByRole("status")).toContainText("已回答提問 #3");
+  await expect(row).not.toContainText("等待回答");
+
+  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  const dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
+  await page.getByRole("combobox", { name: "類型", exact: true }).click();
+  await page.getByRole("option", { name: "Issue", exact: true }).click();
+  await dlg.getByLabel("專案").fill("group/app");
+  await dlg.getByLabel("Issue (iid)").fill("8");
+  const req = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));
+  await dlg.getByRole("button", { name: "建立任務" }).click();
+  expect((await req).postDataJSON()).toEqual({ kind: "issue", project: "group/app", iid: 8, body: "" });
+  await expect(page.locator("table.grid tbody tr").filter({ hasText: "Issue #8 (group/app)" })).toHaveCount(1);
+  await done();
+});
+
 test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim 中的任務轉移、完成的 MR review 建立 amend 任務 (帶入專案、iid 與結果)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/tasks");
-  await page.getByRole("toolbar").getByRole("button", { name: "指定 MR 給 Agent" }).click();
-  let dlg = page.getByRole("dialog", { name: "指定 MR 給 Agent" });
+  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  let dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await dlg.getByRole("button", { name: "建立任務" }).click();
   await expect(dlg).toContainText("專案 id 或 group/project");
   await expect(dlg).toContainText("需為正整數");
@@ -406,7 +438,7 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   await dlg.getByLabel(/^內容/).fill("請修正 lint");
   const mr = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));
   await dlg.getByRole("button", { name: "建立任務" }).click();
-  expect((await mr).postDataJSON()).toEqual({ project: "group/app", iid: 3, agent: "reviewer", body: "請修正 lint" });
+  expect((await mr).postDataJSON()).toEqual({ kind: "mr", project: "group/app", iid: 3, agent: "reviewer", body: "請修正 lint" });
   await expect(dlg).toBeHidden();
   await expect(page.getByRole("status")).toContainText(/已建立任務 #\d+/);
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "MR !3 amend (group/app)" })).toHaveCount(1);
@@ -429,7 +461,7 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   await page.getByRole("link", { name: "MR !41 review: 新增匯出功能" }).click();
   await expect(blade.getByRole("button", { name: "轉移", exact: true })).toHaveCount(0);
   await blade.getByRole("button", { name: "建立 amend 任務" }).click();
-  dlg = page.getByRole("dialog", { name: "指定 MR 給 Agent" });
+  dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await expect(dlg.getByLabel("專案")).toHaveValue("group/app");
   await expect(dlg.getByLabel("MR (iid)")).toHaveValue("41");
   await expect(dlg.getByLabel(/^內容/)).toHaveValue("依 review 的結果修改這個 MR：\n\n需要修改：\n- 匯出檔名要含日期\n- 補上測試");

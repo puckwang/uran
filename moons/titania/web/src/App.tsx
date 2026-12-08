@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { OverviewProvider } from "./components/OverviewContext";
 import { Shell } from "./components/Shell";
+import { TipLayer } from "./components/TipLayer";
 import { useRoute, type Route } from "./lib/router";
 import { AgentPage, Agents } from "./pages/Agents";
 import { Approvals } from "./pages/Approvals";
@@ -89,6 +90,7 @@ export function App() {
           <Shell route={route} user={auth.user} onLogout={onLogout}>
             <PageFor route={route} />
           </Shell>
+          <TipLayer />
         </OverviewProvider>
       );
   }

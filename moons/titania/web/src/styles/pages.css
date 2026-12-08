@@ -1543,28 +1543,32 @@ a.ag-todo-n {
   outline-offset: 2px;
 }
 
-.tip::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  transform: translateX(-50%);
-  z-index: 20;
+/* 顯示在共用的提示層 (components/TipLayer)：固定定位，不撐大捲動範圍、不超出視窗 */
+.tip-layer {
+  position: fixed;
+  inset: auto;
+  top: var(--tip-y, 0);
+  left: var(--tip-x, 0);
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
   padding: 4px 8px;
+  border: 0;
   border-radius: var(--radius);
   background: var(--fg);
   color: var(--bg);
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
-  /* 不顯示時不存在 (絕對定位的元素會撐大表格外框的捲動範圍) */
-  display: none;
 }
 
-.tip:hover::after,
-.tip:focus-visible::after {
-  display: block;
+.tip-layer.wide {
+  white-space: normal;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  text-align: left;
 }
 
 /* 任務的結果欄與失敗原因 */
@@ -3585,13 +3589,6 @@ button.bd-tk-a {
 }
 
 /* tooltip 文字長時換行 (tip 的預設不換行) */
-.tipb.tip::after {
-  white-space: normal;
-  width: max-content;
-  max-width: 280px;
-  text-align: left;
-}
-
 /* 嚴重度：待處理的 ! (紅為嚴重、黃為注意) */
 .sev {
   display: inline-grid;
@@ -3869,6 +3866,14 @@ button.bd-tk-a {
   white-space: nowrap;
 }
 
+/* 表格內可能很長的名稱 (例如專案路徑)：限制寬度，不撐開 widget */
+.ov-clip {
+  display: block;
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* widget 設定的浮動視窗 (齒輪) */
 .w-gear {
   position: relative;
@@ -3930,9 +3935,14 @@ button.bd-tk-a {
   white-space: nowrap;
 }
 
-.mini.ov-fit td.ov-grow {
+.mini.ov-fit :is(th, td).ov-grow {
   width: 100%;
   max-width: 0;
+}
+
+.mini.ov-fit th.ov-grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mini.ov-fit td.ov-grow:not(.ellipsis) {
@@ -4014,17 +4024,6 @@ a.ov-plain:hover {
 /* 滑過的格子：外框 (不蓋住長條) */
 .ov-bartips > .tip:hover {
   box-shadow: inset 0 0 0 1px var(--pri);
-}
-
-.ov-bartips > .tip.l::after {
-  left: 0;
-  transform: none;
-}
-
-.ov-bartips > .tip.r::after {
-  left: auto;
-  right: 0;
-  transform: none;
 }
 
 .ov-base {

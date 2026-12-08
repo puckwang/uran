@@ -21,7 +21,7 @@ use crate::admin::{
 use crate::agents::{
     AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
     ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, Rename,
-    TaskMr, TaskTransfer,
+    TaskAnswer, TaskMr, TaskTransfer,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -340,6 +340,8 @@ pub enum Op {
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
     TasksMr(TaskMr),
     TasksTransfer(TaskTransfer),
+    /// 回答 agent 的提問 (`ask_human`)
+    TasksAnswer(TaskAnswer),
     /// GitLab 專案的 bare mirror (唯讀)
     MirrorsList(Empty),
     /// 使用者層級的 CLAUDE.md 與 settings.json (`~/.uran/claude/`)
@@ -436,6 +438,7 @@ impl Op {
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
             Op::TasksTransfer(_) => "tasks.transfer",
+            Op::TasksAnswer(_) => "tasks.answer",
             Op::MirrorsList(_) => "mirrors.list",
             Op::ClaudeGet(_) => "claude.get",
             Op::ClaudeSet(_) => "claude.set",
@@ -498,6 +501,7 @@ impl Op {
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
                 | Op::TasksTransfer(_)
+                | Op::TasksAnswer(_)
                 | Op::ClaudeSet(_)
                 | Op::ClaudeAdd(_)
                 | Op::ClaudeAddConfirm(_)
@@ -571,6 +575,7 @@ impl Op {
             Op::EnvironmentsSave(a) => serde_json::to_value(a),
             Op::TasksMr(a) => serde_json::to_value(a),
             Op::TasksTransfer(a) => serde_json::to_value(a),
+            Op::TasksAnswer(a) => serde_json::to_value(a),
             Op::ClaudeSet(a) => serde_json::to_value(a),
             Op::ClaudeAdd(a) => serde_json::to_value(a),
             Op::ClaudeAddConfirm(a) => serde_json::to_value(a),
@@ -710,6 +715,7 @@ impl Request {
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.transfer" => Op::TasksTransfer(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.answer" => Op::TasksAnswer(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.list" => Op::MirrorsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.get" => Op::ClaudeGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.set" => Op::ClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -825,6 +831,18 @@ pub struct TaskView {
     /// agent 寫的結果或失敗原因 (遮蔽秘密、截斷)；沒有時為 `None`
     #[serde(default)]
     pub result: Option<String>,
+    /// 等待回答的提問 (`ask_human`)
+    #[serde(default)]
+    pub question: Option<QuestionView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionView {
+    pub id: u64,
+    pub agent: String,
+    pub text: String,
+    pub asked: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1017,6 +1035,7 @@ mod tests {
             r#"{"id":27,"op":"environments.claude_review","actor":"uran","args":{"name":"web","apply":true}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
+            r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
             r#"{"id":26,"op":"claude.get","actor":"uran","args":{}}"#,
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
@@ -1082,6 +1101,10 @@ mod tests {
             r#"{"id":1,"op":"auto.stop","actor":"uran","args":{"all":true}}"#,
             r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"../x"}}"#,
             r#"{"id":1,"op":"tasks.transfer","actor":"uran","args":{"id":0,"to":"main"}}"#,
+            r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":0,"text":"x"}}"#,
+            r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":""}}"#,
+            r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"a\u202eb"}}"#,
+            r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"x","agent":"a"}}"#,
             r#"{"id":1,"op":"forward.stop","actor":"uran","args":{"port":0}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,

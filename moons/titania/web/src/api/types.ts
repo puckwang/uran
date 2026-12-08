@@ -39,6 +39,15 @@ export interface TaskView {
   updated: string;
   /** agent 寫的結果或失敗原因 */
   result?: string | null;
+  /** 等待回答的提問 (`ask_human`) */
+  question?: QuestionView | null;
+}
+
+export interface QuestionView {
+  id: number;
+  agent: string;
+  text: string;
+  asked: string;
 }
 
 /** `pending`、`approved`、`denied`、`used`、`expired` */
@@ -277,6 +286,7 @@ export interface Responses {
   "POST /api/system/apply": SystemApplied;
   "POST /api/tasks/mr": Created;
   "POST /api/tasks/transfer": Record<string, never>;
+  "POST /api/tasks/answer": { task: number };
   "GET /api/mirrors": MirrorView[];
   "GET /api/settings/claude": ClaudeView;
   "POST /api/settings/claude/save": ClaudeSaved;

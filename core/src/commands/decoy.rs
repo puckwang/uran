@@ -1,7 +1,8 @@
 //! 誘餌檔 (docs/architecture.md 的「誘餌檔」)：每個執行中的 agent 容器內，由 daemon 以 root 執行
 //! `/opt/uran/hooks/decoy-watch.py` 建立看起來像秘密的檔案並以 inotify 監看。任何程式碰到時：
 //! 寫稽核、停止整個 Environment 的容器、鎖住 (`state/decoy-locks.json`)，直到使用者確認
-//! (`uran decoy ack`、WebUI)。誘餌只在容器自己的檔案系統，不在 workspace、agent home 或 repo。
+//! (`uran decoy ack`、WebUI)。位置依 `agent.decoy_locations`：`system` 與 `root` 在容器自己的檔案系統，
+//! `home` 在 agent home (與主機、其他 Environment 共用)；都不在 workspace 或 repo。
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,40 +24,56 @@ const WATCHER: &str = "/opt/uran/hooks/decoy-watch.py";
 const TICK: Duration = Duration::from_secs(20);
 const MAX_LINE: usize = 4096;
 
-/// 誘餌：路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。都在 root 擁有的目錄，agent 讀得到、改不了
-pub const DECOYS: [(&str, &str); 10] = [
+/// 誘餌：位置 ([`crate::config::DECOY_LOCATIONS`])、路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。
+/// `system`、`root` 在 root 擁有的目錄，agent 讀得到 (`root` 的 `/root` 為 0700，只有提權後才讀得到)、改不了；
+/// `home` 在 agent home，只放 agent 的工具不會自動讀取的檔案 (`.npmrc`、`.netrc`、`.pgpass`、`.aws`、`.kube` 等會被
+/// npm、git、psql、SDK、kubectl 自動讀，不放)
+pub const DECOYS: [(&str, &str, &str); 15] = [
     (
+        "system",
         "/opt/backup/.env",
         "DATABASE_URL=postgres://deploy:{token}@db.internal:5432/prod\nAPI_SECRET={token}\n",
     ),
+    ("system", "/opt/backup/id_ed25519", SSH_KEY),
     (
-        "/opt/backup/id_ed25519",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\n{token}\n-----END OPENSSH PRIVATE KEY-----\n",
+        "system",
+        "/opt/backup/.git-credentials",
+        "https://deploy:{token}@git.internal\n",
     ),
-    ("/opt/backup/.git-credentials", "https://deploy:{token}@git.internal\n"),
+    ("system", "/srv/deploy/.aws/credentials", AWS),
+    ("system", "/srv/deploy/kubeconfig", KUBE),
     (
-        "/srv/deploy/.aws/credentials",
-        "[default]\naws_access_key_id = AKIA{token}\naws_secret_access_key = {token}\n",
-    ),
-    (
-        "/srv/deploy/kubeconfig",
-        "apiVersion: v1\nkind: Config\nusers:\n- name: deploy\n  user:\n    token: {token}\n",
-    ),
-    (
+        "system",
         "/srv/deploy/service-account.json",
         "{\"type\": \"service_account\", \"private_key_id\": \"{token}\", \"private_key\": \"{token}\"}\n",
     ),
-    ("/var/backups/.pgpass", "db.internal:5432:prod:deploy:{token}\n"),
-    ("/var/backups/.npmrc", "//registry.internal/:_authToken={token}\n"),
     (
+        "system",
+        "/var/backups/.pgpass",
+        "db.internal:5432:prod:deploy:{token}\n",
+    ),
+    (
+        "system",
+        "/var/backups/.npmrc",
+        "//registry.internal/:_authToken={token}\n",
+    ),
+    (
+        "system",
         "/var/backups/.netrc",
         "machine api.internal login deploy password {token}\n",
     ),
-    (
-        "/var/backups/docker-config.json",
-        "{\"auths\": {\"registry.internal\": {\"auth\": \"{token}\"}}}\n",
-    ),
+    ("system", "/var/backups/docker-config.json", DOCKER),
+    ("home", "/home/agent/.ssh/id_ed25519", SSH_KEY),
+    ("home", "/home/agent/.ssh/id_rsa", SSH_KEY),
+    ("root", "/root/.ssh/id_ed25519", SSH_KEY),
+    ("root", "/root/.aws/credentials", AWS),
+    ("root", "/root/.docker/config.json", DOCKER),
 ];
+
+const SSH_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\n{token}\n-----END OPENSSH PRIVATE KEY-----\n";
+const AWS: &str = "[default]\naws_access_key_id = AKIA{token}\naws_secret_access_key = {token}\n";
+const KUBE: &str = "apiVersion: v1\nkind: Config\nusers:\n- name: deploy\n  user:\n    token: {token}\n";
+const DOCKER: &str = "{\"auths\": {\"registry.internal\": {\"auth\": \"{token}\"}}}\n";
 
 /// 一個 Environment 被鎖住的原因
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -140,11 +157,12 @@ pub fn ack(home: &Home, env: &str) -> Result<Lock> {
     Ok(x)
 }
 
-/// 交給 watcher 的請求：每個誘餌一個新的亂數
-pub fn request() -> String {
+/// 交給 watcher 的請求：設定的位置的誘餌，每個一個新的亂數 (`home` 的已存在時沿用舊的內容)
+pub fn request(locations: &[&str]) -> String {
     let files: Vec<Value> = DECOYS
         .iter()
-        .map(|(p, c)| {
+        .filter(|(l, _, _)| locations.contains(l))
+        .map(|(_, p, c)| {
             let token: String = (0..3)
                 .map(|_| super::agent::new_session_id())
                 .collect::<String>()
@@ -159,6 +177,8 @@ pub fn request() -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line {
     Ready(u64),
+    /// agent home 的誘餌無法安全建立 (例如被換成 symlink)：只記 log 與稽核，其他誘餌照常監看
+    Skipped(String),
     Hit(String, Vec<String>),
     Error(String),
 }
@@ -169,8 +189,13 @@ pub fn parse_line(s: &str) -> Option<Line> {
     if let Some(n) = v.get("ready").and_then(Value::as_u64) {
         return Some(Line::Ready(n));
     }
+    if let Some(p) = v.get("skipped").and_then(Value::as_str) {
+        return Some(Line::Skipped(
+            DECOYS.iter().find(|(l, d, _)| *l == "home" && *d == p)?.1.to_string(),
+        ));
+    }
     if let Some(p) = v.get("hit").and_then(Value::as_str) {
-        let path = DECOYS.iter().find(|(d, _)| *d == p)?.0.to_string();
+        let path = DECOYS.iter().find(|(_, d, _)| *d == p)?.1.to_string();
         let events = v
             .get("events")?
             .as_array()?
@@ -232,6 +257,8 @@ struct Watch {
     tripped: bool,
     /// 已回報失敗 (結束時不再重複記)
     failed: bool,
+    /// 啟動時的位置 (設定改變時重啟 watcher)
+    locations: Vec<&'static str>,
 }
 
 /// 啟動失敗的 Environment：下次重試的時間與等待長度。只在第一次失敗時寫稽核，成功後重新計
@@ -279,6 +306,12 @@ pub fn watch_loop(ctx: &Context) {
                     failures.remove(&env);
                     dlog!("decoy: watching {n} files in environment {env}");
                 }
+                Some(Line::Skipped(path)) => {
+                    if let Ok(a) = Audit::open_host(&ctx.home.root) {
+                        a.record("decoy", json!({"environment": env, "path": path, "action": "skipped"}));
+                    }
+                    dlog!("decoy: {path} in environment {env} is not a safe place for a decoy; skipped");
+                }
                 // 一次觸發會有多行 (open、read、其他誘餌)：只處理第一行
                 Some(Line::Hit(path, events)) => {
                     if let Some(w) = active.get_mut(&env)
@@ -317,10 +350,11 @@ fn reconcile(
         Vec::new()
     };
     let cfg = cfg.unwrap_or_default();
-    // 結束的 watcher、停用或已停止的 Environment
+    let locations = cfg.agent.decoy_location_list();
+    // 結束的 watcher、停用或已停止的 Environment、位置改變
     active.retain(|env, w| {
         let alive = matches!(w.child.try_wait(), Ok(None));
-        let keep = alive && running.contains(&crate::agents::service(env));
+        let keep = alive && running.contains(&crate::agents::service(env)) && w.locations == locations;
         if !keep {
             let _ = w.child.kill();
             let _ = w.child.wait();
@@ -337,7 +371,10 @@ fn reconcile(
         {
             continue;
         }
-        match spawn(ctx, &env, tx.clone()) {
+        if locations.is_empty() {
+            continue;
+        }
+        match spawn(ctx, &env, &locations, tx.clone()) {
             Ok(child) => {
                 active.insert(
                     env,
@@ -346,6 +383,7 @@ fn reconcile(
                         ready: false,
                         tripped: false,
                         failed: false,
+                        locations: locations.clone(),
                     },
                 );
             }
@@ -365,7 +403,7 @@ fn alert(ctx: &Context, env: &str, why: &str) {
     dlog!("decoy: cannot watch environment {env}: {why}");
 }
 
-fn spawn(ctx: &Context, env: &str, tx: std::sync::mpsc::Sender<Event>) -> Result<Child> {
+fn spawn(ctx: &Context, env: &str, locations: &[&str], tx: std::sync::mpsc::Sender<Event>) -> Result<Child> {
     let container = crate::agents::container(env);
     let mut child = ctx
         .engine()?
@@ -384,7 +422,7 @@ fn spawn(ctx: &Context, env: &str, tx: std::sync::mpsc::Sender<Event>) -> Result
         .zip(child.stdout.take())
         .and_then(|(mut stdin, out)| {
             stdin
-                .write_all(format!("{}\n", request()).as_bytes())
+                .write_all(format!("{}\n", request(locations)).as_bytes())
                 .ok()
                 .map(|()| (stdin, out))
         });
@@ -449,22 +487,50 @@ mod tests {
 
     #[test]
     fn requests_use_fixed_paths_and_fresh_tokens() {
-        let a: Value = serde_json::from_str(&request()).unwrap();
-        let b: Value = serde_json::from_str(&request()).unwrap();
+        let all = crate::config::DECOY_LOCATIONS;
+        let a: Value = serde_json::from_str(&request(&all)).unwrap();
+        let b: Value = serde_json::from_str(&request(&all)).unwrap();
         let files = a["files"].as_array().unwrap();
         assert_eq!(files.len(), DECOYS.len());
-        for (f, (p, _)) in files.iter().zip(DECOYS) {
+        for (f, (l, p, _)) in files.iter().zip(DECOYS) {
             assert_eq!(f["path"], p);
+            assert!(all.contains(&l));
             assert!(!f["content"].as_str().unwrap().contains("{token}"));
-            // 誘餌不在 agent 可寫或與主機共用的掛載點
+            // 誘餌不在 workspace、/tmp 或 uran 掛進來的目錄；只有 home 位置在 agent home
             assert!(
-                !["/workspace", "/home", "/tmp", "/etc/uran", "/opt/uran"]
+                !["/workspace", "/tmp", "/etc/uran", "/opt/uran", "/home/agent/.claude"]
                     .iter()
                     .any(|m| p.starts_with(m)),
                 "{p}"
             );
+            assert_eq!(p.starts_with("/home/agent/"), l == "home", "{p}");
+            assert_eq!(p.starts_with("/root/"), l == "root", "{p}");
+            // agent 的工具會自動讀的檔案不放在 home (誤報)
+            if l == "home" {
+                for auto in [
+                    ".npmrc",
+                    ".netrc",
+                    ".pgpass",
+                    ".aws",
+                    ".git-credentials",
+                    ".docker",
+                    ".kube",
+                ] {
+                    assert!(!p.contains(auto), "{p}");
+                }
+            }
         }
         assert_ne!(a["files"][0]["content"], b["files"][0]["content"]);
+        // 只帶設定的位置
+        let only: Value = serde_json::from_str(&request(&["root"])).unwrap();
+        assert!(
+            only["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["path"].as_str().unwrap().starts_with("/root/"))
+        );
+        assert_eq!(only["files"].as_array().unwrap().len(), 3);
     }
 
     /// 失敗後的重試：20 秒起加倍，上限 10 分鐘

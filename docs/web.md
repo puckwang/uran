@@ -239,14 +239,14 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp`、`agent.decoys` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用 |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
-- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`。
+- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。
 - 放寬的條件同 CLI 的 `--yes`。
 
@@ -383,7 +383,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 任務 | `#/tasks`、`#/tasks?id=<id>` | 清單 | 標題篩選、狀態篩選、結果欄 |
 | | | 操作 | 新增、取消、重新排入 |
 | | | | 重新排入把 `failed`、`cancelled` 送回佇列 |
-| | | | 指定 MR 給 Agent：專案、iid、Agent、內容 |
+| | | | 由 MR 或 Issue 建立：類型、專案、iid、Agent (可不指定，由 Auto 的規則挑選)、內容 |
+| | | | 等待回答的任務在狀態旁標「等待回答」 |
+| | | | agent 以 `request_human_takeover` 交給人的任務 (failed，結果以 `needs a human: ` 開頭) 標「需要人接手」 |
 | | | [右側面板](#共用元件) | 點任務開啟 |
 | | | | 內容、結果或失敗原因、事件時間軸 |
 | | | | 來源的按鈕：`MR !<iid>`、`Issue #<iid>`、`Repo` (專案頁)，開新分頁；只用 `gitlab.url` 之下的 https 網址，專案路徑不安全時不顯示 `Repo` |
@@ -391,6 +393,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | claim 中的任務可轉移給其他 Agent |
 | | | | 重新排入 |
 | | | | 完成的 MR 任務另有「建立 amend 任務」：把這個 MR 與 review 的結果指定給 Agent 修改 |
+| | | | agent 的提問 (`ask_human`)：問題與回答欄，回答後任務重新排隊給提問的 agent |
 | 核准 | `#/approvals` | 待核准 | 卡片，先到期的在前 |
 | | | | 動作：中文名稱，未知的顯示原文 |
 | | | | 剩餘時間、Agent 與任務 |
@@ -649,7 +652,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 不回填、不顯示輸入的值 |
 | 下拉 | 自製元件，與輸入框同寬同邊框 |
 | | 展開為浮動卡片，目前選項有底色與勾號 |
+| | 卡片固定定位 (不撐大對話框、widget 的捲動範圍)，下方放不下時往上開，捲動時跟著按鈕 |
 | | 上下鍵移動、Enter 選取、Esc 關閉，符合 ARIA listbox |
+| 數值提示 (`data-tip`) | 整個畫面共用一個浮層 (popover，在對話框之上)，在元素上方置中、放不下時在下方，限制在視窗內；捲動時收起 |
 | 高度 | 輸入框、下拉、按鈕、開關都是 32px |
 | | 同一列的元件垂直置中 |
 
@@ -772,8 +777,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |
-| `POST /api/tasks/mr` | 指定 MR 給 Agent：`{project, iid, agent, body}` |
+| `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body}`，`kind` 省略為 `mr`，`agent` 省略時由 Auto 的規則挑選 |
 | `POST /api/tasks/transfer` | 轉移：`{id, to}` |
+| `POST /api/tasks/answer` | 回答 agent 的提問 (`ask_human`)：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單 |

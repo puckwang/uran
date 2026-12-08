@@ -1,0 +1,463 @@
+//! agent 的清單 tool (`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`) 與
+//! `issue_info`：只讀、只限範圍內 (扣掉排除)，一次一頁。參數在組成 GitLab 網址前逐項檢查 (固定的值、
+//! 帳號與 label 的字元、長度)，值一律以 [`encode`] 編碼；回傳只挑固定欄位並清除控制字元，core 標為不可信。
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::clean;
+use crate::config::{Init, valid_username};
+use crate::gitlab::{GitLab, Project, encode};
+
+/// 每頁筆數與頁數上限
+pub const PAGE_SIZE: u32 = 50;
+pub const MAX_PAGE: u32 = 50;
+/// 搜尋字串、label 篩選的上限
+const MAX_SEARCH: usize = 100;
+const MAX_FILTER_LABELS: usize = 10;
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ListArgs {
+    /// 數字 id 或 `group/project` (`list_projects` 不用)
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// 清單的種類
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Projects,
+    Mrs,
+    Issues,
+    Branches,
+    Pipelines,
+}
+
+impl List {
+    pub fn parse(op: &str) -> Option<Self> {
+        Some(match op {
+            "list_projects" => Self::Projects,
+            "list_mrs" => Self::Mrs,
+            "list_issues" => Self::Issues,
+            "list_branches" => Self::Branches,
+            "list_pipelines" => Self::Pipelines,
+            _ => return None,
+        })
+    }
+
+    /// 這種清單接受的篩選 (其他的帶了就拒絕，不默默忽略)
+    fn allowed(self) -> &'static [&'static str] {
+        match self {
+            Self::Projects => &["search"],
+            Self::Mrs => &["search", "state", "labels", "author", "reviewer"],
+            Self::Issues => &["search", "state", "labels", "author", "assignee"],
+            Self::Branches => &["search"],
+            Self::Pipelines => &["ref", "status"],
+        }
+    }
+
+    fn states(self) -> &'static [&'static str] {
+        match self {
+            Self::Mrs => &["opened", "closed", "merged", "all"],
+            Self::Issues => &["opened", "closed", "all"],
+            _ => &[],
+        }
+    }
+}
+
+const PIPELINE_STATUS: [&str; 11] = [
+    "created",
+    "waiting_for_resource",
+    "preparing",
+    "pending",
+    "running",
+    "success",
+    "failed",
+    "canceled",
+    "skipped",
+    "manual",
+    "scheduled",
+];
+
+fn text_ok(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.chars().count()) && !s.chars().any(|c| c.is_control() || crate::is_unsafe(c))
+}
+
+/// git 的分支名稱 (篩選用)：英數與 `._/-`，不以 `-`、`/` 開頭，不含 `..`，1..=255
+fn ref_ok(s: &str) -> bool {
+    (1..=255).contains(&s.len())
+        && !s.starts_with(['-', '/'])
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
+/// 參數檢查並組成 query (不含 `per_page`、`page`)。每個值都以 [`encode`] 編碼
+pub fn query(kind: List, a: &ListArgs) -> Result<String, String> {
+    let given = [
+        ("search", a.search.is_some()),
+        ("state", a.state.is_some()),
+        ("labels", a.labels.is_some()),
+        ("author", a.author.is_some()),
+        ("reviewer", a.reviewer.is_some()),
+        ("assignee", a.assignee.is_some()),
+        ("ref", a.git_ref.is_some()),
+        ("status", a.status.is_some()),
+    ];
+    if let Some((k, _)) = given.iter().find(|(k, on)| *on && !kind.allowed().contains(k)) {
+        return Err(format!("{k} is not a filter of this list"));
+    }
+    if (kind == List::Projects) == a.project.is_some() {
+        return Err(if kind == List::Projects {
+            "list_projects takes no project".into()
+        } else {
+            "give a project (numeric id or group/project)".into()
+        });
+    }
+    let mut q: Vec<String> = Vec::new();
+    match kind {
+        List::Projects => q.push("membership=true&simple=true&archived=false&order_by=last_activity_at".into()),
+        List::Mrs | List::Issues => q.push("order_by=updated_at".into()),
+        List::Pipelines => q.push("order_by=id".into()),
+        List::Branches => {}
+    }
+    if let Some(s) = &a.search {
+        if !text_ok(s, MAX_SEARCH) {
+            return Err(format!("search must be 1 to {MAX_SEARCH} characters on one line"));
+        }
+        q.push(format!("search={}", encode(s)));
+    }
+    let state = a.state.as_deref().unwrap_or("opened");
+    if !kind.states().is_empty() {
+        if !kind.states().contains(&state) {
+            return Err(format!("state must be one of {}", kind.states().join(", ")));
+        }
+        q.push(format!("state={state}"));
+    }
+    if let Some(ls) = &a.labels {
+        if ls.is_empty() || ls.len() > MAX_FILTER_LABELS || !ls.iter().all(|l| crate::control::valid_label(l)) {
+            return Err(format!("labels must be 1 to {MAX_FILTER_LABELS} label names"));
+        }
+        let joined: Vec<String> = ls.iter().map(|l| encode(l)).collect();
+        q.push(format!("labels={}", joined.join(",")));
+    }
+    for (key, param, v) in [
+        ("author", "author_username", &a.author),
+        ("reviewer", "reviewer_username", &a.reviewer),
+        ("assignee", "assignee_username", &a.assignee),
+    ] {
+        if let Some(u) = v {
+            if !valid_username(u) {
+                return Err(format!("{key} must be a GitLab username"));
+            }
+            q.push(format!("{param}={}", encode(u)));
+        }
+    }
+    if let Some(r) = &a.git_ref {
+        if !ref_ok(r) {
+            return Err("ref must be a branch name".into());
+        }
+        q.push(format!("ref={}", encode(r)));
+    }
+    if let Some(s) = &a.status {
+        if !PIPELINE_STATUS.contains(&s.as_str()) {
+            return Err(format!("status must be one of {}", PIPELINE_STATUS.join(", ")));
+        }
+        q.push(format!("status={s}"));
+    }
+    if kind == List::Issues {
+        // 機密 Issue 不列出 (內容可能被 agent 公開)
+        q.push("confidential=false".into());
+    }
+    Ok(q.join("&"))
+}
+
+pub fn page(a: &ListArgs) -> Result<u32, String> {
+    match a.page {
+        None => Ok(1),
+        Some(p) if (1..=MAX_PAGE).contains(&p) => Ok(p),
+        Some(_) => Err(format!("page must be 1 to {MAX_PAGE}")),
+    }
+}
+
+fn s(v: &Value, key: &str, max: usize) -> String {
+    clean(v.get(key).and_then(Value::as_str).unwrap_or_default(), max, true)
+}
+
+fn user(v: &Value) -> String {
+    v.get("username")
+        .and_then(Value::as_str)
+        .filter(|u| valid_username(u))
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn users(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| a.iter().map(user).filter(|u| !u.is_empty()).take(20).collect())
+        .unwrap_or_default()
+}
+
+fn labels(v: &Value) -> Vec<String> {
+    v.get("labels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .take(50)
+                .map(|l| clean(l, 255, true))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// GitLab 回傳的一筆 → 固定欄位 (網址只留設定的 GitLab 之下的)。`project` 為 `None` 時 (list_projects) 回傳 `None`
+/// 表示不在範圍內，略過
+pub fn item(kind: List, v: &Value, cfg: &Init) -> Option<Value> {
+    let url = |key: &str| crate::poll::safe_url(v.get(key).and_then(Value::as_str).unwrap_or_default(), cfg);
+    Some(match kind {
+        List::Projects => {
+            let id = v.get("id").and_then(Value::as_u64).filter(|i| *i > 0)?;
+            let path = v.get("path_with_namespace").and_then(Value::as_str)?;
+            if !cfg.scope.contains(id, path) {
+                return None;
+            }
+            json!({"project_id": id, "path": clean(path, 255, true),
+                   "default_branch": s(v, "default_branch", 255), "last_activity_at": s(v, "last_activity_at", 40),
+                   "web_url": url("web_url")})
+        }
+        List::Mrs => json!({
+            "iid": v.get("iid").and_then(Value::as_u64)?,
+            "title": s(v, "title", 255), "state": s(v, "state", 32),
+            "draft": v.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            "author": v.get("author").map(user).unwrap_or_default(),
+            "reviewers": users(v.get("reviewers")), "labels": labels(v),
+            "source_branch": s(v, "source_branch", 255), "target_branch": s(v, "target_branch", 255),
+            "updated_at": s(v, "updated_at", 40), "web_url": url("web_url"),
+        }),
+        List::Issues => {
+            // 已用 confidential=false 篩選；欄位缺少或為 true 的仍略過 (fail closed)
+            if v.get("confidential").and_then(Value::as_bool) != Some(false) {
+                return None;
+            }
+            json!({
+                "iid": v.get("iid").and_then(Value::as_u64)?,
+                "title": s(v, "title", 255), "state": s(v, "state", 32),
+                "author": v.get("author").map(user).unwrap_or_default(),
+                "assignees": users(v.get("assignees")), "labels": labels(v),
+                "updated_at": s(v, "updated_at", 40), "web_url": url("web_url"),
+            })
+        }
+        List::Branches => json!({
+            "name": s(v, "name", 255),
+            "commit": v.get("commit").and_then(|c| c.get("id")).and_then(Value::as_str)
+                .filter(|c| crate::git::valid_sha(c)).unwrap_or_default(),
+            "committed_date": v.get("commit").map(|c| s(c, "committed_date", 40)).unwrap_or_default(),
+            "protected": v.get("protected").and_then(Value::as_bool).unwrap_or(true),
+            "default": v.get("default").and_then(Value::as_bool).unwrap_or(false),
+            "merged": v.get("merged").and_then(Value::as_bool).unwrap_or(false),
+        }),
+        List::Pipelines => json!({
+            "id": v.get("id").and_then(Value::as_u64)?,
+            "ref": s(v, "ref", 255),
+            "sha": v.get("sha").and_then(Value::as_str).filter(|c| crate::git::valid_sha(c)).unwrap_or_default(),
+            "status": s(v, "status", 32), "source": s(v, "source", 32),
+            "created_at": s(v, "created_at", 40), "updated_at": s(v, "updated_at", 40),
+            "web_url": url("web_url"),
+        }),
+    })
+}
+
+/// 清單的 API 路徑
+fn path(kind: List, project: Option<&Project>) -> String {
+    match (kind, project) {
+        (List::Projects, _) | (_, None) => "/projects".into(),
+        (List::Mrs, Some(p)) => format!("/projects/{}/merge_requests", p.id),
+        (List::Issues, Some(p)) => format!("/projects/{}/issues", p.id),
+        (List::Branches, Some(p)) => format!("/projects/{}/repository/branches", p.id),
+        (List::Pipelines, Some(p)) => format!("/projects/{}/pipelines", p.id),
+    }
+}
+
+/// 一頁清單：參數檢查 → 範圍內的專案 (list_projects 以外) → GitLab → 固定欄位。
+/// `next_page`：GitLab 這頁是滿的 (可能還有下一頁) 時為下一頁的頁碼
+pub async fn run(gl: &GitLab, cfg: &Init, kind: List, a: &ListArgs) -> Result<Value, String> {
+    let q = query(kind, a)?;
+    let page = page(a)?;
+    let project = match &a.project {
+        Some(p) => Some(crate::checkout::resolve_project(gl, cfg, p).await?),
+        None => None,
+    };
+    let sep = if q.is_empty() { "" } else { "&" };
+    let raw = gl
+        .list_page(&format!(
+            "{}?{q}{sep}per_page={PAGE_SIZE}&page={page}",
+            path(kind, project.as_ref())
+        ))
+        .await?;
+    let full = raw.len() >= PAGE_SIZE as usize;
+    let items: Vec<Value> = raw.iter().filter_map(|v| item(kind, v, cfg)).collect();
+    let mut out = json!({
+        "items": items,
+        "page": page,
+        "next_page": if full && page < MAX_PAGE { json!(page + 1) } else { Value::Null },
+    });
+    if let Some(p) = project {
+        out["project_id"] = json!(p.id);
+        out["path"] = json!(clean(&p.path_with_namespace, 255, true));
+    }
+    Ok(out)
+}
+
+/// `issue_info`：Issue 的標題、狀態、建立者與網址 (使用者以 Issue 建立任務時，core 檢查後放行)。機密 Issue 拒絕
+pub async fn issue_info(gl: &GitLab, cfg: &Init, project: &str, iid: u64) -> Result<Value, String> {
+    if iid == 0 {
+        return Err("invalid iid".into());
+    }
+    let p = crate::checkout::resolve_project(gl, cfg, project).await?;
+    let issue = gl.issue(p.id, iid).await?;
+    if issue.iid != iid {
+        return Err("issue was not found".into());
+    }
+    if issue.confidential {
+        return Err("confidential issues are not available".into());
+    }
+    let author = Some(issue.author.username.as_str()).filter(|u| valid_username(u));
+    Ok(json!({
+        "project_id": p.id,
+        "path": clean(&p.path_with_namespace, 255, true),
+        "iid": issue.iid,
+        "state": clean(&issue.state, 32, true),
+        "author": author.unwrap_or_default(),
+        "title": clean(&issue.title, 150, true),
+        "web_url": crate::poll::safe_url(&issue.web_url, cfg),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: Value) -> ListArgs {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// 篩選只接受這種清單的欄位、固定的值；所有值都編碼，注入其他 query 參數或路徑都不可能
+    #[test]
+    fn filters_are_strict_and_encoded() {
+        let ok = query(
+            List::Mrs,
+            &args(json!({"project": "g/p", "search": "a&b=c#d", "labels": ["bug", "a b"], "reviewer": "bot", "state": "all"})),
+        )
+        .unwrap();
+        assert!(ok.contains("search=a%26b%3Dc%23d"), "{ok}");
+        assert!(ok.contains("labels=bug,a%20b"), "{ok}");
+        assert!(ok.contains("reviewer_username=bot") && ok.contains("state=all"), "{ok}");
+        assert_eq!(
+            query(List::Issues, &args(json!({"project": "1"}))).unwrap(),
+            "order_by=updated_at&state=opened&confidential=false"
+        );
+        for (kind, bad) in [
+            (List::Projects, json!({"project": "g/p"})),
+            (List::Mrs, json!({})),
+            (List::Mrs, json!({"project": "g/p", "assignee": "a"})),
+            (List::Issues, json!({"project": "g/p", "reviewer": "a"})),
+            (List::Issues, json!({"project": "g/p", "state": "merged"})),
+            (List::Mrs, json!({"project": "g/p", "state": "Opened"})),
+            (List::Mrs, json!({"project": "g/p", "author": "a&admin=true"})),
+            (List::Mrs, json!({"project": "g/p", "search": ""})),
+            (List::Mrs, json!({"project": "g/p", "search": "a\nb"})),
+            (List::Mrs, json!({"project": "g/p", "search": "x".repeat(101)})),
+            (List::Mrs, json!({"project": "g/p", "labels": []})),
+            (List::Mrs, json!({"project": "g/p", "labels": ["a,b"]})),
+            (List::Mrs, json!({"project": "g/p", "labels": vec!["l"; 11]})),
+            (List::Branches, json!({"project": "g/p", "ref": "main"})),
+            (List::Pipelines, json!({"project": "g/p", "ref": "../x"})),
+            (List::Pipelines, json!({"project": "g/p", "ref": "-x"})),
+            (List::Pipelines, json!({"project": "g/p", "ref": "a b"})),
+            (List::Pipelines, json!({"project": "g/p", "status": "SUCCESS"})),
+            (List::Pipelines, json!({"project": "g/p", "search": "x"})),
+        ] {
+            assert!(query(kind, &args(bad.clone())).is_err(), "{kind:?} {bad}");
+        }
+        assert!(serde_json::from_value::<ListArgs>(json!({"project": "g/p", "per_page": 100})).is_err());
+        for (p, ok) in [
+            (None, true),
+            (Some(1), true),
+            (Some(50), true),
+            (Some(0), false),
+            (Some(51), false),
+        ] {
+            assert_eq!(
+                page(&ListArgs {
+                    page: p,
+                    ..Default::default()
+                })
+                .is_ok(),
+                ok,
+                "{p:?}"
+            );
+        }
+    }
+
+    fn cfg() -> Init {
+        let mut c: Init = serde_json::from_value(json!({
+            "url": "https://gitlab.example.com", "token": "t", "trusted_users": [], "bot_username": "bot",
+            "branch_prefix": "uran/", "scope": {"project_ids": [7], "project_paths": [], "groups": ["team"],
+                "exclude_project_ids": [], "exclude_project_paths": ["team/secret"], "exclude_groups": []},
+            "allow": {"review_mr": true, "process_issue": true, "comment": true, "issue_update": true,
+                "clone": true, "push": true, "create_mr": true, "approve": false, "mr_update": false},
+            "mr": {"allow_untrusted_creators": false, "label": ""},
+            "issue": {"allow_untrusted_creators": false, "label": ""},
+            "keep_repo_claude": [], "poll_secs": 60, "since": "2026-01-01T00:00:00Z",
+            "internal_notes": true, "state_labels": true, "force_push_branches": []
+        }))
+        .unwrap();
+        c.scope.project_paths.clear();
+        c
+    }
+
+    /// 專案清單只留範圍內、未排除的；Issue 沒有 confidential 欄位或為 true 時略過；網址只留設定的 GitLab
+    #[test]
+    fn items_keep_scope_and_drop_confidential() {
+        let c = cfg();
+        let p =
+            |id: u64, path: &str| json!({"id": id, "path_with_namespace": path, "web_url": "https://evil.example/x"});
+        assert!(item(List::Projects, &p(7, "other/x"), &c).is_some());
+        assert!(item(List::Projects, &p(8, "team/app"), &c).is_some());
+        assert!(item(List::Projects, &p(9, "team/secret"), &c).is_none());
+        assert!(item(List::Projects, &p(10, "teamx/app"), &c).is_none());
+        assert!(item(List::Projects, &json!({"id": 8}), &c).is_none());
+        assert_eq!(item(List::Projects, &p(8, "team/app"), &c).unwrap()["web_url"], "");
+        let i =
+            |conf: Value| json!({"iid": 1, "title": "t\u{1b}[2J", "confidential": conf, "author": {"username": "a"}});
+        assert!(item(List::Issues, &i(json!(false)), &c).is_some());
+        assert!(item(List::Issues, &i(json!(true)), &c).is_none());
+        assert!(item(List::Issues, &i(Value::Null), &c).is_none());
+        assert_eq!(item(List::Issues, &i(json!(false)), &c).unwrap()["title"], "t[2J");
+        // 分支：讀不到 protected 時視為受保護
+        assert_eq!(
+            item(List::Branches, &json!({"name": "x"}), &c).unwrap()["protected"],
+            true
+        );
+    }
+}

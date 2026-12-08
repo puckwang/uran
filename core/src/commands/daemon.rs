@@ -362,6 +362,56 @@ struct CreateMrArgs {
     description: String,
 }
 
+/// `list_*`：參數照原樣交給 oberon (oberon 逐項檢查並編碼)；core 先檢查型別、專案與頁碼
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct GitlabListArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentOnArgs {
+    project: String,
+    kind: String,
+    iid: u64,
+    body: String,
+    approval_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskHumanArgs {
+    id: i64,
+    question: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeoverArgs {
+    id: i64,
+    reason: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AskArgs {
@@ -547,8 +597,8 @@ pub fn holds_once(store: &Store, cfg: &GitlabConfig, link: &Oberon) -> Result<()
 
 /// 使用者指定給 Agent 的 MR (`uran task add --mr`、WebUI)：以 oberon 取得資訊並檢查範圍、狀態與信任後放行；
 /// 不在範圍、不是開啟中或讀不到時取消 (原因寫在結果)
-pub(super) fn resolve_mr_requests(store: &Store, env: &Env, link: &Oberon) {
-    let Ok(list) = store.unresolved_mr_requests() else {
+pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
+    let Ok(list) = store.unresolved_item_requests() else {
         return;
     };
     for t in list {
@@ -558,10 +608,15 @@ pub(super) fn resolve_mr_requests(store: &Store, env: &Env, link: &Oberon) {
         } else {
             e.path.clone()
         };
-        match mr_info(env, link, &project, e.iid) {
+        let info = if e.kind == "issue" {
+            issue_info(env, link, &project, e.iid)
+        } else {
+            mr_info(env, link, &project, e.iid)
+        };
+        match info {
             Ok(m) => {
                 let ext = crate::tasks::External {
-                    kind: "mr".into(),
+                    kind: e.kind.clone(),
                     project_id: m.project_id,
                     iid: m.iid,
                     note_id: None,
@@ -574,21 +629,83 @@ pub(super) fn resolve_mr_requests(store: &Store, env: &Env, link: &Oberon) {
                     path: m.path.clone(),
                     creator: m.author.clone(),
                 };
-                let title: String = format!("GitLab MR !{}: {}", m.iid, m.title)
+                let name = if e.kind == "issue" { "Issue #" } else { "MR !" };
+                let title: String = format!("GitLab {name}{}: {}", m.iid, m.title)
                     .chars()
                     .take(crate::tasks::MAX_TITLE)
                     .collect();
-                if let Err(e) = store.resolve_mr_request(t.id, &ext, &title, m.untrusted) {
+                if let Err(e) = store.resolve_item_request(t.id, &ext, &title, m.untrusted) {
                     dlog!("task {}: {}", t.id, sanitize::terminal_safe(&e.0));
                 }
             }
             Err(err) => {
+                let what = if e.kind == "issue" { "issue" } else { "merge request" };
                 let why = sanitize::terminal_safe(&err.0);
-                let _ = store.close(t.id, "uran", &format!("merge request not usable: {why}"));
-                dlog!("task {}: merge request not usable: {why}", t.id);
+                let _ = store.close(t.id, "uran", &format!("{what} not usable: {why}"));
+                dlog!("task {}: {what} not usable: {why}", t.id);
             }
         }
     }
+}
+
+/// 使用者指定的 Issue (`uran task add --issue`、WebUI)：範圍、未排除、開啟中、建立者的信任
+/// (`gitlab.issue.allow_untrusted_creators`)。機密 Issue 由 oberon 拒絕
+fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
+    env.gitlab.require(env.gitlab.handles("issue"), kind_switch("issue"))?;
+    let v = link.call(
+        "issue_info",
+        json!({"project": project, "iid": iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    let invalid = || Error::new("oberon: invalid issue_info result");
+    let project_id = v
+        .get("project_id")
+        .and_then(Value::as_u64)
+        .filter(|&i| i > 0)
+        .ok_or_else(invalid)?;
+    let path = v.get("path").and_then(Value::as_str).ok_or_else(invalid)?;
+    if v.get("iid").and_then(Value::as_u64) != Some(iid) {
+        return Err(invalid());
+    }
+    in_scope(env, &v)?;
+    if v.get("state").and_then(Value::as_str) != Some("opened") {
+        return Err(Error::new(format!("{}#{iid} is not open", one_line(path, 255))));
+    }
+    let author = v
+        .get("author")
+        .and_then(Value::as_str)
+        .filter(|a| crate::config::valid_gitlab_username(a))
+        .ok_or_else(invalid)?;
+    let untrusted = !env.gitlab.trusted_for("issue", author);
+    if untrusted && !env.gitlab.issue.allow_untrusted_creators {
+        return Err(Error::new(format!(
+            "{}#{iid}: its author is not in the issue trusted users (gitlab.issue.allow_untrusted_creators is off)",
+            one_line(path, 255)
+        )));
+    }
+    Ok(RelatedMr {
+        project_id,
+        path: path.to_string(),
+        iid,
+        title: one_line(v.get("title").and_then(Value::as_str).unwrap_or_default(), 150),
+        author: author.to_string(),
+        untrusted,
+        web_url: safe_web_url(env, &v),
+        large: false,
+        changes: None,
+    })
+}
+
+/// oberon 回報的 `web_url`：在設定的 GitLab 之下、沒有空白與不安全字元，否則空字串
+fn safe_web_url(env: &Env, v: &Value) -> String {
+    let prefix = format!("{}/", env.gitlab.url);
+    v.get("web_url")
+        .and_then(Value::as_str)
+        .filter(|u| {
+            u.starts_with(&prefix) && u.len() <= 2048 && !u.chars().any(|c| c.is_whitespace() || sanitize::is_unsafe(c))
+        })
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// 這個 agent claim 中的外部任務 (checkout、comment 只能用在自己的任務上)。
@@ -1065,6 +1182,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     // 進行中又有新的留言或觸發：重新 checkout 看最新的 CONTEXT.md
                     v["new_triggers"] = json!(merged);
                 }
+                // 自己 claim 中的任務：ask_human 的問答 (Auto 由 daemon 直接 claim，agent 從這裡拿到回答)
+                if t.claimed_by.as_deref() == Some(agent) {
+                    let qs = store.questions(t.id)?;
+                    if !qs.is_empty() {
+                        v["questions"] = json!(qs);
+                    }
+                }
                 out.push(v);
             }
             Ok(Value::Array(out))
@@ -1103,7 +1227,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 store.consume(positive(ap)?, id, agent, CLAIM_ACTION, &hash)?;
             }
             notify_state(store, env, id, oberon::state_of(&claimed));
-            Ok(json!(claimed))
+            let mut out = json!(claimed);
+            // ask_human 的問答 (使用者的回答)：接著做這個任務時參考
+            let qs = store.questions(id)?;
+            if !qs.is_empty() {
+                out["questions"] = json!(qs);
+            }
+            Ok(out)
         }
         "complete_task" => {
             let a: CompleteArgs = args(req.args)?;
@@ -1959,6 +2089,61 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             in_scope(env, &out)?;
             Ok(untrusted("search", out))
         }
+        "list_projects" | "list_mrs" | "list_issues" | "list_branches" | "list_pipelines" => {
+            let a: GitlabListArgs = args(req.args)?;
+            if let Some(p) = &a.project
+                && !valid_project_ref(p)
+            {
+                return Err(Error::new("project must be a numeric id or a group/project path"));
+            }
+            if a.page.is_some_and(|p| !(1..=50).contains(&p)) {
+                return Err(Error::new("page must be 1 to 50"));
+            }
+            match req.op.as_str() {
+                "list_mrs" => env.gitlab.require(env.gitlab.allow.review_mr, "review_mr")?,
+                "list_issues" => env.gitlab.require(env.gitlab.allow.process_issue, "process_issue")?,
+                _ => require_read(env)?,
+            }
+            let call = serde_json::to_value(&a).map_err(|e| Error::new(e.to_string()))?;
+            let mut out = oberon_link(env)?.call(&req.op, call, oberon::CHECKOUT_TIMEOUT)?;
+            if req.op == "list_projects" {
+                // oberon 已只留範圍內的；core 再篩一次
+                let items = out
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::new("oberon: invalid list result"))?
+                    .iter()
+                    .filter(|p| {
+                        let id = p.get("project_id").and_then(Value::as_u64).unwrap_or(0);
+                        let path = p.get("path").and_then(Value::as_str).unwrap_or_default();
+                        env.gitlab.contains(id, path)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                out["items"] = json!(items);
+            } else {
+                in_scope(env, &out)?;
+            }
+            Ok(untrusted("list", out))
+        }
+        "comment_on" => comment_on(store, env, agent, args(req.args)?),
+        "ask_human" => {
+            let a: AskHumanArgs = args(req.args)?;
+            let id = positive(a.id)?;
+            let qid = store.ask(id, agent, &a.question)?;
+            notify_state(store, env, id, "needs-human");
+            Ok(json!({"question_id": qid, "task": id, "status": "waiting_for_answer",
+                "message": "the task went back to the queue and waits for the user's answer; end this session now. After the answer it is queued for you again; claim_task and list_tasks show the answer in `questions`"}))
+        }
+        "request_human_takeover" => {
+            let a: TakeoverArgs = args(req.args)?;
+            let id = positive(a.id)?;
+            let reason = crate::tasks::clean_text(&a.reason, MAX_REASON, "reason")?;
+            store.complete(id, agent, Status::Failed, &format!("{HUMAN_TAKEOVER}{reason}"))?;
+            notify_state(store, env, id, "needs-human");
+            Ok(json!({"id": id, "status": "failed",
+                "message": "handed over to a human: the task is marked failed with your reason (Auto does not pick it up again); the user can requeue it"}))
+        }
         "request_package" => request_package(store, env, agent, args(req.args)?),
         "request_forward" => request_forward(store, env, agent, args(req.args)?),
         "request_approval" => request_ask(store, agent, args(req.args)?),
@@ -1973,6 +2158,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         other => Err(Error::new(format!("unknown op {other:?}"))),
     }
 }
+
+/// `request_human_takeover` 的結果前綴 (WebUI 的任務清單依它標示「需要人接手」，`Tasks.tsx` 的 `needsHuman`)
+pub const HUMAN_TAKEOVER: &str = "needs a human: ";
+/// `comment_on` 的核准動作 (`gitlab.comment_any = ask`)
+pub const COMMENT_ACTION: &str = "comment";
+/// 需要核准的 `comment_on` 留言 (清洗後) 的字元數上限：整則放進核准的摘要 (MAX_SUMMARY 2000 以內)
+const MAX_ASK_COMMENT: usize = 1500;
 
 /// `request_related_mrs` 的核准動作
 pub const RELATED_ACTION: &str = "related mrs";
@@ -2143,6 +2335,79 @@ fn request_ask(store: &Store, agent: &str, a: AskArgs) -> Result<Value> {
     let ap = store.request_approval(task, agent, ASK_ACTION, &hash, &summary, "")?;
     Ok(json!({"pending_approval": ap,
         "message": format!("asked the user (uran approval approve|deny {ap}); check approval_status: approved = yes, denied = no, expired = no answer within 24 hours")}))
+}
+
+/// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
+/// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
+fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
+    if a.kind != "mr" && a.kind != "issue" {
+        return Err(Error::new("kind must be mr or issue"));
+    }
+    if !valid_project_ref(&a.project) || a.iid == 0 || a.iid > i64::MAX as u64 {
+        return Err(Error::new(
+            "give a project (numeric id or group/project) and an iid >= 1",
+        ));
+    }
+    let policy = env.gitlab.comment_any.as_str();
+    if policy != "ask" && policy != "allow" {
+        return Err(Error::new(
+            "commenting outside your tasks is off (gitlab.comment_any is deny); comment on a task you claimed instead",
+        ));
+    }
+    env.gitlab.require(env.gitlab.allow.comment, "comment")?;
+    env.gitlab.require(env.gitlab.handles(&a.kind), kind_switch(&a.kind))?;
+    let body = clean_comment(env, &a.kind, &a.body)?;
+    // 核准時使用者要看得到整則留言 (摘要不截斷)：太長的拒絕，不只顯示開頭
+    if policy == "ask" && body.chars().count() > MAX_ASK_COMMENT {
+        return Err(Error::new(format!(
+            "a comment that needs approval (gitlab.comment_any = ask) is at most {MAX_ASK_COMMENT} characters so the user sees all of it; shorten it"
+        )));
+    }
+    let link = oberon_link(env)?;
+    let info = link.call(
+        if a.kind == "mr" { "mr_info" } else { "issue_info" },
+        json!({"project": a.project, "iid": a.iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    in_scope(env, &info)?;
+    let project_id = info
+        .get("project_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::new("oberon: invalid info result"))?;
+    let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
+    let hash = payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
+        "kind": a.kind, "iid": a.iid, "body": body}));
+    if policy == "ask" {
+        match a.approval_id {
+            None => {
+                if store.pending_approvals(agent, COMMENT_ACTION, &hash)? >= MAX_PENDING_ASKS {
+                    return Err(Error::new(format!(
+                        "you already have {MAX_PENDING_ASKS} comments waiting for the user's approval; wait for them (approval_status)"
+                    )));
+                }
+                let sep = if a.kind == "mr" { "!" } else { "#" };
+                let summary = format!(
+                    "{agent} wants to comment on {}{sep}{}: {}",
+                    one_line(path, 255),
+                    a.iid,
+                    one_line(&body, MAX_ASK_COMMENT)
+                );
+                // 不綁任務 (task 0)：同一則留言重送時沿用同一個核准
+                let ap = store.request_approval(0, agent, COMMENT_ACTION, &hash, &summary, "")?;
+                return Ok(pending(ap));
+            }
+            Some(ap) => {
+                // 送出前先消耗 (單次使用：同一個核准平行送出時只有一個成功；送出失敗時重新申請)
+                let ap = positive(ap)?;
+                store.consume(ap, 0, agent, COMMENT_ACTION, &hash)?;
+            }
+        }
+    }
+    link.call(
+        "comment",
+        json!({"kind": a.kind, "project_id": project_id, "iid": a.iid, "body": body}),
+        oberon::COMMENT_TIMEOUT,
+    )
 }
 
 fn read_mr_hash(agent: &str, a: &ReadMrArgs) -> String {
@@ -2324,14 +2589,7 @@ fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedM
             "{path}!{iid}: its author is not in the mr trusted users (gitlab.mr.allow_untrusted_creators is off)"
         )));
     }
-    let prefix = format!("{}/", env.gitlab.url);
-    let web_url = v
-        .get("web_url")
-        .and_then(Value::as_str)
-        .filter(|u| {
-            u.starts_with(&prefix) && u.len() <= 2048 && !u.chars().any(|c| c.is_whitespace() || sanitize::is_unsafe(c))
-        })
-        .unwrap_or_default();
+    let web_url = safe_web_url(env, &v);
     // 檔案數：沒有值 (GitLab 尚未計算) 時不算超過；不是字串時視為錯誤 (fail closed)
     let changes = match v.get("changes") {
         None | Some(Value::Null) => None,
@@ -2345,7 +2603,7 @@ fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedM
         title: one_line(v.get("title").and_then(Value::as_str).unwrap_or_default(), 150),
         author: author.to_string(),
         untrusted,
-        web_url: web_url.to_string(),
+        web_url,
         large: env.gitlab.mr.too_large(changes.as_deref()),
         changes,
     };
@@ -2841,6 +3099,12 @@ const GITLAB_OPS: &[&str] = &[
     "read_issue",
     "read_reports",
     "search_code",
+    "list_projects",
+    "list_mrs",
+    "list_issues",
+    "list_branches",
+    "list_pipelines",
+    "comment_on",
 ];
 
 /// 稽核欄位：agent、op、任務、專案 (任務的專案；沒有任務時為參數的 project)、動作 (review 的 action、push 的分支)。
@@ -2928,6 +3192,12 @@ fn is_slow(line: &[u8]) -> bool {
                         | "read_issue"
                         | "read_reports"
                         | "search_code"
+                        | "list_projects"
+                        | "list_mrs"
+                        | "list_issues"
+                        | "list_branches"
+                        | "list_pipelines"
+                        | "comment_on"
                         // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
                         | "checklist_gen"
                 )
@@ -3294,7 +3564,7 @@ pub fn run(ctx: &Context) -> Result<()> {
                         continue;
                     }
                     let res = Store::open(&ctx.home).and_then(|s| {
-                        resolve_mr_requests(&s, env_ref, link);
+                        resolve_item_requests(&s, env_ref, link);
                         holds_once(&s, &ctx.cfg.gitlab, link)
                     });
                     if let Err(e) = res {
@@ -5764,6 +6034,37 @@ mod tests {
         let saved = crate::config::Config::load(&home).unwrap();
         assert_eq!(saved.environments["default"].forwards, [5173]);
         assert_eq!(saved.environments["other"].forwards, [3000]);
+    }
+
+    /// ask_human → 使用者回答 → Auto 直接 claim (不經 claim_task)：agent 從 list_tasks 拿到問答；
+    /// 別的 agent 看不到 (任務不是它的)
+    #[test]
+    fn answers_reach_the_agent_through_list_tasks() {
+        let (_t, s) = store();
+        let env = Env::default();
+        let call = |agent: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let id = s.add("migrate", "", "user").unwrap();
+        s.claim(id, "a").unwrap();
+        let r = call("a", "ask_human", json!({"id": id, "question": "drop the old table?"}));
+        assert!(r["result"]["message"].as_str().unwrap().contains("list_tasks"), "{r}");
+        let qid = s.questions(id).unwrap()[0].id;
+        s.answer(qid, "yes, after the backup", "user").unwrap();
+        // Auto：daemon 直接 claim
+        s.claim(id, "a").unwrap();
+        let listed = call("a", "list_tasks", json!({}));
+        let t = listed["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap_or_else(|| panic!("{listed}"))
+            .clone();
+        assert_eq!(t["questions"][0]["answer"], "yes, after the backup", "{t}");
+        let other = call("b", "list_tasks", json!({}));
+        assert!(!other.to_string().contains("after the backup"), "{other}");
     }
 
     /// request_approval：建立 `ask` 核准 (綁定自己 claim 中的任務)；同一個問題沿用同一個 id；等待中最多 3 個；

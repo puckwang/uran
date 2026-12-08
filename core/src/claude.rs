@@ -140,6 +140,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
             .file_type();
         if ft.is_dir() {
             walk(root, &path, depth + 1, out)?;
+        } else if ft.is_file() && is_os_metadata(&e.file_name()) {
+            // Finder 自動產生的中繼檔：不檢查、不納入 stamp 與複本 (取代時不寫入)
+            continue;
         } else {
             let rel = path
                 .strip_prefix(root)
@@ -157,6 +160,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
         }
     }
     Ok(())
+}
+
+/// macOS Finder 的中繼檔：`.DS_Store` 與 AppleDouble 的 `._*`。只在是一般檔案時略過，symlink 等照常拒絕。
+fn is_os_metadata(name: &std::ffi::OsStr) -> bool {
+    let b = name.as_encoded_bytes();
+    b == b".DS_Store" || (b.len() > 2 && b.starts_with(b"._"))
 }
 
 /// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小與編碼符合。
@@ -466,6 +475,33 @@ mod tests {
         assert!(fingerprint(&d).is_err());
     }
 
+    /// Finder 的 `.DS_Store`、`._*` (非 UTF-8) 略過，不影響檢查與 stamp；同名的 symlink、目錄仍照規則處理
+    #[test]
+    fn check_skips_finder_metadata() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let a = fingerprint(&d).unwrap();
+        std::fs::write(d.join("skills/.DS_Store"), [0u8, 0xff, 0xfe, 0x80]).unwrap();
+        std::fs::create_dir_all(d.join("skills/x")).unwrap();
+        std::fs::write(d.join("skills/x/._SKILL.md"), [0u8, 0xff]).unwrap();
+        assert_eq!(fingerprint(&d).unwrap(), a);
+        assert!(
+            check(&d)
+                .unwrap()
+                .iter()
+                .all(|(r, _)| !r.contains(".DS_Store") && !r.contains("._"))
+        );
+        assert_eq!(read_source(&d.join("skills")).unwrap().len(), 0);
+        // 只有 `._` 兩個字元的檔名不是 AppleDouble，照常檢查 (非 UTF-8 拒絕)
+        std::fs::write(d.join("skills/._"), [0xffu8]).unwrap();
+        assert!(check(&d).is_err());
+        std::fs::remove_file(d.join("skills/._")).unwrap();
+        // symlink 不因名稱而放行
+        std::fs::remove_file(d.join("skills/.DS_Store")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", d.join("skills/.DS_Store")).unwrap();
+        assert!(check(&d).is_err());
+    }
+
     /// symlink (檔案、目錄、子目錄內)、非一般檔案、格式錯誤、過大、太深、太多、權限過寬一律拒絕
     #[test]
     fn check_rejects_bypasses() {
@@ -751,10 +787,30 @@ pub const ENVIRONMENTS_DIR: &str = "environments";
 pub const AGENTS_MOUNT: &str = "/etc/uran/agents";
 /// 全域的 CLAUDE.md 在容器內的位置 (Environment 的在 `~/.claude/CLAUDE.md`)
 pub const GLOBAL_MEMORY_MOUNT: &str = "/etc/uran/claude/CLAUDE.md";
-/// 新的 Agent 的 Tool 權限：允許 uran 的 MCP tool (每個 tool 另有 uran 自己的檢查與核准關卡)；
-/// headless 的 Auto 遇到 ask 等於拒絕，所以沒有允許的 MCP tool 會被拒絕
-pub const DEFAULT_AGENT_SETTINGS: &str =
-    "{\n  \"permissions\": {\n    \"allow\": [\"mcp__uran\"],\n    \"ask\": [],\n    \"deny\": []\n  }\n}\n";
+/// 新的 Agent 的 Tool 權限：比照沙箱內的開發環境，允許 uran 的 MCP tool (每個 tool 另有 uran 自己的檢查與核准關卡)、
+/// Bash、檔案的讀寫與搜尋、Skill、subagent 與 LSP。headless 的 Auto 遇到 ask 等於拒絕，沒有允許的 tool
+/// (例如 `/code-review` 要跑的 Bash) 會被拒絕。managed 的 deny、ask 規則仍然優先 (deny > ask > allow)；
+/// WebFetch 不預設允許 (可在 WebUI 加入)。只用於新的 Agent，既有的不改
+pub const DEFAULT_AGENT_SETTINGS: &str = r#"{
+  "permissions": {
+    "allow": [
+      "mcp__uran",
+      "Bash",
+      "Read",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Glob",
+      "Grep",
+      "Skill",
+      "Agent",
+      "LSP"
+    ],
+    "ask": [],
+    "deny": []
+  }
+}
+"#;
 /// Agent 的 Tool 權限：每個清單的規則數與長度上限
 pub const MAX_AGENT_RULES: usize = 200;
 pub const MAX_AGENT_RULE: usize = 512;

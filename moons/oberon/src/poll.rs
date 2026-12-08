@@ -66,6 +66,8 @@ pub enum Reason {
     Action,
     /// 該類型的任務已關閉 (`gitlab.allow.review_mr`、`process_issue`)
     Disabled,
+    /// 這種 To-Do 觸發已關閉 (`gitlab.<mr|issue>.triggers`)
+    TriggerOff,
     /// 專案不在範圍內
     Scope,
     /// 觸發者不在 `trusted_users`
@@ -96,6 +98,9 @@ pub fn candidate(todo: &Todo, cfg: &Init) -> Result<Kind, Reason> {
     };
     if !cfg.handles(kind) {
         return Err(Reason::Disabled);
+    }
+    if !cfg.kind(kind).trigger_on(&todo.action_name) {
+        return Err(Reason::TriggerOff);
     }
     if !cfg.scope.contains(todo.project.id, &todo.project.path_with_namespace) || todo.target.iid == 0 {
         return Err(Reason::Scope);
@@ -564,6 +569,49 @@ mod tests {
             created_at: created.into(),
             target_url: "https://gitlab.example.com/g/p/-/merge_requests/3#note_99".into(),
         }
+    }
+
+    /// 各觸發各自開關：關掉的 To-Do 為 trigger_off；@ 含 directly_addressed；名稱變形不算開啟
+    #[test]
+    fn triggers_can_be_turned_off_one_by_one() {
+        let t = "2026-11-02T00:00:00Z";
+        let mut cfg = sample();
+        cfg.mr.triggers = vec!["mention".into()];
+        cfg.issue.triggers = vec![];
+        assert_eq!(
+            candidate(&todo("MergeRequest", "review_requested", 7, "alice", t), &cfg),
+            Err(Reason::TriggerOff)
+        );
+        assert_eq!(
+            candidate(&todo("MergeRequest", "mentioned", 7, "alice", t), &cfg),
+            Ok(Kind::Mr)
+        );
+        assert_eq!(
+            candidate(&todo("MergeRequest", "directly_addressed", 7, "alice", t), &cfg),
+            Ok(Kind::Mr)
+        );
+        for a in ["assigned", "mentioned", "directly_addressed"] {
+            assert_eq!(
+                candidate(&todo("Issue", a, 7, "alice", t), &cfg),
+                Err(Reason::TriggerOff)
+            );
+        }
+        cfg.mr.triggers = vec!["reviewer".into()];
+        assert_eq!(
+            candidate(&todo("MergeRequest", "review_requested", 7, "alice", t), &cfg),
+            Ok(Kind::Mr)
+        );
+        assert_eq!(
+            candidate(&todo("MergeRequest", "mentioned", 7, "alice", t), &cfg),
+            Err(Reason::TriggerOff)
+        );
+        // 名稱變形、未知名稱在 init 驗證時拒絕
+        for bad in ["Reviewer", "mention ", "review_requested", "label"] {
+            cfg.mr.triggers = vec![bad.into()];
+            assert!(cfg.validate().is_err(), "{bad}");
+        }
+        cfg.mr.triggers = vec!["mention".into(); 4];
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

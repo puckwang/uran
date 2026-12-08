@@ -756,12 +756,13 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--radius").trim())).toBe("6px");
   expect(await page.locator(".nav-cnt").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   expect(await page.locator(".avatar").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
-  // 偵測器自我檢查：不排除狀態圓點時會抓到它 (排除的只有它)
+  // 偵測器自我檢查：不排除狀態圓點時會抓到它 (排除的只有圓點與 ! / i 圖示)
   await page.goto("/#/");
   await expect(page.locator(".st").first()).toBeVisible();
   const dots = await pills(true);
   expect(dots.length).toBeGreaterThan(0);
-  expect(dots.every((d) => d.startsWith("::before span.st"))).toBe(true);
+  // 抓到的只有排除的那幾種 (.st 的 ::before、.tipb、.bd-dot、.sev)
+  expect(dots.filter((d) => !d.startsWith("::before span.st") && !/^ \w+\.(?:[\w-]+\.)*(?:tipb|bd-dot|sev)(?:\.|\s)/.test(d))).toEqual([]);
   expect(await page.locator(".st").first().evaluate((e) => getComputedStyle(e, "::before").borderTopLeftRadius)).toBe("50%");
   await page.getByRole("button", { name: "展開導覽" }).click();
   await expectClean(page, w);

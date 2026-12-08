@@ -53,7 +53,14 @@ fn paths_outside_root_owned_locations_are_refused() {
         // agent 可寫或與主機共用的掛載點、虛擬檔案系統
         ("'/workspace/main/.env'", false),
         ("'/workspaces/x'", false),
-        ("'/home/agent/.env'", false),
+        // agent home 只接受 /home/agent/ 底下 (plant_home 另以 dirfd 建立)
+        ("'/home/agent/.ssh/id_rsa'", true),
+        ("'/home/agent'", false),
+        ("'/home/agent/'", false),
+        ("'/home/agentx/.ssh/id_rsa'", false),
+        ("'/home/other/.ssh/id_rsa'", false),
+        ("'/home/agent//x'", false),
+        ("'/root/.ssh/id_ed25519'", true),
         ("'/tmp/x'", false),
         ("'/proc/1/environ'", false),
         ("'/sys/x'", false),
@@ -156,6 +163,75 @@ print(json.dumps(res))
     } else {
         eprintln!("decoy watcher: root-only cases skipped (not running as root)");
     }
+}
+
+/// agent home 的誘餌：中間層或目標是 symlink 時拒絕且不寫入 symlink 指向的地方；已存在的檔案只在 root 擁有、
+/// 單一連結時沿用 (內容不變)；agent 自己的檔案、硬連結不碰
+#[test]
+fn home_planting_never_follows_symlinks() {
+    if !is_root() {
+        eprintln!("decoy watcher: home planting needs root");
+        return;
+    }
+    let out = py(r#"
+home = tempfile.mkdtemp()
+os.chown(home, 65534, 65534)
+target = tempfile.mkdtemp()
+victim = os.path.join(target, "victim")
+open(victim, "w").close()
+res = {}
+def attempt(name, rel, content="secret"):
+    try:
+        d, n = w.plant_home(os.path.join(home, rel), content, home)
+        os.close(d)
+        res[name] = "planted"
+    except OSError:
+        res[name] = "refused"
+# 新建立：中間目錄 0700 交給 home 的擁有者、檔案 root 0644
+attempt("new", ".ssh/id_ed25519")
+p = os.path.join(home, ".ssh/id_ed25519")
+res["mode"] = oct(os.stat(p).st_mode & 0o777)
+res["dir_mode"] = oct(os.stat(os.path.join(home, ".ssh")).st_mode & 0o777)
+res["dir_uid"] = os.stat(os.path.join(home, ".ssh")).st_uid
+# 已存在：沿用，內容不變
+attempt("again", ".ssh/id_ed25519", "other")
+res["kept"] = open(p).read() == "secret"
+# 中間層是 symlink (agent 把 ~/.kube 換成指向別處)
+os.symlink(target, os.path.join(home, ".kube"))
+attempt("symlink_dir", ".kube/config")
+res["target_empty"] = os.listdir(target) == ["victim"]
+# 目標是 symlink
+os.symlink(victim, os.path.join(home, ".ssh/id_rsa"))
+attempt("symlink_file", ".ssh/id_rsa")
+res["victim_untouched"] = os.path.getsize(victim) == 0
+# agent 擁有的檔案、硬連結
+q = os.path.join(home, ".ssh/known")
+open(q, "w").close()
+os.chown(q, 65534, 65534)
+attempt("agent_file", ".ssh/known")
+os.link(victim, os.path.join(home, ".ssh/hard"))
+attempt("hard_link", ".ssh/hard")
+# home 本身是 symlink
+os.symlink(home, home + "-link")
+try:
+    w.plant_home(home + "-link/x", "s", home + "-link")
+    res["home_symlink"] = "planted"
+except OSError:
+    res["home_symlink"] = "refused"
+print(json.dumps(res))
+"#);
+    let res: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(res["new"], "planted", "{res}");
+    assert_eq!(res["mode"], "0o644", "{res}");
+    assert_eq!(res["dir_mode"], "0o700", "{res}");
+    assert_eq!(res["dir_uid"], 65534, "{res}");
+    assert_eq!(res["again"], "planted", "{res}");
+    assert_eq!(res["kept"], true, "{res}");
+    for k in ["symlink_dir", "symlink_file", "agent_file", "hard_link", "home_symlink"] {
+        assert_eq!(res[k], "refused", "{k}: {res}");
+    }
+    assert_eq!(res["target_empty"], true, "{res}");
+    assert_eq!(res["victim_untouched"], true, "{res}");
 }
 
 /// 不合格的請求在建立任何檔案前拒絕；非 root 執行時拒絕

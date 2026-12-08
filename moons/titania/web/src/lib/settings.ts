@@ -40,6 +40,15 @@ const LSP: Kind = {
   ],
 };
 
+const DECOY_LOCATIONS: Kind = {
+  t: "subset",
+  options: [
+    { value: "system", label: "系統目錄" },
+    { value: "home", label: "agent home (~/.ssh 等)" },
+    { value: "root", label: "/root (提權)" },
+  ],
+};
+
 export const FORMS: Record<FormSection, Group[]> = {
   general: [
     {
@@ -86,7 +95,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "偵測",
-      rows: [{ key: "agent.decoys", label: "誘餌檔", kind: BOOL }],
+      rows: [
+        { key: "agent.decoys", label: "誘餌檔", kind: BOOL },
+        { key: "agent.decoy_locations", label: "誘餌位置", kind: DECOY_LOCATIONS },
+      ],
     },
   ],
   gitlab: [
@@ -107,6 +119,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.exclude.projects", label: "排除的專案", kind: LIST },
         { key: "gitlab.exclude.groups", label: "排除的群組", kind: LIST },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "禁止"]) },
+        { key: "gitlab.comment_any", label: "對任一 MR、Issue 留言", kind: POLICY },
         { key: "gitlab.trusted_users", label: "信任的使用者", kind: LIST },
       ],
     },
@@ -127,6 +140,7 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "MR",
       rows: [
+        { key: "gitlab.mr.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "reviewer", label: "指定 reviewer" }, { value: "mention", label: "@bot" }] } },
         { key: "gitlab.mr.label", label: "觸發 label", kind: MONO },
         { key: "gitlab.mr.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
         { key: "gitlab.mr.max_changed_files", label: "變更檔案上限", kind: INT },
@@ -138,6 +152,7 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "Issue",
       rows: [
+        { key: "gitlab.issue.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "assignee", label: "指派" }, { value: "mention", label: "@bot" }] } },
         { key: "gitlab.issue.label", label: "觸發 label", kind: MONO },
         { key: "gitlab.issue.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
         { key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
@@ -205,6 +220,7 @@ export const HELP: Record<string, string> = {
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
   "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
   "agent.decoys": "在每個執行中的 Environment 放誘餌檔 (repo 之外的固定路徑)；有程式開啟、讀取、修改時立即停止整個 Environment、寫稽核並在總覽提醒，解除後才會再啟動。關閉時不放也不監看。",
+  "agent.decoy_locations": "誘餌放在哪裡。預設全部。系統目錄：/opt/backup、/srv/deploy、/var/backups；agent home：~/.ssh 的私鑰與 ~/.kube/config (所有 Environment 共用，碰到時每個執行中的 Environment 都會停止)；/root：只有提權後才讀得到。移除位置屬於放寬。",
   "agent.telemetry": "傳送 Claude Code 的使用統計到 Anthropic。預設關閉；關閉時依 feature gate 開放的功能 (例如 Advisor) 無法使用。下一個 session 生效。",
   "gitlab.enabled": "啟用 GitLab connector (oberon)。預設關閉；還需要設定 bot token。",
   "gitlab.url": "GitLab 的網址 (https://host[:port])。預設無。儲存後為待確認。",
@@ -214,6 +230,7 @@ export const HELP: Record<string, string> = {
   "gitlab.groups": "bot 管的群組 (含子群組，最多 100)。",
   "gitlab.exclude.projects": "排除的專案 (路徑或 id，最多 100)：即使在範圍內的群組中也不處理。移除排除項目會放寬。",
   "gitlab.exclude.groups": "排除的群組 (含子群組，最多 100)：即使在範圍內也不處理。移除排除項目會放寬。",
+  "gitlab.comment_any": "agent 不必 claim 任務，就能對範圍內任一 MR 或 Issue 留言 (comment_on)。預設詢問：每則留言經 uran 核准；允許時直接送出。留言照常清洗並比對秘密，需要「留言」能力。往允許改會放寬。",
   "gitlab.read_mr_out_of_scope": "agent 讀取範圍外的 MR：詢問 (每次經 uran 核准) 或禁止。從禁止改為詢問會放寬。",
   "gitlab.trusted_users": "可觸發任務的使用者 (最多 100)；只有他們 @bot 的留言是對 agent 說的話。",
   "gitlab.allow.review_mr": "處理 MR。預設開啟。開啟需確認範圍。",
@@ -225,6 +242,8 @@ export const HELP: Record<string, string> = {
   "gitlab.allow.create_mr": "開 MR (需要 push)。預設開啟。",
   "gitlab.allow.approve": "approve MR。預設關閉。",
   "gitlab.allow.mr_update": "設定 MR 的 reviewer。預設關閉。",
+  "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
+  "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.mr.label": "帶這個 label 的 MR 成為任務 (不需 @bot)。預設 ai-review；空白為關閉。",
   "gitlab.mr.allow_untrusted_creators": "建立者不在信任名單也處理 (任務標為 untrusted)。預設關閉。",
   "gitlab.mr.max_changed_files": "MR 變更檔案數的上限 (1 到 1000)。預設 200。",

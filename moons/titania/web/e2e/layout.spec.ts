@@ -217,8 +217,8 @@ test("對話框：內容比視窗高時，標題與按鈕固定在視窗內，�
   await page.setViewportSize({ width: 1280, height: 600 });
   await login(page);
   await page.goto("/#/tasks");
-  await page.getByRole("toolbar").getByRole("button", { name: "指定 MR 給 Agent" }).click();
-  const dlg = page.getByRole("dialog", { name: "指定 MR 給 Agent" });
+  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  const dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   // 先送出一次：每個欄位都顯示錯誤，內容變高
   await dlg.getByRole("button", { name: "建立任務" }).click();
   await page.setViewportSize({ width: 1280, height: 420 });
@@ -298,5 +298,56 @@ test("設定 → WebUI：自動重新整理的間隔 (這個瀏覽器)，改成 
   await page.reload();
   await expect(select).toContainText("10 秒");
   await page.evaluate(() => localStorage.removeItem("uran.refreshSeconds"));
+  await done();
+});
+
+test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 widget 的提示、widget 的長名稱", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  // 新增 Agent 的 Environment 下拉：對話框內容不變成可捲動，卡片在按鈕下方且在視窗內
+  await page.goto("/#/agents");
+  await page.getByRole("toolbar").getByRole("button", { name: "新增" }).click();
+  const dlg = page.getByRole("dialog", { name: "新增 Agent" });
+  const body = dlg.locator(".dialog-b");
+  const scrolls = () => body.evaluate((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth);
+  expect(await scrolls()).toBe(false);
+  const combo = page.getByRole("combobox", { name: "Environment", exact: true });
+  await combo.click();
+  const pop = page.getByRole("listbox", { name: "Environment" });
+  await expect(pop).toBeVisible();
+  expect(await scrolls()).toBe(false);
+  const b = (await combo.boundingBox())!;
+  const p = (await pop.boundingBox())!;
+  expect(Math.abs(p.y - (b.y + b.height + 4))).toBeLessThan(1);
+  expect(Math.abs(p.x - b.x)).toBeLessThan(1);
+  // 選取仍正常
+  await pop.getByRole("option").last().click();
+  await expect(pop).toBeHidden();
+  await dlg.getByRole("button", { name: "取消" }).click();
+
+  // 總覽：widget 沒有水平卷軸 (長的專案路徑以省略號截斷)
+  await page.goto("/#/");
+  await page.waitForLoadState("networkidle");
+  const overflowX = () => page.evaluate(() => [...document.querySelectorAll(".ov-scroll, .page-body")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
+  expect(await overflowX()).toEqual([]);
+  // 頂端列最右邊的配額提示：在視窗內，不撐出整頁的水平卷軸
+  const q = page.locator(".ov-q.tip").last();
+  await q.hover();
+  const tip = page.locator(".tip-layer");
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText((await q.getAttribute("data-tip"))!);
+  const t = (await tip.boundingBox())!;
+  const vw = await page.evaluate(() => document.documentElement.clientWidth);
+  expect(t.x).toBeGreaterThanOrEqual(8);
+  expect(t.x + t.width).toBeLessThanOrEqual(vw - 8 + 0.5);
+  expect(await overflowX()).toEqual([]);
+  // 長條的每格提示也不撐大 widget
+  const cell = page.locator(".ov-bartips .tip").last();
+  await cell.hover();
+  await expect(tip).toHaveText((await cell.getAttribute("data-tip"))!);
+  expect(await overflowX()).toEqual([]);
+  // 移開收起
+  await page.mouse.move(1, 1);
+  await expect(tip).toBeHidden();
   await done();
 });

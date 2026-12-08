@@ -179,7 +179,7 @@ const state = {
   tasks: [
     { id: 12, title: "MR !34 review: 修正登入流程", body: "第一行\n第二行", status: "claimed", source: "gitlab", agent: "main", untrusted: false, created: iso(-90), updated: iso(-5) },
     { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n‮evil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
-    { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300) },
+    { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300), question: { id: 3, agent: "main", text: "要放進 Q1 嗎？", asked: iso(-20) } },
     { id: 9, title: "已完成的任務", body: "", status: "done", source: "user", agent: "auto-1", untrusted: false, created: iso(-900), updated: iso(-600), result: "LGTM" },
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },
     { id: 20, title: "MR !41 review: 新增匯出功能", body: "", status: "done", source: "gitlab", agent: "reviewer", untrusted: false, created: iso(-1200), updated: iso(-1100), result: "需要修改：\n- 匯出檔名要含日期\n- 補上測試" },
@@ -890,11 +890,21 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     if (typeof b.project !== "string" || b.project === "" || /\s/.test(b.project)) return send(res, 400, { error: "invalid value", field: "project" });
     if (!Number.isInteger(b.iid) || b.iid < 1) return send(res, 400, { error: "invalid value", field: "iid" });
-    if (!(b.agent in state.agents)) return send(res, 400, { error: "invalid value", field: "agent" });
+    if (b.kind !== undefined && b.kind !== "mr" && b.kind !== "issue") return send(res, 400, { error: "invalid value", field: "kind" });
+    if (b.agent !== undefined && !(b.agent in state.agents)) return send(res, 400, { error: "invalid value", field: "agent" });
     if (b.project === "missing/project") return send(res, 409, { error: "MR !" + b.iid + " not found in missing/project" });
     const id = state.nextTask++;
-    state.tasks.unshift({ id, title: `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: b.agent, untrusted: false, created: iso(0), updated: iso(0) });
+    state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: b.agent ?? null, untrusted: false, created: iso(0), updated: iso(0) });
     return send(res, 200, { id });
+  }
+  if (path === "/api/tasks/answer" && method === "POST") {
+    const b = await readBody(req);
+    if (!Number.isInteger(b.question_id) || b.question_id < 1) return send(res, 400, { error: "invalid value", field: "question_id" });
+    if (typeof b.text !== "string" || b.text.trim() === "") return send(res, 400, { error: "invalid value", field: "text" });
+    const t = state.tasks.find((x) => x.question?.id === b.question_id);
+    if (!t) return send(res, 409, { error: `question ${b.question_id} does not exist or is already answered` });
+    t.question = null;
+    return send(res, 200, { task: t.id });
   }
   if (path === "/api/tasks/transfer" && method === "POST") {
     const b = await readBody(req);

@@ -1142,14 +1142,31 @@ pub fn status(ctx: &Context) -> Result<()> {
         if let Some(line) = auto_approval_status(&gitlab.approval) {
             println!("{line}");
         }
-        // 等待確認的大 MR
-        if let Ok(held) = crate::tasks::Store::open(&ctx.home).and_then(|s| s.held_tasks())
-            && !held.is_empty()
+        // 保留中的任務：等待回答的問題，其餘為等待確認的大 MR 等
+        if let Ok(store) = crate::tasks::Store::open(&ctx.home)
+            && let Ok(held) = store.held_tasks()
         {
-            println!(
-                "gitlab: {} large merge request(s) wait for your approval (uran approval list)",
-                held.len()
-            );
+            let asked: std::collections::BTreeSet<i64> = store
+                .open_questions()
+                .map(|q| q.into_iter().map(|q| q.task_id).collect())
+                .unwrap_or_default();
+            if !asked.is_empty() {
+                println!(
+                    "tasks: {} question(s) from agents wait for your answer (uran task questions)",
+                    asked.len()
+                );
+            }
+            let resolving: std::collections::BTreeSet<i64> = store
+                .unresolved_item_requests()
+                .map(|l| l.into_iter().map(|t| t.id).collect())
+                .unwrap_or_default();
+            let others = held
+                .iter()
+                .filter(|t| !asked.contains(&t.id) && !resolving.contains(&t.id))
+                .count();
+            if others > 0 {
+                println!("gitlab: {others} held task(s) wait for your approval (uran approval list)");
+            }
         }
     } else if let Some(p) = &ctx.cfg.pending_migration {
         println!(

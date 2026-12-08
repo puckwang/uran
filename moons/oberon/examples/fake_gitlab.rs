@@ -525,7 +525,8 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 json_resp(
                     200,
                     json!({"iid": x["iid"], "title": x["title"], "description": x["description"], "state": "opened",
-                           "author": st.user(x["author"].as_str().unwrap_or("")), "web_url": ""}),
+                           "author": st.user(x["author"].as_str().unwrap_or("")), "web_url": "",
+                           "confidential": x["confidential"].as_bool().unwrap_or(false)}),
                 )
             })
             .unwrap_or_else(not_found),

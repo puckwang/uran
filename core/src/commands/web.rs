@@ -23,8 +23,8 @@ use uran_web_proto::text::visible;
 const MASKED_SECRET: &str = "[secret]";
 use uran_web_proto::wire::{
     self, AgentTodo, AgentTodos, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine,
-    NetworkEntry, Op, PackageEntry, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView,
-    TodoStatus, VersionView,
+    NetworkEntry, Op, PackageEntry, QuestionView, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts,
+    TaskView, TodoStatus, VersionView,
 };
 use uran_web_proto::{Password, Username, WebHost};
 
@@ -853,8 +853,30 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::AgentsList(_) => super::web_agents::agents_list(ctx, &store()?, mask),
         Op::AgentsTodos(_) => agent_todos(&store()?, mask),
         Op::TasksList(a) => {
-            let tasks = store()?.list(a.all).map_err(internal)?;
-            to_value(fit(tasks.iter().rev().take(LIST_MAX).map(|t| task_view(t, mask))))
+            let s = store()?;
+            let tasks = s.list(a.all).map_err(internal)?;
+            let open = s.open_questions().map_err(internal)?;
+            to_value(fit(tasks.iter().rev().take(LIST_MAX).map(|t| {
+                let q = open.iter().rev().find(|q| q.task_id == t.id);
+                task_view(t, q, mask)
+            })))
+        }
+        Op::TasksAnswer(a) => {
+            let s = store()?;
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "tasks.answer", "question_id": a.question_id.get()}),
+            )?;
+            let task = s
+                .answer(
+                    id_i64(a.question_id),
+                    a.text.as_str(),
+                    &format!("web:{}", actor.as_str()),
+                )
+                .map_err(|e| mask.field(&e.0))?;
+            Ok(json!({"task": task}))
         }
         Op::TasksAdd(a) => {
             let s = store()?;
@@ -1496,7 +1518,7 @@ fn agent_todos(store: &Store, mask: &Masker) -> OpResult {
     })
 }
 
-fn task_view(t: &Task, mask: &Masker) -> TaskView {
+fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
     TaskView {
         id: t.id as u64,
         title: mask.field(&t.title),
@@ -1508,6 +1530,12 @@ fn task_view(t: &Task, mask: &Masker) -> TaskView {
         created: t.created.clone(),
         updated: t.updated.clone(),
         result: t.result.as_deref().map(|r| mask.text(r, MAX_LIST_BODY_CHARS)),
+        question: q.map(|q| QuestionView {
+            id: q.id as u64,
+            agent: mask.field(&q.agent),
+            text: mask.text(&q.question, MAX_LIST_BODY_CHARS),
+            asked: q.asked.clone(),
+        }),
     }
 }
 

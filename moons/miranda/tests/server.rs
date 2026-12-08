@@ -270,6 +270,38 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"id":3,"action":"reviewed"}"#,
             json!({"id": 3, "action": "reviewed"}),
         ),
+        ("list_projects", r#"{"search":"app"}"#, json!({"search": "app"})),
+        (
+            "list_mrs",
+            r#"{"project":"g/q","state":"opened","labels":["bug"]}"#,
+            json!({"project": "g/q", "state": "opened", "labels": ["bug"]}),
+        ),
+        (
+            "list_issues",
+            r#"{"project":"g/q","page":2}"#,
+            json!({"project": "g/q", "page": 2}),
+        ),
+        ("list_branches", r#"{"project":"7"}"#, json!({"project": "7"})),
+        (
+            "list_pipelines",
+            r#"{"project":"7","ref":"main","status":"failed"}"#,
+            json!({"project": "7", "ref": "main", "status": "failed"}),
+        ),
+        (
+            "comment_on",
+            r#"{"project":"g/q","kind":"issue","iid":4,"body":"hi"}"#,
+            json!({"project": "g/q", "kind": "issue", "iid": 4, "body": "hi"}),
+        ),
+        (
+            "ask_human",
+            r#"{"id":3,"question":"which db?"}"#,
+            json!({"id": 3, "question": "which db?"}),
+        ),
+        (
+            "request_human_takeover",
+            r#"{"id":3,"reason":"needs prod access"}"#,
+            json!({"id": 3, "reason": "needs prod access"}),
+        ),
     ] {
         let got = tool(port, name, args).await.unwrap_or_else(|| panic!("{name} {args}"));
         assert_eq!(got, json!({"op": name, "agent": "reviewer", "args": want}), "{name}");
@@ -298,6 +330,22 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         ("list_agents", r#"{"all":true}"#),
         ("release_clone", r#"{"lease":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
         ("checkout", r#"{"id":3,"path":""}"#),
+        ("list_mrs", r#"{"project":"g/q","agent":"main"}"#),
+        ("list_issues", r#"{"page":51}"#),
+        ("list_issues", r#"{"page":0}"#),
+        ("list_projects", r#"{"search":"a\u001b[2J"}"#),
+        ("list_mrs", r#"{"labels":[]}"#),
+        ("list_branches", r#"{"project":""}"#),
+        ("comment_on", r#"{"project":"g/q","kind":"repo","iid":4,"body":"x"}"#),
+        ("comment_on", r#"{"project":"g/q","kind":"MR","iid":4,"body":"x"}"#),
+        ("comment_on", r#"{"project":"g/q","kind":"mr","iid":"4","body":"x"}"#),
+        (
+            "comment_on",
+            r#"{"project":"g/q","kind":"mr","iid":4,"body":"x","agent":"main"}"#,
+        ),
+        ("ask_human", r#"{"id":3,"question":""}"#),
+        ("ask_human", r#"{"id":3,"question":"q","agent":"main"}"#),
+        ("request_human_takeover", r#"{"id":3}"#),
     ] {
         assert!(tool(port, name, args).await.is_none(), "{name} {args}");
     }

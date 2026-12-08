@@ -940,21 +940,24 @@ pub(super) fn auto_order(ctx: &Context, actor: &Username, a: &AutoOrder) -> OpRe
 
 pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskMr) -> OpResult {
     let cfg = load_cfg(ctx)?;
-    let agent = a.agent.as_str();
-    if !cfg.agents.contains_key(agent) {
+    let agent = a.agent.as_ref().map(|n| n.as_str());
+    if let Some(agent) = agent
+        && !cfg.agents.contains_key(agent)
+    {
         return Err(format!("no agent {agent}"));
     }
     if a.project.len() > 255 {
         return Err("invalid project".into());
     }
+    let kind = a.kind.as_str();
     audit_first(
         ctx,
         "web",
         Some(actor),
-        json!({"op": "tasks.mr", "project": a.project, "iid": a.iid.get(), "agent": agent}),
+        json!({"op": "tasks.mr", "kind": kind, "project": a.project, "iid": a.iid.get(), "agent": agent}),
     )?;
     let id = store
-        .add_mr_request(&a.project, a.iid.get(), agent, a.body.as_str())
+        .add_item_request(kind, &a.project, a.iid.get(), agent, a.body.as_str())
         .map_err(safe)?;
     Ok(json!({"id": id}))
 }

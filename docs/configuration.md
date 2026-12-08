@@ -105,7 +105,10 @@
 | | 其他欄位拒絕，例如 hooks、env、apiKeyHelper、defaultMode |
 | | 每個清單是字串清單，最多 200 條 |
 | | 每條 1..=512 bytes，無控制字元 |
-| | 第一次使用 Agent 時建立預設值 `{"permissions": {"allow": ["mcp__uran"], "ask": [], "deny": []}}` |
+| | 第一次使用 Agent 時建立預設值，比照開發用的沙箱：`allow` 為 `mcp__uran`、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP`，`ask`、`deny` 為空 |
+| | 用意是讓 headless 的 Auto 能執行 Bash 與 `/code-review` 等 skill；managed 的 deny、ask 仍然優先 |
+| | `WebFetch` 不預設允許 |
+| | 既有的 Agent 不改，要在 WebUI 的 Agent 頁自己加入 |
 | | headless 的 Auto 遇到 `ask` 等於拒絕 |
 | Environment 的 CLAUDE.md | ≤ 64 KiB |
 | | Environment 第一次使用時建立空檔 |
@@ -314,6 +317,13 @@ stateDiagram-v2
 | | | headless 的 auto 遇到 `ask` 等於拒絕 |
 | `agent.decoys` | `true` | [誘餌檔](architecture.md#誘餌檔)：碰到時停止並鎖住整個 Environment |
 | | | 關閉是放寬，需 `--yes`；daemon 20 秒內套用 |
+| `agent.decoy_locations` | `system home root` | 誘餌的位置，三者的子集合，見[誘餌檔](architecture.md#誘餌檔) |
+| | | `system`：`/opt/backup`、`/srv/deploy`、`/var/backups` |
+| | | `home`：agent home 的 `~/.ssh`，所有 Environment 共用，碰到時每個執行中的 Environment 都停止 |
+| | | `root`：`/root`，提權後才讀得到 |
+| | | `uran config set` 時以空白或 `,` 分隔，重複的只留一個 |
+| | | 移除位置是放寬，需 `--yes`；daemon 20 秒內套用 |
+| | | 手動改成不合法的值時用全部 |
 | `agent.lsp` | 空 | 開 session 時載入的 LSP 語言 ([規則](#agentlsp)、[功能](code-analysis.md#lsp)) |
 | | | `uran config set` 時以空白或 `,` 分隔 |
 | `agent.npm_min_age_days` | `3` | 0..365 |
@@ -458,6 +468,15 @@ stateDiagram-v2
 | | | `push` 也用於 `link_repo` |
 | | | `create_mr` 需要 `push` |
 | `gitlab.allow.approve`、`mr_update` | `false` | approve MR、設定 MR 的 reviewer |
+| `gitlab.comment_any` | `ask` | `comment_on`：對範圍內任一 MR、Issue 留言 (不需 claim)。`deny` 拒絕、`ask` 每則都要 `uran approval approve` (核准綁定 agent、專案、iid 與清洗後的內容；整則放進核准的摘要，清洗後超過 1500 字元的拒絕)、`allow` 直接發出 |
+| | | 另需 `allow.comment` 與對應的 `review_mr`、`process_issue`；清洗同 `comment` |
+| | | 放寬 (`deny` → `ask` → `allow`) 需 `--yes` |
+| `gitlab.mr.triggers` | `reviewer mention` | MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot |
+| `gitlab.issue.triggers` | `assignee mention` | Issue 的 To-Do 觸發：`assignee` 指派給 bot，`mention` @bot |
+| | | 以空白或 `,` 分隔，空字串為全部關閉：只剩觸發 label、`uran task add --mr`、`--issue` 與 WebUI 建立的任務 |
+| | | 開啟 (含 unset 恢復預設) 需 `--yes`，關閉不需 |
+| | | 關閉的 To-Do 不建任務，log 記 `trigger_off` |
+| | | 觸發只負責建立任務，要不要自動處理由各 Agent 的 [Auto](#agents名稱) 決定 |
 | `gitlab.mr.label`、`gitlab.issue.label` | `ai-review`、`ai-task` | 觸發 label：範圍內開啟中、帶這個 label 的 MR 或 Issue 成為任務，不需 @bot |
 | | | 空字串關閉，改名需 `--yes` |
 | | | 最後一次加上 label 的人視為觸發者 |

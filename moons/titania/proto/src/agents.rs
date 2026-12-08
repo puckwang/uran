@@ -191,15 +191,67 @@ pub struct AutoOrder {
     pub agents: Vec<Name>,
 }
 
-/// `tasks.mr`：把 MR 指定給 Agent (amend 任務；review 的結論可放在內文)
+/// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TaskMr {
+    /// 省略為 `mr`
+    #[serde(default)]
+    pub kind: ItemKind,
     /// 專案 id 或 `group/project`
     pub project: String,
     pub iid: Id,
-    pub agent: Name,
+    /// 省略時由 Auto 的規則挑選
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
+}
+
+/// `tasks.answer`：回答 agent 的提問 (core 另檢查 4000 字元)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskAnswer {
+    pub question_id: Id,
+    pub text: Answer,
+}
+
+/// 回答：1..=16 KiB，可換行，不含其他控制、bidi、零寬字元
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Answer(Document<{ 16 * 1024 }>);
+
+impl Answer {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for Answer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let doc = Document::deserialize(d)?;
+        if doc.as_str().trim().is_empty() {
+            return Err(serde::de::Error::custom("empty"));
+        }
+        Ok(Self(doc))
+    }
+}
+
+/// GitLab 項目的類型
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    #[default]
+    Mr,
+    Issue,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mr => "mr",
+            Self::Issue => "issue",
+        }
+    }
 }
 
 /// `tasks.transfer`：使用者把 claim 中的任務轉給另一個 Agent
@@ -781,6 +833,27 @@ mod tests {
 
     fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
         serde_json::from_str(s)
+    }
+
+    #[test]
+    fn task_mr_kind_and_agent() {
+        let t: TaskMr = de(r#"{"project":"g/p","iid":3,"agent":"dev","body":""}"#).unwrap();
+        assert_eq!(
+            (t.kind, t.agent.as_ref().map(|a| a.as_str())),
+            (ItemKind::Mr, Some("dev"))
+        );
+        let t: TaskMr = de(r#"{"kind":"issue","project":"g/p","iid":3,"body":""}"#).unwrap();
+        assert_eq!((t.kind, t.agent), (ItemKind::Issue, None));
+        for bad in [
+            r#"{"kind":"Issue","project":"g/p","iid":3,"body":""}"#, // 大小寫
+            r#"{"kind":"repo","project":"g/p","iid":3,"body":""}"#,  // 其他類型
+            r#"{"kind":1,"project":"g/p","iid":3,"body":""}"#,       // 型別
+            r#"{"kind":"mr","kind":"issue","project":"g/p","iid":3,"body":""}"#, // 重複的 key
+            r#"{"project":"g/p","iid":3,"agent":null,"x":1,"body":""}"#, // 未知欄位
+            r#"{"project":"g/p","iid":3,"agent":"../a","body":""}"#, // agent 名稱
+        ] {
+            assert!(de::<TaskMr>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
