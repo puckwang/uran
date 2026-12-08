@@ -247,7 +247,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用 |

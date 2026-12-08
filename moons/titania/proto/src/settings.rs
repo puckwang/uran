@@ -53,6 +53,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.npm_min_age_days", Kind::Int),
     ("agent.telemetry", Kind::Bool),
     ("agent.git_discard", Kind::Choice(POLICY)),
+    ("agent.audit_source", Kind::Choice(&["otel", "hook"])),
     ("agent.decoys", Kind::Bool),
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("gitlab.enabled", Kind::Bool),

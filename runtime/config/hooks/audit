@@ -1,0 +1,139 @@
+#!/bin/sh
+# uran：稽核的 hook (`agent.audit_source = "hook"` 時由 managed-settings 掛上)。把 tool 的結果、使用者的 prompt 與
+# 被拒絕的 tool 轉成和 Claude Code OTel 相同的 OTLP log (event.name：tool_result、user_prompt、tool_decision)，
+# 背景送到 telemetry (Prospero)；Prospero 的遮蔽、保存與報表不變。
+# 只送報表用到的欄位：Bash 只送 command，Task、Agent 只送 description、subagent_type (不送給 subagent 的 prompt)，
+# 其他 tool 的參數與 prompt 截斷；不送 tool 的回應內容。一律不輸出、exit 0 (PreToolUse、UserPromptSubmit 的輸出
+# 會影響決策或進到對話)。
+#
+# 拒絕沒有專屬的 hook (PermissionDenied 只有 auto mode)，以 tool_use_id 推得：PreToolUse 記下待決的呼叫，
+# PostToolUse、PostToolUseFailure、PermissionDenied 移除；
+# - PostToolBatch 裡仍待決的：沒有執行就被拒絕 (deny 規則、沒人能核准)，source=config
+# - 使用者拒絕時 turn 中斷、沒有 PostToolBatch：下一個 UserPromptSubmit 或 SessionEnd 到 transcript 確認，
+#   source=user_reject (訊息認不得時為 unknown；SessionEnd 時仍沒有結果的也是 unknown)
+set -u
+input=$(head -c 1048576) || exit 0
+[ -n "${URAN_AGENT:-}" ] || exit 0
+
+LIB='
+def s(k; v): {key: k, value: {stringValue: (v | tostring)}};
+def cut(n): if length > n then .[0:n] + "…" else . end;
+def params:
+	(.tool_input // {}) as $i
+	| if ($i | type) != "object" then ($i | tojson | cut(8192))
+	  elif .tool_name == "Bash" then {command: (($i.command // "") | tostring | cut(8192))} | tojson
+	  elif .tool_name == "Task" or .tool_name == "Agent" then
+		$i | with_entries(select(.key == "description" or .key == "subagent_type")) | tojson
+	  else $i | tojson | cut(8192) end;
+def tool: .tool_name // "" | tostring | cut(128);
+def session: .session_id // "" | tostring | cut(128);
+def record($agent; $session; attrs): {resourceLogs: [{
+	resource: {attributes: [s("service.name"; "claude-code"), s("uran.project"; $agent), s("uran.audit"; "hook")]},
+	scopeLogs: [{scope: {name: "uran.hooks.audit"}, logRecords: [{
+		timeUnixNano: ((now * 1000 | floor | tostring) + "000000"),
+		attributes: (attrs + [s("session.id"; $session)])
+	}]}]
+}]};
+def reject($agent; $session; $source):
+	record($agent; $session; [s("event.name"; "tool_decision"), s("decision"; "reject"), s("source"; $source),
+		s("tool_name"; .tool), s("tool_input"; .input)]);
+'
+
+# stdin 的 JSON 以 jq 取值；失敗時為空字串
+q() { printf '%s' "$input" | jq -r "$1" 2>/dev/null; }
+# 當檔名用的 id：只允許英數、_、- (不以 - 開頭)，128 字以內 (路徑穿越、空白、換行、萬用字元一律不收)
+safe() {
+	case $1 in '' | -* | *[!A-Za-z0-9_-]*) return 1 ;; esac
+	[ ${#1} -le 128 ]
+}
+send() {
+	[ -n "$1" ] || return 0
+	(curl -s -m 3 --noproxy '*' -o /dev/null -X POST "http://telemetry:4318/v1/logs" \
+		-H 'Content-Type: application/json' --data-binary "$1" >/dev/null 2>&1 &)
+}
+# stdin 的事件轉成一筆紀錄
+one() { send "$(printf '%s' "$input" | jq -c --arg agent "$URAN_AGENT" "$LIB $1" 2>/dev/null)"; }
+# 待決的呼叫 ($1：PreToolUse 記下的檔案) 以 $2 為 source 送出拒絕，然後移除
+rejected() {
+	send "$(jq -c --arg agent "$URAN_AGENT" --arg session "$session" --arg source "$2" \
+		"$LIB"' reject($agent; $session; $source)' "$1" 2>/dev/null)"
+	rm -f "$1"
+}
+
+# 事件、session、tool_use_id (一次 jq)：以 US (0x1f，不是空白，空欄位不會合併) 分隔，控制字元換成 ?；id 再由 safe 檢查
+us=$(printf '\037')
+IFS=$us read -r event session id <<EOT
+$(q "$LIB"' [(.hook_event_name // "" | tostring), session, (.tool_use_id // "" | tostring)]
+	| map(explode | map(if . < 32 then 63 else . end) | implode) | join("\u001f")')
+EOT
+# 待決的呼叫：每個 session 一個目錄、每個 tool_use_id 一個檔案 (tool 名稱與參數摘要，送出的紀錄只用這份)
+# (目錄或上層是 symlink 時不用：不寫、不刪到其他位置的檔案)
+state=
+safe "$session" && state="${TMPDIR:-/tmp}/uran-audit/$session"
+if [ -L "${TMPDIR:-/tmp}/uran-audit" ] || [ -L "$state" ]; then state=; fi
+forget() { [ -n "$state" ] && safe "$id" && rm -f "$state/$id"; }
+
+# 使用者拒絕：待決的呼叫在 transcript 有錯誤的 tool_result 才送 (還在執行的留著)。
+# $1 = final (SessionEnd)：沒有結果的也送 (unknown)，之後清掉整個目錄
+settle() {
+	[ -n "$state" ] && [ -d "$state" ] || return 0
+	transcript=$(q '.transcript_path // "" | tostring')
+	for f in "$state"/*; do
+		[ -f "$f" ] || continue
+		pid=${f##*/}
+		safe "$pid" || continue
+		result=
+		if [ -n "$transcript" ] && [ -f "$transcript" ]; then
+			result=$(grep -F "\"$pid\"" "$transcript" 2>/dev/null | jq -r --arg id "$pid" '
+				select(.type == "user") | .message.content[]?
+				| select(type == "object" and .type == "tool_result" and .tool_use_id == $id)
+				| if .is_error != true then "ran"
+				  elif (.content | tostring | test("doesn.t want to proceed")) then "user_reject"
+				  else "unknown" end' 2>/dev/null | tail -n 1)
+		fi
+		case $result in
+		ran) rm -f "$f" ;;
+		user_reject | unknown) rejected "$f" "$result" ;;
+		*) [ "${1:-}" = final ] && rejected "$f" unknown ;;
+		esac
+	done
+	[ "${1:-}" = final ] && rm -rf "$state"
+	return 0
+}
+
+case $event in
+PreToolUse)
+	if [ -n "$state" ] && safe "$id" && mkdir -p "$state" 2>/dev/null; then
+		q "$LIB"' {tool: tool, input: params}' 2>/dev/null >"$state/$id" || rm -f "$state/$id"
+	fi
+	;;
+PostToolUse | PostToolUseFailure)
+	forget
+	ok=true
+	[ "$event" = PostToolUseFailure ] && ok=false
+	one 'record($agent; session; [s("event.name"; "tool_result"), s("tool_name"; tool),
+		s("success"; "'"$ok"'"), s("tool_input"; params)])'
+	;;
+PermissionDenied)
+	forget
+	one 'record($agent; session; [s("event.name"; "tool_decision"), s("decision"; "reject"),
+		s("source"; "auto_mode"), s("tool_name"; tool), s("tool_input"; params)])'
+	;;
+PostToolBatch)
+	# batch 裡仍待決的呼叫：沒有執行就被拒絕 (id 不展開萬用字元)
+	[ -n "$state" ] || exit 0
+	set -f
+	for bid in $(q '.tool_calls[]?.tool_use_id // empty | tostring'); do
+		safe "$bid" && [ -f "$state/$bid" ] && rejected "$state/$bid" config
+	done
+	set +f
+	;;
+UserPromptSubmit)
+	one 'record($agent; session; [s("event.name"; "user_prompt"), s("prompt"; (.prompt // "" | tostring | cut(8192)))])'
+	settle
+	;;
+SessionEnd)
+	settle final
+	;;
+esac
+exit 0

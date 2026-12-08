@@ -474,6 +474,8 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     let workspace = prepare(ctx)?;
     // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
     create_dirs_nofollow(&workspace, Path::new(&name))?;
+    // --settings 帶入的 Tool 權限與 managed 設定的備援 (shell 也產生：之後的 claude 指令可以用)
+    crate::claude::write_session_settings(&ctx.home, &ctx.cfg, &name)?;
     let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     services::start_locked(ctx)?;
     services::ensure_environment(ctx, &env)?;
@@ -855,7 +857,12 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
         (false, _) => {
             cmd.arg("claude")
                 .arg("--settings")
-                .arg(format!("{}/{}/settings.json", crate::claude::AGENTS_MOUNT, x.agent))
+                .arg(format!(
+                    "{}/{}/{}",
+                    crate::claude::AGENTS_MOUNT,
+                    x.agent,
+                    crate::claude::SESSION_SETTINGS
+                ))
                 .args(lsp_args(x.lsp))
                 .args(crate::claude::plugin_args(x.plugins))
                 .args(model_args(x.model, args))
@@ -1128,7 +1135,7 @@ mod tests {
         assert!(a.ends_with(&[
             "claude".into(),
             "--settings".into(),
-            "/etc/uran/agents/main/settings.json".into(),
+            "/etc/uran/agents/main/session.json".into(),
             "--plugin-dir".into(),
             "/opt/uran/lsp/typescript".into(),
             "--plugin-dir".into(),
@@ -1171,7 +1178,7 @@ mod tests {
                 "uran-agent",
                 "claude",
                 "--settings",
-                "/etc/uran/agents/reviewer/settings.json",
+                "/etc/uran/agents/reviewer/session.json",
                 "-p",
                 "x; rm -rf /"
             ]
@@ -1217,7 +1224,7 @@ mod tests {
             "DISABLE_TELEMETRY".into(),
             "claude".into(),
             "--settings".into(),
-            "/etc/uran/agents/main/settings.json".into(),
+            "/etc/uran/agents/main/session.json".into(),
             "-p".into(),
             "x".into()
         ]));

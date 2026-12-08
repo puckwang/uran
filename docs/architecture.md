@@ -174,7 +174,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 有永久轉送的 Environment 不算閒置 |
 | | `lifecycle = always`：由 `uran start` 啟動 |
 | session | `uran agent <名稱>` 以 `exec` 在 Agent 所屬 Environment 的容器開 claude |
-| | `--settings` 帶入 Agent 的 Tool 權限 |
+| | `--settings` 帶入 Agent 的 Tool 權限與 managed 設定的備援 (`~/.uran/agents/<名稱>/session.json`，見 [層級](configuration.md#claude-設定的層級)) |
 | | `--plugin-dir` 帶入 LSP 與使用者加入的 plugin (名稱只接受英數與 `._-`)；Auto 也一樣 |
 | | 工作目錄是 `/workspace/<名稱>` |
 | | session 紀錄 `state/sessions/<pid>` 記下 Agent、session id、Environment 與 Auto 的任務 |
@@ -399,6 +399,31 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | | core 再檢查一次後寫入 `usage`，每個 agent 每分鐘 600 筆 |
 | 用途 | 只用於統計 |
 | | agent 在同一個容器可偽造或不送，不作為任何決定的依據 |
+
+### 稽核的 hook
+
+`agent.audit_source = "hook"` 時取代 OTel 的稽核來源 (組織的 OTel 變數蓋掉 uran 的時候)。
+
+```
+claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/audit ─POST /v1/logs─▶ telemetry (Prospero) ─▶ 稽核
+```
+
+| 項目 | 設計 |
+|---|---|
+| hook | managed-settings (與 `--settings` 的備援) 的 `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionDenied` (matcher `*`)、`UserPromptSubmit`、`PostToolBatch`、`SessionEnd` |
+| | 這時 managed-settings 不設 OTel 的變數 |
+| 紀錄 | 與 Claude Code OTel 相同的 OTLP log：`tool_result`、`user_prompt`、拒絕為 `tool_decision` (`decision=reject`) |
+| | resource 帶 `uran.project` (Agent) 與 `uran.audit=hook`；Prospero 的遮蔽、保存與報表不變 |
+| 欄位 | Bash 只送 `command`；Task、Agent 只送 `description`、`subagent_type` |
+| | 其他 tool 的參數與 prompt 截斷到 8192 字元；不送 tool 的回應與錯誤內容 |
+| 拒絕 | 沒有專屬的 hook，以 `tool_use_id` 推得：`PreToolUse` 把呼叫記為待決 (容器內 `$TMPDIR/uran-audit/<session>/<id>`)，有結果的 hook 移除 |
+| | `source=auto_mode`：`PermissionDenied` |
+| | `source=config`：`PostToolBatch` 時仍待決 (deny 規則、沒人能核准；不比對規則本身) |
+| | `source=user_reject`：使用者拒絕時 turn 中斷、沒有 `PostToolBatch`；下一個 `UserPromptSubmit` 或 `SessionEnd` 在 transcript 找到錯誤的 tool_result 才送 (訊息認不得時 `unknown`) |
+| | `SessionEnd` 時仍沒有結果的送 `unknown`，再清掉該 session 的目錄 |
+| 限制 | 使用者拒絕的紀錄延後到下一個事件；session 沒有正常結束時漏記 |
+| | 與 OTel 一樣由容器內送出，agent 可偽造或不送 |
+| 送出 | 背景 `curl`，3 秒逾時；一律不輸出、exit 0 |
 
 ### 誘餌檔
 
@@ -906,6 +931,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 例如請那邊的 session 開一個轉送的程式 |
 | | 白名單較寬的 Environment 中的 agent，可以讀取其他 agent 寫進 workspace 的資料並送出 |
 | | 把 agent 移到較寬的 Environment 算放寬：`uran env assign` 要加 `--yes`，WebUI 存檔時稽核記 `loosening: true` |
+| 組織的 server-managed settings | 優先順序最高，Claude Code 只採用它而略過 uran 的 managed 設定檔 (`/status` 顯示 skipped) |
+| | deny、ask、hooks、statusLine 改由 `--settings` 這一層生效；組織設了 `allowManagedHooksOnly` 或 `allowManagedPermissionRulesOnly` 時這一層也被忽略 |
+| | 組織的 `env` 逐個變數優先：OTel 變數被蓋掉時稽核改用 `agent.audit_source = "hook"` |
+| | agent 可在容器內不帶 `--settings` 另開 claude，此時只剩容器層的限制 |
 | Tool 權限不是安全邊界 | Agent 的 Tool 權限以 `claude --settings` 帶入 session |
 | | agent 可在容器內不帶它另開 claude |
 | | 安全規則在唯讀的 managed-settings 與 core 的檢查 |

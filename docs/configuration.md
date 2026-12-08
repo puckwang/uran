@@ -57,7 +57,7 @@
 | | `~/.claude.json` | `~/.uran/agent/home/` | | |
 
 - managed-settings 的 git 規則依設定產生。
-- session 以 `claude --settings` 帶入 Agent 的 Tool 權限。
+- session 以 `claude --settings` 帶入 `~/.uran/agents/<名稱>/session.json`：開 session 前由 Agent 的 Tool 權限與 managed 設定的 deny、ask、hooks、statusLine 產生 (`disableAllHooks: false`)。組織的 server-managed settings 使 Claude Code 略過 uran 的 managed 設定檔時，規則與 hook 仍由這一層生效；env (OTel) 與 autoMode 不在這一層。
 - managed `CLAUDE.md` 以 `@` 引入全域的 CLAUDE.md。
 - 使用者經 WebUI 在容器內讀寫專案層的 `CLAUDE.md`。
 
@@ -313,6 +313,12 @@ stateDiagram-v2
 | | | `true` 時錯誤回報與自動更新仍關閉 |
 | | | 開啟後 feature gate 的功能仍未開放 ([待查](roadmap.md#待查)) |
 | | | 下一個 session 生效，`uran status` 顯示 |
+| `agent.audit_source` | `otel` | 稽核 (Prospero 的 Tool、Prompt、拒絕的操作) 的來源：`otel` 或 `hook` |
+| | | `otel`：managed-settings 的 OTel 變數把 Claude Code 的事件送到 telemetry |
+| | | `hook`：不設 OTel 變數，改由 `/opt/uran/hooks/audit` 送出同樣格式的紀錄 ([architecture.md](architecture.md#稽核的-hook)) |
+| | | 組織的 server-managed settings 以自己的 OTel 變數蓋掉 uran 的時候用 `hook` |
+| | | `hook` 的拒絕以 hook 推得 (deny 規則、使用者拒絕、auto mode)，使用者拒絕的在下一個 prompt 才送出；改為 `hook` 需 `--yes` |
+| | | 下次 `uran start` 重建 agent 容器後生效 |
 | `agent.git_discard` | `ask` | 容器內丟棄未提交變更的 `git reset --hard`、`git clean -fd`，含 `rtk` 前綴 |
 | | | `deny`、`ask`、`allow` 寫進 agent 的 managed-settings：deny、ask 或不限制 |
 | | | 放寬需 `--yes`，下次 `uran start` 重建 agent 容器後生效 |

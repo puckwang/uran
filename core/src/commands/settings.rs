@@ -106,6 +106,7 @@ const KEYS: &[&str] = &[
     "agent.npm_min_age_days",
     "agent.telemetry",
     "agent.git_discard",
+    "agent.audit_source",
     "agent.decoys",
     "agent.decoy_locations",
     "gitlab.enabled",
@@ -184,6 +185,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.npm_min_age_days", Level::Direct),
     ("agent.telemetry", Level::Direct),
     ("agent.git_discard", Level::Direct),
+    // hook 的稽核沒有 OTel 完整 (拒絕的操作可能缺漏)：改為 hook 是放寬 (--yes，WebUI 稽核記 loosening)
+    ("agent.audit_source", Level::Direct),
     // 關閉是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.decoys", Level::Direct),
     // 移除位置是放寬 (--yes，WebUI 稽核記 loosening)
@@ -493,6 +496,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
+        || (old.agent.audit_source != "hook" && new.agent.audit_source == "hook")
         || (old.agent.decoys && !new.agent.decoys)
         || old
             .agent
@@ -1268,6 +1272,24 @@ mod tests {
         ] {
             assert_eq!(level(key), None, "{key}");
             assert!(apply_web(&cfg, key, Some("20")).is_err(), "{key}");
+        }
+    }
+
+    /// agent.audit_source：預設 otel；改為 hook 是放寬 (--yes)，改回 otel 不是；只接受 otel、hook (大小寫、空白不行)
+    #[test]
+    fn audit_source_key() {
+        let cfg = Config::default();
+        assert_eq!(cfg.agent.audit_source, "otel");
+        let hook = apply_set(&cfg, "agent.audit_source", Some("hook")).unwrap();
+        assert_eq!(hook.agent.audit_source, "hook");
+        assert!(loosening(&cfg, &hook));
+        let back = apply_set(&hook, "agent.audit_source", Some("otel")).unwrap();
+        assert!(!loosening(&hook, &back));
+        let unset = apply_set(&hook, "agent.audit_source", None).unwrap();
+        assert_eq!(unset.agent.audit_source, "otel");
+        assert!(!loosening(&hook, &unset) && !loosening(&hook, &hook));
+        for bad in ["Hook", "HOOK", " hook", "hook ", "OTel", "none", "", "otel,hook"] {
+            assert!(apply_set(&cfg, "agent.audit_source", Some(bad)).is_err(), "{bad:?}");
         }
     }
 

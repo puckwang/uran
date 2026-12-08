@@ -10,6 +10,8 @@
 ### Added
 - 新增誘餌檔：agent 容器內建立看起來像秘密的檔案並監看，被碰到時寫稽核、停止並鎖住整個 Environment，以 `uran decoy ack` 或 WebUI 解除 (`agent.decoys`，預設開啟)；位置以 `agent.decoy_locations` 選擇 (`system` 系統路徑、`home` agent home 的 `~/.ssh` 等、`root` `/root`，預設全部)
 - 新增 Claude 訂閱配額 (5 小時、每週與重置時間)：managed statusLine 回報，WebUI 總覽的頂端列顯示，用到 80% 以上時列入待處理
+- 新增 `agent.audit_source` (`otel`、`hook`)：組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候，稽核 (Tool、Prompt、deny 規則與使用者拒絕的操作) 改由 hook 送出；WebUI「設定 → Agent」也可切換
+- 新增 session 的 `--settings` 備援：managed 設定的 deny、ask 規則、hook 與 statusLine 一併帶入，組織的 server-managed settings 使 uran 的 managed 設定檔被略過時仍生效
 - 新增 WebUI「設定 → Claude → Status line」：編輯所有 Agent 共用的狀態列腳本 (`~/.uran/claude/hooks/statusline.sh`，儲存前確認，清空即恢復預設)；`settings.json` 沒有自己的 `statusLine` 時由它輸出
 - 新增 Agent 的模型設定 `[agents.<名稱>] model`，session 與 Auto 以 `--model` 帶入；`uran agent <名稱> --model`
 - 新增 supervisor：`[agents.<名稱>] supervises` (最多兩層)，以 MCP 的 `supervise_status` 觀察、`guide` 給建議，建議由被監督 Agent 的 hook 交給 claude；`uran agent <名稱> --supervise`
