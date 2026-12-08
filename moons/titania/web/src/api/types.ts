@@ -460,6 +460,9 @@ export interface AgentSave {
 
 export type AgentFileKind = "memory" | "settings";
 
+/** 使用者層級 (~/.uran/claude/) 可在 WebUI 編輯的檔案：statusline 為 hooks/statusline.sh (只有全域) */
+export type ClaudeUserFile = AgentFileKind | "statusline";
+
 /** 網域、套件清單與全域的關係：繼承全域、全域加上自己的、只用自己的 */
 export type ListMode = "inherit" | "append" | "ignore";
 
@@ -602,6 +605,8 @@ export interface MirrorView {
 export interface ClaudeView {
   memory: string;
   settings: string;
+  /** hooks/statusline.sh (空字串 = 沒有，用預設的狀態列) */
+  statusline?: string;
   /** 加入的項目 (uran claude add 或 WebUI 的新增) */
   items?: ClaudeItem[];
   /** 登錄的 marketplace (uran claude marketplace add 或 WebUI) */

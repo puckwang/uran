@@ -455,7 +455,9 @@ claude ─statusLine─▶ sh /opt/uran/hooks/statusline ─POST /hook/quota (�
 | 來源 | Claude Code 交給 statusLine 的 `rate_limits`：5 小時與每週的使用百分比與重置時間 |
 | | 只有 Pro、Max 等訂閱，且 session 收到第一個回應之後才有 |
 | statusLine | managed-settings 固定為 `sh /opt/uran/hooks/statusline` |
-| | 使用者設定 `~/.claude/settings.json` 有自己的 `statusLine` 指令時，由它輸出狀態列；否則印出模型與配額 |
+| | 使用者設定 `~/.claude/settings.json` 有自己的 `statusLine` 指令時，由它輸出狀態列 |
+| | 其次是 `~/.claude/hooks/statusline.sh` (`~/.uran/claude/hooks/`，唯讀掛載；一般檔案才執行，5 秒逾時；沒有輸出時改印預設) |
+| | 都沒有時印出模型與配額 |
 | 檢查 | miranda：百分比 0..=100、重置時間在 2020..2100 年、嚴格 schema |
 | | core：重置時間在目前時間前 1 小時到後 6 小時 (5 小時) 或 8 天 (每週) |
 | 儲存 | 只留最新一筆與回報的 Agent；沒回報的區間沿用前一筆 (重置時間還沒過的) |

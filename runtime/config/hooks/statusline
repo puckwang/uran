@@ -1,7 +1,8 @@
 #!/bin/sh
 # uran：managed 的 statusLine。把 Claude 訂閱的配額 (rate_limits：5 小時、每週的使用百分比與重置時間)
 # 交給 miranda (POST /hook/quota，有變化時才送，背景送出)，再印出狀態列：使用者設定 (~/.claude/settings.json)
-# 有自己的 statusLine 指令時改由它輸出，否則印出模型與配額。失敗不影響 Claude Code。
+# 有自己的 statusLine 指令時改由它輸出，其次是 WebUI 編輯的 ~/.claude/hooks/statusline.sh，否則印出模型與配額。
+# 失敗不影響 Claude Code。
 set -u
 input=$(head -c 1048576) || exit 0
 if [ -n "${URAN_AGENT:-}" ]; then
@@ -29,6 +30,16 @@ own=$(jq -r 'if (.statusLine | type) == "object" and .statusLine.type == "comman
 if [ -n "$own" ]; then
 	printf '%s' "$input" | timeout 5 sh -c "$own" 2>/dev/null
 	exit 0
+fi
+# WebUI 編輯的 status line 腳本 (~/.uran/claude/hooks/statusline.sh，容器內唯讀)；symlink 不執行；
+# 沒有輸出 (失敗、逾時) 時改印預設的狀態列
+script="${HOME:-/nonexistent}/.claude/hooks/statusline.sh"
+if [ -f "$script" ] && [ ! -L "$script" ]; then
+	out=$(printf '%s' "$input" | timeout 5 sh "$script" 2>/dev/null) || :
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+		exit 0
+	fi
 fi
 printf '%s' "$input" | jq -r '
 	def pct(w): if (w.used_percentage | type) == "number" then "\(w.used_percentage | floor)%" else null end;

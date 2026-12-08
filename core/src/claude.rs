@@ -16,6 +16,9 @@ use crate::home::{self, Home};
 pub const DIR: &str = "claude";
 pub const SETTINGS: &str = "settings.json";
 pub const MEMORY: &str = "CLAUDE.md";
+/// status line 腳本 (WebUI 編輯)：managed 的 statusLine 在 settings.json 沒有自己的 `statusLine` 時以 `sh` 執行
+/// (容器內 `~/.claude/hooks/statusline.sh`，唯讀)
+pub const STATUSLINE: &str = "hooks/statusline.sh";
 /// 掛載為目錄的部分：規則片段、輸出風格、skill、slash command、subagent、hook 腳本 (settings.json 的 hook
 /// 以 `~/.claude/hooks/…` 參照，agent 改不到)
 pub const SUBDIRS: [&str; 6] = ["rules", "output-styles", "skills", "commands", "agents", "hooks"];

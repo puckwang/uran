@@ -106,7 +106,9 @@ describe("路由：Claude 的整頁編輯、Agent 的待辦", () => {
     expect(parseRoute("#/settings/claude/memory")).toEqual({ page: "claudeFile", file: "memory" });
     expect(parseRoute("#/settings/claude/settings/")).toEqual({ page: "claudeFile", file: "settings" });
     expect(parseRoute("#/settings/claude")).toEqual({ page: "settings", section: "claude" });
-    for (const bad of ["#/settings/claude/Memory", "#/settings/claude/x", "#/settings/claude/memory?x=1", "#/settings/claude/memory/x", "#/settings/claude/%6demory", "#/settings/general/memory"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
+    expect(parseRoute("#/settings/claude/statusline")).toEqual({ page: "claudeFile", file: "statusline" });
+    expect(href({ page: "claudeFile", file: "statusline" })).toBe("#/settings/claude/statusline");
+    for (const bad of ["#/settings/claude/Statusline", "#/settings/claude/statusline.sh", "#/settings/claude/hooks/statusline.sh", "#/settings/claude/hooks", "#/settings/claude/Memory", "#/settings/claude/x", "#/settings/claude/memory?x=1", "#/settings/claude/memory/x", "#/settings/claude/%6demory", "#/settings/general/memory"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
     expect(href({ page: "claudeFile", file: "memory" })).toBe("#/settings/claude/memory");
     expect(navPage({ page: "claudeFile", file: "settings" })).toBe("settings");
     expect(parseRoute("#/agents?view=todos")).toEqual({ page: "agents", todos: true });

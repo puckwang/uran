@@ -1,8 +1,8 @@
-// 設定 → Claude (使用者層級的 CLAUDE.md、settings.json：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
+// 設定 → Claude (使用者層級的 CLAUDE.md、settings.json、status line：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { AgentFileKind, ClaudeItem, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
+import type { AgentFileKind, ClaudeItem, ClaudeUserFile, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
 import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
@@ -19,21 +19,29 @@ const NOTE: Record<AgentFileKind, string> = {
   memory: "所有 Environment 共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
   settings: "所有 Environment 共用的 Claude Code 設定 (~/.uran/claude/settings.json)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
 };
+/** status line 的說明 (InfoTip) */
+export const STATUSLINE_HELP =
+  "所有 Agent 共用的狀態列 shell 腳本 (~/.uran/claude/hooks/statusline.sh)：stdin 是 Claude Code 的 JSON (model、rate_limits 等)，印出的第一行就是狀態列，5 秒內要結束。settings.json 有自己的 statusLine 時以它為準；清空後儲存即恢復預設 (模型與配額)。屬於 hook，儲存前需確認；不用重開 session。";
 /** 卡片上的預覽行數 */
 const PREVIEW_LINES = 8;
 const BACK = href({ page: "settings", section: "claude" });
 
-/** 設定 → Claude：兩個檔案的預覽，編輯在整頁 */
-function ClaudeCard({ file, text }: { file: AgentFileKind; text: string }) {
+/** 設定 → Claude：檔案的預覽，編輯在整頁 */
+function ClaudeCard({ file, text }: { file: ClaudeUserFile; text: string }) {
   const { head, more } = firstLines(text, PREVIEW_LINES);
   const to = href({ page: "claudeFile", file });
   return (
     <section className="fcard cl-card" aria-label={FILE_TITLE[file]}>
       <h3>
-        {FILE_TITLE[file]} <InfoTip id={`cl-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+        {FILE_TITLE[file]}{" "}
+        {file === "statusline" ? (
+          <InfoTip id="cl-statusline-card" text={STATUSLINE_HELP} label="Status line 的說明" />
+        ) : (
+          <InfoTip id={`cl-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+        )}
       </h3>
       <div className="cl-body">
-        {text.trim() === "" ? <p className="mute cl-empty">(空白)</p> : <pre className="pre cl-pre">{head}{more ? "\n…" : ""}</pre>}
+        {text.trim() === "" ? <p className="mute cl-empty">{file === "statusline" ? "(預設：模型與配額)" : "(空白)"}</p> : <pre className="pre cl-pre">{head}{more ? "\n…" : ""}</pre>}
         <div className="ag-actions">
           <a className="btn pri" href={to} aria-label={`編輯 ${FILE_TITLE[file]}`}>
             <Icon name="doc" />
@@ -363,6 +371,7 @@ export function ClaudeSettings() {
           <>
             <ClaudeCard file="memory" text={data.memory} />
             <ClaudeCard file="settings" text={data.settings} />
+            <ClaudeCard file="statusline" text={data.statusline ?? ""} />
             <ClaudeItems items={data.items ?? []} request={request} setRequest={setRequest} onChanged={reload} />
             <Marketplaces markets={data.marketplaces ?? []} items={data.items} onRequest={setRequest} onChanged={reload} />
           </>
@@ -372,8 +381,8 @@ export function ClaudeSettings() {
   );
 }
 
-/** 設定 → Claude → CLAUDE.md 或 settings.json (整頁編輯) */
-export function ClaudeFilePage({ file }: { file: AgentFileKind }) {
+/** 設定 → Claude → CLAUDE.md、settings.json 或 status line (整頁編輯) */
+export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
   const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
   return (
     <div className="page">
@@ -384,12 +393,12 @@ export function ClaudeFilePage({ file }: { file: AgentFileKind }) {
           <span className="skel skel-line" aria-hidden="true" />
         </div>
       )}
-      {data && <ClaudeFileEditor file={file} text={data[file]} onSaved={reload} />}
+      {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} onSaved={reload} />}
     </div>
   );
 }
 
-function ClaudeFileEditor({ file, text, onSaved }: { file: AgentFileKind; text: string; onSaved: () => void }) {
+function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text: string; onSaved: () => void }) {
   const s = useClaudeFile({ file, text, path: "/api/settings/claude/save", onSaved });
   return (
     <>
@@ -397,10 +406,16 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: AgentFileKind; text: 
         <Cmd icon="check" label="儲存" busy={s.act.busy} disabled={!s.dirty} onClick={() => void s.save()} />
         <Cmd icon="x" label="取消" disabled={s.act.busy} onClick={() => go({ page: "settings", section: "claude" })} />
       </CmdBar>
-      <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；新的 session 立即生效` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
+      <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；${file === "statusline" ? "狀態列下次更新時生效" : "新的 session 立即生效"}` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
       <div className="detail cl-full" aria-label={FILE_TITLE[file]} role="region">
-        <InfoTip id={`cl-full-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
-        <ClaudeLayers file={file} scope="global" />
+        {file === "statusline" ? (
+          <InfoTip id="cl-statusline-page" text={STATUSLINE_HELP} label="Status line 的說明" />
+        ) : (
+          <>
+            <InfoTip id={`cl-full-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+            <ClaudeLayers file={file} scope="global" />
+          </>
+        )}
         <div className="field cl-field">
           <textarea className="mono cl-area" name={file} aria-label={FILE_TITLE[file]} value={s.draft} spellCheck={false} autoCapitalize="none" onChange={(e) => s.setDraft(e.target.value)} />
           {s.err && (

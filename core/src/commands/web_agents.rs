@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
-    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeView,
-    EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT, MirrorView,
-    Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
+    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile,
+    ClaudeView, EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT,
+    MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -1145,6 +1145,7 @@ pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
     to_value(ClaudeView {
         memory: mask.editable(&read(crate::claude::MEMORY)),
         settings: mask.editable(&read(crate::claude::SETTINGS)),
+        statusline: mask.editable(&read(crate::claude::STATUSLINE)),
         items,
         marketplaces: super::claude_market::list(&ctx.home)
             .into_iter()
@@ -1160,21 +1161,22 @@ pub(super) fn claude_set(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
     let (_g, _lock, _cfg) = write_lock(ctx)?;
     let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
     let old = crate::claude::check(&dir).map_err(safe)?;
-    let file = match a.file {
-        AgentFileKind::Memory => crate::claude::MEMORY,
-        AgentFileKind::Settings => crate::claude::SETTINGS,
-    };
-    if a.file == AgentFileKind::Settings {
+    let file = claude_user_file(a.file);
+    if a.file == ClaudeUserFile::Settings {
         crate::claude::check_settings(a.text.as_str()).map_err(safe)?;
     }
     if let Some((_, d)) = old.iter().find(|(n, _)| n == file) {
         mask.check_edit(&String::from_utf8_lossy(d), a.text.as_str())?;
     }
-    let mut new = old.clone();
-    match new.iter_mut().find(|(n, _)| n == file) {
-        Some((_, d)) => *d = a.text.as_str().as_bytes().to_vec(),
-        None => new.push((file.to_string(), a.text.as_str().as_bytes().to_vec())),
+    let new = claude_user_tree(&old, a.file, a.text.as_str())?;
+    if new == old {
+        // 內容相同 (例：沒有 status line 時儲存空白)：不寫入、不記稽核
+        return to_value(ClaudeSaved {
+            saved: true,
+            needs_confirm: Vec::new(),
+        });
     }
+    let removed = !new.iter().any(|(n, _)| n == file);
     // hooks、permissions、env、apiKeyHelper 等：先回報，使用者確認後才寫入 (同 uran agent --edit-claude)
     let risky = crate::claude::risky_changes(&old, &new);
     if !risky.is_empty() && !a.confirmed {
@@ -1187,16 +1189,80 @@ pub(super) fn claude_set(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": format!("claude.{file}"), "op": "set", "risky": risky,
+        json!({"key": format!("claude.{file}"), "op": if removed { "remove" } else { "set" }, "risky": risky,
                "sha256": crate::assets::sha256_hex(a.text.as_str().as_bytes())}),
     )?;
-    // 原地覆寫 (容器的單檔掛載看得到)，再重新產生各 Environment 合併後的 settings.json：新的 session 生效
-    crate::home::write_in_place(&dir.join(file), a.text.as_str().as_bytes()).map_err(internal)?;
+    // 原地覆寫 (容器的單檔掛載看得到)，再重新產生各 Environment 合併後的 settings.json：新的 session 生效。
+    // status line 腳本在目錄掛載的 hooks/ 裡：寫入、刪除都直接看得到
+    if a.file == ClaudeUserFile::Statusline {
+        write_statusline(&dir, a.text.as_str())?;
+    } else {
+        crate::home::write_in_place(&dir.join(file), a.text.as_str().as_bytes()).map_err(internal)?;
+    }
     crate::assets::write_claude_layers(&ctx.home.build_dir(), &load_cfg(ctx)?).map_err(safe)?;
     to_value(ClaudeSaved {
         saved: true,
         needs_confirm: Vec::new(),
     })
+}
+
+/// `~/.uran/claude/` 下的位置 (固定的三個，不由請求決定路徑)
+fn claude_user_file(f: ClaudeUserFile) -> &'static str {
+    match f {
+        ClaudeUserFile::Memory => crate::claude::MEMORY,
+        ClaudeUserFile::Settings => crate::claude::SETTINGS,
+        ClaudeUserFile::Statusline => crate::claude::STATUSLINE,
+    }
+}
+
+/// 寫入後的內容 ([`crate::claude::check`] 的格式)：status line 腳本空白 (只有空白字元) 時移除；
+/// 新增的檔案不可超過檔案數上限
+fn claude_user_tree(
+    old: &[(String, Vec<u8>)],
+    f: ClaudeUserFile,
+    text: &str,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let file = claude_user_file(f);
+    let mut new: Vec<(String, Vec<u8>)> = old.to_vec();
+    let remove = f == ClaudeUserFile::Statusline && text.trim().is_empty();
+    match (new.iter().position(|(n, _)| n == file), remove) {
+        (Some(i), true) => {
+            new.remove(i);
+        }
+        (Some(i), false) => new[i].1 = text.as_bytes().to_vec(),
+        (None, true) => {}
+        (None, false) => {
+            // settings.json、CLAUDE.md 以外的檔案數 (check 的上限)
+            if new.len().saturating_sub(2) >= crate::claude::MAX_FILES {
+                return Err(format!(
+                    "at most {} files under ~/.uran/claude/",
+                    crate::claude::MAX_FILES
+                ));
+            }
+            new.push((file.to_string(), text.as_bytes().to_vec()));
+        }
+    }
+    new.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(new)
+}
+
+/// status line 腳本：空白時移除 (一般檔案才刪)，否則在 `hooks/` 原地寫入 (不跟隨 symlink、拒絕硬連結)
+fn write_statusline(dir: &std::path::Path, text: &str) -> Result<(), String> {
+    let path = dir.join(crate::claude::STATUSLINE);
+    if text.trim().is_empty() {
+        return match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(m) if m.file_type().is_file() => {
+                std::fs::remove_file(&path).map_err(|e| internal(Error::io(path.display(), e)))
+            }
+            _ => Err(safe(Error::new(format!(
+                "{}: must be a regular file",
+                crate::claude::STATUSLINE
+            )))),
+        };
+    }
+    crate::home::create_dirs_nofollow(dir, std::path::Path::new("hooks")).map_err(safe)?;
+    crate::home::write_in_place(&path, text.as_bytes()).map_err(safe)
 }
 
 // ---------------------------------------------------------------- 轉送 (#18)
@@ -1485,6 +1551,99 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_user_files_are_fixed_paths() {
+        assert_eq!(claude_user_file(ClaudeUserFile::Memory), "CLAUDE.md");
+        assert_eq!(claude_user_file(ClaudeUserFile::Settings), "settings.json");
+        assert_eq!(claude_user_file(ClaudeUserFile::Statusline), "hooks/statusline.sh");
+    }
+
+    #[test]
+    fn claude_user_tree_adds_replaces_and_removes_the_status_line() {
+        let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());
+        let base = vec![f("CLAUDE.md", "m"), f("settings.json", "{}"), f("rules/a.md", "a")];
+        let added = claude_user_tree(&base, ClaudeUserFile::Statusline, "echo hi\n").unwrap();
+        assert_eq!(
+            added,
+            [
+                f("CLAUDE.md", "m"),
+                f("hooks/statusline.sh", "echo hi\n"),
+                f("rules/a.md", "a"),
+                f("settings.json", "{}")
+            ]
+        );
+        // 新增 hooks/ 的檔案是 risky (需確認)
+        assert!(!crate::claude::risky_changes(&base, &added).is_empty());
+        let replaced = claude_user_tree(&added, ClaudeUserFile::Statusline, "echo x").unwrap();
+        assert_eq!(replaced[1], f("hooks/statusline.sh", "echo x"));
+        // 空白 = 移除；不存在時不變
+        for blank in ["", " \n\t"] {
+            let removed = claude_user_tree(&added, ClaudeUserFile::Statusline, blank).unwrap();
+            assert!(removed.iter().all(|(n, _)| n != "hooks/statusline.sh"), "{blank:?}");
+            assert_eq!(removed.len(), 3);
+            assert_eq!(
+                claude_user_tree(&base, ClaudeUserFile::Statusline, blank)
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
+        // memory、settings 不因空白而移除
+        let empty = claude_user_tree(&base, ClaudeUserFile::Memory, "").unwrap();
+        assert_eq!(empty[0], f("CLAUDE.md", ""));
+        // 檔案數上限 (settings.json、CLAUDE.md 以外 MAX_FILES 個)：已滿時不能新增，取代仍可
+        let mut full = vec![f("CLAUDE.md", ""), f("settings.json", "{}")];
+        full.extend((0..crate::claude::MAX_FILES).map(|i| f(&format!("rules/{i}.md"), "x")));
+        assert!(claude_user_tree(&full, ClaudeUserFile::Statusline, "echo").is_err());
+        full.pop();
+        let at_max = claude_user_tree(&full, ClaudeUserFile::Statusline, "echo").unwrap();
+        assert!(claude_user_tree(&at_max, ClaudeUserFile::Statusline, "echo 2").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_line_script_is_written_in_place_and_never_follows_links() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("claude");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("hooks/statusline.sh");
+        // 空白且不存在：不建立任何東西
+        write_statusline(&dir, " ").unwrap();
+        assert!(!dir.join("hooks").exists());
+        write_statusline(&dir, "echo a").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo a");
+        write_statusline(&dir, "echo bb").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo bb");
+        write_statusline(&dir, "\n").unwrap();
+        assert!(!path.exists());
+        // symlink：不寫、不刪 (指向的檔案不變)
+        let target = t.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(write_statusline(&dir, "echo evil").is_err());
+        assert!(write_statusline(&dir, "").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        std::fs::remove_file(&path).unwrap();
+        // hard link：不覆寫
+        std::fs::hard_link(&target, &path).unwrap();
+        assert!(write_statusline(&dir, "echo evil").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        std::fs::remove_file(&path).unwrap();
+        // 目錄：不刪
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_statusline(&dir, "").is_err());
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+        // hooks 本身是 symlink：拒絕 (不寫到別處)
+        std::fs::remove_dir(dir.join("hooks")).unwrap();
+        let other = t.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, dir.join("hooks")).unwrap();
+        assert!(write_statusline(&dir, "echo evil").is_err());
+        assert!(!other.join("statusline.sh").exists());
+    }
 
     #[test]
     fn listening_ports_come_from_listen_rows_only() {

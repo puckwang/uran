@@ -2104,4 +2104,51 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
             "{other}"
         );
     }
+    // WebUI 編輯的 ~/.claude/hooks/statusline.sh：settings.json 沒有自己的 statusLine 時才執行，
+    // 收到同樣的 stdin；symlink 與目錄不執行
+    std::fs::create_dir_all(home.path().join(".claude/hooks")).unwrap();
+    let script = home.path().join(".claude/hooks/statusline.sh");
+    std::fs::write(&script, "jq -r '\"script \" + .model.display_name'\n").unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "script Opus\n".to_string()),
+        "broken settings.json"
+    );
+    std::fs::remove_file(&settings).unwrap();
+    assert_eq!(run("statusline", &status), (true, "script Opus\n".to_string()));
+    std::fs::write(
+        &settings,
+        r#"{"statusLine": {"type": "command", "command": "echo own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "own\n".to_string()),
+        "own statusLine wins"
+    );
+    std::fs::remove_file(&settings).unwrap();
+    // 沒有輸出 (失敗) 時：預設的狀態列
+    let script_text = std::fs::read(&script).unwrap();
+    std::fs::write(&script, "exit 3\n").unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "no output"
+    );
+    std::fs::write(&script, script_text).unwrap();
+    let elsewhere = home.path().join("elsewhere.sh");
+    std::fs::rename(&script, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &script).unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "symlink"
+    );
+    std::fs::remove_file(&script).unwrap();
+    std::fs::create_dir(&script).unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "directory"
+    );
 }

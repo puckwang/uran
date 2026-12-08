@@ -93,6 +93,7 @@
 | 優先 | managed 設定一律優先，deny 規則、hook、telemetry 改不掉 |
 | | 使用者設定可以加 hook、權限規則 |
 | | statusLine 固定由 managed 設定提供 ([訂閱配額](architecture.md#訂閱配額))；使用者設定的 `statusLine` 指令仍由它輸出狀態列 |
+| | 沒有自己的 `statusLine` 時，改由 `hooks/statusline.sh` (WebUI「設定 → Claude → Status line」編輯；一般檔案，symlink 不執行) 輸出 |
 | | hook 腳本放在 `hooks/`，以 `~/.claude/hooks/…` 參照，agent 改不到 |
 | 掛載檢查 | 建立 agent 容器前，`~/.uran/agent/` 下的掛載點被換成 symlink 或型別不符時換回並警告 |
 | | 建立後以容器內 root 讀 mountinfo：每個掛載點恰好一個、讀寫方式正確，`~/.claude` 底下與 `/etc/claude-code` 沒有多出的掛載 |
