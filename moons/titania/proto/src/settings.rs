@@ -37,6 +37,7 @@ const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
 const LSP: &[&str] = &["typescript", "python", "csharp"];
+const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 
 /// 設定頁顯示的所有鍵 (順序即顯示順序)。core 的級別表必須涵蓋每一個 (core 有測試)。
 pub const SETTINGS: &[(&str, Kind)] = &[
@@ -53,6 +54,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.telemetry", Kind::Bool),
     ("agent.git_discard", Kind::Choice(POLICY)),
     ("agent.decoys", Kind::Bool),
+    ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trusted_users", Kind::List),
@@ -73,12 +75,14 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.allow.approve", Kind::Bool),
     ("gitlab.allow.mr_update", Kind::Bool),
     ("gitlab.mr.label", Kind::Text),
+    ("gitlab.mr.triggers", Kind::Subset(&["reviewer", "mention"])),
     ("gitlab.mr.allow_untrusted_creators", Kind::Bool),
     ("gitlab.mr.max_changed_files", Kind::Int),
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
     ("gitlab.mr.max_related", Kind::Int),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),
+    ("gitlab.issue.triggers", Kind::Subset(&["assignee", "mention"])),
     ("gitlab.issue.allow_untrusted_creators", Kind::Bool),
     ("gitlab.issue.trusted_users", Kind::List),
     ("gitlab.approval.push_ci", Kind::Choice(ASK_AUTO)),
@@ -88,6 +92,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.exclude.projects", Kind::List),
     ("gitlab.exclude.groups", Kind::List),
     ("gitlab.read_mr_out_of_scope", Kind::Choice(&["ask", "deny"])),
+    ("gitlab.comment_any", Kind::Choice(POLICY)),
     ("gitlab.repo_claude.keep", Kind::List),
     ("gitlab.state_labels", Kind::Bool),
     ("auto.duration_minutes", Kind::Int),

@@ -1181,6 +1181,28 @@ impl Link {
                 let data = r.gl.blob(a.project_id, &a.blob, REPO_BLOB).await?;
                 Ok(json!({"hex": hex(&data)}))
             }
+            "issue_info" => {
+                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.process_issue, "process_issue")?;
+                crate::listing::issue_info(&r.gl, &r.cfg, &a.project, a.iid).await
+            }
+            op if crate::listing::List::parse(op).is_some() => {
+                let kind = crate::listing::List::parse(op).ok_or("unknown op")?;
+                let a: crate::listing::ListArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                // MR、Issue 的清單需要對應的開關；其他需要任一個
+                match kind {
+                    crate::listing::List::Mrs => r.cfg.require(r.cfg.allow.review_mr, "review_mr")?,
+                    crate::listing::List::Issues => r.cfg.require(r.cfg.allow.process_issue, "process_issue")?,
+                    _ => r.cfg.require(
+                        r.cfg.allow.review_mr || r.cfg.allow.process_issue,
+                        "review_mr or process_issue",
+                    )?,
+                }
+                crate::listing::run(&r.gl, &r.cfg, kind, &a).await
+            }
             "search_code" => {
                 let a: SearchArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or("not initialized")?;

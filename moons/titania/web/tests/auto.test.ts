@@ -4,7 +4,7 @@ import { checkName, checkRange, checkSettingsJson, isFailedResult, isMrTask, mod
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
 import { byExpiry } from "../src/pages/Approvals";
-import { amendDraft, checkIid, checkProject } from "../src/pages/Tasks";
+import { amendDraft, checkAnswer, checkIid, checkProject, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
 import { agentDirty } from "../src/pages/Agents";
 import type { AgentDetail } from "../src/api/types";
@@ -63,7 +63,17 @@ describe("Agent 與 Auto", () => {
     expect(isMrTask("整理", "https://g/x/-/merge_requests/3")).toBe(true);
     expect(isMrTask("整理 roadmap", null)).toBe(false);
     const t = { id: 1, title: "MR !41 review", body: "", status: "done", source: "gitlab", agent: "r", untrusted: false, created: "", updated: "", result: "需要修改" };
-    expect(amendDraft(t, null)).toEqual({ project: "", iid: "41", agent: "", body: "依 review 的結果修改這個 MR：\n\n需要修改" });
+    expect(amendDraft(t, null)).toEqual({ kind: "mr", project: "", iid: "41", agent: "", body: "依 review 的結果修改這個 MR：\n\n需要修改" });
+    // 送出：不指定 Agent 時省略 (依 Auto 的規則)
+    expect(mrRequest({ kind: "issue", project: "g/p", iid: "4", agent: "", body: "" })).toEqual({ kind: "issue", project: "g/p", iid: 4, body: "" });
+    expect(mrRequest({ project: "g/p", iid: "4", agent: "r", body: "x" })).toEqual({ kind: "mr", project: "g/p", iid: 4, agent: "r", body: "x" });
+    expect(checkAnswer("用 postgres\n\t謝謝")).toBeNull();
+    for (const bad of ["", "  \n", "a\u202eb", "x".repeat(4001)]) expect(checkAnswer(bad), bad).not.toBeNull();
+    // request_human_takeover：只有 failed 且結果以前綴開頭
+    expect(needsHuman({ status: "failed", result: "needs a human: 權限不足" })).toBe(true);
+    expect(needsHuman({ status: "done", result: "needs a human: x" })).toBe(false);
+    expect(needsHuman({ status: "failed", result: "error: needs a human: x" })).toBe(false);
+    expect(needsHuman({ status: "failed", result: null })).toBe(false);
     expect(amendDraft({ ...t, result: null }, "https://g/a/b/-/merge_requests/9").body).toBe("");
     expect(checkProject("group/app")).toBeNull();
     expect(checkProject("42")).toBeNull();

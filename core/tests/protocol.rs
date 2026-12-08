@@ -1081,6 +1081,50 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     assert_eq!(put["path"], "/api/v4/projects/7/issues/5");
     assert_eq!(put["body"]["add_labels"], "bug");
 
+    // comment_on (gitlab.comment_any 預設 ask)：核准的摘要是整則留言；太長的拒絕，核准不能換內容沿用
+    let long = format!("LGTM{}payload", " ".repeat(1600));
+    let err = mcp
+        .tool(
+            "main",
+            "comment_on",
+            json!({"kind": "issue", "project": "7", "iid": 5, "body": long}),
+        )
+        .unwrap_err();
+    assert!(err.contains("at most 1500"), "{err}");
+    let notes_before = fake_log(&gl_addr).iter().filter(|e| e["method"] == "POST").count();
+    let pending = mcp
+        .tool(
+            "main",
+            "comment_on",
+            json!({"kind": "issue", "project": "7", "iid": 5, "body": "看過了"}),
+        )
+        .unwrap();
+    let ap = pending["pending_approval"].as_i64().expect("comment needs approval");
+    let listed = String::from_utf8_lossy(&cli(&["approval", "list"]).stdout).to_string();
+    assert!(listed.contains("看過了"), "{listed}");
+    assert!(cli(&["approval", "approve", &ap.to_string()]).status.success());
+    assert!(
+        mcp.tool(
+            "main",
+            "comment_on",
+            json!({"kind": "issue", "project": "7", "iid": 5, "body": "別的內容", "approval_id": ap})
+        )
+        .is_err(),
+        "approval bound to the body"
+    );
+    mcp.tool(
+        "main",
+        "comment_on",
+        json!({"kind": "issue", "project": "7", "iid": 5, "body": "看過了", "approval_id": ap}),
+    )
+    .unwrap();
+    let posts: Vec<Value> = fake_log(&gl_addr)
+        .into_iter()
+        .filter(|e| e["method"] == "POST")
+        .collect();
+    assert_eq!(posts.len(), notes_before + 1, "{posts:?}");
+    assert_eq!(posts.last().unwrap()["path"], "/api/v4/projects/7/issues/5/notes");
+
     // token 不出現在主機稽核
     assert!(!audit_text(&home).contains(TOKEN));
 }

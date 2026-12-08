@@ -1496,7 +1496,9 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
                   <Ii name={GITLAB_KIND[e.kind]?.icon ?? "doc"} label={GITLAB_KIND[e.kind]?.label ?? "其他"} />
                 </td>
                 <td className="mono nw" title={clean(ref)}>
-                  <Txt value={ref} />
+                  <span className="ov-clip">
+                    <Txt value={ref} />
+                  </span>
                 </td>
                 <td>
                   <Open s={s} to={{ kind: "agent", name: e.agent }}>

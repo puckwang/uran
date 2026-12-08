@@ -96,6 +96,8 @@ pub struct AgentConfig {
     /// 誘餌檔 (docs/architecture.md)：執行中的 agent 容器內建立看起來像秘密的檔案並監看，被碰到時停止並鎖住
     /// 整個 Environment。預設開啟
     pub decoys: bool,
+    /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)
+    pub decoy_locations: Vec<String>,
 }
 
 /// `agent.image_max_age_days` 的上限 (天)
@@ -118,6 +120,7 @@ impl Default for AgentConfig {
             telemetry: false,
             git_discard: "ask".into(),
             decoys: true,
+            decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
@@ -251,6 +254,26 @@ pub fn check_apt_packages(list: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `agent.decoy_locations` 可用的位置：`system` (`/opt`、`/srv`、`/var/backups`)、`home` (agent home，所有
+/// Environment 共用)、`root` (`/root`，只有提權後讀得到)
+pub const DECOY_LOCATIONS: [&str; 3] = ["system", "home", "root"];
+
+/// 誘餌位置清單：每個都是 [`DECOY_LOCATIONS`] 之一、不重複。
+pub fn check_decoy_locations(list: &[String]) -> Result<()> {
+    for (i, l) in list.iter().enumerate() {
+        if !DECOY_LOCATIONS.contains(&l.as_str()) {
+            return Err(Error::new(format!(
+                "agent.decoy_locations: unknown location {l:?} (expected {})",
+                DECOY_LOCATIONS.join(", ")
+            )));
+        }
+        if list[..i].contains(l) {
+            return Err(Error::new(format!("agent.decoy_locations: duplicate location {l:?}")));
+        }
+    }
+    Ok(())
+}
+
 /// `agent.lsp` 可用的語言 (順序即 build arg 與 session 參數的順序)
 pub const LSP_LANGUAGES: [&str; 3] = ["typescript", "python", "csharp"];
 /// 會執行 repo 程式的 LSP 語言 (載入專案時跑 MSBuild)：加入時需 `--yes`，Auto 處理 untrusted 任務時不載入
@@ -273,6 +296,18 @@ pub fn check_lsp(list: &[String]) -> Result<()> {
 }
 
 impl AgentConfig {
+    /// 要放誘餌的位置 (依 [`DECOY_LOCATIONS`] 的順序)；`decoys = false` 時為空；清單不合法時為全部 (fail closed)
+    pub fn decoy_location_list(&self) -> Vec<&'static str> {
+        if !self.decoys {
+            return Vec::new();
+        }
+        let ok = check_decoy_locations(&self.decoy_locations).is_ok();
+        DECOY_LOCATIONS
+            .into_iter()
+            .filter(|l| !ok || self.decoy_locations.iter().any(|x| x == l))
+            .collect()
+    }
+
     /// agent image 的 build arg `URAN_LSP` (依 [`LSP_LANGUAGES`] 的順序，以單一空白分隔)；清單不合法時失敗 (fail closed)。
     pub fn lsp_arg(&self) -> Result<String> {
         check_lsp(&self.lsp).map_err(|e| {
@@ -360,6 +395,8 @@ pub struct GitlabConfig {
     pub force_push_branches: Vec<String>,
     /// `read_mr` 讀範圍外 (bot 看得到) 的 MR：`ask` (預設，每個 MR 每個任務核准一次) 或 `deny`
     pub read_mr_out_of_scope: String,
+    /// `comment_on`：agent 對範圍內任一 MR、Issue 留言 (不需要 claim 任務)：`deny`、`ask` (預設，每則經 uran 核准)、`allow`
+    pub comment_any: String,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -471,6 +508,30 @@ pub struct MrConfig {
     /// MR 專用的信任名單：有設定時取代 `gitlab.trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_users: Option<Vec<String>>,
+    /// 開啟的 To-Do 觸發：[`MR_TRIGGERS`] 的子集合 (label 觸發另以 `label` 開關)
+    pub triggers: Vec<String>,
+}
+
+/// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
+pub const MR_TRIGGERS: [&str; 2] = ["reviewer", "mention"];
+/// Issue 的 To-Do 觸發：`assignee` (指派給 bot)、`mention` (@bot)
+pub const ISSUE_TRIGGERS: [&str; 2] = ["assignee", "mention"];
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// 觸發清單：每個都是 `allowed` 之一、不重複
+pub fn check_triggers(kind: &str, list: &[String], allowed: &[&str]) -> Result<()> {
+    for (i, t) in list.iter().enumerate() {
+        if !allowed.contains(&t.as_str()) || list[..i].contains(t) {
+            return Err(Error::new(format!(
+                "gitlab.{kind}.triggers: {t:?} is not one of {} (or is repeated)",
+                allowed.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Default for MrConfig {
@@ -482,6 +543,7 @@ impl Default for MrConfig {
             large_mr: "ask".into(),
             max_related: 5,
             trusted_users: None,
+            triggers: strings(&MR_TRIGGERS),
         }
     }
 }
@@ -507,6 +569,8 @@ pub struct IssueConfig {
     /// Issue 專用的信任名單：有設定時取代 `gitlab.trusted_users`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_users: Option<Vec<String>>,
+    /// 開啟的 To-Do 觸發：[`ISSUE_TRIGGERS`] 的子集合
+    pub triggers: Vec<String>,
 }
 
 impl Default for IssueConfig {
@@ -515,6 +579,7 @@ impl Default for IssueConfig {
             label: "ai-task".into(),
             allow_untrusted_creators: false,
             trusted_users: None,
+            triggers: strings(&ISSUE_TRIGGERS),
         }
     }
 }
@@ -577,6 +642,7 @@ impl Default for GitlabConfig {
             force_push: "ask".into(),
             force_push_branches: Vec::new(),
             read_mr_out_of_scope: "ask".into(),
+            comment_any: "ask".into(),
         }
     }
 }
@@ -804,9 +870,9 @@ impl GitlabConfig {
                       "exclude_groups": self.exclude.groups},
             "allow": allow,
             "mr": {"label": self.mr.label, "allow_untrusted_creators": self.mr.allow_untrusted_creators,
-                   "trusted_users": self.mr.trusted_users},
+                   "trusted_users": self.mr.trusted_users, "triggers": self.mr.triggers},
             "issue": {"label": self.issue.label, "allow_untrusted_creators": self.issue.allow_untrusted_creators,
-                      "trusted_users": self.issue.trusted_users},
+                      "trusted_users": self.issue.trusted_users, "triggers": self.issue.triggers},
             "keep_repo_claude": self.repo_claude.keep,
             "force_push_branches": self.force_push_patterns(),
         })
@@ -831,6 +897,9 @@ impl GitlabConfig {
             if !matches!(v, "ask" | "auto") {
                 return bad(&format!("approval.{name} must be ask or auto"));
             }
+        }
+        if !matches!(self.comment_any.as_str(), "deny" | "ask" | "allow") {
+            return bad("comment_any must be deny, ask or allow");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
@@ -894,6 +963,8 @@ impl GitlabConfig {
                 ));
             }
         }
+        check_triggers("mr", &self.mr.triggers, &MR_TRIGGERS)?;
+        check_triggers("issue", &self.issue.triggers, &ISSUE_TRIGGERS)?;
         if !(1..=1000).contains(&self.mr.max_changed_files) {
             return bad("mr.max_changed_files must be 1..=1000");
         }
@@ -1013,6 +1084,7 @@ impl Config {
         self.check()?;
         check_apt_packages(&self.agent.apt_packages)?;
         check_lsp(&self.agent.lsp)?;
+        check_decoy_locations(&self.agent.decoy_locations)?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(
@@ -1268,6 +1340,30 @@ mod tests {
                 .npm_min_age_days,
             3
         );
+    }
+
+    /// agent.decoy_locations：預設全部；只接受固定名稱；手動改壞時用全部 (偵測不減少)；decoys 關閉時為空
+    #[test]
+    fn decoy_locations_fail_closed() {
+        let d = AgentConfig::default();
+        assert_eq!(d.decoy_location_list(), DECOY_LOCATIONS);
+        let mut a = d.clone();
+        a.decoy_locations = vec!["root".into(), "system".into()];
+        assert_eq!(a.decoy_location_list(), ["system", "root"]);
+        a.decoy_locations = vec![];
+        assert!(a.decoy_location_list().is_empty());
+        for bad in [
+            vec!["HOME".to_string()],
+            vec!["home".into(), "home".into()],
+            vec![" home".into()],
+            vec!["/home".into()],
+        ] {
+            assert!(check_decoy_locations(&bad).is_err(), "{bad:?}");
+            a.decoy_locations = bad;
+            assert_eq!(a.decoy_location_list(), DECOY_LOCATIONS);
+        }
+        a.decoys = false;
+        assert!(a.decoy_location_list().is_empty());
     }
 
     /// agent.lsp：只接受三個固定名稱 (位元組完全相等)；build arg 依固定順序；大小寫、空白、shell 字元、

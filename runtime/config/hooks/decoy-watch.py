@@ -5,6 +5,11 @@ core daemon 以 `<engine> exec -i -u 0 <agent 容器> python3 -I -S <本檔>` �
 再以 inotify 監看開啟、讀取、修改、屬性、刪除與搬移。每個事件寫一行 JSON 到 stdout：
 
     {"ready": <檔案數>}                        建立並開始監看
+    {"skipped": "<路徑>"}                       agent home 的誘餌無法安全建立 (例如被換成 symlink)，略過
+
+agent home (`/home/agent/`，與主機及其他 Environment 共用、agent 可寫) 的誘餌以 dirfd 逐層開啟 (不跟隨 symlink)，
+只在不存在時建立 (O_EXCL)；已存在時只接受 root 擁有、單一連結的一般檔案，沿用內容、不重寫 (不打開它，避免觸發
+其他 Environment 的監看)。不合格的只略過這一個，不影響其他誘餌。
     {"hit": "<路徑>", "events": ["open", ...]}  有程式碰了誘餌檔
     {"error": "<訊息>"}                         無法建立或監看 (之後結束)
 
@@ -29,6 +34,8 @@ IN_MOVE_SELF = 0x800
 IN_DELETE_SELF = 0x400
 IN_IGNORED = 0x8000
 IN_CLOEXEC = 0o2000000
+IN_DONT_FOLLOW = 0x02000000
+HOME = "/home/agent"
 NAMES = [
     (IN_OPEN, "open"),
     (IN_ACCESS, "read"),
@@ -47,15 +54,23 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def in_home(p):
+    return p.startswith(HOME + "/")
+
+
 def valid_path(p):
-    # 絕對路徑，只有英數與 ._-/，不含 `..`，不在 agent 可寫的掛載點 (/workspace、/home、/tmp)
+    # 絕對路徑，只有英數與 ._-/，不含 `..`、`//`，不在 agent 可寫的掛載點 (/workspace、/tmp)；
+    # /home 底下只接受 agent home 內的檔案 (另以 plant_home 建立)
     return (
         isinstance(p, str)
         and 2 <= len(p) <= 200
         and p.startswith("/")
         and ".." not in p
+        and "//" not in p
+        and not p.endswith("/")
         and all(c.isascii() and (c.isalnum() or c in "._-/") for c in p)
-        and not p.startswith(("/workspace", "/home", "/tmp", "/proc", "/sys", "/dev", "/run"))
+        and not p.startswith(("/workspace", "/tmp", "/proc", "/sys", "/dev", "/run"))
+        and (not p.startswith("/home") or (in_home(p) and len(p) > len(HOME) + 1))
     )
 
 
@@ -86,6 +101,44 @@ def plant(path, content, base="/"):
         os.close(fd)
 
 
+def plant_home(path, content, home=HOME):
+    # agent 可寫的目錄：自 home 以 dirfd 逐層開啟，每層 O_NOFOLLOW (symlink 一律拒絕)。缺少的目錄建立為 0700、
+    # 交給 home 的擁有者 (agent 之後仍可使用，例如 ~/.ssh；主機上的 agent home 也不留下 root 的目錄)。
+    # 回傳 (目錄的 fd, 檔名)，由呼叫者以 /proc/self/fd 監看後關閉
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parts = os.path.relpath(path, home).split("/")
+    d = os.open(home, flags)
+    try:
+        owner = os.fstat(d)
+        for part in parts[:-1]:
+            created = True
+            try:
+                os.mkdir(part, 0o700, dir_fd=d)
+            except FileExistsError:
+                created = False
+            nd = os.open(part, flags, dir_fd=d)
+            os.close(d)
+            d = nd
+            if created:
+                os.fchown(d, owner.st_uid, owner.st_gid)
+        name = parts[-1]
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=d)
+            try:
+                os.fchmod(fd, 0o644)
+                os.write(fd, content.encode())
+            finally:
+                os.close(fd)
+        except FileExistsError:
+            st = os.stat(name, dir_fd=d, follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or st.st_mode & 0o022:
+                raise OSError("not a decoy: " + path)
+        return d, name
+    except BaseException:
+        os.close(d)
+        raise
+
+
 def main():
     if os.geteuid() != 0:
         emit({"error": "must run as root"})
@@ -109,8 +162,20 @@ def main():
     watches = {}
     try:
         for f in files:
-            plant(f["path"], f["content"])
-            wd = libc.inotify_add_watch(ifd, f["path"].encode(), MASK)
+            if in_home(f["path"]):
+                try:
+                    d, name = plant_home(f["path"], f["content"])
+                except OSError:
+                    emit({"skipped": f["path"]})
+                    continue
+                try:
+                    target = "/proc/self/fd/%d/%s" % (d, name)
+                    wd = libc.inotify_add_watch(ifd, target.encode(), MASK | IN_DONT_FOLLOW)
+                finally:
+                    os.close(d)
+            else:
+                plant(f["path"], f["content"])
+                wd = libc.inotify_add_watch(ifd, f["path"].encode(), MASK)
             if wd < 0:
                 raise OSError("inotify_add_watch failed: errno %d" % ctypes.get_errno())
             watches[wd] = f["path"]

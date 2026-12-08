@@ -433,11 +433,14 @@ fn prompt(session: &str, agent: &str, id: i64, kind: &str, minutes: u64) -> Stri
             .to_string()
     };
     format!(
-        "[{MARKER} {session} {agent} task {id}] You are running unattended in uran Auto: nobody reads your questions \
-         and nobody will answer them. Task {id} ({what}) in the uran Task List is already claimed by you ({agent}). \
-         Work only on this task; do not claim other tasks. {how} \
+        "[{MARKER} {session} {agent} task {id}] You are running unattended in uran Auto: nobody watches this session \
+         and questions in your replies are not answered. Task {id} ({what}) in the uran Task List is already claimed by you ({agent}). \
+         Work only on this task; do not claim other tasks. If list_tasks shows `questions` for task {id}, they are \
+         your earlier ask_human questions with the user's answers: use them. {how} \
          If an action needs the user's approval, request it, say so in your reply and finish instead of waiting. \
-         Finish with complete_task {{\"id\": {id}, \"status\": \"done\" or \"failed\", \"result\": a short summary}}. \
+         If you cannot go on without the user's answer, call ask_human {{\"id\": {id}, \"question\": …}} and end the \
+         session (the task is queued for you again with the answer); if only a person can do it, call \
+         request_human_takeover {{\"id\": {id}, \"reason\": …}} instead of complete_task. Otherwise finish with complete_task {{\"id\": {id}, \"status\": \"done\" or \"failed\", \"result\": a short summary}}. \
          You have {minutes} minutes."
     )
 }
@@ -1105,6 +1108,9 @@ mod tests {
         assert!(p.starts_with("[uran-auto-run 0123456789abcdef reviewer task 12] "));
         assert!(p.contains("GitLab merge request") && p.contains("15 minutes") && p.contains("checkout {\"id\": 12}"));
         assert!(prompt(sid, "x", 3, "issue", 1).contains("GitLab issue"));
+        assert!(p.contains("ask_human {\"id\": 12,") && p.contains("request_human_takeover {\"id\": 12,"));
+        // 回答後再啟動的 Auto：從 list_tasks 的 questions 拿到回答
+        assert!(p.contains("If list_tasks shows `questions` for task 12"));
         assert!(prompt(sid, "x", 3, "task", 1).contains("task added by the user"));
         let args = agent_args(
             sid,

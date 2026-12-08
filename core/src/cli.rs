@@ -193,9 +193,12 @@ pub enum TaskCmd {
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
         /// 指定 MR (`<專案>!<iid>`，專案為 id 或 group/project)：建立這個 MR 的任務 (core daemon 取得資訊後放行)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "issue")]
         mr: Option<String>,
-        /// 指定給 Agent (只有它能 claim，Auto 只交給它)
+        /// 指定 Issue (`<專案>#<iid>`)：建立這個 Issue 的任務 (同 --mr)
+        #[arg(long)]
+        issue: Option<String>,
+        /// 指定給 Agent (只有它能 claim，Auto 只交給它)；--mr、--issue 省略時由 Auto 的規則挑選
         #[arg(long)]
         agent: Option<String>,
     },
@@ -208,6 +211,13 @@ pub enum TaskCmd {
     Cancel { id: i64 },
     /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件)
     Requeue { id: i64 },
+    /// 列出 agent 的提問 (`ask_human`；--all 含已回答)
+    Questions {
+        #[arg(long)]
+        all: bool,
+    },
+    /// 回答提問：任務重新排隊給提問的 agent
+    Answer { id: i64, text: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -806,6 +816,7 @@ mod tests {
                     title: None,
                     body_file: None,
                     mr: Some("g/p!3".into()),
+                    issue: None,
                     agent: Some("amend".into())
                 }
             }
@@ -984,6 +995,7 @@ mod tests {
                     title: Some("review MR".into()),
                     body_file: Some("b.md".into()),
                     mr: None,
+                    issue: None,
                     agent: None
                 }
             }

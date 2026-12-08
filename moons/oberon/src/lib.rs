@@ -15,6 +15,7 @@ pub mod dirfd;
 pub mod git;
 pub mod github;
 pub mod gitlab;
+pub mod listing;
 pub mod mirror;
 pub mod poll;
 pub mod push;

@@ -122,6 +122,7 @@ pub fn reason_text(code: &str) -> &'static str {
     match code {
         "action" => "not a review request, mention or assignment",
         "disabled" => "this kind of task is off (gitlab.allow.review_mr / process_issue)",
+        "trigger_off" => "this kind of trigger is off (gitlab.<mr|issue>.triggers)",
         "scope" => "the project is outside the gitlab.<kind> projects/groups",
         "untrusted_trigger" => {
             "the user who triggered it is not in the trusted users (gitlab.trusted_users or gitlab.<mr|issue>.trusted_users)"

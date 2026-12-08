@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { AgentView, Created, TaskDetail, TaskView } from "../api/types";
+import type { AgentView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { Select } from "../components/Select";
 import { isMrTask, mrRef } from "../lib/auto";
 import { Icon } from "../components/Icon";
@@ -79,15 +79,27 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   );
 }
 
-/** MR 指定給 Agent 的對話框的初始值 (amend 任務：專案、iid、review 的結果) */
+/** 由 MR 或 Issue 建立任務的對話框的初始值 (amend 任務：專案、iid、review 的結果)；`agent` 空字串為依 Auto 的規則 */
 export interface MrDraft {
+  kind?: "mr" | "issue";
   project: string;
   iid: string;
   agent: string;
   body: string;
 }
 
-const EMPTY_MR: MrDraft = { project: "", iid: "", agent: "", body: "" };
+const EMPTY_MR: MrDraft = { kind: "mr", project: "", iid: "", agent: "", body: "" };
+const KINDS = [
+  { value: "mr", label: "Merge Request" },
+  { value: "issue", label: "Issue" },
+];
+/** Agent 選單的「不指定」 */
+const BY_RULES = "";
+
+/** 送出的內容：`agent` 不指定時省略 (由 Auto 的規則挑選) */
+export function mrRequest(d: MrDraft) {
+  return { kind: d.kind ?? "mr", project: d.project, iid: Number(d.iid), ...(d.agent === BY_RULES ? {} : { agent: d.agent }), body: d.body };
+}
 
 /** 專案：id 或 `group/project` (不含空白，1..=255 字元) */
 export function checkProject(s: string): string | null {
@@ -99,21 +111,22 @@ export function checkIid(s: string): string | null {
   return /^[1-9][0-9]{0,9}$/.test(s) ? null : "需為正整數";
 }
 
-/** 把 MR 指定給 Agent (建立 MR 任務，例如依 review 的結論 amend) */
+/** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或交給 Auto 的規則；例如依 review 的結論 amend) */
 function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void }) {
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const { busy, run } = useBusy();
-  const agent = d.agent !== "" ? d.agent : (agents[0] ?? "");
+  const kind = d.kind ?? "mr";
+  const agent = agents.includes(d.agent) ? d.agent : BY_RULES;
   const set = (k: keyof MrDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { project: checkProject(d.project), iid: checkIid(d.iid), agent: agent === "" ? "請選擇 Agent" : null, body: checkTaskBody(d.body) };
+    const local = { project: checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };
     setErrors(local);
     if (Object.values(local).some(Boolean)) return;
     await run(async () => {
       try {
-        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { project: d.project, iid: Number(d.iid), agent, body: d.body } });
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: mrRequest({ ...d, agent }) });
         onCreated(r.id);
         onClose();
       } catch (err) {
@@ -124,18 +137,19 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
     });
   };
   return (
-    <Dialog open title="指定 MR 給 Agent" onClose={onClose}>
+    <Dialog open title="由 MR 或 Issue 建立任務" onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <div className="dialog-b">
+        <SelectField name="kind" label="類型" value={kind} options={KINDS} onChange={(v) => set("kind")(v === "issue" ? "issue" : "mr")} />
         <div className="tk-mr">
           <Field label="專案" error={errors.project}>
             <input name="project" className="mono" value={d.project} placeholder="group/project 或 id" onChange={(e) => set("project")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
           </Field>
-          <Field label="MR (iid)" error={errors.iid}>
+          <Field label={kind === "mr" ? "MR (iid)" : "Issue (iid)"} error={errors.iid}>
             <input name="iid" inputMode="numeric" value={d.iid} placeholder="34" onChange={(e) => set("iid")(e.target.value)} />
           </Field>
         </div>
-        <SelectField name="agent" label="Agent" value={agent} options={agents.map((a) => ({ value: a, label: a }))} onChange={set("agent")} />
+        <SelectField name="agent" label="Agent" value={agent} options={[{ value: BY_RULES, label: "不指定 (依 Auto 的規則)" }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={set("agent")} />
         {errors.agent && (
           <span className="field-e" role="alert">
             <Txt value={errors.agent} />
@@ -178,6 +192,51 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
       )}
     </div>
   );
+}
+
+/** agent 的提問 (`ask_human`)：回答後任務重新排隊給提問的 agent */
+function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg: string) => void }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const act = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const local = checkAnswer(text);
+    setError(local);
+    if (local) return;
+    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text } }))) {
+      setText("");
+      onDone(`已回答提問 #${question.id}，任務重新排隊給 ${clean(question.agent)}`);
+    }
+  };
+  return (
+    <section className="tk-question" aria-label="等待回答">
+      <h3 className="tk-h">
+        <Txt value={question.agent} /> 的提問 · {formatTime(question.asked)}
+      </h3>
+      <pre className="pre">{clean(question.text)}</pre>
+      <form onSubmit={(e) => void submit(e)} noValidate>
+        <Field label="回答" error={error ?? act.error}>
+          <textarea name="answer" rows={4} value={text} onChange={(e) => setText(e.target.value)} />
+        </Field>
+        <Btn type="submit" primary busy={act.busy}>
+          回答
+        </Btn>
+      </form>
+    </section>
+  );
+}
+
+/** 回答：不可空白，最多 4000 字元 */
+export function checkAnswer(s: string): string | null {
+  if (s.trim() === "") return "請輸入回答";
+  if ([...s].length > 4000) return "最多 4000 字元";
+  return checkText(s.replace(/\t/g, " "), true);
+}
+
+/** agent 以 request_human_takeover 交給人的任務 (core 的結果前綴，見 docs/web.md) */
+export function needsHuman(t: { status: string; result?: string | null }): boolean {
+  return t.status === "failed" && typeof t.result === "string" && t.result.startsWith("needs a human: ");
 }
 
 /** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
@@ -241,7 +300,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
 export function amendDraft(task: TaskView, url: string | null | undefined): MrDraft {
   const ref = mrRef(task.title, url);
   const result = task.result ?? "";
-  return { ...ref, agent: "", body: result === "" ? "" : `依 review 的結果修改這個 MR：\n\n${result}` };
+  return { kind: "mr", ...ref, agent: "", body: result === "" ? "" : `依 review 的結果修改這個 MR：\n\n${result}` };
 }
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
@@ -282,6 +341,7 @@ function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, on
           <pre className={shown.status === "failed" ? "pre tk-fail" : "pre"}>{clean(shown.result)}</pre>
         </section>
       )}
+      {shown.question && <AnswerBox question={shown.question} onDone={onTransferred} />}
       {canRequeue(shown.status) && (
         <div className="tk-actions">
           <Btn busy={busy} onClick={onRequeue}>
@@ -395,7 +455,7 @@ export function Tasks({ id = null }: { id?: number | null }) {
         <PageTitle icon="list" title="任務" />
         <CmdBar>
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />
-          <Cmd icon="bot" label="指定 MR 給 Agent" onClick={() => setMr(EMPTY_MR)} />
+          <Cmd icon="bot" label="由 MR 或 Issue 建立" onClick={() => setMr(EMPTY_MR)} />
           <Cmd icon="x" label="取消" onClick={cancel} disabled={cancellable.length === 0} busy={action.busy} />
           <Cmd icon="refresh" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0} busy={action.busy} />
           <CmdSep />
@@ -440,6 +500,8 @@ export function Tasks({ id = null }: { id?: number | null }) {
                     </td>
                     <td>
                       <Dot tone={l.tone}>{l.text}</Dot>
+                      {t.question && <span className="tag warn">等待回答</span>}
+                      {needsHuman(t) && <span className="tag warn">需要人接手</span>}
                     </td>
                     <td className="tk-opt">
                       <Txt value={t.source} />

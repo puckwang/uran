@@ -8,7 +8,7 @@
 ## [Unreleased]
 
 ### Added
-- 新增誘餌檔：agent 容器內建立看起來像秘密的檔案並監看，被碰到時寫稽核、停止並鎖住整個 Environment，以 `uran decoy ack` 或 WebUI 解除 (`agent.decoys`，預設開啟)
+- 新增誘餌檔：agent 容器內建立看起來像秘密的檔案並監看，被碰到時寫稽核、停止並鎖住整個 Environment，以 `uran decoy ack` 或 WebUI 解除 (`agent.decoys`，預設開啟)；位置以 `agent.decoy_locations` 選擇 (`system` 系統路徑、`home` agent home 的 `~/.ssh` 等、`root` `/root`，預設全部)
 - 新增 Claude 訂閱配額 (5 小時、每週與重置時間)：managed statusLine 回報，WebUI 總覽的頂端列顯示，用到 80% 以上時列入待處理
 - 新增 Agent 的模型設定 `[agents.<名稱>] model`，session 與 Auto 以 `--model` 帶入；`uran agent <名稱> --model`
 - 新增 supervisor：`[agents.<名稱>] supervises` (最多兩層)，以 MCP 的 `supervise_status` 觀察、`guide` 給建議，建議由被監督 Agent 的 hook 交給 claude；`uran agent <名稱> --supervise`
@@ -23,6 +23,11 @@
 - 新增看板的「卡片最小寬度」設定，欄數依視窗自動計算
 - 新增 `gitlab.extra_branch_prefixes`：bot 可以 push 多組分支前綴 (例：`fix/`)，force push 的預設 pattern 涵蓋每一組
 - 新增 WebUI 任務面板的來源按鈕：`MR !<iid>`、`Issue #<iid>`、`Repo`，在 GitLab 開啟
+- 新增 MR、Issue 的 To-Do 觸發各自開關：`gitlab.mr.triggers` (`reviewer`、`mention`)、`gitlab.issue.triggers` (`assignee`、`mention`)
+- 新增由既有的 Issue 建立任務：`uran task add --issue <專案>#<iid>`；`--mr`、`--issue` 可不指定 Agent (由 Auto 的規則挑選)；WebUI 任務頁「由 MR 或 Issue 建立」
+- 新增 agent 的提問與請人接手：MCP 的 `ask_human` (任務回到佇列並保留，使用者以 `uran task answer` 或 WebUI 回答後重新排隊給同一個 agent) 與 `request_human_takeover` (任務標為失敗並寫明原因)；`uran task questions`
+- 新增 GitLab 清單的 MCP tool：`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines` (只限範圍內、不含機密 Issue，結果標示為不可信)
+- 新增 `comment_on`：對範圍內任一 MR 或 Issue 留言 (不需 claim)，`gitlab.comment_any` 為 `deny`、`ask` (預設，需要 `uran approval approve`，核准時顯示整則留言，最多 1500 字元)、`allow`
 - 新增 review 用的 GitLab tool：`read_threads`、`resolve_thread` (只限 bot 開的 thread，需要 `gitlab.allow.comment`)、`mr_versions`、`read_issue`、`read_reports` (test report 與 coverage)、`search_code`，結果標示為不可信
 
 ### Changed
@@ -39,6 +44,13 @@
 - 變更 Environment 頁的轉送說明改為每張卡片「轉送」標題旁的 ⓘ 提示
 - 變更 `uran claude add` 加入含 hook 或 MCP server 的內容時要完整輸入來源的 repo (例 `acme/kit`，本機路徑為 `yes`)；`~/.uran/claude/` 的檔案上限由 256 改為 1024
 - 變更 agent 自己執行 `claude plugin`、修改 `~/.claude/plugins/` 由詢問改為拒絕
+- 變更新 Agent 的預設 Tool 權限：允許 `Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP` 與 `mcp__uran` (Auto 的 `claude -p` 無法回答權限詢問；仍受 managed-settings 的 deny、ask 與沙箱限制)，既有的 Agent 不變
+- 變更 WebUI 的數值提示改為共用的浮層 (限制在視窗內)、下拉選單改為固定定位，不再讓對話框與 widget 出現卷軸
+
+### Fixed
+- 修正 `~/.uran/claude/` 內的 macOS Finder 檔案 (`.DS_Store`、`._*`) 使 `uran claude` 與啟動失敗 (`must be UTF-8 text`)：一般檔案略過，同名的 symlink 仍拒絕
+- 修正 WebUI 總覽 GitLab widget 的長專案路徑撐出水平卷軸
+- 修正 GitLab 任務的 checkout、`fetch_discussion` 讀取機密 Issue (例如任務建立後才改為機密)：一律拒絕
 
 ## [0.1.0] - 2026-12-06
 

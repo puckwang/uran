@@ -805,6 +805,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::TaskTransfer => write_op!(Op::TasksTransfer(try_parse!(structure(body)))),
+        Route::TaskAnswer => write_op!(Op::TasksAnswer(try_parse!(structure(body)))),
         Route::Mirrors => list!(ag::MirrorView, Op::MirrorsList(Empty {})),
         Route::Claude => view!(ag::ClaudeView, Op::ClaudeGet(Empty {})),
         Route::ClaudeSave => {

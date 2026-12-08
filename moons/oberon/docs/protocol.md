@@ -41,7 +41,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `allow` | `review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕 |
 | | | `mr_update` 選用，預設 `false` |
 | | | `create_mr` 需要 `push` |
-| | `mr`、`issue` | `label`、`allow_untrusted_creators` |
+| | `mr`、`issue` | `label`、`allow_untrusted_creators`、`trusted_users`、`triggers` (省略時全部開啟) |
 | | | `trusted_users` 選用，設定時取代全域的名單 |
 | | `keep_repo_claude` | `claude_md`、`claude_dir`、`mcp` |
 | | `poll_secs` | 60..3600 |
@@ -89,6 +89,20 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷 |
 | | | 範圍與 repo 網址檢查同 `resolve_project` |
 | | | 需要 `allow.review_mr` |
+| `issue_info` | `project`、`iid` | 同 `mr_info` |
+| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`web_url` |
+| | | 機密 Issue 拒絕；範圍檢查同 `resolve_project`；需要 `allow.process_issue` |
+| `list_projects` | `search`、`page` | `search` 1..=100 字元，不可有控制字元；`page` 1..=50，每頁 50 筆 |
+| | `result` | `items` (`project_id`、`path`、`web_url`、…)、`page`、`next_page` |
+| | | 只有 bot 是成員、未封存且在範圍內的專案 |
+| `list_mrs`、`list_issues` | `project`、`search`、`state`、`labels`、`author`、`page` | `list_mrs` 另可 `reviewer`，`list_issues` 另可 `assignee` |
+| | | 其他類型的篩選欄位一律拒絕；值都經 URL encode |
+| | `result` | `project_id`、`path`、`items`、`page`、`next_page` |
+| | | `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄 |
+| | | 需要 `allow.review_mr`、`allow.process_issue` |
+| `list_branches` | `project`、`search`、`page` | 每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged` |
+| `list_pipelines` | `project`、`ref`、`status`、`page` | 每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url` |
+| | | `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue` |
 | `read_mr` | `project` | id 或 `group/project` |
 | | `iid` | |
 | | `out_of_scope` | 選用，使用者已核准讀範圍外的 MR |
@@ -303,6 +317,7 @@ oberon 記錄每個 GitLab API 呼叫，每 5 秒送出一次，core 寫進主�
 |---|---|
 | `action` | 不是會處理的類型 |
 | `disabled` | 該類型關閉：`allow.review_mr`、`process_issue` |
+| `trigger_off` | 這種 To-Do 觸發關閉：`mr.triggers`、`issue.triggers` |
 | `scope` | 專案不在範圍內 |
 | `untrusted_trigger` | 觸發者不在 `trusted_users`，bot 本身也依名單判斷 |
 | `before_since` | 早於 `since` |

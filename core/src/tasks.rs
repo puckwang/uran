@@ -657,6 +657,114 @@ impl Store {
         self.event(id, agent, status.as_str())
     }
 
+    /// agent 提問 (`ask_human`)：自己 claim 中的任務回到 queued、保留 (held)、指定給自己，並記下問題。
+    /// 使用者回答 ([`Store::answer`]) 後放行，同一個 agent 再 claim 時附上問答。每個任務同時只有一個未回答的問題
+    pub fn ask(&self, id: i64, agent: &str, question: &str) -> Result<i64> {
+        let question = clean_text(question, MAX_QUESTION, "question")?;
+        self.immediate(|| {
+            let now = time::now_ms();
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 1, assignee = ?2, updated_ms = ?3
+                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                    params![id, agent, now],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("task {id} is not claimed by {agent}")));
+            }
+            self.conn
+                .execute(
+                    "INSERT INTO questions (task_id, agent, question, asked_ms) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, agent, question, now],
+                )
+                .map_err(|e| self.db(e))?;
+            let qid = self.conn.last_insert_rowid();
+            self.event(id, agent, &format!("ask_human {qid}"))?;
+            Ok(qid)
+        })
+    }
+
+    /// 任務的問答 (舊到新)
+    pub fn questions(&self, task: i64) -> Result<Vec<Question>> {
+        self.question_rows("WHERE task_id = ?1 ORDER BY id", &[&task])
+    }
+
+    /// 所有問題 (舊到新)
+    pub fn all_questions(&self) -> Result<Vec<Question>> {
+        self.question_rows("ORDER BY id", &[])
+    }
+
+    /// 等待回答的問題：任務仍保留中 (取消或結束的不列)
+    pub fn open_questions(&self) -> Result<Vec<Question>> {
+        self.question_rows(
+            "WHERE answer IS NULL AND task_id IN (SELECT id FROM tasks WHERE status = 'queued' AND held = 1) ORDER BY id",
+            &[],
+        )
+    }
+
+    fn question_rows(&self, filter: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Question>> {
+        let mut st = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, task_id, agent, question, answer, asked_ms, answered_ms, answered_by FROM questions {filter}"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = st
+            .query_map(p, |r| {
+                Ok(Question {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    agent: r.get(2)?,
+                    question: r.get(3)?,
+                    answer: r.get(4)?,
+                    asked: time::rfc3339(r.get(5)?),
+                    answered: r.get::<_, Option<i64>>(6)?.map(time::rfc3339),
+                    answered_by: r.get(7)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
+    }
+
+    /// 使用者回答：只能回答一次；任務仍保留中時放行 (回到等待中，只有提問的 agent 能 claim)
+    pub fn answer(&self, qid: i64, text: &str, by: &str) -> Result<i64> {
+        let text = clean_text(text, MAX_QUESTION, "answer")?;
+        self.immediate(|| {
+            let task: i64 = self
+                .conn
+                .query_row(
+                    "SELECT task_id FROM questions WHERE id = ?1 AND answer IS NULL",
+                    [qid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| self.db(e))?
+                .ok_or_else(|| Error::new(format!("question {qid} does not exist or is already answered")))?;
+            let now = time::now_ms();
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET held = 0, updated_ms = ?2 WHERE id = ?1 AND status = 'queued' AND held = 1",
+                    params![task, now],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("task {task} is no longer waiting for an answer")));
+            }
+            self.conn
+                .execute(
+                    "UPDATE questions SET answer = ?2, answered_ms = ?3, answered_by = ?4 WHERE id = ?1",
+                    params![qid, text, now, by],
+                )
+                .map_err(|e| self.db(e))?;
+            self.event(task, by, &format!("answer {qid}"))?;
+            self.event(task, "uran", "notice queued")?;
+            Ok(task)
+        })
+    }
+
     /// 使用者取消 (queued 或 claimed)。
     pub fn cancel(&self, id: i64) -> Result<()> {
         let n = self
@@ -702,11 +810,14 @@ impl Store {
             ));
         }
         let previous = t.result.as_deref().map(|r| clean_preview(r, 500)).unwrap_or_default();
-        let unresolved = t.source == "user" && t.ext.as_ref().is_some_and(|e| e.kind == "mr" && e.web_url.is_empty());
+        let unresolved = t.source == "user"
+            && t.ext
+                .as_ref()
+                .is_some_and(|e| matches!(e.kind.as_str(), "mr" | "issue") && e.web_url.is_empty());
         let n = self
             .conn
             .execute(
-                // 尚未解析的 MR 指定 (取消時 held 已清除)：重新保留，由 daemon 再解析 (範圍與信任的檢查)
+                // 尚未解析的 MR、Issue 指定 (取消時 held 已清除)：重新保留，由 daemon 再解析 (範圍與信任的檢查)
                 "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, held = ?4, updated_ms = ?3
                  WHERE id = ?1 AND status = ?2",
                 params![id, t.status.as_str(), time::now_ms(), unresolved],
@@ -1556,30 +1667,41 @@ impl Store {
         self.event(id, actor, &format!("assign {}", agent.unwrap_or("-")))
     }
 
-    /// 使用者指定一個 MR 給 Agent (`uran task add --mr`、WebUI 的「建立 amend 任務」)：先保留 (held)，
-    /// core daemon 以 oberon 取得 MR 的資訊並檢查範圍、狀態與信任後放行 ([`Store::resolve_mr_request`])。
-    /// `project` 為 id 或 `group/project`。同一個 MR 已有進行中的任務時拒絕。
-    pub fn add_mr_request(&self, project: &str, iid: u64, agent: &str, note: &str) -> Result<i64> {
+    /// 使用者指定一個 MR 或 Issue (`uran task add --mr|--issue`、WebUI)：先保留 (held)，
+    /// core daemon 以 oberon 取得資訊並檢查範圍、狀態與信任後放行 ([`Store::resolve_item_request`])。
+    /// `project` 為 id 或 `group/project`；`agent` 省略時由 Auto 的規則挑選。同一個項目已有進行中的任務時拒絕。
+    pub fn add_item_request(
+        &self,
+        kind: &str,
+        project: &str,
+        iid: u64,
+        agent: Option<&str>,
+        note: &str,
+    ) -> Result<i64> {
+        if kind != "mr" && kind != "issue" {
+            return Err(Error::new("kind must be mr or issue"));
+        }
         let (project_id, path) = match project.parse::<u64>() {
             Ok(n) if n > 0 => (n, String::new()),
             _ if crate::config::valid_gitlab_path(project, 2) => (0, project.to_string()),
             _ => return Err(Error::new("project must be an id or group/project")),
         };
-        if iid == 0 {
-            return Err(Error::new("invalid merge request iid"));
+        if iid == 0 || iid > i64::MAX as u64 {
+            return Err(Error::new("invalid iid"));
         }
         if note.len() > MAX_BODY {
             return Err(Error::new(format!("body is larger than {MAX_BODY} bytes")));
         }
         if project_id > 0
-            && let Some(other) = self.open_external("mr", project_id, iid)?
+            && let Some(other) = self.open_external(kind, project_id, iid)?
         {
             return Err(Error::new(format!(
-                "task {other} is already open for this merge request"
+                "task {other} is already open for this {}",
+                item_name(kind)
             )));
         }
         let ext = External {
-            kind: "mr".into(),
+            kind: kind.into(),
             project_id,
             iid,
             note_id: None,
@@ -1591,27 +1713,32 @@ impl Store {
         let ext_json = serde_json::to_string(&ext).map_err(|e| Error::new(e.to_string()))?;
         let now = time::now_ms();
         let label = if path.is_empty() { project_id.to_string() } else { path };
+        let (name, sep) = if kind == "mr" { ("MR", '!') } else { ("Issue", '#') };
         self.conn
             .execute(
                 "INSERT INTO tasks (title, body, source, status, created_ms, updated_ms, untrusted, dedup_key, ext, held, assignee)
                  VALUES (?1, ?2, 'user', 'queued', ?3, ?3, 0, ?4, ?5, 1, ?6)",
                 params![
-                    format!("MR {label}!{iid}"),
+                    format!("{name} {label}{sep}{iid}"),
                     note,
                     now,
-                    format!("user:mr:{label}:{iid}:{now}"),
+                    format!("user:{kind}:{label}:{iid}:{now}"),
                     ext_json,
                     agent
                 ],
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
-        self.event(id, "user", &format!("add mr request for {agent}"))?;
+        self.event(
+            id,
+            "user",
+            &format!("add {kind} request for {}", agent.unwrap_or("auto rules")),
+        )?;
         Ok(id)
     }
 
-    /// 等待 daemon 補齊資訊的 MR 指定 ([`Store::add_mr_request`])
-    pub fn unresolved_mr_requests(&self) -> Result<Vec<Task>> {
+    /// 等待 daemon 補齊資訊的 MR、Issue 指定 ([`Store::add_item_request`])
+    pub fn unresolved_item_requests(&self) -> Result<Vec<Task>> {
         Ok(self
             .list(false)?
             .into_iter()
@@ -1620,14 +1747,14 @@ impl Store {
     }
 
     /// daemon 取得 MR 的資訊後放行 (`ext` 為 oberon 回報、core 檢查過的；`title` 已清除控制字元)
-    pub fn resolve_mr_request(&self, id: i64, ext: &External, title: &str, untrusted: bool) -> Result<()> {
-        if let Some(other) = self.open_external("mr", ext.project_id, ext.iid)?
+    pub fn resolve_item_request(&self, id: i64, ext: &External, title: &str, untrusted: bool) -> Result<()> {
+        if let Some(other) = self.open_external(&ext.kind, ext.project_id, ext.iid)?
             && other != id
         {
             self.close(
                 id,
                 "uran",
-                &format!("task {other} is already open for this merge request"),
+                &format!("task {other} is already open for this {}", item_name(&ext.kind)),
             )?;
             return Ok(());
         }
@@ -1639,7 +1766,7 @@ impl Store {
                 params![id, ext_json, title, untrusted, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
-        self.event(id, "uran", "mr request resolved")
+        self.event(id, "uran", &format!("{} request resolved", ext.kind))
     }
 
     /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)。
@@ -1890,6 +2017,27 @@ impl Store {
         self.event(task_id, agent, &format!("approval_used {id}"))
     }
 }
+
+/// agent 的提問與使用者的回答 ([`Store::ask`])
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Question {
+    pub id: i64,
+    pub task_id: i64,
+    pub agent: String,
+    pub question: String,
+    pub answer: Option<String>,
+    pub asked: String,
+    pub answered: Option<String>,
+    pub answered_by: Option<String>,
+}
+
+/// 錯誤訊息用的類型名稱
+fn item_name(kind: &str) -> &'static str {
+    if kind == "mr" { "merge request" } else { "issue" }
+}
+
+/// 問題與回答的字元數上限
+pub const MAX_QUESTION: usize = 4000;
 
 #[cfg(test)]
 mod tests {
@@ -2276,17 +2424,101 @@ mod tests {
         assert_eq!(clean_preview(&"x".repeat(600), 500).chars().count(), 501);
     }
 
-    /// 繞過：被取消的 MR 指定 (範圍外等，尚未解析) 重新排入後仍保留，要再經 daemon 解析 (範圍與信任的檢查)
+    #[test]
+    fn ask_holds_the_task_until_the_answer() {
+        let (_d, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        // claim 前不能提問
+        assert!(s.ask(id, "a", "q?").is_err());
+        s.claim(id, "a").unwrap();
+        assert!(s.ask(id, "b", "q?").is_err(), "only the claiming agent");
+        assert!(s.ask(id, "a", "  ").is_err(), "empty");
+        assert!(s.ask(id, "a", &"x".repeat(MAX_QUESTION + 1)).is_err(), "too long");
+        let qid = s.ask(id, "a", "which db?").unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.held, t.claimed_by, t.assignee.as_deref()),
+            (Status::Queued, true, None, Some("a"))
+        );
+        // 保留中：誰都不能 claim；大 MR 的處理不放行
+        assert!(s.claim(id, "a").is_err());
+        assert_eq!(
+            s.open_questions().unwrap().iter().map(|q| q.id).collect::<Vec<_>>(),
+            [qid]
+        );
+        assert!(s.answer(qid + 1, "x", "user").is_err(), "no such question");
+        assert!(s.answer(qid, "", "user").is_err(), "empty answer");
+        assert_eq!(s.answer(qid, "postgres", "user").unwrap(), id);
+        assert!(s.answer(qid, "again", "user").is_err(), "only once");
+        assert!(s.open_questions().unwrap().is_empty());
+        // 只有提問的 agent 能再 claim，問答一併帶回
+        assert!(s.claim(id, "b").is_err());
+        s.claim(id, "a").unwrap();
+        let q = s.questions(id).unwrap();
+        assert_eq!(
+            (
+                q.len(),
+                q[0].question.as_str(),
+                q[0].answer.as_deref(),
+                q[0].answered_by.as_deref()
+            ),
+            (1, "which db?", Some("postgres"), Some("user"))
+        );
+        // 取消後不能回答
+        let q2 = s.ask(id, "a", "again?").unwrap();
+        s.cancel(id).unwrap();
+        assert!(s.open_questions().unwrap().is_empty());
+        assert!(s.answer(q2, "x", "user").unwrap_err().0.contains("no longer waiting"));
+        assert_eq!(s.all_questions().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn issue_requests_and_unassigned_requests() {
+        let (_d, s) = store();
+        assert!(s.add_item_request("repo", "g/p", 1, None, "").is_err());
+        assert!(s.add_item_request("issue", "g/p", 0, None, "").is_err());
+        assert!(s.add_item_request("issue", "g/p", u64::MAX, None, "").is_err());
+        assert!(s.add_item_request("issue", "../p", 1, None, "").is_err());
+        let id = s.add_item_request("issue", "g/p", 4, None, "note").unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!((t.title.as_str(), t.held, t.assignee), ("Issue g/p#4", true, None));
+        assert_eq!(t.ext.as_ref().unwrap().kind, "issue");
+        assert!(s.unresolved_item_requests().unwrap().iter().any(|x| x.id == id));
+        let ext = External {
+            kind: "issue".into(),
+            project_id: 7,
+            iid: 4,
+            note_id: None,
+            author: String::new(),
+            web_url: "https://gitlab.example/g/p/-/issues/4".into(),
+            path: "g/p".into(),
+            creator: "u".into(),
+        };
+        s.resolve_item_request(id, &ext, "GitLab Issue #4: t", false).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(!t.held);
+        assert_eq!(t.ext.unwrap().project_id, 7);
+        s.add_item_request("mr", "7", 4, Some("a"), "").unwrap();
+    }
+
+    /// 繞過：被取消的 MR、Issue 指定 (範圍外、建立者不可信等，尚未解析) 重新排入後仍保留，要再經 daemon 解析
+    /// (範圍與信任的檢查)；指定 agent 與不指定 (Auto 的規則) 都一樣
     #[test]
     fn requeued_mr_requests_are_resolved_again() {
         let (_t, s) = store();
-        let id = s.add_mr_request("other/secret", 5, "main", "").unwrap();
-        s.close(id, "uran", "merge request not usable").unwrap();
-        s.requeue(id, "user").unwrap();
-        let t = s.get(id).unwrap().unwrap();
-        assert!(t.held && t.status == Status::Queued);
-        assert!(s.unresolved_mr_requests().unwrap().iter().any(|x| x.id == id));
-        assert!(s.claim(id, "main").is_err(), "held tasks cannot be claimed");
+        for (kind, agent) in [("mr", Some("main")), ("issue", Some("main")), ("issue", None)] {
+            let id = s.add_item_request(kind, "other/secret", 5, agent, "").unwrap();
+            s.close(id, "uran", "not usable").unwrap();
+            s.requeue(id, "user").unwrap();
+            let t = s.get(id).unwrap().unwrap();
+            assert!(t.held && t.status == Status::Queued, "{kind}");
+            assert!(
+                s.unresolved_item_requests().unwrap().iter().any(|x| x.id == id),
+                "{kind}"
+            );
+            assert!(s.claim(id, "main").is_err(), "{kind}: held tasks cannot be claimed");
+            s.close(id, "uran", "done with the case").unwrap();
+        }
     }
 
     #[test]

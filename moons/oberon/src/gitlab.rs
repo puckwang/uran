@@ -627,6 +627,12 @@ impl GitLab {
         Ok(out)
     }
 
+    /// 一頁清單 (agent 的 list_* tool)：`path` 已含檢查並編碼過的 query、`per_page` 與 `page`；回傳原始物件，
+    /// 由 [`crate::listing::item`] 挑欄位
+    pub async fn list_page(&self, path: &str) -> Result<Vec<Value>, String> {
+        self.get(path).await
+    }
+
     /// token 的擁有者 (init 時確認等於 `bot_username`)。
     pub async fn current_user(&self) -> Result<User, String> {
         self.get("/user").await

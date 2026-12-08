@@ -107,6 +107,7 @@ const KEYS: &[&str] = &[
     "agent.telemetry",
     "agent.git_discard",
     "agent.decoys",
+    "agent.decoy_locations",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trusted_users",
@@ -127,12 +128,14 @@ const KEYS: &[&str] = &[
     "gitlab.allow.approve",
     "gitlab.allow.mr_update",
     "gitlab.mr.label",
+    "gitlab.mr.triggers",
     "gitlab.mr.allow_untrusted_creators",
     "gitlab.mr.max_changed_files",
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
+    "gitlab.issue.triggers",
     "gitlab.issue.allow_untrusted_creators",
     "gitlab.issue.trusted_users",
     "gitlab.approval.push_ci",
@@ -142,6 +145,7 @@ const KEYS: &[&str] = &[
     "gitlab.exclude.projects",
     "gitlab.exclude.groups",
     "gitlab.read_mr_out_of_scope",
+    "gitlab.comment_any",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
     "auto.duration_minutes",
@@ -182,6 +186,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.git_discard", Level::Direct),
     // 關閉是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.decoys", Level::Direct),
+    // 移除位置是放寬 (--yes，WebUI 稽核記 loosening)
+    ("agent.decoy_locations", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -203,12 +209,14 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.allow.approve", Level::Direct),
     ("gitlab.allow.mr_update", Level::Direct),
     ("gitlab.mr.label", Level::Direct),
+    ("gitlab.mr.triggers", Level::Direct),
     ("gitlab.mr.allow_untrusted_creators", Level::Direct),
     ("gitlab.mr.max_changed_files", Level::Direct),
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
+    ("gitlab.issue.triggers", Level::Direct),
     ("gitlab.issue.allow_untrusted_creators", Level::Direct),
     ("gitlab.issue.trusted_users", Level::Direct),
     ("gitlab.approval.push_ci", Level::Direct),
@@ -218,6 +226,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.exclude.projects", Level::Direct),
     ("gitlab.exclude.groups", Level::Direct),
     ("gitlab.read_mr_out_of_scope", Level::Direct),
+    ("gitlab.comment_any", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
     ("auto.duration_minutes", Level::Direct),
@@ -294,7 +303,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .collect(),
         ),
         // 以空白或 `,` 分隔；重複的名稱只留第一個 (名稱由 apply_set 的 check_apt_packages、check_lsp 檢查)
-        "apt_packages" | "lsp" => {
+        "apt_packages" | "lsp" | "decoy_locations" | "triggers" => {
             let mut names: Vec<&str> = Vec::new();
             for n in raw
                 .split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -371,6 +380,9 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         // 新的觸發 label：範圍內帶這個 label 的 MR／Issue 都會成為任務
         || label_new(&o.mr.label, &n.mr.label)
         || label_new(&o.issue.label, &n.issue.label)
+        // 多開一種 To-Do 觸發
+        || n.mr.triggers.iter().any(|t| !o.mr.triggers.contains(t))
+        || n.issue.triggers.iter().any(|t| !o.issue.triggers.contains(t))
         // 大 MR：照常審查、或提高上限 (更大的 MR 不經確認就交給 agent)
         || (n.mr.large_mr == "review" && o.mr.large_mr != "review")
         || n.mr.max_changed_files > o.mr.max_changed_files
@@ -386,6 +398,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
             .any(|g| !n.exclude.groups.iter().any(|x| x.eq_ignore_ascii_case(g)))
         // 範圍外的 MR 從拒絕改為可申請核准
         || (n.read_mr_out_of_scope == "ask" && o.read_mr_out_of_scope != "ask")
+        // 對任一 MR、Issue 留言：deny → ask、ask → allow
+        || policy_rank(&n.comment_any) > policy_rank(&o.comment_any)
 }
 
 /// 改變 agent 可寫的範圍：workspace 移到預設以外的位置。
@@ -480,6 +494,11 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
         || (old.agent.decoys && !new.agent.decoys)
+        || old
+            .agent
+            .decoy_location_list()
+            .iter()
+            .any(|l| !new.agent.decoy_location_list().contains(l))
         || auto_raised(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
@@ -555,6 +574,7 @@ pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     // 讀取時不檢查的欄位：寫入前檢查 (存檔時也會再檢查)
     crate::config::check_apt_packages(&new.agent.apt_packages)?;
     crate::config::check_lsp(&new.agent.lsp)?;
+    crate::config::check_decoy_locations(&new.agent.decoy_locations)?;
     // 第一次啟用時記下時間：之前就存在的 To-Do 不處理
     if new.gitlab.enabled && new.gitlab.since.is_empty() {
         new.gitlab.since = crate::time::rfc3339(crate::time::now_ms());
@@ -1016,6 +1036,57 @@ mod tests {
     }
 
     /// GitLab 觸發 label：設定或換成新的 label 需 --yes (範圍內帶這個 label 的都會成為任務)；清除不需；
+    /// gitlab.comment_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
+    #[test]
+    fn comment_any_key() {
+        let cfg = Config::default();
+        assert_eq!(cfg.gitlab.comment_any, "ask");
+        let deny = apply_set(&cfg, "gitlab.comment_any", Some("deny")).unwrap();
+        assert!(!loosening(&cfg, &deny));
+        assert!(loosening(&deny, &cfg));
+        assert!(loosening(
+            &cfg,
+            &apply_set(&cfg, "gitlab.comment_any", Some("allow")).unwrap()
+        ));
+        for bad in ["Allow", "auto", "", "yes"] {
+            assert!(apply_set(&cfg, "gitlab.comment_any", Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// To-Do 觸發各自開關：關閉不需 --yes，開啟 (含 unset 恢復預設) 需要；名稱只接受該類型的固定值
+    #[test]
+    fn gitlab_todo_triggers() {
+        let cfg = Config::default();
+        assert_eq!(cfg.gitlab.mr.triggers, ["reviewer", "mention"]);
+        assert_eq!(cfg.gitlab.issue.triggers, ["assignee", "mention"]);
+        let only_label = apply_set(&cfg, "gitlab.mr.triggers", Some("")).unwrap();
+        assert!(only_label.gitlab.mr.triggers.is_empty() && !loosening(&cfg, &only_label));
+        let rev = apply_set(&only_label, "gitlab.mr.triggers", Some("reviewer")).unwrap();
+        assert!(loosening(&only_label, &rev));
+        assert!(loosening(&rev, &apply_set(&rev, "gitlab.mr.triggers", None).unwrap()));
+        assert_eq!(
+            apply_set(&cfg, "gitlab.issue.triggers", Some("mention,mention"))
+                .unwrap()
+                .gitlab
+                .issue
+                .triggers,
+            ["mention"]
+        );
+        for (k, bad) in [
+            ("gitlab.mr.triggers", "assignee"),
+            ("gitlab.issue.triggers", "reviewer"),
+            ("gitlab.mr.triggers", "Mention"),
+            ("gitlab.mr.triggers", "label"),
+            ("gitlab.mr.triggers", "review_requested"),
+        ] {
+            assert!(apply_set(&cfg, k, Some(bad)).is_err(), "{k} {bad}");
+        }
+        // 送給 oberon
+        let init = only_label.gitlab.to_init();
+        assert_eq!(init["mr"]["triggers"], serde_json::json!([]));
+        assert_eq!(init["issue"]["triggers"], serde_json::json!(["assignee", "mention"]));
+    }
+
     /// 狀態 label、排除 label、含 `,` 或控制字元拒絕
     #[test]
     fn gitlab_trigger_labels() {
@@ -1216,6 +1287,26 @@ mod tests {
         assert!(!loosening(&on, &on), "unchanged");
         for bad in ["1", "yes", "True", "TRUE", " true", "true ", "on", ""] {
             assert!(apply_set(&cfg, "agent.telemetry", Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// agent.decoy_locations：預設全部；移除任一位置 (含 unset 以外的清空) 需 --yes，加入不需；不合法的名稱拒絕
+    #[test]
+    fn decoy_locations_key() {
+        let cfg = Config::default();
+        let fewer = apply_set(&cfg, "agent.decoy_locations", Some("system root")).unwrap();
+        assert_eq!(fewer.agent.decoy_locations, ["system", "root"]);
+        assert!(loosening(&cfg, &fewer));
+        let none = apply_set(&cfg, "agent.decoy_locations", Some("")).unwrap();
+        assert!(none.agent.decoy_location_list().is_empty() && loosening(&cfg, &none));
+        let back = apply_set(&fewer, "agent.decoy_locations", Some("system,home,root")).unwrap();
+        assert!(!loosening(&fewer, &back));
+        assert!(!loosening(
+            &fewer,
+            &apply_set(&fewer, "agent.decoy_locations", None).unwrap()
+        ));
+        for bad in ["home,HOME", "Home", "etc", "../root"] {
+            assert!(apply_set(&cfg, "agent.decoy_locations", Some(bad)).is_err(), "{bad}");
         }
     }
 

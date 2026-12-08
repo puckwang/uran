@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 24 個 tool |
+| `tools/list` | 下表的 48 個 tool |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -16,7 +16,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 | tool | 參數 | 結果 | 等 core |
 |---|---|---|---|
-| `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務 | |
+| `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務；自己 claim 中的任務有 `ask_human` 的問答時帶 `questions` (Auto 由 daemon 直接 claim，從這裡拿到回答) | |
 | | | 前者不含指定給別的 agent 的 | |
 | | | `new_triggers`：處理中又被 @ 或再次觸發的次數 | |
 | `claim_task` | `id` | 完整任務，含內文 | |
@@ -108,6 +108,19 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 沒有 pipeline 時 `pipeline: null` | |
 | `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data` | 600 秒 |
 | | `query`：2..=200 字元，不可有控制字元 | 只限範圍內，搜尋預設分支 | |
+| `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 600 秒 |
+| `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 600 秒 |
+| | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |
+| | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
+| `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 600 秒 |
+| `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 600 秒 |
+| `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 60 秒 |
+| | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (清洗後超過 1500 字元為錯誤，使用者核准時看得到整則)、`allow` 直接發出 | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
+| `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
+| | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
+| `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`；Auto 不再挑選 | |
+| | `reason`：1..=1000 字元 | | |
 | `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]` | |
 | `transfer_task` | `id` | `{id, claimed_by}` | 60 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |

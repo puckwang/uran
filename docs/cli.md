@@ -86,7 +86,7 @@ podman compose version   # 應顯示 Docker Compose version …
 | | 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …` | |
 | | core daemon 是否執行 | |
 | | 啟用時：GitLab 輪詢狀態 | |
-| `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid> --agent 名稱`、`list [--all]`、`cancel <id>`、`requeue <id>` | Task List | [說明](#uran-task) |
+| `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>\|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>` | Task List | [說明](#uran-task) |
 | `uran todo list [--agent 名稱] [--all]` | agent 的 todo，唯讀 | [說明](#uran-todo) |
 | `uran decoy list`、`ack <Environment>` | [誘餌檔](architecture.md#誘餌檔)被碰到而鎖住的 Environment | |
 | | `list`：Environment、時間、誘餌檔、事件 | |
@@ -205,6 +205,9 @@ uran task add "review MR !3" < note.md     # 內文從 stdin (上限 64 KB)
 uran task list                             # 未結束的任務 (含最後更新時間)；--all 含已結束
 uran task add "改 README" --agent docs < note.md   # 指定給 Agent
 uran task add --mr team/app!12 --agent amend < review.md   # 把 MR 指定給 Agent (例如依 review 修改)
+uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，交給 Auto 的規則
+uran task questions                        # agent 的提問 (ask_human)；--all 含已回答
+uran task answer 4 "用 PostgreSQL"          # 回答：任務重新排隊給提問的 agent
 uran task cancel 3
 uran task requeue 3                        # 失敗或取消的任務送回佇列
 ```
@@ -222,26 +225,31 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
 | | 設定讀不到時一律要核准 |
 | `--agent` | 指定給 Agent，必須已設定 |
 | | 只有它能 claim，Auto 只交給它 |
-| `--mr <專案>!<iid> --agent 名稱` | 建立這個 MR 的任務 |
+| `--mr <專案>!<iid>`、`--issue <專案>#<iid>` | 由既有的 MR 或 Issue 建立任務 (觸發關閉時的備援) |
+| | `--agent` 省略時不指定，由 Auto 的規則挑選 |
 | | 專案為 id 或 `group/project` |
 | | 內文為 stdin 或 `--body-file`，例如 review 的結論 |
-| | 任務先保留，core daemon 經 oberon 取得 MR，確認範圍、開啟中與建立者信任後放行 |
-| | 標題為 `GitLab MR !<iid>: …` |
+| | 任務先保留，core daemon 經 oberon 取得 MR 或 Issue，確認範圍、開啟中與建立者信任 (`allow_untrusted_creators`) 後放行 |
+| | Issue 另需 `gitlab.allow.process_issue`，機密 Issue 拒絕 |
+| | 標題為 `GitLab MR !<iid>: …`、`GitLab Issue #<iid>: …` |
 | | 不符或讀不到時關閉並寫明原因 |
 | | 同一個 MR 已有進行中的任務時拒絕 |
+| `questions`、`answer` | agent 以 `ask_human` 提問時，自己 claim 中的任務回到 `queued` 並保留、指定給它 |
+| | 回答 (≤ 4000 字元，只能一次) 後放行；之後只有它能 claim，`claim_task`、`list_tasks` 的 `questions` 帶回問答 (Auto 再啟動時由 `list_tasks` 取得) |
+| | 取消或結束的任務不能回答；WebUI 任務頁的詳細也可回答 |
 | `requeue` | `failed`、`cancelled` 的任務回到 `queued`，同一個任務 |
 | | 清除 claim、結果與保留，舊的結果寫進事件 |
-| | 還沒經 core daemon 確認的 `--mr` 任務重新保留，再確認一次 |
+| | 還沒經 core daemon 確認的 `--mr`、`--issue` 任務重新保留，再確認一次 (範圍與信任) |
 | | GitLab 任務另送 `agent::queued` |
 | | 同一個 MR／Issue 已有其他進行中的任務時拒絕 |
 | | `repo` 任務拒絕 |
 | 輸出 | `uran task list` 把控制字元、bidi、換行換成 `?` |
 | | 建立者不受信任的 GitLab 任務在 source 欄加 `!` |
-| | 保留中的任務，status 欄為 `approval`：等待核准，或 `--mr` 任務等待 core daemon 確認 |
+| | 保留中的任務，status 欄為 `question` (等待回答) 或 `approval`：等待核准，或 `--mr`、`--issue` 任務等待 core daemon 確認 |
 | daemon | `uran task` 直接讀寫 `~/.uran/state/tasks.db` |
 | | 只有 agent 端的 MCP 需要 daemon |
 
-agent 以 MCP 的 `list_tasks`、`claim_task`、`complete_task` 處理任務，GitLab 任務另有 `approval_status` 與[下方的 tool](#gitlab-oberon)。例如對 agent 說「每隔幾分鐘查一次 Task List，有任務就 claim 並處理」。Agent 的 Tool 權限預設允許 uran 的 MCP tool `mcp__uran`，每個 tool 另有 core 的檢查與核准關卡。
+agent 以 MCP 的 `list_tasks`、`claim_task`、`complete_task` 處理任務，GitLab 任務另有 `approval_status` 與[下方的 tool](#gitlab-oberon)。例如對 agent 說「每隔幾分鐘查一次 Task List，有任務就 claim 並處理」。Agent 的 Tool 權限預設允許 uran 的 MCP tool `mcp__uran` 與 Bash、檔案讀寫等 ([預設值](configuration.md#claude-設定的層級))，uran 的每個 tool 另有 core 的檢查與核准關卡。
 
 ## `uran todo`
 
@@ -407,7 +415,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 已存在的 repo 不改動，回傳 `created: false` |
 | | agent 以 `git fetch origin` 從唯讀 mirror 更新 |
 | | GitLab 上刪除的分支也跟著刪除 |
-| `list_tasks` | 可 claim 的與自己 claim 的任務，不含指定給別的 agent 的 |
+| `list_tasks` | 可 claim 的與自己 claim 的任務，不含指定給別的 agent 的；自己 claim 中的任務帶 `ask_human` 的問答 (`questions`) |
 | | `kind` 篩選：`mr`、`issue`、`repo`、`user` |
 | | `new_triggers` 表示處理中又被 @ 或再次觸發 |
 | `comment` | 預設回在觸發的 thread |
@@ -483,7 +491,20 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 機密 Issue 與 internal note 不回傳 |
 | `read_reports` | `read_reports {id}`：MR 最新 pipeline 的狀態、coverage、測試數字與失敗的測試 |
 | `search_code` | `search_code {project, query}`：在範圍內的專案搜尋程式碼，最多 50 筆 |
+| `list_projects` | `list_projects {search?, page?}`：bot 是成員、未封存且在範圍內的專案 (每頁 50 筆，`page` 1..=50) |
+| `list_mrs`、`list_issues` | `{project, state?, labels?, author?, search?, page?}`，MR 另可 `reviewer`、Issue 另可 `assignee` |
+| | 機密 Issue 不列出 |
+| `list_branches` | `{project, search?, page?}`：分支與是否受保護 |
+| `list_pipelines` | `{project, ref?, status?, page?}` |
+| | 清單需要 `gitlab.allow.review_mr` 或 `process_issue` (MR、Issue 的清單需要對應的那一個)，扣掉 `gitlab.exclude` |
 | | 這些 tool 的結果都標示為不可信 |
+| `comment_on` | `comment_on {project, kind, iid, body}`：對範圍內任一 MR (`kind: mr`) 或 Issue (`issue`) 留言，不需 claim |
+| | 依 [`gitlab.comment_any`](configuration.md#gitlab)：`deny` 拒絕，`ask` (預設) 建立核准 `comment`，`allow` 直接發出 |
+| | 清洗與可見度同 `comment`，需要 `gitlab.allow.comment` |
+| `ask_human` | `ask_human {id, question}`：缺少只有你知道的資訊時提問 (≤ 4000 字元) |
+| | 自己 claim 中的任務回到佇列並保留，以 `uran task answer` 或 WebUI 回答後重新排隊給同一個 agent |
+| `request_human_takeover` | `request_human_takeover {id, reason}`：只有人能處理時交給你 |
+| | 任務標為 `failed`，結果為 `needs a human: <reason>`，Auto 不再挑選；`uran task requeue` 送回 |
 | `request_forward` | `request_forward {port, reason}`：申請把 Agent 所屬 Environment 容器內的 port 永久轉送到主機的 `127.0.0.1:<port>` |
 | | port 為 1024..=65535，WebUI 的 `web.port` 拒絕 |
 | | 已由這個 Environment 轉送時回 `forwarded` |
@@ -542,6 +563,7 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | `package` | `request_package` |
 | `forward` | `request_forward` |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
+| `comment` | `comment_on` (`gitlab.comment_any = ask`)：綁定 agent、專案、iid 與清洗後的內容；摘要是整則留言 (清洗後最多 1500 字元，超過的拒絕) |
 | `auto untrusted` | [Auto](#uran-auto) 交給 Agent 不受信任的 MR、Issue 之前 |
 
 | 項目 | 說明 |

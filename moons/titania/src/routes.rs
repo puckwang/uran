@@ -51,6 +51,7 @@ pub enum Route {
     AgentRename,
     TaskMr,
     TaskTransfer,
+    TaskAnswer,
     Mirrors,
     Claude,
     ClaudeSave,
@@ -121,11 +122,10 @@ impl Route {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart
             | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
-            | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm
-            | ClaudeRemove | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke => {
-                Method::POST
-            }
+            | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
+            | ClaudeAddConfirm | ClaudeRemove | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview
+            | SystemApply | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
+            | SessionsRevoke => Method::POST,
             _ => Method::GET,
         }
     }
@@ -143,7 +143,7 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave => CONFIG_BODY,
             Route::LearnApply => LEARN_BODY,
-            Route::AgentFile | Route::TaskMr => DOCUMENT_BODY,
+            Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
             Route::AgentSave => AGENT_BODY,
@@ -174,7 +174,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 65] = [
+pub const FIXED: [(&str, Route); 66] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -210,6 +210,7 @@ pub const FIXED: [(&str, Route); 65] = [
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/transfer", Route::TaskTransfer),
+    ("/api/tasks/answer", Route::TaskAnswer),
     ("/api/mirrors", Route::Mirrors),
     ("/api/settings/claude", Route::Claude),
     ("/api/settings/claude/save", Route::ClaudeSave),

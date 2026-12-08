@@ -1294,7 +1294,7 @@ async fn cookie_alone_is_useless_on_every_api() {
         }
     }
     // 例外只有 login 與 csp-report：其他 73 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 73, "{tested:?}");
+    assert_eq!(tested.len(), 74, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2346,6 +2346,14 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/environments/rename", r#"{"name":["a"],"to":"b"}"#),
         ("/api/tasks/transfer", r#"{"id":0,"to":"a"}"#),
         ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
+        ("/api/tasks/mr", r#"{"kind":"Issue","project":"g/p","iid":1,"body":""}"#),
+        ("/api/tasks/mr", r#"{"kind":"repo","project":"g/p","iid":1,"body":""}"#),
+        ("/api/tasks/answer", r#"{"question_id":0,"text":"x"}"#),
+        ("/api/tasks/answer", r#"{"question_id":1,"text":"  "}"#),
+        ("/api/tasks/answer", r#"{"question_id":1,"text":"a\u202eb"}"#),
+        ("/api/tasks/answer", r#"{"question_id":1,"text":"x","text":"y"}"#),
+        ("/api/tasks/answer", r#"{"question_id":"1","text":"x"}"#),
+        ("/api/tasks/answer", r#"{"question_id":1,"text":"x","agent":"a"}"#),
         ("/api/settings/claude/save", r#"{"file":"rules","text":""}"#),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
@@ -2469,6 +2477,18 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"id":3,"to":"rev"}"#,
             "tasks.transfer",
             json!({"id": 3, "to": "rev"}),
+        ),
+        (
+            "/api/tasks/answer",
+            r#"{"question_id":4,"text":"use postgres\nthanks"}"#,
+            "tasks.answer",
+            json!({"question_id": 4, "text": "use postgres\nthanks"}),
+        ),
+        (
+            "/api/tasks/mr",
+            r#"{"kind":"issue","project":"g/p","iid":5,"body":""}"#,
+            "tasks.mr",
+            json!({"kind": "issue", "project": "g/p", "iid": 5, "body": ""}),
         ),
         (
             "/api/forwards/start",

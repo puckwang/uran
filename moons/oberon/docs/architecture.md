@@ -29,6 +29,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 |---|---|
 | 類型 | MR：`review_requested`、`mentioned`、`directly_addressed` |
 | | Issue：`assigned`、`mentioned`、`directly_addressed` |
+| 觸發開關 | `init` 的 `mr.triggers`、`issue.triggers`：`reviewer` (`review_requested`)、`assignee` (`assigned`)、`mention` (`mentioned`、`directly_addressed`) |
+| | 不在清單的回報 `trigger_off`；沒有這個欄位時全部開啟 |
 | 範圍 | 專案在範圍內：`scope` 的 id、路徑，或在群組底下 |
 | | 不在排除的專案與群組 |
 | | 排除優先，所有 op 都適用 |

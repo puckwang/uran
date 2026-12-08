@@ -48,7 +48,7 @@ pub struct Allow {
 }
 
 /// `[gitlab.mr]`、`[gitlab.issue]`：類型自己的設定。
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KindConfig {
     /// 建立者不在 `trusted_users` 也處理 (任務標為 untrusted)
@@ -58,6 +58,41 @@ pub struct KindConfig {
     /// 這個類型專用的信任名單：有設定時取代 `trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
     #[serde(default)]
     pub trusted_users: Option<Vec<String>>,
+    /// 開啟的 To-Do 觸發 ([`TRIGGERS`])：MR 為 `reviewer`、`mention`，Issue 為 `assignee`、`mention`。
+    /// 沒有這個欄位時全部開啟 (舊版 core)；label 觸發另以 `label` 開關
+    #[serde(default = "all_triggers")]
+    pub triggers: Vec<String>,
+}
+
+/// To-Do 觸發的名稱：`reviewer` (MR 指定 reviewer)、`assignee` (Issue 指派)、`mention` (@，含直接對 bot 說)
+pub const TRIGGERS: [&str; 3] = ["reviewer", "assignee", "mention"];
+
+fn all_triggers() -> Vec<String> {
+    TRIGGERS.iter().map(|s| s.to_string()).collect()
+}
+
+impl Default for KindConfig {
+    fn default() -> Self {
+        Self {
+            allow_untrusted_creators: false,
+            label: String::new(),
+            trusted_users: None,
+            triggers: all_triggers(),
+        }
+    }
+}
+
+impl KindConfig {
+    /// To-Do 的動作對應的觸發是否開啟
+    pub fn trigger_on(&self, action: &str) -> bool {
+        let name = match action {
+            "review_requested" => "reviewer",
+            "assigned" => "assignee",
+            "mentioned" | "directly_addressed" => "mention",
+            _ => return false,
+        };
+        self.triggers.iter().any(|t| t == name)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -244,6 +279,9 @@ impl KindConfig {
             return Err(format!(
                 "{name}: label must be 1..=255 characters without ',' or control characters, and not agent::* or skip-ai"
             ));
+        }
+        if self.triggers.len() > TRIGGERS.len() || !self.triggers.iter().all(|t| TRIGGERS.contains(&t.as_str())) {
+            return Err(format!("{name}: triggers must be a subset of {}", TRIGGERS.join(", ")));
         }
         if let Some(l) = &self.trusted_users
             && (l.len() > MAX_LIST || !l.iter().all(|a| valid_username(a)))

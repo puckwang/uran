@@ -701,6 +701,17 @@ pub async fn scoped_project(gl: &GitLab, cfg: &Init, id: u64) -> Result<Project,
 }
 
 async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<MergeRequest>), String> {
+    // Issue 先讀本體：機密的在讀留言之前拒絕 (任務建立後才改成機密、或繞過了 core 的檢查時也一樣；欄位缺少視為機密)
+    let issue = match req.kind {
+        Kind::Issue => {
+            let issue = gl.issue(req.project, req.iid).await?;
+            if issue.confidential {
+                return Err("confidential issues are not available".into());
+            }
+            Some(issue)
+        }
+        Kind::Mr => None,
+    };
     let discussions = gl.discussions(req.kind, req.project, req.iid).await?;
     let discussions_complete = crate::gitlab::listing_complete(discussions.len());
     Ok(match req.kind {
@@ -726,7 +737,7 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
             )
         }
         Kind::Issue => {
-            let issue = gl.issue(req.project, req.iid).await?;
+            let issue = issue.ok_or("issue was not read")?;
             (
                 Material {
                     kind: req.kind,

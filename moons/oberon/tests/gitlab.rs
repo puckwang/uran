@@ -2046,6 +2046,18 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         let v = call(&mut cw, &mut cr, &req("read_issue", args.clone())).await;
         assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
     }
+    // 繞過：機密 Issue (欄位缺少視為機密) 不能經 checkout 寫進 workspace，在讀留言之前拒絕
+    // (任務建立後才改成機密，或 core 的檢查被繞過時的縱深防禦；fetch_discussion 共用同一個 material())
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req(
+            "checkout",
+            json!({"agent": "main", "kind": "issue", "project_id": 7, "iid": 6}),
+        ),
+    )
+    .await;
+    assert!(v["error"].as_str().unwrap_or_default().contains("confidential"), "{v}");
 
     let v = call(
         &mut cw,
@@ -2107,7 +2119,32 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         ("read_issue", json!({"project": "7", "iid": 5})),
         ("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 4})),
         ("search_code", json!({"project": "7", "query": "fn main"})),
+        ("issue_info", json!({"project": "7", "iid": 5})),
+        ("list_projects", json!({})),
+        ("list_mrs", json!({"project": "7"})),
+        ("list_issues", json!({"project": "7"})),
+        ("list_branches", json!({"project": "7"})),
+        ("list_pipelines", json!({"project": "7"})),
     ] {
+        let v = call(&mut cw, &mut cr, &req(op, args)).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains("is off"), "{op}: {v}");
+    }
+    // MR、Issue 的清單各自需要對應的開關 (另一個開著也不行)
+    for (mr, issue, op) in [
+        (true, false, "list_issues"),
+        (false, true, "list_mrs"),
+        (true, false, "issue_info"),
+    ] {
+        let mut c = cfg(&s.uri());
+        c.allow.review_mr = mr;
+        c.allow.process_issue = issue;
+        let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+        assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+        let args = if op == "issue_info" {
+            json!({"project": "7", "iid": 5})
+        } else {
+            json!({"project": "7"})
+        };
         let v = call(&mut cw, &mut cr, &req(op, args)).await;
         assert!(v["error"].as_str().unwrap_or_default().contains("is off"), "{op}: {v}");
     }

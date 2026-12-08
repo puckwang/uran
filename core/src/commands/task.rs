@@ -41,12 +41,21 @@ fn when(clock: &crate::time::Clock, rfc3339: &str) -> String {
     crate::time::parse_rfc3339(rfc3339).map_or_else(|| terminal_safe(rfc3339), |ms| clock.at(ms))
 }
 
-fn line(t: &Task, clock: &crate::time::Clock) -> String {
+/// 多行文字：每行清除後縮排
+fn indent(s: &str) -> String {
+    s.lines().map(terminal_safe).collect::<Vec<_>>().join("\n  ")
+}
+
+fn line(t: &Task, clock: &crate::time::Clock, asked: bool) -> String {
     format!(
         "{:>5}  {:<9}  {:<8}  {:<12}  {:<34}  {}",
         t.id,
-        // 等待使用者確認 (例如大 MR)：uran approval list
-        if t.held { "approval" } else { t.status.as_str() },
+        // 保留中：等待回答 (uran task questions) 或使用者確認 (例如大 MR：uran approval list)
+        match (t.held, asked) {
+            (true, true) => "question",
+            (true, false) => "approval",
+            _ => t.status.as_str(),
+        },
         // 外部來源 (不可信) 的任務加上 `!`
         format!("{}{}", terminal_safe(&t.source), if t.untrusted { "!" } else { "" }),
         terminal_safe(t.claimed_by.as_deref().unwrap_or("-")),
@@ -62,6 +71,7 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
             title,
             body_file,
             mr,
+            issue,
             agent,
         } => {
             let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
@@ -71,28 +81,34 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
                 return Err(Error::new(format!("no agent {a} (it is created by `uran agent {a}`)")));
             }
             let body = read_body(body_file.as_deref())?;
-            let id = match (mr, title) {
-                (Some(mr), None) => {
-                    let agent = agent.ok_or_else(|| Error::new("--mr needs --agent"))?;
-                    let (project, iid) = mr
-                        .rsplit_once('!')
+            let item = match (mr, issue) {
+                (Some(r), _) => Some(("mr", '!', r)),
+                (None, Some(r)) => Some(("issue", '#', r)),
+                (None, None) => None,
+            };
+            match (item, title) {
+                (Some((kind, sep, r)), None) => {
+                    let (project, iid) = r
+                        .rsplit_once(sep)
                         .and_then(|(p, i)| Some((p, i.parse::<u64>().ok()?)))
-                        .ok_or_else(|| Error::new("--mr must be <project>!<iid> (project as id or group/project)"))?;
-                    let id = store.add_mr_request(project, iid, agent, &body)?;
+                        .ok_or_else(|| {
+                            Error::new(format!(
+                                "--{kind} must be <project>{sep}<iid> (project as id or group/project)"
+                            ))
+                        })?;
+                    let id = store.add_item_request(kind, project, iid, agent, &body)?;
                     println!(
-                        "added task {id} for {agent}; the core daemon checks the merge request with GitLab and then queues it (uran task list)"
+                        "added task {id} for {}; the core daemon checks it with GitLab and then queues it (uran task list)",
+                        agent.unwrap_or("the Auto rules")
                     );
-                    id
                 }
-                (Some(_), Some(_)) => return Err(Error::new("give a title or --mr, not both")),
+                (Some(_), Some(_)) => return Err(Error::new("give a title or --mr/--issue, not both")),
                 (None, Some(title)) => {
                     let id = store.add_for(&title, &body, "user", agent)?;
                     println!("added task {id}");
-                    id
                 }
-                (None, None) => return Err(Error::new("give a title (or --mr)")),
-            };
-            let _ = id;
+                (None, None) => return Err(Error::new("give a title (or --mr/--issue)")),
+            }
         }
         TaskCmd::List { all } => {
             println!(
@@ -100,8 +116,10 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
                 "id", "status", "source", "claimed by", "updated"
             );
             let clock = crate::time::Clock::now();
+            let asked: std::collections::BTreeSet<i64> =
+                store.open_questions()?.into_iter().map(|q| q.task_id).collect();
             for t in store.list(all)? {
-                println!("{}", line(&t, &clock));
+                println!("{}", line(&t, &clock, asked.contains(&t.id)));
             }
         }
         TaskCmd::Cancel { id } => {
@@ -111,6 +129,31 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Requeue { id } => {
             store.requeue(id, "user")?;
             println!("queued task {id} again");
+        }
+        TaskCmd::Questions { all } => {
+            let list = if all {
+                store.all_questions()?
+            } else {
+                store.open_questions()?
+            };
+            let clock = crate::time::Clock::now();
+            for q in list {
+                println!(
+                    "question {} (task {}, {}, {})\n  {}",
+                    q.id,
+                    q.task_id,
+                    terminal_safe(&q.agent),
+                    when(&clock, &q.asked),
+                    indent(&q.question)
+                );
+                if let Some(a) = &q.answer {
+                    println!("  answer: {}", indent(a));
+                }
+            }
+        }
+        TaskCmd::Answer { id, text } => {
+            let task = store.answer(id, &text, "user")?;
+            println!("answered question {id}; task {task} is queued again for its agent");
         }
     }
     Ok(())

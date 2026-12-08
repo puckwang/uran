@@ -460,8 +460,8 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、Auto 開啟�
   await expect(page.locator(".msgbar")).toContainText("auto is on for agent auto-1");
   // 被指定任務 (指定 MR 給 reviewer)
   await page.goto("/#/tasks");
-  await page.getByRole("toolbar").getByRole("button", { name: "指定 MR 給 Agent" }).click();
-  const mr = page.getByRole("dialog", { name: "指定 MR 給 Agent" });
+  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await mr.getByLabel("專案").fill("group/app");
   await mr.getByLabel("MR (iid)").fill("5");
   await page.getByRole("combobox", { name: "Agent", exact: true }).click();
