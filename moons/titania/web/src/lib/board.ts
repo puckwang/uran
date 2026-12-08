@@ -268,7 +268,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
 }
 
 /**
- * 滑鼠停在卡片區時固定順序 (避免自動重新整理讓要按的卡片移位)：
+ * 滑鼠停在卡片區時固定順序 (避免自動更新讓要按的卡片移位)：
  * 照上一次畫面的順序排，新出現的卡片接在後面 (維持自身順序)，消失的卡片移除。
  */
 export function keepOrder(tickets: readonly Ticket[], prev: readonly string[]): Ticket[] {

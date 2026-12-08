@@ -2,6 +2,7 @@
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -33,6 +34,8 @@ async function guard(page: Page) {
     expect(await page.locator("[style]").count()).toBe(0);
   };
 }
+
+test.beforeEach(({ page }) => track(page));
 
 test.afterEach(async ({ request }) => {
   await request.get("/__e2e/approvals?reset=1");
@@ -259,45 +262,20 @@ test("對話框：內容比視窗高時，標題與按鈕固定在視窗內，�
   await done();
 });
 
-test("設定 → WebUI：自動重新整理的間隔 (這個瀏覽器)，改成 30 秒後輪詢變慢、關閉後不輪詢；存的值不合格時用預設 10 秒", async ({ page }) => {
+test("設定 → WebUI 沒有自動重新整理的選項；舊版存的 uran.refreshSeconds 不影響 (只有串流，不輪詢)", async ({ page }) => {
   const done = await guard(page);
   await page.clock.install();
   await login(page);
+  await page.evaluate(() => localStorage.setItem("uran.refreshSeconds", "5"));
   await page.goto("/#/settings/webui");
-  const card = page.getByRole("region", { name: "這個瀏覽器的設定" });
-  const select = card.getByRole("combobox", { name: "自動重新整理" });
-  await expect(select).toContainText("10 秒");
-  await card.getByRole("button", { name: "說明" }).hover();
-  await expect(card.getByRole("tooltip")).toContainText("不會延長閒置登出的時間");
-  const polls = async () => ((await (await page.request.get("/__e2e/requests")).json()) as { path: string; poll: boolean }[]).filter((r) => r.path === "/api/overview" && r.poll).length;
-  const clear = () => page.request.get("/__e2e/requests?clear=1");
-  // 預設 10 秒
-  await clear();
-  await page.clock.runFor(10_500);
-  await expect.poll(polls).toBe(1);
-  // 30 秒：10 秒、20 秒時不輪詢，30 秒時才輪詢
-  await select.click();
-  await page.getByRole("option", { name: "30 秒", exact: true }).click();
-  expect(await page.evaluate(() => localStorage.getItem("uran.refreshSeconds"))).toBe("30");
-  await clear();
-  await page.clock.runFor(20_000);
-  expect(await polls()).toBe(0);
-  await page.clock.runFor(10_500);
-  await expect.poll(polls).toBe(1);
-  // 關閉：不輪詢
-  await select.click();
-  await page.getByRole("option", { name: "關閉", exact: true }).click();
-  expect(await page.evaluate(() => localStorage.getItem("uran.refreshSeconds"))).toBe("0");
-  await clear();
-  await page.clock.runFor(120_000);
-  expect(await polls()).toBe(0);
-  // 重新整理後保留；竄改的值用預設
-  await page.reload();
-  await expect(select).toContainText("關閉");
-  await page.evaluate(() => localStorage.setItem("uran.refreshSeconds", "3"));
-  await page.reload();
-  await expect(select).toContainText("10 秒");
-  await page.evaluate(() => localStorage.removeItem("uran.refreshSeconds"));
+  await expect(page.getByRole("region", { name: "這個瀏覽器的設定" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "自動重新整理" })).toHaveCount(0);
+  await page.goto("/#/");
+  await expect(page.getByRole("heading", { name: "總覽" })).toBeVisible();
+  await page.request.get("/__e2e/requests?clear=1");
+  await page.clock.runFor(60_000);
+  const reqs = (await (await page.request.get("/__e2e/requests")).json()) as { method: string; path: string }[];
+  expect(reqs.filter((r) => r.method === "GET")).toEqual([]);
   await done();
 });
 
@@ -327,7 +305,7 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
 
   // 總覽：widget 沒有水平卷軸 (長的專案路徑以省略號截斷)
   await page.goto("/#/");
-  await page.waitForLoadState("networkidle");
+  await settle(page);
   const overflowX = () => page.evaluate(() => [...document.querySelectorAll(".ov-scroll, .page-body")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
   expect(await overflowX()).toEqual([]);
   // 頂端列最右邊的配額提示：在視窗內，不撐出整頁的水平卷軸

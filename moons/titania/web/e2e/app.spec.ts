@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
 
 const USER = "uran";
 const PASSWORD = "correct horse battery";
@@ -80,6 +81,8 @@ async function requests(page: Page, clear = false): Promise<Req[]> {
   return (await r.json()) as Req[];
 }
 
+test.beforeEach(({ page }) => track(page));
+
 test.afterEach(async ({ request }) => {
   // 假伺服器的回應延遲 (載入中、送出中的測試) 不影響其他測試
   await request.get("/__e2e/delay?clear=1");
@@ -137,7 +140,7 @@ test("每頁載入都沒有 CSP 違規", async ({ page }) => {
   for (const r of ROUTES) {
     await page.goto(`/${r}`);
     await expect(page.locator("main h1")).toHaveCount(1);
-    await page.waitForLoadState("networkidle");
+    await settle(page);
   }
   // 對話框與右側面板
   await page.goto("/#/tasks");
@@ -655,7 +658,7 @@ test("窄螢幕 (< 900px)：篩選列換行，整頁不水平捲動", async ({ p
   for (const r of ["#/tasks", "#/audit/host", "#/audit/hosts", "#/system", "#/settings/packages", "#/settings/gitlab", "#/settings/secrets", "#/approvals", "#/"]) {
     await page.goto(`/${r}`);
     await expect(page.locator("main h1")).toHaveCount(1);
-    await page.waitForLoadState("networkidle");
+    await settle(page);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over, r).toBeLessThanOrEqual(0);
     const filters = page.locator(".filters");
@@ -717,7 +720,7 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
     }, includeDots);
   for (const r of ROUTES) {
     await page.goto(`/${r}`);
-    await page.waitForLoadState("networkidle");
+    await settle(page);
     expect(await pills(), r).toEqual([]);
   }
   // 載入中：表格的骨架列與總覽的骨架 widget
@@ -887,21 +890,28 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
   await req.dispose();
 });
 
-test("背景輪詢帶 X-Uran-Poll: 1，使用者操作不帶；只有輪詢時 30 分鐘後回登入頁", async ({ page }) => {
+test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪詢；使用者操作不帶；只有串流時 30 分鐘後回登入頁", async ({ page }) => {
   const w = await watch(page);
   await page.clock.install();
+  // 之前的測試留下的請求不算
+  await requests(page, true);
   await login(page);
   await expect(page.getByRole("heading", { name: "總覽" })).toBeVisible();
   // 登入後第一次載入是使用者操作
   await expect.poll(async () => (await requests(page)).some((r) => r.path === "/api/overview")).toBe(true);
-  const first = (await requests(page, true)).filter((r) => r.path === "/api/overview");
+  const first = (await requests(page)).filter((r) => r.path === "/api/overview");
   expect(first.every((r) => r.poll === false)).toBe(true);
-  // 10 秒後的定時重新整理是背景輪詢
-  await page.clock.runFor(10_000);
-  await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/overview" && r.poll === true).length).toBeGreaterThan(0);
-  // 使用者按「重新整理」(Agent 頁) 不帶
+  // 之後的更新只經一條串流 (POST、帶 X-Uran-Poll)：不再定時 GET
+  await page.clock.runFor(100);
+  await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/stream").length).toBe(1);
+  expect((await requests(page)).filter((r) => r.path === "/api/stream").every((r) => r.method === "POST" && r.poll === true)).toBe(true);
+  await requests(page, true);
+  await page.clock.runFor(30_000);
+  expect((await requests(page)).filter((r) => r.method === "GET")).toEqual([]);
+  // 使用者按「重新整理」(Agent 頁) 不帶；換頁時訂閱改變，重新連線一次
   await page.goto("/#/agents");
   await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
+  await page.clock.runFor(100);
   await requests(page, true);
   await page.getByRole("button", { name: "重新整理" }).click();
   await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/agents").length).toBeGreaterThan(0);
@@ -912,16 +922,23 @@ test("背景輪詢帶 X-Uran-Poll: 1，使用者操作不帶；只有輪詢時 3
   await page.goto("/#/tasks");
   await expect(page.getByRole("heading", { name: "任務" })).toBeVisible();
   await expect.poll(async () => (await requests(page)).some((r) => r.path === "/api/tasks" && r.poll === false)).toBe(true);
-  // 再 29 分鐘 (登入後 49 分鐘)：只有輪詢，仍然有效
+  await page.clock.runFor(100);
+  // 再 29 分鐘 (登入後 49 分鐘)：只有串流，仍然有效
   await page.request.get("/__e2e/advance?ms=" + 29 * 60_000);
-  await requests(page, true);
-  await page.clock.runFor(10_000);
-  await expect.poll(async () => (await requests(page)).filter((r) => r.poll === true).length).toBeGreaterThan(0);
+  await page.clock.runFor(2_000);
+  await page.waitForTimeout(1_500);
   await expect(page.getByRole("navigation", { name: "主要" })).toBeVisible();
-  // 再 1 分鐘：最後一次使用者操作後滿 30 分鐘，輪詢收到 401，回登入頁
+  // 再 1 分鐘：最後一次使用者操作後滿 30 分鐘，伺服器結束串流；重新連線收到 401，回登入頁
   await page.request.get("/__e2e/advance?ms=" + 60_000);
-  await page.clock.runFor(10_000);
-  await expect(page.getByRole("button", { name: "登入" })).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await page.clock.runFor(1_000);
+        return page.getByRole("button", { name: "登入" }).isVisible();
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   expect(await violations(page)).toEqual([]);
   expect(w.console.filter((m) => !/^Failed to load resource: the server responded with a status of 401 /.test(m))).toEqual([]);
   expect(w.errors).toEqual([]);
@@ -1033,6 +1050,8 @@ test("主題切換：系統、淺色、深色；data-theme、重新整理後保�
 test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) => {
   const w = await watch(page);
   await login(page);
+  // 之前的測試留下的請求不算
+  await requests(page, true);
   const btn = page.getByRole("button", { name: "使用者選單" });
   const menu = page.getByRole("menu", { name: "使用者選單" });
   // 頂列右上：只有頭像 (名稱在 title 與選單內)；沒有直接的登出按鈕
@@ -1471,7 +1490,7 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
   for (const s of ["general", "agent", "gitlab", "auto", "db", "webui", "secrets"]) {
     await page.goto(`/#/settings/${s}`);
     await expect(page.locator(".frow").first()).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await settle(page);
     await check();
   }
   // 底部列的按鈕與篩選列的元件

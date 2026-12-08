@@ -405,7 +405,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const overview = useOverview();
   const action = useAction();
   const [confirming, setConfirming] = useState<Pending | null>(null);
-  // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (自動重新整理關閉時計時仍會走)
+  // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (資料沒有改變時計時仍會走)
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data]);
   useEffect(() => {
@@ -414,7 +414,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   }, []);
   const known = useMemo(() => new Set((agents.data ?? []).filter((a) => a.configured).map((a) => a.name)), [agents.data]);
   const board = useMemo(() => (auto.data && agents.data && approvals.data ? buildBoard(auto.data, agents.data, approvals.data, now) : null), [auto.data, agents.data, approvals.data, now]);
-  // 滑鼠停在卡片區或焦點在卡片內時固定順序 (自動重新整理不讓要按的卡片移位)
+  // 滑鼠停在卡片區或焦點在卡片內時固定順序 (自動更新不讓要按的卡片移位)
   const [pointer, setPointer] = useState(false);
   const [focus, setFocus] = useState(false);
   const area = useRef<HTMLDivElement | null>(null);

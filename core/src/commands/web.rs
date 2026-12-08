@@ -47,8 +47,8 @@ pub const PASSWORD_SECRET: &str = "web-password";
 const ARGON2_M_KIB: u32 = 19_456;
 const ARGON2_T: u32 = 2;
 const ARGON2_P: u32 = 1;
-/// 同時處理中的 op 上限；超過時回錯誤 (titania 被攻破時也無法讓 core 開無限多條 thread)
-const MAX_INFLIGHT: usize = 8;
+/// 同時處理中的 op 上限；超過時回錯誤 (titania 被攻破時也無法讓 core 開無限多條 thread)。titania 依同一個值排隊
+const MAX_INFLIGHT: usize = wire::MAX_INFLIGHT;
 /// 清單類 op 最多回傳的筆數 (新到舊)
 pub(super) const LIST_MAX: usize = 200;
 /// 清單回覆的累計大小上限 (序列化後)：整行須在 [`wire::MAX_LINE`] 以內 (agent 寫的長摘要不能讓整個清單失敗)
@@ -544,8 +544,10 @@ pub fn serve_lines<R: Read, W: Write + Send>(
             }
             let (send, inflight) = (&send, &inflight);
             scope.spawn(move || {
-                let _ = send(&handler(&line));
+                let reply = handler(&line);
+                // 送出回覆之前釋放名額：titania 收到回覆後立即送出的下一個請求不會被拒
                 inflight.fetch_sub(1, Ordering::SeqCst);
+                let _ = send(&reply);
             });
         }
     })
@@ -1938,6 +1940,82 @@ mod tests {
         assert_eq!(lines.remove(0), "INIT");
         lines.sort();
         assert_eq!(lines, [r#"R{"id":1}"#, r#"R{"id":2}"#]);
+    }
+
+    /// 名額在送出回覆之前釋放：titania 收到回覆後立即送出的下一個請求不會被拒 (同時第 9 個仍被拒)
+    #[test]
+    fn a_slot_is_free_once_its_reply_is_sent() {
+        use std::sync::Condvar;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let lines_out = |out: &Arc<Mutex<Vec<u8>>>| -> Vec<String> {
+            String::from_utf8(out.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        let wait_for = |out: &Arc<Mutex<Vec<u8>>>, pred: &dyn Fn(&[String]) -> bool| {
+            for _ in 0..500 {
+                if pred(&lines_out(out)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("timed out: {:?}", lines_out(out));
+        };
+        /// 結束時 (含斷言失敗) 放行全部，scope 才結束得了
+        struct Release(Arc<(Mutex<usize>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = usize::MAX;
+                self.0.1.notify_all();
+            }
+        }
+        let line = |id: u64| format!("{{\"id\":{id}}}");
+        std::thread::scope(|scope| {
+            let _release = Release(gate.clone());
+            let (out2, gate2) = (out.clone(), gate.clone());
+            scope.spawn(move || {
+                serve_lines(reader, Shared(out2), "INIT", &|l| {
+                    let v: Value = serde_json::from_slice(l).unwrap();
+                    let id = v["id"].as_u64().unwrap();
+                    if id <= 8 || id == 11 {
+                        // 第 n 個等到放行 n 個以上
+                        let (m, cv) = &*gate2;
+                        let mut g = m.lock().unwrap();
+                        while *g < id as usize {
+                            g = cv.wait(g).unwrap();
+                        }
+                    }
+                    reply_line(id, Ok(json!(null)))
+                })
+                .unwrap();
+            });
+            for id in 1..=9 {
+                writeln!(writer, "{}", line(id)).unwrap();
+            }
+            // 第 9 個超過上限
+            wait_for(&out, &|l| l.iter().any(|x| x.contains(r#""id":9,"ok":false"#)));
+            assert!(lines_out(&out).iter().any(|x| x.contains("busy")));
+            // 放行第 1 個，看到它的回覆後立即送下一個：不能被拒
+            {
+                let (m, cv) = &*gate;
+                *m.lock().unwrap() = 1;
+                cv.notify_all();
+            }
+            wait_for(&out, &|l| l.iter().any(|x| x.contains(r#""id":1,"ok":true"#)));
+            writeln!(writer, "{}", line(10)).unwrap();
+            wait_for(&out, &|l| l.iter().any(|x| x.contains(r#""id":10,"#)));
+            assert!(lines_out(&out).iter().any(|x| x.contains(r#""id":10,"ok":true"#)));
+            // 其他 7 個仍佔著名額，第 11 個佔最後一個：第 12 個被拒
+            writeln!(writer, "{}", line(11)).unwrap();
+            writeln!(writer, "{}", line(12)).unwrap();
+            wait_for(&out, &|l| l.iter().any(|x| x.contains(r#""id":12,"#)));
+            assert!(lines_out(&out).iter().any(|x| x.contains(r#""id":12,"ok":false"#)));
+            drop(writer);
+        });
     }
 
     #[test]

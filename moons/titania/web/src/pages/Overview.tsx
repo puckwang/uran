@@ -10,7 +10,7 @@ import { POLL, useOverview } from "../components/OverviewContext";
 import { Blade, BladeTools, Btn, InfoTip, LoadBar, MessageBar, Tip, Txt } from "../components/ui";
 import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setItem, TALL, type Layout, type WidgetId, type WidgetItem, type WidgetSize } from "../lib/dashboard";
 import { formatClock, formatHm } from "../lib/format";
-import { loadPref, savePref, useRefreshSeconds } from "../lib/prefs";
+import { loadPref, savePref } from "../lib/prefs";
 import { go } from "../lib/router";
 import { useAction, useApi } from "../lib/useApi";
 import { StateBar, STATES, useBoard } from "./BoardWidgets";
@@ -359,7 +359,6 @@ export function Overview({ task = null }: { task?: number | null }) {
   // 最後一次成功取得資料的時間 (含背景輪詢)
   const [updated, setUpdated] = useState<Date | null>(null);
   const [spin, setSpin] = useState(false);
-  const [refreshS] = useRefreshSeconds();
   // 任一份資料成功更新時記下時間 (隱藏的 widget 不讀的資料不算)
   useEffect(() => {
     if (data || dash.data || sys.data || usage.data || pending.data || quota.data) setUpdated(new Date());
@@ -450,7 +449,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             type="button"
             className={spin ? "ov-refresh spin" : "ov-refresh"}
             aria-label="立即更新"
-            title={updated ? `更新於 ${formatClock(updated.toISOString())}:${String(updated.getSeconds()).padStart(2, "0")}，每 ${refreshS} 秒自動重新整理；點擊立即重新整理` : "點擊立即重新整理"}
+            title={updated ? `更新於 ${formatClock(updated.toISOString())}:${String(updated.getSeconds()).padStart(2, "0")}，有新資料時自動更新；點擊立即重新整理` : "點擊立即重新整理"}
             onClick={() => {
               setSpin(true);
               refreshAll();

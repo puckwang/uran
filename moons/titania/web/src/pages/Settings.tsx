@@ -14,7 +14,6 @@ import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
-import { parseRefreshSeconds, REFRESH_PRESETS, useRefreshSeconds } from "../lib/prefs";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { useSelection } from "../lib/useSelection";
 import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
@@ -758,25 +757,6 @@ function WebPassword() {
   );
 }
 
-const REFRESH_OPTIONS = REFRESH_PRESETS.map((v) => ({ value: String(v), label: v === 0 ? "關閉" : `${v} 秒` }));
-
-/** 這個瀏覽器的設定 (localStorage)：自動重新整理的間隔；改變時立即套用，不用按儲存 */
-function BrowserPrefs() {
-  const [seconds, setSeconds] = useRefreshSeconds();
-  return (
-    <section className="fcard" aria-label="這個瀏覽器的設定">
-      <h3>這個瀏覽器的設定</h3>
-      <FormRow
-        label="自動重新整理"
-        labelId="set-refresh"
-        help="背景輪詢的間隔：只存在這個瀏覽器，改變後立即套用。背景輪詢不算使用者操作，不會延長閒置登出的時間。"
-      >
-        <Select label="自動重新整理" name="refresh" value={String(seconds)} options={REFRESH_OPTIONS} onChange={(v) => setSeconds(parseRefreshSeconds(v))} />
-      </FormRow>
-    </section>
-  );
-}
-
 /** 一般、Agent、GitLab、Auto、資料庫、WebUI：分組卡片的表單 */
 function ConfigForm({ section }: { section: FormSection }) {
   const groups = FORMS[section];
@@ -859,7 +839,6 @@ function ConfigForm({ section }: { section: FormSection }) {
             {webui && <WebPassword />}
           </section>
         ))}
-        {webui && <BrowserPrefs />}
         {webui && <SessionCards />}
       </div>
       {groups.some((g) => g.rows.some((r) => writable(r.key))) && (

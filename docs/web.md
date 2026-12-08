@@ -90,10 +90,62 @@ uran start
 | 同一帳號第 n 次連續失敗，n ≥ 5 | 等 2^(n-5) 秒，最多 300 秒 |
 | 等待期間 | 429 |
 | 閒置超過 [`web.idle_minutes`](configuration.md#web)、登入滿 [`web.max_hours`](configuration.md#web) | 401，回登入頁 |
-| 背景輪詢 | 帶 `X-Uran-Poll: 1`，不算操作 |
+| 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
+| | [即時更新](#即時更新)的串流不論有沒有帶，都不算操作 |
 | 登出 | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效，記 `web_logout`、`reason: evicted` |
+
+### 即時更新
+
+會自動更新的畫面資料由 titania 以 SSE 推送，不由各分頁輪詢。titania 替所有分頁共用一份：同一份資料每 3 或 10 秒只向 core 取一次，開再多分頁也一樣。
+
+```
+分頁 A ──POST /api/stream {topics}──┐
+分頁 B ──POST /api/stream {topics}──┤ titania：每個 topic 一份，每 3 或 10 秒取一次，內容改變才推送
+                                    ▼
+                                  core (同時最多 8 個請求，見控制通道)
+```
+
+| 項目 | 行為 |
+|---|---|
+| 連線 | 每個分頁一條 `POST /api/stream`，body `{"topics": [...]}`，回 `text/event-stream` |
+| | 畫面上會自動更新的資料都在這一條；訂閱的 topic 改變 (例如換頁) 時重新連線 |
+| | 分頁隱藏時關閉，回到前景時重新連線 |
+| | 斷線後依 1、2、4、8、16、30 秒重試，之後每 30 秒 |
+| | 回 401、403 時同一般 API：token 不能用時回登入頁 |
+| 第一次載入、重新整理按鈕 | 仍用一般的 `GET` (使用者操作：延長閒置時間、記查看) |
+| topic | `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100` |
+| | 只接受下表的 API；查詢參數的檢查同該 API (齊全、不重複、都認得) |
+| | 每條 1–32 個；字串完全相同的重複時 400 |
+| | 正規化參數後相同的 (例如參數順序不同) 各自收到事件，共用同一份抓取 |
+| 事件 | 資料改變時立即送出 (同時每秒檢查一次)；`event: data`，`data` 為一行 JSON `{"topic", "status", "age", "body"}` |
+| | `status`、`body` 與同一時間 `GET <topic>` 的狀態碼、回應相同 |
+| | `topic` 為請求中原樣的字串 |
+| | `age` 為 titania 開始取這份資料至今的毫秒數 (內容沒變的重取不更新)；比畫面上 `GET` 結果的請求更早取的資料，前端不套用 |
+| | 連上時先送每個 topic 已有的資料，之後內容改變才送 |
+| | 1 秒沒有事件時送註解行 `: ping` (寫入才知道瀏覽器已關閉連線，名額才能及早歸還) |
+| | 瀏覽器 15 秒不讀取時結束串流 |
+| 抓取 | 第一個訂閱者連上時立即取 |
+| | 之後每次取完等待再取：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos` 3 秒 (要人回應或有到期時間)，其他 10 秒 |
+| | 等待結束時沒有訂閱者就停止 |
+| | WebUI 的寫入類請求成功後，所有 topic 立即重取 (登入、登出類與只讀取的 POST 除外：Claude 設定預覽的 `add`、`update`，marketplace 的 `browse`) |
+| | 同時最多 4 個 (core 的 8 個名額至少留一半給使用者的請求)，其他等待 |
+| session | 每秒重新檢查 session 與 CSRF token |
+| | 失效 (登出、閒置、到期、帳號或密碼改變) 時結束串流 |
+| | 不延長閒置時間，不記 `web_view` |
+| 上限 | 同時 16 條串流，超過回 503 |
+| | 所有串流的 topic 合計 64 個 (相同的 topic 只算一個；已沒有訂閱者、等著停止的不算)，超過回 503 |
+
+可訂閱的 API：
+
+| API | 查詢參數 |
+|---|---|
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/agents/todos`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
+| `/api/tasks`、`/api/approvals` | `status` |
+| `/api/dashboard` | `range` |
+| `/api/logs` | `service`、`lines` |
+| `/api/audit/host` | `days`、`q`、`category`、`origin`、`event`、`page`、`size` |
 
 ### 請求檢查
 
@@ -299,7 +351,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | 頂端列 | 固定在最上方，不是 widget：狀態 (等待中、處理中、待核准、已完成、已失敗)、訂閱配額、更新、時間範圍、「自訂」 |
 | | | | 狀態：每項為圓點、名稱、數字；0 的項目淡化；點擊在側邊欄列出該狀態的任務；等待中、處理中、待核准為目前，已完成、已失敗為時間範圍內的合計 (側邊欄列最近結束的 12 筆) |
 | | | | 訂閱配額：5 小時、每週的已用百分比細條，一般為淺灰藍，超過系統的門檻 (齒輪) 時黃、紅 (數字同色)；滑過看重置的時刻與剩餘；整塊點擊在側邊欄開啟；agent 的 statusLine 回報，僅供參考；沒有回報時不顯示 |
-| | | | 更新：↻ 與最後一次有資料更新的時間 (`HH:mm`，滑過看到秒)，按下立即更新並轉一圈；讀取失敗時旁邊以 `!` 列出失敗的資料；平常[自動重新整理](#顯示與操作) |
+| | | | 更新：↻ 與最後一次有資料更新的時間 (`HH:mm`，滑過看到秒)，按下立即更新並轉一圈；讀取失敗時旁邊以 `!` 列出失敗的資料；平常由[即時更新](#即時更新)推送 |
 | | | | 時間範圍：1 小時、24 小時、7 天 (預設 1 小時)，影響系統的趨勢、任務、Agent、Supervisor、GitLab |
 | | | 版面 | 4 欄格線的 widget，寬度為 1、2、4 欄 (小、中、大)；視窗窄時欄數減少 |
 | | | | 不留空格：系統與 Repo 在小或中時跨兩列，旁邊疊兩個 widget |
@@ -316,13 +368,13 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 清單的列：點擊或 Enter，側邊欄列出這一列的全部欄位；列內的按鈕照常動作 (不開側邊欄) |
 | | | | 任務：[任務面板](#共用元件) (`#/?task=<id>`)；Agent：時間範圍內的活動條 (圖例、時間軸)、狀態、Environment、模型、Auto、目前的任務 (處理中、待核准、卡住、等待中的清單)、用量、Supervisor 最近的指導；Environment：容器、用量、固定 IP、其中的 Agent |
 | | | | 浮在畫面上 (不擠壓 widget)，寬 540 px；標題列的按鈕放大到視窗的 50% (至少 540 px)，再按還原；狀態存在這個瀏覽器 (`uran.dashBladeHalf`)；寬 960 px 以下為全寬、沒有放大鈕；開啟時焦點移進側邊欄；Esc 關閉 |
-| | | 處理序列、完成序列的資料 | `auto.status`、`agents.list`、`approvals.list` (待核准)，[自動重新整理](#顯示與操作) |
+| | | 處理序列、完成序列的資料 | `auto.status`、`agents.list`、`approvals.list` (待核准)，由[即時更新](#即時更新)推送 |
 | | | 卡片寬度 | 「卡片最小寬度」：處理序列 200–600 px (預設 300，`uran.boardCardMin`)、完成序列 180–480 px (預設 260，`uran.doneCardMin`)，每格 20；存在這個瀏覽器的 `localStorage`，格式不對時用預設值 |
 | | | 處理序列 | 需要處理的與執行中的為卡片，格狀排列，欄數依寬度與卡片最小寬度自動計算；最多 2 列，超過時標題列顯示「展開全部」，在側邊欄看全部 |
 | | | | 齒輪：卡片最小寬度、等待中的任務 (縮小 (預設)、完整卡片、不顯示) |
 | | | | 一張卡片為一個 Auto 執行 (一個 session)；另外，沒有對應執行的待核准、卡住的任務 (claim 中卻沒有 session) 各一張 |
 | | | | 順序：需要處理的在前 (待核准先到期的在前，卡住在後)，再來是執行中 (跑最久的在前) |
-| | | | 滑鼠停在卡片區或焦點在卡片內時固定順序，自動重新整理不讓卡片移位 (新的接在後面) |
+| | | | 滑鼠停在卡片區或焦點在卡片內時固定順序，自動更新不讓卡片移位 (新的接在後面) |
 | | | | 同一列的卡片等高 (撐到最高的卡片)，底部列貼齊卡片底 |
 | | | | 卡片頭：Agent 與第幾個執行 (`dev-2`，點擊在側邊欄看 Agent，滑過看 session id)；執行中加上藍點「● 執行中」與已執行時間 (`n 分`) |
 | | | | 編號：core 在執行開始時記錄，取同一個 Agent 執行中沒用到的最小編號，結束後釋出；執行中的編號不會變；遷移前的紀錄沒有編號，只顯示 Agent |
@@ -493,8 +545,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 欄位：生態系、名稱、版本、次數、第一次與最後一次的時間、來源 Environment |
 | | | | 與常見套件或白名單只差一點的名稱標示疑似 typosquat |
 | | | | 勾選後加入白名單、全部捨棄或取消 |
-| | | WebUI | [這個瀏覽器的設定](#顯示與操作)：自動重新整理 |
-| | | | session：登出其他 session |
+| | | WebUI | session：登出其他 session |
 | | | | 登入紀錄：最近 30 天的最新 20 筆 |
 | | | | 欄位：時間、事件、帳號 |
 | | | | 事件：登入、登入失敗、登出與原因 |
@@ -628,7 +679,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 視窗 960px 以下時疊在清單下方，最高 50vh，不能拖曳 |
 | | Esc 關閉 (有對話框時先關對話框)；關閉後焦點回到開啟它的元素 |
 | | 任務還在讀取時顯示「讀取中」，找不到時顯示訊息，都可以關閉 |
-| | 總覽開啟的任務面板跟著輪詢更新 |
+| | 總覽開啟的任務面板跟著[即時更新](#即時更新) |
 | 對話框 | 標題與底部按鈕一直看得到，只有內容捲動 |
 | | 開啟時焦點在第一個輸入欄位 |
 | | 放寬、刪除類的確認：一句話的警示框、一列一項的事實表 |
@@ -719,11 +770,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | 待核准提醒 | 分頁標題 `(N) uran` |
 | | 開啟使用者選單的「核准通知」時，瀏覽器詢問權限 |
 | | 開啟後筆數增加時發通知，只寫筆數 |
-| 自動重新整理 | 設定 → WebUI 的「這個瀏覽器的設定」 |
-| | 5、10、30、60、120、300 秒或關閉，預設 10 秒 |
-| | 不合格的值用預設 |
-| | 改變後立即套用，不用按儲存 |
-| | 所有背景輪詢共用，分頁隱藏時暫停 |
+| 自動更新 | 經[即時更新](#即時更新)，每 3 或 10 秒 (依資料)，不可調整也不可關閉 |
 | 詳細頁的儲存 | Agent 頁、Environment 頁的每個表單各自儲存 |
 | | 按鈕在表單底部右側，名稱寫出儲存的範圍 |
 | | 沒有修改時停用，「建立 Environment」除外 |
@@ -767,7 +814,6 @@ claim 中卻沒有 session 的任務標為卡住。
 | `uran.theme` | 主題 |
 | `uran.nav` | 導覽收合 |
 | `uran.notify` | 核准通知 |
-| `uran.refreshSeconds` | 自動重新整理 |
 | `uran.bladeWidth` | 右側面板寬度 |
 | `uran.boardCardMin` | 總覽處理序列、完成序列卡片的最小寬度 (px) |
 | `uran.dashboard` | 總覽的版面：widget 的順序、大小、隱藏，時間範圍，略過的待處理，各 widget 的設定 (用量門檻、逾期分鐘數、Agent 列數) |
@@ -855,6 +901,8 @@ claim 中卻沒有 session 的任務標為卡住。
 | `POST /api/learn/stop` | 結束 |
 | `GET /api/learn/review` | 學到的套件 |
 | `POST /api/learn/apply` | 加入勾選的套件：`{packages}` |
+| `POST /api/stream` | [即時更新](#即時更新)：`{topics}`，回 `text/event-stream` |
+| | titania 處理，topic 的資料經 core 取得 |
 | `GET /api/sessions` | 這個帳號的 session，不含 id 與 token |
 | `POST /api/sessions/revoke-others` | 登出其他 session |
 | | 兩者由 titania 處理，不經 core |
@@ -870,6 +918,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | | titania 再檢查範圍與網域格式，超出時拒絕 init |
 | | 憑證的 SAN 不涵蓋 `web.hostname`、私鑰與憑證不配對時拒絕 init |
 | titania → core | `{"id", "op", "actor", "args"}` |
+| | 同時送出、還沒收到回覆的最多 8 個，其他在 titania 排隊 |
+| | 名額在收到回覆或通道中斷時才釋放；titania 等待逾時 (504) 不釋放 |
+| | 排隊的時間算在等待時間內 |
 | core → titania | `{"id", "ok": true, "result"}` 或 `{"id", "ok": false, "error"}` |
 
 | 情況 | core 的處理 |
@@ -882,6 +933,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 寫不進去就拒絕 |
 | 每分鐘超過下表的上限 | 回錯誤，不執行 |
 | 同時處理中的請求超過 8 個 | 回錯誤 `the core daemon is busy; try again` |
+| | 名額在送出回覆之前釋放 (titania 收到回覆後立即送出的下一個不會被拒) |
 | 容器指令：系統、程序、log、報表 | 固定參數 |
 | | 服務名稱、行數、紀錄種類只來自列舉 |
 | | 關鍵字與 agent 名稱只作為 `prospero records` 的參數值，不經 shell |
@@ -995,7 +1047,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | | `query` 是正規化的參數：依 API 的參數順序、重新百分比編碼，最多 512 bytes |
 | | core 遮蔽秘密後寫入 |
 | | 同一個 API 與正規化的參數 1 分鐘內只記一次 |
-| | 帶 `X-Uran-Poll` 的背景輪詢與確認 session 不記 |
+| | 即時更新、帶 `X-Uran-Poll` 的背景請求與確認 session 不記 |
 | `web_events_suppressed` | titania 沒送到 core 的 `logins`、`logouts`、`views` 數量 |
 | | 原因：core 斷線或拒絕 |
 | | 或同時送出的超過 16 個，登入登出與查看各自計算 |
@@ -1056,6 +1108,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 學習模式的審查沒有相依關係的分組，因為 Portia 不記錄 metadata 中的相依。
 - 稽核查詢每個日檔只讀最後 16 MiB、合計 64 MiB。
 - 每條連線一次 `exec`，啟動頻率無上限。
+- 每個分頁的即時更新一直佔一條連線 (與一個 `exec`)。瀏覽器對同一網站的 HTTP/1.1 連線數有上限 (常見為 6 條)，同時開很多分頁時，其他請求會等待。
 - 未加密 `tcp://` 的偵測只看環境變數，`docker context`、`podman system connection` 偵測不到。
 - `DOCKER_TLS_VERIFY` 非空且不是 `0` 時視為加密。
 - 本機其他程式可以：

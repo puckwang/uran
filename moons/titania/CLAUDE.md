@@ -23,7 +23,8 @@
     - `session.rs`：session、cookie、登入失敗退避
     - `security.rs`：安全 header (CSP 等)
     - `page.rs`：前端靜態檔、index.html 的 nonce 與 SRI
-    - `control.rs`：與 core 的控制通道 (init、請求與回覆)
+    - `control.rs`：與 core 的控制通道 (init、請求與回覆、排隊)
+    - `stream.rs`：即時更新 (SSE 串流、所有分頁共用的抓取)
     - `base64.rs`、`random.rs`
 - `tests/`：整合測試 (`server.rs` 啟動伺服器與假的 core；`cli.rs` 執行 binary)；`fixtures/` 為測試用的 CA、憑證與前端檔案
 - `docs/`：文件資料夾

@@ -41,6 +41,7 @@ use crate::random;
 use crate::routes::{self, Route};
 use crate::security;
 use crate::session::{Backoff, Denied, Sessions};
+use crate::stream::{self, Full, Hub};
 
 /// body 讀取的時間上限 (慢速傳送)
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,6 +76,8 @@ pub struct App {
     /// 最近記過的查看 (`路徑?正規化的查詢字串` → 時間)
     views: Mutex<HashMap<String, Instant>>,
     events: Arc<WebEvents>,
+    /// 即時更新的共用抓取
+    pub hub: Hub,
 }
 
 impl App {
@@ -89,6 +92,7 @@ impl App {
             csp: Mutex::new((Instant::now(), 0)),
             views: Mutex::new(HashMap::new()),
             events: WebEvents::new(core),
+            hub: Hub::default(),
         })
     }
 
@@ -431,7 +435,7 @@ struct Authed {
     user: Username,
 }
 
-async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> {
+async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<Body> {
     let Some(cfg) = app.core.config() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "not ready");
     };
@@ -476,19 +480,10 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
     let authed = if route.needs_session() {
         // cookie 與 X-Uran-CSRF 兩者都要 (GET 也一樣)；header 必須正好一個，只從 header 讀
         let token = checks::single(headers, "x-uran-csrf");
-        let mut s = app.sessions(&cfg);
-        let id = s.id_from(headers);
-        let now = Instant::now();
-        // 閒置或登入時間到而結束：寫一筆登出稽核 (authorize 會刪除 session)
-        let ending = s.ending(id.as_deref(), cfg.credentials, now);
-        match s.authorize(id.as_deref(), token, poll, cfg.credentials, now) {
-            Err(Denied::Login) => {
-                drop(s);
-                if let Some(reason) = ending {
-                    notify(app, &cfg.user, Op::SessionLogout(SessionLogout { reason, count: 1 }));
-                }
-                return error(StatusCode::UNAUTHORIZED, "login required");
-            }
+        let id = app.sessions(&cfg).id_from(headers);
+        // 串流不論有沒有帶 X-Uran-Poll 都不延長閒置時間
+        match authorize(app, &cfg, id.as_deref(), token, poll || route == Route::Stream) {
+            Err(Denied::Login) => return error(StatusCode::UNAUTHORIZED, "login required"),
             Err(Denied::Token) => return error(StatusCode::FORBIDDEN, "invalid CSRF token"),
             Ok(user) => match id {
                 Some(id) => Some(Authed { id, user }),
@@ -548,6 +543,12 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
         },
         (Route::Login, _) => login(app, &cfg, headers, &body).await,
         (Route::CspReport, _) => csp_report(app, &cfg, &body).await,
+        (Route::Stream, Some(a)) => {
+            let token = checks::single(headers, "x-uran-csrf")
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default();
+            open_stream(app, a, token, &body)
+        }
         (route, Some(a)) => {
             // 查看的稽核：使用者操作的 GET (確認 session 本身除外)，驗證通過且成功回應之後才記
             let view = route.method() == Method::GET && !poll && route != Route::Session;
@@ -556,10 +557,96 @@ async fn dispatch(app: &App, req: Request<Body>, nonce: &str) -> Response<Body> 
             if view && res.status().is_success() {
                 record_view(app, &user, path, route, &query);
             }
+            // 寫入成功：即時更新的 topic 立即重取
+            if route.changes_data() && res.status().is_success() {
+                app.hub.poke();
+            }
             res
         }
         (_, None) => error(StatusCode::UNAUTHORIZED, "login required"),
     }
+}
+
+/// session 與 CSRF token 的驗證 (`poll` 時不延長閒置時間)。閒置或登入時間到而結束時寫一筆登出稽核
+/// (authorize 會刪除 session)
+fn authorize(app: &App, cfg: &Config, id: Option<&str>, token: Option<&[u8]>, poll: bool) -> Result<Username, Denied> {
+    let mut s = app.sessions(cfg);
+    let now = Instant::now();
+    let ending = s.ending(id, cfg.credentials, now);
+    let r = s.authorize(id, token, poll, cfg.credentials, now);
+    drop(s);
+    if r == Err(Denied::Login)
+        && let Some(reason) = ending
+    {
+        notify(app, &cfg.user, Op::SessionLogout(SessionLogout { reason, count: 1 }));
+    }
+    r
+}
+
+// ---- 即時更新 ----
+
+/// 一個 topic 的資料：以 `web.user` 呼叫同一套 API (不帶 session；可訂閱的 API 都不依 session 而不同)
+pub async fn topic_snapshot(app: &App, route: Route, q: &Params) -> stream::Snapshot {
+    /// 一份資料的上限 (清單約 768 KiB 內)
+    const MAX_SNAPSHOT: usize = 4 * 1024 * 1024;
+    let fail = |status: StatusCode, msg: &str| stream::Snapshot {
+        status: status.as_u16(),
+        body: serde_json::to_vec(&ErrorOut {
+            error: msg,
+            field: None,
+        })
+        .unwrap_or_default()
+        .into(),
+    };
+    let Some(cfg) = app.core.config() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "not ready");
+    };
+    debug_assert!(route.streamable());
+    let a = Authed {
+        id: String::new(),
+        user: cfg.user.clone(),
+    };
+    let res = authed_api(app, route, a, b"", q, &cfg).await;
+    let status = res.status();
+    match to_bytes(res.into_body(), MAX_SNAPSHOT).await {
+        // 事件的 data 只能有一行：body 都由 json_response 產生 (不含換行)，仍再確認
+        Ok(b) if !b.contains(&b'\n') && !b.contains(&b'\r') => stream::Snapshot {
+            status: status.as_u16(),
+            body: b,
+        },
+        _ => fail(StatusCode::BAD_GATEWAY, "the result is too large"),
+    }
+}
+
+/// `POST /api/stream`：檢查 topic、佔名額、訂閱，回 `text/event-stream`
+fn open_stream(app: &Arc<App>, a: Authed, token: Vec<u8>, body: &[u8]) -> Response<Body> {
+    let topics = match stream::parse(body) {
+        Ok(t) => t,
+        Err(e) => return invalid(e),
+    };
+    let full = |f: Full| match f {
+        Full::Streams => error(StatusCode::SERVICE_UNAVAILABLE, "too many streams"),
+        Full::Topics => error(StatusCode::SERVICE_UNAVAILABLE, "too many topics"),
+    };
+    let permit = match app.hub.stream_slot() {
+        Ok(p) => p,
+        Err(f) => return full(f),
+    };
+    let subs = match app.hub.subscribe(app, &topics) {
+        Ok(s) => s,
+        Err(f) => return full(f),
+    };
+    let id = a.id;
+    let valid = move |app: &App| {
+        app.core
+            .config()
+            .is_some_and(|cfg| authorize(app, &cfg, Some(&id), Some(&token), true).is_ok())
+    };
+    let body = stream::open(app.clone(), topics, subs, permit, valid);
+    let mut res = Response::new(Body::new(body));
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    res
 }
 
 /// 沒有參數的 POST：body 為空或 `{}`
@@ -570,7 +657,7 @@ fn empty_body(body: &[u8]) -> Result<(), Invalid> {
     structure::<Empty>(body).map(|_| ())
 }
 
-type Params = HashMap<&'static str, String>;
+pub type Params = HashMap<&'static str, String>;
 
 fn param<'a>(q: &'a Params, key: &str) -> &'a str {
     q.get(key).map(String::as_str).unwrap_or("")
@@ -1003,7 +1090,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
             json_response(StatusCode::OK, &RevokedOut { revoked: n as u64 })
         }
-        Route::Login | Route::CspReport | Route::Asset | Route::Index => error(StatusCode::NOT_FOUND, "not found"),
+        Route::Login | Route::CspReport | Route::Asset | Route::Index | Route::Stream => {
+            error(StatusCode::NOT_FOUND, "not found")
+        }
     }
 }
 

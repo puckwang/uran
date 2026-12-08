@@ -56,9 +56,11 @@
 - 變更 agent 自己執行 `claude plugin`、修改 `~/.claude/plugins/` 由詢問改為拒絕
 - 變更新 Agent 的預設 Tool 權限：允許 `Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP` 與 `mcp__uran` (Auto 的 `claude -p` 無法回答權限詢問；仍受 managed-settings 的 deny、ask 與沙箱限制)，既有的 Agent 不變
 - 變更 WebUI 的數值提示改為共用的浮層 (限制在視窗內)、下拉選單改為固定定位，不再讓對話框與 widget 出現卷軸
+- 變更 WebUI 的自動更新改為 SSE 推送 (每個分頁一條 `POST /api/stream`)：titania 替所有分頁共用每份資料，每 3 秒 (待核准、待處理、任務、todo) 或 10 秒 (其他) 向 core 取一次、內容改變才推送，寫入後立即重取；移除「設定 → WebUI」的「自動重新整理」(`uran.refreshSeconds`)
 
 ### Fixed
 - 修正 macOS 上 agent 容器讀不到 managed-settings (每個 `uran` 指令都換掉檔案，virtiofs 的單檔掛載因此失效)，造成 tool 紀錄、supervisor 建議、配額沒有回報，deny 與 ask 規則也沒有生效：改為原地覆寫，開 session 前在容器內比對 managed 設定，不符時重建或拒絕
+- 修正 WebUI 有時出現 `the core daemon is busy; try again`：titania 送往 core 的請求同時最多 8 個，其他排隊；titania 逾時不釋放名額，core 在送出回覆前釋放名額
 - 修正 `~/.uran/claude/` 內的 macOS Finder 檔案 (`.DS_Store`、`._*`) 使 `uran claude` 與啟動失敗 (`must be UTF-8 text`)：一般檔案略過，同名的 symlink 仍拒絕
 - 修正 WebUI 總覽 GitLab widget 的長專案路徑撐出水平卷軸
 - 修正 GitLab 任務的 checkout、`fetch_discussion` 讀取機密 Issue (例如任務建立後才改為機密)：一律拒絕
