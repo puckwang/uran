@@ -29,6 +29,7 @@ const agentView = (name: string, sessions: number, stuck: number | null = null):
   sessions,
   stuck_task: stuck,
   configured: true,
+  supervises: [],
 });
 
 const approval = (id: number, agent: string, task_id: number, expiresInMin: number, status = "pending", action = "push ci"): ApprovalView => ({

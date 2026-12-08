@@ -306,7 +306,7 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   await login(page);
   // 新增 Agent 的 Environment 下拉：對話框內容不變成可捲動，卡片在按鈕下方且在視窗內
   await page.goto("/#/agents");
-  await page.getByRole("toolbar").getByRole("button", { name: "新增" }).click();
+  await page.getByRole("toolbar").getByRole("button", { name: "新增 Agent" }).click();
   const dlg = page.getByRole("dialog", { name: "新增 Agent" });
   const body = dlg.locator(".dialog-b");
   const scrolls = () => body.evaluate((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth);

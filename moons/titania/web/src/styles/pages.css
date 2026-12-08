@@ -1691,6 +1691,22 @@ a.ag-todo-n {
   font-weight: 600;
 }
 
+.ag-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 4px 0 8px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.ag-checks-l {
+  width: 100%;
+  padding: 0;
+  font-size: 12px;
+}
+
 .ag-kinds {
   display: flex;
   gap: 16px;
@@ -1750,13 +1766,6 @@ a.ag-todo-n {
 .ato-saving {
   display: inline-flex;
   color: var(--pri);
-}
-
-.ato-note {
-  margin: 0;
-  padding: 10px 16px 0;
-  color: var(--dim);
-  font-size: 12px;
 }
 
 .ato-order {
@@ -2443,11 +2452,6 @@ a.ag-todo-n {
 }
 
 /* 兩欄的說明高度一致：層級說明與編輯區上下對齊 */
-@media (min-width: 900px) {
-  .ec-file > .ag-note {
-    min-height: 36px;
-  }
-}
 
 /* 看板 (#/board)：正常為灰白；黃框＝等你核准、琥珀＝接近時限；紅只用於錯誤的外框與標籤，不用紅色底 */
 .bd {

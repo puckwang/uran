@@ -203,7 +203,8 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
   await page.goto("/#/environments/web");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   await expect(sec.getByRole("status", { name: "讓 Agent 修改" })).toContainText("關閉");
-  await expect(sec.locator(".hint").first()).toContainText("新的 session 立即生效");
+  // 說明放在 ⓘ：每個檔案的標題旁
+  await expect(sec.locator(".set-info-tip").first()).toContainText("新的 session 立即生效");
   // 表單改到一半，另外儲存 CLAUDE.md：表單的修改保留
   const form = page.getByRole("form", { name: "Environment 設定" });
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("a.example.com");

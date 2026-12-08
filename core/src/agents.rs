@@ -338,12 +338,7 @@ pub const MAX_SUPERVISES: usize = 16;
 /// claude 的模型名稱或別名 (例：`opus`、`sonnet`、`claude-opus-5-5`、`opus[1m]`)：
 /// 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 bytes (當成 `--model` 的值，不會被當成選項)
 pub fn valid_model(m: &str) -> bool {
-    (1..=64).contains(&m.len())
-        && m.bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && m.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'[' | b']'))
+    uran_web_proto::admin::model_ok(m)
 }
 
 /// 全部的 Environment 與 Agent 設定的檢查 (由 [`crate::config::Config::check`] 呼叫)。

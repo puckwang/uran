@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::admin::agent_name_ok;
+use crate::admin::{agent_name_ok, model_ok};
 use crate::text::{Invalid, check_text};
 use crate::wire::{Id, bounded};
 
@@ -33,6 +33,57 @@ impl Name {
 impl<'de> Deserialize<'de> for Name {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Name::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// claude 的模型名稱或別名 ([`model_ok`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Model(String);
+
+impl Model {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Model {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if model_ok(&s) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid model"))
+        }
+    }
+}
+
+/// 必填、可為 `null` 的模型 (省略時拒絕，不當成 `null`)
+fn required_model<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Model>, D::Error> {
+    Option::<Model>::deserialize(d)
+}
+
+/// Agent 名稱的清單：最多 `MAX` 個、不重複
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(transparent)]
+pub struct Names<const MAX: usize>(Vec<Name>);
+
+impl<const MAX: usize> Names<MAX> {
+    pub fn items(&self) -> &[Name] {
+        &self.0
+    }
+}
+
+impl<'de, const MAX: usize> Deserialize<'de> for Names<MAX> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<Name>::deserialize(d)?;
+        if v.len() > MAX {
+            return Err(serde::de::Error::custom("too many agents"));
+        }
+        if v.iter().enumerate().any(|(i, n)| v[..i].contains(n)) {
+            return Err(serde::de::Error::custom("duplicate agent"));
+        }
+        Ok(Self(v))
     }
 }
 
@@ -128,6 +179,13 @@ pub struct AgentSave {
     #[serde(deserialize_with = "bounded::<_, 1, 120>")]
     pub task_minutes: u16,
     pub rules: Vec<RuleInput>,
+    /// claude 的 `--model`；`null` 為 Claude Code 的預設
+    #[serde(deserialize_with = "required_model")]
+    pub model: Option<Model>,
+    /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
+    pub supervises: Names<16>,
+    /// 監督這個 Agent 的 Agent (Agent 上限 64)；存檔時更新它們的 `supervises`
+    pub supervisors: Names<64>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -369,6 +427,12 @@ pub struct AgentDetail {
     pub concurrency: u32,
     pub task_minutes: u32,
     pub rules: Vec<RuleView>,
+    /// claude 的 `--model`；`None` 為 Claude Code 的預設
+    pub model: Option<String>,
+    /// 這個 Agent 監督的 Agent
+    pub supervises: Vec<String>,
+    /// 監督這個 Agent 的 Agent
+    pub supervisors: Vec<String>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -938,8 +1002,26 @@ mod tests {
             assert!(de::<ByName>(bad).is_err(), "{bad}");
         }
         let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
-            "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}]}"#;
-        assert_eq!(de::<AgentSave>(ok).unwrap().rules[0].projects.items(), ["g/p", "7"]);
+            "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}],
+            "model":"opus","supervises":["a","b"],"supervisors":[]}"#;
+        let a = de::<AgentSave>(ok).unwrap();
+        assert_eq!(a.rules[0].projects.items(), ["g/p", "7"]);
+        assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
+        assert_eq!(a.supervises.items().len(), 2);
+        for good in [
+            ok.replace("\"opus\"", "null"),
+            ok.replace("\"opus\"", "\"claude-opus-5-5\""),
+            ok.replace("\"opus\"", "\"opus[1m]\""),
+            ok.replace(
+                "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
+                "\"supervises\":[],\"supervisors\":[\"lead\"]",
+            ),
+        ] {
+            assert!(de::<AgentSave>(&good).is_ok(), "{good}");
+        }
+        let sixteen: Vec<String> = (0..16).map(|i| format!("\"a{i}\"")).collect();
+        let seventeen = format!("{},\"a16\"", sixteen.join(","));
+        assert!(de::<AgentSave>(&ok.replace("\"a\",\"b\"", &sixteen.join(","))).is_ok());
         for bad in [
             ok.replace("\"concurrency\":2", "\"concurrency\":5"),
             ok.replace("\"task_minutes\":30", "\"task_minutes\":0"),
@@ -948,6 +1030,30 @@ mod tests {
             ok.replace("\"g/p\"", "\"\""),
             ok.replace("\"team\"", "\"t\\u202eam\""),
             ok.replace("\"rules\"", "\"rule\""),
+            // 模型：選項、大小寫、空白、控制與 bidi 字元、全形、過長、型別混淆、省略
+            ok.replace("\"opus\"", "\"--dangerously-skip-permissions\""),
+            ok.replace("\"opus\"", "\"-p\""),
+            ok.replace("\"opus\"", "\"Opus\""),
+            ok.replace("\"opus\"", "\"op us\""),
+            ok.replace("\"opus\"", "\"opus\\n\""),
+            ok.replace("\"opus\"", "\"opus\\u202e\""),
+            ok.replace("\"opus\"", "\"ｏｐｕｓ\""),
+            ok.replace("\"opus\"", "\"\""),
+            ok.replace("\"opus\"", &format!("\"{}\"", "a".repeat(65))),
+            ok.replace("\"opus\"", "[\"opus\"]"),
+            ok.replace("\"opus\"", "1"),
+            ok.replace("\"model\":\"opus\",", ""),
+            ok.replace("\"model\":\"opus\"", "\"model\":\"opus\",\"model\":\"haiku\""),
+            // 監督：名稱規則、路徑穿越、重複、超過上限、省略、未知欄位
+            ok.replace("[\"a\",\"b\"]", "[\"../a\"]"),
+            ok.replace("[\"a\",\"b\"]", "[\"A\"]"),
+            ok.replace("[\"a\",\"b\"]", "[\"a\",\"a\"]"),
+            ok.replace("[\"a\",\"b\"]", "[\"a \"]"),
+            ok.replace("[\"a\",\"b\"]", "\"a\""),
+            ok.replace("\"a\",\"b\"", &seventeen),
+            ok.replace("\"supervisors\":[]", "\"supervisors\":[\"x\",\"x\"]"),
+            ok.replace(",\"supervisors\":[]", ""),
+            ok.replace("\"supervisors\":[]", "\"supervisors\":[],\"supervised\":[]"),
         ] {
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
         }

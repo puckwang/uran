@@ -274,15 +274,8 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 }
 
 
-/** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器) */
-export function LiveHint({ subject = "" }: { subject?: string }) {
-  return (
-    <p className="hint">
-      <Icon name="info" size={14} />
-      <span>{subject}儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。</span>
-    </p>
-  );
-}
+/** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器)；接在檔案說明 icon 的文字後面 */
+export const LIVE_HELP = "儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。";
 
 /** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等) */
 export function StartHint({ items }: { items: readonly string[] }) {

@@ -348,6 +348,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 已從設定移除的名稱只在仍有 session、claim 中的任務或待核准時列出：標「已移除」，不可進入 Agent 頁 (總覽與任務面板也不給連結)、沒有 Auto 開關；結束 session、在任務面板「釋放任務」(取消它 claim 中的任務，之後可重新排入) 後就不再列出 |
 | | | | 只在任務歷史出現過的名稱不列出 |
 | | | 卡片 | 狀態、session 數、目前任務、Environment |
+| | | | supervisor 標「Supervisor」，滑過看監督的 Agent |
 | | | | Auto 的狀態與剩餘時間，可開啟或停止 |
 | | | | CPU 與 RAM 長條、背景程序數 |
 | | | | 待辦數、最短的任務剩餘時間 |
@@ -355,14 +356,22 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | 操作列 | 新增 Agent：名稱、Environment |
 | | | | 預設並行數 1、每個任務 15 分鐘、沒有規則 |
 | | | | 建立後開 Agent 頁 |
+| | | | 新增 Supervisor：名稱、Environment、監督的 Agent (勾選，至少一個) |
+| | | | 監督的 Agent 的選項：設定中、沒有監督別人的 Agent；沒有選項時不能建立 |
+| | | | 預設值同新增 Agent；建立前確認 (見 Agent 頁的「監督」) |
 | | | | 全部停止：確認後停止所有 Agent 的 Auto |
 | | | 待辦 | 所有 Agent 未完成的 todo |
 | | | | 依 Agent 分組，進行中在前 |
 | | | | 唯讀，由 agent 以 MCP 管理 |
 | Agent 頁 | `#/agents/<名稱>` | 頂部 | 狀態、Auto、session 數、Environment 連結 |
 | | | 設定 | Environment、並行數、每個任務的分鐘數 |
+| | | | 模型：claude 的 `--model`，空白為 Claude Code 的預設；建議 `opus`、`sonnet`、`haiku`，格式見 [`model`](configuration.md#agents名稱)；下一個 session 生效 |
+| | | 監督 | 監督的 Agent：勾選；選項為其他設定中、沒有監督別人的 Agent；有勾選時這個 Agent 就是 supervisor |
+| | | | Supervisor：勾選監督這個 Agent 的 Agent；選項為其他設定中、沒有被監督的 Agent；勾選的 Agent 的 `supervises` 加入這個 Agent，取消勾選則移除 |
+| | | | 兩者不能都勾選 (兩層，見 [Supervisor](architecture.md#supervisor))；前端先擋，core 存檔時再檢查 |
+| | | | 新增監督關係時先確認 (supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議給它)；稽核記 `loosening` |
 | | | Auto 規則 | 類型、專案、群組 |
-| | | | 設定與規則用底部的「儲存 Agent 設定」一起儲存 |
+| | | | 設定、監督與規則用底部的「儲存 Agent 設定」一起儲存 |
 | | | `CLAUDE.md` | `/workspace/<agent>/CLAUDE.md`，在 Environment 的容器內讀寫 |
 | | | Tool 權限 | `settings.json` |
 | | | 用量 | 近 7 天 |
@@ -618,8 +627,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 有條件的提醒另列在警示框外 |
 | 訊息 | 成功：右上角的 toast，4 秒後消失 |
 | | 錯誤：留在原位，直到下次操作或關閉 |
+| 說明 | 說明文字放在 ⓘ 或 `i` (滑過或 focus 顯示)，不在頁面、表單、對話框寫說明段落；確認對話框的事實表不算說明 |
 | 生效提示 | 要 `uran start` 才生效的設定鍵：儲存後的提示與表單上方的說明列出名稱 |
-| | 全域與 Environment 的 CLAUDE.md、settings.json：說明「新的 session 立即生效」 |
+| | 全域與 Environment 的 CLAUDE.md、settings.json：標題旁的 ⓘ 說明「新的 session 立即生效」 |
 | | 這些檔案原地更新，不必重建容器 |
 | | 設定已改變、需要重建的 Environment 容器：系統頁的提示與「套用」 |
 | 設定的層級 | 在全域、Environment、Agent 的每個 `CLAUDE.md`、`settings.json` 編輯處 |
@@ -766,7 +776,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | `POST /api/decoy/ack` | 解除誘餌檔的鎖：`{name}` (Environment)，放寬；沒有鎖時拒絕；先寫稽核 `decoy` (`action: ack`)，寫不進去就不解除 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則 |
+| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、監督的 Agent、Supervisor |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text}` |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、Auto 開啟、持有或被指定任務時拒絕 |

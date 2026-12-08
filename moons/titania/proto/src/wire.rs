@@ -880,6 +880,9 @@ pub struct AgentView {
     /// 設定內的 Agent；`false` 是已從設定移除、但還有 session 或 claim 中任務的名稱 (不可進入詳情)
     #[serde(default)]
     pub configured: bool,
+    /// 這個 Agent 監督的 Agent (不是 supervisor 時為空)
+    #[serde(default)]
+    pub supervises: Vec<String>,
 }
 
 /// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)

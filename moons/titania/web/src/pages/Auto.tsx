@@ -3,7 +3,7 @@ import { api, ApiError } from "../api/client";
 import type { AutoRunView, AutoStatusView, PendingItem } from "../api/types";
 import { Icon } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, Cmd, CmdBar, Empty, LoadBar, MessageBar, PageTitle, Spinner, Switch, Txt } from "../components/ui";
+import { BadText, Cmd, CmdBar, Empty, InfoTip, LoadBar, MessageBar, PageTitle, Spinner, Switch, Txt } from "../components/ui";
 import { isFailedResult, moveItem, runSeconds, taskLeftSeconds } from "../lib/auto";
 import { formatMs, formatTime } from "../lib/format";
 import { clean } from "../lib/text";
@@ -76,8 +76,9 @@ function OrderEditor({ order, onSaved, onError }: { order: string[]; onSaved: (m
   };
   return (
     <section className="fcard" aria-label="分派順序">
-      <h3>分派順序</h3>
-      <p className="ato-note">由上而下，第一個規則符合的 Agent 取得任務；它忙碌時任務等待，不會改交給下一個 Agent。調整後立即儲存。</p>
+      <h3>
+        分派順序 <InfoTip id="ato-order-help" text="由上而下，第一個規則符合的 Agent 取得任務；它忙碌時任務等待，不會改交給下一個 Agent。調整後立即儲存。" label="分派順序的說明" />
+      </h3>
       <LoadBar on={busy} />
       <ol className="ato-order" aria-busy={busy || undefined}>
         {draft.map((name, i) => (

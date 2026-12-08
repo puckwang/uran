@@ -6,7 +6,7 @@ import type { AgentFileKind, ClaudeEditView, ClaudeProposal, EnvironmentView } f
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { BadText, LiveHint, Btn, Confirm, MessageBar, MinutesDialog, Txt } from "../components/ui";
+import { BadText, InfoTip, LIVE_HELP, Btn, Confirm, MessageBar, MinutesDialog, Txt } from "../components/ui";
 import { canStopEdit, CLAUDE_EDIT_MAX, editPhaseText } from "../lib/claudeEdit";
 import { lineDiff, mentionsField, type DiffLine } from "../lib/diff";
 import { clean } from "../lib/text";
@@ -23,8 +23,9 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
   const title = FILE_TITLE[file];
   return (
     <section className="ec-file" aria-label={`Environment 的 ${title}`}>
-      <h3 className="ec-h">{title}</h3>
-      <p className="ag-note">{NOTE[file]}</p>
+      <h3 className="ec-h">
+        {title} <InfoTip id={`ec-help-${env}-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${title} 的說明`} />
+      </h3>
       <ClaudeLayers file={file} scope="environment" env={env} />
       <div className="field">
         <textarea
@@ -117,8 +118,9 @@ function ReviewPanel({ env, p, busy, onDecide }: { env: EnvironmentView; p: Clau
       <DiffBlock title="CLAUDE.md" before={env.memory} after={p.memory} risky={[]} />
       {p.lost.length > 0 && (
         <div className="ec-lost">
-          <h4 className="ec-dh">無法套用的變更</h4>
-          <p className="ag-note">Environment 層無法表達這些變更 (例如改到全域的值或其他檔案)，套用時會略過。</p>
+          <h4 className="ec-dh">
+            無法套用的變更 <InfoTip id="ec-lost-help" text="Environment 層無法表達這些變更 (例如改到全域的值或其他檔案)，套用時會略過。" label="略過的變更的說明" />
+          </h4>
           <ul>
             {p.lost.map((l, i) => (
               <li key={i}>
@@ -209,7 +211,6 @@ export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: (
           <span>{edit?.phase === "review" ? "檢視 Agent 的修改 (套用或捨棄) 後才能編輯。" : "Agent 修改期間無法在這裡編輯；結束並檢視後才能編輯。"}</span>
         </p>
       )}
-      <LiveHint />
       <div className="ec-files">
         <EnvClaudeFile env={env.name} file="memory" text={env.memory} locked={locked} onSaved={onReload} />
         <EnvClaudeFile env={env.name} file="settings" text={env.settings ?? ""} locked={locked} onSaved={onReload} />

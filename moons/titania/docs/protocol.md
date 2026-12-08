@@ -16,10 +16,12 @@
 | | `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除 |
 | | `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕 |
 | | 寫入後清除快取 |
-| `GET /api/agents` | `AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task, configured}` |
+| `GET /api/agents` | `AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task, configured, supervises}` |
+| | `supervises` 為這個 Agent 監督的 Agent (不是 supervisor 時為空) |
 | | `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱 |
 | | `state` 為 `waiting`、`working`、`session`、`idle`、`off` |
-| `GET /api/agents/detail?name=` | `AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], memory, settings, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}` |
+| `GET /api/agents/detail?name=` | `AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], model, supervises, supervisors, memory, settings, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}` |
+| | `model` 為 `null` 時用 Claude Code 的預設；`supervisors` 為監督這個 Agent 的 Agent
 | `GET /api/environments` | `EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}` |
 | | `container` 為 `running`、`stopped`、`unknown` |
 | | `forwards` 為永久轉送的 port |

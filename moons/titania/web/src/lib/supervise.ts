@@ -1,0 +1,56 @@
+// Agent 的模型與監督 (supervisor) 的前端檢查與選項；core 存檔時以設定的規則再檢查一次
+import type { AgentView } from "../api/types";
+
+/** 一個 supervisor 最多監督幾個 Agent (core 的 `MAX_SUPERVISES`) */
+export const MAX_SUPERVISES = 16;
+
+/** 模型欄位的建議值 */
+export const MODEL_HINTS = ["opus", "sonnet", "haiku"] as const;
+
+// 同 proto 的 `model_ok`：小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
+const MODEL_RE = /^[a-z0-9][a-z0-9._[\]-]{0,63}$/;
+
+/** 模型欄位：空白為 Claude Code 的預設 (`null`)；格式不對時回錯誤訊息 */
+export function parseModel(s: string): { model: string | null } | { error: string } {
+  const t = s.trim();
+  if (t === "") return { model: null };
+  return MODEL_RE.test(t) ? { model: t } : { error: "小寫英數開頭，只能有小寫英數與 . - _ [ ]，最多 64 字" };
+}
+
+/** 設定中、不是自己、沒有監督別人的 Agent：可以被 `self` 監督 */
+export function superviseOptions(agents: readonly AgentView[], self: string): string[] {
+  return agents.filter((a) => a.configured && a.name !== self && a.supervises.length === 0).map((a) => a.name);
+}
+
+/** 設定中、不是自己、沒有被別人監督的 Agent：可以監督 `self` */
+export function supervisorOptions(agents: readonly AgentView[], self: string): string[] {
+  const supervised = new Set(agents.flatMap((a) => a.supervises));
+  return agents.filter((a) => a.configured && a.name !== self && !supervised.has(a.name)).map((a) => a.name);
+}
+
+/** 兩層與上限的檢查：同時監督別人又被監督、超過上限時回錯誤訊息 */
+export function checkSupervision(supervises: readonly string[], supervisors: readonly string[]): string | null {
+  if (supervises.length > 0 && supervisors.length > 0) return "只有兩層：不能同時監督別人又被監督，請取消其中一邊";
+  if (supervises.length > MAX_SUPERVISES) return `最多監督 ${MAX_SUPERVISES} 個 Agent`;
+  return null;
+}
+
+/** 新增的監督關係 (`supervisor → 被監督者`)：存檔前要確認 */
+export function addedPairs(self: string, before: { supervises: readonly string[]; supervisors: readonly string[] }, after: { supervises: readonly string[]; supervisors: readonly string[] }): string[] {
+  return [
+    ...after.supervises.filter((n) => !before.supervises.includes(n)).map((n) => `${self} → ${n}`),
+    ...after.supervisors.filter((n) => !before.supervisors.includes(n)).map((n) => `${n} → ${self}`),
+  ];
+}
+
+/** 勾選清單切換一項，保持 `options` 的順序 */
+export function toggle(options: readonly string[], picked: readonly string[], name: string, on: boolean): string[] {
+  return options.filter((n) => (n === name ? on : picked.includes(n)));
+}
+
+/** 新增監督關係的確認說明 */
+export const SUPERVISE_FACTS = [
+  ["supervisor 可以", "看被監督 Agent 的任務、todo、session 與最近 1 小時的 tool 使用，並送建議給它"],
+  ["supervisor 不能", "claim、轉移、完成或停止被監督 Agent 的任務"],
+  ["身分", "agent 的身分未認證，其他 agent 可以冒用 supervisor 的名稱送建議"],
+] as const;

@@ -105,6 +105,11 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 sessions: mine as u32,
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
+                supervises: cfg
+                    .agents
+                    .get(name)
+                    .map(|a| a.supervises.iter().map(|n| mask.field(n)).collect())
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -155,11 +160,61 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         concurrency: a.auto.concurrency,
         task_minutes: a.auto.task_minutes,
         rules: a.auto.rules.iter().map(rule_view).collect(),
+        model: a.model.as_deref().map(|m| mask.field(m)),
+        supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
+        supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
         memory: mask.editable(&memory),
         settings: mask.editable(&settings),
         auto_until_ms: auto::active(&ctx.home).get(name).map(|u| *u as i64 * 1000),
         usage: usage_view(ctx, mask, name).unwrap_or_default(),
     })
+}
+
+/// 監督 `name` 的 Agent (依名稱排序)
+pub(super) fn supervisors_of(cfg: &Config, name: &str) -> Vec<String> {
+    cfg.agents
+        .iter()
+        .filter(|(_, a)| a.supervises.iter().any(|s| s == name))
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// 與 `name` 有關的監督關係 (supervisor, 被監督者)
+fn supervision_pairs(cfg: &Config, name: &str) -> std::collections::BTreeSet<(String, String)> {
+    let mut pairs: std::collections::BTreeSet<_> = supervisors_of(cfg, name)
+        .into_iter()
+        .map(|s| (s, name.to_string()))
+        .collect();
+    if let Some(a) = cfg.agents.get(name) {
+        pairs.extend(a.supervises.iter().map(|t| (name.to_string(), t.clone())));
+    }
+    pairs
+}
+
+/// 讓監督 `name` 的 Agent 正好是 `wanted`：列出的 Agent 的 `supervises` 加入 `name`，其他的移除。
+/// 列出的 Agent 必須已設定 (不會順便建立)；自己、兩層等由 [`Config::check`] 檢查
+fn set_supervisors(
+    cfg: &mut Config,
+    name: &str,
+    wanted: &[uran_web_proto::agents::Name],
+) -> std::result::Result<(), String> {
+    if let Some(w) = wanted.iter().find(|w| !cfg.agents.contains_key(w.as_str())) {
+        return Err(format!("no agent {}", w.as_str()));
+    }
+    for (n, a) in cfg.agents.iter_mut() {
+        let want = wanted.iter().any(|w| w.as_str() == n);
+        // 自己的 `supervises` 已照參數設定：不在這裡移除 (列出自己時由 check 拒絕)
+        if n == name && !want {
+            continue;
+        }
+        let has = a.supervises.iter().any(|s| s == name);
+        if want && !has {
+            a.supervises.push(name.to_string());
+        } else if !want && has {
+            a.supervises.retain(|s| s != name);
+        }
+    }
+    Ok(())
 }
 
 /// 近 7 天的用量；hook 警示：近 24 小時有超過 2 分鐘的 Auto 執行，從它開始後卻沒有任何回報
@@ -235,13 +290,32 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .map_or(agents::DEFAULT_ENV.to_string(), |x| x.environment.clone());
     // 移到網域或套件較多的 Environment 是放寬 (WebUI 的確認對話框即為 --yes；稽核記 loosening)
     let loosening = envs::moving_loosens(&cfg, &from, a.environment.as_str());
+    let snapshot = |cfg: &Config| {
+        // 新建時以預設值為 before，與既有 Agent 的格式相同
+        let entry = cfg.agents.get(&name).cloned().unwrap_or_default();
+        let mut v = serde_json::to_value(entry).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("supervisors".into(), json!(supervisors_of(cfg, &name)));
+        }
+        v
+    };
+    let before = snapshot(&cfg);
+    let pairs_before = supervision_pairs(&cfg, &name);
     let entry = cfg.agents.entry(name.clone()).or_default();
-    let before = serde_json::to_value(&*entry).unwrap_or_default();
     entry.environment = a.environment.as_str().to_string();
     entry.auto.concurrency = u32::from(a.concurrency);
     entry.auto.task_minutes = u32::from(a.task_minutes);
     entry.auto.rules = rules;
-    let after = serde_json::to_value(&*entry).unwrap_or_default();
+    entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
+    entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
+    set_supervisors(&mut cfg, &name, a.supervisors.items())?;
+    let after = snapshot(&cfg);
+    // 新增監督關係是放寬：supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議 (WebUI 先確認)
+    let loosening = loosening
+        || supervision_pairs(&cfg, &name)
+            .difference(&pairs_before)
+            .next()
+            .is_some();
     cfg.check().map_err(safe)?;
     audit_first(
         ctx,

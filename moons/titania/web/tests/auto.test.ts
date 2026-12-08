@@ -137,8 +137,11 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     concurrency: 2,
     task_minutes: 30,
     rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: [] }],
+    model: "opus",
+    supervises: ["a", "b"],
+    supervisors: [],
   } as unknown as AgentDetail;
-  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }] };
+  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", supervises: ["b", "a"], supervisors: [] as string[] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -152,6 +155,13 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, kinds: ["mr"] }] })).toBe(true);
     expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, groups: "team" }] })).toBe(true);
     expect(agentDirty(detail, { ...same, rules: [...same.rules, { kinds: ["mr"], projects: "", groups: "" }] })).toBe(true);
+    // 模型：前後空白不算修改，清空 (預設) 算
+    expect(agentDirty(detail, { ...same, model: " opus " })).toBe(false);
+    expect(agentDirty(detail, { ...same, model: "" })).toBe(true);
+    expect(agentDirty(detail, { ...same, model: "sonnet" })).toBe(true);
+    // 監督：順序不同不算修改
+    expect(agentDirty(detail, { ...same, supervises: ["a"] })).toBe(true);
+    expect(agentDirty(detail, { ...same, supervisors: ["lead"] })).toBe(true);
   });
   it("Environment 設定：CLAUDE.md 不算修改，其他欄位都算", () => {
     const env = { ...NEW_ENV, name: "web", domains: "a.example.com" };
