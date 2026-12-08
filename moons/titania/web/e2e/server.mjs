@@ -230,6 +230,7 @@ const state = {
   claude: {
     memory: "# 使用者層級的規則\n\n- 使用台灣繁體中文\n",
     settings: '{\n  "permissions": { "deny": ["Bash(curl:*)"] }\n}\n',
+    statusline: "",
     items: [
       { key: "plugins/review-kit", files: 4, bytes: 5120, source: `github:acme/review-kit@${"1".repeat(40)}/plugins/review-kit` },
       { key: "skills/pdf", files: 12, bytes: 68603 },
@@ -938,7 +939,11 @@ async function handleApi(req, res, url) {
   if (path === "/api/settings/claude" && method === "GET") return send(res, 200, state.claude);
   if (path === "/api/settings/claude/save" && method === "POST") {
     const b = await readBody(req, 300_000);
-    if (b.file !== "memory" && b.file !== "settings") return send(res, 400, { error: "invalid value", field: "file" });
+    if (b.file !== "memory" && b.file !== "settings" && b.file !== "statusline") return send(res, 400, { error: "invalid value", field: "file" });
+    // status line 是 hooks/ 的檔案：新增、修改、移除都要確認 (同 core 的 risky_changes)
+    if (b.file === "statusline" && b.text !== state.claude.statusline && b.confirmed !== true)
+      return send(res, 200, { saved: false, needs_confirm: ["hooks/statusline.sh"] });
+    if (b.file === "statusline" && b.text.trim() === "") b.text = "";
     if (b.file === "settings") {
       const risky = riskyChanges(state.claude.settings, b.text);
       if (risky === null) return send(res, 409, { error: "settings.json is not valid JSON" });

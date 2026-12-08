@@ -16,6 +16,9 @@ use crate::home::{self, Home};
 pub const DIR: &str = "claude";
 pub const SETTINGS: &str = "settings.json";
 pub const MEMORY: &str = "CLAUDE.md";
+/// status line 腳本 (WebUI 編輯)：managed 的 statusLine 在 settings.json 沒有自己的 `statusLine` 時以 `sh` 執行
+/// (容器內 `~/.claude/hooks/statusline.sh`，唯讀)
+pub const STATUSLINE: &str = "hooks/statusline.sh";
 /// 掛載為目錄的部分：規則片段、輸出風格、skill、slash command、subagent、hook 腳本 (settings.json 的 hook
 /// 以 `~/.claude/hooks/…` 參照，agent 改不到)
 pub const SUBDIRS: [&str; 6] = ["rules", "output-styles", "skills", "commands", "agents", "hooks"];
@@ -889,6 +892,78 @@ pub fn ensure_agent_settings(home: &Home, agent: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// session 以 `--settings` 帶入的檔案 (`~/.uran/agents/<名稱>/session.json`，開 session 前由 [`write_session_settings`] 產生)
+pub const SESSION_SETTINGS: &str = "session.json";
+
+/// `--settings` 這一層的內容：Agent 的 Tool 權限，加上 managed 設定的 deny、ask 規則、hooks 與 statusLine 的備援。
+/// 組織的 server-managed settings 優先時，Claude Code 整份略過 uran 的 managed 設定檔 (只採用最高的來源)；`--settings`
+/// 不受影響，規則與 hook 仍然生效 (同一個 hook 只執行一次)。`disableAllHooks: false` 蓋過 repo 內 agent 可寫的
+/// `.claude/settings.json`。`managed` 用允許編輯 `~/.claude/CLAUDE.md` 的版本 (該檔在一般容器是唯讀掛載)，讓
+/// 「讓 Agent 修改」生效中的 Environment 也能用同一份；env (OTel 等) 與 autoMode 不在這一層
+pub fn session_settings(agent: &str, managed: &str) -> Result<String> {
+    let bad = |what: &str| Error::new(format!("session settings: unexpected {what}"));
+    check_agent_settings(agent)?;
+    let agent: serde_json::Value = serde_json::from_str(agent).map_err(|_| bad("agent settings"))?;
+    let managed: serde_json::Value = serde_json::from_str(managed).map_err(|_| bad("managed settings"))?;
+    let list = |v: &serde_json::Value, key: &str| -> Vec<serde_json::Value> {
+        v.pointer(&format!("/permissions/{key}"))
+            .and_then(|l| l.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let union = |key: &str| {
+        let mut out = list(&managed, key);
+        for r in list(&agent, key) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        serde_json::Value::Array(out)
+    };
+    let mut permissions = serde_json::json!({
+        "allow": list(&agent, "allow"),
+        "ask": union("ask"),
+        "deny": union("deny"),
+    });
+    if let Some(mode) = managed.pointer("/permissions/disableBypassPermissionsMode") {
+        permissions["disableBypassPermissionsMode"] = mode.clone();
+    }
+    let hooks = managed
+        .get("hooks")
+        .filter(|h| h.is_object())
+        .ok_or_else(|| bad("managed hooks"))?;
+    let status = managed
+        .get("statusLine")
+        .filter(|s| s.is_object())
+        .ok_or_else(|| bad("managed statusLine"))?;
+    let v = serde_json::json!({
+        "permissions": permissions,
+        "hooks": hooks,
+        "statusLine": status,
+        "disableAllHooks": false,
+    });
+    let mut out = serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))?;
+    out.push('\n');
+    Ok(out)
+}
+
+/// 開 session 前產生 [`SESSION_SETTINGS`] (Agent 的 Tool 權限與目前設定合成的 managed 設定；見 [`session_settings`])
+pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &str) -> Result<()> {
+    let path = ensure_agent_settings(home, agent)?;
+    let text = session_settings(
+        &read_regular(&path, MAX_FILE_BYTES)?,
+        &crate::assets::render_managed_settings_claude_edit(cfg)?,
+    )?;
+    let out = home.path(AGENTS_DIR).join(agent).join(SESSION_SETTINGS);
+    // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
+    if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_file())
+        && read_regular(&out, MAX_FILE_BYTES).is_ok_and(|old| old == text)
+    {
+        return Ok(());
+    }
+    home::write_atomic(&out, text.as_bytes())
+}
+
 /// 寫入 Agent 的 Tool 權限 (WebUI)：先檢查，原子取代
 pub fn write_agent_settings(home: &Home, agent: &str, text: &str) -> Result<()> {
     check_agent_settings(text)?;
@@ -953,6 +1028,88 @@ fn read_regular(path: &Path, max: u64) -> Result<String> {
 #[cfg(test)]
 mod agent_files {
     use super::*;
+
+    /// `--settings` 的備援：Agent 的 allow 不變；managed 的 deny、ask 與 Agent 的合併 (不重複)；hooks、statusLine 與
+    /// managed 相同；disableAllHooks 為 false；env、autoMode 不帶。audit_source = hook 時 hook 也跟著
+    #[test]
+    fn session_settings_carry_the_managed_rules_and_hooks() {
+        let mut cfg = crate::config::Config::default();
+        for source in ["otel", "hook"] {
+            cfg.agent.audit_source = source.into();
+            let managed_text = crate::assets::render_managed_settings_claude_edit(&cfg).unwrap();
+            let managed: serde_json::Value = serde_json::from_str(&managed_text).unwrap();
+            let agent = r#"{"permissions": {"allow": ["Bash", "Read"], "ask": ["WebFetch"], "deny": ["Bash(env)", "Bash(curl *)"]}}"#;
+            let out: serde_json::Value =
+                serde_json::from_str(&session_settings(agent, &managed_text).unwrap()).unwrap();
+            let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys, ["disableAllHooks", "hooks", "permissions", "statusLine"]);
+            assert_eq!(out["disableAllHooks"], false);
+            assert_eq!(out["hooks"], managed["hooks"]);
+            assert_eq!(out["statusLine"], managed["statusLine"]);
+            assert_eq!(out["permissions"]["allow"], serde_json::json!(["Bash", "Read"]));
+            let deny = out["permissions"]["deny"].as_array().unwrap();
+            let managed_deny = managed["permissions"]["deny"].as_array().unwrap();
+            assert_eq!(&deny[..managed_deny.len()], &managed_deny[..]);
+            // Bash(env) 已在 managed 的 deny：不重複
+            assert_eq!(deny.iter().filter(|r| *r == "Bash(env)").count(), 1);
+            assert_eq!(deny.last().unwrap(), "Bash(curl *)");
+            let ask = out["permissions"]["ask"].as_array().unwrap();
+            assert!(ask.contains(&"WebFetch".into()));
+            assert!(
+                managed["permissions"]["ask"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| ask.contains(r))
+            );
+            assert_eq!(out["permissions"]["disableBypassPermissionsMode"], "disable");
+            assert_eq!(
+                out["hooks"].to_string().contains(crate::assets::AUDIT_HOOK),
+                source == "hook"
+            );
+            assert!(out.to_string().contains("sh /opt/uran/hooks/report"));
+        }
+        // Agent 的 Tool 權限不合規則 (其他欄位、hook)：拒絕，不靠 managed 的內容補
+        let managed = crate::assets::render_managed_settings_claude_edit(&cfg).unwrap();
+        for bad in [
+            r#"{"hooks": {}}"#,
+            r#"{"permissions": {"allow": ["Bash"]}, "disableAllHooks": true}"#,
+            r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
+            "not json",
+        ] {
+            assert!(session_settings(bad, &managed).is_err(), "{bad}");
+        }
+        // managed 沒有 hooks 或 statusLine (格式不符)：拒絕 (fail closed)
+        assert!(session_settings("{}", r#"{"permissions": {}}"#).is_err());
+        assert!(session_settings("{}", "[]").is_err());
+    }
+
+    /// 產生在 Agent 的資料夾 (唯讀掛到 /etc/uran/agents)，內容與 Tool 權限、設定一致；symlink 的資料夾拒絕
+    #[cfg(unix)]
+    #[test]
+    fn session_settings_are_written_next_to_the_tool_permissions() {
+        let t = tempfile::tempdir().unwrap();
+        let home = Home {
+            root: t.path().to_path_buf(),
+        };
+        let cfg = crate::config::Config::default();
+        write_session_settings(&home, &cfg, "main").unwrap();
+        let path = home.path(AGENTS_DIR).join("main").join(SESSION_SETTINGS);
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(first.contains("\"Bash\""), "default tool permissions: {first}");
+        // Tool 權限改變：下一個 session 反映
+        write_agent_settings(&home, "main", r#"{"permissions": {"allow": ["Read"]}}"#).unwrap();
+        write_session_settings(&home, &cfg, "main").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["permissions"]["allow"], serde_json::json!(["Read"]));
+        // Agent 的資料夾換成 symlink：拒絕，不寫到別處
+        let other = t.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::remove_dir_all(home.path(AGENTS_DIR).join("evil")).ok();
+        std::os::unix::fs::symlink(&other, home.path(AGENTS_DIR).join("evil")).unwrap();
+        assert!(write_session_settings(&home, &cfg, "evil").is_err());
+        assert!(std::fs::read_dir(&other).unwrap().next().is_none());
+    }
 
     #[test]
     fn agent_settings_only_have_permission_lists() {

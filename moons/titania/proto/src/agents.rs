@@ -320,11 +320,21 @@ pub struct TaskTransfer {
     pub to: Name,
 }
 
-/// `claude.set`：使用者層級的 CLAUDE.md 或 settings.json
+/// 使用者層級 (`~/.uran/claude/`) 可在 WebUI 編輯的檔案：CLAUDE.md、settings.json 與 status line 腳本
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ClaudeUserFile {
+    Memory,
+    Settings,
+    /// `hooks/statusline.sh`：managed 的 statusLine 在 settings.json 沒有自己的 `statusLine` 時執行它
+    Statusline,
+}
+
+/// `claude.set`：使用者層級的 CLAUDE.md、settings.json 或 status line 腳本 (空白為停用)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeSet {
-    pub file: AgentFileKind,
+    pub file: ClaudeUserFile,
     pub text: Document<{ 256 * 1024 }>,
     /// 已確認高風險的變更 (hooks、permissions、env、apiKeyHelper 等)
     #[serde(default)]
@@ -660,6 +670,9 @@ pub struct MirrorView {
 pub struct ClaudeView {
     pub memory: String,
     pub settings: String,
+    /// status line 腳本 (`hooks/statusline.sh`；沒有時為空)
+    #[serde(default)]
+    pub statusline: String,
     /// 加入的項目 (`uran claude add` 或 WebUI 的 `claude.add`)
     #[serde(default)]
     pub items: Vec<ClaudeItem>,
@@ -1155,6 +1168,34 @@ mod tests {
             "a".repeat(MAX_DOCUMENT + 1)
         );
         assert!(de::<AgentFile>(&big).is_err());
+    }
+
+    /// `claude.set` 的檔案只有三種，名稱完全相等 (大小寫、路徑、其他 hooks 檔名都拒絕)
+    #[test]
+    fn claude_set_files_are_a_closed_set() {
+        for f in ["memory", "settings", "statusline"] {
+            let ok = format!(r#"{{"file":"{f}","text":"echo hi","confirmed":true}}"#);
+            assert!(de::<ClaudeSet>(&ok).is_ok(), "{f}");
+        }
+        for f in [
+            "Statusline",
+            "statusLine",
+            "STATUSLINE",
+            "statusline.sh",
+            "hooks/statusline.sh",
+            "../statusline",
+            "status line",
+            "statusline ",
+            "hooks",
+            "",
+        ] {
+            let bad = format!(r#"{{"file":"{f}","text":"x"}}"#);
+            assert!(de::<ClaudeSet>(&bad).is_err(), "{f}");
+        }
+        // 隱藏字元、未知欄位、重複的 key
+        assert!(de::<ClaudeSet>(r#"{"file":"statusline","text":"echo\u202eok"}"#).is_err());
+        assert!(de::<ClaudeSet>(r#"{"file":"statusline","text":"x","path":"/etc/passwd"}"#).is_err());
+        assert!(de::<ClaudeSet>(r#"{"file":"statusline","file":"settings","text":"x"}"#).is_err());
     }
 
     #[test]

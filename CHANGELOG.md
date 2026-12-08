@@ -10,6 +10,9 @@
 ### Added
 - 新增誘餌檔：agent 容器內建立看起來像秘密的檔案並監看，被碰到時寫稽核、停止並鎖住整個 Environment，以 `uran decoy ack` 或 WebUI 解除 (`agent.decoys`，預設開啟)；位置以 `agent.decoy_locations` 選擇 (`system` 系統路徑、`home` agent home 的 `~/.ssh` 等、`root` `/root`，預設全部)
 - 新增 Claude 訂閱配額 (5 小時、每週與重置時間)：managed statusLine 回報，WebUI 總覽的頂端列顯示，用到 80% 以上時列入待處理
+- 新增 `agent.audit_source` (`otel`、`hook`)：組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候，稽核 (Tool、Prompt、deny 規則與使用者拒絕的操作) 改由 hook 送出；WebUI「設定 → Agent」也可切換
+- 新增 session 的 `--settings` 備援：managed 設定的 deny、ask 規則、hook 與 statusLine 一併帶入，組織的 server-managed settings 使 uran 的 managed 設定檔被略過時仍生效
+- 新增 WebUI「設定 → Claude → Status line」：編輯所有 Agent 共用的狀態列腳本 (`~/.uran/claude/hooks/statusline.sh`，儲存前確認，清空即恢復預設)；`settings.json` 沒有自己的 `statusLine` 時由它輸出
 - 新增 Agent 的模型設定 `[agents.<名稱>] model`，session 與 Auto 以 `--model` 帶入；`uran agent <名稱> --model`
 - 新增 supervisor：`[agents.<名稱>] supervises` (最多兩層)，以 MCP 的 `supervise_status` 觀察、`guide` 給建議，建議由被監督 Agent 的 hook 交給 claude；`uran agent <名稱> --supervise`
 - 新增 WebUI 的 Supervisor 與模型設定：Agent 頁可改模型、勾選監督的 Agent 或它的 Supervisor (新增監督關係前確認)；Agent 列表可「新增 Supervisor」並分派 Agent，卡片標示 Supervisor
@@ -55,6 +58,7 @@
 - 變更 WebUI 的數值提示改為共用的浮層 (限制在視窗內)、下拉選單改為固定定位，不再讓對話框與 widget 出現卷軸
 
 ### Fixed
+- 修正 macOS 上 agent 容器讀不到 managed-settings (每個 `uran` 指令都換掉檔案，virtiofs 的單檔掛載因此失效)，造成 tool 紀錄、supervisor 建議、配額沒有回報，deny 與 ask 規則也沒有生效：改為原地覆寫，開 session 前在容器內比對 managed 設定，不符時重建或拒絕
 - 修正 `~/.uran/claude/` 內的 macOS Finder 檔案 (`.DS_Store`、`._*`) 使 `uran claude` 與啟動失敗 (`must be UTF-8 text`)：一般檔案略過，同名的 symlink 仍拒絕
 - 修正 WebUI 總覽 GitLab widget 的長專案路徑撐出水平卷軸
 - 修正 GitLab 任務的 checkout、`fetch_discussion` 讀取機密 Issue (例如任務建立後才改為機密)：一律拒絕

@@ -462,7 +462,11 @@ fn agent_args(session: &str, agent: &str, id: i64, kind: &str, minutes: u64, x: 
         format!("{}s", minutes * 60 + GRACE_SECS),
         "claude".into(),
         "--settings".into(),
-        format!("{}/{agent}/settings.json", crate::claude::AGENTS_MOUNT),
+        format!(
+            "{}/{agent}/{}",
+            crate::claude::AGENTS_MOUNT,
+            crate::claude::SESSION_SETTINGS
+        ),
     ]
     .into_iter()
     .chain(agent::lsp_args(lsp))
@@ -824,7 +828,7 @@ fn spawn(
     let workspace = agent::workspace_path(&ctx.cfg)?;
     // agent 可能把資料夾換成 symlink：不跟隨 (fail closed)
     home::create_dirs_nofollow(&workspace, Path::new(name))?;
-    crate::claude::ensure_agent_settings(&ctx.home, name)?;
+    crate::claude::write_session_settings(&ctx.home, cfg, name)?;
     let mut cmd = agent::exec_command(
         ctx.engine()?,
         &agent::Exec {
@@ -1134,7 +1138,7 @@ mod tests {
                 "930s",
                 "claude",
                 "--settings",
-                "/etc/uran/agents/reviewer/settings.json",
+                "/etc/uran/agents/reviewer/session.json",
                 "-p"
             ]
         );

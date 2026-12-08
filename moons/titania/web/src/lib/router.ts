@@ -1,7 +1,8 @@
 // hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
-// #/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings> (整頁編輯)
+// #/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
+import type { ClaudeUserFile } from "../api/types";
 
 export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui" | "network" | "packages" | "secrets" | "claude" | "mirror" | "version";
 
@@ -26,7 +27,7 @@ export type Route =
   /** 設定 → Claude 的 CLAUDE.md 或 settings.json (整頁編輯) */
   | { page: "claudeFile"; file: ClaudeFile };
 
-export type ClaudeFile = "memory" | "settings";
+export type ClaudeFile = ClaudeUserFile;
 
 export type Page = Route["page"];
 
@@ -62,7 +63,7 @@ export function parseRoute(hash: string): Route {
   const [, page = "", sub = "", ...rest] = path.split("/");
   if (page === "settings" && sub === "claude" && rest.length === 1 && search === "") {
     const file = rest[0];
-    return file === "memory" || file === "settings" ? { page: "claudeFile", file } : { page: "overview" };
+    return file === "memory" || file === "settings" || file === "statusline" ? { page: "claudeFile", file } : { page: "overview" };
   }
   if (rest.length > 0) return { page: "overview" };
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };

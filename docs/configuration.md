@@ -57,7 +57,7 @@
 | | `~/.claude.json` | `~/.uran/agent/home/` | | |
 
 - managed-settings 的 git 規則依設定產生。
-- session 以 `claude --settings` 帶入 Agent 的 Tool 權限。
+- session 以 `claude --settings` 帶入 `~/.uran/agents/<名稱>/session.json`：開 session 前由 Agent 的 Tool 權限與 managed 設定的 deny、ask、hooks、statusLine 產生 (`disableAllHooks: false`)。組織的 server-managed settings 使 Claude Code 略過 uran 的 managed 設定檔時，規則與 hook 仍由這一層生效；env (OTel) 與 autoMode 不在這一層。
 - managed `CLAUDE.md` 以 `@` 引入全域的 CLAUDE.md。
 - 使用者經 WebUI 在容器內讀寫專案層的 `CLAUDE.md`。
 
@@ -93,9 +93,11 @@
 | 優先 | managed 設定一律優先，deny 規則、hook、telemetry 改不掉 |
 | | 使用者設定可以加 hook、權限規則 |
 | | statusLine 固定由 managed 設定提供 ([訂閱配額](architecture.md#訂閱配額))；使用者設定的 `statusLine` 指令仍由它輸出狀態列 |
+| | 沒有自己的 `statusLine` 時，改由 `hooks/statusline.sh` (WebUI「設定 → Claude → Status line」編輯；一般檔案，symlink 不執行) 輸出 |
 | | hook 腳本放在 `hooks/`，以 `~/.claude/hooks/…` 參照，agent 改不到 |
 | 掛載檢查 | 建立 agent 容器前，`~/.uran/agent/` 下的掛載點被換成 symlink 或型別不符時換回並警告 |
 | | 建立後以容器內 root 讀 mountinfo：每個掛載點恰好一個、讀寫方式正確，`~/.claude` 底下與 `/etc/claude-code` 沒有多出的掛載 |
+| | 建立後與每次開 session 前，以容器內 root 讀 `/etc/claude-code/managed-settings.json`、`managed-mcp.json`、`CLAUDE.md`，必須與 `~/.uran/build/` 的來源完全相同 |
 | | 建立後不符時移除容器並失敗 |
 | | 容器執行中不符且仍有 session 時，`uran start`、`uran agent` 拒絕，結束 session 後再 `uran start` |
 | 注意 | `~/.uran/agent/claude/` 下的 `settings.json`、`CLAUDE.md` 等是掛載點，不是設定，不要編輯 |
@@ -311,6 +313,12 @@ stateDiagram-v2
 | | | `true` 時錯誤回報與自動更新仍關閉 |
 | | | 開啟後 feature gate 的功能仍未開放 ([待查](roadmap.md#待查)) |
 | | | 下一個 session 生效，`uran status` 顯示 |
+| `agent.audit_source` | `otel` | 稽核 (Prospero 的 Tool、Prompt、拒絕的操作) 的來源：`otel` 或 `hook` |
+| | | `otel`：managed-settings 的 OTel 變數把 Claude Code 的事件送到 telemetry |
+| | | `hook`：不設 OTel 變數，改由 `/opt/uran/hooks/audit` 送出同樣格式的紀錄 ([architecture.md](architecture.md#稽核的-hook)) |
+| | | 組織的 server-managed settings 以自己的 OTel 變數蓋掉 uran 的時候用 `hook` |
+| | | `hook` 的拒絕以 hook 推得 (deny 規則、使用者拒絕、auto mode)，使用者拒絕的在下一個 prompt 才送出；改為 `hook` 需 `--yes` |
+| | | 下次 `uran start` 重建 agent 容器後生效 |
 | `agent.git_discard` | `ask` | 容器內丟棄未提交變更的 `git reset --hard`、`git clean -fd`，含 `rtk` 前綴 |
 | | | `deny`、`ask`、`allow` 寫進 agent 的 managed-settings：deny、ask 或不限制 |
 | | | 放寬需 `--yes`，下次 `uran start` 重建 agent 容器後生效 |
@@ -701,7 +709,7 @@ flowchart LR
 | | 這些容器有 session 時保留並警告 |
 | 重建 | 每個 Environment 的容器各自比對 stamp：`state/agent-<名稱>.stamp`，default 為 `state/agent.stamp` |
 | | 仍有該 Environment 的 session 時沿用舊容器 |
-| | 沿用時掛載配置不符就拒絕開新 session |
+| | 沿用時掛載配置或 managed 設定不符就拒絕開新 session |
 
 ## `[auto]`
 

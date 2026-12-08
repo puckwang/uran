@@ -1,20 +1,20 @@
-// CLAUDE.md、settings.json 的編輯 (設定 → Claude 的全域、Environment 層共用)：草稿、settings.json 的格式檢查、
+// CLAUDE.md、settings.json、status line 腳本的編輯 (設定 → Claude 的全域、Environment 層共用)：草稿、settings.json 的格式檢查、
 // 高風險欄位的確認 (伺服器回 needs_confirm 時，確認後帶 confirmed 再送)
 
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { AgentFileKind, ClaudeSaved } from "../api/types";
+import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
 import { checkSettingsJson } from "../lib/auto";
 import { useAction } from "../lib/useApi";
 import { Confirm } from "./ui";
 
-export const FILE_TITLE: Record<AgentFileKind, string> = { memory: "CLAUDE.md", settings: "settings.json" };
+export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md", settings: "settings.json", statusline: "Status line" };
 
 /**
  * path：儲存的 API；extra：body 的其他欄位 (例如 Environment 的 name)。
  * onSaved 在伺服器寫入後呼叫 (重新讀取)。
  */
-export function useClaudeFile({ file, text, path, extra, onSaved }: { file: AgentFileKind; text: string; path: string; extra?: Record<string, string>; onSaved: () => void }) {
+export function useClaudeFile({ file, text, path, extra, onSaved }: { file: ClaudeUserFile; text: string; path: string; extra?: Record<string, string>; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
   // 儲存或重新讀取後：以伺服器的內容為準
   useEffect(() => setDraft(text), [text]);

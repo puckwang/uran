@@ -153,7 +153,7 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 | | 容器沒在執行時先啟動，如閒置停止 |
 | | 每個 session 有新的 id，是 16 個小寫 hex |
 | | 容器內的環境變數為 `URAN_AGENT`、`URAN_SESSION`、`URAN_ENVIRONMENT` |
-| Tool 權限 | claude 一律帶 `--settings /etc/uran/agents/<名稱>/settings.json`，[規則](configuration.md#claude-設定的層級) |
+| Tool 權限 | claude 一律帶 `--settings /etc/uran/agents/<名稱>/session.json` (Tool 權限與 managed 設定的備援)，[規則](configuration.md#claude-設定的層級) |
 | | `--shell` 不帶 |
 | plugin | claude 另帶每個[已加入的 plugin](#uran-claude) 的 `--plugin-dir /etc/uran/plugins/<名稱>`，接在 LSP plugin 之後；Auto 啟動的也一樣 |
 | | `--shell` 不帶 |

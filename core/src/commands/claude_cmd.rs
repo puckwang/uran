@@ -194,6 +194,13 @@ pub fn plan(src: &Path, kind: Option<ClaudeKind>, name: Option<&str>) -> Result<
         ));
     }
     let base = format!("{}/{name}", subdir(kind));
+    // status line 腳本是 WebUI 的固定位置，不當成加入的項目 (APFS 不分大小寫)
+    if base.eq_ignore_ascii_case(claude::STATUSLINE) {
+        return Err(Error::new(format!(
+            "{} is the status line script; edit it in the WebUI (Settings → Claude → Status line)",
+            claude::STATUSLINE
+        )));
+    }
     let out = files
         .into_iter()
         .map(|(rel, data)| {
@@ -232,6 +239,10 @@ fn merged(current: Vec<(String, Vec<u8>)>, base: &str, add: Vec<(String, Vec<u8>
 pub fn items(files: &[(String, Vec<u8>)]) -> Vec<(String, usize, usize)> {
     let mut out: Vec<(String, usize, usize)> = Vec::new();
     for (rel, data) in files {
+        // status line 腳本有自己的編輯處 (WebUI)，不是加入的項目
+        if rel == claude::STATUSLINE {
+            continue;
+        }
         let mut parts = rel.splitn(3, '/');
         let (Some(kind), Some(name)) = (parts.next(), parts.next()) else {
             continue;
@@ -771,6 +782,7 @@ mod tests {
             ("skills/ab/SKILL.md".to_string(), b"z".to_vec()),
             ("rules/style.md".to_string(), b"r".to_vec()),
             ("settings.json".to_string(), b"{}".to_vec()),
+            ("hooks/statusline.sh".to_string(), b"echo".to_vec()),
         ];
         assert_eq!(
             items(&files),
@@ -790,6 +802,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "hooks/statusline.sh",
                 "rules/style.md",
                 "settings.json",
                 "skills/a/SKILL.md",
@@ -880,6 +893,19 @@ mod tests {
         );
         assert!(plan(&rule, Some(ClaudeKind::Rule), Some("../x")).is_err());
         assert!(plan(&rule, Some(ClaudeKind::Rule), Some("noext")).is_err());
+        // status line 腳本的位置：大小寫不同 (macOS 的 APFS 是同一個檔案) 也拒絕；其他 hook 名稱照常
+        for n in ["statusline.sh", "StatusLine.sh", "STATUSLINE.SH"] {
+            let e = plan(&rule, Some(ClaudeKind::Hook), Some(n)).unwrap_err();
+            assert!(e.0.contains("status line"), "{n}: {e:?}");
+        }
+        assert_eq!(
+            plan(&rule, Some(ClaudeKind::Hook), Some("statusline2.sh")).unwrap().0,
+            "hooks/statusline2.sh"
+        );
+        assert_eq!(
+            plan(&rule, Some(ClaudeKind::Rule), Some("statusline.sh")).unwrap().0,
+            "rules/statusline.sh"
+        );
         // symlink (來源本身或裡面)：拒絕
         let link = tmp.path().join("link.md");
         std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();

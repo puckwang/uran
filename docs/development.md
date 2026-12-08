@@ -35,6 +35,7 @@
 | | 掛載點被換成 symlink 時換回：指向 managed-settings、`..`、主機目錄，連結目標不動 |
 | | 舊版狀態目錄的搬移，symlink 不搬 |
 | | mountinfo 的掛載配置：缺少、重複、落在上層或 `/etc/claude-code`、讀寫方式、`ro` 前綴、來源已刪除 |
+| | 容器內的 managed 設定：讀不到、截斷、內容不同；單檔掛載的設定重寫時 inode 不變，symlink、硬連結、目錄拒絕覆寫 |
 | | 編輯容器的 managed 設定與高風險變更的判斷 |
 | | Agent 的 Tool 權限與 Environment 的 CLAUDE.md：欄位限制、symlink |
 | | Environment 的 egress `access.conf` 與 portia `[[clients]]`：每個固定 IP 只對應自己的白名單，動態位址用全域 |
@@ -46,7 +47,8 @@
 | | `check-versions.sh` 的繞過案例：換行、空白、shell 字元、大小寫、範圍、tag |
 | | `check-apt-packages.sh` 的繞過案例：選項、版本、架構、路徑、shell 字元、換行、大小寫、長度、個數、重複 |
 | | 套件安裝步驟有 `--` 且無不安全的 apt 選項 |
-| | managed-settings 的 statusLine 與 guidance hook；hook 腳本在 core 連不上時不輸出 (需要 jq、curl，沒有時略過) |
+| | 稽核的 hook：OTLP 格式、只送報表用的欄位、不輸出、不認得的輸入不送
+| | managed-settings 的 statusLine 與 guidance hook；hook 腳本在 core 連不上時不輸出；statusLine 的優先順序 (自己的 `statusLine`、`hooks/statusline.sh`、預設；symlink 不執行) (需要 jq、curl，沒有時略過) |
 | `core/tests/decoy_watch.rs` | 誘餌檔 watcher (`decoy-watch.py`) 的繞過案例：路徑穿越、受保護的掛載點、編碼變形、非 ASCII、長度、型別；symlink、可寫或非 root 擁有的目錄；不合格的請求、非 root 執行 (需要 python3；root 才能跑的案例在非 root 時略過) |
 | | `check-lsp.sh` 的繞過案例：大小寫、未知語言、重複、空白、shell 字元、路徑 |
 | | `install-code-tools.sh`：版本與 SHA-256 固定、只用 https，套件中的 `..`、絕對路徑、link、裝置檔一律拒絕 |

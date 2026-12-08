@@ -93,12 +93,18 @@ pub struct AgentConfig {
     /// 容器內丟棄未提交變更的 git 指令 (`git reset --hard`、`git clean -fd`)：`deny`、`ask` (預設)、`allow`
     /// (寫進 managed-settings 的 deny 或 ask；headless 的 auto 遇到 ask 等於拒絕)
     pub git_discard: String,
+    /// 稽核 (Prospero 的 Tool、Prompt、拒絕的操作) 的來源：`otel` (預設，Claude Code 的 OpenTelemetry) 或 `hook`
+    /// (`/opt/uran/hooks/audit` 送出同樣格式的紀錄)。組織的 server-managed settings 以自己的 OTel 變數蓋掉 uran 的時候用 `hook`
+    pub audit_source: String,
     /// 誘餌檔 (docs/architecture.md)：執行中的 agent 容器內建立看起來像秘密的檔案並監看，被碰到時停止並鎖住
     /// 整個 Environment。預設開啟
     pub decoys: bool,
     /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)
     pub decoy_locations: Vec<String>,
 }
+
+/// `agent.audit_source` 的值 (第一個為預設)
+pub const AUDIT_SOURCES: [&str; 2] = ["otel", "hook"];
 
 /// `agent.image_max_age_days` 的上限 (天)
 pub const MAX_IMAGE_AGE_DAYS: u32 = 365;
@@ -119,6 +125,7 @@ impl Default for AgentConfig {
             npm_min_age_days: DEFAULT_NPM_MIN_AGE_DAYS,
             telemetry: false,
             git_discard: "ask".into(),
+            audit_source: AUDIT_SOURCES[0].into(),
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
         }
@@ -1142,6 +1149,9 @@ impl Config {
         }
         if !valid_policy(&self.agent.git_discard) {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
+        }
+        if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
+            return Err(Error::new("agent.audit_source must be otel or hook"));
         }
         self.auto.check()?;
         crate::agents::check(&self.environments, &self.agents, &self.auto.order)?;

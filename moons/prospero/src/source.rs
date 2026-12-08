@@ -487,6 +487,32 @@ mod tests {
         assert_eq!(d.rejections[0].source, "config");
     }
 
+    /// uran 的稽核 hook (`runtime/config/hooks/audit`，`agent.audit_source = "hook"`) 送出的紀錄 (實際的輸出)：
+    /// 與 OTel 的一樣讀得到 (auto mode 的拒絕、prompt)
+    #[test]
+    fn audit_hook_records_are_parsed() {
+        let line = r#"{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"claude-code"}},{"key":"uran.project","value":{"stringValue":"main"}},{"key":"uran.audit","value":{"stringValue":"hook"}}]},"scopeLogs":[{"scope":{"name":"uran.hooks.audit"},"logRecords":[{"timeUnixNano":"1796745371316000000","attributes":[{"key":"event.name","value":{"stringValue":"tool_decision"}},{"key":"decision","value":{"stringValue":"reject"}},{"key":"source","value":{"stringValue":"auto_mode"}},{"key":"tool_name","value":{"stringValue":"Bash"}},{"key":"tool_input","value":{"stringValue":"{\"command\":\"rm -rf /\"}"}},{"key":"session.id","value":{"stringValue":"s1"}}]}]}]},{"resource":{"attributes":[{"key":"uran.project","value":{"stringValue":"main"}}]},"scopeLogs":[{"scope":{"name":"uran.hooks.audit"},"logRecords":[{"timeUnixNano":"1796745371328000000","attributes":[{"key":"event.name","value":{"stringValue":"user_prompt"}},{"key":"prompt","value":{"stringValue":"fix it"}},{"key":"session.id","value":{"stringValue":"s1"}}]}]}]}]}"#;
+        let mut d = Data::default();
+        assert!(parse_otlp_line(line, &mut d));
+        assert_eq!(d.rejections.len(), 1);
+        let r = &d.rejections[0];
+        assert_eq!(
+            (
+                r.project.as_str(),
+                r.tool.as_str(),
+                r.source.as_str(),
+                r.input.as_deref(),
+                r.ms
+            ),
+            ("main", "Bash", "auto_mode", Some("rm -rf /"), 1_796_745_371_316)
+        );
+        assert_eq!(d.prompts.len(), 1);
+        assert_eq!(
+            (d.prompts[0].project.as_str(), d.prompts[0].text.as_str()),
+            ("main", "fix it")
+        );
+    }
+
     #[test]
     fn long_input_is_truncated_on_char_boundary() {
         let mut a = BTreeMap::new();

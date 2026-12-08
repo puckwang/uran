@@ -197,6 +197,37 @@ test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (
   await done();
 });
 
+test("Status line：全域的卡片 (空白時為預設)、整頁編輯 (hook 要確認、說明在提示)、清空後恢復預設", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/claude");
+  const card = page.getByRole("region", { name: "Status line" });
+  await expect(card).toContainText("(預設：模型與配額)");
+  await expect(card.getByRole("button", { name: "Status line 的說明" })).toBeVisible();
+  await expect(card.locator(".ag-note")).toHaveCount(0);
+  await card.getByRole("link", { name: "編輯 Status line" }).click();
+  await expect(page).toHaveURL(/#\/settings\/claude\/statusline$/);
+  await expect(page.getByRole("group", { name: /設定的層級/ })).toHaveCount(0);
+  const area = page.getByRole("textbox", { name: "Status line" });
+  await area.fill('jq -r \'"[" + .model.display_name + "]"\'');
+  await page.getByRole("button", { name: "儲存" }).click();
+  const dlg = page.getByRole("dialog", { name: "確認高風險的變更" });
+  await expect(dlg).toContainText("hooks/statusline.sh");
+  await dlg.getByRole("button", { name: "確認儲存" }).click();
+  await expect(page.getByText("已儲存 Status line；狀態列下次更新時生效")).toBeVisible();
+  await page.goto("/#/settings/claude");
+  await expect(card).toContainText(".model.display_name");
+  await page.goto("/#/settings/claude/statusline");
+  await area.fill("");
+  await page.getByRole("button", { name: "儲存" }).click();
+  await expect(dlg).toContainText("hooks/statusline.sh");
+  await dlg.getByRole("button", { name: "確認儲存" }).click();
+  await expect(page.getByText("已儲存 Status line；狀態列下次更新時生效")).toBeVisible();
+  await page.goto("/#/settings/claude");
+  await expect(card).toContainText("(預設：模型與配額)");
+  await done();
+});
+
 test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (高風險要確認)；表單的修改不受影響", async ({ page }) => {
   const done = await guard(page);
   await login(page);

@@ -174,7 +174,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 有永久轉送的 Environment 不算閒置 |
 | | `lifecycle = always`：由 `uran start` 啟動 |
 | session | `uran agent <名稱>` 以 `exec` 在 Agent 所屬 Environment 的容器開 claude |
-| | `--settings` 帶入 Agent 的 Tool 權限 |
+| | `--settings` 帶入 Agent 的 Tool 權限與 managed 設定的備援 (`~/.uran/agents/<名稱>/session.json`，見 [層級](configuration.md#claude-設定的層級)) |
 | | `--plugin-dir` 帶入 LSP 與使用者加入的 plugin (名稱只接受英數與 `._-`)；Auto 也一樣 |
 | | 工作目錄是 `/workspace/<名稱>` |
 | | session 紀錄 `state/sessions/<pid>` 記下 Agent、session id、Environment 與 Auto 的任務 |
@@ -182,13 +182,15 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 它以 `@/etc/uran/claude/CLAUDE.md` 引入全域的規則 |
 | | Environment 的規則在 `~/.claude/CLAUDE.md`，見 [層級](configuration.md#claude-設定的層級) |
 | | managed-settings 唯讀 |
+| | 單檔掛載的 managed 設定 (`managed-settings.json`、`managed-mcp.json`、`CLAUDE.md`) 在主機上原地覆寫 (同一個 inode)，執行中的容器看得到新內容 |
 | | 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本 |
 | 重建 | image、內嵌設定、managed-settings、token、路徑、其他 compose 變數改變時重建 |
 | | 使用者層級的 Claude 設定改變時也重建 |
 | | 掛載配置不符時也重建 |
+| | 容器內 (以 root) 讀不到 `/etc/claude-code` 的 managed 設定、或內容與主機不同時也重建 (不依賴 mountinfo，macOS 的 virtiofs 不標示來源已刪除) |
 | | 每個 Environment 的容器各自判斷 |
 | | 仍有該 Environment 的 session 時只警告 |
-| | 但掛載配置不符時，拒絕開新 session |
+| | 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch` |
 | Claude Code、Playwright 版本 | 不鎖定，用 `latest`，建置時經 npm registry 安裝 |
 | | Chromium 隨 Playwright |
 | | 版本字串只接受 `latest` 或 x.y.z，建置腳本比對整個字串 |
@@ -398,6 +400,31 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 | 用途 | 只用於統計 |
 | | agent 在同一個容器可偽造或不送，不作為任何決定的依據 |
 
+### 稽核的 hook
+
+`agent.audit_source = "hook"` 時取代 OTel 的稽核來源 (組織的 OTel 變數蓋掉 uran 的時候)。
+
+```
+claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/audit ─POST /v1/logs─▶ telemetry (Prospero) ─▶ 稽核
+```
+
+| 項目 | 設計 |
+|---|---|
+| hook | managed-settings (與 `--settings` 的備援) 的 `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionDenied` (matcher `*`)、`UserPromptSubmit`、`PostToolBatch`、`SessionEnd` |
+| | 這時 managed-settings 不設 OTel 的變數 |
+| 紀錄 | 與 Claude Code OTel 相同的 OTLP log：`tool_result`、`user_prompt`、拒絕為 `tool_decision` (`decision=reject`) |
+| | resource 帶 `uran.project` (Agent) 與 `uran.audit=hook`；Prospero 的遮蔽、保存與報表不變 |
+| 欄位 | Bash 只送 `command`；Task、Agent 只送 `description`、`subagent_type` |
+| | 其他 tool 的參數與 prompt 截斷到 8192 字元；不送 tool 的回應與錯誤內容 |
+| 拒絕 | 沒有專屬的 hook，以 `tool_use_id` 推得：`PreToolUse` 把呼叫記為待決 (容器內 `$TMPDIR/uran-audit/<session>/<id>`)，有結果的 hook 移除 |
+| | `source=auto_mode`：`PermissionDenied` |
+| | `source=config`：`PostToolBatch` 時仍待決 (deny 規則、沒人能核准；不比對規則本身) |
+| | `source=user_reject`：使用者拒絕時 turn 中斷、沒有 `PostToolBatch`；下一個 `UserPromptSubmit` 或 `SessionEnd` 在 transcript 找到錯誤的 tool_result 才送 (訊息認不得時 `unknown`) |
+| | `SessionEnd` 時仍沒有結果的送 `unknown`，再清掉該 session 的目錄 |
+| 限制 | 使用者拒絕的紀錄延後到下一個事件；session 沒有正常結束時漏記 |
+| | 與 OTel 一樣由容器內送出，agent 可偽造或不送 |
+| 送出 | 背景 `curl`，3 秒逾時；一律不輸出、exit 0 |
+
 ### 誘餌檔
 
 ```
@@ -453,7 +480,9 @@ claude ─statusLine─▶ sh /opt/uran/hooks/statusline ─POST /hook/quota (�
 | 來源 | Claude Code 交給 statusLine 的 `rate_limits`：5 小時與每週的使用百分比與重置時間 |
 | | 只有 Pro、Max 等訂閱，且 session 收到第一個回應之後才有 |
 | statusLine | managed-settings 固定為 `sh /opt/uran/hooks/statusline` |
-| | 使用者設定 `~/.claude/settings.json` 有自己的 `statusLine` 指令時，由它輸出狀態列；否則印出模型與配額 |
+| | 使用者設定 `~/.claude/settings.json` 有自己的 `statusLine` 指令時，由它輸出狀態列 |
+| | 其次是 `~/.claude/hooks/statusline.sh` (`~/.uran/claude/hooks/`，唯讀掛載；一般檔案才執行，5 秒逾時；沒有輸出時改印預設) |
+| | 都沒有時印出模型與配額 |
 | 檢查 | miranda：百分比 0..=100、重置時間在 2020..2100 年、嚴格 schema |
 | | core：重置時間在目前時間前 1 小時到後 6 小時 (5 小時) 或 8 天 (每週) |
 | 儲存 | 只留最新一筆與回報的 Agent；沒回報的區間沿用前一筆 (重置時間還沒過的) |
@@ -902,6 +931,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 例如請那邊的 session 開一個轉送的程式 |
 | | 白名單較寬的 Environment 中的 agent，可以讀取其他 agent 寫進 workspace 的資料並送出 |
 | | 把 agent 移到較寬的 Environment 算放寬：`uran env assign` 要加 `--yes`，WebUI 存檔時稽核記 `loosening: true` |
+| 組織的 server-managed settings | 優先順序最高，Claude Code 只採用它而略過 uran 的 managed 設定檔 (`/status` 顯示 skipped) |
+| | deny、ask、hooks、statusLine 改由 `--settings` 這一層生效；組織設了 `allowManagedHooksOnly` 或 `allowManagedPermissionRulesOnly` 時這一層也被忽略 |
+| | 組織的 `env` 逐個變數優先：OTel 變數被蓋掉時稽核改用 `agent.audit_source = "hook"` |
+| | agent 可在容器內不帶 `--settings` 另開 claude，此時只剩容器層的限制 |
 | Tool 權限不是安全邊界 | Agent 的 Tool 權限以 `claude --settings` 帶入 session |
 | | agent 可在容器內不帶它另開 claude |
 | | 安全規則在唯讀的 managed-settings 與 core 的檢查 |

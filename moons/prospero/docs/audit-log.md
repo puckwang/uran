@@ -20,6 +20,7 @@
 
 - `tool_result` 的 `tool_input`，Bash 取 `command`。
 - `tool_result` 的 `tool_input`，Task、Agent 只取 `description`、`subagent_type`，不含 prompt。
+- uran 的 `agent.audit_source = "hook"` 時，同樣格式的紀錄由 uran 的稽核 hook 送出 (resource 帶 `uran.audit=hook`)；拒絕為 `tool_decision`，`source` 是 `config` (deny 規則、沒人能核准)、`user_reject`、`auto_mode` 或 `unknown` (推不出原因)。
 
 | 欄位 | 來源 |
 |---|---|

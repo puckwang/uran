@@ -2392,6 +2392,30 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/tasks/answer", r#"{"question_id":"1","text":"x"}"#),
         ("/api/tasks/answer", r#"{"question_id":1,"text":"x","agent":"a"}"#),
         ("/api/settings/claude/save", r#"{"file":"rules","text":""}"#),
+        // status line：只有固定的名稱；路徑、大小寫、副檔名、穿越、隱藏字元、重複的 key 不行；Environment 沒有
+        (
+            "/api/settings/claude/save",
+            r#"{"file":"hooks/statusline.sh","text":"echo"}"#,
+        ),
+        ("/api/settings/claude/save", r#"{"file":"statusline.sh","text":"echo"}"#),
+        ("/api/settings/claude/save", r#"{"file":"Statusline","text":"echo"}"#),
+        ("/api/settings/claude/save", r#"{"file":"../statusline","text":"echo"}"#),
+        (
+            "/api/settings/claude/save",
+            r#"{"file":"statusline\u202e","text":"echo"}"#,
+        ),
+        (
+            "/api/settings/claude/save",
+            r#"{"file":"memory","file":"statusline","text":"echo"}"#,
+        ),
+        (
+            "/api/settings/claude/save",
+            r#"{"file":"statusline","text":"echo","path":"x"}"#,
+        ),
+        (
+            "/api/environments/claude/save",
+            r#"{"name":"web","file":"statusline","text":"echo"}"#,
+        ),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
         ("/api/settings/claude/add", r#"{"source":"file:///etc/passwd"}"#),
@@ -2516,6 +2540,12 @@ async fn auto_and_learn_writes_are_strict() {
             r##"{"name":"rev","file":"memory","text":"# review rules\n- be strict"}"##,
             "agents.file",
             json!({"name": "rev", "file": "memory", "text": "# review rules\n- be strict"}),
+        ),
+        (
+            "/api/settings/claude/save",
+            r#"{"file":"statusline","text":"echo hi\n"}"#,
+            "claude.set",
+            json!({"file": "statusline", "text": "echo hi\n", "confirmed": false}),
         ),
         (
             "/api/environments/delete",

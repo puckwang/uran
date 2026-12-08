@@ -247,7 +247,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](cli.md#uran-confirm) 才套用 |
@@ -475,6 +475,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | `agent.lsp` | 在 Agent 的「Claude Code」分組，三個勾選框：TypeScript、Python、C# |
 | | | | 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true` |
 | | | Claude | 使用者層級 `CLAUDE.md`、`settings.json` 的前 8 行預覽與「編輯」 |
+| | | | 「Status line」卡片：`~/.uran/claude/hooks/statusline.sh` 的前 8 行預覽與「編輯」；沒有時顯示「(預設：模型與配額)」；說明在標題旁的提示 |
 | | | | 「Skill、Rule 與 Plugin」卡片：已加入的項目 (種類、名稱、來源、檔案數、大小)，每列有移除按鈕 (確認後移除) |
 | | | | 來源：`github:`、`gitlab:` 加入的項目才有，commit SHA 縮成 8 字元，完整的在提示；以分支、tag 或 marketplace 加入的顯示追蹤的來源 (例 `github:o/r:main/skills/x`、`kit@acme`)，提示另列固定的來源 |
 | | | | 以分支、tag 或 marketplace 加入的有「更新」：直接以追蹤的來源重新解析並開啟預覽 (動作為「取代」) |
@@ -505,7 +506,11 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 超過 `agent.image_max_age_days` 時以警示色顯示天數 |
 | | | | 取不到的顯示 — |
 | | | 其他分頁 | 表單 |
-| 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`#/settings/claude/settings` | 內容 | 整頁編輯使用者層級的 `CLAUDE.md` 或 `settings.json` |
+| 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`#/settings/claude/settings`、`#/settings/claude/statusline` | 內容 | 整頁編輯使用者層級的 `CLAUDE.md`、`settings.json` 或 status line 腳本 |
+| | | Status line | 只有全域 (Environment 沒有)；沒有設定的層級 |
+| | | | 清空後儲存即移除，恢復預設的狀態列 |
+| | | | 屬於 `hooks/`：新增、修改、移除都要確認 |
+| | | | 儲存後狀態列下次更新時生效 (目錄掛載，不必重開 session) |
 | | | 操作列 | 儲存、取消 |
 | | | 高風險欄位 | 改到 hooks、permissions、env、apiKeyHelper 等時先列出，確認後才寫入 |
 | | | | 同 `uran agent --edit-claude` |
@@ -824,8 +829,10 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 空 body 或沒有 `agent` 時關閉全部 |
 | `POST /api/auto/order` | 分派順序：`{agents}` |
 | `GET /api/mirrors` | mirror 清單 |
-| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`，加入的 Skill、Rule、Plugin 等 (`items`) 與登錄的 marketplace (`marketplaces`) |
+| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`、status line 腳本 (`statusline`)，加入的 Skill、Rule、Plugin 等 (`items`) 與登錄的 marketplace (`marketplaces`) |
 | `POST /api/settings/claude/save` | 儲存：`{file, text, confirmed}` |
+| | `file` 只接受 `memory`、`settings`、`statusline` (固定的位置，不接受路徑) |
+| | `statusline` 的 `text` 空白時移除 `hooks/statusline.sh` |
 | `POST /api/settings/claude/add` | 取得並預覽，不寫入：`{source, kind?, name?}` |
 | `POST /api/settings/claude/add/confirm` | 寫入預覽過的內容：`{token, typed}` |
 | `POST /api/settings/claude/remove` | 移除：`{item}` |

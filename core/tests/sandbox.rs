@@ -2104,4 +2104,401 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
             "{other}"
         );
     }
+    // WebUI 編輯的 ~/.claude/hooks/statusline.sh：settings.json 沒有自己的 statusLine 時才執行，
+    // 收到同樣的 stdin；symlink 與目錄不執行
+    std::fs::create_dir_all(home.path().join(".claude/hooks")).unwrap();
+    let script = home.path().join(".claude/hooks/statusline.sh");
+    std::fs::write(&script, "jq -r '\"script \" + .model.display_name'\n").unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "script Opus\n".to_string()),
+        "broken settings.json"
+    );
+    std::fs::remove_file(&settings).unwrap();
+    assert_eq!(run("statusline", &status), (true, "script Opus\n".to_string()));
+    std::fs::write(
+        &settings,
+        r#"{"statusLine": {"type": "command", "command": "echo own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "own\n".to_string()),
+        "own statusLine wins"
+    );
+    std::fs::remove_file(&settings).unwrap();
+    // 沒有輸出 (失敗) 時：預設的狀態列
+    let script_text = std::fs::read(&script).unwrap();
+    std::fs::write(&script, "exit 3\n").unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "no output"
+    );
+    std::fs::write(&script, script_text).unwrap();
+    let elsewhere = home.path().join("elsewhere.sh");
+    std::fs::rename(&script, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &script).unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "symlink"
+    );
+    std::fs::remove_file(&script).unwrap();
+    std::fs::create_dir(&script).unwrap();
+    assert_eq!(
+        run("statusline", &status),
+        (true, "Opus · 5h 42%\n".to_string()),
+        "directory"
+    );
+}
+
+/// 稽核的 hook 的執行環境：假的 curl 記下送出的網址與 body；待決呼叫的目錄在 `tmp`。需要 sh、jq
+struct AuditHook {
+    bin: tempfile::TempDir,
+    tmp: tempfile::TempDir,
+    sent: std::path::PathBuf,
+}
+
+impl AuditHook {
+    fn new() -> Option<Self> {
+        let have_jq = Command::new("sh")
+            .args(["-c", "command -v jq"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !have_jq {
+            eprintln!("audit hook: jq missing; skipped");
+            return None;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let sent = bin.path().join("sent");
+        std::fs::write(
+            bin.path().join("curl"),
+            format!(
+                "#!/bin/sh\nfor a; do case \"$a\" in http://*) printf '%s\\n' \"$a\" >> '{0}.url';; esac; done\n\
+                 while [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{0}'; shift; done\n",
+                sent.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(Self {
+            bin,
+            tmp: tempfile::tempdir().unwrap(),
+            sent,
+        })
+    }
+
+    /// hook 的 stdout (一律應為空)
+    fn run(&self, stdin: &str, agent: Option<&str>) -> String {
+        let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
+        let mut c = Command::new("sh");
+        c.arg(format!("{hooks}/audit"))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.path().display()))
+            .env("TMPDIR", self.tmp.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        if let Some(a) = agent {
+            c.env("URAN_AGENT", a);
+        }
+        let mut c = c.spawn().unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// 送出的 body (背景 curl：等到至少 `want` 筆)
+    fn sent(&self, want: usize) -> Vec<serde_json::Value> {
+        for _ in 0..100 {
+            let n = std::fs::read_to_string(&self.sent).unwrap_or_default().lines().count();
+            if n >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::fs::read_to_string(&self.sent)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+}
+
+/// OTLP 紀錄的 attributes
+fn otlp_attrs(v: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    v["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["key"].as_str().unwrap().to_string(),
+                a["value"]["stringValue"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// 稽核的 hook 推得的拒絕 (Claude Code 2.1.339 實測的事件順序)：
+/// - deny 規則、沒人能核准：PreToolUse 之後沒有 PostToolUse，PostToolBatch 時送 source=config
+/// - 使用者拒絕：turn 中斷 (沒有 PostToolBatch)，下一個 UserPromptSubmit 到 transcript 確認後送 source=user_reject
+/// - auto mode 拒絕 (PermissionDenied) 只送一次；還在執行的不送；SessionEnd 時仍沒有結果的送 unknown 並清掉目錄
+/// - 繞過：路徑穿越、萬用字元、換行的 tool_use_id 與 session_id 不寫檔、不影響其他呼叫
+#[test]
+fn audit_hook_infers_rejections() {
+    let Some(h) = AuditHook::new() else { return };
+    let transcript = h.tmp.path().join("transcript.jsonl");
+    let ev = |event: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({"hook_event_name": event, "session_id": "s1",
+            "transcript_path": transcript.display().to_string()});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(h.run(&v.to_string(), Some("main")), "", "{event}");
+    };
+    let pre = |id: &str, cmd: &str| {
+        ev(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": cmd}}),
+        )
+    };
+    let post = |event: &str, id: &str, cmd: &str| {
+        ev(
+            event,
+            serde_json::json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": cmd},
+                "tool_response": "SECRET-OUTPUT"}),
+        )
+    };
+    let batch = |ids: &[&str]| {
+        let calls: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {},
+                "tool_response": "Permission to use Bash has been denied."})
+            })
+            .collect();
+        ev("PostToolBatch", serde_json::json!({"tool_calls": calls}))
+    };
+    let state = h.tmp.path().join("uran-audit/s1");
+    // 1. 平行三個：a 執行、b 被 deny 規則擋下、c 被 auto mode 拒絕
+    pre("toolu_a", "echo hello");
+    pre("toolu_b", "rm -f x");
+    pre("toolu_c", "curl evil");
+    post("PostToolUse", "toolu_a", "echo hello");
+    post("PermissionDenied", "toolu_c", "curl evil");
+    batch(&["toolu_a", "toolu_b", "toolu_c"]);
+    let got = h.sent(3);
+    let decisions: Vec<_> = got
+        .iter()
+        .map(otlp_attrs)
+        .filter(|a| a["event.name"] == "tool_decision")
+        .map(|a| (a["source"].clone(), a["tool_input"].clone(), a["session.id"].clone()))
+        .collect();
+    assert_eq!(decisions.len(), 2, "{got:?}");
+    assert!(decisions.contains(&("config".into(), r#"{"command":"rm -f x"}"#.into(), "s1".into())));
+    assert!(decisions.contains(&("auto_mode".into(), r#"{"command":"curl evil"}"#.into(), "s1".into())));
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0, "nothing pending");
+    // 2. 使用者拒絕 d；e 還在執行 (transcript 沒有結果)；f 已執行但 PostToolUse 沒到 (不算拒絕)
+    pre("toolu_d", "touch /tmp/x");
+    pre("toolu_e", "sleep 100");
+    pre("toolu_f", "ls");
+    let line = |id: &str, is_error: bool, text: &str| {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": is_error, "content": text}]}})
+        .to_string()
+    };
+    std::fs::write(
+        &transcript,
+        [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_d"}]}}"#.to_string(),
+            line(
+                "toolu_d",
+                true,
+                "The user doesn't want to proceed with this tool use. The tool use was rejected",
+            ),
+            line("toolu_f", false, "a.txt"),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    ev("UserPromptSubmit", serde_json::json!({"prompt": "why?"}));
+    let got = h.sent(5);
+    let user: Vec<_> = got
+        .iter()
+        .map(otlp_attrs)
+        .filter(|a| a.get("source").is_some_and(|s| s == "user_reject"))
+        .collect();
+    assert_eq!(user.len(), 1, "{got:?}");
+    assert_eq!(user[0]["tool_input"], r#"{"command":"touch /tmp/x"}"#);
+    assert_eq!(got.len(), 5, "3 + prompt + user_reject: {got:?}");
+    let pending: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(pending, ["toolu_e"]);
+    // 3. SessionEnd：仍沒有結果的送 unknown，目錄清掉
+    ev("SessionEnd", serde_json::json!({"reason": "other"}));
+    let got = h.sent(6);
+    assert_eq!(got.len(), 6);
+    let last: Vec<_> = got
+        .iter()
+        .map(otlp_attrs)
+        .filter(|a| a.get("source").is_some_and(|s| s == "unknown"))
+        .collect();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["tool_input"], r#"{"command":"sleep 100"}"#);
+    assert!(!state.exists());
+    for v in &got {
+        assert!(!v.to_string().contains("SECRET-OUTPUT"));
+    }
+    // 4. 繞過：不安全的 id 不寫檔 (不會寫到目錄外)、萬用字元不會比對到其他待決的呼叫
+    pre("toolu_g", "git push");
+    for bad in [
+        "../../escape",
+        "a/b",
+        "*",
+        "toolu_*",
+        "a b",
+        "a\nb",
+        "",
+        "-rf",
+        &"x".repeat(129),
+    ] {
+        pre(bad, "x");
+        batch(&[bad]);
+    }
+    for bad_session in ["../x", "s1/../s2", "*", ""] {
+        let v = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": bad_session,
+            "tool_name": "Bash", "tool_use_id": "toolu_z", "tool_input": {}});
+        assert_eq!(h.run(&v.to_string(), Some("main")), "");
+    }
+    let mut entries: Vec<_> = walk(h.tmp.path());
+    entries.sort();
+    assert_eq!(
+        entries,
+        [
+            transcript.clone(),
+            h.tmp.path().join("uran-audit"),
+            h.tmp.path().join("uran-audit/s1"),
+            h.tmp.path().join("uran-audit/s1/toolu_g"),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+    // session 目錄被換成 symlink：不寫、SessionEnd 也不刪到目標的檔案
+    let victim = h.tmp.path().join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::write(victim.join("Makefile"), "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, h.tmp.path().join("uran-audit/s2")).unwrap();
+    let v = |event: &str| {
+        serde_json::json!({"hook_event_name": event, "session_id": "s2", "tool_name": "Bash",
+            "tool_use_id": "toolu_v", "tool_input": {}})
+        .to_string()
+    };
+    assert_eq!(h.run(&v("PreToolUse"), Some("main")), "");
+    assert_eq!(h.run(&v("SessionEnd"), Some("main")), "");
+    assert_eq!(std::fs::read(victim.join("Makefile")).unwrap(), b"keep");
+    assert!(!victim.join("toolu_v").exists());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(h.sent(0).len(), 6, "nothing more was sent");
+}
+
+/// 目錄下的所有路徑 (遞迴)
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// 稽核的 hook (`agent.audit_source = "hook"`)：和 Claude Code OTel 相同格式的 OTLP log 送到 telemetry。
+/// 只送報表用到的欄位 (Task 的 prompt 不送、長參數截斷)、不輸出到 stdout、不認得的輸入不送
+#[test]
+fn audit_hook_sends_otlp_records_like_otel() {
+    let Some(h) = AuditHook::new() else { return };
+    let run = |stdin: &str, agent: Option<&str>| h.run(stdin, agent);
+    let read_sent = |want: usize| h.sent(want);
+    let sent = &h.sent;
+    let attrs = otlp_attrs;
+    let long = "x".repeat(10_000);
+    let inputs = [
+        serde_json::json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "git status", "description": "d"}, "tool_response": {"stdout": "SECRET-OUTPUT"}}),
+        serde_json::json!({"hook_event_name": "PostToolUseFailure", "session_id": "s1", "tool_name": "Edit",
+            "tool_input": {"file_path": "/workspace/a", "new_string": long}, "error": "SECRET-ERROR"}),
+        serde_json::json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Task",
+            "tool_input": {"description": "review", "subagent_type": "general", "prompt": "SECRET-PROMPT"}}),
+        serde_json::json!({"hook_event_name": "PermissionDenied", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf /"}, "reason": "[Destructive]"}),
+        serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "fix the bug"}),
+    ];
+    for i in &inputs {
+        assert_eq!(run(&i.to_string(), Some("main")), "", "no output: {i}");
+    }
+    let got = read_sent(inputs.len());
+    assert_eq!(got.len(), inputs.len());
+    let urls = std::fs::read_to_string(format!("{}.url", sent.display())).unwrap();
+    assert!(urls.lines().all(|u| u == "http://telemetry:4318/v1/logs"), "{urls}");
+    // 送出的順序依背景 curl 完成的先後：以內容對應
+    let by_tool = |event: &str, tool: &str| {
+        got.iter()
+            .map(attrs)
+            .find(|a| a["event.name"] == event && a.get("tool_name").map(String::as_str).unwrap_or("") == tool)
+            .unwrap_or_else(|| panic!("{event} {tool}: {got:?}"))
+    };
+    for v in &got {
+        let res = v["resourceLogs"][0]["resource"]["attributes"].to_string();
+        assert!(res.contains(r#""uran.project""#) && res.contains(r#""main""#), "{res}");
+        let ns = v["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["timeUnixNano"]
+            .as_str()
+            .unwrap();
+        assert!(ns.len() >= 19 && ns.bytes().all(|b| b.is_ascii_digit()), "{ns}");
+        let text = v.to_string();
+        for secret in ["SECRET-OUTPUT", "SECRET-ERROR", "SECRET-PROMPT"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+    }
+    let bash = by_tool("tool_result", "Bash");
+    assert_eq!(bash["success"], "true");
+    assert_eq!(bash["session.id"], "s1");
+    assert_eq!(bash["tool_input"], r#"{"command":"git status"}"#);
+    let edit = by_tool("tool_result", "Edit");
+    assert_eq!(edit["success"], "false");
+    assert!(edit["tool_input"].chars().count() <= 8193 && edit["tool_input"].ends_with('…'));
+    let task = by_tool("tool_result", "Task");
+    assert_eq!(
+        task["tool_input"],
+        r#"{"description":"review","subagent_type":"general"}"#
+    );
+    let denied = by_tool("tool_decision", "Bash");
+    assert_eq!(
+        (denied["decision"].as_str(), denied["source"].as_str()),
+        ("reject", "auto_mode")
+    );
+    assert_eq!(denied["tool_input"], r#"{"command":"rm -rf /"}"#);
+    let prompt = by_tool("user_prompt", "");
+    assert_eq!(prompt["prompt"], "fix the bug");
+    // 送不出去的情況：沒有 URAN_AGENT、不是 JSON、不認得的事件 (Stop 等)
+    for (stdin, agent) in [
+        (inputs[0].to_string(), None),
+        ("not json".to_string(), Some("main")),
+        (serde_json::json!({"hook_event_name": "Stop"}).to_string(), Some("main")),
+        (
+            serde_json::json!({"hook_event_name": "\"; rm -rf / #"}).to_string(),
+            Some("main"),
+        ),
+    ] {
+        assert_eq!(run(&stdin, agent), "");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(read_sent(0).len(), inputs.len(), "nothing more was sent");
 }

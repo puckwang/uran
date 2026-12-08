@@ -51,6 +51,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/guidance"),
     asset!("config/hooks/statusline"),
+    asset!("config/hooks/audit"),
     asset!("config/empty.md"),
     asset!("config/empty/.gitkeep"),
     asset!("config/managed-mcp.json"),
@@ -71,6 +72,10 @@ const PORTIA_TEMPLATE: &str = include_str!("../../runtime/config/portia.toml");
 pub const ALLOWLIST: &str = "config/allowlist.txt";
 /// agent 的 managed-settings：內嵌的版本再依設定調整可設定的 git 規則 ([`render_managed_settings`])
 pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
+/// agent 的 MCP server (只有 miranda)，掛在 `/etc/claude-code/managed-mcp.json`
+pub const MANAGED_MCP: &str = "config/managed-mcp.json";
+/// 給 agent 的共用規則 (managed memory)，掛在 `/etc/claude-code/CLAUDE.md`
+pub const MANAGED_MEMORY: &str = "workspace/CLAUDE.md";
 const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
@@ -93,6 +98,49 @@ pub const DISCARD_RULES: [&str; 4] = [
 ];
 
 /// managed-settings：可設定的規則依政策放到 deny、ask 或移除 (`allow`)；其餘與內嵌的相同。
+/// 稽核改由 hook 送出 (`agent.audit_source = "hook"`)：移除 OTel 的變數 (組織的設定蓋掉它們時，uran 的也不再設)，
+/// 加上 [`AUDIT_HOOK`] (掛的事件見 [`AUDIT_HOOK_EVENTS`])。其他 hook 不變
+fn use_audit_hook(v: &mut serde_json::Value) -> Option<()> {
+    let root = v.as_object_mut()?;
+    if let Some(env) = root.get_mut("env") {
+        let env = env.as_object_mut()?;
+        env.retain(|k, _| !(k.starts_with("OTEL_") || k == "CLAUDE_CODE_ENABLE_TELEMETRY"));
+        if env.is_empty() {
+            root.remove("env");
+        }
+    }
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()?;
+    for (event, matcher) in AUDIT_HOOK_EVENTS {
+        let mut group = serde_json::json!({"hooks": [{"type": "command", "command": AUDIT_HOOK, "timeout": 5}]});
+        if let Some(m) = matcher {
+            group["matcher"] = serde_json::Value::from(m);
+        }
+        hooks
+            .entry(event)
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()?
+            .push(group);
+    }
+    Some(())
+}
+
+/// 稽核的 hook (`runtime/config/hooks/audit`) 與它掛的事件 (matcher)：tool 的結果 (成功、失敗)、使用者的 prompt、
+/// auto mode 拒絕的 tool；被 deny 規則或使用者拒絕的 tool 由 PreToolUse 記下的待決呼叫，在 PostToolBatch、
+/// UserPromptSubmit、SessionEnd 推得
+pub const AUDIT_HOOK: &str = "sh /opt/uran/hooks/audit";
+const AUDIT_HOOK_EVENTS: [(&str, Option<&str>); 7] = [
+    ("PreToolUse", Some("*")),
+    ("PostToolUse", Some("*")),
+    ("PostToolUseFailure", Some("*")),
+    ("UserPromptSubmit", None),
+    ("PermissionDenied", Some("*")),
+    ("PostToolBatch", None),
+    ("SessionEnd", None),
+];
+
 pub fn render_managed_settings(cfg: &Config) -> Result<String> {
     let bad = || Error::new("embedded managed-settings.json: unexpected format");
     let mut v: serde_json::Value = serde_json::from_str(MANAGED_TEMPLATE).map_err(|_| bad())?;
@@ -126,6 +174,9 @@ pub fn render_managed_settings(cfg: &Config) -> Result<String> {
     }
     perms.insert("deny".into(), serde_json::Value::Array(deny));
     perms.insert("ask".into(), serde_json::Value::Array(ask));
+    if cfg.agent.audit_source == "hook" {
+        use_audit_hook(&mut v).ok_or_else(bad)?;
+    }
     let mut out = serde_json::to_string_pretty(&v).map_err(|_| bad())?;
     out.push('\n');
     Ok(out)
@@ -549,7 +600,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// 把內嵌資源與合成的設定寫到 `build`；compose 自動讀的 `.env` 與 override 檔一律移除。
 pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> Result<()> {
-    for (rel, data, exec) in ASSETS {
+    // managed-settings 是合成後的版本 (下面寫)：不先寫內嵌的範本 (內容不同，會白白換掉掛載中的檔案)
+    for (rel, data, exec) in ASSETS.iter().filter(|(rel, _, _)| *rel != MANAGED_SETTINGS) {
         write_file(build, rel, data, *exec)?;
     }
     // 衛星原始碼：逐檔覆寫 (其他 uran 指令可能正在建置，不先整個刪除)，再移除不在內嵌清單中的殘留檔案
@@ -636,6 +688,17 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// 單檔 bind mount 進 agent 容器的檔案 (`runtime/compose.yml` 的 agent 與 [`render_compose_environments_with`])：
+/// 以 rename 換掉時，容器仍指向舊檔 (macOS 的 virtiofs 上直接讀不到)，所以原地覆寫 (同一個 inode)。
+/// 容器內的內容由 `uran agent`、Auto 開始前再比對一次 (`services::verify_managed_files`)。
+pub const AGENT_MOUNTED_FILES: [&str; 5] = [
+    MANAGED_SETTINGS,
+    MANAGED_SETTINGS_CLAUDE_EDIT,
+    MANAGED_MCP,
+    MANAGED_MEMORY,
+    "config/empty.md",
+];
+
 /// 檔案寫成 0644 (可執行檔 0755)：服務容器以其他 uid 讀取唯讀掛載的設定。
 /// 上層的 `build/` 是 0700，主機上的其他使用者進不來。
 pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()> {
@@ -643,13 +706,17 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
     if let Some(parent) = Path::new(rel).parent().filter(|p| !p.as_os_str().is_empty()) {
         home::create_dirs_nofollow(build, parent)?;
     }
-    // 內容相同時不改寫：避免 inode 改變 (容器的單檔 bind mount 會看不到新檔)
+    // 內容相同時不改寫
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
         && std::fs::read(&path).is_ok_and(|old| old == data)
     {
         return set_mode(&path, exec);
     }
-    home::write_atomic(&path, data)?;
+    if AGENT_MOUNTED_FILES.contains(&rel) {
+        home::write_in_place(&path, data)?;
+    } else {
+        home::write_atomic(&path, data)?;
+    }
     set_mode(&path, exec)
 }
 
@@ -1219,6 +1286,126 @@ mod tests {
             std::fs::read(build.join("config/managed-settings.json")).unwrap(),
             b"{}"
         );
+    }
+
+    /// 掛進 agent 容器的單檔：重寫 build 時 inode 不變 (容器的 bind mount 看得到新內容)。
+    /// 內容沒變 (每個 uran 指令都會重寫 build) 與設定改變 (git 規則的政策) 時都一樣
+    #[test]
+    fn agent_mounted_files_keep_their_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path();
+        let mut cfg = Config::default();
+        cfg.gitlab.force_push = "allow".into();
+        write_build_dir(build, &cfg, None).unwrap();
+        let ino = |rel: &str| std::fs::metadata(build.join(rel)).unwrap().ino();
+        let before: Vec<u64> = AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect();
+        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)
+        write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
+        // 政策改變：內容更新、inode 不變
+        cfg.gitlab.force_push = "deny".into();
+        write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
+        assert_eq!(
+            std::fs::read_to_string(build.join(MANAGED_SETTINGS)).unwrap(),
+            render_managed_settings(&cfg).unwrap()
+        );
+        // 被改過、被截斷的內容會被蓋回 (同一個 inode)
+        for (i, rel) in AGENT_MOUNTED_FILES.iter().enumerate() {
+            std::fs::write(build.join(rel), "{}").unwrap();
+            write_build_dir(build, &cfg, None).unwrap();
+            assert_ne!(std::fs::read(build.join(rel)).unwrap(), b"{}", "{rel}");
+            assert_eq!(ino(rel), before[i], "{rel}");
+        }
+    }
+
+    /// 掛進容器的單檔被換成 symlink、hard link 或目錄：拒絕原地覆寫，不改到其他位置的檔案
+    #[test]
+    fn agent_mounted_files_refuse_links_and_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("build");
+        std::fs::create_dir(&build).unwrap();
+        let cfg = Config::default();
+        write_build_dir(&build, &cfg, None).unwrap();
+        let outside = tmp.path().join("outside.json");
+        for rel in AGENT_MOUNTED_FILES {
+            let path = build.join(rel);
+            // symlink
+            std::fs::write(&outside, "keep").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&outside, &path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep", "{rel}");
+            // hard link
+            std::fs::remove_file(&path).unwrap();
+            std::fs::hard_link(&outside, &path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep", "{rel}");
+            // 目錄
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            std::fs::remove_dir(&path).unwrap();
+            // 不存在時建立 (0644)
+            write_build_dir(&build, &cfg, None).unwrap();
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file(), "{rel}");
+        }
+    }
+
+    /// 稽核來源：otel (預設) 時與內嵌的 OTel 變數、hook 相同；hook 時沒有 OTel 變數，audit hook 掛在各事件
+    /// (只有一次)，其他設定 (deny、ask、其他 hook、statusLine、env 的其他變數) 不變。編輯容器的版本也一樣
+    #[test]
+    fn audit_source_switches_otel_for_the_audit_hook() {
+        let otel_cfg = Config::default();
+        let mut cfg = Config::default();
+        cfg.agent.audit_source = "hook".into();
+        let parse = |t: String| -> serde_json::Value { serde_json::from_str(&t).unwrap() };
+        for render in [render_managed_settings, render_managed_settings_claude_edit] {
+            let otel = parse(render(&otel_cfg).unwrap());
+            assert_eq!(otel["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://telemetry:4318");
+            assert!(!otel.to_string().contains(AUDIT_HOOK));
+            let hook = parse(render(&cfg).unwrap());
+            let env = hook.get("env").and_then(|e| e.as_object()).cloned().unwrap_or_default();
+            assert!(
+                env.keys()
+                    .all(|k| !k.starts_with("OTEL_") && k != "CLAUDE_CODE_ENABLE_TELEMETRY"),
+                "{env:?}"
+            );
+            for (event, matcher) in AUDIT_HOOK_EVENTS {
+                let groups = hook["hooks"][event].as_array().unwrap();
+                let with: Vec<_> = groups
+                    .iter()
+                    .filter(|g| {
+                        g["hooks"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|h| h["command"] == AUDIT_HOOK)
+                    })
+                    .collect();
+                assert_eq!(with.len(), 1, "{event}");
+                assert_eq!(with[0]["matcher"].as_str(), matcher, "{event}");
+                assert_eq!(with[0]["hooks"][0]["timeout"], 5);
+            }
+            // 其他部分不變
+            for key in ["permissions", "statusLine", "autoMode"] {
+                assert_eq!(hook[key], otel[key], "{key}");
+            }
+            for event in ["Stop", "SubagentStop"] {
+                assert_eq!(hook["hooks"][event], otel["hooks"][event], "{event}");
+            }
+            // 既有的 hook (PreToolUse 的 rtk 等) 留在原位，audit hook 接在後面
+            for (event, _) in AUDIT_HOOK_EVENTS {
+                let before = otel["hooks"][event].as_array().cloned().unwrap_or_default();
+                let after = hook["hooks"][event].as_array().unwrap();
+                assert_eq!(&after[..before.len()], &before[..], "{event}");
+                assert_eq!(after.len(), before.len() + 1, "{event}");
+            }
+        }
+        // 不認得的值不會改成 hook (設定的檢查另外拒絕)
+        cfg.agent.audit_source = "Hook".into();
+        assert!(!render_managed_settings(&cfg).unwrap().contains(AUDIT_HOOK));
     }
 
     #[test]

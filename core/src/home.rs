@@ -247,13 +247,31 @@ pub fn write_in_place(path: &Path, data: &[u8]) -> Result<()> {
         Ok(m) if !m.file_type().is_file() => {
             return Err(Error::new(format!("{}: must be a regular file", path.display())));
         }
+        Ok(m) if hard_linked(&m) => {
+            // 其他位置的檔案 (hard link) 會被一起改寫：拒絕
+            return Err(Error::new(format!(
+                "{}: refusing to overwrite a hard-linked file",
+                path.display()
+            )));
+        }
         Ok(_) => {}
     }
-    let f = open_nofollow_write(path)?;
-    f.set_len(0).map_err(|e| Error::io(path.display(), e))?;
-    let mut f = f;
+    // 先寫新內容再截斷到新的長度：讀取端不會讀到空檔 (仍可能讀到新舊混合，呼叫端以內容比對補足)
+    let mut f = open_nofollow_write(path)?;
     f.write_all(data).map_err(|e| Error::io(path.display(), e))?;
+    f.set_len(data.len() as u64).map_err(|e| Error::io(path.display(), e))?;
     f.sync_all().map_err(|e| Error::io(path.display(), e))
+}
+
+#[cfg(unix)]
+fn hard_linked(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn hard_linked(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -413,6 +431,32 @@ fn remove_created(created: &[(PathBuf, (u64, u64))]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 原地覆寫：inode 不變；變長、變短都得到完整的新內容；symlink、硬連結、目錄拒絕
+    #[cfg(unix)]
+    #[test]
+    fn write_in_place_keeps_inode_and_exact_content() {
+        use std::os::unix::fs::MetadataExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("f.json");
+        write_in_place(&p, b"0123456789").unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        for data in [&b"abc"[..], b"", b"0123456789abcdef", b"x"] {
+            write_in_place(&p, data).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), data);
+            assert_eq!(std::fs::metadata(&p).unwrap().ino(), ino);
+        }
+        let outside = t.path().join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        let link = t.path().join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(write_in_place(&link, b"x").is_err());
+        let hard = t.path().join("hard");
+        std::fs::hard_link(&outside, &hard).unwrap();
+        assert!(write_in_place(&hard, b"x").is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(write_in_place(t.path(), b"x").is_err());
+    }
 
     #[cfg(unix)]
     fn mode(p: &Path) -> u32 {

@@ -440,12 +440,9 @@ fn agent_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
     buf.extend_from_slice(ctx.engine()?.env_fingerprint().as_bytes());
     buf.extend_from_slice(crate::claude::fingerprint(&crate::claude::dir(&ctx.home))?.as_bytes());
-    // managed-settings 依設定合成 (可設定的 git 規則)：內容改變時重建 (單檔 bind mount)
-    hash_files(
-        ctx,
-        &mut buf,
-        &["compose.yml", "compose.podman.yml", assets::MANAGED_SETTINGS],
-    )?;
+    // 掛進容器的 managed 設定：原地覆寫 (容器看得到新內容)，仍納入 hash，內容改變時一併重建
+    hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
+    hash_files(ctx, &mut buf, &assets::AGENT_MOUNTED_FILES)?;
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -561,6 +558,67 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
     Ok(())
 }
 
+/// 容器內 `/etc/claude-code` 的檔案與主機上的來源 (`build/`)：掛載點與它的來源。
+/// 「讓 Agent 修改 Claude 設定」生效中時，managed-settings 是允許編輯 `~/.claude/CLAUDE.md` 的版本
+fn managed_files(layout: Layout) -> [(&'static str, &'static str); 3] {
+    let settings = if layout == Layout::AgentEditing {
+        assets::MANAGED_SETTINGS_CLAUDE_EDIT
+    } else {
+        assets::MANAGED_SETTINGS
+    };
+    [
+        (CONTAINER_MANAGED_SETTINGS, settings),
+        (CONTAINER_MANAGED_MCP, assets::MANAGED_MCP),
+        (CONTAINER_MANAGED_MEMORY, assets::MANAGED_MEMORY),
+    ]
+}
+
+const CONTAINER_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
+const CONTAINER_MANAGED_MCP: &str = "/etc/claude-code/managed-mcp.json";
+const CONTAINER_MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
+
+/// 容器內讀到的內容 (`None`：讀不到) 必須與主機上的來源完全相同。
+/// 讀不到時 Claude Code 會在沒有 managed 設定 (hook、deny 與 ask 規則) 的狀態下執行，一律拒絕 (fail closed)
+pub fn check_managed_file(point: &str, host: &[u8], container: Option<&[u8]>) -> std::result::Result<(), String> {
+    match container {
+        None => Err(format!(
+            "{point}: cannot be read inside the container (the mounted file was replaced on the host, or the check failed)"
+        )),
+        Some(c) if c != host => Err(format!("{point}: differs from the host copy")),
+        Some(_) => Ok(()),
+    }
+}
+
+/// 執行中的容器的 managed 設定 ([`check_managed_file`])：以容器內的 root 讀取 (同 [`verify_mounts`]，agent 無法
+/// 干擾輸出；舊的掛載對 root 一樣讀不到)。不依賴 mountinfo 的 `//deleted` (macOS 的 virtiofs 不會標示)。
+/// agent 讀得到由檔案權限保證 (0644，[`assets::write_file`])
+pub fn verify_managed_files(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
+    let engine = ctx.engine()?;
+    let build = ctx.home.build_dir();
+    for (point, rel) in managed_files(layout) {
+        let src = build.join(rel);
+        let host = home::open_nofollow(&src).and_then(|mut f| {
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| Error::io(src.display(), e))?;
+            Ok(buf)
+        })?;
+        let inside = process::output_bytes_within(
+            engine
+                .cli()
+                .args(["exec", "--user", "0", container, "/bin/cat", "--", point]),
+            Duration::from_secs(15),
+        );
+        check_managed_file(point, &host, inside.as_deref()).map_err(|e| Error::new(format!("{container}: {e}")))?;
+    }
+    Ok(())
+}
+
+/// 掛載配置與 managed 設定 ([`verify_mounts`]、[`verify_managed_files`])
+fn verify_container(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
+    verify_mounts(ctx, container, layout)?;
+    verify_managed_files(ctx, container, layout)
+}
+
 /// 執行中的容器的掛載配置 ([`check_mounts`])。以容器內的 root 讀取 mountinfo：agent (非 root、沒有
 /// capability) 無法干擾這個程序的輸出。讀不到時視為不符 (fail closed)。
 pub fn verify_mounts(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
@@ -667,9 +725,10 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
     let (stamp, want) = env_stamp(ctx, env)?;
     let agent_running = running_services(ctx)?.contains(&service);
     let changed = read_stamp(ctx, &stamp) != want;
-    // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉) 時也重建
-    let broken = (agent_running && !changed)
-        .then(|| verify_mounts(ctx, &container, layout).err())
+    // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉)、容器內讀不到 managed 設定或內容不同時也重建。
+    // 設定改變而沿用容器時 (有 session) 也檢查：新的 session 不可進入沒有 managed 設定的容器
+    let broken = agent_running
+        .then(|| verify_container(ctx, &container, layout).err())
         .flatten();
     let broken_any = broken.is_some();
     if agent_running && !changed && !broken_any {
@@ -681,9 +740,10 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         .count();
     if agent_running && sessions > 0 {
         if let Some(e) = broken {
+            audit_broken(ctx, env, &e);
             // 不能讓新的 session 進入設定可能被改過的容器 (fail closed)；既有的 session 由使用者決定
             return Err(Error::new(format!(
-                "the agent container of {env} has unexpected mounts ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
+                "the agent container of {env} has unexpected mounts or managed settings ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
                 e.0
             )));
         }
@@ -693,6 +753,7 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(e) = broken {
+        audit_broken(ctx, env, &e);
         eprintln!("[uran] recreating the agent container of {env}: {}", e.0);
     }
     let _ = std::fs::remove_file(ctx.path(&stamp));
@@ -705,7 +766,8 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
     let mut cmd = ctx.compose_all()?;
     cmd.args(up_args(force)).arg(&service);
     process::run(&mut cmd)?;
-    if let Err(e) = verify_mounts(ctx, &container, layout) {
+    if let Err(e) = verify_container(ctx, &container, layout) {
+        audit_broken(ctx, env, &e);
         let _ = process::run(ctx.compose_all()?.args(["rm", "-s", "-f", &service]));
         return Err(Error::new(format!(
             "{}; the agent container of {env} was removed. Run `uran start` again (a mountpoint under ~/.uran/agent may have been replaced)",
@@ -729,6 +791,16 @@ pub fn container_plugins(ctx: &Context, env: &str) -> Vec<String> {
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// 稽核：agent 容器的掛載或 managed 設定不符 (重建、拒絕新 session 或移除容器之前)
+fn audit_broken(ctx: &Context, env: &str, e: &Error) {
+    if let Ok(a) = crate::audit::Audit::open_host(&ctx.home.root) {
+        a.record(
+            "agent_container_mismatch",
+            serde_json::json!({"environment": env, "reason": e.0}),
+        );
+    }
 }
 
 /// stamp 的位置與期望值 (設定、image、掛載的開關改變時不同)
@@ -1198,6 +1270,57 @@ pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+
+    /// 容器內的 managed 設定：讀不到 (rename 換掉、刪除)、被截斷、內容不同時一律拒絕
+    #[test]
+    fn managed_files_must_match_the_host() {
+        let p = "/etc/claude-code/managed-settings.json";
+        let host = br#"{"hooks":{}}"#;
+        assert!(check_managed_file(p, host, Some(host)).is_ok());
+        // 讀不到 (virtiofs 上 rename 後的舊掛載、檔案被刪除、exec 失敗或逾時)
+        assert!(
+            check_managed_file(p, host, None)
+                .unwrap_err()
+                .contains("cannot be read")
+        );
+        // 寫一半 (截斷)、空檔、多出內容、大小寫或空白不同
+        for bad in [
+            &b""[..],
+            &host[..5],
+            br#"{"hooks":{}} "#,
+            br#"{"Hooks":{}}"#,
+            br#"{"hooks":{}}
+"#,
+        ] {
+            assert!(
+                check_managed_file(p, host, Some(bad)).unwrap_err().contains("differs"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// 檢查的掛載點與來源：「讓 Agent 修改 Claude 設定」生效中時比對允許編輯的版本
+    #[test]
+    fn managed_files_follow_the_layout() {
+        let normal = managed_files(Layout::Agent);
+        assert_eq!(
+            normal[0],
+            ("/etc/claude-code/managed-settings.json", assets::MANAGED_SETTINGS)
+        );
+        assert_eq!(normal[1], ("/etc/claude-code/managed-mcp.json", assets::MANAGED_MCP));
+        assert_eq!(normal[2], ("/etc/claude-code/CLAUDE.md", assets::MANAGED_MEMORY));
+        assert_eq!(
+            managed_files(Layout::AgentEditing)[0].1,
+            assets::MANAGED_SETTINGS_CLAUDE_EDIT
+        );
+        // 每個都是原地覆寫的檔案
+        for l in [Layout::Agent, Layout::AgentEditing] {
+            for (_, rel) in managed_files(l) {
+                assert!(assets::AGENT_MOUNTED_FILES.contains(&rel), "{rel}");
+            }
+        }
+    }
+
     use super::*;
 
     /// 誘餌檔鎖住 default：不再要求它的 agent 容器 (其他 Environment 的 session 與 Auto 仍可啟動)，其他服務照常要求；
