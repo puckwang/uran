@@ -158,9 +158,9 @@ fn convert(t: &mut Table, allow_union: bool) -> Result<Option<()>> {
     Ok(Some(()))
 }
 
-fn run(t: &mut Table, confirmed: bool) -> Result<Outcome> {
+fn run(t: &mut Table, env: &crate::migrations::Env) -> Result<Outcome> {
     let mut next = t.clone();
-    match convert(&mut next, confirmed)? {
+    match convert(&mut next, env.confirmed)? {
         Some(()) => {
             *t = next;
             Ok(Outcome::Applied)
@@ -207,7 +207,10 @@ mod tests {
             "[gitlab]\nenabled = true\n[gitlab.mr]\nprojects = [7, \"Team/App\"]\nallow_approve = true\n\
              [gitlab.issue]\nprojects = [\"team/app\", 7]\nlabel = \"ai-task\"\n",
         );
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         let g = gl(&t);
         assert_eq!(strs(&g["projects"]), ["7", "team/app"]);
         assert_eq!(g["allow"]["approve"].as_bool(), Some(true));
@@ -237,7 +240,7 @@ mod tests {
         // Issue 的 allow_approve = true (舊版本身就拒絕)：說明後拒絕；型別錯誤：拒絕
         for bad in ["allow_approve = true", "allow_approve = \"no\""] {
             let mut t = parse(&format!("[gitlab.issue]\nprojects = [8]\n{bad}\n"));
-            assert!(run(&mut t, false).is_err(), "{bad}");
+            assert!(run(&mut t, &crate::migrations::Env::new(false)).is_err(), "{bad}");
         }
     }
 
@@ -245,14 +248,20 @@ mod tests {
     fn one_empty_or_off_kind_keeps_behavior() {
         // 只有 MR 有範圍：Issue 關閉
         let mut t = parse("[gitlab]\n[gitlab.mr]\ngroups = [\"team\"]\n");
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         let g = gl(&t);
         assert_eq!(strs(&g["groups"]), ["team"]);
         assert_eq!(g["allow"]["review_mr"].as_bool(), Some(true));
         assert_eq!(g["allow"]["process_issue"].as_bool(), Some(false));
         // Issue 有範圍但 mode = off：視為沒有範圍，不併入
         let mut t = parse("[gitlab]\n[gitlab.mr]\nprojects = [7]\n[gitlab.issue]\nprojects = [8]\nmode = \"off\"\n");
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         let g = gl(&t);
         assert_eq!(strs(&g["projects"]), ["7"]);
         assert_eq!(g["allow"]["process_issue"].as_bool(), Some(false));
@@ -268,18 +277,27 @@ mod tests {
             "[gitlab.mr]\nprojects = [7]\nmode = \"off\"\n[gitlab.issue]\nprojects = [8]\n",
         ] {
             let mut t = parse(old);
-            assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+            assert_eq!(
+                run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+                Outcome::Applied
+            );
             let g = gl(&t);
             assert_eq!(g["allow"]["clone"].as_bool(), Some(false), "{old}");
         }
         // 沒有 gitlab、已是新格式：不動
         let mut t = parse("[agent]\nmemory = \"4g\"\n");
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         assert!(!t.contains_key("gitlab"));
         let new =
             "[gitlab]\nprojects = [7]\n[gitlab.allow]\npush = false\ncreate_mr = false\n[gitlab.mr]\nlabel = \"x\"\n";
         let mut t = parse(new);
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         assert_eq!(t, parse(new));
     }
 
@@ -287,14 +305,20 @@ mod tests {
     fn different_scopes_need_confirmation_and_fail_closed() {
         let old = "[gitlab]\nenabled = true\n[gitlab.mr]\nprojects = [7]\n[gitlab.issue]\nprojects = [8]\ngroups = [\"docs\"]\n";
         let mut t = parse(old);
-        assert!(matches!(run(&mut t, false).unwrap(), Outcome::NeedsConfirm(_)));
+        assert!(matches!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::NeedsConfirm(_)
+        ));
         assert_eq!(t, parse(old), "unchanged until confirmed");
         // fail closed：讀得進來，但 GitLab 停用
         let mut safe = parse(old);
         fail_closed(&mut safe);
         assert_eq!(gl(&safe)["enabled"].as_bool(), Some(false));
         // 確認後：聯集、兩類都開
-        assert_eq!(run(&mut t, true).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(true)).unwrap(),
+            Outcome::Applied
+        );
         let g = gl(&t);
         assert_eq!(strs(&g["projects"]), ["7", "8"]);
         assert_eq!(strs(&g["groups"]), ["docs"]);
@@ -302,9 +326,15 @@ mod tests {
         assert_eq!(g["enabled"].as_bool(), Some(true));
         // 大小寫不同的同一個路徑視為相同；群組不同視為不同
         let mut t = parse("[gitlab.mr]\ngroups = [\"Team\"]\n[gitlab.issue]\ngroups = [\"team\"]\n");
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         let mut t = parse("[gitlab.mr]\ngroups = [\"team\"]\n[gitlab.issue]\ngroups = [\"team/sub\"]\n");
-        assert!(matches!(run(&mut t, false).unwrap(), Outcome::NeedsConfirm(_)));
+        assert!(matches!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::NeedsConfirm(_)
+        ));
     }
 
     #[test]
@@ -315,7 +345,10 @@ mod tests {
             "[gitlab.mr]\nmode = 1\n",
             "[gitlab.mr]\nallow_approve = \"yes\"\n",
         ] {
-            assert!(run(&mut parse(bad), false).is_err(), "{bad}");
+            assert!(
+                run(&mut parse(bad), &crate::migrations::Env::new(false)).is_err(),
+                "{bad}"
+            );
         }
     }
 }

@@ -54,6 +54,9 @@ struct State {
     leaf_sha256: String,
     leaf_key_sha256: String,
     leaf_not_after_ms: i64,
+    /// 葉憑證的名稱；空字串是加入這個欄位前的狀態檔，視為 [`Profile::dns`]
+    #[serde(default)]
+    leaf_dns: String,
 }
 
 /// 檔案存在、是一般檔案 (不跟隨 symlink)。
@@ -76,7 +79,7 @@ fn tls_err(e: rcgen::Error) -> Error {
 /// 一組本機 CA 與它簽發的單一名稱憑證。
 struct Profile {
     ca_name: &'static str,
-    /// 憑證的名稱，也是 CA 唯一允許的名稱
+    /// CA 名稱限制允許的名稱 (含其子網域)，也是預設的葉憑證名稱
     dns: &'static str,
     ca_key: &'static str,
     ca_crt: &'static str,
@@ -194,7 +197,7 @@ pub fn ensure(home: &Home) -> Result<bool> {
 fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
-    let changed = ensure_profile(&dir, now_ms, &PORTIA)?;
+    let changed = ensure_profile(&dir, now_ms, &PORTIA, PORTIA.dns)?;
     for f in ["ca.cnf", "leaf.cnf", "portia.csr"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
@@ -209,11 +212,18 @@ pub struct WebTls {
     pub ca_path: PathBuf,
 }
 
-/// WebUI 的本機 CA 與 `localhost` 憑證：缺少、快到期或被換掉時重新產生。
-pub fn ensure_web(home: &Home) -> Result<WebTls> {
+/// WebUI 的本機 CA 與 `web.hostname` 的憑證：缺少、快到期、被換掉或名稱不同時重新產生。
+/// 只簽 `localhost`、`*.localhost` (CA 的名稱限制)；其他名稱要用自備憑證 (`uran web cert`)。
+pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<WebTls> {
+    if !hostname.is_localhost() {
+        return Err(Error::new(format!(
+            "web.hostname {} is not localhost or *.localhost: uran's local CA cannot sign it (uran web cert <cert> <key>)",
+            hostname.as_str()
+        )));
+    }
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
-    ensure_profile(&dir, crate::time::now_ms(), &WEB)?;
+    ensure_profile(&dir, crate::time::now_ms(), &WEB, hostname.as_str())?;
     let text = |f: &str| String::from_utf8(read(&dir, f)?).map_err(|_| Error::new(format!("tls/{f} is not PEM")));
     Ok(WebTls {
         cert_pem: text(WEB.leaf_crt)?,
@@ -222,8 +232,8 @@ pub fn ensure_web(home: &Home) -> Result<WebTls> {
     })
 }
 
-/// CA 與它簽發的憑證：缺少、快到期或不是目前 CA 簽發的就重新產生。回傳是否有變更。
-fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile) -> Result<bool> {
+/// CA 與它簽發的 `leaf_dns` 憑證：缺少、快到期、不是目前 CA 簽發的或名稱不同就重新產生。回傳是否有變更。
+fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) -> Result<bool> {
     let mut state = load_state(dir, profile.state);
     let renew = now_ms + RENEW_DAYS * DAY_MS;
     let mut changed = false;
@@ -249,7 +259,12 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile) -> Result<bool> {
         && state.leaf_ca_sha256 == state.ca_sha256
         && read(dir, profile.leaf_crt).is_ok_and(|c| sha256(&c) == state.leaf_sha256)
         && read(dir, profile.leaf_key).is_ok_and(|k| sha256(&k) == state.leaf_key_sha256)
-        && state.leaf_not_after_ms > renew;
+        && state.leaf_not_after_ms > renew
+        && (if state.leaf_dns.is_empty() {
+            profile.dns
+        } else {
+            state.leaf_dns.as_str()
+        }) == leaf_dns;
     if changed || !leaf_ok {
         let ca_key_pem = String::from_utf8(read(dir, profile.ca_key)?)
             .map_err(|_| Error::new(format!("tls/{} is not PEM", profile.ca_key)))?;
@@ -258,9 +273,9 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile) -> Result<bool> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
         let mut p = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, profile.dns);
+        dn.push(DnType::CommonName, leaf_dns);
         p.distinguished_name = dn;
-        p.subject_alt_names = vec![SanType::DnsName(profile.dns.try_into().map_err(tls_err)?)];
+        p.subject_alt_names = vec![SanType::DnsName(leaf_dns.try_into().map_err(tls_err)?)];
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -274,6 +289,7 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile) -> Result<bool> {
         state.leaf_sha256 = sha256(cert.pem().as_bytes());
         state.leaf_key_sha256 = sha256(key.serialize_pem().as_bytes());
         state.leaf_not_after_ms = day(now_ms, LEAF_DAYS) * DAY_MS;
+        state.leaf_dns = leaf_dns.to_string();
         changed = true;
     }
     if changed {
@@ -367,6 +383,14 @@ pub fn set_custom_web(home: &Home, cert: &Path, key: &Path) -> Result<String> {
     write_key(&dir.join(CUSTOM_KEY), &k)?;
     write_cert(&dir.join(CUSTOM_CRT), &c)?;
     Ok(sha256(c.as_bytes()))
+}
+
+/// 自備憑證的任一個檔存在 (含 symlink 等異常狀態；不檢查內容)
+pub fn has_custom_web_files(home: &Home) -> bool {
+    let dir = home.path(DIR);
+    [CUSTOM_CRT, CUSTOM_KEY]
+        .iter()
+        .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
 }
 
 /// 移除自備憑證；回傳是否有檔案被移除
@@ -622,7 +646,7 @@ mod tests {
     fn web_certificate_is_limited_to_localhost() {
         let (_t, h) = home();
         ensure(&h).unwrap();
-        let web = ensure_web(&h).unwrap();
+        let web = ensure_web(&h, &host("localhost")).unwrap();
         let dir = h.path(DIR);
         assert_eq!(web.ca_path, dir.join("web-ca.crt"));
         assert!(openssl(&dir, &["verify", "-CAfile", "web-ca.crt", "web.crt"]).0);
@@ -640,7 +664,7 @@ mod tests {
         );
         assert_eq!(web.cert_pem, std::fs::read_to_string(dir.join("web.crt")).unwrap());
         // 第二次沿用
-        let again = ensure_web(&h).unwrap();
+        let again = ensure_web(&h, &host("localhost")).unwrap();
         assert_eq!(again.key_pem, web.key_pem);
         // 同一個 CA 簽其他名稱或 IP：名稱限制讓 openssl 拒絕
         let ca_key = KeyPair::from_pem(&std::fs::read_to_string(dir.join("web-ca.key")).unwrap()).unwrap();
@@ -665,6 +689,78 @@ mod tests {
         for f in walk(&h.build_dir()) {
             assert_ne!(std::fs::read(&f).unwrap(), key, "{}", f.display());
         }
+    }
+
+    fn host(name: &str) -> uran_web_proto::WebHost {
+        uran_web_proto::WebHost::parse(name).unwrap()
+    }
+
+    /// `*.localhost`：同一個 CA (名稱限制 `DNS:localhost`) 簽發，openssl 驗證通過；葉憑證只有這個名稱；
+    /// 換名稱時重簽、CA 不變；不是 localhost 的名稱不簽 (含看起來像 localhost 的)
+    #[test]
+    fn web_certificate_follows_localhost_subdomains() {
+        let (_t, h) = home();
+        let dir = h.path(DIR);
+        let first = ensure_web(&h, &host("localhost")).unwrap();
+        let ca = std::fs::read(dir.join("web-ca.crt")).unwrap();
+        for name in ["uran.localhost", "a.b.localhost", "localhost"] {
+            let web = ensure_web(&h, &host(name)).unwrap();
+            assert_ne!(web.key_pem, first.key_pem, "{name}: re-signed");
+            let (ok, out) = openssl(
+                &dir,
+                &["verify", "-CAfile", "web-ca.crt", "-verify_hostname", name, "web.crt"],
+            );
+            assert!(ok, "{name}: {out}");
+            let leaf = text(&dir, "web.crt");
+            assert!(leaf.contains(&format!("DNS:{name}")), "{name}: {leaf}");
+            assert_eq!(leaf.matches("DNS:").count(), 1, "{name}: only one name: {leaf}");
+            assert_eq!(std::fs::read(dir.join("web-ca.crt")).unwrap(), ca, "{name}: same CA");
+            // 同一個名稱沿用
+            assert_eq!(ensure_web(&h, &host(name)).unwrap().key_pem, web.key_pem, "{name}");
+            // 其他名稱不通過 hostname 驗證
+            assert!(
+                !openssl(
+                    &dir,
+                    &[
+                        "verify",
+                        "-CAfile",
+                        "web-ca.crt",
+                        "-verify_hostname",
+                        "localhost.evil.example",
+                        "web.crt"
+                    ]
+                )
+                .0
+            );
+        }
+        let before = std::fs::read(dir.join("web.crt")).unwrap();
+        for name in [
+            "uran.home.test",
+            "localhost.evil.example",
+            "xlocalhost.example",
+            "uran.localhost.example",
+        ] {
+            let err = ensure_web(&h, &host(name)).err().expect(name);
+            assert!(err.0.contains("cannot sign"), "{name}: {}", err.0);
+            assert_eq!(std::fs::read(dir.join("web.crt")).unwrap(), before, "{name}: untouched");
+        }
+    }
+
+    /// 加入 `leaf_dns` 前的狀態檔：視為原本的名稱 (localhost、portia)，升級後不重簽；名稱不同時才重簽
+    #[test]
+    fn legacy_state_without_leaf_dns_keeps_the_certificate() {
+        let (_t, h) = home();
+        let dir = h.path(DIR);
+        ensure(&h).unwrap();
+        let web = ensure_web(&h, &host("localhost")).unwrap();
+        for f in ["state.json", "web-state.json"] {
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(f)).unwrap()).unwrap();
+            v.as_object_mut().unwrap().remove("leaf_dns").expect("written");
+            std::fs::write(dir.join(f), serde_json::to_vec(&v).unwrap()).unwrap();
+        }
+        assert!(!ensure(&h).unwrap(), "portia kept");
+        assert_eq!(ensure_web(&h, &host("localhost")).unwrap().key_pem, web.key_pem);
+        assert_ne!(ensure_web(&h, &host("uran.localhost")).unwrap().key_pem, web.key_pem);
     }
 
     /// 日期換算 (獨立驗算)：1970-01-02 是第 1 天；2026-12-01 是第 20,788 天

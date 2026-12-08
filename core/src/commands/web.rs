@@ -212,14 +212,21 @@ fn cert_cmd(
     if remove {
         if tls::remove_custom_web(&ctx.home)? {
             audit("remove", json!({}));
-            println!("removed; the WebUI uses uran's local CA for `localhost` from the next `uran start`");
+            println!("removed; the WebUI uses uran's local CA from the next `uran start`");
         } else {
             println!("no certificate was set");
         }
-        if ctx.cfg.web.hostname != uran_web_proto::wire::DEFAULT_HOSTNAME {
+        if ctx.cfg.web.hostname == "localhost" {
+            println!(
+                "web.hostname is localhost: other localhost servers receive the session cookie; \
+                 consider `uran config set web.hostname {} --yes`",
+                uran_web_proto::wire::DEFAULT_HOSTNAME
+            );
+        } else if !WebHost::parse(&ctx.cfg.web.hostname).is_ok_and(|h| h.is_localhost()) {
             eprintln!(
-                "web.hostname is {}: the WebUI will not start without a certificate (uran config set web.hostname localhost --yes)",
-                ctx.cfg.web.hostname
+                "web.hostname is {}: the WebUI will not start without a certificate (uran config set web.hostname {} --yes)",
+                ctx.cfg.web.hostname,
+                uran_web_proto::wire::DEFAULT_HOSTNAME
             );
         }
         return Ok(());
@@ -242,11 +249,19 @@ fn trust(ctx: &Context) -> Result<()> {
         println!("the WebUI uses your own certificate (uran web cert); uran's local CA is not used");
         return Ok(());
     }
-    let t = tls::ensure_web(&ctx.home)?;
+    let hostname = WebHost::parse(&ctx.cfg.web.hostname).map_err(|e| Error::new(format!("web.hostname: {e}")))?;
+    if !hostname.is_localhost() {
+        println!(
+            "web.hostname is {}: uran's local CA is not used; set a certificate with `uran web cert`",
+            hostname.as_str()
+        );
+        return Ok(());
+    }
+    let t = tls::ensure_web(&ctx.home, &hostname)?;
     let ca = t.ca_path.display();
     println!(
         "uran's local CA for the WebUI: {ca}\n\
-         it can only sign certificates for `localhost` (name constraints).\n\
+         it can only sign certificates for `localhost` and `*.localhost` (name constraints).\n\
          to trust it in macOS (once; asks for your password):\n\n  \
          security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db {}\n\n\
          uran does not change your keychain itself.",
@@ -324,7 +339,7 @@ pub fn prepare(ctx: &Context) -> std::result::Result<Option<Web>, String> {
     let hostname = WebHost::parse(&w.hostname).map_err(|e| format!("web.hostname: {e}"))?;
     match tls::custom_web(&ctx.home) {
         Err(e) => return Err(format!("the WebUI is not started: {}", e.0)),
-        Ok(None) if hostname.as_str() != uran_web_proto::wire::DEFAULT_HOSTNAME => {
+        Ok(None) if !hostname.is_localhost() => {
             return Err(format!(
                 "the WebUI is not started: web.hostname is {} but no certificate is set (uran web cert <cert> <key>)",
                 hostname.as_str()
@@ -451,11 +466,11 @@ pub fn pipe_args() -> [&'static str; 5] {
 
 fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
     check_label(ctx)?;
-    // 自備憑證優先 (prepare 已確認非 localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
+    // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
     let (cert_pem, key_pem) = match tls::custom_web(&ctx.home)? {
         Some(pair) => pair,
-        None if web.hostname.as_str() == uran_web_proto::wire::DEFAULT_HOSTNAME => {
-            let t = tls::ensure_web(&ctx.home)?;
+        None if web.hostname.is_localhost() => {
+            let t = tls::ensure_web(&ctx.home, &web.hostname)?;
             (t.cert_pem, t.key_pem)
         }
         None => return Err(Error::new("web.hostname needs a certificate (uran web cert)")),
@@ -1949,6 +1964,32 @@ mod tests {
             s.push_str(&std::fs::read_to_string(e.path()).unwrap());
         }
         s
+    }
+
+    /// 沒有自備憑證時：`localhost`、`*.localhost` 過憑證這關 (接著檢查密碼)，其他名稱不啟動
+    #[test]
+    fn prepare_needs_a_certificate_only_outside_localhost() {
+        // 容器引擎是未加密的 tcp:// 時 prepare 先拒絕，與名稱無關
+        if insecure_engine_host(&|v| std::env::var(v).ok()).is_some() {
+            return;
+        }
+        let (_t, mut c) = ctx();
+        c.cfg.web.enabled = true;
+        for name in ["localhost", "uran.localhost", "a.b.localhost"] {
+            c.cfg.web.hostname = name.into();
+            let err = prepare(&c).err().expect(name);
+            assert!(err.contains("no password is set"), "{name}: {err}");
+        }
+        for name in [
+            "uran.home.test",
+            "localhost.evil.example",
+            "uran.localhost.example",
+            "xlocalhost.example",
+        ] {
+            c.cfg.web.hostname = name.into();
+            let err = prepare(&c).err().expect(name);
+            assert!(err.contains("no certificate is set"), "{name}: {err}");
+        }
     }
 
     /// claude.get：加入的 skill 與 plugin 以 `<種類>/<名稱>` 列出 (唯讀)，名稱中的秘密遮蔽

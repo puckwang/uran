@@ -1,6 +1,6 @@
 # WebUI
 
-在瀏覽器查看狀態、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供：預設 `https://localhost:1781`，網域可改為 [`web.hostname`](configuration.md#web)，仍只監聽 loopback。
+在瀏覽器查看狀態、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供：預設 `https://uran.localhost:1781`，網域可改為 [`web.hostname`](configuration.md#web)，仍只監聽 loopback。
 
 ## 概觀
 
@@ -29,13 +29,20 @@ uran web open
 自訂網域 (選用)：
 
 ```sh
+uran config set web.hostname dev.localhost --yes  # <名稱>.localhost：沿用本機 CA，不需要自備憑證與 /etc/hosts
+uran start
+```
+
+其他網域：
+
+```sh
 uran web cert cert.pem key.pem                    # 自備憑證，SAN 要涵蓋網域
 uran config set web.hostname uran.home.test --yes
 echo '127.0.0.1 uran.home.test' | sudo tee -a /etc/hosts   # 名稱由使用者自行解析到 127.0.0.1
 uran start
 ```
 
-網域用不會在公開 DNS 解析到別人主機的名稱 (例：`.test`、`.localhost`)：沒有 `/etc/hosts` 對應的裝置會照公開 DNS 解析。
+`localhost`、`*.localhost` 由瀏覽器解析到 loopback，不查 DNS。其他網域用不會在公開 DNS 解析到別人主機的名稱 (例：`.test`)：沒有 `/etc/hosts` 對應的裝置會照公開 DNS 解析。不要用公開 DNS 指到 `127.0.0.1` 的網域，見[已知風險](architecture.md#已知風險)。
 
 | 條件 | 不符合時 |
 |---|---|
@@ -44,8 +51,9 @@ uran start
 | 已設定 argon2id 密碼，參數不低於 m=19456、t=2、p=1 | daemon 不監聽，`daemon.log` 記錄原因 |
 | | titania 由 `uran start` 移除 |
 | `127.0.0.1` 與 `[::1]` 的 port 都綁得到 | 都不監聽，記錄原因 |
-| 本機 CA 已被信任 (`web.hostname = localhost` 且沒有自備憑證時) | 瀏覽器顯示憑證錯誤 |
-| `web.hostname` 不是 `localhost` 時已以 `uran web cert` 設定自備憑證 | daemon 不監聽，`daemon.log` 記錄原因 |
+| 本機 CA 已被信任 (`web.hostname` 是 `localhost` 或 `*.localhost` 且沒有自備憑證時) | 瀏覽器顯示憑證錯誤 |
+| 瀏覽器把 `*.localhost` 解析到 loopback (`web.hostname` 是 `*.localhost` 時) | 連不上，改用 `web.hostname = localhost` |
+| `web.hostname` 不是 `localhost`、`*.localhost` 時已以 `uran web cert` 設定自備憑證 | daemon 不監聽，`daemon.log` 記錄原因 |
 | 自備憑證的 SAN 涵蓋 `web.hostname`、私鑰與憑證配對 | titania 拒絕 init，不提供 WebUI |
 | 自備憑證只剩一個檔、是 symlink 或私鑰權限不是 0600 | daemon 不監聽 (不退回本機 CA) |
 
@@ -59,9 +67,9 @@ uran start
 
 | 情況 | 結果 |
 |---|---|
-| `https://localhost:1781`，沒有自備憑證 | uran 本機 CA 簽發的 `localhost` 憑證 |
+| `web.hostname` 是 `localhost` 或 `*.localhost`，沒有自備憑證 | uran 本機 CA 簽發的憑證，SAN 只有 `web.hostname` |
 | 有自備憑證 (`uran web cert`) | 使用自備憑證，不使用本機 CA |
-| `https://<web.hostname>:<web.port>` | 仍只監聽 `127.0.0.1` 與 `[::1]`；名稱解析由使用者處理，例如 `/etc/hosts` |
+| `https://<web.hostname>:<web.port>` | 仍只監聽 `127.0.0.1` 與 `[::1]`；`localhost`、`*.localhost` 以外的名稱由使用者解析，例如 `/etc/hosts` |
 | HTTP、TLS 1.2 以下、ALPN 只有 `h2` | 交握失敗 |
 | 同時超過 64 條 | 新連線關閉 |
 
@@ -91,7 +99,7 @@ uran start
 
 | 檢查 | 不符合時 |
 |---|---|
-| Host 位元組完全等於 `<web.hostname>:<web.port>` (預設 `localhost:1781`)，不接受 `127.0.0.1` 與其他名稱 | 421 |
+| Host 位元組完全等於 `<web.hostname>:<web.port>` (預設 `uran.localhost:1781`)，不接受 `127.0.0.1` 與其他名稱 | 421 |
 | API 的 `Sec-Fetch-Site` 是 `same-origin` | 403 |
 | 寫入類的 `Origin` 位元組完全等於 `https://<web.hostname>:<web.port>` | 403 |
 | 有效的 session cookie | 401 |
@@ -117,7 +125,7 @@ uran start
 | 寫入與啟動容器的讀取 90 秒內沒回覆 | 504 |
 | 回覆的結構不符 | 502，提示執行 `uran start` |
 
-cookie 不分 port，也會送給 localhost 的其他伺服器，例如 `uran forward` 的 agent 頁面。只有 cookie 沒有 token 一律拒絕。
+cookie 不分 port，會送給同一個名稱的其他伺服器。`web.hostname = localhost` 時，`uran forward` 的 agent 頁面也會收到。預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 是不同 site，這些伺服器收不到 session cookie，也寫不進同名的 `__Host-` cookie。以 `uran.localhost:<其他 port>` 開啟的頁面是同一個名稱，收得到也寫得進。只有 cookie 沒有 token 一律拒絕。
 
 ### 安全 header
 
@@ -137,7 +145,7 @@ cookie 不分 port，也會送給 localhost 的其他伺服器，例如 `uran fo
 | `X-DNS-Prefetch-Control` | `off` |
 | `Server`、`Strict-Transport-Security` | 不送 |
 
-- HSTS 會作用到同一個網域的所有 port (例如 `localhost`)，所以不送。
+- HSTS 會作用到同一個網域的所有 port (例如 `uran.localhost`)，所以不送。
 - `<n>`：每次回應頁面產生的 128 bit 隨機值。
 - `<script>`、`<link rel="stylesheet">` 帶同一個 nonce 與 `sha384` 的 SRI。
 
@@ -829,7 +837,7 @@ claim 中卻沒有 session 的任務標為卡住。
 
 | 方向 | 內容 |
 |---|---|
-| core → titania 的第一行 | `init`：帳號、密碼雜湊、TLS 憑證與私鑰 (自備憑證優先，否則本機 CA 的 `localhost` 憑證) |
+| core → titania 的第一行 | `init`：帳號、密碼雜湊、TLS 憑證與私鑰 (自備憑證優先，否則本機 CA 簽發的 `web.hostname` 憑證) |
 | | `web.port`、`web.hostname`、`web.idle_minutes`、`web.max_hours` |
 | | titania 再檢查範圍與網域格式，超出時拒絕 init |
 | | 憑證的 SAN 不涵蓋 `web.hostname`、私鑰與憑證不配對時拒絕 init |
@@ -984,10 +992,11 @@ claim 中卻沒有 session 的任務標為卡住。
 |---|---|---|
 | 密碼雜湊 | `~/.uran/secrets/web-password` | argon2id PHC |
 | 本機 CA | `~/.uran/tls/web-ca.{crt,key}` | 效期 10 年 |
-| | | 只能簽 `localhost` |
+| | | 名稱限制 `DNS:localhost`：只能簽 `localhost` 與 `*.localhost` |
 | | | 重新產生後要再 `uran web trust` |
 | 網頁憑證 | `~/.uran/tls/web.{crt,key}` | 效期 397 天 |
-| | | 剩不到 30 天時，daemon 下次連上 titania 或 `uran web trust` 時重簽 |
+| | | SAN 只有 `web.hostname` |
+| | | 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 下次連上 titania 或 `uran web trust` 時重簽 |
 | 自備憑證 | `~/.uran/tls/web-custom.{crt,key}` | `uran web cert` 複製，私鑰 0600，各 64 KiB 以內 |
 | | | 有時優先於本機 CA 的憑證；效期與更新由使用者管理 |
 | session | titania 記憶體 | 不落地 |
@@ -1021,7 +1030,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - `DOCKER_TLS_VERIFY` 非空且不是 `0` 時視為加密。
 - 本機其他程式可以：
   - 持續送錯誤登入，讓帳號一直退避。`uran stop` 後 `uran start` 重置。
-  - 以其他 port 的頁面塞滿 `localhost` 的 cookie，讓請求超過 64 KiB 被拒。清除 cookie 就恢復。
+  - 以同一個名稱其他 port 的頁面塞滿 `web.hostname` 的 cookie，讓請求超過 64 KiB 被拒。清除 cookie 就恢復。
   - 在 daemon 沒執行時先占用 port。如果也信任 mkcert 等其他 CA，瀏覽器不會警告。
 
 ## 實作位置

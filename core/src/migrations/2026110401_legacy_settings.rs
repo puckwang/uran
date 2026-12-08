@@ -10,7 +10,7 @@ pub const MIGRATION: Migration = Migration {
     fail_closed: super::no_fail_closed,
 };
 
-fn run(t: &mut toml::Table, _confirmed: bool) -> Result<Outcome> {
+fn run(t: &mut toml::Table, _env: &crate::migrations::Env) -> Result<Outcome> {
     for key in ["project_roots", "job", "worker", "oberon"] {
         t.remove(key);
     }
@@ -27,7 +27,10 @@ mod tests {
             "project_roots = [\"/Volumes/x\"]\n[job]\nmemory = \"4g\"\n[worker]\ngitlab_url = \"https://gl.example\"\n[oberon]\nenabled = true\n[agent]\nmemory = \"4g\"\n",
         )
         .unwrap();
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         assert_eq!(t.keys().collect::<Vec<_>>(), ["agent"]);
     }
 }

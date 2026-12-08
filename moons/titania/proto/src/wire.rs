@@ -75,7 +75,7 @@ impl fmt::Debug for Init {
 }
 
 /// `web.hostname` 的預設值
-pub const DEFAULT_HOSTNAME: &str = "localhost";
+pub const DEFAULT_HOSTNAME: &str = "uran.localhost";
 
 fn default_hostname() -> crate::WebHost {
     crate::WebHost::parse(DEFAULT_HOSTNAME).expect("valid default")
@@ -1301,7 +1301,7 @@ mod tests {
         assert!(!s.contains("argon2") && !s.contains("PRIVATE"), "{s}");
     }
 
-    /// init 的 hostname：沒有時為 localhost；不合法 (IP、大寫、尾點、型別混淆) 時整行拒絕
+    /// init 的 hostname：沒有時為 uran.localhost；不合法 (IP、大寫、尾點、型別混淆) 時整行拒絕
     #[test]
     fn init_hostname_defaults_and_is_validated() {
         let line = |extra: &str| {
@@ -1310,7 +1310,7 @@ mod tests {
             )
         };
         let v: InitLine = serde_json::from_str(&line("")).unwrap();
-        assert_eq!(v.init.hostname.as_str(), "localhost");
+        assert_eq!(v.init.hostname.as_str(), "uran.localhost");
         let v: InitLine = serde_json::from_str(&line(r#","hostname":"uran.home.test""#)).unwrap();
         assert_eq!(v.init.hostname.as_str(), "uran.home.test");
         for bad in [

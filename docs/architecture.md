@@ -15,7 +15,7 @@ flowchart LR
 
   subgraph HOST["uran 主機"]
     CLI["uran CLI<br/>start／down／agent／task／auto／env／network／package／secret"]
-    BR["瀏覽器<br/>https://&lt;web.hostname&gt;:1781<br/>預設 localhost"]
+    BR["瀏覽器<br/>https://&lt;web.hostname&gt;:1781<br/>預設 uran.localhost"]
     CORE["core daemon<br/>Task List、SQLite、驗證、稽核"]
     DATA[("~/.uran<br/>設定、秘密、agent home、Agent 的 Tool 權限、Environment 的 CLAUDE.md")]
     WS[("workspace<br/>預設 ~/uran-workspace<br/>每個 agent 一個資料夾")]
@@ -800,7 +800,8 @@ core ◀─ 檢查、列出內容、使用者確認 ── ~/.uran/gitlab/<隨�
 | | | | 輸出會遮蔽秘密、清除控制字元、截斷 |
 | | | | Prospero 紀錄的關鍵字比對在遮蔽後的資料上做，不能以關鍵字探測秘密 |
 | | | | 秘密經 stdin 交給無網路的一次性報表容器 |
-| | | | session cookie 不分 port，會被送給 localhost 的其他伺服器，例如 `uran forward` 的頁面 |
+| | | | session cookie 不分 port，會被送給同一個名稱的其他伺服器 |
+| | | | 預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 不同 site，`uran forward` 印出的 `127.0.0.1` 頁面收不到 |
 | | | | cookie 單獨外洩無法使用：每個 API 都要另外帶只存在 WebUI origin 的 CSRF token，見 [web.md](web.md#請求檢查) |
 | 核准 | agent 的高風險操作 | GitLab、白名單、其他 agent 的任務 | 只有使用者能核准：主機上的 `uran approval approve`，或登入 WebUI 後的「核准」 |
 | | | | agent 只能請求與查詢狀態 |
@@ -852,7 +853,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── ~/.uran/gitlab/<隨�
 | | token 只在 oberon 的記憶體中，不在環境變數、檔案、image、log |
 | | 連線中斷就丟棄 |
 | | agent 拿不到：clone 與留言都由 oberon 代為執行 |
-| WebUI | 預設由 uran 的本機 CA 簽 `localhost` 憑證，見 [web.md](web.md#設定與資料) |
+| WebUI | `web.hostname` 是 `localhost` 或 `*.localhost` 時由 uran 的本機 CA 簽發，見 [web.md](web.md#設定與資料) |
 | | `uran web cert` 的自備憑證：存在 `~/.uran/tls/web-custom.*`，私鑰 0600，在 `init` 交給 titania |
 | | titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對 |
 | oberon-github | 不持有 token，只取公開 repo |
@@ -1010,12 +1011,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | `workspace`、`gitlab.url` 需要終端機確認 |
 | | 做不到 CLI 才有的操作 |
 | 本機 CA | 使用者信任 uran 的本機 CA |
-| | CA 有名稱限制，私鑰外洩也只能簽 `localhost` |
-| | titania 持有 `localhost` 葉憑證的私鑰 |
-| | titania 被攻破時，本機其他程式可能拿它冒充 `https://localhost:<任意 port>` |
+| | CA 有名稱限制，私鑰外洩也只能簽 `localhost` 與 `*.localhost` |
+| | titania 持有 `web.hostname` 葉憑證的私鑰 |
+| | titania 被攻破時，本機其他程式可能拿它冒充 `https://<web.hostname>:<任意 port>` |
 | | session cookie 單獨外洩仍無法使用 |
 | WebUI 的自備憑證 | titania 持有自備憑證的私鑰；被攻破時可能被拿去冒充該憑證涵蓋的名稱 |
 | | 請用只涵蓋 WebUI 名稱的憑證 |
+| WebUI 的自訂網域 | 以公開 DNS 指到 `127.0.0.1` 的名稱：DNS 或註冊商帳號被盜者可取得合法憑證，以 DNS rebinding 操作 WebUI，等同 WebUI 被攻破 |
+| | 請用 `*.localhost`，或 `/etc/hosts` 對應的 `.test` |
 | 加入的 plugin、hook | `uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行 |
 | | 寫入前列出內容，含這些時要完整輸入來源的 repo (本機路徑為 `yes`)；uran 不審查程式內容 |
 | | GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變 |

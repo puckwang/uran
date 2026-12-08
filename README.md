@@ -35,6 +35,7 @@ uran audit --since week              # 稽核報表
 | 怎麼編譯、測試、取得 binary、釋出版本 | [開發](docs/development.md) |
 | 各版本的變更 | [CHANGELOG](CHANGELOG.md) |
 | 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
+| 每次變更講定的決定與實作規格 | [開發紀錄](.teiso/changes/) |
 
 | 衛星 | 用途 | 文件 |
 |---|---|---|

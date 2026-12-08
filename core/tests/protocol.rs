@@ -1188,7 +1188,7 @@ fn titania_control_channel_end_to_end() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let home = uran::home::Home::open_at(&tmp.path().join("uran")).unwrap();
-    let tls = uran::tls::ensure_web(&home).unwrap();
+    let tls = uran::tls::ensure_web(&home, &uran_web_proto::WebHost::parse("localhost").unwrap()).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
