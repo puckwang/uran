@@ -71,6 +71,10 @@ const PORTIA_TEMPLATE: &str = include_str!("../../runtime/config/portia.toml");
 pub const ALLOWLIST: &str = "config/allowlist.txt";
 /// agent 的 managed-settings：內嵌的版本再依設定調整可設定的 git 規則 ([`render_managed_settings`])
 pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
+/// agent 的 MCP server (只有 miranda)，掛在 `/etc/claude-code/managed-mcp.json`
+pub const MANAGED_MCP: &str = "config/managed-mcp.json";
+/// 給 agent 的共用規則 (managed memory)，掛在 `/etc/claude-code/CLAUDE.md`
+pub const MANAGED_MEMORY: &str = "workspace/CLAUDE.md";
 const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
@@ -549,7 +553,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// 把內嵌資源與合成的設定寫到 `build`；compose 自動讀的 `.env` 與 override 檔一律移除。
 pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> Result<()> {
-    for (rel, data, exec) in ASSETS {
+    // managed-settings 是合成後的版本 (下面寫)：不先寫內嵌的範本 (內容不同，會白白換掉掛載中的檔案)
+    for (rel, data, exec) in ASSETS.iter().filter(|(rel, _, _)| *rel != MANAGED_SETTINGS) {
         write_file(build, rel, data, *exec)?;
     }
     // 衛星原始碼：逐檔覆寫 (其他 uran 指令可能正在建置，不先整個刪除)，再移除不在內嵌清單中的殘留檔案
@@ -636,6 +641,17 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// 單檔 bind mount 進 agent 容器的檔案 (`runtime/compose.yml` 的 agent 與 [`render_compose_environments_with`])：
+/// 以 rename 換掉時，容器仍指向舊檔 (macOS 的 virtiofs 上直接讀不到)，所以原地覆寫 (同一個 inode)。
+/// 容器內的內容由 `uran agent`、Auto 開始前再比對一次 (`services::verify_managed_files`)。
+pub const AGENT_MOUNTED_FILES: [&str; 5] = [
+    MANAGED_SETTINGS,
+    MANAGED_SETTINGS_CLAUDE_EDIT,
+    MANAGED_MCP,
+    MANAGED_MEMORY,
+    "config/empty.md",
+];
+
 /// 檔案寫成 0644 (可執行檔 0755)：服務容器以其他 uid 讀取唯讀掛載的設定。
 /// 上層的 `build/` 是 0700，主機上的其他使用者進不來。
 pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()> {
@@ -643,13 +659,17 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
     if let Some(parent) = Path::new(rel).parent().filter(|p| !p.as_os_str().is_empty()) {
         home::create_dirs_nofollow(build, parent)?;
     }
-    // 內容相同時不改寫：避免 inode 改變 (容器的單檔 bind mount 會看不到新檔)
+    // 內容相同時不改寫
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
         && std::fs::read(&path).is_ok_and(|old| old == data)
     {
         return set_mode(&path, exec);
     }
-    home::write_atomic(&path, data)?;
+    if AGENT_MOUNTED_FILES.contains(&rel) {
+        home::write_in_place(&path, data)?;
+    } else {
+        home::write_atomic(&path, data)?;
+    }
     set_mode(&path, exec)
 }
 
@@ -1219,6 +1239,71 @@ mod tests {
             std::fs::read(build.join("config/managed-settings.json")).unwrap(),
             b"{}"
         );
+    }
+
+    /// 掛進 agent 容器的單檔：重寫 build 時 inode 不變 (容器的 bind mount 看得到新內容)。
+    /// 內容沒變 (每個 uran 指令都會重寫 build) 與設定改變 (git 規則的政策) 時都一樣
+    #[test]
+    fn agent_mounted_files_keep_their_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path();
+        let mut cfg = Config::default();
+        cfg.gitlab.force_push = "allow".into();
+        write_build_dir(build, &cfg, None).unwrap();
+        let ino = |rel: &str| std::fs::metadata(build.join(rel)).unwrap().ino();
+        let before: Vec<u64> = AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect();
+        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)
+        write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
+        // 政策改變：內容更新、inode 不變
+        cfg.gitlab.force_push = "deny".into();
+        write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
+        assert_eq!(
+            std::fs::read_to_string(build.join(MANAGED_SETTINGS)).unwrap(),
+            render_managed_settings(&cfg).unwrap()
+        );
+        // 被改過、被截斷的內容會被蓋回 (同一個 inode)
+        for (i, rel) in AGENT_MOUNTED_FILES.iter().enumerate() {
+            std::fs::write(build.join(rel), "{}").unwrap();
+            write_build_dir(build, &cfg, None).unwrap();
+            assert_ne!(std::fs::read(build.join(rel)).unwrap(), b"{}", "{rel}");
+            assert_eq!(ino(rel), before[i], "{rel}");
+        }
+    }
+
+    /// 掛進容器的單檔被換成 symlink、hard link 或目錄：拒絕原地覆寫，不改到其他位置的檔案
+    #[test]
+    fn agent_mounted_files_refuse_links_and_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("build");
+        std::fs::create_dir(&build).unwrap();
+        let cfg = Config::default();
+        write_build_dir(&build, &cfg, None).unwrap();
+        let outside = tmp.path().join("outside.json");
+        for rel in AGENT_MOUNTED_FILES {
+            let path = build.join(rel);
+            // symlink
+            std::fs::write(&outside, "keep").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&outside, &path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep", "{rel}");
+            // hard link
+            std::fs::remove_file(&path).unwrap();
+            std::fs::hard_link(&outside, &path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep", "{rel}");
+            // 目錄
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(write_build_dir(&build, &cfg, None).is_err(), "{rel}");
+            std::fs::remove_dir(&path).unwrap();
+            // 不存在時建立 (0644)
+            write_build_dir(&build, &cfg, None).unwrap();
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file(), "{rel}");
+        }
     }
 
     #[test]

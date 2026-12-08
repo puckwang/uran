@@ -182,13 +182,15 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 它以 `@/etc/uran/claude/CLAUDE.md` 引入全域的規則 |
 | | Environment 的規則在 `~/.claude/CLAUDE.md`，見 [層級](configuration.md#claude-設定的層級) |
 | | managed-settings 唯讀 |
+| | 單檔掛載的 managed 設定 (`managed-settings.json`、`managed-mcp.json`、`CLAUDE.md`) 在主機上原地覆寫 (同一個 inode)，執行中的容器看得到新內容 |
 | | 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本 |
 | 重建 | image、內嵌設定、managed-settings、token、路徑、其他 compose 變數改變時重建 |
 | | 使用者層級的 Claude 設定改變時也重建 |
 | | 掛載配置不符時也重建 |
+| | 容器內 (以 root) 讀不到 `/etc/claude-code` 的 managed 設定、或內容與主機不同時也重建 (不依賴 mountinfo，macOS 的 virtiofs 不標示來源已刪除) |
 | | 每個 Environment 的容器各自判斷 |
 | | 仍有該 Environment 的 session 時只警告 |
-| | 但掛載配置不符時，拒絕開新 session |
+| | 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch` |
 | Claude Code、Playwright 版本 | 不鎖定，用 `latest`，建置時經 npm registry 安裝 |
 | | Chromium 隨 Playwright |
 | | 版本字串只接受 `latest` 或 x.y.z，建置腳本比對整個字串 |

@@ -35,6 +35,7 @@
 | | 掛載點被換成 symlink 時換回：指向 managed-settings、`..`、主機目錄，連結目標不動 |
 | | 舊版狀態目錄的搬移，symlink 不搬 |
 | | mountinfo 的掛載配置：缺少、重複、落在上層或 `/etc/claude-code`、讀寫方式、`ro` 前綴、來源已刪除 |
+| | 容器內的 managed 設定：讀不到、截斷、內容不同；單檔掛載的設定重寫時 inode 不變，symlink、硬連結、目錄拒絕覆寫 |
 | | 編輯容器的 managed 設定與高風險變更的判斷 |
 | | Agent 的 Tool 權限與 Environment 的 CLAUDE.md：欄位限制、symlink |
 | | Environment 的 egress `access.conf` 與 portia `[[clients]]`：每個固定 IP 只對應自己的白名單，動態位址用全域 |

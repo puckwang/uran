@@ -96,6 +96,7 @@
 | | hook 腳本放在 `hooks/`，以 `~/.claude/hooks/…` 參照，agent 改不到 |
 | 掛載檢查 | 建立 agent 容器前，`~/.uran/agent/` 下的掛載點被換成 symlink 或型別不符時換回並警告 |
 | | 建立後以容器內 root 讀 mountinfo：每個掛載點恰好一個、讀寫方式正確，`~/.claude` 底下與 `/etc/claude-code` 沒有多出的掛載 |
+| | 建立後與每次開 session 前，以容器內 root 讀 `/etc/claude-code/managed-settings.json`、`managed-mcp.json`、`CLAUDE.md`，必須與 `~/.uran/build/` 的來源完全相同 |
 | | 建立後不符時移除容器並失敗 |
 | | 容器執行中不符且仍有 session 時，`uran start`、`uran agent` 拒絕，結束 session 後再 `uran start` |
 | 注意 | `~/.uran/agent/claude/` 下的 `settings.json`、`CLAUDE.md` 等是掛載點，不是設定，不要編輯 |
@@ -701,7 +702,7 @@ flowchart LR
 | | 這些容器有 session 時保留並警告 |
 | 重建 | 每個 Environment 的容器各自比對 stamp：`state/agent-<名稱>.stamp`，default 為 `state/agent.stamp` |
 | | 仍有該 Environment 的 session 時沿用舊容器 |
-| | 沿用時掛載配置不符就拒絕開新 session |
+| | 沿用時掛載配置或 managed 設定不符就拒絕開新 session |
 
 ## `[auto]`
 

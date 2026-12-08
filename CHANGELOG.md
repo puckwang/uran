@@ -55,6 +55,7 @@
 - 變更 WebUI 的數值提示改為共用的浮層 (限制在視窗內)、下拉選單改為固定定位，不再讓對話框與 widget 出現卷軸
 
 ### Fixed
+- 修正 macOS 上 agent 容器讀不到 managed-settings (每個 `uran` 指令都換掉檔案，virtiofs 的單檔掛載因此失效)，造成 tool 紀錄、supervisor 建議、配額沒有回報，deny 與 ask 規則也沒有生效：改為原地覆寫，開 session 前在容器內比對 managed 設定，不符時重建或拒絕
 - 修正 `~/.uran/claude/` 內的 macOS Finder 檔案 (`.DS_Store`、`._*`) 使 `uran claude` 與啟動失敗 (`must be UTF-8 text`)：一般檔案略過，同名的 symlink 仍拒絕
 - 修正 WebUI 總覽 GitLab widget 的長專案路徑撐出水平卷軸
 - 修正 GitLab 任務的 checkout、`fetch_discussion` 讀取機密 Issue (例如任務建立後才改為機密)：一律拒絕
