@@ -728,10 +728,11 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 | `web.enabled` | `false` | 啟用需 `--yes` |
 | `web.port` | `1781` | 1024..65535 |
 | | | WebUI 啟用時改變需 `--yes` |
-| `web.hostname` | `localhost` | 瀏覽器網址的網域；Host 與 Origin 以 `<web.hostname>:<web.port>` 比對 |
+| `web.hostname` | `uran.localhost` | 瀏覽器網址的網域；Host 與 Origin 以 `<web.hostname>:<web.port>` 比對 |
 | | | 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode；不接受 IP、尾點、萬用字元、埠號 |
-| | | 仍只監聽 `127.0.0.1` 與 `[::1]`；名稱由使用者解析到 `127.0.0.1`，例如 `/etc/hosts` |
-| | | 不是 `localhost` 時需要 [`uran web cert`](cli.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
+| | | 仍只監聽 `127.0.0.1` 與 `[::1]`；`localhost`、`*.localhost` 由瀏覽器解析到 loopback，其他名稱由使用者解析到 `127.0.0.1`，例如 `/etc/hosts` |
+| | | `localhost`、`*.localhost` 沒有自備憑證時用本機 CA 簽發的憑證 |
+| | | 其他名稱需要 [`uran web cert`](cli.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
 | | | WebUI 啟用時改變需 `--yes`；WebUI 上唯讀 |
 | `web.user` | `uran` | 登入帳號：`[a-z][a-z0-9-]{2,31}` |
 | `web.idle_minutes` | `30` | 閒置多久登出：5..=480 |
@@ -776,6 +777,8 @@ WebUI 能改哪些設定鍵 (直接改、待確認、唯讀) 見 [web.md](web.md
 | | 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，沒有每日上限 |
 | | 舊值不轉到任何 Agent |
 | | 沒有規則的 Agent 只會收到指定給它的任務，不放寬，自動套用 |
+| `2026120801_web_hostname` | `web.hostname = "localhost"` 且沒有自備憑證 (`uran web cert`) 時改為 `uran.localhost`，自動套用 |
+| | 有自備憑證或其他名稱時不變 |
 
 `tasks.db` 的遷移在 `core/src/migrations/tasks/`，版本記在 SQLite 的 `user_version`。自動套用，不需確認：
 

@@ -95,6 +95,8 @@ fn init_line() -> String {
         "cert_pem": std::fs::read_to_string(fixture("localhost.pem")).unwrap(),
         "key_pem": std::fs::read_to_string(fixture("localhost.key")).unwrap(),
         "port": 1781,
+        // fixture 的憑證只涵蓋 localhost (預設是 uran.localhost)
+        "hostname": "localhost",
     }})
     .to_string()
 }

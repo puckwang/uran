@@ -11,7 +11,7 @@ pub const MIGRATION: Migration = Migration {
     fail_closed: super::no_fail_closed,
 };
 
-fn run(t: &mut toml::Table, _confirmed: bool) -> Result<Outcome> {
+fn run(t: &mut toml::Table, _env: &crate::migrations::Env) -> Result<Outcome> {
     let Some(toml::Value::Table(g)) = t.get_mut("gitlab") else {
         return Ok(Outcome::Applied);
     };
@@ -63,7 +63,10 @@ mod tests {
 
     fn run_on(text: &str) -> toml::Table {
         let mut t: toml::Table = toml::from_str(text).unwrap();
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         t
     }
 

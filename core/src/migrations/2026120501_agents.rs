@@ -15,7 +15,7 @@ pub const MIGRATION: Migration = Migration {
     fail_closed: |_| {},
 };
 
-fn run(table: &mut Table, _confirmed: bool) -> Result<Outcome> {
+fn run(table: &mut Table, _env: &crate::migrations::Env) -> Result<Outcome> {
     if let Some(auto) = table.get_mut("auto").and_then(toml::Value::as_table_mut) {
         for k in ["max_agents", "task_minutes", "daily_limit"] {
             auto.remove(k);
@@ -33,10 +33,16 @@ mod tests {
         let mut t: Table = "[auto]\nduration_minutes = 45\nmax_agents = 3\ntask_minutes = 20\ndaily_limit = 50\n"
             .parse()
             .unwrap();
-        assert_eq!(run(&mut t, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut t, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         assert_eq!(t.to_string().trim(), "[auto]\nduration_minutes = 45");
         let mut empty = Table::new();
-        assert_eq!(run(&mut empty, false).unwrap(), Outcome::Applied);
+        assert_eq!(
+            run(&mut empty, &crate::migrations::Env::new(false)).unwrap(),
+            Outcome::Applied
+        );
         assert!(empty.is_empty());
     }
 }

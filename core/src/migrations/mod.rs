@@ -24,9 +24,30 @@ mod m2026111501;
 mod m2026120101;
 #[path = "2026120501_agents.rs"]
 mod m2026120501;
+#[path = "2026120801_web_hostname.rs"]
+mod m2026120801;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
+
+/// 遷移時可參考的、`settings.toml` 以外的狀態。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Env {
+    /// 使用者已以 `--yes` 確認 (放寬權限的遷移才看)
+    pub confirmed: bool,
+    /// 有 WebUI 的自備憑證檔 (`uran web cert`；任一個檔存在就算，含異常狀態)
+    pub web_custom_cert: bool,
+}
+
+impl Env {
+    /// 只帶確認與否 (沒有自備憑證)
+    pub const fn new(confirmed: bool) -> Self {
+        Self {
+            confirmed,
+            web_custom_cert: false,
+        }
+    }
+}
 
 /// 一個遷移的結果。
 #[derive(Debug, PartialEq, Eq)]
@@ -40,8 +61,8 @@ pub enum Outcome {
 pub struct Migration {
     pub id: u64,
     pub name: &'static str,
-    /// 轉換設定；`confirmed` 為使用者已以 `--yes` 確認
-    pub run: fn(&mut toml::Table, confirmed: bool) -> Result<Outcome>,
+    /// 轉換設定
+    pub run: fn(&mut toml::Table, env: &Env) -> Result<Outcome>,
     /// 等待確認時，讓這次讀取仍可使用的安全狀態 (例如停用相關功能)
     pub fail_closed: fn(&mut toml::Table),
 }
@@ -52,6 +73,7 @@ pub const SETTINGS: &[Migration] = &[
     m2026111501::MIGRATION,
     m2026120101::MIGRATION,
     m2026120501::MIGRATION,
+    m2026120801::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)
@@ -78,11 +100,11 @@ pub struct Migrated {
 
 /// 依序執行比 `config_version` 新的遷移。遇到需要確認 (且未確認) 的遷移時停下：
 /// `table` 是已套用部分的結果再經 `fail_closed` (只給這次讀取用，不可寫回)。
-pub fn migrate_settings(table: toml::Table, confirmed: bool) -> Result<Migrated> {
-    migrate_with(SETTINGS, table, confirmed)
+pub fn migrate_settings(table: toml::Table, env: &Env) -> Result<Migrated> {
+    migrate_with(SETTINGS, table, env)
 }
 
-fn migrate_with(list: &[Migration], mut table: toml::Table, confirmed: bool) -> Result<Migrated> {
+fn migrate_with(list: &[Migration], mut table: toml::Table, env: &Env) -> Result<Migrated> {
     let latest = list.last().map_or(0, |m| m.id);
     let version = match table.get(VERSION_KEY) {
         None => 0,
@@ -97,7 +119,7 @@ fn migrate_with(list: &[Migration], mut table: toml::Table, confirmed: bool) -> 
     let mut changed = false;
     for m in list.iter().filter(|m| m.id > version) {
         let mut next = table.clone();
-        match (m.run)(&mut next, confirmed)? {
+        match (m.run)(&mut next, env)? {
             Outcome::Applied => {
                 next.insert(VERSION_KEY.into(), toml::Value::Integer(m.id as i64));
                 table = next;
@@ -164,11 +186,11 @@ mod tests {
 
     #[test]
     fn versions_are_recorded_and_newer_files_refused() {
-        let m = migrate_settings(table("[agent]\nmemory = \"4g\""), false).unwrap();
+        let m = migrate_settings(table("[agent]\nmemory = \"4g\""), &Env::new(false)).unwrap();
         assert!(m.changed && m.pending.is_none());
         assert_eq!(m.table[VERSION_KEY].as_integer(), Some(latest() as i64));
         // 已是最新：不變
-        let again = migrate_settings(m.table.clone(), false).unwrap();
+        let again = migrate_settings(m.table.clone(), &Env::new(false)).unwrap();
         assert!(!again.changed);
         // 比 binary 新、型別錯誤、負數：拒絕
         for bad in [
@@ -176,14 +198,14 @@ mod tests {
             format!("{VERSION_KEY} = \"1\""),
             format!("{VERSION_KEY} = -1"),
         ] {
-            assert!(migrate_settings(table(&bad), false).is_err(), "{bad}");
+            assert!(migrate_settings(table(&bad), &Env::new(false)).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn needs_confirm_stops_and_fails_closed() {
-        fn widen(t: &mut toml::Table, confirmed: bool) -> Result<Outcome> {
-            if !confirmed {
+        fn widen(t: &mut toml::Table, env: &Env) -> Result<Outcome> {
+            if !env.confirmed {
                 return Ok(Outcome::NeedsConfirm("widens".into()));
             }
             t.insert("x".into(), toml::Value::Boolean(true));
@@ -192,7 +214,7 @@ mod tests {
         fn safe(t: &mut toml::Table) {
             t.insert("x".into(), toml::Value::Boolean(false));
         }
-        fn rename(t: &mut toml::Table, _: bool) -> Result<Outcome> {
+        fn rename(t: &mut toml::Table, _: &Env) -> Result<Outcome> {
             t.insert("renamed".into(), toml::Value::Boolean(true));
             Ok(Outcome::Applied)
         }
@@ -217,7 +239,7 @@ mod tests {
             },
         ];
         // 未確認：1 套用，停在 2 (fail_closed)，3 不執行；版本只到 1
-        let m = migrate_with(&list, toml::Table::new(), false).unwrap();
+        let m = migrate_with(&list, toml::Table::new(), &Env::new(false)).unwrap();
         assert!(m.changed);
         assert_eq!(
             m.pending.as_ref().map(|p| (p.id, p.reason.as_str())),
@@ -226,7 +248,7 @@ mod tests {
         assert_eq!(m.table["x"].as_bool(), Some(false));
         assert_eq!(m.table[VERSION_KEY].as_integer(), Some(1));
         // 確認後全部套用
-        let m = migrate_with(&list, m.table, true).unwrap();
+        let m = migrate_with(&list, m.table, &Env::new(true)).unwrap();
         assert!(m.pending.is_none());
         assert_eq!(m.table["x"].as_bool(), Some(true));
         assert_eq!(m.table[VERSION_KEY].as_integer(), Some(3));

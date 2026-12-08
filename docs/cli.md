@@ -317,7 +317,7 @@ uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
 | 開關 | 只在使用者於主機執行時轉送，Ctrl-C 關閉 |
 | | agent 無法自己開啟 |
 | 開啟方式 | 用印出的 `http://127.0.0.1:<port>`，不要改成 `localhost` |
-| | 以 `localhost` 開啟時，頁面會收到 WebUI 的 session cookie |
+| | 以 `web.hostname` 的名稱開啟的頁面會收到 WebUI 的 session cookie，例如 `uran.localhost:<port>` |
 | | cookie 單獨無法使用 |
 | 上限 | 同時 64 個連線 |
 
@@ -723,14 +723,16 @@ uran env remove frontend
 | | 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令 |
 | | uran 不自己修改鑰匙圈 |
 | | 已設定自備憑證時只說明不使用本機 CA |
+| | `web.hostname` 不是 `localhost`、`*.localhost` 時只說明不使用本機 CA，不產生 CA |
 | `cert <cert.pem> <key.pem>` | 使用自備的憑證 (可含中繼憑證) 與未加密的私鑰，SAN 要涵蓋 [`web.hostname`](configuration.md#web) |
 | | 來源必須是一般檔案 (可經 symlink，例如 certbot 的 `live/`)，各 64 KiB 以內 |
 | | 憑證檔含私鑰、私鑰加密、不是 PEM 時拒絕 |
 | | 複製到 `~/.uran/tls/web-custom.crt`、`web-custom.key` (0600)，下次 `uran start` 生效 |
 | | SAN 與私鑰配對由 titania 在 init 時檢查，不符時 WebUI 不啟動，原因在 `uran logs daemon` |
 | | 稽核 `settings_changed`：`key: web.cert`、`op: set`、`cert_sha256` |
-| `cert --remove` | 刪除自備憑證，改回本機 CA 的 `localhost` 憑證；稽核 `op: remove` |
-| | `web.hostname` 不是 `localhost` 時提醒 WebUI 不會啟動 |
+| `cert --remove` | 刪除自備憑證，改回本機 CA 簽發的憑證；稽核 `op: remove` |
+| | `web.hostname` 是 `localhost` 時建議改用 `uran.localhost` |
+| | `web.hostname` 不是 `localhost`、`*.localhost` 時提醒 WebUI 不會啟動 |
 | `open` | 確認 `127.0.0.1:<web.port>` 有在監聽後，以預設瀏覽器開啟 `https://<web.hostname>:<web.port>/` |
 | | macOS 用 `open`，其他用 `xdg-open` |
 | | WebUI 沒有啟用、daemon 沒有監聽時說明原因並結束，exit 2 |

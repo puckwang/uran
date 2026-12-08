@@ -134,8 +134,8 @@ pub const DEFAULT_WEB_PORT: u16 = 1781;
 pub struct WebConfig {
     pub enabled: bool,
     pub port: u16,
-    /// 瀏覽器網址的網域 (Host 與 Origin 以它比對；仍只監聽 loopback)。不是 `localhost` 時需要
-    /// `uran web cert` 的自備憑證，並由使用者讓它解析到 `127.0.0.1` (例如 `/etc/hosts`)
+    /// 瀏覽器網址的網域 (Host 與 Origin 以它比對；仍只監聽 loopback)。`localhost`、`*.localhost` 由本機 CA 簽發；
+    /// 其他名稱需要 `uran web cert` 的自備憑證，並由使用者讓它解析到 `127.0.0.1` (例如 `/etc/hosts`)
     pub hostname: String,
     /// 登入帳號
     pub user: String,
@@ -995,6 +995,14 @@ impl GitlabConfig {
     }
 }
 
+/// 遷移參考的資料目錄狀態
+fn migrate_env(home: &Home, confirmed: bool) -> crate::migrations::Env {
+    crate::migrations::Env {
+        confirmed,
+        web_custom_cert: crate::tls::has_custom_web_files(home),
+    }
+}
+
 impl Config {
     /// 測試用：只設定 workspace。
     #[cfg(test)]
@@ -1007,7 +1015,7 @@ impl Config {
 
     /// 讀取並遷移 (未確認的放寬遷移以 fail closed 的狀態讀取，見 [`Config::pending_migration`])。
     pub fn parse(text: &str) -> Result<Self> {
-        Ok(Self::parse_migrated(text, false)?.0)
+        Ok(Self::parse_migrated(text, &crate::migrations::Env::new(false))?.0)
     }
 
     /// 已是目前格式的設定 (例如 `uran config set` 改過的)：不遷移，只檢查。
@@ -1021,10 +1029,10 @@ impl Config {
     }
 
     /// 回傳設定與遷移後的 TOML (有遷移套用時為 `Some`，需寫回)。
-    fn parse_migrated(text: &str, confirmed: bool) -> Result<(Self, Option<String>)> {
+    fn parse_migrated(text: &str, env: &crate::migrations::Env) -> Result<(Self, Option<String>)> {
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let table: toml::Table = toml::from_str(text).map_err(|e| err(&e))?;
-        let m = crate::migrations::migrate_settings(table, confirmed)?;
+        let m = crate::migrations::migrate_settings(table, env)?;
         let rewrite = if m.changed && m.pending.is_none() {
             Some(toml::to_string(&m.table).map_err(|e| err(&e))?)
         } else {
@@ -1044,7 +1052,7 @@ impl Config {
         let Some(text) = read_settings(home)? else {
             return Ok(Self::default());
         };
-        let (cfg, rewrite) = Self::parse_migrated(&text, false)?;
+        let (cfg, rewrite) = Self::parse_migrated(&text, &migrate_env(home, false))?;
         if let Some(new) = rewrite {
             write_migrated(home, &text, &new)?;
         }
@@ -1054,7 +1062,7 @@ impl Config {
     /// 只讀取、不寫回遷移結果 (daemon 每輪重讀用；寫回交給 CLI，避免同時寫入)。
     pub fn load_readonly(home: &Home) -> Result<Self> {
         match read_settings(home)? {
-            Some(text) => Self::parse_migrated(&text, false).map(|(cfg, _)| cfg),
+            Some(text) => Self::parse_migrated(&text, &migrate_env(home, false)).map(|(cfg, _)| cfg),
             None => Ok(Self::default()),
         }
     }
@@ -1067,7 +1075,7 @@ impl Config {
         }
         home::check_private(&path, false)?;
         let text = std::fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
-        let (_, rewrite) = Self::parse_migrated(&text, true)?;
+        let (_, rewrite) = Self::parse_migrated(&text, &migrate_env(home, true))?;
         match rewrite {
             Some(new) => write_migrated(home, &text, &new).map(|()| true),
             None => Ok(false),
@@ -1185,6 +1193,7 @@ mod tests {
         assert_eq!(cfg.agent.memory, "8g");
         assert_eq!(cfg.agent.image_max_age_days, 7);
         assert!(!cfg.db.enabled);
+        assert_eq!(cfg.web.hostname, "uran.localhost");
         assert_eq!(Config::parse("engine = \"podman\"").unwrap().engine, EnginePref::Podman);
         assert_eq!(Config::parse("engine = \"docker\"").unwrap().engine, EnginePref::Docker);
     }
@@ -1684,6 +1693,27 @@ allow_untrusted_creators = true
         );
         home::write_atomic(&p, newer.as_bytes()).unwrap();
         assert!(Config::load(&home).unwrap_err().0.contains("newer than this uran"));
+    }
+
+    /// `web.hostname` 的遷移看資料目錄的自備憑證檔：有任一個檔 (含 symlink) 時維持 `localhost`
+    #[test]
+    fn web_hostname_migration_sees_the_custom_certificate() {
+        let old = "config_version = 2026120501\n[web]\nhostname = \"localhost\"\n";
+        for (files, want) in [
+            (&[][..], "uran.localhost"),
+            (&["web-custom.crt"][..], "localhost"),
+            (&["web-custom.key"][..], "localhost"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = Home::open_at(&tmp.path().join("u")).unwrap();
+            let dir = home.path(crate::tls::DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::os::unix::fs::symlink("/nonexistent", dir.join(f)).unwrap();
+            }
+            home::write_atomic(&home.path(home::SETTINGS), old.as_bytes()).unwrap();
+            assert_eq!(Config::load(&home).unwrap().web.hostname, want, "{files:?}");
+        }
     }
 
     /// 等待確認的遷移：這次讀取的設定不可存檔 (存了會把 fail closed 的狀態寫回、丟掉原本的設定)

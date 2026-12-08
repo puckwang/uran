@@ -195,6 +195,14 @@ text_type!(
     WebHost,
     check_web_host
 );
+impl WebHost {
+    /// `localhost` 或 `*.localhost`：瀏覽器解析到 loopback，可由 uran 的本機 CA (名稱限制 `DNS:localhost`) 簽發。
+    /// 值已通過 [`check_web_host`]，比對位元組即可 (小寫、無尾點、無空 label)。
+    pub fn is_localhost(&self) -> bool {
+        self.0 == "localhost" || self.0.ends_with(".localhost")
+    }
+}
+
 text_type!(
     /// 任務標題：1 到 200 個字元，不含換行
     TaskTitle,
@@ -292,6 +300,35 @@ mod tests {
             "ur\u{200B}an",
         ] {
             assert!(Username::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn web_host_is_localhost() {
+        for yes in ["localhost", "uran.localhost", "a.b.localhost", "xn--fiq228c.localhost"] {
+            assert!(WebHost::parse(yes).unwrap().is_localhost(), "{yes}");
+        }
+        for no in [
+            "localhost.evil.example",
+            "xlocalhost.example",
+            "uran.localhost.example",
+            "localhost-evil.example",
+            "evil.example",
+            "uran.home.test",
+            "uran.local",
+        ] {
+            assert!(!WebHost::parse(no).unwrap().is_localhost(), "{no}");
+        }
+        // 變形在 parse 就被拒絕，不會走到判定
+        for bad in [
+            "xlocalhost",
+            "Uran.localhost",
+            "uran.localhost.",
+            "uran..localhost",
+            ".localhost",
+            "uran.LOCALHOST",
+        ] {
+            assert!(WebHost::parse(bad).is_err(), "{bad}");
         }
     }
 
