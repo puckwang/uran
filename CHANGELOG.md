@@ -18,9 +18,11 @@
 - 新增 WebUI 自訂網域 `web.hostname` 與自備憑證 `uran web cert`，仍只監聽本機
 - 新增 Agent 與 Environment 改名：`uran agent <名稱> --rename`、`uran env rename`，WebUI 的 Agent 頁與 Environment 頁也可改名 (只限閒置時)
 - 新增從 GitHub 公開 repo 加入 skill、rule 與 plugin：`uran claude add github:<owner>/<repo>@<commit SHA>[/<路徑>]`，經一次性的 oberon-github 只連 `github.com`；新增種類 `--as plugin`，session 與 Auto 以 `--plugin-dir` 載入
-- 新增 WebUI「設定 → Claude」的「Skill、Rule 與 Plugin」：列出 (含來源)、移除，從 `github:` 或範圍內的 `gitlab:` 新增，或以新的 commit SHA「更新」(先預覽檔案再確認；含 hook 或 MCP server 時顯示其內容並要輸入來源的 repo 名稱)
+- 新增 WebUI「設定 → Claude」的「Skill、Rule 與 Plugin」：列出 (含來源)、移除，從 `github:` 或範圍內的 `gitlab:` 新增，或以新的 commit SHA「換 commit」(先預覽檔案再確認；含 hook 或 MCP server 時顯示其內容並要輸入來源的 repo 名稱)
 - 新增 `uran claude list` 顯示 `github:`、`gitlab:` 項目的來源
 - 新增從範圍內的 GitLab 專案加入 skill、rule 與 plugin：`uran claude add gitlab:<專案>@<commit SHA>[/<路徑>]`，由 oberon 以 bot token 依 commit SHA 讀取，需要 `gitlab.allow.clone`
+- 新增 `uran claude add` 直接貼 GitHub、範圍內 GitLab 的網址 (repo、`tree`、`blob`)，以及 `github:`、`gitlab:` 的 `:<分支或 tag>`：預覽前解析成 commit SHA，確認與記錄的都是它；`uran claude update` 以分支重新解析並更新
+- 新增 plugin marketplace：`uran claude marketplace add|list|browse|remove` 登錄、瀏覽 `.claude-plugin/marketplace.json` (plugin、版本、有無新版本)，`uran claude add <plugin>@<marketplace>` 安裝、`uran claude update` 更新；WebUI「設定 → Claude」的「新增」接受網址與 marketplace，新增「Marketplace」卡片與「更新」
 - 新增看板的「卡片最小寬度」設定，欄數依視窗自動計算
 - 新增 `gitlab.extra_branch_prefixes`：bot 可以 push 多組分支前綴 (例：`fix/`)，force push 的預設 pattern 涵蓋每一組
 - 新增 WebUI 任務面板的來源按鈕：`MR !<iid>`、`Issue #<iid>`、`Repo`，在 GitLab 開啟
@@ -34,6 +36,7 @@
 ### Changed
 - WebUI 的預設網址改為 `https://uran.localhost:1781`：`web.hostname` 可設 `<名稱>.localhost` 並沿用本機 CA，不需要自備憑證與 `/etc/hosts`；session cookie 不再送給其他 localhost 伺服器 (例如 `uran forward` 的頁面)；`web.hostname = "localhost"` 且沒有自備憑證的設定自動遷移為 `uran.localhost`
 - WebUI 的說明文字改放在 ⓘ (滑過或 focus 顯示)：Agent 頁、Environment 頁、Auto 的分派順序、設定 → Claude 與 Environment 的 Claude 設定不再顯示說明段落
+- 改為分段分頁讀取 `read_mr`：`section` (`overview` 描述與檔案清單、`discussions`、`diff`)、`path` (只讀一個檔案)，一頁約 24 KiB，以 `next` 接續；大型 MR 不再因結果太大而讀不到
 - WebUI 的總覽與看板合併為可自訂的總覽：4 欄格線的 widget (待處理、處理序列、完成序列、系統、任務、安全事件、Agent、Repo、Review 進度、Supervisor、GitLab、網路、Logs 等)，可拖拉排序、調大小、隱藏，存在瀏覽器；頂端列固定顯示狀態、配額、時間範圍 (1 小時、24 小時、7 天)；細節在右側的側邊欄開啟 (可放大到視窗的 50%)；導覽移除「看板」，舊的 `#/board` 轉到總覽
 - WebUI 總覽的系統改為 CPU、RAM、HDD、Swap 的堆疊長條 (依 Agent、Environment 容器本身、其他容器、系統分色) 與依 Environment 分組的表格，滑過看趨勢；新增主機磁碟用量與整台的 CPU、可用 RAM；WebUI 啟用時 daemon 每分鐘取樣系統用量 (`state/trend/`，保留 8 天)
 - WebUI 總覽的系統顯示各 Agent 的 Swap (容器的 swap 改讀 cgroup)、所有 Environment 的 Agent 用量，workspace 在另一個磁碟時分開顯示；趨勢與長條同為整台的用量

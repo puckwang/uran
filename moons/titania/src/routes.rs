@@ -58,6 +58,10 @@ pub enum Route {
     ClaudeAdd,
     ClaudeAddConfirm,
     ClaudeRemove,
+    ClaudeUpdate,
+    MarketAdd,
+    MarketRemove,
+    MarketBrowse,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -123,9 +127,9 @@ impl Route {
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart
             | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
             | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
-            | ClaudeAddConfirm | ClaudeRemove | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview
-            | SystemApply | ForwardStart | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
-            | SessionsRevoke => Method::POST,
+            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
+            | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke => Method::POST,
             _ => Method::GET,
         }
     }
@@ -174,7 +178,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 66] = [
+pub const FIXED: [(&str, Route); 70] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -217,6 +221,10 @@ pub const FIXED: [(&str, Route); 66] = [
     ("/api/settings/claude/add", Route::ClaudeAdd),
     ("/api/settings/claude/add/confirm", Route::ClaudeAddConfirm),
     ("/api/settings/claude/remove", Route::ClaudeRemove),
+    ("/api/settings/claude/update", Route::ClaudeUpdate),
+    ("/api/settings/claude/marketplaces/add", Route::MarketAdd),
+    ("/api/settings/claude/marketplaces/remove", Route::MarketRemove),
+    ("/api/settings/claude/marketplaces/browse", Route::MarketBrowse),
     ("/api/environments/claude/save", Route::EnvClaudeSave),
     ("/api/environments/claude/edit", Route::EnvClaudeEdit),
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),

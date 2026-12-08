@@ -1295,8 +1295,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 73 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 74, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 78 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 78, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1320,6 +1320,8 @@ async fn cookie_alone_is_useless_on_every_api() {
         "GET /api/quota",
         "GET /api/dashboard",
         "POST /api/decoy/ack",
+        "POST /api/settings/claude/update",
+        "POST /api/settings/claude/marketplaces/browse",
     ] {
         assert!(tested.contains(&t.to_string()), "{t}");
     }
@@ -2421,6 +2423,31 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/settings/claude/remove", r#"{"item":"skills/../x"}"#),
         ("/api/settings/claude/remove", r#"{"item":"settings.json"}"#),
         ("/api/settings/claude/remove", r#"{"item":"SKILLS/x"}"#),
+        ("/api/settings/claude/add", r#"{"source":"http://github.com/o/r"}"#),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"https://github.com/o/r tree"}"#,
+        ),
+        (
+            "/api/settings/claude/add",
+            r#"{"source":"https://github.com/o/\u202er"}"#,
+        ),
+        ("/api/settings/claude/add", r#"{"source":"github:o/r:main@aaaa"}"#),
+        ("/api/settings/claude/add", r#"{"source":"../x@kit"}"#),
+        ("/api/settings/claude/update", r#"{"item":"skills/../x"}"#),
+        ("/api/settings/claude/update", r#"{"item":"plugins/a","yes":true}"#),
+        ("/api/settings/claude/marketplaces/add", r#"{"source":"/etc"}"#),
+        (
+            "/api/settings/claude/marketplaces/add",
+            r#"{"source":"https://github.com/o/r","name":"../x"}"#,
+        ),
+        (
+            "/api/settings/claude/marketplaces/add",
+            r#"{"source":"https://github.com/o/r","url":"x"}"#,
+        ),
+        ("/api/settings/claude/marketplaces/remove", r#"{"name":"a/b"}"#),
+        ("/api/settings/claude/marketplaces/browse", r#"{"name":["kit"]}"#),
+        ("/api/settings/claude/marketplaces/browse", r#"{}"#),
         (
             "/api/forwards/start",
             r#"{"environment":"default","port":3000,"minutes":481}"#,

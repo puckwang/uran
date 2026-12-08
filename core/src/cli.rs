@@ -547,8 +547,9 @@ pub enum AutoRuleCmd {
 pub enum ClaudeCmd {
     /// 列出已加入的項目
     List,
-    /// 加入主機上的檔案或資料夾，或 github:<owner>/<repo>@<commit SHA>[/<path>] (有 .claude-plugin/plugin.json 的
-    /// 資料夾自動視為 plugin，有 SKILL.md 的視為 skill)；列出內容，確認才寫入 (含 hook 或 MCP 時要輸入 yes)
+    /// 加入主機上的檔案或資料夾、GitHub 或 GitLab 的網址 (分支或 tag 解析成當下的 commit)、
+    /// github:<owner>/<repo>@<commit SHA>[/<path>]，或 <plugin>@<marketplace> (有 .claude-plugin/plugin.json 的
+    /// 資料夾自動視為 plugin，有 SKILL.md 的視為 skill)；列出內容，確認才寫入 (含 hook 或 MCP 時要輸入來源的 repo)
     Add {
         path: String,
         /// 種類 (單一檔案時必填)
@@ -567,6 +568,34 @@ pub enum ClaudeCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// 以分支或 tag 加入的項目 (含 marketplace 的 plugin)：重新解析成最新的 commit 再加入一次
+    Update {
+        item: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Plugin marketplace (Claude Code 的 .claude-plugin/marketplace.json)：登錄、瀏覽，以 <plugin>@<marketplace> 安裝
+    Marketplace {
+        #[command(subcommand)]
+        cmd: MarketplaceCmd,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum MarketplaceCmd {
+    /// 列出登錄的 marketplace
+    List,
+    /// 登錄 GitHub 或 GitLab 上的 marketplace (repo 的網址；分支會在每次瀏覽時取最新)
+    Add {
+        url: String,
+        /// 名稱 (預設為 marketplace.json 的 name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// 移除登錄 (已安裝的 plugin 不受影響)
+    Remove { name: String },
+    /// 列出 marketplace 的 plugin 與安裝狀態
+    Browse { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

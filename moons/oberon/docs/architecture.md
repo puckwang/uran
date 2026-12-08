@@ -226,7 +226,7 @@ oberon 把每個 API 請求記在記憶體的佇列，含失敗與分頁，每 5
 
 ## github-fetch
 
-oberon-github 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
+oberon-github 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` 或 `<owner>/<repo>:<分支或 tag>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
 
 ```
 github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─▶ /out (~/.uran/github/<隨機>/)
@@ -239,7 +239,8 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 | | 可寫的只有 `/out` (`OBERON_GITHUB_OUT`) 與 tmpfs 的 git 暫存區 `/tmp/github` (`OBERON_GITHUB_WORK`，結束時刪除) |
 | spec | owner：英數與 `-`，1..=39 字元，不以 `-` 開頭或結尾 |
 | | repo：英數與 `._-`，1..=100 字元，不以 `.` 開頭 |
-| | commit：完整的 40 位小寫 hex |
+| | `@`：完整的 40 位小寫 hex commit |
+| | `:`：分支或 tag (與路徑同一串，空白或 `HEAD` 為預設分支)；`git ls-remote -- <url> HEAD refs/heads/* refs/tags/*` (最多 100,000 筆) 後由長到短比對，分支優先於 tag，annotated tag 取 `^{}`；第一段是 40 位小寫 hex 時直接使用，之後同 `@` |
 | | 路徑：每段非空、不是 `.`、`..`，不含 `\`、控制、bidi、零寬字元，最多 1024 bytes、16 層 |
 | 取得 | `git init` 後以 `https://github.com/<owner>/<repo>.git` `fetch --depth 1` 指定的 commit，沿用 [隔離的 git 設定](#checkout) |
 | | `ls-tree -r -l -z` 列出全部項目，先全部檢查再寫出：任何一項不符就什麼都不寫 |
@@ -250,7 +251,7 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 | | 只建立新檔 (`O_NOFOLLOW`、`create_new`)，途中每一層都必須是自己建立的目錄 |
 | | 保留可執行位元 (0755)，其他 0644 |
 | | 路徑指向單一檔案時只寫出該檔名 |
-| 結果 | 成功時 stdout 印 `{"files":N,"bytes":N}` |
+| 結果 | 成功時 stdout 印 `{"files":N,"bytes":N,"sha":"<commit>","path":"<路徑>"}`；core 檢查 `sha` 與 `path`，`@` 時 `sha` 必須與請求相同 |
 | | 內容不檢查：core 列出內容、經使用者確認才寫入 Claude 設定 |
 
 ## 已知限制

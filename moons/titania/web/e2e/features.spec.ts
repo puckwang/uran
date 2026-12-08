@@ -647,7 +647,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await expect(rows.nth(0)).toContainText("Plugin");
   await expect(rows.nth(0)).toContainText("review-kit");
   await expect(rows.nth(1)).toContainText("pdf");
-  await expect(card.getByLabel("加入的指令")).toContainText("uran claude add gitlab:<group>/<project>@<commit SHA>/plugins/<名稱>");
+  await expect(card.getByLabel("加入的指令")).toContainText("uran claude add gitlab:<group>/<project>:main/plugins/<名稱>");
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const dialog = page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" });
 
@@ -655,10 +655,10 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await card.getByRole("button", { name: "新增" }).click();
   await dialog.getByLabel("來源").fill("github:o/r@main/skills/x");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
-  await expect(dialog).toContainText("完整的 40 字元小寫 SHA");
+  await expect(dialog).toContainText("@ 後要是完整的 40 字元小寫 SHA；分支或 tag 請用 :<分支>");
   await dialog.getByLabel("來源").fill("~/skills/x");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
-  await expect(dialog).toContainText("來源要以 github: 或 gitlab: 開頭");
+  await expect(dialog).toContainText("來源要是 https:// 網址、github:、gitlab: 或 <plugin>@<marketplace>");
 
   // GitLab 的 skill：預覽 → 加入
   await dialog.getByLabel("來源").fill(`gitlab:g/p@${sha}/skills/review`);
@@ -707,7 +707,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await done();
 });
 
-test("Claude 設定：從 GitHub、GitLab 加入的項目顯示來源，可「更新」(預填來源並選取 SHA，取代同一個項目)", async ({ page }) => {
+test("Claude 設定：以固定 commit 加入的項目顯示來源，可「換 commit」(預填來源並選取 SHA，取代同一個項目)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/settings/claude");
@@ -718,10 +718,11 @@ test("Claude 設定：從 GitHub、GitLab 加入的項目顯示來源，可「�
   // SHA 縮成 8 字元，完整的在 title；本機路徑加入的 (pdf) 沒有來源，也沒有「更新」
   await expect(kit.locator(".cl-src")).toHaveText("github:acme/review-kit@11111111/plugins/review-kit");
   await expect(kit.locator(".cl-src")).toHaveAttribute("title", `來源：${source}`);
-  await expect(card.getByRole("button", { name: "更新 skills/pdf" })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "換 commit：skills/pdf" })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "更新 plugins/review-kit" })).toHaveCount(0);
 
-  await card.getByRole("button", { name: "更新 plugins/review-kit" }).click();
-  const dialog = page.getByRole("dialog", { name: "更新 plugins/review-kit" });
+  await card.getByRole("button", { name: "換 commit：plugins/review-kit" }).click();
+  const dialog = page.getByRole("dialog", { name: "換 commit：plugins/review-kit" });
   const input = dialog.getByLabel("來源");
   await expect(input).toHaveValue(source);
   // 開啟時選取 SHA：直接貼上就換掉
@@ -743,10 +744,91 @@ test("Claude 設定：從 GitHub、GitLab 加入的項目顯示來源，可「�
   await expect(card.locator(".cl-items li")).toHaveCount(2);
 
   // 取消後再開「新增」：不帶更新的預設值
-  await card.getByRole("button", { name: "更新 plugins/review-kit" }).click();
+  await card.getByRole("button", { name: "換 commit：plugins/review-kit" }).click();
   await dialog.getByRole("button", { name: "取消" }).click();
   await card.getByRole("button", { name: "新增" }).click();
   await expect(page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" }).getByLabel("來源")).toHaveValue("");
+  await done();
+});
+
+test("Claude 設定：貼網址或分支 (預覽顯示解析出的 commit)、可「更新」重新解析；登錄 marketplace、瀏覽、加入與更新 plugin、移除", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/claude");
+  const card = page.getByRole("region", { name: "Skill、Rule 與 Plugin" });
+  const rows = card.locator(".cl-items li");
+  const dialog = page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" });
+  const e40 = "e".repeat(40);
+  const d40 = "d".repeat(40);
+
+  // 網址：預覽顯示固定到的 commit；清單顯示追蹤的分支
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill("https://github.com/acme/kit/tree/main/skills/lint");
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText(`github:acme/kit@${e40}/skills/lint`);
+  await dialog.getByRole("button", { name: "加入", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const lint = rows.filter({ hasText: "lint" });
+  await expect(lint.locator(".cl-src")).toHaveText("github:acme/kit:main/skills/lint");
+  await expect(lint.locator(".cl-src")).toHaveAttribute("title", `來源：github:acme/kit@${e40}/skills/lint\n追蹤：github:acme/kit:main/skills/lint`);
+  await expect(card.getByRole("button", { name: "換 commit：skills/lint" })).toHaveCount(0);
+
+  // 更新：直接取得預覽 (新的 commit)，取代
+  const req = page.waitForRequest((r) => r.url().endsWith("/api/settings/claude/update"));
+  await card.getByRole("button", { name: "更新 skills/lint" }).click();
+  expect((await req).postDataJSON()).toEqual({ item: "skills/lint" });
+  const upd = page.getByRole("dialog", { name: "更新 skills/lint" });
+  await expect(upd).toContainText(`@${d40}/skills/lint`);
+  await expect(upd).toContainText("取代同名的項目");
+  await upd.getByRole("button", { name: "取代", exact: true }).click();
+  await expect(upd).toBeHidden();
+  await expect(page.getByRole("status").filter({ hasText: "已更新 skills/lint" })).toBeVisible();
+
+  // marketplace：登錄 (錯誤顯示在欄位旁)、瀏覽
+  const mk = page.getByRole("region", { name: "Marketplace" });
+  await expect(mk).toContainText("尚未登錄");
+  const url = mk.getByLabel("登錄 marketplace (repo 網址或 github:<owner>/<repo>:<分支>)");
+  await url.fill("http://github.com/acme/market");
+  await mk.getByRole("button", { name: "登錄" }).click();
+  await expect(mk).toContainText("要是 repo 的 https:// 網址、github: 或 gitlab:");
+  await url.fill("https://github.com/acme/nothing");
+  await mk.getByRole("button", { name: "登錄" }).click();
+  await expect(mk.getByRole("alert")).toContainText("no .claude-plugin/marketplace.json");
+  await url.fill("https://github.com/acme/market");
+  await mk.getByRole("button", { name: "登錄" }).click();
+  await expect(mk.locator(".cl-items li")).toHaveCount(1);
+  await expect(url).toHaveValue("");
+  await mk.getByRole("button", { name: "瀏覽 acme" }).click();
+  const table = mk.getByRole("region", { name: "acme 的 plugin" });
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(table.locator("tbody tr").nth(1)).toContainText("不支援");
+  await expect(table.locator("tbody tr").nth(1).getByRole("button")).toHaveCount(0);
+
+  // 加入：預覽 → 確認；狀態變成已加入
+  await table.locator("tbody tr").nth(0).getByRole("button", { name: "加入" }).click();
+  const add = page.getByRole("dialog", { name: "加入 kit@acme" });
+  await expect(add).toContainText(`github:acme/market@${d40}/plugins/kit`);
+  await add.getByRole("button", { name: "加入", exact: true }).click();
+  await expect(add).toBeHidden();
+  await expect(table.locator("tbody tr").nth(0)).toContainText("已加入");
+  await expect(rows.filter({ hasText: "kit@acme" })).toHaveCount(1);
+
+  // 別的項目更新後 commit 換了：marketplace 的 kit 顯示有新版本，更新
+  await card.getByRole("button", { name: "更新 skills/lint" }).click();
+  await upd.getByRole("button", { name: "取代", exact: true }).click();
+  await expect(table.locator("tbody tr").nth(0)).toContainText("有新版本");
+  await table.locator("tbody tr").nth(0).getByRole("button", { name: "更新" }).click();
+  const kitUpd = page.getByRole("dialog", { name: "更新 plugins/kit" });
+  await kitUpd.getByRole("button", { name: "取代", exact: true }).click();
+  await expect(kitUpd).toBeHidden();
+  await expect(table.locator("tbody tr").nth(0)).toContainText("已加入");
+
+  // 移除 marketplace：確認後才送出，已加入的 plugin 保留
+  await mk.getByRole("button", { name: "移除 marketplace acme" }).click();
+  await page.getByRole("dialog", { name: "移除" }).getByRole("button", { name: "移除" }).click();
+  await expect(mk).toContainText("尚未登錄");
+  await expect(table).toHaveCount(0);
+  await expect(rows.filter({ hasText: "kit@acme" })).toHaveCount(1);
   await done();
 });
 

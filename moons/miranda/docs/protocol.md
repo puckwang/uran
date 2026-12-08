@@ -92,7 +92,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `reason`：1..=1000 字元 | 每個 MR 的 `status` 與 `task_id` | |
 | | `approval_id`：選用 | `status`：`claimed`、`held_by`、`held`、`failed` | |
 | | | `held_by` 另有 `agent`、`sessions` | |
-| `read_mr` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, merge_request}`：描述、討論、檔案差異 | 600 秒 |
+| `read_mr` | `project`：id 或 `group/project`，1..=255；選用 `section` (`overview`、`discussions`、`diff`)、`path` (1..=1024)、`offset` (≤ 1000000)、`line` (≤ 100000000) | `{untrusted: true, note, merge_request}`：一頁約 24 KiB，`next` 為下一頁的參數 | 600 秒 |
 | | `iid` | 範圍外的 MR 依設定回傳 `pending_approval` 或錯誤 | |
 | | `approval_id`：選用 | | |
 | `read_threads` | `id` | `{untrusted: true, note, threads}` | 600 秒 |

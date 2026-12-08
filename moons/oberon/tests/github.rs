@@ -201,3 +201,40 @@ async fn submodules_are_refused() {
     assert!(e.contains("submodules"), "{e}");
     assert!(files(&out).is_empty());
 }
+
+/// 分支與 tag：`ls-remote` 列出 HEAD、分支、tag (annotated tag 另有 `^{}`)，解析成 commit；其他協定拒絕
+#[tokio::test]
+async fn ls_remote_resolves_branches_and_tags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    let first = upstream(&up);
+    sh(&up, &["tag", "-a", "v1", "-m", "v1"]);
+    sh(&up, &["checkout", "-q", "-b", "feature/x"]);
+    write(&up, "skills/pdf/SKILL.md", "changed");
+    sh(&up, &["commit", "-q", "-am", "x"]);
+    let second = sh(&up, &["rev-parse", "HEAD"]);
+    sh(&up, &["checkout", "-q", "main"]);
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = Git::FILE_FOR_TESTS;
+    git.init(&work).await.unwrap();
+    let url = format!("file://{}", up.display());
+    let refs = git.ls_remote(&work, &url).await.unwrap();
+    assert!(refs.iter().any(|(_, r)| r == "refs/tags/v1^{}"), "{refs:?}");
+    for (rest, sha, path) in [
+        ("", &first, ""),
+        ("main/skills/pdf", &first, "skills/pdf"),
+        ("v1/skills", &first, "skills"),
+        ("feature/x/skills/pdf", &second, "skills/pdf"),
+    ] {
+        assert_eq!(
+            oberon::github::resolve_ref(&refs, rest).unwrap(),
+            (sha.clone(), path.to_string()),
+            "{rest}"
+        );
+    }
+    // https 限定的 Git 不能讀本機 (file) 的上游
+    assert!(Git::HTTPS.ls_remote(&work, &url).await.is_err());
+    // 不存在的上游：錯誤 (不 panic、不等到逾時)
+    assert!(git.ls_remote(&work, "file:///nonexistent/repo").await.is_err());
+}

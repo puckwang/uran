@@ -95,7 +95,20 @@ struct ReadMrArgs {
     iid: u64,
     #[serde(default)]
     approval_id: Option<i64>,
+    /// `overview` (預設)、`discussions`、`diff`：分段分頁讀取 (oberon 回傳 `next`)
+    #[serde(default)]
+    section: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    line: Option<u64>,
 }
+
+/// `read_mr` 分頁參數的上限 (offset 為留言或檔案的序號，line 為檔案內的行號)
+const READ_MR_MAX_OFFSET: u64 = 1_000_000;
+const READ_MR_MAX_LINE: u64 = 100_000_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2208,14 +2221,33 @@ fn read_mr(store: &Store, env: &Env, agent: &str, a: ReadMrArgs) -> Result<Value
             "give a project (numeric id or group/project) and an iid >= 1",
         ));
     }
+    let section = a.section.as_deref().unwrap_or("overview");
+    if !matches!(section, "overview" | "discussions" | "diff")
+        || a.offset.is_some_and(|o| o > READ_MR_MAX_OFFSET)
+        || a.line.is_some_and(|l| l > READ_MR_MAX_LINE)
+        || a.path
+            .as_deref()
+            .is_some_and(|p| p.is_empty() || p.len() > 1024 || p.chars().any(char::is_control))
+    {
+        return Err(Error::new(
+            "section must be overview, discussions or diff; offset, line and path must be in range",
+        ));
+    }
+    if section != "diff" && (a.path.is_some() || a.line.is_some()) {
+        return Err(Error::new("path and line are only for section diff"));
+    }
     env.gitlab.require(env.gitlab.allow.review_mr, "review_mr")?;
     let link = oberon_link(env)?;
     let call = |out_of_scope: bool| {
-        link.call(
-            "read_mr",
-            json!({"project": a.project, "iid": a.iid, "out_of_scope": out_of_scope}),
-            oberon::CHECKOUT_TIMEOUT,
-        )
+        let mut req = json!({"project": a.project, "iid": a.iid, "out_of_scope": out_of_scope,
+                             "section": section, "offset": a.offset.unwrap_or(0)});
+        if let Some(p) = &a.path {
+            req["path"] = json!(p);
+        }
+        if let Some(l) = a.line {
+            req["line"] = json!(l);
+        }
+        link.call("read_mr", req, oberon::CHECKOUT_TIMEOUT)
     };
     let out = match a.approval_id {
         None => match call(false) {
@@ -2269,6 +2301,11 @@ fn read_mr(store: &Store, env: &Env, agent: &str, a: ReadMrArgs) -> Result<Value
             "{} is excluded (gitlab.exclude)",
             one_line(path, 255)
         )));
+    }
+    let mut out = out;
+    // 範圍外的 MR：下一頁也要帶同一個核准
+    if let (Some(ap), Some(next)) = (a.approval_id, out.get_mut("next").and_then(Value::as_object_mut)) {
+        next.insert("approval_id".into(), json!(ap));
     }
     Ok(untrusted("merge_request", out))
 }
@@ -4489,6 +4526,87 @@ mod tests {
             oberon: Some(oberon),
             ..Default::default()
         }
+    }
+
+    /// read_mr 的分頁參數：區段、offset、line、path 檢查後原樣轉給 oberon (path、line 只限 diff，超過上限、未知區段、
+    /// 控制字元都拒絕且不呼叫 oberon)；範圍外的 MR 核准後，翻頁沿用同一個核准 (`next` 帶 `approval_id`)
+    #[test]
+    fn read_mr_forwards_pages_and_keeps_the_approval() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let c2 = calls.clone();
+        let env = gitlab_env(Oberon::fake(move |op, args| {
+            assert_eq!(op, "read_mr");
+            c2.lock().unwrap().push(args.clone());
+            let (id, path) = match args["project"].as_str() {
+                Some("other/x") if args["out_of_scope"] != true => {
+                    return Err("other/x is not in the gitlab scope".into());
+                }
+                Some("other/x") => (99, "other/x"),
+                _ => (7, "g/p"),
+            };
+            Ok(json!({"project_id": id, "path": path, "iid": args["iid"],
+                      "next": {"project": args["project"], "iid": args["iid"], "section": "diff", "offset": 0, "line": 5}}))
+        }));
+        let call = |args: Value| -> Value {
+            let line = json!({"id": 1, "op": "read_mr", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        for bad in [
+            json!({"project": "g/p", "iid": 1, "section": "all"}),
+            json!({"project": "g/p", "iid": 1, "section": "Diff"}),
+            json!({"project": "g/p", "iid": 1, "path": "a.rs"}),
+            json!({"project": "g/p", "iid": 1, "section": "discussions", "line": 1}),
+            json!({"project": "g/p", "iid": 1, "offset": READ_MR_MAX_OFFSET + 1}),
+            json!({"project": "g/p", "iid": 1, "section": "diff", "line": READ_MR_MAX_LINE + 1}),
+            json!({"project": "g/p", "iid": 1, "section": "diff", "path": ""}),
+            json!({"project": "g/p", "iid": 1, "section": "diff", "path": "a\nb"}),
+            json!({"project": "g/p", "iid": 1, "section": "diff", "path": "a".repeat(1025)}),
+            json!({"project": "g/p", "iid": 1, "page": 2}),
+        ] {
+            assert!(call(bad.clone())["error"].is_string(), "{bad}");
+        }
+        assert!(calls.lock().unwrap().is_empty());
+        // 預設 overview、offset 0；diff 的 path 與 line 原樣轉送
+        let r = call(json!({"project": "g/p", "iid": 1}));
+        assert_eq!(r["result"]["untrusted"], true, "{r}");
+        let r = call(json!({"project": "g/p", "iid": 1, "section": "diff", "path": "a.rs", "offset": 2, "line": 40}));
+        assert!(r["result"]["merge_request"]["next"]["approval_id"].is_null(), "{r}");
+        let sent = calls.lock().unwrap().clone();
+        assert_eq!(
+            (
+                sent[0]["section"].clone(),
+                sent[0]["offset"].clone(),
+                sent[0].get("path"),
+                sent[0].get("line")
+            ),
+            (json!("overview"), json!(0), None, None)
+        );
+        assert_eq!(
+            (
+                sent[1]["section"].clone(),
+                sent[1]["path"].clone(),
+                sent[1]["offset"].clone(),
+                sent[1]["line"].clone()
+            ),
+            (json!("diff"), json!("a.rs"), json!(2), json!(40))
+        );
+        // 範圍外：要核准；核准後每一頁都用同一個核准 (out_of_scope)，next 帶 approval_id
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let r = call(json!({"project": "other/x", "iid": 3}));
+        let ap = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        s.decide(ap, true).unwrap();
+        let r = call(json!({"project": "other/x", "iid": 3, "approval_id": ap, "section": "diff"}));
+        let next = r["result"]["merge_request"]["next"].clone();
+        assert_eq!(next["approval_id"], ap, "{r}");
+        let r = call(next);
+        assert_eq!(r["result"]["merge_request"]["project_id"], 99, "{r}");
+        assert_eq!(calls.lock().unwrap().last().unwrap()["out_of_scope"], true);
+        // 核准綁定 MR：別的 iid 不能用
+        assert!(call(json!({"project": "other/x", "iid": 4, "approval_id": ap}))["error"].is_string());
     }
 
     /// clone 與 repos：範圍 (oberon 與 core 各一次)、路徑 (預設、agent 指定、穿越)、登記 (同一路徑沿用、別的專案拒絕、

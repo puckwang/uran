@@ -476,12 +476,15 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | | 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true` |
 | | | Claude | 使用者層級 `CLAUDE.md`、`settings.json` 的前 8 行預覽與「編輯」 |
 | | | | 「Skill、Rule 與 Plugin」卡片：已加入的項目 (種類、名稱、來源、檔案數、大小)，每列有移除按鈕 (確認後移除) |
-| | | | 來源：`github:`、`gitlab:` 加入的項目才有，commit SHA 縮成 8 字元，完整的在提示 |
-| | | | 有來源的項目另有「更新」：開啟「新增」對話框，預填原本的來源並選取其中的 commit SHA，名稱與種類沿用原本的 (不顯示欄位)；之後的預覽、確認與新增相同 (動作為「取代」) |
-| | | | 「新增」：來源只接受 `github:` 與範圍內的 `gitlab:` (以 commit SHA 固定)，可選種類與名稱；先列出檔案再按「加入」或「取代」 |
+| | | | 來源：`github:`、`gitlab:` 加入的項目才有，commit SHA 縮成 8 字元，完整的在提示；以分支、tag 或 marketplace 加入的顯示追蹤的來源 (例 `github:o/r:main/skills/x`、`kit@acme`)，提示另列固定的來源 |
+| | | | 以分支、tag 或 marketplace 加入的有「更新」：直接以追蹤的來源重新解析並開啟預覽 (動作為「取代」) |
+| | | | 以固定 commit 加入的有「換 commit」：開啟「新增」對話框，預填原本的來源並選取其中的 commit SHA，名稱與種類沿用原本的 (不顯示欄位)；之後的預覽、確認與新增相同 (動作為「取代」) |
+| | | | 「新增」：來源接受 GitHub、範圍內 GitLab 的網址 (repo、`tree`、`blob`)，`github:`、`gitlab:` 的 `@<commit SHA>` 或 `:<分支或 tag>`，與 `<plugin>@<marketplace>`；可選種類與名稱；分支與 tag 先解析成 commit SHA，預覽顯示解析後的來源；先列出檔案再按「加入」或「取代」 |
 | | | | 會執行程式的內容 (hook、MCP server 等) 列出位置並直接顯示檔案內容 (每個 16 KiB、合計 128 KiB 內，超過的截斷並標示)，要輸入來源的 repo (例 `acme/kit`，大小寫、空白都要相同) 才能加入；預覽 10 分鐘內有效、只能用一次 |
 | | | | 主機上的路徑只能在終端機加入：卡片下方收合的 [`uran claude add`](cli.md#uran-claude) 指令範例 |
 | | | | 下次 `uran start` 生效 |
+| | | | 「Marketplace」卡片：登錄的 marketplace (名稱、來源)，每列有「瀏覽」與移除 (確認後移除，已加入的 plugin 保留)；下方輸入網址與選填的名稱「登錄」 |
+| | | | 瀏覽：列出 plugin、版本、狀態 (未加入、已加入、有新版本、不支援，滑過看原因) 與說明；未加入的「加入」、有新版本的「更新」直接開啟預覽，確認流程與新增相同；加入、更新後重新瀏覽 |
 | | | Mirror | 唯讀：每個 mirror 的專案 id 與路徑、大小、最後 fetch 時間、借用它的登記 repo 數 |
 | | | 套件白名單 | 操作列的學習模式：關閉時「開始學習」、進行中「結束學習」、待勾選「檢視學到的套件」 |
 | | | | 進行中與待勾選時，操作列下方顯示狀態 |
@@ -817,11 +820,15 @@ claim 中卻沒有 session 的任務標為卡住。
 | | 空 body 或沒有 `agent` 時關閉全部 |
 | `POST /api/auto/order` | 分派順序：`{agents}` |
 | `GET /api/mirrors` | mirror 清單 |
-| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`，與加入的 Skill、Rule、Plugin 等 (`items`) |
+| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json`，加入的 Skill、Rule、Plugin 等 (`items`) 與登錄的 marketplace (`marketplaces`) |
 | `POST /api/settings/claude/save` | 儲存：`{file, text, confirmed}` |
 | `POST /api/settings/claude/add` | 取得並預覽，不寫入：`{source, kind?, name?}` |
 | `POST /api/settings/claude/add/confirm` | 寫入預覽過的內容：`{token, typed}` |
 | `POST /api/settings/claude/remove` | 移除：`{item}` |
+| `POST /api/settings/claude/update` | 以追蹤的來源重新取得並預覽，不寫入：`{item}`；以 `/add/confirm` 寫入 |
+| `POST /api/settings/claude/marketplaces/add` | 登錄 marketplace：`{source, name?}` |
+| `POST /api/settings/claude/marketplaces/remove` | 移除登錄：`{name}` |
+| `POST /api/settings/claude/marketplaces/browse` | 取得 `marketplace.json`，列出 plugin 與狀態：`{name}` |
 | `GET /api/forwards` | 執行中的轉送 |
 | | 永久轉送尚未開始時 `active` 為 false |
 | `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
@@ -913,7 +920,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | 類別 | core 的每分鐘上限 | 超過時每分鐘另記 |
 |---|---|---|
 | 讀取 | 1200 | |
-| 啟動容器的讀取：`audit.summary`、`audit.records`、`learn.review` | 30 | |
+| 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse` | 30 | |
 | 寫入 | 60 | |
 | Secret 寫入 | 5 | |
 | 其他帳號登入失敗 | 30 | |
@@ -938,7 +945,7 @@ claim 中卻沒有 session 的任務標為卡住。
 | 解除誘餌檔的鎖 | `decoy.ack` |
 | 開啟、關閉 Auto，分派順序 | `auto.start`、`auto.stop`、`auto.order` |
 | 新增、修改、改名、刪除 Agent，寫入它的 `CLAUDE.md` 與 Tool 權限；新增、修改、改名、刪除 Environment；寫入使用者層級的 `CLAUDE.md`、`settings.json` | `agents.save`、`agents.rename`、`agents.delete`、`agents.file`、`environments.save`、`environments.rename`、`environments.delete`、`claude.set` |
-| 從 GitHub 或範圍內的 GitLab 加入 Skill、Rule、Plugin 等 (預覽後確認)，移除 | `claude.add`、`claude.add_confirm`、`claude.remove` |
+| 從 GitHub、範圍內的 GitLab 或 marketplace 加入、更新 Skill、Rule、Plugin 等 (預覽後確認)，移除；登錄、移除、瀏覽 marketplace | `claude.add`、`claude.update`、`claude.add_confirm`、`claude.remove`、`claude.market_add`、`claude.market_remove`、`claude.market_browse` |
 | 寫入 Environment 的 `CLAUDE.md`、`settings.json`；讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_set`、`environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.stop` |
@@ -960,7 +967,9 @@ claim 中卻沒有 session 的任務標為卡住。
 | `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
 | `web` | 任務與核准 |
 | `decoy` | 解除誘餌檔的鎖：`environment`、`action: ack`、`path`；先寫入，寫不進去就不解除 |
-| `claude_add_preview`、`claude_added`、`claude_removed` | 加入 Skill 等的預覽 (`source`)、確認 (`item`、`source`、`replacing`、`files`、`runs_code`)、移除 (`item`) |
+| `claude_add_preview`、`claude_update_preview`、`claude_added`、`claude_removed` | 加入 Skill 等的預覽 (`source`)、更新的預覽 (`item`)、確認 (`item`、`source`、`replacing`、`files`、`runs_code`)、移除 (`item`) |
+| `claude_marketplace_add_request`、`claude_marketplace_remove_request` | 登錄、移除 marketplace 的請求 (`source`、`name`)；結果記 `claude_marketplace_add` (`name`、`source`)、`claude_marketplace_remove` (`name`) |
+| `claude_market_browse` | 瀏覽 marketplace (`name`；取得前先寫，寫不進去就拒絕) |
 | `web_login`、`web_login_failed` | 登入成功、失敗 |
 | `web_logout` | `reason`：`user`，登出 |
 | | `idle`：閒置超過 `web.idle_minutes` |

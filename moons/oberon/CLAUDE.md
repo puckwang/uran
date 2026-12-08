@@ -57,7 +57,7 @@ podman compose --profile dev run --rm dev
 ### 架構
 
 - 只負責與 GitLab 往來：輪詢、clone、留言。任務狀態、權限與留言清洗一律在 core，不在此實作。
-- 例外：oberon-github 模式 (同一個 image 的一次性 `github-fetch` 子指令，`uran claude add github:…` 時由 core 以 `compose run --rm oberon-github` 執行)：依 commit SHA 取得 github.com 公開 repo 的子目錄，不持有任何 token、不掛 workspace 與 mirror，只寫輸出目錄；內容的檢查與確認在 core。
+- 例外：oberon-github 模式 (同一個 image 的一次性 `github-fetch` 子指令，`uran claude add github:…` 時由 core 以 `compose run --rm oberon-github` 執行)：依 commit SHA (分支、tag 先以 `git ls-remote` 解析) 取得 github.com 公開 repo 的子目錄，不持有任何 token、不掛 workspace 與 mirror，只寫輸出目錄；內容的檢查與確認在 core。
 - 不開任何 port、不與 agent 或 miranda 相連；只經 egress-oberon 連設定的 GitLab host (oberon-github 只經 egress-github 連 `github.com`)。
 - bot token 只在記憶體中 (core 在 `init` 交付)：不寫檔、不放環境變數、不寫 log、不出現在錯誤訊息。
 - 新增 GitLab 操作：更新 `src/control.rs` 的 op 與參數檢查、core 的對應處理 (`core/src/commands/oberon.rs`、`daemon.rs`)、`docs/protocol.md`，並加入測試。

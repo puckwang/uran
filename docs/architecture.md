@@ -627,17 +627,18 @@ supervisor ─guide─▶ miranda ─▶ core ─▶ tasks.db guidance
 | | 別的 agent 持有時回報 `held_by`：持有者與它執行中的 session |
 | | 這時由使用者協調，或由持有者 `transfer_task` |
 | | `held` 的任務不動 |
-| read_mr | `read_mr {project, iid}`：oberon 讀 MR 的描述、討論與檔案差異 |
-| | 每則討論上限 8 KiB，每個檔案上限 32 KiB |
-| | 合計約 512 KiB，超過時停止加入 |
-| | 任何內容因上限截斷或略過時標 `truncated` |
+| read_mr | `read_mr {project, iid, section, offset, path, line}`：oberon 讀 MR，分段分頁回傳 |
+| | `overview`：描述、留言數、檔案清單 (增減行數)；`discussions`：留言；`diff`：檔案差異 (可只讀一個檔案) |
+| | 一頁約 24 KiB (Claude Code 的 MCP tool 結果太大時 agent 讀不到)，大檔案以行切頁 |
+| | 後面還有時回傳 `next` (下一頁的參數)；範圍外的 MR，core 在 `next` 帶上同一個 `approval_id` |
+| | 內容因上限截斷 (描述 12 KiB、每則留言 8 KiB、每行 2 KiB) 或 GitLab 沒有給完整時標 `truncated` |
 | | 清除控制字元後回傳，core 標示為不可信 |
 | | 範圍內直接讀 |
 | | 範圍外依 `gitlab.read_mr_out_of_scope`；`ask` 時每個 MR、每個任務核准一次 |
 | | 範圍外的 MR，oberon 只確認 bot 看得到、在設定的 GitLab 之下、未被排除 |
 | | 需要 `allow.review_mr` |
 | review 用的讀取 | `read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務；`read_issue`、`search_code` 只限範圍內 |
-| | oberon 依 GitLab API 讀取並套用 `read_mr` 的上限，core 再檢查範圍與排除，標示為不可信 |
+| | oberon 依 GitLab API 讀取並套用上限 (每則 8 KiB、每個檔案 32 KiB、合計約 512 KiB)，core 再檢查範圍與排除，標示為不可信 |
 | | `read_issue` 不回傳機密 Issue 與 internal note |
 | resolve_thread | 只能解決或重新開啟 bot 自己開的 thread：oberon 重新讀取討論串確認第一則留言是 bot |
 | | 需要 `allow.comment`，寫進任務的 events |
@@ -679,7 +680,7 @@ supervisor ─guide─▶ miranda ─▶ core ─▶ tasks.db guidance
 
 ## GitHub connector (oberon-github)
 
-`uran claude add github:<owner>/<repo>@<commit SHA>[/<路徑>]` 時才執行，指令見 [cli.md](cli.md#uran-claude)。oberon 內部見 [oberon 架構](../moons/oberon/docs/architecture.md#github-fetch)。
+`uran claude add` 的來源是 GitHub (網址、`github:<owner>/<repo>@<commit SHA>` 或 `:<分支或 tag>`、marketplace 的 plugin) 時才執行，指令見 [cli.md](cli.md#uran-claude)。oberon 內部見 [oberon 架構](../moons/oberon/docs/architecture.md#github-fetch)。
 
 ```
 core ─ compose --profile github run --rm oberon-github github-fetch <spec> ─▶ oberon-github ─▶ egress-github ─▶ github.com
@@ -698,7 +699,9 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
 | | egress-github 的白名單固定只有 `github.com` (`config/allowlist-github.txt`)，與 agent、oberon 的 egress 分開，access log 送稽核 |
 | 參數 | spec 是 `compose run` 的最後一個參數，不經 shell |
 | | core 先粗略檢查 (英數與 `._-/@`、不以 `-` 開頭)，oberon 再完整檢查 owner、repo、路徑 |
-| | 只接受完整的 40 位小寫 commit SHA：分支與 tag 會移動 |
+| | `@<commit SHA>`：只接受完整的 40 位小寫 SHA |
+| | `:<分支或 tag>`：先 `git ls-remote` (只列 `HEAD`、`refs/heads/*`、`refs/tags/*`，最多 100,000 筆) 解析成 commit SHA，之後同 `@`；結果 JSON 帶 `sha`、`path`，core 確認與記錄解析出的 SHA |
+| | 分支名稱可含 `/`：由長到短比對，分支優先於 tag，annotated tag 取 `^{}` 的 commit |
 | 取得 | `git fetch --depth 1` 指定的 commit，`ls-tree` 先檢查全部項目再寫出 |
 | | symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
 | 寫入 Claude 設定 | 之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/` |
@@ -707,10 +710,10 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
 
 ## Claude 設定的 GitLab 來源
 
-`uran claude add gitlab:<專案>@<commit SHA>[/<路徑>]` 與 WebUI 的新增，由既有的 oberon 連線取得，不另開容器。
+`uran claude add gitlab:<專案>@<commit SHA>[/<路徑>]` (或 `:<分支或 tag>`、GitLab 的網址) 與 WebUI 的新增，由既有的 oberon 連線取得，不另開容器。
 
 ```
-WebUI ─ claude.add ─▶ core daemon ─ repo_tree、repo_blob ─▶ oberon ─▶ egress-oberon ─▶ GitLab
+WebUI ─ claude.add ─▶ core daemon ─ resolve_ref、repo_tree、repo_blob ─▶ oberon ─▶ egress-oberon ─▶ GitLab
 uran CLI ─ ~/.uran/gitlab-fetch/<id>.req ─▶ core daemon (每秒處理佇列)
 core ◀─ 檢查、列出內容、使用者確認 ── ~/.uran/gitlab/<隨機>/ 或佇列的輸出目錄 (讀完即刪除)
 ```
@@ -718,12 +721,27 @@ core ◀─ 檢查、列出內容、使用者確認 ── ~/.uran/gitlab/<隨�
 | 項目 | 設計 |
 |---|---|
 | 條件 | `gitlab.enabled`、`gitlab.allow.clone`；oberon 與 core 各檢查一次範圍 (扣除排除的專案與群組) |
+| 分支與 tag | oberon 的 `resolve_ref` 以 `GET /repository/commits/:ref` 解析成 commit SHA (規則同 GitHub)，之後依 SHA 取得 |
 | 取得 | oberon 以 bot token 依 commit SHA 讀 tree 與 blob；只接受一般檔案 (100644、100755)，symlink、submodule 拒絕 |
 | | 單檔 256 KiB、1024 個檔案；內容以 hex 經控制通道傳回，core 再檢查路徑與大小 |
 | 寫入 Claude 設定 | 同 `github:`：core 檢查、列出內容，確認才寫入；含 hook 或 MCP server 時要完整輸入專案路徑 (oberon 回報的，不是使用者寫的數字 ID) |
-| WebUI | 來源只接受 `github:`、`gitlab:`，不能讀主機上的路徑 |
+| WebUI | 來源只接受網址、`github:`、`gitlab:` 與 marketplace 的 plugin，不能讀主機上的路徑 |
 | | 預覽的內容留在 daemon 記憶體 (最多 4 筆、10 分鐘、一次性)，確認時寫入的就是預覽過的內容 |
-| 稽核 | `claude_gitlab_fetch`：`source`、`ok`；WebUI 另記 `claude_add_preview`、`claude_added`、`claude_removed` |
+| 稽核 | `claude_gitlab_fetch`：`source`、`ok`；WebUI 另記 `claude_add_preview`、`claude_update_preview`、`claude_added`、`claude_removed` |
+
+## Claude 設定的網址、分支與 marketplace
+
+使用者貼的網址與 marketplace 的內容都只轉成上面兩種來源，不新增連線的端點。
+
+| 項目 | 設計 |
+|---|---|
+| 網址 | core 的 `claude_url` 轉成 `github:`、`gitlab:`：只接受 `https`、沒有帳密、host 與 `github.com`、`www.github.com` 或 `gitlab.url` 的 host 完全相同；每段只能有英數與 `._-` (不解碼 `%`)，`.`、`..` 拒絕；查詢字串與 `#` 之後忽略 |
+| 固定 | 分支與 tag 在預覽前解析成 commit SHA；使用者確認、寫入與記錄的都是同一個 SHA 的內容 |
+| 追蹤 | `claude-sources.toml` 另記追蹤的來源 (分支或 `<plugin>@<marketplace>`)；`update` 重新解析並走同樣的預覽與確認，解析出的項目不同時拒絕 |
+| Marketplace | 登錄記在 `state/claude-marketplaces.toml` (最多 32 個)；瀏覽、安裝時取得 `.claude-plugin/marketplace.json` (最多 1 MiB、500 個 plugin) |
+| | plugin 的 `source`：相對路徑留在同一個 repo 與 commit；`github`、`url`、`git-subdir` 經同樣的網址檢查，非 GitHub、範圍內 GitLab 的拒絕；`npm` 等其他種類不支援 |
+| | marketplace 的名稱、說明與版本是外部文字：遮蔽秘密、限制長度、終端機輸出換掉控制字元 |
+| 稽核 | `claude_marketplace_add`、`claude_marketplace_remove`；取得內容同 `claude_github_fetch`、`claude_gitlab_fetch` |
 
 ## 信任邊界
 

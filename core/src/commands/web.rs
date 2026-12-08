@@ -1107,6 +1107,10 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ClaudeAdd(a) => super::web_claude::claude_add(ctx, mask, actor, a),
         Op::ClaudeAddConfirm(a) => super::web_claude::claude_add_confirm(ctx, actor, a),
         Op::ClaudeRemove(a) => super::web_claude::claude_remove(ctx, actor, a),
+        Op::ClaudeUpdate(a) => super::web_claude::claude_update(ctx, mask, actor, a),
+        Op::MarketAdd(a) => super::web_claude::market_add(ctx, actor, a),
+        Op::MarketRemove(a) => super::web_claude::market_remove(ctx, actor, a),
+        Op::MarketBrowse(a) => super::web_claude::market_browse(ctx, mask, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -2616,6 +2620,10 @@ mod tests {
             ),
             (
                 r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+                OpClass::HeavyRead,
+            ),
+            (
+                r#"{"id":1,"op":"claude.market_browse","actor":"uran","args":{"name":"acme"}}"#,
                 OpClass::HeavyRead,
             ),
             (

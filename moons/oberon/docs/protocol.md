@@ -107,19 +107,22 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `iid` | |
 | | `out_of_scope` | 選用，使用者已核准讀範圍外的 MR |
 | | | 只要 bot 看得到、repo 網址在設定的 GitLab 之下、未被排除 |
-| | `result` | `project_id`、`path`、`in_scope`、`iid`、`state`、`author`、`title`、`source_branch`、`target_branch`、`sha`、`web_url` |
-| | | `description`：≤ 65536 字元 |
-| | | `discussions`：非系統留言的 `author`、`created_at`、`file`、`body`，`body` ≤ 8192 字元 |
-| | | `diffs`：`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`diff`，`diff` ≤ 32768 字元 |
-| | | `truncated`：下列任一情況為 `true` |
-| | | `description`、`body`、`diff` 超過各自上限而截斷 |
-| | | GitLab 標記檔案差異 `too_large` 或 `collapsed` |
-| | | 合計超過約 512 KiB，停止加入後面的留言或檔案差異 |
-| | | 討論或檔案差異達 500 筆，後面的沒有讀取 |
+| | `section` | `overview` (預設)、`discussions`、`diff` |
+| | `offset` | 選用，從 0 起算：`overview` 為檔案清單、`discussions` 為留言、`diff` 為檔案的起點 |
+| | `path`、`line` | 選用，只限 `diff`：只讀 `new_path` 或 `old_path` 相同的檔案；第一個檔案從第 `line` 行 (從 0 起算) 開始 |
+| | `result` | 共同：`project_id`、`path`、`in_scope`、`iid`、`sha`、`section`、`next`、`truncated` |
+| | | 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null` |
+| | | `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`) |
+| | | `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url` |
+| | | `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則 |
+| | | `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行 |
+| | | `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB |
+| | | `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算 |
+| | | 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕 |
 | | | 文字清除控制字元 |
 | | | 需要 `allow.review_mr` |
 | `read_threads` | `kind`、`project_id`、`iid` | 任務的 MR 或 Issue |
-| | `result` | `threads`：非系統留言的討論串，`truncated` 同 `read_mr` |
+| | `result` | `threads`：非系統留言的討論串；`truncated` 在內容因上限截斷 (每則 8192 字元、合計約 512 KiB) 或達 500 筆時為 `true` |
 | | | `discussion_id`：hex，不合法時 `null` |
 | | | `by_bot`：第一則留言是 `bot_username` |
 | | | `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved` |
@@ -134,12 +137,12 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `from`、`to` | 選用，兩個都給或都不給 |
 | | `result` | 都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated` |
 | | | 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`diffs`、`truncated` |
-| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，上限同 `read_mr` |
+| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，上限同 `read_threads` (每個檔案 32768 字元) |
 | | | 需要 `allow.review_mr` |
 | `read_issue` | `project`、`iid` | 範圍內的 Issue |
 | | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description`、`web_url`、`notes`、`truncated` |
 | | | 機密 Issue (或沒有 `confidential` 欄位) 拒絕 |
-| | | `notes` 不含系統留言與 internal note；上限同 `read_mr` |
+| | | `notes` 不含系統留言與 internal note；`description` ≤ 65536 字元，其餘上限同 `read_threads` |
 | | | 需要 `allow.review_mr` 或 `allow.process_issue` |
 | `read_reports` | `kind`：`mr`、`project_id`、`iid` | |
 | | `result` | MR 沒有 `head_pipeline` 時 `pipeline: null` |
@@ -152,6 +155,10 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `result` | `project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2048 字元)、`truncated` |
 | | | 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆 |
 | | | 需要 `allow.review_mr` 或 `allow.process_issue` |
+| `resolve_ref` | `project`、`rest` | 加入 Claude 的 skill、plugin 等時，把分支或 tag 解析成 commit SHA |
+| | | `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤 |
+| | `result` | `project_id`、`path` (專案路徑)、`sha`、`file_path` (repo 內的路徑) |
+| | | 範圍內的專案；需要 `allow.clone` |
 | `repo_tree` | `project`、`sha`、`path` | 加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI) |
 | | | 範圍內的專案；`sha` 為 40 位小寫 hex；`path` 為 repo 內的相對路徑，空字串為整個 repo |
 | | `result` | `project_id`、`path`、`single_file`、`files` (`path`、`blob`) |

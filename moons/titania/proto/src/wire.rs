@@ -20,8 +20,8 @@ use crate::admin::{
 };
 use crate::agents::{
     AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
-    ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, Rename,
-    TaskAnswer, TaskMr, TaskTransfer,
+    ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd,
+    MarketName, Rename, TaskAnswer, TaskMr, TaskTransfer,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -351,6 +351,10 @@ pub enum Op {
     ClaudeAdd(ClaudeAdd),
     ClaudeAddConfirm(ClaudeAddConfirm),
     ClaudeRemove(ClaudeRemove),
+    ClaudeUpdate(ClaudeRemove),
+    MarketAdd(MarketAdd),
+    MarketRemove(MarketName),
+    MarketBrowse(MarketName),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -445,6 +449,10 @@ impl Op {
             Op::ClaudeAdd(_) => "claude.add",
             Op::ClaudeAddConfirm(_) => "claude.add_confirm",
             Op::ClaudeRemove(_) => "claude.remove",
+            Op::ClaudeUpdate(_) => "claude.update",
+            Op::MarketAdd(_) => "claude.market_add",
+            Op::MarketRemove(_) => "claude.market_remove",
+            Op::MarketBrowse(_) => "claude.market_browse",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -506,6 +514,9 @@ impl Op {
                 | Op::ClaudeAdd(_)
                 | Op::ClaudeAddConfirm(_)
                 | Op::ClaudeRemove(_)
+                | Op::ClaudeUpdate(_)
+                | Op::MarketAdd(_)
+                | Op::MarketRemove(_)
                 | Op::EnvClaudeSet(_)
                 | Op::EnvClaudeEdit(_)
                 | Op::EnvClaudeEditStop(_)
@@ -528,12 +539,15 @@ impl Op {
         )
     }
 
-    /// 要啟動報表容器或重建 Portia 的讀取 (core 另以較低的上限限流)
+    /// 要啟動容器 (報表、oberon-github) 、讀 GitLab 或重建 Portia 的讀取 (core 另以較低的上限限流)
     pub fn heavy_read(&self) -> bool {
-        matches!(self, Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_))
+        matches!(
+            self,
+            Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_) | Op::MarketBrowse(_)
+        )
     }
 
-    /// 需要較長時間的 op (titania 以寫入類的等待時間)：寫入類，以及要啟動報表容器或重建 Portia 的讀取
+    /// 需要較長時間的 op (titania 以寫入類的等待時間)：寫入類，以及 [`Op::heavy_read`]
     pub fn slow(&self) -> bool {
         self.writes() || self.heavy_read()
     }
@@ -579,7 +593,9 @@ impl Op {
             Op::ClaudeSet(a) => serde_json::to_value(a),
             Op::ClaudeAdd(a) => serde_json::to_value(a),
             Op::ClaudeAddConfirm(a) => serde_json::to_value(a),
-            Op::ClaudeRemove(a) => serde_json::to_value(a),
+            Op::ClaudeRemove(a) | Op::ClaudeUpdate(a) => serde_json::to_value(a),
+            Op::MarketAdd(a) => serde_json::to_value(a),
+            Op::MarketRemove(a) | Op::MarketBrowse(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -722,6 +738,10 @@ impl Request {
             "claude.add" => Op::ClaudeAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.add_confirm" => Op::ClaudeAddConfirm(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.remove" => Op::ClaudeRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.update" => Op::ClaudeUpdate(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.market_add" => Op::MarketAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.market_remove" => Op::MarketRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "claude.market_browse" => Op::MarketBrowse(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),

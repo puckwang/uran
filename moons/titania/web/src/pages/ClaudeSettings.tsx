@@ -1,15 +1,15 @@
 // 設定 → Claude (使用者層級的 CLAUDE.md、settings.json：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { AgentFileKind, ClaudeItem, ClaudeView, MirrorView } from "../api/types";
+import type { AgentFileKind, ClaudeItem, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
 import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Btn, Cmd, Confirm, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
 import { firstLines } from "../lib/approvals";
-import { shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
+import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
 import { formatMs } from "../lib/format";
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
@@ -58,13 +58,18 @@ const KIND_LABEL: Record<string, string> = {
 
 /** CLI 的加入方式 (主機上的路徑只能在終端機加入) */
 const CLI_EXAMPLES = [
-  "uran claude add github:<owner>/<repo>@<commit SHA>/skills/<名稱>",
-  "uran claude add gitlab:<group>/<project>@<commit SHA>/plugins/<名稱>",
+  "uran claude add https://github.com/<owner>/<repo>/tree/main/skills/<名稱>",
+  "uran claude add gitlab:<group>/<project>:main/plugins/<名稱>",
+  "uran claude add <plugin>@<marketplace>",
   "uran claude add ~/my-skills/review",
+  "uran claude update <種類>/<名稱>",
 ];
 
+/** 直接取得預覽的請求 (分支或 marketplace 加入的「更新」、marketplace 的「加入」) */
+type Request = NonNullable<Parameters<typeof ClaudeAddDialog>[0]["request"]>;
+
 /** 設定 → Claude：已加入的 Skill、Rule、Plugin 等；新增 (GitHub、範圍內的 GitLab，預覽後確認) 與移除 */
-function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () => void }) {
+function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeItem[]; request: Request | null; setRequest: (r: Request | null) => void; onChanged: () => void }) {
   const [adding, setAdding] = useState(false);
   const [updating, setUpdating] = useState<UpdateDraft | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -78,7 +83,7 @@ function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () 
     <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
       <h3>
         Skill、Rule 與 Plugin{" "}
-        <InfoTip id="cl-help-items" text="所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。新增與更新 (換 commit SHA) 都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。" label="Skill、Rule 與 Plugin 的說明" />
+        <InfoTip id="cl-help-items" text="所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。可貼 GitHub、GitLab 的網址；分支與 tag 先解析成 commit SHA。新增與更新都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。" label="Skill、Rule 與 Plugin 的說明" />
       </h3>
       <div className="cl-body">
         <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
@@ -94,17 +99,30 @@ function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () 
                   <span className="chip">{(kind && KIND_LABEL[kind]) ?? kind}</span>
                   <Txt className="mono" value={rest.join("/")} />
                   {it.source && (
-                    <span className="mono mute cl-src" title={`來源：${it.source}`}>
-                      <Txt value={shortSource(it.source)} />
+                    <span className="mono mute cl-src" title={`來源：${it.source}${it.track ? `\n追蹤：${it.track}` : ""}`}>
+                      <Txt value={it.track ?? shortSource(it.source)} />
                     </span>
                   )}
                   <span className="mute">
                     {it.files} 個檔案 · {formatBytes(it.bytes)}
                   </span>
-                  {draft && (
-                    <button type="button" className="icon-btn" aria-label={`更新 ${it.key}`} title="更新 (換 commit SHA)" disabled={act.busy} onClick={() => setUpdating(draft)}>
+                  {it.track ? (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`更新 ${it.key}`}
+                      title={`更新 (重新取得 ${it.track})`}
+                      disabled={act.busy}
+                      onClick={() => setRequest({ title: `更新 ${it.key}`, path: "/api/settings/claude/update", body: { item: it.key } })}
+                    >
                       <Icon name="refresh" />
                     </button>
+                  ) : (
+                    draft && (
+                      <button type="button" className="icon-btn" aria-label={`換 commit：${it.key}`} title="換 commit SHA" disabled={act.busy} onClick={() => setUpdating(draft)}>
+                        <Icon name="refresh" />
+                      </button>
+                    )
                   )}
                   <button type="button" className="icon-btn" aria-label={`移除 ${it.key}`} title="移除" disabled={act.busy} onClick={() => setRemoving(it.key)}>
                     <Icon name="x" />
@@ -144,6 +162,16 @@ function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () 
           onChanged();
         }}
       />
+      <ClaudeAddDialog
+        key={request ? `${request.path} ${JSON.stringify(request.body)}` : "request"}
+        open={request !== null}
+        request={request}
+        onClose={() => setRequest(null)}
+        onAdded={(item) => {
+          act.setNotice(`已${request?.path.endsWith("/update") ? "更新" : "加入"} ${item}；下次 uran start 生效`);
+          onChanged();
+        }}
+      />
       <Confirm
         message={removing === null ? null : `移除 ${removing}？`}
         title="移除"
@@ -161,8 +189,172 @@ function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () 
   );
 }
 
+/** 設定 → Claude：登錄的 marketplace (.claude-plugin/marketplace.json)；瀏覽列出 plugin 與狀態，加入與更新都走預覽確認 */
+function Marketplaces({ markets, items, onRequest, onChanged }: { markets: MarketItem[]; items: ClaudeItem[] | undefined; onRequest: (r: Request) => void; onChanged: () => void }) {
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [view, setView] = useState<MarketView | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const act = useAction();
+  const add = () => {
+    const e = marketSourceError(url) ?? nameError(name.trim());
+    setErr(e);
+    if (e) return;
+    void act.run(async () => {
+      const body: Record<string, string> = { source: url.trim() };
+      if (name.trim()) body.name = name.trim();
+      const done = await api<{ item: string }>("/api/settings/claude/marketplaces/add", { method: "POST", body });
+      setUrl("");
+      setName("");
+      onChanged();
+      return done;
+    }, "已登錄 marketplace");
+  };
+  const browse = (market: string) =>
+    void act.run(async () => {
+      setView(null);
+      setView(await api<MarketView>("/api/settings/claude/marketplaces/browse", { method: "POST", body: { name: market } }));
+    });
+  // 加入、更新 plugin 之後 (清單重新載入) 重新瀏覽開著的 marketplace，狀態才會對
+  const shown = useRef<string | null>(null);
+  shown.current = view?.name ?? null;
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    if (shown.current) browse(shown.current);
+  }, [items]);
+  const remove = (market: string) =>
+    void act.run(async () => {
+      await api("/api/settings/claude/marketplaces/remove", { method: "POST", body: { name: market } });
+      if (view?.name === market) setView(null);
+      onChanged();
+    }, `已移除 marketplace ${market} (已加入的 plugin 不受影響)`);
+  return (
+    <section className="fcard cl-card" aria-label="Marketplace">
+      <h3>
+        Marketplace{" "}
+        <InfoTip id="cl-help-market" text="登錄 GitHub 或 GitLab 範圍內含 .claude-plugin/marketplace.json 的 repo，可隨時瀏覽有哪些 plugin、哪些有新版本。加入與更新都先列出內容再確認。" label="Marketplace 的說明" />
+      </h3>
+      <div className="cl-body">
+        <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+        {markets.length === 0 ? (
+          <p className="mute cl-empty">尚未登錄</p>
+        ) : (
+          <ul className="cl-items">
+            {markets.map((m) => (
+              <li key={m.name}>
+                <span className="chip">Marketplace</span>
+                <Txt className="mono" value={m.name} />
+                <span className="mono mute cl-src" title={`來源：${m.source}`}>
+                  <Txt value={shortSource(m.source)} />
+                </span>
+                <Btn disabled={act.busy} onClick={() => browse(m.name)} aria-label={`瀏覽 ${m.name}`}>
+                  瀏覽
+                </Btn>
+                <button type="button" className="icon-btn" aria-label={`移除 marketplace ${m.name}`} title="移除" disabled={act.busy} onClick={() => setRemoving(m.name)}>
+                  <Icon name="x" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {view && (
+          <div className="tablewrap" role="region" aria-label={`${view.name} 的 plugin`}>
+            <p className="mute">
+              <Txt className="mono" value={view.root} />
+              {view.description && (
+                <>
+                  {" · "}
+                  <Txt value={view.description} />
+                </>
+              )}
+            </p>
+            <table className="grid">
+              <thead>
+                <tr>
+                  <th>Plugin</th>
+                  <th>版本</th>
+                  <th>狀態</th>
+                  <th>說明</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {view.plugins.length === 0 && <Empty cols={5} loading={false} />}
+                {view.plugins.map((p) => (
+                  <tr key={p.name}>
+                    <td className="mono">
+                      <Txt value={p.name} />
+                    </td>
+                    <td className="mono dim">{p.version ? <Txt value={p.version} /> : "—"}</td>
+                    <td title={p.reason ?? undefined}>{MARKET_STATUS[p.status] ?? <Txt value={p.status} />}</td>
+                    <td className="dim">
+                      <Txt value={p.description} />
+                    </td>
+                    <td>
+                      {p.status === "not_installed" && (
+                        <Btn primary disabled={act.busy} onClick={() => onRequest({ title: `加入 ${p.name}@${view.name}`, path: "/api/settings/claude/add", body: { source: `${p.name}@${view.name}` } })}>
+                          加入
+                        </Btn>
+                      )}
+                      {p.status === "update" && p.item && (
+                        <Btn primary disabled={act.busy} onClick={() => onRequest({ title: `更新 ${p.item}`, path: "/api/settings/claude/update", body: { item: p.item! } })}>
+                          更新
+                        </Btn>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <form
+          className="cl-market-add"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            add();
+          }}
+        >
+          <Field label="登錄 marketplace (repo 網址或 github:<owner>/<repo>:<分支>)" error={err}>
+            <input name="market" className="mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/<owner>/<repo>" spellCheck={false} autoCapitalize="none" />
+          </Field>
+          <Field label="名稱 (選填，預設為 marketplace.json 的 name)">
+            <input name="market-name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" />
+          </Field>
+          <div className="ag-actions">
+            <Btn type="submit" primary busy={act.busy}>
+              <Icon name="add" />
+              登錄
+            </Btn>
+          </div>
+        </form>
+      </div>
+      <Confirm
+        message={removing === null ? null : `移除 marketplace ${removing}？`}
+        title="移除"
+        confirmLabel="移除"
+        danger
+        facts={[["已加入的 plugin", "保留 (之後不能從 marketplace 更新)"]]}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const m = removing;
+          setRemoving(null);
+          if (m) remove(m);
+        }}
+      />
+    </section>
+  );
+}
+
 export function ClaudeSettings() {
   const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
+  const [request, setRequest] = useState<Request | null>(null);
   return (
     <>
       <MessageBar error={error} />
@@ -171,7 +363,8 @@ export function ClaudeSettings() {
           <>
             <ClaudeCard file="memory" text={data.memory} />
             <ClaudeCard file="settings" text={data.settings} />
-            <ClaudeItems items={data.items ?? []} onChanged={reload} />
+            <ClaudeItems items={data.items ?? []} request={request} setRequest={setRequest} onChanged={reload} />
+            <Marketplaces markets={data.marketplaces ?? []} items={data.items} onRequest={setRequest} onChanged={reload} />
           </>
         )}
       </div>

@@ -17,6 +17,8 @@ pub mod auto;
 mod build;
 pub(crate) mod claude_cmd;
 mod claude_edit;
+mod claude_market;
+mod claude_url;
 mod confirm;
 pub mod daemon;
 mod decoy;

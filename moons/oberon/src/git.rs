@@ -107,6 +107,11 @@ fn check_diff_len(len: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// `ls_remote` 的筆數上限
+pub const LS_REMOTE_MAX: usize = 100_000;
+/// `ls_remote` 讀取的輸出上限 (超過時停止讀取並錯誤；一筆約 41 bytes 加 ref 名稱)
+pub const LS_REMOTE_BYTES: u64 = 32 * 1024 * 1024;
+
 impl Git {
     pub const HTTPS: Git = Git { protocol: "https" };
     #[doc(hidden)]
@@ -679,6 +684,53 @@ impl Git {
             return Err(format!("repository has more than {max} files"));
         }
         Ok(paths)
+    }
+
+    /// 遠端的 HEAD、分支與 tag：(commit, ref 名稱)；annotated tag 另有 `<tag>^{}` (指向的 commit)。
+    /// 最多 [`LS_REMOTE_MAX`] 筆 (超過為錯誤)
+    pub async fn ls_remote(&self, dir: &Path, url: &str) -> Result<Vec<(String, String)>, String> {
+        use tokio::io::AsyncReadExt;
+        let mut c = self.command(dir);
+        c.args(["ls-remote", "--", url, "HEAD", "refs/heads/*", "refs/tags/*"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git ls-remote: {e}"))?;
+        let stdout = child.stdout.take().ok_or("git ls-remote: no output")?;
+        // 邊讀邊限制大小：大量的分支與 tag 不會整個讀進記憶體 (超過時 child 在 drop 時結束)
+        let mut buf = Vec::new();
+        let read = async {
+            stdout
+                .take(LS_REMOTE_BYTES + 1)
+                .read_to_end(&mut buf)
+                .await
+                .map_err(|e| format!("git ls-remote: {e}"))?;
+            if buf.len() as u64 > LS_REMOTE_BYTES {
+                return Err(format!(
+                    "the branch and tag list is larger than {} MiB",
+                    LS_REMOTE_BYTES / 1024 / 1024
+                ));
+            }
+            child.wait().await.map_err(|e| format!("git ls-remote: {e}"))
+        };
+        let status = tokio::time::timeout(FETCH_TIMEOUT, read)
+            .await
+            .map_err(|_| "git ls-remote: timed out".to_string())??;
+        if !status.success() {
+            return Err("git ls-remote failed (the repository may not exist or is not public)".into());
+        }
+        let out = String::from_utf8_lossy(&buf);
+        let refs: Vec<(String, String)> = out
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(s, r)| (s.to_string(), r.to_string()))
+            .collect();
+        if refs.len() > LS_REMOTE_MAX {
+            return Err(format!(
+                "the branch and tag list is larger than {} MiB",
+                LS_REMOTE_BYTES / 1024 / 1024
+            ));
+        }
+        Ok(refs)
     }
 
     /// 只取一個 commit (`--depth 1`；以 SHA fetch，不需要分支名稱)

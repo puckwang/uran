@@ -12,7 +12,7 @@ use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
     CLAUDE_CODE_TEXT, CLAUDE_CODE_TOTAL, ClaudeAdd, ClaudeAddConfirm, ClaudeAddKind, ClaudeAddPreview, ClaudeChanged,
-    ClaudeFile, ClaudeRemove,
+    ClaudeFile, ClaudeRemove, MarketAdd, MarketName, MarketPlugin, MarketView,
 };
 
 use super::claude_cmd::{self, Prepared};
@@ -79,7 +79,6 @@ fn code_text(mask: &Masker, data: &[u8], budget: &mut usize) -> String {
 /// `claude.add`：取得、檢查並預覽 (不寫入)
 pub(super) fn claude_add(ctx: &Context, mask: &Masker, actor: &Username, a: &ClaudeAdd) -> OpResult {
     let source = a.source.as_str();
-    let token = new_token()?;
     // 取得會啟動容器 (github) 或讀 GitLab：先寫稽核
     audit_first(ctx, "claude_add_preview", Some(actor), json!({"source": source}))?;
     let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
@@ -90,12 +89,38 @@ pub(super) fn claude_add(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
         source,
         a.kind.map(kind),
         a.name.as_ref().map(|n| n.as_str().to_string()),
+        false,
         &|spec| gitlab_src::web_fetch(ctx, spec),
     )
     .map_err(safe)?;
+    // WebUI 不能讀主機上的路徑：proto 只放行網址、github:、gitlab:、marketplace，這裡再確認取得的是遠端的內容
+    if !(prep.source.starts_with(super::github::PREFIX) || prep.source.starts_with(gitlab_src::PREFIX)) {
+        return Err("only GitHub and GitLab sources can be added from the WebUI".into());
+    }
+    preview(mask, prep)
+}
+
+/// `claude.update`：以分支、tag 或 marketplace 重新取得並預覽 (確認同 `claude.add_confirm`)
+pub(super) fn claude_update(ctx: &Context, mask: &Masker, actor: &Username, a: &ClaudeRemove) -> OpResult {
+    let item = claude_cmd::check_item(a.item.as_str()).map_err(safe)?;
+    audit_first(ctx, "claude_update_preview", Some(actor), json!({"item": item}))?;
+    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
+    let current = crate::claude::check(&dir).map_err(safe)?;
+    let prep =
+        claude_cmd::prepare_update(ctx, &current, &item, &|spec| gitlab_src::web_fetch(ctx, spec)).map_err(safe)?;
+    if !(prep.source.starts_with(super::github::PREFIX) || prep.source.starts_with(gitlab_src::PREFIX)) {
+        return Err("only GitHub and GitLab sources can be updated from the WebUI".into());
+    }
+    preview(mask, prep)
+}
+
+/// 預覽 (保留在記憶體，`claude.add_confirm` 寫入)
+fn preview(mask: &Masker, prep: Prepared) -> OpResult {
+    let token = new_token()?;
     let preview = ClaudeAddPreview {
         token,
         item: mask.text(&prep.base, 200),
+        source: mask.text(&prep.source, 2000),
         replacing: prep.replacing,
         files: {
             // 會執行程式的檔案附上內容：使用者看過才輸入來源的 repo
@@ -167,11 +192,74 @@ pub(super) fn claude_add_confirm(ctx: &Context, actor: &Username, a: &ClaudeAddC
         ctx,
         "claude_added",
         Some(actor),
-        json!({"item": item, "source": prep.source, "replacing": prep.replacing,
+        json!({"item": item, "source": prep.source, "track": prep.track, "replacing": prep.replacing,
                "files": prep.add.len(), "runs_code": prep.risky}),
     )?;
     claude_cmd::apply(ctx, prep).map_err(safe)?;
     to_value(ClaudeChanged { item })
+}
+
+/// `claude.market_add`：登錄 marketplace (取得 marketplace.json 確認可讀)
+pub(super) fn market_add(ctx: &Context, actor: &Username, a: &MarketAdd) -> OpResult {
+    audit_first(
+        ctx,
+        "claude_marketplace_add_request",
+        Some(actor),
+        json!({"source": a.source.as_str()}),
+    )?;
+    let (name, _) = super::claude_market::add(ctx, a.source.as_str(), a.name.as_ref().map(|n| n.as_str()), &|spec| {
+        gitlab_src::web_fetch(ctx, spec)
+    })
+    .map_err(safe)?;
+    to_value(ClaudeChanged { item: name })
+}
+
+/// `claude.market_remove`
+pub(super) fn market_remove(ctx: &Context, actor: &Username, a: &MarketName) -> OpResult {
+    audit_first(
+        ctx,
+        "claude_marketplace_remove_request",
+        Some(actor),
+        json!({"name": a.name.as_str()}),
+    )?;
+    super::claude_market::remove(ctx, a.name.as_str()).map_err(safe)?;
+    to_value(ClaudeChanged {
+        item: a.name.as_str().to_string(),
+    })
+}
+
+/// `claude.market_browse`：重新取得 marketplace.json，附上安裝狀態
+pub(super) fn market_browse(ctx: &Context, mask: &Masker, actor: &Username, a: &MarketName) -> OpResult {
+    let name = a.name.as_str();
+    // 取得會啟動容器 (github) 或讀 GitLab：先寫稽核
+    audit_first(ctx, "claude_market_browse", Some(actor), json!({"name": name}))?;
+    let (m, root) = super::claude_market::browse(ctx, name, &|spec| gitlab_src::web_fetch(ctx, spec)).map_err(safe)?;
+    let infos = claude_cmd::infos(&ctx.home);
+    to_value(MarketView {
+        name: mask.text(&m.name, 64),
+        description: mask.text(&m.description, 300),
+        root: mask.text(&root, 2000),
+        plugins: m
+            .plugins
+            .iter()
+            .map(|e| {
+                let (status, item) = claude_cmd::plugin_status(&infos, name, e);
+                MarketPlugin {
+                    name: mask.text(&e.name, 64),
+                    description: mask.text(&e.description, 300),
+                    version: e.version.as_ref().map(|v| mask.text(v, 64)),
+                    status: if e.source.is_err() && item.is_none() {
+                        "unsupported"
+                    } else {
+                        status
+                    }
+                    .to_string(),
+                    item,
+                    reason: e.source.as_ref().err().map(|r| mask.text(r, 300)),
+                }
+            })
+            .collect(),
+    })
 }
 
 /// `claude.remove`
@@ -210,11 +298,30 @@ mod tests {
             ("s1", "# review"),
             ("p1", r#"{"name":"kit"}"#),
             ("h1", r#"{"hooks":{}}"#),
+            (
+                "m1",
+                r#"{"name":"kitmarket","plugins":[{"name":"kit","source":"./plugins/kit","version":"2.0"},
+                    {"name":"far","source":{"source":"npm","package":"x"}}]}"#,
+            ),
         ]
         .into_iter()
         .collect();
         super::gitlab_src::set_link(Oberon::fake(move |op, args| {
+            // 分支：main → d…、預設分支 (HEAD) → e…
+            if op == "resolve_ref" {
+                let rest = args["rest"].as_str().unwrap_or_default();
+                let (sha, file) = match rest.split_once('/').unwrap_or((rest, "")) {
+                    ("main", f) => ("d".repeat(40), f.to_string()),
+                    ("HEAD", f) => ("e".repeat(40), f.to_string()),
+                    _ => return Err("no such branch or tag".into()),
+                };
+                return Ok(json!({"project_id": 7, "path": "g/p", "sha": sha, "file_path": file}));
+            }
             let files = match (op, args["path"].as_str(), args["project"].as_str()) {
+                ("repo_tree", Some(".claude-plugin/marketplace.json"), _) => {
+                    return Ok(json!({"project_id": 7, "path": "g/p", "single_file": true,
+                                     "files": [{"path": "", "blob": "m1"}]}));
+                }
                 ("repo_tree", _, Some("g/q")) => return Ok(json!({"project_id": 99, "path": "g/q", "files": []})),
                 ("repo_tree", Some("skills/review"), _) => json!([{"path": "SKILL.md", "blob": "s1"}]),
                 // 100 個 128 KiB 的 hook 腳本 (全是控制字元：JSON 跳脫後最長)
@@ -240,6 +347,120 @@ mod tests {
         let m = Masker::new(&["topsecretvalue".into()]);
         let line = json!({"id": 1, "op": op, "actor": "uran", "args": args}).to_string();
         serde_json::from_str(&handle(ctx, &m, &Limiter::default(), line.as_bytes())).unwrap()
+    }
+
+    /// 網址與分支：預覽與記錄的是固定的 commit，「更新」重新解析同一個分支；marketplace 的登錄、瀏覽 (安裝狀態)、
+    /// 以 `<plugin>@<marketplace>` 安裝與移除登錄；設定的 GitLab 以外的網址與本機路徑拒絕
+    #[test]
+    fn urls_branches_and_marketplaces() {
+        let (_t, ctx) = gitlab_ctx();
+        let (d, e) = ("d".repeat(40), "e".repeat(40));
+        let r = call(
+            &ctx,
+            "claude.add",
+            json!({"source": "https://gitlab.example.com/g/p/-/tree/main/skills/review"}),
+        );
+        assert_eq!(
+            r["result"]["source"],
+            json!(format!("gitlab:g/p@{d}/skills/review")),
+            "{r}"
+        );
+        assert_eq!(r["result"]["item"], "skills/review");
+        let token = r["result"]["token"].clone();
+        assert_eq!(call(&ctx, "claude.add_confirm", json!({"token": token}))["ok"], true);
+        let item = |key: &str| {
+            let r = call(&ctx, "claude.get", json!({}));
+            r["result"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["key"] == key)
+                .cloned()
+        };
+        let i = item("skills/review").unwrap();
+        assert_eq!(i["source"], json!(format!("gitlab:g/p@{d}/skills/review")));
+        assert_eq!(i["track"], "gitlab:g/p:main/skills/review");
+        let r = call(&ctx, "claude.update", json!({"item": "skills/review"}));
+        assert_eq!(
+            (r["result"]["item"].clone(), r["result"]["replacing"].clone()),
+            (json!("skills/review"), json!(true)),
+            "{r}"
+        );
+        // 固定 commit 加入的 (沒有分支) 不能「更新」
+        assert!(call(&ctx, "claude.update", json!({"item": "skills/none"}))["error"].is_string());
+
+        for bad in [
+            "https://evil.example.com/g/p/-/tree/main/skills/review",
+            "https://gitlab.example.com/g/p/-/tree/main/../x",
+            "https://gitlab.example.com/g/p/-/tree/nope/skills/review",
+            "./skills/review",
+            "/etc",
+        ] {
+            assert!(
+                call(&ctx, "claude.add", json!({"source": bad}))["error"].is_string(),
+                "{bad}"
+            );
+        }
+
+        let r = call(
+            &ctx,
+            "claude.market_add",
+            json!({"source": "https://gitlab.example.com/g/p"}),
+        );
+        assert_eq!(r["result"]["item"], "kitmarket", "{r}");
+        assert!(
+            call(
+                &ctx,
+                "claude.market_add",
+                json!({"source": "https://gitlab.example.com/g/p"})
+            )["error"]
+                .is_string()
+        );
+        let r = call(&ctx, "claude.get", json!({}));
+        assert_eq!(
+            r["result"]["marketplaces"],
+            json!([{"name": "kitmarket", "source": "gitlab:g/p:"}])
+        );
+        let browse = || call(&ctx, "claude.market_browse", json!({"name": "kitmarket"}));
+        let r = browse();
+        assert_eq!(r["result"]["root"], json!(format!("gitlab:g/p@{e}")), "{r}");
+        let plugins = r["result"]["plugins"].clone();
+        assert_eq!(plugins[0]["status"], "not_installed");
+        assert_eq!(plugins[1]["status"], "unsupported");
+        let r = call(&ctx, "claude.add", json!({"source": "kit@kitmarket"}));
+        assert_eq!(
+            r["result"]["source"],
+            json!(format!("gitlab:g/p@{e}/plugins/kit")),
+            "{r}"
+        );
+        let token = r["result"]["token"].clone();
+        assert_eq!(
+            call(&ctx, "claude.add_confirm", json!({"token": token, "typed": "g/p"}))["ok"],
+            true
+        );
+        let r = browse();
+        assert_eq!(
+            (
+                r["result"]["plugins"][0]["status"].clone(),
+                r["result"]["plugins"][0]["item"].clone()
+            ),
+            (json!("installed"), json!("plugins/kit"))
+        );
+        assert_eq!(item("plugins/kit").unwrap()["track"], "kit@kitmarket");
+        assert!(
+            call(&ctx, "claude.add", json!({"source": "far@kitmarket"}))["error"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be installed")
+        );
+        assert!(call(&ctx, "claude.add", json!({"source": "kit@other"}))["error"].is_string());
+        assert_eq!(
+            call(&ctx, "claude.market_remove", json!({"name": "kitmarket"}))["ok"],
+            true
+        );
+        assert!(browse()["error"].is_string());
+        // 已安裝的 plugin 不受影響
+        assert!(item("plugins/kit").is_some());
     }
 
     /// 預覽的內容：每個檔案、合計都有上限 (位元組、字元邊界)；先遮蔽秘密再截斷 (秘密不會被切成看得到的一半)；
@@ -353,7 +574,7 @@ mod tests {
         };
         assert_eq!(
             source("plugins/kit"),
-            Some(json!(format!("gitlab:7@{sha}/plugins/kit")))
+            Some(json!(format!("gitlab:g/p@{sha}/plugins/kit")))
         );
         assert_eq!(
             source("skills/review"),
@@ -408,7 +629,7 @@ mod tests {
         assert!(!dir.join("skills/review").exists());
         assert!(dir.join("plugins/kit/.claude-plugin/plugin.json").exists());
         assert_eq!(
-            super::claude_cmd::sources(&ctx.home).keys().collect::<Vec<_>>(),
+            super::claude_cmd::infos(&ctx.home).keys().collect::<Vec<_>>(),
             ["plugins/kit"],
             "removing drops the source"
         );

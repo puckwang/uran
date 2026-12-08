@@ -1,4 +1,4 @@
-//! `gitlab:<project>@<commit SHA>[/<path>]`：從設定的 GitLab (範圍內、未排除的專案) 取得 skill、plugin 等，
+//! `gitlab:<project>@<commit SHA>[/<path>]` 或 `gitlab:<project>:<branch 或 tag>[/<path>]` (由 oberon 解析成當下的 commit)：從設定的 GitLab (範圍內、未排除的專案) 取得 skill、plugin 等，
 //! 之後與本機路徑相同 (`claude_cmd`：檢查、列出內容、確認才寫入)。
 //!
 //! - 由 oberon 以 bot token 依 commit SHA 讀取 (`repo_tree`、`repo_blob`)：token 不離開 oberon
@@ -37,17 +37,20 @@ const STALE: Duration = Duration::from_secs(900);
 #[derive(Debug, PartialEq, Eq)]
 pub struct Spec {
     pub project: String,
+    /// 空字串時尚未固定：`rest` 為 `<branch 或 tag>[/<path>]`，取得前由 oberon (`resolve_ref`) 解析
     pub sha: String,
+    pub rest: String,
     pub path: String,
     /// 預設名稱：路徑的最後一段，沒有路徑時為專案名稱
     pub name: String,
 }
 
-/// `<project>@<40 hex>[/<path>]`：project 為數字 id 或 `group/project`；只含英數與 `._-/@`
+/// `<project>@<40 hex>[/<path>]` 或 `<project>:<ref>[/<path>]`：project 為數字 id 或 `group/project`；
+/// 只含英數與 `._-/@:`，`@`、`:` 只能有一個
 pub fn parse_spec(spec: &str) -> Result<Spec> {
     let bad = || {
         Error::new(format!(
-            "invalid GitLab source {:?}; use gitlab:<project id or group/project>@<full commit SHA>[/<path>]",
+            "invalid GitLab source {:?}; use a GitLab URL or gitlab:<project id or group/project>@<full commit SHA>[/<path>]",
             crate::sanitize::terminal_safe(spec)
         ))
     };
@@ -55,14 +58,28 @@ pub fn parse_spec(spec: &str) -> Result<Spec> {
         || spec.len() > 1200
         || !spec
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@' | b':'))
+        || spec.matches(['@', ':']).count() != 1
     {
         return Err(bad());
     }
-    let (project, rest) = spec.split_once('@').ok_or_else(bad)?;
+    let (project, rest) = spec.split_once(['@', ':']).ok_or_else(bad)?;
     let numeric = !project.is_empty() && project.len() <= 20 && project.bytes().all(|b| b.is_ascii_digit());
     if !(numeric && project != "0" && !project.starts_with('0') || crate::config::valid_gitlab_path(project, 2)) {
         return Err(bad());
+    }
+    if spec.contains(':') {
+        let rest = rest.trim_end_matches('/');
+        if !rest.is_empty() && !valid_rel(rest) {
+            return Err(bad());
+        }
+        return Ok(Spec {
+            project: project.to_string(),
+            sha: String::new(),
+            rest: rest.to_string(),
+            path: String::new(),
+            name: String::new(),
+        });
     }
     let (sha, path) = rest.split_once('/').unwrap_or((rest, ""));
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -79,6 +96,7 @@ pub fn parse_spec(spec: &str) -> Result<Spec> {
     Ok(Spec {
         project: project.to_string(),
         sha: sha.to_string(),
+        rest: String::new(),
         path: path.to_string(),
         name,
     })
@@ -128,21 +146,38 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     f.write_all(data).map_err(|e| Error::io(path.display(), e))
 }
 
-/// oberon 取得 `spec` 寫進 `dir` (已存在、空的)。回傳 (預設名稱, 單一檔案時的檔案路徑)
-/// 取得到 `dir`：回傳 (預設名稱, 單一檔案的路徑, 專案路徑)
-pub fn fetch_into(
-    gitlab: &GitlabConfig,
-    link: &Oberon,
-    spec: &str,
-    dir: &Path,
-) -> Result<(String, Option<PathBuf>, String)> {
-    let s = parse_spec(spec)?;
+/// 取得的結果：預設名稱、單一檔案的路徑、專案路徑、固定 commit 的來源 (`gitlab:<專案>@<SHA>[/<path>]`)
+pub type Got = (String, Option<PathBuf>, String, String);
+
+/// oberon 取得 `spec` 寫進 `dir` (已存在、空的)；分支或 tag 先由 oberon 解析成 commit
+pub fn fetch_into(gitlab: &GitlabConfig, link: &Oberon, spec: &str, dir: &Path) -> Result<Got> {
+    let mut s = parse_spec(spec)?;
     gitlab.require(gitlab.enabled, "enabled")?;
     gitlab.require(gitlab.allow.clone, "clone")?;
     if !link.connected_now() {
         return Err(Error::new(
             "not connected to GitLab (oberon); try again after `uran start`",
         ));
+    }
+    if s.sha.is_empty() {
+        let r = link.call(
+            "resolve_ref",
+            json!({"project": s.project, "rest": s.rest}),
+            oberon::CHECKOUT_TIMEOUT,
+        )?;
+        let sha = r.get("sha").and_then(Value::as_str).unwrap_or_default();
+        let path = r.get("file_path").and_then(Value::as_str).unwrap_or("-");
+        let project = r.get("path").and_then(Value::as_str).unwrap_or_default();
+        let pinned = format!(
+            "{project}@{sha}{}",
+            if path.is_empty() {
+                String::new()
+            } else {
+                format!("/{path}")
+            }
+        );
+        // oberon 的結果再以固定的格式檢查一次 (SHA、路徑)
+        s = parse_spec(&pinned).map_err(|_| Error::new("invalid result from oberon (resolve_ref)"))?;
     }
     let tree = link.call(
         "repo_tree",
@@ -192,7 +227,16 @@ pub fn fetch_into(
             out_file = Some(target);
         }
     }
-    Ok((s.name, out_file, path.to_string()))
+    let pinned = format!(
+        "{PREFIX}{path}@{}{}",
+        s.sha,
+        if s.path.is_empty() {
+            String::new()
+        } else {
+            format!("/{}", s.path)
+        }
+    );
+    Ok((s.name, out_file, path.to_string(), pinned))
 }
 
 fn audit(home: &Home, spec: &str, ok: bool) {
@@ -215,13 +259,16 @@ pub fn fetch(home: &Home, gitlab: &GitlabConfig, link: &Oberon, spec: &str) -> R
         name: String::new(),
         file: None,
         repo: String::new(),
+        pinned: String::new(),
+        _lock: None,
     };
     let res = fetch_into(gitlab, link, spec, &fetched.dir);
     audit(home, spec, res.is_ok());
-    let (name, file, repo) = res?;
+    let (name, file, repo, pinned) = res?;
     fetched.name = name;
     fetched.file = file;
     fetched.repo = repo;
+    fetched.pinned = pinned;
     Ok(fetched)
 }
 
@@ -281,6 +328,8 @@ pub fn request(ctx: &Context, spec: &str) -> Result<Fetched> {
         name: result["name"].as_str().unwrap_or_default().to_string(),
         file: None,
         repo: String::new(),
+        pinned: String::new(),
+        _lock: None,
     };
     if result["ok"] != true {
         return Err(Error::new(
@@ -297,6 +346,12 @@ pub fn request(ctx: &Context, spec: &str) -> Result<Fetched> {
         .filter(|r| crate::config::valid_gitlab_path(r, 2))
         .ok_or_else(|| Error::new("invalid result from the core daemon"))?
         .to_string();
+    fetched.pinned = result["source"]
+        .as_str()
+        .and_then(|s| s.strip_prefix(PREFIX))
+        .filter(|s| parse_spec(s).is_ok_and(|p| !p.sha.is_empty()))
+        .map(|s| format!("{PREFIX}{s}"))
+        .ok_or_else(|| Error::new("invalid result from the core daemon"))?;
     let file = result["file"].as_str().filter(|f| super::claude_cmd::valid_name(f));
     fetched.file = file.map(|f| fetched.dir.join(f));
     Ok(fetched)
@@ -347,7 +402,7 @@ pub fn serve_queue(home: &Home, gitlab: &GitlabConfig, link: &Oberon) {
             .and_then(|()| fetch_into(gitlab, link, &spec, &out));
         audit(home, &spec, res.is_ok());
         let reply = match res {
-            Ok((name, file, repo)) => json!({"ok": true, "name": name, "repo": repo,
+            Ok((name, file, repo, pinned)) => json!({"ok": true, "name": name, "repo": repo, "source": pinned,
                 "file": file.and_then(|f| f.file_name().map(|n| n.to_string_lossy().to_string()))}),
             Err(e) => json!({"ok": false, "error": e.0}),
         };
@@ -368,10 +423,14 @@ mod tests {
             Spec {
                 project: "g/sub/p".into(),
                 sha: sha.clone(),
+                rest: String::new(),
                 path: "skills/review".into(),
                 name: "review".into()
             }
         );
+        let r = parse_spec("g/p:feature/x/skills/a/").unwrap();
+        assert_eq!((r.sha.as_str(), r.rest.as_str()), ("", "feature/x/skills/a"));
+        assert_eq!(parse_spec("7:").unwrap().rest, "");
         assert_eq!(parse_spec(&format!("42@{sha}")).unwrap().name, "42");
         assert_eq!(parse_spec(&format!("g/kit@{sha}")).unwrap().name, "kit");
         for bad in [
@@ -388,6 +447,11 @@ mod tests {
             format!("-g/p@{sha}"),
             format!("g/p@{}", "A".repeat(40)),
             "g/p@main".into(),
+            "g/p:main/../x".into(),
+            "g/p:-main".into(),
+            "g/p:a:b".into(),
+            format!("g/p:main@{sha}"),
+            "g/p:main/a b".into(),
             format!("g/p{sha}"),
             format!("g/p@{sha}/{}", "a/".repeat(9)),
             String::new(),
@@ -402,6 +466,54 @@ mod tests {
         assert_eq!(unhex("").unwrap(), b"");
         for bad in ["6", "6g", "AA", "0x"] {
             assert!(unhex(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// 分支或 tag：oberon 的 resolve_ref 結果固定成 commit 後才取得；結果的 SHA、路徑格式不合就拒絕 (不呼叫 repo_tree)
+    #[test]
+    fn refs_are_pinned_before_fetching() {
+        let sha = "c".repeat(40);
+        let mut gitlab = GitlabConfig {
+            enabled: true,
+            url: "https://gitlab.example.com".into(),
+            ..Default::default()
+        };
+        gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        let run = |resolved: Value| {
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+            let c2 = calls.clone();
+            let link = Oberon::fake(move |op, args| {
+                c2.lock().unwrap().push((op.to_string(), args.clone()));
+                Ok(match op {
+                    "resolve_ref" => resolved.clone(),
+                    "repo_tree" => json!({"project_id": 7, "path": "g/p", "single_file": false,
+                                          "files": [{"path": "SKILL.md", "blob": "1"}]}),
+                    _ => json!({"hex": "6869"}),
+                })
+            });
+            let tmp = tempfile::tempdir().unwrap();
+            let r = fetch_into(&gitlab, &link, "g/p:feature/x/skills/review", tmp.path());
+            (r, calls.lock().unwrap().clone())
+        };
+        let (r, calls) = run(json!({"project_id": 7, "path": "g/p", "sha": sha, "file_path": "skills/review"}));
+        let (name, _, _, pinned) = r.unwrap();
+        assert_eq!(
+            (name.as_str(), pinned),
+            ("review", format!("gitlab:g/p@{sha}/skills/review"))
+        );
+        assert_eq!(calls[0].1, json!({"project": "g/p", "rest": "feature/x/skills/review"}));
+        assert_eq!(calls[1].1["sha"], json!(sha));
+        for bad in [
+            json!({"project_id": 7, "path": "g/p", "sha": "C".repeat(40), "file_path": ""}),
+            json!({"project_id": 7, "path": "g/p", "sha": "main", "file_path": ""}),
+            json!({"project_id": 7, "path": "g/p", "sha": sha, "file_path": "../x"}),
+            json!({"project_id": 7, "path": "g/p", "sha": sha, "file_path": "a@b"}),
+            json!({"project_id": 7, "path": "g/p:x", "sha": sha, "file_path": ""}),
+            json!({"project_id": 7, "path": "g/p", "file_path": ""}),
+        ] {
+            let (r, calls) = run(bad.clone());
+            assert!(r.is_err(), "{bad}");
+            assert_eq!(calls.len(), 1, "{bad}");
         }
     }
 
@@ -421,7 +533,7 @@ mod tests {
             let (t, b) = (tree.clone(), blob.clone());
             let link = Oberon::fake(move |op, _| Ok(if op == "repo_tree" { t.clone() } else { b.clone() }));
             let tmp = tempfile::tempdir().unwrap();
-            let r = fetch_into(gitlab, &link, spec, tmp.path()).map(|(n, f, repo)| (n, f.is_some(), repo));
+            let r = fetch_into(gitlab, &link, spec, tmp.path()).map(|(n, f, repo, _)| (n, f.is_some(), repo));
             (tmp, r)
         };
         let ok_blob = json!({"hex": "6869"});

@@ -9,7 +9,7 @@
 ├── settings.toml            設定
 ├── secrets/                 秘密 (0600)；WebUI 的密碼雜湊 web-password
 ├── tls/                     Portia 與 WebUI 的憑證 (見下表)
-├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、訂閱配額 quota.json、誘餌檔的鎖 decoy-locks.json、系統用量的取樣 trend/、全域鎖
+├── state/                   建置紀錄、session (sessions/)、Task List tasks.db (0600)、core daemon 的 pid 與 log、Auto 的開關 auto.toml 與輸出 auto.log、學習模式 learn.toml、Claude 設定項目的來源 claude-sources.toml、登錄的 plugin marketplace claude-marketplaces.toml、主機稽核 audit/、WebUI 的待確認提案 web-proposals.json、訂閱配額 quota.json、誘餌檔的鎖 decoy-locks.json、系統用量的取樣 trend/、全域鎖
 ├── agent/home/              agent 的 home (agent 可寫；~/.claude.json、~/.gitconfig；其中的 .claude/ 只是掛載點)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── agents/<名稱>/           Agent 的 Tool 權限 settings.json (agent 唯讀)
@@ -63,7 +63,7 @@
 
 | 項目 | 說明 |
 |---|---|
-| 加入項目 | [`uran claude add`](cli.md#uran-claude)：本機路徑或 `github:` 的 skill、rule、command、agent、output style、hook、plugin |
+| 加入項目 | [`uran claude add`](cli.md#uran-claude)：本機路徑、GitHub 或範圍內 GitLab 的網址、`github:`、`gitlab:` 或 marketplace 的 skill、rule、command、agent、output style、hook、plugin；`uran claude marketplace` 登錄 marketplace |
 | 在主機上編輯 | `uran config edit claude` 編輯 CLAUDE.md，`claude-settings` 編輯 settings.json |
 | | 以 `$VISUAL`、`$EDITOR` 編輯複本，都沒設定時用 `vi` |
 | | 檢查通過才取代原檔 |

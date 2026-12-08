@@ -295,6 +295,10 @@ export interface Responses {
   "POST /api/settings/claude/add": ClaudeAddPreview;
   "POST /api/settings/claude/add/confirm": ClaudeChanged;
   "POST /api/settings/claude/remove": ClaudeChanged;
+  "POST /api/settings/claude/update": ClaudeAddPreview;
+  "POST /api/settings/claude/marketplaces/add": ClaudeChanged;
+  "POST /api/settings/claude/marketplaces/remove": ClaudeChanged;
+  "POST /api/settings/claude/marketplaces/browse": MarketView;
   "GET /api/forwards": ForwardView[];
   "GET /api/forwards/ports": ListeningPort[];
   "POST /api/forwards/start": Record<string, never>;
@@ -600,6 +604,35 @@ export interface ClaudeView {
   settings: string;
   /** 加入的項目 (uran claude add 或 WebUI 的新增) */
   items?: ClaudeItem[];
+  /** 登錄的 marketplace (uran claude marketplace add 或 WebUI) */
+  marketplaces?: MarketItem[];
+}
+
+export interface MarketItem {
+  name: string;
+  /** 登錄時的來源 (github:、gitlab: 的分支或固定 commit) */
+  source: string;
+}
+
+/** POST /api/settings/claude/marketplaces/browse：取得 marketplace.json 列出 plugin 與狀態 */
+export interface MarketView {
+  name: string;
+  description: string;
+  /** 取得的 marketplace (固定到 commit SHA) */
+  root: string;
+  plugins: MarketPlugin[];
+}
+
+export interface MarketPlugin {
+  name: string;
+  description: string;
+  version?: string;
+  /** not_installed、installed、update、unsupported */
+  status: string;
+  /** 已加入的項目 (`plugins/<名稱>`) */
+  item?: string;
+  /** 不支援的原因 */
+  reason?: string;
 }
 
 /** 已加入的項目：key 為 `<種類>/<名稱>` (skills/pdf、plugins/review-kit) */
@@ -609,6 +642,8 @@ export interface ClaudeItem {
   bytes: number;
   /** 加入時的來源 (github:、gitlab:；本機路徑加入的沒有)，「更新」以它為預設值 */
   source?: string;
+  /** 以分支、tag 或 marketplace 加入時的追蹤來源：「更新」以它重新取得 */
+  track?: string;
 }
 
 export type ClaudeAddKind = "skill" | "rule" | "command" | "agent" | "output-style" | "hook" | "plugin";
@@ -618,6 +653,8 @@ export interface ClaudeAddPreview {
   token: string;
   /** `<種類>/<名稱>` */
   item: string;
+  /** 解析後的來源 (分支與 tag 已換成 commit SHA；記錄的就是它) */
+  source?: string;
   replacing: boolean;
   /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽) */
   files: { path: string; bytes: number; text?: string | null }[];

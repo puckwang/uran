@@ -44,7 +44,7 @@
     - `cli.md`、`configuration.md`、`development.md`
 - `CHANGELOG.md`：各版本的變更；釋出步驟見 `docs/development.md` 的「釋出版本」
 - `deny.toml`、`rustfmt.toml`：所有 crate 共用 (cargo-deny 與 rustfmt 會往上層尋找)
-- `.github/workflows/ci.yml`：CI；`release.yml`：推 `v*` tag 時建置 macOS binary 並發佈 Release
+- `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS binary 並建立 tag 與 Release
 
 ## Commands
 
@@ -101,7 +101,7 @@ podman compose run --rm dev sh -c "rustup component add rustfmt clippy && cargo 
 podman compose run --rm dev sh -c "cargo install --locked cargo-deny --version 0.20.2 && cargo deny check"
 ```
 
-macOS binary：推送 `v*` tag 時由 `.github/workflows/release.yml` 在 macOS arm64 runner 建置並發佈 GitHub Release (附 SHA-256 與 build provenance)；也可在 macOS VM 原生建置 (在 `core/`)：`cargo build --release --locked`。
+macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸入版本) 時在 macOS arm64 runner 建置，並建立 tag 與 GitHub Release (附 SHA-256 與 build provenance)；也可在 macOS VM 原生建置 (在 `core/`)：`cargo build --release --locked`。
 
 ## Rules
 
