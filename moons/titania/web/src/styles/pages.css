@@ -2104,9 +2104,8 @@ a.ag-todo-n {
   width: 180px;
 }
 
-/* 面板、卡片內的訊息列：不留左右的頁面邊距 */
-.blade .msgbar,
-.fcard .msgbar {
+/* 面板內的訊息列 (InlineError)：不留左右的頁面邊距 */
+.blade .msgbar {
   margin: 8px 0 0;
 }
 
