@@ -1944,7 +1944,7 @@ fn admin_answer() -> Answer {
                 "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
                 "gitlab_ready": true, "waiting": [], "history": [], "toggles": []}),
             "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
-                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "memory": "", "settings": "{}",
+                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "memory": "", "settings": "{}",
                 "auto_until_ms": null, "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
                 "skills": [{"name": "pdf", "count": 1}], "tokens": [{"model": "m", "input": 1, "output": 2,
                 "cache_read": 3, "cache_creation": 4, "turns": 1}], "last_ms": 1, "hook_warning": false}}),
@@ -2330,11 +2330,44 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/auto/order", r#"{"agents":["a",1]}"#),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"x":1}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"x":1}"#,
+        ),
+        // 模型、監督：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"--help","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"Opus","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"opus\u202e","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":["../b"],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":["b","b"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"model":"opus","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":"b","supervisors":[]}"#,
         ),
         ("/api/agents/file", r#"{"name":"a","file":"hooks","text":""}"#),
         ("/api/agents/file", r#"{"name":"a","file":"memory","text":"a\u202eb"}"#),
@@ -2445,10 +2478,11 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}]}"#,
+            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","supervises":["a"],"supervisors":[]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web", "concurrency": 2, "task_minutes": 30,
-                   "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}]}),
+                   "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}],
+                   "model": "opus", "supervises": ["a"], "supervisors": []}),
         ),
         (
             "/api/agents/file",

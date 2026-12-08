@@ -77,7 +77,7 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
-  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
+  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, supervises: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
     main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
@@ -397,12 +397,12 @@ const autoActive = (a) => a.until !== null && a.until > Date.now();
 const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null, origin: { kind: "mr", project: "team/app", iid: 34, url: "https://gitlab.example.com/team/app/-/merge_requests/34" }, usage: { tools: 12, failures: 1, input_tokens: 12_345, output_tokens: 2_100, last_tool: "Bash", last_ms: Date.now() - 2 * 60_000 } }];
 
 /** 已從設定移除、但還有 claim 中任務的 Agent (core 以 configured: false 回報) */
-const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false }];
+const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false, supervises: [] }];
 
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, supervises: a.supervises };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -720,7 +720,8 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, memory: a.memory, settings: a.settings, auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -730,8 +731,23 @@ async function handleApi(req, res, url) {
     if (!Number.isInteger(b.task_minutes) || b.task_minutes < 1 || b.task_minutes > 120) return send(res, 400, { error: "invalid value", field: "task_minutes" });
     const rulesOk = Array.isArray(b.rules) && b.rules.every((r) => isList(r.kinds, 3, 5) && r.kinds.every((k) => ["mr", "issue", "task"].includes(k)) && isList(r.projects, 100, 255) && isList(r.groups, 100, 255));
     if (!rulesOk) return send(res, 400, { error: "invalid value", field: "rules" });
+    // 同 proto：model 必填 (可為 null)、名稱的清單
+    const keys = Object.keys(b).sort().join(",");
+    if (keys !== "concurrency,environment,model,name,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
+    if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
+    const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
+    if (!names(b.supervises, 16) || !names(b.supervisors, 64)) return send(res, 400, { error: "invalid value", field: "supervises" });
+    // 同 core 的 check：存在、自己、兩層
+    const exists = (n) => n in state.agents || n === b.name;
+    if (![...b.supervises, ...b.supervisors].every(exists)) return send(res, 409, { error: "no such agent" });
+    if (b.supervises.includes(b.name) || b.supervisors.includes(b.name)) return send(res, 409, { error: "itself" });
+    const next = Object.fromEntries(Object.entries(state.agents).map(([n, x]) => [n, { ...x, supervises: n === b.name ? x.supervises : x.supervises.filter((t) => t !== b.name).concat(b.supervisors.includes(n) ? [b.name] : []) }]));
+    next[b.name] = { ...(next[b.name] ?? {}), supervises: b.supervises };
+    const supervisedAll = new Set(Object.values(next).flatMap((x) => x.supervises));
+    if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
+    for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, supervises: b.supervises, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }

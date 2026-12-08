@@ -83,6 +83,8 @@ export interface AgentView {
   stuck_task: number | null;
   /** false：已從設定移除，但還有 session、claim 中的任務或待核准 (不可進入詳情) */
   configured: boolean;
+  /** 這個 Agent 監督的 Agent (不是 supervisor 時為空) */
+  supervises: string[];
 }
 
 export interface AuditEntry {
@@ -418,6 +420,12 @@ export interface AgentDetail {
   concurrency: number;
   task_minutes: number;
   rules: RuleView[];
+  /** claude 的 `--model`；null 為 Claude Code 的預設 */
+  model: string | null;
+  /** 這個 Agent 監督的 Agent */
+  supervises: string[];
+  /** 監督這個 Agent 的 Agent */
+  supervisors: string[];
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

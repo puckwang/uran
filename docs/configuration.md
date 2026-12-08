@@ -614,7 +614,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--supervise` 或 WebUI 的 Agent 面板修改。最多 64 個 Agent。
+以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--supervise` 或 WebUI 的 Agent 頁 (含模型與監督) 修改。最多 64 個 Agent。
 
 | key | 預設 | 說明 |
 |---|---|---|

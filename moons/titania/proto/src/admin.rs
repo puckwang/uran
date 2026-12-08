@@ -157,6 +157,17 @@ pub fn agent_name_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// claude 的模型名稱或別名 (例：`opus`、`claude-opus-5-5`、`opus[1m]`)：小寫英數開頭，之後為小寫英數與 `.-_[]`，
+/// 1..=64 bytes (當成 `--model` 的值，不會被當成選項；core 的 `agents::valid_model` 用同一個規則)
+pub fn model_ok(m: &str) -> bool {
+    (1..=64).contains(&m.len())
+        && m.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && m.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'[' | b']'))
+}
+
 impl<'de> Deserialize<'de> for AgentFilter {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         AgentFilter::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)

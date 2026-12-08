@@ -2188,7 +2188,11 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
           </li>
         ))}
       </ul>
-      {(k === "done" || k === "failed") && <p className="dim ov-note">最近結束的 12 筆；數字為{RANGE_LABEL[s.range]}內的合計</p>}
+      {(k === "done" || k === "failed") && (
+        <p className="dim ov-note">
+          最近 12 筆 <Tip tone="info" text={`最近結束的 12 筆；數字為${RANGE_LABEL[s.range]}內的合計`} />
+        </p>
+      )}
     </>
   );
 }

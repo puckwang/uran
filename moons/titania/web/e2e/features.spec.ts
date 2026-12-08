@@ -243,7 +243,8 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
   await page.goto("/#/settings/claude");
   const card = page.getByRole("region", { name: "CLAUDE.md" });
   await expect(card.locator("pre")).toContainText("使用台灣繁體中文");
-  await expect(page.locator(".side-main .hint")).toContainText("新的 session 立即生效");
+  // 說明放在 ⓘ：每張卡片的標題旁
+  await expect(page.locator(".side-main .set-info-tip").first()).toContainText("新的 session 立即生效");
   await card.getByRole("link", { name: "編輯 CLAUDE.md" }).click();
   await expect(page).toHaveURL(/#\/settings\/claude\/memory$/);
   const crumb = page.getByRole("navigation", { name: "位置" });

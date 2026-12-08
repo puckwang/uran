@@ -378,10 +378,18 @@ function ListField({ label, name, value, error, onChange, rows = 3, placeholder 
   );
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+function Group({ title, help, children }: { title: string; help?: string; children: ReactNode }) {
   return (
     <section className="dsec" aria-label={title}>
-      <h2 className="ag-h">{title}</h2>
+      <h2 className="ag-h">
+        {title}
+        {help && (
+          <>
+            {" "}
+            <InfoTip id={`env-group-help-${title}`} text={help} label={`${title}的說明`} />
+          </>
+        )}
+      </h2>
       {children}
     </section>
   );
@@ -502,8 +510,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </Group>
           )}
-          <Group title="網域">
-            <p className="env-note">api.anthropic.com 與 platform.claude.com 一律允許。</p>
+          <Group title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。">
             <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
             <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} placeholder={listHint(d.domains_mode)} />
           </Group>
@@ -524,8 +531,8 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </div>
           </Group>
-          {isNew && <p className="env-note">建立後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。</p>}
           <div className="ag-actions">
+            {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
             <span className="sp" />
             <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
               {isNew ? "建立 Environment" : "儲存 Environment 設定"}

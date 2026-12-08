@@ -7,7 +7,7 @@ import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Btn, Cmd, Confirm, LiveHint, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, Confirm, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
 import { firstLines } from "../lib/approvals";
 import { shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
 import { formatMs } from "../lib/format";
@@ -29,9 +29,10 @@ function ClaudeCard({ file, text }: { file: AgentFileKind; text: string }) {
   const to = href({ page: "claudeFile", file });
   return (
     <section className="fcard cl-card" aria-label={FILE_TITLE[file]}>
-      <h3>{FILE_TITLE[file]}</h3>
+      <h3>
+        {FILE_TITLE[file]} <InfoTip id={`cl-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+      </h3>
       <div className="cl-body">
-        <p className="ag-note">{NOTE[file]}</p>
         {text.trim() === "" ? <p className="mute cl-empty">(空白)</p> : <pre className="pre cl-pre">{head}{more ? "\n…" : ""}</pre>}
         <div className="ag-actions">
           <a className="btn pri" href={to} aria-label={`編輯 ${FILE_TITLE[file]}`}>
@@ -75,9 +76,11 @@ function ClaudeItems({ items, onChanged }: { items: ClaudeItem[]; onChanged: () 
     }, `已移除 ${item}；下次 uran start 生效`);
   return (
     <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
-      <h3>Skill、Rule 與 Plugin</h3>
+      <h3>
+        Skill、Rule 與 Plugin{" "}
+        <InfoTip id="cl-help-items" text="所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。新增與更新 (換 commit SHA) 都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。" label="Skill、Rule 與 Plugin 的說明" />
+      </h3>
       <div className="cl-body">
-        <p className="ag-note">所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。新增與更新 (換 commit SHA) 都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。</p>
         <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
         {items.length === 0 ? (
           <p className="mute cl-empty">尚未加入</p>
@@ -164,7 +167,6 @@ export function ClaudeSettings() {
     <>
       <MessageBar error={error} />
       <div className="form" aria-busy={!data || undefined}>
-        <LiveHint subject="CLAUDE.md、settings.json " />
         {data && (
           <>
             <ClaudeCard file="memory" text={data.memory} />
@@ -204,8 +206,7 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: AgentFileKind; text: 
       </CmdBar>
       <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；新的 session 立即生效` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
       <div className="detail cl-full" aria-label={FILE_TITLE[file]} role="region">
-        <p className="ag-note">{NOTE[file]}</p>
-        <LiveHint />
+        <InfoTip id={`cl-full-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
         <ClaudeLayers file={file} scope="global" />
         <div className="field cl-field">
           <textarea className="mono cl-area" name={file} aria-label={FILE_TITLE[file]} value={s.draft} spellCheck={false} autoCapitalize="none" onChange={(e) => s.setDraft(e.target.value)} />
