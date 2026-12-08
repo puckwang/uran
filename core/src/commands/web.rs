@@ -1,4 +1,4 @@
-//! `uran web passwd|trust|open`，以及 core daemon 的 WebUI 部分 (docs/web.md)：
+//! `uran web passwd|trust|open`，以及 core daemon 的 WebUI 部分 (docs/web/README.md)：
 //! - 轉送：daemon 監聽 `127.0.0.1` 與 `[::1]` 的 `web.port`，每條連線執行 `exec -i uran-titania /titania pipe`，只搬位元組。
 //! - 控制通道：`exec -i uran-titania /titania control`；第一行送 `init` (帳號、密碼雜湊、TLS)，之後回覆 titania 的 op。
 //!

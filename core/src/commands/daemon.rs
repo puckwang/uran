@@ -902,7 +902,7 @@ fn default_clone_repo(project_path: &str) -> String {
 }
 
 /// supervisor 設定的被監督 Agent (`[agents.<supervisor>] supervises`)；不是時拒絕。
-/// agent 名稱未認證：同一個容器的程式可以冒用 supervisor 的名稱 (docs/architecture.md 的已知風險)
+/// agent 名稱未認證：同一個容器的程式可以冒用 supervisor 的名稱 (docs/security.md 的已知風險)
 fn supervised(env: &Env, supervisor: &str, target: &str) -> Result<String> {
     let cfg = env.config();
     let list = cfg
@@ -982,7 +982,7 @@ const CHECKLIST_TAG_ITEMS: usize = 500;
 
 /// 在 agent 所屬 Environment 的容器內 (以 agent 的身分) 執行 `git diff -U0 <base>`，一個 hunk 一項。
 /// 不在主機上對 agent 可寫的 repo 執行 git：repo 的設定 (例如 clean filter，git diff 比對工作目錄時會執行) 只能影響
-/// agent 容器。agent 名稱沒有認證 (docs/architecture.md 的已知風險)，所以請求必須來自這個 Environment 的容器
+/// agent 容器。agent 名稱沒有認證 (docs/security.md 的已知風險)，所以請求必須來自這個 Environment 的容器
 /// (`source` 等於它的固定 IP)：冒用別的 Environment 的 agent 名稱，不能讓 core 在那個容器內執行程式
 fn checklist_gen(store: &Store, env: &Env, agent: &str, source: Option<&str>, a: ChecklistGenArgs) -> Result<Value> {
     use crate::tasks::checklists;

@@ -1,0 +1,117 @@
+# 安裝
+
+uran 只有一個 binary。compose、預設設定與各容器的原始碼都內嵌在裡面，第一次 `uran start` 在本機建置 image。裝好後的第一個 session 見 [quickstart.md](quickstart.md)。
+
+## 需求
+
+| 項目 | 需求 |
+|---|---|
+| 主機 | macOS，Apple Silicon |
+| 容器引擎 | Podman 或 Docker，服務要在執行 |
+| compose | Docker Compose |
+| | Podman 不支援 podman-compose，設定見下方 |
+| 資源 | agent 容器預設 8 GB 記憶體、4 個 CPU |
+| | 調整見 [`agent.memory`、`agent.cpus`](configuration.md#agent-容器) |
+| Claude | Anthropic API key 或 claude.ai 帳號 |
+
+建置 image 時會連線下列網站。之後執行時，agent 只連得到白名單內的網站，見 [security.md](security.md#信任邊界)。
+
+| 網站 | 用途 |
+|---|---|
+| `docker.io` | base image |
+| crates.io | 編譯衛星的 Rust 相依 |
+| Alpine、Ubuntu 套件庫 | 系統套件 |
+| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具 |
+| `cdn.playwright.dev` | Chromium |
+
+## 準備容器引擎
+
+| 引擎 | 準備 |
+|---|---|
+| Docker | 啟動 Docker Desktop 或其他 Docker 服務 |
+| Podman | 啟動 Podman machine，再把 compose provider 設為 Docker Compose |
+
+Podman 的 compose provider：
+
+```sh
+brew install docker-compose
+# 在 ~/.config/containers/containers.conf 加入，已有 [engine] 段落時只加第二行
+[engine]
+compose_providers = ["/opt/homebrew/bin/docker-compose"]
+```
+
+```sh
+podman compose version   # 應顯示 Docker Compose version …
+```
+
+- 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [cli.md](cli.md#podman)。
+- 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`。
+- 偵測規則見 [cli.md](cli.md#共通行為)。
+
+## 安裝 binary
+
+從 GitHub Release 下載 `uran-macos-arm64.tar.gz` 與 `uran-macos-arm64.tar.gz.sha256`，驗證後安裝：
+
+```sh
+gh attestation verify uran-macos-arm64.tar.gz --repo puckwang/uran \
+  && shasum -a 256 -c uran-macos-arm64.tar.gz.sha256 \
+  && tar -xzf uran-macos-arm64.tar.gz \
+  && { xattr -d com.apple.quarantine uran 2>/dev/null; true; } \
+  && mkdir -p ~/.local/bin && mv uran ~/.local/bin/
+```
+
+| 步驟 | 作用 |
+|---|---|
+| `gh attestation verify` | 確認由這個 repo 的 release workflow 建置 |
+| `shasum -c` | 確認下載完整 |
+| `xattr -d` | binary 沒有 Apple 簽章，移除下載標記 |
+
+任一步失敗就停止，不會安裝未通過驗證的 binary。
+
+`~/.local/bin` 要在 `PATH` 中。
+
+- repo 為私有時建置的版本沒有 attestation，只能比對 sha256。
+- tarball 內另有 `THIRD-PARTY-LICENSES`：binary 使用的第三方套件授權，Release 也單獨附上。
+
+自行編譯見 [development.md](development.md#macos-binary)。
+
+## 確認安裝
+
+```sh
+uran status
+```
+
+看到容器狀態表示 uran 找到了容器引擎。找不到時，錯誤訊息會說明哪個引擎不能用與原因。
+
+## 升級
+
+換掉 binary，再執行 `uran start`。
+
+| 項目 | 行為 |
+|---|---|
+| image | 內嵌內容有變的 image 自動重建 |
+| core daemon | 自動重啟 |
+| | Auto 的 session 仍在執行時不重啟，只警告 |
+| 設定 | `settings.toml` 自動遷移，原檔先備份 |
+| | 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移) |
+
+Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [cli.md](cli.md#uran-start---rebuild-與-claude-code-版本)。
+
+## 移除
+
+```sh
+uran down                                   # 停止並移除容器與網路，有 session 時拒絕
+rm ~/.local/bin/uran
+```
+
+`uran down` 保留下列資料。要一併刪除時再手動移除：
+
+| 資料 | 位置 | 刪除 |
+|---|---|---|
+| 設定、秘密、Task List、主機稽核 | `~/.uran` | `rm -rf ~/.uran` |
+| agent 的工作區 | `~/uran-workspace` | 先確認沒有要留的 repo |
+| 稽核紀錄、db 的資料 | volume `uran_audit-egress`、`uran_audit-claude`、`uran_portia-audit`、`uran_db-data` | `podman volume rm …` |
+| uran 建置的 image | 標籤 `io.uran.image=uran` | `podman image prune -a --filter label=io.uran.image=uran` |
+| base image | `docker.io` 下載的 image | `podman image rm …` |
+
+用 Docker 時把 `podman` 換成 `docker`。設定過 `URAN_HOME` 或 `workspace` 時，改刪設定的位置。

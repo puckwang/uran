@@ -2,7 +2,7 @@
 
 ## 前端 API 的回應
 
-請求的路徑、參數與必帶的 header 見 [docs/web.md](../../../docs/web.md#前端-api)。這裡是回應的 JSON 結構，與 `web/src/api` 一致。view 的欄位見 `proto` 的 `wire`、`agents` 模組。
+請求的路徑、參數與必帶的 header 見 [docs/web/api.md](../../../docs/web/api.md#前端-api)。這裡是回應的 JSON 結構，與 `web/src/api` 一致。view 的欄位見 `proto` 的 `wire`、`agents` 模組。
 
 | 請求 | 成功 (200) |
 |---|---|
@@ -140,7 +140,7 @@
 
 沒有參數的 POST 送 `{}`，空 body 也接受。
 
-即時更新的串流 (行為見 [docs/web.md](../../../docs/web.md#即時更新))：
+即時更新的串流 (行為見 [docs/web/README.md](../../../docs/web/README.md#即時更新))：
 
 | 內容 | 格式 |
 |---|---|
@@ -165,7 +165,7 @@
 
 ## 控制通道
 
-訊息的方向、格式與每行上限見 [docs/web.md](../../../docs/web.md#控制通道-core--titania)。訊息型別在 `proto` 的 `wire` 模組。titania 端的細節：
+訊息的方向、格式與每行上限見 [docs/web/api.md](../../../docs/web/api.md#控制通道-core--titania)。訊息型別在 `proto` 的 `wire` 模組。titania 端的細節：
 
 | 項目 | 內容 |
 |---|---|

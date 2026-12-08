@@ -1,4 +1,4 @@
-//! 即時更新 (docs/web.md「即時更新」)：每個分頁一條 SSE (`POST /api/stream`)；
+//! 即時更新 (docs/web/README.md「即時更新」)：每個分頁一條 SSE (`POST /api/stream`)；
 //! titania 為所有分頁共用每個 topic 的抓取 ([`Hub`])，內容改變才推送。
 //!
 //! ```text

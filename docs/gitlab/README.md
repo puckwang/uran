@@ -1,0 +1,108 @@
+# GitLab
+
+讓 agent 處理 GitLab 的 MR 與 Issue。跨元件的設計見[架構](architecture.md)。
+
+```
+uran secret set gitlab-bot-token                                  # bot 的 token (api scope)
+uran config set gitlab.url https://gitlab.example.com --yes
+uran config set gitlab.trusted_users alice,bob --yes               # 可觸發任務、其文字會交給 agent 的 username
+uran config set gitlab.bot_username uran-bot --yes
+uran config set gitlab.groups team --yes                           # bot 管的群組 (含子群組)
+uran config set gitlab.projects team/app,34 --yes                  # bot 管的專案：路徑或 id
+uran config set gitlab.enabled true --yes                          # 這之後建立的 To-Do 才處理
+uran start
+```
+
+設定鍵見 [configuration.md](configuration.md)：範圍、`gitlab.allow.*`、信任名單、觸發 label、狀態 label、建立者。
+
+| 項目 | 說明 |
+|---|---|
+| 觸發 | MR：指定 bot 為 reviewer、留言 @bot |
+| | Issue：指派給 bot、留言 @bot |
+| | 加上觸發 label，預設 MR `ai-review`、Issue `ai-task` |
+| 觸發者 | @ 的人、加 label 的人，含 bot 帳號本身 |
+| | 要在這一類的信任名單 `gitlab.<mr\|issue>.trusted_users` |
+| | 沒設定時用 `trusted_users` |
+| | 且是 Developer 以上 |
+| | bot 觸發的任務鏈超過 3 層時要核准 |
+| 對話 | 只有 trusted_users @bot 的留言是對 agent 說的話 |
+| | agent 預設回在那則留言的 thread |
+| | 同一個 MR／Issue 處理中又被 @ 時併入原任務 |
+| 自動審查 | 用 MR 範本或 GitLab 的自動化規則自動加上觸發 label |
+| | 範圍內的 MR 就都自動審查 |
+| | 個別 MR 加 `skip-ai` 跳過 |
+| 大 MR | 變更的檔案數超過 `gitlab.mr.max_changed_files` 時依 `gitlab.mr.large_mr` |
+| | `request_related_mrs` 也套用 |
+| | `ask`：等你 `uran approval approve` |
+| | `skip`：不處理 |
+| | `review`：照常 |
+| | [預設值](configuration.md) |
+| 任務 | 寫入 Task List |
+| | 標題為 `GitLab MR !<iid> review: …` 或 `GitLab Issue #<iid>: …` |
+| `--yes` | 放寬時需要，見[各鍵](configuration.md) |
+| | 放寬：啟用、改網址、bot 或分支前綴、信任名單多了人 |
+| | 擴大範圍或能力、改為公開留言、核准關卡改為 `auto` |
+| 輪詢 | 每 `gitlab.poll_interval` 秒 |
+| | 處理後把 To-Do 標為 done |
+| 套用 | 改 `gitlab.*` 或秘密後執行 `uran start` 或 `uran agent` |
+| | 重建 oberon 與 egress-oberon，並重啟 core daemon |
+| bot 帳號 | 用**獨立的使用者帳號**，例如 `uran-bot` |
+| | 以 Developer 加入範圍內的群組或專案，以它建立 token |
+| | classic token：`api` scope |
+| | fine-grained token：To-Do 讀寫、Code、Merge Request、Work Item、Member 讀、User 讀 |
+| | token 擁有者要等於 `gitlab.bot_username` |
+| | 否則 oberon 拒絕設定，daemon.log 說明原因 |
+| | 用自己的帳號時，自己對自己的 @ 或指派不會產生 To-Do |
+| `uran status` | `gitlab poll:` 一行：最後一次輪詢的時間與結果 |
+| | 待處理的 To-Do 數與新任務數 |
+| | 失敗時附原因 |
+| | 超過 3 個間隔沒有回報時標示 STALE |
+| 沒有任務時 | `~/.uran/state/daemon.log` 列出每個被略過的 To-Do 與原因 |
+| | 例如不在範圍、觸發者不在 trusted_users、不是 Developer |
+| | 或建立者不可信、早於啟用時間 |
+| | 換了 token 或權限後，之前因權限略過的 To-Do 會重新檢查 |
+| CI 變數 | push 會觸發 GitLab CI |
+| | 部署金鑰等敏感的 CI 變數要設為只在受保護分支提供 |
+| | bot 的分支不受保護 |
+
+## 能力與核准
+
+agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內。每個 tool 的細節見 [MCP tool](../mcp-tools.md#gitlab)。
+
+| agent 能做的事 | 開關 `gitlab.allow.*` | 核准 |
+|---|---|---|
+| 讀 MR、審查 | `review_mr` | 範圍外的 MR 依 `gitlab.read_mr_out_of_scope` |
+| 處理 Issue | `process_issue` | |
+| 留言、要求修改、標為已審查 | `comment` | |
+| 對沒有 claim 的 MR、Issue 留言 | `comment` | 依 `gitlab.comment_any`，預設每則 |
+| approve、unapprove MR | `approve`，預設關 | 每次，`gitlab.approval.approve = auto` 時免 |
+| 更新 Issue 的 label、狀態 | `issue_update` | |
+| 設定 MR 的 reviewer | `mr_update`，預設關 | |
+| clone 範圍內的專案 | `clone` | |
+| push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
+| 開 MR | `create_mr`、`push` | |
+| merge | 不能 | |
+| 一併處理其他 MR | `review_mr` | 有 MR 不符合 Auto 規則時 |
+
+開關預設開啟，`approve`、`mr_update` 除外。
+
+## push 的分支
+
+| 分支 | 規則 |
+|---|---|
+| bot 的分支 | `gitlab.branch_prefix` 或 `gitlab.extra_branch_prefixes` 任一個開頭 |
+| | `branch_prefix` 預設 `uran/` |
+| | 不是預設分支 |
+| | 已存在的分支沒有保護：GitLab 分支的 `protected` |
+| | 新分支由 GitLab 依權限判斷 |
+| | 已有的開啟中 MR 由 bot 建立 |
+| 別人開的 MR 的來源分支 | 不受 `branch_prefix` 限制 |
+| | 只限同一個專案的分支，fork 的 MR 拒絕 |
+| | 不是預設分支、沒有保護 |
+| | 只能 fast-forward，不可 force push |
+| | **每次 push 都要核准** `push ci`，核准綁定 commit |
+| | 摘要 `OTHER'S MR: pushes to the source branch of !<iid> opened by @<作者>` |
+| 空專案 | 第一次 push 的分支成為預設分支，之後不能再 push 到它 |
+| | 修改推到新的分支再開 MR |
+| force push | 不是 fast-forward 的 push 依 [`gitlab.force_push`](configuration.md)：`deny`、`ask` 或 `allow` |
+| | `ask` 的核准摘要為 `FORCE PUSH: replaces <commit> …` |

@@ -1,0 +1,111 @@
+# 快速開始
+
+從裝好 binary 到 agent 在沙箱內完成第一個任務，日常操作都在 WebUI。安裝見 [installation.md](installation.md)。
+
+## 1. 開啟 WebUI
+
+只有這一步要用終端機：
+
+```sh
+uran web passwd                          # 設定 WebUI 密碼，帳號是 uran
+uran config set web.enabled true --yes
+uran start                               # 第一次會建置所有 image，要數分鐘
+uran web trust                           # 顯示信任本機 CA 的指令，照著執行一次
+uran web open                            # 開啟 https://uran.localhost:1781
+```
+
+以帳號 `uran` 與剛設定的密碼登入。之後 `uran start` 只在 image 缺少或過期時重建。
+
+總覽頁看得到每個 Agent 在做什麼，以及等你處理的事。前置條件與連不上時的原因見 [WebUI](web/README.md#前置條件)。
+
+## 2. 設定 Claude 的認證
+
+二選一：
+
+| 帳號 | 作法 |
+|---|---|
+| Anthropic API key | WebUI「設定 → Secret」填入 `anthropic-api-key` |
+| claude.ai 帳號 | 在終端機執行 `uran agent`，進入 session 後執行 `/login` |
+| | 登入狀態所有 session 共用，登入一次即可 |
+
+Secret 只能寫入、不能讀出，見 [cli.md](cli.md#uran-secret)。
+
+## 3. 建立 Agent
+
+在「Agent」按「新增 Agent」，名稱填 `main`，Environment 選 `default`。
+
+第 2 步執行過 `uran agent` 時，`main` 已經自動建立，可以直接到第 4 步。
+
+| 項目 | 值 |
+|---|---|
+| 容器內的工作目錄 | `/workspace/main` |
+| 主機上的位置 | `~/uran-workspace/main` |
+| 預設 | 並行數 1、每個任務 15 分鐘、沒有 Auto 規則 |
+
+## 4. 交一個任務
+
+在「任務」按「新增」：
+
+| 欄位 | 值 |
+|---|---|
+| 標題 | 寫 README |
+| 內容 | 在 README.md 寫一段自我介紹 |
+| Agent | `main` |
+
+再到 `main` 的 Agent 頁按「開啟 Auto」。Auto 在背景開 session 處理指定給它的任務，不用開終端機。
+
+| 想看 | 在哪裡 |
+|---|---|
+| 進度與結果 | 總覽的處理序列、完成序列；點任務開啟任務面板 |
+| agent 的提問 | 任務標「等待回答」，在任務面板回答，任務重新排隊 |
+| agent 的輸出 | 「稽核紀錄 → Auto log」、「稽核紀錄 → Tool」 |
+
+想在旁邊看著 agent 做事，改在終端機執行 `uran agent`，對它說「查 Task List，有任務就 claim 並處理」，見 [cli.md](cli.md#uran-agent)。
+
+## 5. 試試沙箱
+
+再交一個任務，內容寫「執行 `curl -sI https://example.com`，回報狀態碼」。
+
+agent 只連得到白名單內的網站，預設只有 `api.anthropic.com` 與 `platform.claude.com`，所以會回報 403。放行的方式：
+
+| 方式 | 操作 |
+|---|---|
+| 從稽核放行 | 「稽核紀錄 → 網站」找到被擋的 `example.com`，按「允許」 |
+| 直接加入 | 「設定 → 網路白名單」加入 `example.com` |
+
+再交一次同樣的任務，這次就連得到。
+
+套件也一樣，只裝得到「設定 → 套件白名單」內的。agent 也可以自己申請套件，申請停在「核准」頁，由你按核准或拒絕。總覽的「待處理」也會列出等你核准的項目。
+
+規則見 [cli.md](cli.md#uran-networkuran-package)。
+
+## 6. 看稽核
+
+「稽核紀錄」依分頁列出 Claude Code 的 tool 呼叫、被拒的操作、連線與被擋的網站、套件下載，以及在 CLI、WebUI 做的變更。欄位見 [Prospero 的稽核紀錄](../moons/prospero/docs/audit-log.md)。
+
+## 7. 停止
+
+啟動與停止整套服務只能在終端機：
+
+```sh
+uran stop    # 停止容器，保留狀態；下次 uran start 沿用
+```
+
+`uran down` 會再移除容器與網路，下次重建。兩者都保留設定、Task List 與 workspace。
+
+## 注意：不要在主機上操作 agent 的 repo
+
+workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主機上執行 `git status`、用 IDE 開啟或執行 `Makefile`，都可能執行 agent 寫入的指令。請在 `uran agent --shell` 內檢查，見 [cli.md](cli.md#uran-agent)。
+
+## 接下來
+
+| 想做 | WebUI | 文件 |
+|---|---|---|
+| 讓 agent 用 GitHub | 「設定 → 網路白名單」加入 `github.com`，「設定 → Secret」填入 `github` | [cli.md](cli.md#uran-secret) |
+| 多個 agent 各自分工 | 「Agent」新增，「Auto」調整分派順序 | [cli.md](cli.md#uran-agent) |
+| 不同 agent 用不同白名單 | 「Environment」新增，在 Agent 頁選用 | [Environment](cli.md#uran-env) |
+| 依規則自動接任務 | Agent 頁的 Auto 規則 | [Auto](cli.md#uran-auto) |
+| 讓 agent review GitLab 的 MR | 「設定 → GitLab」 | [GitLab](gitlab/README.md) |
+| 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](configuration.md#claude-設定的層級) |
+| WebUI 各頁的操作 | | [WebUI 畫面](web/screens.md) |
+| 了解防護怎麼運作 | | [架構](architecture.md)、[安全](security.md) |

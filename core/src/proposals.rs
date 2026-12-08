@@ -1,4 +1,4 @@
-//! WebUI 提出、等待 `uran confirm` 的設定變更 (docs/web.md「設定」)：`state/web-proposals.json` (0600)。
+//! WebUI 提出、等待 `uran confirm` 的設定變更 (docs/web/README.md「設定」)：`state/web-proposals.json` (0600)。
 //!
 //! 規則：每個鍵最多一筆 (新的取代舊的)、全部最多 [`MAX`] 筆、128 bit 隨機 id、[`TTL_MS`] 後過期、
 //! 綁定提出時 `settings.toml` 的 SHA-256 (之後設定改變就作廢)、套用或拒絕後刪除 (只能用一次)。

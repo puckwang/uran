@@ -1,6 +1,6 @@
 # 架構
 
-這裡是 oberon 內部的設計。整體設計、系統層級的信任邊界與已知風險見 [docs/architecture.md](../../../docs/architecture.md#gitlab-connector-oberon)。
+這裡是 oberon 內部的設計。跨元件的設計見 [docs/gitlab/architecture.md](../../../docs/gitlab/architecture.md)，系統層級的信任邊界與已知風險見 [docs/security.md](../../../docs/security.md)。
 
 ```
 GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket)─ oberon control ◀─exec -i─ core daemon
@@ -266,4 +266,4 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 | | agent 把已開啟的目錄改名到 workspace 內別處時，寫入跟著那個目錄 |
 | | agent 共用 uid，本來就互相可寫 |
 
-其他見 [docs/architecture.md](../../../docs/architecture.md#已知風險)，包括 `reviewed` 清除殘留 draft 的影響。
+其他見 [docs/security.md](../../../docs/security.md#已知風險)，包括 `reviewed` 清除殘留 draft 的影響。

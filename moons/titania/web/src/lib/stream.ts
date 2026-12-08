@@ -1,4 +1,4 @@
-// 即時更新：每個分頁一條 `POST /api/stream` (docs/web.md「即時更新」)。
+// 即時更新：每個分頁一條 `POST /api/stream` (docs/web/README.md「即時更新」)。
 // 各元件以 subscribe(topic) 登記想自動更新的 GET API；訂閱的集合改變時 (換頁) 重新連線。
 // 分頁隱藏時關閉，回到前景時重新連線；斷線後依 1、2、4、8、16、30 秒重試，之後每 30 秒。
 

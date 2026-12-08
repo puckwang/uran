@@ -5,7 +5,7 @@
 ## 開始工作前必讀
 
 1. 本文件的所有規則，違反規則的 PR 不得合併。
-2. `docs/`：正式文件 (只寫現況，不保留討論過程)；修改程式前先讀 `architecture.md` 的安全設計與信任邊界，尚未實作的項目見 `roadmap.md`。
+2. `docs/`：正式文件 (只寫現況，不保留討論過程)；修改程式前先讀 `architecture.md` 與 `security.md` (信任邊界、已知風險)，尚未實作的項目見 `roadmap.md`。
 
 ## Active Technologies
 
@@ -40,9 +40,16 @@
     - `claude-defaults/`：使用者層級 Claude 設定 (`~/.uran/claude/` 的 `settings.json`、`CLAUDE.md`) 第一次建立時的預設值 (`core/src/claude.rs`)
     - `db/init/`：PostgreSQL 首次初始化腳本
 - `docs/`：文件資料夾
-    - `architecture.md`：Uran System 全貌、安全設計、信任邊界 (架構有變更時同步更新)
+    - `architecture.md`：Uran System 全貌與元件 (架構有變更時同步更新)
+    - `security.md`：信任邊界、憑證、已知風險 (安全設計有變更時同步更新)
+    - `installation.md`、`quickstart.md`：安裝與快速開始
     - `roadmap.md`：尚未實作的項目 (只有這份可以寫未來)
     - `cli.md`、`configuration.md`、`development.md`
+    - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
+    - `web/`：WebUI (`README.md` 行為與權限、`screens.md` 畫面、`api.md` 前端 API 與控制通道)
+    - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
+- `README.md` (英文)、`README.zh-tw.md`：介紹與文件地圖，內容需一致
+- `SECURITY.md`：漏洞回報 (GitHub 私下回報)；`CONTRIBUTING.md`：只收 Issue，不接受外部 PR
 - `CHANGELOG.md`：各版本的變更；釋出步驟見 `docs/development.md` 的「釋出版本」
 - `deny.toml`、`rustfmt.toml`：所有 crate 共用 (cargo-deny 與 rustfmt 會往上層尋找)
 - `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS binary 並建立 tag 與 Release
@@ -126,7 +133,7 @@ macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸�
     - 補上測試。
     - 更新 `docs/cli.md`。
 - 根目錄 `CLAUDE.md` 是開發 uran 的規則；給沙箱內 agent 的規則放在 `runtime/workspace/CLAUDE.md` 範本，兩者不可混用。
-- 設定欄位有變更時，同步更新 `docs/configuration.md`。
+- 設定欄位有變更時，同步更新 `docs/configuration.md` (`gitlab.*` 在 `docs/gitlab/configuration.md`)。
 - 架構決策直接更新正式文件 (`docs/`)，不新增 ADR 或討論紀錄；討論過程只放在 PR 描述。
 
 ### 溝通

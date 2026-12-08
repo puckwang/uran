@@ -1,6 +1,6 @@
 // 只為前端測試的假伺服器：伺服器端的行為 (請求檢查、session、退避等) 以 moons/titania/src 與
 // moons/titania/tests 為準，這裡只模仿前端需要的部分，不可當成規格或拿來驗證伺服器。
-// E2E 用的小伺服器 (只用 Node 內建模組)：提供 dist、送出與 docs/web.md 相同的 CSP 與安全 header，
+// E2E 用的小伺服器 (只用 Node 內建模組)：提供 dist、送出與 docs/web/README.md 相同的 CSP 與安全 header，
 // 每次回應頁面產生新的 nonce 並注入 <script>/<link rel="stylesheet"> (含 SRI)，/api/* 以假資料回應。
 // 只監聽 localhost，僅供測試。
 // 另在 PORT+1 起一個「localhost 的其他伺服器」(例如 agent 寫的 dev server)，記錄收到的 Cookie：

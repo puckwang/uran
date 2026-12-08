@@ -1,0 +1,169 @@
+# WebUI 的 API
+
+瀏覽器呼叫的前端 API，與 core、titania 之間的控制通道。行為與權限見 [WebUI](README.md)。
+
+## 前端 API
+
+同源、JSON。回應的結構見 [titania 協定](../../moons/titania/docs/protocol.md#前端-api-的回應)。
+
+| Method 與路徑 | 用途 |
+|---|---|
+| `POST /api/login` | 登入，回 token |
+| `POST /api/logout` | 登出 |
+| `GET /api/session` | 確認 session，只回帳號 |
+| `GET /api/overview` | 總覽，快取 5 秒 |
+| `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
+| `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
+| `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
+| | 沒有鎖時拒絕 |
+| `GET /api/agents` | Agent |
+| `GET /api/agents/detail?name=` | Agent 的設定、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、監督的 Agent、Supervisor |
+| `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text}` |
+| `POST /api/agents/delete` | 刪除 Agent：`{name}` |
+| | 有 session、Auto 開啟、持有或被指定任務時拒絕 |
+| `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit` |
+| `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
+| `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送跟著改 |
+| `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
+| `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
+| `POST /api/environments/claude/edit/stop` | 結束 |
+| `POST /api/environments/claude/review` | 檢視後套用或捨棄：`{name, apply}` |
+| `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
+| | 有 session 的等結束後由 daemon 重建 |
+| `GET /api/tasks?status=open\|all` | 任務 |
+| `POST /api/tasks` | 新增 |
+| `POST /api/tasks/{id}/cancel` | 取消 |
+| `POST /api/tasks/{id}/requeue` | 送回佇列 |
+| `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body}` |
+| | `kind` 省略為 `mr`，`agent` 省略時由 Auto 的規則挑選 |
+| `POST /api/tasks/transfer` | 轉移：`{id, to}` |
+| `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
+| `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
+| `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
+| `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單 |
+| `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
+| `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |
+| `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
+| `GET /api/settings/version` | 版本 |
+| `POST /api/csp-report` | CSP 違規寫進 `daemon.log` 與主機稽核 |
+| | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
+| `GET /api/system` | 系統：每個容器的資源用量、主機上資料目錄所在磁碟的用量 |
+| `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Swap、Background 與程序，含所有 Environment 容器 |
+| `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
+| `GET /api/tasks/{id}/events` | 任務的事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
+| `GET /api/auto` | Auto 的狀態 |
+| `POST /api/auto/start` | 開啟：`{agent, minutes}` |
+| `POST /api/auto/stop` | 關閉：`{agent}` |
+| | 空 body 或沒有 `agent` 時關閉全部 |
+| `POST /api/auto/order` | 分派順序：`{agents}` |
+| `GET /api/mirrors` | mirror 清單 |
+| `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json` |
+| | `statusline`：status line 腳本 |
+| | `items`：加入的 Skill、Rule、Plugin 等 |
+| | `marketplaces`：登錄的 marketplace |
+| `POST /api/settings/claude/save` | 儲存：`{file, text, confirmed}` |
+| | `file` 只接受 `memory`、`settings`、`statusline`，不接受路徑 |
+| | `statusline` 的 `text` 空白時移除 `hooks/statusline.sh` |
+| `POST /api/settings/claude/add` | 取得並預覽，不寫入：`{source, kind?, name?}` |
+| `POST /api/settings/claude/add/confirm` | 寫入預覽過的內容：`{token, typed}` |
+| `POST /api/settings/claude/remove` | 移除：`{item}` |
+| `POST /api/settings/claude/update` | 以追蹤的來源重新取得並預覽，不寫入：`{item}`，以 `/add/confirm` 寫入 |
+| `POST /api/settings/claude/marketplaces/add` | 登錄 marketplace：`{source, name?}` |
+| `POST /api/settings/claude/marketplaces/remove` | 移除登錄：`{name}` |
+| `POST /api/settings/claude/marketplaces/browse` | 取得 `marketplace.json`，列出 plugin 與狀態：`{name}` |
+| `GET /api/forwards` | 執行中的轉送 |
+| | 永久轉送尚未開始時 `active` 為 false |
+| `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
+| `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent}` |
+| `POST /api/forwards/stop` | 停止：`{port}`，永久轉送一併從設定移除 |
+| `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
+| `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
+| `GET /api/audit/host?days=&q=&category=&origin=&event=&page=&size=` | 主機稽核，可篩選 |
+| `GET /api/pending` | 待處理 |
+| `GET /api/logs?service=&lines=` | log |
+| `GET /api/learn` | 學習模式的狀態 |
+| `POST /api/learn/start` | 開始：`{minutes}` |
+| `POST /api/learn/stop` | 結束 |
+| `GET /api/learn/review` | 學到的套件 |
+| `POST /api/learn/apply` | 加入勾選的套件：`{packages}` |
+| `POST /api/stream` | [即時更新](README.md#即時更新)：`{topics}`，回 `text/event-stream` |
+| `GET /api/sessions` | 這個帳號的 session，不含 id 與 token |
+| `POST /api/sessions/revoke-others` | 登出其他 session |
+| | 兩者由 titania 處理，不經 core |
+
+## 控制通道 (core ⇄ titania)
+
+一行一個 JSON，每行 ≤ 1 MiB。
+
+| 方向 | 內容 |
+|---|---|
+| core → titania 的第一行 | `init`：帳號、密碼雜湊、TLS 憑證與私鑰 |
+| | 自備憑證優先，否則用本機 CA 簽發的 `web.hostname` 憑證 |
+| | `web.port`、`web.hostname`、`web.idle_minutes`、`web.max_hours` |
+| | titania 再檢查範圍與網域格式，超出時拒絕 init |
+| | 憑證的 SAN 不涵蓋 `web.hostname`、私鑰與憑證不配對時拒絕 init |
+| titania → core | `{"id", "op", "actor", "args"}` |
+| | 同時送出、還沒收到回覆的最多 8 個，其他在 titania 排隊 |
+| | titania 逾時回 504 也不釋放名額 |
+| core → titania | `{"id", "ok": true, "result"}` 或 `{"id", "ok": false, "error"}` |
+
+| 情況 | core 的處理 |
+|---|---|
+| op 不在[權限](README.md#權限)表 | 拒絕 |
+| `actor` 不是 `web.user` | 拒絕 |
+| 容器的 `io.uran.home` label 不是這個資料目錄 | 不連線 |
+| `DOCKER_HOST`、`CONTAINER_HOST` 為未加密的 `tcp://` | 不啟動 WebUI |
+| 寫入類 op | 先寫主機稽核，寫不進去就拒絕 |
+| 每分鐘超過下表的上限 | 回錯誤，不執行 |
+| 同時處理中的請求超過 8 個 | 回錯誤 `the core daemon is busy; try again` |
+| 容器指令：系統、程序、log、報表 | 固定參數 |
+| | 服務名稱、行數、紀錄種類只來自列舉 |
+| | 關鍵字與 agent 名稱只作為 `prospero records` 的參數值，不經 shell |
+| | 只用 daemon 已偵測的容器引擎，結果快取 5 秒 |
+| | agent 容器內的指令以 `PATH=/usr/bin:/bin` 執行，不用 agent 可寫的 `~/.npm-global/bin`、`~/.local/bin` |
+| | `stats` 只查執行中的 uran 容器 |
+| 容器指令的輸出 | 每個指令有時間上限 |
+| | 輸出上限 2 MiB，學習模式的報表 16 MiB |
+| | 逾時或超過上限時終止整個程序群組，視為失敗 |
+| 容器內的輸出：程序的指令列、log、Prospero | 嚴格解析，格式不符的項目略過 |
+| | 遮蔽秘密、清除控制字元、截斷 |
+| | 截斷：指令 200、log 每行 500 個字元 |
+| | Prospero 紀錄的欄位：`detail` 1000、`name` 300、`outcome` 120、`agent` 64、`group` 32 個字元 |
+| | `URAN_AGENT` 在容器內截到 64 bytes |
+| Prospero 紀錄的關鍵字與 agent 篩選 | 秘密經 stdin 交給 `prospero records --secrets-stdin` |
+| | 在無網路、唯讀的一次性容器執行 |
+| | 每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算 |
+| | 不能以關鍵字逐字探測秘密 |
+| | 沒有秘密清單時 prospero 拒絕 |
+| agent 寫的 todo：`agents.todos` | 沒有參數 |
+| | 只回未完成的 todo：`open`、`doing` |
+| | 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元 |
+| | 合計 ≤ 768 KiB |
+| Agent 的 `CLAUDE.md`：`agents.get`、`agents.file` | 檔案在 agent 可寫的 workspace，core 不在主機讀寫 |
+| | core 在 Environment 的容器內以 `exec` 執行固定的 `sh -c`，`PATH=/usr/bin:/bin`，路徑以參數傳入 |
+| | agent 換成 symlink 也只落在容器看得到的範圍 |
+| | 讀取最多 64 KiB、15 秒 |
+| | 稽核只記內容的 SHA-256 |
+| 轉送：`forward.*` | daemon 在 `127.0.0.1:<port>` 監聽 |
+| | 每條連線以 `exec` 接到 Environment 容器內的同一個 port，同 `uran forward` |
+| | 同時 64 條 |
+| | 暫時的轉送最長 480 分鐘，同時 8 個 |
+| | 暫時的只在 daemon 的記憶體，daemon 重啟就關閉 |
+| | 永久轉送：`permanent: true`，寫進 Environment 的 `forwards`，稽核記 `loosening` |
+| | daemon 啟動時與每 30 秒依設定恢復或停止永久轉送 |
+| | port 小於 1024、等於 `web.port` 或已轉送時拒絕 |
+| | 暫時的轉送綁不到主機 port 時拒絕 |
+
+| 類別 | core 的每分鐘上限 | 超過時每分鐘另記 |
+|---|---|---|
+| 讀取 | 1200 | |
+| 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse` | 30 | |
+| 寫入 | 60 | |
+| Secret 寫入 | 5 | |
+| 其他帳號登入失敗 | 30 | |
+| `web.user` 登入失敗 | 20 | `web_login_failed_suppressed` |
+| CSP 回報 | 30 | |
+| 登入與登出，含 `web.suppressed` | 120 | `web_session_suppressed` |
+| 查看 | 120 | `web_view_suppressed` |
