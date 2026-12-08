@@ -1,8 +1,10 @@
-// 設定 → Claude 的「新增」：輸入來源 (GitHub 或範圍內的 GitLab，完整的 commit SHA) → 取得並預覽 → 確認才寫入。
+// 設定 → Claude 的「新增」：輸入來源 (GitHub 或範圍內的 GitLab 的網址、分支或 commit SHA，或 marketplace 的 plugin) → 取得並預覽
+// (分支與 tag 由 core 解析成 commit SHA，預覽顯示) → 確認才寫入。
 // 會執行程式的內容 (hook、MCP server 等) 要輸入來源的 repo (例 acme/kit)，與 `uran claude add` 相同。
-// 「更新」：以原本的來源、種類與名稱開啟，只換 commit SHA (取代同一個項目，流程相同)
+// 「換 commit」：以原本的來源、種類與名稱開啟，只換 commit SHA (取代同一個項目，流程相同)。
+// `request`：開啟時直接取得預覽 (以分支、marketplace 加入的「更新」與 marketplace 的「加入」)
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/types";
 import { codeText, confirmWord, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
@@ -13,12 +15,15 @@ import { Btn, Dialog, Field, MessageBar, RiskNote, SelectField, Txt } from "./ui
 export function ClaudeAddDialog({
   open,
   update = null,
+  request = null,
   onClose,
   onAdded,
 }: {
   open: boolean;
   /** 更新已加入的項目 (父元件以 key 換掉整個對話框，預設值只在建立時讀) */
   update?: UpdateDraft | null;
+  /** 開啟時直接以這個請求取得預覽 (父元件以 key 換掉整個對話框) */
+  request?: { title: string; path: "/api/settings/claude/add" | "/api/settings/claude/update"; body: Record<string, string> } | null;
   onClose: () => void;
   onAdded: (item: string) => void;
 }) {
@@ -39,6 +44,19 @@ export function ClaudeAddDialog({
       el.setSelectionRange(r[0], r[1]);
     }
   }, [open, update]);
+  // request：開啟時取得一次預覽 (失敗時顯示錯誤，只能關閉)
+  const requested = useRef(false);
+  useEffect(() => {
+    if (!open || !request || requested.current) return;
+    requested.current = true;
+    void run(async () => {
+      try {
+        setPreview(await api<ClaudeAddPreview>(request.path, { method: "POST", body: request.body }));
+      } catch (err) {
+        setErrors({ form: err instanceof ApiError ? err.message : "請求失敗" });
+      }
+    });
+  }, [open, request, run]);
   const close = () => {
     setSource("");
     setKind("");
@@ -83,8 +101,18 @@ export function ClaudeAddDialog({
   const yes = word !== null;
   const shown = preview === null ? [] : shownFiles(preview.files);
   return (
-    <Dialog open={open} title={update ? `更新 ${update.item}` : "新增 Skill、Rule 或 Plugin"} onClose={close} wide>
-      {!preview ? (
+    <Dialog open={open} title={request ? request.title : update ? `換 commit：${update.item}` : "新增 Skill、Rule 或 Plugin"} onClose={close} wide>
+      {request && !preview ? (
+        <>
+          <div className="dialog-b">
+            {busy && <p className="mute">取得中…</p>}
+            <MessageBar error={errors.form ?? null} />
+          </div>
+          <div className="dialog-f">
+            <Btn onClick={close}>取消</Btn>
+          </div>
+        </>
+      ) : !preview ? (
         <form onSubmit={(e) => void fetchPreview(e)} noValidate>
           <div className="dialog-b">
             <Field label="來源" error={errors.source}>
@@ -93,7 +121,7 @@ export function ClaudeAddDialog({
                 className="mono"
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                placeholder="github:<owner>/<repo>@<commit SHA>/skills/<名稱>"
+                placeholder="https://github.com/<owner>/<repo>/tree/main/skills/<名稱>"
                 spellCheck={false}
                 autoCapitalize="none"
                 autoFocus
@@ -116,9 +144,10 @@ export function ClaudeAddDialog({
                 ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
                 ["生效", "下次 uran start (沒有 session 時重建 agent)"],
               ] : [
-                ["GitHub", "github:<owner>/<repo>@<commit SHA>[/<路徑>]：只連 github.com 的公開 repo"],
-                ["GitLab", "gitlab:<專案 ID 或 group/project>@<commit SHA>[/<路徑>]：只限 GitLab 範圍內的專案"],
-                ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
+                ["網址", "GitHub (只連公開 repo) 或 GitLab 範圍內專案的 repo、tree、blob 網址"],
+                ["簡寫", "github:<owner>/<repo>:<分支>[/<路徑>]、@<commit SHA>；gitlab: 相同"],
+                ["Marketplace", "<plugin>@<已登錄的 marketplace>"],
+                ["commit", "分支與 tag 先解析成 commit SHA，預覽確認的就是它；「更新」再重新解析"],
                 ["生效", "下次 uran start (沒有 session 時重建 agent)"],
               ]}
               notes={update ? ["名稱與種類沿用原本的：換了路徑也是取代這個項目。"] : undefined}
@@ -150,6 +179,7 @@ export function ClaudeAddDialog({
               }
               facts={[
                 ["項目", <Txt key="i" className="mono" value={preview.item} />],
+                ...(preview.source ? [["來源", <Txt key="s" className="mono" value={preview.source} />] as [string, ReactNode]] : []),
                 ["動作", preview.replacing ? "取代同名的項目" : "新增"],
                 ["檔案", `${preview.files.length} 個 · ${formatBytes(preview.files.reduce((n, f) => n + f.bytes, 0))}`],
               ]}
@@ -181,14 +211,18 @@ export function ClaudeAddDialog({
             <Btn type="submit" primary={!yes} className={yes ? "danger" : undefined} busy={busy} disabled={yes && typed !== word}>
               {preview.replacing ? "取代" : "加入"}
             </Btn>
-            <Btn
-              onClick={() => {
-                setPreview(null);
-                setErrors({});
-              }}
-            >
-              返回
-            </Btn>
+            {request ? (
+              <Btn onClick={close}>取消</Btn>
+            ) : (
+              <Btn
+                onClick={() => {
+                  setPreview(null);
+                  setErrors({});
+                }}
+              >
+                返回
+              </Btn>
+            )}
           </div>
         </form>
       )}

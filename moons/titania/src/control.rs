@@ -21,7 +21,8 @@ use uran_web_proto::{Username, WebHost};
 
 /// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
 const WRITE_FACTOR: u32 = 6;
-/// 從 GitHub 或 GitLab 取得 Skill 等 (`claude.add`，啟動容器或逐檔讀取 1024 個檔案)：15 秒 → 10 分鐘
+/// 從 GitHub 或 GitLab 取得 Skill 等 (`claude.add`、`claude.update`、marketplace 的登錄與瀏覽，啟動容器或逐檔讀取
+/// 1024 個檔案)：15 秒 → 10 分鐘
 const FETCH_FACTOR: u32 = 40;
 /// init 前的連線上限與等待時間
 const MAX_PENDING: usize = 4;
@@ -192,7 +193,10 @@ impl Core {
     pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
-        let wait = if matches!(op, Op::ClaudeAdd(_)) {
+        let wait = if matches!(
+            op,
+            Op::ClaudeAdd(_) | Op::ClaudeUpdate(_) | Op::MarketAdd(_) | Op::MarketBrowse(_)
+        ) {
             self.timeout * FETCH_FACTOR
         } else if op.slow() {
             self.timeout * WRITE_FACTOR

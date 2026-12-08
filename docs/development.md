@@ -172,7 +172,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 |---|---|
 | `check` | `core`、`moons/miranda`、`moons/oberon`、`moons/portia`、`moons/prospero`、`moons/titania`、`moons/titania/proto`：fmt、clippy、test |
 | `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` |
-| `licenses` | 同上七個 crate 的 cargo-deny，用根目錄 `deny.toml` |
+| `licenses` | 同上七個 crate 的 cargo-deny，用根目錄 `deny.toml`；cargo-deny 以 `cargo install --locked` (版本同本機指令) 安裝，不用第三方 action |
 | `web` | WebUI 前端 `moons/titania/web`：在 digest 鎖定的 node image 內 `npm ci --ignore-scripts`、typecheck、vitest、build |
 | `ariel` | image 建置與繞過測試 |
 | `miranda` | 唯讀、無 capability 實際啟動 image：healthcheck、控制通道 |
@@ -211,14 +211,14 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。
 
 | 取得方式 | 說明 |
 |---|---|
-| GitHub Release | 推送 `v*` tag 時，`.github/workflows/release.yml` 在 macOS arm64 runner 上建置 |
-| | tag 要與 `core/Cargo.toml` 的 `version` 相同 |
+| GitHub Release | 手動執行 `.github/workflows/release.yml` (選 `master`、輸入版本)，在 macOS arm64 runner 上建置 |
+| | 輸入的版本要與 `core/Cargo.toml` 的 `version` 相同，tag `vx.y.z` 不可已存在 |
 | | 以固定的 Rust 版本 `cargo test`、`cargo build --release --locked` |
 | | Rust 版本是 `release.yml` 的 `RUST_VERSION`，升級相依套件後要確認能建置 |
 | | 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token |
-| | 另一個 job 比對 SHA-256 後，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation |
+| | 發佈的 job 比對 SHA-256 後，在這次執行的 commit 建立 tag `vx.y.z`，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation |
 | | release notes 取 `CHANGELOG.md` 中該版本的段落，沒有就不發佈 |
-| | 只有對 repo 有寫入權限的人能推 tag |
+| | 只有對 repo 有寫入權限的人能執行 workflow |
 | macOS VM 原生建置 | `cd core && cargo build --release --locked`，產出 `core/target/release/uran` |
 
 Release 下載後先驗證再安裝：
@@ -242,17 +242,17 @@ tar -xzf uran-macos-arm64.tar.gz && xattr -d com.apple.quarantine uran 2>/dev/nu
 | 1. 準備 | 在功能分支把 `CHANGELOG.md` 的 `[Unreleased]` 移到新版本段落 `## [x.y.z] - 日期` |
 | | `core/Cargo.toml` 的 `version` 改成 `x.y.z`，`cargo build` 更新 `Cargo.lock` |
 | 2. 合併 | 跑 CI (勾選 `full`)，PR 經 approve 後合併進 `master` |
-| 3. 推 tag | 在 `master` 的合併 commit 上 `git tag vx.y.z` 並推送 |
-| 4. 確認 | Actions 的 Release 成功，GitHub Release 有 binary、`.sha256` 與 release notes |
-
-```sh
-git switch master && git pull --ff-only
-git tag vx.y.z && git push origin vx.y.z
-```
+| 3. 釋出 | Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z` |
+| | 檢查通過、建置與測試成功後，由 workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release |
+| 4. 確認 | GitHub Release 有 binary、`.sha256` 與 release notes |
 
 | 情況 | 結果 |
 |---|---|
-| tag 與 `core/Cargo.toml` 的版本不同 | Release 失敗 |
+| 不是從 `master` 執行 | Release 失敗 |
+| 輸入的版本不是 `x.y.z`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
+| tag `vx.y.z` 已存在且指向別的 commit | Release 失敗 |
+| 建立 tag 或 Release 時中途失敗 | 一週內在該次執行按 Re-run failed jobs：tag 已指向同一個 commit 就沿用，已有的 Release 會覆寫檔案與 notes |
+| 自行推送 tag `v*` | 不會觸發任何釋出；之後執行 Release 時，tag 若不是指向該 commit 就失敗 |
 | `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
-| 測試失敗 | Release 失敗，不上傳任何檔案 |
+| 測試失敗 | Release 失敗，不建立 tag、不上傳任何檔案 |
 

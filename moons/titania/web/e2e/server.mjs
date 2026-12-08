@@ -234,8 +234,11 @@ const state = {
       { key: "plugins/review-kit", files: 4, bytes: 5120, source: `github:acme/review-kit@${"1".repeat(40)}/plugins/review-kit` },
       { key: "skills/pdf", files: 12, bytes: 68603 },
     ],
+    marketplaces: [],
   },
   claudeAdds: {},
+  // 分支、marketplace 解析出的 commit (更新時換掉)
+  pinned: "e".repeat(40),
   // 轉送：web 的永久轉送 (容器停止中：尚未開始)
   forwards: [{ environment: "web", port: 8080, until_ms: null, permanent: true }],
   toggles: [
@@ -372,6 +375,7 @@ const INITIAL = structuredClone({
   approvals: state.approvals,
   tasks: state.tasks,
   claude: state.claude,
+  pinned: state.pinned,
   agents: state.agents,
   environments: state.environments,
   outdated: state.outdated,
@@ -944,9 +948,27 @@ async function handleApi(req, res, url) {
     return send(res, 200, { saved: true, needs_confirm: [] });
   }
   // 新增：source 的 path 決定內容 (plugins/hooked 帶 hook，要輸入來源的 repo)；token 只能用一次
-  if (path === "/api/settings/claude/add" && method === "POST") {
-    const b = await readBody(req);
-    const m = typeof b.source === "string" ? /^(github|gitlab):[A-Za-z0-9._\-/]+@[0-9a-f]{40}(?:\/(.*))?$/.exec(b.source) : null;
+  // 分支 (`:`) 與 marketplace 的 plugin (`<plugin>@<market>`) 解析成固定的 commit (PINNED)，記錄追蹤的來源
+  const preview = (res, b, track) => {
+    let source = typeof b.source === "string" ? b.source : "";
+    if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\/[^/]+\//.test(source)) {
+      const [, , , owner, repo, , ref, ...rest] = source.split("/");
+      source = `github:${owner}/${repo}:${ref}/${rest.join("/")}`;
+    }
+    const pm = /^([A-Za-z0-9_][A-Za-z0-9._-]*)@([A-Za-z0-9_][A-Za-z0-9._-]*)$/.exec(source);
+    if (pm) {
+      const market = state.claude.marketplaces.find((x) => x.name === pm[2]);
+      if (!market) return send(res, 409, { error: `marketplace ${pm[2]} is not added` });
+      track = source;
+      source = `github:acme/market@${state.pinned}/plugins/${pm[1]}`;
+      b = { ...b, kind: "plugin", name: pm[1] };
+    }
+    const bm = /^(github|gitlab):([A-Za-z0-9._\-/]+):([A-Za-z0-9._-]*)(\/.*)?$/.exec(source);
+    if (bm) {
+      track = source;
+      source = `${bm[1]}:${bm[2]}@${state.pinned}${bm[4] ?? ""}`;
+    }
+    const m = /^(github|gitlab):[A-Za-z0-9._\-/]+@[0-9a-f]{40}(?:\/(.*))?$/.exec(source);
     if (!m) return send(res, 400, { error: "invalid value", field: "source" });
     const rel = (m[2] ?? "").replace(/\/$/, "");
     if (rel.includes("not-found")) return send(res, 409, { error: "no files at this path and commit" });
@@ -957,13 +979,50 @@ async function handleApi(req, res, url) {
     const files = plugin
       ? [{ path: `${item}/.claude-plugin/plugin.json`, bytes: 40 }, ...(rel.includes("hooked") ? [{ path: `${item}/hooks/hooks.json`, bytes: 80, text: '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"./lint.sh"}]}]}}' }] : [])]
       : [{ path: `${item}/SKILL.md`, bytes: 1200 }];
-    const repo = b.source.slice(7).split("@")[0];
-    state.claudeAdds[token] = { item, files, repo, source: b.source };
+    const repo = source.slice(7).split("@")[0];
+    state.claudeAdds[token] = { item, files, repo, source, track };
     return send(res, 200, {
-      token, item, replacing: state.claude.items.some((i) => i.key === item), files,
+      token, item, source, replacing: state.claude.items.some((i) => i.key === item), files,
       runs_code: rel.includes("hooked") ? ["plugin hooks (hooks/hooks.json)"] : [],
       confirm: rel.includes("hooked") ? repo : undefined,
       note: m[1] === "github" ? "the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA" : null, expires_in: 600,
+    });
+  };
+  if (path === "/api/settings/claude/add" && method === "POST") return preview(res, await readBody(req), undefined);
+  // 更新：以追蹤的來源重新解析 (假伺服器每次更新都換一個 commit)
+  if (path === "/api/settings/claude/update" && method === "POST") {
+    const b = await readBody(req);
+    const it = state.claude.items.find((i) => i.key === b.item);
+    if (!it?.track) return send(res, 409, { error: `${b.item} was not added from a branch, tag or marketplace; add it again with a new source` });
+    state.pinned = state.pinned === "e".repeat(40) ? "d".repeat(40) : "e".repeat(40);
+    const [tree, name] = it.key.split("/");
+    return preview(res, { source: it.track, kind: tree === "plugins" ? "plugin" : "skill", name }, it.track);
+  }
+  if (path === "/api/settings/claude/marketplaces/add" && method === "POST") {
+    const b = await readBody(req);
+    if (typeof b.source !== "string" || !b.source.includes("market")) return send(res, 409, { error: "no .claude-plugin/marketplace.json at this source" });
+    const name = b.name ?? "acme";
+    state.claude.marketplaces = [...state.claude.marketplaces.filter((x) => x.name !== name), { name, source: "github:acme/market:main" }];
+    return send(res, 200, { item: name });
+  }
+  if (path === "/api/settings/claude/marketplaces/remove" && method === "POST") {
+    const b = await readBody(req);
+    state.claude.marketplaces = state.claude.marketplaces.filter((x) => x.name !== b.name);
+    return send(res, 200, { item: b.name });
+  }
+  if (path === "/api/settings/claude/marketplaces/browse" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.claude.marketplaces.some((x) => x.name === b.name)) return send(res, 409, { error: `marketplace ${b.name} is not added` });
+    const status = (plugin) => {
+      const it = state.claude.items.find((i) => i.track === `${plugin}@${b.name}`);
+      return it ? { status: it.source.includes(state.pinned) ? "installed" : "update", item: it.key } : { status: "not_installed" };
+    };
+    return send(res, 200, {
+      name: b.name, description: "Acme 的 plugin", root: `github:acme/market@${state.pinned}`,
+      plugins: [
+        { name: "kit", description: "程式審查", version: "1.0.0", ...status("kit") },
+        { name: "far", description: "外部來源", reason: "unsupported plugin source", status: "unsupported" },
+      ],
     });
   }
   if (path === "/api/settings/claude/add/confirm" && method === "POST") {
@@ -972,7 +1031,7 @@ async function handleApi(req, res, url) {
     if (!p) return send(res, 409, { error: "this preview has expired; add it again" });
     if (p.files.some((f) => f.path.includes("hooks/")) && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
     delete state.claudeAdds[b.token];
-    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source }].sort((a, c) => a.key.localeCompare(c.key));
+    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source, ...(p.track ? { track: p.track } : {}) }].sort((a, c) => a.key.localeCompare(c.key));
     return send(res, 200, { item: p.item });
   }
   if (path === "/api/settings/claude/remove" && method === "POST") {
@@ -1249,7 +1308,7 @@ const server = createServer(async (req, res) => {
       state.network = structuredClone(INITIAL.network);
       state.packages = structuredClone(INITIAL.packages);
       state.learn = structuredClone(INITIAL.learn);
-      for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks"]) state[k] = structuredClone(INITIAL[k]);
+      for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
       return send(res, 200, {});
     }

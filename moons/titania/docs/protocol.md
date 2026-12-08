@@ -43,16 +43,23 @@
 | | `system` 與 `trend` 同格數：每格為 `{cpu, ram, swap, disk}` (取樣的平均，千分比 0..=1000 或 `null`)，沒有取樣的格為 `null` |
 | | agent 寫的文字：名稱類最多 100 字元、`text` 最多 300 字元，隱藏字元已換掉 |
 | `GET /api/mirrors` | `MirrorView[]`：`{project_id, project, bytes, fetched_ms, repos}` |
-| `GET /api/settings/claude` | `{memory, settings, items: [{key, files, bytes, source?}]}` |
+| `GET /api/settings/claude` | `{memory, settings, items: [{key, files, bytes, source?, track?}], marketplaces: [{name, source}]}` |
 | | `items` 為加入的項目，`key` 為 `<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)，名稱中的秘密遮蔽 |
-| | `source`：`github:`、`gitlab:` 加入時的來源 (秘密遮蔽)，前端「更新」的預設值；本機路徑加入的沒有 |
-| `POST /api/settings/claude/add` `{source, kind?, name?}` | `{token, item, replacing, files: [{path, bytes, text?}], runs_code, note, expires_in, confirm?}` |
+| | `source`：`github:`、`gitlab:` 加入時固定的來源 (秘密遮蔽)，前端「換 commit」的預設值；本機路徑加入的沒有 |
+| | `track`：以分支、tag 或 marketplace 加入時追蹤的來源，有它的項目可 `/update` |
+| | `marketplaces`：登錄的 marketplace，`source` 為登錄時的來源 |
+| `POST /api/settings/claude/add` `{source, kind?, name?}` | `{token, item, source, replacing, files: [{path, bytes, text?}], runs_code, note, expires_in, confirm?}` |
 | | `text` 只在會執行程式的檔案：內容 (秘密遮蔽後，每個 16 KiB、合計 128 KiB 內；超過時截斷並在結尾標示 `… (truncated; read the rest in the source)`) |
-| | `source` 只接受 `github:`、`gitlab:`；`kind` 為 `skill`、`rule`、`command`、`agent`、`output-style`、`hook`、`plugin` |
+| | 請求的 `source`：`https://` 網址 (可見的 ASCII，最多 2040 bytes；host 與路徑由 core 檢查)、`github:`、`gitlab:` (`@<SHA>` 或 `:<分支或 tag>`，恰好一個) 或 `<plugin>@<marketplace>`；回覆的 `source` 為解析後固定到 commit SHA 的來源；`kind` 為 `skill`、`rule`、`command`、`agent`、`output-style`、`hook`、`plugin` |
 | | 不寫入；`token` 一次性，`expires_in` 秒內有效 |
 | `POST /api/settings/claude/add/confirm` `{token, typed}` | `{item}` |
 | | `runs_code` 不為空時 `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes |
 | `POST /api/settings/claude/remove` `{item}` | `{item}`；`item` 為 `<種類>/<名稱>` |
+| `POST /api/settings/claude/update` `{item}` | 與 `/add` 相同的預覽；以 `/add/confirm` 寫入 |
+| `POST /api/settings/claude/marketplaces/add` `{source, name?}` | `{item}` (登錄的名稱)；`source` 規則同 `/add` |
+| `POST /api/settings/claude/marketplaces/remove` `{name}` | `{item}` |
+| `POST /api/settings/claude/marketplaces/browse` `{name}` | `{name, description, root, plugins: [{name, description, version?, status, item?, reason?}]}` |
+| | `status`：`not_installed`、`installed`、`update`、`unsupported`；`item` 為已加入的項目；`reason` 為不支援的原因；文字經秘密遮蔽與長度限制 |
 | `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}` | `{saved, needs_confirm}` |
 | | 有未確認的高風險欄位時 `saved: false`，不寫入 |
 | | `needs_confirm` 列出這些欄位 |
@@ -177,5 +184,5 @@
 | | `web.suppressed` 各項 0 到 1,000,000，至少一項大於 0 |
 | 等待時間 | 寫入類 90 秒 |
 | | `audit.summary`、`audit.records`、`learn.review` 要啟動報表容器或重建 Portia，90 秒 |
-| | `claude.add` 要啟動 oberon-github 或逐檔讀取 GitLab，10 分鐘 |
+| | `claude.add`、`claude.update`、`claude.market_add`、`claude.market_browse` 要啟動 oberon-github 或逐檔讀取 GitLab，10 分鐘 |
 | | 其他 15 秒 |

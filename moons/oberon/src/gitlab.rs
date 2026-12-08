@@ -777,6 +777,18 @@ impl GitLab {
         }
     }
 
+    /// 分支、tag 或 commit 指向的 commit (`GET /repository/commits/:ref`)；不存在為 `None`。
+    pub async fn ref_commit_opt(&self, project: u64, r: &str) -> Result<Option<String>, String> {
+        match self
+            .get::<Commit>(&format!("/projects/{project}/repository/commits/{}", encode(r)))
+            .await
+        {
+            Ok(c) => Ok(Some(c.id)),
+            Err(e) if e.ends_with("HTTP 404") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// 分支最新的 commit；分支不存在為 `None`。
     pub async fn branch_head_opt(&self, project: u64, branch: &str) -> Result<Option<String>, String> {
         match self.branch_head(project, branch).await {

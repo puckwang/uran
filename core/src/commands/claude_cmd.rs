@@ -1,6 +1,7 @@
 //! `uran claude add|list|remove`：把 skill、rule、command、agent、output style、hook、plugin 加入
 //! 所有 agent 共用的使用者層級設定 (`~/.uran/claude/`，容器內唯讀掛載為 `~/.claude/`；plugin 掛在
-//! `/etc/uran/plugins`，以 `--plugin-dir` 載入)。來源是本機路徑，或 `github:` (經 oberon-github 取得，見 [`super::github`])；
+//! `/etc/uran/plugins`，以 `--plugin-dir` 載入)。來源是本機路徑、GitHub 或 GitLab 的網址 ([`super::claude_url`])、
+//! `github:` (經 oberon-github 取得，見 [`super::github`])、`gitlab:` 或 `<plugin>@<marketplace>` ([`super::claude_market`])；
 //! 檢查後列出內容，確認才整個取代 (中斷時復原)，下次 `uran start` 重建 agent 容器。
 //! 含 hook 或 MCP server (會在 agent 容器內執行程式) 時要輸入 `yes` 才寫入。
 
@@ -10,7 +11,7 @@ use std::path::Path;
 
 use super::Context;
 use crate::claude;
-use crate::cli::{ClaudeCmd, ClaudeKind};
+use crate::cli::{ClaudeCmd, ClaudeKind, MarketplaceCmd};
 use crate::error::{Error, Result};
 use crate::sanitize::terminal_safe;
 
@@ -20,6 +21,21 @@ pub(super) fn valid_name(n: &str) -> bool {
         && !n.starts_with(['.', '-'])
         && n.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `<種類>` 目錄 → 種類
+fn kind_of(tree: &str) -> Option<ClaudeKind> {
+    [
+        ClaudeKind::Skill,
+        ClaudeKind::Rule,
+        ClaudeKind::Command,
+        ClaudeKind::Agent,
+        ClaudeKind::OutputStyle,
+        ClaudeKind::Hook,
+        ClaudeKind::Plugin,
+    ]
+    .into_iter()
+    .find(|k| subdir(*k) == tree)
 }
 
 fn subdir(kind: ClaudeKind) -> &'static str {
@@ -241,10 +257,24 @@ pub struct Prepared {
     pub replacing: bool,
     /// 會執行程式的原因 (非空時要完整輸入 `yes`)
     pub risky: Vec<String>,
-    /// 來源 (`github:`、`gitlab:` 或本機路徑)
+    /// 來源：固定 commit 的 `github:`、`gitlab:`，或本機路徑
     pub source: String,
+    /// 以分支、tag 或 marketplace 加入時，「更新」要重新解析的來源 (`github:<o>/<r>:<ref>…`、`<plugin>@<marketplace>`)
+    pub track: Option<String>,
+    /// marketplace 的 plugin
+    pub origin: Option<Origin>,
     /// 會執行程式時要輸入的字：來源的 repo (GitHub 的 `owner/repo`、GitLab 的專案路徑)，本機路徑為 `yes`
     pub confirm: String,
+}
+
+/// marketplace 安裝的 plugin 的出處
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub marketplace: String,
+    pub plugin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl Prepared {
@@ -264,16 +294,51 @@ impl Prepared {
     }
 }
 
-/// 來源 (`github:`、`gitlab:` 或本機路徑) 取得、檢查並決定位置；`gitlab` 取得 `gitlab:` 的來源
-/// (CLI 經 daemon 的佇列，WebUI 直接經 oberon)
+/// 分支或 tag 的來源 (`github:<o>/<r>:…`、`gitlab:<專案>:…`)
+fn is_ref_source(s: &str) -> bool {
+    s.strip_prefix(super::github::PREFIX)
+        .or_else(|| s.strip_prefix(super::gitlab_src::PREFIX))
+        .is_some_and(|r| r.contains(':'))
+}
+
+/// 來源 (本機路徑、網址、`github:`、`gitlab:`、`<plugin>@<marketplace>`) 取得、檢查並決定位置；`gitlab` 取得
+/// `gitlab:` 的來源 (CLI 經 daemon 的佇列，WebUI 直接經 oberon)。`local` 為 false (WebUI) 時不讀主機上的任何路徑：
+/// 不是遠端的來源在讀取前就拒絕
 pub fn prepare(
     ctx: &Context,
     current: &[(String, Vec<u8>)],
-    source: &str,
-    kind: Option<ClaudeKind>,
-    name: Option<String>,
+    input: &str,
+    mut kind: Option<ClaudeKind>,
+    mut name: Option<String>,
+    local: bool,
     gitlab: &dyn Fn(&str) -> Result<super::github::Fetched>,
 ) -> Result<Prepared> {
+    let mut source = super::claude_url::normalize(input, &ctx.cfg.gitlab.url)?;
+    let mut origin = None;
+    let mut track = is_ref_source(&source).then(|| source.clone());
+    // `<plugin>@<marketplace>`：CLI 在同名的本機路徑 (例 `review@v2` 資料夾) 存在時當成本機路徑
+    if let Some((plugin, market)) = super::claude_market::parse_ref(&source)
+        && !(local && std::fs::symlink_metadata(&source).is_ok())
+    {
+        let (plugin, market) = (plugin.to_string(), market.to_string());
+        if kind.is_some_and(|k| k != ClaudeKind::Plugin) {
+            return Err(Error::new("a marketplace entry is always a plugin"));
+        }
+        let (src, version) = super::claude_market::resolve(ctx, &plugin, &market, gitlab)?;
+        kind = Some(ClaudeKind::Plugin);
+        name = name.or_else(|| Some(plugin.clone()));
+        track = Some(format!("{plugin}@{market}"));
+        origin = Some(Origin {
+            marketplace: market,
+            plugin,
+            version,
+        });
+        source = src;
+    }
+    let source = source.as_str();
+    if !local && !(source.starts_with(super::github::PREFIX) || source.starts_with(super::gitlab_src::PREFIX)) {
+        return Err(Error::new("only GitHub and GitLab sources are allowed here"));
+    }
     let fetched = if let Some(spec) = source.strip_prefix(super::github::PREFIX) {
         Some(super::github::fetch(ctx, spec)?)
     } else if let Some(spec) = source.strip_prefix(super::gitlab_src::PREFIX) {
@@ -303,7 +368,11 @@ pub fn prepare(
         add,
         replacing,
         risky,
-        source: source.to_string(),
+        source: fetched
+            .as_ref()
+            .map_or_else(|| source.to_string(), |f| f.pinned.clone()),
+        track,
+        origin,
         confirm,
     })
 }
@@ -318,6 +387,53 @@ const SOURCES_LOCK: &str = "state/claude-sources.lock";
 struct Sources {
     #[serde(default)]
     items: BTreeMap<String, String>,
+    /// 以分支、tag 或 marketplace 加入的項目：「更新」重新解析的來源
+    #[serde(default)]
+    tracks: BTreeMap<String, String>,
+    /// marketplace 安裝的 plugin
+    #[serde(default)]
+    plugins: BTreeMap<String, Origin>,
+}
+
+/// 一個項目的來源資訊 (顯示與「更新」用)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Info {
+    pub source: Option<String>,
+    pub track: Option<String>,
+    pub origin: Option<Origin>,
+}
+
+/// 各項目 (`<種類>/<名稱>`) 的來源資訊；不合格式的略過
+pub fn infos(home: &crate::home::Home) -> BTreeMap<String, Info> {
+    let s = read_sources(home);
+    let mut out: BTreeMap<String, Info> = BTreeMap::new();
+    for (k, v) in s.items {
+        out.entry(k).or_default().source = Some(v);
+    }
+    for (k, v) in s.tracks {
+        out.entry(k).or_default().track = Some(v);
+    }
+    for (k, v) in s.plugins {
+        out.entry(k).or_default().origin = Some(v);
+    }
+    out
+}
+
+fn read_sources(home: &crate::home::Home) -> Sources {
+    let mut s = crate::home::read_state::<Sources>(home, SOURCES).unwrap_or_default();
+    let key_ok = |k: &String| check_item(k).is_ok_and(|b| b == *k);
+    s.items.retain(|k, v| key_ok(k) && is_remote(v));
+    s.tracks.retain(|k, v| key_ok(k) && is_remote(v));
+    s.plugins.retain(|k, o| {
+        key_ok(k)
+            && k.starts_with(&format!("{}/", claude::PLUGINS))
+            && valid_name(&o.marketplace)
+            && valid_name(&o.plugin)
+            && o.version
+                .as_ref()
+                .is_none_or(|v| v.len() <= 64 && !v.chars().any(char::is_control))
+    });
+    s
 }
 
 /// `github:`、`gitlab:` 的來源，且符合 WebUI 的格式 (清單上的來源會原樣填進「更新」的對話框)
@@ -325,25 +441,24 @@ fn is_remote(source: &str) -> bool {
     uran_web_proto::agents::ClaudeSource::parse(source).is_ok()
 }
 
-/// 各項目 (`<種類>/<名稱>`) 的來源；讀不到或格式錯誤時為空 (只是顯示用)
-pub fn sources(home: &crate::home::Home) -> BTreeMap<String, String> {
-    let mut s = crate::home::read_state::<Sources>(home, SOURCES)
-        .unwrap_or_default()
-        .items;
-    s.retain(|k, v| check_item(k).is_ok_and(|b| b == *k) && is_remote(v));
-    s
-}
-
 /// 記錄 (`Some`) 或刪除 (`None`) `base` 的來源；本機路徑不記錄 (路徑可能已不同，也不能從 WebUI 加入)
 /// CLI 與 WebUI (daemon) 可能同時寫入：以 lock 檔序列化讀取與寫入
-fn set_source(home: &crate::home::Home, base: &str, source: Option<&str>) -> Result<()> {
+fn set_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) -> Result<()> {
     let _lock = crate::lock::Lock::wait_at(&home.path(SOURCES_LOCK), "another uran is recording a source", 10)?;
-    let mut items = sources(home);
-    match source.filter(|s| is_remote(s)) {
-        Some(s) => items.insert(base.to_string(), s.to_string()),
-        None => items.remove(base),
-    };
-    crate::home::write_state(home, SOURCES, &Sources { items }).map_err(|e| {
+    let mut s = read_sources(home);
+    s.items.remove(base);
+    s.tracks.remove(base);
+    s.plugins.remove(base);
+    if let Some(p) = p.filter(|p| is_remote(&p.source)) {
+        s.items.insert(base.to_string(), p.source.clone());
+        if let Some(t) = p.track.as_ref().filter(|t| is_remote(t)) {
+            s.tracks.insert(base.to_string(), t.clone());
+        }
+        if let Some(o) = &p.origin {
+            s.plugins.insert(base.to_string(), o.clone());
+        }
+    }
+    crate::home::write_state(home, SOURCES, &s).map_err(|e| {
         Error::new(format!(
             "{} was saved, but recording its source failed: {e}",
             terminal_safe(base)
@@ -353,7 +468,7 @@ fn set_source(home: &crate::home::Home, base: &str, source: Option<&str>) -> Res
 
 /// 寫入 (目前的內容加上或取代 `p.base` 底下的檔案) 並記錄來源。預覽之後有人加入或移除了同名的項目時拒絕
 /// (「新增」與「取代」不同，要重新預覽)
-pub fn apply(ctx: &Context, p: Prepared) -> Result<()> {
+pub fn apply(ctx: &Context, mut p: Prepared) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
     let current = claude::check(&dir)?;
     if (count_under(&current, &p.base) > 0) != p.replacing {
@@ -362,14 +477,15 @@ pub fn apply(ctx: &Context, p: Prepared) -> Result<()> {
             terminal_safe(&p.base)
         )));
     }
-    claude::replace(&ctx.home, &merged(current, &p.base, p.add))?;
-    record_source(&ctx.home, &p.base, Some(&p.source));
+    let base = p.base.clone();
+    claude::replace(&ctx.home, &merged(current, &base, std::mem::take(&mut p.add)))?;
+    record_source(&ctx.home, &base, Some(&p));
     Ok(())
 }
 
 /// 記錄來源 (顯示用)：失敗時只警告，項目已寫入
-fn record_source(home: &crate::home::Home, base: &str, source: Option<&str>) {
-    if let Err(e) = set_source(home, base, source) {
+fn record_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) {
+    if let Err(e) = set_source(home, base, p) {
         eprintln!("[uran] warning: {e}");
     }
 }
@@ -386,6 +502,63 @@ pub fn remove(ctx: &Context, item: &str) -> Result<usize> {
     claude::replace(&ctx.home, &merged(current, &base, Vec::new()))?;
     record_source(&ctx.home, &base, None);
     Ok(n)
+}
+
+/// 「更新」：以記錄的分支、tag 或 marketplace 重新取得 (種類與名稱不變)
+pub fn prepare_update(
+    ctx: &Context,
+    current: &[(String, Vec<u8>)],
+    item: &str,
+    gitlab: &dyn Fn(&str) -> Result<super::github::Fetched>,
+) -> Result<Prepared> {
+    let base = check_item(item)?;
+    let track = infos(&ctx.home).remove(&base).and_then(|i| i.track).ok_or_else(|| {
+        Error::new(format!(
+            "{} was not added from a branch, tag or marketplace; add it again with a new source",
+            terminal_safe(&base)
+        ))
+    })?;
+    let (tree, name) = base.split_once('/').unwrap_or_default();
+    // 追蹤的來源一定是遠端：不讀主機上同名的路徑
+    let p = prepare(
+        ctx,
+        current,
+        &track,
+        kind_of(tree),
+        Some(name.to_string()),
+        false,
+        gitlab,
+    )?;
+    if p.base != base {
+        return Err(Error::new("the update would change the item; add it again instead"));
+    }
+    Ok(p)
+}
+
+/// marketplace 的 plugin 的狀態：`installed`、`update` (版本或固定的來源不同)、`not_installed`
+pub fn plugin_status(
+    infos: &BTreeMap<String, Info>,
+    market: &str,
+    e: &super::claude_market::Entry,
+) -> (&'static str, Option<String>) {
+    let found = infos.iter().find(|(_, i)| {
+        i.origin
+            .as_ref()
+            .is_some_and(|o| o.marketplace == market && o.plugin == e.name)
+    });
+    let Some((base, info)) = found else {
+        return ("not_installed", None);
+    };
+    let o = info.origin.as_ref();
+    let newer = match (o.and_then(|o| o.version.as_ref()), e.version.as_ref()) {
+        (Some(a), Some(b)) => a != b,
+        // 沒有版本：固定 commit 的來源不同 (分支的來源要取得才知道)
+        _ => e
+            .source
+            .as_ref()
+            .is_ok_and(|s| !is_ref_source(s) && info.source.as_ref() != Some(s)),
+    };
+    (if newer { "update" } else { "installed" }, Some(base.clone()))
 }
 
 /// `<種類>/<名稱>` (`uran claude list` 的格式)
@@ -436,6 +609,95 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
+/// 列出要寫入的內容，確認後寫入 (`uran claude add`、`update`)
+fn confirm_and_apply(ctx: &Context, dir: &Path, p: Prepared, yes: bool) -> Result<()> {
+    println!(
+        "{} {} from {}:",
+        if p.replacing { "replace" } else { "add" },
+        terminal_safe(&p.base),
+        terminal_safe(&p.source)
+    );
+    for (rel, data) in &p.add {
+        println!("  {}  ({} bytes)", terminal_safe(rel), data.len());
+    }
+    for n in p.notes() {
+        println!("note: {n}");
+    }
+    if !p.risky.is_empty() {
+        println!(
+            "warning: this runs programs inside every agent container: {}",
+            p.risky.join(", ")
+        );
+    }
+    if !yes && !confirm_level(&p.risky, &p.confirm)? {
+        return Err(Error::new("cancelled"));
+    }
+    let saved = dir.join(&p.base);
+    apply(ctx, p)?;
+    println!(
+        "saved to {}; applies on the next `uran start` (the agent is recreated when no session is open)",
+        saved.display()
+    );
+    Ok(())
+}
+
+fn marketplace(ctx: &Context, cmd: MarketplaceCmd) -> Result<()> {
+    use super::claude_market as m;
+    let gitlab = |spec: &str| super::gitlab_src::request(ctx, spec);
+    match cmd {
+        MarketplaceCmd::List => {
+            let all = m::list(&ctx.home);
+            if all.is_empty() {
+                println!("no marketplaces (uran claude marketplace add <GitHub or GitLab URL>)");
+            }
+            for (name, source) in all {
+                println!("{}  {}", terminal_safe(&name), terminal_safe(&source));
+            }
+            Ok(())
+        }
+        MarketplaceCmd::Add { url, name } => {
+            if let Some(n) = name.as_deref().filter(|n| !valid_name(n)) {
+                return Err(Error::new(format!("invalid name {}", terminal_safe(n))));
+            }
+            let (name, man) = m::add(ctx, &url, name.as_deref(), &gitlab)?;
+            println!(
+                "added marketplace {} ({} plugins); see `uran claude marketplace browse {}`",
+                terminal_safe(&name),
+                man.plugins.len(),
+                terminal_safe(&name)
+            );
+            Ok(())
+        }
+        MarketplaceCmd::Remove { name } => {
+            m::remove(ctx, &name)?;
+            println!("removed marketplace {}; installed plugins stay", terminal_safe(&name));
+            Ok(())
+        }
+        MarketplaceCmd::Browse { name } => {
+            let (man, root) = m::browse(ctx, &name, &gitlab)?;
+            println!("{} ({})", terminal_safe(&man.name), terminal_safe(&root));
+            let info = infos(&ctx.home);
+            for e in &man.plugins {
+                let (status, base) = plugin_status(&info, &name, e);
+                let status = match (status, &e.source) {
+                    (_, Err(why)) => format!("cannot install: {why}"),
+                    ("update", _) => format!("update: uran claude update {}", base.unwrap_or_default()),
+                    ("installed", _) => "installed".into(),
+                    _ => format!("uran claude add {}@{}", e.name, name),
+                };
+                println!(
+                    "  {}{}  {}  [{}]",
+                    terminal_safe(&e.name),
+                    e.version.as_ref().map(|v| format!(" {v}")).unwrap_or_default(),
+                    e.description,
+                    terminal_safe(&status)
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
     let current = claude::check(&dir)?;
@@ -447,51 +709,34 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
                     "no skills, rules, commands, agents, output styles, hooks or plugins (uran claude add <path>)"
                 );
             }
-            let src = sources(&ctx.home);
+            let info = infos(&ctx.home);
             for (key, n, bytes) in list {
+                let i = info.get(&key).cloned().unwrap_or_default();
                 println!(
-                    "{}  ({n} file{}, {bytes} bytes){}",
+                    "{}  ({n} file{}, {bytes} bytes){}{}",
                     terminal_safe(&key),
                     if n == 1 { "" } else { "s" },
-                    src.get(&key)
-                        .map(|s| format!("  from {}", terminal_safe(s)))
+                    i.source
+                        .map(|s| format!("  from {}", terminal_safe(&s)))
+                        .unwrap_or_default(),
+                    i.track
+                        .map(|t| format!("  (uran claude update follows {})", terminal_safe(&t)))
                         .unwrap_or_default()
                 );
             }
             Ok(())
         }
         ClaudeCmd::Add { path, kind, name, yes } => {
-            let p = prepare(ctx, &current, &path, kind, name, &|spec| {
+            let p = prepare(ctx, &current, &path, kind, name, true, &|spec| {
                 super::gitlab_src::request(ctx, spec)
             })?;
-            println!(
-                "{} {}:",
-                if p.replacing { "replace" } else { "add" },
-                terminal_safe(&p.base)
-            );
-            for (rel, data) in &p.add {
-                println!("  {}  ({} bytes)", terminal_safe(rel), data.len());
-            }
-            for n in p.notes() {
-                println!("note: {n}");
-            }
-            if !p.risky.is_empty() {
-                println!(
-                    "warning: this runs programs inside every agent container: {}",
-                    p.risky.join(", ")
-                );
-            }
-            if !yes && !confirm_level(&p.risky, &p.confirm)? {
-                return Err(Error::new("cancelled"));
-            }
-            let saved = dir.join(&p.base);
-            apply(ctx, p)?;
-            println!(
-                "saved to {}; applies on the next `uran start` (the agent is recreated when no session is open)",
-                saved.display()
-            );
-            Ok(())
+            confirm_and_apply(ctx, &dir, p, yes)
         }
+        ClaudeCmd::Update { item, yes } => {
+            let p = prepare_update(ctx, &current, &item, &|spec| super::gitlab_src::request(ctx, spec))?;
+            confirm_and_apply(ctx, &dir, p, yes)
+        }
+        ClaudeCmd::Marketplace { cmd } => marketplace(ctx, cmd),
         ClaudeCmd::Remove { item, yes } => {
             let base = check_item(&item)?;
             let n = count_under(&current, &base);
@@ -565,6 +810,47 @@ mod tests {
         // symlink 指進 workspace 也算
         std::os::unix::fs::symlink(ws.join("main"), tmp.path().join("link")).unwrap();
         assert!(inside(&tmp.path().join("link/skill"), &ws));
+    }
+
+    /// WebUI (`local` 為 false)：主機上的路徑在讀取前就拒絕 (存在的 skill、symlink、`<plugin>@<marketplace>` 形式、
+    /// 編碼變形)；`<plugin>@<marketplace>` 一律查 marketplace，不看同名的本機路徑
+    #[test]
+    fn remote_only_never_reads_host_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::with_workspace(Some("/w")));
+        let skill = tmp.path().join("review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# review").unwrap();
+        for d in [tmp.path().to_path_buf(), skill.clone()] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::os::unix::fs::symlink(&skill, tmp.path().join("link")).unwrap();
+        let no_gitlab = |_: &str| -> Result<super::super::github::Fetched> { panic!("must not fetch") };
+        let path = skill.to_str().unwrap().to_string();
+        // CLI 可以加入本機路徑 (對照組)
+        assert_eq!(
+            prepare(&ctx, &[], &path, None, None, true, &no_gitlab).unwrap().base,
+            "skills/review"
+        );
+        for src in [
+            path.clone(),
+            tmp.path().join("link").to_str().unwrap().to_string(),
+            format!("{}/../review", skill.to_str().unwrap()),
+            "./review".to_string(),
+            "file:///etc".to_string(),
+            "GITHUB:o/r@0000000000000000000000000000000000000000".to_string(),
+        ] {
+            let err = prepare(&ctx, &[], &src, None, None, false, &no_gitlab).err().unwrap().0;
+            assert!(err.contains("only GitHub and GitLab"), "{src}: {err}");
+        }
+        // 未登錄的 marketplace：查 marketplace 失敗，不會當成本機路徑
+        let err = prepare(&ctx, &[], "review@kit", None, None, false, &no_gitlab)
+            .err()
+            .unwrap()
+            .0;
+        assert!(!err.contains("only GitHub and GitLab") && err.contains("kit"), "{err}");
     }
 
     /// 來源的判斷：有 SKILL.md 的資料夾是 skill；檔案要 --as；symlink、名稱不合法、路徑穿越的名稱拒絕
@@ -642,18 +928,64 @@ mod tests {
         }
     }
 
-    /// 來源記錄：只有 github:、gitlab: 且符合 WebUI 格式的；被改過的檔案 (本機路徑、穿越的 key、其他協定、
-    /// 未知欄位、symlink) 不顯示，也不會填進「更新」的對話框
+    fn prep(source: &str, track: Option<&str>, origin: Option<Origin>) -> Prepared {
+        Prepared {
+            base: String::new(),
+            add: Vec::new(),
+            replacing: false,
+            risky: Vec::new(),
+            source: source.into(),
+            track: track.map(str::to_string),
+            origin,
+            confirm: String::new(),
+        }
+    }
+
+    /// 來源記錄：只有 github:、gitlab: (固定 commit 或分支) 與 marketplace 且符合 WebUI 格式的；被改過的檔案
+    /// (本機路徑、穿越的 key、其他協定、未知欄位、symlink、不是 plugin 的出處) 不顯示，也不會用於「更新」
     #[test]
     fn sources_are_filtered() {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
         let sha = "a".repeat(40);
-        set_source(&home, "skills/a", Some(&format!("github:o/r@{sha}/a"))).unwrap();
-        set_source(&home, "skills/b", Some("/tmp/b")).unwrap();
-        assert_eq!(sources(&home).len(), 1, "local paths are not recorded");
+        let keys = |h: &crate::home::Home| infos(h).keys().cloned().collect::<Vec<_>>();
+        let origin = Origin {
+            marketplace: "kit".into(),
+            plugin: "p".into(),
+            version: Some("1.0".into()),
+        };
+        set_source(
+            &home,
+            "skills/a",
+            Some(&prep(&format!("github:o/r@{sha}/a"), Some("github:o/r:main/a"), None)),
+        )
+        .unwrap();
+        set_source(
+            &home,
+            "plugins/p",
+            Some(&prep(
+                &format!("github:o/m@{sha}/p"),
+                Some("p@kit"),
+                Some(origin.clone()),
+            )),
+        )
+        .unwrap();
+        set_source(&home, "skills/b", Some(&prep("/tmp/b", None, None))).unwrap();
+        assert_eq!(keys(&home), ["plugins/p", "skills/a"], "local paths are not recorded");
+        let i = infos(&home);
+        assert_eq!(i["skills/a"].track.as_deref(), Some("github:o/r:main/a"));
+        assert_eq!(i["plugins/p"].origin, Some(origin));
+        // 重新加入 (沒有分支)：舊的 track 一起清掉
+        set_source(
+            &home,
+            "skills/a",
+            Some(&prep(&format!("github:o/r@{sha}/a"), None, None)),
+        )
+        .unwrap();
+        assert_eq!(infos(&home)["skills/a"].track, None);
         set_source(&home, "skills/a", None).unwrap();
-        assert!(sources(&home).is_empty());
+        set_source(&home, "plugins/p", None).unwrap();
+        assert!(infos(&home).is_empty());
 
         let state = home.path("state").join(SOURCES);
         let write = |text: String| std::fs::write(&state, text).unwrap();
@@ -661,16 +993,68 @@ mod tests {
             "[items]\n\"skills/ok\" = \"gitlab:g/p@{sha}\"\n\"skills/../x\" = \"github:o/r@{sha}\"\n\
              \"settings.json\" = \"github:o/r@{sha}\"\n\"skills/l\" = \"/etc\"\n\
              \"skills/f\" = \"file:o/r@{sha}\"\n\"skills/u\" = \"GitHub:o/r@{sha}\"\n\
-             \"skills/s\" = \"github:\"\n\"Skills/c\" = \"github:o/r@{sha}\"\n"
+             \"skills/s\" = \"github:\"\n\"Skills/c\" = \"github:o/r@{sha}\"\n\
+             [tracks]\n\"skills/t\" = \"/etc\"\n\"skills/h\" = \"https://evil/x\\\"\"\n\
+             [plugins]\n\"skills/ok\" = {{ marketplace = \"kit\", plugin = \"p\" }}\n\
+             \"plugins/x\" = {{ marketplace = \"../kit\", plugin = \"p\" }}\n"
         ));
-        assert_eq!(sources(&home).keys().collect::<Vec<_>>(), ["skills/ok"]);
+        assert_eq!(keys(&home), ["skills/ok"]);
+        assert_eq!(
+            infos(&home)["skills/ok"].origin,
+            None,
+            "plugin origins only for plugins/"
+        );
         write(format!("other = 1\n[items]\n\"skills/ok\" = \"gitlab:g/p@{sha}\"\n"));
-        assert!(sources(&home).is_empty(), "unknown fields");
+        assert!(infos(&home).is_empty(), "unknown fields");
         std::fs::remove_file(&state).unwrap();
         let elsewhere = tmp.path().join("elsewhere.toml");
         std::fs::write(&elsewhere, format!("[items]\n\"skills/ok\" = \"gitlab:g/p@{sha}\"\n")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &state).unwrap();
-        assert!(sources(&home).is_empty(), "symlink");
+        assert!(infos(&home).is_empty(), "symlink");
+    }
+
+    /// marketplace 的 plugin 狀態：版本不同、沒有版本時固定的來源不同為 update；分支的來源不比較
+    #[test]
+    fn plugin_status_compares_versions_and_pins() {
+        use super::super::claude_market::Entry;
+        let sha = "a".repeat(40);
+        let mut infos = BTreeMap::new();
+        infos.insert(
+            "plugins/p".to_string(),
+            Info {
+                source: Some(format!("github:o/m@{sha}/p")),
+                track: Some("p@kit".into()),
+                origin: Some(Origin {
+                    marketplace: "kit".into(),
+                    plugin: "p".into(),
+                    version: Some("1.0".into()),
+                }),
+            },
+        );
+        let e = |v: Option<&str>, src: &str| Entry {
+            name: "p".into(),
+            description: String::new(),
+            version: v.map(str::to_string),
+            source: Ok(src.into()),
+        };
+        let pinned = format!("github:o/m@{sha}/p");
+        let moved = format!("github:o/m@{}/p", "b".repeat(40));
+        assert_eq!(plugin_status(&infos, "kit", &e(Some("1.0"), &moved)).0, "installed");
+        assert_eq!(plugin_status(&infos, "kit", &e(Some("1.1"), &pinned)).0, "update");
+        assert_eq!(
+            plugin_status(&infos, "other", &e(Some("1.0"), &pinned)),
+            ("not_installed", None)
+        );
+        infos.get_mut("plugins/p").unwrap().origin.as_mut().unwrap().version = None;
+        assert_eq!(plugin_status(&infos, "kit", &e(None, &pinned)).0, "installed");
+        assert_eq!(
+            plugin_status(&infos, "kit", &e(None, &moved)),
+            ("update", Some("plugins/p".into()))
+        );
+        assert_eq!(plugin_status(&infos, "kit", &e(None, "github:x/y:main")).0, "installed");
+        assert_eq!(kind_of("plugins"), Some(ClaudeKind::Plugin));
+        assert_eq!(kind_of("output-styles"), Some(ClaudeKind::OutputStyle));
+        assert_eq!(kind_of("etc"), None);
     }
 
     /// 會執行程式的 plugin 要輸入 yes：hooks.json、.mcp.json、plugin.json 的 hooks、mcpServers、lspServers，

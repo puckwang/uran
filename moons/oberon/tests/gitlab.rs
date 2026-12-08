@@ -1655,13 +1655,14 @@ async fn mr_info_is_scoped_and_cleaned() {
     }
 }
 
-/// read_mr：任何內容因上限截斷或略過時 `truncated` 為 true (description、單則留言、單一 diff、合計、分頁上限)；
-/// 剛好在上限、或只移除不安全字元時為 false
+/// read_mr 分段＋分頁：每次約 24 KiB，以 `next` 接續；`truncated` 只表示內容被上限截斷或 GitLab 沒有給完整
+/// (分頁不算)；剛好在上限、或只移除不安全字元時為 false。區段參數錯置、未知區段與找不到的檔案被拒絕
 #[tokio::test]
-async fn read_mr_marks_every_truncation() {
-    const TEXT: usize = 65_536;
+async fn read_mr_pages_sections() {
+    const PAGE: usize = 24_576;
+    const DESC: usize = 12_288;
     const NOTE: usize = 8_192;
-    const DIFF: usize = 32_768;
+    const LINE: usize = 2_048;
     let s = server().await;
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/7"))
@@ -1680,89 +1681,43 @@ async fn read_mr_marks_every_truncation() {
             .map(|i| json!({"id": format!("d{i}"), "notes": [note(i + 1, "n".repeat(len))]}))
             .collect()
     };
-    let diff = |len: usize| json!({"old_path": "a.rs", "new_path": "a.rs", "diff": "+".repeat(len)});
-    let diffs = |n: usize, len: usize| -> Value { (0..n).map(|_| diff(len)).collect() };
-    // 不安全字元在上限之外：清除後剛好在上限
+    // `n` 個檔案，每個 `lines` 行、每行 `width` 個 '+'
+    let files = |n: usize, lines: usize, width: usize| -> Value {
+        (0..n)
+            .map(|i| {
+                let d = format!("{}\n", "+".repeat(width)).repeat(lines);
+                json!({"old_path": format!("f{i}"), "new_path": format!("f{i}"), "diff": d})
+            })
+            .collect()
+    };
     let unsafe_tail = "\u{1b}\u{202e}\u{200b}";
-    let cases: Vec<(u64, &str, String, Value, Value, bool)> = vec![
-        // 留言合計超過上限而停止加入，且沒有 diff (原本的 bug)
+    // (iid, description, discussions, diffs)
+    let cases: Vec<(u64, String, Value, Value)> = vec![
+        (20, "d".repeat(DESC + 1), json!([]), json!([])),
+        (21, format!("{}{unsafe_tail}", "d".repeat(DESC)), json!([]), json!([])),
+        (22, String::new(), notes(10, 8_000), json!([])),
         (
-            20,
-            "notes over total, no diffs",
+            23,
             String::new(),
-            notes(70, 8_000),
+            json!([{"id": "d", "notes": [note(1, "n".repeat(NOTE + 1)),
+                                        {"id": 2, "body": "x", "author": {"id": 1, "username": "x"},
+                                         "created_at": "", "system": true}]}]),
             json!([]),
-            true,
         ),
-        (21, "one note cut", String::new(), notes(1, NOTE + 1), json!([]), true),
-        (22, "description cut", "d".repeat(TEXT + 1), json!([]), json!([]), true),
-        (23, "one diff cut", String::new(), json!([]), diffs(1, DIFF + 1), true),
-        (24, "diffs over total", String::new(), json!([]), diffs(20, DIFF), true),
-        // GitLab 沒有給完整的 diff
+        (24, String::new(), json!([]), files(1, 30, 1_000)),
+        (25, String::new(), json!([]), files(1, 1, LINE + 1)),
+        (26, String::new(), json!([]), files(5, 1, 1)),
+        (27, String::new(), json!([]), files(100, 1, 1)),
         (
-            40,
-            "diff too large",
+            28,
             String::new(),
             json!([]),
             json!([{"old_path": "a", "new_path": "a", "diff": "", "too_large": true}]),
-            true,
         ),
-        (
-            41,
-            "diff collapsed",
-            String::new(),
-            json!([]),
-            json!([{"old_path": "a", "new_path": "a", "diff": "", "collapsed": true}]),
-            true,
-        ),
-        // description 計入合計：加上留言後超過，diff 不加入
-        (
-            25,
-            "description counts to total",
-            "d".repeat(TEXT),
-            notes(57, NOTE),
-            diffs(1, 1),
-            true,
-        ),
-        // 每頁 100 筆，達 5 頁的分頁上限，後面可能還有
-        (
-            26,
-            "discussions hit page limit",
-            String::new(),
-            notes(100, 1),
-            json!([]),
-            true,
-        ),
-        (
-            27,
-            "diffs hit page limit",
-            String::new(),
-            json!([]),
-            diffs(100, 1),
-            true,
-        ),
-        (
-            28,
-            "exactly at limits",
-            format!("{}{unsafe_tail}", "d".repeat(TEXT)),
-            json!([{"id": "d", "notes": [note(1, format!("{}{unsafe_tail}", "n".repeat(NOTE))),
-                                         {"id": 2, "body": "x".repeat(NOTE + 1), "author": {"id": 1, "username": "x"},
-                                          "created_at": "", "system": true}]}]),
-            json!([{"old_path": "a", "new_path": "a", "diff": format!("{}{unsafe_tail}", "+".repeat(DIFF))}]),
-            false,
-        ),
-        // 最後一筆讓合計超過上限，但沒有內容被略過
-        (
-            29,
-            "last item crosses total",
-            String::new(),
-            notes(64, NOTE),
-            diffs(1, DIFF),
-            false,
-        ),
-        (30, "empty", String::new(), json!([]), json!([]), false),
+        (29, String::new(), json!([]), files(3, 10, 1_000)),
+        (30, String::new(), json!([]), files(1, 1, LINE)),
     ];
-    for (iid, _, description, discussions, files, _) in &cases {
+    for (iid, description, discussions, diffs) in &cases {
         let base = format!("/api/v4/projects/7/merge_requests/{iid}");
         Mock::given(method("GET"))
             .and(path(base.clone()))
@@ -1780,7 +1735,7 @@ async fn read_mr_marks_every_truncation() {
             .await;
         Mock::given(method("GET"))
             .and(path(format!("{base}/diffs")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(files))
+            .respond_with(ResponseTemplate::new(200).set_body_json(diffs))
             .mount(&s)
             .await;
     }
@@ -1794,30 +1749,169 @@ async fn read_mr_marks_every_truncation() {
     let mut cr = BufReader::new(cr);
     let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
     assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
-    for (iid, name, _, _, _, want) in &cases {
-        let req = json!({"id": 2, "op": "read_mr", "args": {"project": "7", "iid": iid}});
-        let v = call(&mut cw, &mut cr, &req.to_string()).await;
-        let r = &v["result"];
-        assert_eq!(r["truncated"], *want, "{name}: {}", v["error"]);
-        let len = |k: &str| r[k].as_array().unwrap().len();
-        match *iid {
-            20 => assert!((60..70).contains(&len("discussions")) && len("diffs") == 0, "{name}"),
-            21 => assert_eq!(r["discussions"][0]["body"].as_str().unwrap().len(), NOTE, "{name}"),
-            22 => assert_eq!(r["description"].as_str().unwrap().len(), TEXT, "{name}"),
-            23 => assert_eq!(r["diffs"][0]["diff"].as_str().unwrap().len(), DIFF, "{name}"),
-            24 => assert!(len("diffs") < 20, "{name}"),
-            25 => assert_eq!((len("discussions"), len("diffs")), (57, 0), "{name}"),
-            26 => assert_eq!(len("discussions"), 500, "{name}"),
-            27 => assert_eq!(len("diffs"), 500, "{name}"),
-            28 => {
-                assert_eq!(r["description"].as_str().unwrap().len(), TEXT, "{name}");
-                assert_eq!((len("discussions"), len("diffs")), (1, 1), "{name}");
-                assert_eq!(r["discussions"][0]["body"].as_str().unwrap().len(), NOTE, "{name}");
-                assert_eq!(r["diffs"][0]["diff"].as_str().unwrap().len(), DIFF, "{name}");
-            }
-            29 => assert_eq!((len("discussions"), len("diffs")), (64, 1), "{name}"),
-            _ => {}
+    let mut id = 1;
+    let mut read = async |args: Value| -> Value {
+        id += 1;
+        let req = json!({"id": id, "op": "read_mr", "args": args});
+        call(&mut cw, &mut cr, &req.to_string()).await
+    };
+    let len = |v: &Value| v.as_str().unwrap().len();
+
+    // overview：描述上限 12 KiB，剛好在上限且只移除不安全字元時不算截斷
+    let r = read(json!({"project": "7", "iid": 20})).await["result"].clone();
+    assert_eq!((len(&r["description"]), r["truncated"].clone()), (DESC, json!(true)));
+    assert_eq!(r["section"], "overview");
+    let r = read(json!({"project": "7", "iid": 21})).await["result"].clone();
+    assert_eq!((len(&r["description"]), r["truncated"].clone()), (DESC, json!(false)));
+
+    // 留言：每則 8000 位元組，一頁 3 則 (第 4 則會到 32000 > 24576)
+    let r = read(json!({"project": "7", "iid": 22})).await["result"].clone();
+    assert_eq!(r["discussion_notes"], 10);
+    let mut offset = 0;
+    let mut pages = Vec::new();
+    loop {
+        let r = read(json!({"project": "7", "iid": 22, "section": "discussions", "offset": offset})).await["result"]
+            .clone();
+        assert_eq!((r["total"].clone(), r["truncated"].clone()), (json!(10), json!(false)));
+        let d = r["discussions"].as_array().unwrap();
+        assert_eq!(d[0]["index"], offset);
+        pages.push(d.len());
+        if r["next"].is_null() {
+            break;
         }
+        assert_eq!(r["next"]["section"], "discussions");
+        offset = r["next"]["offset"].as_u64().unwrap();
+    }
+    assert_eq!(pages, [3, 3, 3, 1]);
+    // 單則留言超過 8 KiB 截斷；系統留言不算
+    let r = read(json!({"project": "7", "iid": 23, "section": "discussions"})).await["result"].clone();
+    assert_eq!((r["total"].clone(), r["truncated"].clone()), (json!(1), json!(true)));
+    assert_eq!(len(&r["discussions"][0]["body"]), NOTE);
+
+    // diff：30 行 × 1001 位元組，一頁 24 行 (24024；第 25 行會到 25025)，接續從第 24 行開始
+    let r = read(json!({"project": "7", "iid": 24, "section": "diff"})).await["result"].clone();
+    let f = &r["diffs"][0];
+    assert_eq!(
+        (f["lines"].clone(), f["from_line"].clone(), f["to_line"].clone()),
+        (json!(30), json!(0), json!(24))
+    );
+    assert_eq!(len(&f["diff"]), 24 * 1_001);
+    assert_eq!(
+        r["next"],
+        json!({"project": "7", "iid": 24, "section": "diff", "offset": 0, "line": 24})
+    );
+    assert_eq!(r["truncated"], false);
+    let r = read(r["next"].clone()).await["result"].clone();
+    let f = &r["diffs"][0];
+    assert_eq!(
+        (f["from_line"].clone(), f["to_line"].clone(), r["next"].clone()),
+        (json!(24), json!(30), Value::Null)
+    );
+    // line 超過檔案行數：回傳空的片段，不出錯
+    let r = read(json!({"project": "7", "iid": 24, "section": "diff", "line": 99})).await["result"].clone();
+    assert_eq!(
+        (r["diffs"][0]["diff"].clone(), r["next"].clone()),
+        (json!(""), Value::Null)
+    );
+    // 單行超過 2 KiB 截斷；剛好 2 KiB 不算
+    let r = read(json!({"project": "7", "iid": 25, "section": "diff"})).await["result"].clone();
+    assert_eq!(
+        (len(&r["diffs"][0]["diff"]), r["truncated"].clone()),
+        (LINE + 1, json!(true))
+    );
+    let r = read(json!({"project": "7", "iid": 30, "section": "diff"})).await["result"].clone();
+    assert_eq!(
+        (len(&r["diffs"][0]["diff"]), r["truncated"].clone()),
+        (LINE + 1, json!(false))
+    );
+    // 小檔案一頁讀完；path 只讀那個檔案 (old_path 或 new_path)
+    let r = read(json!({"project": "7", "iid": 26, "section": "diff"})).await["result"].clone();
+    assert_eq!(
+        (r["diffs"].as_array().unwrap().len(), r["next"].clone()),
+        (5, Value::Null)
+    );
+    let r = read(json!({"project": "7", "iid": 26, "section": "diff", "path": "f3"})).await["result"].clone();
+    assert_eq!(
+        (r["file_count"].clone(), r["diffs"][0]["new_path"].clone()),
+        (json!(1), json!("f3"))
+    );
+    // 跨檔案 (每行 1000 字元，JSON 中加上 `\n` 為 1002；每個檔案的欄位 111＋96＝207)：
+    // f0 10 行 (207＋10020＝10227)，f1 10 行 (到 20454)，f2 只放得下 3 行 (20661＋3006＝23667；第 4 行會到 24669 > 24576)
+    let r = read(json!({"project": "7", "iid": 29, "section": "diff"})).await["result"].clone();
+    let d = r["diffs"].as_array().unwrap();
+    assert_eq!(d.len(), 3);
+    assert_eq!(
+        (d[2]["from_line"].clone(), d[2]["to_line"].clone()),
+        (json!(0), json!(3))
+    );
+    assert_eq!(
+        (r["next"]["offset"].clone(), r["next"]["line"].clone()),
+        (json!(2), json!(3))
+    );
+    // GitLab 沒有給完整的 diff
+    let r = read(json!({"project": "7", "iid": 28, "section": "diff"})).await["result"].clone();
+    assert_eq!(
+        (r["truncated"].clone(), r["diffs"][0]["incomplete"].clone()),
+        (json!(true), json!(true))
+    );
+
+    // overview 的檔案清單分頁：達 500 筆分頁上限 (truncated)，逐頁接續剛好讀完 500 個，每頁不超過一頁的大小
+    let mut offset = 0;
+    let mut seen = 0;
+    let mut n = 0;
+    loop {
+        let v = read(json!({"project": "7", "iid": 27, "offset": offset})).await;
+        let r = v["result"].clone();
+        assert!(v.to_string().len() < PAGE + 2_048, "page too large");
+        assert_eq!(
+            (r["file_count"].clone(), r["truncated"].clone()),
+            (json!(500), json!(true))
+        );
+        assert_eq!(r["description"].is_null(), offset != 0);
+        let f = r["files"].as_array().unwrap();
+        assert_eq!(f[0]["added"], 1);
+        seen += f.len();
+        n += 1;
+        if r["next"].is_null() {
+            break;
+        }
+        offset = r["next"]["offset"].as_u64().unwrap();
+        assert_eq!(offset as usize, seen);
+    }
+    assert_eq!(seen, 500);
+    assert!(n > 1);
+
+    // 拒絕：path、line 只限 diff；未知區段與欄位；找不到的檔案
+    for (args, want) in [
+        (
+            json!({"project": "7", "iid": 26, "path": "f1"}),
+            "only for section diff",
+        ),
+        (
+            json!({"project": "7", "iid": 26, "section": "discussions", "line": 1}),
+            "only for section diff",
+        ),
+        (
+            json!({"project": "7", "iid": 26, "section": "all"}),
+            "invalid arguments",
+        ),
+        (
+            json!({"project": "7", "iid": 26, "section": "DIFF"}),
+            "invalid arguments",
+        ),
+        (json!({"project": "7", "iid": 26, "offset": -1}), "invalid arguments"),
+        (json!({"project": "7", "iid": 26, "page": 2}), "invalid arguments"),
+        (
+            json!({"project": "7", "iid": 26, "section": "diff", "path": "../f1"}),
+            "no such file",
+        ),
+        (
+            json!({"project": "7", "iid": 26, "section": "diff", "path": "F1"}),
+            "no such file",
+        ),
+    ] {
+        let v = read(args.clone()).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(want), "{args}: {v}");
     }
 }
 
@@ -2880,4 +2974,107 @@ async fn exact_exclusions_accumulate_across_deliveries() {
         assert!(!repo.join(path).exists(), "{rev}");
         assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "{rev}");
     }
+}
+
+/// resolve_ref：分支 (含 `/`)、tag、預設分支、完整 SHA 解析成 commit，名稱最長的優先；範圍外、clone 關閉、
+/// 路徑穿越、編碼變形、`-` 開頭、大寫 SHA 當成名稱 (不會被當成 commit) 都拒絕
+#[tokio::test]
+async fn resolve_ref_pins_branches_and_tags() {
+    let s = server().await;
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let c = "c".repeat(40);
+    let d = "d".repeat(40);
+    for (id, path_ns) in [(7, "g/p"), (8, "other/x")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/projects/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": id, "path_with_namespace": path_ns,
+                "http_url_to_repo": format!("{}/{path_ns}.git", s.uri()), "default_branch": "main"
+            })))
+            .mount(&s)
+            .await;
+    }
+    // 完整的 ref 名稱：分支、tag (v2 兩者都有：分支優先)；只給名稱 (GitLab 會先找 tag) 或短 SHA 都不查
+    let e = "e".repeat(40);
+    let f = "f".repeat(40);
+    for (r, sha) in [
+        ("refs%2Fheads%2Fmain", &a),
+        ("refs%2Fheads%2Ffeature%2Fx", &b),
+        ("refs%2Ftags%2Fv1.0", &c),
+        (d.as_str(), &d),
+        ("refs%2Fheads%2Fv2", &e),
+        ("refs%2Ftags%2Fv2", &f),
+        ("v2", &f),
+        ("abc1234", &f),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/projects/7/repository/commits/{r}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": sha})))
+            .mount(&s)
+            .await;
+    }
+    // 其他名稱：404
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(
+            r"^/api/v4/projects/7/repository/commits/.*$",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(10)
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let mut resolve = async |project: &str, rest: &str| -> Value {
+        let req = json!({"id": 2, "op": "resolve_ref", "args": {"project": project, "rest": rest}});
+        call(&mut cw, &mut cr, &req.to_string()).await
+    };
+    for (rest, sha, file) in [
+        ("", &a, ""),
+        ("HEAD", &a, ""),
+        ("HEAD/skills/review", &a, "skills/review"),
+        ("main/skills/review/", &a, "skills/review"),
+        // 分支名稱含 `/`：`feature/x` 存在，`feature` 不存在
+        ("feature/x/skills/a", &b, "skills/a"),
+        ("v1.0/plugins/p", &c, "plugins/p"),
+        (&format!("{d}/rules/style.md"), &d, "rules/style.md"),
+        ("v2/x", &e, "x"),
+    ] {
+        let v = resolve("7", rest).await;
+        assert_eq!(v["result"]["sha"], json!(sha), "{rest}: {v}");
+        assert_eq!(v["result"]["file_path"], file, "{rest}");
+        assert_eq!(v["result"]["project_id"], 7, "{rest}");
+    }
+    for (project, rest, want) in [
+        ("7", "nope/skills", "no such branch or tag"),
+        // 短 SHA 不當成 commit (GitLab 只給名稱時會接受)
+        ("7", "abc1234", "no such branch or tag"),
+        // 大寫 SHA 不是 commit：當成名稱查詢 (不存在)
+        ("7", &"D".repeat(40), "no such branch or tag"),
+        ("7", "main/../x", "invalid branch"),
+        ("7", "main/%2e%2e/x", "invalid branch"),
+        ("7", "main//x", "invalid branch"),
+        ("7", "-main", "invalid branch"),
+        ("7", "main/a b", "invalid branch"),
+        ("7", "main\\x", "invalid branch"),
+        ("7", "x.lock", "invalid branch"),
+        ("7", "main:x", "invalid branch"),
+        ("8", "main", "not in the gitlab scope"),
+    ] {
+        let v = resolve(project, rest).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains(want),
+            "{project} {rest}: {v}"
+        );
+    }
+    let req = json!({"id": 3, "op": "resolve_ref", "args": {"project": "7", "rest": "main", "extra": 1}});
+    assert!(call(&mut cw, &mut cr, &req.to_string()).await["error"].is_string());
 }

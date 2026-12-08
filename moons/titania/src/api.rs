@@ -836,6 +836,34 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::ClaudeUpdate => {
+            let args: ag::ClaudeRemove = try_parse!(structure(body));
+            match core.call::<ag::ClaudeAddPreview>(user, Op::ClaudeUpdate(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::MarketAdd => {
+            let args: ag::MarketAdd = try_parse!(structure(body));
+            match core.call::<ag::ClaudeChanged>(user, Op::MarketAdd(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::MarketRemove => {
+            let args: ag::MarketName = try_parse!(structure(body));
+            match core.call::<ag::ClaudeChanged>(user, Op::MarketRemove(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::MarketBrowse => {
+            let args: ag::MarketName = try_parse!(structure(body));
+            match core.call::<ag::MarketView>(user, Op::MarketBrowse(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {

@@ -34,7 +34,10 @@ async fn main() -> ExitCode {
         ["control"] => control().await,
         ["health"] => health(),
         ["github-fetch", spec] => github_fetch(spec).await,
-        _ => Err("usage: oberon serve | control | health | github-fetch <owner>/<repo>@<sha>[/<path>]".to_string()),
+        _ => Err(
+            "usage: oberon serve | control | health | github-fetch <owner>/<repo>@<sha>[/<path>] | github-fetch <owner>/<repo>:<branch or tag>[/<path>]"
+                .to_string(),
+        ),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -46,17 +49,24 @@ async fn main() -> ExitCode {
 }
 
 /// `oberon-github` 容器 (一次性)：依 commit SHA 取得 github.com 公開 repo 的子目錄，寫到 `OBERON_GITHUB_OUT`。
-/// 成功時 stdout 印一行 JSON (`{"files":…,"bytes":…}`)。
+/// 分支或 tag 先以 `git ls-remote` 解析成 commit。成功時 stdout 印一行 JSON
+/// (`{"files":…,"bytes":…,"single_file":…,"sha":…,"path":…}`)。
 async fn github_fetch(spec: &str) -> Result<(), String> {
-    let spec = oberon::github::Spec::parse(spec)?;
+    let target = oberon::github::Target::parse(spec)?;
     let out = PathBuf::from(env("OBERON_GITHUB_OUT", DEFAULT_GITHUB_OUT));
     let work = PathBuf::from(env("OBERON_GITHUB_WORK", DEFAULT_GITHUB_WORK));
-    let sum = oberon::github::fetch(&Git::HTTPS, &spec.url(), &spec, &work, &out).await;
+    let res = async {
+        let spec = oberon::github::pin(&Git::HTTPS, target, &work).await?;
+        let sum = oberon::github::fetch(&Git::HTTPS, &spec.url(), &spec, &work, &out).await?;
+        Ok::<_, String>((spec, sum))
+    }
+    .await;
     let _ = std::fs::remove_dir_all(&work);
-    let sum = sum?;
+    let (spec, sum) = res?;
     println!(
         "{}",
-        serde_json::json!({"files": sum.files, "bytes": sum.bytes, "single_file": sum.single_file})
+        serde_json::json!({"files": sum.files, "bytes": sum.bytes, "single_file": sum.single_file,
+                           "sha": spec.sha, "path": spec.path})
     );
     Ok(())
 }

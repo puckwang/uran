@@ -663,6 +663,46 @@ pub struct ClaudeView {
     /// 加入的項目 (`uran claude add` 或 WebUI 的 `claude.add`)
     #[serde(default)]
     pub items: Vec<ClaudeItem>,
+    /// 登錄的 plugin marketplace
+    #[serde(default)]
+    pub marketplaces: Vec<MarketItem>,
+}
+
+/// 登錄的 marketplace
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketItem {
+    pub name: String,
+    /// 來源 (`github:<o>/<r>:<branch>` 等)
+    pub source: String,
+}
+
+/// `claude.market_browse` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketView {
+    pub name: String,
+    pub description: String,
+    /// marketplace 固定 commit 的來源
+    pub root: String,
+    pub plugins: Vec<MarketPlugin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketPlugin {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// `not_installed`、`installed`、`update`、`unsupported`
+    pub status: String,
+    /// 已安裝時的項目 (`plugins/<名稱>`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// 不能安裝的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// 一個已加入的項目：`<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)
@@ -672,9 +712,12 @@ pub struct ClaudeItem {
     pub key: String,
     pub files: u64,
     pub bytes: u64,
-    /// 加入時的來源 (`github:`、`gitlab:`；本機路徑加入的沒有)，「更新」以它為預設值
+    /// 加入時的來源 (固定 commit 的 `github:`、`gitlab:`；本機路徑加入的沒有)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// 以分支、tag 或 marketplace 加入的：「更新」 (`claude.update`) 重新解析的來源
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
 }
 
 /// 以字串規則檢查的參數 (`parse` 與 Deserialize 共用)
@@ -728,21 +771,38 @@ pub fn claude_name_ok(n: &str) -> bool {
 }
 
 checked_string!(
-    /// `claude.add` 的來源：`github:<owner>/<repo>@<SHA>[/<路徑>]` 或 `gitlab:<專案>@<SHA>[/<路徑>]`
+    /// `claude.add` 的來源：GitHub 或 GitLab 的 https 網址、`github:<owner>/<repo>@<SHA>[/<路徑>]`、
+    /// `github:<owner>/<repo>:<分支或 tag>[/<路徑>]` (gitlab: 同)，或 `<plugin>@<marketplace>`
     /// (只檢查前綴與字元；完整的格式由 core 檢查)。不接受本機路徑
     ClaudeSource,
     "source",
-    "must be github:<owner>/<repo>@<commit SHA>[/<path>] or gitlab:<project>@<commit SHA>[/<path>]",
-    |s| {
-        let rest = s.strip_prefix("github:").or_else(|| s.strip_prefix("gitlab:"));
-        rest.is_some_and(|r| {
-            (1..=1200).contains(&r.len())
-                && !r.starts_with('-')
-                && r.contains('@')
-                && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@'))
-        })
-    }
+    "must be a GitHub or GitLab URL, github:<owner>/<repo>@<commit SHA>[/<path>], gitlab:<project>@<commit SHA>[/<path>] or <plugin>@<marketplace>",
+    claude_source_ok
 );
+
+/// [`ClaudeSource`] 的規則
+pub fn claude_source_ok(s: &str) -> bool {
+    if let Some(u) = s.strip_prefix("https://") {
+        // 網址：可見的 ASCII (不含空白、引號、`\`、`<>`)；host 與路徑由 core 檢查
+        return (1..=2040).contains(&u.len())
+            && u.bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'\\' | b'<' | b'>' | b'`'));
+    }
+    if let Some((p, m)) = s.split_once('@')
+        && claude_name_ok(p)
+        && claude_name_ok(m)
+    {
+        return true;
+    }
+    let rest = s.strip_prefix("github:").or_else(|| s.strip_prefix("gitlab:"));
+    rest.is_some_and(|r| {
+        (1..=1200).contains(&r.len())
+            && !r.starts_with('-')
+            && r.matches(['@', ':']).count() == 1
+            && r.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@' | b':'))
+    })
+}
 
 checked_string!(
     /// 項目名稱 (`--name`)
@@ -809,11 +869,27 @@ fn short_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(s)
 }
 
-/// `claude.remove`
+/// `claude.remove`、`claude.update` (以分支、tag 或 marketplace 重新取得並預覽)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeRemove {
     pub item: ClaudeKey,
+}
+
+/// `claude.market_add`：登錄 marketplace (GitHub 或 GitLab 的 repo)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketAdd {
+    pub source: ClaudeSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<ClaudeName>,
+}
+
+/// `claude.market_remove`、`claude.market_browse`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketName {
+    pub name: ClaudeName,
 }
 
 /// `claude.add` 的預覽
@@ -823,6 +899,9 @@ pub struct ClaudeAddPreview {
     pub token: String,
     /// `<種類>/<名稱>`
     pub item: String,
+    /// 固定 commit 的來源 (分支、tag 與 marketplace 解析後的結果；寫入與記錄的就是它)
+    #[serde(default)]
+    pub source: String,
     /// 取代同名的項目
     pub replacing: bool,
     pub files: Vec<ClaudeFile>,
@@ -1124,8 +1203,48 @@ mod claude_add_tests {
             format!("gitlab:g/p@{sha}/a\\b"),
             format!("gitlab:g/p@{sha}/\u{202e}x"),
             format!("github:{}@{sha}", "a".repeat(1200)),
+            // 網址：https 以外、空白、引號、控制字元、過長
+            "http://github.com/o/r".into(),
+            "https://github.com/o/r tree".into(),
+            "https://github.com/o/\"r".into(),
+            "https://github.com/o/r\n".into(),
+            "https://github.com/\u{202e}r".into(),
+            format!("https://github.com/{}", "a".repeat(2040)),
+            // 分支與固定 commit 混用、兩個 `:`
+            format!("github:o/r:main@{sha}"),
+            "github:o/r:a:b".into(),
+            // marketplace：名稱規則
+            "../x@kit".into(),
+            "x@../kit".into(),
+            "x@k@y".into(),
+            "@kit".into(),
         ] {
             assert!(ClaudeSource::parse(&bad).is_err(), "{bad}");
+        }
+        for ok in [
+            "https://github.com/o/r/tree/main/skills/pdf",
+            "https://git.example.com/g/p/-/tree/feature/x/a?ref_type=heads",
+            "github:o/r:main/skills/a",
+            "github:o/r:",
+            "gitlab:g/p:v1.0",
+            "review@puck-orbit",
+        ] {
+            assert!(ClaudeSource::parse(ok).is_ok(), "{ok}");
+        }
+        assert!(serde_json::from_value::<MarketAdd>(serde_json::json!({"source": "https://github.com/o/r"})).is_ok());
+        for bad in [
+            serde_json::json!({"source": "https://github.com/o/r", "url": "x"}),
+            serde_json::json!({"source": "https://github.com/o/r", "name": "../x"}),
+            serde_json::json!({"source": "/etc"}),
+        ] {
+            assert!(serde_json::from_value::<MarketAdd>(bad.clone()).is_err(), "{bad}");
+        }
+        for bad in [
+            serde_json::json!({"name": "a/b"}),
+            serde_json::json!({"name": "k", "x": 1}),
+            serde_json::json!({}),
+        ] {
+            assert!(serde_json::from_value::<MarketName>(bad.clone()).is_err(), "{bad}");
         }
         for bad in ["", ".x", "-x", "a/b", "..", "a b", &"a".repeat(65)] {
             assert!(ClaudeName::parse(bad).is_err(), "{bad}");

@@ -116,6 +116,28 @@ struct ReadMrArgs {
     /// 範圍外的專案 (使用者已核准)：只要 bot 看得到 (仍限設定的 GitLab、扣掉排除的)
     #[serde(default)]
     out_of_scope: bool,
+    #[serde(default)]
+    section: MrSection,
+    /// 只限 `diff`：只讀這個檔案 (`new_path` 或 `old_path`)
+    #[serde(default)]
+    path: Option<String>,
+    /// `overview` 為檔案清單、`discussions` 為留言、`diff` 為檔案的起點 (從 0 起算)
+    #[serde(default)]
+    offset: usize,
+    /// 只限 `diff`：第一個檔案從第幾行開始 (從 0 起算)
+    #[serde(default)]
+    line: usize,
+}
+
+/// `read_mr` 的區段：一次只回傳一頁 (約 [`READ_MR_PAGE`])，後面還有時回傳 `next` (下一次呼叫要帶的參數)
+#[derive(Deserialize, serde::Serialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+enum MrSection {
+    /// 中繼資料、描述、留言數與檔案清單 (每個檔案的增減行數與大小)
+    #[default]
+    Overview,
+    Discussions,
+    Diff,
 }
 
 /// 任務的 MR 或 Issue (core 已確認任務是 agent claim 中的)
@@ -156,9 +178,10 @@ struct SearchArgs {
     query: String,
 }
 
-/// 檔案差異清洗並套用上限 (每個檔案 [`READ_MR_DIFF`]、合計 [`READ_MR_TOTAL`])；`size` 為已用掉的大小。
+/// 檔案差異清洗並套用上限 (每個檔案 [`READ_MR_DIFF`]、合計 [`READ_MR_TOTAL`])。
 /// 有任何截斷、略過或 GitLab 沒有給完整的 diff 時第二個值為 true
-fn clip_diffs_from(files: Vec<crate::gitlab::FileDiff>, mut size: usize) -> (Vec<Value>, bool) {
+fn clip_diffs(files: Vec<crate::gitlab::FileDiff>) -> (Vec<Value>, bool) {
+    let mut size = 0;
     let mut truncated = false;
     let mut diffs = Vec::new();
     for f in files {
@@ -179,8 +202,159 @@ fn clip_diffs_from(files: Vec<crate::gitlab::FileDiff>, mut size: usize) -> (Vec
     (diffs, truncated)
 }
 
-fn clip_diffs(files: Vec<crate::gitlab::FileDiff>) -> (Vec<Value>, bool) {
-    clip_diffs_from(files, 0)
+/// 截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
+fn clip_bytes(s: &str, max: usize) -> (&str, bool) {
+    if s.len() <= max {
+        return (s, false);
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], true)
+}
+
+/// 檔案差異的共同欄位
+fn diff_meta(f: &crate::gitlab::FileDiff) -> serde_json::Map<String, Value> {
+    let v = json!({
+        "old_path": clean(&f.old_path, 1024, true),
+        "new_path": clean(&f.new_path, 1024, true),
+        "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
+        // GitLab 沒有給完整的 diff (檔案太大或被收合)
+        "incomplete": f.too_large || f.collapsed,
+    });
+    match v {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    }
+}
+
+/// `read_mr` overview 的檔案清單：從 `offset` 起，每個檔案的增減行數與 diff 大小，加到 `budget` 為止。
+/// 第二個值為下一頁的 offset
+fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize) -> (Vec<Value>, Option<usize>) {
+    let mut out = Vec::new();
+    let mut size = 0;
+    for (i, f) in files.iter().enumerate().skip(offset) {
+        let mut m = diff_meta(f);
+        let (mut added, mut removed) = (0u64, 0u64);
+        for l in f.diff.lines() {
+            match l.as_bytes().first() {
+                Some(b'+') => added += 1,
+                Some(b'-') => removed += 1,
+                _ => {}
+            }
+        }
+        m.insert("added".into(), json!(added));
+        m.insert("removed".into(), json!(removed));
+        m.insert("lines".into(), json!(f.diff.lines().count()));
+        let v = Value::Object(m);
+        let n = v.to_string().len();
+        if !out.is_empty() && size + n > budget {
+            return (out, Some(i));
+        }
+        size += n;
+        out.push(v);
+    }
+    (out, None)
+}
+
+/// `read_mr` 的留言：從第 `offset` 則起加到 [`READ_MR_PAGE`] 為止 (至少一則)，每則 [`READ_MR_NOTE`] 位元組。
+/// 回傳 (留言, 是否有內容被截斷, 下一頁的 offset)
+fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
+    let mut out = Vec::new();
+    let mut size = 0;
+    let mut truncated = false;
+    for (i, n) in notes.iter().enumerate().skip(offset) {
+        let body = clean(&n.body, usize::MAX, false);
+        let (body, cut) = clip_bytes(&body, READ_MR_NOTE);
+        let v = json!({
+            "index": i,
+            "author": clean(&n.author.username, 255, true),
+            "created_at": clean(&n.created_at, 40, true),
+            "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
+            "body": body,
+        });
+        // 整則 (含作者、檔案等欄位與 JSON 跳脫) 計入：空白的留言也佔頁面
+        let n = v.to_string().len();
+        if !out.is_empty() && size + n > READ_MR_PAGE {
+            return (out, truncated, Some(i));
+        }
+        truncated |= cut;
+        size += n;
+        out.push(v);
+    }
+    (out, truncated, None)
+}
+
+/// `read_mr` 的 diff 片段除了 `diff_meta` 之外的欄位 (`lines`、`from_line`、`to_line`、`diff` 的鍵與數字) 的上限
+const DIFF_FIELDS: usize = 96;
+
+/// 字串放進 JSON 後的長度 (不含引號)
+fn json_len(s: &str) -> usize {
+    serde_json::to_string(s).map_or(s.len(), |j| j.len() - 2)
+}
+
+/// `read_mr` 的 diff：從第 `offset` 個檔案的第 `line` 行起，以行為單位加到 [`READ_MR_PAGE`] 為止 (至少一行)。
+/// 每個檔案最多 [`READ_MR_DIFF_FILE`] 位元組、每行 [`READ_MR_LINE`] 位元組。
+/// 回傳 (檔案片段, 是否有內容被截斷, 下一頁的 (offset, line))
+fn mr_diff_page(
+    files: &[crate::gitlab::FileDiff],
+    offset: usize,
+    mut line: usize,
+) -> (Vec<Value>, bool, Option<(usize, usize)>) {
+    let mut out = Vec::new();
+    let mut size = 0;
+    let mut truncated = false;
+    for (i, f) in files.iter().enumerate().skip(offset) {
+        let all = clean(&f.diff, usize::MAX, false);
+        let (all, cut) = clip_bytes(&all, READ_MR_DIFF_FILE);
+        truncated |= cut || f.too_large || f.collapsed;
+        let lines: Vec<&str> = all.lines().collect();
+        let start = line.min(lines.len());
+        line = 0;
+        // 檔案的其他欄位 (路徑等) 與行數欄位也計入頁面
+        let meta = Value::Object(diff_meta(f)).to_string().len() + DIFF_FIELDS;
+        let mut chunk = String::new();
+        let mut chunk_len = 0;
+        let mut end = start;
+        for l in &lines[start..] {
+            let (l, cut) = clip_bytes(l, READ_MR_LINE);
+            // JSON 跳脫後的長度 (加上換行的 `\n`)
+            let n = json_len(l) + 2;
+            if (!out.is_empty() || end > start) && size + meta + chunk_len + n > READ_MR_PAGE {
+                break;
+            }
+            truncated |= cut;
+            chunk.push_str(l);
+            chunk.push('\n');
+            chunk_len += n;
+            end += 1;
+        }
+        size += meta + chunk_len;
+        let mut m = diff_meta(f);
+        m.insert("lines".into(), json!(lines.len()));
+        m.insert("from_line".into(), json!(start));
+        m.insert("to_line".into(), json!(end));
+        m.insert("diff".into(), json!(chunk));
+        out.push(Value::Object(m));
+        if end < lines.len() {
+            return (out, truncated, Some((i, end)));
+        }
+        if size > READ_MR_PAGE && i + 1 < files.len() {
+            return (out, truncated, Some((i + 1, 0)));
+        }
+    }
+    (out, truncated, None)
+}
+
+/// `resolve_ref`：範圍內專案的分支或 tag (`<ref>[/<path>]`，見 [`crate::github::ref_query`]) 解析成 commit
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveRefArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    #[serde(default)]
+    rest: String,
 }
 
 #[derive(Deserialize)]
@@ -227,11 +401,18 @@ const SEARCH_QUERY: std::ops::RangeInclusive<usize> = 2..=200;
 const REPORT_FAILURES: usize = 50;
 const REPORT_OUTPUT: usize = 2 * 1024;
 
-/// `read_mr` 的上限：描述、每則留言、每個檔案差異的字元數，與整個結果的大小
+/// `read_threads`、`read_issue`、`mr_versions` 的上限：描述、每則留言、每個檔案差異的字元數，與整個結果的大小
 const READ_MR_TEXT: usize = 64 * 1024;
 const READ_MR_NOTE: usize = 8 * 1024;
 const READ_MR_DIFF: usize = 32 * 1024;
 const READ_MR_TOTAL: usize = 512 * 1024;
+/// `read_mr` 每次回傳的內容約略上限 (位元組)：Claude Code 的 MCP tool 結果太大時 agent 讀不到，所以分頁
+const READ_MR_PAGE: usize = 24 * 1024;
+/// `read_mr` overview 中描述的上限 (位元組；其餘空間給檔案清單)
+const READ_MR_DESCRIPTION: usize = 12 * 1024;
+/// `read_mr` 的 diff：每個檔案與每行的上限 (位元組)
+const READ_MR_DIFF_FILE: usize = 4 * 1024 * 1024;
+const READ_MR_LINE: usize = 2 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -814,54 +995,100 @@ impl Link {
                     checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?
                 };
                 let in_scope = r.cfg.scope.contains(p.id, &p.path_with_namespace);
+                if a.section != MrSection::Diff && (a.path.is_some() || a.line != 0) {
+                    return Err("path and line are only for section diff".into());
+                }
                 let mr = r.gl.merge_request(p.id, a.iid).await?;
                 if mr.iid != a.iid {
                     return Err("merge request was not found".into());
                 }
-                // 任何內容因上限截斷或略過 (description、單則留言或 diff、合計、分頁) 時為 true
-                let (description, mut truncated) =
-                    clean_clipped(mr.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false);
-                let mut size = description.len();
-                let mut notes = Vec::new();
-                let discussions = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
-                truncated |= !listing_complete(discussions.len());
-                for n in discussions.into_iter().flat_map(|d| d.notes).filter(|n| !n.system) {
-                    if size > READ_MR_TOTAL {
-                        truncated = true;
-                        break;
-                    }
-                    let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
-                    truncated |= cut;
-                    size += body.len();
-                    notes.push(json!({
-                        "author": clean(&n.author.username, 255, true),
-                        "created_at": clean(&n.created_at, 40, true),
-                        "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
-                        "body": body,
-                    }));
-                }
-                let files = r.gl.mr_diffs(p.id, a.iid).await?;
-                truncated |= !listing_complete(files.len());
-                let (diffs, cut) = clip_diffs_from(files, size);
-                truncated |= cut;
-                let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
-                Ok(json!({
+                let mut out = json!({
                     "project_id": p.id,
                     "path": clean(&p.path_with_namespace, 255, true),
                     "in_scope": in_scope,
                     "iid": mr.iid,
-                    "state": clean(&mr.state, 32, true),
-                    "author": author.unwrap_or_default(),
-                    "title": clean(&mr.title, 255, true),
-                    "description": description,
-                    "source_branch": clean(&mr.source_branch, 255, true),
-                    "target_branch": clean(&mr.target_branch, 255, true),
-                    "sha": mr.sha.filter(|s| git::valid_sha(s)),
-                    "web_url": crate::poll::safe_url(&mr.web_url, &r.cfg),
-                    "discussions": notes,
-                    "diffs": diffs,
-                    "truncated": truncated,
-                }))
+                    "sha": mr.sha.as_deref().filter(|s| git::valid_sha(s)),
+                    "section": a.section,
+                });
+                let next = |section: &str, offset: usize, line: Option<usize>, path: Option<&str>| {
+                    let mut n = json!({"project": a.project, "iid": a.iid, "section": section, "offset": offset});
+                    if let Some(l) = line {
+                        n["line"] = json!(l);
+                    }
+                    if let Some(p) = path {
+                        n["path"] = json!(p);
+                    }
+                    n
+                };
+                // 任何內容因上限截斷或 GitLab 沒有給完整時為 true；分頁 (`next`) 不算截斷
+                let truncated;
+                match a.section {
+                    MrSection::Overview => {
+                        let notes = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
+                        let mut t = !listing_complete(notes.len());
+                        let note_count = notes.iter().flat_map(|d| &d.notes).filter(|n| !n.system).count();
+                        let files = r.gl.mr_diffs(p.id, a.iid).await?;
+                        t |= !listing_complete(files.len());
+                        let mut budget = READ_MR_PAGE;
+                        if a.offset == 0 {
+                            let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
+                            let d = clean(mr.description.as_deref().unwrap_or_default(), usize::MAX, false);
+                            let (d, cut) = clip_bytes(&d, READ_MR_DESCRIPTION);
+                            t |= cut;
+                            budget -= d.len();
+                            out["state"] = json!(clean(&mr.state, 32, true));
+                            out["author"] = json!(author.unwrap_or_default());
+                            out["title"] = json!(clean(&mr.title, 255, true));
+                            out["description"] = json!(d);
+                            out["source_branch"] = json!(clean(&mr.source_branch, 255, true));
+                            out["target_branch"] = json!(clean(&mr.target_branch, 255, true));
+                            out["web_url"] = json!(crate::poll::safe_url(&mr.web_url, &r.cfg));
+                        }
+                        let (list, more) = mr_file_list(&files, a.offset, budget);
+                        out["discussion_notes"] = json!(note_count);
+                        out["file_count"] = json!(files.len());
+                        out["files_offset"] = json!(a.offset);
+                        out["files"] = json!(list);
+                        out["next"] = more.map_or(Value::Null, |o| next("overview", o, None, None));
+                        truncated = t;
+                    }
+                    MrSection::Discussions => {
+                        let d = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
+                        let complete = listing_complete(d.len());
+                        let notes: Vec<_> = d.into_iter().flat_map(|d| d.notes).filter(|n| !n.system).collect();
+                        let (page, cut, more) = mr_notes_page(&notes, a.offset);
+                        out["total"] = json!(notes.len());
+                        out["discussions"] = json!(page);
+                        out["next"] = more.map_or(Value::Null, |o| next("discussions", o, None, None));
+                        truncated = cut || !complete;
+                    }
+                    MrSection::Diff => {
+                        let files = r.gl.mr_diffs(p.id, a.iid).await?;
+                        let complete = listing_complete(files.len());
+                        let files: Vec<_> = match &a.path {
+                            Some(want) => {
+                                let f: Vec<_> = files
+                                    .into_iter()
+                                    .filter(|f| &f.new_path == want || &f.old_path == want)
+                                    .collect();
+                                if f.is_empty() {
+                                    return Err(
+                                        "no such file in this merge request (see files in section overview)".into()
+                                    );
+                                }
+                                f
+                            }
+                            None => files,
+                        };
+                        let (page, cut, more) = mr_diff_page(&files, a.offset, a.line);
+                        out["file_count"] = json!(files.len());
+                        out["diffs"] = json!(page);
+                        out["next"] = more.map_or(Value::Null, |(o, l)| next("diff", o, Some(l), a.path.as_deref()));
+                        truncated = cut || !complete;
+                    }
+                }
+                out["truncated"] = json!(truncated);
+                Ok(out)
             }
             "read_threads" => {
                 let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -1097,6 +1324,46 @@ impl Link {
                     "failures": failures,
                     "truncated": truncated,
                 }))
+            }
+            "resolve_ref" => {
+                let a: ResolveRefArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or("not initialized")?;
+                r.cfg.require(r.cfg.allow.clone, "clone")?;
+                let q = crate::github::ref_query(&a.rest)?;
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                // 分支優先於 tag：以完整的 ref 名稱查 (只給名稱時 GitLab 依 git rev-parse 先找 tag，也接受短 SHA)
+                let cands: Vec<(String, String)> = match q {
+                    crate::github::RefQuery::Sha(s, path) => vec![(s, path)],
+                    crate::github::RefQuery::Head(path) => {
+                        let b = p.default_branch.clone().filter(|b| git::valid_branch(b));
+                        vec![(
+                            format!("refs/heads/{}", b.ok_or("the project has no default branch")?),
+                            path,
+                        )]
+                    }
+                    crate::github::RefQuery::Names(c) => c
+                        .into_iter()
+                        .flat_map(|(name, path)| {
+                            [
+                                (format!("refs/heads/{name}"), path.clone()),
+                                (format!("refs/tags/{name}"), path),
+                            ]
+                        })
+                        .collect(),
+                };
+                // 名稱最長的在前；每個候選一次 API 呼叫 (最多 2 × MAX_DEPTH 個)
+                for (name, path) in cands {
+                    if let Some(sha) = r.gl.ref_commit_opt(p.id, &name).await?
+                        && git::valid_sha(&sha)
+                    {
+                        return Ok(
+                            json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true),
+                                         "sha": sha, "file_path": path}),
+                        );
+                    }
+                }
+                Err("no such branch or tag (or use a full commit SHA)".into())
             }
             "repo_tree" => {
                 let a: RepoTreeArgs =
@@ -1668,5 +1935,56 @@ mod bounds {
         assert!(valid_file_path(&"a".repeat(1024)));
         assert!(!valid_file_path(&"a".repeat(1025)));
         assert!(!valid_file_path(&format!("{}界", "a".repeat(1022))), "1025 bytes");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一頁的 JSON 不超過 [`READ_MR_PAGE`] (加上一則或一個檔案的餘裕)：空白留言、長路徑、要跳脫的字元都計入
+    #[test]
+    fn read_mr_pages_count_whole_entries() {
+        let page = |v: &[Value]| Value::Array(v.to_vec()).to_string().len();
+        // 空白內容、作者與檔案路徑很長的留言
+        let notes: Vec<crate::gitlab::Note> = (0..2000)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "id": i, "body": "", "author": {"id": 1, "username": "u".repeat(255)}, "created_at": "2026-12-08T00:00:00Z",
+                    "position": {"new_path": format!("{}/{i}", "d".repeat(1000))}
+                }))
+                .unwrap()
+            })
+            .collect();
+        let (out, _, next) = mr_notes_page(&notes, 0);
+        assert!(next.is_some() && out.len() < notes.len());
+        assert!(page(&out) <= READ_MR_PAGE + 2048, "{}", page(&out));
+        // 空 diff 且路徑很長的檔案 (例如大量改名)
+        let files: Vec<crate::gitlab::FileDiff> = (0..2000)
+            .map(|i| {
+                let p = format!("{}/{i}", "p".repeat(1000));
+                serde_json::from_value(json!({"old_path": p, "new_path": p, "diff": "", "renamed_file": true})).unwrap()
+            })
+            .collect();
+        let (out, _, next) = mr_diff_page(&files, 0, 0);
+        assert_eq!(next.map(|(_, l)| l), Some(0));
+        assert!(page(&out) <= READ_MR_PAGE + 4096, "{}", page(&out));
+        // 每行都要跳脫 (引號與反斜線讓 JSON 長度變成約兩倍)
+        let diff = "+\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\n".repeat(5000);
+        let files: Vec<crate::gitlab::FileDiff> =
+            vec![serde_json::from_value(json!({"old_path": "a", "new_path": "a", "diff": diff})).unwrap()];
+        let (out, _, next) = mr_diff_page(&files, 0, 0);
+        assert!(next.is_some());
+        assert!(page(&out) <= READ_MR_PAGE + 512, "{}", page(&out));
+        // 接續的頁面從下一行開始，行數加總等於全部
+        let mut seen = 0;
+        let mut at = Some((0, 0));
+        while let Some((o, l)) = at {
+            let (out, _, next) = mr_diff_page(&files, o, l);
+            assert_eq!(out[0]["from_line"], json!(seen));
+            seen = out[0]["to_line"].as_u64().unwrap() as usize;
+            at = next;
+        }
+        assert_eq!(seen, 5000);
     }
 }

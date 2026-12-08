@@ -90,6 +90,110 @@ impl Spec {
     }
 }
 
+/// 分支或 tag 的參照：`<ref>[/<path>]` (分支名稱可含 `/`，由實際存在的分支與 tag 決定分界)；
+/// 第一段為完整 SHA 時就是那個 commit，`HEAD` (或空字串) 為預設分支。每段只含英數與 `._-`
+pub fn valid_ref_rest(rest: &str) -> bool {
+    rest.is_empty()
+        || (rest.len() <= MAX_PATH
+            && rest.split('/').count() <= MAX_DEPTH
+            && rest.split('/').all(|s| {
+                !s.is_empty()
+                    && s != "."
+                    && s != ".."
+                    && !s.starts_with('-')
+                    && !s.ends_with(".lock")
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            }))
+}
+
+/// 參照怎麼解析成 commit
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefQuery {
+    /// 第一段就是完整 SHA；第二個值為路徑
+    Sha(String, String),
+    /// 預設分支 (`HEAD` 或空字串)；值為路徑
+    Head(String),
+    /// 依序嘗試的 (分支或 tag 名稱, 路徑)：名稱最長的在前
+    Names(Vec<(String, String)>),
+}
+
+/// `<ref>[/<path>]` → 解析方式 (格式不合時錯誤)
+pub fn ref_query(rest: &str) -> Result<RefQuery, String> {
+    let rest = rest.trim_end_matches('/');
+    if !valid_ref_rest(rest) {
+        return Err("invalid branch, tag or path (letters, digits, . _ - and / only)".into());
+    }
+    let segs: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('/').collect()
+    };
+    match segs.first() {
+        None => Ok(RefQuery::Head(String::new())),
+        Some(&"HEAD") => Ok(RefQuery::Head(segs[1..].join("/"))),
+        Some(s) if valid_sha(s) => Ok(RefQuery::Sha((*s).into(), segs[1..].join("/"))),
+        Some(_) => Ok(RefQuery::Names(
+            (1..=segs.len())
+                .rev()
+                .map(|k| (segs[..k].join("/"), segs[k..].join("/")))
+                .collect(),
+        )),
+    }
+}
+
+/// `git ls-remote` 的結果 (commit, ref 名稱) → `rest` 指的 commit 與路徑。分支優先於 tag；
+/// annotated tag 以 `^{}` (指向的 commit) 為準
+pub fn resolve_ref(refs: &[(String, String)], rest: &str) -> Result<(String, String), String> {
+    let find = |name: &str| refs.iter().find(|(_, r)| r == name).map(|(s, _)| s.clone());
+    let sha = |s: Option<String>| s.filter(|s| valid_sha(s));
+    match ref_query(rest)? {
+        RefQuery::Sha(s, p) => Ok((s, p)),
+        RefQuery::Head(p) => sha(find("HEAD"))
+            .map(|s| (s, p))
+            .ok_or_else(|| "the repository has no default branch".into()),
+        RefQuery::Names(cands) => cands
+            .into_iter()
+            .find_map(|(name, p)| {
+                sha(find(&format!("refs/heads/{name}")))
+                    .or_else(|| sha(find(&format!("refs/tags/{name}^{{}}"))))
+                    .or_else(|| sha(find(&format!("refs/tags/{name}"))))
+                    .map(|s| (s, p))
+            })
+            .ok_or_else(|| "no such branch or tag (or use a full commit SHA)".into()),
+    }
+}
+
+/// `github-fetch` 的參數：`<owner>/<repo>@<SHA>[/<path>]` (固定的 commit) 或 `<owner>/<repo>:<ref>[/<path>]`
+/// (分支或 tag，取得前以 `git ls-remote` 解析成 commit)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Pinned(Spec),
+    Ref { owner: String, repo: String, rest: String },
+}
+
+impl Target {
+    pub fn parse(s: &str) -> Result<Target, String> {
+        match s.split_once(':') {
+            Some((repo_part, rest)) if !repo_part.contains('@') => {
+                let Some((owner, repo)) = repo_part.split_once('/') else {
+                    return Err("missing <owner>/<repo>".into());
+                };
+                if !valid_owner(owner) || !valid_repo(repo) {
+                    return Err("invalid owner or repository name".into());
+                }
+                ref_query(rest)?;
+                Ok(Target::Ref {
+                    owner: owner.into(),
+                    repo: repo.into(),
+                    rest: rest.trim_end_matches('/').into(),
+                })
+            }
+            _ => Spec::parse(s).map(Target::Pinned),
+        }
+    }
+}
+
 /// 寫出的結果
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
@@ -97,6 +201,25 @@ pub struct Summary {
     pub bytes: u64,
     /// `spec.path` 本身是一個檔案 (不是目錄)
     pub single_file: bool,
+}
+
+/// 把 [`Target`] 解析成固定的 commit：`Ref` 以 `git ls-remote` (在 `work`) 取得分支與 tag
+pub async fn pin(git: &Git, target: Target, work: &Path) -> Result<Spec, String> {
+    match target {
+        Target::Pinned(s) => Ok(s),
+        Target::Ref { owner, repo, rest } => {
+            let url = format!("https://{HOST}/{owner}/{repo}.git");
+            let _ = std::fs::remove_dir_all(work);
+            std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+            git.init(work).await?;
+            let refs = git.ls_remote(work, &url).await?;
+            let (sha, path) = resolve_ref(&refs, &rest)?;
+            if !path.is_empty() && !valid_rel(&path) {
+                return Err("invalid path".into());
+            }
+            Ok(Spec { owner, repo, sha, path })
+        }
+    }
 }
 
 /// `out` 必須是已存在的空目錄 (不是 symlink)
@@ -250,6 +373,84 @@ mod tests {
     use crate::git::TreeItem;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn refs() -> Vec<(String, String)> {
+        let r = |c: char, n: &str| (c.to_string().repeat(40), n.to_string());
+        vec![
+            r('a', "HEAD"),
+            r('a', "refs/heads/main"),
+            r('b', "refs/heads/feature/x"),
+            r('e', "refs/heads/feature"),
+            // annotated tag：以 ^{} 指向的 commit 為準
+            r('9', "refs/tags/v1"),
+            r('c', "refs/tags/v1^{}"),
+            r('d', "refs/tags/v2"),
+            // 與 tag 同名的分支：分支優先
+            r('f', "refs/heads/v2"),
+            ("not-a-sha".into(), "refs/heads/bad".into()),
+        ]
+    }
+
+    #[test]
+    fn refs_resolve_to_commits() {
+        let x = |c: char| c.to_string().repeat(40);
+        for (rest, sha, path) in [
+            ("", x('a'), ""),
+            ("HEAD/skills/a", x('a'), "skills/a"),
+            ("main", x('a'), ""),
+            // 名稱最長的優先：feature/x 而不是 feature
+            ("feature/x/skills/a", x('b'), "skills/a"),
+            ("feature/y", x('e'), "y"),
+            ("v1/p", x('c'), "p"),
+            ("v2", x('f'), ""),
+            (&format!("{SHA}/a"), SHA.to_string(), "a"),
+        ] {
+            assert_eq!(resolve_ref(&refs(), rest).unwrap(), (sha, path.to_string()), "{rest}");
+        }
+        for bad in [
+            "bad",
+            "nope",
+            "refs/heads/main",
+            "main/../x",
+            "main//x",
+            "-x",
+            "main/a b",
+            "x.lock",
+            "%2e%2e",
+        ] {
+            assert!(resolve_ref(&refs(), bad).is_err(), "{bad}");
+        }
+        assert!(resolve_ref(&[], "").is_err(), "no HEAD");
+    }
+
+    #[test]
+    fn targets_are_pinned_or_refs() {
+        assert_eq!(
+            Target::parse(&format!("o/r@{SHA}/a")).unwrap(),
+            Target::Pinned(Spec::parse(&format!("o/r@{SHA}/a")).unwrap())
+        );
+        assert_eq!(
+            Target::parse("o/r:main/skills/a/").unwrap(),
+            Target::Ref {
+                owner: "o".into(),
+                repo: "r".into(),
+                rest: "main/skills/a".into()
+            }
+        );
+        assert!(matches!(Target::parse("o/r:").unwrap(), Target::Ref { rest, .. } if rest.is_empty()));
+        for bad in [
+            "o:main",
+            "-o/r:main",
+            "o/.r:main",
+            "o/r:../x",
+            "o/r:main/../x",
+            "o/r:a:b",
+            "o/r@main",
+            "o/r",
+        ] {
+            assert!(Target::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn specs() {

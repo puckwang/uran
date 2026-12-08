@@ -223,6 +223,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"project":"g/q","iid":4}"#,
             json!({"project": "g/q", "iid": 4}),
         ),
+        (
+            "read_mr",
+            r#"{"project":"g/q","iid":4,"section":"diff","path":"a.rs","offset":2,"line":40}"#,
+            json!({"project": "g/q", "iid": 4, "section": "diff", "path": "a.rs", "offset": 2, "line": 40}),
+        ),
         ("read_threads", r#"{"id":3}"#, json!({"id": 3})),
         (
             "resolve_thread",

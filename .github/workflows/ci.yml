@@ -35,11 +35,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ matrix.dir }}
       - run: cargo fmt --check
@@ -56,10 +56,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: |
@@ -74,19 +74,29 @@ jobs:
       - run: URAN_REQUIRE_SINKS_TESTS=1 cargo test --locked --test sinks
 
   # 授權、來源與 RustSec advisory (根目錄的 deny.toml 套用到所有 crate)
+  # cargo-deny 以 `cargo install --locked` 從 crates.io 取得 (依 index 的 checksum 與它自己的 Cargo.lock)，與本機指令相同；
+  # 不用第三方 action (它下載的 binary 沒有比對 checksum)。只編譯一次，逐一檢查七個 crate，全部跑完才回報
   licenses:
-    strategy:
-      fail-fast: false
-      matrix:
-        manifest: [core/Cargo.toml, moons/miranda/Cargo.toml, moons/oberon/Cargo.toml, moons/portia/Cargo.toml, moons/prospero/Cargo.toml, moons/titania/Cargo.toml, moons/titania/proto/Cargo.toml]
     runs-on: ubuntu-latest
+    env:
+      CARGO_DENY_VERSION: "0.20.2"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@c3bbe7e4e3f7baeee1a3dd9aec0a3b2aded580fb # v2.1.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
-          manifest-path: ${{ matrix.manifest }}
+          toolchain: stable
+      - run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+      - run: |
+          set -u
+          failed=""
+          for m in core moons/miranda moons/oberon moons/portia moons/prospero moons/titania moons/titania/proto; do
+            echo "::group::cargo deny $m"
+            cargo deny --log-level warn --manifest-path "$m/Cargo.toml" --all-features check || failed="$failed $m"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "cargo deny failed:$failed" >&2; exit 1; fi
 
   # titania 前端 (moons/titania/web)：在與 image 建置相同的 node image 內 (digest 鎖定)；不執行套件的 install script
   web:
@@ -210,11 +220,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
           toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             core
@@ -248,10 +258,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: cargo build --release --locked

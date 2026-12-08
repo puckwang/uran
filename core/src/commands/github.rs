@@ -3,7 +3,8 @@
 //!
 //! - oberon-github 是一次性容器 (`compose run --rm`)：不放任何 token，只經 egress-github (白名單只有 github.com)
 //! - 輸出目錄 `~/.uran/github/<隨機>/` (0700) 只掛給這一次的容器；讀完即刪除
-//! - 只接受完整的 commit SHA (分支與 tag 會移動，確認過的內容與之後取得的可能不同)
+//! - `@<SHA>` 為固定的 commit；`:<branch 或 tag>` 由 oberon-github 以 `git ls-remote` 解析成當下的 commit，
+//!   之後一律以固定的 commit 顯示與記錄 (分支與 tag 會移動，確認過的內容與之後取得的可能不同)
 //! - 格式在這裡只做粗略檢查 (當成單一參數交給容器，不經 shell)；完整的檢查在 oberon (`moons/oberon/src/github.rs`)
 
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use crate::{home, process};
 pub const PREFIX: &str = "github:";
 /// 資料目錄下的暫存位置
 pub const DIR: &str = "github";
+const LOCK: &str = "state/github-fetch.lock";
 use super::GITHUB_PROFILE as PROFILE;
 const SERVICE: &str = "oberon-github";
 const EGRESS: &str = "egress-github";
@@ -32,6 +34,10 @@ pub struct Fetched {
     pub file: Option<PathBuf>,
     /// 來源的 repo (`owner/repo`；GitLab 為專案路徑)：加入會執行程式的內容時要輸入它確認
     pub repo: String,
+    /// 固定 commit 的來源 (`github:<o>/<r>@<SHA>[/<path>]`、`gitlab:<專案>@<SHA>[/<path>]`)：預覽顯示、記錄的來源
+    pub pinned: String,
+    /// GitHub 的取得：持有到用完 (drop 時先刪除輸出目錄再釋放)，其他取得不會清掉或移除使用中的目錄與 egress-github
+    pub(super) _lock: Option<crate::lock::Lock>,
 }
 
 impl Drop for Fetched {
@@ -40,11 +46,12 @@ impl Drop for Fetched {
     }
 }
 
-/// 粗略的格式檢查並回傳預設名稱：`<owner>/<repo>@<40 hex>[/<path>]`，只含英數與 `._-/@`，不以 `-` 開頭
+/// 粗略的格式檢查並回傳 repo (`owner/repo`)：`<owner>/<repo>@<40 hex>[/<path>]` 或 `<owner>/<repo>:<ref>[/<path>]`，
+/// 只含英數與 `._-/@:`，`@`、`:` 只能有一個，不以 `-` 開頭
 pub fn check_spec(spec: &str) -> Result<String> {
     let bad = || {
         Error::new(format!(
-            "invalid GitHub source {:?}; use github:<owner>/<repo>@<full commit SHA>[/<path>]",
+            "invalid GitHub source {:?}; use a GitHub URL or github:<owner>/<repo>@<full commit SHA>[/<path>]",
             crate::sanitize::terminal_safe(spec)
         ))
     };
@@ -53,20 +60,78 @@ pub fn check_spec(spec: &str) -> Result<String> {
         || spec.starts_with('-')
         || !spec
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'@' | b':'))
+        || spec.matches(['@', ':']).count() != 1
     {
         return Err(bad());
     }
-    let (repo, rest) = spec.split_once('@').ok_or_else(bad)?;
-    let (_, name) = repo.split_once('/').ok_or_else(bad)?;
-    let (sha, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(Error::new(
-            "the commit must be a full 40-character lowercase SHA (branches and tags can move)",
-        ));
+    let (repo, rest) = spec.split_once(['@', ':']).ok_or_else(bad)?;
+    if repo.split('/').count() != 2 || repo.split('/').any(str::is_empty) {
+        return Err(bad());
     }
-    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    Ok(if last.is_empty() { name } else { last }.to_string())
+    if spec.contains('@') {
+        let sha = rest.split('/').next().unwrap_or_default();
+        if !is_sha(sha) {
+            return Err(Error::new(
+                "the commit must be a full 40-character lowercase SHA (branches and tags can move)",
+            ));
+        }
+    }
+    Ok(repo.to_string())
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// 預設名稱：路徑的最後一段，沒有路徑時為 repo (或專案) 名稱
+pub fn default_name(repo: &str, path: &str) -> String {
+    let last = |s: &str| {
+        s.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let n = last(path);
+    if n.is_empty() { last(repo) } else { n }
+}
+
+/// oberon-github 的結果 (stdout 最後一行 JSON) 中固定的 commit 與路徑 (格式不合時錯誤)
+fn summary_pin(stdout: &str) -> Result<(String, String)> {
+    let v = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .unwrap_or_default();
+    let sha = v["sha"].as_str().filter(|s| is_sha(s));
+    let path = v["path"].as_str().filter(|p| {
+        p.is_empty()
+            || (p.len() <= 1024
+                && p.split('/').all(|s| {
+                    !s.is_empty()
+                        && s != "."
+                        && s != ".."
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                }))
+    });
+    match (sha, path) {
+        (Some(s), Some(p)) => Ok((s.to_string(), p.to_string())),
+        _ => Err(Error::new("invalid result from oberon-github")),
+    }
+}
+
+/// 固定 commit 的 spec (`@`)：結果的 commit 與路徑必須與要求的相同 (oberon-github 不應改變它們)
+fn check_pin(spec: &str, sha: &str, path: &str) -> Result<()> {
+    if let Some((_, rest)) = spec.split_once('@') {
+        let (want_sha, want_path) = rest.split_once('/').unwrap_or((rest, ""));
+        if want_sha != sha || want_path.trim_end_matches('/') != path {
+            return Err(Error::new("oberon-github returned a different commit or path"));
+        }
+    }
+    Ok(())
 }
 
 /// oberon-github 的參數 (容器名稱之後只有固定的子指令與 spec)
@@ -76,25 +141,25 @@ pub fn run_args(spec: &str) -> [&str; 7] {
 
 /// 取得 `spec`：需要 `uran start` 過 (image 與稽核服務)。egress-github 用完即移除。
 pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
-    let name = check_spec(spec)?;
+    let repo = check_spec(spec)?;
     services::require_services(ctx).map_err(|e| Error::new(format!("{} (run `uran start` first)", e.0)))?;
+    // 一次只有一個取得 (CLI、WebUI 的各個請求)：清理與移除 egress-github 不影響進行中的取得
+    let lock = crate::lock::Lock::wait_at(&ctx.home.path(LOCK), "another GitHub fetch is running", 600)?;
     let base = ctx.home.path(DIR);
     home::ensure_private_dir(&base)?;
     cleanup_stale(ctx, &base);
     let dir = base.join(super::agent::new_session_id());
     std::fs::create_dir(&dir).map_err(|e| Error::io(dir.display(), e))?;
     // 之後的任何錯誤都會在 drop 時刪除輸出目錄
-    let repo = spec.split('@').next().unwrap_or_default().to_string();
     let mut fetched = Fetched {
         dir,
-        name,
+        name: String::new(),
         file: None,
-        repo,
+        repo: repo.clone(),
+        pinned: String::new(),
+        _lock: Some(lock),
     };
-    eprintln!(
-        "[uran] fetching github.com/{} (oberon-github, only github.com)",
-        spec.split('@').next().unwrap_or_default()
-    );
+    eprintln!("[uran] fetching github.com/{repo} (oberon-github, only github.com)");
     let engine = ctx.engine()?;
     let mut cmd = engine.compose();
     cmd.env("URAN_GITHUB_OUT", &fetched.dir).args(run_args(spec));
@@ -106,6 +171,14 @@ pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
         a.record("claude_github_fetch", json!({"source": spec, "ok": res.is_ok()}));
     }
     let stdout = res.map_err(|e| Error::new(format!("{}; see the message above", e.0)))?;
+    let (sha, path) = summary_pin(&stdout)?;
+    check_pin(spec, &sha, &path)?;
+    fetched.name = default_name(&repo, &path);
+    fetched.pinned = if path.is_empty() {
+        format!("{PREFIX}{repo}@{sha}")
+    } else {
+        format!("{PREFIX}{repo}@{sha}/{path}")
+    };
     if summary_single_file(&stdout) {
         fetched.file = single_file(&fetched.dir);
     }
@@ -122,7 +195,7 @@ fn summary_single_file(stdout: &str) -> bool {
         .is_some_and(|v| v["single_file"] == true)
 }
 
-/// 前一次中斷 (Ctrl-C) 留下的輸出目錄與 egress-github
+/// 前一次中斷 (Ctrl-C) 留下的輸出目錄與 egress-github (持有取得的鎖時呼叫：不會有使用中的)
 fn cleanup_stale(ctx: &Context, base: &Path) {
     if let Ok(entries) = std::fs::read_dir(base) {
         for e in entries.flatten() {
@@ -163,12 +236,20 @@ mod tests {
     fn specs_are_checked_before_running_a_container() {
         assert_eq!(
             check_spec(&format!("anthropics/skills@{SHA}/skills/pdf")).unwrap(),
-            "pdf"
+            "anthropics/skills"
         );
-        assert_eq!(check_spec(&format!("o/review-kit@{SHA}")).unwrap(), "review-kit");
-        assert_eq!(check_spec(&format!("o/r@{SHA}/rules/style.md")).unwrap(), "style.md");
+        assert_eq!(check_spec(&format!("o/review-kit@{SHA}")).unwrap(), "o/review-kit");
+        assert_eq!(check_spec("o/r:main/rules/style.md").unwrap(), "o/r");
+        assert_eq!(check_spec("o/r:").unwrap(), "o/r");
+        assert_eq!(default_name("o/review-kit", ""), "review-kit");
+        assert_eq!(default_name("o/r", "rules/style.md"), "style.md");
         for bad in [
             "o/r@main".to_string(),
+            format!("o/r:main@{SHA}"),
+            "o/r:a:b".to_string(),
+            "o/r/x:main".to_string(),
+            "/r:main".to_string(),
+            "o/r:main/$(id)".to_string(),
             format!("o/r@{}", SHA.to_uppercase()),
             format!("o/r@{}", &SHA[..7]),
             format!("-o/r@{SHA}"),
@@ -196,6 +277,42 @@ mod tests {
                 "o/r@x"
             ]
         );
+    }
+
+    #[test]
+    fn the_pinned_commit_comes_from_the_summary() {
+        assert_eq!(
+            summary_pin(&format!("x\n{{\"sha\":\"{SHA}\",\"path\":\"skills/a\"}}\n")).unwrap(),
+            (SHA.to_string(), "skills/a".to_string())
+        );
+        assert_eq!(
+            summary_pin(&format!("{{\"sha\":\"{SHA}\",\"path\":\"\"}}")).unwrap().1,
+            ""
+        );
+        for bad in [
+            format!("{{\"sha\":\"{}\",\"path\":\"\"}}", SHA.to_uppercase()),
+            "{\"sha\":\"main\",\"path\":\"\"}".to_string(),
+            format!("{{\"sha\":\"{SHA}\",\"path\":\"../x\"}}"),
+            format!("{{\"sha\":\"{SHA}\",\"path\":\"/etc\"}}"),
+            format!("{{\"sha\":\"{SHA}\"}}"),
+            "not json".to_string(),
+        ] {
+            assert!(summary_pin(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pinned_spec_must_come_back_unchanged() {
+        assert!(check_pin(&format!("o/r@{SHA}/skills/a"), SHA, "skills/a").is_ok());
+        assert!(check_pin(&format!("o/r@{SHA}/skills/a/"), SHA, "skills/a").is_ok());
+        assert!(check_pin(&format!("o/r@{SHA}"), SHA, "").is_ok());
+        // 分支：結果決定 commit 與路徑
+        assert!(check_pin("o/r:main/skills/a", SHA, "skills/a").is_ok());
+        let other = "f".repeat(40);
+        assert!(check_pin(&format!("o/r@{SHA}/skills/a"), &other, "skills/a").is_err());
+        assert!(check_pin(&format!("o/r@{SHA}/skills/a"), SHA, "skills/b").is_err());
+        assert!(check_pin(&format!("o/r@{SHA}/skills/a"), SHA, "").is_err());
+        assert!(check_pin(&format!("o/r@{SHA}"), SHA, "skills").is_err());
     }
 
     #[test]
@@ -229,6 +346,8 @@ mod tests {
                 name: "x".into(),
                 file: None,
                 repo: "o/r".into(),
+                pinned: String::new(),
+                _lock: None,
             };
             assert_eq!(f.source(), dir.as_path());
         }

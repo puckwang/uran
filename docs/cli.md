@@ -106,7 +106,7 @@ podman compose version   # 應顯示 Docker Compose version …
 | `uran config migrate [--yes]` | 顯示會放寬權限、等待確認的設定遷移，`--yes` 套用 | [說明](configuration.md#設定遷移) |
 | `uran confirm` | 逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 | [說明](#uran-confirm) |
 | `uran config edit claude\|claude-settings` | 編輯所有 agent 共用的 `~/.uran/claude/CLAUDE.md`、`settings.json` | [說明](configuration.md#claude-設定的層級) |
-| `uran claude add <路徑>\|github:<owner>/<repo>@<commit SHA>[/<路徑>]\|gitlab:<專案>@<commit SHA>[/<路徑>] [--as 種類] [--name 名稱] [--yes]`、`list`、`remove <種類>/<名稱>` | 把主機上、GitHub 公開 repo 或範圍內 GitLab 專案的 skill、rule、command、agent、output style、hook、plugin 加入 `~/.uran/claude/` | [說明](#uran-claude) |
+| `uran claude add <路徑>\|<網址>\|github:…\|gitlab:…\|<plugin>@<marketplace> [--as 種類] [--name 名稱] [--yes]`、`update <種類>/<名稱>`、`list`、`remove <種類>/<名稱>`、`marketplace list\|add\|remove\|browse` | 把主機上、GitHub 公開 repo、範圍內 GitLab 專案或 marketplace 的 skill、rule、command、agent、output style、hook、plugin 加入 `~/.uran/claude/` | [說明](#uran-claude) |
 | `uran approval list [--all]\|approve <id>\|deny <id>` | 核准 agent 的高風險操作 | [說明](#核准) |
 | `uran db enable\|disable`、`forward [主機 port]`、`url [主機 port]` | 內建 PostgreSQL | [說明](#uran-db) |
 | `uran web passwd\|trust\|open\|cert` | WebUI | [說明](#uran-web) |
@@ -475,7 +475,8 @@ agent 不持有 GitLab token。GitLab 任務的 MCP tool：
 | | 別的 agent 持有的 MR 回報 `held_by`：持有者與它執行中的 session |
 | | 由持有者以 `transfer_task` 轉移 |
 | | 檢查、重試與核准後的處理見 [architecture.md](architecture.md#gitlab-connector-oberon) 的「相關 MR」 |
-| `read_mr` | `read_mr {project, iid}`：唯讀取得 MR 的描述、討論與檔案差異 |
+| `read_mr` | `read_mr {project, iid}`：唯讀取得 MR；預設只回描述與檔案清單 (增減行數)，討論與差異要以 `section` 另外讀 (不相容：之前一次回傳全部) |
+| | 分段分頁：`section` 為 `overview` (預設)、`discussions`、`diff` (`path` 只讀一個檔案)，結果有 `next` 時以它讀下一頁 |
 | | 結果標示為不可信 |
 | | 範圍內的直接讀，扣掉 `gitlab.exclude` |
 | | 範圍外但 bot 看得到的依 `gitlab.read_mr_out_of_scope` |
@@ -934,12 +935,19 @@ apply? [yes/no/skip]: yes
 
 ```
 uran claude add ~/my-skills/review                                         # 本機路徑
-uran claude add github:anthropics/skills@<40 位 commit SHA>/skills/pdf     # GitHub 公開 repo 的子目錄
-uran claude add github:<owner>/<repo>@<commit SHA>/plugins/review-kit      # plugin
+uran claude add https://github.com/anthropics/skills/tree/main/skills/pdf  # 網址 (分支解析成 commit SHA)
+uran claude add github:anthropics/skills@<40 位 commit SHA>/skills/pdf     # 固定的 commit
+uran claude add github:<owner>/<repo>:v1.2.0/plugins/review-kit            # 分支或 tag
 uran claude add github:<owner>/<repo>@<commit SHA>/rules/style.md --as rule
-uran claude add gitlab:<group>/<project>@<commit SHA>/skills/review        # 範圍內的 GitLab 專案
+uran claude add gitlab:<group>/<project>:main/skills/review                # 範圍內的 GitLab 專案
+uran claude add review-kit@acme                                            # 已登錄的 marketplace 的 plugin
+uran claude update plugins/review-kit                                      # 分支、tag、marketplace 加入的：重新解析
 uran claude list
 uran claude remove plugins/review-kit
+uran claude marketplace add https://github.com/<owner>/<repo> [--name acme]
+uran claude marketplace browse acme                                        # plugin、版本與狀態
+uran claude marketplace list
+uran claude marketplace remove acme
 ```
 
 | 項目 | 行為 |
@@ -950,14 +958,21 @@ uran claude remove plugins/review-kit
 | 名稱 | `--name`，省略時為來源的最後一段 (GitHub 沒有路徑時為 repo 名稱) |
 | | 英數與 `._-`，1 到 64 字元，不以 `.`、`-` 開頭 |
 | 來源：本機路徑 | agent workspace 內的來源拒絕：agent 可在檢查與複製之間把它換成 symlink |
-| 來源：`github:` | `<owner>/<repo>@<commit SHA>[/<路徑>]`，只接受完整的 40 位小寫 commit SHA (分支與 tag 會移動) |
+| 來源：網址 | `https://github.com/<owner>/<repo>[/tree\|blob/<分支、tag 或 SHA>[/<路徑>]]` 或 `gitlab.url` 的 host 上同樣格式 (含 `/-/tree`、`/-/blob`) 的網址，轉成下面的 `github:`、`gitlab:` |
+| | 只接受 `https`、沒有帳密、host 完全相同 (`github.com`、`www.github.com` 或 `gitlab.url` 的 host 與路徑前綴)；路徑每段只能有英數與 `._-`，不接受 `%` 編碼、`.`、`..`；查詢字串與 `#` 之後忽略 |
+| 來源：分支與 tag | `github:<owner>/<repo>:<分支或 tag>[/<路徑>]` (`gitlab:` 相同；空白或 `HEAD` 為預設分支)：預覽前先解析成 commit SHA，確認與記錄的是解析出的 SHA |
+| | 分支名稱可含 `/`：由長到短比對，分支優先於 tag；annotated tag 取它指向的 commit；第一段是 40 位小寫 SHA 時直接使用 |
+| | GitHub 由 oberon-github 以 `git ls-remote` 解析；GitLab 由 oberon 的 `resolve_ref` (`GET /repository/commits/:ref`) |
+| 來源：marketplace | `<plugin>@<marketplace>`：讀已登錄 marketplace 的 `marketplace.json`，依 plugin 的 `source` 轉成來源，種類固定為 plugin、名稱預設為 plugin 名稱 |
+| | 支援的 `source`：同 repo 的相對路徑 (`pluginRoot`)、`github` (`repo`、`ref`、`sha`、`path`)、`url` 與 `git-subdir` (網址的規則同上)；`npm` 等其他種類與不安全的路徑標為不支援 |
+| 來源：`github:` | `<owner>/<repo>@<commit SHA>[/<路徑>]`：`@` 後只接受完整的 40 位小寫 commit SHA；分支或 tag 用 `:<ref>` (見上方的分支、tag) |
 | | SHA 只固定內容、不保證出處 (GitHub 也提供只在 fork 裡的 commit)，加入前會提示 |
 | | 需要 `uran start` 過 (image 與稽核服務) |
 | | 以一次性容器 [oberon-github](architecture.md#github-connector-oberon-github) 取得：不放 token，只經 egress-github 連 `github.com` |
 | | 輸出到 `~/.uran/github/<隨機>/`，讀完即刪除；egress-github 用完即移除 |
 | | symlink、submodule、不安全的路徑、大小寫衝突、超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時整個拒絕 |
 | | 稽核 `claude_github_fetch`：`source`、`ok` |
-| 來源：`gitlab:` | `<專案 id 或 group/project>@<commit SHA>[/<路徑>]`，同樣只接受完整的 40 位小寫 commit SHA |
+| 來源：`gitlab:` | `<專案 id 或 group/project>@<commit SHA>[/<路徑>]`：`@` 後同樣只接受完整的 40 位小寫 commit SHA；分支或 tag 用 `:<ref>` |
 | | 需要 `gitlab.enabled`、`gitlab.allow.clone` 與執行中的 core daemon；專案要在範圍內 (`gitlab.projects`、`groups`，扣除排除的專案與群組) |
 | | CLI 經 `~/.uran/gitlab-fetch/` 的佇列交給 daemon，由 oberon 以 bot token 依 commit SHA 讀取，agent 拿不到 token |
 | | 輸出到 `~/.uran/gitlab/<隨機>/` (WebUI) 或佇列內 (CLI)，讀完即刪除 |
@@ -969,14 +984,20 @@ uran claude remove plugins/review-kit
 | | 會在 agent 容器內執行程式的內容要完整輸入來源的 repo (`github:` 為 `owner/repo`，`gitlab:` 為 oberon 回報的專案路徑，即使以數字 ID 指定)，本機路徑為 `yes`；大小寫、空白都要相同。範圍：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`、`plugin.json` 的 `hooks`、`mcpServers`、`lspServers` (解析不了的 `plugin.json` 也算)、Markdown frontmatter 頂層的 `hooks`、`mcpServers` (沒有結尾 `---` 也算)；檔名不分大小寫 |
 | | `--yes` 略過確認；非終端機時沒有 `--yes` 拒絕 |
 | | 下次 `uran start` 重建 agent 容器 |
-| 來源紀錄 | `github:`、`gitlab:` 加入的項目記下來源 (含 commit SHA) 在 `~/.uran/state/claude-sources.toml` (只有主機可寫，不掛進容器)；本機路徑不記，移除時刪除 |
-| | `list` 在項目後顯示 `from <來源>`；格式不符的紀錄 (被改過的檔案) 不顯示 |
-| | 更新：以新的 commit SHA 再 `add` 一次同一個路徑與名稱，即取代 |
+| 來源紀錄 | `github:`、`gitlab:` 加入的項目記下固定的來源 (含 commit SHA)；以分支、tag 或 marketplace 加入的另記追蹤的來源，marketplace 的再記 marketplace、plugin 與版本；在 `~/.uran/state/claude-sources.toml` (只有主機可寫，不掛進容器)；本機路徑不記，移除時刪除 |
+| | `list` 在項目後顯示 `from <來源>` 與 `(uran claude update follows <追蹤的來源>)`；格式不符的紀錄 (被改過的檔案) 不顯示 |
+| `update <種類>/<名稱>` | 以追蹤的來源重新解析成最新的 commit，列出內容、確認後取代 (與 `add` 相同的檢查)；解析出的項目與原本的不同時拒絕 |
+| | 以固定 commit 加入的：以新的 commit SHA 再 `add` 一次同一個路徑與名稱，即取代 |
+| `marketplace add <網址> [--name 名稱]` | 登錄含 `.claude-plugin/marketplace.json` 的 repo (網址、`github:`、`gitlab:`)；先取得一次確認格式，名稱預設為 `marketplace.json` 的 `name` |
+| | 記在 `~/.uran/state/claude-marketplaces.toml`，最多 32 個；以分支登錄的每次瀏覽、安裝都重新解析 |
+| | `marketplace.json` 最多 1 MiB、500 個 plugin；名稱不合規則的 plugin 略過 |
+| `marketplace browse <名稱>` | 列出 plugin、版本、說明與狀態：未加入、已加入、有新版本 (版本不同；沒有版本時比較固定的來源)、不支援 (附原因) |
+| `marketplace remove <名稱>` | 只移除登錄；已加入的 plugin 保留，但不能再以 `update` 從 marketplace 更新 |
 | plugin | 存在 `~/.uran/claude/plugins/<名稱>/`，唯讀掛在 agent 容器的 `/etc/uran/plugins` |
 | | session 與 Auto 啟動 claude 時以 `--plugin-dir /etc/uran/plugins/<名稱>` 載入，不經 `~/.claude/plugins`，不在容器內執行 `claude plugin install` |
 | `remove <種類>/<名稱>` | 種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins` |
 
-WebUI 的「設定 → Claude」可從 `github:`、`gitlab:` 新增、更新 (先預覽、確認) 與移除，見 [web.md](web.md)；主機上的路徑只能用 CLI。
+WebUI 的「設定 → Claude」可貼網址或 `github:`、`gitlab:`、`<plugin>@<marketplace>` 新增、更新 (先預覽、確認) 與移除，並登錄、瀏覽 marketplace，見 [web.md](web.md)；主機上的路徑只能用 CLI。
 
 ## `uran logs`
 

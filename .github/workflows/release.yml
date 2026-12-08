@@ -1,24 +1,69 @@
 name: Release
 
-# 推送 v* tag 時，在 macOS (Apple Silicon) 原生建置 uran，附 SHA-256 與 build provenance 建立 GitHub Release
+# 手動執行 (Actions 頁面的 Run workflow，選 master 並輸入版本)：在 macOS (Apple Silicon) 原生建置 uran，
+# 在這次執行的 commit 上建立 tag vx.y.z 與 GitHub Release，附 SHA-256 與 build provenance
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要釋出的版本 x.y.z (需與 core/Cargo.toml 相同)"
+        type: string
+        required: true
+
+# 同時只有一個釋出，不取消進行中的
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 # 最小權限：只需讀取程式碼；release job 另行宣告
 permissions:
   contents: read
 
 env:
-  TAG: ${{ github.ref_name }}
+  VERSION: ${{ inputs.version }}
   # 釋出用的 Rust 版本固定 (CI 用 stable)：升級時改這裡
   RUST_VERSION: "1.97.0"
 
 # action 一律釘 commit SHA，避免 tag 被移動後執行到非預期的程式碼。
-# 建置與發佈分成兩個 job：cargo 會執行相依套件的 build script，所以建置 job 只有讀取權限，
-# 拿不到寫入 repo 的 token 與簽署 provenance 的 OIDC token；發佈 job 不 checkout，也不執行任何 repo 或相依套件的程式。
+# 分成三個 job：preflight 檢查 (不執行 cargo)；build 會執行相依套件的 build script，所以沒有任何 token
+# (拿不到寫入 repo 的 token 與簽署 provenance 的 OIDC token)；release 不 checkout，也不執行任何 repo 或相依套件的程式。
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # 只讀 (contents: read 即可)：tag 已存在時，只有指向這次的 commit 才繼續 (接續中途失敗的釋出)
+      - name: Check branch, version, tag and changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          test "$REF" = refs/heads/master || { echo "release only from master (got $REF)" >&2; exit 1; }
+          printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "version must be x.y.z" >&2; exit 1; }
+          cargo="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' core/Cargo.toml | head -n1)"
+          test "$VERSION" = "$cargo" || { echo "version $VERSION does not match core/Cargo.toml $cargo" >&2; exit 1; }
+          if tagged="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null)"; then
+            test "$tagged" = "$SHA" || { echo "tag v$VERSION already exists at $tagged" >&2; exit 1; }
+          fi
+          # release notes 取 CHANGELOG.md 中這個版本的段落；沒有或是空的就不發佈
+          mkdir -p notes
+          awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/notes.md
+          grep -q '^- ' notes/notes.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
+          printf '\n驗證方式見 docs/development.md 的「macOS binary」。\n' >> notes/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: preflight
     runs-on: macos-latest
     defaults:
       run:
@@ -27,29 +72,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
         with:
           toolchain: ${{ env.RUST_VERSION }}
       # 不用 rust-cache：正式 binary 不沿用可能被汙染的快取產物
-      - name: Check runner and version
-        run: |
-          set -eu
-          test "$(uname -m)" = arm64
-          version="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n1)"
-          case "$TAG" in
-            "v$version") ;;
-            *) echo "tag $TAG does not match core/Cargo.toml version $version" >&2; exit 1 ;;
-          esac
-          # release notes 取 CHANGELOG.md 中這個版本的段落；沒有或是空的就不發佈 (在 cargo 之前檢查，提早失敗)
-          mkdir -p ../dist
-          awk -v h="## [$version] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' ../CHANGELOG.md > ../dist/notes.md
-          grep -q '^- ' ../dist/notes.md || { echo "CHANGELOG.md has no entries for $version" >&2; exit 1; }
-          printf '\n驗證方式見 docs/development.md 的「macOS binary」。\n' >> ../dist/notes.md
+      - run: test "$(uname -m)" = arm64
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Package
         run: |
           set -eu
+          mkdir -p ../dist
           tar -C target/release -czf ../dist/uran-macos-arm64.tar.gz uran
           (cd ../dist && shasum -a 256 uran-macos-arm64.tar.gz > uran-macos-arm64.tar.gz.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -57,13 +90,13 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 7  # release job 失敗時，一週內可以只重跑它
+          retention-days: 7  # release job 失敗時，一週內可以只重跑它 (Re-run failed jobs)
 
   release:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write      # 建立 GitHub Release 並上傳檔案
+      contents: write      # 建立 tag 與 GitHub Release 並上傳檔案
       id-token: write      # attestation 以 OIDC 向 Sigstore 簽署 provenance
       attestations: write  # 把 attestation 存到 repo
     steps:
@@ -71,13 +104,34 @@ jobs:
         with:
           name: dist
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
       - name: Verify
         run: cd dist && sha256sum -c uran-macos-arm64.tar.gz.sha256
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/uran-macos-arm64.tar.gz
-      - name: Create release
+      # tag 建在這次執行的 commit (github.sha，即 preflight 檢查與 build 建置的同一個 commit)。
+      # 可重跑：tag 已存在且指向這個 commit 就沿用 (指向別的 commit 則失敗)；Release 已存在就覆寫檔案與 notes
+      - name: Create tag and release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file dist/notes.md dist/uran-macos-arm64.tar.gz dist/uran-macos-arm64.tar.gz.sha256
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          tag="v$VERSION"
+          files="dist/uran-macos-arm64.tar.gz dist/uran-macos-arm64.tar.gz.sha256"
+          if tagged="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
+            test "$tagged" = "$SHA" || { echo "tag $tag already exists at $tagged" >&2; exit 1; }
+          else
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" >/dev/null
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" $files --clobber
+            gh release edit "$tag" --title "$tag" --notes-file notes/notes.md --draft=false
+          else
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file notes/notes.md $files
+          fi
