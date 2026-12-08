@@ -1,10 +1,10 @@
-// 總覽資料：頂層依使用者設定的間隔輪詢 (預設 10 秒)，總覽頁與導覽的待核准數共用
+// 總覽資料：頂層由即時更新推送 (lib/stream)，總覽頁與導覽的待核准數共用
 
 import { createContext, useContext, type ReactNode } from "react";
 import type { Overview } from "../api/types";
 import { useApi, type ApiState } from "../lib/useApi";
 
-/** 背景輪詢 (間隔為設定 → WebUI 的「自動重新整理」)：useApi 的選項 */
+/** 即時更新 (lib/stream 的串流推送)：useApi 的選項 */
 export const POLL = { poll: true } as const;
 
 const Ctx = createContext<ApiState<Overview> | null>(null);

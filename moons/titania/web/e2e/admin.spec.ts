@@ -2,6 +2,7 @@
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 
@@ -34,6 +35,8 @@ async function guard(page: Page) {
 test.afterAll(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
+
+test.beforeEach(({ page }) => track(page));
 
 test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長條 (≥ 80% 黃、≥ 90% 紅)、Swap 只有 agent、log 面板 (隱藏次要欄)", async ({ page }) => {
   const done = await guard(page);
@@ -252,6 +255,8 @@ test("總覽：workspace 在另一個磁碟時 HDD 分兩條 (資料目錄、wor
     const body = (await res.json()) as Record<string, unknown>;
     await route.fulfill({ response: res, json: { ...body, ws_disk_total: 1024 ** 4, ws_disk_used: 0.9 * 1024 ** 4 } });
   });
+  // 串流推送的是假伺服器原本的資料 (沒有改過)：這個測試只看 GET 的結果
+  await page.route("**/api/stream", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }));
   await login(page);
   const sys = page.getByRole("region", { name: "系統" });
   const hdd = sys.locator(".ov-meter").filter({ hasText: "HDD" });
@@ -1037,7 +1042,7 @@ test.describe("截圖", () => {
         await page.goto(`/${route}`);
         // 同一個 hash 不會重新載入：重新整理，從乾淨的狀態截圖
         await page.reload();
-        await page.waitForLoadState("networkidle");
+        await settle(page);
         if (act) await act(page);
         await page.waitForTimeout(300);
         await page.screenshot({ path: `${env.URAN_SHOTS}/${name}-${scheme}.png` });

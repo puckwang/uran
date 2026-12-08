@@ -15,6 +15,7 @@ pub mod routes;
 pub mod security;
 pub mod server;
 pub mod session;
+pub mod stream;
 
 /// 等待 core 回覆的上限
 pub const CORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);

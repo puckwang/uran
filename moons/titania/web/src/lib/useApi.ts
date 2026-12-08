@@ -1,11 +1,11 @@
-// 讀取 API 的 hook：載入、錯誤、重新整理、定時輪詢 (分頁隱藏時暫停)。
-// 定時輪詢的請求帶 `X-Uran-Poll: 1`：伺服器不因此延長 session 的閒置時間 (閒置以使用者操作計算)。
-// 第一次載入、換路徑與 reload() (使用者按重新整理、操作後更新) 是使用者操作，不帶。
+// 讀取 API 的 hook：載入、錯誤、重新整理、即時更新 (lib/stream：每個分頁一條串流，分頁隱藏時關閉)。
+// 第一次載入、換路徑與 reload() (使用者按重新整理、操作後更新) 是使用者操作的 GET；
+// 之後的更新由串流推送 (伺服器不因此延長 session 的閒置時間)；比畫面上 GET 的結果舊的推送不套用。
 // 重新整理時保留舊資料 (畫面不閃爍)；只有還沒有資料時 `initial` 為 true (顯示骨架)。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import { useRefreshSeconds } from "./prefs";
+import { olderThan, subscribe } from "./stream";
 
 export interface ApiState<T> {
   data: T | null;
@@ -19,9 +19,7 @@ export interface ApiState<T> {
 }
 
 export interface ApiOptions {
-  /** 定時輪詢的間隔 (固定值) */
-  intervalMs?: number;
-  /** 依使用者設定的間隔輪詢 (設定 → WebUI；關閉時不輪詢) */
+  /** 即時更新：伺服器推送這個 GET API 的新資料 (只限可訂閱的 API，見 docs/web.md「即時更新」) */
   poll?: boolean;
   /** 換路徑 (例如換頁) 時保留舊資料到新資料到達；`keepKey` 改變 (換來源、篩選) 時不保留 */
   keep?: boolean;
@@ -29,10 +27,8 @@ export interface ApiOptions {
 }
 
 /** path 為 null 時不讀取 (data 維持 null) */
-export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): ApiState<T> {
-  const { intervalMs: fixed, poll: usePref = false, keep = false, keepKey = "" } = typeof opts === "number" ? { intervalMs: opts } : opts;
-  const [refreshS] = useRefreshSeconds();
-  const intervalMs = usePref ? refreshS * 1000 : fixed;
+export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<T> {
+  const { poll: live = false, keep = false, keepKey = "" } = opts;
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,8 +39,8 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
   const keyRef = useRef(keepKey);
   /** 目前顯示的資料是哪個路徑的 */
   const shownRef = useRef<string | null>(null);
-  /** 下一次載入是定時輪詢觸發的 */
-  const pollRef = useRef(false);
+  /** 畫面上 GET 結果的請求開始時間 (performance.now)：比它早抓的推送不套用 */
+  const getAtRef = useRef(-Infinity);
 
   useEffect(() => {
     if (pathRef.current !== path) {
@@ -55,19 +51,19 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
       }
       keyRef.current = keepKey;
     }
-    const poll = pollRef.current;
-    pollRef.current = false;
     if (path === null) {
       setLoading(false);
       return;
     }
     const ctl = new AbortController();
     setLoading(true);
-    if (!poll) setUserLoad(true);
-    api<T>(path, { signal: ctl.signal, poll })
+    setUserLoad(true);
+    const at = performance.now();
+    api<T>(path, { signal: ctl.signal })
       .then((d) => {
         setData(d);
         shownRef.current = path;
+        getAtRef.current = at;
         setError(null);
       })
       .catch((e: unknown) => {
@@ -86,14 +82,21 @@ export function useApi<T>(path: string | null, opts: ApiOptions | number = {}): 
   }, [path, tick, keep, keepKey]);
 
   useEffect(() => {
-    if (!intervalMs) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      pollRef.current = true;
-      setTick((t) => t + 1);
-    }, intervalMs);
-    return () => window.clearInterval(id);
-  }, [intervalMs]);
+    if (!live || path === null) return;
+    return subscribe(path, (e) => {
+      if (pathRef.current !== path) return;
+      if (olderThan(e, getAtRef.current, performance.now())) return;
+      if (e.status >= 200 && e.status < 300) {
+        setData(e.body as T);
+        shownRef.current = path;
+        setError(null);
+        return;
+      }
+      // 背景更新失敗：保留畫面上的資料，只顯示錯誤 (同 GET 的錯誤訊息)
+      const msg = typeof e.body === "object" && e.body !== null && typeof (e.body as { error?: unknown }).error === "string" ? (e.body as { error: string }).error : "請求失敗";
+      setError(msg);
+    });
+  }, [live, path]);
 
   return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, reload };
 }

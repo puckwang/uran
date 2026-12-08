@@ -54,24 +54,3 @@ export function saveNavCollapsed(collapsed: boolean): void {
   savePref(NAV_KEY, collapsed ? "collapsed" : "open");
 }
 
-/** 背景輪詢的間隔 (秒)：0 為關閉；這個瀏覽器的偏好 */
-export const REFRESH_KEY = "uran.refreshSeconds";
-export const DEFAULT_REFRESH_S = 10;
-export const REFRESH_MIN_S = 5;
-export const REFRESH_MAX_S = 300;
-export const REFRESH_PRESETS = [5, 10, 30, 60, 120, 300, 0] as const;
-
-/** 存的值：「0」(關閉) 或 5..=300 的十進位整數；其他 (含竄改、空白、小數) 用預設值 */
-export function parseRefreshSeconds(raw: string | null): number {
-  if (raw === "0") return 0;
-  if (raw === null || !/^[1-9][0-9]{0,2}$/.test(raw)) return DEFAULT_REFRESH_S;
-  const n = Number(raw);
-  return n >= REFRESH_MIN_S && n <= REFRESH_MAX_S ? n : DEFAULT_REFRESH_S;
-}
-
-const refreshStore = prefStore<number>(REFRESH_KEY, parseRefreshSeconds);
-
-/** 背景輪詢的間隔 (秒，0 為關閉)；所有輪詢共用，改變時立即套用 */
-export function useRefreshSeconds(): [number, (s: number) => void] {
-  return refreshStore.use();
-}

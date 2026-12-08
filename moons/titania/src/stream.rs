@@ -1,0 +1,504 @@
+//! 即時更新 (docs/web.md「即時更新」)：每個分頁一條 SSE (`POST /api/stream`)；
+//! titania 為所有分頁共用每個 topic 的抓取 ([`Hub`])，內容改變才推送。
+//!
+//! ```text
+//! 串流 A ─┐ watch::Receiver           ┌─ topic `/api/agents?`：每 10 秒以 api::topic_snapshot 取一次
+//! 串流 B ─┴──────────────────▶ Hub ───┼─ topic `/api/system?`
+//!                                     └─ …  (沒有訂閱者時，下一次等待結束就停止)
+//! ```
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use hyper::body::Frame;
+use serde::Deserialize;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use uran_web_proto::{Invalid, json as pjson};
+
+use crate::api::{self, App, Params};
+use crate::checks;
+use crate::routes::{self, Route};
+
+/// 每個 topic 的抓取間隔 (取完後等待的時間)
+pub const INTERVAL: Duration = Duration::from_secs(10);
+/// 要人回應或有到期時間的 topic 的抓取間隔 (core 只讀 Task List 或設定檔，成本低)
+pub const FAST_INTERVAL: Duration = Duration::from_secs(3);
+
+/// topic 的抓取間隔：待核准、待處理、任務與 todo 用 [`FAST_INTERVAL`]，其他 [`INTERVAL`]
+pub fn interval(route: Route) -> Duration {
+    match route {
+        Route::Approvals | Route::Pending | Route::Tasks | Route::AgentsTodos => FAST_INTERVAL,
+        _ => INTERVAL,
+    }
+}
+/// 同時的串流上限
+pub const MAX_STREAMS: usize = 16;
+/// 每條串流的 topic 上限
+pub const MAX_TOPICS: usize = 32;
+/// 所有串流合計的 topic 上限 (相同的 topic 只算一個)
+pub const MAX_HUB_TOPICS: usize = 64;
+/// 重新驗證 session、檢查新資料的間隔
+pub const CHECK: Duration = Duration::from_secs(1);
+/// 沒有事件時送 `: ping` 的間隔：寫入失敗才知道瀏覽器已關閉連線 (HTTP/1.1 不會因對方關閉而通知)，
+/// 所以每秒都寫，讓名額及早歸還
+pub const PING: Duration = Duration::from_secs(1);
+/// 送往瀏覽器的等待上限：瀏覽器不讀就結束串流
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// 每條串流送往瀏覽器的佇列 (一個事件 3 段)
+const QUEUE: usize = 12;
+/// 同時進行的抓取上限：core 的 [`wire::MAX_INFLIGHT`] 至少留一半給使用者的請求 (寫入後全部重取時也一樣)
+///
+/// [`wire::MAX_INFLIGHT`]: uran_web_proto::wire::MAX_INFLIGHT
+pub const MAX_FETCHES: usize = uran_web_proto::wire::MAX_INFLIGHT / 2;
+
+/// 一份 topic 的資料：與同一時間 `GET <topic>` 的狀態碼、body 相同 (body 為一行 JSON)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub status: u16,
+    pub body: Bytes,
+}
+
+/// 檢查過的 topic
+#[derive(Debug, Clone)]
+pub struct Topic {
+    /// 請求中原樣的字串 (事件的 `topic`)
+    pub raw: String,
+    pub route: Route,
+    pub query: Params,
+    /// `路徑?正規化的參數`：共用抓取的 key
+    pub key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamIn {
+    topics: Vec<String>,
+}
+
+fn bad(reason: &'static str) -> Invalid {
+    Invalid {
+        field: "topics",
+        reason,
+    }
+}
+
+/// `{"topics": [...]}`：1..=[`MAX_TOPICS`] 個可訂閱的 GET API；查詢參數同該 API 的檢查。
+/// 原樣字串不可重複；正規化後相同的共用一份抓取
+pub fn parse(body: &[u8]) -> Result<Vec<Topic>, Invalid> {
+    let input: StreamIn = pjson::parse(body).map_err(|e| Invalid {
+        field: "",
+        reason: e.reason,
+    })?;
+    if input.topics.is_empty() || input.topics.len() > MAX_TOPICS {
+        return Err(bad("1 to 32 topics"));
+    }
+    let mut out: Vec<Topic> = Vec::with_capacity(input.topics.len());
+    for raw in input.topics {
+        let (path, query) = match raw.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (raw.as_str(), None),
+        };
+        // 路由白名單 (未解碼的原樣比對)；頁面、靜態檔、帶 ID 的 API 都不在可訂閱清單
+        let route = routes::route(path)
+            .filter(|r| routes::is_api(path) && r.streamable())
+            .ok_or(bad("not a streamable API"))?;
+        let keys = route.query_keys().ok_or(bad("not a streamable API"))?;
+        let query = checks::query(query, keys).map_err(|e| bad(e.reason))?;
+        let key = format!("{path}?{}", api::canonical_query(keys, &query));
+        if out.iter().any(|t| t.raw == raw) {
+            return Err(bad("duplicate topic"));
+        }
+        out.push(Topic {
+            raw: raw.clone(),
+            route,
+            query,
+            key,
+        });
+    }
+    Ok(out)
+}
+
+/// 抓到的資料與開始抓的時間 (內容相同的重取不更新時間)
+#[derive(Debug)]
+pub struct Fetched {
+    pub snap: Snapshot,
+    pub at: tokio::time::Instant,
+}
+
+type Slot = watch::Sender<Option<Arc<Fetched>>>;
+type Sub = watch::Receiver<Option<Arc<Fetched>>>;
+
+/// 所有串流共用的抓取
+pub struct Hub {
+    feeds: Mutex<HashMap<String, Arc<Slot>>>,
+    streams: Arc<Semaphore>,
+    /// 同時進行的抓取 ([`MAX_FETCHES`])
+    fetches: Semaphore,
+    /// 寫入成功後加 1：所有 topic 立即重取 (抓取中收到的也不會漏掉)
+    poke: watch::Sender<u64>,
+    /// 任一 topic 的資料改變時加 1：串流立即檢查並推送 (不等下一次 [`CHECK`])
+    updated: watch::Sender<u64>,
+}
+
+/// 串流或 topic 超過上限 (503)
+#[derive(Debug, PartialEq, Eq)]
+pub enum Full {
+    Streams,
+    Topics,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self {
+            feeds: Mutex::new(HashMap::new()),
+            streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+            fetches: Semaphore::new(MAX_FETCHES),
+            poke: watch::channel(0).0,
+            updated: watch::channel(0).0,
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Hub {
+    /// 寫入成功：所有 topic 立即重取
+    pub fn poke(&self) {
+        self.poke.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// 目前共用抓取中的 topic 數 (測試用)
+    pub fn topics(&self) -> usize {
+        lock(&self.feeds).len()
+    }
+
+    /// 佔一條串流的名額
+    pub fn stream_slot(&self) -> Result<OwnedSemaphorePermit, Full> {
+        self.streams.clone().try_acquire_owned().map_err(|_| Full::Streams)
+    }
+
+    /// 訂閱 `topics`：沒有在抓的開始抓 (立即取第一次)；超過 [`MAX_HUB_TOPICS`] 時全部不訂閱
+    pub fn subscribe(&self, app: &Arc<App>, topics: &[Topic]) -> Result<Vec<Sub>, Full> {
+        let mut feeds = lock(&self.feeds);
+        let new = |feeds: &HashMap<String, Arc<Slot>>| {
+            let keys: std::collections::HashSet<&str> = topics.iter().map(|t| t.key.as_str()).collect();
+            keys.into_iter().filter(|k| !feeds.contains_key(*k)).count()
+        };
+        if feeds.len() + new(&feeds) > MAX_HUB_TOPICS {
+            // 沒有訂閱者、等著停止的先移除 (它的抓取醒來時發現已不在表中就停止)
+            feeds.retain(|_, slot| slot.receiver_count() > 0);
+            if feeds.len() + new(&feeds) > MAX_HUB_TOPICS {
+                return Err(Full::Topics);
+            }
+        }
+        Ok(topics
+            .iter()
+            .map(|t| {
+                if let Some(slot) = feeds.get(&t.key) {
+                    return slot.subscribe();
+                }
+                let slot = Arc::new(watch::channel(None).0);
+                let rx = slot.subscribe();
+                feeds.insert(t.key.clone(), slot.clone());
+                tokio::spawn(feed(app.clone(), t.clone(), slot));
+                rx
+            })
+            .collect())
+    }
+}
+
+/// 一個 topic 的抓取：取完等 [`interval`] (或寫入後立即)；等待結束時沒有訂閱者就停止
+async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>) {
+    let mut poke = app.hub.poke.subscribe();
+    loop {
+        poke.borrow_and_update();
+        let fetched = {
+            let _fetch = app.hub.fetches.acquire().await;
+            let at = tokio::time::Instant::now();
+            let snap = api::topic_snapshot(&app, topic.route, &topic.query).await;
+            Fetched { snap, at }
+        };
+        let changed = slot.send_if_modified(|cur| {
+            if cur.as_ref().is_some_and(|c| c.snap == fetched.snap) {
+                return false;
+            }
+            *cur = Some(Arc::new(fetched));
+            true
+        });
+        if changed {
+            app.hub.updated.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval(topic.route)) => {}
+            _ = poke.changed() => {}
+        }
+        // 與 subscribe 在同一把鎖內判斷：不會刪掉剛被訂閱的
+        let mut feeds = lock(&app.hub.feeds);
+        if slot.receiver_count() == 0 {
+            if feeds.get(&topic.key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                feeds.remove(&topic.key);
+            }
+            return;
+        }
+    }
+}
+
+/// 一個 `data` 事件 (3 段：body 與其他串流共用，不複製)。`age` 為資料開始抓取至今的毫秒數
+pub fn event(topic: &str, f: &Fetched) -> [Bytes; 3] {
+    let topic = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+    let age = f.at.elapsed().as_millis();
+    let head = format!(
+        "event: data\ndata: {{\"topic\":{topic},\"status\":{},\"age\":{age},\"body\":",
+        f.snap.status
+    );
+    [Bytes::from(head), f.snap.body.clone(), Bytes::from_static(b"}\n\n")]
+}
+
+/// 保持連線的註解行
+pub const PING_LINE: &[u8] = b": ping\n\n";
+
+/// 串流的 body：從佇列取出的位元組依序送出；佇列的送出端結束時 body 結束
+pub struct SseBody {
+    rx: mpsc::Receiver<Bytes>,
+}
+
+impl hyper::body::Body for SseBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.rx.poll_recv(cx).map(|o| o.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+/// 開始一條串流：`valid` 每 [`CHECK`] 重新驗證一次 session (失效就結束)
+pub fn open(
+    app: Arc<App>,
+    topics: Vec<Topic>,
+    subs: Vec<Sub>,
+    permit: OwnedSemaphorePermit,
+    valid: impl Fn(&App) -> bool + Send + 'static,
+) -> SseBody {
+    let (tx, rx) = mpsc::channel::<Bytes>(QUEUE);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut subs: Vec<(String, Sub)> = topics.into_iter().map(|t| t.raw).zip(subs).collect();
+        let send = |b: Bytes| {
+            let tx = tx.clone();
+            async move { matches!(tokio::time::timeout(SEND_TIMEOUT, tx.send(b)).await, Ok(Ok(()))) }
+        };
+        let mut last = tokio::time::Instant::now();
+        let mut first = true;
+        let mut tick = tokio::time::interval(CHECK);
+        let mut updated = app.hub.updated.subscribe();
+        loop {
+            if !first {
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    _ = tick.tick() => {}
+                    _ = updated.changed() => {}
+                }
+                if !valid(&app) {
+                    return;
+                }
+            }
+            for (raw, rx) in subs.iter_mut() {
+                // 連上時送已有的資料，之後只送改變的
+                if !first && !rx.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                let snap = rx.borrow_and_update().clone();
+                if let Some(snap) = snap {
+                    for part in event(raw, &snap) {
+                        if !send(part).await {
+                            return;
+                        }
+                    }
+                    last = tokio::time::Instant::now();
+                }
+            }
+            if first {
+                first = false;
+                tick.reset();
+            }
+            if last.elapsed() >= PING {
+                if !send(Bytes::from_static(PING_LINE)).await {
+                    return;
+                }
+                last = tokio::time::Instant::now();
+            }
+        }
+    });
+    SseBody { rx }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(topics: &[&str]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({ "topics": topics })).unwrap()
+    }
+
+    fn keys(topics: &[&str]) -> Result<Vec<String>, Invalid> {
+        parse(&body(topics)).map(|v| v.into_iter().map(|t| t.key).collect())
+    }
+
+    #[test]
+    fn topics_are_canonicalized() {
+        assert_eq!(keys(&["/api/agents"]).unwrap(), ["/api/agents?"]);
+        assert_eq!(keys(&["/api/agents?"]).unwrap(), ["/api/agents?"]);
+        assert_eq!(
+            keys(&["/api/logs?lines=100&service=egress"]).unwrap(),
+            ["/api/logs?service=egress&lines=100"]
+        );
+        // 編碼變形得到同一個 key
+        assert_eq!(
+            keys(&["/api/logs?service=%65gress&lines=100"]).unwrap(),
+            ["/api/logs?service=egress&lines=100"]
+        );
+        assert_eq!(
+            keys(&["/api/audit/host?days=1&q=a b&category=main&origin=all&event=&page=1&size=50"]).unwrap(),
+            ["/api/audit/host?days=1&q=a%20b&category=main&origin=all&event=&page=1&size=50"]
+        );
+        let t = parse(&body(&["/api/tasks?status=all"])).unwrap();
+        assert_eq!(t[0].raw, "/api/tasks?status=all");
+        assert_eq!(t[0].route, Route::Tasks);
+    }
+
+    #[test]
+    fn only_streamable_get_apis_are_accepted() {
+        for bad in [
+            "/api/sessions", // 依 session 而不同
+            "/api/session",
+            "/api/agents/detail?name=main", // 不是會自動更新的資料
+            "/api/settings/secrets",
+            "/api/settings/config",
+            "/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100",
+            "/api/audit/summary?days=1",
+            "/api/learn/review",
+            "/api/tasks/7/events", // 帶 ID
+            "/api/tasks/7/cancel", // POST
+            "/api/logout",
+            "/api/stream",
+            "/api/login",
+            "/api/AGENTS",   // 大小寫
+            "/api/agents/",  // 尾斜線
+            "/api/%61gents", // 路徑編碼
+            "/api//agents",
+            "/api/../api/agents", // 路徑穿越
+            "/api/agents#x",
+            "/", // 頁面
+            "/assets/index.js",
+            "https://evil.example/api/agents", // absolute
+            "//evil.example/api/agents",
+            "api/agents",
+            "",
+            "/api/agents\n",
+            "/api/agents?x=1",                   // 未知參數
+            "/api/tasks",                        // 缺參數
+            "/api/tasks?status=open&status=all", // 重複參數
+            "/api/tasks?status=%zz",             // 編碼錯誤
+            "/api/logs?service=egress",
+        ] {
+            let e = parse(&body(&[bad])).expect_err(bad);
+            assert_eq!(e.field, "topics", "{bad}");
+        }
+    }
+
+    #[test]
+    fn counts_duplicates_and_structure() {
+        assert_eq!(parse(&body(&[])).unwrap_err().field, "topics");
+        let many: Vec<String> = (0..33)
+            .map(|i| format!("/api/logs?service=egress&lines={}", i + 1))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(parse(&body(&many)).unwrap_err().field, "topics");
+        assert_eq!(parse(&body(&many[..32])).unwrap().len(), 32);
+        // 原樣重複
+        let e = parse(&body(&["/api/agents", "/api/agents"])).unwrap_err();
+        assert_eq!(e.reason, "duplicate topic");
+        // 正規化後相同：各自的 topic，同一份抓取
+        let t = parse(&body(&[
+            "/api/logs?service=egress&lines=100",
+            "/api/logs?lines=100&service=egress",
+        ]))
+        .unwrap();
+        assert_eq!(t[0].key, t[1].key);
+        assert_ne!(t[0].raw, t[1].raw);
+        assert_eq!(parse(&body(&["/api/agents", "/api/agents?"])).unwrap().len(), 2);
+        // 結構：未知欄位、重複的 key、型別、不是物件
+        for raw in [
+            &br#"{"topics":["/api/agents"],"x":1}"#[..],
+            br#"{"topics":["/api/agents"],"topics":["/api/system"]}"#,
+            br#"{"topics":"/api/agents"}"#,
+            br#"{"topics":[1]}"#,
+            br#"{"topics":[null]}"#,
+            br#"[["/api/agents"]]"#,
+            br#"{}"#,
+            b"\xEF\xBB\xBF{\"topics\":[\"/api/agents\"]}",
+        ] {
+            assert!(parse(raw).is_err(), "{}", String::from_utf8_lossy(raw));
+        }
+    }
+
+    #[test]
+    fn fast_topics_are_fetched_every_3_seconds() {
+        let fast = [Route::Approvals, Route::Pending, Route::Tasks, Route::AgentsTodos];
+        for r in fast {
+            assert_eq!(interval(r), Duration::from_secs(3), "{r:?}");
+        }
+        for r in [
+            Route::Overview,
+            Route::Agents,
+            Route::AgentsUsage,
+            Route::System,
+            Route::Auto,
+            Route::Environments,
+            Route::Forwards,
+            Route::ForwardPorts,
+            Route::Mirrors,
+            Route::Quota,
+            Route::Learn,
+            Route::Dashboard,
+            Route::Logs,
+            Route::AuditHost,
+        ] {
+            assert!(r.streamable());
+            assert_eq!(interval(r), Duration::from_secs(10), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn events_are_one_line_of_json() {
+        let f = Fetched {
+            snap: Snapshot {
+                status: 200,
+                body: Bytes::from_static(br#"{"a":"x\ny"}"#),
+            },
+            at: tokio::time::Instant::now() - Duration::from_millis(1234),
+        };
+        let parts = event("/api/agents?\"\n", &f);
+        // body 不複製
+        assert_eq!(parts[1].as_ptr(), f.snap.body.as_ptr());
+        let e = parts.concat();
+        let text = std::str::from_utf8(&e).unwrap();
+        let mut lines = text.split('\n');
+        assert_eq!(lines.next(), Some("event: data"));
+        let data = lines.next().unwrap().strip_prefix("data: ").unwrap();
+        let v: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(v["topic"], "/api/agents?\"\n");
+        assert_eq!(v["status"], 200);
+        let age = v["age"].as_u64().unwrap();
+        assert!((1234..2234).contains(&age), "{age}");
+        assert_eq!(v["body"]["a"], "x\ny");
+        assert_eq!(lines.collect::<Vec<_>>(), ["", ""]);
+    }
+}

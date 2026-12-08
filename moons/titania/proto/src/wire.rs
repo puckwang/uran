@@ -29,6 +29,8 @@ use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
 
 /// 每行上限
 pub const MAX_LINE: usize = 1024 * 1024;
+/// core 同時處理的請求上限：core 超過時拒絕，titania 依此排隊 (送出、還沒收到回覆的不超過這個數)
+pub const MAX_INFLIGHT: usize = 8;
 /// JavaScript 能精確表示的最大整數 (前端以 number 處理 ID)
 pub const MAX_ID: u64 = (1 << 53) - 1;
 

@@ -174,7 +174,8 @@ const state = {
   /** 誘餌檔被碰到而鎖住的 Environment */
   decoys: [{ environment: "sandbox", path: "/opt/backup/.env", events: ["open", "read"], at: iso(-30) }],
   sessions: new Map(), // sid -> { csrf, last }
-  requests: [], // { method, path, poll } (測試確認哪些請求是背景輪詢)
+  requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
+  streams: [], // 每次 /api/stream 訂閱的 topic
   cspReports: [],
   tasks: [
     { id: 12, title: "MR !34 review: 修正登入流程", body: "第一行\n第二行", status: "claimed", source: "gitlab", agent: "main", untrusted: false, created: iso(-90), updated: iso(-5) },
@@ -588,13 +589,53 @@ async function serveStatic(res, path) {
   }
 }
 
+/** 一個 topic 的資料：以同一個 session 對自己送 GET (不記進 requests) */
+async function snapshot(topic, req, session) {
+  const r = await fetch(`${ORIGIN}${topic}`, {
+    headers: { Cookie: req.headers.cookie ?? "", "X-Uran-CSRF": session.csrf, "X-Uran-Poll": "1", "Sec-Fetch-Site": "same-origin", "X-E2E-Internal": "1" },
+  });
+  return { status: r.status, text: await r.text() };
+}
+
+/** 即時更新 (同 titania)：連上時送每個 topic 的資料，之後每秒檢查 session、內容改變才送；session 失效就結束 */
+async function stream(req, res, sid, session) {
+  const b = await readBody(req);
+  const topics = Array.isArray(b?.topics) ? b.topics : null;
+  if (!topics || topics.length === 0 || topics.length > 32 || !topics.every((t) => typeof t === "string" && t.startsWith("/api/"))) {
+    return send(res, 400, { error: "invalid topics", field: "topics" });
+  }
+  state.streams.push(topics);
+  res.writeHead(200, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "text/event-stream" });
+  const last = new Map();
+  let open = true;
+  res.on("close", () => {
+    open = false;
+  });
+  while (open) {
+    if (!state.sessions.has(sid) || clock() - session.last >= IDLE_MS) {
+      state.sessions.delete(sid);
+      break;
+    }
+    for (const t of topics) {
+      const at = Date.now();
+      const s = await snapshot(t, req, session);
+      if (last.get(t) === s.text) continue;
+      last.set(t, s.text);
+      res.write(`event: data\ndata: {"topic":${JSON.stringify(t)},"status":${s.status},"age":${Date.now() - at},"body":${s.text || "null"}}\n\n`);
+    }
+    res.write(": ping\n\n");
+    await sleep(1000);
+  }
+  res.end();
+}
+
 async function handleApi(req, res, url) {
   const path = url.pathname;
   const method = req.method;
   // 與 titania 相同的請求檢查 (Sec-Fetch-Site、Origin、CSRF、Content-Type)
   if (req.headers["sec-fetch-site"] !== "same-origin") return send(res, 403, { error: "cross-site" });
   const poll = pollHeader(req);
-  state.requests.push({ method, path, poll });
+  if (req.headers["x-e2e-internal"] !== "1") state.requests.push({ method, path, poll });
   const delay = state.delays.get(`${method} ${path}`);
   if (delay) await sleep(delay);
   if (method === "POST") {
@@ -626,8 +667,9 @@ async function handleApi(req, res, url) {
   if (!sid) return send(res, 401, { error: "unauthorized" });
   const session = state.sessions.get(sid);
   if (!tokenOk(req, session.csrf)) return send(res, 403, { error: "invalid CSRF token" });
-  // 背景輪詢不延長閒置時間
-  if (!poll) session.last = clock();
+  // 背景請求與串流不延長閒置時間
+  if (!poll && path !== "/api/stream") session.last = clock();
+  if (path === "/api/stream" && method === "POST") return await stream(req, res, sid, session);
 
   if (path === "/api/session" && method === "GET") return send(res, 200, { user: USER });
   if (path === "/api/logout" && method === "POST") {

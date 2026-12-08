@@ -14,9 +14,9 @@ use std::time::Duration;
 use argon2::{ARGON2ID_IDENT, PasswordHash};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
-use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_LINE, Op, Reply, Request};
+use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_INFLIGHT, MAX_LINE, Op, Reply, Request};
 use uran_web_proto::{Username, WebHost};
 
 /// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
@@ -56,7 +56,8 @@ pub enum CallError {
     BadReply,
 }
 
-type Waiter = oneshot::Sender<Result<serde_json::Value, String>>;
+/// 等待回覆的請求：回覆的去處與 core 端的名額 (收到回覆或通道中斷時才釋放；HTTP 端逾時不釋放)
+type Waiter = (oneshot::Sender<Result<serde_json::Value, String>>, OwnedSemaphorePermit);
 
 #[derive(Default)]
 struct Inner {
@@ -70,6 +71,8 @@ pub struct Core {
     inner: Mutex<Inner>,
     next_id: AtomicU64,
     pending_conns: AtomicUsize,
+    /// 送往 core、還沒收到回覆的請求 (core 的上限 [`MAX_INFLIGHT`])：滿了就排隊，不讓 core 回 busy
+    slots: Arc<Semaphore>,
     timeout: Duration,
     config: watch::Sender<Option<Arc<Config>>>,
 }
@@ -166,6 +169,7 @@ impl Core {
             inner: Mutex::new(Inner::default()),
             next_id: AtomicU64::new(1),
             pending_conns: AtomicUsize::new(0),
+            slots: Arc::new(Semaphore::new(MAX_INFLIGHT)),
             timeout,
             config: watch::channel(None).0,
         })
@@ -212,6 +216,11 @@ impl Core {
         if line.len() > MAX_LINE {
             return Err(CallError::BadReply);
         }
+        // 排隊的時間算在等待時間內
+        let deadline = tokio::time::Instant::now() + wait;
+        let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned()).await else {
+            return Err(CallError::Timeout);
+        };
         let (otx, orx) = oneshot::channel();
         let tx = {
             let mut g = self.inner.lock().await;
@@ -219,21 +228,19 @@ impl Core {
                 return Err(CallError::NotConnected);
             };
             let tx = tx.clone();
-            g.pending.insert(id, otx);
+            g.pending.insert(id, (otx, permit));
             tx
         };
         if tx.send(line).await.is_err() {
             self.inner.lock().await.pending.remove(&id);
             return Err(CallError::NotConnected);
         }
-        match tokio::time::timeout(wait, orx).await {
+        match tokio::time::timeout_at(deadline, orx).await {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(e))) => Err(CallError::Rejected(e)),
             Ok(Err(_)) => Err(CallError::Disconnected),
-            Err(_) => {
-                self.inner.lock().await.pending.remove(&id);
-                Err(CallError::Timeout)
-            }
+            // 不移除 pending：core 還在處理，名額等它回覆 (或通道中斷) 才釋放
+            Err(_) => Err(CallError::Timeout),
         }
     }
 
@@ -308,7 +315,9 @@ impl Core {
                     break;
                 }
             };
-            if let Some(waiter) = self.inner.lock().await.pending.remove(&reply.id) {
+            // 名額 (permit) 在這個區塊結束時釋放
+            let waiter = self.inner.lock().await.pending.remove(&reply.id);
+            if let Some((waiter, _permit)) = waiter {
                 let _ = waiter.send(value);
             }
         }

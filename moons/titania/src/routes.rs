@@ -88,6 +88,8 @@ pub enum Route {
     /// 這個帳號的 session (titania 自己處理，不經 core)
     Sessions,
     SessionsRevoke,
+    /// 即時更新 (SSE)：訂閱 [`Route::streamable`] 的 GET API
+    Stream,
     /// `/assets/*`、`/uran-logo.svg`
     Asset,
     /// 其他 GET 路徑：前端路由，回 index.html
@@ -129,7 +131,7 @@ impl Route {
             | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
             | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
-            | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke => Method::POST,
+            | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream => Method::POST,
             _ => Method::GET,
         }
     }
@@ -156,6 +158,44 @@ impl Route {
         }
     }
 
+    /// 成功後會改變畫面資料的 POST：即時更新的 topic 立即重取。
+    /// 不含登出類 (不影響資料) 與只讀取的 POST (加入與更新的預覽、列出 marketplace)
+    pub fn changes_data(self) -> bool {
+        use Route::*;
+        self.method() == Method::POST
+            && !matches!(
+                self,
+                Login | Logout | SessionsRevoke | CspReport | Stream | ClaudeAdd | ClaudeUpdate | MarketBrowse
+            )
+    }
+
+    /// 可以經即時更新 (`/api/stream`) 訂閱的 GET API：畫面會自動更新的資料。
+    /// 結果不依 session 而不同 (共用的抓取以 `web.user` 呼叫，不帶 session)；`/api/sessions` 等不可加入
+    pub fn streamable(self) -> bool {
+        use Route::*;
+        matches!(
+            self,
+            Overview
+                | Agents
+                | AgentsUsage
+                | AgentsTodos
+                | System
+                | Auto
+                | Environments
+                | Forwards
+                | ForwardPorts
+                | Mirrors
+                | Pending
+                | Quota
+                | Learn
+                | Tasks
+                | Approvals
+                | Dashboard
+                | Logs
+                | AuditHost
+        )
+    }
+
     /// GET API 允許的查詢參數 (全部必填)；`None` 表示不檢查 (頁面與靜態檔)
     pub fn query_keys(self) -> Option<&'static [&'static str]> {
         match self {
@@ -178,7 +218,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 70] = [
+pub const FIXED: [(&str, Route); 71] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -249,6 +289,7 @@ pub const FIXED: [(&str, Route); 70] = [
     ("/api/learn/apply", Route::LearnApply),
     ("/api/sessions", Route::Sessions),
     ("/api/sessions/revoke-others", Route::SessionsRevoke),
+    ("/api/stream", Route::Stream),
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
@@ -408,6 +449,33 @@ mod tests {
             "looked up verbatim, then 404"
         );
         assert_eq!(route("/uran-logo.svg"), Some(Route::Asset));
+    }
+
+    #[test]
+    fn only_writes_refresh_the_live_data() {
+        for r in [
+            Route::AddTask,
+            Route::CancelTask(id("1").unwrap()),
+            Route::AgentSave,
+            Route::ClaudeAddConfirm,
+            Route::MarketAdd,
+        ] {
+            assert!(r.changes_data(), "{r:?}");
+        }
+        for r in [
+            Route::Logout,
+            Route::SessionsRevoke,
+            Route::Login,
+            Route::CspReport,
+            Route::Stream,
+            Route::ClaudeAdd,
+            Route::ClaudeUpdate,
+            Route::MarketBrowse,
+            Route::Agents,
+            Route::Claude,
+        ] {
+            assert!(!r.changes_data(), "{r:?}");
+        }
     }
 
     #[test]

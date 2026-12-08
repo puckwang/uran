@@ -3,6 +3,7 @@
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 
@@ -37,6 +38,8 @@ async function guard(page: Page) {
     expect(await page.locator("main img, main script").count()).toBe(0);
   };
 }
+
+test.beforeEach(({ page }) => track(page));
 
 test.afterEach(async ({ request }) => {
   await request.get("/__e2e/approvals?reset=1");
@@ -401,7 +404,7 @@ test.describe("截圖", () => {
       for (const [name, route, act] of shots) {
         await page.goto(`/${route}`);
         await page.reload();
-        await page.waitForLoadState("networkidle");
+        await settle(page);
         if (act) await act(page);
         await page.waitForTimeout(300);
         await page.screenshot({ path: `${env.URAN_SHOTS}/${name}-${scheme}.png` });

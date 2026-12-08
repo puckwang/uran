@@ -176,6 +176,19 @@ struct Harness {
 }
 
 async fn start_with(answer: Answer) -> Harness {
+    let (dir, socket, rx) = launch().await;
+    let core = FakeCore::connect(&socket, init_line(PORT), answer).await;
+    let addr = tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+    Harness {
+        addr,
+        socket,
+        core,
+        _dir: dir,
+    }
+}
+
+/// 啟動 serve，等控制 socket 出現 (core 尚未連上)
+async fn launch() -> (tempfile::TempDir, PathBuf, tokio::sync::oneshot::Receiver<SocketAddr>) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("run/control.sock");
     let opts = Options {
@@ -192,14 +205,7 @@ async fn start_with(answer: Answer) -> Harness {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let core = FakeCore::connect(&socket, init_line(PORT), answer).await;
-    let addr = tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
-    Harness {
-        addr,
-        socket,
-        core,
-        _dir: dir,
-    }
+    (dir, socket, rx)
 }
 
 async fn start() -> Harness {
@@ -1295,8 +1301,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 78 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 78, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 79 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 79, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1312,6 +1318,7 @@ async fn cookie_alone_is_useless_on_every_api() {
         "POST /api/learn/apply",
         "GET /api/sessions",
         "POST /api/sessions/revoke-others",
+        "POST /api/stream",
         "GET /api/settings/config",
         "POST /api/settings/config",
         "POST /api/settings/config/cancel",
@@ -2807,4 +2814,552 @@ async fn approve_result_is_cleaned_and_strict() {
             assert!(v["applied"].as_str().unwrap().starts_with("added left-pad"), "{v}");
         }
     }
+}
+
+// ---- 送往 core 的排隊與即時更新 (SSE)
+
+/// 手動回覆的 core：請求送進 `requests`，測試以 [`ManualCore::reply`] 決定何時回覆 (WebUI 自身的事件立即回覆)
+struct ManualCore {
+    requests: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    replies: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl ManualCore {
+    async fn next(&mut self, wait: Duration) -> Option<Value> {
+        tokio::time::timeout(wait, self.requests.recv()).await.ok().flatten()
+    }
+
+    fn reply(&self, req: &Value, result: Value) {
+        let line = json!({"id": req["id"], "ok": true, "result": result}).to_string();
+        self.replies.send(line).unwrap();
+    }
+}
+
+async fn start_manual() -> (SocketAddr, ManualCore, tempfile::TempDir) {
+    let (dir, socket, rx) = launch().await;
+    let stream = UnixStream::connect(&socket).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    w.write_all(init_line(PORT).as_bytes()).await.unwrap();
+    w.write_all(b"\n").await.unwrap();
+    let (req_tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    let (replies, mut rep_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let auto = replies.clone();
+    tokio::spawn(async move {
+        while let Some(l) = rep_rx.recv().await {
+            w.write_all(l.as_bytes()).await.unwrap();
+            w.write_all(b"\n").await.unwrap();
+        }
+    });
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(r).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let v: Value = serde_json::from_str(&line).unwrap();
+            let event = matches!(
+                v["op"].as_str(),
+                Some("session.login" | "session.logout" | "web.view" | "web.suppressed")
+            );
+            // WebUI 自身的事件立即回覆 (core 也一樣佔名額)
+            if event {
+                let _ = auto.send(json!({"id": v["id"], "ok": true, "result": {}}).to_string());
+            } else {
+                let _ = req_tx.send(v);
+            }
+        }
+    });
+    let addr = tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+    (addr, ManualCore { requests, replies }, dir)
+}
+
+/// core 同時只會收到 8 個還沒回覆的請求 (多的在 titania 排隊，不會被 core 以 busy 拒絕)；
+/// titania 等待逾時 (504) 不釋放名額，core 晚到的回覆才釋放 (core 端不會超過上限)
+#[tokio::test]
+async fn at_most_eight_requests_wait_on_core_and_timeouts_keep_the_slot() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let mut pending = Vec::new();
+    for _ in 0..10 {
+        let h = l.get();
+        pending.push(tokio::spawn(
+            async move { send(addr, "GET", "/api/agents", &h, "").await },
+        ));
+    }
+    let mut got = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        got.push(r);
+    }
+    assert_eq!(got.len(), 8, "{got:?}");
+    // 都不回覆：全部 504 (排隊的 2 個也是：排隊的時間算在等待時間內)，core 不會收到第 9 個
+    for p in pending {
+        assert_eq!(p.await.unwrap().status, 504);
+    }
+    assert!(core.next(Duration::from_millis(300)).await.is_none());
+    // 晚到的回覆釋放一個名額：新的請求送得到 core
+    core.reply(&got[0], json!([]));
+    let h = l.get();
+    let t = tokio::spawn(async move { send(addr, "GET", "/api/agents", &h, "").await });
+    let req = core
+        .next(Duration::from_secs(2))
+        .await
+        .expect("a slot is free after the late reply");
+    assert_eq!(req["op"], "agents.list");
+    assert!(core.next(Duration::from_millis(200)).await.is_none());
+    core.reply(&req, json!([]));
+    assert_eq!(t.await.unwrap().status, 200);
+}
+
+/// SSE 的串流 (一條連線，讀到結束或逾時)
+struct Sse {
+    s: tokio_rustls::client::TlsStream<TcpStream>,
+    /// 還沒解開 chunked 的位元組
+    raw: Vec<u8>,
+    /// 解開 chunked 後的 body
+    buf: Vec<u8>,
+    /// 讀到最後一個 chunk (大小 0)
+    ended: bool,
+    status: u16,
+    head: String,
+}
+
+async fn open_sse(addr: SocketAddr, headers: &[String], body: &str) -> Sse {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let mut s = tls(&[b"http/1.1"])
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let mut req = "POST /api/stream HTTP/1.1\r\n".to_string();
+    for h in headers {
+        req.push_str(h);
+        req.push_str("\r\n");
+    }
+    req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        let mut chunk = [0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "closed before the headers");
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    buf.drain(..end + 4);
+    let mut sse = Sse {
+        s,
+        raw: buf,
+        buf: Vec::new(),
+        ended: false,
+        status,
+        head,
+    };
+    sse.dechunk();
+    sse
+}
+
+impl Sse {
+    /// `raw` 中完整的 chunk 移到 `buf`
+    fn dechunk(&mut self) {
+        while !self.ended {
+            let Some(eol) = self.raw.windows(2).position(|w| w == b"\r\n") else {
+                return;
+            };
+            let size = usize::from_str_radix(std::str::from_utf8(&self.raw[..eol]).unwrap(), 16).unwrap();
+            if self.raw.len() < eol + 2 + size + 2 {
+                return;
+            }
+            self.buf.extend_from_slice(&self.raw[eol + 2..eol + 2 + size]);
+            self.raw.drain(..eol + 2 + size + 2);
+            self.ended = size == 0;
+        }
+    }
+
+    /// 讀一次；連線結束或逾時時 false
+    async fn read_until(&mut self, deadline: tokio::time::Instant) -> Option<bool> {
+        let mut chunk = [0u8; 65536];
+        match tokio::time::timeout_at(deadline, self.s.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => {
+                self.raw.extend_from_slice(&chunk[..n]);
+                self.dechunk();
+                Some(true)
+            }
+            Ok(_) => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// 下一個 `data` 事件的 JSON；逾時或連線結束時 `None`
+    async fn event(&mut self, wait: Duration) -> Option<Value> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(start) = self.buf.windows(6).position(|w| w == b"data: ")
+                && let Some(len) = self.buf[start..].windows(2).position(|w| w == b"\n\n")
+            {
+                let v = serde_json::from_slice(&self.buf[start + 6..start + len]).unwrap();
+                self.buf.drain(..start + len + 2);
+                return Some(v);
+            }
+            if self.ended || self.read_until(deadline).await != Some(true) {
+                return None;
+            }
+        }
+    }
+
+    /// 伺服器在 `wait` 內結束串流 (chunked 的結尾或關閉連線)
+    async fn closes_within(&mut self, wait: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if self.ended {
+                return true;
+            }
+            match self.read_until(deadline).await {
+                Some(true) => {}
+                Some(false) => return true,
+                None => return false,
+            }
+        }
+    }
+}
+
+fn topics(t: &[&str]) -> String {
+    json!({ "topics": t }).to_string()
+}
+
+/// 與 GET 相同的資料；多條串流共用一次抓取；寫入成功後立即重取並推送改變
+#[tokio::test]
+async fn stream_pushes_get_results_shares_fetches_and_refreshes_after_writes() {
+    let title = Arc::new(Mutex::new("before".to_string()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (t2, c2) = (title.clone(), calls.clone());
+    let fallback = default_answer();
+    let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+        "agents.list" => {
+            c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let t = t2.lock().unwrap().clone();
+            reply_ok(
+                req,
+                json!([{"name": "main", "state": "working", "task_id": 7, "task_title": t}]),
+            )
+        }
+        "tasks.add" => {
+            *t2.lock().unwrap() = "after".into();
+            reply_ok(req, json!({"id": 8}))
+        }
+        _ => fallback(req),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let get = send(h.addr, "GET", "/api/agents", &l.get(), "").await;
+    assert_eq!(get.status, 200);
+    let calls_now = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(calls_now(), 1);
+
+    let mut a = open_sse(h.addr, &l.post(), &topics(&["/api/agents"])).await;
+    assert_eq!(a.status, 200, "{}", a.head);
+    assert!(
+        a.head.to_ascii_lowercase().contains("content-type: text/event-stream"),
+        "{}",
+        a.head
+    );
+    assert!(
+        a.head.to_ascii_lowercase().contains("cache-control: no-store"),
+        "{}",
+        a.head
+    );
+    let e = a.event(Duration::from_secs(3)).await.expect("first snapshot");
+    assert_eq!(e["topic"], "/api/agents");
+    assert_eq!(e["status"], 200);
+    assert_eq!(e["body"], get.json());
+    // 第一份抓到就送 (不等下一次每秒的檢查)
+    assert!(e["age"].as_u64().unwrap() < 500, "{e}");
+    assert_eq!(calls_now(), 2);
+    // 第二條 (正規化後相同的 topic)：立即拿到同一份，不再向 core 取；age 是那一份開始抓取至今的時間
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut b = open_sse(h.addr, &l.post(), &topics(&["/api/agents?"])).await;
+    let e = b.event(Duration::from_secs(3)).await.expect("shared snapshot");
+    assert_eq!(e["topic"], "/api/agents?", "the raw topic string is echoed");
+    assert_eq!(e["body"], get.json());
+    assert!(e["age"].as_u64().unwrap() >= 400, "{e}");
+    assert_eq!(calls_now(), 2);
+    // 同一條串流中正規化後相同的兩個 topic：各自的事件，同一份抓取
+    let mut c = open_sse(h.addr, &l.post(), &topics(&["/api/agents", "/api/agents?"])).await;
+    assert_eq!(c.status, 200, "{}", c.head);
+    let mut got = [
+        c.event(Duration::from_secs(3)).await.unwrap(),
+        c.event(Duration::from_secs(3)).await.unwrap(),
+    ]
+    .map(|e| e["topic"].as_str().unwrap().to_string());
+    got.sort();
+    assert_eq!(got, ["/api/agents", "/api/agents?"]);
+    assert_eq!(calls_now(), 2);
+    drop(c);
+    // 沒有改變時不推送
+    assert!(a.event(Duration::from_millis(500)).await.is_none());
+    // 寫入成功：立即重取 (不等 10 秒)，兩條都收到改變
+    let r = send(h.addr, "POST", "/api/tasks", &l.post(), r#"{"title":"x","body":""}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    for s in [&mut a, &mut b] {
+        let e = s
+            .event(Duration::from_millis(500))
+            .await
+            .expect("pushed right after the write");
+        assert_eq!(e["body"][0]["task_title"], "after");
+    }
+    assert_eq!(calls_now(), 3);
+    // 串流不記查看 (只有使用者操作的 GET 記)
+    let views: Vec<Value> = h
+        .core
+        .events()
+        .await
+        .into_iter()
+        .filter(|e| e["op"] == "web.view")
+        .collect();
+    assert_eq!(views.len(), 1, "{views:?}");
+    assert_eq!(views[0]["args"]["path"], "/api/agents");
+}
+
+/// 抓取最多同時 4 個：core 的名額至少留一半給使用者的請求
+#[tokio::test]
+async fn stream_fetches_leave_slots_for_user_requests() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let all = [
+        "/api/agents",
+        "/api/system",
+        "/api/auto",
+        "/api/environments",
+        "/api/forwards",
+        "/api/mirrors",
+    ];
+    let s = open_sse(addr, &l.post(), &topics(&all)).await;
+    assert_eq!(s.status, 200, "{}", s.head);
+    // 都不回覆 (等待時間 800 ms)：同一時間 core 只看到 4 個抓取
+    let mut got = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        got.push(r);
+    }
+    assert_eq!(got.len(), 4, "{got:?}");
+    // 使用者的請求不必等抓取 (抓取逾時前就送到 core)
+    let h = l.get();
+    let t = tokio::spawn(async move { send(addr, "GET", "/api/quota", &h, "").await });
+    let req = core
+        .next(Duration::from_millis(300))
+        .await
+        .expect("the user request reaches core");
+    assert_eq!(req["op"], "quota.get", "{req}");
+    drop((t, s));
+}
+
+/// 待核准等要人回應的 topic 每 3 秒取一次，其他每 10 秒
+#[tokio::test]
+async fn approvals_are_refetched_every_3_seconds_and_others_every_10() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (approvals, agents) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (ap, ag) = (approvals.clone(), agents.clone());
+    let fallback = default_answer();
+    let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+        "approvals.list" => {
+            ap.fetch_add(1, Ordering::SeqCst);
+            reply_ok(req, json!([]))
+        }
+        "agents.list" => {
+            ag.fetch_add(1, Ordering::SeqCst);
+            reply_ok(req, json!([]))
+        }
+        _ => fallback(req),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let mut s = open_sse(
+        h.addr,
+        &l.post(),
+        &topics(&["/api/approvals?status=pending", "/api/agents"]),
+    )
+    .await;
+    assert_eq!(s.status, 200, "{}", s.head);
+    assert!(s.event(Duration::from_secs(3)).await.is_some());
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(approvals.load(Ordering::SeqCst), 2, "fetched again after 3 s");
+    assert_eq!(agents.load(Ordering::SeqCst), 1, "not before 10 s");
+    drop(s);
+}
+
+/// 錯誤也照 GET 的狀態碼與 body 推送 (core 拒絕 → 409)
+#[tokio::test]
+async fn stream_pushes_errors_like_get() {
+    let h = start_with(Arc::new(|req: &Value| match req["op"].as_str()? {
+        "agents.list" => Some(json!({"id": req["id"], "ok": false, "error": "nope\u{202e}"})),
+        _ => reply_ok(req, json!({})),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let get = send(h.addr, "GET", "/api/agents", &l.get(), "").await;
+    let mut s = open_sse(h.addr, &l.post(), &topics(&["/api/agents"])).await;
+    let e = s.event(Duration::from_secs(3)).await.unwrap();
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["body"], get.json());
+    assert!(!e.to_string().contains('\u{202e}'));
+}
+
+/// 登出 (或 session 失效) 後 1 秒左右結束串流，之後重新連線被拒
+#[tokio::test]
+async fn stream_ends_when_the_session_ends() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let mut s = open_sse(h.addr, &l.post(), &topics(&["/api/agents"])).await;
+    assert!(s.event(Duration::from_secs(3)).await.is_some());
+    assert!(
+        !s.closes_within(Duration::from_millis(1500)).await,
+        "stays open while the session is valid"
+    );
+    let r = send(h.addr, "POST", "/api/logout", &l.post(), "{}").await;
+    assert_eq!(r.status, 200);
+    assert!(s.closes_within(Duration::from_secs(3)).await, "closed after logout");
+    let r = send(h.addr, "POST", "/api/stream", &l.post(), &topics(&["/api/agents"])).await;
+    assert_eq!(r.status, 401);
+
+    // 別的瀏覽器重新登入換掉 session (同一個 cookie 名稱、新的 token)：舊串流的 token 不再有效
+    let l1 = login(h.addr).await;
+    let mut s = open_sse(h.addr, &l1.post(), &topics(&["/api/agents"])).await;
+    assert!(s.event(Duration::from_secs(3)).await.is_some());
+    let mut replaced = l1.post();
+    replaced.push(format!("Cookie: {}", l1.cookie));
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/login",
+        &[write_headers(), vec![format!("Cookie: {}", l1.cookie)]].concat(),
+        &json!({"user": USER, "password": PASSWORD}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        s.closes_within(Duration::from_secs(3)).await,
+        "closed after the session was replaced"
+    );
+}
+
+/// 串流的請求檢查與一般 API 相同：CSRF、Origin、Content-Type、method、body 上限、topic 的白名單
+#[tokio::test]
+async fn stream_requests_are_checked_like_other_writes() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let ok = topics(&["/api/agents"]);
+    let mut no_csrf = write_headers();
+    no_csrf.push(format!("Cookie: {}", l.cookie));
+    let mut bad_origin = l.post();
+    bad_origin[2] = "Origin: https://evil.example".into();
+    let mut bad_type = l.post();
+    bad_type[3] = "Content-Type: text/plain".into();
+    let mut cross = l.post();
+    cross[1] = "Sec-Fetch-Site: cross-site".into();
+    let mut two_tokens = l.post();
+    two_tokens.push(format!("X-Uran-CSRF: {}", l.csrf));
+    let mut upper = l.post();
+    upper.retain(|h| !h.starts_with("X-Uran-CSRF"));
+    upper.push(format!("X-Uran-CSRF: {}", l.csrf.to_uppercase()));
+    let mut no_cookie = write_headers();
+    no_cookie.push(format!("X-Uran-CSRF: {}", l.csrf));
+    for (headers, status) in [
+        (no_cookie, 401),
+        (no_csrf, 403),
+        (two_tokens, 403),
+        (upper, 403),
+        (bad_origin, 403),
+        (bad_type, 415),
+        (cross, 403),
+    ] {
+        let r = send(h.addr, "POST", "/api/stream", &headers, &ok).await;
+        assert_eq!(r.status, status, "{headers:?}: {}", r.body);
+        assert!(!r.body.contains("event:"), "{}", r.body);
+    }
+    let r = send(h.addr, "GET", "/api/stream", &l.get(), "").await;
+    assert_eq!(r.status, 405);
+    let big = topics(&[&format!(
+        "/api/audit/host?days=1&q={}&category=main&origin=all&event=&page=1&size=20",
+        "a".repeat(5000)
+    )]);
+    let r = send(h.addr, "POST", "/api/stream", &l.post(), &big).await;
+    assert_eq!(r.status, 413);
+    for bad in [
+        topics(&[]),
+        topics(&["/api/sessions"]),
+        topics(&["/api/settings/secrets"]),
+        topics(&["/api/agents/detail?name=main"]),
+        topics(&["/api/tasks/7/events"]),
+        topics(&["/api/%61gents"]),
+        topics(&["/api/../api/agents"]),
+        topics(&["https://localhost:1781/api/agents"]),
+        topics(&["/api/tasks"]),
+        topics(&["/api/tasks?status=open&status=all"]),
+        topics(&["/api/agents", "/api/agents"]),
+    ] {
+        let r = send(h.addr, "POST", "/api/stream", &l.post(), &bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+        assert_eq!(r.json()["field"], "topics", "{bad}");
+    }
+    for bad in [
+        r#"{"topics":["/api/agents"],"x":1}"#,
+        r#"{"topics":"/api/agents"}"#,
+        "[]",
+        "",
+    ] {
+        let r = send(h.addr, "POST", "/api/stream", &l.post(), bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    // 檢查不通過的請求不會開始抓取
+    assert!(h.core.ops().is_empty(), "{:?}", h.core.ops());
+}
+
+/// 串流 16 條、topic 合計 64 個；超過回 503，關閉後名額歸還
+#[tokio::test]
+async fn stream_and_topic_limits() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let set = |from: usize| -> String {
+        let t: Vec<String> = (from..from + 32)
+            .map(|i| format!("/api/logs?service=auto&lines={}", i + 1))
+            .collect();
+        let t: Vec<&str> = t.iter().map(String::as_str).collect();
+        topics(&t)
+    };
+    let a = open_sse(h.addr, &l.post(), &set(0)).await;
+    assert_eq!(a.status, 200, "{}", a.head);
+    let b = open_sse(h.addr, &l.post(), &set(32)).await;
+    assert_eq!(b.status, 200, "{}", b.head);
+    // 64 個都在抓：再多一個新的 topic 就超過
+    let r = send(h.addr, "POST", "/api/stream", &l.post(), &topics(&["/api/agents"])).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    // 已在抓的 topic 不算新的
+    let mut c = open_sse(h.addr, &l.post(), &topics(&["/api/logs?service=auto&lines=1"])).await;
+    assert_eq!(c.status, 200, "{}", c.head);
+    let _ = c.event(Duration::from_secs(2)).await;
+    drop((a, b, c));
+    // 伺服器寫入 (每秒的 ping) 失敗後才發現連線已關閉
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let mut open = Vec::new();
+    for _ in 0..16 {
+        let s = open_sse(h.addr, &l.post(), &topics(&["/api/agents"])).await;
+        assert_eq!(s.status, 200, "{}", s.head);
+        open.push(s);
+    }
+    let r = send(h.addr, "POST", "/api/stream", &l.post(), &topics(&["/api/agents"])).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    // 關閉一條：伺服器發現連線斷了就歸還名額
+    drop(open.pop());
+    let mut ok = false;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s = open_sse(h.addr, &l.post(), &topics(&["/api/agents"])).await;
+        if s.status == 200 {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok, "the slot comes back after a stream closes");
 }

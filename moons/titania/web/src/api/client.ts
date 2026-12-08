@@ -207,6 +207,92 @@ async function send<T>(
   return data as T;
 }
 
+/** 即時更新的一個事件：與同一時間 `GET <topic>` 的狀態碼與回應相同；`age` 為伺服器開始抓這份資料至今的毫秒數 */
+export interface StreamEvent {
+  topic: string;
+  status: number;
+  age: number;
+  body: unknown;
+}
+
+/** 一個 SSE 事件區塊 (以空行分隔) 中的 `data` 事件；其他 (註解行 `: ping`、未知事件、格式不符) 為 null */
+export function parseStreamBlock(block: string): StreamEvent | null {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) continue;
+    const i = line.indexOf(":");
+    const field = i < 0 ? line : line.slice(0, i);
+    const value = i < 0 ? "" : line.slice(i + 1).replace(/^ /, "");
+    if (field === "event") event = value;
+    else if (field === "data") data.push(value);
+  }
+  if (event !== "data" || data.length === 0) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(data.join("\n"));
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null) return null;
+  const o = v as Record<string, unknown>;
+  const int = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0;
+  if (typeof o.topic !== "string" || !int(o.status) || !int(o.age) || !("body" in o)) return null;
+  return { topic: o.topic, status: o.status, age: o.age, body: o.body };
+}
+
+/**
+ * 開啟即時更新的串流 (`POST /api/stream`)，每個事件呼叫 `onEvent`，串流結束時 resolve。
+ * 檢查與一般 API 相同 (cookie、token、Origin、JSON)；帶 `X-Uran-Poll: 1` (不算使用者操作)。
+ * 401、403 同一般 API：token 已不能用時回登入頁。其他錯誤以 ApiError 丟出；`signal` 中止時丟 AbortError。
+ */
+export async function openStream(topics: string[], onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<void> {
+  if (topics.length === 0 || !topics.every(isApiPath)) throw new ApiError(0, "invalid API path");
+  const token = currentCsrf();
+  const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json", "X-Uran-Poll": "1" };
+  if (token !== null) headers["X-Uran-CSRF"] = token;
+  let res: Response;
+  try {
+    res = await fetch("/api/stream", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ topics }),
+      credentials: "same-origin",
+      mode: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "same-origin",
+      signal,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    throw new ApiError(0, "無法連線");
+  }
+  if (res.status === 401 || res.status === 403) {
+    dropCsrf(token);
+    if (csrf === null) onUnauthorized();
+  }
+  const type = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (!res.ok || !type.startsWith("text/event-stream") || res.body === null) {
+    const err = asErrorBody(await readJson(res));
+    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buf += decoder.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const e = parseStreamBlock(buf.slice(0, i));
+      buf = buf.slice(i + 2);
+      if (e !== null) onEvent(e);
+    }
+  }
+}
+
 /** 確認 session (token 從記憶體或 localStorage 取得)；沒有 token 或伺服器拒絕 (401、403) 時回 null */
 export async function loadSession(): Promise<SessionInfo | null> {
   if (csrf === null && !restoreCsrf()) return null;

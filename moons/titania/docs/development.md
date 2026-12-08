@@ -22,6 +22,8 @@
 | | WebUI 事件：查看的合併、輪詢不記 |
 | | 登出其他 session |
 | | `X-Uran-CSRF` 與 `X-Uran-Poll` 的變形 |
+| | 即時更新：與 GET 相同的資料與 `age`、共用抓取 (含正規化後相同的 topic)、寫入後重取、抓取的並行上限、登出與 session 被換掉後結束、串流與 topic 的上限、topic 的白名單與正規化 |
+| | 送往 core 的請求：同時最多 8 個，逾時不釋放名額 |
 | | 登出、淘汰、重新登入後的舊 token |
 | | 任何回應都不含 token |
 | `tests/cli.rs` | 執行 binary |

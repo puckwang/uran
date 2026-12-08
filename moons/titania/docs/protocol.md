@@ -124,6 +124,7 @@
 | `GET /api/sessions` | `[{current, created_ms, last_ms}]` |
 | | 新登入的在前，不含 id 與 token |
 | `POST /api/sessions/revoke-others` | `{revoked}` |
+| `POST /api/stream` `{topics: string[]}` | `text/event-stream`；事件見下表 |
 | 其他 POST | `{}`，不轉送 core 的結果 |
 
 其他 POST 是：取消、送回佇列、轉移、解除誘餌檔的鎖 (`{name}`)、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告。
@@ -139,10 +140,21 @@
 
 沒有參數的 POST 送 `{}`，空 body 也接受。
 
+即時更新的串流 (行為見 [docs/web.md](../../../docs/web.md#即時更新))：
+
+| 內容 | 格式 |
+|---|---|
+| 資料 | `event: data\ndata: {"topic": <請求中的字串>, "status": <狀態碼>, "age": <開始取這份資料至今的毫秒數>, "body": <該 GET 的回應 JSON>}\n\n` |
+| | `data` 只有一行 |
+| 保持連線 | `: ping\n\n` |
+| 結束 | 關閉連線，沒有結束事件；前端重新連線時以一般 API 的 401、403 得知原因 |
+| `topics` 不合格 | 400，`field` 為 `topics` |
+| | 不是陣列、0 個或超過 32 個、不是字串、不是可訂閱的 API、查詢參數不合格、字串完全相同的重複 |
+
 | 錯誤 | body |
 |---|---|
 | 4xx、5xx | `{error, field?}` |
-| | `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages`、`range` |
+| | `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages`、`range`、`topics` |
 | | 未知欄位、重複的 key、型別等結構不符時，沒有 `field` |
 | core 拒絕 | 409，`error` 為 core 的訊息 |
 | | 訊息最多 300 字元 |
