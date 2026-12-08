@@ -10,7 +10,7 @@ import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/type
 import { codeText, confirmWord, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
 import { formatBytes } from "../lib/usage";
 import { useBusy } from "../lib/useApi";
-import { Btn, Dialog, Field, MessageBar, RiskNote, SelectField, Txt } from "./ui";
+import { Btn, Dialog, Field, InlineError, RiskNote, SelectField, Txt } from "./ui";
 
 export function ClaudeAddDialog({
   open,
@@ -106,7 +106,7 @@ export function ClaudeAddDialog({
         <>
           <div className="dialog-b">
             {busy && <p className="mute">取得中…</p>}
-            <MessageBar error={errors.form ?? null} />
+            <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
             <Btn onClick={close}>取消</Btn>
@@ -152,7 +152,7 @@ export function ClaudeAddDialog({
               ]}
               notes={update ? ["名稱與種類沿用原本的：換了路徑也是取代這個項目。"] : undefined}
             />
-            <MessageBar error={errors.form ?? null} />
+            <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
             <Btn type="submit" primary busy={busy}>
@@ -205,7 +205,7 @@ export function ClaudeAddDialog({
                 <input name="typed" className="mono" value={typed} onChange={(e) => setTyped(e.target.value)} spellCheck={false} autoCapitalize="none" autoComplete="off" />
               </Field>
             )}
-            <MessageBar error={errors.form ?? null} />
+            <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
             <Btn type="submit" primary={!yes} className={yes ? "danger" : undefined} busy={busy} disabled={yes && typed !== word}>

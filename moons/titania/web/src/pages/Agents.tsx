@@ -5,7 +5,7 @@ import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
 import { go, href } from "../lib/router";
 import { checkName, checkRange, checkSettingsJson, kindText, ruleDraft, rulesFromDrafts, taskLeftSeconds, type RuleDraft } from "../lib/auto";
@@ -748,7 +748,7 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
             )}
           </>
         )}
-        <MessageBar error={errors.form ?? null} />
+        <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
           <InfoTip id="ag-new-help" text={supervisor ? `${NEW_AGENT_HELP} ${SUPERVISE_HELP}` : NEW_AGENT_HELP} label="預設值的說明" />

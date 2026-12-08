@@ -4,7 +4,7 @@ import { ECOSYSTEMS, type AuditPage, type LearnView, type SessionItem, type Conf
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import { useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StartHint, StatusBar, Switch, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StartHint, StatusBar, Switch, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_ECO_OPTIONS, learnKey, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -102,7 +102,7 @@ function AddDialog({
         <form onSubmit={submit} noValidate>
           <div className="dialog-b">
           {children}
-          <MessageBar error={errors.form ?? null} />
+          <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
             <button type="submit" className="btn pri" disabled={busy}>

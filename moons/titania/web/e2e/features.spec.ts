@@ -157,7 +157,7 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await expect(saveEnv).toBeEnabled();
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("evil.test");
   await saveEnv.click();
-  await expect(page.locator(".msgbar")).toContainText("evil.test is not allowed");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("evil.test is not allowed");
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("docs.example.com\nregistry.example.com");
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("3");
   await saveEnv.click();
@@ -234,6 +234,69 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await expect(page.locator("main h1")).toHaveText("Environment");
   await page.goto("/#/settings/general");
   await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "Environment" })).toHaveCount(0);
+  await done();
+});
+
+test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可展開、可關閉；對話框開啟時移到對話框內 (看得到、點得到)，關閉後移回", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/#/environments/web");
+  const form = page.getByRole("form", { name: "Environment 設定" });
+  const long = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 項：registry.example.internal:8443 不在允許的清單`).join("\n");
+  await page.route("**/api/environments/save", (r) => r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: long }) }));
+  await form.getByRole("textbox", { name: "網域", exact: true }).fill("a.example.com");
+  await form.getByRole("button", { name: "儲存 Environment 設定" }).click();
+  const toasts = page.locator("#toasts");
+  const alert = toasts.getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  // 位置：右上角 (頂端列下方，右邊留 16px)；寬度上限 360px
+  // 等進場動畫結束
+  await expect.poll(async () => Math.round((await alert.boundingBox())!.y)).toBe(64);
+  const box = (await alert.boundingBox())!;
+  expect(Math.round(box.x + box.width)).toBe(1280 - 16);
+  expect(box.width).toBeLessThanOrEqual(360);
+  // 頁面內不再有錯誤列
+  await expect(page.locator("main .msgbar")).toHaveCount(0);
+  // 長訊息：收合成 3 行，可展開與收合
+  const text = alert.locator(".toast-t");
+  const lh = await text.evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
+  expect((await text.boundingBox())!.height).toBeLessThanOrEqual(lh * 3 + 1);
+  await alert.getByRole("button", { name: "展開" }).click();
+  expect((await text.boundingBox())!.height).toBeGreaterThan(lh * 3 + 1);
+  await expect(alert.getByRole("button", { name: "收合" })).toHaveAttribute("aria-expanded", "true");
+  await alert.getByRole("button", { name: "收合" }).click();
+  await expect(alert.getByRole("button", { name: "展開" })).toBeVisible();
+  // 錯誤不自動消失 (成功訊息 4 秒)
+  await page.waitForTimeout(4500);
+  await expect(alert).toBeVisible();
+  await expect(alert).not.toHaveClass(/\benter\b/);
+  // 對話框開啟：容器移到對話框內，仍在右上角且可以關閉
+  await page.getByRole("toolbar").getByRole("button", { name: "改名" }).click();
+  const dlg = page.getByRole("dialog", { name: /改名/ });
+  await expect(dlg).toBeVisible();
+  expect(await toasts.evaluate((e) => e.parentElement?.tagName)).toBe("DIALOG");
+  // 移動容器不重播進場動畫：一開始就在原位
+  expect(Math.round((await alert.boundingBox())!.y)).toBe(64);
+  // 在對話框之上：點得到 (收合鈕)
+  await alert.getByRole("button", { name: "展開" }).click();
+  await alert.getByRole("button", { name: "收合" }).click();
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole("button", { name: "取消" }).click();
+  await expect(dlg).toHaveCount(0);
+  expect(await toasts.evaluate((e) => e.parentElement === document.body)).toBe(true);
+  // 關閉：清掉這次的錯誤
+  await alert.getByRole("button", { name: "關閉" }).click();
+  await expect(alert).toHaveCount(0);
+  // 再次失敗 (同一則文字) 會重新顯示
+  await form.getByRole("button", { name: "儲存 Environment 設定" }).click();
+  await expect(alert).toHaveCount(1);
+  // 對話框開著時換頁 (對話框卸載)：容器回到 body
+  await page.getByRole("toolbar").getByRole("button", { name: "改名" }).click();
+  await expect(page.getByRole("dialog", { name: /改名/ })).toBeVisible();
+  await page.evaluate(() => (location.hash = "#/tasks"));
+  await expect(page).toHaveURL(/#\/tasks$/);
+  expect(await page.evaluate(() => document.getElementById("toasts")?.parentElement === document.body)).toBe(true);
   await done();
 });
 
@@ -793,7 +856,7 @@ test("Claude 設定：貼網址或分支 (預覽顯示解析出的 commit)、可
   await expect(mk).toContainText("要是 repo 的 https:// 網址、github: 或 gitlab:");
   await url.fill("https://github.com/acme/nothing");
   await mk.getByRole("button", { name: "登錄" }).click();
-  await expect(mk.getByRole("alert")).toContainText("no .claude-plugin/marketplace.json");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("no .claude-plugin/marketplace.json");
   await url.fill("https://github.com/acme/market");
   await mk.getByRole("button", { name: "登錄" }).click();
   await expect(mk.locator(".cl-items li")).toHaveCount(1);

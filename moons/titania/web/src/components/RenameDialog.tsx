@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { checkName } from "../lib/auto";
 import { useBusy } from "../lib/useApi";
-import { Btn, Dialog, Field, MessageBar, RiskNote, type Fact } from "./ui";
+import { Btn, Dialog, Field, InlineError, RiskNote, type Fact } from "./ui";
 
 export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed }: { open: boolean; kind: string; name: string; path: "/api/agents/rename" | "/api/environments/rename"; facts: readonly Fact[]; onClose: () => void; onRenamed: (to: string) => void }) {
   const [to, setTo] = useState("");
@@ -38,7 +38,7 @@ export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed
             <input name="to" className="mono" value={to} onChange={(e) => setTo(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
           </Field>
           <RiskNote tone="plain" headline={`閒置時才能改名；改名後 ${kind} 的資料跟著搬移。`} facts={facts} />
-          <MessageBar error={errors.form ?? null} />
+          <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>

@@ -34,6 +34,7 @@
 - 新增 review 用的 GitLab tool：`read_threads`、`resolve_thread` (只限 bot 開的 thread，需要 `gitlab.allow.comment`)、`mr_versions`、`read_issue`、`read_reports` (test report 與 coverage)、`search_code`，結果標示為不可信
 
 ### Changed
+- WebUI 的錯誤訊息與成功訊息統一為右上角的浮動卡片 (錯誤不自動消失、超過 3 行收合可展開、對話框開啟時在對話框之上)；對話框內的表單錯誤仍在對話框內
 - WebUI 的預設網址改為 `https://uran.localhost:1781`：`web.hostname` 可設 `<名稱>.localhost` 並沿用本機 CA，不需要自備憑證與 `/etc/hosts`；session cookie 不再送給其他 localhost 伺服器 (例如 `uran forward` 的頁面)；`web.hostname = "localhost"` 且沒有自備憑證的設定自動遷移為 `uran.localhost`
 - WebUI 的說明文字改放在 ⓘ (滑過或 focus 顯示)：Agent 頁、Environment 頁、Auto 的分派順序、設定 → Claude 與 Environment 的 Claude 設定不再顯示說明段落
 - 改為分段分頁讀取 `read_mr`：`section` (`overview` 描述與檔案清單、`discussions`、`diff`)、`path` (只讀一個檔案)，一頁約 24 KiB，以 `next` 接續；大型 MR 不再因結果太大而讀不到

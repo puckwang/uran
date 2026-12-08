@@ -97,7 +97,7 @@ export function CmdSep() {
   return <span className="cmd-sep" aria-hidden="true" />;
 }
 
-/** 成功訊息的浮動提示 (右上角，疊在一起時往下排)：放在 body 底下的共用容器 */
+/** 浮動訊息的共用容器 (右上角，疊在一起時往下排)；有開啟的對話框時移到最上層的對話框內 (模態對話框外的元素看不到也點不到) */
 function toastRoot(): HTMLElement {
   let el = document.getElementById("toasts");
   if (!el) {
@@ -109,26 +109,75 @@ function toastRoot(): HTMLElement {
   return el;
 }
 
+/** 對話框開關後重新安置浮動訊息的容器；`leaving` 是正在關閉或移除的對話框 */
+function placeToasts(leaving?: HTMLDialogElement) {
+  const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].filter((d) => d !== leaving);
+  const host = open.at(-1) ?? document.body;
+  const el = toastRoot();
+  if (el.parentElement !== host) host.appendChild(el);
+}
+
+function Toast({ tone, text, onClose }: { tone: "ok" | "bad"; text: string; onClose?: () => void }) {
+  const [hidden, setHidden] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  // 進場動畫只播一次：結束後拿掉，對話框開關時移動容器不會重播
+  const [entered, setEntered] = useState(false);
+  const body = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (open) return;
+    const measure = () => {
+      const b = body.current;
+      if (b) setLong(b.scrollHeight > b.clientHeight + 1);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [text, open]);
+  if (hidden) return null;
+  const close = () => {
+    setHidden(true);
+    onClose?.();
+  };
+  return (
+    <div className={["toast", tone === "bad" ? "bad" : "", entered ? "" : "enter"].filter(Boolean).join(" ")} role={tone === "bad" ? "alert" : "status"} onAnimationEnd={() => setEntered(true)}>
+      <Icon name={tone === "bad" ? "alert" : "check"} />
+      <span className="toast-b">
+        <span ref={body} className={open ? "toast-t" : "toast-t clamp"}>
+          {text}
+        </span>
+        {(long || open) && (
+          <button type="button" className="toast-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "收合" : "展開"}
+          </button>
+        )}
+      </span>
+      <button type="button" className="toast-x" aria-label="關閉" onClick={close}>
+        <Icon name="x" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 頁面的訊息：成功與錯誤都浮在右上角 (同一個容器)。
+ * 成功幾秒後由 useAction 清除；錯誤留到下次操作或關閉 (`onClose` 清掉來源的錯誤，沒有時只隱藏這一則)。
+ * 對話框內的表單錯誤、面板內容的錯誤 (例如找不到) 用 InlineError (留在原位)。
+ */
 export function MessageBar({ error, notice, onClose }: { error: string | null; notice?: string | null; onClose?: () => void }) {
-  // 成功訊息：右上角浮動 (幾秒後由 useAction 清除)；錯誤留在原位，直到下次操作或關閉
-  if (!error && notice) {
-    return createPortal(
-      <div className="toast" role="status">
-        <Icon name="check" />
-        <Txt value={notice} />
-      </div>,
-      toastRoot(),
-    );
-  }
+  const text = error ?? notice ?? null;
+  if (!text) return null;
+  const tone = error ? "bad" : "ok";
+  // key：文字或種類變了就是新的一則 (重新顯示、收合)
+  return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(text)} onClose={error ? onClose : undefined} />, toastRoot());
+}
+
+/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 */
+export function InlineError({ error }: { error: string | null }) {
   if (!error) return null;
   return (
     <div className="msgbar" role="alert">
       <Txt value={error} />
-      {onClose && (
-        <button type="button" className="msgbar-x" aria-label="關閉" onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      )}
     </div>
   );
 }
@@ -511,13 +560,32 @@ export function Dialog({ open, title, onClose, children, wide = false }: { open:
     if (!d) return;
     if (open && !d.open) {
       d.showModal();
+      placeToasts();
       // showModal 會把焦點移到第一個可聚焦的元素 (關閉鈕)：改到第一個輸入欄位 (React 的 autoFocus 在 showModal 前就執行了)
       d.querySelector<HTMLElement>(".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
     }
-    if (!open && d.open) d.close();
+    if (!open && d.open) {
+      d.close();
+      placeToasts(d);
+    }
   }, [open]);
+  // 卸載 (例如換頁) 時不會呼叫 close：浮動訊息的容器在這個對話框內時先移出 (其他對話框不動，避免移進正要移除的對話框)
+  useLayoutEffect(() => {
+    const d = ref.current;
+    return () => {
+      if (d && document.getElementById("toasts")?.parentElement === d) placeToasts(d);
+    };
+  }, []);
   return (
-    <dialog ref={ref} className={wide ? "dialog wide" : "dialog"} aria-label={title} onClose={onClose}>
+    <dialog
+      ref={ref}
+      className={wide ? "dialog wide" : "dialog"}
+      aria-label={title}
+      onClose={() => {
+        if (ref.current) placeToasts(ref.current);
+        onClose();
+      }}
+    >
       {open && (
         <>
           <div className="dialog-h">

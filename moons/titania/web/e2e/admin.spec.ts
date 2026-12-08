@@ -411,7 +411,7 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   await expect(perm).toContainText("不是有效的 JSON");
   await perm.getByRole("textbox").fill('{ "hooks": {} }');
   await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
-  await expect(perm.getByRole("alert")).toContainText("only permissions");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("only permissions");
   await perm.getByRole("textbox").fill('{ "permissions": { "deny": ["Bash(rm:*)"] } }');
   await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" })).toBeVisible();
@@ -527,13 +527,13 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、Auto 開啟�
   expect(sent.filter((r) => r.path === "/api/agents/delete")).toEqual([]);
   // 有 session
   expect(await del()).toEqual({ name: "main" });
-  await expect(page.locator(".msgbar")).toContainText("agent main has 1 session(s)");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("agent main has 1 session(s)");
   await expect(page).toHaveURL(/#\/agents\/main$/);
   // Auto 開啟中
   await page.goto("/#/agents/auto-1");
   await expect(page.locator("main h1")).toHaveText("auto-1");
   await del();
-  await expect(page.locator(".msgbar")).toContainText("auto is on for agent auto-1");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("auto is on for agent auto-1");
   // 被指定任務 (指定 MR 給 reviewer)
   await page.goto("/#/tasks");
   await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
@@ -547,7 +547,7 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、Auto 開啟�
   await page.goto("/#/agents/reviewer");
   await expect(page.locator("main h1")).toHaveText("reviewer");
   await del();
-  await expect(page.locator(".msgbar")).toContainText(/task \d+ is assigned to agent reviewer/);
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText(/task \d+ is assigned to agent reviewer/);
   // 成功：toast，回到清單，卡片消失
   await page.goto("/#/agents");
   await page.getByRole("button", { name: "新增 Agent" }).click();
@@ -558,7 +558,7 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、Auto 開啟�
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已刪除 tmp" })).toBeVisible();
   await expect(page.locator(".acard")).toHaveCount(4);
-  await expect(page.locator(".msgbar")).toHaveCount(0);
+  await expect(page.locator("#toasts").getByRole("alert")).toHaveCount(0);
   await page.request.get("/__e2e/reset");
   await done();
 });
@@ -662,7 +662,7 @@ test("Auto 頁：各 Agent 的狀態與執行中的任務、分派順序、等�
   // 儲存失敗：顯示錯誤，回到伺服器的順序
   await page.request.get("/__e2e/auto?failOrder=1");
   await order.getByRole("button", { name: "main 上移" }).click();
-  await expect(page.locator(".msgbar")).toContainText("auto order could not be saved");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("auto order could not be saved");
   await expect(order.locator("li .ato-name")).toHaveText(["reviewer", "auto-1", "main"]);
   await page.request.get("/__e2e/auto?failOrder=0");
   // 等待中
@@ -737,7 +737,7 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await expect(page.getByRole("combobox", { name: "事件" })).toHaveCount(0);
   await page.getByLabel("事件").fill("Web Login");
   await page.getByLabel("事件").press("Enter");
-  await expect(page.locator(".msgbar")).toContainText("只能用 a-z 與 _");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("只能用 a-z 與 _");
   // 失焦時送出
   await page.getByLabel("事件").fill("web_logout");
   const byEvent = page.waitForRequest((r) => /\/api\/audit\/host\?.*&event=web_logout&/.test(r.url()));

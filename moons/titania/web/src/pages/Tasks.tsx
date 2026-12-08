@@ -6,7 +6,7 @@ import { isMrTask, mrRef } from "../lib/auto";
 import { Icon } from "../components/Icon";
 import { go, href } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SelectField, Txt } from "../components/ui";
+import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
@@ -66,7 +66,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
         <Field label="內容" error={errors.body}>
           <textarea name="body" rows={8} value={body} onChange={(e) => setBody(e.target.value)} />
         </Field>
-        <MessageBar error={errors.form ?? null} />
+        <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -158,7 +158,7 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
         <Field label="內容 (要做什麼，例如 review 的結論)" error={errors.body}>
           <textarea name="body" rows={8} value={d.body} onChange={(e) => set("body")(e.target.value)} />
         </Field>
-        <MessageBar error={errors.form ?? null} />
+        <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -400,7 +400,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
         <TaskBlade key={shown.id} task={shown} agents={agents} busy={action.busy} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onCancel={() => void cancel(shown)} onAmend={setMr} onTransferred={changed} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
-          {loading ? <p className="dim">讀取中…</p> : <MessageBar error={all.error ?? `找不到任務 #${id}`} />}
+          {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? `找不到任務 #${id}`} />}
         </Blade>
       )}
       {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(`已建立任務 #${nid}`)} />}
