@@ -50,7 +50,7 @@ uran web open                            # https://uran.localhost:1781
 | 有哪些指令 | [CLI](docs/cli.md) |
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
 | 網頁管理介面 | [WebUI](docs/web/README.md) |
-| 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md) |
+| 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
 | 怎麼編譯、測試、釋出版本 | [開發](docs/development.md) |

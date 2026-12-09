@@ -52,7 +52,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | The commands | [CLI](docs/cli.md) |
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
 | The web admin UI | [WebUI](docs/web/README.md) |
-| Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md) |
+| Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md), [Create the bot token](docs/gitlab/README.md#建立-bot-token) |
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
 | The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |
 | How to build, test, and release | [Development](docs/development.md) |
