@@ -110,7 +110,9 @@ jobs:
           path: notes
       - name: Verify
         run: cd dist && sha256sum -c uran-macos-arm64.tar.gz.sha256
+      # GitHub 不替個人帳號的私有 repo 儲存 attestation：私有時略過，只附 SHA-256 (公開後自動恢復)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
         with:
           subject-path: dist/uran-macos-arm64.tar.gz
       # tag 建在這次執行的 commit (github.sha，即 preflight 檢查與 build 建置的同一個 commit)。

@@ -218,14 +218,14 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。
 | | 以固定的 Rust 版本 `cargo test`、`cargo build --release --locked` |
 | | Rust 版本是 `release.yml` 的 `RUST_VERSION`，升級相依套件後要確認能建置 |
 | | 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token |
-| | 發佈的 job 比對 SHA-256 後，在這次執行的 commit 建立 tag `vx.y.z`，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation |
+| | 發佈的 job 比對 SHA-256 後，在這次執行的 commit 建立 tag `vx.y.z`，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation (repo 為私有時沒有 attestation：GitHub 不替個人帳號的私有 repo 儲存) |
 | | release notes 取 `CHANGELOG.md` 中該版本的段落，沒有就不發佈 |
 | | 只有對 repo 有寫入權限的人能執行 workflow |
 | macOS VM 原生建置 | `cd core && cargo build --release --locked`，產出 `core/target/release/uran` |
 
 Release 下載後先驗證再安裝：
 
-- `attestation verify` 確認檔案由這個 repo 的 release workflow 建置。
+- `attestation verify` 確認檔案由這個 repo 的 release workflow 建置 (repo 為私有時建置的版本沒有 attestation，只能比對 sha256)。
 - sha256 只確認下載完整。
 - binary 沒有 Apple 簽章，要移除下載標記。
 
