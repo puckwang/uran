@@ -491,6 +491,9 @@ fn native_install_rejects_bypasses() {
 /// 0 不輸出 (不加 `--before`)。符號、前導 0、空白、換行、選項注入、超出範圍一律拒絕。
 #[test]
 fn npm_cooldown_rejects_bypasses() {
+    if linux_only("npm_cooldown_rejects_bypasses") {
+        return;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1697,6 +1700,16 @@ fn lsp_check_rejects_bypasses() {
     }
 }
 
+/// 只在 Linux agent image 內執行的腳本 (GNU `date -d`、`timeout`，`uname -m` 為 `aarch64`)：
+/// 其他平台 (Release 的 macOS runner) 略過，由 Linux 的 CI 驗證
+fn linux_only(name: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        return false;
+    }
+    eprintln!("{name}: the script runs only in the Linux agent image; skipped");
+    true
+}
+
 /// 在 sh 中載入 install-code-tools.sh 的函式 (不執行 main) 後執行 `script`
 fn code_tools(dir: &Path, script: &str) -> std::process::Output {
     std::process::Command::new("sh")
@@ -1728,6 +1741,9 @@ fn make_archive(dir: &Path, script: &str) {
 /// `..`、絕對路徑、symlink、hard link 與前綴外的檔案都拒絕，也不會寫到目的地以外
 #[test]
 fn code_tools_install_rejects_bypasses() {
+    if linux_only("code_tools_install_rejects_bypasses") {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
     let sh_ok = |s: &str| code_tools(d, s).status.success();
@@ -1969,6 +1985,9 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
 /// type 為 command 的 statusLine，其他型別與壞掉的設定改印預設的狀態列。需要 sh、jq、curl，沒有時略過
 #[test]
 fn hook_scripts_fail_quietly_and_status_line_is_strict() {
+    if linux_only("hook_scripts_fail_quietly_and_status_line_is_strict") {
+        return;
+    }
     let have = |b: &str| {
         Command::new("sh")
             .args(["-c", &format!("command -v {b}")])
