@@ -105,24 +105,24 @@ async fn tool_calls_carry_the_connection_source_only() {
     let port = start(true).await;
     let call = |extra: &'static [(&'static str, &'static str)], args: &'static str| async move {
         let body = format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"checklist_list","arguments":{args}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"checklist","arguments":{args}}}}}"#
         );
         let mut h = vec![JSON, ("X-Uran-Agent", "srcprobe")];
         h.extend_from_slice(extra);
         http(port, "POST", &h, body.as_bytes()).await
     };
-    assert_eq!(call(&[], "{}").await.0, 200);
+    assert_eq!(call(&[], r#"{"action":"list"}"#).await.0, 200);
     // 偽造的 header 不影響來源；參數帶 source 被拒絕 (不轉送)
     assert_eq!(
         call(
             &[("X-Uran-Source", "10.231.0.11"), ("X-Forwarded-For", "10.231.0.11")],
-            "{}"
+            r#"{"action":"list"}"#
         )
         .await
         .0,
         200
     );
-    let (_, out) = call(&[], r#"{"source":"10.231.0.11"}"#).await;
+    let (_, out) = call(&[], r#"{"action":"list","source":"10.231.0.11"}"#).await;
     assert!(out.contains("error") || out.contains(r#""isError":true"#), "{out}");
     let (status, _) = http_to(
         port,
@@ -168,7 +168,27 @@ async fn clone_is_forwarded_with_the_session_agent() {
 }
 
 /// 送出一個 tool 呼叫，回傳 (轉送到 core 的內容，或 None：在 miranda 就被拒絕)
-async fn tool(port: u16, name: &str, args: &str) -> Option<Value> {
+/// 測試以 core 的 op 撰寫：合併的 tool (todo、checklist、gitlab_list) 換成 agent 呼叫的名稱與選擇參數
+fn public(op: &str, args: &str) -> (String, String) {
+    let pick = |tool: &str, key: &str, value: &str| {
+        let rest = args.trim().strip_prefix('{').unwrap_or(args).trim_start();
+        let sep = if rest.starts_with('}') { "" } else { "," };
+        (tool.to_string(), format!(r#"{{"{key}":"{value}"{sep}{rest}"#))
+    };
+    if let Some(a) = op.strip_prefix("todo_") {
+        return pick("todo", "action", a);
+    }
+    if let Some(a) = op.strip_prefix("checklist_") {
+        return pick("checklist", "action", a);
+    }
+    if let Some(k) = op.strip_prefix("list_").filter(|k| *k != "agents") {
+        return pick("gitlab_list", "kind", k);
+    }
+    (op.to_string(), args.to_string())
+}
+
+async fn tool(port: u16, op: &str, args: &str) -> Option<Value> {
+    let (name, args) = public(op, args);
     let body =
         format!(r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#);
     let (status, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body.as_bytes()).await;
@@ -621,4 +641,29 @@ async fn quota_reports_are_forwarded_and_strict() {
     assert_eq!(http_to(port, "/hook/quota", "POST", &[JSON], ok).await.0, 400);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook/quota", "POST", &id, ok).await.0, 503);
+}
+
+/// 合併前的名稱 (core 的 op) 不能直接呼叫；合併的 tool 帶 core 的 op 名稱當選擇也不行
+#[tokio::test]
+async fn merged_tool_ops_are_not_callable_by_name() {
+    let port = start(true).await;
+    for (name, args) in [
+        ("todo_add", r#"{"text":"x"}"#),
+        ("checklist_list", r#"{}"#),
+        ("list_mrs", r#"{"project":"7"}"#),
+        ("todo", r#"{"action":"todo_add","text":"x"}"#),
+        ("gitlab_list", r#"{"kind":"list_mrs","project":"7"}"#),
+        ("gitlab_list", r#"{"kind":"issues","project":"7","reviewer":"bob"}"#),
+    ] {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
+        );
+        let (status, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body.as_bytes()).await;
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(
+            v["error"].is_object() || v["result"]["isError"] == true,
+            "{name} {args}: {out}"
+        );
+    }
 }

@@ -297,12 +297,23 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
     // todo：agent 由 miranda 的 session 帶入，只看到自己的
     let todo = m
         .mcp
-        .tool("main", "todo_add", json!({"text": "write tests", "task_id": id}))
+        .tool(
+            "main",
+            "todo",
+            json!({"action": "add", "text": "write tests", "task_id": id}),
+        )
         .unwrap();
     let todo_id = todo["todo_id"].as_i64().expect("todo id");
     assert_eq!(store.todos(Some("main"), false).unwrap()[0].todo_id, todo_id);
-    assert_eq!(m.mcp.tool("other", "todo_list", json!({})).unwrap(), json!([]));
-    assert!(m.mcp.tool("other", "todo_delete", json!({"todo_id": todo_id})).is_err());
+    assert_eq!(
+        m.mcp.tool("other", "todo", json!({"action": "list"})).unwrap(),
+        json!([])
+    );
+    assert!(
+        m.mcp
+            .tool("other", "todo", json!({"action": "delete", "todo_id": todo_id}))
+            .is_err()
+    );
     let done = m
         .mcp
         .tool(

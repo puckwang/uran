@@ -219,6 +219,8 @@ struct ChecklistListArgs {
     tag: Option<String>,
     #[serde(default)]
     missing: Option<String>,
+    #[serde(default)]
+    offset: u32,
 }
 
 #[derive(Deserialize)]
@@ -244,10 +246,23 @@ struct RelatedArgs {
 struct NoArgs {}
 
 /// 只帶任務的 tool (`read_threads`、`read_reports`)
+/// 讀取類 tool 的分頁起點 (上一頁的 `next_offset`) 上限
+const MAX_OFFSET: u32 = 1_000_000;
+
+/// 分頁的任務讀取 (`read_threads`、`read_reports`)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TaskArgs {
+struct PagedTaskArgs {
     id: i64,
+    #[serde(default)]
+    offset: u32,
+}
+
+fn offset(o: u32) -> Result<u32> {
+    if o > MAX_OFFSET {
+        return Err(Error::new(format!("offset must be 0 to {MAX_OFFSET}")));
+    }
+    Ok(o)
 }
 
 #[derive(Deserialize)]
@@ -272,6 +287,8 @@ struct VersionsArgs {
     from: Option<u64>,
     #[serde(default)]
     to: Option<u64>,
+    #[serde(default)]
+    offset: u32,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +296,8 @@ struct VersionsArgs {
 struct ReadIssueArgs {
     project: String,
     iid: u64,
+    #[serde(default)]
+    offset: u32,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +305,8 @@ struct ReadIssueArgs {
 struct SearchCodeArgs {
     project: String,
     query: String,
+    #[serde(default)]
+    offset: u32,
 }
 
 #[derive(Deserialize)]
@@ -1000,7 +1021,7 @@ fn checklist_gen(store: &Store, env: &Env, agent: &str, source: Option<&str>, a:
     let want = crate::agents::ip_of(&cfg.environments, environment);
     if want.is_none() || source != want.as_deref() {
         return Err(Error::new(format!(
-            "checklist_gen must be called from {agent}'s environment ({environment})"
+            "checklist action gen must be called from {agent}'s environment ({environment})"
         )));
     }
     let exec = env
@@ -1962,7 +1983,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
             }
             match a.checklist_id {
-                None if a.tag.is_some() || a.missing.is_some() => Err(Error::new("tag and missing need checklist_id")),
+                None if a.tag.is_some() || a.missing.is_some() || a.offset > 0 => {
+                    Err(Error::new("tag, missing and offset need checklist_id"))
+                }
                 None => Ok(json!(store.checklists(Some(agent))?)),
                 Some(id) => {
                     let items: Vec<_> = store
@@ -1971,10 +1994,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         .filter(|i| a.tag.as_ref().is_none_or(|t| i.tags.contains(t)))
                         .filter(|i| a.missing.as_ref().is_none_or(|t| !i.tags.contains(t)))
                         .collect();
-                    // 控制通道一行有上限：太大時只回前面的項目 (以 tag、missing 篩選後再取其餘的)
-                    let (items, truncated) =
-                        crate::tasks::checklists::cap_items(items, crate::tasks::checklists::MAX_LIST_BYTES);
-                    Ok(json!({"checklist_id": id, "items": items, "truncated": truncated}))
+                    // 一次回傳一頁 (agent 讀得到的大小)，其餘以 next_offset 接續
+                    let total = items.len();
+                    let (items, next) = crate::tasks::checklists::page_items(
+                        items,
+                        offset(a.offset)? as usize,
+                        crate::tasks::checklists::LIST_PAGE_BYTES,
+                    );
+                    Ok(json!({"checklist_id": id, "total": total, "items": items, "next_offset": next}))
                 }
             }
         }
@@ -2011,13 +2038,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "read_mr" => read_mr(store, env, agent, args(req.args)?),
         "read_threads" => {
-            let a: TaskArgs = args(req.args)?;
+            let a: PagedTaskArgs = args(req.args)?;
+            let off = offset(a.offset)?;
             let ext = own_item(store, positive(a.id)?, agent)?;
             env.gitlab
                 .require(env.gitlab.handles(&ext.kind), kind_switch(&ext.kind))?;
             let out = oberon_link(env)?.call(
                 "read_threads",
-                json!({"kind": ext.kind, "project_id": ext.project_id, "iid": ext.iid}),
+                json!({"kind": ext.kind, "project_id": ext.project_id, "iid": ext.iid, "offset": off}),
                 oberon::CHECKOUT_TIMEOUT,
             )?;
             Ok(untrusted("threads", out))
@@ -2051,7 +2079,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     "give both from and to (version ids from mr_versions), or neither",
                 ));
             }
-            let mut call = json!({"project_id": ext.project_id, "iid": ext.iid});
+            if a.offset > 0 && a.from.is_none() {
+                return Err(Error::new("offset pages the diff: give from and to"));
+            }
+            let mut call = json!({"project_id": ext.project_id, "iid": ext.iid, "offset": offset(a.offset)?});
             if let (Some(f), Some(t)) = (a.from, a.to) {
                 call["from"] = json!(f);
                 call["to"] = json!(t);
@@ -2060,11 +2091,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(untrusted("versions", out))
         }
         "read_reports" => {
-            let a: TaskArgs = args(req.args)?;
+            let a: PagedTaskArgs = args(req.args)?;
+            let off = offset(a.offset)?;
             let ext = own_mr(store, env, positive(a.id)?, agent)?;
             let out = oberon_link(env)?.call(
                 "read_reports",
-                json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid}),
+                json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "offset": off}),
                 oberon::CHECKOUT_TIMEOUT,
             )?;
             Ok(untrusted("reports", out))
@@ -2079,7 +2111,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             require_read(env)?;
             let out = oberon_link(env)?.call(
                 "read_issue",
-                json!({"project": a.project, "iid": a.iid}),
+                json!({"project": a.project, "iid": a.iid, "offset": offset(a.offset)?}),
                 oberon::CHECKOUT_TIMEOUT,
             )?;
             in_scope(env, &out)?;
@@ -2096,7 +2128,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             require_read(env)?;
             let out = oberon_link(env)?.call(
                 "search_code",
-                json!({"project": a.project, "query": a.query}),
+                json!({"project": a.project, "query": a.query, "offset": offset(a.offset)?}),
                 oberon::CHECKOUT_TIMEOUT,
             )?;
             in_scope(env, &out)?;
@@ -6642,8 +6674,53 @@ mod tests {
             assert!(r["result"][key].is_object(), "{op}: {r}");
         }
         let sent = calls.lock().unwrap().clone();
-        assert_eq!(sent[0].1, json!({"kind": "issue", "project_id": 7, "iid": 4}));
-        assert_eq!(sent[2].1, json!({"project_id": 7, "iid": 3, "from": 1, "to": 2}));
+        assert_eq!(
+            sent[0].1,
+            json!({"kind": "issue", "project_id": 7, "iid": 4, "offset": 0})
+        );
+        assert_eq!(
+            sent[2].1,
+            json!({"project_id": 7, "iid": 3, "from": 1, "to": 2, "offset": 0})
+        );
+        // 分頁的 offset 原樣交給 oberon；超過上限、型別混淆在 core 拒絕 (不送出)
+        calls.lock().unwrap().clear();
+        for (op, args) in [
+            ("read_threads", json!({"id": issue, "offset": 5})),
+            ("read_reports", json!({"id": mr, "offset": 5})),
+            ("mr_versions", json!({"id": mr, "from": 1, "to": 2, "offset": 5})),
+            ("read_issue", json!({"project": "g/p", "iid": 4, "offset": 5})),
+            ("search_code", json!({"project": "7", "query": "fn main", "offset": 5})),
+        ] {
+            call(op, args);
+        }
+        assert!(
+            calls.lock().unwrap().iter().all(|(_, a)| a["offset"] == 5),
+            "{:?}",
+            calls.lock().unwrap()
+        );
+        calls.lock().unwrap().clear();
+        for (op, args) in [
+            ("read_threads", json!({"id": issue, "offset": MAX_OFFSET + 1})),
+            ("read_reports", json!({"id": mr, "offset": -1})),
+            ("mr_versions", json!({"id": mr, "offset": "5"})),
+            ("read_issue", json!({"project": "g/p", "iid": 4, "offset": 1.5})),
+            (
+                "search_code",
+                json!({"project": "7", "query": "fn main", "offset": u64::MAX}),
+            ),
+            ("read_threads", json!({"id": issue, "page": 2})),
+            // offset 沒有作用的地方拒絕 (不默默回傳第一頁)
+            ("mr_versions", json!({"id": mr, "offset": 5})),
+            ("checklist_list", json!({"offset": 5})),
+        ] {
+            let e = err(call(op, args.clone()));
+            assert!(!e.is_empty(), "{op} {args}");
+        }
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "nothing sent: {:?}",
+            calls.lock().unwrap()
+        );
         let r = call("resolve_thread", json!({"id": mr, "discussion_id": "ABcd"}));
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(calls.lock().unwrap().last().unwrap().1["resolved"], true);

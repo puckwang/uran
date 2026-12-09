@@ -269,7 +269,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | | 單行，1..=500 字元，清除控制、bidi、零寬字元 |
 | `guidance` | supervisor 給被監督 Agent 的建議 | 見 [Supervisor](#supervisor) |
 | `checklists`、`checklist_items` | agent 的 review checklist | 只能看、改自己的 |
-| | `checklist_gen` 由 diff 產生，一個 hunk 一項 | core 在 agent 的容器內以 agent 身分執行 `git diff`，不在主機上執行 |
+| | `checklist` 的 `gen` 由 diff 產生，一個 hunk 一項 | core 在 agent 的容器內以 agent 身分執行 `git diff`，不在主機上執行 |
 | | | 關閉 fsmonitor、hooks、external diff、textconv |
 | | | repo 的 clean filter 仍會執行，所以請求要來自 agent 所屬 Environment 的容器 |
 | | | core 比對來源 IP 與 Environment 的固定 IP，不符或沒有來源 IP 時拒絕 |
@@ -314,7 +314,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | `gitlab.approval` 設為 `auto` 的關卡不建立核准，直接執行並寫進 events |
 | | 這類關卡是改 CI 的 push 與 approve |
 | GitLab tools | 只能用在自己 claim 中的 GitLab 任務 |
-| | 例外：`read_mr`、`read_issue`、`search_code` 與清單 `list_*` 讀範圍內的內容不需要任務 |
+| | 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務 |
 | | 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准 |
 | | 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核) |
 | | 留言、MR 描述先比對已知秘密與 key 形狀，命中就拒絕 |

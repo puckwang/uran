@@ -27,7 +27,7 @@ use crate::gitlab::{GitLab, Kind, listing_complete};
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
-use crate::{MAX_COMMENT, MAX_LINE, clean, clean_clipped, valid_agent};
+use crate::{MAX_COMMENT, MAX_LINE, clean, valid_agent};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -147,6 +147,9 @@ struct ItemArgs {
     kind: String,
     project_id: u64,
     iid: u64,
+    /// 分頁的起點 (從 0 起算；上一頁的 `next_offset`)
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +171,21 @@ struct VersionsArgs {
     from: Option<u64>,
     #[serde(default)]
     to: Option<u64>,
+    /// 差異的分頁起點 (檔案，從 0 起算)
+    #[serde(default)]
+    offset: usize,
+}
+
+/// `read_issue`：留言分頁
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadIssueArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    iid: u64,
+    /// 留言的分頁起點 (從 0 起算)
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -176,30 +194,56 @@ struct SearchArgs {
     /// 數字 id 或 `group/project`
     project: String,
     query: String,
+    /// 結果的分頁起點 (從 0 起算)
+    #[serde(default)]
+    offset: usize,
 }
 
-/// 檔案差異清洗並套用上限 (每個檔案 [`READ_MR_DIFF`]、合計 [`READ_MR_TOTAL`])。
-/// 有任何截斷、略過或 GitLab 沒有給完整的 diff 時第二個值為 true
-fn clip_diffs(files: Vec<crate::gitlab::FileDiff>) -> (Vec<Value>, bool) {
+/// 從第 `offset` 項起，把 `f` 產生的項目加到 `budget` 位元組 (JSON 長度) 為止 (至少一項，避免停在原地)。
+/// `f` 回傳 (項目, 是否有內容被截斷)；回傳 (項目, 是否截斷, 下一頁的 offset)。
+/// Claude Code 的 MCP tool 結果太大時 agent 讀不到，所以讀取類的結果都以這個分頁
+fn page_of<T>(
+    items: &[T],
+    offset: usize,
+    budget: usize,
+    mut f: impl FnMut(usize, &T) -> (Value, bool),
+) -> (Vec<Value>, bool, Option<usize>) {
+    let mut out = Vec::new();
     let mut size = 0;
     let mut truncated = false;
-    let mut diffs = Vec::new();
-    for f in files {
-        if size > READ_MR_TOTAL {
-            truncated = true;
-            break;
+    for (i, x) in items.iter().enumerate().skip(offset) {
+        let (v, cut) = f(i, x);
+        // 整項 (含欄位名稱與 JSON 跳脫) 計入：空白的項目也佔頁面
+        let n = v.to_string().len();
+        if !out.is_empty() && size + n > budget {
+            return (out, truncated, Some(i));
         }
-        let (diff, cut) = clean_clipped(&f.diff, READ_MR_DIFF, false);
-        truncated |= cut || f.too_large || f.collapsed;
-        size += diff.len();
-        diffs.push(json!({
+        truncated |= cut;
+        size += n;
+        out.push(v);
+    }
+    (out, truncated, None)
+}
+
+/// 檔案差異的一頁：每個檔案 [`READ_DIFF`] 位元組 (完整的差異用 `read_mr` 的 `diff`)
+fn diffs_page(files: &[crate::gitlab::FileDiff], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
+    page_of(files, offset, READ_MR_PAGE, |_, f| {
+        let (diff, cut) = clean_bytes(&f.diff, READ_DIFF);
+        let v = json!({
             "old_path": clean(&f.old_path, 1024, true),
             "new_path": clean(&f.new_path, 1024, true),
             "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
             "diff": diff,
-        }));
-    }
-    (diffs, truncated)
+        });
+        (v, cut || f.too_large || f.collapsed)
+    })
+}
+
+/// 同 [`clean`]，再截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
+fn clean_bytes(s: &str, max: usize) -> (String, bool) {
+    let all = clean(s, usize::MAX, false);
+    let (t, cut) = clip_bytes(&all, max);
+    (t.to_string(), cut)
 }
 
 /// 截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
@@ -232,9 +276,7 @@ fn diff_meta(f: &crate::gitlab::FileDiff) -> serde_json::Map<String, Value> {
 /// `read_mr` overview 的檔案清單：從 `offset` 起，每個檔案的增減行數與 diff 大小，加到 `budget` 為止。
 /// 第二個值為下一頁的 offset
 fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize) -> (Vec<Value>, Option<usize>) {
-    let mut out = Vec::new();
-    let mut size = 0;
-    for (i, f) in files.iter().enumerate().skip(offset) {
+    let (out, _, next) = page_of(files, offset, budget, |_, f| {
         let mut m = diff_meta(f);
         let (mut added, mut removed) = (0u64, 0u64);
         for l in f.diff.lines() {
@@ -247,26 +289,16 @@ fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize)
         m.insert("added".into(), json!(added));
         m.insert("removed".into(), json!(removed));
         m.insert("lines".into(), json!(f.diff.lines().count()));
-        let v = Value::Object(m);
-        let n = v.to_string().len();
-        if !out.is_empty() && size + n > budget {
-            return (out, Some(i));
-        }
-        size += n;
-        out.push(v);
-    }
-    (out, None)
+        (Value::Object(m), false)
+    });
+    (out, next)
 }
 
 /// `read_mr` 的留言：從第 `offset` 則起加到 [`READ_MR_PAGE`] 為止 (至少一則)，每則 [`READ_MR_NOTE`] 位元組。
 /// 回傳 (留言, 是否有內容被截斷, 下一頁的 offset)
 fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
-    let mut out = Vec::new();
-    let mut size = 0;
-    let mut truncated = false;
-    for (i, n) in notes.iter().enumerate().skip(offset) {
-        let body = clean(&n.body, usize::MAX, false);
-        let (body, cut) = clip_bytes(&body, READ_MR_NOTE);
+    page_of(notes, offset, READ_MR_PAGE, |i, n| {
+        let (body, cut) = clean_bytes(&n.body, READ_MR_NOTE);
         let v = json!({
             "index": i,
             "author": clean(&n.author.username, 255, true),
@@ -274,16 +306,19 @@ fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, b
             "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
             "body": body,
         });
-        // 整則 (含作者、檔案等欄位與 JSON 跳脫) 計入：空白的留言也佔頁面
-        let n = v.to_string().len();
-        if !out.is_empty() && size + n > READ_MR_PAGE {
-            return (out, truncated, Some(i));
-        }
-        truncated |= cut;
-        size += n;
-        out.push(v);
-    }
-    (out, truncated, None)
+        (v, cut)
+    })
+}
+
+/// 一則留言 (`read_threads`、`read_issue`)
+fn note_json(n: &crate::gitlab::Note) -> (Value, bool) {
+    let (body, cut) = clean_bytes(&n.body, READ_MR_NOTE);
+    let v = json!({
+        "author": clean(&n.author.username, 255, true),
+        "created_at": clean(&n.created_at, 40, true),
+        "body": body,
+    });
+    (v, cut)
 }
 
 /// `read_mr` 的 diff 片段除了 `diff_meta` 之外的欄位 (`lines`、`from_line`、`to_line`、`diff` 的鍵與數字) 的上限
@@ -397,19 +432,21 @@ fn hex(data: &[u8]) -> String {
 
 /// `search_code` 的查詢字數
 const SEARCH_QUERY: std::ops::RangeInclusive<usize> = 2..=200;
-/// `read_reports` 列出的失敗測試數與每筆輸出的字元數
-const REPORT_FAILURES: usize = 50;
+/// `read_reports` 每筆失敗測試的輸出與 `search_code` 每筆結果的位元組數
 const REPORT_OUTPUT: usize = 2 * 1024;
+/// `read_reports` 第一頁的 suite 清單上限 (位元組；其餘空間給失敗的測試)
+const REPORT_SUITES: usize = 8 * 1024;
 
-/// `read_threads`、`read_issue`、`mr_versions` 的上限：描述、每則留言、每個檔案差異的字元數，與整個結果的大小
-const READ_MR_TEXT: usize = 64 * 1024;
+/// 每則留言、`mr_versions` 與一個 thread 中每個檔案差異的位元組數 (都小於一頁)
 const READ_MR_NOTE: usize = 8 * 1024;
-const READ_MR_DIFF: usize = 32 * 1024;
-const READ_MR_TOTAL: usize = 512 * 1024;
-/// `read_mr` 每次回傳的內容約略上限 (位元組)：Claude Code 的 MCP tool 結果太大時 agent 讀不到，所以分頁
+const READ_DIFF: usize = 16 * 1024;
+/// 讀取類 tool (`read_mr`、`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code`)
+/// 每次回傳的內容約略上限 (位元組)：Claude Code 的 MCP tool 結果太大時 agent 讀不到，所以分頁
 const READ_MR_PAGE: usize = 24 * 1024;
 /// `read_mr` overview 中描述的上限 (位元組；其餘空間給檔案清單)
 const READ_MR_DESCRIPTION: usize = 12 * 1024;
+// read_mr 與 read_issue 的第一頁以 `budget -= 描述長度` 計算剩餘空間
+const _: () = assert!(READ_MR_DESCRIPTION < READ_MR_PAGE);
 /// `read_mr` 的 diff：每個檔案與每行的上限 (位元組)
 const READ_MR_DIFF_FILE: usize = 4 * 1024 * 1024;
 const READ_MR_LINE: usize = 2 * 1024;
@@ -1107,30 +1144,32 @@ impl Link {
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                 let discussions = r.gl.discussions(kind, a.project_id, a.iid).await?;
-                let mut truncated = !listing_complete(discussions.len());
-                let mut size = 0;
-                let mut threads = Vec::new();
-                for d in discussions {
-                    let notes: Vec<_> = d.notes.iter().filter(|n| !n.system).collect();
-                    let Some(first) = notes.first() else { continue };
-                    if size > READ_MR_TOTAL {
-                        truncated = true;
-                        break;
-                    }
+                let complete = listing_complete(discussions.len());
+                let threads: Vec<(&crate::gitlab::Discussion, Vec<&crate::gitlab::Note>)> = discussions
+                    .iter()
+                    .map(|d| (d, d.notes.iter().filter(|n| !n.system).collect::<Vec<_>>()))
+                    .filter(|(_, notes)| !notes.is_empty())
+                    .collect();
+                let (page, cut, next) = page_of(&threads, a.offset, READ_MR_PAGE, |i, (d, notes)| {
+                    let first = notes[0];
                     let resolvable = notes.iter().any(|n| n.resolvable);
-                    let mut out = Vec::new();
-                    for n in &notes {
-                        let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
-                        truncated |= cut;
-                        size += body.len();
-                        out.push(json!({
-                            "author": clean(&n.author.username, 255, true),
-                            "created_at": clean(&n.created_at, 40, true),
-                            "body": body,
-                        }));
+                    // 一個 thread 也不超過一頁：太長時只留前面的留言，`omitted_notes` 為略過的則數
+                    // (MR 以 read_mr 的 discussions、Issue 以 read_issue 讀全部的留言)
+                    let (mut out, mut size, mut cut) = (Vec::new(), 0, false);
+                    for n in notes {
+                        let (v, c) = note_json(n);
+                        let len = v.to_string().len();
+                        if !out.is_empty() && size + len > READ_MR_PAGE {
+                            cut = true;
+                            break;
+                        }
+                        cut |= c;
+                        size += len;
+                        out.push(v);
                     }
                     let pos = first.position.as_ref();
-                    threads.push(json!({
+                    let v = json!({
+                        "index": i,
                         "discussion_id": crate::gitlab::valid_discussion_id(&d.id).then(|| d.id.clone()),
                         // 第一則留言是 bot 的：resolve_thread 只能處理這種
                         "by_bot": first.author.username.eq_ignore_ascii_case(&r.cfg.bot_username),
@@ -1139,10 +1178,12 @@ impl Link {
                         "file": pos.and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
                         "line": pos.and_then(|p| p.new_line.or(p.old_line)),
                         "replies": notes.len() - 1,
+                        "omitted_notes": notes.len() - out.len(),
                         "notes": out,
-                    }));
-                }
-                Ok(json!({"threads": threads, "truncated": truncated}))
+                    });
+                    (v, cut)
+                });
+                Ok(json!({"total": threads.len(), "threads": page, "next_offset": next, "truncated": cut || !complete}))
             }
             "resolve_thread" => {
                 let a: ResolveThreadArgs =
@@ -1208,11 +1249,15 @@ impl Link {
                 };
                 let (from_sha, to_sha) = (head(from)?, head(to)?);
                 let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
-                let (diffs, truncated) = clip_diffs(cmp.diffs);
-                Ok(json!({"from": from_sha, "to": to_sha, "diffs": diffs, "truncated": truncated}))
+                let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset);
+                Ok(
+                    json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
+                    "next_offset": next, "truncated": truncated}),
+                )
             }
             "read_issue" => {
-                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let a: ReadIssueArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or("not initialized")?;
                 r.cfg.require(
                     r.cfg.allow.review_mr || r.cfg.allow.process_issue,
@@ -1230,26 +1275,22 @@ impl Link {
                 if issue.confidential {
                     return Err("confidential issues cannot be read".into());
                 }
-                let (description, mut truncated) =
-                    clean_clipped(issue.description.as_deref().unwrap_or_default(), READ_MR_TEXT, false);
-                let mut size = description.len();
+                // 描述只在第一頁 (同 read_mr 的 overview)，其餘空間給留言
+                let mut budget = READ_MR_PAGE;
+                let mut truncated = false;
+                let description = if a.offset == 0 {
+                    let (d, cut) = clean_bytes(issue.description.as_deref().unwrap_or_default(), READ_MR_DESCRIPTION);
+                    truncated |= cut;
+                    budget -= d.len();
+                    Some(d)
+                } else {
+                    None
+                };
                 let all = r.gl.notes(Kind::Issue, p.id, a.iid).await?;
                 truncated |= !listing_complete(all.len());
-                let mut notes = Vec::new();
-                for n in all.iter().filter(|n| !n.system && !n.is_internal()) {
-                    if size > READ_MR_TOTAL {
-                        truncated = true;
-                        break;
-                    }
-                    let (body, cut) = clean_clipped(&n.body, READ_MR_NOTE, false);
-                    truncated |= cut;
-                    size += body.len();
-                    notes.push(json!({
-                        "author": clean(&n.author.username, 255, true),
-                        "created_at": clean(&n.created_at, 40, true),
-                        "body": body,
-                    }));
-                }
+                let public: Vec<_> = all.iter().filter(|n| !n.system && !n.is_internal()).collect();
+                let (notes, cut, next) = page_of(&public, a.offset, budget, |_, n| note_json(n));
+                truncated |= cut;
                 Ok(json!({
                     "project_id": p.id,
                     "path": clean(&p.path_with_namespace, 255, true),
@@ -1260,7 +1301,9 @@ impl Link {
                     "labels": issue.labels.iter().take(50).map(|l| clean(l, 255, true)).collect::<Vec<_>>(),
                     "description": description,
                     "web_url": crate::poll::safe_url(&issue.web_url, &r.cfg),
+                    "note_count": public.len(),
                     "notes": notes,
+                    "next_offset": next,
                     "truncated": truncated,
                 }))
             }
@@ -1280,50 +1323,51 @@ impl Link {
                     return Ok(json!({"pipeline": null}));
                 };
                 let report = r.gl.test_report(a.project_id, p.id).await?;
-                let mut failures = Vec::new();
+                let failed: Vec<_> = report
+                    .test_suites
+                    .iter()
+                    .flat_map(|s| &s.test_cases)
+                    .filter(|c| c.status == "failed" || c.status == "error")
+                    .collect();
+                // pipeline、測試數與 suite 只在第一頁，其餘空間給失敗的測試
+                let mut out = json!({"failure_count": failed.len()});
                 let mut truncated = false;
-                for c in report.test_suites.iter().flat_map(|s| &s.test_cases) {
-                    if c.status != "failed" && c.status != "error" {
-                        continue;
-                    }
-                    if failures.len() >= REPORT_FAILURES {
-                        truncated = true;
-                        break;
-                    }
-                    let (output, cut) =
-                        clean_clipped(c.system_output.as_deref().unwrap_or_default(), REPORT_OUTPUT, false);
-                    truncated |= cut;
-                    failures.push(json!({
+                let mut budget = READ_MR_PAGE;
+                if a.offset == 0 {
+                    // suite 最多 100 個、合計約 [`REPORT_SUITES`] 位元組，其餘空間給失敗的測試
+                    let first = &report.test_suites[..report.test_suites.len().min(100)];
+                    let (suites, cut, more) = page_of(first, 0, REPORT_SUITES, |_, s| {
+                        let v = json!({"name": clean(&s.name, 255, true), "total": s.total_count,
+                            "failed": s.failed_count, "error": s.error_count});
+                        (v, false)
+                    });
+                    truncated |= cut || more.is_some() || report.test_suites.len() > 100;
+                    out["pipeline"] = json!({
+                        "id": p.id,
+                        "status": clean(&p.status, 32, true),
+                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                    });
+                    out["tests"] = json!({"total": report.total_count, "success": report.success_count,
+                        "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count});
+                    out["suites"] = json!(suites);
+                    budget = budget.saturating_sub(out.to_string().len());
+                }
+                let (failures, cut, next) = page_of(&failed, a.offset, budget, |_, c| {
+                    let (output, cut) = clean_bytes(c.system_output.as_deref().unwrap_or_default(), REPORT_OUTPUT);
+                    let v = json!({
                         "status": clean(&c.status, 16, true),
                         "name": clean(&c.name, 512, true),
                         "classname": clean(&c.classname, 512, true),
                         "file": c.file.as_deref().map(|f| clean(f, 1024, true)),
                         "output": output,
-                    }));
-                }
-                let suites: Vec<Value> = report
-                    .test_suites
-                    .iter()
-                    .take(100)
-                    .map(|s| {
-                        json!({"name": clean(&s.name, 255, true), "total": s.total_count,
-                        "failed": s.failed_count, "error": s.error_count})
-                    })
-                    .collect();
-                truncated |= report.test_suites.len() > 100;
-                Ok(json!({
-                    "pipeline": {
-                        "id": p.id,
-                        "status": clean(&p.status, 32, true),
-                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
-                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
-                    },
-                    "tests": {"total": report.total_count, "success": report.success_count,
-                        "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count},
-                    "suites": suites,
-                    "failures": failures,
-                    "truncated": truncated,
-                }))
+                    });
+                    (v, cut)
+                });
+                out["failures"] = json!(failures);
+                out["next_offset"] = json!(next);
+                out["truncated"] = json!(truncated || cut);
+                Ok(out)
             }
             "resolve_ref" => {
                 let a: ResolveRefArgs =
@@ -1482,23 +1526,21 @@ impl Link {
                 }
                 let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
                 let blobs = r.gl.search_blobs(p.id, &a.query).await?;
-                let mut truncated = blobs.len() >= crate::gitlab::SEARCH_RESULTS;
-                let mut size = 0;
-                let mut results = Vec::new();
-                for b in blobs.iter().take(crate::gitlab::SEARCH_RESULTS) {
-                    if size > READ_MR_TOTAL {
-                        truncated = true;
-                        break;
-                    }
-                    let (data, cut) = clean_clipped(&b.data, REPORT_OUTPUT, false);
-                    truncated |= cut;
-                    size += data.len();
-                    results.push(json!({"path": clean(&b.path, 1024, true), "line": b.startline, "data": data}));
-                }
+                let blobs = &blobs[..blobs.len().min(crate::gitlab::SEARCH_RESULTS)];
+                let (results, cut, next) = page_of(blobs, a.offset, READ_MR_PAGE, |_, b| {
+                    let (data, cut) = clean_bytes(&b.data, REPORT_OUTPUT);
+                    (
+                        json!({"path": clean(&b.path, 1024, true), "line": b.startline, "data": data}),
+                        cut,
+                    )
+                });
+                // GitLab 只給前 SEARCH_RESULTS 筆
+                let truncated = cut || blobs.len() >= crate::gitlab::SEARCH_RESULTS;
                 Ok(json!({
                     "project_id": p.id,
                     "path": clean(&p.path_with_namespace, 255, true),
                     "results": results,
+                    "next_offset": next,
                     "truncated": truncated,
                 }))
             }
@@ -1941,6 +1983,60 @@ mod bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 讀取類結果的分頁：不超過預算 (至少一項)、從 offset 接續、最後一頁沒有 next，每項都有序號
+    #[test]
+    fn pages_cover_all_items_within_budget() {
+        let items: Vec<usize> = (0..100).collect();
+        let item = |_: usize, x: &usize| (json!({"i": x, "text": "字".repeat(300)}), false);
+        let (mut seen, mut offset, mut pages) = (Vec::new(), 0, 0);
+        loop {
+            let (out, cut, next) = page_of(&items, offset, READ_MR_PAGE, item);
+            assert!(!cut);
+            assert!(!out.is_empty());
+            assert!(
+                Value::Array(out.clone()).to_string().len() <= READ_MR_PAGE + 2,
+                "page {pages}"
+            );
+            seen.extend(out.iter().map(|v| v["i"].as_u64().unwrap() as usize));
+            pages += 1;
+            match next {
+                Some(n) => {
+                    assert!(n > offset, "always moves forward");
+                    offset = n;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(seen, items, "every item exactly once, in order");
+        assert!(pages > 1);
+        // 單一項目超過預算時仍回傳那一項 (不卡住)，並接著下一項
+        let (out, _, next) = page_of(&items, 0, 10, item);
+        assert_eq!((out.len(), next), (1, Some(1)));
+        // offset 超過結尾：空的一頁，沒有 next
+        let (out, _, next) = page_of(&items, 1000, READ_MR_PAGE, item);
+        assert!(out.is_empty() && next.is_none());
+        // 截斷旗標只算放進這一頁的項目
+        let (_, cut, _) = page_of(&items, 0, 1, |i, _| (json!(i), i == 1));
+        assert!(!cut);
+    }
+
+    /// 留言、diff 以位元組截斷 (中日韓文字一個字 3 bytes，以字元計會超過一頁)
+    #[test]
+    fn notes_and_diffs_clip_by_bytes() {
+        let note: crate::gitlab::Note = serde_json::from_value(json!({
+            "id": 1, "body": "字".repeat(20_000), "author": {"id": 1, "username": "u"}, "created_at": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap();
+        let (v, cut) = note_json(&note);
+        assert!(cut && v["body"].as_str().unwrap().len() <= READ_MR_NOTE);
+        let f: crate::gitlab::FileDiff =
+            serde_json::from_value(json!({"old_path": "a", "new_path": "a", "diff": "+字\n".repeat(20_000)})).unwrap();
+        let (out, cut, next) = diffs_page(&[f], 0);
+        assert!(cut && next.is_none());
+        assert!(out[0]["diff"].as_str().unwrap().len() <= READ_DIFF);
+        const { assert!(READ_DIFF < READ_MR_PAGE && READ_MR_NOTE < READ_MR_PAGE) };
+    }
 
     /// 一頁的 JSON 不超過 [`READ_MR_PAGE`] (加上一則或一個檔案的餘裕)：空白留言、長路徑、要跳脫的字元都計入
     #[test]
