@@ -64,12 +64,9 @@
 | | `allowManagedHooksOnly` 與使用者 hooks 改由 managed 設定提供 |
 | WebUI 第二階段 | 總覽的 Portia (套件請求) widget |
 | | PWA manifest、報告、任務樹 |
-| WebUI 即時更新 (SSE) | 前端的定時輪詢 (預設 10 秒，每個 widget 各自 GET) 改為 Server-Sent Events：core 有變更時經控制通道通知 titania，titania 推給瀏覽器 |
-| | 一條連線涵蓋所有 widget，沒有變更時不送資料 |
-| | 推送的連線不延長 session 閒置時間，session 到期或登出時關閉 |
-| | 計入 titania 的連線上限，每個 session 的條數有上限 (多個分頁共用同一個 session) |
-| | 斷線時退回輪詢，並以退避重連 |
-| | 需附繞過測試：未登入、跨來源、session 失效後的連線 |
+| WebUI 的授權聲明 | 「關於」顯示第三方授權：uran binary、titania 伺服器與前端 (npm) 的相依與授權全文 |
+| | 建置時產生並內嵌，顯示時不連外部 |
+| | 目前只有 GitHub Release 附帶 `THIRD-PARTY-LICENSES`，只含 uran binary 的相依 |
 | 主機 MCP | 給使用者自己的 Claude：只開放唯讀與「請求」類的 tool |
 | | 核准仍在 CLI 或網頁確認 |
 | 更多 connector | Slack、webhook：需要秒級反應或部署在可對外的主機時 |

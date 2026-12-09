@@ -23,10 +23,12 @@ env:
   VERSION: ${{ inputs.version }}
   # 釋出用的 Rust 版本固定 (CI 用 stable)：升級時改這裡
   RUST_VERSION: "1.97.0"
+  CARGO_ABOUT_VERSION: "0.9.3"  # 與 ci.yml 相同
 
 # action 一律釘 commit SHA，避免 tag 被移動後執行到非預期的程式碼。
-# 分成三個 job：preflight 檢查 (不執行 cargo)；build 會執行相依套件的 build script，所以沒有任何 token
-# (拿不到寫入 repo 的 token 與簽署 provenance 的 OIDC token)；release 不 checkout，也不執行任何 repo 或相依套件的程式。
+# 分成四個 job：preflight 檢查 (不執行 cargo)；licenses 與 build 會執行相依套件的 build script，所以沒有任何 token
+# (拿不到寫入 repo 的 token 與簽署 provenance 的 OIDC token)；licenses 另開 runner，cargo-about 的相依不會在建置 binary 的機器上執行；
+# release 不 checkout，也不執行任何 repo 或相依套件的程式。
 jobs:
   preflight:
     runs-on: ubuntu-latest
@@ -62,8 +64,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build:
+  # THIRD-PARTY-LICENSES：binary 靜態連結的相依的授權全文 (core/about.sh)，build 把它放進 tarball
+  licenses:
     needs: preflight
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+      - run: mkdir -p ../licenses && sh about.sh ../licenses/THIRD-PARTY-LICENSES
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: licenses/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: [preflight, licenses]
     runs-on: macos-latest
     defaults:
       run:
@@ -79,11 +104,19 @@ jobs:
       - run: test "$(uname -m)" = arm64
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: licenses
+      # tarball 內含 uran 與 THIRD-PARTY-LICENSES；授權檔另外單獨上傳，方便不解壓就能閱讀
       - name: Package
         run: |
           set -eu
-          mkdir -p ../dist
-          tar -C target/release -czf ../dist/uran-macos-arm64.tar.gz uran
+          pkg="$RUNNER_TEMP/pkg"
+          mkdir -p ../dist "$pkg"
+          cp target/release/uran ../licenses/THIRD-PARTY-LICENSES "$pkg/"
+          tar -C "$pkg" -czf ../dist/uran-macos-arm64.tar.gz uran THIRD-PARTY-LICENSES
+          cp ../licenses/THIRD-PARTY-LICENSES ../dist/
           (cd ../dist && shasum -a 256 uran-macos-arm64.tar.gz > uran-macos-arm64.tar.gz.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -108,13 +141,20 @@ jobs:
         with:
           name: notes
           path: notes
+      # 單獨上傳的授權檔必須與 tarball 內的相同
       - name: Verify
-        run: cd dist && sha256sum -c uran-macos-arm64.tar.gz.sha256
+        run: |
+          set -eu
+          cd dist
+          sha256sum -c uran-macos-arm64.tar.gz.sha256
+          tar -xzOf uran-macos-arm64.tar.gz THIRD-PARTY-LICENSES | cmp - THIRD-PARTY-LICENSES
       # GitHub 不替個人帳號的私有 repo 儲存 attestation：私有時略過，只附 SHA-256 (公開後自動恢復)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: dist/uran-macos-arm64.tar.gz
+          subject-path: |
+            dist/uran-macos-arm64.tar.gz
+            dist/THIRD-PARTY-LICENSES
       # tag 建在這次執行的 commit (github.sha，即 preflight 檢查與 build 建置的同一個 commit)。
       # 可重跑：tag 已存在且指向這個 commit 就沿用 (指向別的 commit 則失敗)；Release 已存在就覆寫檔案與 notes
       - name: Create tag and release
@@ -125,7 +165,7 @@ jobs:
         run: |
           set -eu
           tag="v$VERSION"
-          files="dist/uran-macos-arm64.tar.gz dist/uran-macos-arm64.tar.gz.sha256"
+          files="dist/uran-macos-arm64.tar.gz dist/uran-macos-arm64.tar.gz.sha256 dist/THIRD-PARTY-LICENSES"
           if tagged="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
             test "$tagged" = "$SHA" || { echo "tag $tag already exists at $tagged" >&2; exit 1; }
           else

@@ -165,7 +165,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 
 | 模式 | job | 時間 |
 |---|---|---|
-| 預設 | 快速檢查：`check`、`sinks`、`licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
+| 預設 | 快速檢查：`check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
 | 勾選 `full` | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
 
 - 只在必要時勾選，例如合併前、改了 compose 或 Containerfile。
@@ -175,6 +175,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | `check` | `core`、`moons/miranda`、`moons/oberon`、`moons/portia`、`moons/prospero`、`moons/titania`、`moons/titania/proto`：fmt、clippy、test |
 | `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` |
 | `licenses` | 同上七個 crate 的 cargo-deny，用根目錄 `deny.toml`；cargo-deny 以 `cargo install --locked` (版本同本機指令) 安裝，不用第三方 action |
+| `third-party-licenses` | 以 `release.yml` 相同版本的 cargo-about 跑 `core/about.sh`：確認 `core/about.toml` 的 `accepted` 與 `deny.toml` 相同，離線產生 `THIRD-PARTY-LICENSES` |
 | `web` | WebUI 前端 `moons/titania/web`：在 digest 鎖定的 node image 內 `npm ci --ignore-scripts`、typecheck、vitest、build |
 | `ariel` | image 建置與繞過測試 |
 | `miranda` | 唯讀、無 capability 實際啟動 image：healthcheck、控制通道 |
@@ -218,7 +219,8 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。
 | | 以固定的 Rust 版本 `cargo test`、`cargo build --release --locked` |
 | | Rust 版本是 `release.yml` 的 `RUST_VERSION`，升級相依套件後要確認能建置 |
 | | 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token |
-| | 發佈的 job 比對 SHA-256 後，在這次執行的 commit 建立 tag `vx.y.z`，上傳 `uran-macos-arm64.tar.gz`、`.sha256` 與 build provenance attestation (repo 為私有時沒有 attestation：GitHub 不替個人帳號的私有 repo 儲存) |
+| | `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生 (`core/about.sh`)，列出 binary 靜態連結的相依與其授權全文；授權不在 `deny.toml` 白名單內就失敗 |
+| | 發佈的 job 比對 SHA-256 後，在這次執行的 commit 建立 tag `vx.y.z`，上傳 `uran-macos-arm64.tar.gz` (含 `uran` 與 `THIRD-PARTY-LICENSES`)、`.sha256`、`THIRD-PARTY-LICENSES` 與 build provenance attestation (repo 為私有時沒有 attestation：GitHub 不替個人帳號的私有 repo 儲存) |
 | | release notes 取 `CHANGELOG.md` 中該版本的段落，沒有就不發佈 |
 | | 只有對 repo 有寫入權限的人能執行 workflow |
 | macOS VM 原生建置 | `cd core && cargo build --release --locked`，產出 `core/target/release/uran` |
@@ -246,7 +248,7 @@ tar -xzf uran-macos-arm64.tar.gz && xattr -d com.apple.quarantine uran 2>/dev/nu
 | 2. 合併 | 跑 CI (勾選 `full`)，PR 經 approve 後合併進 `master` |
 | 3. 釋出 | Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z` |
 | | 檢查通過、建置與測試成功後，由 workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release |
-| 4. 確認 | GitHub Release 有 binary、`.sha256` 與 release notes |
+| 4. 確認 | GitHub Release 有 binary、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes |
 
 | 情況 | 結果 |
 |---|---|

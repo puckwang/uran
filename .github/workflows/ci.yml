@@ -98,6 +98,24 @@ jobs:
           done
           if [ -n "$failed" ]; then echo "cargo deny failed:$failed" >&2; exit 1; fi
 
+  # Release 附帶的 THIRD-PARTY-LICENSES：與 release.yml 相同的 cargo-about 版本與腳本，避免發版時才失敗
+  third-party-licenses:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_ABOUT_VERSION: "0.9.3"  # 與 release.yml 相同
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
+        with:
+          toolchain: stable
+      - run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+      - run: sh about.sh "$RUNNER_TEMP/THIRD-PARTY-LICENSES"
+
   # titania 前端 (moons/titania/web)：在與 image 建置相同的 node image 內 (digest 鎖定)；不執行套件的 install script
   web:
     runs-on: ubuntu-latest

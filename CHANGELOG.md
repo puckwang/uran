@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- 新增 GitHub Release 的第三方授權聲明 `THIRD-PARTY-LICENSES`：列出 uran binary 靜態連結的 Rust crate 與其授權全文，放在 `uran-macos-arm64.tar.gz` 內，也單獨上傳
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
