@@ -1,4 +1,4 @@
-//! 登入 session 與失敗退避 (docs/web.md「登入與 session」)。只在記憶體：titania 重啟後全部失效。
+//! 登入 session 與失敗退避 (docs/web/README.md「登入與 session」)。只在記憶體：titania 重啟後全部失效。
 //!
 //! - session id 與 CSRF token 各 256 bit 隨機；表中以 SHA-256(session id) 為 key (查表時間不洩漏 id 本身)
 //! - API 一律要 cookie 與 `X-Uran-CSRF` 兩者 ([`Sessions::authorize`])：cookie 不分 port，會被送到

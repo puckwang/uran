@@ -56,7 +56,7 @@ jobs:
           mkdir -p notes
           awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/notes.md
           grep -q '^- ' notes/notes.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
-          printf '\n驗證方式見 docs/development.md 的「macOS binary」。\n' >> notes/notes.md
+          printf '\n驗證方式見 docs/installation.md 的「安裝 binary」。\n' >> notes/notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes

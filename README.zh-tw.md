@@ -1,0 +1,76 @@
+<p align="center"><img src="docs/assets/uran-logo.svg" width="160" alt="uran logo"></p>
+
+# uran
+
+[English](README.md) | 台灣中文
+
+> [!WARNING]
+> uran 目前是測試中的版本，指令、設定與行為在版本之間可能大幅變動。
+> `docs/` 的文件以台灣中文撰寫，英文翻譯進行中。
+
+給 AI agent 的沙箱：`uran start` 啟動整個系統，`uran agent` 就在隔離的容器內開一個 Claude Code session。
+
+> 名稱取自天王星 (Ouranos)，周邊服務以其衛星命名，見下方的衛星表。
+
+## 防護
+
+| agent 想做的事 | uran 的處理 |
+|---|---|
+| 連外 | 經 egress，只放行網域白名單 |
+| 安裝套件 | 經 Portia，只放行套件白名單 |
+| 改規則與設定 | managed 設定唯讀掛載 |
+| 拿 GitLab token、私有 registry 憑證 | 不進 agent 容器 |
+| 改 CI、force push、接手別人的任務 | 停下等使用者核准 |
+| 連線、下載套件、呼叫 tool | 留下稽核 |
+
+細節與已知風險見[安全](docs/security.md)。
+
+## 快速開始
+
+需要 macOS (Apple Silicon) 與 Podman 或 Docker。安裝 binary 見[安裝](docs/installation.md)。
+
+```sh
+uran web passwd                          # 設定 WebUI 密碼 (帳號 uran)
+uran config set web.enabled true --yes
+uran start                               # 第一次會建置 image (數分鐘)
+uran web trust                           # 照著顯示的指令信任本機 CA (一次性)
+uran web open                            # https://uran.localhost:1781
+```
+
+之後在 WebUI 設定認證、建立 Agent、交任務、放行網站與套件、核准申請、查稽核。也可以用 `uran agent` 在終端機直接開 Claude Code session。完整步驟見[快速開始](docs/quickstart.md)。
+
+## 文件地圖
+
+| 想知道 | 文件 |
+|---|---|
+| 怎麼安裝、升級、移除 | [安裝](docs/installation.md) |
+| 怎麼跑起第一個 agent | [快速開始](docs/quickstart.md) |
+| 系統怎麼組成 | [架構](docs/architecture.md) |
+| 信任邊界、憑證、已知風險 | [安全](docs/security.md) |
+| 有哪些指令 | [CLI](docs/cli.md) |
+| 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
+| 網頁管理介面 | [WebUI](docs/web/README.md) |
+| 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md) |
+| agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
+| agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
+| 怎麼編譯、測試、釋出版本 | [開發](docs/development.md) |
+| 各版本的變更 | [CHANGELOG](CHANGELOG.md) |
+| 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
+| 每次變更講定的決定與實作規格 | [開發紀錄](.teiso/changes/) |
+
+| 衛星 | 用途 | 文件 |
+|---|---|---|
+| [Ariel](moons/ariel) | egress | [架構](moons/ariel/docs/architecture.md)、[設定](moons/ariel/docs/configuration.md)、[稽核紀錄](moons/ariel/docs/audit-log.md)、[開發](moons/ariel/docs/development.md) |
+| [Portia](moons/portia) | 套件 | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
+| [Prospero](moons/prospero) | 稽核 | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
+| [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
+| [Oberon](moons/oberon) | 選用的 GitLab connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
+| [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
+
+## 回報問題
+
+請開 Issue，目前不接受外部 PR，見 [CONTRIBUTING.md](CONTRIBUTING.md)。漏洞請私下回報，見 [SECURITY.md](SECURITY.md)。
+
+## 授權
+
+[Apache-2.0](LICENSE)

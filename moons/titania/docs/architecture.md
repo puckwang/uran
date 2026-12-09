@@ -1,6 +1,6 @@
 # 架構
 
-titania 內部的設計。系統層級的設計見 [docs/web.md](../../../docs/web.md) 與 [docs/architecture.md](../../../docs/architecture.md#信任邊界)，包括 titania 被攻破時的影響、cookie 外洩、HSTS 與 `Clear-Site-Data` 的取捨。
+titania 內部的設計。系統層級的設計見 [docs/web/README.md](../../../docs/web/README.md) 與 [docs/security.md](../../../docs/security.md#信任邊界)，包括 titania 被攻破時的影響、cookie 外洩、HSTS 與 `Clear-Site-Data` 的取捨。
 
 ```
 瀏覽器 ──HTTPS──▶ core daemon：127.0.0.1:1781、[::1]:1781，只轉送位元組
@@ -35,7 +35,7 @@ titania serve：uran-titania 容器，network_mode: none
 
 ## 請求的處理順序
 
-依序檢查，第一個不符合的決定回應。header 值與狀態碼見 [docs/web.md](../../../docs/web.md#請求檢查)。
+依序檢查，第一個不符合的決定回應。header 值與狀態碼見 [docs/web/README.md](../../../docs/web/README.md#請求檢查)。
 
 | 順序 | 檢查 |
 |---|---|

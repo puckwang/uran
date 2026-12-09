@@ -234,7 +234,7 @@ export function checkAnswer(s: string): string | null {
   return checkText(s.replace(/\t/g, " "), true);
 }
 
-/** agent 以 request_human_takeover 交給人的任務 (core 的結果前綴，見 docs/web.md) */
+/** agent 以 request_human_takeover 交給人的任務 (core 的結果前綴，見 docs/web/screens.md) */
 export function needsHuman(t: { status: string; result?: string | null }): boolean {
   return t.status === "failed" && typeof t.result === "string" && t.result.startsWith("needs a human: ");
 }

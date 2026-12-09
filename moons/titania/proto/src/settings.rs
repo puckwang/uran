@@ -1,4 +1,4 @@
-//! 設定頁：設定鍵與值的型別、Secret 的名稱與值 (docs/web.md「設定」)。
+//! 設定頁：設定鍵與值的型別、Secret 的名稱與值 (docs/web/README.md「設定」)。
 //!
 //! 這裡只決定「鍵是否存在、值的型別與字元」；每個鍵能不能從網頁改 (級別) 由 core 的級別表決定，
 //! 範圍與格式 (例如 `agent.memory` 的單位) 由 core 以 `uran config set` 的規則再檢查。

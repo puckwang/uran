@@ -1,5 +1,5 @@
 //! WebUI 的稽核頁 (主機稽核篩選、Prospero 逐筆與摘要)、總覽的待處理、任務詳情、auto、套件學習模式、
-//! WebUI 自身的稽核事件 (docs/web.md)。op 已由 `uran-web-proto` 驗證過型別；這裡再套用 core 的規則，
+//! WebUI 自身的稽核事件 (docs/web/README.md)。op 已由 `uran-web-proto` 驗證過型別；這裡再套用 core 的規則，
 //! 寫入類一律先寫主機稽核 (寫不進去就拒絕)；回給 titania 的文字一律經 [`Masker`]。
 
 use std::sync::Mutex;

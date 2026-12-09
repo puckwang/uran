@@ -1,4 +1,4 @@
-//! 路徑與 method 的白名單 (docs/web.md「前端 API」)。路徑以未解碼的原樣比對。
+//! 路徑與 method 的白名單 (docs/web/api.md「前端 API」)。路徑以未解碼的原樣比對。
 
 use axum::http::Method;
 use uran_web_proto::wire::Id;

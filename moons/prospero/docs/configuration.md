@@ -68,7 +68,7 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | | 依名稱排序、最多 20 個 |
 | | 沒有 `client_name` 的不列 |
 
-uran 的套件學習模式以這些欄位彙整每個學到的套件 ([WebUI](../../../docs/web.md#畫面))。
+uran 的套件學習模式以這些欄位彙整每個學到的套件 ([WebUI](../../../docs/web/screens.md))。
 
 | 環境變數 | 預設 |
 |---|---|

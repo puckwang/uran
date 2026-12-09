@@ -158,7 +158,7 @@ const KEYS: &[&str] = &[
     "web.max_hours",
 ];
 
-/// WebUI 能對一個鍵做什麼 (docs/web.md「設定」)。表外的鍵一律拒絕 (fail closed)。
+/// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     /// 儲存即寫入 (放寬時稽核記 `loosening: true`)

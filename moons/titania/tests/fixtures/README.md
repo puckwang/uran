@@ -9,4 +9,4 @@
 
 - 只供 `cargo test` 使用；私鑰已公開在 repo，任何人都能用它簽發或冒充。
 - 不可把 `ca.pem` 加入 macOS 鑰匙圈或任何系統、瀏覽器的信任清單；不可用在測試以外的地方。
-- 實際使用的憑證由 core 在 `~/.uran/tls/` 產生 (`docs/web.md`「設定與資料」)。
+- 實際使用的憑證由 core 在 `~/.uran/tls/` 產生 (`docs/web/README.md`「設定與資料」)。

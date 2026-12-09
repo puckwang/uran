@@ -2,50 +2,77 @@
 
 # uran
 
-給 AI agent 的沙箱：`uran start` 啟動整個系統，`uran agent` 就在隔離的容器內開一個 Claude Code session。
+English | [台灣中文](README.zh-tw.md)
 
-> 名稱取自天王星 (Ouranos)，周邊服務以其衛星命名，見下方的衛星表。
+> [!WARNING]
+> uran is a testing release. Commands, settings and behavior may change significantly between versions.
+> The documents under `docs/` are written in Traditional Chinese (Taiwan); English translations are in progress.
 
-## 快速開始
+A sandbox for AI agents. `uran start` brings up the whole system, and `uran agent` opens a Claude Code session inside an isolated container.
+
+> Named after Uranus (Ouranos). The supporting services are named after its moons; see the table below.
+
+## Protections
+
+| When the agent tries to | uran |
+|---|---|
+| Reach the network | Routes through egress and allows only the domain allowlist |
+| Install packages | Routes through Portia and allows only the package allowlist |
+| Change its rules or settings | Mounts the managed settings read-only |
+| Get the GitLab token or private registry credentials | Never puts them in the agent container |
+| Change CI, force-push, or take another agent's task | Stops and waits for your approval |
+| Connect, download packages, or call tools | Records it in the audit log |
+
+Details and known risks: [Security](docs/security.md).
+
+## Quick start
+
+Requires macOS on Apple Silicon and Podman or Docker. To install the binary, see [Installation](docs/installation.md).
 
 ```sh
-# 從 GitHub Release 下載 uran-macos-arm64.tar.gz 並驗證 (見 docs/development.md)，或在 macOS VM 內 cargo build --release --locked
-uran secret set anthropic-api-key    # 或在容器內 /login
-uran start                           # 第一次會建置 image (數分鐘)，再啟動所有容器
-uran agent                           # agent「main」，工作目錄 ~/uran-workspace/main (workspace 可設定)
-uran agent reviewer                  # 另一個 agent (預設在同一個 Environment 的容器)
-uran task add "整理 README" < note.md  # Task List：agent 以 MCP 取得並完成
-uran auto rule add reviewer --kind mr  # Auto 規則：reviewer 處理範圍內的 MR
-uran auto start reviewer --yes       # 一段時間內無人看管地處理符合規則的任務
-uran network allow example.com       # 允許網站 (預設只有 api.anthropic.com、platform.claude.com)
-uran network allow github.com        # agent 要用 GitHub 時，另需 uran secret set github
-uran package allow npm react         # 允許套件
-uran audit --since week              # 稽核報表
+uran web passwd                          # set the WebUI password (user: uran)
+uran config set web.enabled true --yes
+uran start                               # builds the images on first run (a few minutes)
+uran web trust                           # run the printed command to trust the local CA (once)
+uran web open                            # https://uran.localhost:1781
 ```
 
-## 文件地圖
+From there, use the WebUI to set up authentication, create agents, hand out tasks, allow sites and packages, approve requests and read the audit log. You can also run `uran agent` to open a Claude Code session in the terminal. Full walkthrough: [Quick start](docs/quickstart.md).
 
-| 想知道 | 文件 |
+## Documentation
+
+The documentation under `docs/` is written in Traditional Chinese.
+
+| To learn | Document |
 |---|---|
-| 系統怎麼組成、信任邊界、已知風險 | [架構](docs/architecture.md) |
-| 有哪些指令 | [CLI](docs/cli.md) |
-| 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
-| 網頁管理介面 | [WebUI](docs/web.md) |
-| agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
-| 怎麼編譯、測試、取得 binary、釋出版本 | [開發](docs/development.md) |
-| 各版本的變更 | [CHANGELOG](CHANGELOG.md) |
-| 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
-| 每次變更講定的決定與實作規格 | [開發紀錄](.teiso/changes/) |
+| How to install, upgrade, and uninstall | [Installation](docs/installation.md) |
+| How to run your first agent | [Quick start](docs/quickstart.md) |
+| How the system fits together | [Architecture](docs/architecture.md) |
+| Trust boundaries, credentials, known risks | [Security](docs/security.md) |
+| The commands | [CLI](docs/cli.md) |
+| Data directory, settings, secrets | [Configuration](docs/configuration.md) |
+| The web admin UI | [WebUI](docs/web/README.md) |
+| Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md) |
+| What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
+| The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |
+| How to build, test, and release | [Development](docs/development.md) |
+| Changes in each version | [CHANGELOG](CHANGELOG.md) |
+| What is not implemented yet | [Roadmap](docs/roadmap.md) |
+| Decisions and specs agreed for each change | [Change records](.teiso/changes/) |
 
-| 衛星 | 用途 | 文件 |
+| Moon | Role | Documents |
 |---|---|---|
-| [Ariel](moons/ariel) | egress | [架構](moons/ariel/docs/architecture.md)、[設定](moons/ariel/docs/configuration.md)、[稽核紀錄](moons/ariel/docs/audit-log.md)、[開發](moons/ariel/docs/development.md) |
-| [Portia](moons/portia) | 套件 | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
-| [Prospero](moons/prospero) | 稽核 | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
-| [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
-| [Oberon](moons/oberon) | 選用的 GitLab connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
-| [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
+| [Ariel](moons/ariel) | Egress | [Architecture](moons/ariel/docs/architecture.md), [Configuration](moons/ariel/docs/configuration.md), [Audit log](moons/ariel/docs/audit-log.md), [Development](moons/ariel/docs/development.md) |
+| [Portia](moons/portia) | Packages | [Architecture](moons/portia/docs/architecture.md), [Configuration](moons/portia/docs/configuration.md), [Audit log](moons/portia/docs/audit-log.md), [Deployment](moons/portia/docs/deployment.md), [Development](moons/portia/docs/development.md) |
+| [Prospero](moons/prospero) | Audit | [Architecture](moons/prospero/docs/architecture.md), [Configuration](moons/prospero/docs/configuration.md), [Audit log](moons/prospero/docs/audit-log.md), [Development](moons/prospero/docs/development.md) |
+| [Miranda](moons/miranda) | Relays messages between the agent and core | [Architecture](moons/miranda/docs/architecture.md), [Protocol](moons/miranda/docs/protocol.md), [Development](moons/miranda/docs/development.md) |
+| [Oberon](moons/oberon) | Optional GitLab connector | [Architecture](moons/oberon/docs/architecture.md), [Protocol](moons/oberon/docs/protocol.md), [Development](moons/oberon/docs/development.md) |
+| [Titania](moons/titania) | Optional WebUI | [Architecture](moons/titania/docs/architecture.md), [Protocol](moons/titania/docs/protocol.md), [Development](moons/titania/docs/development.md) |
 
-## 授權
+## Feedback
+
+Please open an issue. External pull requests are not accepted at this time; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
 
 [Apache-2.0](LICENSE)

@@ -1,6 +1,6 @@
 # Titania
 
-Uran System 的 WebUI 伺服器。使用者看到的行為見 [docs/web.md](../../docs/web.md)。
+Uran System 的 WebUI 伺服器。使用者看到的行為見 [docs/web/README.md](../../docs/web/README.md)。
 
 | 功能 | 說明 |
 |---|---|
@@ -11,7 +11,7 @@ Uran System 的 WebUI 伺服器。使用者看到的行為見 [docs/web.md](../.
 
 | 目錄與文件 | 內容 |
 |---|---|
-| [規格](../../docs/web.md) | 行為、請求檢查、安全 header、權限 |
+| [規格](../../docs/web/README.md) | 行為、請求檢查、安全 header、權限 |
 | [架構](docs/architecture.md) | 資料流、請求的處理順序、信任邊界 |
 | [協定](docs/protocol.md) | 前端 API 的回應結構與控制通道 |
 | [開發](docs/development.md) | 編譯與測試 |

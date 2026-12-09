@@ -1,4 +1,4 @@
-//! 請求的入口：依 docs/web.md 的順序檢查，再交給各 API。
+//! 請求的入口：依 docs/web/README.md 的順序檢查，再交給各 API。
 //!
 //! 檢查順序：request target (origin-form) → Host (421) → `Sec-Fetch-Site` (403) → 路徑 (404) 與 method (405)
 //! → 寫入類的 Origin (403) → session (401) → CSRF (403；GET 也要) → Content-Type (415) → body 上限 (413)

@@ -19,7 +19,7 @@ export interface ApiState<T> {
 }
 
 export interface ApiOptions {
-  /** 即時更新：伺服器推送這個 GET API 的新資料 (只限可訂閱的 API，見 docs/web.md「即時更新」) */
+  /** 即時更新：伺服器推送這個 GET API 的新資料 (只限可訂閱的 API，見 docs/web/README.md「即時更新」) */
   poll?: boolean;
   /** 換路徑 (例如換頁) 時保留舊資料到新資料到達；`keepKey` 改變 (換來源、篩選) 時不保留 */
   keep?: boolean;

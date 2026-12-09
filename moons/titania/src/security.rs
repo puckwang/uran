@@ -1,4 +1,4 @@
-//! 所有回應都帶的安全 header (docs/web.md「安全 header」)。
+//! 所有回應都帶的安全 header (docs/web/README.md「安全 header」)。
 
 use axum::http::header::{HeaderMap, HeaderName, HeaderValue};
 

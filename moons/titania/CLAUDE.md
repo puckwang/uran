@@ -3,7 +3,7 @@
 ## 開始工作前必讀
 
 1. 本文件與根目錄 `CLAUDE.md` 的所有規則 (溝通、品質、依賴、CI、Git、優先順序以根目錄為準)，違反規則的 PR 不得合併。
-2. 行為規格是根目錄的 `docs/web.md`；本目錄的 `docs/`：架構、協定與開發環境。修改程式前先讀 `docs/architecture.md` 的信任邊界。
+2. 行為規格是根目錄的 `docs/web/README.md`；本目錄的 `docs/`：架構、協定與開發環境。修改程式前先讀 `docs/architecture.md` 的信任邊界。
 
 ## Active Technologies
 
@@ -54,7 +54,7 @@ podman compose --profile dev run --rm dev
 - 只負責 HTTPS、登入、session、CSRF、header、靜態檔與前端 API (彙整、分頁、格式檢查)；資料與操作一律經控制通道請 core 執行 op，不碰主機上的資料。
 - 驗證規則放在 `proto/`，titania 與 core 共用；不在 `src/` 重寫規則。
 - 回給前端的 JSON 以 struct 序列化 (固定結構)，不轉送 core 的整包結果；core 的錯誤訊息先限制長度並換掉隱藏字元。
-- 新增 API：更新 `src/routes.rs` 的白名單與 body 上限、`src/api.rs`、`docs/protocol.md`、根目錄 `docs/web.md`，並在 `tests/server.rs` 加入案例；需要新的 op 時同時修改 `proto/` 與 core。
+- 新增 API：更新 `src/routes.rs` 的白名單與 body 上限、`src/api.rs`、`docs/protocol.md`、根目錄 `docs/web/README.md`，並在 `tests/server.rs` 加入案例；需要新的 op 時同時修改 `proto/` 與 core。
 - 前端的說明文字一律放在說明 icon (`InfoTip` 的 ⓘ、`Tip` 的 `i` 或 `!`，hover 或 focus 顯示)，不在頁面、表單、對話框或空狀態寫說明段落；確認對話框列出的後果 (`facts`) 不算說明。
 
 ### 安全

@@ -1,4 +1,4 @@
-//! 每個請求的檢查 (docs/web.md「請求檢查」)：比對一律是位元組完全相等，不做正規化
+//! 每個請求的檢查 (docs/web/README.md「請求檢查」)：比對一律是位元組完全相等，不做正規化
 //! (大小寫、尾點、空白、重複 header 都不放行)。
 
 use std::collections::HashMap;

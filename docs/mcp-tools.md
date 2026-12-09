@@ -1,0 +1,153 @@
+# agent 可用的 MCP tool
+
+agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、哪些要你核准。
+
+| 項目 | 說明 |
+|---|---|
+| 來源 | 只有 uran 的 MCP server (miranda)，agent 不能新增 |
+| 權限 | Agent 的 Tool 權限預設允許 `mcp__uran`，見[預設值](configuration.md#claude-設定的層級) |
+| | 每個 tool 另有 core 的檢查與核准關卡 |
+| 核准 | agent 得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 重試 |
+| | 綁定請求內容，見[核准](cli.md#核准) |
+| 身分 | agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險) |
+| 不可信 | 讀 GitLab 的結果都標示為不可信 |
+
+「開關」空白表示不需要。「核准」空白表示不需要。
+
+## 任務
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `list_tasks` | 可 claim 的與自己 claim 的任務 | | |
+| | 不列指定給別的 agent 的 | | |
+| `claim_task` | claim 任務 | | 不是指定給自己、也不符合自己的 Auto 規則時 |
+| `complete_task` | 完成自己 claim 的任務：`done`、`failed` | | |
+| `ask_human` | 缺少只有你知道的資訊時提問，≤ 4000 字元 | | |
+| | 任務回到佇列，保留給同一個 agent | | |
+| | 你以 `uran task answer` 或 WebUI 回答 | | |
+| `request_human_takeover` | 只有人能處理時交給你 | | |
+| | 任務標為 `failed`：`needs a human: <reason>` | | |
+| | 以 `uran task requeue` 送回 | | |
+
+你管理任務的方式見 [`uran task`](cli.md#uran-task)。
+
+## todo
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `todo_list`、`todo_add`、`todo_update`、`todo_delete` | agent 自己的 todo | | |
+| | 只能看、改自己的 | | |
+| | 單行 ≤ 500 字元，每個 agent ≤ 200 筆，含 done | | |
+
+你以 [`uran todo list`](cli.md#uran-todo) 查看。
+
+## 協作
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `list_agents` | 所有 Agent、claim 中的任務、執行中的 session | | |
+| `transfer_task` | 把自己 claim 的任務轉給另一個 Agent | | 對方沒有執行中的 session，且任務不符合它的 Auto 規則時 |
+
+## supervisor
+
+只限 [`supervises`](configuration.md#agents名稱) 列出的 Agent，設計見 [Supervisor](architecture.md#supervisor)。
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `supervise_status` | 被監督 Agent 的任務、todo、session | `supervises` | |
+| | 最近 1 小時的 tool 使用 | | |
+| `guide` | 送建議給被監督 Agent，單行 ≤ 2000 字元 | `supervises` | |
+| | 未取走的超過 20 則時拒絕 | | |
+| | 對方只在符合任務與規則時採用，不改權限 | | |
+
+## review checklist
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `checklist_gen` | 由 repo 的 diff 產生 checklist，一個 hunk 一項 | | |
+| | 每份 ≤ 2000 項，每個 agent 保留 50 份、30 天 | | |
+| | 只接受從 agent 所屬 Environment 的容器呼叫 | | |
+| `checklist_tag` | 對項目加或移除 tag，每項 ≤ 16 個 | | |
+| `checklist_list` | 自己的 checklist 與項目，可依 tag 篩選 | | |
+
+## GitLab
+
+agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](gitlab/configuration.md)內。「開關」為 `gitlab.allow.*`。設定與觸發見 [GitLab](gitlab/README.md)。
+
+### 讀取
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `checkout` | 寫 `CONTEXT.md`：標題、描述、trusted_users @bot 的留言 | `review_mr` 或 `process_issue` | |
+| | MR 另把 repo 放到 agent 資料夾 | | |
+| | 描述只在建立者受信任時寫入 | | |
+| `fetch_discussion` | trusted_users 沒有 @bot 的留言寫入 `DISCUSSION.md` | 同上 | |
+| | 可另把不可信的內容逐則標示，寫入 `CONTEXT-untrusted.md` | | |
+| `read_threads` | 任務的討論串：是否 bot 開的、是否已解決 | 同上 | |
+| `mr_versions` | MR 的版本、兩次 push 之間的差異 | `review_mr` | |
+| `read_reports` | MR 最新 pipeline 的狀態、coverage、失敗的測試 | `review_mr` | |
+| `read_mr` | 任一 MR 的描述、檔案清單、討論、diff | `review_mr` | 範圍外的 MR 依 `gitlab.read_mr_out_of_scope` |
+| | | | 預設每個 MR、每個任務核准一次 |
+| `read_issue` | 範圍內 Issue 的標題、label、描述與公開留言 | `review_mr` 或 `process_issue` | |
+| | 機密 Issue 與 internal note 不回傳 | | |
+| `search_code` | 搜尋範圍內專案的程式碼，最多 50 筆 | `review_mr` 或 `process_issue` | |
+| `list_projects` | bot 是成員、未封存的專案 | `review_mr` 或 `process_issue` | |
+| `list_mrs`、`list_issues` | MR、Issue 清單，不列機密 Issue | 對應的 `review_mr`、`process_issue` | |
+| `list_branches` | 分支與是否受保護 | `review_mr` 或 `process_issue` | |
+| `list_pipelines` | pipeline 清單 | `review_mr` 或 `process_issue` | |
+
+### repo 與 push
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `clone` | 把範圍內專案的預設分支放到 agent 資料夾 | `clone` | |
+| | 不帶任務時建立 agent 持有的任務，只能 push、開 MR | | |
+| `link_repo` | 把自己建立的 repo 登記到範圍內的專案 | `push` | |
+| `push` | 推登記的 repo 的分支，分支規則見 [push 的分支](gitlab/README.md#push-的分支) | `push` | 改到 CI 設定，`gitlab.approval.push_ci = auto` 時免 |
+| | 含秘密或 key 形狀的內容拒絕 | | 空專案的第一次 push，`auto` 也要 |
+| | 核准後的絕對上限：5000 個 commit、500 MB | | 超過 50 個 commit 或 50 MB |
+| | | | force push，依 `gitlab.force_push` |
+| | | | 別人開的 MR 的來源分支：每次 |
+| | | | 核准綁定 commit，只推核准時的 commit |
+| `create_mr` | 從這個任務 push 過的分支開 MR | `create_mr`、`push` | |
+| | agent 不能 merge | | |
+
+CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
+
+### 留言與審查
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `comment` | 回在觸發的 thread、新的 thread 或程式碼行上 | `comment` | |
+| | 清洗後以 bot 身分發出，預設 internal note | | |
+| | 含秘密的拒絕 | | |
+| `comment_on` | 對範圍內任一 MR、Issue 留言，不需 claim | `comment` 與對應的 `review_mr`、`process_issue` | 依 `gitlab.comment_any`，預設每則核准 |
+| | | | 清洗後超過 1500 字元的拒絕 |
+| `review` | `request_changes`：留言要求修改 | `comment` | |
+| | `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed | `comment` | |
+| | `approve`、`unapprove` MR | `approve`，預設關 | 每次，`gitlab.approval.approve = auto` 時免 |
+| | | | 核准綁定當時的 MR commit，有新 push 就要重新核准 |
+| `resolve_thread` | 解決或重新開啟 bot 自己開的 thread | `comment` | |
+| `issue_update` | 加或移除既有的 label、關閉或重新開啟 Issue | `issue_update` | |
+| `mr_update` | 設定 MR 的 reviewer，一次合計 ≤ 10 | `mr_update`，預設關 | |
+| | 只能指定 MR 信任名單內的人與 bot | | |
+| | 指定 bot 等於請另一個 agent 審查，套用任務鏈上限 | | |
+| `request_related_mrs` | 一併處理範圍內其他開啟中的 MR | `review_mr` | 有 MR 不符合自己的 Auto 規則時 |
+| | 一次最多 `gitlab.mr.max_related` 個，預設 5 | | `gitlab.approval` 設為 `auto` 也要 |
+| | 別的 agent 持有的 MR 回報持有者 | | |
+
+## 請求與核准
+
+| tool | 用途 | 開關 | 核准 |
+|---|---|---|---|
+| `request_approval` | 請你同意或不同意一件事，≤ 1000 字元 | | 每次 |
+| | 核准不執行任何操作 | | |
+| | 每個 agent 最多 3 個等待中 | | |
+| `approval_status` | 查核准的結果：`approved`、`denied`、`expired` 等 | | |
+| | `request_approval` 24 小時內沒有回覆為 `expired` | | |
+| `request_package` | 申請 Environment 白名單外的套件，一次一個，不可含 `*` | | 每次，核准就加入白名單 |
+| | Environment 的 `package_requests = deny` 時拒絕 | | |
+| `request_forward` | 把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>` | | 每次，核准就寫進 [`forwards`](configuration.md#environments名稱) |
+| | port 1024..=65535，WebUI 的 `web.port` 拒絕 | | |
+| | 別的 Environment 已轉送時拒絕 | | |
+| | 轉送的頁面在你的瀏覽器執行，不受 egress 白名單限制 | | |

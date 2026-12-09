@@ -33,8 +33,8 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 | TypeScript | 不載入 tsconfig 指定的 plugin，不使用 repo 內的 `node_modules/typescript` |
 | Python | pyright 不執行 repo 內的 Python 直譯器或 venv |
 | C# | MSBuild 會執行 repo 的 `.csproj`、`Directory.Build.*` 內的 target，等於執行 repo 的程式 |
-| | 所以加入 `csharp` 算放寬，見 [已知風險](architecture.md#已知風險) |
-| | 遙測關閉，不使用跨 session 共用的 daemon 模式，不載入額外的 extension |
+| | 加入 `csharp` 算放寬，見[已知風險](security.md#已知風險) |
+| | 關閉遙測，不用跨 session 共用的 daemon 模式，不載入額外的 extension |
 | 網路 | language server 在 image 建置時裝好，執行期不下載任何東西 |
 | 資源 | language server 佔用 agent 容器的記憶體 `agent.memory`，大型 repo 每種語言可能用到數 GB |
 
@@ -56,13 +56,14 @@ uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 
 
 agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
 
-MR 的 `CONTEXT.md` 與 agent 的規則要求：review 前執行 `uran-sinks --diff origin/<目標分支>`，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果涵蓋每一筆。由 agent 自己執行，uran 不檢查。
+MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，把每一筆判定為真問題或誤報，附一句理由，寫進 repo 旁的 `FINDINGS.md`。由 agent 自己執行，uran 不檢查。
 
 Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
 
 | 需要 | 狀態 |
 |---|---|
-| `origin/HEAD` 指向基準分支 | `checkout`、`clone` 新建的 repo 已指向目標分支 (MR) 或預設分支；已存在的 repo 由 agent 執行 `git remote set-head origin <分支>` (`CONTEXT.md` 會提示) |
+| `origin/HEAD` 指向基準分支 | `checkout`、`clone` 新建的 repo 已指向 MR 的目標分支或預設分支 |
+| | 已存在的 repo 由 agent 執行 `git remote set-head origin <分支>`，`CONTEXT.md` 會提示 |
 | 完整歷史 | agent 的 repo 經 mirror 取得完整歷史，`merge-base` 可用 |
 | git 指令 | 只用到 `status`、`diff`、`log`，不受 managed-settings 的 deny 與 ask 影響 |
 | `gh` | 不需要：不帶參數時審查本機的變更 |
@@ -120,7 +121,8 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 沒有符合的呼叫 | 只有數量那一行 |
 | 選項錯誤、`<ref>` 不存在 | 錯誤訊息，exit code 2 |
 | ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
-| `--diff` 時有檔名含控制字元、引號或反斜線 | 錯誤訊息，exit code 2；不加 `--diff` 時照常掃描 |
+| `--diff` 時有檔名含控制字元、引號或反斜線 | 錯誤訊息，exit code 2 |
+| | 不加 `--diff` 時照常掃描 |
 | `--diff` 時路徑是絕對路徑 | 錯誤訊息，exit code 2 |
 
 有沒有符合的呼叫，exit code 都是 0。

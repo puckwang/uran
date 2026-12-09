@@ -1,6 +1,6 @@
 # 架構
 
-miranda 只負責傳輸：轉送、格式與大小檢查，不保存任務狀態與用量。core 再驗證每個請求，寫入 Task List 與稽核。系統層級的信任邊界見 [docs/architecture.md](../../../docs/architecture.md#信任邊界)。
+miranda 只負責傳輸：轉送、格式與大小檢查，不保存任務狀態與用量。core 再驗證每個請求，寫入 Task List 與稽核。系統層級的信任邊界見 [docs/security.md](../../../docs/security.md#信任邊界)。
 
 ```
 agent (每個 Environment 的 agent 容器)
