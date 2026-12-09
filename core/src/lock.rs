@@ -9,8 +9,9 @@ use crate::error::{Error, Result};
 pub const START_FILE: &str = "state/uran.lock";
 
 /// 程序是否存在 (`kill -0`；權限不足也算存在，fail safe)。
+/// 超出 `pid_t` (i32) 的 pid 不可能存在：macOS 的 `kill` 對它回報的不是 "No such process"。
 pub fn alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || i32::try_from(pid).is_err() {
         return false;
     }
     match std::process::Command::new("kill")
@@ -129,6 +130,15 @@ mod tests {
         std::fs::write(&p, "4194300\n").unwrap();
         assert_eq!(running_at(&p).unwrap(), None);
         let _l = Lock::acquire_at(&p, "busy").unwrap();
+    }
+
+    #[test]
+    fn pid_beyond_pid_t_is_not_alive() {
+        assert!(alive(std::process::id()));
+        assert!(!alive(0));
+        for pid in [i32::MAX as u32 + 1, 4_000_000_000, u32::MAX] {
+            assert!(!alive(pid), "{pid}");
+        }
     }
 
     #[test]
