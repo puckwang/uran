@@ -29,6 +29,7 @@
     - `tests/`：整合測試 (實際執行 binary；`protocol.rs` 跨程序協定；`e2e/` 端到端腳本與 CI 專用的假 GitLab image)
     - `build.rs`：產生衛星原始碼的內嵌清單
     - `compose.yml`：開發用 `dev` service (不內嵌在 binary)
+    - `about.toml`、`about.hbs`、`about.sh`：以 cargo-about 產生 Release 附帶的 `THIRD-PARTY-LICENSES` (`accepted` 需與 `deny.toml` 相同)
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary
     - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的一次性 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
 - `runtime/`：內嵌在 binary、寫到 `~/.uran/build` 的部署內容 (`core/src/assets.rs`)
@@ -62,6 +63,12 @@ WebUI 前端 (在 `moons/titania/web`，於 node 容器內執行；不執行套�
 ```sh
 npm ci --ignore-scripts && npm run typecheck && npm test && npm run build
 npm run e2e -- --trace off                     # Playwright (需要 Chromium；CI 不跑)
+```
+
+Release 附帶的 `THIRD-PARTY-LICENSES` (CI 的 `third-party-licenses` job；在 `core/` 的 dev 容器內確認能產生，cargo-about 版本同 CI 的 `CARGO_ABOUT_VERSION`)：
+
+```sh
+podman compose run --rm dev sh -c "cargo install --locked cargo-about --version 0.9.3 --features cli && sh about.sh /tmp/THIRD-PARTY-LICENSES"
 ```
 
 `uran-sinks` 的規則 (CI 的 `sinks` job；需要 ast-grep，版本與 SHA-256 同 `runtime/compose.yml` 的 `AST_GREP_*`)：
