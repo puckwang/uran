@@ -201,23 +201,25 @@ pub fn parse_diff(text: &str) -> Vec<Hunk> {
     out
 }
 
-/// `checklist_list` 的回覆上限 (控制通道一行 1 MiB)：依序累計每一項的大小，超過時截斷
-pub const MAX_LIST_BYTES: usize = 512 * 1024;
+/// `checklist_list` 一頁的大小 (Claude Code 的 MCP tool 結果太大時 agent 讀不到)
+pub const LIST_PAGE_BYTES: usize = 24 * 1024;
 
-/// 項目依序放到 `max` bytes 為止；回傳 (留下的, 是否截斷)
-pub fn cap_items(items: Vec<Item>, max: usize) -> (Vec<Item>, bool) {
-    let mut used = 0usize;
+/// 從第 `offset` 項起放到 `max` bytes 為止 (至少一項)；回傳 (這一頁, 下一頁的 offset)
+pub fn page_items(items: Vec<Item>, offset: usize, max: usize) -> (Vec<Item>, Option<usize>) {
     let total = items.len();
-    let kept: Vec<Item> = items
-        .into_iter()
-        .take_while(|i| {
-            // JSON 的欄位名稱、數字與標點約 80 bytes
-            used += 80 + i.file.len() + i.tags.iter().map(|t| t.len() + 3).sum::<usize>();
-            used <= max
-        })
-        .collect();
-    let truncated = kept.len() < total;
-    (kept, truncated)
+    let mut used = 0usize;
+    let mut page = Vec::new();
+    for (i, item) in items.into_iter().enumerate().skip(offset) {
+        // JSON 的欄位名稱、數字與標點約 80 bytes
+        let n = 80 + item.file.len() + item.tags.iter().map(|t| t.len() + 3).sum::<usize>();
+        if !page.is_empty() && used + n > max {
+            return (page, Some(i));
+        }
+        used += n;
+        page.push(item);
+    }
+    debug_assert!(offset >= total || !page.is_empty());
+    (page, None)
 }
 
 fn split_tags(s: &str) -> Vec<String> {
@@ -501,9 +503,9 @@ diff --git a/my file.txt b/my file.txt
         assert_eq!(unquote("\"\\377\""), "\u{fffd}");
     }
 
-    /// 回覆的大小上限：依序累計，超過時截斷並回報
+    /// 分頁：依序累計，超過時給下一頁的 offset；至少一項；接續後每項恰好一次
     #[test]
-    fn list_items_are_capped_by_size() {
+    fn list_items_are_paged_by_size() {
         let item = |n: i64| Item {
             item_id: n,
             file: "x".repeat(420),
@@ -512,13 +514,20 @@ diff --git a/my file.txt b/my file.txt
             tags: vec!["reviewed".into()],
         };
         // 每項 80 + 420 + 11 = 511 bytes
-        let (kept, truncated) = cap_items((0..10).map(item).collect(), 511 * 3);
-        assert_eq!((kept.len(), truncated), (3, true));
-        let (kept, truncated) = cap_items((0..3).map(item).collect(), 511 * 3);
-        assert_eq!((kept.len(), truncated), (3, false));
-        let (kept, truncated) = cap_items(Vec::new(), 10);
-        assert_eq!((kept.len(), truncated), (0, false));
-        // 2000 項、路徑 512 字元、16 個 tag 的最大回覆在上限內
+        let (page, next) = page_items((0..10).map(item).collect(), 0, 511 * 3);
+        assert_eq!((page.len(), next), (3, Some(3)));
+        let (page, next) = page_items((0..10).map(item).collect(), 9, 511 * 3);
+        assert_eq!((page.len(), page[0].item_id, next), (1, 9, None));
+        let (page, next) = page_items((0..3).map(item).collect(), 0, 511 * 3);
+        assert_eq!((page.len(), next), (3, None));
+        let (page, next) = page_items(Vec::new(), 0, 10);
+        assert_eq!((page.len(), next), (0, None));
+        let (page, next) = page_items((0..3).map(item).collect(), 50, 10);
+        assert_eq!((page.len(), next), (0, None));
+        // 比一頁還大的一項仍回傳 (不卡住)
+        let (page, next) = page_items((0..3).map(item).collect(), 0, 10);
+        assert_eq!((page.len(), next), (1, Some(1)));
+        // 2000 項、路徑 512 字元、16 個 tag：每頁的 JSON 約在一頁內，全部頁面合起來每項恰好一次
         let big = |n: i64| Item {
             item_id: n,
             file: "路".repeat(512),
@@ -526,9 +535,17 @@ diff --git a/my file.txt b/my file.txt
             end: 1,
             tags: (0..16).map(|_| "a".repeat(32)).collect(),
         };
-        let (kept, truncated) = cap_items((0..2000).map(big).collect(), MAX_LIST_BYTES);
-        assert!(truncated);
-        assert!(serde_json::to_string(&kept).unwrap().len() < 1024 * 1024);
+        let (mut seen, mut offset) = (Vec::new(), 0);
+        loop {
+            let (page, next) = page_items((0..2000).map(big).collect(), offset, LIST_PAGE_BYTES);
+            assert!(serde_json::to_string(&page).unwrap().len() <= LIST_PAGE_BYTES + 2048);
+            seen.extend(page.iter().map(|i| i.item_id));
+            match next {
+                Some(n) => offset = n,
+                None => break,
+            }
+        }
+        assert_eq!(seen, (0..2000).collect::<Vec<_>>());
     }
 
     #[test]

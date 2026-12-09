@@ -122,11 +122,12 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 文字清除控制字元 |
 | | | 需要 `allow.review_mr` |
 | `read_threads` | `kind`、`project_id`、`iid` | 任務的 MR 或 Issue |
-| | `result` | `threads`：非系統留言的討論串；`truncated` 在內容因上限截斷 (每則 8192 字元、合計約 512 KiB) 或達 500 筆時為 `true` |
+| | `offset` | 選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null` |
+| | `result` | `total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true` |
 | | | `discussion_id`：hex，不合法時 `null` |
 | | | `by_bot`：第一則留言是 `bot_username` |
 | | | `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved` |
-| | | `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`) |
+| | | `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`)、`omitted_notes` (一個討論串超過一頁時略過的則數) |
 | | | 需要 `allow.review_mr` (MR) 或 `allow.process_issue` (Issue) |
 | `resolve_thread` | `project_id`、`iid`、`discussion_id`、`resolved` | MR 的討論串 |
 | | | 重新讀取討論串：第一則非系統留言必須是 `bot_username`、討論串可解決 |
@@ -135,24 +136,28 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 需要 `allow.comment` |
 | `mr_versions` | `project_id`、`iid` | |
 | | `from`、`to` | 選用，兩個都給或都不給 |
+| | `offset` | 選用，`diffs` 的檔案起點 |
 | | `result` | 都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated` |
-| | | 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`diffs`、`truncated` |
-| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，上限同 `read_threads` (每個檔案 32768 字元) |
+| | | 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated` |
+| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB |
 | | | 需要 `allow.review_mr` |
 | `read_issue` | `project`、`iid` | 範圍內的 Issue |
-| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description`、`web_url`、`notes`、`truncated` |
+| | `offset` | 選用，留言的起點 |
+| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description` (只在 `offset` 為 0 時)、`web_url`、`note_count`、`notes`、`next_offset`、`truncated` |
 | | | 機密 Issue (或沒有 `confidential` 欄位) 拒絕 |
-| | | `notes` 不含系統留言與 internal note；`description` ≤ 65536 字元，其餘上限同 `read_threads` |
+| | | `notes` 不含系統留言與 internal note；`description` ≤ 12 KiB，每則留言 ≤ 8 KiB |
 | | | 需要 `allow.review_mr` 或 `allow.process_issue` |
 | `read_reports` | `kind`：`mr`、`project_id`、`iid` | |
+| | `offset` | 選用，失敗測試的起點 |
 | | `result` | MR 沒有 `head_pipeline` 時 `pipeline: null` |
 | | | `pipeline`：`id`、`status`、`sha`、`coverage` |
-| | | `tests`：`total`、`success`、`failed`、`skipped`、`error`；`suites`：最多 100 個 |
-| | | `failures`：`failed` 或 `error` 的測試最多 50 筆，`output` ≤ 2048 字元 |
+| | | `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時 |
+| | | `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset` |
 | | | 來源為 pipeline 的 `test_report` |
 | | | 需要 `allow.review_mr` |
 | `search_code` | `project`、`query` | `query` 2..=200 字元，不可有控制字元 |
-| | `result` | `project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2048 字元)、`truncated` |
+| | `offset` | 選用，結果的起點 |
+| | `result` | `project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2 KiB)、`next_offset`、`truncated` |
 | | | 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆 |
 | | | 需要 `allow.review_mr` 或 `allow.process_issue` |
 | `resolve_ref` | `project`、`rest` | 加入 Claude 的 skill、plugin 等時，把分支或 tag 解析成 commit SHA |

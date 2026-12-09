@@ -2199,6 +2199,78 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
     }
 
+    // 分頁：offset 從那一項接續，最後一頁 next_offset 為 null；描述與 pipeline 摘要只在第一頁
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req(
+            "read_threads",
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": 1}),
+        ),
+    )
+    .await;
+    let r = &v["result"];
+    assert_eq!(
+        (
+            r["total"].clone(),
+            r["threads"][0]["index"].clone(),
+            r["next_offset"].clone()
+        ),
+        (json!(3), json!(1), Value::Null),
+        "{v}"
+    );
+    assert_eq!(r["threads"].as_array().unwrap().len(), 2);
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_issue", json!({"project": "7", "iid": 5, "offset": 1})),
+    )
+    .await;
+    let r = &v["result"];
+    assert!(r.get("description").is_none_or(Value::is_null), "{v}");
+    assert_eq!((r["note_count"].clone(), r["notes"].clone()), (json!(1), json!([])));
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req(
+            "read_reports",
+            json!({"kind": "mr", "project_id": 7, "iid": 4, "offset": 1}),
+        ),
+    )
+    .await;
+    let r = &v["result"];
+    assert!(r.get("pipeline").is_none() && r.get("suites").is_none(), "{v}");
+    assert_eq!(
+        (r["failure_count"].clone(), r["failures"][0]["name"].clone()),
+        (json!(2), json!("boom"))
+    );
+    // 型別混淆與未知欄位 (控制通道的 schema 仍是 deny_unknown_fields)
+    for (op, args) in [
+        (
+            "read_threads",
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": -1}),
+        ),
+        (
+            "read_threads",
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": "1"}),
+        ),
+        ("read_issue", json!({"project": "7", "iid": 5, "page": 2})),
+        (
+            "search_code",
+            json!({"project": "7", "query": "fn main", "offset": 1.5}),
+        ),
+        (
+            "mr_versions",
+            json!({"project_id": 7, "iid": 3, "offset": null, "x": 1}),
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, &req(op, args.clone())).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains("invalid arguments"),
+            "{op} {args}: {v}"
+        );
+    }
+
     // 開關關閉：comment 關閉時不能 resolve，review_mr 與 process_issue 都關閉時不能讀
     let mut c = cfg(&s.uri());
     c.allow.comment = false;

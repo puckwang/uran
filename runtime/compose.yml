@@ -273,12 +273,9 @@ services:
       context: ./agent
       dockerfile: Containerfile
       labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
-      args:                            # rtk 隨 uran binary 固定；Claude Code、Playwright 為 latest (`uran start --rebuild` 更新)
+      args:                            # Claude Code、Playwright 為 latest (`uran start --rebuild` 更新)
         URAN_CLAUDE_CODE_VERSION: "latest"
         URAN_PLAYWRIGHT_VERSION: "latest"
-        RTK_VERSION: "v1.0.0"
-        RTK_SHA256_X86_64: "b0b69fbed72f55d8eae18587c0b6bc140a8a8b39d5b7c6e6df33795249940926"
-        RTK_SHA256_AARCH64: "9438c2c99d428fa6fbe7f4d1c01a87babd5feec17ee6d7bb3372a613a21db7d3"
         # 程式分析工具 (docs/code-analysis.md)：版本與 SHA-256 一起改
         AST_GREP_VERSION: "0.51.3"
         AST_GREP_SHA256_X86_64: "0a09b936b32c7fa2eef27f90c07dc404eac154f62e7772b126408ce0a4278b7b"
@@ -338,7 +335,6 @@ services:
       # 改為個別關閉使用統計與錯誤回報 (feature flag 走 api.anthropic.com)
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
-      RTK_TELEMETRY_DISABLED: "1"
       # 套件一律經 Portia；registry 本身不在 egress 白名單，直連會被擋
       NPM_CONFIG_REGISTRY: https://portia:8443/npm/
       NPM_CONFIG_UPDATE_NOTIFIER: "false"   # 不查 npm 新版 (會在 Portia 稽核留下雜訊)

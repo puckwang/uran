@@ -11,12 +11,6 @@ ARG URAN_CLAUDE_CODE_VERSION=latest
 ARG URAN_PLAYWRIGHT_VERSION=latest
 # npm 冷卻期 (天，`agent.npm_min_age_days`)：只裝發佈超過這麼多天的版本 (含相依)，避開剛發佈、尚未被發現的惡意版本；0 為不冷卻
 ARG URAN_NPM_MIN_AGE_DAYS=3
-# rtk 每個 Bash 指令都會經過 (PreToolUse hook)，版本與雜湊都鎖定，升級時兩者一起改
-ARG RTK_VERSION=v1.0.0
-# 各架構 tar.gz 的 SHA-256 (建置時依 uname -m 選用)。不在建置時讀 release 附的 checksums.txt：
-# 與 tar 同源，上游被入侵時會一起被換掉
-ARG RTK_SHA256_X86_64=
-ARG RTK_SHA256_AARCH64=
 # 程式分析工具 (docs/code-analysis.md)：ast-grep 一律安裝，language server 依 `agent.lsp`。版本與各架構的 SHA-256 都鎖定
 ARG AST_GREP_VERSION=
 ARG AST_GREP_SHA256_X86_64=
@@ -80,29 +74,6 @@ RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" "${URAN_PLAYWRIGHT
  && chmod 644 /opt/uran/playwright-version /opt/uran/chromium-build \
  && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/*
-
-# rtk (https://github.com/rtk-ai/rtk)：壓縮指令輸出以節省 token；下載官方 release 並驗證 SHA-256
-RUN set -eu; \
-    case "$(uname -m)" in \
-      x86_64)  target=x86_64-unknown-linux-musl; sha="${RTK_SHA256_X86_64}" ;; \
-      aarch64) target=aarch64-unknown-linux-gnu; sha="${RTK_SHA256_AARCH64}" ;; \
-      *) echo "unsupported arch for rtk" >&2; exit 1 ;; \
-    esac; \
-    case "${RTK_VERSION}" in \
-      ""|latest) echo "RTK_VERSION must be a fixed version (e.g. v1.0.0), not latest" >&2; exit 1 ;; \
-    esac; \
-    if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{64}$'; then \
-      echo "RTK_SHA256_<arch> missing or malformed (64 lowercase hex; pinned in runtime/compose.yml)" >&2; exit 1; \
-    fi; \
-    tmp="$(mktemp -d)"; cd "$tmp"; \
-    asset="rtk-${target}.tar.gz"; \
-    curl -fsSLO "https://github.com/rtk-ai/rtk/releases/download/${RTK_VERSION}/${asset}"; \
-    echo "$sha  ${asset}" | sha256sum -c -; \
-    if tar -tzf "$asset" | grep -qE '^/|(^|/)\.\.(/|$)'; then echo "unsafe paths in rtk archive" >&2; exit 1; fi; \
-    tar -xzf "$asset"; \
-    install -m 755 rtk /usr/local/bin/rtk; \
-    cd /; rm -rf "$tmp"; \
-    rtk --version
 
 # ast-grep (uran-sinks 的底層，agent 也可直接用)：從 registry.npmjs.org 下載平台套件並驗證 SHA-256
 COPY --chmod=755 check-lsp.sh /opt/uran/check-lsp.sh

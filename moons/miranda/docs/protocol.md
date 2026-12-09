@@ -8,11 +8,23 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 48 個 tool |
+| `tools/list` | 下表的 35 個 tool |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
 「等 core」：等待 core 回覆的上限，空白為 15 秒。
+
+合併的 tool：miranda 取出選擇參數，以下表的 op 交給 core (core 的權限、核准、稽核與 hook 之外的紀錄都用 op)。op 的名稱不是 tool，直接呼叫時拒絕；選擇參數必須是表中的字串，其餘參數依該 op 檢查。
+
+| tool | 選擇參數 | op |
+|---|---|---|
+| `todo` | `action`：`list`、`add`、`update`、`delete` | `todo_list`、`todo_add`、`todo_update`、`todo_delete` |
+| `checklist` | `action`：`gen`、`tag`、`list` | `checklist_gen`、`checklist_tag`、`checklist_list` |
+| `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`；只收該 kind 的篩選 |
+
+分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`todo action add`)。
+
+下表的 tool 欄為 op。
 
 | tool | 參數 | 結果 | 等 core |
 |---|---|---|---|
@@ -83,8 +95,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `checklist_tag` | `checklist_id`、`tag`：1..=32，小寫英數開頭，之後為小寫英數與 `-`、`:` | `changed`：變更的項目數 | |
 | | `items`：選用，1..=500 個項目 id，省略為全部 | 不在這份 checklist 的項目、每項超過 16 個 tag 時拒絕 | |
 | | `remove`：選用，移除 tag | | |
-| `checklist_list` | 都選用：`checklist_id`；有 `checklist_id` 時可加 `tag`、`missing` | 無 `checklist_id`：自己的 checklist 與各 tag 的項目數 | |
-| | | 項目太多 (回覆超過 512 KiB) 時只回前面的，`truncated: true`；以 `tag`、`missing` 篩選取得其餘的 | |
+| `checklist_list` | 都選用：`checklist_id`；有 `checklist_id` 時可加 `tag`、`missing`、`offset` | 無 `checklist_id`：自己的 checklist 與各 tag 的項目數 | |
+| | | 有 `checklist_id` 時分頁：`total`、`items`、`next_offset` | |
 | | | 有 `checklist_id`：項目的 `item_id`、`file`、`start`、`end` (新版的行號)、`tags`，依檔案與行號排序 | |
 | | | 其他 agent 的 checklist 回報不存在 | |
 | `request_related_mrs` | `id` | 每個 MR 都符合自己的 Auto 規則時直接處理 | 1300 秒 |
@@ -95,19 +107,20 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `read_mr` | `project`：id 或 `group/project`，1..=255；選用 `section` (`overview`、`discussions`、`diff`)、`path` (1..=1024)、`offset` (≤ 1000000)、`line` (≤ 100000000) | `{untrusted: true, note, merge_request}`：一頁約 24 KiB，`next` 為下一頁的參數 | 600 秒 |
 | | `iid` | 範圍外的 MR 依設定回傳 `pending_approval` 或錯誤 | |
 | | `approval_id`：選用 | | |
-| `read_threads` | `id` | `{untrusted: true, note, threads}` | 600 秒 |
-| | | `threads`：`discussion_id`、`by_bot`、`resolvable`、`resolved`、`file`、`line`、`replies`、`notes` | |
+| `read_threads` | `id`；`offset`：選用 | `{untrusted: true, note, threads}`：`total`、`threads`、`next_offset` | 600 秒 |
+| | | 每個 thread：`index`、`discussion_id`、`by_bot`、`resolvable`、`resolved`、`file`、`line`、`replies`、`notes` | |
 | `resolve_thread` | `id`：MR 任務 | `{discussion_id, resolved}` | 60 秒 |
 | | `discussion_id`：1..=64 個 hex 字元 | 只能處理 bot 開的 thread | |
 | | `resolved`：選用，預設 `true`，`false` 為重新開啟 | | |
 | `mr_versions` | `id`：MR 任務 | `{untrusted: true, note, versions}` | 600 秒 |
-| | `from`、`to`：選用，版本 id，兩個都給或都不給 | 都不給：版本清單；都給：兩次 push 之間的 `diffs` | |
-| `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述、公開留言 | 600 秒 |
-| | `iid` | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
-| `read_reports` | `id`：MR 任務 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字、失敗的測試 | 600 秒 |
+| | `from`、`to`：選用，版本 id，兩個都給或都不給 | 都不給：版本清單；都給：兩次 push 之間的 `diffs` (每個檔案截到 16 KiB)、`file_count`、`next_offset` | |
+| | `offset`：選用，差異的檔案起點 | | |
+| `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 600 秒 |
+| | `iid`；`offset`：選用，留言起點 | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
+| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 600 秒 |
 | | | 沒有 pipeline 時 `pipeline: null` | |
-| `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data` | 600 秒 |
-| | `query`：2..=200 字元，不可有控制字元 | 只限範圍內，搜尋預設分支 | |
+| `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data`，分頁 (`next_offset`) | 600 秒 |
+| | `query`：2..=200 字元，不可有控制字元；`offset`：選用 | 只限範圍內，搜尋預設分支 | |
 | `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 600 秒 |
 | `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 600 秒 |
 | | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |

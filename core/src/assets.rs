@@ -80,22 +80,13 @@ const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settin
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
 /// 丟棄未提交變更依 `agent.git_discard`。其他 git 規則 (remote、credential、`git config`、hooks、刪除分支等) 固定禁止
-pub const FORCE_PUSH_RULES: [&str; 8] = [
+pub const FORCE_PUSH_RULES: [&str; 4] = [
     "Bash(git push *--force*)",
-    "Bash(rtk git push *--force*)",
     "Bash(git push *-f *)",
-    "Bash(rtk git push *-f *)",
     "Bash(git push * -f)",
-    "Bash(rtk git push * -f)",
     "Bash(git push * +*)",
-    "Bash(rtk git push * +*)",
 ];
-pub const DISCARD_RULES: [&str; 4] = [
-    "Bash(git reset --hard*)",
-    "Bash(rtk git reset --hard*)",
-    "Bash(git clean -fd*)",
-    "Bash(rtk git clean -fd*)",
-];
+pub const DISCARD_RULES: [&str; 2] = ["Bash(git reset --hard*)", "Bash(git clean -fd*)"];
 
 /// managed-settings：可設定的規則依政策放到 deny、ask 或移除 (`allow`)；其餘與內嵌的相同。
 /// 稽核改由 hook 送出 (`agent.audit_source = "hook"`)：移除 OTel 的變數 (組織的設定蓋掉它們時，uran 的也不再設)，
@@ -1395,12 +1386,20 @@ mod tests {
             for event in ["Stop", "SubagentStop"] {
                 assert_eq!(hook["hooks"][event], otel["hooks"][event], "{event}");
             }
-            // 既有的 hook (PreToolUse 的 rtk 等) 留在原位，audit hook 接在後面
+            // 既有的 hook 留在原位，audit hook 接在後面
             for (event, _) in AUDIT_HOOK_EVENTS {
                 let before = otel["hooks"][event].as_array().cloned().unwrap_or_default();
                 let after = hook["hooks"][event].as_array().unwrap();
                 assert_eq!(&after[..before.len()], &before[..], "{event}");
                 assert_eq!(after.len(), before.len() + 1, "{event}");
+            }
+            // 不掛改寫 Bash 指令的 PreToolUse hook (權限會以改寫後的指令判斷)：只能有 audit hook
+            for v in [&otel, &hook] {
+                for g in v["hooks"]["PreToolUse"].as_array().into_iter().flatten() {
+                    for h in g["hooks"].as_array().unwrap() {
+                        assert_eq!(h["command"], AUDIT_HOOK, "{g}");
+                    }
+                }
             }
         }
         // 不認得的值不會改成 hook (設定的檢查另外拒絕)

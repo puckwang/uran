@@ -11,6 +11,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 | | 綁定請求內容，見[核准](cli.md#核准) |
 | 身分 | agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險) |
 | 不可信 | 讀 GitLab 的結果都標示為不可信 |
+| 分頁 | 大的結果一頁約 24 KiB |
+| | `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁 |
+| | `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁 |
 
 「開關」空白表示不需要。「核准」空白表示不需要。
 
@@ -35,7 +38,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 | tool | 用途 | 開關 | 核准 |
 |---|---|---|---|
-| `todo_list`、`todo_add`、`todo_update`、`todo_delete` | agent 自己的 todo | | |
+| `todo` | agent 自己的 todo，`action`：`list`、`add`、`update`、`delete` | | |
 | | 只能看、改自己的 | | |
 | | 單行 ≤ 500 字元，每個 agent ≤ 200 筆，含 done | | |
 
@@ -64,11 +67,11 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 | tool | 用途 | 開關 | 核准 |
 |---|---|---|---|
-| `checklist_gen` | 由 repo 的 diff 產生 checklist，一個 hunk 一項 | | |
+| `checklist` | `action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項 | | |
 | | 每份 ≤ 2000 項，每個 agent 保留 50 份、30 天 | | |
 | | 只接受從 agent 所屬 Environment 的容器呼叫 | | |
-| `checklist_tag` | 對項目加或移除 tag，每項 ≤ 16 個 | | |
-| `checklist_list` | 自己的 checklist 與項目，可依 tag 篩選 | | |
+| | `action: tag`：對項目加或移除 tag，每項 ≤ 16 個 | | |
+| | `action: list`：自己的 checklist 與項目，可依 tag 篩選，項目分頁 | | |
 
 ## GitLab
 
@@ -91,10 +94,11 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 | `read_issue` | 範圍內 Issue 的標題、label、描述與公開留言 | `review_mr` 或 `process_issue` | |
 | | 機密 Issue 與 internal note 不回傳 | | |
 | `search_code` | 搜尋範圍內專案的程式碼，最多 50 筆 | `review_mr` 或 `process_issue` | |
-| `list_projects` | bot 是成員、未封存的專案 | `review_mr` 或 `process_issue` | |
-| `list_mrs`、`list_issues` | MR、Issue 清單，不列機密 Issue | 對應的 `review_mr`、`process_issue` | |
-| `list_branches` | 分支與是否受保護 | `review_mr` 或 `process_issue` | |
-| `list_pipelines` | pipeline 清單 | `review_mr` 或 `process_issue` | |
+| `gitlab_list` | 清單，`kind` 以外的參數依 kind，不屬於該 kind 的拒絕 | | |
+| | `kind: projects`：bot 是成員、未封存的專案 | `review_mr` 或 `process_issue` | |
+| | `kind: mrs`、`issues`：MR、Issue 清單，不列機密 Issue | 對應的 `review_mr`、`process_issue` | |
+| | `kind: branches`：分支與是否受保護 | `review_mr` 或 `process_issue` | |
+| | `kind: pipelines`：pipeline 清單 | `review_mr` 或 `process_issue` | |
 
 ### repo 與 push
 

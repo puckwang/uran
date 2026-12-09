@@ -251,7 +251,7 @@ stateDiagram-v2
 | | | 組織的 server-managed settings 蓋掉 uran 的 OTel 變數時用 `hook` ([稽核的 hook](architecture.md#稽核的-hook)) |
 | | | `hook` 的使用者拒絕紀錄在下一個 prompt 才送出 |
 | | | 改為 `hook` 要 `--yes`，下次 `uran start` 生效 |
-| `agent.git_discard` | `ask` | 丟棄未提交變更的 `git reset --hard`、`git clean -fd`，含 `rtk` 前綴 |
+| `agent.git_discard` | `ask` | 丟棄未提交變更的 `git reset --hard`、`git clean -fd` |
 | | | `deny`、`ask`、`allow` |
 | | | 放寬要 `--yes`，下次 `uran start` 生效 |
 | | | headless 的 Auto 遇到 `ask` 等於拒絕 |
@@ -287,7 +287,7 @@ stateDiagram-v2
 | | 使用統計的 host 不在 egress 白名單時仍會被擋 |
 | 權限規則 | managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔 |
 | | managed ask：修改 Claude 設定 |
-| | force push 含 `rtk` 前綴，依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除 |
+| | force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除 |
 | | managed 設定改變時重建 agent 容器 |
 | 用量回報 | managed 設定的 hook 回報，agent 改不掉 ([用量回報](architecture.md#用量回報-hook)) |
 | 稽核 | OTel 設定在 managed 設定，agent 無法關閉 |

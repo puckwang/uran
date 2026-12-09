@@ -101,7 +101,7 @@
 |---|---|
 | 版本 | Claude Code 與 Playwright 為 `latest`，建置時從 npm 取得 |
 | | Chromium 隨 Playwright |
-| | rtk 與 base image 固定 |
+| | base image 以 digest 固定 |
 | | 實際版本見 `uran status` |
 | `--rebuild` | agent image 不用快取重建，並重建 agent 容器 |
 | | 其他 image 缺少或過期才建置 |
