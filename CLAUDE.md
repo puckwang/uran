@@ -139,7 +139,7 @@ macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸�
 ### 溝通
 
 - 使用台灣繁體中文；軟體工程專有名詞保留原文。
-- 長話短說；文不如圖，圖不如表。
+- 長話短說；形式跟著內容走：推理用句子，並列用條列，逐欄比對用表格，結構與流程用圖。
 - 需要使用者核准的事 (新套件、新的外部端點、花費)，在 PR 描述的「待核准」段落中明確列出。
 
 ### 檔案結構與品質
@@ -149,7 +149,7 @@ macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸�
 - 盡量共用程式，避免複製貼上。
 - 程式完成需撰寫測試；計算類程式需以獨立驗算的精確數值測試，所有數值必須正確。
 - 容器設定檔命名為 `Containerfile` 或 `compose.yml`，不可相依於特定容器引擎 (Docker 或 Podman)。
-- 每次寫完程式，需依序執行 `/code-review`、`/security-review`、`/anthropic-skills:security-audit` 各一次，並修復所有中、高風險的問題，才可以建立 PR。PR 描述需列出三項審查的結果與修復紀錄；未修復的低風險問題需說明原因。
+- 每次寫完程式，需依序執行 `/code-review`、`/security-review`、`/security-audit` 各一次，並修復所有中、高風險的問題，才可以建立 PR。PR 描述需列出三項審查的結果與修復紀錄；未修復的低風險問題需說明原因。
 - image 以最小化為原則 (multi-stage、非 root 執行)，不可在 image 中放入秘密資訊。
 
 ### 依賴
