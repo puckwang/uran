@@ -124,7 +124,10 @@ describe("需要 uran start 的設定", () => {
     for (const k of START_KEYS) expect(rows.some((r) => r.key === k), k).toBe(true);
     const pick = (keys: string[]) => rows.filter((r) => keys.includes(r.key));
     expect(startNeeded(pick(["agent.memory", "agent.cpus", "agent.git_user_name"]))).toEqual(["記憶體", "CPU"]);
-    expect(startNeeded(pick(["agent.telemetry", "gitlab.enabled"]))).toEqual([]);
+    expect(startNeeded(pick(["agent.telemetry", "auto.duration_minutes"]))).toEqual([]);
+    // GitLab 的設定都由 core daemon 啟動時讀入
+    expect(startNeeded(pick(["gitlab.enabled", "gitlab.comment_prefix", "gitlab.allow.comment"])).length).toBe(3);
+    expect(startNeeded(pick(["gitlab.enabled"]))[0]).toMatch(/^GitLab /);
     expect(startNeeded(pick(["agent.apt_packages"]))).toEqual(["額外 Ubuntu 套件"]);
   });
 });

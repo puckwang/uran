@@ -21,7 +21,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 | tool | 用途 | 開關 | 核准 |
 |---|---|---|---|
-| `list_tasks` | 可 claim 的與自己 claim 的任務 | | |
+| `list_tasks` | 自己 claim 的任務，與可以直接 claim 的等待中任務 | | |
 | | 不列指定給別的 agent 的 | | |
 | `claim_task` | claim 任務 | | 不是指定給自己、也不符合自己的 Auto 規則時 |
 | `complete_task` | 完成自己 claim 的任務：`done`、`failed` | | |
@@ -40,7 +40,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 |---|---|---|---|
 | `todo` | agent 自己的 todo，`action`：`list`、`add`、`update`、`delete` | | |
 | | 只能看、改自己的 | | |
-| | 單行 ≤ 500 字元，每個 agent ≤ 200 筆，含 done | | |
+| | 單行 ≤ 500 字元，每個 agent 未完成的 ≤ 200 筆 | | |
+| | done 的只保留最近的 200 筆 | | |
 
 你以 [`uran todo list`](cli.md#uran-todo) 查看。
 
@@ -50,6 +51,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 |---|---|---|---|
 | `list_agents` | 所有 Agent、claim 中的任務、執行中的 session | | |
 | `transfer_task` | 把自己 claim 的任務轉給另一個 Agent | | 對方沒有執行中的 session，且任務不符合它的 Auto 規則時 |
+| | 任務回到等待中並指定給對方，由對方 claim | | |
 
 ## supervisor
 
@@ -68,6 +70,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 | tool | 用途 | 開關 | 核准 |
 |---|---|---|---|
 | `checklist` | `action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項 | | |
+| | 含還沒 `git add` 的新檔案 (不含 `.gitignore` 的) | | |
+| | 沒有 hunk 的檔案 (二進位、只改權限、空檔) 一個檔案一項，行號 0 | | |
 | | 每份 ≤ 2000 項，每個 agent 保留 50 份、30 天 | | |
 | | 只接受從 agent 所屬 Environment 的容器呼叫 | | |
 | | `action: tag`：對項目加或移除 tag，每項 ≤ 16 個 | | |
@@ -125,12 +129,23 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 | `comment` | 回在觸發的 thread、新的 thread 或程式碼行上 | `comment` | |
 | | 清洗後以 bot 身分發出，預設 internal note | | |
 | | 含秘密的拒絕 | | |
+| | `gitlab.mr.comment_draft` 開啟時，MR 上的留言存成 bot 的 draft note，由你在 WebUI 送出或刪除 | | |
+| `propose_reply` | 提出回覆 (markdown，≤ 64 KiB)，你審查後才發出，agent 不能自己發出 | `comment` | 每則 |
+| | 你可以先編輯；核准後 daemon 以核准的內容清洗、加前後綴，回在觸發的 thread | | |
+| | 一律直接發出，`gitlab.mr.comment_draft` 開啟也不是 draft | | |
+| | agent 以 `approval_status` 得知結果：`used` 已發出、`denied` 拒絕或不能發出 | | |
+| | 確定沒送到 GitLab (oberon 未連線、未初始化、限流、連不上 GitLab) 時稍後重試 | | |
+| | 逾時或 GitLab 可能已套用時不重試，改為 `denied` (可能已貼出，先看討論串再重新提出) | | |
+| | 同時最多 3 則等待審查 | | |
 | `comment_on` | 對範圍內任一 MR、Issue 留言，不需 claim | `comment` 與對應的 `review_mr`、`process_issue` | 依 `gitlab.comment_any`，預設每則核准 |
 | | | | 清洗後超過 1500 字元的拒絕 |
 | `review` | `request_changes`：留言要求修改 | `comment` | |
 | | `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed | `comment` | |
+| | `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除) | | |
+| | 這時只送出自己那一則，不設 Reviewed 狀態 | | |
 | | `approve`、`unapprove` MR | `approve`，預設關 | 每次，`gitlab.approval.approve = auto` 時免 |
 | | | | 核准綁定當時的 MR commit，有新 push 就要重新核准 |
+| | `comment`、`comment_on`、`request_changes`、公開的 `reviewed` 與 `create_mr` 的描述加上 [`gitlab.comment_prefix`、`comment_suffix`](gitlab/configuration.md) | | |
 | `resolve_thread` | 解決或重新開啟 bot 自己開的 thread | `comment` | |
 | `issue_update` | 加或移除既有的 label、關閉或重新開啟 Issue | `issue_update` | |
 | `mr_update` | 設定 MR 的 reviewer，一次合計 ≤ 10 | `mr_update`，預設關 | |

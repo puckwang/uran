@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uran_web_proto::settings::{
-    ConfigCancel, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretSet, SettingValue,
+    ConfigCancel, ConfigCheck, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretSet,
+    SettingValue,
 };
 use uran_web_proto::text::visible;
 
@@ -940,6 +941,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             s.requeue(id_i64(a.id), "web").map_err(|e| mask.field(&e.0))?;
             Ok(json!({}))
         }
+        Op::TasksDrafts(a) => super::web_review::drafts(&store()?, &*super::web_review::link()?, mask, a.id),
+        Op::TasksDraftPublish(a) => {
+            super::web_review::draft_publish(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
+        }
+        Op::TasksDraftDelete(a) => {
+            super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
+        }
+        Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
         Op::ApprovalsList(a) => {
             let s = store()?;
             s.expire().map_err(internal)?;
@@ -954,13 +963,29 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 Some(ap) if ap.status == "pending" => {}
                 _ => return Err(format!("approval {} is not pending (or does not exist)", a.id.get())),
             }
-            audit_first(
-                ctx,
-                "web",
-                Some(actor),
-                json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve}),
-            )?;
-            s.decide(id_i64(a.id), a.approve).map_err(|e| mask.field(&e.0))?;
+            // 回覆的核准 (propose_reply)：發出的內容 (使用者可能編輯過) 與 SHA-256 在核准時一起寫入
+            let reply = super::web_review::prepare_reply(&s, mask, a.id, a.approve, a.text.as_ref())?;
+            let mut fields = json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve});
+            if let Some(r) = &reply {
+                fields["reply"] = r.audit.clone();
+            }
+            audit_first(ctx, "web", Some(actor), fields.clone())?;
+            // 回覆：內容與核准在同一個 UPDATE 寫入 (中間不會留下未核准的編輯)
+            let decided = match &reply {
+                Some(r) => r.decide(&s, mask, a.id, a.approve),
+                None => s.decide(id_i64(a.id), a.approve).map_err(|e| mask.field(&e.0)),
+            };
+            // 稽核之後到寫入之間被其他程序決定、任務被取消或內容被改寫 (compare-and-swap 失敗)：
+            // 補一筆 `result: conflict`，稽核看得出上一筆的決定沒有生效
+            if let Err(e) = decided {
+                fields["result"] = json!("conflict");
+                let _ = audit_first(ctx, "web", Some(actor), fields);
+                return Err(e);
+            }
+            if reply.is_some() && a.approve {
+                daemon::wake_replies();
+                return Ok(json!({"applied": "the reply will be posted by the GitLab bot"}));
+            }
             // 套件與轉移的核准：核准後直接套用 (其他由 agent 重試時使用)
             if a.approve {
                 let fresh = fresh(ctx, load_cfg(ctx)?);
@@ -1063,6 +1088,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::Version(_) => version(ctx),
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
+        Op::ConfigCheck(a) => config_check(ctx, a),
+        Op::TermsGet(_) => terms_get(ctx),
         Op::ConfigCancel(a) => config_cancel(ctx, actor, a),
         Op::SecretsSet(a) => secret_set(ctx, mask, actor, a),
         Op::LoginFailed(f) => {
@@ -1121,6 +1148,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ForwardList(_) => super::web_agents::forward_list(ctx),
         Op::ForwardPorts(_) => super::web_agents::forward_ports(ctx),
         Op::ForwardStart(a) => super::web_agents::forward_start(ctx, actor, a),
+        Op::ForwardDb(a) => super::web_agents::forward_db(ctx, actor, a),
         Op::ForwardStop(a) => super::web_agents::forward_stop(ctx, actor, a),
         Op::AuditSummary(d) => super::web_admin::audit_summary(ctx, mask, d.days),
         Op::AuditRecords(q) => super::web_admin::audit_records(ctx, mask, q),
@@ -1365,6 +1393,44 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
     to_value(ConfigSaved {
         saved: changes.len() as u32,
         proposed: proposed as u32,
+    })
+}
+
+/// 儲存前的檢查 (不寫入)：直接改的鍵套用後，是否變成停止處理 GitLab 任務 (警告 B)
+fn config_check(ctx: &Context, set: &ConfigSet) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let mut new = cfg.clone();
+    for c in &set.changes {
+        let key = c.key.as_str();
+        if settings::level(key) == Some(Level::Direct) {
+            let raw = c.value.as_ref().map(raw_value);
+            new = settings::apply_web(&new, key, raw.as_deref()).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+        }
+    }
+    let auth = crate::terms::auth(&ctx.home);
+    let would = crate::terms::would_block(
+        &crate::terms::Terms::new(auth, &cfg.gitlab),
+        &crate::terms::Terms::new(auth, &new.gitlab),
+    );
+    to_value(ConfigCheck {
+        would_block: would,
+        message: would.then(|| crate::terms::WOULD_BLOCK_MESSAGE.to_string()),
+    })
+}
+
+/// 條款風險的狀態 (警告 A、C、D)
+fn terms_get(ctx: &Context) -> OpResult {
+    let st = services::terms_status(ctx);
+    let envs = match &st.level {
+        crate::terms::Level::KeyMissing(e) => e.clone(),
+        _ => Vec::new(),
+    };
+    to_value(uran_web_proto::admin::TermsView {
+        auth: st.terms.auth.as_str().into(),
+        level: st.level_str().into(),
+        people: st.terms.people.clone(),
+        environments: envs,
+        message: st.message(),
     })
 }
 
@@ -2300,6 +2366,105 @@ mod tests {
         assert_eq!(r["ok"], false);
     }
 
+    /// 稽核寫入後核准才失敗 (compare-and-swap：例如任務在這之間被取消)：補寫 `result: conflict` 的稽核
+    #[test]
+    fn decide_conflicts_are_audited() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let id = s
+            .request_approval(task, "main", "push", "hash", "push 1 commit", "")
+            .unwrap();
+        // 核准仍是 pending (事前檢查通過)，但任務已取消：UPDATE 的條件不成立
+        let db = rusqlite::Connection::open(c.home.path(crate::tasks::FILE)).unwrap();
+        db.execute("UPDATE tasks SET status = 'cancelled' WHERE id = ?1", [task])
+            .unwrap();
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
+        let line = format!(r#"{{"id":2,"op":"approvals.decide","actor":"uran","args":{{"id":{id},"approve":true}}}}"#);
+        assert_eq!(call(&c, &line)["ok"], false);
+        let audit = audit_lines(&c);
+        let decides: Vec<&str> = audit.lines().filter(|l| l.contains("approvals.decide")).collect();
+        assert_eq!(decides.len(), 2, "{audit}");
+        assert!(
+            !decides[0].contains("conflict") && decides[1].contains(r#""result":"conflict""#),
+            "{audit}"
+        );
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
+    }
+
+    /// 回覆的核准：編輯後的內容只能用在回覆的核准；稽核記錄原文與發出內容的 SHA-256 (不記內容)
+    #[test]
+    fn reply_approvals_take_the_edited_text() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        s.claim(task, "main").unwrap();
+        let push = s.request_approval(task, "main", "push", "hash", "push", "").unwrap();
+        let detail = daemon::ReplyDetail {
+            kind: "issue".into(),
+            project_id: 7,
+            iid: 3,
+            path: "g/p".into(),
+            note_id: None,
+            body: "hello".into(),
+            sha256: assets::sha256_hex(b"hello"),
+            edited_body: None,
+            final_sha256: None,
+        };
+        let reply = s
+            .request_approval(
+                task,
+                "main",
+                daemon::REPLY_ACTION,
+                "h2",
+                "reply",
+                &serde_json::to_string(&detail).unwrap(),
+            )
+            .unwrap();
+        let decide = |id: i64, rest: &str| {
+            call(
+                &c,
+                &format!(r#"{{"id":2,"op":"approvals.decide","actor":"uran","args":{{"id":{id},{rest}}}}}"#),
+            )
+        };
+        // 繞過：其他核准帶內容、拒絕時帶內容、內容型別不對、未知欄位：拒絕且不寫稽核
+        for (id, rest) in [
+            (push, r#""approve":true,"text":"x""#),
+            (reply, r#""approve":false,"text":"x""#),
+            (reply, r#""approve":true,"text":["x"]"#),
+            (reply, r#""approve":true,"text":"""#),
+            (reply, r#""approve":true,"text":"a\u202eb""#),
+            (reply, r#""approve":true,"body":"x""#),
+            (reply, r#""approve":true,"text":"x","sha256":"00""#),
+        ] {
+            assert_eq!(decide(id, rest)["ok"], false, "{rest}");
+        }
+        assert!(!audit_lines(&c).contains("approvals.decide"));
+        assert_eq!(s.approval(push).unwrap().unwrap().status, "pending");
+        let r = decide(reply, r#""approve":true,"text":"hi **you**""#);
+        assert_eq!(r["ok"], true, "{r}");
+        let log = audit_lines(&c);
+        assert!(
+            log.contains(&assets::sha256_hex(b"hi **you**")) && log.contains(r#""edited":true"#),
+            "{log}"
+        );
+        assert!(!log.contains("hi **you**"));
+        let r = call(
+            &c,
+            &format!(r#"{{"id":3,"op":"approvals.reply","actor":"uran","args":{{"id":{reply}}}}}"#),
+        );
+        assert_eq!(
+            (r["result"]["status"].as_str(), r["result"]["edited"].as_bool()),
+            (Some("approved"), Some(true))
+        );
+        let r = call(
+            &c,
+            &format!(r#"{{"id":3,"op":"approvals.reply","actor":"uran","args":{{"id":{push}}}}}"#),
+        );
+        assert_eq!(r["ok"], false);
+    }
+
     #[cfg(unix)]
     #[test]
     fn writes_are_refused_when_the_audit_log_cannot_be_written() {
@@ -2921,6 +3086,76 @@ mod tests {
         call(c, &line)
     }
 
+    /// 條款風險：儲存前的檢查 (B) 與狀態 (A、C)，不寫入；判斷與 CLI 相同 (crate::terms)
+    #[test]
+    fn terms_check_and_status() {
+        let (_t, c) = ctx();
+        let check = |changes: Value| {
+            let line =
+                json!({"id": 1, "op": "config.check", "actor": "uran", "args": {"changes": changes}}).to_string();
+            call(&c, &line)
+        };
+        let terms = || call(&c, r#"{"id":2,"op":"terms.get","actor":"uran","args":{}}"#)["result"].clone();
+        assert_eq!(terms()["level"], "none");
+        let r = cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice"]}]));
+        assert_eq!(r["ok"], true, "{r}");
+        let t = terms();
+        assert_eq!(
+            (t["level"].as_str(), t["auth"].as_str()),
+            (Some("single"), Some("oauth")),
+            "{t}"
+        );
+        assert_eq!(t["message"], crate::terms::SINGLE_MESSAGE);
+        // 加人、類型名單換成別人：會停止；大小寫不同的同一人、加 bot：不會
+        for (changes, want) in [
+            (
+                json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]),
+                true,
+            ),
+            (json!([{"key": "gitlab.mr.trusted_users", "value": ["carol"]}]), true),
+            (
+                json!([{"key": "gitlab.trusted_users", "value": ["alice", "ALICE"]}]),
+                false,
+            ),
+            (
+                json!([{"key": "gitlab.trusted_users", "value": ["alice"]}, {"key": "gitlab.issue.trusted_users", "value": ["Alice"]}]),
+                false,
+            ),
+        ] {
+            let r = check(changes.clone());
+            assert_eq!(r["result"]["would_block"], want, "{changes} {r}");
+            assert_eq!(r["result"]["message"].is_string(), want);
+        }
+        // 不寫入
+        assert_eq!(terms()["level"], "single");
+        // 格式錯誤、表外的鍵：拒絕
+        assert!(check(json!([{"key": "gitlab.trusted_users", "value": ["a<b"]}]))["error"].is_string());
+        assert!(check(json!([{"key": "web.port", "value": "1"}]))["ok"] != true);
+        // 存成兩人：A (帳號以純文字放進訊息)
+        assert_eq!(
+            cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]))["ok"],
+            true
+        );
+        let t = terms();
+        assert_eq!(t["level"], "blocked");
+        assert_eq!(t["people"], json!(["alice", "bob"]));
+        assert!(t["message"].as_str().unwrap().contains("有 2 人可觸發：alice、bob"));
+        // 設定 API key：A 消失 (沒有執行中的容器，不是 D)
+        crate::secrets::set(&c.home, crate::terms::API_KEY_SECRET, "sk-ant-api03-zzzzzzzz").unwrap();
+        let t = terms();
+        assert_eq!(
+            (t["level"].as_str(), t["auth"].as_str()),
+            (Some("none"), Some("api_key")),
+            "{t}"
+        );
+        assert!(!t.to_string().contains("sk-ant"));
+        // API key 時加人不警告
+        assert_eq!(
+            check(json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob", "carol"]}]))["result"]["would_block"],
+            false
+        );
+    }
+
     fn config_entry(r: &Value, key: &str) -> Value {
         r["result"]["entries"]
             .as_array()
@@ -3099,9 +3334,15 @@ mod tests {
             r#"{"id":4,"op":"config.cancel","actor":"uran","args":{"key":"agent.cpus"}}"#,
         );
         assert_eq!(r["ok"], false);
-        // 之後設定改變：workspace 的提案作廢
+        // 之後其他設定改變 (例如 Auto 執行中核准套件)：workspace 的提案仍有效
         cfg_set(&c, json!([{"key": "agent.cpus", "value": "3"}]));
         let r = call(&c, r#"{"id":5,"op":"config.get","actor":"uran","args":{}}"#);
+        assert_eq!(config_entry(&r, "workspace")["pending"], true, "{r}");
+        // workspace 本身改變 (例如在終端機 `uran config set`)：作廢
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.workspace = Some(t.path().join("other").display().to_string());
+        cfg.save(&c.home).unwrap();
+        let r = call(&c, r#"{"id":6,"op":"config.get","actor":"uran","args":{}}"#);
         assert_eq!(config_entry(&r, "workspace")["pending"], false, "{r}");
         let log = audit_lines(&c);
         assert!(
@@ -3199,12 +3440,13 @@ mod tests {
             cfg.agents.insert(n.into(), crate::agents::AgentEntry::default());
         }
         cfg.save(&c.home).unwrap();
-        let save = |name: &str, model: Value, sup: Value, sors: Value| {
+        let save_mode = |name: &str, model: Value, mode: Value, sup: Value, sors: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": name, "environment": "default", "concurrency": 1, "task_minutes": 15, "rules": [],
-                "model": model, "supervises": sup, "supervisors": sors}});
+                "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors}});
             call(&c, &line.to_string())
         };
+        let save = |name: &str, model: Value, sup: Value, sors: Value| save_mode(name, model, Value::Null, sup, sors);
         let loosening = || {
             audit_lines(&c)
                 .lines()
@@ -3222,6 +3464,34 @@ mod tests {
         // 只改模型：不是放寬
         assert_eq!(save("boss", json!("sonnet"), json!(["a", "b"]), json!([]))["ok"], true);
         assert!(!loosening());
+        // permission mode：plan 收緊、auto 放寬；bypassPermissions 與變形拒絕，設定不變
+        let sup = json!(["a", "b"]);
+        assert_eq!(
+            save_mode("boss", json!("sonnet"), json!("plan"), sup.clone(), json!([]))["ok"],
+            true
+        );
+        assert!(!loosening());
+        assert_eq!(
+            save_mode("boss", json!("sonnet"), json!("auto"), sup.clone(), json!([]))["ok"],
+            true
+        );
+        assert!(loosening());
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
+            Some("auto")
+        );
+        for bad in ["bypassPermissions", "BypassPermissions", "acceptedits"] {
+            assert!(
+                save_mode("boss", json!("sonnet"), json!(bad), sup.clone(), json!([]))["error"].is_string(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
+            Some("auto")
+        );
+        assert_eq!(save("boss", json!("sonnet"), sup, json!([]))["ok"], true);
+        assert!(Config::load(&c.home).unwrap().agents["boss"].permission_mode.is_none());
         // Agent 這一側設定 supervisor：lead 加入、boss 移除
         assert_eq!(save("a", Value::Null, json!([]), json!(["lead"]))["ok"], true);
         let cfg = Config::load(&c.home).unwrap();
@@ -3459,6 +3729,15 @@ mod tests {
     #[test]
     fn environments_are_renamed_fail_closed() {
         let (_t, c) = ctx();
+        // 容器引擎的指令一律無法執行 (工作目錄不存在)：CI 有 Docker 時也確認不了容器在不在
+        assert!(
+            c.engine
+                .set(crate::engine::Engine::new(
+                    crate::engine::Kind::Docker,
+                    std::path::Path::new("/nonexistent/uran-test-build"),
+                ))
+                .is_ok()
+        );
         let mut cfg = Config::load(&c.home).unwrap();
         for (n, slot) in [("web", 1), ("api", 2)] {
             cfg.environments.insert(
@@ -3501,7 +3780,7 @@ mod tests {
             .unwrap();
         assert!(!rename("web", "front").to_string().contains("decide it first"));
         s.decide(other, false).unwrap();
-        // 測試沒有容器引擎：確認不了容器在不在 → 拒絕
+        // 確認不了容器在不在 → 拒絕 (引擎的工作目錄不存在，見測試開頭)
         assert!(
             rename("web", "front")
                 .to_string()
@@ -3745,6 +4024,18 @@ mod tests {
         }
         let r = call(&c, r#"{"id":2,"op":"tasks.detail","actor":"uran","args":{"id":999}}"#);
         assert_eq!(r["error"], "task 999 does not exist");
+        // 事件超過上限：留下最新的 500 筆，最前面標示截掉的數量
+        for i in 0..510 {
+            s.event(t, "uran", &format!("tick {i}")).unwrap();
+        }
+        let r = call(
+            &c,
+            &format!(r#"{{"id":1,"op":"tasks.detail","actor":"uran","args":{{"id":{t}}}}}"#),
+        );
+        let ev = r["result"]["events"].as_array().unwrap();
+        assert_eq!(ev.len(), 501, "{r}");
+        assert_eq!(ev[0]["event"], "(12 older events not shown)");
+        assert_eq!(ev[500]["event"], "tick 509", "the newest event is shown");
     }
 
     /// agents.todos：未完成的 todo (done 不回) 與等待中的交接；agent 寫的文字遮蔽秘密、控制字元與 bidi 換成 `�`、截斷；

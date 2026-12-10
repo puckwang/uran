@@ -2,7 +2,6 @@
 // 一般資料用淺灰藍，只有異常用紅、黃；說明放在標題的 ⓘ，不放內文。畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
 import { useMemo, useState, type ReactNode } from "react";
-import { api } from "../api/client";
 import type {
   AgentMeta,
   SecurityEvent,
@@ -23,7 +22,6 @@ import type {
   MirrorView,
   NetworkEntry,
   Overview,
-  PendingItem,
   QuotaView,
   RecordPage,
   SystemPoint,
@@ -36,13 +34,12 @@ import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, SearchBox, Tip, Txt, type Ton
 import { actionLabel, firstLines } from "../lib/approvals";
 import {
   compact,
-  dismiss,
   failureRate,
   FAILURE_WARN,
   groupUsage,
   histogram,
   hostRows,
-  isDismissed,
+  liveQuota,
   quotaLabel,
   logLevel,
   mergeLogs,
@@ -91,8 +88,6 @@ export interface Shared {
   reloadDash: () => void;
   sys: SystemView | null;
   usage: UsageView | null;
-  pending: PendingItem[] | null;
-  reloadPending: () => void;
   quota: QuotaView | null;
   overview: Overview | null;
   action: ReturnType<typeof useAction>;
@@ -163,173 +158,6 @@ function EmptyRow({ cols, total, none }: { cols: number; total: number; none: st
 const has = (q: string, ...fields: string[]) => q === "" || fields.some((f) => f.toLowerCase().includes(q.toLowerCase()));
 const options = <V extends string>(all: string, values: readonly V[], label: (v: V) => string = (v) => v) => [{ value: "" as V | "", label: all }, ...values.map((v) => ({ value: v as V | "", label: label(v) }))];
 const uniq = (xs: readonly string[]) => [...new Set(xs.filter((x) => x !== ""))].sort();
-
-// ---------------------------------------------------------------- 待處理
-
-interface Alert {
-  key: string;
-  tone: "bad" | "warn";
-  /** 時間 (有的才顯示) */
-  at: Date | null;
-  text: string;
-  /** 直接切到處理的頁面 */
-  go: { label: string; to: string } | null;
-  /** 在側邊欄開啟 (例如 Review 進度) */
-  open?: { label: string; to: BladeTarget };
-  /** 誘餌檔：解除鎖 */
-  ack?: string;
-}
-
-const PENDING: Record<string, (n: number) => { text: string; label: string; to: string }> = {
-  image_stale: (n) => ({ text: `Agent image 已建置 ${n} 天`, label: "重建", to: "#/settings/version" }),
-  network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
-  migration: () => ({ text: "設定遷移待確認", label: "確認", to: "#/settings/general" }),
-  secret_missing: () => ({ text: "GitLab bot token 未設定", label: "設定", to: "#/settings/secrets" }),
-  proposals: (n) => ({ text: `${n} 個設定變更待確認`, label: "確認", to: "#/settings/general" }),
-  learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),
-};
-
-/** 待處理項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
-export function pendingText(t: PendingItem): { text: string; to: string } {
-  if (t.kind === "decoy") return { text: `${t.count} 個 Environment 因誘餌檔被碰到而停止`, to: "#/audit/host?q=decoy" };
-  const p = PENDING[t.kind]?.(t.count);
-  return p ? { text: p.text, to: p.to } : { text: clean(t.kind), to: "#/" };
-}
-
-/** 配額用到這個百分比時列入待處理 */
-export const QUOTA_WARN = 80;
-
-/** 待處理項目 (略過的不算)：誘餌檔、配額、設定類提醒 */
-/** 待處理的全部項目 (含已略過的)；`alertsOf` 只回傳沒有略過的 */
-export function allAlerts(s: Shared, now: number = Date.now()): Alert[] {
-  const out: Alert[] = [];
-  for (const d of s.dash?.decoys ?? []) {
-    const at = Date.parse(d.at);
-    const stopped = (s.dash?.agent_meta ?? []).filter((a) => a.environment === d.environment).map((a) => a.name);
-    out.push({
-      key: `decoy:${d.environment}:${d.at}`,
-      tone: "bad",
-      at: Number.isFinite(at) ? new Date(at) : null,
-      text: `${d.environment} 讀取誘餌 (${d.path}，${d.events.join("、")})，已停止${stopped.length > 0 ? ` ${stopped.join("、")}` : "整個 Environment"}`,
-      go: { label: "查看", to: "#/audit/host?q=decoy" },
-      ack: d.environment,
-    });
-  }
-  if (s.dash && s.dash.decoys === null) out.push({ key: "decoy:unreadable", tone: "bad", at: null, text: "誘餌檔的鎖檔讀不到：所有 Environment 不會啟動", go: { label: "查看", to: "#/audit/host?q=decoy" } });
-  const outdated = s.sys?.outdated?.length ?? 0;
-  if (outdated > 0) out.push({ key: `outdated:${outdated}`, tone: "warn", at: null, text: `${outdated} 個 Environment 容器的設定已變更，重建後才生效`, go: { label: "套用", to: "#/system" } });
-  for (const [label, w] of [
-    ["5 小時", s.quota?.five_hour],
-    ["每週", s.quota?.seven_day],
-  ] as const) {
-    if (w && w.used >= QUOTA_WARN) {
-      // 重置時間取到小時 (回報的秒數略有浮動時，略過不會失效)
-      out.push({ key: `quota:${label}:${Math.floor(w.resets_at / 3600)}`, tone: "warn", at: s.quota?.updated ? new Date(s.quota.updated * 1000) : null, text: `訂閱配額${label}已用 ${w.used}%，${quotaLabel(w, Math.floor(now / 1000))}`, go: null });
-    }
-  }
-  for (const p of s.pending ?? []) {
-    if (p.kind === "decoy") continue;
-    const x = PENDING[p.kind]?.(p.count);
-    // image 過舊：數量是天數 (每天變)，略過的 key 只用種類
-    const key = p.kind === "image_stale" ? p.kind : `${p.kind}:${p.count}`;
-    out.push({ key, tone: "warn", at: p.at_ms ? new Date(p.at_ms) : null, text: x?.text ?? clean(p.kind), go: x ? { label: x.label, to: x.to } : null });
-  }
-  // review checklist 還有未標記的項目
-  const open = (s.dash?.reviews ?? []).filter((r) => r.items > 0 && r.tagged < r.items).length;
-  if (open > 0) out.push({ key: `review:${open}`, tone: "warn", at: null, text: `${open} 份 review checklist 還有未標記的項目`, go: null, open: { label: "查看", to: { kind: "widget", id: "review" } } });
-  return out;
-}
-
-export function alertsOf(s: Shared, now: number = Date.now()): Alert[] {
-  return allAlerts(s, now).filter((a) => !isDismissed(s.layout, a.key, now));
-}
-
-export function AlertsBody({ s, full = false }: { s: Shared; full?: boolean }) {
-  const [acking, setAcking] = useState<string | null>(null);
-  const now = Date.now();
-  const all = allAlerts(s, now);
-  const items = all.filter((a) => !isDismissed(s.layout, a.key, now));
-  // 側邊欄：略過的也列出 (淡色，可還原)；全部都略過時 widget 內也列 (否則沒有入口還原)
-  const dismissedAll = all.filter((a) => isDismissed(s.layout, a.key, now));
-  const skipped = full || items.length === 0 ? dismissedAll : [];
-  // 資料還沒到齊時不說「沒有」；讀不到時以 ! 說明
-  const ready = s.dash !== null && s.sys !== null && s.pending !== null;
-  if (s.errors.length > 0 && items.length === 0) return <Tip tone="bad" text={`讀不到：${s.errors.join("、")}`} />;
-  if (!ready && items.length === 0) return <span className="skel skel-line" aria-hidden="true" />;
-  if (items.length === 0 && skipped.length === 0) return <p className="dim">沒有待處理的事</p>;
-  return (
-    <>
-      <ul className={full ? "ov-pending full" : "ov-pending"}>
-        {items.map((a) => (
-          <li key={a.key}>
-            <span className={`sev ${a.tone}`} role="img" aria-label={a.tone === "bad" ? "嚴重" : "注意"}>
-              !
-            </span>
-            <span className="dim num ov-time" title={a.at ? formatMs(a.at.getTime()) : undefined}>
-              {a.at ? shortTime(a.at.getTime(), now) : ""}
-            </span>
-            <span className="ov-pending-t" title={clean(a.text)}>
-              <Txt value={a.text} />
-            </span>
-            {a.go && (
-              <a className="apb" href={a.go.to}>
-                {a.go.label}
-              </a>
-            )}
-            {a.open && (
-              <button type="button" className="apb" onClick={() => s.open(a.open!.to)}>
-                {a.open.label}
-              </button>
-            )}
-            {a.ack && (
-              <button type="button" className="apb no" disabled={s.action.busy} onClick={() => setAcking(a.ack!)}>
-                解除
-              </button>
-            )}
-            {/* 誘餌檔 (紅) 的告警不能略過 */}
-            {a.tone !== "bad" ? (
-              <button type="button" className="ax" aria-label={`略過：${clean(a.text)}`} title="略過 24 小時" onClick={() => s.setLayout(dismiss(s.layout, a.key))}>
-                ×
-              </button>
-            ) : (
-              <span className="ax" aria-hidden="true" />
-            )}
-          </li>
-        ))}
-        {skipped.map((a) => (
-          <li key={a.key} className="skipped">
-            <span className="sev off" role="img" aria-label="已略過">
-              !
-            </span>
-            <span className="dim num ov-time" />
-            <span className="ov-pending-t dim">
-              <Txt value={a.text} />
-            </span>
-            <button type="button" className="apb" onClick={() => s.setLayout({ ...s.layout, dismissed: Object.fromEntries(Object.entries(s.layout.dismissed).filter(([k]) => k !== a.key)) })}>
-              還原
-            </button>
-            <span className="ax" aria-hidden="true" />
-          </li>
-        ))}
-      </ul>
-      <Confirm
-        message={acking === null ? null : `解除 ${acking} 的鎖？下一個 session 會再啟動這個 Environment。請先在稽核紀錄確認是誰碰了誘餌檔。`}
-        title="解除誘餌檔的鎖"
-        confirmLabel="解除"
-        danger
-        onCancel={() => setAcking(null)}
-        onConfirm={() => {
-          const env = acking!;
-          setAcking(null);
-          void s.action.run(() => api("/api/decoy/ack", { method: "POST", body: { name: env } }), `已解除 ${env} 的鎖`).then(() => {
-            s.reloadDash();
-            s.reloadPending();
-          });
-        }}
-      />
-    </>
-  );
-}
 
 // ---------------------------------------------------------------- 系統
 
@@ -508,8 +336,12 @@ export function SystemBody({ s }: { s: Shared }) {
             <th className="grow" />
             <th className="num">CPU</th>
             <th className="num">RAM</th>
+            {/* 說明在文字前：右對齊的欄名與下方的數字對齊 */}
             <th className="num">
-              Swap <Tip tone="info" text="Agent 為其程序的 VmSwap 合計；容器本身 = 容器 − 各 Agent" />
+              <span className="th-tip">
+                <Tip tone="info" text="Agent 為其程序的 VmSwap 合計；容器本身 = 容器 − 各 Agent" />
+                Swap
+              </span>
             </th>
           </tr>
         </thead>
@@ -1812,10 +1644,12 @@ export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
 const resetAt = (w: { resets_at: number } | null) => (w ? shortTime(w.resets_at * 1000) : "—");
 
 export function QuotaRow({ label, w, nowS, o }: { label: string; w: { used: number; resets_at: number } | null; nowS: number; o: Options }) {
-  const v = w?.used ?? null;
+  // 重置時間已過、agent 沒有再回報：用量未知 (不顯示舊的百分比)
+  const live = liveQuota(w, nowS);
+  const v = live?.used ?? null;
   // 門檻與系統 widget 相同 (齒輪的設定)；一般為淺灰藍
   const tone = toneAt(v, o);
-  const tip = w ? `${label}已用 ${v}%，${resetAt(w)} 重置 (${quotaLabel(w, nowS)}；agent 回報，僅供參考)` : `${label}：沒有回報`;
+  const tip = live ? `${label}已用 ${v}%，${resetAt(live)} 重置 (${quotaLabel(live, nowS)}；agent 回報，僅供參考)` : w ? `${label}：已重置，還沒有新的回報` : `${label}：沒有回報`;
   return (
     <span className={`ov-q tip ch-${tone}`} tabIndex={0} role="img" aria-label={tip} data-tip={tip}>
       <span className="ov-q-l">{label}</span>
@@ -1835,12 +1669,12 @@ export function QuotaBody({ s }: { s: Shared }) {
   return (
     <div className="ov-qg">
       <QuotaRow label="5 小時" w={q?.five_hour ?? null} nowS={nowS} o={s.layout.opts} />
-      <span className="dim tip" tabIndex={0} data-tip={quotaLabel(q?.five_hour ?? null, nowS)}>
-        {resetAt(q?.five_hour ?? null)} 重置
+      <span className="dim tip" tabIndex={0} data-tip={quotaLabel(liveQuota(q?.five_hour, nowS), nowS)}>
+        {resetAt(liveQuota(q?.five_hour, nowS))} 重置
       </span>
       <QuotaRow label="每週" w={q?.seven_day ?? null} nowS={nowS} o={s.layout.opts} />
-      <span className="dim tip" tabIndex={0} data-tip={quotaLabel(q?.seven_day ?? null, nowS)}>
-        {resetAt(q?.seven_day ?? null)} 重置
+      <span className="dim tip" tabIndex={0} data-tip={quotaLabel(liveQuota(q?.seven_day, nowS), nowS)}>
+        {resetAt(liveQuota(q?.seven_day, nowS))} 重置
       </span>
     </div>
   );
@@ -1945,13 +1779,22 @@ export function ForwardBody({ s }: { s: Shared }) {
   return (
     <ul className="ov-list">
       {list.map((x) => (
-        <li key={`${x.environment}-${x.port}`}>
-          <Open s={s} to={{ kind: "env", name: x.environment }}>
-            <Txt value={x.environment} />
-          </Open>
-          <span className="mono">
-            :{x.port} → 127.0.0.1:{x.port}
-          </span>
+        <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
+          {x.db ? (
+            <>
+              <a href="#/settings/db">資料庫</a>
+              <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
+            </>
+          ) : (
+            <>
+              <Open s={s} to={{ kind: "env", name: x.environment }}>
+                <Txt value={x.environment} />
+              </Open>
+              <span className="mono">
+                :{x.port} → 127.0.0.1:{x.port}
+              </span>
+            </>
+          )}
           {!x.active && <Tip text="沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)" />}
           <span className="sp" />
           <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>

@@ -32,6 +32,10 @@ use crate::time;
 /// agent 的輸出 (`uran logs auto`)
 pub const LOG_FILE: &str = "state/auto.log";
 const FILE: &str = "auto.toml";
+/// `auto.toml` 讀改寫的鎖檔 (`flock`；CLI 與 WebUI 同時開關不同 Agent 時不互相蓋掉)
+const LOCK_FILE: &str = "auto.lock";
+/// 等鎖的上限
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// 提示開頭的標記：停止時以 `pkill -f` 找到容器內的 agent (`<MARKER> <session> `)
 const MARKER: &str = "uran-auto-run";
 /// daemon 檢查的間隔
@@ -91,6 +95,32 @@ pub fn active(home: &Home) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// `auto.toml` 的讀改寫鎖 (`flock`，程序結束或 drop 時釋放)：其他程序或 thread 持有時短暫等待，
+/// 逾時或開不了鎖檔時失敗 (不在沒鎖的情況下寫入)。鎖檔不跟隨 symlink
+fn state_lock(home: &Home) -> Result<std::fs::File> {
+    let dir = home::create_dirs_nofollow(&home.root, Path::new(home::STATE))?;
+    let path = dir.join(LOCK_FILE);
+    if let Err(e) = home::write_new_private(&path, b"")
+        && std::fs::symlink_metadata(&path).is_err()
+    {
+        return Err(e);
+    }
+    let f = home::open_nofollow(&path)?;
+    let start = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Error::new("auto.toml is being changed by another uran; try again"));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(path.display(), e)),
+        }
+    }
+}
+
 /// 開啟 (已開啟時以新的期間取代)：Agent 必須存在。回傳到期時間 (epoch 秒)
 pub fn switch_on(cfg: &Config, home: &Home, agent: &str, minutes: u64) -> Result<u64> {
     check_minutes(minutes)?;
@@ -99,6 +129,7 @@ pub fn switch_on(cfg: &Config, home: &Home, agent: &str, minutes: u64) -> Result
             "no agent {agent} (it is created by `uran agent {agent}`)"
         )));
     }
+    let _lock = state_lock(home)?;
     let mut s = load(home);
     let now = now_unix();
     let until = now + minutes * 60;
@@ -115,6 +146,7 @@ pub fn switch_on(cfg: &Config, home: &Home, agent: &str, minutes: u64) -> Result
 
 /// 關閉 (`None` 為全部)；daemon 在下一輪停止執行中的 session，任務標為 failed。回傳關掉的 Agent
 pub fn switch_off(home: &Home, agent: Option<&str>) -> Result<Vec<String>> {
+    let _lock = state_lock(home)?;
     let mut s = load(home);
     let off: Vec<String> = match agent {
         Some(a) => s.agents.remove(a).map(|_| vec![a.to_string()]).unwrap_or_default(),
@@ -195,6 +227,7 @@ fn start(ctx: &mut Context, name: &str, minutes: u64, yes: bool) -> Result<()> {
     if super::daemon::running(ctx).ok().flatten().is_none() {
         eprintln!("[uran] warning: the core daemon is not running, so no task is started; see `uran logs daemon`");
     }
+    services::warn_terms(ctx);
     println!(
         "auto on for {name} until {}; see `uran auto status`, `uran logs auto -f`; stop with `uran auto stop {name}`",
         time::friendly((until * 1000) as i64)
@@ -506,7 +539,15 @@ pub fn waiting_reason(
     t: &Task,
 ) -> Option<String> {
     if t.held {
-        return Some("held (waiting for the user's approval)".into());
+        // ask_human 的任務也是保留中：等的是使用者的回答，不是核准
+        let asked = store
+            .questions(t.id)
+            .is_ok_and(|qs| qs.iter().any(|q| q.answer.is_none()));
+        return Some(if asked {
+            "held (waiting for the user's answer: uran task questions)".into()
+        } else {
+            "held (waiting for the user's approval)".into()
+        });
     }
     let Some(agent) = target_agent(cfg, t) else {
         return Some("no agent's rules match".into());
@@ -515,7 +556,15 @@ pub fn waiting_reason(
         return Some(format!("{agent}: auto is off"));
     }
     if t.untrusted && untrusted_approval(store, t).is_none() {
-        return Some("untrusted: waiting for the user's approval".into());
+        // 依最新的核准說明：還沒建立核准 (要先從 GitLab 取得 MR 的 HEAD) 時不說「等待核准」
+        let latest = store.latest_approval(t.id, UNTRUSTED_ACTION).ok().flatten();
+        return Some(match latest.as_ref().map(|a| a.status.as_str()) {
+            Some("pending") => "untrusted: waiting for the user's approval".into(),
+            Some("denied") if declined(store, t) => {
+                "untrusted: the user denied unattended work (claim it in a session, or cancel it)".into()
+            }
+            _ => "untrusted: asking for the user's approval (needs the merge request's commit from GitLab)".into(),
+        });
     }
     let busy = busy_count(store, sessions, &agent);
     let limit = cfg.agents.get(&agent).map_or(1, |a| a.auto.concurrency) as usize;
@@ -542,6 +591,31 @@ fn busy_count(store: &Store, sessions: &[agent::LiveSession], agent: &str) -> us
 fn untrusted_approval(store: &Store, t: &Task) -> Option<i64> {
     let ap = store.latest_approval(t.id, UNTRUSTED_ACTION).ok().flatten()?;
     (ap.status == "approved").then_some(ap.id)
+}
+
+/// 使用者拒絕了這個任務的無人值守執行 (最新的核准是拒絕，且在任務最後一次送回佇列之後)：
+/// Auto 不再請求 (只有任務內容或 MR 的 HEAD 改變、或使用者送回佇列後才再問)
+fn declined(store: &Store, t: &Task) -> bool {
+    store
+        .latest_approval(t.id, UNTRUSTED_ACTION)
+        .ok()
+        .flatten()
+        .is_some_and(|ap| ap.status == "denied" && store.decided_after_requeue(ap.id, t.id).unwrap_or(true))
+}
+
+/// 執行中的 Auto session 要不要因任務而停：任務已取消、被轉移或交給別人 (不再是這個 agent claim 中)。
+/// 完成 (done、failed) 的讓 agent 自己結束；`ask_human` 後保留給自己的也讓它結束 (提示要它結束 session)
+fn task_reason(t: Option<&Task>, agent: &str) -> Option<String> {
+    let Some(t) = t else {
+        return Some("auto: the task no longer exists".into());
+    };
+    match t.status {
+        Status::Done | Status::Failed => None,
+        Status::Claimed if t.claimed_by.as_deref() == Some(agent) => None,
+        Status::Queued if t.held && t.assignee.as_deref() == Some(agent) => None,
+        Status::Cancelled => Some("auto: the task was cancelled".into()),
+        _ => Some(format!("auto: the task is no longer claimed by {agent}")),
+    }
 }
 
 /// 核准綁定的內容：任務的標題、內文、GitLab 的對應與 MR 的 HEAD (有新的 commit 時要重新核准)
@@ -571,6 +645,10 @@ struct Run {
 pub struct Runner {
     runs: Vec<Run>,
     cleaned: bool,
+    /// 上一次因條款風險暫停的原因 (相同的只寫一次 log)
+    held_by_terms: Option<String>,
+    /// 使用者拒絕、內容也沒變的不受信任任務：任務 id → (拒絕的核准 id, 任務的 `updated`)，不再查 GitLab
+    declined: BTreeMap<i64, (i64, String)>,
 }
 
 impl Runner {
@@ -620,7 +698,13 @@ impl Runner {
             let reason = match run.child.try_wait() {
                 Ok(Some(st)) => Some(format!("auto: the agent exited ({st})")),
                 Err(e) => Some(format!("auto: lost the agent process: {e}")),
-                Ok(None) => running_reason(kept.contains(&run.agent), run.started.elapsed(), run.limit),
+                Ok(None) => running_reason(kept.contains(&run.agent), run.started.elapsed(), run.limit).or_else(|| {
+                    // 讀不到任務時這輪不判斷 (資料庫暫時忙碌)；任務被取消或轉走時停止，不跑到 task_minutes
+                    match store.get(run.task) {
+                        Ok(t) => task_reason(t.as_ref(), &run.agent),
+                        Err(_) => None,
+                    }
+                }),
             };
             let Some(reason) = reason else {
                 keep.push(run);
@@ -670,9 +754,26 @@ impl Runner {
         on: &BTreeMap<String, u64>,
     ) -> Result<()> {
         let sessions = agent::live_session_list(&ctx.path(home::STATE));
+        // 條款風險：每輪重讀設定與 Secret (移除 API key 立即套用 OAuth 的限制)
+        let terms = crate::terms::Terms::load(&ctx.home);
+        let mut held: Option<String> = None;
+        let mut keyed: BTreeMap<String, bool> = BTreeMap::new();
         for task in store.list(false)? {
             if task.status != Status::Queued || task.held || task_kind(&task).is_none() {
                 continue;
+            }
+            match terms_gate(&terms, &task, None) {
+                Gate::Run => {}
+                Gate::Hold(why) => {
+                    held = Some(why);
+                    continue;
+                }
+                Gate::Refuse(why) => {
+                    // 觸發者已不在名單：不再執行，取消並記下原因
+                    let _ = store.close(task.id, "uran", &why);
+                    dlog!("auto: task {} not run: {}", task.id, sanitize::terminal_safe(&why));
+                    continue;
+                }
             }
             // GitLab 任務需要 oberon 連線 (checkout、留言)
             if task.ext.is_some() && !env.oberon.as_ref().is_some_and(|l| l.connected_now()) {
@@ -697,6 +798,28 @@ impl Runner {
             // 每輪重讀的設定 (daemon 啟動後新增的 Environment 也找得到)
             if let Err(e) = services::ensure_environment(&super::web::fresh(ctx, cfg.clone()), &a.environment) {
                 dlog!("auto: environment {}: {}", a.environment, sanitize::terminal_safe(&e.0));
+                continue;
+            }
+            // API key 且多人可觸發：容器要載入 API key (key 設定前建立、session 未結束而沿用的容器不執行)
+            let key = needs_container_key(&terms, &task).then(|| {
+                *keyed
+                    .entry(a.environment.clone())
+                    .or_insert_with(|| services::container_has_api_key(ctx, &a.environment))
+            });
+            if let Gate::Hold(why) = terms_gate(&terms, &task, key.map(|k| (a.environment.as_str(), k))) {
+                held = Some(why);
+                continue;
+            }
+            // 同一個 Environment 有互動 session 時，core 不把這個 Auto 的請求當成 Auto (容器內可冒用 session id)
+            if needs_container_key(&terms, &task)
+                && sessions
+                    .iter()
+                    .any(|s| s.environment == a.environment && s.kind != "auto")
+            {
+                held = Some(format!(
+                    "Environment {} has an interactive session; GitLab tasks run only when no interactive session shares the container",
+                    a.environment
+                ));
                 continue;
             }
             // 使用者或其他 agent 先 claim 了：換下一個
@@ -749,16 +872,31 @@ impl Runner {
                 }
             }
         }
+        if held != self.held_by_terms {
+            if let Some(why) = &held {
+                dlog!("auto: GitLab tasks are on hold: {}", sanitize::terminal_safe(why));
+            }
+            self.held_by_terms = held;
+        }
         Ok(())
     }
 
     /// 不受信任的任務：已核准且內容 (MR 的 HEAD) 沒變時回傳核准；否則請使用者核准 (同一個內容只建立一次)
-    fn check_untrusted(&self, store: &Store, env: &Env, t: &Task, agent: &str) -> Result<Option<i64>> {
+    fn check_untrusted(&mut self, store: &Store, env: &Env, t: &Task, agent: &str) -> Result<Option<i64>> {
+        let latest = store.latest_approval(t.id, UNTRUSTED_ACTION)?;
         // 等使用者核准的期間不再查 GitLab (每輪都查會對每個等待中的 MR 每 10 秒打一次 API)
-        if store
-            .latest_approval(t.id, UNTRUSTED_ACTION)?
+        if latest
+            .as_ref()
             .is_some_and(|ap| ap.status == "pending" && ap.agent == agent)
         {
+            return Ok(None);
+        }
+        // 使用者拒絕、而且已確認過內容沒變的：不再查 GitLab (任務送回佇列後 `updated` 會變)
+        let denied = latest
+            .as_ref()
+            .filter(|ap| ap.status == "denied" && declined(store, t))
+            .map(|ap| (ap.id, t.updated.clone()));
+        if denied.is_some() && self.declined.get(&t.id) == denied.as_ref() {
             return Ok(None);
         }
         let head = match t.ext.as_ref() {
@@ -776,19 +914,35 @@ impl Runner {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                    Err(_) => return Ok(None),
+                    Err(e) => {
+                        // 取不到 HEAD 就不建立核准 (下一輪再試)；WebUI 的原因不顯示「等待核准」
+                        dlog!(
+                            "auto: task {}: could not read the merge request: {}",
+                            t.id,
+                            sanitize::terminal_safe(&e.0)
+                        );
+                        return Ok(None);
+                    }
                 }
             }
             _ => String::new(),
         };
         let hash = untrusted_hash(t, &head);
-        if let Some(ap) = store.latest_approval(t.id, UNTRUSTED_ACTION)?
+        if let Some(ap) = &latest
             && ap.status == "approved"
             && store
                 .check_approved(ap.id, t.id, agent, UNTRUSTED_ACTION, &hash)
                 .is_ok()
         {
             return Ok(Some(ap.id));
+        }
+        // 使用者拒絕了同樣的內容：不再請求 (拒絕要有效果；內容或 HEAD 改變時才再問)
+        if let Some(ap) = &latest
+            && denied.is_some()
+            && store.approval_matches(ap.id, t.id, agent, UNTRUSTED_ACTION, &hash)?
+        {
+            self.declined.insert(t.id, (ap.id, t.updated.clone()));
+            return Ok(None);
         }
         let summary = format!(
             "let {agent} handle untrusted task {} ({}) unattended{}",
@@ -802,6 +956,39 @@ impl Runner {
         );
         store.request_approval(t.id, agent, UNTRUSTED_ACTION, &hash, &summary, &head)?;
         Ok(None)
+    }
+}
+
+/// Auto 啟動一筆任務前的條款風險判斷 ([`crate::terms`])
+#[derive(Debug, PartialEq, Eq)]
+enum Gate {
+    Run,
+    /// 暫停 (條件解除後照常執行)
+    Hold(String),
+    /// 不再執行 (觸發者已不在名單)
+    Refuse(String),
+}
+
+/// API key 且多人可觸發的 GitLab 任務：要確認容器載入了 API key
+fn needs_container_key(terms: &crate::terms::Terms, task: &Task) -> bool {
+    task.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue")
+        && terms.auth == crate::terms::Auth::ApiKey
+        && terms.many()
+}
+
+/// `key`：(Environment, 容器有沒有 API key)，只在 [`needs_container_key`] 時給
+fn terms_gate(terms: &crate::terms::Terms, task: &Task, key: Option<(&str, bool)>) -> Gate {
+    if let Err(e) = terms.check_run(task, true) {
+        return if terms.author_refused(task) {
+            Gate::Refuse(e.0)
+        } else {
+            Gate::Hold(e.0)
+        };
+    }
+    match key {
+        Some((env, false)) => Gate::Hold(crate::terms::missing_key_message(env)),
+        None if needs_container_key(terms, task) => Gate::Hold("API key not checked".into()),
+        _ => Gate::Run,
     }
 }
 
@@ -1029,6 +1216,143 @@ mod tests {
         assert!(load(&home).agents.is_empty());
     }
 
+    /// 同時開關不同 Agent (CLI 與 WebUI)：讀改寫有鎖，不會互相蓋掉
+    #[test]
+    fn concurrent_switches_do_not_lose_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        let names: Vec<String> = (0..8).map(|i| format!("a{i}")).collect();
+        for n in &names {
+            cfg.agents.insert(n.clone(), crate::agents::AgentEntry::default());
+        }
+        std::thread::scope(|s| {
+            for n in &names {
+                let (cfg, home) = (&cfg, &home);
+                s.spawn(move || {
+                    for _ in 0..5 {
+                        switch_on(cfg, home, n, 10).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(active(&home).len(), names.len());
+        std::thread::scope(|s| {
+            for n in names.iter().skip(4) {
+                let home = &home;
+                s.spawn(move || switch_off(home, Some(n)).unwrap());
+            }
+        });
+        assert_eq!(active(&home).keys().collect::<Vec<_>>(), ["a0", "a1", "a2", "a3"]);
+        // 鎖檔是 symlink：拒絕 (不跟隨)
+        let lock = home.path(home::STATE).join(LOCK_FILE);
+        std::fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), &lock).unwrap();
+        assert!(switch_on(&cfg, &home, "a0", 10).is_err());
+        assert!(!tmp.path().join("elsewhere").exists());
+    }
+
+    /// 執行中的 Auto session：任務被取消、轉移或交給別人時停止；完成、ask_human 後保留給自己的讓 agent 自己結束
+    #[test]
+    fn running_sessions_stop_when_the_task_is_taken_away() {
+        let mut t = task(1, Some("mr"), 7, "g/p");
+        t.status = Status::Claimed;
+        t.claimed_by = Some("main".into());
+        assert_eq!(task_reason(Some(&t), "main"), None);
+        // 大小寫變形、前綴相同的名稱都不是同一個 agent
+        for other in ["Main", "main2", "mai"] {
+            assert!(task_reason(Some(&t), other).is_some(), "{other}");
+        }
+        let mut cancelled = t.clone();
+        cancelled.status = Status::Cancelled;
+        assert_eq!(
+            task_reason(Some(&cancelled), "main").as_deref(),
+            Some("auto: the task was cancelled")
+        );
+        let mut moved = t.clone();
+        moved.claimed_by = Some("other".into());
+        assert!(task_reason(Some(&moved), "main").is_some(), "claimed by another agent");
+        // 轉移：回到 queued 並指定給對方
+        let mut transferred = t.clone();
+        (transferred.status, transferred.claimed_by, transferred.assignee) =
+            (Status::Queued, None, Some("other".into()));
+        assert!(task_reason(Some(&transferred), "main").is_some());
+        // ask_human：保留並指定給自己 (提示要它結束 session)
+        let mut asked = transferred.clone();
+        (asked.held, asked.assignee) = (true, Some("main".into()));
+        assert_eq!(task_reason(Some(&asked), "main"), None);
+        asked.held = false;
+        assert!(
+            task_reason(Some(&asked), "main").is_some(),
+            "queued again without a hold"
+        );
+        for done in [Status::Done, Status::Failed] {
+            let mut d = t.clone();
+            d.status = done;
+            assert_eq!(task_reason(Some(&d), "main"), None);
+        }
+        assert!(task_reason(None, "main").is_some());
+    }
+
+    /// 等待原因：提問與核准分開；不受信任的任務依核准的狀態說明；使用者拒絕後不再每輪重新請求 (送回佇列後才再問)
+    #[test]
+    fn untrusted_tasks_respect_the_users_denial() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), crate::agents::AgentEntry::default());
+        switch_on(&cfg, &home, "main", 10).unwrap();
+        let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
+        let reason = |id: i64| waiting_reason(&cfg, &home, &s, &[], &s.get(id).unwrap().unwrap()).unwrap_or_default();
+        // ask_human：等的是回答
+        let q = s.add_for("q", "", "user", Some("main")).unwrap();
+        s.claim(q, "main").unwrap();
+        let qid = s.ask(q, "main", "which one?").unwrap();
+        assert!(reason(q).contains("answer"), "{}", reason(q));
+        s.answer(qid, "this one", "user").unwrap();
+        // 其他保留 (例如大 MR 的確認)：等的是核准
+        let held = s.add_for("h", "", "user", Some("main")).unwrap();
+        s.set_held(held, true).unwrap();
+        assert!(reason(held).contains("approval"), "{}", reason(held));
+        // 不受信任的 Issue
+        let mut ext = task(0, Some("issue"), 7, "g/p").ext.unwrap();
+        ext.web_url = "https://gitlab.example.com/g/p/-/issues/1".into();
+        let (u, _) = s.add_external("issue", "", "gitlab", "k", &ext, true).unwrap();
+        s.assign(u, Some("main"), "user").unwrap();
+        assert!(reason(u).contains("asking"), "no approval yet: {}", reason(u));
+        let mut runner = Runner::default();
+        let env = super::super::daemon::Env::default();
+        let check = |runner: &mut Runner| {
+            runner
+                .check_untrusted(&s, &env, &s.get(u).unwrap().unwrap(), "main")
+                .unwrap()
+        };
+        let count = || s.approvals(true).unwrap().iter().filter(|a| a.task_id == u).count();
+        assert_eq!(check(&mut runner), None);
+        assert_eq!(count(), 1);
+        assert!(reason(u).contains("waiting for the user's approval"), "{}", reason(u));
+        let ap = s.latest_approval(u, UNTRUSTED_ACTION).unwrap().unwrap().id;
+        s.decide(ap, false).unwrap();
+        for _ in 0..3 {
+            assert_eq!(check(&mut runner), None);
+        }
+        assert_eq!(count(), 1, "a denial is not asked again every tick");
+        assert!(reason(u).contains("denied"), "{}", reason(u));
+        // 新的 Runner (daemon 重啟) 也一樣
+        assert_eq!(check(&mut Runner::default()), None);
+        assert_eq!(count(), 1);
+        // 使用者送回佇列：再問一次；核准後可以執行
+        s.cancel(u).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        s.requeue(u, "user").unwrap();
+        s.assign(u, Some("main"), "user").unwrap();
+        assert_eq!(check(&mut runner), None);
+        assert_eq!(count(), 2);
+        let ap2 = s.latest_approval(u, UNTRUSTED_ACTION).unwrap().unwrap().id;
+        s.decide(ap2, true).unwrap();
+        assert_eq!(check(&mut runner), Some(ap2));
+    }
+
     fn task(id: i64, kind: Option<&str>, project: u64, path: &str) -> Task {
         Task {
             id,
@@ -1054,6 +1378,41 @@ mod tests {
             held: false,
             assignee: None,
         }
+    }
+
+    /// 條款風險 (繞過)：OAuth 多人暫停、觸發者不在名單的取消、API key 多人時容器沒有 key 暫停
+    #[test]
+    fn auto_follows_the_terms_gate() {
+        use crate::terms::{Auth, Terms};
+        let gl = |users: &[&str]| crate::config::GitlabConfig {
+            trusted_users: users.iter().map(|s| s.to_string()).collect(),
+            bot_username: "uran-bot".into(),
+            ..Default::default()
+        };
+        let mr = task(1, Some("mr"), 7, "g/p");
+        let mut bob = mr.clone();
+        bob.ext.as_mut().unwrap().author = "bob".into();
+        let plain = task(2, None, 0, "");
+        // OAuth 一人
+        let one = Terms::new(Auth::Oauth, &gl(&["alice", "uran-bot"]));
+        assert_eq!(terms_gate(&one, &mr, None), Gate::Run);
+        assert!(matches!(terms_gate(&one, &bob, None), Gate::Refuse(w) if w.contains("bob")));
+        // OAuth 兩人：暫停 (不取消)
+        let two = Terms::new(Auth::Oauth, &gl(&["alice", "bob"]));
+        assert!(matches!(terms_gate(&two, &mr, None), Gate::Hold(w) if w.contains("有 2 人可觸發")));
+        assert!(matches!(terms_gate(&two, &bob, None), Gate::Hold(_)));
+        assert_eq!(terms_gate(&two, &plain, None), Gate::Run);
+        // API key 兩人：容器有 key 才執行；沒有確認也不執行
+        let key = Terms::new(Auth::ApiKey, &gl(&["alice", "bob"]));
+        assert!(needs_container_key(&key, &bob) && !needs_container_key(&key, &plain));
+        assert_eq!(terms_gate(&key, &bob, Some(("default", true))), Gate::Run);
+        assert_eq!(
+            terms_gate(&key, &bob, Some(("default", false))),
+            Gate::Hold(crate::terms::missing_key_message("default"))
+        );
+        assert!(matches!(terms_gate(&key, &bob, None), Gate::Hold(_)));
+        // API key 一人：不需要確認容器
+        assert!(!needs_container_key(&Terms::new(Auth::ApiKey, &gl(&["alice"])), &mr));
     }
 
     #[test]

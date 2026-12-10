@@ -87,6 +87,8 @@ uran start
 | 同一帳號第 n 次連續失敗，n ≥ 5 | 等 2^(n-5) 秒，最多 300 秒 |
 | 等待期間 | 429 |
 | 閒置超過 [`web.idle_minutes`](../configuration.md#web)、登入滿 [`web.max_hours`](../configuration.md#web) | 401，回登入頁 |
+| | 以 wall clock 計時，主機睡眠的時間也算 |
+| | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
 | | [即時更新](#即時更新)的串流不論有沒有帶，都不算操作 |
 | 登出 | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
@@ -271,6 +273,15 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | MR 指定 | `project`：1 到 255 bytes，id 或 `group/project`，core 再檢查 |
 | | `iid`：同 ID |
 | | `body`：0 到 64 KiB |
+| 回覆的編輯 | 1 到 64 KiB，不全是空白，NFC |
+| | 前端把原文同樣 NFC、CRLF 換成 LF 後比較，相同就不送內容 (發出原文) |
+| | 可換行與 tab，無其他看不見的字元 |
+| | 只能在核准回覆時送出，拒絕或其他核准帶內容都拒絕 |
+| | core 再拒絕含 uran 秘密與遮蔽記號 `[secret]`、`�` 的內容 |
+| draft note 的刪除 | `draft_id`：同 ID |
+| | core 只用任務的 MR，oberon 以 GitLab 上 bot 的 draft note 清單確認屬於這個 MR |
+| draft note 的送出 | `draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複 |
+| | oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id |
 | 轉送 | Environment 名稱 |
 | | 容器 port：1 到 65535，主機 port 相同 |
 | | core 再拒絕小於 1024 的 port |
@@ -282,6 +293,17 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - `category` 的 `gitlab` 是 agent 的 GitLab 操作與 oberon 的 GitLab API 呼叫。
 
 顯示 agent 或 GitLab 產生的文字時，core 遮蔽 8 bytes 以上的秘密。前端只以純文字顯示，看不見的字元換成 `�`。
+
+例外是 Agent 提出的回覆的預覽：以 markdown-it 解析成 token，再組成 React 元素，不產生 HTML 字串，CSP 不變。
+
+| 項目 | 處理 |
+|---|---|
+| HTML | 不解析，原樣顯示為文字 |
+| 圖片 | 不載入 (`image` 規則關閉)：`![替代文字](網址)` 剩下 `!` 與一般的連結，同樣只有 `https:` 才是連結 |
+| 網址 | 不自動連結 |
+| 連結 | 只有絕對的 `https:`，帶帳密的不算；其他只顯示文字 |
+| | 另開分頁，`rel="noopener noreferrer"` |
+| 其他 token | 只認得段落、標題、清單、引用、強調、刪除線、表格、程式碼、分隔線；其他的顯示內容 |
 
 ### 設定
 
@@ -296,7 +318,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
-- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`。
+- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。
 
 `[agents]`、`[environments]`、`auto.order` 不在級別表，由 Agent、Environment、Auto 的 op 修改，規則相同。
@@ -313,7 +335,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 提案 | 每個鍵最多一筆，新的取代舊的 |
 | | 全部最多 8 筆 |
 | | 1 小時後過期 |
-| | 綁定提出時 `settings.toml` 的 SHA-256，之後設定改變就作廢 |
+| | 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響 |
 | | 套用或拒絕後刪除 |
 | | 不含 Secret |
 | Secret | 只接受上面 4 個名稱，`db-*`、`web-password` 拒絕 |
@@ -334,9 +356,12 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 | 操作 | op |
 |---|---|
-| 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version` |
+| 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
 | 新增、取消任務、送回佇列、指定 MR、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.transfer` |
-| 核准、拒絕 | `approvals.decide` |
+| 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
+| 查看 Agent 提出的回覆 | `approvals.reply` |
+| 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
+| 送出看過的、刪除一則 bot 的 draft note | `tasks.draft_publish`、`tasks.draft_delete` |
 | 加入、移除網路與套件白名單，包括子網域、`*` | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |
 | 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
@@ -359,7 +384,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 寫入 Environment 的 `CLAUDE.md`、`settings.json` | `environments.claude_set` |
 | 讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
-| 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.stop` |
+| 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.db`、`forward.stop` |
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
@@ -377,6 +402,10 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 |---|---|
 | `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
 | `web` | 任務與核准 |
+| | 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容 |
+| | 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容 |
+| | 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯 |
+| | draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除 |
 | `decoy` | 解除誘餌檔的鎖，記 `environment`、`action: ack`、`path` |
 | | 先寫入，寫不進去就不解除 |
 | `claude_add_preview` | 加入 Skill 等的預覽，記 `source` |

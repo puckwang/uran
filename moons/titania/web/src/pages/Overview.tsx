@@ -4,7 +4,7 @@
 // 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import type { DashboardView, PendingItem, QuotaView, SystemView, UsageView } from "../api/types";
+import type { DashboardView, QuotaView, SystemView, UsageView } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Blade, BladeTools, Btn, InfoTip, LoadBar, MessageBar, Tip, Txt } from "../components/ui";
@@ -19,8 +19,6 @@ import {
   AgentBlade,
   AgentsBody,
   AgentsSettings,
-  AlertsBody,
-  alertsOf,
   AuditBody,
   EnvBlade,
   StatusBlade,
@@ -50,7 +48,6 @@ import {
 } from "./OverviewWidgets";
 import { TaskPanel } from "./Tasks";
 
-export { pendingText } from "./OverviewWidgets";
 export { systemHealth } from "../lib/dashboard";
 
 const SIZE_LABEL: Record<WidgetSize, string> = { 1: "小", 2: "中", 4: "大" };
@@ -75,14 +72,6 @@ interface WidgetDef {
 }
 
 const WIDGETS: Record<WidgetId, WidgetDef> = {
-  alerts: {
-    name: "待處理",
-    icon: "bell",
-    to: "#/settings",
-    info: "需要你處理的事：按右側的按鈕到處理的頁面，× 略過 24 小時 (側邊欄可還原)。誘餌檔停止的 Environment 要解除後才會再啟動，不能略過。",
-    empty: (s) => s.pending !== null && s.dash !== null && s.sys !== null && alertsOf(s).length === 0,
-    body: (s, full) => <AlertsBody s={s} full={full} />,
-  },
   queue: {
     name: "處理序列",
     icon: "grid",
@@ -347,10 +336,9 @@ export function Overview({ task = null }: { task?: number | null }) {
   const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide).map((x) => x.id)), [layout]);
   const bladeWidget = target?.kind === "widget" ? target.id : null;
   const needs = (...ids: WidgetId[]) => ids.some((id) => visible.has(id) || id === bladeWidget) || target?.kind === "agent" || target?.kind === "env";
-  const dash = useApi<DashboardView>(needs("alerts", "system", "trend", "security", "agents", "repos", "review", "supervisor", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
-  const sys = useApi<SystemView>(needs("system", "agents", "alerts", "envs") ? "/api/system" : null, POLL);
+  const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "supervisor", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
+  const sys = useApi<SystemView>(needs("system", "agents", "envs") ? "/api/system" : null, POLL);
   const usage = useApi<UsageView>(needs("system", "agents") ? "/api/agents/usage" : null, POLL);
-  const pending = useApi<PendingItem[]>(needs("alerts") ? "/api/pending" : null, POLL);
   // 頂端列的配額：一律讀取
   const quota = useApi<QuotaView>("/api/quota", POLL);
   // 頂端列的狀態計數也用得到
@@ -361,15 +349,14 @@ export function Overview({ task = null }: { task?: number | null }) {
   const [spin, setSpin] = useState(false);
   // 任一份資料成功更新時記下時間 (隱藏的 widget 不讀的資料不算)
   useEffect(() => {
-    if (data || dash.data || sys.data || usage.data || pending.data || quota.data) setUpdated(new Date());
-  }, [data, dash.data, sys.data, usage.data, pending.data, quota.data]);
-  const failed = [error && "總覽", dash.error && "總覽資料", sys.error && "系統", usage.error && "用量", pending.error && "待處理", quota.error && "配額"].filter(Boolean) as string[];
+    if (data || dash.data || sys.data || usage.data || quota.data) setUpdated(new Date());
+  }, [data, dash.data, sys.data, usage.data, quota.data]);
+  const failed = [error && "總覽", dash.error && "總覽資料", sys.error && "系統", usage.error && "用量", quota.error && "配額"].filter(Boolean) as string[];
   const refreshAll = () => {
     overview.reload();
     dash.reload();
     sys.reload();
     usage.reload();
-    pending.reload();
     quota.reload();
     board.refresh();
   };
@@ -383,13 +370,11 @@ export function Overview({ task = null }: { task?: number | null }) {
     reloadDash: dash.reload,
     sys: sys.data,
     usage: usage.data,
-    pending: pending.data,
-    reloadPending: pending.reload,
     quota: quota.data,
     overview: data,
     action,
     open,
-    errors: [pending.error && "待處理", dash.error && "總覽資料", sys.error && "系統"].filter((x): x is string => typeof x === "string"),
+    errors: [dash.error && "總覽資料", sys.error && "系統"].filter((x): x is string => typeof x === "string"),
   };
   const shown = layout.items.filter((x) => !x.hide && (editing || !WIDGETS[x.id].empty?.(s)));
   const hidden = layout.items.filter((x) => x.hide);
@@ -447,7 +432,7 @@ export function Overview({ task = null }: { task?: number | null }) {
           )}
           <button
             type="button"
-            className={spin ? "ov-refresh spin" : "ov-refresh"}
+            className={spin ? "ov-refresh turning" : "ov-refresh"}
             aria-label="立即更新"
             title={updated ? `更新於 ${formatClock(updated.toISOString())}:${String(updated.getSeconds()).padStart(2, "0")}，有新資料時自動更新；點擊立即重新整理` : "點擊立即重新整理"}
             onClick={() => {
@@ -485,7 +470,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             <Btn
               onClick={() => {
                 // 版面、時間範圍、設定、卡片寬度回到預設；略過 24 小時的待處理保留
-                setLayout({ ...defaultLayout(), dismissed: layout.dismissed });
+                setLayout(defaultLayout());
                 setCardMin(CARD_DEFAULT);
                 setDoneMin(DONE_DEFAULT);
               }}

@@ -147,6 +147,30 @@ fn migrate_with(list: &[Migration], mut table: toml::Table, env: &Env) -> Result
     })
 }
 
+/// 每種備份 (`tasks.db.bak-*`、`settings.toml.bak-*`) 保留最新的幾個
+pub const KEEP_BACKUPS: usize = 3;
+
+/// `dir` 內 `<prefix><數字>` 的備份只留數字最大的 `keep` 個 (數字為版本或毫秒)；其他名稱不動。
+/// 只移除項目本身 (symlink 不跟隨)；失敗時略過 (備份留著不影響正確性)
+pub fn prune_backups(dir: &std::path::Path, prefix: &str, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut found: Vec<(u64, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let n = name.strip_prefix(prefix)?;
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| n.parse().ok())
+                .flatten()
+                .map(|n| (n, e.path()))
+        })
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    for (_, p) in found.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// 不會放寬權限的遷移用的 `fail_closed` (不會被呼叫)。
 pub fn no_fail_closed(_: &mut toml::Table) {}
 

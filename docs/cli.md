@@ -56,6 +56,9 @@
 | `uran agent <名稱> --supervise <Agent,…>` | 設定 Agent 的 [`supervises`](configuration.md#agents名稱)，空字串清除 | |
 | | 不符合兩層的規則時拒絕 | |
 | | 可與 `--model` 一起用 | |
+| `uran agent <名稱> --permission-mode <mode>` | 設定 Agent 的 [`permission_mode`](configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除 | |
+| | 不接受 `bypassPermissions`；可與 `--model`、`--supervise` 一起；下一個 session 生效 | |
+| | 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening` | |
 | `uran agent <名稱> --rename <新名稱>` | Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定 | [說明](#改名) |
 | `uran agent --edit-claude [--no-ask]` | 在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/` | [說明](configuration.md#uran-agent---edit-claude) |
 | | 確認差異後套用 | |
@@ -136,7 +139,7 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 | home | `~/.uran/agent/home`，所有 session 共用 |
 | 對外流量 | 關閉自動更新、使用統計、錯誤回報 |
 | | 以 claude.ai 帳號 `/login` 時可用 Remote Control：`/remote-control` |
-| | 登入同一帳號的人可從 claude.ai 或手機操作 session，沙箱限制不變 |
+| | 只限帳號擁有者本人，不要共用 Claude 帳號；沙箱限制不變 |
 
 網路見 [architecture.md](architecture.md#網路)，容器重建條件見 [architecture.md](architecture.md#agent-容器)。撤銷 token 時要同時在 GitHub 或 Anthropic Console 端撤銷。
 
@@ -270,7 +273,7 @@ uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
 
 | 項目 | 說明 |
 |---|---|
-| 運作方式 | 在主機監聽 `127.0.0.1`，接到 default Environment 容器內的 `127.0.0.1:<port>` |
+| 運作方式 | 在主機監聽 `127.0.0.1`，接到 default Environment 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server) |
 | | 其他 Environment 的容器用 [WebUI 的轉送](web/screens.md) |
 | | 容器網路不變：agents 仍是 internal、不發佈 port |
 | 主機 port | 預設同容器 port |
@@ -316,12 +319,17 @@ uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
 | | 綁定 agent、專案、iid 與清洗後的內容 |
 | | 摘要是整則留言，清洗後超過 1500 字元時拒絕 |
 | `auto untrusted` | [Auto](#uran-auto) 交給 Agent 不受信任的 MR、Issue 之前 |
+| `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |
+| | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的核准頁 |
+| | 摘要只有第一行，整則在 WebUI 看 |
 
 | 項目 | 說明 |
 |---|---|
 | 流程 | agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫 |
 | 綁定 | 核准綁定請求內容，push 綁定當時的 commit |
-| | 內容不同、別的 agent、超過 24 小時都不適用 |
+| | 內容不同、別的 agent 都不適用 |
+| | 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算 |
+| | 任務取消、Agent 刪除或改名時，它的核准失效 |
 | | 只能用一次 |
 | | `ask` 例外：只供 `approval_status` 查詢，核准後不過期 |
 | | 相關 MR 的核准在每個 MR 都成功後才用掉 |
@@ -361,19 +369,25 @@ uran auto stop reviewer                                 # 或 --all；執行中�
 | | 核准綁定任務的標題、內文、GitLab 對應與 MR 的 HEAD |
 | | 同一個內容只建立一次 |
 | | 核准後才交給 Agent，有新的 commit 時重新核准 |
+| | 你拒絕後不再請求，直到內容或 HEAD 改變，或你把任務送回佇列 |
+| | 從 GitLab 取不到 MR 的 HEAD 時不建立核准，下一輪再試 |
 | 怎麼執行 | core daemon 以 Agent 的名義 claim |
 | | 在它的 Environment 的容器內以新的 session 執行 `claude -p`，帶 Agent 的 Tool 權限 |
 | | 提示不含 GitLab 上的文字 |
 | | 每次執行留下紀錄，寫不進去時不啟動，任務標為 failed |
 | 結束 | 期間到了不再啟動新任務，執行中的跑完，最多 `task_minutes` |
 | | `uran auto stop` 在 10 秒內停止 |
+| | 任務被取消、轉移或交給別人時，也在 10 秒內停止 |
 | | agent 沒有 `complete_task` 就結束時，任務標為 failed，GitLab 任務標 `agent::needs-human` |
 | | 逾時、停止、daemon 重啟都算 |
 | 核准 | 照常等你核准 |
 | | agent 不等待，在回覆中說明後結束 |
 | | 任務結束後核准不再適用，需要時重新觸發 |
+| 條款風險 | [Claude 訂閱的觸發者限制](architecture.md#claude-訂閱的觸發者限制)：OAuth 多人時不啟動 GitLab 任務、觸發者不在名單的取消；API key 多人時容器要有 key |
+| | `uran start`、`uran status`、`uran auto start` 在停止處理 GitLab 任務時 (警告 A、D) 印到 stderr |
+| | `uran status` 另印 `claude auth: subscription (oauth)\|api key (<n> can trigger GitLab tasks)` |
 | 權限 | Agent 的 Tool 權限 |
-| | 使用者層級 `settings.json` 的 `permissions.defaultMode`，預設 `auto` |
+| | Agent 的 [`permission_mode`](configuration.md#agents名稱)，未設定時為使用者層級 `settings.json` 的 `permissions.defaultMode`，預設 `auto` |
 | | `ask` 規則一律拒絕 |
 | `status` | 每個開啟中的 Agent 的到期時間與執行中的任務數 |
 | | 關閉後仍在收尾的任務 |
@@ -407,6 +421,7 @@ uran env remove frontend
 | `list` | 每個 Environment：網域與套件的模式與實際數量、`package_requests`、生命週期、所屬的 Agent |
 | `add <名稱>` | 名稱規則同 Agent |
 | | `default` 保留 |
+| | 名稱留有之前的誘餌鎖時拒絕，先 `uran decoy ack <名稱>` |
 | | `edit` 不可用 |
 | | 建立空的 `~/.uran/environments/<名稱>/CLAUDE.md` |
 | | 容器在第一次使用時建立 |
@@ -416,9 +431,15 @@ uran env remove frontend
 | | 新的 Environment 的網域或套件比原本的多時為放寬，要 `--yes`，稽核記 `loosening` |
 | `remove <名稱>` | `default` 不能刪除 |
 | | 還有 Agent 屬於它、或有執行中的 session 時拒絕 |
+| | 被誘餌鎖住時拒絕，先確認稽核並 `uran decoy ack <名稱>` |
+| | 正在「讓 Agent 修改」或有未檢視的修改時拒絕 |
+| | 有待核准的套件或轉送請求時拒絕 |
 | | 移除它的容器，確認不了容器是否存在時拒絕 |
+| | 刪除 `~/.uran/environments/<名稱>/`，之後同名的 Environment 不繼承 |
+| | 暫時轉送：WebUI 刪除時立即停止，CLI 刪除時由 daemon 在 30 秒內停止 |
 | `rename <名稱> <新名稱>` | `default` 不能改名，新名稱規則同 `add` |
 | | 容器在執行或有 session 時拒絕 |
+| | 被誘餌鎖住、或新名稱留有之前的誘餌鎖時拒絕，先 `uran decoy ack` |
 | | 正在「讓 Agent 修改」或有未檢視的修改時拒絕 |
 | | 有待核准的套件或轉送請求時拒絕 |
 | | 確認不了容器狀態時拒絕 |
@@ -598,6 +619,8 @@ uran secret list
 | 名稱 | 用途 |
 |---|---|
 | `anthropic-api-key`、`claude-oauth-token` | agent 的認證，也可在容器內 `/login` |
+| | `anthropic-api-key` 有值時以 API key 執行；其他為 Claude 訂閱 (OAuth)，可觸發 GitLab 任務的人只能有一位 ([規則](architecture.md#claude-訂閱的觸發者限制)) |
+| | `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除) |
 | `github` | agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供 |
 | | `github.com` 需另加入白名單 |
 | `gitlab-bot-token` | GitLab bot 的 token：只交給 oberon，agent 拿不到 |
@@ -626,6 +649,7 @@ uran config unset agent.memory                         # 恢復預設值
 | 設定鍵與預設 | 見 [configuration.md](configuration.md) |
 | `--yes` | 放寬安全設定時要，各鍵的條件見 configuration.md |
 | | 少了時拒絕並說明 |
+| 條款風險 | 儲存後會停止處理 GitLab 任務 (Claude 訂閱且多人可觸發) 時，在 stderr 警告並列出名單；仍會儲存 |
 
 ## `uran confirm`
 
@@ -650,8 +674,8 @@ apply? [yes/no/skip]: yes
 | 摘要 | 由 core 產生，控制、bidi、零寬字元換成 `?` |
 | | `gitlab.url` 只接受 ASCII 小寫的 host 並顯示 |
 | | `workspace` 顯示展開後的絕對路徑 |
-| 作廢 | 超過 1 小時或 `settings.toml` 在提出後改變的提案：顯示後刪除，不能套用 |
-| | 套用一筆後其餘的提案作廢，要從 WebUI 重新提出 |
+| 作廢 | 超過 1 小時、或提出後該鍵的有效值 (套用預設值後) 改變的提案：顯示後刪除，不能套用 |
+| | 其他設定的變更 (核准套件、白名單等) 不影響 |
 | 套用 | 每個提案只能用一次，套用前重新驗證 |
 | | 有等待確認的遷移時拒絕 |
 | | `workspace` 同 `uran config set workspace`：有 session 時拒絕、重跑 workspace 檢查、停止 core daemon |
@@ -760,10 +784,11 @@ WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏
 
 | 指令 | 內容 |
 |---|---|
-| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`db` |
-| `uran logs [-f]` | 所有要啟動的服務，含 titania |
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`agent`、`db` |
+| `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
+| `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |
-| | 超過 10 MB 輪替，只保留一份 |
+| | 超過 10 MB 輪替，只保留一份；`-f` 會先讀完輪替前寫入的部分 |
 | `uran logs auto` | Auto 的 agent 輸出，每行前綴 `[<agent> #<任務 id>]` |
 
 - 輸出前把控制字元、bidi 與零寬字元換成 `?`，保留換行與 tab。
@@ -774,6 +799,7 @@ WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏
 | 指令 | 行為 |
 |---|---|
 | `enable`、`disable` | 啟用、停用內建 PostgreSQL |
+| | 停用時一併移除 WebUI 設的永久轉送 [`db.forward`](configuration.md#db) |
 | `forward [主機 port]` | 把 db 轉送到主機 `127.0.0.1:<port>`，預設 port 15432 |
 | | 給 TablePlus、DBeaver、psql 等工具，Ctrl-C 結束 |
 | | 帳號 `agent_db_user`、資料庫 `agent_db` |

@@ -31,13 +31,37 @@ pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(1200);
 
+#[cfg(test)]
 type Reply = std::result::Result<Value, String>;
+/// 回覆的錯誤：(訊息, `retry`：oberon 確定這個 op 沒有改動 GitLab)
+type Waiter = std::result::Result<Value, (String, bool)>;
+
+/// [`Oberon::call_checked`] 的錯誤
+#[derive(Debug)]
+pub enum CallError {
+    /// 請求確定沒有送到 oberon (未連線、沒寫完)：可以重試
+    NotSent(Error),
+    /// oberon 回覆錯誤並標示 `retry` (未初始化、限流、連不上 GitLab 等，確定沒有改動 GitLab)：可以重試
+    NotApplied(Error),
+    /// 送出後沒有結果 (逾時、連線中斷、換行沒寫出)：oberon 可能已執行
+    Unknown(Error),
+    /// oberon 回覆錯誤：拒絕 (範圍外、`allow` 關閉、格式) 或 GitLab 的錯誤 (可能已執行，例如 `may have been applied`)
+    Failed(Error),
+}
+
+impl CallError {
+    pub fn into_error(self) -> Error {
+        match self {
+            CallError::NotSent(e) | CallError::NotApplied(e) | CallError::Unknown(e) | CallError::Failed(e) => e,
+        }
+    }
+}
 type Writer = Box<dyn Write + Send>;
 
 #[derive(Default)]
 pub struct Oberon {
     writer: Mutex<Option<Writer>>,
-    pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Waiter>>>,
     next: AtomicU64,
     /// 輪詢結果寫到這裡 (`uran status` 讀)；`None` 時不寫 (測試)
     report_file: Mutex<Option<std::path::PathBuf>>,
@@ -45,6 +69,8 @@ pub struct Oberon {
     last_error: Mutex<Option<String>>,
     /// GitLab API 呼叫的稽核寫到這個資料目錄 (`state/audit`)；`None` 時不寫 (測試)
     audit_root: Mutex<Option<std::path::PathBuf>>,
+    /// 條款風險的判斷每次重讀這個資料目錄的設定與 Secret；`None` 時以連線的設定、OAuth 判斷 (測試)
+    terms_home: Mutex<Option<crate::home::Home>>,
 }
 
 /// oberon 的 GitLab API 呼叫紀錄 (`{"event":"api",...}`)
@@ -179,6 +205,9 @@ struct OberonReply {
     result: Value,
     #[serde(default)]
     error: Option<String>,
+    /// 錯誤時 oberon 確定沒有改動 GitLab (可以重試)
+    #[serde(default)]
+    retry: bool,
 }
 
 #[derive(Deserialize)]
@@ -256,12 +285,13 @@ fn clean_line(s: &str, max: usize) -> String {
 
 /// [`accept_trigger`] 的任務 id (略過時為 0)。
 pub fn accept(store: &Store, cfg: &GitlabConfig, t: &NewTask) -> Result<i64> {
-    accept_trigger(store, cfg, t).map(|a| a.id.unwrap_or(0))
+    accept_trigger(store, cfg, &crate::terms::Terms::new(crate::terms::Auth::Oauth, cfg), t).map(|a| a.id.unwrap_or(0))
 }
 
 /// 事件 → Task List 的一筆 (外部來源；建立者不受信任時標為 untrusted)。不符合設定的拒絕。
 /// 同一個 MR／Issue 已有進行中的任務時併入；超過檔案數上限的 MR 依 `gitlab.mr.large_mr` 略過、保留等待確認或照常處理。
-pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, t: &NewTask) -> Result<Accepted> {
+/// `terms`：以 Claude 訂閱 (OAuth) 執行時，有多人可觸發就不收新的任務、不併入 ([`crate::terms`])。
+pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::Terms, t: &NewTask) -> Result<Accepted> {
     let kind = match t.kind.as_str() {
         "mr" | "issue" => t.kind.as_str(),
         _ => return Err(Error::new("unknown task kind")),
@@ -298,6 +328,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, t: &NewTask) -> Result<
             "{kind} task does not match the gitlab scope / the {kind} trusted users"
         )));
     }
+    terms.check_trigger(kind, &t.author)?;
     let creator_trusted = cfg.trusted_for(kind, &t.creator);
     if !creator_trusted && !allow_untrusted_creators {
         return Err(Error::new(format!(
@@ -549,12 +580,18 @@ impl Oberon {
     /// 測試用：以 `handler(op, args)` 立即回覆每個請求的 oberon。
     #[cfg(test)]
     pub fn fake(handler: impl Fn(&str, &Value) -> Reply + Send + 'static) -> std::sync::Arc<Oberon> {
+        Self::fake_flagged(move |op, args| handler(op, args).map_err(|e| (e, false)))
+    }
+
+    /// 測試用：同 [`Oberon::fake`]，錯誤可帶 `retry` 標記
+    #[cfg(test)]
+    pub fn fake_flagged(handler: impl Fn(&str, &Value) -> Waiter + Send + 'static) -> std::sync::Arc<Oberon> {
         struct W<F> {
             link: std::sync::Weak<Oberon>,
             handler: F,
             buf: Vec<u8>,
         }
-        impl<F: Fn(&str, &Value) -> Reply + Send> Write for W<F> {
+        impl<F: Fn(&str, &Value) -> Waiter + Send> Write for W<F> {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
                 self.buf.extend_from_slice(b);
                 Ok(b.len())
@@ -584,37 +621,69 @@ impl Oberon {
         })
     }
 
+    /// 測試用：請求寫到 `w` (不回覆) 的 oberon
+    #[cfg(test)]
+    pub fn with_writer(w: Writer) -> std::sync::Arc<Oberon> {
+        std::sync::Arc::new(Oberon {
+            writer: Mutex::new(Some(w)),
+            ..Default::default()
+        })
+    }
+
+    /// 一行寫到 oberon。`send_line` 的 `Err((_, true))`：確定沒送出 (未連線、內容沒寫完：oberon 以換行切開請求，
+    /// 不完整的行不執行)；`Err((_, false))`：內容已寫出、換行或 flush 失敗 (oberon 可能已收到)
     fn write_line(&self, line: &str) -> Result<()> {
-        let mut g = self.writer.lock().map_err(|_| Error::new("oberon: lock poisoned"))?;
+        self.send_line(line).map_err(|(e, _)| e)
+    }
+
+    /// 同 [`Oberon::write_line`]，錯誤附上是否確定沒送出
+    fn send_line(&self, line: &str) -> std::result::Result<(), (Error, bool)> {
+        let mut g = self
+            .writer
+            .lock()
+            .map_err(|_| (Error::new("oberon: lock poisoned"), true))?;
         let w = g
             .as_mut()
-            .ok_or_else(|| Error::new("oberon (GitLab connector) is not connected"))?;
+            .ok_or_else(|| (Error::new("oberon (GitLab connector) is not connected"), true))?;
         w.write_all(line.as_bytes())
-            .and_then(|()| w.write_all(b"\n"))
+            .map_err(|e| (Error::io("oberon control channel", e), true))?;
+        w.write_all(b"\n")
             .and_then(|()| w.flush())
-            .map_err(|e| Error::io("oberon control channel", e))
+            .map_err(|e| (Error::io("oberon control channel", e), false))
     }
 
     /// 送出請求並等回覆 (逾時、未連線、連線中斷都是錯誤)。
     pub fn call(&self, op: &str, args: Value, timeout: Duration) -> Result<Value> {
+        self.call_checked(op, args, timeout).map_err(CallError::into_error)
+    }
+
+    /// 同 [`Oberon::call`]，錯誤分成確定沒送出 (可以重試)、結果不明與 oberon 回覆的錯誤
+    pub fn call_checked(&self, op: &str, args: Value, timeout: Duration) -> std::result::Result<Value, CallError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
         self.pending
             .lock()
-            .map_err(|_| Error::new("oberon: lock poisoned"))?
+            .map_err(|_| CallError::NotSent(Error::new("oberon: lock poisoned")))?
             .insert(id, tx);
         let line = json!({"id": id, "op": op, "args": args}).to_string();
-        if let Err(e) = self.write_line(&line) {
+        if let Err((e, not_sent)) = self.send_line(&line) {
             self.pending.lock().ok().map(|mut p| p.remove(&id));
-            return Err(e);
+            return Err(if not_sent {
+                CallError::NotSent(e)
+            } else {
+                CallError::Unknown(e)
+            });
         }
         let reply = rx.recv_timeout(timeout);
         self.pending.lock().ok().map(|mut p| p.remove(&id));
         match reply {
             Ok(Ok(v)) => Ok(v),
-            Ok(Err(e)) => Err(Error::new(format!("oberon: {e}"))),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::new("oberon did not answer in time")),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::new("oberon disconnected")),
+            Ok(Err((e, true))) => Err(CallError::NotApplied(Error::new(format!("oberon: {e}")))),
+            Ok(Err((e, false))) => Err(CallError::Failed(Error::new(format!("oberon: {e}")))),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(CallError::Unknown(Error::new("oberon did not answer in time")))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallError::Unknown(Error::new("oberon disconnected"))),
         }
     }
 
@@ -622,6 +691,20 @@ impl Oberon {
     pub fn audit_to(&self, root: std::path::PathBuf) {
         if let Ok(mut f) = self.audit_root.lock() {
             *f = Some(root);
+        }
+    }
+
+    /// 觸發的條款風險判斷讀這個資料目錄 (daemon 啟動時設定)
+    pub fn terms_from(&self, home: crate::home::Home) {
+        if let Ok(mut f) = self.terms_home.lock() {
+            *f = Some(home);
+        }
+    }
+
+    fn terms(&self, cfg: &GitlabConfig) -> crate::terms::Terms {
+        match self.terms_home.lock().ok().and_then(|h| h.clone()) {
+            Some(h) => crate::terms::Terms::load(&h),
+            None => crate::terms::Terms::new(crate::terms::Auth::Oauth, cfg),
         }
     }
 
@@ -734,7 +817,7 @@ impl Oberon {
             if value.get("event").is_some() {
                 let ev: Event = serde_json::from_value(value).map_err(|_| Error::new("oberon: invalid event"))?;
                 let accepted = if ev.event == "new_task" {
-                    match accept_trigger(store, cfg, &ev.task) {
+                    match accept_trigger(store, cfg, &self.terms(cfg), &ev.task) {
                         Ok(a) => Some(a),
                         Err(e) => {
                             dlog!("gitlab task refused: {}", crate::sanitize::terminal_safe(&e.0));
@@ -758,10 +841,10 @@ impl Oberon {
             let reply = if r.ok {
                 Ok(r.result)
             } else {
-                Err(r.error.unwrap_or_else(|| "request failed".into()))
+                Err((r.error.unwrap_or_else(|| "request failed".into()), r.retry))
             };
             if r.id == init_id {
-                if let Err(e) = reply {
+                if let Err((e, _)) = reply {
                     return Err(Error::new(format!("oberon refused the configuration: {e}")));
                 }
                 continue;
@@ -778,6 +861,100 @@ impl Oberon {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// 寫入 `ok_bytes` 個位元組後失敗的 writer
+    struct Breaks(usize);
+    impl Write for Breaks {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("broken pipe"));
+            }
+            let n = b.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 只有確定沒送出 (未連線、內容沒寫完) 是 NotSent；換行沒寫出、逾時、oberon 的錯誤都不是 (可能已執行)
+    /// oberon 的寫入 op (comment、review、draft_publish 等) 共用一個總期限 `SEND_BUDGET`：core 的等待
+    /// (`COMMENT_TIMEOUT`) 一定比它長，逾時時 oberon 已不再發出請求
+    #[test]
+    fn comment_timeout_outlasts_the_oberon_deadline() {
+        let src = include_str!("../../../moons/oberon/src/gitlab.rs");
+        let line = src
+            .lines()
+            .find(|l| l.starts_with("pub const SEND_BUDGET: Duration = Duration::from_secs("))
+            .unwrap();
+        let secs: u64 = line
+            .trim_start_matches("pub const SEND_BUDGET: Duration = Duration::from_secs(")
+            .trim_end_matches(");")
+            .parse()
+            .unwrap();
+        assert!(COMMENT_TIMEOUT >= Duration::from_secs(secs + 10), "{secs}");
+        let control = include_str!("../../../moons/oberon/src/control.rs");
+        for op in [
+            "\"comment\"",
+            "\"review\"",
+            "\"draft_publish\"",
+            "\"draft_delete\"",
+            "\"drafts\"",
+        ] {
+            let start = control.find("const SHARED_DEADLINE_OPS").unwrap();
+            let end = start + control[start..].find("];").unwrap();
+            assert!(control[start..end].contains(op), "{op}");
+        }
+    }
+
+    #[test]
+    fn call_errors_tell_whether_the_request_was_sent() {
+        let t = Duration::from_millis(50);
+        let not_connected = Oberon::default();
+        assert!(matches!(
+            not_connected.call_checked("comment", json!({}), t),
+            Err(CallError::NotSent(_))
+        ));
+        let line_len = json!({"id": 1, "op": "comment", "args": {}}).to_string().len();
+        let cut = Oberon::with_writer(Box::new(Breaks(line_len - 1)));
+        assert!(matches!(
+            cut.call_checked("comment", json!({}), t),
+            Err(CallError::NotSent(_))
+        ));
+        // 內容已寫完、換行失敗：oberon 可能已收到 (之後的換行會結束這一行)
+        let newline = Oberon::with_writer(Box::new(Breaks(line_len)));
+        assert!(matches!(
+            newline.call_checked("comment", json!({}), t),
+            Err(CallError::Unknown(_))
+        ));
+        // 送出但沒有回覆：逾時
+        let silent = Oberon::with_writer(Box::new(std::io::sink()));
+        assert!(matches!(
+            silent.call_checked("comment", json!({}), t),
+            Err(CallError::Unknown(_))
+        ));
+        let refused =
+            Oberon::fake(|_, _| Err("POST /x: HTTP 502 (temporary, not retried: may have been applied)".into()));
+        assert!(matches!(
+            refused.call_checked("comment", json!({}), t),
+            Err(CallError::Failed(_))
+        ));
+        // call 的錯誤訊息不變
+        assert_eq!(
+            not_connected.call("x", json!({}), t).unwrap_err().0,
+            "oberon (GitLab connector) is not connected"
+        );
+    }
+
+    /// Claude 訂閱 (OAuth) 下的判斷 (名單即連線的設定)
+    fn oauth(c: &GitlabConfig) -> crate::terms::Terms {
+        crate::terms::Terms::new(crate::terms::Auth::Oauth, c)
+    }
+
+    fn apikey(c: &GitlabConfig) -> crate::terms::Terms {
+        crate::terms::Terms::new(crate::terms::Auth::ApiKey, c)
+    }
 
     fn cfg() -> GitlabConfig {
         let mut c = GitlabConfig {
@@ -830,10 +1007,13 @@ mod tests {
             t
         };
         // bot 不在名單：拒絕
-        assert!(accept_trigger(&s, &c, &bot(1, 3)).is_err());
+        assert!(accept_trigger(&s, &c, &oauth(&c), &bot(1, 3)).is_err());
         c.trusted_users.push("URAN-BOT".into());
         // 人觸發：深度 0；開出 MR !4 的任務記下 created
-        let human = accept_trigger(&s, &c, &task(7, "alice", "x")).unwrap().id.unwrap();
+        let human = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
         assert_eq!(s.chain(human).unwrap(), 0);
         s.event(human, "uran", "created mr 7!4").unwrap();
         s.claim(human, "main").unwrap();
@@ -841,7 +1021,7 @@ mod tests {
         // bot 觸發 !4 的審查：深度 1、2、3 照常
         let mut last = human;
         for (todo, want) in [(2, 1), (3, 2), (4, 3)] {
-            let a = accept_trigger(&s, &c, &bot(todo, 4)).unwrap();
+            let a = accept_trigger(&s, &c, &oauth(&c), &bot(todo, 4)).unwrap();
             let id = a.id.unwrap();
             assert_eq!((s.chain(id).unwrap(), a.state), (want, "queued"), "{todo}");
             s.claim(id, "main").unwrap();
@@ -850,10 +1030,10 @@ mod tests {
         }
         assert!(last > human);
         // 第 4 層：保留、請求確認
-        let a = accept_trigger(&s, &c, &bot(5, 4)).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &bot(5, 4)).unwrap();
         let held = a.id.unwrap();
         assert_eq!((s.chain(held).unwrap(), a.state), (4, "awaiting-approval"));
-        assert!(s.list_for("main").unwrap().iter().all(|t| t.id != held));
+        assert!(s.list_for("main", |_| true).unwrap().iter().all(|t| t.id != held));
         let ap = s.latest_approval(held, CHAIN_ACTION).unwrap().unwrap();
         assert!(ap.summary.contains("depth 4 > 3"), "{}", ap.summary);
         let notes = std::cell::RefCell::new(Vec::new());
@@ -867,42 +1047,42 @@ mod tests {
         assert!(s.claim(held, "main").is_ok());
         s.complete(held, "main", Status::Done, "ok").unwrap();
         // 再一層：拒絕 → declined，沒有大 MR 的固定通知
-        let d = accept_trigger(&s, &c, &bot(6, 4)).unwrap().id.unwrap();
+        let d = accept_trigger(&s, &c, &oauth(&c), &bot(6, 4)).unwrap().id.unwrap();
         s.decide(s.latest_approval(d, CHAIN_ACTION).unwrap().unwrap().id, false)
             .unwrap();
         notes.borrow_mut().clear();
         process_holds(&s, &c, &record).unwrap();
         assert_eq!(*notes.borrow(), [(4, "declined".to_string(), None)]);
         // 保留中的任務：agent 不能 claim (繞過)；核准不能拿去放行其他任務
-        let held2 = accept_trigger(&s, &c, &bot(8, 4)).unwrap().id.unwrap();
+        let held2 = accept_trigger(&s, &c, &oauth(&c), &bot(8, 4)).unwrap().id.unwrap();
         assert!(s.claim(held2, "main").is_err());
         assert!(s.latest_approval(held2, LARGE_MR_ACTION).unwrap().is_none());
         s.cancel(held2).unwrap();
         // 人再觸發同一個 MR：深度回到 0，之後 bot 觸發從 1 重新算 (不沿用以前的最大值)
         let mut h = task(7, "alice", "x");
         (h.todo_id, h.iid) = (7, 4);
-        let h = accept_trigger(&s, &c, &h).unwrap().id.unwrap();
+        let h = accept_trigger(&s, &c, &oauth(&c), &h).unwrap().id.unwrap();
         assert_eq!(s.chain(h).unwrap(), 0);
         // 進行中的任務併入 bot 的觸發也算一層；超過上限時拒絕併入
         s.claim(h, "main").unwrap();
         for (todo, want) in [(20, 1), (21, 2), (22, 3)] {
-            assert_eq!(accept_trigger(&s, &c, &bot(todo, 4)).unwrap().id, Some(h));
+            assert_eq!(accept_trigger(&s, &c, &oauth(&c), &bot(todo, 4)).unwrap().id, Some(h));
             assert_eq!(s.chain(h).unwrap(), want);
         }
         assert_eq!(
-            accept_trigger(&s, &c, &bot(22, 4)).unwrap().id,
+            accept_trigger(&s, &c, &oauth(&c), &bot(22, 4)).unwrap().id,
             Some(h),
             "same trigger again: no extra depth"
         );
         assert_eq!(s.chain(h).unwrap(), 3);
         assert!(
-            accept_trigger(&s, &c, &bot(23, 4))
+            accept_trigger(&s, &c, &oauth(&c), &bot(23, 4))
                 .unwrap_err()
                 .0
                 .contains("chain limit")
         );
         s.complete(h, "main", Status::Done, "ok").unwrap();
-        let next = accept_trigger(&s, &c, &bot(24, 4)).unwrap();
+        let next = accept_trigger(&s, &c, &oauth(&c), &bot(24, 4)).unwrap();
         assert_eq!(next.state, "awaiting-approval", "depth 4 after the merged ones");
     }
 
@@ -912,7 +1092,10 @@ mod tests {
         let (_t, s) = store();
         let mut c = cfg();
         c.trusted_users.push("uran-bot".into());
-        let deep = accept_trigger(&s, &c, &task(7, "alice", "x")).unwrap().id.unwrap();
+        let deep = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
         s.set_chain(deep, 3).unwrap();
         s.claim(deep, "main").unwrap();
         assert_eq!(s.claimed_chain("main").unwrap(), 3);
@@ -935,7 +1118,7 @@ mod tests {
         s.event(repo, "uran", "created mr 7!50").unwrap();
         let mut t = task(7, "uran-bot", "x");
         (t.todo_id, t.iid, t.note_id) = (40, 50, None);
-        let a = accept_trigger(&s, &c, &t).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &t).unwrap();
         assert_eq!((s.chain(a.id.unwrap()).unwrap(), a.state), (4, "awaiting-approval"));
     }
 
@@ -945,13 +1128,16 @@ mod tests {
         let (_t, s) = store();
         let mut c = cfg();
         c.trusted_users.push("uran-bot".into());
-        let id = accept_trigger(&s, &c, &task(7, "alice", "x")).unwrap().id.unwrap();
+        let id = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
         s.event(id, "uran", "created mr 7!9").unwrap();
         s.set_chain(id, 3).unwrap();
         s.cancel(id).unwrap();
         let mut t = task(7, "uran-bot", "x");
         (t.todo_id, t.iid, t.changes, t.mr_sha) = (30, 9, Some("999".into()), Some("e".repeat(40)));
-        let held = accept_trigger(&s, &c, &t).unwrap().id.unwrap();
+        let held = accept_trigger(&s, &c, &oauth(&c), &t).unwrap().id.unwrap();
         let ap = s.latest_approval(held, LARGE_MR_ACTION).unwrap().unwrap();
         assert!(ap.summary.contains("agent chain depth 4 > 3"), "{}", ap.summary);
         assert!(s.latest_approval(held, CHAIN_ACTION).unwrap().is_none(), "one approval");
@@ -964,17 +1150,42 @@ mod tests {
         let mut c = cfg();
         c.mr.trusted_users = Some(vec!["bob".into()]);
         assert!(
-            accept_trigger(&s, &c, &task(7, "alice", "x")).is_err(),
+            accept_trigger(&s, &c, &apikey(&c), &task(7, "alice", "x")).is_err(),
             "alice is not in the mr list"
         );
         let mut t = task(7, "bob", "x");
         t.creator = "bob".into();
-        assert!(accept_trigger(&s, &c, &t).is_ok());
+        assert!(accept_trigger(&s, &c, &apikey(&c), &t).is_ok());
         // 建立者不在 MR 的名單：拒絕 (除非允許不受信任的建立者)
         let mut t = task(7, "bob", "x");
         (t.todo_id, t.creator) = (12, "alice".into());
-        assert!(accept_trigger(&s, &c, &t).is_err());
+        assert!(accept_trigger(&s, &c, &apikey(&c), &t).is_err());
         assert_eq!(c.trusted_list("issue"), ["alice"], "issue still uses the global list");
+    }
+
+    /// Claude 訂閱 (OAuth)：有兩人以上可觸發時不收新的任務也不併入；名單縮減後 (daemon 尚未重啟) 被移除的人的觸發也不收
+    #[test]
+    fn oauth_refuses_triggers_when_many_people_can_trigger() {
+        let (_t, s) = store();
+        let c = cfg();
+        let open = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
+        let mut two = c.clone();
+        two.mr.trusted_users = Some(vec!["alice".into(), "bob".into()]);
+        let mut again = task(7, "alice", "x");
+        again.todo_id = 99;
+        let e = accept_trigger(&s, &two, &oauth(&two), &again).unwrap_err().0;
+        assert!(e.contains("有 2 人可觸發：alice、bob"), "{e}");
+        assert_eq!(s.merged_count(open).unwrap(), 0, "not merged either");
+        // API key：照常 (併入)
+        assert_eq!(accept_trigger(&s, &two, &apikey(&two), &again).unwrap().id, Some(open));
+        // 連線的設定還有 bob，現在的設定只剩 alice：bob 的觸發不收
+        let mut bob = task(7, "bob", "x");
+        (bob.todo_id, bob.creator) = (100, "bob".into());
+        let now = oauth(&cfg());
+        assert!(accept_trigger(&s, &two, &now, &bob).unwrap_err().0.contains("bob"));
     }
 
     /// 大 MR：上限的邊界、skip (不建任務、附通知)、ask (保留並請求確認；核准放行、拒絕與逾期結束並附通知、
@@ -1005,24 +1216,24 @@ mod tests {
         }
         // skip：不建任務，回報 skipped 與通知
         c.mr.large_mr = "skip".into();
-        let a = accept_trigger(&s, &c, &mr(1, "350", &sha('a'))).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(1, "350", &sha('a'))).unwrap();
         assert_eq!((a.id, a.state), (None, "skipped"));
         assert!(a.reply.unwrap().contains("350 個檔案"));
         assert!(s.list(true).unwrap().is_empty());
         // review：照常
         c.mr.large_mr = "review".into();
-        let a = accept_trigger(&s, &c, &mr(2, "350", &sha('a'))).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(2, "350", &sha('a'))).unwrap();
         assert_eq!((a.state, a.reply.is_none()), ("queued", true));
         s.cancel(a.id.unwrap()).unwrap();
         // ask：保留並請求確認
         c.mr.large_mr = "ask".into();
-        let a = accept_trigger(&s, &c, &mr(3, "350", &sha('a'))).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(3, "350", &sha('a'))).unwrap();
         let id = a.id.unwrap();
         assert_eq!(a.state, "awaiting-approval");
         let t = s.get(id).unwrap().unwrap();
         assert!(t.held);
         assert!(
-            s.list_for("main").unwrap().iter().all(|x| x.id != id),
+            s.list_for("main", |_| true).unwrap().iter().all(|x| x.id != id),
             "agents do not see it"
         );
         assert!(
@@ -1041,19 +1252,22 @@ mod tests {
             let mut t = mr(40, "3", &sha('a'));
             t.changes = small.map(String::from);
             assert_eq!(
-                accept_trigger(&s, &c, &t).unwrap().state,
+                accept_trigger(&s, &c, &oauth(&c), &t).unwrap().state,
                 "awaiting-approval",
                 "{small:?}"
             );
             assert!(s.get(id).unwrap().unwrap().held);
         }
         // 同一個 commit 再觸發：併入；不帶 commit 的大 MR：拒絕 (fail closed)
-        assert_eq!(accept_trigger(&s, &c, &mr(4, "350", &sha('a'))).unwrap().id, Some(id));
+        assert_eq!(
+            accept_trigger(&s, &c, &oauth(&c), &mr(4, "350", &sha('a'))).unwrap().id,
+            Some(id)
+        );
         let mut no_sha = mr(5, "350", "");
         no_sha.mr_sha = None;
-        assert!(accept_trigger(&s, &c, &no_sha).is_err());
+        assert!(accept_trigger(&s, &c, &oauth(&c), &no_sha).is_err());
         // 新的 commit：舊的作廢，重新確認
-        let b = accept_trigger(&s, &c, &mr(6, "360", &sha('b'))).unwrap();
+        let b = accept_trigger(&s, &c, &oauth(&c), &mr(6, "360", &sha('b'))).unwrap();
         let id2 = b.id.unwrap();
         assert_ne!(id2, id);
         assert_eq!(s.get(id).unwrap().unwrap().status, Status::Cancelled);
@@ -1079,7 +1293,10 @@ mod tests {
         assert!(s.claim(id2, "main").is_ok());
         // 拒絕：結束並通知 declined
         s.complete(id2, "main", Status::Done, "ok").unwrap();
-        let d = accept_trigger(&s, &c, &mr(7, "1000+", &sha('c'))).unwrap().id.unwrap();
+        let d = accept_trigger(&s, &c, &oauth(&c), &mr(7, "1000+", &sha('c')))
+            .unwrap()
+            .id
+            .unwrap();
         s.decide(s.latest_approval(d, LARGE_MR_ACTION).unwrap().unwrap().id, false)
             .unwrap();
         notes.borrow_mut().clear();
@@ -1093,7 +1310,10 @@ mod tests {
         process_holds(&s, &c, &record).unwrap();
         assert!(notes.borrow().is_empty());
         // 使用者取消的 GitLab 任務：標為 cancelled 一次
-        let q = accept_trigger(&s, &c, &mr(8, "3", &sha('d'))).unwrap().id.unwrap();
+        let q = accept_trigger(&s, &c, &oauth(&c), &mr(8, "3", &sha('d')))
+            .unwrap()
+            .id
+            .unwrap();
         s.cancel(q).unwrap();
         process_holds(&s, &c, &record).unwrap();
         process_holds(&s, &c, &record).unwrap();
@@ -1104,7 +1324,10 @@ mod tests {
             notes.borrow_mut().push((e.iid, st.to_string(), r));
             !down.get()
         };
-        let x = accept_trigger(&s, &c, &mr(20, "999", &sha('f'))).unwrap().id.unwrap();
+        let x = accept_trigger(&s, &c, &oauth(&c), &mr(20, "999", &sha('f')))
+            .unwrap()
+            .id
+            .unwrap();
         s.decide(s.latest_approval(x, LARGE_MR_ACTION).unwrap().unwrap().id, false)
             .unwrap();
         notes.borrow_mut().clear();
@@ -1126,7 +1349,10 @@ mod tests {
         assert!(notes.borrow().is_empty(), "sent once it succeeds");
         // 一直失敗：NOTIFY_ATTEMPTS 次後放棄
         down.set(true);
-        let y = accept_trigger(&s, &c, &mr(21, "3", &sha('2'))).unwrap().id.unwrap();
+        let y = accept_trigger(&s, &c, &oauth(&c), &mr(21, "3", &sha('2')))
+            .unwrap()
+            .id
+            .unwrap();
         s.cancel(y).unwrap();
         notes.borrow_mut().clear();
         for _ in 0..NOTIFY_ATTEMPTS + 3 {
@@ -1134,7 +1360,10 @@ mod tests {
         }
         assert_eq!(notes.borrow().len(), NOTIFY_ATTEMPTS as usize);
         // 放行後已被 claim：過時的 queued 不再重送 (不蓋掉 reviewing)
-        let z = accept_trigger(&s, &c, &mr(22, "999", &sha('1'))).unwrap().id.unwrap();
+        let z = accept_trigger(&s, &c, &oauth(&c), &mr(22, "999", &sha('1')))
+            .unwrap()
+            .id
+            .unwrap();
         s.decide(s.latest_approval(z, LARGE_MR_ACTION).unwrap().unwrap().id, true)
             .unwrap();
         notes.borrow_mut().clear();
@@ -1146,10 +1375,13 @@ mod tests {
         s.complete(z, "main", Status::Done, "ok").unwrap();
         // 進行中的任務在改為 skip 之後又被觸發：併入，不回報 skipped
         c.mr.large_mr = "review".into();
-        let r = accept_trigger(&s, &c, &mr(9, "350", &sha('e'))).unwrap().id.unwrap();
+        let r = accept_trigger(&s, &c, &oauth(&c), &mr(9, "350", &sha('e')))
+            .unwrap()
+            .id
+            .unwrap();
         s.claim(r, "main").unwrap();
         c.mr.large_mr = "skip".into();
-        let a = accept_trigger(&s, &c, &mr(10, "350", &sha('e'))).unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(10, "350", &sha('e'))).unwrap();
         assert_eq!((a.id, a.state), (Some(r), "reviewing"));
         assert_eq!(s.get(r).unwrap().unwrap().status, Status::Claimed);
     }
@@ -1388,8 +1620,33 @@ mod tests {
             .send(format!("{{\"id\":{},\"ok\":true,\"result\":{{\"note_id\":42}}}}\n", req["id"]).into_bytes())
             .unwrap();
         assert_eq!(call.join().unwrap().unwrap(), json!({"note_id": 42}));
-        // 格式錯誤的行：中斷連線 (fail closed)
-        to_core.send(b"{\"id\":99,\"ok\":true,\"extra\":1}\n".to_vec()).unwrap();
+        // 錯誤的 `retry`：確定沒有改動 GitLab 的才是 NotApplied (沒有這個欄位時為 Failed)
+        for (line, not_applied) in [
+            (
+                r#"{"id":ID,"ok":false,"error":"not sent: not initialized","retry":true}"#,
+                true,
+            ),
+            (r#"{"id":ID,"ok":false,"error":"not sent: not initialized"}"#, false),
+            (r#"{"id":ID,"ok":false,"error":"HTTP 502","retry":false}"#, false),
+        ] {
+            let l3 = link.clone();
+            let call = std::thread::spawn(move || l3.call_checked("comment", json!({"x": 1}), Duration::from_secs(5)));
+            let mut text = String::new();
+            while !text.contains('\n') {
+                text.push_str(&core_out.recv().unwrap());
+            }
+            let req: Value = serde_json::from_str(text.trim()).unwrap();
+            to_core
+                .send(format!("{}\n", line.replace("ID", &req["id"].to_string())).into_bytes())
+                .unwrap();
+            let got = call.join().unwrap();
+            assert_eq!(matches!(got, Err(CallError::NotApplied(_))), not_applied, "{line}");
+            assert_eq!(matches!(got, Err(CallError::Failed(_))), !not_applied, "{line}");
+        }
+        // 格式錯誤的行：中斷連線 (fail closed)；`retry` 的型別不對也是
+        to_core
+            .send(b"{\"id\":98,\"ok\":false,\"error\":\"x\",\"retry\":\"true\"}\n".to_vec())
+            .unwrap();
         assert!(serve.join().unwrap().is_err());
         assert!(!link.connected());
         let s = Store::open_at(&db, None).unwrap();
@@ -1397,6 +1654,19 @@ mod tests {
         assert!(
             link.call("comment", json!({}), Duration::from_millis(50)).is_err(),
             "not connected"
+        );
+    }
+
+    /// 回覆中未知的欄位：中斷連線
+    #[test]
+    fn replies_with_unknown_fields_end_the_session() {
+        let (_t, s) = store();
+        let link = Oberon::default();
+        let (tx, _rx) = mpsc::channel();
+        let input = b"{\"id\":1,\"ok\":true,\"result\":{}}\n{\"id\":99,\"ok\":true,\"extra\":1}\n".to_vec();
+        assert!(
+            link.serve(&s, &cfg(), json!({}), &input[..], Box::new(Sink(tx)))
+                .is_err()
         );
     }
 

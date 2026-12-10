@@ -227,6 +227,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
                 kind: kind.into(),
                 count,
                 at_ms: at.filter(|t| *t > 0).map(|t| t as u64),
+                task_id: None,
             });
         }
     };
@@ -241,6 +242,12 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         None,
     );
     push("migration", u64::from(cfg.pending_migration.is_some()), None);
+    // WebUI 或 CLI 改了 GitLab、WebUI 設定或秘密，daemon 還用舊的
+    push(
+        "start_needed",
+        u64::from(super::daemon::start_needed(&ctx.home, &cfg)),
+        None,
+    );
     let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
     push("secret_missing", u64::from(cfg.gitlab.enabled && !token), None);
     let proposed = proposals::valid(&ctx.home, now).map_err(internal)?;
@@ -264,7 +271,25 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             .ok()
             .and_then(|l| l.values().filter_map(|x| time::parse_rfc3339(&x.at)).max()),
     );
+    // agent 的提問 (`ask_human`)：問題沒有期限，任務保留到有人回答
+    let questions = Store::open(&ctx.home)
+        .and_then(|s| s.open_questions())
+        .map_err(internal)?;
+    out.extend(questions_item(&questions));
     to_value(out)
+}
+
+/// 等待回答的提問：數量、最早的提問時間與它的任務 (沒有提問時為 `None`)
+fn questions_item(open: &[crate::tasks::Question]) -> Option<PendingItem> {
+    let first = open
+        .iter()
+        .min_by_key(|q| (time::parse_rfc3339(&q.asked).unwrap_or(i64::MAX), q.id))?;
+    Some(PendingItem {
+        kind: "questions".into(),
+        count: open.len() as u64,
+        at_ms: time::parse_rfc3339(&first.asked).filter(|t| *t > 0).map(|t| t as u64),
+        task_id: u64::try_from(first.task_id).ok(),
+    })
 }
 
 // ---------------------------------------------------------------- 任務詳情
@@ -296,16 +321,27 @@ pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire:
         return Err(format!("task {} does not exist", id.get()));
     };
     let cfg = load_cfg(ctx)?;
-    let events = store
-        .task_events(t.id, MAX_TASK_EVENTS)
+    let raw = store.task_events(t.id, MAX_TASK_EVENTS).map_err(internal)?;
+    let omitted = store
+        .task_event_count(t.id)
         .map_err(internal)?
-        .into_iter()
-        .map(|(ts, actor, event)| TaskEvent {
-            ts: time::rfc3339(ts),
-            actor: mask.text(&actor, 100),
-            event: mask.text(&event, 300),
-        })
-        .collect();
+        .saturating_sub(raw.len() as u64);
+    let mut events: Vec<TaskEvent> = Vec::with_capacity(raw.len() + 1);
+    // 截掉的是最舊的事件：在最前面標示 (時間為留下的第一筆)
+    if omitted > 0
+        && let Some((ts, _, _)) = raw.first()
+    {
+        events.push(TaskEvent {
+            ts: time::rfc3339(*ts),
+            actor: "uran".into(),
+            event: format!("({omitted} older events not shown)"),
+        });
+    }
+    events.extend(raw.into_iter().map(|(ts, actor, event)| TaskEvent {
+        ts: time::rfc3339(ts),
+        actor: mask.text(&actor, 100),
+        event: mask.text(&event, 300),
+    }));
     let safe = |u: String| (mask.text(&u, 2000) == u).then_some(u);
     let ext = t.ext.as_ref();
     let url = ext
@@ -555,6 +591,56 @@ pub(super) fn web_suppressed(ctx: &Context, actor: &Username, s: &WebSuppressed)
 mod tests {
     use super::*;
     use uran_web_proto::admin::RecordKind;
+
+    #[test]
+    fn pending_lists_open_questions_with_the_oldest_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let kinds = |v: &Value| -> Vec<Value> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["kind"] == "questions")
+                .cloned()
+                .collect()
+        };
+        assert!(kinds(&pending(&ctx).unwrap()).is_empty());
+        let s = Store::open(&ctx.home).unwrap();
+        let a = s.add("a", "", "user").unwrap();
+        let b = s.add("b", "", "user").unwrap();
+        for id in [a, b] {
+            s.claim(id, "x").unwrap();
+        }
+        let before = time::now_ms();
+        let qb = s.ask(b, "x", "which db?").unwrap();
+        s.ask(a, "x", "which branch?").unwrap();
+        let got = kinds(&pending(&ctx).unwrap());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["count"], 2);
+        // 最早的提問 (b) 的任務與時間
+        assert_eq!(got[0]["task_id"], json!(b));
+        let at = got[0]["at_ms"].as_i64().unwrap();
+        assert!(at >= before - 1000 && at <= time::now_ms(), "{at}");
+        // 回答後不再列出；取消的任務的提問也不算
+        s.answer(qb, "postgres", "user").unwrap();
+        let got = kinds(&pending(&ctx).unwrap());
+        assert_eq!(
+            (got[0]["count"].clone(), got[0]["task_id"].clone()),
+            (json!(1), json!(a))
+        );
+        s.cancel(a).unwrap();
+        assert!(kinds(&pending(&ctx).unwrap()).is_empty());
+        // 其他種類不帶 task_id (省略欄位，與原本的格式相同)
+        let raw = serde_json::to_value(PendingItem {
+            kind: "migration".into(),
+            count: 1,
+            at_ms: None,
+            task_id: None,
+        })
+        .unwrap();
+        assert_eq!(raw, json!({"kind": "migration", "count": 1, "at_ms": null}));
+    }
 
     #[test]
     fn view_queries_are_decoded_before_masking() {

@@ -356,6 +356,9 @@ impl AgentConfig {
 pub struct DbConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// 永久轉送到主機 `127.0.0.1` 的 port (WebUI 設定；預設無 = 不轉送)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<u16>,
 }
 
 /// GitLab connector 的設定 (`uran config set gitlab.*`)。啟用時才檢查是否完整。
@@ -376,6 +379,10 @@ pub struct GitlabConfig {
     pub poll_interval: u64,
     /// `internal` (預設) 或 `public`
     pub comment_visibility: String,
+    /// agent 的留言與回覆、送出審查的總結、MR 描述的前綴與後綴 (一行，[`MAX_COMMENT_AFFIX`] 個字元內；
+    /// `{agent}` 換成 Agent 名稱)。使用者設定的可信內容：在清洗之後才加上，可以有 HTML (例：`<sub>…</sub>`)
+    pub comment_prefix: String,
+    pub comment_suffix: String,
     /// 第一次啟用的時間 (RFC 3339)：之前建立的 To-Do 不處理
     #[serde(skip_serializing_if = "String::is_empty")]
     pub since: String,
@@ -517,6 +524,9 @@ pub struct MrConfig {
     pub trusted_users: Option<Vec<String>>,
     /// 開啟的 To-Do 觸發：[`MR_TRIGGERS`] 的子集合 (label 觸發另以 `label` 開關)
     pub triggers: Vec<String>,
+    /// agent 對 MR 的留言 (`comment`、`comment_on`、`review` 的 `request_changes`) 改為 bot 的 draft note
+    /// (未發佈，使用者在 WebUI 送出或刪除)
+    pub comment_draft: bool,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -551,6 +561,7 @@ impl Default for MrConfig {
             max_related: 5,
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
+            comment_draft: false,
         }
     }
 }
@@ -636,6 +647,8 @@ impl Default for GitlabConfig {
             extra_branch_prefixes: Vec::new(),
             poll_interval: 60,
             comment_visibility: "internal".into(),
+            comment_prefix: String::new(),
+            comment_suffix: String::new(),
             since: String::new(),
             projects: Vec::new(),
             groups: Vec::new(),
@@ -665,6 +678,29 @@ pub fn valid_branch_pattern(s: &str) -> bool {
 }
 
 impl GitlabConfig {
+    /// 在清洗後的內容前後加上 `comment_prefix`、`comment_suffix` (`{agent}` 換成 Agent 名稱，空行分隔)。
+    /// 沒有設定後綴時用 `fallback` (空字串為不加)
+    pub fn decorate_comment(&self, agent: &str, body: &str, fallback: &str) -> String {
+        let fill = |s: &str| s.replace("{agent}", agent);
+        let mut out = String::new();
+        if !self.comment_prefix.trim().is_empty() {
+            out.push_str(&fill(&self.comment_prefix));
+            out.push_str("\n\n");
+        }
+        out.push_str(body);
+        let suffix = if self.comment_suffix.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            fill(&self.comment_suffix)
+        };
+        if !suffix.is_empty() {
+            out.truncate(out.trim_end().len());
+            out.push_str("\n\n");
+            out.push_str(&suffix);
+        }
+        out
+    }
+
     /// bot 可以 push 的所有分支前綴 (`branch_prefix` 在前)
     pub fn branch_prefixes(&self) -> Vec<String> {
         std::iter::once(self.branch_prefix.clone())
@@ -686,6 +722,17 @@ impl GitlabConfig {
 
 /// `extra_branch_prefixes` 的上限 (與 oberon 相同)
 pub const MAX_BRANCH_PREFIXES: usize = 10;
+
+/// `gitlab.comment_prefix`、`comment_suffix` 的上限 (字元；同 WebUI 設定頁的文字欄位)
+pub const MAX_COMMENT_AFFIX: usize = 255;
+
+/// 留言的前綴或後綴：空字串，或一行 (無控制字元與隱藏字元)、最多 [`MAX_COMMENT_AFFIX`] 個字元，
+/// 開頭 (略過空白) 不是 `/`：GitLab 會把行首的 `/` 當成 quick action (例：`/merge`) 執行
+pub fn valid_comment_affix(s: &str) -> bool {
+    s.chars().count() <= MAX_COMMENT_AFFIX
+        && !s.chars().any(|c| c.is_control() || crate::sanitize::is_unsafe(c))
+        && !s.trim_start().starts_with('/')
+}
 
 /// 白名單上限 (與 oberon 相同)
 pub const MAX_GITLAB_LIST: usize = 100;
@@ -940,6 +987,11 @@ impl GitlabConfig {
         if !matches!(self.comment_visibility.as_str(), "internal" | "public") {
             return bad("comment_visibility must be internal or public");
         }
+        if !valid_comment_affix(&self.comment_prefix) || !valid_comment_affix(&self.comment_suffix) {
+            return bad(&format!(
+                "comment_prefix and comment_suffix must be one line of at most {MAX_COMMENT_AFFIX} characters, not starting with / (quick action)"
+            ));
+        }
         if !self.since.is_empty() && crate::time::parse_rfc3339(&self.since).is_none() {
             return bad("since must be RFC 3339");
         }
@@ -1167,6 +1219,23 @@ impl Config {
                 env.0, self.web.port
             )));
         }
+        // db 的永久轉送：1024 以上、不佔用 WebUI 與 Environment 的轉送
+        if let Some(p) = self.db.forward {
+            if p < crate::agents::MIN_FORWARD_PORT {
+                return Err(Error::new(format!(
+                    "db.forward must be {}..=65535",
+                    crate::agents::MIN_FORWARD_PORT
+                )));
+            }
+            if p == self.web.port {
+                return Err(Error::new(format!("db.forward: port {p} is the WebUI's (web.port)")));
+            }
+            if let Some((env, _)) = self.environments.iter().find(|(_, e)| e.forwards.contains(&p)) {
+                return Err(Error::new(format!(
+                    "db.forward: port {p} is already forwarded to environment {env}"
+                )));
+            }
+        }
         self.package.upstreams.check()?;
         self.gitlab.check()
     }
@@ -1185,15 +1254,64 @@ fn read_settings(home: &Home) -> Result<Option<String>> {
         .map_err(|e| Error::io(path.display(), e))
 }
 
-/// 遷移後寫回：原檔先備份成 `settings.toml.bak-<毫秒>` (0600、create_new)。
+/// 遷移後寫回：原檔先備份成 `settings.toml.bak-<毫秒>` (0600、create_new)；舊的備份只留最新的幾個。
 fn write_migrated(home: &Home, old: &str, new: &str) -> Result<()> {
     let backup = home.path(format!("{}.bak-{}", home::SETTINGS, crate::time::now_ms()));
     home::write_new_private(&backup, old.as_bytes())?;
-    home::write_atomic(&home.path(home::SETTINGS), new.as_bytes())
+    home::write_atomic(&home.path(home::SETTINGS), new.as_bytes())?;
+    crate::migrations::prune_backups(
+        &home.root,
+        &format!("{}.bak-", home::SETTINGS),
+        crate::migrations::KEEP_BACKUPS,
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// 留言前綴與後綴：一行、255 字內、不以 / (quick action) 開頭；{agent} 換成名稱；後綴空白時用 fallback
+    #[test]
+    fn comment_affixes() {
+        for ok in [
+            "",
+            "<sub>此內容由 {agent} 產生。</sub>",
+            "a/b",
+            "🤖 {agent}",
+            &"字".repeat(255),
+        ] {
+            assert!(valid_comment_affix(ok), "{ok}");
+        }
+        for bad in [
+            "/merge",
+            "  /approve",
+            "\t/close",
+            "a\nb",
+            "a\r/merge",
+            "\u{200B}/merge",
+            "x\u{202E}y",
+            &"字".repeat(256),
+        ] {
+            assert!(!valid_comment_affix(bad), "{bad:?}");
+        }
+        let mut g = GitlabConfig::default();
+        assert_eq!(g.decorate_comment("main", "body", ""), "body");
+        assert_eq!(
+            g.decorate_comment("main", "body\n", "---\nfooter"),
+            "body\n\n---\nfooter"
+        );
+        g.comment_prefix = "[{agent}]".into();
+        g.comment_suffix = "<sub>{agent} {agent}</sub>".into();
+        assert_eq!(
+            g.decorate_comment("web", "body", "---\nfooter"),
+            "[web]\n\nbody\n\n<sub>web web</sub>"
+        );
+        // 設定檔讀入時同樣檢查
+        assert!(g.check().is_ok());
+        g.comment_suffix = "/merge".into();
+        assert!(g.check().is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1647,6 +1765,32 @@ allow_untrusted_creators = true
         assert!(cfg.check().unwrap_err().0.contains("web.port"));
     }
 
+    /// db 的永久轉送：預設無 (不寫進 settings.toml)；1024 以上、不佔用 WebUI 與 Environment 的轉送
+    #[test]
+    fn db_forward_is_off_by_default_and_checked() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.db.forward, None);
+        assert!(!toml::to_string(&cfg).unwrap().contains("forward"));
+        cfg.db.forward = Some(15432);
+        assert!(cfg.check().is_ok());
+        for bad in [0, 22, 1023, cfg.web.port] {
+            cfg.db.forward = Some(bad);
+            assert!(cfg.check().is_err(), "{bad}");
+        }
+        cfg.environments.entry("default".into()).or_default().forwards = vec![15432];
+        cfg.db.forward = Some(15432);
+        assert!(cfg.check().unwrap_err().0.contains("environment default"));
+        // 型別混淆：字串、負數、超出範圍、未知欄位
+        for bad in [
+            "forward = \"15432\"",
+            "forward = -1",
+            "forward = 70000",
+            "forwards = [15432]",
+        ] {
+            assert!(toml::from_str::<DbConfig>(bad).is_err(), "{bad}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn save_and_load_round_trip_with_private_file() {
@@ -1668,6 +1812,30 @@ allow_untrusted_creators = true
     }
 
     /// 舊版設定：讀取時遷移、備份原檔 (0600) 後寫回；寫回後不再遷移；比 binary 新的版本拒絕
+    /// 遷移寫回時舊的 `settings.toml.bak-*` 只留最新的 3 個
+    #[test]
+    fn old_settings_backups_are_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        for ms in [1, 2, 3, 4] {
+            home::write_new_private(&home.path(format!("settings.toml.bak-{ms}")), b"x").unwrap();
+        }
+        home::write_atomic(&home.path(home::SETTINGS), b"project_roots = [\"/x\"]\n").unwrap();
+        Config::load(&home).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&home.root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("settings.toml.bak-"))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(
+            names.contains(&"settings.toml.bak-4".to_string()) && names.contains(&"settings.toml.bak-3".to_string())
+        );
+        assert!(!names.contains(&"settings.toml.bak-1".to_string()));
+    }
+
     #[test]
     fn old_settings_are_migrated_with_a_backup() {
         use std::os::unix::fs::PermissionsExt;

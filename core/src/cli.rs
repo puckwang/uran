@@ -53,6 +53,10 @@ pub enum Command {
         /// 設定 Agent 的模型 (claude 的 `--model`，例：opus、sonnet)；`default` 清除。下一個 session 生效
         #[arg(long, value_name = "MODEL", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         model: Option<String>,
+        /// 設定 Agent 的 permission mode (default、acceptEdits、plan、auto、dontAsk；不含 bypassPermissions)；
+        /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與 Auto 都適用，下一個 session 生效
+        #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        permission_mode: Option<String>,
         /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         supervise: Option<String>,
@@ -116,7 +120,7 @@ pub enum Command {
     Logs {
         #[arg(short, long)]
         follow: bool,
-        #[arg(value_enum)]
+        #[arg(value_parser = LogSource::parse)]
         service: Option<LogSource>,
     },
     /// 對外網站白名單 (egress)
@@ -639,12 +643,36 @@ pub enum DbCmd {
 }
 
 /// `uran logs` 的來源：容器服務或 core daemon (主機上的檔案)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogSource {
     Daemon,
     /// `uran auto` 的 agent 輸出
     Auto,
     Service(Service),
+    /// default 以外的 Environment 的 agent 容器 (compose 的服務 `agent-env-<名稱>`)
+    Environment(String),
+}
+
+impl LogSource {
+    /// 固定的來源 ([`ValueEnum::value_variants`]) 或 `agent-env-<Environment 名稱>` (名稱需合法；
+    /// 是否存在由執行時的設定確認)
+    pub fn parse(s: &str) -> std::result::Result<Self, String> {
+        if let Some(v) = Self::value_variants()
+            .iter()
+            .find(|v| v.to_possible_value().is_some_and(|p| p.get_name() == s))
+        {
+            return Ok(v.clone());
+        }
+        match s.strip_prefix("agent-env-") {
+            Some(env) if crate::agents::valid_name(env) && env != crate::agents::DEFAULT_ENV => {
+                Ok(Self::Environment(env.to_string()))
+            }
+            _ => Err(format!(
+                "unknown log source {s:?}: daemon, auto, a service (egress, portia, audit, telemetry, miranda, oberon, \
+                 egress-oberon, titania, agent, db) or agent-env-<environment>"
+            )),
+        }
+    }
 }
 
 impl ValueEnum for LogSource {
@@ -660,6 +688,7 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::Miranda),
             LogSource::Service(Service::Oberon),
             LogSource::Service(Service::EgressOberon),
+            LogSource::Service(Service::Titania),
             LogSource::Service(Service::Agent),
         ]
     }
@@ -669,6 +698,7 @@ impl ValueEnum for LogSource {
             LogSource::Daemon => "daemon",
             LogSource::Auto => "auto",
             LogSource::Service(s) => s.name(),
+            LogSource::Environment(_) => return None,
         }))
     }
 }
@@ -934,11 +964,28 @@ mod tests {
                 parse(&["logs", &name]).unwrap(),
                 Command::Logs {
                     follow: false,
-                    service: Some(*v)
+                    service: Some(v.clone())
                 }
             );
         }
         assert!(parse(&["logs", "nope"]).is_err());
+        // default 以外的 Environment 的 agent 容器；名稱不合法的拒絕
+        assert_eq!(
+            parse(&["logs", "-f", "agent-env-web"]).unwrap(),
+            Command::Logs {
+                follow: true,
+                service: Some(LogSource::Environment("web".into()))
+            }
+        );
+        for bad in [
+            "agent-env-",
+            "agent-env-Web",
+            "agent-env-../x",
+            "agent-env-default",
+            "agent-env-a b",
+        ] {
+            assert!(parse(&["logs", bad]).is_err(), "{bad}");
+        }
         // --utc 可以放在任何子指令前後；audit 的參數 (含 --tz) 原樣交給報表
         for args in [
             &["--utc", "task", "list"][..],
@@ -1103,6 +1150,7 @@ mod tests {
                 remove: false,
                 rename: None,
                 model: None,
+                permission_mode: None,
                 supervise: None,
                 args: vec![]
             }
@@ -1117,6 +1165,7 @@ mod tests {
                 remove: false,
                 rename: None,
                 model: None,
+                permission_mode: None,
                 supervise: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
@@ -1131,6 +1180,7 @@ mod tests {
                 remove: false,
                 rename: None,
                 model: None,
+                permission_mode: None,
                 supervise: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
@@ -1141,6 +1191,10 @@ mod tests {
             Command::Agent { model: Some(m), supervise: Some(s), .. } if m == "opus" && s == "a,b"
         ));
         assert!(parse(&["agent", "--model", "opus"]).is_err());
+        assert!(parse(&["agent", "lead", "--permission-mode", "plan"]).is_ok());
+        assert!(parse(&["agent", "--permission-mode", "plan"]).is_err());
+        assert!(parse(&["agent", "lead", "--permission-mode", "plan", "--shell"]).is_err());
+        assert!(parse(&["agent", "lead", "--permission-mode", "plan", "--", "-p", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--", "-p", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--supervise", "a", "--remove"]).is_err());

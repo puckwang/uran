@@ -38,6 +38,7 @@ mod web_admin;
 mod web_agents;
 mod web_claude;
 mod web_dashboard;
+mod web_review;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -126,20 +127,7 @@ impl Context {
 
     /// 含選用 profile (`db`、`gitlab`、`edit`) 的 compose 指令 (status、down、logs 需涵蓋它們)。
     pub fn compose_all(&self) -> Result<std::process::Command> {
-        let mut cmd = self.engine()?.compose();
-        cmd.args([
-            "--profile",
-            DB_PROFILE,
-            "--profile",
-            GITLAB_PROFILE,
-            "--profile",
-            EDIT_PROFILE,
-            "--profile",
-            WEB_PROFILE,
-            "--profile",
-            GITHUB_PROFILE,
-        ]);
-        Ok(cmd)
+        Ok(compose_all_of(self.engine()?))
     }
 
     /// 建置用的 compose：WebUI 停用時不含 `web` profile (不建置 titania，建置時不需要 npm registry)。
@@ -180,6 +168,24 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
         out.push(Service::Titania);
     }
     out
+}
+
+/// [`Context::compose_all`] 的指令 (轉送的執行緒以複製的 [`Engine`] 每條連線建立一次)
+pub fn compose_all_of(engine: &Engine) -> std::process::Command {
+    let mut cmd = engine.compose();
+    cmd.args([
+        "--profile",
+        DB_PROFILE,
+        "--profile",
+        GITLAB_PROFILE,
+        "--profile",
+        EDIT_PROFILE,
+        "--profile",
+        WEB_PROFILE,
+        "--profile",
+        GITHUB_PROFILE,
+    ]);
+    cmd
 }
 
 /// compose 檔中所有 `${...}` 的值：一律明確設定 (空字串也設)，不讓 compose 採用主機環境或 `.env`。
@@ -341,11 +347,16 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Agent {
             name: Some(name),
             model,
+            permission_mode,
             supervise,
             ..
-        } if model.is_some() || supervise.is_some() => {
-            agent::set_cli(&mut ctx, &name, model.as_deref(), supervise.as_deref())
-        }
+        } if model.is_some() || permission_mode.is_some() || supervise.is_some() => agent::set_cli(
+            &mut ctx,
+            &name,
+            model.as_deref(),
+            permission_mode.as_deref(),
+            supervise.as_deref(),
+        ),
         Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
         Command::Forward {
             container_port,
@@ -376,14 +387,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
             follow,
             service: Some(crate::cli::LogSource::Auto),
         } => daemon::show_log(&ctx.path(auto::LOG_FILE), follow),
-        Command::Logs { follow, service } => services::logs(
-            &ctx,
-            follow,
-            service.and_then(|s| match s {
-                crate::cli::LogSource::Service(s) => Some(s),
-                crate::cli::LogSource::Daemon | crate::cli::LogSource::Auto => None,
-            }),
-        ),
+        Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),

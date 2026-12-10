@@ -8,6 +8,7 @@ pub mod agents;
 pub mod dashboard;
 pub mod domain;
 pub mod json;
+pub mod review;
 pub mod settings;
 pub mod text;
 pub mod wire;

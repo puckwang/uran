@@ -155,7 +155,7 @@ test("每頁載入都沒有 CSP 違規", async ({ page }) => {
   await page.goto("/#/agents");
   await page.getByRole("link", { name: "main 的詳細" }).click();
   await expect(page.getByRole("form", { name: "Agent 設定" })).toBeVisible();
-  await page.getByRole("toolbar").getByRole("button", { name: "刪除 Agent" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "刪除 Agent" }).click();
   await expect(page.getByRole("dialog", { name: "刪除 Agent" })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.goto("/#/environments");
@@ -298,7 +298,11 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   await expect(row).toHaveCount(1);
 
   await row.getByRole("checkbox").check();
-  await page.getByRole("toolbar").getByRole("button", { name: "取消" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "取消" }).click();
+  // 先確認 (列出後果)
+  const cancelDlg = page.getByRole("dialog", { name: "取消任務" });
+  await expect(cancelDlg).toContainText("取消任務 #");
+  await cancelDlg.getByRole("button", { name: "取消任務" }).click();
   await expect(row).toHaveCount(0);
   await choose(page, "狀態", "全部");
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "E2E 新任務" })).toContainText("已取消");
@@ -316,7 +320,7 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   // 工具列：取消的任務可以一次選取多個送回
   const cancelled = page.locator("table.grid tbody tr").filter({ hasText: "E2E 新任務" });
   await cancelled.getByRole("checkbox").check();
-  await page.getByRole("toolbar").getByRole("button", { name: "重新排入" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "重新排入" }).click();
   await expect(cancelled).toContainText("佇列中");
   await expectClean(page, w);
 });
@@ -1081,7 +1085,8 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   // 點外面關閉
   await btn.click();
   await expect(menu).toBeVisible();
-  await page.locator("main").click({ position: { x: 300, y: 300 } });
+  // 點空白處 (卡片的計時條，不會碰到按鈕或連結；選單在右上角，不會蓋住)
+  await page.locator("main article .bd-tk-bar").first().click();
   await expect(menu).toHaveCount(0);
   // 鍵盤開啟 (Enter)，Tab 離開時關閉
   await btn.focus();
@@ -1148,8 +1153,9 @@ test("按鈕 loading：送出中顯示轉圈並停用，不重複送出", async 
   await delay(page, "POST", `/api/tasks/${id}/cancel`, 800);
   await row.getByRole("checkbox").check();
   await requests(page, true);
-  const cancel = page.getByRole("toolbar").getByRole("button", { name: "取消" });
+  const cancel = page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "取消" });
   await cancel.click();
+  await page.getByRole("dialog", { name: "取消任務" }).getByRole("button", { name: "取消任務" }).click();
   await expect(cancel).toHaveAttribute("aria-busy", "true");
   await expect(cancel).toBeDisabled();
   await expect(cancel.locator("svg.spin")).toBeVisible();
@@ -1175,6 +1181,11 @@ test("核准與拒絕：送出中只有按下的按鈕轉圈，兩個都停用",
   await page.route(
     (u) => u.pathname === "/api/approvals",
     (route) => route.fulfill({ json: [pending] }),
+  );
+  // 即時更新會推送 mock server 的清單 (沒有這筆)：這個測試不連串流
+  await page.route(
+    (u) => u.pathname === "/api/stream",
+    (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }),
   );
   let posts = 0;
   await page.route(
@@ -1352,9 +1363,16 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：顯示訊息
-  await expect(page.getByRole("status")).toHaveText("已儲存");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start
+  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
+  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 信任的使用者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
+  // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
+  await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
+  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "設定已變更：需要在終端機執行 uran start 才會生效" });
+  await expect(startRow).toBeVisible();
+  await expect(startRow.locator("a.apb")).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   // WebUI：存取設定唯讀，登入的時間可改；密碼只顯示時間
   await sub.getByRole("link", { name: "WebUI" }).click();
@@ -1533,6 +1551,9 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveValue("");
   await expect(gh).toHaveAttribute("placeholder", /^•{8} {2}\d{4}-\d{2}-\d{2}$/);
   await expect(save).toBeDisabled();
+  // agent 容器與 core daemon 在 uran start 後才拿到新值：提示並列出名稱
+  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
+  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：claude-oauth-token、github。");
   expect(await page.content()).not.toContain(secret);
   expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
   // 任何 API 回應都不含值
@@ -1625,6 +1646,63 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   await page.getByLabel("相關 MR 上限").fill("5");
   await save.click();
   await expect(save).toBeDisabled();
+  await expectClean(page, w);
+});
+
+test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能開始；暫時、永久要確認；停用 db 一併移除)", async ({ page }) => {
+  const w = await watch(page);
+  await login(page);
+  await page.goto("/#/settings/db");
+  const card = page.getByRole("region", { name: "轉送到主機" });
+  // 預設關閉：沒有轉送中的項目、port 預設 15432；db 停用時按鈕停用
+  await expect(card.getByLabel("主機 port")).toHaveValue("15432");
+  await expect(card.getByLabel("主機 port")).toBeDisabled();
+  await expect(card.getByRole("button", { name: "暫時轉送" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "永久轉送" })).toBeDisabled();
+  await expect(card).not.toContainText("轉送中");
+  // 說明在 ⓘ，不顯示密碼
+  await card.getByRole("button", { name: "說明" }).hover();
+  await expect(page.getByRole("tooltip")).toContainText("uran db url");
+  await expect(card).not.toContainText("password");
+  // 啟用 db
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  await page.getByRole("switch", { name: "啟用" }).click();
+  await save.click();
+  await expect(save).toBeDisabled();
+  // port 檢查
+  await card.getByLabel("主機 port").fill("22");
+  await card.getByRole("button", { name: "暫時轉送" }).click();
+  await expect(card.getByRole("alert")).toContainText("1024–65535");
+  await card.getByLabel("主機 port").fill("15432");
+  // 暫時：期間與風險，送出 forward.db
+  await card.getByRole("button", { name: "暫時轉送" }).click();
+  const dlg = page.getByRole("dialog", { name: "暫時轉送資料庫" });
+  await expect(dlg).toContainText("agent_db_user");
+  const post = page.waitForRequest((r) => r.url().endsWith("/api/forwards/db"));
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  expect((await post).postDataJSON()).toEqual({ port: 15432, minutes: 30, permanent: false });
+  await expect(card).toContainText("127.0.0.1:15432");
+  await expect(card).toContainText("剩餘");
+  // 暫時的直接停止
+  await card.getByRole("button", { name: "停止轉送 15432" }).click();
+  await expect(card.getByLabel("主機 port")).toBeVisible();
+  // 永久：先確認
+  await card.getByRole("button", { name: "永久轉送" }).click();
+  const confirm = page.getByRole("dialog", { name: "永久轉送資料庫" });
+  await expect(confirm).toContainText("寫進設定");
+  await confirm.getByRole("button", { name: "確認永久轉送" }).click();
+  await expect(card.locator(".env-period")).toHaveText("永久");
+  // Environment 頁不列出 db 的轉送
+  await page.goto("/#/environments");
+  await expect(page.locator("main")).not.toContainText("127.0.0.1:15432");
+  // 停用 db：永久轉送一併移除
+  await page.goto("/#/settings/db");
+  await page.getByRole("switch", { name: "啟用" }).click();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "轉送到主機" }).getByLabel("主機 port")).toBeDisabled();
+  await expect(page.getByRole("region", { name: "轉送到主機" }).locator(".env-period")).toHaveCount(0);
   await expectClean(page, w);
 });
 

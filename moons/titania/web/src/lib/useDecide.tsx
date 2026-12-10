@@ -13,13 +13,14 @@ export type Verb = "approve" | "deny";
 /** 送出核准或拒絕；完成後 (不論成敗) 呼叫 refresh */
 export function useDecide(action: ReturnType<typeof useAction>, refresh: () => void) {
   const [deciding, setDeciding] = useState<{ id: number; verb: Verb } | null>(null);
-  const decide = async (a: ApprovalView, verb: Verb) => {
+  /** text：回覆 (propose_reply) 的核准時，使用者編輯後的內容 */
+  const decide = async (a: ApprovalView, verb: Verb, text?: string) => {
     // 送出中再按會被 action.run 忽略 (不重複送出)
     let applied: string | undefined;
     const ok = await action.run(async () => {
       setDeciding({ id: a.id, verb });
       try {
-        const r = await api<ApproveResult | null>(`/api/approvals/${a.id}/${verb}`, { method: "POST" });
+        const r = await api<ApproveResult | null>(`/api/approvals/${a.id}/${verb}`, { method: "POST", body: text === undefined ? {} : { text } });
         applied = typeof r?.applied === "string" && r.applied !== "" ? r.applied : undefined;
       } finally {
         setDeciding(null);
@@ -28,6 +29,7 @@ export function useDecide(action: ReturnType<typeof useAction>, refresh: () => v
     const name = clean(actionLabel(a.action));
     if (ok) action.setNotice(verb === "deny" ? `已拒絕 ${name}` : applied ? `已核准：${clean(applied)}` : `已核准 ${name}`);
     refresh();
+    return ok;
   };
   return { deciding, decide };
 }

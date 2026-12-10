@@ -31,6 +31,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "claim") return info("medium", "接手不符合 Auto 規則的任務");
   if (a === "transfer") return info("medium", "把任務轉給另一個 Agent");
   if (a.includes("large mr")) return info("medium", "審查變更檔案很多的 MR");
+  if (a === "reply") return info("medium", "以 GitLab bot 的身分發出 Agent 寫的回覆");
   if (a === "ask") return info("low", "Agent 請你決定：核准代表同意，不會執行任何操作");
   return info("low", "一般操作");
 }
@@ -46,6 +47,7 @@ const ACTIONS: Record<string, { label: string; hint?: string }> = {
   package: { label: "套件申請" },
   forward: { label: "轉送申請" },
   "auto untrusted": { label: "不可信任務交給 Auto" },
+  reply: { label: "回覆審查", hint: "Agent 寫的 GitLab 回覆：先預覽、可編輯，核准後由 bot 發出" },
   ask: { label: "Agent 的提問", hint: "核准代表同意、拒絕代表不同意；Agent 依你的回答決定下一步" },
 };
 

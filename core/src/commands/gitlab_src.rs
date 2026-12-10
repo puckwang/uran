@@ -279,12 +279,16 @@ pub fn set_link(link: std::sync::Arc<Oberon>) {
     let _ = LINK.set(link);
 }
 
+/// WebUI 用的 daemon 的 oberon 連線 (GitLab 沒有啟用或沒有 token 時錯誤)
+pub fn web_link() -> Result<std::sync::Arc<Oberon>> {
+    LINK.get()
+        .cloned()
+        .ok_or_else(|| Error::new("GitLab is not connected (gitlab.enabled and gitlab-bot-token)"))
+}
+
 /// WebUI：經 daemon 的 oberon 連線取得 (GitLab 沒有啟用或沒有 token 時錯誤)
 pub fn web_fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
-    let link = LINK
-        .get()
-        .ok_or_else(|| Error::new("GitLab is not connected (gitlab.enabled and gitlab-bot-token)"))?;
-    fetch(&ctx.home, &ctx.cfg.gitlab, link, spec)
+    fetch(&ctx.home, &ctx.cfg.gitlab, &*web_link()?, spec)
 }
 
 /// 佇列的項目 id (16 個小寫 hex)

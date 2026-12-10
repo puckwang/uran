@@ -417,6 +417,13 @@ fn offset_ok(o: Option<u32>) -> bool {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ProposeReplyArgs {
+    id: u64,
+    body: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct CommentArgs {
     id: u64,
     body: String,
@@ -963,6 +970,19 @@ pub fn tools() -> Value {
                     "page": {"type": "integer", "minimum": 1, "maximum": 50}
                 },
                 "required": ["kind"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "propose_reply",
+            "description": "For a merge request or issue task you claimed: propose a Markdown reply for the user to review first (in the WebUI the user sees it rendered, may edit it, then approves or denies). You cannot post it yourself: after approval uran posts the approved text as the bot in the triggering thread (also when gitlab.mr.comment_draft is on). Returns pending_approval; check approval_status: used = posted, denied = rejected or could not be posted, expired = no answer within 24 hours. Use comment for replies that need no review.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "minimum": 1},
+                    "body": {"type": "string", "minLength": 1, "maxLength": MAX_COMMENT / 4}
+                },
+                "required": ["id", "body"],
                 "additionalProperties": false
             }
         },
@@ -1531,6 +1551,16 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             }
             Ok(("request_package", json!(a), None))
         }
+        "propose_reply" => {
+            let a: ProposeReplyArgs = serde_json::from_value(args).map_err(bad)?;
+            if a.id == 0 {
+                return Err("invalid arguments for propose_reply: id must be >= 1".into());
+            }
+            if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
+                return Err(format!("reply must be 1..={MAX_COMMENT} bytes"));
+            }
+            Ok(("propose_reply", json!(a), None))
+        }
         "request_approval" => {
             let a: AskArgs = serde_json::from_value(args).map_err(bad)?;
             if a.task_id == Some(0) || !text_ok(&a.question, MAX_REASON) {
@@ -1864,6 +1894,7 @@ mod tests {
                 "read_reports",
                 "search_code",
                 "gitlab_list",
+                "propose_reply",
                 "comment_on",
                 "ask_human",
                 "request_human_takeover",
@@ -2234,6 +2265,23 @@ mod tests {
         }
         // request_approval：問題 1..=MAX_REASON 字元、不可只有空白；task_id 選用且 >= 1；型別混淆、未知欄位拒絕
         assert!(v("request_approval", json!({"question": "刪除舊的 migration？"})).is_ok());
+        // propose_reply：id >= 1、內容 1..=MAX_COMMENT bytes 且不可只有空白；型別混淆、未知欄位 (指定專案、跳過核准) 拒絕
+        assert!(v("propose_reply", json!({"id": 1, "body": "**LGTM**"})).is_ok());
+        assert!(v("propose_reply", json!({"id": 1, "body": "a".repeat(MAX_COMMENT)})).is_ok());
+        for bad in [
+            json!({"id": 0, "body": "x"}),
+            json!({"id": -1, "body": "x"}),
+            json!({"id": "1", "body": "x"}),
+            json!({"id": 1, "body": " \n\t"}),
+            json!({"id": 1, "body": "a".repeat(MAX_COMMENT + 1)}),
+            json!({"id": 1, "body": ["x"]}),
+            json!({"id": 1}),
+            json!({"id": 1, "body": "x", "project": "other/x"}),
+            json!({"id": 1, "body": "x", "approval_id": 3}),
+            json!({"id": 1, "body": "x", "approved": true}),
+        ] {
+            assert!(v("propose_reply", bad.clone()).is_err(), "{bad}");
+        }
         // list_*：list_projects 不帶 project，其他一定要；型別混淆、未知欄位、頁數與數量上限
         assert!(v("list_projects", json!({})).is_ok());
         assert!(v("list_projects", json!({"search": "app", "page": 2})).is_ok());

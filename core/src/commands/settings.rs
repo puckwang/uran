@@ -56,11 +56,22 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             if let Some(upstream) = secrets::registry_upstream(&name) {
                 return super::policy::unset_registry_secret(ctx, &name, upstream);
             }
+            let before = crate::terms::Terms::load(&ctx.home);
             secrets::unset(&ctx.home, &name)?;
             audit(ctx, json!({"key": "secret", "op": "unset", "name": name}));
+            warn_would_block(&before, &crate::terms::Terms::load(&ctx.home));
             notice_agent(&name);
             Ok(())
         }
+    }
+}
+
+/// 警告 B：這個變更讓 GitLab 任務停止處理 (只警告，變更照常儲存；之後由 core 阻擋)
+fn warn_would_block(before: &crate::terms::Terms, after: &crate::terms::Terms) {
+    if crate::terms::would_block(before, after) {
+        eprintln!("[uran] warning: {}", crate::terms::WOULD_BLOCK_MESSAGE);
+        eprintln!("[uran] {}", crate::sanitize::terminal_safe(&after.blocked_message()));
+        eprintln!("[uran] see {}", crate::terms::LEGAL_URL);
     }
 }
 
@@ -69,6 +80,11 @@ fn notice_agent(name: &str) {
     if matches!(name, "anthropic-api-key" | "claude-oauth-token" | "github") {
         println!(
             "the agent container gets the new value on the next `uran start` or `uran agent` (recreated when no session is open); revoke the old value at its provider too"
+        );
+    }
+    if name == "gitlab-bot-token" {
+        println!(
+            "the core daemon and oberon use the new token after the next `uran start`; revoke the old token in GitLab too"
         );
     }
 }
@@ -117,6 +133,8 @@ const KEYS: &[&str] = &[
     "gitlab.extra_branch_prefixes",
     "gitlab.poll_interval",
     "gitlab.comment_visibility",
+    "gitlab.comment_prefix",
+    "gitlab.comment_suffix",
     "gitlab.projects",
     "gitlab.groups",
     "gitlab.allow.review_mr",
@@ -134,6 +152,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.max_changed_files",
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
+    "gitlab.mr.comment_draft",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
     "gitlab.issue.triggers",
@@ -200,6 +219,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.extra_branch_prefixes", Level::Direct),
     ("gitlab.poll_interval", Level::Direct),
     ("gitlab.comment_visibility", Level::Direct),
+    // 使用者自己的文字 (清洗後才加上)；quick action 由 config 的檢查拒絕
+    ("gitlab.comment_prefix", Level::Direct),
+    ("gitlab.comment_suffix", Level::Direct),
     ("gitlab.projects", Level::Direct),
     ("gitlab.groups", Level::Direct),
     ("gitlab.allow.review_mr", Level::Direct),
@@ -217,6 +239,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.max_changed_files", Level::Direct),
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
+    ("gitlab.mr.comment_draft", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
     ("gitlab.issue.triggers", Level::Direct),
@@ -264,6 +287,10 @@ pub fn apply_web(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
             Some("true") => true,
             Some(_) => return Err(Error::new("db.enabled must be true or false")),
         };
+        // 停用時一併移除永久轉送 (同 `uran db disable`)
+        if !new.db.enabled {
+            new.db.forward = None;
+        }
         return Ok(new);
     }
     apply_set(cfg, key, raw)
@@ -288,7 +315,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
     let boolean = key.starts_with("gitlab.allow.")
         || matches!(
             field,
-            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys"
+            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys" | "comment_draft"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -391,6 +418,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || n.mr.max_changed_files > o.mr.max_changed_files
         // 一次請求更多相關 MR (仍需逐次核准，但一次交給 agent 的 MR 變多)
         || n.mr.max_related > o.mr.max_related
+        // MR 的留言從 draft (使用者送出) 改為直接發出
+        || (o.mr.comment_draft && !n.mr.comment_draft)
         // 保留更多 repo 的 Claude 設定 (agent 會讀到 repo 作者寫的設定)
         || n.repo_claude.keep.iter().any(|l| !o.repo_claude.keep.contains(l))
         // 排除清單少了項目 (範圍變大)
@@ -751,9 +780,15 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
         let ws = agent::workspace_path(&new)?;
         agent::check_workspace(&ws, &ctx.home.root, &home::user_home()?)?;
     }
+    let auth = crate::terms::auth(&ctx.home);
+    let (before, after) = (
+        crate::terms::Terms::new(auth, &ctx.cfg.gitlab),
+        crate::terms::Terms::new(auth, &new.gitlab),
+    );
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);
+    warn_would_block(&before, &after);
     println!("saved; applies on the next `uran start` (the agent is recreated when no session is open)");
     if moved {
         daemon::stop(ctx)?;
@@ -783,9 +818,15 @@ pub fn db(ctx: &mut Context, cmd: DbCmd) -> Result<()> {
     let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
     cfg.db.enabled = enable;
+    // 停用時一併移除永久轉送 (再啟用不會自動恢復轉送)
+    let unforward = if enable { None } else { cfg.db.forward.take() };
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     audit(ctx, json!({"key": "db.enabled", "op": "set", "value": enable}));
+    if let Some(p) = unforward {
+        audit(ctx, json!({"key": "db.forward", "op": "unset", "value": p}));
+        println!("the permanent forward of the database (127.0.0.1:{p}) is removed");
+    }
     if !enable {
         if let Ok(mut cmd) = ctx.compose_all() {
             process::succeeds(cmd.args(["rm", "-s", "-f", Service::Db.name()]));
@@ -1275,6 +1316,42 @@ mod tests {
         }
     }
 
+    /// gitlab.mr.comment_draft：預設 false；開啟不是放寬，關閉 (留言改為直接發出) 是；只接受 true、false
+    #[test]
+    fn comment_draft_key() {
+        let cfg = Config::default();
+        assert!(!cfg.gitlab.mr.comment_draft);
+        let on = apply_set(&cfg, "gitlab.mr.comment_draft", Some("true")).unwrap();
+        assert!(on.gitlab.mr.comment_draft);
+        assert!(!loosening(&cfg, &on), "turning drafts on tightens");
+        assert!(loosening(&on, &cfg), "turning drafts off loosens");
+        assert!(loosening(
+            &on,
+            &apply_set(&on, "gitlab.mr.comment_draft", None).unwrap()
+        ));
+        for bad in ["TRUE", "1", "yes", "true ", ""] {
+            assert!(
+                apply_set(&cfg, "gitlab.mr.comment_draft", Some(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(level("gitlab.mr.comment_draft"), Some(Level::Direct));
+        assert!(
+            apply_web(&cfg, "gitlab.mr.comment_draft", Some("true"))
+                .unwrap()
+                .gitlab
+                .mr
+                .comment_draft
+        );
+        for key in [
+            "gitlab.mr.COMMENT_DRAFT",
+            "gitlab.comment_draft",
+            "gitlab.mr.comment-draft",
+        ] {
+            assert_eq!(level(key), None, "{key}");
+        }
+    }
+
     /// agent.audit_source：預設 otel；改為 hook 是放寬 (--yes)，改回 otel 不是；只接受 otel、hook (大小寫、空白不行)
     #[test]
     fn audit_source_key() {
@@ -1631,6 +1708,18 @@ mod tests {
         assert!(apply_web(&cfg, "db.enabled", Some("true")).unwrap().db.enabled);
         assert!(!apply_web(&cfg, "db.enabled", None).unwrap().db.enabled);
         assert!(apply_web(&cfg, "db.enabled", Some("yes")).is_err());
+        // 停用 db 時永久轉送一併移除；db.forward 不能由設定寫入 (只有 forward.db 與 forward.stop)
+        let mut fwd = cfg.clone();
+        fwd.db.enabled = true;
+        fwd.db.forward = Some(15432);
+        assert_eq!(apply_web(&fwd, "db.enabled", None).unwrap().db.forward, None);
+        assert_eq!(
+            apply_web(&fwd, "db.enabled", Some("true")).unwrap().db.forward,
+            Some(15432)
+        );
+        for k in ["db.forward", "DB.forward", "db.forward ", "db..forward"] {
+            assert!(apply_web(&fwd, k, Some("2222")).is_err(), "{k}");
+        }
         assert_eq!(
             apply_web(&cfg, "engine", Some("podman")).unwrap().engine,
             crate::config::EnginePref::Podman

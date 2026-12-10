@@ -16,8 +16,8 @@ use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
     AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile,
-    ClaudeView, EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_RUN_SLOT,
-    MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
+    ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView,
+    ListeningPort, MAX_RUN_SLOT, MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -152,8 +152,9 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         .cloned()
         .ok_or_else(|| format!("no agent {name}"))?;
     let settings = crate::claude::read_agent_settings(&ctx.home, name).map_err(safe)?;
-    // 讀不到時回錯誤 (顯示空白的話，存檔會蓋掉原檔)
-    let memory = read_agent_memory(ctx, &a.environment, name).map_err(safe)?;
+    // 只讀，不啟動或重建容器：容器沒在執行 (停止、被誘餌鎖住) 時顯示說明 (存檔時拒絕)；
+    // 執行中卻讀不到時回錯誤 (顯示空白的話，存檔會蓋掉原檔)
+    let memory = view_agent_memory(ctx, &a.environment, name).map_err(safe)?;
     to_value(AgentDetail {
         name: name.to_string(),
         environment: a.environment.clone(),
@@ -161,6 +162,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         task_minutes: a.auto.task_minutes,
         rules: a.auto.rules.iter().map(rule_view).collect(),
         model: a.model.as_deref().map(|m| mask.field(m)),
+        permission_mode: a.permission_mode.clone(),
         supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
         supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
         memory: mask.editable(&memory),
@@ -307,11 +309,19 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     entry.auto.task_minutes = u32::from(a.task_minutes);
     entry.auto.rules = rules;
     entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
+    entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
     entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
     set_supervisors(&mut cfg, &name, a.supervisors.items())?;
     let after = snapshot(&cfg);
     // 新增監督關係是放寬：supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議 (WebUI 先確認)
+    // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
+    let mode_before = before
+        .get("permission_mode")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let loosening = loosening
+        || agents::permission_mode_rank(a.permission_mode.as_ref().map(|m| m.as_str()))
+            > agents::permission_mode_rank(mode_before.as_deref())
         || supervision_pairs(&cfg, &name)
             .difference(&pairs_before)
             .next()
@@ -347,6 +357,10 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
             crate::claude::write_agent_settings(&ctx.home, name, a.text.as_str()).map_err(safe)?;
         }
         AgentFileKind::Memory => {
+            if a.text.as_str().starts_with(MEMORY_NOT_LOADED) {
+                return Err("CLAUDE.md was not loaded (the environment was not running); reload the page after a session starts".into());
+            }
+            services::ensure_environment(&fresh(ctx, cfg.clone()), &entry.environment).map_err(safe)?;
             let old = read_agent_memory(ctx, &entry.environment, name).map_err(safe)?;
             mask.check_edit(&old, a.text.as_str())?;
             audit_first(
@@ -362,11 +376,33 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
     Ok(json!({}))
 }
 
-/// Agent 的 CLAUDE.md 在 workspace：在 Environment 的容器內讀寫 (不在主機上跟隨 agent 可改的路徑)
-/// (daemon 的 ctx.cfg 是啟動時的設定：以目前的設定確認 Environment，之後新增的也找得到)
+/// Agent 頁面在容器沒在執行時顯示的說明的開頭 (不是 CLAUDE.md 的內容：以它開頭的內容不存檔)
+const MEMORY_NOT_LOADED: &str = "\u{FFFD} uran: CLAUDE.md is not loaded";
+
+/// Agent 頁面的 CLAUDE.md：只讀，不啟動或重建 Environment 的容器 (最多 8 GB)。
+/// 被誘餌鎖住、停止或確認不了時回傳說明 ([`MEMORY_NOT_LOADED`] 開頭)，頁面的其他設定照常顯示
+fn view_agent_memory(ctx: &Context, env: &str, name: &str) -> crate::error::Result<String> {
+    let reason = match super::decoy::locks(&ctx.home) {
+        Ok(l) if l.contains_key(env) => Some("is locked by a decoy file (uran decoy ack)"),
+        Ok(_) => match services::environment_running(ctx, env) {
+            Ok(true) => None,
+            Ok(false) => Some("is not running"),
+            Err(_) => Some("could not be checked"),
+        },
+        Err(_) => Some("could not be checked (the decoy locks are unreadable)"),
+    };
+    match reason {
+        Some(r) => Ok(format!(
+            "{MEMORY_NOT_LOADED}: the container of environment {env} {r}. \
+             It is shown after a session of this agent starts; saving this text is refused."
+        )),
+        None => read_agent_memory(ctx, env, name),
+    }
+}
+
+/// Agent 的 CLAUDE.md 在 workspace：在 Environment 的容器內讀寫 (不在主機上跟隨 agent 可改的路徑)。
+/// 不啟動容器：寫入前由呼叫端 [`services::ensure_environment`]
 fn memory_cmd(ctx: &Context, env: &str, name: &str, script: &str) -> crate::error::Result<std::process::Command> {
-    let cfg = load_cfg(ctx).map_err(Error::new)?;
-    services::ensure_environment(&super::web::fresh(ctx, cfg), env)?;
     let mut cmd = ctx.engine()?.cli();
     cmd.args([
         "exec",
@@ -722,6 +758,9 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
             None => agents::next_slot(&cfg.environments).map_err(safe)?,
         };
     }
+    if old.is_none() {
+        envs::check_no_stale_lock(&ctx.home, &name).map_err(safe)?;
+    }
     new.check(&name).map_err(safe)?;
     let loosening = old.as_ref().is_none_or(|o| envs::loosened(&cfg, o, &new));
     audit_first(
@@ -749,7 +788,7 @@ pub(super) fn agent_delete(ctx: &Context, actor: &Username, name: &str) -> OpRes
         Some(actor),
         json!({"key": "agents", "op": "remove", "agent": name}),
     )?;
-    super::agent::remove_agent(&ctx.home, &mut cfg, name).map_err(safe)?;
+    super::agent::remove_agent(&ctx.home, &mut cfg, &store, name, &format!("web:{}", actor.as_str())).map_err(safe)?;
     Ok(json!({}))
 }
 
@@ -803,27 +842,20 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
     Ok(json!({}))
 }
 
+/// 刪除 Environment (`uran env remove` 相同的檢查與步驟)；它的暫時轉送一起停止
 pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
-    if name == agents::DEFAULT_ENV {
-        return Err("the default environment cannot be removed".into());
-    }
-    if let Some((a, _)) = cfg.agents.iter().find(|(_, a)| a.environment == name) {
-        return Err(format!("agent {a} uses {name}; move it first"));
-    }
-    if !cfg.environments.contains_key(name) {
-        return Err(format!("no environment {name}"));
-    }
-    crate::commands::services::check_environment_removable(ctx, name).map_err(safe)?;
+    let store = crate::tasks::Store::open(&ctx.home).map_err(internal)?;
+    super::envs::check_removable(ctx, &cfg, &store, name).map_err(safe)?;
     audit_first(
         ctx,
         "settings_changed",
         Some(actor),
         json!({"key": "environments", "op": "remove", "value": name}),
     )?;
-    crate::commands::services::remove_environment_container(ctx, name).map_err(safe)?;
-    cfg.environments.remove(name);
+    super::envs::remove_environment(ctx, &mut cfg, name).map_err(safe)?;
     save_config(ctx, cfg, true)?;
+    stop_forwards_of(name);
     Ok(json!({}))
 }
 
@@ -1024,6 +1056,8 @@ pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskM
         return Err("invalid project".into());
     }
     let kind = a.kind.as_str();
+    // 條款風險：OAuth 多人時不建立新的 GitLab 任務
+    crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
     audit_first(
         ctx,
         "web",
@@ -1047,6 +1081,10 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
         .map_err(internal)?
         .filter(|t| t.status == Status::Claimed)
         .ok_or_else(|| format!("task {} is not claimed", a.id.get()))?;
+    // 條款風險：轉移後由對方的任何 session 處理，視同互動 session 接手 (同 agent 的 transfer_task)
+    crate::terms::Terms::load(&ctx.home)
+        .check_run(&t, false)
+        .map_err(safe)?;
     let from = t.claimed_by.clone().unwrap_or_default();
     audit_first(
         ctx,
@@ -1272,7 +1310,10 @@ pub const FORWARD_MAX_MINUTES: u16 = 480;
 pub const MAX_FORWARDS: usize = 8;
 
 struct Forward {
+    /// 轉送內建 PostgreSQL 時為空字串 (見 `db`)
     environment: String,
+    /// 轉送內建 PostgreSQL (`db` 容器內的 5432)
+    db: bool,
     port: u16,
     /// 到期時間；永久轉送為 `i64::MAX`
     until_ms: i64,
@@ -1289,6 +1330,22 @@ fn forwards() -> std::sync::MutexGuard<'static, Vec<Forward>> {
     g
 }
 
+/// 有執行中的暫時轉送的 Environment (閒置停止不算它們閒置)
+pub fn forwarded_environments() -> Vec<String> {
+    forwards()
+        .iter()
+        .filter(|f| !f.permanent)
+        .map(|f| f.environment.clone())
+        .collect()
+}
+
+/// 停止一個 Environment 的暫時轉送 (刪除 Environment 時)
+fn stop_forwards_of(env: &str) {
+    for f in forwards().iter().filter(|f| f.environment == env) {
+        f.stop.store(true, Ordering::SeqCst);
+    }
+}
+
 /// 執行中的轉送 + 設定了但還沒開始的永久轉送 (`active: false`)
 pub(super) fn forward_list(ctx: &Context) -> OpResult {
     let mut list: Vec<ForwardView> = forwards()
@@ -1299,9 +1356,22 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
             until_ms: (!f.permanent).then_some(f.until_ms),
             permanent: f.permanent,
             active: true,
+            db: f.db,
         })
         .collect();
     if let Ok(cfg) = load_cfg(ctx) {
+        if let Some(p) = cfg.db.forward
+            && !list.iter().any(|f| f.port == p)
+        {
+            list.push(ForwardView {
+                environment: String::new(),
+                port: p,
+                until_ms: None,
+                permanent: true,
+                active: false,
+                db: true,
+            });
+        }
         for (env, e) in &cfg.environments {
             for p in &e.forwards {
                 if !list.iter().any(|f| f.port == *p) {
@@ -1311,6 +1381,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                         until_ms: None,
                         permanent: true,
                         active: false,
+                        db: false,
                     });
                 }
             }
@@ -1368,11 +1439,20 @@ pub fn listening(text: &str) -> Vec<u16> {
     out
 }
 
-/// 開始轉送主機的 `127.0.0.1:<port>` → Environment 容器內的同一個 port (每條連線 `exec` 一次)。
+/// 轉送的目的地
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// Environment 容器內的同一個 port
+    Env(&'a str),
+    /// 內建 PostgreSQL (`db` 容器內的 5432，同 `uran db forward`)
+    Db,
+}
+
+/// 開始轉送主機的 `127.0.0.1:<port>` → 目的地 (每條連線 `exec` 一次)。
 /// 永久轉送沒有期限，設定移除時由 [`reconcile_forwards`] 停止
 fn spawn_forward(
     ctx: &Context,
-    env: &str,
+    target: Target,
     port: u16,
     until_ms: i64,
     permanent: bool,
@@ -1397,14 +1477,26 @@ fn spawn_forward(
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
+    let (environment, args, db) = match target {
+        Target::Env(env) => (
+            env.to_string(),
+            super::forward::exec_args_in(&agents::container(env), port),
+            false,
+        ),
+        Target::Db => (
+            String::new(),
+            super::forward::db_exec_args().iter().map(|s| s.to_string()).collect(),
+            true,
+        ),
+    };
     forwards().push(Forward {
-        environment: env.to_string(),
+        environment,
+        db,
         port,
         until_ms,
         permanent,
         stop: stop.clone(),
     });
-    let args = super::forward::exec_args_in(&agents::container(env), port);
     std::thread::spawn(move || {
         let active = Arc::new(AtomicUsize::new(0));
         while !stop.load(Ordering::SeqCst) && time::now_ms() < until_ms {
@@ -1417,7 +1509,12 @@ fn spawn_forward(
                     }
                     let (engine, args, active) = (engine.clone(), args.clone(), active.clone());
                     std::thread::spawn(move || {
-                        let mut cmd = engine.cli();
+                        // db：compose 的服務名稱 (db 沒有固定的容器名稱)；Environment：容器名稱
+                        let mut cmd = if db {
+                            super::compose_all_of(&engine)
+                        } else {
+                            engine.cli()
+                        };
                         cmd.args(&args);
                         let _ = super::forward::relay_stream(stream, cmd);
                         active.fetch_sub(1, Ordering::SeqCst);
@@ -1443,9 +1540,13 @@ pub fn reconcile_forwards(ctx: &Context) {
         .iter()
         .flat_map(|(n, e)| e.forwards.iter().map(move |p| (n.clone(), *p)))
         .collect();
+    // db：停用 db 時暫時與永久的轉送都停止
+    let db_want = cfg.db.forward.filter(|_| cfg.db.enabled);
     for f in forwards().iter() {
         // 永久轉送：設定中沒有了就停止；暫時轉送：Environment 不在了 (刪除、CLI 改名) 就停止
-        let gone = if f.permanent {
+        let gone = if f.db {
+            !cfg.db.enabled || (f.permanent && db_want != Some(f.port))
+        } else if f.permanent {
             !want.iter().any(|(e, p)| *e == f.environment && *p == f.port)
         } else {
             !cfg.environments.contains_key(&f.environment) && f.environment != agents::DEFAULT_ENV
@@ -1455,11 +1556,22 @@ pub fn reconcile_forwards(ctx: &Context) {
         }
     }
     let running: Vec<u16> = forwards().iter().map(|f| f.port).collect();
+    if let Some(port) = db_want
+        && !running.contains(&port)
+    {
+        match spawn_forward(ctx, Target::Db, port, i64::MAX, true) {
+            Ok(()) => dlog!("forward: 127.0.0.1:{port} → db (permanent)"),
+            Err(e) => dlog!(
+                "forward: permanent 127.0.0.1:{port} → db not started: {}",
+                crate::sanitize::terminal_safe(&e)
+            ),
+        }
+    }
     for (env, port) in want {
         if running.contains(&port) {
             continue;
         }
-        match spawn_forward(ctx, &env, port, i64::MAX, true) {
+        match spawn_forward(ctx, Target::Env(&env), port, i64::MAX, true) {
             Ok(()) => dlog!("forward: 127.0.0.1:{port} → {env} (permanent)"),
             Err(e) => dlog!(
                 "forward: permanent 127.0.0.1:{port} → {env} not started: {}",
@@ -1514,13 +1626,72 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
         json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "minutes": a.minutes, "loosening": true}),
     )?;
     let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
-    spawn_forward(ctx, &env, a.port, until_ms, false)?;
+    spawn_forward(ctx, Target::Env(&env), a.port, until_ms, false)?;
+    Ok(json!({"until_ms": until_ms}))
+}
+
+/// `forward.db`：內建 PostgreSQL 轉送到主機的 `127.0.0.1:<port>` (放寬，稽核記 loosening)。
+/// db 停用時拒絕；永久寫進 `db.forward` (只有一個)，暫時的同 Environment 的暫時轉送
+pub(super) fn forward_db(ctx: &Context, actor: &Username, a: &DbForwardStart) -> OpResult {
+    if a.port < agents::MIN_FORWARD_PORT {
+        return Err("ports below 1024 cannot be forwarded to the host".into());
+    }
+    if a.permanent {
+        let (_g, _lock, mut cfg) = write_lock(ctx)?;
+        if !cfg.db.enabled {
+            return Err("the database is disabled".into());
+        }
+        if let Some(p) = cfg.db.forward {
+            return Err(format!("the database is already forwarded to port {p}"));
+        }
+        cfg.db.forward = Some(a.port);
+        cfg.check().map_err(safe)?;
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "db.forward", "op": "set", "value": a.port, "loosening": true}),
+        )?;
+        save_config(ctx, cfg, false)?;
+        reconcile_forwards(ctx);
+        return Ok(json!({"until_ms": null}));
+    }
+    let cfg = load_cfg(ctx)?;
+    if !cfg.db.enabled {
+        return Err("the database is disabled".into());
+    }
+    if a.minutes > FORWARD_MAX_MINUTES {
+        return Err("at most 480 minutes".into());
+    }
+    if forwards().iter().filter(|f| !f.permanent).count() >= MAX_FORWARDS {
+        return Err(format!("at most {MAX_FORWARDS} forwards at a time"));
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "forward", "op": "start", "target": "db", "port": a.port, "minutes": a.minutes, "loosening": true}),
+    )?;
+    let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
+    spawn_forward(ctx, Target::Db, a.port, until_ms, false)?;
     Ok(json!({"until_ms": until_ms}))
 }
 
 pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> OpResult {
     // 永久轉送：從設定移除後對齊
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    if cfg.db.forward == Some(a.port) {
+        cfg.db.forward = None;
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "db.forward", "op": "unset", "value": a.port}),
+        )?;
+        save_config(ctx, cfg, false)?;
+        reconcile_forwards(ctx);
+        return Ok(json!({}));
+    }
     if let Some((env, e)) = cfg.environments.iter_mut().find(|(_, e)| e.forwards.contains(&a.port)) {
         let env = env.clone();
         e.forwards.retain(|p| *p != a.port);
@@ -1542,7 +1713,7 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": "forward", "op": "stop", "environment": f.environment, "port": a.port}),
+        json!({"key": "forward", "op": "stop", "environment": f.environment, "db": f.db, "port": a.port}),
     )?;
     f.stop.store(true, Ordering::SeqCst);
     Ok(json!({}))
@@ -1551,6 +1722,83 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// db 的轉送：db 停用、1024 以下拒絕；永久只有一個、寫進 db.forward ，
+    /// forward.stop 從設定移除；停用 db 後對齊時不會再開始
+    #[test]
+    fn db_forward_needs_the_database_and_is_one_permanent_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::with_workspace(Some("/w"));
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home.clone(), cfg.clone());
+        let me = Username::parse("uran").unwrap();
+        let start = |port, permanent| DbForwardStart {
+            port,
+            minutes: 30,
+            permanent,
+        };
+        // db 停用：暫時與永久都拒絕
+        assert!(
+            forward_db(&ctx, &me, &start(15432, false))
+                .unwrap_err()
+                .contains("disabled")
+        );
+        assert!(
+            forward_db(&ctx, &me, &start(15432, true))
+                .unwrap_err()
+                .contains("disabled")
+        );
+        cfg.db.enabled = true;
+        cfg.save(&home).unwrap();
+        for p in [0, 22, 1023] {
+            assert!(forward_db(&ctx, &me, &start(p, true)).is_err(), "{p}");
+        }
+        // WebUI 的 port 不行
+        assert!(forward_db(&ctx, &me, &start(cfg.web.port, true)).is_err());
+        assert_eq!(Config::load(&home).unwrap().db.forward, None);
+        // 永久：寫進設定 (轉送本身由對齊開始；測試環境沒有容器引擎時不開始，列為 active: false)
+        forward_db(&ctx, &me, &start(25432, true)).unwrap();
+        assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
+        assert!(
+            forward_db(&ctx, &me, &start(25433, true))
+                .unwrap_err()
+                .contains("already")
+        );
+        let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
+        assert!(
+            list.iter()
+                .any(|f| f.db && f.port == 25432 && f.permanent && f.environment.is_empty())
+        );
+        forward_stop(&ctx, &me, &ForwardStop { port: 25432 }).unwrap();
+        assert_eq!(Config::load(&home).unwrap().db.forward, None);
+    }
+
+    /// 打開 Agent 頁面不啟動容器：被誘餌鎖住或沒在執行時回傳說明 (不是錯誤：其他設定照常顯示)；
+    /// 說明的文字存檔時拒絕 (不會蓋掉實際的 CLAUDE.md)
+    #[test]
+    fn agent_memory_view_never_starts_the_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.entry("main".into()).or_default();
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        super::super::decoy::lock(&ctx.home, "default", "/opt/backup/.env", &["open".into()]).unwrap();
+        let v = view_agent_memory(&ctx, "default", "main").unwrap();
+        assert!(v.starts_with(MEMORY_NOT_LOADED) && v.contains("decoy"), "{v}");
+        let d = agent_get(&ctx, &Masker::new(&[]), "main").unwrap();
+        assert!(d["memory"].as_str().unwrap().starts_with(MEMORY_NOT_LOADED));
+        assert_eq!(d["environment"], "default");
+        super::super::decoy::ack(&ctx.home, "default").unwrap();
+        // 容器不存在 (或沒有容器引擎)：同樣只回傳說明
+        let v = view_agent_memory(&ctx, "default", "main").unwrap();
+        assert!(v.starts_with(MEMORY_NOT_LOADED), "{v}");
+        let f: AgentFile =
+            serde_json::from_value(json!({"name": "main", "file": "memory", "text": v + "\nmore"})).unwrap();
+        let e = agent_file(&ctx, &Masker::new(&[]), &Username::parse("uran").unwrap(), &f).unwrap_err();
+        assert!(e.contains("not loaded"), "{e}");
+    }
 
     #[test]
     fn claude_user_files_are_fixed_paths() {

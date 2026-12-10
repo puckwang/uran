@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allAlerts, alertsOf, type Shared } from "../src/pages/OverviewWidgets";
-import { shade, compact, DEFAULT_OPTIONS, DEFAULTS, DISMISS_MS, defaultLayout, dismiss, dropItem, envService, failureRate, groupUsage, histogram, hostName, hostRows, logLevel, mergeLogs, isDismissed, moveItem, parseLayout, quotaLabel, repoState, setItem, systemPercents, stack, toneAt, waitedMinutes } from "../src/lib/dashboard";
+import { shade, compact, DEFAULT_OPTIONS, DEFAULTS, defaultLayout, dropItem, envService, failureRate, groupUsage, histogram, hostName, hostRows, liveQuota, logLevel, mergeLogs, moveItem, parseLayout, quotaLabel, repoState, setItem, systemPercents, stack, toneAt, waitedMinutes } from "../src/lib/dashboard";
 
 const ids = (l: { items: { id: string }[] }) => l.items.map((x) => x.id);
 
@@ -30,12 +29,13 @@ describe("parseLayout", () => {
     expect(new Set(ids(l)).size).toBe(DEFAULTS.length);
   });
 
-  it("範圍只收三種；略過的項目只留 24 小時內、時間合理的", () => {
-    const now = 10 * DISMISS_MS;
+  it("範圍只收三種", () => {
     expect(parseLayout('{"range":"7d"}').range).toBe("7d");
     for (const r of ["7D", "30d", 1, null]) expect(parseLayout(JSON.stringify({ range: r })).range).toBe("1h");
-    const l = parseLayout(JSON.stringify({ dismissed: { a: now - 1, b: now - DISMISS_MS, c: now + 1, d: "x", e: Number.NaN } }), now);
-    expect(l.dismissed).toEqual({ a: now - 1 });
+    // 舊版的待處理 widget 與略過的項目丟掉 (待處理移到頂列的鈴鐺)
+    const old = parseLayout(JSON.stringify({ items: [{ id: "alerts", size: 4 }], dismissed: { a: 1 } }));
+    expect(ids(old)).not.toContain("alerts");
+    expect(old).not.toHaveProperty("dismissed");
   });
 
   it("widget 的設定：整數且在範圍內才採用；門檻必須 warn < bad，否則兩個都用預設值", () => {
@@ -66,25 +66,19 @@ describe("版面操作", () => {
     const l = setItem(defaultLayout(), "recent", { hide: true });
     const m = moveItem(l, "system", -1);
     // system 跳過隱藏的 recent，和 queue 交換
-    expect(ids(m).slice(0, 4)).toEqual(["alerts", "system", "recent", "queue"]);
-    expect(moveItem(l, "alerts", -1)).toBe(l);
+    expect(ids(m).slice(0, 3)).toEqual(["system", "recent", "queue"]);
+    expect(moveItem(l, "queue", -1)).toBe(l);
     const last = l.items.filter((x) => !x.hide).at(-1)!.id;
     expect(moveItem(l, last, 1)).toBe(l);
   });
 
   it("拖拉：往後拖放在目標之後、往前拖放在目標之前", () => {
     const l = defaultLayout();
-    expect(ids(dropItem(l, "alerts", "recent")).slice(0, 4)).toEqual(["queue", "recent", "alerts", "system"]);
-    expect(ids(dropItem(l, "system", "queue")).slice(0, 4)).toEqual(["alerts", "system", "queue", "recent"]);
+    expect(ids(dropItem(l, "queue", "system")).slice(0, 3)).toEqual(["recent", "system", "queue"]);
+    expect(ids(dropItem(l, "system", "queue")).slice(0, 3)).toEqual(["system", "queue", "recent"]);
     expect(dropItem(l, "queue", "queue")).toBe(l);
   });
 
-  it("略過 24 小時後再出現", () => {
-    const l = dismiss(defaultLayout(), "decoy:web", 1000);
-    expect(isDismissed(l, "decoy:web", 1000 + DISMISS_MS - 1)).toBe(true);
-    expect(isDismissed(l, "decoy:web", 1000 + DISMISS_MS)).toBe(false);
-    expect(isDismissed(l, "other", 1000)).toBe(false);
-  });
 });
 
 describe("數值", () => {
@@ -95,6 +89,15 @@ describe("數值", () => {
     expect(quotaLabel({ used: 1, resets_at: 101 }, 100)).toBe("1 分後重置");
     expect(quotaLabel({ used: 1, resets_at: 100 + 3600 }, 100)).toBe("1 小時 0 分後重置");
     expect(quotaLabel({ used: 1, resets_at: 100 + 3 * 86400 + 2 * 3600 + 60 }, 100)).toBe("3 天 2 小時後重置");
+  });
+
+  it("配額：重置時間已過的區間視為未知", () => {
+    const w = { used: 95, resets_at: 100 };
+    expect(liveQuota(w, 99)).toBe(w);
+    expect(liveQuota(w, 100)).toBeNull();
+    expect(liveQuota(w, 5000)).toBeNull();
+    expect(liveQuota(null, 0)).toBeNull();
+    expect(liveQuota(undefined, 0)).toBeNull();
   });
 
   it("失敗率", () => {
@@ -307,35 +310,3 @@ describe("Logs", () => {
   });
 });
 
-describe("待處理", () => {
-  const base = (over: Record<string, unknown>) =>
-    ({
-      layout: defaultLayout(),
-      dash: { decoys: [], agent_meta: [{ name: "main", environment: "web" }], reviews: [] },
-      sys: { outdated: [] },
-      pending: [],
-      quota: null,
-      ...over,
-    }) as unknown as Shared;
-  const now = Date.parse("2026-12-08T03:00:00Z");
-  it("誘餌列出被停的 Agent；配額 80% 以上；image 過舊的略過 key 只用種類；review checklist 未標記完", () => {
-    const s = base({
-      dash: { decoys: [{ environment: "web", path: "/opt/.env", events: ["open"], at: "2026-12-08T02:00:00Z" }], agent_meta: [{ name: "main", environment: "web" }], reviews: [{ items: 3, tagged: 1 }, { items: 2, tagged: 2 }] },
-      quota: { five_hour: { used: 81, resets_at: 1_800_000_123 }, seven_day: { used: 79, resets_at: 1 }, updated: null },
-      pending: [{ kind: "image_stale", count: 9, at_ms: null }],
-    });
-    const a = allAlerts(s, now);
-    expect(a.map((x) => x.key)).toEqual(["decoy:web:2026-12-08T02:00:00Z", "quota:5 小時:500000", "image_stale", "review:1"]);
-    expect(a[0]!.text).toContain("已停止 main");
-    expect(a[0]!.tone).toBe("bad");
-    expect(a[3]!.open?.to).toEqual({ kind: "widget", id: "review" });
-    // 略過 (隔天天數變了也還在略過)
-    const dismissed = base({ pending: [{ kind: "image_stale", count: 10, at_ms: null }], layout: dismiss(defaultLayout(), "image_stale", now) });
-    expect(alertsOf(dismissed, now + 3_600_000)).toEqual([]);
-    expect(allAlerts(dismissed, now)).toHaveLength(1);
-  });
-  it("鎖檔讀不到：所有 Environment 不會啟動 (紅)", () => {
-    const a = allAlerts(base({ dash: { decoys: null, agent_meta: [], reviews: [] } }), now);
-    expect(a.map((x) => [x.key, x.tone])).toEqual([["decoy:unreadable", "bad"]]);
-  });
-});

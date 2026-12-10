@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import type { ApprovalView } from "../api/types";
 import { Icon } from "../components/Icon";
-import { useOverview } from "../components/OverviewContext";
+import { ReplyReview } from "../components/ReplyReview";
+import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
 import { actionHint, actionLabel, approvalRisk, approvalTask, firstLines, RISK_TEXT } from "../lib/approvals";
 import { formatRemaining, formatTime, query } from "../lib/format";
@@ -11,7 +12,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
-type Scope = "pending" | "done";
+export type Scope = "pending" | "done";
 const SCOPES = [
   { value: "pending" as Scope, label: "待核准" },
   { value: "done" as Scope, label: "已處理" },
@@ -40,6 +41,12 @@ const expiresAt = (a: ApprovalView) => {
 
 /** 先到期的在前 */
 export const byExpiry = (a: ApprovalView, b: ApprovalView) => expiresAt(a) - expiresAt(b) || a.id - b.id;
+
+/** 新建立的在前 (id 遞增) */
+export const byNewest = (a: ApprovalView, b: ApprovalView) => b.id - a.id;
+
+/** 待核准：先到期的在前 (要先處理)；已處理：新的在前 */
+export const approvalOrder = (scope: Scope) => (scope === "pending" ? byExpiry : byNewest);
 
 const optionsOf = (values: string[], label: (v: string) => string = (v) => v) => [
   { value: ALL, label: "全部" },
@@ -114,7 +121,7 @@ function PendingCard({ a, busy, deciding, onDecide }: { a: ApprovalView; busy: b
           拒絕
         </Btn>
         <Btn success busy={deciding === "approve"} disabled={busy} onClick={() => onDecide("approve")}>
-          核准
+          {a.action === "reply" ? "審查並核准" : "核准"}
         </Btn>
       </div>
     </article>
@@ -136,7 +143,9 @@ function DoneLine({ a }: { a: ApprovalView }) {
         <AgentTask a={a} link={false} />
       </span>
       <span className="sp" />
-      <span className="dim">{formatTime(a.created, false)}</span>
+      <span className="dim" title={`建立時間 ${formatTime(a.created)}`}>
+        {formatTime(a.created, false)}
+      </span>
     </article>
   );
 }
@@ -146,15 +155,18 @@ export function Approvals() {
   const [type, setType] = useState(ALL);
   const [agent, setAgent] = useState(ALL);
   const [q, setQ] = useState("");
-  const { data, error, initial, refreshing, reload } = useApi<ApprovalView[]>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { keep: true, keepKey: scope });
+  // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
+  const { data, error, initial, refreshing, reload } = useApi<ApprovalView[]>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
   const overview = useOverview();
   const action = useAction();
-  const sorted = useMemo(() => (data ? [...data].sort(byExpiry) : null), [data]);
+  const sorted = useMemo(() => (data ? [...data].sort(approvalOrder(scope)) : null), [data, scope]);
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), actionLabel), [data]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent)), [data]);
   // 防呆：高風險的核准先確認 (拒絕與中低風險直接送出)
   const [confirming, setConfirming] = useState<ApprovalView | null>(null);
+  // 回覆 (propose_reply)：核准前一定先看過內容 (預覽、可編輯)
+  const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
 
   const refresh = () => {
     reload();
@@ -187,7 +199,9 @@ export function Approvals() {
                 a={a}
                 busy={action.busy}
                 deciding={deciding?.id === a.id ? deciding.verb : null}
-                onDecide={(v) => (v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v))}
+                onDecide={(v) =>
+                  v === "approve" && a.action === "reply" ? setReviewing(a) : v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v)
+                }
               />
             ) : (
               <DoneLine key={a.id} a={a} />
@@ -196,6 +210,13 @@ export function Approvals() {
         </div>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} />
+      <ReplyReview
+        a={reviewing}
+        busy={action.busy}
+        onClose={() => setReviewing(null)}
+        onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
+        onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+      />
       <Confirm
         message={confirming ? highRiskMessage(confirming) : null}
         title="核准高風險的操作"

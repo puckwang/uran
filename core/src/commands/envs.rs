@@ -35,6 +35,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             if cfg.environments.contains_key(&name) {
                 return Err(Error::new(format!("environment {name} already exists")));
             }
+            check_no_stale_lock(&ctx.home, &name)?;
             let slot = agents::next_slot(&cfg.environments)?;
             cfg.environments.insert(
                 name.clone(),
@@ -49,19 +50,10 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             Ok(())
         }
         EnvCmd::Remove { name } => {
+            let store = Store::open(&ctx.home)?;
             let mut cfg = ctx.cfg.clone();
-            if name == agents::DEFAULT_ENV {
-                return Err(Error::new("the default environment cannot be removed"));
-            }
-            if let Some((a, _)) = cfg.agents.iter().find(|(_, a)| a.environment == name) {
-                return Err(Error::new(format!(
-                    "agent {a} uses {name}; move it first (uran env assign {a} default)"
-                )));
-            }
-            if cfg.environments.remove(&name).is_none() {
-                return Err(Error::new(format!("no environment {name}")));
-            }
-            services::remove_environment_container(ctx, &name)?;
+            check_removable(ctx, &cfg, &store, &name)?;
+            remove_environment(ctx, &mut cfg, &name)?;
             save(ctx, cfg, json!({"key": "environments", "op": "remove", "value": name}))?;
             println!("removed environment {name}");
             Ok(())
@@ -169,7 +161,7 @@ fn list(ctx: &Context) {
 }
 
 /// Environment 改名 (呼叫端已持有全域鎖；存檔、稽核、重建由呼叫端做)：default 不可改名；
-/// 容器在執行、有 session、正在讓 Agent 修改 Claude 設定或有待核准的套件請求時拒絕。
+/// 被誘餌鎖住、容器在執行、有 session、正在讓 Agent 修改 Claude 設定或有待核准的套件、轉送請求時拒絕。
 /// 停止的容器先移除 (容器名稱含 Environment 名稱)，搬移 `~/.uran/environments/<名稱>/`，
 /// 再改寫設定 (Environment、使用它的 Agent；轉送在 Environment 的設定內，跟著改)
 pub fn rename_environment(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
@@ -209,9 +201,25 @@ pub fn check_rename_names(cfg: &Config, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
-fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
-    // package 與轉送的待核准 (detail：`<Environment> …`)：核准後會作用在舊名稱 (或之後同名的另一個 Environment)
-    let prefix = format!("{old} ");
+/// 改名與刪除共同的前提 (不改變任何東西、不碰容器)：
+/// - 沒有被誘餌鎖住 (改名或刪除會略過「確認並寫稽核」才解鎖的流程：先 `uran decoy ack`)；鎖檔讀不到時拒絕
+/// - 沒有它的 package 與轉送待核准 (detail：`<Environment> …`；核准後會作用在舊名稱或之後同名的另一個 Environment)
+/// - Agent 沒有在修改它的 Claude 設定 (含檢視中的提案)
+/// - 沒有 session
+pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> Result<()> {
+    let locks = super::decoy::locks(&ctx.home).map_err(|e| {
+        Error::new(format!(
+            "cannot read the decoy locks ({}); refusing to change {env}",
+            e.0
+        ))
+    })?;
+    if let Some(x) = locks.get(env) {
+        return Err(Error::new(format!(
+            "environment {env} is locked: a decoy file ({}) was touched at {}; check the audit log, then run `uran decoy ack {env}` first",
+            x.path, x.at
+        )));
+    }
+    let prefix = format!("{env} ");
     if let Some(a) = store.approvals(false)?.iter().find(|a| {
         matches!(
             a.action.as_str(),
@@ -219,19 +227,77 @@ fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new
         ) && a.detail.starts_with(&prefix)
     }) {
         return Err(Error::new(format!(
-            "{old} has pending {} request {}; decide it first",
+            "{env} has pending {} request {}; decide it first",
             a.action, a.id
         )));
     }
-    services::check_environment_removable(ctx, old)?;
+    if crate::env_claude::editing(&ctx.home, env) || crate::env_claude::proposal_dir(&ctx.home, env).exists() {
+        return Err(Error::new(format!(
+            "agents are allowed to edit the Claude settings of {env}; finish it first"
+        )));
+    }
+    services::check_environment_removable(ctx, env)
+}
+
+/// 新的名稱 (新增、改名) 不可有之前留下的誘餌鎖 (例如舊版刪除時留下的)：否則一建立就被鎖住；
+/// 確認後以 `uran decoy ack` 解除。鎖檔讀不到時拒絕
+pub fn check_no_stale_lock(home: &crate::home::Home, env: &str) -> Result<()> {
+    let locks = super::decoy::locks(home)
+        .map_err(|e| Error::new(format!("cannot read the decoy locks ({}); refusing to use {env}", e.0)))?;
+    if locks.contains_key(env) {
+        return Err(Error::new(format!(
+            "a decoy lock for {env} remains from an earlier environment; check the audit log, then run `uran decoy ack {env}` first"
+        )));
+    }
+    Ok(())
+}
+
+/// 刪除的檢查 (不改變任何東西；稽核在這之後)：default 不可刪、沒有 Agent 使用、存在，與 [`check_environment_changeable`]
+pub fn check_removable(ctx: &Context, cfg: &Config, store: &Store, name: &str) -> Result<()> {
+    if name == agents::DEFAULT_ENV {
+        return Err(Error::new("the default environment cannot be removed"));
+    }
+    if let Some((a, _)) = cfg.agents.iter().find(|(_, a)| a.environment == name) {
+        return Err(Error::new(format!(
+            "agent {a} uses {name}; move it first (uran env assign {a} default)"
+        )));
+    }
+    if !cfg.environments.contains_key(name) {
+        return Err(Error::new(format!("no environment {name}")));
+    }
+    check_environment_changeable(ctx, store, name)
+}
+
+/// 刪除 (呼叫端已持有全域鎖並呼叫過 [`check_removable`]；存檔由呼叫端做)：移除容器與
+/// `~/.uran/environments/<名稱>/` (之後同名的 Environment 不繼承舊的 CLAUDE.md 與 settings.json)，再從設定移除
+pub fn remove_environment(ctx: &Context, cfg: &mut Config, name: &str) -> Result<()> {
+    services::remove_environment_container(ctx, name)?;
+    remove_environment_dir(&ctx.home, name)?;
+    cfg.environments.remove(name);
+    Ok(())
+}
+
+/// 移除 `~/.uran/environments/<名稱>/`：名稱必須合法 (不含 `/`、`.`)，只在資料目錄內；
+/// 是 symlink 或檔案時只移除它本身，不跟隨
+pub fn remove_environment_dir(home: &crate::home::Home, env: &str) -> Result<()> {
+    if !agents::valid_name(env) || env == agents::DEFAULT_ENV {
+        return Err(Error::new(format!("invalid environment name {env:?}")));
+    }
+    let p = home.path(crate::claude::ENVIRONMENTS_DIR).join(env);
+    match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io(p.display(), e)),
+        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(&p).map_err(|e| Error::io(p.display(), e)),
+        Ok(_) => std::fs::remove_file(&p).map_err(|e| Error::io(p.display(), e)),
+    }
+}
+
+fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
+    check_environment_changeable(ctx, store, old)?;
+    check_no_stale_lock(&ctx.home, new)?;
     if services::environment_running(ctx, old)? {
         return Err(Error::new(format!(
             "the container of {old} is running; stop it first (uran stop, or wait for its idle stop)"
-        )));
-    }
-    if crate::env_claude::editing(&ctx.home, old) || crate::env_claude::proposal_dir(&ctx.home, old).exists() {
-        return Err(Error::new(format!(
-            "agents are allowed to edit the Claude settings of {old}; finish it first"
         )));
     }
     let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
@@ -563,7 +629,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             store.transfer(ap.task_id, &ap.agent, &ap.detail, "user")?;
             store.use_approval(id)?;
             Ok(Some(format!(
-                "task {} is now claimed by {}",
+                "task {} is now queued for {}",
                 ap.task_id,
                 terminal_safe(&ap.detail)
             )))
@@ -693,5 +759,147 @@ mod tests {
         assert_eq!(cfg.environments["web"].pypi.len(), 1, "no duplicates");
         assert!(add_package(&mut cfg, "nope", uran_web_proto::Ecosystem::Npm, "x").is_err());
         assert!(add_package(&mut cfg, "web", uran_web_proto::Ecosystem::Npm, "Bad Name").is_err());
+    }
+
+    fn env_ctx() -> (tempfile::TempDir, Context, Store) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        for (n, slot) in [("web", 1), ("api", 2)] {
+            cfg.environments.insert(
+                n.into(),
+                EnvironmentConfig {
+                    slot,
+                    ..Default::default()
+                },
+            );
+        }
+        let store = Store::open(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        (tmp, ctx, store)
+    }
+
+    /// 被誘餌鎖住的 Environment 不可改名或刪除 (會略過 `uran decoy ack` 的確認)；鎖檔壞掉時也拒絕 (fail closed)。
+    /// 繞過：改成別的名稱再改回、大小寫變形、改成或新增帶著舊鎖的名稱
+    #[test]
+    fn decoy_locked_environments_cannot_be_renamed_or_removed() {
+        let (_t, ctx, store) = env_ctx();
+        super::super::decoy::lock(&ctx.home, "web", "/opt/backup/.env", &["open".into()]).unwrap();
+        let dir = crate::claude::ensure_environment_memory(&ctx.home, "web").unwrap();
+        let mut cfg = ctx.cfg.clone();
+        let e = rename_environment(&ctx, &mut cfg, &store, "web", "web2").unwrap_err().0;
+        assert!(e.contains("uran decoy ack web"), "{e}");
+        assert!(cfg.environments.contains_key("web") && !cfg.environments.contains_key("web2"));
+        assert!(dir.exists(), "nothing moved");
+        let e = check_removable(&ctx, &cfg, &store, "web").unwrap_err().0;
+        assert!(e.contains("uran decoy ack web"), "{e}");
+        // 大小寫變形不是另一個 Environment
+        for v in ["WEB", "Web", "web ", " web"] {
+            assert!(check_removable(&ctx, &cfg, &store, v).is_err(), "{v:?}");
+            assert!(rename_environment(&ctx, &mut cfg, &store, v, "web3").is_err(), "{v:?}");
+        }
+        // 改成帶著舊鎖的名稱 (例如舊版刪除後留下的)：拒絕，不讓鎖套到別的 Environment 或被繞過
+        let e = rename_environment(&ctx, &mut cfg, &store, "api", "web").unwrap_err().0;
+        assert!(e.contains("already exists") || e.contains("decoy"), "{e}");
+        super::super::decoy::lock(&ctx.home, "old", "/opt/backup/.env", &["open".into()]).unwrap();
+        assert!(
+            check_no_stale_lock(&ctx.home, "old")
+                .unwrap_err()
+                .0
+                .contains("uran decoy ack old")
+        );
+        assert!(check_no_stale_lock(&ctx.home, "api").is_ok());
+        let e = rename_environment(&ctx, &mut cfg, &store, "api", "old").unwrap_err().0;
+        assert!(e.contains("uran decoy ack old"), "{e}");
+        assert!(cfg.environments.contains_key("api"));
+        // 確認後解除：之後的檢查不再因為鎖拒絕 (接著是 session、容器的檢查)
+        super::super::decoy::ack(&ctx.home, "web").unwrap();
+        let e = check_environment_changeable(&ctx, &store, "web");
+        assert!(e.is_ok(), "{e:?}");
+        // 鎖檔讀不到：拒絕
+        std::fs::write(
+            ctx.home.path(crate::home::STATE).join(super::super::decoy::LOCK_FILE),
+            "{",
+        )
+        .unwrap();
+        assert!(check_environment_changeable(&ctx, &store, "web").is_err());
+        assert!(check_no_stale_lock(&ctx.home, "new").is_err());
+    }
+
+    /// 刪除與改名有相同的檢查：它的 package、轉送待核准，Agent 正在修改它的 Claude 設定 (檢視中的提案)
+    #[test]
+    fn removal_has_the_same_checks_as_rename() {
+        let (_t, ctx, store) = env_ctx();
+        let cfg = ctx.cfg.clone();
+        assert!(check_removable(&ctx, &cfg, &store, "web").is_ok());
+        assert!(check_removable(&ctx, &cfg, &store, "default").is_err());
+        assert!(check_removable(&ctx, &cfg, &store, "nope").is_err());
+        let task = store.add("t", "", "user").unwrap();
+        for action in [
+            super::super::daemon::PACKAGE_ACTION,
+            super::super::daemon::FORWARD_ACTION,
+        ] {
+            let id = store
+                .request_approval(task, "main", action, action, "s", "web npm react")
+                .unwrap();
+            let e = check_removable(&ctx, &cfg, &store, "web").unwrap_err().0;
+            assert!(e.contains("pending"), "{e}");
+            // 名稱是前綴的另一個 Environment 不受影響
+            assert!(check_removable(&ctx, &cfg, &store, "api").is_ok());
+            store.decide(id, false).unwrap();
+        }
+        assert!(check_removable(&ctx, &cfg, &store, "web").is_ok());
+        let p = crate::env_claude::proposal_dir(&ctx.home, "web");
+        std::fs::create_dir_all(&p).unwrap();
+        assert!(
+            check_removable(&ctx, &cfg, &store, "web")
+                .unwrap_err()
+                .0
+                .contains("Claude settings")
+        );
+        std::fs::remove_dir(&p).unwrap();
+        let mut with_agent = cfg.clone();
+        with_agent.agents.entry("main".into()).or_default().environment = "web".into();
+        assert!(
+            check_removable(&ctx, &with_agent, &store, "web")
+                .unwrap_err()
+                .0
+                .contains("agent main")
+        );
+    }
+
+    /// 刪除時移除 `~/.uran/environments/<名稱>/` (之後同名的不繼承)；只在資料目錄內：
+    /// 不合法的名稱 (路徑穿越) 拒絕，symlink 只移除它本身
+    #[test]
+    fn environment_dir_is_removed_within_the_data_dir_only() {
+        let (t, ctx, _store) = env_ctx();
+        let dir = crate::claude::ensure_environment_memory(&ctx.home, "web").unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        remove_environment_dir(&ctx.home, "web").unwrap();
+        assert!(!dir.exists());
+        remove_environment_dir(&ctx.home, "web").unwrap();
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(outside.join("keep")).unwrap();
+        std::fs::write(outside.join("keep/f"), "x").unwrap();
+        let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
+        for bad in [
+            "..",
+            ".",
+            "",
+            "../outside",
+            "web/../..",
+            "/tmp",
+            "Web",
+            "default",
+            "a\0b",
+            "../../outside/keep",
+        ] {
+            assert!(remove_environment_dir(&ctx.home, bad).is_err(), "{bad:?}");
+        }
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        remove_environment_dir(&ctx.home, "link").unwrap();
+        assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+        assert!(outside.join("keep/f").exists(), "the link target is kept");
+        assert!(root.exists());
     }
 }

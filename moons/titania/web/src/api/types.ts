@@ -266,10 +266,16 @@ export interface Responses {
   "GET /api/settings/config": ConfigView;
   "POST /api/settings/config": ConfigSaved;
   "POST /api/settings/config/cancel": Record<string, never>;
+  "POST /api/settings/config/check": ConfigCheck;
+  "GET /api/terms": TermsView;
   "GET /api/system": SystemView;
   "GET /api/agents/usage": UsageView;
   "GET /api/agents/todos": AgentTodos;
   "GET /api/tasks/{id}/events": TaskDetail;
+  "GET /api/tasks/{id}/drafts": DraftList;
+  "POST /api/tasks/{id}/drafts/publish": Published;
+  "POST /api/tasks/{id}/drafts/delete": Record<string, never>;
+  "GET /api/approvals/{id}/reply": ReplyView;
   "GET /api/auto": AutoStatusView;
   "POST /api/auto/start": Record<string, never>;
   "POST /api/auto/stop": Record<string, never>;
@@ -302,6 +308,7 @@ export interface Responses {
   "GET /api/forwards": ForwardView[];
   "GET /api/forwards/ports": ListeningPort[];
   "POST /api/forwards/start": Record<string, never>;
+  "POST /api/forwards/db": Record<string, never>;
   "POST /api/forwards/stop": Record<string, never>;
   "GET /api/audit/summary": AuditSummary;
   "GET /api/audit/records": RecordPage;
@@ -426,6 +433,8 @@ export interface AgentDetail {
   rules: RuleView[];
   /** claude 的 `--model`；null 為 Claude Code 的預設 */
   model: string | null;
+  /** permissions.defaultMode；null 為沿用 settings.json */
+  permission_mode: string | null;
   /** 這個 Agent 監督的 Agent */
   supervises: string[];
   /** 監督這個 Agent 的 Agent */
@@ -690,6 +699,8 @@ export interface ForwardView {
   permanent: boolean;
   /** 正在轉送；false 時容器沒在執行或 port 被占用 (每 30 秒重試) */
   active: boolean;
+  /** 轉送內建 PostgreSQL (`environment` 為空字串)；舊版 core 沒有這個欄位 */
+  db?: boolean;
 }
 
 /** POST /api/forwards/start */
@@ -709,6 +720,43 @@ export interface ListeningPort {
 /** POST /api/approvals/{id}/approve：套件請求、轉移等核准後立即套用的結果 */
 export interface ApproveResult {
   applied?: string;
+}
+
+/** bot 在 MR 上的 draft note (`gitlab.mr.comment_draft`)；`drafts` 最多 20 則 (也是一次送出的上限) */
+export interface DraftList {
+  total: number;
+  drafts: DraftView[];
+}
+
+export interface DraftView {
+  id: number;
+  /** 內容 (純文字顯示) */
+  note: string;
+  truncated: boolean;
+  path: string | null;
+  line: number | null;
+  reply: boolean;
+}
+
+/** 確定送出的數量 (中途失敗時 `failed` 為原因，其餘未送出) */
+export interface Published {
+  published: number;
+  total: number;
+  failed?: string;
+}
+
+/** agent 提出的回覆 (`propose_reply`)：markdown 原文 */
+export interface ReplyView {
+  id: number;
+  task_id: number;
+  agent: string;
+  kind: "mr" | "issue" | string;
+  project: string;
+  iid: number;
+  body: string;
+  sha256: string;
+  status: ApprovalStatus | string;
+  edited: boolean;
 }
 
 export interface AuditSummary {
@@ -743,11 +791,30 @@ export interface RecordPage {
 export type HostCategory = "main" | "changes" | "logins" | "views" | "gitlab" | "all";
 export type HostOrigin = "all" | "cli" | "web" | "daemon";
 
+/** GET /api/terms：以 Claude 訂閱 (OAuth) 執行他人請求的條款風險 (判斷在 core) */
+export interface TermsView {
+  auth: "oauth" | "api_key";
+  /** single：OAuth 一人 (說明)；blocked：OAuth 多人 (停止)；key_missing：API key 多人、容器沒有 key (停止) */
+  level: "none" | "single" | "blocked" | "key_missing";
+  /** 可觸發的人 (不含 bot) */
+  people: string[];
+  environments: string[];
+  message?: string | null;
+}
+
+/** POST /api/settings/config/check：儲存前的檢查 (不寫入) */
+export interface ConfigCheck {
+  would_block: boolean;
+  message?: string | null;
+}
+
 export interface PendingItem {
   kind: string;
   count: number;
   /** 發生的時間 (epoch 毫秒)；沒有時為 null (伺服器沒給時也沒有) */
   at_ms?: number | null;
+  /** `questions`：最早的提問所屬的任務 (其他種類沒有) */
+  task_id?: number;
 }
 
 export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "auto" | "daemon";

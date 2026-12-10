@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use argon2::{Argon2, PasswordVerifier};
 use axum::body::{Body, to_bytes};
@@ -17,17 +17,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uran_web_proto::admin::{
     AuditSummary, DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView, LogoutReason,
-    PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, UsageView,
+    PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, TermsView, UsageView,
     WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
+use uran_web_proto::review::{DraftDelete, DraftIds, DraftList, DraftPublish, Published, ReplyText, ReplyView};
 use uran_web_proto::settings::{
-    Change, ConfigCancel, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue, SettingKey,
-    SettingValue,
+    Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue,
+    SettingKey, SettingValue,
 };
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
-    ById, Created, Decide, Empty, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
+    ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
     PackageEntry, Query, SecretView, StatusView, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
@@ -571,7 +572,7 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
 /// (authorize 會刪除 session)
 fn authorize(app: &App, cfg: &Config, id: Option<&str>, token: Option<&[u8]>, poll: bool) -> Result<Username, Denied> {
     let mut s = app.sessions(cfg);
-    let now = Instant::now();
+    let now = SystemTime::now();
     let ending = s.ending(id, cfg.credentials, now);
     let r = s.authorize(id, token, poll, cfg.credentials, now);
     drop(s);
@@ -757,10 +758,20 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::TasksRequeue(ById { id }))
         }
         Route::Decide(id, approve) => {
-            try_parse!(empty_body(body));
+            // 拒絕：沒有參數；核准：可帶回覆 (propose_reply) 編輯後的內容 `text`
+            let text = if approve && !body.is_empty() {
+                let raw: RawDecide = try_parse!(structure(body));
+                match raw.text {
+                    Some(t) => Some(try_parse!(typed::<ReplyText>(json!(t), "text"))),
+                    None => None,
+                }
+            } else {
+                try_parse!(empty_body(body));
+                None
+            };
             // 核准時直接套用的變更 (套件、轉移、轉送) 的說明：限制長度、換掉隱藏字元後回給畫面
             match core
-                .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve }))
+                .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve, text }))
                 .await
             {
                 Ok(mut v) => {
@@ -850,6 +861,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        // 儲存前的檢查：與儲存相同的格式檢查，core 不寫入
+        Route::ConfigCheck => view!(ConfigCheck, Op::ConfigCheck(try_parse!(config_set(body)))),
+        Route::Terms => view!(TermsView, Op::TermsGet(Empty {})),
         Route::ConfigCancel => {
             let raw: RawKey = try_parse!(structure(body));
             let key = try_parse!(SettingKey::parse(&raw.key));
@@ -859,6 +873,33 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
         Route::AgentsTodos => view!(AgentTodos, Op::AgentsTodos(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
+        Route::TaskDrafts(id) => view!(DraftList, Op::TasksDrafts(ById { id })),
+        Route::TaskDraftPublish(id) => {
+            // 使用者看過的 draft id (清單的顯示上限內，不重複)：之後才建立的 draft 不會一起送出
+            let raw: RawDraftPublish = try_parse!(structure(body));
+            let r = core
+                .call::<Published>(
+                    user,
+                    Op::TasksDraftPublish(DraftPublish {
+                        id,
+                        draft_ids: raw.draft_ids,
+                    }),
+                )
+                .await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::TaskDraftDelete(id) => {
+            let raw: RawDraftDelete = try_parse!(structure(body));
+            write_op!(Op::TasksDraftDelete(DraftDelete {
+                id,
+                draft_id: raw.draft_id
+            }))
+        }
+        Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
         Route::AutoStart => write_op!(Op::AutoStart(try_parse!(structure(body)))),
         Route::AutoStop => {
@@ -974,6 +1015,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::Forwards => list!(ag::ForwardView, Op::ForwardList(Empty {})),
         Route::ForwardPorts => list!(ag::ListeningPort, Op::ForwardPorts(Empty {})),
         Route::ForwardStart => write_op!(Op::ForwardStart(try_parse!(structure(body)))),
+        Route::ForwardDb => write_op!(Op::ForwardDb(try_parse!(structure(body)))),
         Route::ForwardStop => write_op!(Op::ForwardStop(try_parse!(structure(body)))),
         Route::AuditSummary => {
             let args: Days = try_parse!(query_args(json!({"days": 1}), &[("days", num(q, "days"))]));
@@ -1050,10 +1092,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::LearnApply(args))
         }
         Route::Sessions => {
-            let now = Instant::now();
-            let wall = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
+            let now = SystemTime::now();
+            let wall = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             let ms = |ago: Duration| wall.saturating_sub(ago).as_millis() as u64;
             let list: Vec<SessionItem> = app
                 .sessions(cfg)
@@ -1071,7 +1111,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             let (n, ended) = {
                 let mut s = app.sessions(cfg);
-                let n = s.revoke_others(&a.id, cfg.credentials, Instant::now());
+                let n = s.revoke_others(&a.id, cfg.credentials, SystemTime::now());
                 (n, s.take_ended())
             };
             // 已結束的 (idle、expired) 另記；沒有其他有效 session 時不記 others (沒有 session 結束)
@@ -1175,6 +1215,25 @@ fn audit_args(q: &Params) -> Result<AuditQuery, Invalid> {
 struct RawLogin {
     user: String,
     password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDecide {
+    #[serde(default)]
+    text: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDraftDelete {
+    draft_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDraftPublish {
+    draft_ids: DraftIds,
 }
 
 #[derive(Deserialize)]
@@ -1344,10 +1403,11 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
     lock(&app.backoff).succeed(&name);
     let mut s = app.sessions(cfg);
     // 換新 session (不沿用請求帶來的 id：防 session fixation)；換掉、清掉的 session 寫登出稽核
+    let wall = SystemTime::now();
     if let Some(old) = s.id_from(headers) {
-        s.replace(&old, cfg.credentials, now);
+        s.replace(&old, cfg.credentials, wall);
     }
-    let (id, csrf) = s.create(cfg.user.clone(), cfg.credentials, now);
+    let (id, csrf) = s.create(cfg.user.clone(), cfg.credentials, wall);
     notify_logouts(app, &cfg.user, s.take_ended());
     notify(app, &cfg.user, Op::SessionLogin(Empty {}));
     let mut res = json_response(StatusCode::OK, &LoginOut { csrf: &csrf });

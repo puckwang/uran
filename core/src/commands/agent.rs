@@ -580,8 +580,17 @@ pub fn check_removable(
 }
 
 /// 刪除 Agent：設定 (`[agents.<名稱>]`、分派順序) 與 Tool 權限 (`~/.uran/agents/<名稱>/`)。
+/// 它等待中與已核准未使用的核准 (含轉移給它的) 先失效：核准頁不再列出、核准後也不生效，
+/// 之後建立的同名 Agent 也不能用掉 (失效失敗時不刪除，fail closed)。
 /// workspace 的資料夾 (含 CLAUDE.md) 保留，同名的 Agent 之後可以再建立
-pub fn remove_agent(home: &crate::home::Home, cfg: &mut crate::config::Config, name: &str) -> Result<()> {
+pub fn remove_agent(
+    home: &crate::home::Home,
+    cfg: &mut crate::config::Config,
+    store: &crate::tasks::Store,
+    name: &str,
+    actor: &str,
+) -> Result<()> {
+    store.revoke_agent_approvals(name, actor)?;
     cfg.agents.remove(name);
     cfg.auto.order.retain(|n| n != name);
     // 監督它的 supervisor 不再監督它
@@ -593,9 +602,15 @@ pub fn remove_agent(home: &crate::home::Home, cfg: &mut crate::config::Config, n
     crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
 }
 
-/// `uran agent <名稱> --model <模型>`、`--supervise <Agent,…>`：沒有設定的 Agent 以預設值建立；
-/// 設定經 [`crate::config::Config::check`] (模型名稱、兩層的監督) 後才存檔，並寫稽核
-pub fn set_cli(ctx: &mut Context, name: &str, model: Option<&str>, supervise: Option<&str>) -> Result<()> {
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--supervise <Agent,…>`：沒有設定的 Agent 以預設值建立；
+/// 設定經 [`crate::config::Config::check`] (模型名稱、permission mode、兩層的監督) 後才存檔，並寫稽核
+pub fn set_cli(
+    ctx: &mut Context,
+    name: &str,
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    supervise: Option<&str>,
+) -> Result<()> {
     let name = parse_name(name)?.to_string();
     let _lock = super::policy::lock_and_reload(ctx)?;
     ensure_agent(ctx, &name)?;
@@ -607,6 +622,12 @@ pub fn set_cli(ctx: &mut Context, name: &str, model: Option<&str>, supervise: Op
     if let Some(m) = model {
         entry.model = (m != "default").then(|| m.to_string());
     }
+    let mode_before = entry.permission_mode.clone();
+    if let Some(p) = permission_mode {
+        entry.permission_mode = (p != "inherit").then(|| p.to_string());
+    }
+    let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
+        > crate::agents::permission_mode_rank(mode_before.as_deref());
     if let Some(s) = supervise {
         entry.supervises = s
             .split(',')
@@ -615,17 +636,22 @@ pub fn set_cli(ctx: &mut Context, name: &str, model: Option<&str>, supervise: Op
             .map(str::to_string)
             .collect();
     }
-    let (m, s) = (entry.model.clone(), entry.supervises.clone());
+    let (m, p, s) = (
+        entry.model.clone(),
+        entry.permission_mode.clone(),
+        entry.supervises.clone(),
+    );
     cfg.check()?;
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     super::policy::audit(
         ctx,
-        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "supervises": s}),
+        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p, "supervises": s, "loosening": loosening}),
     );
     println!(
-        "agent {name}: model {}, supervises {}",
+        "agent {name}: model {}, permission mode {}, supervises {} (applies to the next session)",
         m.as_deref().unwrap_or("default"),
+        p.as_deref().unwrap_or("inherit"),
         if s.is_empty() { "none".to_string() } else { s.join(", ") }
     );
     Ok(())
@@ -638,7 +664,7 @@ pub fn remove_cli(ctx: &mut Context, name: &str) -> Result<()> {
     let store = crate::tasks::Store::open(&ctx.home)?;
     check_removable(&ctx.home, &ctx.cfg, &store, &name)?;
     let mut cfg = ctx.cfg.clone();
-    remove_agent(&ctx.home, &mut cfg, &name)?;
+    remove_agent(&ctx.home, &mut cfg, &store, &name, "cli")?;
     ctx.cfg = cfg;
     super::policy::audit(ctx, serde_json::json!({"key": "agents", "op": "remove", "agent": name}));
     println!("removed agent {name}; its folder in the workspace is kept");

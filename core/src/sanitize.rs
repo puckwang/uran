@@ -5,7 +5,9 @@
 //! - 移除會向外部發出請求的語法：圖片與影音嵌入 (`![…]`)、HTML、PlantUML／Kroki 等由伺服器渲染的區塊。
 //! - 跳脫跨專案引用 (`proj#1`、`group/proj!1`、`group&4`、`proj@sha` …)，GitLab 網址去連結化，避免在其他專案留下紀錄。
 //! - @mention 只保留白名單使用者，最多 [`MAX_MENTIONS`] 個；其他 (`@all`、群組、陌生人) 的 `@` 換成全形 `＠`，
-//!   不用反引號包 (agent 可控制反引號配對，讓 code span 失效)。
+//!   不用反引號包 (agent 可控制反引號配對，讓 code span 失效)。名稱連同 `/` 判斷 (`@alice/sub` 是子群組)。
+//! - 行內程式碼 (code span) 原樣保留：GitLab 不在其中找 mention、引用與 HTML；配對可能與 GitLab 不同時
+//!   (跨行、表格、連結、反斜線跳脫、未配對的反引號、`$`、`[[`) 整段照一般文字清洗 ([`code_spans`])。
 //! - 移除控制字元、bidi 與零寬字元；長度上限 [`MAX_BYTES`]。
 
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -159,21 +161,42 @@ fn defang_host(line: &str, host: &str) -> String {
     out
 }
 
-/// 一般段落 (非程式碼區塊) 的一行。
-fn sanitize_text_line(line: &str, policy: &Policy, mentions: &mut usize) -> String {
-    let line = defang_host(line, &policy.gitlab_host);
+/// 一般段落 (非程式碼區塊) 的一行。`spans`：這一行的行內程式碼 (byte 範圍，含反引號，見 [`code_spans`])，原樣輸出。
+fn sanitize_text_line(line: &str, spans: &[(usize, usize)], policy: &Policy, mentions: &mut usize) -> String {
     let mut out = String::with_capacity(line.len() + 8);
-    // quick action：行首 (含前置空白) 的 `/`
+    // quick action：行首 (含前置空白) 的 `/` (行內程式碼以反引號開頭，不會在這裡)
     let trimmed = line.trim_start();
-    let indent = &line[..line.len() - trimmed.len()];
-    let body = if let Some(rest) = trimmed.strip_prefix('/') {
-        out.push_str(indent);
+    let indent = line.len() - trimmed.len();
+    let mut pos = if trimmed.starts_with('/') {
+        out.push_str(&line[..indent]);
         out.push_str("\\/");
-        rest
+        indent + 1
     } else {
-        &line
+        0
     };
-    let chars: Vec<char> = body.chars().collect();
+    for &(start, end) in spans {
+        if start < pos {
+            continue;
+        }
+        out.push_str(&sanitize_inline(&line[pos..start], policy, mentions));
+        out.push_str(&line[start..end]);
+        pos = end;
+    }
+    out.push_str(&sanitize_inline(&line[pos..], policy, mentions));
+    out
+}
+
+/// mention 的名稱從 `chars[k]` 開始：`\w`，或反斜線跳脫的標點 (`@\_x` 顯示為 `@_x`)。
+fn mention_start(chars: &[char], k: usize) -> bool {
+    chars.get(k).is_some_and(|c| is_word(*c))
+        || chars.get(k) == Some(&'\\') && chars.get(k + 1).is_some_and(char::is_ascii_punctuation)
+}
+
+/// 行內程式碼以外的文字。
+fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String {
+    let text = defang_host(text, &policy.gitlab_host);
+    let mut out = String::with_capacity(text.len() + 8);
+    let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -183,18 +206,25 @@ fn sanitize_text_line(line: &str, policy: &Policy, mentions: &mut usize) -> Stri
             '<' => out.push_str("&lt;"),
             // 圖片與影音嵌入：`![` → `!\[`
             '!' if chars.get(i + 1) == Some(&'[') => out.push_str("!\\"),
-            // @mention：前一個字元不是 `\w` 時 GitLab 視為 mention；名稱結尾的 `.` 不屬於名稱
-            '@' if !prev.is_some_and(is_word) && chars.get(i + 1).is_some_and(|n| is_word(*n)) => {
+            // @mention：前一個字元不是 `\w` 時 GitLab 視為 mention。名稱連同 `/` (`@group/sub` 是子群組) 與
+            // 反斜線跳脫 (`@alice\/sub`、`@alice\_x` 顯示時去掉反斜線) 一起取，結尾的 `.` 不屬於名稱；
+            // 只有整個名稱等於白名單使用者時才保留 (fail closed)
+            '@' if !prev.is_some_and(is_word) && mention_start(&chars, i + 1) => {
                 let mut j = i + 1;
-                while j < chars.len() && is_name_char(chars[j]) {
-                    j += 1;
+                loop {
+                    match chars.get(j) {
+                        Some(&n) if is_name_char(n) || n == '/' => j += 1,
+                        Some('\\') if chars.get(j + 1).is_some_and(char::is_ascii_punctuation) => j += 2,
+                        _ => break,
+                    }
                 }
                 let mut end = j;
                 while end > i + 1 && chars[end - 1] == '.' {
                     end -= 1;
                 }
                 let name: String = chars[i + 1..end].iter().collect();
-                let allowed = policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name));
+                let allowed =
+                    !name.contains(['/', '\\']) && policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name));
                 if allowed && *mentions < MAX_MENTIONS {
                     *mentions += 1;
                     out.push('@');
@@ -221,18 +251,177 @@ fn sanitize_text_line(line: &str, policy: &Policy, mentions: &mut usize) -> Stri
     out
 }
 
-/// 程式碼區塊的圍欄：回傳 (圍欄字元, 長度)。
+/// 一個段落 (連續的非空行，圍欄外) 中 GitLab 會顯示為行內程式碼 (code span) 的範圍：每行一組
+/// (開始, 結束) byte 位置 (含反引號)。GitLab 不在 code span 內找 mention、引用與 HTML，所以原樣保留
+/// (`Vec<u8>`、`&mut self`、`@Override` 才會正確顯示)。
+///
+/// 配對與 CommonMark 相同：長度 n 的反引號串與其後第一個長度同為 n 的配對，沒有就是一般字元。
+/// 無法確定 GitLab 的配對與這裡相同時整段都不保留 (照一般文字清洗，fail closed)：
+/// - 有 `` \` ``：反斜線跳脫的反引號
+/// - 有 `](`、`][`、`]:`：連結的網址、title 與 reference 不經行內解析，會吃掉其中的反引號
+/// - 配對跨行 (段落的切分可能與 GitLab 不同，例如清單項目)，或含 `|` (表格先切儲存格再解析)
+/// - 有沒有配對的反引號串 (cmark 的快取使其後同長度的配對不被辨識)
+/// - 有 `[[`：wikilink 的連結文字可能吃掉反引號
+/// - 有 `$`：行內數學 (`$…$`) 與數學區塊會吞掉其中的反引號，GitLab 的配對可能不同 (`` `$HOME` `` 也因此照一般文字清洗)
+fn code_spans(lines: &[&str]) -> Vec<Vec<(usize, usize)>> {
+    let mut spans = vec![Vec::new(); lines.len()];
+    let text = lines.join("\n");
+    if ["\\`", "](", "][", "]:", "[["].iter().any(|p| text.contains(p)) || text.contains('$') {
+        return spans;
+    }
+    // 反引號串 (位置, 長度) 與其後第一個同長度的串
+    let b = text.as_bytes();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let n = b[i..].iter().take_while(|x| **x == b'`').count();
+            runs.push((i, n));
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    let mut next = vec![None; runs.len()];
+    let mut last: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for k in (0..runs.len()).rev() {
+        next[k] = last.insert(runs[k].1, k);
+    }
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for l in lines {
+        starts.push(at);
+        at += l.len() + 1;
+    }
+    let mut k = 0;
+    while k < runs.len() {
+        // 沒有配對的反引號串：GitLab (cmark、comrak) 掃過它之後，可能不再辨識其後同長度的 code span
+        let Some(m) = next[k] else {
+            return vec![Vec::new(); lines.len()];
+        };
+        let (open, n) = runs[k];
+        let close = runs[m].0;
+        if text[open + n..close].contains(['\n', '|']) {
+            return vec![Vec::new(); lines.len()];
+        }
+        let line = starts.partition_point(|s| *s <= open) - 1;
+        spans[line].push((open - starts[line], close + n - starts[line]));
+        k = m + 1;
+    }
+    spans
+}
+
+/// 程式碼區塊的圍欄：回傳 (圍欄字元, 長度)。縮排只接受 0–3 個空白：tab 會到第 4 欄以後 (縮排程式碼，不是圍欄)
 fn fence(line: &str) -> Option<(char, usize)> {
-    let t = line.trim_start();
+    let t = line.trim_start_matches(' ');
     if line.len() - t.len() > 3 {
         return None;
     }
-    let c = t.chars().next()?;
+    fence_at(t)
+}
+
+/// 容器內的圍欄。
+#[derive(Debug, PartialEq)]
+struct ContainerFence<'a> {
+    /// 容器前綴的 byte 長度
+    prefix: usize,
+    /// 前綴可以原樣輸出 (只有空白、容器符號與只含英數、`_`、`-` 的 footnote label)；否則前綴照一般文字清洗
+    raw: bool,
+    c: char,
+    n: usize,
+    info: &'a str,
+}
+
+/// 容器 (blockquote、清單項目、任意縮排) 內的圍欄。
+///
+/// 前綴為空白 (含 tab)、`>`、清單符號 (`-`、`*`、`+`、`1.`、`1)`)、description list (`:`)、footnote 定義 (`[^label]:`) 的任意組合，不判斷縮排是否足以成為
+/// 清單的延續或縮排程式碼：拿不準時當成圍欄 (fail closed)，info string 照圍欄規則處理。
+fn container_fence(line: &str) -> Option<ContainerFence<'_>> {
+    // 其他 label 的 footnote：各引擎的 label 規則不同 (comrak 到第一個 `]`、cmark-gfm 可含 `\]`)，
+    // 任何一個 `]:` 之後都可能是 label 的結尾，逐一當成起點 (前綴照一般文字清洗)。
+    // 每個位置只走過一次 (線性時間，不遞迴)：掃描只取決於位置 (沒有其他狀態)，走過的位置之後不會找到圍欄，可直接停止。
+    // 起點由前往後，找到的是最前面的圍欄 (之後都是 info string)
+    let ends: Vec<usize> = line.match_indices("]:").map(|(k, _)| k + 2).collect();
+    let mut queue = std::collections::BTreeSet::from([0]);
+    let mut seen = vec![false; line.len() + 1];
+    let mut pushed = ends.len();
+    let b = line.as_bytes();
+    while let Some(start) = queue.pop_first() {
+        let mut i = start;
+        let mut loose = false;
+        loop {
+            if i != start && seen[i] {
+                break;
+            }
+            seen[i] = true;
+            match b.get(i) {
+                Some(b' ' | b'\t' | b'>' | b'-' | b'*' | b'+' | b':') => i += 1,
+                // footnote 定義 (`[^1]: `) 也是容器，同一行可以開圍欄
+                Some(b'[') => match footnote_label(&line[i..]) {
+                    Some(e) => i += e,
+                    None if line[i..].starts_with("[^") => {
+                        loose = true;
+                        break;
+                    }
+                    None => break,
+                },
+                Some(c) if c.is_ascii_digit() => {
+                    let n = b[i..].iter().take_while(|x| x.is_ascii_digit()).count();
+                    if n <= 9 && matches!(b.get(i + n), Some(b'.' | b')')) {
+                        i += n + 1;
+                    } else {
+                        break;
+                    }
+                }
+                _ => {
+                    if let Some((c, n)) = fence_at(&line[i..]) {
+                        let info = line[i + n * c.len_utf8()..].trim();
+                        return Some(ContainerFence {
+                            prefix: i,
+                            raw: start == 0,
+                            c,
+                            n,
+                            info,
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        if loose {
+            while pushed > 0 && ends[pushed - 1] > i {
+                pushed -= 1;
+                if !seen[ends[pushed]] {
+                    queue.insert(ends[pushed]);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `s` 開頭的圍欄 (字元, 長度)：3 個以上的反引號或 `~`；反引號圍欄的 info string 不可含反引號 (CommonMark：那是行內程式碼，不是圍欄)
+fn fence_at(s: &str) -> Option<(char, usize)> {
+    let c = s.chars().next()?;
     if c != '`' && c != '~' {
         return None;
     }
-    let n = t.chars().take_while(|x| *x == c).count();
+    let n = s.chars().take_while(|x| *x == c).count();
+    if c == '`' && s[n..].contains('`') {
+        return None;
+    }
     (n >= 3).then_some((c, n))
+}
+
+/// 可以原樣輸出的 footnote 定義開頭 `[^label]:` 的 byte 長度：label 只含英數、`_`、`-` (不可夾帶 mention、HTML 或圖片)。
+/// 其他 label 仍是 footnote 定義，由 [`container_fence`] 照一般文字清洗前綴
+fn footnote_label(s: &str) -> Option<usize> {
+    let rest = s.strip_prefix("[^")?;
+    let n = rest
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        .count();
+    (n > 0 && rest[n..].starts_with("]:")).then_some(n + 4)
 }
 
 /// `suggestion` 或 `suggestion:-N+M` (N、M 最多 3 位數字)。
@@ -250,6 +439,101 @@ fn is_suggestion(info: &str) -> bool {
     digits(a) && digits(b)
 }
 
+/// 清單項目 (`-`、`*`、`+`、`1.`、`1)` 後接空白或行尾)、blockquote (`>`)、footnote 定義 (`[^` 開頭且含 `]:`，任何 label) 或 description list (`: `) 的開頭 (前面可有任意空白)
+fn starts_container(line: &str) -> bool {
+    let t = line.trim_start_matches([' ', '\t']);
+    let b = t.as_bytes();
+    let marker = match b.first() {
+        Some(b'>') => return true,
+        // footnote 定義：各引擎的 label 規則不同，寧可多當成容器
+        Some(b'[') => return t.starts_with("[^") && t.contains("]:"),
+        // description list 的定義 (`: `)：GitLab 是否支援不確定，當成容器 (fail closed)
+        Some(b'-' | b'*' | b'+' | b':') => 1,
+        Some(c) if c.is_ascii_digit() => {
+            let n = b.iter().take_while(|x| x.is_ascii_digit()).count();
+            if n > 9 || !matches!(b.get(n), Some(b'.' | b')')) {
+                return false;
+            }
+            n + 1
+        }
+        _ => return false,
+    };
+    matches!(b.get(marker), None | Some(b' ' | b'\t'))
+}
+
+/// 程式碼區塊的切分 ([`sanitize_comment`] 與 [`paragraph_spans`] 共用)：只有確定是最上層的圍欄才追蹤其開關
+/// (圍欄內保留原文)。清單、blockquote (含 GitLab 的 `>>>`)、footnote 定義或 description list 出現過之後，圍欄在清單項目、引用內或最上層都有可能
+/// (縮排不足以屬於清單項目時 GitLab 視為最上層的圍欄)，判斷與 GitLab 不同時之後的行會被當成程式碼而不清洗。
+/// 因此之後的圍欄 (含沒有縮排的) 一律不追蹤，照一般文字清洗，輸出時跳脫成一般文字 (fail closed，見 [`sanitize_comment`])
+#[derive(Default)]
+struct Blocks {
+    open: Option<(char, usize)>,
+    containers: bool,
+}
+
+enum Step {
+    /// 最上層的圍欄開啟
+    Open(char, usize),
+    /// 關閉
+    Close(char, usize),
+    /// 圍欄內
+    Code,
+    /// 圍欄外 (一般文字或不追蹤的圍欄)
+    Text,
+}
+
+impl Blocks {
+    fn step(&mut self, line: &str) -> Step {
+        match self.open {
+            Some(o) if closes(o, line) => {
+                self.open = None;
+                Step::Close(o.0, line.trim().chars().count())
+            }
+            Some(_) => Step::Code,
+            None => match fence(line) {
+                Some((c, n)) if !self.containers => {
+                    self.open = Some((c, n));
+                    Step::Open(c, n)
+                }
+                _ => {
+                    self.containers |= starts_container(line);
+                    Step::Text
+                }
+            },
+        }
+    }
+}
+
+/// 圍欄是否在 `line` 關閉 (與 [`sanitize_comment`] 相同的判斷)。
+fn closes(open: (char, usize), line: &str) -> bool {
+    fence(line).is_some_and(|(c, n)| c == open.0 && n >= open.1 && line.trim().chars().all(|x| x == c))
+}
+
+/// 每一行的行內程式碼範圍：圍欄外連續的非空行為一段，各段以 [`code_spans`] 計算 (圍欄內與空行為空的)。
+fn paragraph_spans(lines: &[&str]) -> Vec<Vec<(usize, usize)>> {
+    let mut spans = vec![Vec::new(); lines.len()];
+    let mut blocks = Blocks::default();
+    let mut start = None;
+    for idx in 0..=lines.len() {
+        let line = lines.get(idx).copied();
+        let text = match line {
+            None => false,
+            Some(l) => matches!(blocks.step(l), Step::Text) && !l.trim().is_empty(),
+        };
+        match (text, start) {
+            (true, None) => start = Some(idx),
+            (false, Some(s)) => {
+                for (k, v) in code_spans(&lines[s..idx]).into_iter().enumerate() {
+                    spans[s + k] = v;
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
 /// 清洗 agent 的留言，回傳加上前綴的安全內容。
 pub fn sanitize_comment(input: &str, policy: &Policy) -> String {
     let cleaned: String = input.chars().filter(|c| !is_unsafe(*c)).collect();
@@ -257,42 +541,73 @@ pub fn sanitize_comment(input: &str, policy: &Policy) -> String {
     let mut out = String::with_capacity(cleaned.len() + 64);
     out.push_str(AGENT_PREFIX);
     out.push_str("\n\n");
+    let lines: Vec<&str> = cleaned.lines().collect();
+    let spans = paragraph_spans(&lines);
     let mut mentions = 0;
-    let mut open: Option<(char, usize)> = None;
-    for line in cleaned.lines() {
-        match (open, fence(line)) {
-            // 開啟圍欄：丟棄 info string (plantuml、kroki 等由伺服器渲染)，一律當純文字；
+    let mut blocks = Blocks::default();
+    for (idx, line) in lines.iter().copied().enumerate() {
+        match blocks.step(line) {
+            // 開啟最上層的圍欄：丟棄 info string (plantuml、kroki 等由伺服器渲染)，一律當純文字；
             // 只保留 GitLab 的修改建議 (`suggestion`、`suggestion:-N+M`)
-            (None, Some((c, n))) => {
+            Step::Open(c, n) => {
                 out.push_str(&c.to_string().repeat(n));
                 let info = line.trim_start().trim_start_matches(c).trim();
                 if c == '`' && is_suggestion(info) {
                     out.push_str(info);
                 }
-                open = Some((c, n));
             }
             // 關閉圍欄
-            (Some((oc, on)), Some((c, n))) if c == oc && n >= on && line.trim().chars().all(|x| x == c) => {
+            Step::Close(c, n) => {
                 out.push_str(&c.to_string().repeat(n));
-                open = None;
             }
-            // 程式碼區塊內：保留原文，只防 quick action
-            (Some(_), _) => {
+            // 程式碼區塊內：保留原文，只防 quick action。
+            // 看起來像帶 info string 的圍欄 (GitLab 的區塊切分可能不同，例如清單項目提早結束)：
+            // info string 換成 `text`，仍不能關閉圍欄 (不改變區塊結構)
+            Step::Code => {
                 if line.trim_start().starts_with('/') {
                     out.push(' ');
                 }
-                out.push_str(line);
+                match container_fence(line) {
+                    Some(f) if !f.info.is_empty() && !(f.c == '`' && is_suggestion(f.info)) => {
+                        push_prefix(&mut out, line, &f, policy, &mut mentions);
+                        out.push_str(&f.c.to_string().repeat(f.n));
+                        out.push_str("text");
+                    }
+                    _ => out.push_str(line),
+                }
             }
-            (None, None) => out.push_str(&sanitize_text_line(line, policy, &mut mentions)),
+            // 不追蹤的圍欄 (容器出現之後、縮排程式碼內)：保留前綴，每個圍欄字元前加 `\` 跳脫、丟棄 info string，
+            // GitLab 因此不會開啟程式碼區塊，與這裡一樣把其後的行當一般文字 (fail closed)
+            Step::Text => match container_fence(line) {
+                Some(f) => {
+                    // 每個字元都跳脫：只跳脫第一個時，剩下的反引號串會與其後的反引號配成 code span
+                    push_prefix(&mut out, line, &f, policy, &mut mentions);
+                    for _ in 0..f.n {
+                        out.push('\\');
+                        out.push(f.c);
+                    }
+                }
+                None => out.push_str(&sanitize_text_line(line, &spans[idx], policy, &mut mentions)),
+            },
         }
         out.push('\n');
     }
     // 未關閉的圍欄補上，避免後續 worker 附加的內容被吃進程式碼區塊
-    if let Some((c, n)) = open {
+    if let Some((c, n)) = blocks.open {
         out.push_str(&c.to_string().repeat(n));
         out.push('\n');
     }
     out
+}
+
+/// 圍欄前的容器前綴：只有空白與容器符號時原樣輸出，否則照一般文字清洗 (不保留 code span)。
+fn push_prefix(out: &mut String, line: &str, f: &ContainerFence, policy: &Policy, mentions: &mut usize) {
+    let prefix = &line[..f.prefix];
+    if f.raw {
+        out.push_str(prefix);
+    } else {
+        out.push_str(&sanitize_text_line(prefix, &[], policy, mentions));
+    }
 }
 
 /// 留言是否含已知秘密 (原文、base64、hex，忽略空白) 或 Anthropic key 樣式 (`sk-ant-`)。
@@ -417,6 +732,126 @@ mod tests {
         assert_eq!(body("```plantuml\n@startuml\n```"), "```\n@startuml\n```\n");
         assert_eq!(body("~~~kroki-graphviz\ndigraph{}\n~~~"), "~~~\ndigraph{}\n~~~\n");
         assert_eq!(body("```\n@all <b>\n/merge\n```"), "```\n@all <b>\n /merge\n```\n");
+    }
+
+    #[test]
+    fn fences_inside_quotes_and_lists_lose_info_string() {
+        for (input, want) in [
+            // 不追蹤的圍欄：跳脫，內容照一般文字清洗 (fail closed)
+            (
+                "> ~~~plantuml\n> @startuml\n> ~~~",
+                "> \\~\\~\\~\n> ＠startuml\n> \\~\\~\\~\n",
+            ),
+            ("- ```kroki\n  x\n  ```", "- \\`\\`\\`\n  x\n  \\`\\`\\`\n"),
+            (
+                "> > ```mermaid\n> > a\n> > ```",
+                "> > \\`\\`\\`\n> > a\n> > \\`\\`\\`\n",
+            ),
+            ("  - ```PlantUML", "  - \\`\\`\\`\n"),
+            ("      ```plantuml", "      \\`\\`\\`\n"),
+            (">\t```plantuml", ">\t\\`\\`\\`\n"),
+            ("-\t~~~KROKI-graphviz", "-\t\\~\\~\\~\n"),
+            ("* > ```plantuml", "* > \\`\\`\\`\n"),
+            ("+ ```plantuml", "+ \\`\\`\\`\n"),
+            ("1. ~~~kroki", "1. \\~\\~\\~\n"),
+            ("12) ```plantuml", "12) \\`\\`\\`\n"),
+            (">```plantuml", ">\\`\\`\\`\n"),
+            ("> ````  plantuml  ", "> \\`\\`\\`\\`\n"),
+            ("> ```suggestion:-1+1", "> \\`\\`\\`\n"),
+        ] {
+            assert_eq!(body(input), want, "{input:?}");
+        }
+        // 前綴中有其他文字的不是圍欄，照一般文字清洗
+        assert_eq!(body("a ```plantuml```"), "a ```plantuml```\n");
+    }
+
+    /// 繞過：清單或引用出現之後的圍欄被當成最上層的圍欄 (或反之) 時，清洗端與 GitLab 對哪些行是程式碼的判斷不同，
+    /// 程式碼以外的行 (mention、圖片) 沒被清洗。之後的圍欄一律不追蹤並跳脫，所有行照一般文字清洗
+    #[test]
+    fn fences_that_may_be_inside_lists_do_not_protect_later_lines() {
+        let evil = "@all <img src=https://evil.example/x.png> ![i](https://evil.example/p.png)";
+        for input in [
+            format!("- a\n  ```\n{evil}\n  ```"),
+            format!("- a\n   ```\n{evil}\n   ```"),
+            format!("- a\n - b\n   ```\n{evil}\n   ```"),
+            format!("- a\n  - b\n    ```\n{evil}\n    ```"),
+            format!("> a\n ```\n{evil}\n ```"),
+            format!("> - a\n   ```\n{evil}\n   ```"),
+            format!("1) a\n   ```\n{evil}\n   ```"),
+            format!("1. a\n   ~~~\n{evil}\n   ~~~"),
+            format!("- a\nlazy continuation\n  ```\n{evil}\n  ```"),
+            format!("- a\n\n  b\n\n  ```\n{evil}\n  ```"),
+            format!("- a\n\tb\n  ```\n{evil}\n  ```"),
+            // 縮排不足以屬於清單項目的圍欄 (GitLab 視為最上層並開啟)，之後第 0 欄的圍欄在 GitLab 是關閉
+            format!("- a\n ```\n```\n{evil}\n```\n"),
+            format!("> a\n ```\n```\n{evil}\n```\n"),
+            format!("1) x\n  ```\n```\n{evil}\n```\n"),
+            format!("- a\n```\n```\n{evil}\n```\n"),
+            format!("- a\n~~~\n~~~\n{evil}\n~~~\n"),
+            // 第 0 欄的圍欄也不追蹤
+            format!("- a\n```\n{evil}\n```"),
+            format!("> a\n```\n{evil}\n```"),
+            // GitLab 的多行引用
+            format!(">>>\n```\n>>>\n{evil}\n```\n"),
+            format!(">>>\n~~~\n>>>\n{evil}\n~~~\n"),
+            // tab 縮排：縮排程式碼，不是圍欄
+            format!("\t```\n{evil}\n\t```"),
+            format!("  \t```\n{evil}\n```"),
+            format!(" \t```\n{evil}"),
+        ] {
+            let out = body(&input);
+            assert!(
+                !out.contains("@all") && !out.contains("<img") && !out.contains("![") && out.contains("＠all"),
+                "{input:?} -> {out:?}"
+            );
+            // 清單或引用之後的圍欄都已跳脫：GitLab 不會開啟程式碼區塊
+            for l in out.lines().filter(|_| starts_container(&input)) {
+                assert!(fence(l).is_none(), "{input:?} -> {out:?}");
+            }
+        }
+        assert_eq!(
+            body("- a\n ```\n```\n@all <img src=x>\n```\n"),
+            "- a\n \\`\\`\\`\n\\`\\`\\`\n＠all &lt;img src=x>\n\\`\\`\\`\n"
+        );
+        // 清單出現前的縮排圍欄仍是最上層
+        assert_eq!(
+            body("  ```\n@all\n  ```"),
+            "  ```\n@all\n  ```\n".replacen("  ```", "```", 2)
+        );
+        // 圍欄內看起來像清單的行不影響之後的判斷
+        assert_eq!(
+            body("```\n- x\n```\n  ```\n@all\n  ```"),
+            "```\n- x\n```\n```\n@all\n```\n"
+        );
+    }
+
+    /// 沒有清單與引用時，第 0 欄的圍欄行為不變：內容保留原文 (只防 quick action)
+    #[test]
+    fn top_level_fences_without_containers_are_unchanged() {
+        assert_eq!(body("```\n@all <b>\n```"), "```\n@all <b>\n```\n");
+        assert_eq!(
+            body("text\n```rust\nlet x = 1;\n```\nafter @all"),
+            "text\n```\nlet x = 1;\n```\nafter ＠all\n"
+        );
+        assert_eq!(body("~~~\na\n~~~\n```\nb\n```"), "~~~\na\n~~~\n```\nb\n```\n");
+        // 清單出現在圍欄之後：之前的圍欄不受影響，之後的才跳脫
+        assert_eq!(
+            body("```\nx\n```\n- a\n```\n@all\n```"),
+            "```\nx\n```\n- a\n\\`\\`\\`\n＠all\n\\`\\`\\`\n"
+        );
+    }
+
+    #[test]
+    fn fence_like_lines_inside_code_cannot_keep_info_string() {
+        // 清單項目內的圍欄在 GitLab 可能提早結束，下一行成為新的圍欄
+        let out = body("- a\n  ```\n```plantuml\n@startuml\n```");
+        assert!(!out.to_lowercase().contains("plantuml"), "{out}");
+        // ``` 與 ~~~ 混用：不同字元不關閉圍欄，但 info string 仍換掉，也不能變成關閉的圍欄
+        assert_eq!(body("```\n~~~PlantUML\nx\n```"), "```\n~~~text\nx\n```\n");
+        assert_eq!(body("~~~\n```plantuml\nx\n~~~"), "~~~\n```text\nx\n~~~\n");
+        assert_eq!(body("```\n> ```kroki\n```"), "```\n> ```text\n```\n");
+        // 沒有 info string 的保留原文
+        assert_eq!(body("~~~\n```\n~~~"), "~~~\n```\n~~~\n");
     }
 
     #[test]
@@ -604,6 +1039,238 @@ mod tests {
         assert!(out.ends_with("中\n"));
         // 不可見字元先移除再計算長度
         assert_eq!(body(&format!("{}\u{200B}", "a".repeat(MAX_BYTES))).len(), MAX_BYTES + 1);
+    }
+
+    /// 白名單的名稱後接 `/` 是子群組的 mention (`@alice/sub`)：連同路徑、反斜線跳脫一起判斷，不保留
+    #[test]
+    fn allowlisted_name_cannot_prefix_a_subgroup_or_other_name() {
+        for input in [
+            "@alice/sub",
+            "@ALICE/Sub",
+            "@Alice/sub/deeper",
+            "@alice/a/b/c please",
+            "@alice/",
+            "@alice./sub",
+            "@alice\\/sub",
+            "@alice\\_x",
+            "@alice\\-x",
+            "@alice\\.x",
+            "@alice\\./sub",
+            "@\\_alice",
+            "(@alice/sub)",
+            "x @bob/team.",
+        ] {
+            let out = body(input);
+            assert!(!out.contains('@'), "{input:?} -> {out:?}");
+            assert!(out.contains('＠'), "{input:?} -> {out:?}");
+        }
+        // 編碼的 `/`：entity 一律跳脫、percent-encoding 不會被解碼
+        assert_eq!(body("@alice&#47;sub"), "@alice\\&#47;sub\n");
+        assert_eq!(body("@alice&#x2F;sub"), "@alice\\&#x2F;sub\n");
+        assert_eq!(body("@alice%2Fsub"), "@alice\\%2Fsub\n");
+        // 名稱本身、句尾的 `.` 與其後的一般字元不受影響
+        assert_eq!(body("@alice, @bob. ok"), "@alice, @bob. ok\n");
+        assert_eq!(body("@alice: see a/b"), "@alice: see a/b\n");
+        // 不算 mention 的也不計數
+        assert_eq!(body("@alice/x @bob @carol @dave"), "＠alice/x @bob @carol @dave\n");
+    }
+
+    /// 行內程式碼原樣保留 (GitLab 不在 code span 內找 mention、引用、HTML)
+    #[test]
+    fn inline_code_is_kept_verbatim() {
+        for (input, want) in [
+            ("use `Vec<u8>` here", "use `Vec<u8>` here\n"),
+            ("`&mut self` and `@Override`", "`&mut self` and `@Override`\n"),
+            ("``a ` b`` <b>", "``a ` b`` &lt;b>\n"),
+            ("`a` @all `b`", "`a` ＠all `b`\n"),
+            ("`/merge`", "`/merge`\n"),
+            ("`gitlab.example.com/g/x#1`", "`gitlab.example.com/g/x#1`\n"),
+            ("`x` and\n`@all`", "`x` and\n`@all`\n"),
+            // 行首的 quick action 仍跳脫
+            ("/merge `x`", "\\/merge `x`\n"),
+        ] {
+            assert_eq!(body(input), want, "{input:?}");
+        }
+    }
+
+    /// 反引號無法配對、或配對可能與 GitLab 不同時，一律照一般文字清洗
+    #[test]
+    fn unsure_code_spans_fall_back_to_escaping() {
+        for input in [
+            // 沒有配對
+            "`@all",
+            "``@all`",
+            "`@all``",
+            // 反斜線跳脫的反引號
+            "\\`x` @all `y`",
+            "\\``@all`",
+            // 跨行的配對 (清單項目等會被 GitLab 切成不同段落)
+            "- `a\n- x` y `@all`",
+            "`x\na` @all `b`",
+            // 連結的網址、title、reference 會吃掉反引號
+            "[a](u`) @all `",
+            "[a](u \"`\") @all `",
+            "[a][`x] @all `\n\n[`x]: /u",
+            "[`x]: /u '`' @all `",
+            // 表格先切儲存格
+            "| `x | y` `@all` z` |",
+            "| `a | @all` |",
+        ] {
+            let out = body(input);
+            assert!(!out.contains("@all"), "{input:?} -> {out:?}");
+        }
+        // 空行之後重新計算
+        assert_eq!(body("`a\n\n`@all`"), "`a\n\n`@all`\n");
+        // 圍欄內不影響外面的配對
+        assert_eq!(body("`a\n```\nb`\n```\n@all `x`"), "`a\n```\nb`\n```\n＠all `x`\n");
+    }
+
+    /// description list、info string 含反引號的「圍欄」、link reference 之後的程式碼
+    #[test]
+    fn fence_edge_cases_follow_commonmark() {
+        let out = body("Term\n: ```plantuml\n  Bob -> Alice\n  ```");
+        assert!(!out.contains("plantuml"), "{out:?}");
+        // 行內程式碼不是圍欄：同一行的文字保留並清洗，之後的行不被當成程式碼
+        assert_eq!(body("1. ```npm ci``` installs deps"), "1. ```npm ci``` installs deps\n");
+        assert_eq!(body("```a``` x\n@all"), "```a``` x\n＠all\n");
+        assert_eq!(body("[^1]: ```code``` x\n@all"), "[^1]: ```code``` x\n＠all\n");
+        // link reference definition 不是容器：之後最上層的圍欄照常保留原文
+        let out = body("see [docs]\n\n[docs]: https://x\n\n```rust\nfn main() { *p }\n```");
+        assert!(out.contains("```\nfn main() { *p }\n```"), "{out:?}");
+    }
+
+    /// 不合法的 footnote 標籤不可當成前綴原樣輸出
+    #[test]
+    fn footnote_prefixes_cannot_carry_payloads() {
+        for input in [
+            "[^a] @all <img src=https://evil.example/x.png> ]: ```",
+            "[^a] @all <img src=x> ![i](https://evil.example/p.png) ]: ~~~",
+            "> [^a] @all <b> ]: ```plantuml",
+            "- [^a] ![i](https://evil.example/p.png) ]: ```",
+            "[^<b>]: ```",
+        ] {
+            let out = body(input);
+            for bad in ["@all", "<img", "<b>", "!["] {
+                assert!(!out.contains(bad), "{input:?} -> {out:?}");
+            }
+        }
+        assert_eq!(footnote_label("[^note-1]: x"), Some(10));
+        assert_eq!(footnote_label("[^]: x"), None);
+        assert_eq!(footnote_label("[^a b]: x"), None);
+    }
+
+    /// footnote 定義內開的圍欄：info string 丟棄、圍欄跳脫，之後的圍欄不追蹤
+    #[test]
+    fn fences_in_footnotes_lose_info_string() {
+        for info in ["plantuml", "kroki-graphviz", "mermaid", "PlantUML"] {
+            for fence in ["```", "~~~"] {
+                let input = format!("x[^1]\n\n[^1]: {fence}{info}\n    Bob -> Alice : hi\n    {fence}");
+                let out = body(&input);
+                assert!(
+                    !out.to_lowercase().contains(&info.to_lowercase()),
+                    "{input:?} -> {out:?}"
+                );
+            }
+        }
+        let out = body("[^1]: ok\n```\n@all\n```");
+        assert!(!out.contains("@all"), "{out:?}");
+        // 其他 label (comrak 接受 `]` 與空白以外的字元、cmark-gfm 可含 `\]`) 也是 footnote：圍欄跳脫、info string 丟棄、前綴清洗
+        for prefix in [
+            "[^a.b]: ",
+            "[^注]: ",
+            "- [^1.]: ",
+            "[^é]: ",
+            "[^a\\]: ",
+            "[^a\\]:b]: ",
+            "> [^1]: [^x.y]: ",
+            "[^<b>@all]: ",
+        ] {
+            for (fence, info) in [("```", "plantuml"), ("~~~", "mermaid"), ("```", "kroki")] {
+                let input = format!("x[^a.b]\n\n{prefix}{fence}{info}\n    Bob -> Alice : hi\n    {fence}");
+                let out = body(&input);
+                assert!(
+                    !out.contains(info) && !out.contains("<b>") && !out.contains("@all"),
+                    "{input:?} -> {out:?}"
+                );
+                assert!(
+                    out.lines().all(|l| container_fence(l).is_none()),
+                    "{input:?} -> {out:?}"
+                );
+            }
+            // 程式碼區塊內：info string 換成 `text`，前綴清洗
+            let out = body(&format!("```\n{prefix}```plantuml\n```"));
+            assert!(
+                !out.contains("plantuml") && !out.contains("<b>") && !out.contains("@all"),
+                "{prefix:?} -> {out:?}"
+            );
+            // 之後的圍欄不追蹤
+            let out = body(&format!("{prefix}x\n```\n@all <img src=x>\n```"));
+            assert!(!out.contains("@all") && !out.contains("<img"), "{prefix:?} -> {out:?}");
+        }
+        // 只有後面的 `]:` 接著圍欄 (label 不合格時每個 `]:` 都是可能的結尾)
+        assert!(!body("[^a.b]:x]: ```plantuml\nA").contains("plantuml"));
+        // `[^a]:` 之後不是圍欄：兩種引擎的 label 都是 `a`，其後是一般文字 (不開程式碼區塊)
+        assert!(container_fence("[^a]:x]: ```plantuml").is_none());
+        // 同一行有多種切法時取最前面的圍欄，之後都是 info string
+        assert!(!body("[^a.b]: ```plantuml ]: ~~~").contains("plantuml"));
+    }
+
+    /// 大量 `]:` 的 footnote 前綴：線性時間 (逐一嘗試每種切法會是指數時間，卡住 daemon)
+    #[test]
+    fn footnote_prefixes_are_scanned_in_linear_time() {
+        // 另一個 thread 執行：變慢時在時限內失敗，而不是卡住整個測試
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for unit in ["[^.]:", "[^.]:[^1]:", "[^.]: 1. > ", "[^x\\]:"] {
+                let line = unit.repeat(64 * 1024 / unit.len());
+                let out = body(&format!("{line}```plantuml\n{line}x"));
+                tx.send(out.contains("plantuml")).unwrap();
+            }
+        });
+        for _ in 0..4 {
+            let leaked = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("footnote prefix scan is too slow");
+            assert!(!leaked);
+        }
+    }
+
+    /// 跳脫的圍欄不可留下反引號串、沒有配對的反引號、數學：GitLab 的配對可能不同，`@all` 與 HTML 不可原樣保留
+    #[test]
+    fn unsure_backtick_pairs_do_not_protect_mentions() {
+        for input in [
+            "- a\n```\n``@all <img src=https://evil.example/x.png>``\n```",
+            "> a\n```\n``@all <img src=https://evil.example/x.png>``\n```",
+            "1) x\n```\n``@all <img src=https://evil.example/x.png>``\n```",
+            "a ` b ``x`` ``@all <img src=https://evil.example/x.png>``",
+            "a ``` b `x` `@all`",
+            "$$\n`@all`\n$$",
+            "$`@all`$",
+            "$$ `@all` $$",
+            "$a ` b$ `x` @all <img src=https://evil.example/x.png> `",
+            "a $x` y$ `z` @all `",
+            "$a`b$ `x` @all <img src=x> `",
+            "$x ` y$ <img src=https://evil.example/x.png> @all `",
+            "[[x ` y]] <img src=x> @all `",
+        ] {
+            let out = body(input);
+            assert!(!out.contains("@all"), "{input:?} -> {out:?}");
+            assert!(!out.contains("<img"), "{input:?} -> {out:?}");
+        }
+        // 跳脫後的圍欄行沒有連續的反引號
+        let out = body("- a\n```\nx\n```");
+        assert!(!out.contains("``"), "{out:?}");
+    }
+
+    #[test]
+    fn code_span_ranges_are_exact() {
+        assert_eq!(code_spans(&["a `b` ``c`` d"]), vec![vec![(2, 5), (6, 11)]]);
+        assert_eq!(code_spans(&["`a", "b`"]), vec![vec![], vec![]]);
+        assert_eq!(code_spans(&["x", "`y` z"]), vec![vec![], vec![(0, 3)]]);
+        // 沒有配對的反引號串：整段不保留
+        assert_eq!(code_spans(&["x", "`y` `"]), vec![vec![], vec![]]);
+        assert_eq!(code_spans(&["```a``b```"]), vec![vec![(0, 10)]]);
+        assert_eq!(code_spans(&["`中文` x"]), vec![vec![(0, 8)]]);
     }
 
     #[test]

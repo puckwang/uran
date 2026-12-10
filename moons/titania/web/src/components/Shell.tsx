@@ -7,6 +7,7 @@ import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "..
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
+import { Bell } from "./Bell";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { useOverview } from "./OverviewContext";
@@ -172,6 +173,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         </a>
         <span className="hdr-sp" />
         <ThemeMenu />
+        <Bell />
         <UserMenu name={name} onLogout={onLogout} />
         <TopProgress />
       </header>

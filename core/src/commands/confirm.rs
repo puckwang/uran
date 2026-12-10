@@ -90,8 +90,8 @@ pub fn review(
         return w(out, "no pending changes from the WebUI\n");
     }
     for p in list {
-        // 每一筆重算：前一筆套用後 settings.toml 已改變，之後的提案作廢 (要重新提出)
-        let hash = proposals::settings_hash(&ctx.home)?;
+        // 每一筆重算：提出後這個鍵的值改變 (例如前一筆套用了同一個鍵) 就作廢 (要重新提出)
+        let hash = proposals::key_hash(&ctx.home, &p.key)?;
         let now = time::now_ms();
         match p.state(now, &hash) {
             State::Valid => {}
@@ -99,7 +99,7 @@ pub fn review(
                 let (why, op) = if state == State::Expired {
                     ("expired", "expire")
                 } else {
-                    ("void: settings.toml changed after it was proposed", "void")
+                    ("void: its value in settings.toml changed after it was proposed", "void")
                 };
                 w(out, &format!("{} ({why}); removed\n", terminal_safe(&p.key)))?;
                 let _lock = super::policy::lock_and_reload(ctx)?;
@@ -166,17 +166,16 @@ pub fn apply(ctx: &mut Context, id: &str, stop_oberon: &dyn Fn(&Context) -> Resu
             m.id, m.name
         )));
     }
-    let hash = proposals::settings_hash(&ctx.home)?;
     let p = proposals::load(&ctx.home)?
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| Error::new("the change was cancelled or already handled"))?;
-    let state = p.state(time::now_ms(), &hash);
+    let state = p.state(time::now_ms(), &proposals::key_hash(&ctx.home, &p.key)?);
     // 只能用一次：有效與否都先刪除
     proposals::take(&ctx.home, id)?;
     if state != State::Valid {
         return Err(Error::new(
-            "the change expired or settings.toml changed after it was proposed",
+            "the change expired or its value in settings.toml changed after it was proposed",
         ));
     }
     // 重新驗證 (格式、ASCII host)
@@ -293,18 +292,28 @@ mod tests {
         assert!(!log.contains(r#""op":"confirm""#), "{log}");
     }
 
+    /// 套用一筆不讓其他鍵的提案作廢 (綁定的是各自的值)；提出後值改變的提案作廢：不詢問、移除，不以錯誤結束
     #[test]
-    fn applying_one_voids_the_rest_and_continues() {
+    fn applying_one_keeps_the_others_and_voids_changed_keys() {
         let (_t, mut c) = ctx();
         let now = time::now_ms();
         proposals::propose(&c.home, "gitlab.url", Some("https://a.example".into()), "uran", now).unwrap();
         proposals::propose(&c.home, "workspace", Some("/nonexistent/uran-ws".into()), "uran", now).unwrap();
-        // 第一筆套用後第二筆作廢：不詢問、移除，不以錯誤結束
-        let text = run_review(&mut c, "yes\n");
-        assert!(text.contains("applied"), "{text}");
-        assert!(text.contains("void"), "{text}");
-        assert_eq!(text.matches("apply? [yes/no/skip]").count(), 1, "{text}");
+        let text = run_review(&mut c, "yes\nno\n");
+        assert!(text.contains("applied") && text.contains("rejected"), "{text}");
+        assert!(!text.contains("void"), "{text}");
+        assert_eq!(text.matches("apply? [yes/no/skip]").count(), 2, "{text}");
         assert!(proposals::load(&c.home).unwrap().is_empty());
+        // 提出後 gitlab.url 被改掉：作廢
+        proposals::propose(&c.home, "gitlab.url", Some("https://b.example".into()), "uran", now).unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.gitlab.url = "https://c.example".into();
+        cfg.save(&c.home).unwrap();
+        let text = run_review(&mut c, "yes\n");
+        assert!(text.contains("void"), "{text}");
+        assert_eq!(text.matches("apply? [yes/no/skip]").count(), 0, "{text}");
+        assert!(proposals::load(&c.home).unwrap().is_empty());
+        assert_eq!(Config::load(&c.home).unwrap().gitlab.url, "https://c.example");
     }
 
     #[test]
@@ -340,12 +349,14 @@ mod tests {
             time::now_ms(),
         )
         .unwrap();
-        // 提出後設定改變：作廢
+        // 提出後這個鍵改變：作廢
         let mut cfg = Config::load(&c.home).unwrap();
-        cfg.agent.memory = "4g".into();
+        cfg.gitlab.url = "https://b.example".into();
         cfg.save(&c.home).unwrap();
         assert!(apply(&mut c, &p.id, &no_oberon).is_err());
-        assert_eq!(Config::load(&c.home).unwrap().gitlab.url, "");
+        assert_eq!(Config::load(&c.home).unwrap().gitlab.url, "https://b.example");
+        cfg.gitlab.url = String::new();
+        cfg.save(&c.home).unwrap();
         assert!(proposals::load(&c.home).unwrap().is_empty(), "removed even when void");
         // 過期
         proposals::propose(

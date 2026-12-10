@@ -409,3 +409,102 @@
   color: var(--bad);
   font-size: 13px;
 }
+
+/* 頂列的鈴鐺：待處理的數量 (紅為有嚴重的)，點開為清單 */
+.bell {
+  position: relative;
+}
+
+.bell-cnt {
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
+  text-align: center;
+  background: var(--ask);
+  color: #1b1b1b;
+  pointer-events: none;
+}
+
+.bell-cnt.bad {
+  background: var(--bad);
+  color: #fff;
+}
+
+.bell-panel {
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(70vh, 560px);
+  overflow: auto;
+  padding: 8px 12px 10px;
+}
+
+.bell-panel:focus {
+  outline: none;
+}
+
+.bell-h {
+  margin: 2px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bell-empty {
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.bell-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bell-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line2);
+  font-size: 13px;
+}
+
+.bell-list li:first-child {
+  border-top: 0;
+}
+
+.bell-list .sev {
+  margin-top: 2px;
+}
+
+.bell-t {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bell-time {
+  display: block;
+  font-size: 12px;
+}
+
+.bell-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.bell-skipped {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.bell-skipped summary {
+  cursor: pointer;
+  color: var(--dim);
+}

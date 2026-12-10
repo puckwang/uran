@@ -3,7 +3,6 @@ import { containerLabel, isBadOutcome, loginEventText, originText, outcomeText, 
 import { endAt } from "../src/lib/format";
 import { checkMinutes } from "../src/lib/validate";
 import { blockedByAllowlist, domainCovered, lookalikeDomain, versionOf } from "../src/pages/Audit";
-import { autoBlocker } from "../src/pages/Agents";
 import { systemHealth } from "../src/pages/Overview";
 
 describe("稽核的顯示", () => {
@@ -129,13 +128,6 @@ describe("auto、學習模式、系統狀態", () => {
     expect(endAt(158, now)).toBe("22:00");
     expect(endAt(280, now)).toBe("12/04 00:02");
     expect(endAt(1440, now)).toBe("12/04 19:22");
-  });
-
-  it("auto 不能啟動的原因", () => {
-    expect(autoBlocker(true, [{ kind: "secret_missing", count: 1 }])).toBeNull();
-    expect(autoBlocker(false, [{ kind: "secret_missing", count: 1 }])).toEqual({ text: "需要設定 GitLab bot token", to: "#/settings/secrets" });
-    expect(autoBlocker(false, [{ kind: "image_stale", count: 9 }])).toEqual({ text: "需要啟用 GitLab", to: "#/settings/gitlab" });
-    expect(autoBlocker(false, null)).toEqual({ text: "需要啟用 GitLab", to: "#/settings/gitlab" });
   });
 
   it("系統 widget 的狀態取最嚴重的", () => {

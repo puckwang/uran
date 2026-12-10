@@ -148,6 +148,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.mr.max_changed_files", label: "變更檔案上限", kind: INT },
         { key: "gitlab.mr.large_mr", label: "超過上限時", kind: choice(["skip", "略過"], ["ask", "詢問"], ["review", "審查"]) },
         { key: "gitlab.mr.max_related", label: "相關 MR 上限", kind: INT },
+        { key: "gitlab.mr.comment_draft", label: "留言先存成 draft", kind: BOOL },
         { key: "gitlab.mr.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
       ],
     },
@@ -180,6 +181,8 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "其他",
       rows: [
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
+        { key: "gitlab.comment_prefix", label: "留言前綴", kind: MONO },
+        { key: "gitlab.comment_suffix", label: "留言後綴", kind: MONO },
         { key: "gitlab.repo_claude.keep", label: "保留的 Claude 設定", kind: LIST },
         { key: "gitlab.state_labels", label: "狀態 label", kind: BOOL },
       ],
@@ -251,6 +254,7 @@ export const HELP: Record<string, string> = {
   "gitlab.mr.max_changed_files": "MR 變更檔案數的上限 (1 到 1000)。預設 200。",
   "gitlab.mr.large_mr": "變更檔案超過上限時：略過、詢問 (等待核准) 或照常審查。預設詢問。",
   "gitlab.mr.max_related": "agent 一次請求一併處理的其他 MR 上限 (1 到 20)，每次請求都要核准。預設 5；提高會放寬。",
+  "gitlab.mr.comment_draft": "Agent 在 MR 上的留言 (comment、comment_on、request_changes) 存成 bot 的 draft note，由你在任務面板全部送出或刪除；Issue 不受影響。預設關閉；關閉屬於放寬。",
   "gitlab.mr.trusted_users": "MR 的信任名單；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.issue.label": "帶這個 label 的 Issue 成為任務。預設 ai-task；空白為關閉。",
   "gitlab.issue.allow_untrusted_creators": "建立者不在信任名單也處理 (任務標為 untrusted)。預設關閉。",
@@ -264,6 +268,8 @@ export const HELP: Record<string, string> = {
   "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
   "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
+  "gitlab.comment_prefix": "加在 agent 的留言與回覆、送出審查的總結、MR 描述之前 (一行，最多 255 字；{agent} 換成 Agent 名稱；可用 HTML，例：<sub>此內容由 {agent} 產生。</sub>)。不能以 / 開頭 (quick action)。空白為不加。下次啟動生效。",
+  "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_dir、mcp。預設 claude_md；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",
   "auto.duration_minutes": "開啟 Agent 的 Auto 時預設的期間 (1 到 1440 分鐘)。預設 30。並行數、每個任務的分鐘數與規則在各 Agent 設定。",
@@ -287,15 +293,19 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "agent.npm_min_age_days",
   "agent.apt_packages",
   "agent.lsp",
-  "gitlab.comment_visibility",
   "db.enabled",
   "web.idle_minutes",
   "web.max_hours",
 ]);
 
-/** 這次變更中需要 uran start 的列的名稱 */
+/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*` (core daemon 與 oberon 啟動時讀入，uran start 時依設定的 hash 重啟) */
+export function needsStart(key: string): boolean {
+  return START_KEYS.has(key) || key.startsWith("gitlab.");
+}
+
+/** 這次變更中需要 uran start 的列的名稱 (GitLab 的加上「GitLab」以免與其他分頁的同名欄位混淆) */
 export function startNeeded(rows: readonly Row[]): string[] {
-  return rows.filter((r) => START_KEYS.has(r.key)).map((r) => r.label);
+  return rows.filter((r) => needsStart(r.key)).map((r) => (r.key.startsWith("gitlab.") ? `GitLab ${r.label}` : r.label));
 }
 
 /** 表單的草稿：開關為布林，其他為輸入框的文字 */

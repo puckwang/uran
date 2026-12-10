@@ -918,6 +918,8 @@ mod tests {
         assert_eq!(edit["hooks"], normal["hooks"]);
         // agent 可寫的 settings.json 設 bypassPermissions 也略不過 ask
         assert_eq!(edit["permissions"]["disableBypassPermissionsMode"], "disable");
+        // 一般容器也禁用 bypassPermissions (Agent 的 permission mode 不含它)
+        assert_eq!(normal["permissions"]["disableBypassPermissionsMode"], "disable");
     }
 
     /// 合併後的 settings.json 寫在 build/claude/<名稱>/ (原地覆寫：同一個 inode)

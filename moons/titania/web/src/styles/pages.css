@@ -628,23 +628,6 @@
   min-height: 0;
 }
 
-.ov-pending {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ov-pending li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-}
-
-.ov-pending li .sp,
 .ov-sum .sp,
 .ov-aplist .sp,
 .ov-list .sp,
@@ -1725,10 +1708,6 @@ a.ag-todo-n {
   position: static;
 }
 
-.ato-why {
-  align-self: flex-start;
-}
-
 .ato-runs {
   margin: 0;
   padding: 0;
@@ -2507,7 +2486,10 @@ a.ag-todo-n {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 28px;
-  padding-bottom: 12px;
+  /* ul 的預設縮排與項目符號 */
+  margin: 0;
+  padding: 0 0 12px;
+  list-style: none;
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
@@ -2614,7 +2596,7 @@ a.ag-todo-n {
 
 /* 最新動作 (tool 名稱可能很長、沒有斷點)：一行，超過時省略 */
 .bd-meta .bd-last {
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2693,12 +2675,51 @@ a.ag-todo-n {
   text-decoration: underline;
 }
 
+/* 卡片頭右側的狀態：圓點與上方狀態列同色；文字用中性色，待核准、卡住、失敗加粗 */
 .bd-tk-t {
   display: inline-flex;
   font-variant-numeric: tabular-nums;
   flex: none;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+}
+
+.bd-tk-t:is(.ask, .bad) {
+  font-weight: 700;
+}
+
+.bd-tk-t.ask {
+  color: var(--ask-fg);
+}
+
+.bd-tk-t.bad {
+  color: var(--bad);
+}
+
+.bd-tk-t .bd-ago {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+/* 來源：資訊列的第一項 */
+.bd-origin {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 用量：貼齊卡片底 (同一列的卡片對齊)，與內容以細線分開 */
+.bd-tk > .bd-usage {
+  margin: auto 0 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line2);
+}
+
+.bd-tk > .bd-usage + footer {
+  margin-top: 0;
 }
 
 .bd-tk-why {
@@ -2724,25 +2745,41 @@ a.ag-todo-n {
   font-weight: 700;
 }
 
+/* 計時條：原生 <progress> 的完整自訂樣式 (-webkit- 與 -moz- 分開寫，合在一起整條規則會失效) */
 .bd-tk-bar {
+  --bd-bar-fill: var(--run);
   display: block;
   width: 100%;
   height: 3px;
+  border: 0 solid;
   border-top: 1px solid var(--line2);
   box-sizing: content-box;
+  appearance: none;
+  overflow: clip;
+  background: transparent;
 }
 
-.bd-tk-bar rect {
-  fill: var(--run);
+.bd-tk-bar.warn {
+  --bd-bar-fill: var(--late);
 }
 
-.bd-tk-bar rect.warn {
-  fill: var(--late);
+.bd-tk-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.bd-tk-bar::-webkit-progress-value {
+  background: var(--bd-bar-fill);
+  transition: inline-size 0.3s;
+}
+
+.bd-tk-bar::-moz-progress-bar {
+  background: var(--bd-bar-fill);
 }
 
 .bd-tk-b {
   display: -webkit-box;
   margin: 10px 10px 6px;
+  line-height: inherit;
   overflow: hidden;
   font-size: 14px;
   font-weight: 600;
@@ -2827,39 +2864,6 @@ a.bd-tk-n {
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-}
-
-.bd-lbl {
-  flex: none;
-  padding: 0 5px;
-  border: 1px solid;
-  border-radius: 3px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 18px;
-}
-
-.bd-lbl.wait {
-  border-color: var(--ask);
-  color: var(--ask-fg);
-}
-
-.bd-lbl.bad {
-  border-color: var(--bad);
-  color: var(--bad);
-}
-
-.bd-d-s {
-  flex: none;
-  margin-left: auto;
-  color: var(--ok);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.bd-d-s.bad {
-  color: var(--bad);
-  font-weight: 600;
 }
 
 /* 結果或失敗原因：最多兩行 */
@@ -3142,20 +3146,6 @@ a.btn:hover {
   color: var(--mute);
 }
 
-/* 待處理：圖示、時間、文字、動作 */
-.ov-pending li {
-  min-height: 30px;
-  font-size: 13px;
-}
-
-.ov-pending-t {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-pending .icon,
 .ov-sum .icon {
   vertical-align: -2px;
 }
@@ -3182,12 +3172,31 @@ a.btn:hover {
   font-size: 13px;
 }
 
+/* 標題一行省略；滑過或鍵盤焦點時展開到完整標題 (縮小版可推開旁邊的 chip) */
 .bd-chip a {
   min-width: 0;
   max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  interpolate-size: allow-keywords;
+}
+
+.bd-chip a:is(:hover, :focus-visible) {
+  max-width: var(--bd-chip-open, max-content);
+}
+
+/* 不支援 interpolate-size 時改用長度，展開才有動畫 */
+@supports not (interpolate-size: allow-keywords) {
+  .bd-chip a {
+    --bd-chip-open: 60ch;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bd-chip a {
+    transition: max-width 0.3s;
+  }
 }
 
 .bd-chip.bad {
@@ -3583,12 +3592,20 @@ button.bd-tk-a {
   color: var(--bad);
 }
 
+/* 說明：與標題旁的 ⓘ (InfoTip) 同一個 icon */
 .tipb.info {
-  border-color: var(--input-line, var(--line));
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius);
   background: none;
-  color: var(--dim);
-  font-style: italic;
-  font-family: Georgia, serif;
+  color: var(--mute);
+}
+
+.tipb.info:hover,
+.tipb.info:focus-visible {
+  color: var(--pri);
+  background: var(--pri-bg);
 }
 
 /* tooltip 文字長時換行 (tip 的預設不換行) */
@@ -3840,19 +3857,6 @@ button.bd-tk-a {
   color: var(--fg);
 }
 
-.ov-time {
-  width: 3em;
-  flex: none;
-}
-
-.ov-pending li {
-  gap: 8px;
-}
-
-.ov-pending-t {
-  flex: 1;
-}
-
 .ov-aplist li > * {
   flex: none;
   white-space: nowrap;
@@ -4055,7 +4059,7 @@ button.ov-quota:hover {
 }
 
 /* ↻：點擊後轉一圈 */
-.ov-refresh.spin .icon {
+.ov-refresh.turning .icon {
   animation: ov-spin 0.6s linear;
 }
 
@@ -4066,7 +4070,7 @@ button.ov-quota:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ov-refresh.spin .icon {
+  .ov-refresh.turning .icon {
     animation: none;
   }
 }
@@ -4100,29 +4104,13 @@ button.ov-quota:hover {
   width: 110px;
 }
 
-/* 待處理：列的 hover、側邊欄內換行顯示全文、略過的項目淡色 */
-.ov-pending li:hover {
-  background: var(--hover);
-}
-
-.ov-pending.full .ov-pending-t {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.ov-pending li.skipped {
+/* 待處理 (鈴鐺)：略過的項目淡色 */
+.bell-list li.skipped {
   opacity: 0.7;
 }
 
 .sev.off {
   background: var(--mute);
-}
-
-/* 窄螢幕：列可換行，按鈕不被裁掉 */
-@media (max-width: 640px) {
-  .ov-pending li {
-    flex-wrap: wrap;
-  }
 }
 
 /* 齒輪浮動視窗：標題列與關閉；不超出 widget 太多 */
@@ -4144,4 +4132,165 @@ button.ov-quota:hover {
 
 .ov-list li {
   flex-wrap: wrap;
+}
+
+/* Agent 設定的 permission mode：選單與說明 icon 同一列 */
+.ag-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ag-mode > .field {
+  flex: 1;
+}
+
+/* 檔案編輯區 (FileEditor)：上方的格式整理與放大，放大時為全畫面的對話框 */
+.fe {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cl-field > .fe {
+  flex: 1;
+}
+
+/* Toolbar 與編輯區連成一個框：上方為格式與按鈕 (icon)，下方為 textarea */
+.fe-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 34px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--input-line);
+  border-bottom-color: var(--line);
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface2);
+}
+
+.fe-bar .sp {
+  flex: 1;
+}
+
+.fe-kind {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.fe-bar .icon-btn[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .fe-bar .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+.fe > .fe-area {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.dialog.full {
+  width: calc(100vw - 32px);
+  height: calc(100vh - 32px);
+  height: calc(100dvh - 32px);
+}
+
+.fe-full {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fe-full-area {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* 表頭的說明 icon 放在文字前 (右對齊的欄名與數字對齊) */
+.th-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 回覆的審查 (reply-)、markdown 預覽 (md)、MR 任務的 draft note (tk-draft) */
+.md {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md pre {
+  padding: 8px 10px;
+  overflow-x: auto;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.md blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--dim);
+}
+.md table {
+  border-collapse: collapse;
+}
+.md th,
+.md td {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+}
+.reply-b {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.reply-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+}
+.reply-tabs {
+  display: flex;
+  gap: 8px;
+}
+.reply-edit {
+  width: 100%;
+  resize: vertical;
+}
+.reply-preview {
+  max-height: 50vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.tk-draft-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tk-draft-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
 }

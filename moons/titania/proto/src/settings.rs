@@ -64,6 +64,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.extra_branch_prefixes", Kind::List),
     ("gitlab.poll_interval", Kind::Int),
     ("gitlab.comment_visibility", Kind::Choice(&["internal", "public"])),
+    ("gitlab.comment_prefix", Kind::Text),
+    ("gitlab.comment_suffix", Kind::Text),
     ("gitlab.projects", Kind::List),
     ("gitlab.groups", Kind::List),
     ("gitlab.allow.review_mr", Kind::Bool),
@@ -81,6 +83,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.mr.max_changed_files", Kind::Int),
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
     ("gitlab.mr.max_related", Kind::Int),
+    ("gitlab.mr.comment_draft", Kind::Bool),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),
     ("gitlab.issue.triggers", Kind::Subset(&["assignee", "mention"])),
@@ -371,6 +374,16 @@ pub struct ConfigEntry {
 #[serde(deny_unknown_fields)]
 pub struct ConfigView {
     pub entries: Vec<ConfigEntry>,
+}
+
+/// `config.check`：儲存前的檢查 (不寫入)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigCheck {
+    /// 儲存後會停止處理 GitLab 任務 (OAuth 多人)，現在沒有
+    pub would_block: bool,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

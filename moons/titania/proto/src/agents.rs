@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::admin::{agent_name_ok, model_ok};
+use crate::admin::{agent_name_ok, model_ok, permission_mode_ok};
 use crate::text::{Invalid, check_text};
 use crate::wire::{Id, bounded};
 
@@ -56,6 +56,33 @@ impl<'de> Deserialize<'de> for Model {
             Err(serde::de::Error::custom("invalid model"))
         }
     }
+}
+
+/// Agent 的 permission mode ([`permission_mode_ok`]；不含 `bypassPermissions`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct PermissionMode(String);
+
+impl PermissionMode {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PermissionMode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if permission_mode_ok(&s) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid permission mode"))
+        }
+    }
+}
+
+/// 必填、可為 `null` 的 permission mode (省略時拒絕，不當成 `null`)
+fn required_permission_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PermissionMode>, D::Error> {
+    Option::<PermissionMode>::deserialize(d)
 }
 
 /// 必填、可為 `null` 的模型 (省略時拒絕，不當成 `null`)
@@ -182,6 +209,9 @@ pub struct AgentSave {
     /// claude 的 `--model`；`null` 為 Claude Code 的預設
     #[serde(deserialize_with = "required_model")]
     pub model: Option<Model>,
+    /// `permissions.defaultMode` (session 與 Auto)；`null` 為 settings.json 的值
+    #[serde(deserialize_with = "required_permission_mode")]
+    pub permission_mode: Option<PermissionMode>,
     /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
     pub supervises: Names<16>,
     /// 監督這個 Agent 的 Agent (Agent 上限 64)；存檔時更新它們的 `supervises`
@@ -383,6 +413,19 @@ pub struct ForwardStart {
     pub permanent: bool,
 }
 
+/// `forward.db`：轉送內建 PostgreSQL 到主機的 127.0.0.1:<port> (分鐘數有上限)；停止用 `forward.stop`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DbForwardStart {
+    #[serde(deserialize_with = "port")]
+    pub port: u16,
+    #[serde(deserialize_with = "bounded::<_, 1, 480>")]
+    pub minutes: u16,
+    /// 永久轉送 (寫入 `db.forward`，重啟後恢復；`minutes` 不用)
+    #[serde(default)]
+    pub permanent: bool,
+}
+
 /// `forward.stop`：主機的 port
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -439,6 +482,8 @@ pub struct AgentDetail {
     pub rules: Vec<RuleView>,
     /// claude 的 `--model`；`None` 為 Claude Code 的預設
     pub model: Option<String>,
+    /// `permissions.defaultMode`；`None` 為 settings.json 的值
+    pub permission_mode: Option<String>,
     /// 這個 Agent 監督的 Agent
     pub supervises: Vec<String>,
     /// 監督這個 Agent 的 Agent
@@ -830,7 +875,9 @@ checked_string!(
     ClaudeKey,
     "item",
     "must be <kind>/<name>, e.g. skills/review",
-    |s| s.split_once('/').is_some_and(|(k, n)| CLAUDE_TREES.contains(&k) && claude_name_ok(n))
+    |s| s
+        .split_once('/')
+        .is_some_and(|(k, n)| CLAUDE_TREES.contains(&k) && claude_name_ok(n))
 );
 
 checked_string!(
@@ -971,6 +1018,9 @@ pub struct ForwardView {
     pub permanent: bool,
     /// 永久轉送已設定但還沒開始 (容器沒在執行、port 被占用)：`false`
     pub active: bool,
+    /// 轉送內建 PostgreSQL (`environment` 為空字串)
+    #[serde(default)]
+    pub db: bool,
 }
 
 /// `forward.ports`：Environment 容器內正在 listen 的 TCP port
@@ -1095,8 +1145,12 @@ mod tests {
         }
         let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
             "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}],
-            "model":"opus","supervises":["a","b"],"supervisors":[]}"#;
+            "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[]}"#;
         let a = de::<AgentSave>(ok).unwrap();
+        assert_eq!(
+            a.permission_mode.as_ref().map(PermissionMode::as_str),
+            Some("acceptEdits")
+        );
         assert_eq!(a.rules[0].projects.items(), ["g/p", "7"]);
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
         assert_eq!(a.supervises.items().len(), 2);
@@ -1104,6 +1158,11 @@ mod tests {
             ok.replace("\"opus\"", "null"),
             ok.replace("\"opus\"", "\"claude-opus-5-5\""),
             ok.replace("\"opus\"", "\"opus[1m]\""),
+            ok.replace("\"acceptEdits\"", "null"),
+            ok.replace("\"acceptEdits\"", "\"default\""),
+            ok.replace("\"acceptEdits\"", "\"plan\""),
+            ok.replace("\"acceptEdits\"", "\"auto\""),
+            ok.replace("\"acceptEdits\"", "\"dontAsk\""),
             ok.replace(
                 "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
                 "\"supervises\":[],\"supervisors\":[\"lead\"]",
@@ -1136,6 +1195,21 @@ mod tests {
             ok.replace("\"opus\"", "1"),
             ok.replace("\"model\":\"opus\",", ""),
             ok.replace("\"model\":\"opus\"", "\"model\":\"opus\",\"model\":\"haiku\""),
+            // permission mode：bypass (各種大小寫與變形)、未知值、型別混淆、省略、重複的 key
+            ok.replace("\"acceptEdits\"", "\"bypassPermissions\""),
+            ok.replace("\"acceptEdits\"", "\"BypassPermissions\""),
+            ok.replace("\"acceptEdits\"", "\"bypasspermissions\""),
+            ok.replace("\"acceptEdits\"", "\"bypassPermissions \""),
+            ok.replace("\"acceptEdits\"", "\"acceptedits\""),
+            ok.replace("\"acceptEdits\"", "\"acceptEdits\\u0000\""),
+            ok.replace("\"acceptEdits\"", "\"\""),
+            ok.replace("\"acceptEdits\"", "[\"plan\"]"),
+            ok.replace("\"acceptEdits\"", "true"),
+            ok.replace("\"permission_mode\":\"acceptEdits\",", ""),
+            ok.replace(
+                "\"permission_mode\":\"acceptEdits\"",
+                "\"permission_mode\":\"plan\",\"permission_mode\":\"bypassPermissions\"",
+            ),
             // 監督：名稱規則、路徑穿越、重複、超過上限、省略、未知欄位
             ok.replace("[\"a\",\"b\"]", "[\"../a\"]"),
             ok.replace("[\"a\",\"b\"]", "[\"A\"]"),
@@ -1213,6 +1287,26 @@ mod tests {
             r#"{"environment":"../x","port":3000,"minutes":30}"#,
         ] {
             assert!(de::<ForwardStart>(bad).is_err(), "{bad}");
+        }
+        assert!(de::<DbForwardStart>(r#"{"port":15432,"minutes":30}"#).is_ok());
+        assert!(
+            de::<DbForwardStart>(r#"{"port":15432,"minutes":1,"permanent":true}"#)
+                .unwrap()
+                .permanent
+        );
+        // 型別混淆、超出範圍、未知欄位 (不能指定容器或容器內的 port)、重複的 key
+        for bad in [
+            r#"{"port":"15432","minutes":30}"#,
+            r#"{"port":0,"minutes":30}"#,
+            r#"{"port":65536,"minutes":30}"#,
+            r#"{"port":15432,"minutes":0}"#,
+            r#"{"port":15432,"minutes":481}"#,
+            r#"{"port":15432,"minutes":30,"container_port":22}"#,
+            r#"{"port":15432,"minutes":30,"environment":"default"}"#,
+            r#"{"port":15432,"port":15433,"minutes":30}"#,
+            r#"{"port":15432,"minutes":30,"permanent":"true"}"#,
+        ] {
+            assert!(de::<DbForwardStart>(bad).is_err(), "{bad}");
         }
     }
 }

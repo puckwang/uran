@@ -1,5 +1,6 @@
 // 設定 → Claude (使用者層級的 CLAUDE.md、settings.json、status line：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
+import { editorKind, FileEditor } from "../components/FileEditor";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentFileKind, ClaudeItem, ClaudeUserFile, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
@@ -417,7 +418,7 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
           </>
         )}
         <div className="field cl-field">
-          <textarea className="mono cl-area" name={file} aria-label={FILE_TITLE[file]} value={s.draft} spellCheck={false} autoCapitalize="none" onChange={(e) => s.setDraft(e.target.value)} />
+          <FileEditor kind={editorKind(file)} className="cl-area" name={file} label={FILE_TITLE[file]} value={s.draft} onChange={s.setDraft} />
           {s.err && (
             <span className="field-e" role="alert">
               <Txt value={s.err} />

@@ -1,6 +1,8 @@
 //! `tasks.db` 的 schema 遷移：每個遷移一個 `yyyymmddNN_<名稱>.rs`，版本記在 SQLite 的 `user_version`
 //! (舊版的 1、2、3 對應到前三個遷移)。每一步以 `BEGIN IMMEDIATE` 取得寫入鎖後再確認版本
 //! (daemon 與 `uran task` 同時開啟時只有一個執行)。版本比 binary 知道的還新時拒絕 (不猜格式)。
+//! 既有的資料庫要改 schema 前，先以 `VACUUM INTO` 備份成同目錄的 `tasks.db.bak-<原本的版本>` (0600)：
+//! 升級後要退回上一版時，以備份取代 tasks.db。備份失敗時不遷移 (fail closed)；備份最多留 [`super::KEEP_BACKUPS`] 個。
 
 use rusqlite::Connection;
 
@@ -96,7 +98,11 @@ fn run_list(conn: &Connection, list: &[Migration]) -> Result<()> {
             _ => Err(Error::new(format!("tasks.db: unsupported schema version {v}"))),
         }
     };
-    check(version(conn).map_err(db)?)?;
+    let current = check(version(conn).map_err(db)?)?;
+    // 新的資料庫 (版本 0) 不需要備份
+    if current != 0 && current < latest {
+        backup(conn, current)?;
+    }
     for m in list {
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(db)?;
         let res = (|| -> Result<()> {
@@ -117,6 +123,42 @@ fn run_list(conn: &Connection, list: &[Migration]) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// 遷移前的備份：`<資料庫>.bak-<版本>`，先以 0600、create_new 建立空檔再 `VACUUM INTO` (目標必須是空檔)。
+/// 已存在 (另一個程序同時開啟、或之前已備份這個版本) 時沿用。記憶體內的資料庫不備份
+fn backup(conn: &Connection, from: i64) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(path) = conn.path().filter(|p| !p.is_empty()).map(std::path::Path::new) else {
+        return Ok(());
+    };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return Ok(());
+    };
+    let prefix = format!("{name}.bak-");
+    let target = dir.join(format!("{prefix}{from}"));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&target)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(Error::io(target.display(), e)),
+        Ok(_) => {}
+    }
+    let Some(t) = target.to_str() else {
+        let _ = std::fs::remove_file(&target);
+        return Err(Error::new(format!("{}: not UTF-8", target.display())));
+    };
+    if let Err(e) = conn.execute("VACUUM INTO ?1", [t]) {
+        let _ = std::fs::remove_file(&target);
+        return Err(Error::new(format!(
+            "tasks.db: cannot back up before upgrading the schema ({e}); nothing was changed"
+        )));
+    }
+    super::prune_backups(dir, &prefix, super::KEEP_BACKUPS);
     Ok(())
 }
 
@@ -151,6 +193,60 @@ mod tests {
             c.execute_batch(&format!("PRAGMA user_version = {v};")).unwrap();
             assert!(run(&c).is_err(), "{v}");
         }
+    }
+
+    /// 既有的資料庫改 schema 前備份 (0600、內容是遷移前的版本)；新的或已是最新的不備份；最多留 3 個
+    #[test]
+    fn existing_databases_are_backed_up_before_migrating() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("tasks.db");
+        let half = ALL.len() / 2;
+        run_list(&Connection::open(&p).unwrap(), &ALL[..half]).unwrap();
+        let bak = |v: i64| t.path().join(format!("tasks.db.bak-{v}"));
+        let count = || {
+            std::fs::read_dir(t.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("tasks.db.bak-"))
+                .count()
+        };
+        assert_eq!(count(), 0, "a new database is not backed up");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE marker (x); INSERT INTO marker VALUES (42);")
+            .unwrap();
+        run(&c).unwrap();
+        let old = ALL[half - 1].id;
+        let b = bak(old);
+        assert_eq!(std::fs::metadata(&b).unwrap().permissions().mode() & 0o777, 0o600);
+        let bc = Connection::open(&b).unwrap();
+        assert_eq!(version(&bc).unwrap(), old, "the backup has the old schema");
+        assert_eq!(
+            bc.query_row("SELECT x FROM marker", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+        assert_eq!(version(&c).unwrap(), ALL.last().unwrap().id);
+        // 已是最新：不再備份
+        run(&c).unwrap();
+        assert_eq!(count(), 1);
+        // 舊的備份最多留 3 個 (數字最大的)；其他名稱不動
+        for v in [1, 2, 3] {
+            std::fs::write(bak(v), "").unwrap();
+        }
+        std::fs::write(t.path().join("tasks.db.bak-x"), "").unwrap();
+        super::super::prune_backups(t.path(), "tasks.db.bak-", super::super::KEEP_BACKUPS);
+        assert_eq!(count(), 4, "3 numbered + the unrelated one");
+        assert!(b.exists() && bak(3).exists() && bak(2).exists() && !bak(1).exists());
+        // 備份的位置已有非空的檔案 (或無法寫入)：沿用，不覆蓋
+        let c2 = t.path().join("t2.db");
+        run_list(&Connection::open(&c2).unwrap(), &ALL[..half]).unwrap();
+        std::fs::write(t.path().join(format!("t2.db.bak-{old}")), "keep").unwrap();
+        run(&Connection::open(&c2).unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(t.path().join(format!("t2.db.bak-{old}"))).unwrap(),
+            "keep"
+        );
     }
 
     /// 加入 held 之前就取消的 GitLab 任務：升級時標為已通知 (不會在 GitLab 上全部改標 cancelled)

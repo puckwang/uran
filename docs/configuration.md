@@ -138,6 +138,10 @@ stateDiagram-v2
 | | 列出新增、刪除、修改的檔案與 diff，清除控制字元，輸入 `y` 套用 |
 | | 改到會執行程式或放寬權限的部分另外列出，要輸入 `yes` |
 | | 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`statusLine`、`env`、`apiKeyHelper` |
+| | 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`、`mcpServers`，skill、subagent、command frontmatter 的 `hooks`、`mcpServers` |
+| | 新舊任一方有這些宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫 |
+| | `settings.json`、`hooks/` 與上面的內容引用的路徑也要輸入 `yes`：`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`、`/etc/uran/plugins/…`，含 `..` 與引號變形；`..` 超出掛載點或含變數、萬用字元時取較寬的範圍 |
+| | `.md` 以外的檔案一律要輸入 `yes` (可能被執行) |
 | | 編輯期間正本被改過時不套用 |
 | | 套用時整個取代 `~/.uran/claude/`，並寫入主機稽核 |
 | 限制 | 需要終端機 |
@@ -177,6 +181,8 @@ stateDiagram-v2
 | `db.enabled` | `false` | 內建 PostgreSQL，以 [`uran db enable`、`disable`](cli.md#uran-db) 修改 |
 | | | 啟用後下次 `uran start` 啟動 |
 | | | 停用時移除 db 容器，保留 volume `uran_db-data` |
+| `db.forward` | 未設定 | 永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改) |
+| | | 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除 |
 
 ## 掛載
 
@@ -354,7 +360,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--supervise` 或 WebUI 的 Agent 頁修改。最多 64 個 Agent。
+以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode 與監督) 修改。最多 64 個 Agent。
 
 | key | 預設 | 說明 |
 |---|---|---|
@@ -369,6 +375,13 @@ flowchart LR
 | `supervises` | 空 | 監督的 Agent，最多 16 個，見 [Supervisor](architecture.md#supervisor) |
 | | | 要已存在，不能是自己或重複 |
 | | | 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督 |
+| `permission_mode` | 無 | session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk` |
+| | | 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`) |
+| | | 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準 |
+| | | 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"` |
+| | | Auto 為 headless：需要詢問的操作一律拒絕，`plan` 不會修改檔案 |
+| | | 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計) |
+| | | 下一個 session 生效 |
 | `auto.rules` | 空 | 最多 20 條 `{kinds, projects, groups}` |
 | | | `kinds`：`mr`、`issue`、`task`，至少一個 |
 | | | `projects`：id 或 `group/project`，最多 100 |
@@ -395,7 +408,7 @@ flowchart LR
 | | | `approve`：建立核准 `package`，核准後加入白名單 |
 | | | `inherit` 的 Environment 加到全域，其他加到自己的清單 |
 | | | `deny`：拒絕 |
-| `lifecycle` | `idle` | `idle`：沒有 session 超過 `idle_minutes` 時停止容器，下次使用時再啟動 |
+| `lifecycle` | `idle` | `idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動 |
 | | | `always`：`uran start` 一併啟動，不停止 |
 | `idle_minutes` | `30` | 5..=1440 |
 | `forwards` | `[]` | 永久轉送的 port，1024..=65535，最多 8 個 |
@@ -442,7 +455,7 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 
 - 改 Agent 的規則、並行數與分鐘數不需 `--yes`，開啟 Auto 要。
 - core daemon 每 10 秒重讀。讀不到或格式錯誤時，這一輪不啟動新的任務。
-- 開關存在 `~/.uran/state/auto.toml`，只有主機可寫。格式錯誤、不是一般檔案、名稱不合規則、期間超過 1440 分鐘時視為關閉。
+- 開關存在 `~/.uran/state/auto.toml`，只有主機可寫。格式錯誤、不是一般檔案、名稱不合規則、期間超過 1440 分鐘時視為關閉。讀改寫時以 `state/auto.lock` (flock) 互斥，CLI 與 WebUI 同時開關不會互相蓋掉。
 
 ## web
 
@@ -469,7 +482,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 
 ## 設定遷移
 
-升級後讀取 `settings.toml` 時自動套用新的遷移，先備份為 `settings.toml.bak-<毫秒>`，權限 0600。設定比 binary 新時拒絕啟動。
+升級後讀取 `settings.toml` 時自動套用新的遷移，先備份為 `settings.toml.bak-<毫秒>`，權限 0600，只留最新的 3 個。設定比 binary 新時拒絕啟動。
 
 會放寬權限的遷移停在那一步：
 
@@ -491,7 +504,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 | | 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移 |
 | `2026120801_web_hostname` | `web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用 |
 
-`tasks.db` 的遷移自動套用，不需確認。
+`tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
 
 ## 稽核
 
@@ -517,6 +530,8 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 | `gitlab_api` | oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms` |
 | | `path` 不含 query，連線失敗時 `status` 為 0 |
 | `gitlab_api_dropped` | oberon 未送出的紀錄超過 2000 筆而丟棄的筆數 `count` |
+| `reply_sent` | daemon 發出核准的回覆 (`propose_reply`)：`approval_id`、`task_id`、`agent`、`kind`、`project_id`、`iid` |
+| | `original_sha256`、`final_sha256`、`edited`，不含內容 |
 
 | 限制 | 說明 |
 |---|---|

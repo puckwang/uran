@@ -51,7 +51,8 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 完整顯示", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  // 總覽的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
+  // 鈴鐺的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
+  await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
   const alert = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "2 個 Environment 容器的設定已變更" });
   await expect(alert.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
   await expect(page.getByRole("region", { name: "系統" }).getByRole("img", { name: /容器待重建/ }).first()).toBeVisible();
@@ -411,4 +412,62 @@ test.describe("截圖", () => {
       }
     });
   }
+});
+
+test("檔案編輯區：格式整理 (Markdown、JSON)、放大成全畫面對話框 (內容同步，Esc 或縮小關閉)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/environments/web");
+  const sec = page.getByRole("region", { name: "Claude 設定" });
+  const memorySec = sec.getByRole("region", { name: "Environment 的 CLAUDE.md" });
+  const memory = memorySec.getByRole("textbox", { name: "Environment 的 CLAUDE.md" });
+  await memory.fill("# web\n- 用 pnpm   \n\n\n\ntext");
+  await memorySec.getByRole("button", { name: "格式整理" }).click();
+  await expect(memory).toHaveValue("# web\n\n- 用 pnpm\n\ntext\n");
+  // settings.json：不是 JSON 時顯示錯誤、內容不變；是 JSON 時以 2 個空白縮排
+  const settingsSec = sec.getByRole("region", { name: "Environment 的 settings.json" });
+  const settings = settingsSec.getByRole("textbox", { name: "Environment 的 settings.json" });
+  await settings.fill("{");
+  await settingsSec.getByRole("button", { name: "格式整理" }).click();
+  await expect(settingsSec.getByRole("alert")).toContainText("不是合法的 JSON");
+  await expect(settings).toHaveValue("{");
+  await settings.fill('{"permissions":{"allow":["Read"]}}');
+  await expect(settingsSec.getByRole("alert")).toHaveCount(0);
+  await settingsSec.getByRole("button", { name: "格式整理" }).click();
+  await expect(settings).toHaveValue('{\n  "permissions": {\n    "allow": [\n      "Read"\n    ]\n  }\n}\n');
+  // Toolbar：只有 icon 的按鈕，一個 Tab 停留點，方向鍵移動 (到底時繞回)
+  const bar = memorySec.getByRole("toolbar", { name: "Environment 的 CLAUDE.md 工具列" });
+  await expect(bar).toContainText("Markdown");
+  await expect(bar.getByRole("button")).toHaveCount(2);
+  await expect(bar.getByRole("button", { name: "格式整理" })).toHaveAttribute("tabindex", "0");
+  await expect(bar.getByRole("button", { name: "放大編輯 Environment 的 CLAUDE.md" })).toHaveAttribute("tabindex", "-1");
+  await bar.getByRole("button", { name: "格式整理" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(bar.getByRole("button", { name: "放大編輯 Environment 的 CLAUDE.md" })).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(bar.getByRole("button", { name: "格式整理" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(bar.getByRole("button", { name: "放大編輯 Environment 的 CLAUDE.md" })).toHaveAttribute("tabindex", "0");
+  // 放大：全畫面，焦點在編輯區，修改同步回原本的欄位；縮小在右上角
+  await memorySec.getByRole("button", { name: "放大編輯 Environment 的 CLAUDE.md" }).click();
+  const dlg = page.getByRole("dialog", { name: "Environment 的 CLAUDE.md" });
+  const big = dlg.getByRole("textbox", { name: "Environment 的 CLAUDE.md" });
+  await expect(big).toBeFocused();
+  const box = await dlg.boundingBox();
+  expect(box!.width).toBeGreaterThan(1300);
+  expect(box!.height).toBeGreaterThan(800);
+  const shrink = await dlg.getByRole("button", { name: "縮小" }).boundingBox();
+  expect(shrink!.x + shrink!.width).toBeGreaterThan(box!.x + box!.width - 40);
+  expect(shrink!.y).toBeLessThan(box!.y + 40);
+  await expect(dlg.getByRole("button", { name: /^放大/ })).toHaveCount(0);
+  await big.fill("## 放大\n內容");
+  await dlg.getByRole("button", { name: "格式整理" }).click();
+  await expect(big).toHaveValue("## 放大\n\n內容\n");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(memory).toHaveValue("## 放大\n\n內容\n");
+  await memorySec.getByRole("button", { name: "放大編輯 Environment 的 CLAUDE.md" }).click();
+  await dlg.getByRole("button", { name: "縮小" }).click();
+  await expect(dlg).toBeHidden();
+  await done();
 });

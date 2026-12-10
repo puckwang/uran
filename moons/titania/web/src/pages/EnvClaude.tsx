@@ -1,5 +1,6 @@
 // Environment 頁的 Claude 設定：Environment 層的 CLAUDE.md、settings.json、「讓 Agent 修改」與修改後的檢視
 
+import { editorKind, FileEditor } from "../components/FileEditor";
 import { useState } from "react";
 import { api } from "../api/client";
 import type { AgentFileKind, ClaudeEditView, ClaudeProposal, EnvironmentView } from "../api/types";
@@ -28,16 +29,15 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
       </h3>
       <ClaudeLayers file={file} scope="environment" env={env} />
       <div className="field">
-        <textarea
-          className="mono ec-area"
+        <FileEditor
+          kind={editorKind(file)}
+          className="ec-area"
           name={`env-${file}`}
-          aria-label={`Environment 的 ${title}`}
+          label={`Environment 的 ${title}`}
           rows={file === "memory" ? 14 : 12}
           value={s.draft}
           disabled={locked}
-          spellCheck={false}
-          autoCapitalize="none"
-          onChange={(e) => s.setDraft(e.target.value)}
+          onChange={s.setDraft}
         />
         {s.err && (
           <span className="field-e" role="alert">

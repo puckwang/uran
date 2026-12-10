@@ -21,6 +21,7 @@
 | | | `unset` 後回到全域名單 |
 | | | 空字串表示這一類沒有人可信 |
 | | | 實際名單多了人需 `--yes`，unset 後變大也算 |
+| | | 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../architecture.md#claude-訂閱的觸發者限制) |
 | `gitlab.projects`、`gitlab.groups` | 無 | bot 管的範圍，各最多 100 |
 | | | 專案為路徑或 id，群組含子群組 |
 | | | MR、Issue、clone、push、開 MR 都只限範圍內 |
@@ -48,6 +49,15 @@
 | | | `public`：需 `--yes` |
 | | | 下次 `uran start` 生效，`uran status` 顯示目前的設定 |
 | | | 觸發的 thread 是 internal 時，回覆與新的 thread 都是 internal |
+| `gitlab.comment_prefix` | 空 | agent 的留言與回覆、送出審查的總結、MR 描述之前加上的文字，以空行分隔 |
+| | | 例：`<sub>此內容由 {agent} 產生。</sub>`；`{agent}` 換成 Agent 名稱 |
+| | | 清洗 agent 的內容之後才加上，HTML 不跳脫 (使用者設定的可信內容) |
+| | | 一行、最多 255 字，不可有控制字元與隱藏字元 |
+| | | 開頭 (略過空白) 不可是 `/`：GitLab 會當成 quick action |
+| | | bot 的固定通知與 internal 時送出審查的固定文字不加 |
+| | | 下次 `uran start` 生效 |
+| `gitlab.comment_suffix` | 空 | 加在上述內容之後，規則同 `comment_prefix` |
+| | | 空白時 MR 描述仍以 `---` 與「由 uran agent 產生」結尾 |
 | `gitlab.state_labels` | `true` | 以 `agent::queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped` 顯示狀態 |
 | | | MR 用 `reviewing`，Issue 用 `working` |
 | | | 換狀態時移除其他 `agent::` label |
@@ -82,6 +92,16 @@
 | | | 提高需 `--yes` |
 | | | WebUI 直接改，稽核記 `loosening: true` |
 | | | 每次請求仍需核准 |
+| `gitlab.mr.comment_draft` | `false` | agent 在 MR 上的 `comment`、`comment_on`、`review` 的 `request_changes` 存成 bot 的 draft note，不直接發出 |
+| | | 前後綴與清洗照常；Issue 不受影響 |
+| | | 你在 WebUI 的任務面板檢視 (純文字)、全部送出或逐則刪除，都先確認、寫主機稽核 |
+| | | 全部送出只送清單上看過的 (最多 20 則)，檢視後才新增的不送 |
+| | | draft note 沒有 internal：送出後是一般留言，看得到 MR 的人都看得到 |
+| | | `reviewed` 只送固定通知；還有 draft note 時拒絕，先送出或刪除 |
+| | | `reviewed` 只送出自己那一則 (單則 publish，不設 Reviewed 狀態)，並行新增的 draft 留給你 |
+| | | `propose_reply` 核准的回覆一律直接發出 |
+| | | 關閉需 `--yes`，WebUI 直接改，稽核記 `loosening: true` |
+| | | 下次 `uran start` 生效 |
 | `gitlab.mr.large_mr` | `ask` | 變更的檔案數超過上限時的處理 |
 | | | GitLab 的 `1000+` 或讀不懂的值視為超過 |
 | | | 所有觸發方式與 `request_related_mrs` 都套用 |

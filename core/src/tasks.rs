@@ -8,6 +8,7 @@
 //! | queued → claimed | agent (`claim_task`) |
 //! | claimed → done、failed | claim 它的 agent (`complete_task`) |
 //! | queued、claimed → cancelled | 使用者 (`uran task cancel`) |
+//! | claimed → queued (指定給對方) | claim 它的 agent (`transfer_task`)、使用者 (WebUI 轉移) |
 //!
 //! 每次轉換寫一筆 `events` 與主機稽核 (`state/audit/`)。
 //!
@@ -19,11 +20,12 @@
 //!
 //! `approvals`：需要使用者核准的 agent 操作 (改 CI 設定的 push、approve)。agent 請求 → `pending`，
 //! 使用者 `uran approval approve|deny` → `approved`／`denied`，agent 以同樣的內容重試時 → `used` (只能用一次)；
-//! 24 小時未處理或未使用 → `expired`。核准綁定請求內容的 hash：內容不同即不適用。
+//! 請求後 24 小時未處理、或核准後 24 小時未使用 → `expired`。核准綁定請求內容的 hash：內容不同即不適用。
+//! 任務取消時、Agent 刪除或改名時，它的等待中與已核准未使用的核准也標為 `expired` (之後不能再核准或使用)。
 //!
 //! 其他表：`repos` (agent 資料夾內登記的 repo，push 的依據)、`todos` (agent 自己的待辦)、
 //! `auto_runs` (Auto 的每一次執行)。
-//! 任務的轉移 ([`Store::transfer`]) 以單一 `UPDATE … WHERE claimed_by = 持有者` 完成。
+//! 任務的轉移 ([`Store::transfer`]) 以單一 `UPDATE … WHERE claimed_by = 持有者` 完成：回到 queued 並指定給對方。
 
 use std::path::{Path, PathBuf};
 
@@ -44,8 +46,12 @@ pub mod dashboard;
 pub mod guidance;
 
 pub const FILE: &str = "state/tasks.db";
-/// 核准的有效期 (未處理、或核准後未使用)
+/// 核准的有效期：等待中的從請求起算，已核准的從核准的時間起算 (核准後未使用即過期)
 pub const APPROVAL_TTL_MS: i64 = 24 * 3600 * 1000;
+/// 已結束的核准 (拒絕、過期、用過) 保留的天數：之後刪除 (任務仍在進行中的保留)
+pub const APPROVAL_KEEP_DAYS: i64 = 30;
+/// 核准仍可使用的條件：不綁任務 (task 0)，或綁定的任務存在且沒有取消 (`approvals` 表的條件，fail closed)
+const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status != 'cancelled'))";
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
@@ -171,7 +177,7 @@ fn check_repo_project(r: &Repo, project_id: u64) -> Result<()> {
     }
 }
 
-/// 每個 agent 的 todo 上限 (含 done)
+/// 每個 agent 未完成 (open、doing) 的 todo 上限；done 的另外只保留最近的這麼多筆
 pub const MAX_TODOS: usize = 200;
 /// 每個 agent 登記的 repo 上限 (`repos`)
 pub const MAX_REPOS: usize = 500;
@@ -581,16 +587,25 @@ impl Store {
         )
     }
 
-    /// agent 看的清單：等待中的任務與自己 claim 的任務 (最多 [`LIST_LIMIT`] 筆)。
-    pub fn list_for(&self, agent: &str) -> Result<Vec<Task>> {
-        self.query(
+    /// agent 看的清單：自己 claim 的任務 (全部，在前)，接著是 `take` 接受的等待中任務 (最多 [`LIST_LIMIT`] 筆)。
+    /// 等待中的任務再多，自己 claim 中的也不會被擠掉
+    pub fn list_for(&self, agent: &str, take: impl Fn(&Task) -> bool) -> Result<Vec<Task>> {
+        let mut out = self.query(
             &format!(
-                "SELECT {} FROM tasks WHERE (status = 'queued' AND held = 0 AND (assignee IS NULL OR assignee = ?1))
-                 OR (status = 'claimed' AND claimed_by = ?1) ORDER BY id LIMIT {LIST_LIMIT}",
+                "SELECT {} FROM tasks WHERE status = 'claimed' AND claimed_by = ?1 ORDER BY id",
                 Self::COLUMNS
             ),
             &[&agent],
-        )
+        )?;
+        let queued = self.query(
+            &format!(
+                "SELECT {} FROM tasks WHERE status = 'queued' AND held = 0 AND (assignee IS NULL OR assignee = ?1) ORDER BY id",
+                Self::COLUMNS
+            ),
+            &[&agent],
+        )?;
+        out.extend(queued.into_iter().filter(|t| take(t)).take(LIST_LIMIT));
+        Ok(out)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Task>> {
@@ -609,6 +624,27 @@ impl Store {
 
     /// queued → claimed (原子操作：同時兩個 agent claim 只有一個成功)。
     pub fn claim(&self, id: i64, agent: &str) -> Result<Task> {
+        self.claim_row(id, agent)?;
+        self.event(id, agent, "claim")?;
+        self.get(id)?
+            .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+    }
+
+    /// 以核准接手：claim 與消耗核准在同一個交易內，任一個失敗時兩個都不生效
+    /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)
+    pub fn claim_approved(&self, id: i64, agent: &str, approval: i64, action: &str, hash: &str) -> Result<Task> {
+        self.expire()?;
+        self.immediate(|| {
+            self.claim_row(id, agent)?;
+            self.consume_row(approval, id, agent, action, hash)
+        })?;
+        self.event(id, agent, "claim")?;
+        self.event(id, agent, &format!("approval_used {approval}"))?;
+        self.get(id)?
+            .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+    }
+
+    fn claim_row(&self, id: i64, agent: &str) -> Result<()> {
         let n = self
             .conn
             .execute(
@@ -631,9 +667,7 @@ impl Store {
                 Some(s) => Error::new(format!("task {id} is {s}, not queued")),
             });
         }
-        self.event(id, agent, "claim")?;
-        self.get(id)?
-            .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+        Ok(())
     }
 
     /// claimed → done / failed：只有 claim 它的 agent 可以完成。
@@ -765,22 +799,60 @@ impl Store {
         })
     }
 
-    /// 使用者取消 (queued 或 claimed)。
+    /// 使用者取消 (queued 或 claimed)：它等待中與已核准未使用的核准同時失效 (同一個交易)。
     pub fn cancel(&self, id: i64) -> Result<()> {
-        let n = self
+        let revoked = self.immediate(|| {
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'cancelled', updated_ms = ?2 WHERE id = ?1 AND status IN ('queued','claimed')",
+                    params![id, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(match self.status_of(id)? {
+                    None => Error::new(format!("task {id} does not exist")),
+                    Some(s) => Error::new(format!("task {id} is already {s}")),
+                });
+            }
+            self.revoke_rows("task_id = ?1", &id)
+        })?;
+        self.event(id, "user", "cancel")?;
+        self.revoked_event("user", revoked)
+    }
+
+    /// 等待中與已核准未使用的核准標為 expired (`filter` 是 `approvals` 的條件，參數為 `?1`)；回傳失效的 id
+    fn revoke_rows(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Result<Vec<(i64, i64)>> {
+        let mut st = self
             .conn
-            .execute(
-                "UPDATE tasks SET status = 'cancelled', updated_ms = ?2 WHERE id = ?1 AND status IN ('queued','claimed')",
-                params![id, time::now_ms()],
-            )
+            .prepare(&format!(
+                "UPDATE approvals SET status = 'expired' WHERE status IN ('pending', 'approved') AND ({filter})
+                 RETURNING id, task_id"
+            ))
             .map_err(|e| self.db(e))?;
-        if n != 1 {
-            return Err(match self.status_of(id)? {
-                None => Error::new(format!("task {id} does not exist")),
-                Some(s) => Error::new(format!("task {id} is already {s}")),
-            });
+        let rows = st
+            .query_map([arg], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| self.db(e))?;
+        let mut out: Vec<(i64, i64)> = rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))?;
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// 失效的核准各寫一筆事件 (寫在核准綁定的任務)
+    fn revoked_event(&self, actor: &str, revoked: Vec<(i64, i64)>) -> Result<()> {
+        for (ap, task) in revoked {
+            self.event(task, actor, &format!("approval_revoked {ap}"))?;
         }
-        self.event(id, "user", "cancel")
+        Ok(())
+    }
+
+    /// Agent 刪除或改名時：它的等待中與已核准未使用的核准、以及轉移給它的核准失效 (名稱不分大小寫比對，fail closed)。
+    /// 之後建立的同名 Agent 不能用掉舊 Agent 拿到的核准
+    pub fn revoke_agent_approvals(&self, agent: &str, actor: &str) -> Result<usize> {
+        let revoked = self.immediate(|| self.revoke_rows(&agent_approvals(), &agent))?;
+        let n = revoked.len();
+        self.revoked_event(actor, revoked)?;
+        Ok(n)
     }
 
     /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
@@ -914,8 +986,9 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// Agent 改名：它的 repo 登記、todo 與指定給它的未結束任務跟著改名 (各寫一筆事件)；
-    /// 已結束的任務、執行紀錄、用量與核准維持舊名 (歷史)。呼叫端先確認沒有 claim 中的任務與待核准
+    /// Agent 改名：它的 repo 登記、todo、checklist、guidance、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
+    /// (任務各寫一筆事件)；已結束的任務 (claimed_by) 與稽核維持舊名 (歷史)。舊名已核准未使用的核准失效
+    /// (之後建立的同名 Agent 不能用掉)。呼叫端先確認沒有 claim 中的任務與待核准
     /// `name` 在 repos 或 todos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
     pub fn has_agent_rows(&self, name: &str) -> Result<bool> {
         let n: i64 = self
@@ -930,9 +1003,12 @@ impl Store {
     }
 
     pub fn rename_agent(&self, old: &str, new: &str, actor: &str) -> Result<()> {
-        self.immediate(|| {
+        let revoked = self.immediate(|| {
             let exec = |sql: &str| self.conn.execute(sql, params![old, new]).map_err(|e| self.db(e));
             exec("UPDATE repos SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE questions SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE usage SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE auto_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE todos SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE guidance SET from_agent = ?2 WHERE from_agent = ?1")?;
@@ -951,8 +1027,9 @@ impl Store {
             for id in ids {
                 self.event(id, actor, &format!("assignee renamed: {old} → {new}"))?;
             }
-            Ok(())
-        })
+            self.revoke_rows(&agent_approvals(), &old)
+        })?;
+        self.revoked_event(actor, revoked)
     }
 
     /// `since_ms` 之後的任務事件 (新到舊，最多 `limit` 筆)：(時間, task id, actor, event)。
@@ -1062,6 +1139,47 @@ impl Store {
             .max_by_key(|a| a.id))
     }
 
+    /// 某個動作已核准、還沒用掉的核准 (舊到新)。例如等待 daemon 發出的回覆 (`propose_reply`)
+    pub fn approved(&self, action: &str) -> Result<Vec<Approval>> {
+        self.approval_rows(
+            &format!("WHERE status = 'approved' AND action = ?1 AND {LIVE_APPROVAL_TASK}"),
+            &[&action],
+        )
+    }
+
+    /// 取用已核准的核准 (approved → used)；回傳是否由這次取用 (同時只有一個成功：不會重複執行)
+    pub fn take_approval(&self, id: i64) -> Result<bool> {
+        self.conn
+            .execute(
+                &format!("UPDATE approvals SET status = 'used' WHERE id = ?1 AND status = 'approved' AND {LIVE_APPROVAL_TASK}"),
+                [id],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 取用後執行失敗：放回 approved (之後重試；有效期不變，過期後不再重試)
+    pub fn untake_approval(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE approvals SET status = 'approved' WHERE id = ?1 AND status = 'used'",
+                [id],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 取用後確定不能執行 (例如內容與核准的不符)：改為 denied (agent 以 approval_status 得知沒有執行，不再重試)
+    pub fn refuse_taken(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE approvals SET status = 'denied' WHERE id = ?1 AND status = 'used'",
+                [id],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 核准已用掉 (例如放行了保留的任務)。
     pub fn use_approval(&self, id: i64) -> Result<()> {
         self.conn
@@ -1073,15 +1191,24 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 結束 (取消) 並寫下原因 (例如使用者拒絕了大 MR)。
+    /// 結束 (取消) 並寫下原因 (例如使用者拒絕了大 MR)；它等待中與已核准未使用的核准同時失效。
     pub fn close(&self, id: i64, actor: &str, result: &str) -> Result<()> {
-        self.conn
-            .execute(
-                "UPDATE tasks SET status = 'cancelled', held = 0, result = ?2, updated_ms = ?3 WHERE id = ?1 AND status IN ('queued','claimed')",
-                params![id, result, time::now_ms()],
-            )
-            .map_err(|e| self.db(e))?;
-        self.event(id, actor, &format!("close {result}"))
+        let revoked = self.immediate(|| {
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'cancelled', held = 0, result = ?2, updated_ms = ?3 WHERE id = ?1 AND status IN ('queued','claimed')",
+                    params![id, result, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n == 1 {
+                self.revoke_rows("task_id = ?1", &id)
+            } else {
+                Ok(Vec::new())
+            }
+        })?;
+        self.event(id, actor, &format!("close {result}"))?;
+        self.revoked_event(actor, revoked)
     }
 
     /// 已取消、還沒在 GitLab 上標示的任務 (使用者以 `uran task cancel` 取消的)。
@@ -1365,7 +1492,7 @@ impl Store {
         }
     }
 
-    /// 新增 todo (每個 agent 最多 [`MAX_TODOS`] 筆，含 done)。
+    /// 新增 todo (每個 agent 未完成的最多 [`MAX_TODOS`] 筆)。done 的只保留最近更新的 [`MAX_TODOS`] 筆，其餘刪除。
     pub fn todo_add(&self, agent: &str, text: &str, task_id: Option<i64>) -> Result<i64> {
         let text = clean_line(text, MAX_TODO_TEXT, "text")?;
         if let Some(t) = task_id
@@ -1376,13 +1503,27 @@ impl Store {
         let id = self.immediate(|| {
             let n: i64 = self
                 .conn
-                .query_row("SELECT COUNT(*) FROM todos WHERE agent = ?1", [agent], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM todos WHERE agent = ?1 AND status != 'done'",
+                    [agent],
+                    |r| r.get(0),
+                )
                 .map_err(|e| self.db(e))?;
             if n >= MAX_TODOS as i64 {
                 return Err(Error::new(format!(
-                    "at most {MAX_TODOS} todos per agent (done ones included): delete some first"
+                    "at most {MAX_TODOS} open or doing todos per agent: finish or delete some first"
                 )));
             }
+            self.conn
+                .execute(
+                    &format!(
+                        "DELETE FROM todos WHERE agent = ?1 AND status = 'done' AND id NOT IN (
+                           SELECT id FROM todos WHERE agent = ?1 AND status = 'done'
+                           ORDER BY updated_ms DESC, id DESC LIMIT {MAX_TODOS})"
+                    ),
+                    [agent],
+                )
+                .map_err(|e| self.db(e))?;
             let now = time::now_ms();
             self.conn
                 .execute(
@@ -1485,6 +1626,19 @@ impl Store {
                     crate::commands::daemon::ASK_ACTION
                 ],
             )
+            .map_err(|e| self.db(e))?;
+        // 已結束超過保留天數的刪除 (任務仍在進行中的保留：例如保留中任務的大 MR 確認)
+        let old = now_ms - APPROVAL_KEEP_DAYS * time::DAY_MS;
+        let done = "status IN ('denied', 'expired', 'used') AND COALESCE(decided_ms, created_ms) < ?1 AND expires_ms < ?1
+             AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status IN ('queued', 'claimed'))";
+        self.conn
+            .execute(
+                &format!("DELETE FROM approval_items WHERE approval_id IN (SELECT id FROM approvals WHERE {done})"),
+                [old],
+            )
+            .map_err(|e| self.db(e))?;
+        self.conn
+            .execute(&format!("DELETE FROM approvals WHERE {done}"), [old])
             .map(drop)
             .map_err(|e| self.db(e))
     }
@@ -1583,15 +1737,33 @@ impl Store {
         Ok(self.approval_rows("WHERE id = ?1", &[&id])?.into_iter().next())
     }
 
-    /// 使用者核准或拒絕 (只限等待中、未過期)。
+    /// 使用者核准或拒絕 (只限等待中、未過期，且綁定的任務沒有取消)。
+    /// 核准後的有效期從核准的時間重新起算 [`APPROVAL_TTL_MS`] (請求後很久才核准，agent 仍有完整的時間使用)
     pub fn decide(&self, id: i64, approve: bool) -> Result<()> {
+        self.decide_with_detail(id, approve, None)
+    }
+
+    /// 同 [`Store::decide`]，`detail` 為 `Some((讀到的, 新的))` 時在同一個 UPDATE 換掉綁定的內部資料
+    /// (例如使用者核准前編輯的回覆)：只有還在等待、且內部資料仍是 `讀到的` 時才生效 (compare-and-swap)。
+    /// 等待中的內部資料不會單獨被改寫：CLI 的核准拿到的一定是 agent 的原提案
+    pub fn decide_with_detail(&self, id: i64, approve: bool, detail: Option<(&str, &str)>) -> Result<()> {
         self.expire()?;
         let status = if approve { "approved" } else { "denied" };
+        let now = time::now_ms();
+        let (expect, new) = match detail {
+            Some((e, n)) => (Some(e), Some(n)),
+            None => (None, None),
+        };
         let n = self
             .conn
             .execute(
-                "UPDATE approvals SET status = ?2, decided_ms = ?3 WHERE id = ?1 AND status = 'pending'",
-                params![id, status, time::now_ms()],
+                &format!(
+                    "UPDATE approvals SET status = ?2, decided_ms = ?3,
+                     expires_ms = CASE WHEN ?2 = 'approved' THEN ?4 ELSE expires_ms END,
+                     detail = COALESCE(?6, detail)
+                     WHERE id = ?1 AND status = 'pending' AND (?5 IS NULL OR detail = ?5) AND {LIVE_APPROVAL_TASK}"
+                ),
+                params![id, status, now, now + APPROVAL_TTL_MS, expect, new],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
@@ -1611,8 +1783,10 @@ impl Store {
         let n: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM approvals WHERE id = ?1 AND status = 'approved' AND task_id = ?2
-                 AND agent = ?3 AND action = ?4 AND payload_hash = ?5",
+                &format!(
+                    "SELECT COUNT(*) FROM approvals WHERE id = ?1 AND status = 'approved' AND task_id = ?2
+                     AND agent = ?3 AND action = ?4 AND payload_hash = ?5 AND {LIVE_APPROVAL_TASK}"
+                ),
                 params![id, task_id, agent, action, hash],
                 |r| r.get(0),
             )
@@ -1623,6 +1797,33 @@ impl Store {
             )));
         }
         Ok(())
+    }
+
+    /// 核准綁定的是這個請求 (任務、agent、操作、內容 hash 都相同)；不看狀態
+    pub fn approval_matches(&self, id: i64, task_id: i64, agent: &str, action: &str, hash: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE id = ?1 AND task_id = ?2 AND agent = ?3 AND action = ?4 AND payload_hash = ?5",
+                params![id, task_id, agent, action, hash],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n == 1)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 核准的決定 (沒有決定時為建立) 在任務最後一次送回佇列 (`requeue`) 之後 (同一毫秒視為之前：再問一次)
+    pub fn decided_after_requeue(&self, id: i64, task_id: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(decided_ms, created_ms) > COALESCE(
+                   (SELECT MAX(ts_ms) FROM events WHERE task_id = ?2 AND event LIKE 'requeue (%'), 0)
+                 FROM approvals WHERE id = ?1",
+                params![id, task_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .map(|b| b.unwrap_or(false))
+            .map_err(|e| self.db(e))
     }
 
     /// 核准中已處理成功的項目與結果 (`approval_items`)。
@@ -1769,7 +1970,8 @@ impl Store {
         self.event(id, "uran", &format!("{} request resolved", ext.kind))
     }
 
-    /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)。
+    /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)：
+    /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止
     pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
         if from == to {
             return Err(Error::new("the task is already yours"));
@@ -1777,7 +1979,7 @@ impl Store {
         let n = self
             .conn
             .execute(
-                "UPDATE tasks SET claimed_by = ?3, assignee = NULL, updated_ms = ?4
+                "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 0, assignee = ?3, updated_ms = ?4
                  WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
                 params![id, from, to, time::now_ms()],
             )
@@ -2001,11 +2203,18 @@ impl Store {
     /// 使用一次核准：必須已核准、未過期，且任務、agent、操作、內容 hash 都相同。
     pub fn consume(&self, id: i64, task_id: i64, agent: &str, action: &str, hash: &str) -> Result<()> {
         self.expire()?;
+        self.consume_row(id, task_id, agent, action, hash)?;
+        self.event(task_id, agent, &format!("approval_used {id}"))
+    }
+
+    fn consume_row(&self, id: i64, task_id: i64, agent: &str, action: &str, hash: &str) -> Result<()> {
         let n = self
             .conn
             .execute(
-                "UPDATE approvals SET status = 'used' WHERE id = ?1 AND status = 'approved' AND task_id = ?2
-                 AND agent = ?3 AND action = ?4 AND payload_hash = ?5",
+                &format!(
+                    "UPDATE approvals SET status = 'used' WHERE id = ?1 AND status = 'approved' AND task_id = ?2
+                     AND agent = ?3 AND action = ?4 AND payload_hash = ?5 AND {LIVE_APPROVAL_TASK}"
+                ),
                 params![id, task_id, agent, action, hash],
             )
             .map_err(|e| self.db(e))?;
@@ -2014,7 +2223,7 @@ impl Store {
                 "approval {id} is not approved for this exact request (check uran approval list, or request again)"
             )));
         }
-        self.event(task_id, agent, &format!("approval_used {id}"))
+        Ok(())
     }
 }
 
@@ -2032,6 +2241,14 @@ pub struct Question {
 }
 
 /// 錯誤訊息用的類型名稱
+/// Agent 的核准 (它請求的，或轉移給它的；名稱不分大小寫) 的條件，參數為 `?1`
+fn agent_approvals() -> String {
+    format!(
+        "lower(agent) = lower(?1) OR (action = '{}' AND lower(detail) = lower(?1))",
+        crate::commands::daemon::TRANSFER_ACTION
+    )
+}
+
 fn item_name(kind: &str) -> &'static str {
     if kind == "mr" { "merge request" } else { "issue" }
 }
@@ -2292,7 +2509,13 @@ mod tests {
         let c = s.add("c", "", "user").unwrap();
         s.claim(a, "main").unwrap();
         s.claim(b, "other").unwrap();
-        let ids = |agent| s.list_for(agent).unwrap().iter().map(|t| t.id).collect::<Vec<_>>();
+        let ids = |agent| {
+            s.list_for(agent, |_| true)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids("main"), [a, c]);
         assert_eq!(ids("other"), [b, c]);
         s.cancel(c).unwrap();
@@ -2302,21 +2525,35 @@ mod tests {
     #[test]
     fn agent_list_is_capped_at_100() {
         let (_t, s) = store();
-        assert!(s.list_for("main").unwrap().is_empty());
+        let all = |_: &Task| true;
+        assert!(s.list_for("main", all).unwrap().is_empty());
         for i in 0..LIST_LIMIT {
             s.add(&format!("t{i}"), "", "user").unwrap();
         }
-        assert_eq!(s.list_for("main").unwrap().len(), 100);
+        assert_eq!(s.list_for("main", all).unwrap().len(), 100);
         let extra = s.add("t100", "", "user").unwrap();
-        let list = s.list_for("main").unwrap();
+        let list = s.list_for("main", all).unwrap();
         assert_eq!(list.len(), 100, "101 queued tasks still list 100");
         assert!(list.iter().all(|t| t.id != extra), "oldest first: the newest is cut");
-        // 其他 agent claim 的任務不列出；自己 claim 的仍算在 100 筆內
+        // 其他 agent claim 的任務不列出
         let first = list[0].id;
         s.claim(first, "other").unwrap();
-        assert!(s.list_for("main").unwrap().iter().all(|t| t.id != first));
-        assert_eq!(s.list_for("main").unwrap().len(), 100, "the cut task now fits");
-        assert!(s.list_for("other").unwrap().iter().any(|t| t.id == first));
+        assert!(s.list_for("main", all).unwrap().iter().all(|t| t.id != first));
+        assert_eq!(s.list_for("main", all).unwrap().len(), 100, "the cut task now fits");
+        assert!(s.list_for("other", all).unwrap().iter().any(|t| t.id == first));
+        // 等待中的任務再多，自己 claim 中的 (id 較大) 也列出，且在前
+        s.claim(extra, "main").unwrap();
+        s.add("t101", "", "user").unwrap();
+        let more = s.add("t102", "", "user").unwrap();
+        let list = s.list_for("main", all).unwrap();
+        assert_eq!(list[0].id, extra, "own claimed task is not cut by 100 queued ones");
+        assert_eq!(list.len(), 1 + LIST_LIMIT);
+        assert!(list.iter().all(|t| t.id != more));
+        // 篩選在上限之前：篩掉的不佔名額
+        let even = |t: &Task| t.id % 2 == 0;
+        let list = s.list_for("main", even).unwrap();
+        assert!(list.iter().skip(1).all(|t| t.id % 2 == 0));
+        assert_eq!(list[0].id, extra, "own claimed tasks are not filtered");
     }
 
     #[test]
@@ -2856,7 +3093,7 @@ mod tests {
         assert_eq!(s.repos(Some("main")).unwrap().len(), MAX_REPOS);
     }
 
-    /// todo：清除控制、bidi、零寬字元，空白改為單行；只能改、刪自己的；每個 agent 上限 200 筆 (含 done)
+    /// todo：清除控制、bidi、零寬字元，空白改為單行；只能改、刪自己的；每個 agent 未完成的上限 200 筆，done 只保留最近的 200 筆
     #[test]
     fn todos_are_owned_capped_and_cleaned() {
         let (_t, s) = store();
@@ -2889,15 +3126,39 @@ mod tests {
         assert_eq!(s.todos(Some("main"), true).unwrap()[0].text, "new text");
         s.todo_delete("main", linked).unwrap();
         assert!(s.todo_delete("main", linked).is_err());
-        // 上限 (done 也算)；刪掉一筆後可以再加
-        for i in 1..MAX_TODOS {
-            s.todo_add("main", &format!("t{i}"), None).unwrap();
+        // 上限只算未完成的 (done 的 id 不算)；完成或刪掉一筆後可以再加
+        let mut open = Vec::new();
+        for i in 0..MAX_TODOS {
+            open.push(s.todo_add("main", &format!("t{i}"), None).unwrap());
         }
         let e = s.todo_add("main", "one more", None).unwrap_err().to_string();
         assert!(e.contains("at most 200"), "{e}");
         assert!(s.todo_add("other", "own cap", None).is_ok());
-        s.todo_delete("main", id).unwrap();
+        s.todo_update("main", open[0], None, Some("done")).unwrap();
         assert!(s.todo_add("main", "one more", None).is_ok());
+        s.todo_delete("main", open[1]).unwrap();
+        assert!(s.todo_add("main", "and another", None).is_ok());
+        // done 的只保留最近的 MAX_TODOS 筆 (長期使用不會塞滿)
+        for t in &open[2..] {
+            s.todo_update("main", *t, None, Some("done")).unwrap();
+        }
+        let more: Vec<i64> = (0..MAX_TODOS - 2)
+            .map(|i| s.todo_add("main", &format!("n{i}"), None).unwrap())
+            .collect();
+        for t in &more[..MAX_TODOS - 4] {
+            s.todo_update("main", *t, None, Some("done")).unwrap();
+        }
+        s.todo_add("main", "prune", None).unwrap();
+        let done = s
+            .todos(Some("main"), true)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.status == "done")
+            .count();
+        assert_eq!(done, MAX_TODOS, "older done todos are pruned");
+        let left = s.todos(Some("main"), true).unwrap();
+        assert!(left.iter().all(|t| t.todo_id != id), "the oldest done todo is gone");
+        assert!(left.iter().any(|t| t.todo_id == more[0]), "recent done todos are kept");
     }
 
     /// 相關 MR：直接以 claimed 建立 (不經佇列)；同一個 MR 已有開啟中的任務時不重複建立
@@ -2931,15 +3192,246 @@ mod tests {
         );
         assert!(s.add_claimed_gitlab(" ", "b", "k2", &ext, false, "main").is_err());
     }
+
+    fn status(s: &Store, id: i64) -> String {
+        s.approval(id).unwrap().unwrap().status
+    }
+
+    /// 任務取消或結束 (close)：等待中與已核准未使用的核准失效 (繞過：取消後核准、取消後使用、送回佇列後使用)
+    #[test]
+    fn cancelling_a_task_revokes_its_approvals() {
+        let (_t, s) = store();
+        for close in [false, true] {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let pending = s.request_approval(id, "main", "package", "p", "pkg", "").unwrap();
+            let approved = s.request_approval(id, "main", "claim", "c", "claim", "").unwrap();
+            s.decide(approved, true).unwrap();
+            let used = s.request_approval(id, "main", "read mr", "r", "read", "").unwrap();
+            s.decide(used, true).unwrap();
+            s.consume(used, id, "main", "read mr", "r").unwrap();
+            let free = s.request_approval(0, "main", "comment", "x", "comment", "").unwrap();
+            if close {
+                s.close(id, "uran", "superseded").unwrap();
+            } else {
+                s.cancel(id).unwrap();
+            }
+            assert_eq!(status(&s, pending), "expired");
+            assert_eq!(status(&s, approved), "expired");
+            assert_eq!(status(&s, used), "used", "history is kept");
+            assert_eq!(status(&s, free), "pending", "approvals without a task are not touched");
+            assert!(s.decide(pending, true).is_err(), "approve after cancel");
+            assert!(
+                s.consume(approved, id, "main", "claim", "c").is_err(),
+                "use after cancel"
+            );
+            assert!(s.check_approved(approved, id, "main", "claim", "c").is_err());
+            assert!(
+                s.approvals(false).unwrap().iter().all(|a| a.task_id != id),
+                "not listed"
+            );
+            assert!(
+                s.task_events(id, 100)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.2 == format!("approval_revoked {pending}"))
+            );
+            // 送回佇列後也不復活
+            s.requeue(id, "user").unwrap();
+            assert_eq!(status(&s, approved), "expired");
+            assert!(s.consume(approved, id, "main", "claim", "c").is_err());
+            s.cancel(id).unwrap();
+            s.decide(free, false).unwrap();
+        }
+        // 舊資料：任務已取消、核准仍是 pending (例如修正前留下的)：不能核准、不能使用
+        let id = s.add("t", "", "user").unwrap();
+        let ap = s.request_approval(id, "main", "claim", "h", "claim", "").unwrap();
+        let ok = s.request_approval(id, "main", "claim", "h2", "claim", "").unwrap();
+        s.decide(ok, true).unwrap();
+        s.conn_for_tests()
+            .execute("UPDATE tasks SET status = 'cancelled' WHERE id = ?1", [id])
+            .unwrap();
+        assert!(s.decide(ap, true).is_err());
+        assert!(s.check_approved(ok, id, "main", "claim", "h2").is_err());
+        assert!(s.consume(ok, id, "main", "claim", "h2").is_err());
+        // 不存在的任務的核准：一樣拒絕 (fail closed)
+        let ghost = s.request_approval(9999, "main", "claim", "g", "claim", "").unwrap();
+        assert!(s.decide(ghost, true).is_err());
+    }
+
+    /// 核准的有效期從核准時重新起算：第 23 小時才核准，agent 仍有 24 小時
+    #[test]
+    fn approval_validity_restarts_at_the_decision() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        let ap = s.request_approval(id, "main", "claim", "h", "claim", "").unwrap();
+        let old = time::now_ms() - 23 * 3600 * 1000;
+        s.conn_for_tests()
+            .execute(
+                "UPDATE approvals SET created_ms = ?2, expires_ms = ?3 WHERE id = ?1",
+                params![ap, old, old + APPROVAL_TTL_MS],
+            )
+            .unwrap();
+        s.decide(ap, true).unwrap();
+        let expires: i64 = s
+            .conn_for_tests()
+            .query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [ap], |r| r.get(0))
+            .unwrap();
+        assert!(
+            expires >= time::now_ms() + APPROVAL_TTL_MS - 60_000,
+            "24 hours from the decision"
+        );
+        // 2 小時後 (原本的期限已過) 仍可使用
+        s.expire_at(time::now_ms() + 2 * 3600 * 1000).unwrap();
+        assert_eq!(status(&s, ap), "approved");
+        // 核准後 24 小時未使用：過期
+        s.expire_at(expires + 1).unwrap();
+        assert_eq!(status(&s, ap), "expired");
+        // 拒絕不改期限
+        let no = s.request_approval(id, "main", "claim", "n", "claim", "").unwrap();
+        let before: i64 = s
+            .conn_for_tests()
+            .query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [no], |r| r.get(0))
+            .unwrap();
+        s.decide(no, false).unwrap();
+        let after: i64 = s
+            .conn_for_tests()
+            .query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [no], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, after);
+    }
+
+    /// 結束超過 30 天的核准刪除；進行中任務的、等待中與已核准的保留
+    #[test]
+    fn finished_approvals_are_pruned() {
+        let (_t, s) = store();
+        let done = s.add("done", "", "user").unwrap();
+        s.claim(done, "main").unwrap();
+        let open = s.add("open", "", "user").unwrap();
+        let old_ap = s.request_approval(done, "main", "related mrs", "a", "x", "").unwrap();
+        s.decide(old_ap, true).unwrap();
+        s.record_approval_item(old_ap, "7!1", "ok").unwrap();
+        s.consume(old_ap, done, "main", "related mrs", "a").unwrap();
+        let kept = s.request_approval(open, "main", "claim", "b", "x", "").unwrap();
+        s.decide(kept, false).unwrap();
+        let pending = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
+        s.complete(done, "main", Status::Done, "").unwrap();
+        let long_ago = time::now_ms() - (APPROVAL_KEEP_DAYS + 1) * time::DAY_MS;
+        s.conn_for_tests()
+            .execute(
+                "UPDATE approvals SET created_ms = ?1, decided_ms = ?1, expires_ms = ?1 + 1",
+                [long_ago],
+            )
+            .unwrap();
+        s.expire().unwrap();
+        assert!(s.approval(old_ap).unwrap().is_none(), "pruned");
+        assert!(s.approval_item(old_ap, "7!1").unwrap().is_none());
+        assert_eq!(status(&s, kept), "denied", "the task is still open");
+        assert!(s.approval(pending).unwrap().is_none(), "expired long ago: pruned");
+    }
+
+    /// claim 與消耗核准在同一個交易：核准無效時任務不被 claim；任務已被領取時核准不被用掉
+    #[test]
+    fn claiming_with_an_approval_is_all_or_nothing() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        let ap = s.request_approval(id, "main", "claim", "h", "claim", "").unwrap();
+        // 還沒核准、hash 不同、別的 agent：都不 claim
+        assert!(s.claim_approved(id, "main", ap, "claim", "h").is_err());
+        s.decide(ap, true).unwrap();
+        assert!(s.claim_approved(id, "main", ap, "claim", "other").is_err());
+        assert!(s.claim_approved(id, "other", ap, "claim", "h").is_err());
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!((t.status, t.claimed_by), (Status::Queued, None), "not left claimed");
+        assert_eq!(status(&s, ap), "approved");
+        // 任務已被他人領取：核准留著
+        let taken = s.add("t2", "", "user").unwrap();
+        let ap2 = s.request_approval(taken, "main", "claim", "h", "claim", "").unwrap();
+        s.decide(ap2, true).unwrap();
+        s.claim(taken, "other").unwrap();
+        assert!(s.claim_approved(taken, "main", ap2, "claim", "h").is_err());
+        assert_eq!(status(&s, ap2), "approved");
+        // 正常：claim 並用掉
+        let t = s.claim_approved(id, "main", ap, "claim", "h").unwrap();
+        assert_eq!(t.claimed_by.as_deref(), Some("main"));
+        assert_eq!(status(&s, ap), "used");
+        let ev: Vec<String> = s.task_events(id, 100).unwrap().into_iter().map(|e| e.2).collect();
+        assert!(ev.contains(&"claim".to_string()) && ev.contains(&format!("approval_used {ap}")));
+    }
+
+    /// Agent 刪除：它的核准與轉移給它的核准失效；名稱的大小寫變形也算 (繞過：同名重建後使用舊核准)
+    #[test]
+    fn removed_agents_lose_their_approvals() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let pending = s
+            .request_approval(0, "main", "package", "p", "pkg", "default npm x")
+            .unwrap();
+        let approved = s.request_approval(id, "main", "read mr", "r", "read", "").unwrap();
+        s.decide(approved, true).unwrap();
+        let upper = s
+            .request_approval(0, "Main", "forward", "f", "fwd", "default 3000")
+            .unwrap();
+        let to_main = s
+            .request_approval(id, "other", "transfer", "t", "transfer", "MAIN")
+            .unwrap();
+        let others = s
+            .request_approval(0, "other", "package", "o", "pkg", "default npm y")
+            .unwrap();
+        assert_eq!(s.revoke_agent_approvals("main", "cli").unwrap(), 4);
+        for ap in [pending, approved, upper, to_main] {
+            assert_eq!(status(&s, ap), "expired", "{ap}");
+            assert!(s.decide(ap, true).is_err());
+        }
+        assert_eq!(status(&s, others), "pending");
+        // 同名的 Agent 重建：舊的核准用不了
+        assert!(s.consume(approved, id, "main", "read mr", "r").is_err());
+        assert!(s.check_approved(approved, id, "main", "read mr", "r").is_err());
+    }
+
+    /// Agent 改名：提問、用量、Auto 紀錄跟著改名；舊名已核准的核准失效
+    #[test]
+    fn renaming_moves_history_and_revokes_approvals() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "old").unwrap();
+        s.ask(id, "old", "which?").unwrap();
+        let ev = UsageEvent {
+            kind: "tool".into(),
+            tool: Some("Read".into()),
+            ..Default::default()
+        };
+        s.usage_add("old", "", &ev).unwrap();
+        let run = s.auto_run_start("old", id, "sess").unwrap();
+        s.auto_run_end(run, "done: ok").unwrap();
+        let ap = s.request_approval(id, "old", "read mr", "r", "read", "").unwrap();
+        s.decide(ap, true).unwrap();
+        s.rename_agent("old", "new", "cli").unwrap();
+        assert_eq!(s.questions(id).unwrap()[0].agent, "new");
+        assert_eq!(s.auto_runs(false, 10).unwrap()[0].agent, "new");
+        let n: i64 = s
+            .conn_for_tests()
+            .query_row("SELECT COUNT(*) FROM usage WHERE agent = 'new'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(status(&s, ap), "expired", "a new agent named old cannot use it");
+        assert!(s.consume(ap, id, "old", "read mr", "r").is_err());
+    }
 }
 
 /// WebUI 的唯讀查詢 (任務詳情、auto 的剩餘時間)
 impl Store {
-    /// 任務的事件 (舊到新，最多 `limit` 筆)：(時間 ms, actor, 事件)
+    /// 任務最新的 `limit` 筆事件 (舊到新)：(時間 ms, actor, 事件)。事件多的任務截掉的是最舊的
+    /// (要查為什麼卡住看的是最近的事件)
     pub fn task_events(&self, task_id: i64, limit: usize) -> Result<Vec<(i64, String, String)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT ts_ms, actor, event FROM events WHERE task_id = ?1 ORDER BY ts_ms ASC, id ASC LIMIT ?2")
+            .prepare(
+                "SELECT ts_ms, actor, event FROM (
+                   SELECT id, ts_ms, actor, event FROM events WHERE task_id = ?1 ORDER BY ts_ms DESC, id DESC LIMIT ?2
+                 ) ORDER BY ts_ms ASC, id ASC",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map(params![task_id, limit as i64], |r| {
@@ -2947,6 +3439,16 @@ impl Store {
             })
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 任務的事件數
+    pub fn task_event_count(&self, task_id: i64) -> Result<u64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM events WHERE task_id = ?1", [task_id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|n| n.max(0) as u64)
+            .map_err(|e| self.db(e))
     }
 
     /// auto 開始這個任務的時間 (`auto start <agent>` 事件，最新的一筆)
@@ -2981,7 +3483,13 @@ mod web_query_tests {
         assert_eq!(s.auto_started_at(id, "auto-10").unwrap(), None);
         s.event(id, "main", "auto start auto-2").unwrap();
         assert_eq!(s.auto_started_at(id, "auto-2").unwrap(), None);
-        assert_eq!(s.task_events(id, 2).unwrap().len(), 2);
         assert!(s.task_events(id + 1, 100).unwrap().is_empty());
+        assert_eq!(s.task_event_count(id).unwrap(), 4);
+        // 超過上限時留下最新的 (仍是舊到新)
+        let last = s.task_events(id, 2).unwrap();
+        assert_eq!(
+            last.iter().map(|e| e.2.as_str()).collect::<Vec<_>>(),
+            ["auto start auto-1", "auto start auto-2"]
+        );
     }
 }
