@@ -9,7 +9,53 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+/// 一次請求 (含讀取回應) 的上限
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// 一個寫入 GitLab 的控制請求 (`comment`、`review`、`draft_publish` 等，見 `control.rs`) 的總期限：
+/// 其中所有 API 呼叫的請求與重試前的等待合計 (以 [`with_deadline`] 設定，同一個請求的多次呼叫共用)；
+/// 不在這種請求內的呼叫各自以此為期限。要小於 core 的留言逾時 (`COMMENT_TIMEOUT`，60 秒)：core 放棄等待時
+/// oberon 已不再發出請求，逾時的結果 (可能已送出) 不會在 core 回報失敗之後才被送出或重送
+pub const SEND_BUDGET: Duration = Duration::from_secs(45);
+/// 可重試的錯誤最多重試幾次，與重試前等待的合計上限
+const MAX_RETRIES: u32 = 2;
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
+/// 錯誤訊息的固定前綴：確定沒有改動 GitLab (限流、期限到了還沒送出、連不上 GitLab、讀取失敗)，可以重試。
+/// 控制通道以此在回覆加上 `retry: true` (只用於單一寫入的 op，見 `control.rs`)
+pub const NOT_SENT: &str = "not sent: ";
+
+tokio::task_local! {
+    /// 這個控制請求的總期限 ([`with_deadline`])
+    static DEADLINE: std::time::Instant;
+}
+
+/// 在 `budget` 的總期限內執行 `f`：其中所有 API 呼叫共用這個期限 (期限到了就不再發出請求)
+pub async fn with_deadline<F: std::future::Future>(budget: Duration, f: F) -> F::Output {
+    DEADLINE.scope(std::time::Instant::now() + budget, f).await
+}
+
+/// 5xx 的重試：冪等的 method 可以重試；POST 與會改變狀態的 PUT (送出 draft) 可能已經處理，不重試
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    Idempotent,
+    RateLimitOnly,
+}
+
+/// 可以重試的回應：`None` 不可重試；`Some(Retry-After)` (沒有或不是秒數時為 `None`，用 backoff)。
+/// 429 是 GitLab 在處理前拒絕，都可以重試；502、503、504 可能已經處理，只重試冪等的請求
+/// (POST、送出 draft 不重試，避免重複留言或建立 MR)。
+fn retry_after(mode: Retry, resp: &reqwest::Response) -> Option<Option<Duration>> {
+    let status = resp.status().as_u16();
+    if !(status == 429 || mode == Retry::Idempotent && matches!(status, 502..=504)) {
+        return None;
+    }
+    Some(
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|s| Duration::from_secs(s.min(24 * 3600))),
+    )
+}
 const PER_PAGE: usize = 100;
 /// 分頁上限：超過時只取前面的頁 (To-Do 會在處理後標為 done，下次輪詢再取)
 const MAX_PAGES: usize = 5;
@@ -374,6 +420,10 @@ pub struct MrRef {
     /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有時為 0
     #[serde(default)]
     pub source_project_id: u64,
+    #[serde(default)]
+    pub target_branch: String,
+    #[serde(default)]
+    pub web_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -501,11 +551,159 @@ pub fn encode(s: &str) -> String {
         .collect()
 }
 
-/// 程式碼行上的位置 (`old_side`：舊版的行號，例如被刪除的行)
-pub struct LineRef<'a> {
-    pub path: &'a str,
-    pub line: u64,
-    pub old_side: bool,
+/// draft note 放的位置
+#[derive(Debug, Clone, Copy)]
+pub enum DraftAt<'a> {
+    /// MR 本身 (新的 thread)
+    Mr,
+    /// 回在既有的 thread (GitLab 的 discussion id)
+    Reply(&'a str),
+    /// 程式碼行上
+    Line(&'a DiffRefs, &'a LineRef),
+}
+
+/// bot 的 draft note (`gitlab.mr.comment_draft`：WebUI 列出、送出、刪除)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftNote {
+    pub id: u64,
+    pub note: String,
+    /// 程式碼行上的 draft：檔案與行號
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    /// 回在既有的 thread
+    pub reply: bool,
+}
+
+/// 程式碼行上留言的 `position` (留言與 draft note 共用)
+fn diff_position(refs: &DiffRefs, at: &LineRef) -> Value {
+    let mut position = json!({
+        "position_type": "text",
+        "base_sha": refs.base_sha,
+        "start_sha": refs.start_sha,
+        "head_sha": refs.head_sha,
+        "new_path": at.new_path,
+        "old_path": at.old_path,
+    });
+    if let Some(l) = at.old_line {
+        position["old_line"] = json!(l);
+    }
+    if let Some(l) = at.new_line {
+        position["new_line"] = json!(l);
+    }
+    position
+}
+
+/// 程式碼行上的留言位置 (GitLab 的 `position`)：改名的檔案兩個路徑不同；未變更的行 (context) 兩個行號都要給
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineRef {
+    pub old_path: String,
+    pub new_path: String,
+    pub old_line: Option<u64>,
+    pub new_line: Option<u64>,
+}
+
+impl LineRef {
+    /// agent 指定的 `path` 第 `line` 行 (`old_side`：舊版的行號，例如被刪除的行)，依 MR 的差異 `diffs` 補上
+    /// 舊路徑與另一側的行號。找不到檔案或 diff 不完整 (太大、收合) 時只給指定的一側，由 GitLab 判斷
+    pub fn resolve(diffs: &[FileDiff], path: &str, line: u64, old_side: bool) -> Self {
+        let file = diffs.iter().find(|d| {
+            if old_side {
+                d.old_path == path
+            } else {
+                d.new_path == path
+            }
+        });
+        let single = |old_path: &str, new_path: &str| LineRef {
+            old_path: old_path.to_string(),
+            new_path: new_path.to_string(),
+            old_line: old_side.then_some(line),
+            new_line: (!old_side).then_some(line),
+        };
+        let Some(f) = file.filter(|f| !f.old_path.is_empty() && !f.new_path.is_empty()) else {
+            return single(path, path);
+        };
+        if f.too_large || f.collapsed || f.diff.is_empty() {
+            return single(&f.old_path, &f.new_path);
+        }
+        match map_line(&f.diff, line, old_side) {
+            Some((old_line, new_line)) => LineRef {
+                old_path: f.old_path.clone(),
+                new_path: f.new_path.clone(),
+                old_line,
+                new_line,
+            },
+            None => single(&f.old_path, &f.new_path),
+        }
+    }
+}
+
+/// `@@ -a[,b] +c[,d] @@` 的 (a, c)
+fn hunk_start(line: &str) -> Option<(u64, u64)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (old, rest) = rest.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    let first = |s: &str| s.split(',').next()?.parse::<u64>().ok();
+    Some((first(old)?, first(new)?))
+}
+
+/// diff (GitLab 的 `diff`，從 `@@` 開始) 中一側第 `line` 行對應的 (舊行號, 新行號)：新增的行只有新、刪除的行只有舊，
+/// 未變更的行 (hunk 內的 context 或 hunk 之間) 兩者都有。格式不明時 `None`
+fn map_line(diff: &str, line: u64, old_side: bool) -> Option<(Option<u64>, Option<u64>)> {
+    // 未變更的行：另一側的行號 = 這一側 + 位移 (`o`、`n` 為同一行在兩側的行號)
+    let both = |o: u64, n: u64| -> Option<(Option<u64>, Option<u64>)> {
+        let other = if old_side {
+            (line + n).checked_sub(o)?
+        } else {
+            (line + o).checked_sub(n)?
+        };
+        let pair = if old_side {
+            (Some(line), Some(other))
+        } else {
+            (Some(other), Some(line))
+        };
+        (other >= 1).then_some(pair)
+    };
+    let (mut o, mut n) = (1u64, 1u64);
+    let mut in_hunk = false;
+    for l in diff.lines() {
+        if l.starts_with("@@") {
+            let (a, c) = hunk_start(l)?;
+            // hunk 之間未變更的行 (行號 0 表示空的一側，例如新檔案)
+            let (a1, c1) = (a.max(1), c.max(1));
+            if old_side && line < a1 || !old_side && line < c1 {
+                return both(a1, c1);
+            }
+            (o, n) = (a1, c1);
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        match l.as_bytes().first() {
+            Some(b'+') => {
+                if !old_side && n == line {
+                    return Some((None, Some(line)));
+                }
+                n += 1;
+            }
+            Some(b'-') => {
+                if old_side && o == line {
+                    return Some((Some(line), None));
+                }
+                o += 1;
+            }
+            Some(b'\\') => {}
+            _ => {
+                if (if old_side { o } else { n }) == line {
+                    return Some((Some(o), Some(n)));
+                }
+                o += 1;
+                n += 1;
+            }
+        }
+    }
+    both(o, n)
 }
 
 /// MR 或 Issue
@@ -543,6 +741,8 @@ pub struct GitLab {
     http: Client,
     api: String,
     token: String,
+    /// 每次呼叫的期限 [`SEND_BUDGET`] (測試可縮短)；在 [`with_deadline`] 內取較早的
+    budget: Duration,
 }
 
 impl GitLab {
@@ -568,7 +768,15 @@ impl GitLab {
             http,
             api: format!("{}/api/v4", base.trim_end_matches('/')),
             token: token.to_string(),
+            budget: SEND_BUDGET,
         })
+    }
+
+    /// 測試用：縮短 [`SEND_BUDGET`] (只能縮短，不能延長)
+    #[doc(hidden)]
+    pub fn with_send_budget_for_tests(mut self, budget: Duration) -> Self {
+        self.budget = budget.min(SEND_BUDGET);
+        self
     }
 
     pub fn token(&self) -> &str {
@@ -576,25 +784,99 @@ impl GitLab {
     }
 
     async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-        let mut req = self
-            .http
-            .request(method.clone(), format!("{}{path}", self.api))
-            .header("PRIVATE-TOKEN", &self.token);
-        if let Some(b) = body {
-            req = req.json(&b);
+        let mode = if method == Method::POST {
+            Retry::RateLimitOnly
+        } else {
+            Retry::Idempotent
+        };
+        self.send_with(method, path, body, mode).await
+    }
+
+    /// 限流 (429) 與暫時的錯誤 (502、503、504，只限 [`Retry::Idempotent`]) 重試：最多 [`MAX_RETRIES`] 次、
+    /// 等待合計不超過 [`MAX_RETRY_WAIT`]，每次請求與等待都在總期限 (`self.budget` 與 [`with_deadline`] 較早的) 之內：
+    /// 期限到了就不再發出請求。確定沒有改動 GitLab 的錯誤以 [`NOT_SENT`] 開頭
+    async fn send_with(&self, method: Method, path: &str, body: Option<Value>, mode: Retry) -> Result<Value, String> {
+        let mut deadline = std::time::Instant::now() + self.budget;
+        if let Ok(d) = DEADLINE.try_with(|d| *d) {
+            deadline = deadline.min(d);
         }
-        // reqwest 的錯誤含網址 (只有 host 與路徑)；不輸出 token
-        let started = std::time::Instant::now();
-        let resp = req.send().await.map_err(|e| {
-            log_call(&method, path, 0, started);
-            format!("{method} {path}: {}", e.without_url())
-        })?;
-        let status = resp.status();
-        log_call(&method, path, status.as_u16(), started);
-        if !status.is_success() {
+        let read = matches!(method, Method::GET | Method::HEAD);
+        // 先前的嘗試可能已經改動 GitLab (冪等的寫入在 5xx 後重試)：之後的錯誤不能標示為沒送出
+        let mut maybe_applied = false;
+        let not_sent = |maybe_applied: bool| if maybe_applied { "" } else { NOT_SENT };
+        let mut waited = Duration::ZERO;
+        let mut attempt = 0;
+        let resp = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(format!(
+                    "{}{method} {path}: out of time (retryable)",
+                    not_sent(maybe_applied)
+                ));
+            }
+            let mut req = self
+                .http
+                .request(method.clone(), format!("{}{path}", self.api))
+                .timeout(left.min(TIMEOUT))
+                .header("PRIVATE-TOKEN", &self.token);
+            if let Some(b) = &body {
+                req = req.json(b);
+            }
+            // reqwest 的錯誤含網址 (只有 host 與路徑)；不輸出 token
+            let started = std::time::Instant::now();
+            let resp = req.send().await.map_err(|e| {
+                log_call(&method, path, 0, started);
+                // 連線沒建立 (connection refused、DNS、proxy 拒絕)：請求沒有送出
+                let sent = if e.is_connect() || read {
+                    not_sent(maybe_applied)
+                } else {
+                    ""
+                };
+                format!("{sent}{method} {path}: {}", e.without_url())
+            })?;
+            let status = resp.status();
+            log_call(&method, path, status.as_u16(), started);
+            if status.is_success() {
+                break resp;
+            }
             // redirect 不跟隨：3xx 一律視為錯誤
-            return Err(format!("{method} {path}: HTTP {}", status.as_u16()));
-        }
+            let Some(after) = retry_after(mode, &resp) else {
+                // 不重試的暫時錯誤 (POST、送出 draft)：可能已經處理 (例如留言已發出)；
+                // 重試後的 404：先前的嘗試可能已經處理 (例如 draft 已送出而不存在)
+                let note = if matches!(status.as_u16(), 502..=504) {
+                    " (temporary, not retried: may have been applied)"
+                } else if attempt > 0 && status == StatusCode::NOT_FOUND && mode == Retry::RateLimitOnly {
+                    " (after a retry: may have been applied)"
+                } else {
+                    ""
+                };
+                let sent = if read && note.is_empty() && !maybe_applied && status.is_server_error() {
+                    NOT_SENT
+                } else {
+                    ""
+                };
+                return Err(format!("{sent}{method} {path}: HTTP {}{note}", status.as_u16()));
+            };
+            let wait = after.unwrap_or(Duration::from_secs(1 << attempt));
+            // 429 與讀取的 5xx 沒有改動 GitLab；寫入的 5xx 可能已經處理
+            let applied_now = status != StatusCode::TOO_MANY_REQUESTS && !read;
+            if attempt >= MAX_RETRIES || waited + wait > MAX_RETRY_WAIT || std::time::Instant::now() + wait >= deadline
+            {
+                let hint = after
+                    .map(|d| format!(", retry after {}s", d.as_secs()))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{}{method} {path}: HTTP {} (retryable{hint})",
+                    not_sent(maybe_applied || applied_now),
+                    status.as_u16()
+                ));
+            }
+            maybe_applied |= applied_now;
+            tokio::time::sleep(wait).await;
+            waited += wait;
+            attempt += 1;
+        };
+        let status = resp.status();
         if status == StatusCode::NO_CONTENT {
             return Ok(Value::Null);
         }
@@ -815,10 +1097,18 @@ impl GitLab {
             .await
     }
 
-    /// 專案的所有 label 名稱。
-    pub async fn labels(&self, project: u64) -> Result<Vec<String>, String> {
-        let v: Vec<Label> = self.get_pages(&format!("/projects/{project}/labels")).await?;
-        Ok(v.into_iter().map(|l| l.name).collect())
+    /// 專案 (含上層群組) 有沒有名稱完全相同的 label。以 `search` 查詢 (大群組的 label 常超過分頁上限)；
+    /// 搜尋結果達到上限又沒有找到時無法確定，回傳錯誤 (fail closed)
+    pub async fn label_exists(&self, project: u64, name: &str) -> Result<bool, String> {
+        let path = format!("/projects/{project}/labels?search={}", encode(name));
+        let v: Vec<Label> = self.get_pages(&path).await?;
+        if v.iter().any(|l| l.name == name) {
+            return Ok(true);
+        }
+        if !listing_complete(v.len()) {
+            return Err(format!("GET /projects/{project}/labels: too many labels match"));
+        }
+        Ok(false)
     }
 
     /// 以 `branch` 為來源分支、尚未關閉的 MR。
@@ -837,18 +1127,10 @@ impl GitLab {
         iid: u64,
         body: &str,
         refs: &DiffRefs,
-        at: &LineRef<'_>,
+        at: &LineRef,
         internal: bool,
     ) -> Result<u64, String> {
-        let mut position = json!({
-            "position_type": "text",
-            "base_sha": refs.base_sha,
-            "start_sha": refs.start_sha,
-            "head_sha": refs.head_sha,
-            "new_path": at.path,
-            "old_path": at.path,
-        });
-        position[if at.old_side { "old_line" } else { "new_line" }] = json!(at.line);
+        let position = diff_position(refs, at);
         let v = self
             .send(
                 Method::POST,
@@ -881,11 +1163,22 @@ impl GitLab {
 
     /// MR 的 draft note (審查中的留言，送出前只有 bot 看得到)；回傳 draft note 的 id。
     pub async fn draft_note(&self, project: u64, iid: u64, body: &str) -> Result<u64, String> {
+        self.draft_note_at(project, iid, body, DraftAt::Mr).await
+    }
+
+    /// 同 [`GitLab::draft_note`]，可回在既有的 thread 或放在程式碼行上 (`gitlab.mr.comment_draft`)。
+    pub async fn draft_note_at(&self, project: u64, iid: u64, body: &str, at: DraftAt<'_>) -> Result<u64, String> {
+        let mut req = json!({"note": body});
+        match at {
+            DraftAt::Mr => {}
+            DraftAt::Reply(discussion) => req["in_reply_to_discussion_id"] = json!(discussion),
+            DraftAt::Line(refs, line) => req["position"] = diff_position(refs, line),
+        }
         let v = self
             .send(
                 Method::POST,
                 &format!("/projects/{project}/merge_requests/{iid}/draft_notes"),
-                Some(json!({"note": body})),
+                Some(req),
             )
             .await?;
         v.get("id")
@@ -895,6 +1188,11 @@ impl GitLab {
 
     /// bot 在這個 MR 的 draft note (只有自己的看得到) 的 id。超過分頁上限時錯誤 (清不完不送出)。
     pub async fn draft_notes(&self, project: u64, iid: u64) -> Result<Vec<u64>, String> {
+        Ok(self.draft_list(project, iid).await?.into_iter().map(|d| d.id).collect())
+    }
+
+    /// bot 在這個 MR 的 draft note (id、內容、程式碼行)。超過分頁上限時錯誤 (列不完不顯示一部分)。
+    pub async fn draft_list(&self, project: u64, iid: u64) -> Result<Vec<DraftNote>, String> {
         let path = format!("/projects/{project}/merge_requests/{iid}/draft_notes");
         let items: Vec<Value> = self.get_pages(&path).await?;
         if !listing_complete(items.len()) {
@@ -903,21 +1201,57 @@ impl GitLab {
         items
             .iter()
             .map(|d| {
-                d.get("id")
+                let id = d
+                    .get("id")
                     .and_then(Value::as_u64)
-                    .ok_or_else(|| format!("GET {path}: no id"))
+                    .filter(|i| *i >= 1)
+                    .ok_or_else(|| format!("GET {path}: no id"))?;
+                let pos = d.get("position").filter(|p| p.is_object());
+                let file = pos
+                    .and_then(|p| p.get("new_path").or_else(|| p.get("old_path")))
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string());
+                let line = pos.and_then(|p| {
+                    p.get("new_line")
+                        .and_then(Value::as_u64)
+                        .or_else(|| p.get("old_line").and_then(Value::as_u64))
+                });
+                Ok(DraftNote {
+                    id,
+                    note: d.get("note").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    path: file,
+                    line,
+                    reply: d
+                        .get("discussion_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()),
+                })
             })
             .collect()
     }
 
     /// 送出 bot 在這個 MR 的所有 draft note，並以 `reviewer_state` 把 bot 的 reviewer 狀態設為 Reviewed
     /// (沒帶這個欄位時 GitLab 只送出留言，不改狀態)。bot 不是 reviewer 時 GitLab 會忽略這個欄位。
-    /// 呼叫前先清掉先前留下的 draft ([`GitLab::draft_notes`]、[`GitLab::delete_draft`])，只送出這次建立的。
+    /// 只用在 `gitlab.mr.comment_draft` 關閉時的 `reviewed`：呼叫前先清掉先前留下的 draft ([`GitLab::draft_notes`]、
+    /// [`GitLab::delete_draft`])。等使用者送出的 draft 可能存在時一律改用 [`GitLab::publish_draft`]
     pub async fn bulk_publish(&self, project: u64, iid: u64) -> Result<(), String> {
         self.send(
             Method::POST,
             &format!("/projects/{project}/merge_requests/{iid}/draft_notes/bulk_publish"),
             Some(json!({"reviewer_state": "reviewed"})),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 只送出一則 draft note (`PUT .../draft_notes/:id/publish`)：不改 reviewer 狀態，不碰同一個 MR 的其他 draft。
+    /// 送出會改變狀態 (draft 送出後就不存在)：5xx 可能已經送出，不自動重試 (同 POST)；重試 (429 之後) 得到 404 時也標示可能已送出
+    pub async fn publish_draft(&self, project: u64, iid: u64, draft: u64) -> Result<(), String> {
+        self.send_with(
+            Method::PUT,
+            &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}/publish"),
+            None,
+            Retry::RateLimitOnly,
         )
         .await
         .map(drop)
@@ -1192,6 +1526,84 @@ mod bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DIFF: &str =
+        "@@ -3,4 +3,5 @@ fn x\n a\n-b\n+B\n+C\n c\n d\n@@ -20,2 +21,1 @@\n-e\n f\n\\ No newline at end of file\n";
+
+    /// 一側的行號換算成 GitLab 的 position：新增只有 new、刪除只有 old、未變更的行兩者都有 (hunk 內外)
+    #[test]
+    fn lines_map_to_both_sides_exactly() {
+        for (line, want) in [
+            (1, (Some(1), Some(1))),
+            (3, (Some(3), Some(3))),
+            (4, (None, Some(4))),
+            (5, (None, Some(5))),
+            (6, (Some(5), Some(6))),
+            (7, (Some(6), Some(7))),
+            (10, (Some(9), Some(10))),
+            (21, (Some(21), Some(21))),
+            (30, (Some(30), Some(30))),
+        ] {
+            assert_eq!(map_line(DIFF, line, false), Some(want), "new {line}");
+        }
+        for (line, want) in [
+            (1, (Some(1), Some(1))),
+            (4, (Some(4), None)),
+            (5, (Some(5), Some(6))),
+            (6, (Some(6), Some(7))),
+            (9, (Some(9), Some(10))),
+            (20, (Some(20), None)),
+            (21, (Some(21), Some(21))),
+            (25, (Some(25), Some(25))),
+        ] {
+            assert_eq!(map_line(DIFF, line, true), Some(want), "old {line}");
+        }
+        // 新檔案、刪除的檔案
+        assert_eq!(map_line("@@ -0,0 +1,2 @@\n+a\n+b\n", 2, false), Some((None, Some(2))));
+        assert_eq!(map_line("@@ -1,2 +0,0 @@\n-a\n-b\n", 1, true), Some((Some(1), None)));
+        // 格式不明、換算後小於 1
+        assert_eq!(map_line("@@ garbage @@\n+a\n", 1, false), None);
+        assert_eq!(map_line("@@ -1,1 +5,1 @@\n x\n", 1, false), None);
+    }
+
+    fn file(old: &str, new: &str, diff: &str, too_large: bool) -> FileDiff {
+        serde_json::from_value(json!({"old_path": old, "new_path": new, "diff": diff, "too_large": too_large})).unwrap()
+    }
+
+    /// 改名的檔案：old_path 是舊名；找不到檔案或 diff 太大時只給指定的一側
+    #[test]
+    fn line_refs_use_the_old_path_of_renamed_files() {
+        let diffs = [file("a.rs", "a.rs", "", false), file("old.rs", "new.rs", DIFF, false)];
+        let r = LineRef::resolve(&diffs, "new.rs", 6, false);
+        assert_eq!(
+            r,
+            LineRef {
+                old_path: "old.rs".into(),
+                new_path: "new.rs".into(),
+                old_line: Some(5),
+                new_line: Some(6)
+            }
+        );
+        let r = LineRef::resolve(&diffs, "old.rs", 20, true);
+        assert_eq!(
+            (r.old_path.as_str(), r.new_path.as_str(), r.old_line, r.new_line),
+            ("old.rs", "new.rs", Some(20), None)
+        );
+        // 舊名只在 old 側比對
+        let r = LineRef::resolve(&diffs, "old.rs", 6, false);
+        assert_eq!(
+            (r.old_path.as_str(), r.new_path.as_str(), r.old_line, r.new_line),
+            ("old.rs", "old.rs", None, Some(6))
+        );
+        let r = LineRef::resolve(&diffs, "a.rs", 2, true);
+        assert_eq!((r.old_line, r.new_line), (Some(2), None), "empty diff");
+        let big = [file("x", "y", DIFF, true)];
+        let r = LineRef::resolve(&big, "y", 6, false);
+        assert_eq!(
+            (r.old_path.as_str(), r.new_path.as_str(), r.old_line, r.new_line),
+            ("x", "y", None, Some(6))
+        );
+    }
 
     /// API 呼叫的紀錄：不含 query (可能有搜尋字串)；斷線時放回且受上限
     #[test]

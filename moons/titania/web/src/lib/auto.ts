@@ -89,6 +89,29 @@ export function mrRef(title: string, url: string | null | undefined): { project:
   return { project: "", iid: t ? t[1]! : "" };
 }
 
+/** GitLab 專案路徑的一段：同 GitLab 的規則 (英數、`_`、`.`、`-`，不以 `-` 開頭，不為 `.`、`..`) */
+const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$/;
+
+/**
+ * 貼上的 MR 或 Issue 網址 → 類型、專案、iid。
+ * 只接受 `gitlab.url` 之下的網址 (位元組完全相等的前綴，不做大小寫或編碼的正規化)；
+ * 未設定 `gitlab.url`、其他主機、帳密、編碼過的路徑或不認得的格式一律回錯誤訊息 (fail closed)。
+ */
+export function gitlabRef(url: string, base: string | null): { kind: "mr" | "issue"; project: string; iid: string } | string {
+  const root = (base ?? "").replace(/\/+$/, "");
+  if (!/^https:\/\/[^/?#@\s]+$/.test(root)) return "尚未設定 GitLab 網址";
+  const text = url.trim();
+  if (!text.startsWith(`${root}/`)) return `只接受 ${root} 的網址`;
+  const m = /^(.+?)\/-\/(merge_requests|issues)\/([1-9][0-9]{0,9})(?:[/?#].*)?$/.exec(text.slice(root.length + 1));
+  if (!m) return "不是 MR 或 Issue 的網址";
+  const project = m[1]!;
+  if (project.length > 255 || !project.split("/").every((x) => SEGMENT.test(x))) return "不是 MR 或 Issue 的網址";
+  return { kind: m[2] === "issues" ? "issue" : "mr", project, iid: m[3]! };
+}
+
+/** 看起來像網址 (要解析的輸入) */
+export const looksLikeUrl = (s: string) => /^\s*[a-z][a-z0-9+.-]*:\/\//i.test(s);
+
 /** 是不是 MR 的任務 (標題以 MR 開頭或網址是 MR) */
 export const isMrTask = (title: string, url?: string | null) => /^MR\b/.test(title) || (typeof url === "string" && url.includes("/-/merge_requests/"));
 
@@ -109,4 +132,22 @@ export function checkSettingsJson(text: string): string | null {
   } catch {
     return "不是有效的 JSON";
   }
+}
+
+const AGENT = "([a-z][a-z0-9-]{0,31})";
+/** core 的等待原因 (core 的 waiting_reason) → 中文；整句比對，不認得的照原樣 */
+const WAITING: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^held \(waiting for the user's approval\)$/, () => "保留中 (等待使用者回應)"],
+  [/^no agent's rules match$/, () => "沒有符合規則的 Agent"],
+  [new RegExp(`^${AGENT}: auto is off$`), (m) => `${m[1]} 的 Auto 未開啟`],
+  [/^untrusted: waiting for the user's approval$/, () => "不可信的任務：等待使用者核准"],
+  [new RegExp(`^${AGENT} is busy \\(([0-9]{1,4})/([0-9]{1,4})\\)$`), (m) => `${m[1]} 忙碌中 (${m[2]}/${m[3]})`],
+];
+
+export function waitingReason(reason: string): string {
+  for (const [re, text] of WAITING) {
+    const m = re.exec(reason);
+    if (m) return text(m);
+  }
+  return reason;
 }

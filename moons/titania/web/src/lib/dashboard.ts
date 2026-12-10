@@ -1,4 +1,4 @@
-// 總覽 (#/) 的 widget 版面：順序、大小、隱藏、時間範圍、略過的待處理項目與各 widget 的設定 (齒輪)，
+// 總覽 (#/) 的 widget 版面：順序、大小、隱藏、時間範圍與各 widget 的設定 (齒輪)，
 // 存在這個瀏覽器 (localStorage)。讀入時逐項驗證：不認得的 widget 丟掉、少的補上 (預設位置在最後)，
 // 其他欄位不對時用預設值。另有各 widget 用的純函式 (堆疊長條、彙整、格式)。
 
@@ -6,7 +6,6 @@ import type { DashboardRange } from "../api/types";
 import { loadPref, savePref } from "./prefs";
 
 export type WidgetId =
-  | "alerts"
   | "queue"
   | "recent"
   | "system"
@@ -60,8 +59,6 @@ export const DEFAULT_OPTIONS: Options = { warn: 70, bad: 85, overdueMin: 30, age
 export interface Layout {
   items: WidgetItem[];
   range: DashboardRange;
-  /** 略過的待處理項目：key → 略過的時間 (epoch 毫秒)；24 小時後再出現 */
-  dismissed: Record<string, number>;
   opts: Options;
 }
 
@@ -70,7 +67,6 @@ export const TALL: ReadonlySet<WidgetId> = new Set<WidgetId>(["system", "repos"]
 
 /** 預設的順序、大小與是否隱藏 */
 export const DEFAULTS: readonly WidgetItem[] = [
-  { id: "alerts", size: 4, hide: false },
   { id: "queue", size: 4, hide: false },
   { id: "recent", size: 4, hide: false },
   { id: "system", size: 2, hide: false },
@@ -91,15 +87,12 @@ export const DEFAULTS: readonly WidgetItem[] = [
 ];
 
 export const RANGES: readonly DashboardRange[] = ["1h", "24h", "7d"];
-export const DISMISS_MS = 24 * 60 * 60 * 1000;
-/** 略過的項目最多記幾筆 (舊的先丟) */
-const MAX_DISMISSED = 100;
 const KEY = "uran.dashboard";
 
 const IDS = new Set<string>(DEFAULTS.map((d) => d.id));
 
 export function defaultLayout(): Layout {
-  return { items: DEFAULTS.map((d) => ({ ...d })), range: "1h", dismissed: {}, opts: { ...DEFAULT_OPTIONS } };
+  return { items: DEFAULTS.map((d) => ({ ...d })), range: "1h", opts: { ...DEFAULT_OPTIONS } };
 }
 
 function isSize(v: unknown): v is WidgetSize {
@@ -107,7 +100,7 @@ function isSize(v: unknown): v is WidgetSize {
 }
 
 /** 存的 JSON → 版面；格式不對的部分用預設值 */
-export function parseLayout(raw: string | null, now: number = Date.now()): Layout {
+export function parseLayout(raw: string | null): Layout {
   const out = defaultLayout();
   if (raw === null || raw.length > 20_000) return out;
   let v: unknown;
@@ -133,13 +126,6 @@ export function parseLayout(raw: string | null, now: number = Date.now()): Layou
     out.items = items;
   }
   if (typeof o.range === "string" && (RANGES as readonly string[]).includes(o.range)) out.range = o.range as DashboardRange;
-  if (typeof o.dismissed === "object" && o.dismissed !== null && !Array.isArray(o.dismissed)) {
-    const entries = Object.entries(o.dismissed as Record<string, unknown>)
-      .filter((e): e is [string, number] => e[0].length <= 200 && typeof e[1] === "number" && Number.isFinite(e[1]) && now - e[1] < DISMISS_MS && e[1] <= now)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, MAX_DISMISSED);
-    out.dismissed = Object.fromEntries(entries);
-  }
   if (typeof o.opts === "object" && o.opts !== null && !Array.isArray(o.opts)) {
     const p = o.opts as Record<string, unknown>;
     const int = (v: unknown, lo: number, hi: number, def: number) => (typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : def);
@@ -206,13 +192,9 @@ export function setItem(l: Layout, id: WidgetId, patch: Partial<Omit<WidgetItem,
   return { ...l, items: l.items.map((x) => (x.id === id ? { ...x, ...patch } : x)) };
 }
 
-export function dismiss(l: Layout, key: string, now: number = Date.now()): Layout {
-  return { ...l, dismissed: { ...l.dismissed, [key]: now } };
-}
-
-export function isDismissed(l: Layout, key: string, now: number = Date.now()): boolean {
-  const at = l.dismissed[key];
-  return at !== undefined && now - at < DISMISS_MS;
+/** 還有效的配額區間：重置時間已過 (agent 閒置、沒有再回報) 的用量視為未知 (null) */
+export function liveQuota<W extends { resets_at: number }>(w: W | null | undefined, nowS: number): W | null {
+  return w && w.resets_at > nowS ? w : null;
 }
 
 /** 配額的重置時間 → `12 分後重置`；沒有窗口時為 null */

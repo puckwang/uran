@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
-use crate::gitlab::{GitLab, Kind, listing_complete};
+use crate::gitlab::{DiffRefs, DraftAt, GitLab, Kind, LineRef, listing_complete};
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
@@ -467,6 +467,9 @@ struct CommentArgs {
     /// 觸發任務的留言：新的 thread (或行上留言) 時，它所在的 thread 是 internal 就一律 internal
     #[serde(default)]
     context_note: Option<u64>,
+    /// 建立 bot 的 draft note，不發出 (只限 MR；`gitlab.mr.comment_draft`)
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +494,24 @@ struct ReviewArgs {
     /// reviewed：審查完成的留言 (core 已清洗；internal 設定時為固定文字)
     #[serde(default)]
     body: Option<String>,
+    /// reviewed：bot 已有的 draft note 是等使用者送出的留言 (`gitlab.mr.comment_draft`)：不刪除、有的話拒絕，
+    /// 審查完成的留言只以單則 publish 送出 (不 bulk_publish：並行建立的 draft 不會一起公開)
+    #[serde(default)]
+    keep_drafts: bool,
+}
+
+/// WebUI：bot 在 MR 上的 draft note 的送出與刪除
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftArgs {
+    project_id: u64,
+    iid: u64,
+    /// `draft_delete`：要刪除的 draft note
+    #[serde(default)]
+    draft_id: Option<u64>,
+    /// `draft_publish`：使用者在 WebUI 看過、要送出的 draft note (1..=[`MAX_DRAFTS_SHOWN`] 個，不重複)
+    #[serde(default)]
+    draft_ids: Option<Vec<u64>>,
 }
 
 #[derive(Deserialize)]
@@ -591,6 +612,55 @@ pub fn check_labels(add: &[String], remove: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// WebUI 列出的 draft note：最多幾則、每則最多幾個字元 (控制通道一行 1 MiB 以內)。
+/// `draft_publish` 一次送出的上限也是這個數 (使用者只能送出看過的；與 `uran-web-proto` 的 `MAX_DRAFTS_SHOWN` 相同)
+pub const MAX_DRAFTS_SHOWN: usize = 20;
+const MAX_DRAFT_TEXT: usize = 10_000;
+
+/// 未初始化 (core 尚未交付設定)：沒有呼叫 GitLab
+const NOT_INITIALIZED: &str = "not initialized";
+
+/// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
+const SHARED_DEADLINE_OPS: [&str; 9] = [
+    "comment",
+    "review",
+    "resolve_thread",
+    "drafts",
+    "draft_publish",
+    "draft_delete",
+    "issue_update",
+    "mr_update",
+    "create_mr",
+];
+
+/// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`：
+/// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)
+fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
+    match reply {
+        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+        Err(e) => {
+            let retry = op == "comment" && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
+            let mut line = json!({"id": id, "ok": false, "error": e});
+            if retry {
+                line["retry"] = json!(true);
+            }
+            line
+        }
+    }
+    .to_string()
+}
+
+/// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
+pub fn check_draft_ids(ids: &[u64]) -> Result<&[u64], String> {
+    let mut seen = std::collections::BTreeSet::new();
+    if ids.is_empty() || ids.len() > MAX_DRAFTS_SHOWN || !ids.iter().all(|i| *i >= 1 && seen.insert(*i)) {
+        return Err(format!(
+            "draft_ids must be 1..={MAX_DRAFTS_SHOWN} distinct positive ids"
+        ));
+    }
+    Ok(ids)
+}
+
 /// 留言內容 (core 清洗後)：1..=[`MAX_COMMENT`] bytes。
 pub fn check_comment(body: &str) -> Result<(), String> {
     if body.is_empty() || body.len() > MAX_COMMENT {
@@ -646,6 +716,30 @@ async fn new_note_internal(r: &Ready, kind: Kind, project: u64, iid: u64, contex
             Err(_) => true,
         },
     }
+}
+
+/// 程式碼行上的留言位置：檢查檔案與行號，取 MR 的 diff refs (都要是合法的 SHA) 與改名、另一側的行號。
+async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result<(DiffRefs, LineRef), String> {
+    if !valid_file_path(&p.path) || !(1..=10_000_000).contains(&p.line) {
+        return Err("invalid file or line".into());
+    }
+    let old_side = match p.side.as_str() {
+        "new" => false,
+        "old" => true,
+        _ => return Err("side must be new or old".into()),
+    };
+    let mr = r.gl.merge_request(project, iid).await?;
+    let refs = mr.diff_refs.ok_or("merge request has no diff refs")?;
+    if ![&refs.base_sha, &refs.head_sha, &refs.start_sha]
+        .iter()
+        .all(|s| git::valid_sha(s))
+    {
+        return Err("merge request has invalid diff refs".into());
+    }
+    // 改名的檔案的舊路徑、未變更的行的另一側行號 (查不到 diff 時只給指定的一側)
+    let diffs = r.gl.mr_diffs(project, iid).await.unwrap_or_default();
+    let at = LineRef::resolve(&diffs, &p.path, p.line, old_side);
+    Ok((refs, at))
 }
 
 /// 留言：`reply_to` 時回在那則留言的 thread。設定為 internal 但 thread 是公開的：GitLab 的回覆沿用 thread 的
@@ -920,7 +1014,7 @@ impl Link {
                 if !valid_agent(&a.agent) {
                     return Err("invalid agent".into());
                 }
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(
                     r.cfg.handles(kind),
                     if kind == Kind::Mr { "review_mr" } else { "process_issue" },
@@ -958,7 +1052,7 @@ impl Link {
             }
             "resolve_project" => {
                 let a: ResolveArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 match a.purpose.as_deref() {
                     None => r.cfg.require(r.cfg.allow.clone, "clone")?,
                     Some("link") => r.cfg.require(r.cfg.allow.push, "push")?,
@@ -972,7 +1066,7 @@ impl Link {
                 if !valid_agent(&a.agent) || !push::valid_rel(&a.repo) {
                     return Err("invalid agent or repo path".into());
                 }
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
                 let keys = vec![repo_key(&a.agent, &a.repo)];
                 if !self.claim(&keys).await {
@@ -995,7 +1089,7 @@ impl Link {
             }
             "mr_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1021,7 +1115,7 @@ impl Link {
             }
             "read_mr" => {
                 let a: ReadMrArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1058,8 +1152,7 @@ impl Link {
                     n
                 };
                 // 任何內容因上限截斷或 GitLab 沒有給完整時為 true；分頁 (`next`) 不算截斷
-                let truncated;
-                match a.section {
+                let truncated = match a.section {
                     MrSection::Overview => {
                         let notes = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
                         let mut t = !listing_complete(notes.len());
@@ -1087,7 +1180,7 @@ impl Link {
                         out["files_offset"] = json!(a.offset);
                         out["files"] = json!(list);
                         out["next"] = more.map_or(Value::Null, |o| next("overview", o, None, None));
-                        truncated = t;
+                        t
                     }
                     MrSection::Discussions => {
                         let d = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
@@ -1097,7 +1190,7 @@ impl Link {
                         out["total"] = json!(notes.len());
                         out["discussions"] = json!(page);
                         out["next"] = more.map_or(Value::Null, |o| next("discussions", o, None, None));
-                        truncated = cut || !complete;
+                        cut || !complete
                     }
                     MrSection::Diff => {
                         let files = r.gl.mr_diffs(p.id, a.iid).await?;
@@ -1121,16 +1214,16 @@ impl Link {
                         out["file_count"] = json!(files.len());
                         out["diffs"] = json!(page);
                         out["next"] = more.map_or(Value::Null, |(o, l)| next("diff", o, Some(l), a.path.as_deref()));
-                        truncated = cut || !complete;
+                        cut || !complete
                     }
-                }
+                };
                 out["truncated"] = json!(truncated);
                 Ok(out)
             }
             "read_threads" => {
                 let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(
                     if kind == Kind::Mr {
                         r.cfg.allow.review_mr
@@ -1188,7 +1281,7 @@ impl Link {
             "resolve_thread" => {
                 let a: ResolveThreadArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.comment, "comment")?;
                 if a.iid == 0 || !crate::gitlab::valid_discussion_id(&a.discussion_id) {
                     return Err("invalid iid or discussion id".into());
@@ -1217,7 +1310,7 @@ impl Link {
             "mr_versions" => {
                 let a: VersionsArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
                 if a.iid == 0 || a.from.is_some() != a.to.is_some() {
                     return Err("invalid iid, or give both from and to".into());
@@ -1258,7 +1351,7 @@ impl Link {
             "read_issue" => {
                 let a: ReadIssueArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(
                     r.cfg.allow.review_mr || r.cfg.allow.process_issue,
                     "review_mr or process_issue",
@@ -1312,7 +1405,7 @@ impl Link {
                 if a.kind != "mr" {
                     return Err("reports are only for merge requests".into());
                 }
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1372,7 +1465,7 @@ impl Link {
             "resolve_ref" => {
                 let a: ResolveRefArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
                 let q = crate::github::ref_query(&a.rest)?;
                 let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
@@ -1412,7 +1505,7 @@ impl Link {
             "repo_tree" => {
                 let a: RepoTreeArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
                 if !git::valid_sha(&a.sha) {
                     return Err("the commit must be a full 40-character lowercase SHA".into());
@@ -1483,7 +1576,7 @@ impl Link {
             "repo_blob" => {
                 let a: RepoBlobArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
                 if !git::valid_sha(&a.blob) {
                     return Err("invalid blob".into());
@@ -1494,7 +1587,7 @@ impl Link {
             }
             "issue_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.process_issue, "process_issue")?;
                 crate::listing::issue_info(&r.gl, &r.cfg, &a.project, a.iid).await
             }
@@ -1502,7 +1595,7 @@ impl Link {
                 let kind = crate::listing::List::parse(op).ok_or("unknown op")?;
                 let a: crate::listing::ListArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 // MR、Issue 的清單需要對應的開關；其他需要任一個
                 match kind {
                     crate::listing::List::Mrs => r.cfg.require(r.cfg.allow.review_mr, "review_mr")?,
@@ -1516,7 +1609,7 @@ impl Link {
             }
             "search_code" => {
                 let a: SearchArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(
                     r.cfg.allow.review_mr || r.cfg.allow.process_issue,
                     "review_mr or process_issue",
@@ -1547,7 +1640,7 @@ impl Link {
             "comment" => {
                 let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.comment, "comment")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1557,33 +1650,38 @@ impl Link {
                 if a.position.is_some() && a.reply_to.is_some() {
                     return Err("position and reply_to cannot be combined".into());
                 }
+                if a.draft {
+                    // gitlab.mr.comment_draft：bot 的 draft note (使用者在 WebUI 送出或刪除)
+                    if kind != Kind::Mr {
+                        return Err("draft notes are only for merge requests".into());
+                    }
+                    let discussion = match a.reply_to {
+                        Some(note) => Some(
+                            checkout::discussion_of(&r.gl, kind, a.project_id, a.iid, note)
+                                .await?
+                                .id,
+                        ),
+                        None => None,
+                    };
+                    let line = match &a.position {
+                        Some(p) => Some(line_ref(&r, a.project_id, a.iid, p).await?),
+                        None => None,
+                    };
+                    let at = match (&discussion, &line) {
+                        (Some(d), _) => DraftAt::Reply(d),
+                        (None, Some((refs, at))) => DraftAt::Line(refs, at),
+                        (None, None) => DraftAt::Mr,
+                    };
+                    let id = r.gl.draft_note_at(a.project_id, a.iid, &a.body, at).await?;
+                    return Ok(json!({"draft_id": id, "draft": true}));
+                }
                 let id = match a.position {
                     None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, a.context_note).await?,
                     Some(p) => {
                         if kind != Kind::Mr {
                             return Err("line comments are only for merge requests".into());
                         }
-                        if !valid_file_path(&p.path) || !(1..=10_000_000).contains(&p.line) {
-                            return Err("invalid file or line".into());
-                        }
-                        let old_side = match p.side.as_str() {
-                            "new" => false,
-                            "old" => true,
-                            _ => return Err("side must be new or old".into()),
-                        };
-                        let mr = r.gl.merge_request(a.project_id, a.iid).await?;
-                        let refs = mr.diff_refs.ok_or("merge request has no diff refs")?;
-                        if ![&refs.base_sha, &refs.head_sha, &refs.start_sha]
-                            .iter()
-                            .all(|s| git::valid_sha(s))
-                        {
-                            return Err("merge request has invalid diff refs".into());
-                        }
-                        let at = crate::gitlab::LineRef {
-                            path: &p.path,
-                            line: p.line,
-                            old_side,
-                        };
+                        let (refs, at) = line_ref(&r, a.project_id, a.iid, &p).await?;
                         let internal = new_note_internal(&r, kind, a.project_id, a.iid, a.context_note).await;
                         r.gl.post_diff_note(a.project_id, a.iid, &a.body, &refs, &at, internal)
                             .await?
@@ -1593,13 +1691,17 @@ impl Link {
             }
             "review" => {
                 let a: ReviewArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 let approve = match a.action.as_str() {
                     "approve" => true,
                     "unapprove" => false,
                     "reviewed" => {
-                        // 審查完成：先刪除 bot 在這個 MR 殘留的 draft (先前失敗留下的，不能一起送出；刪不掉就中止)，
-                        // 建立這一則後 bulk_publish (GitLab 把 bot 的 reviewer 狀態設為 Reviewed)；送出失敗時刪除這一則
+                        // 審查完成：建立這一則 draft 後送出；送出失敗時刪除這一則 (重試不會重複送出)
+                        // - keep_drafts (`gitlab.mr.comment_draft`)：bot 的 draft 是等使用者送出的留言，有就拒絕、不刪除；
+                        //   只以單則 publish 送出這一則 (agent 並行建立的 draft 留給使用者，不會一起公開)，
+                        //   GitLab 的單則 publish 不改 reviewer 狀態
+                        // - 否則：先刪除 bot 在這個 MR 殘留的 draft (先前失敗留下的；刪不掉就中止)，再 bulk_publish
+                        //   (GitLab 把 bot 的 reviewer 狀態設為 Reviewed)。這時 core 不會建立 draft
                         r.cfg.require(r.cfg.allow.comment, "comment")?;
                         if a.iid == 0 || a.expect_sha.is_some() {
                             return Err("invalid arguments".into());
@@ -1608,13 +1710,25 @@ impl Link {
                         check_comment(body)?;
                         checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                         let mr = r.gl.merge_request(a.project_id, a.iid).await?;
-                        for old in r.gl.draft_notes(a.project_id, a.iid).await? {
+                        let leftover = r.gl.draft_notes(a.project_id, a.iid).await?;
+                        if a.keep_drafts && !leftover.is_empty() {
+                            return Err(format!(
+                                "{} draft notes are waiting for the user's review (gitlab.mr.comment_draft); the user publishes or deletes them in the WebUI, then call reviewed again",
+                                leftover.len()
+                            ));
+                        }
+                        for old in leftover {
                             r.gl.delete_draft(a.project_id, a.iid, old)
                                 .await
                                 .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
                         }
                         let draft = r.gl.draft_note(a.project_id, a.iid, body).await?;
-                        if let Err(e) = r.gl.bulk_publish(a.project_id, a.iid).await {
+                        let sent = if a.keep_drafts {
+                            r.gl.publish_draft(a.project_id, a.iid, draft).await
+                        } else {
+                            r.gl.bulk_publish(a.project_id, a.iid).await
+                        };
+                        if let Err(e) = sent {
                             return Err(match r.gl.delete_draft(a.project_id, a.iid, draft).await {
                                 Ok(()) => format!("{e} (the draft note was removed; retry)"),
                                 Err(d) => format!("{e}; removing the draft note also failed: {d}"),
@@ -1647,9 +1761,69 @@ impl Link {
                 .await?;
                 Ok(json!({"action": a.action, "sha": sha}))
             }
+            "drafts" | "draft_publish" | "draft_delete" => {
+                // WebUI 的 draft note：core 已確認是 MR 任務的 MR；這裡再確認範圍，draft id 以 GitLab 的清單確認
+                let a: DraftArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                if a.iid == 0
+                    || a.project_id == 0
+                    || (req.op == "draft_delete") != a.draft_id.is_some()
+                    || (req.op == "draft_publish") != a.draft_ids.is_some()
+                {
+                    return Err("invalid arguments".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let list = r.gl.draft_list(a.project_id, a.iid).await?;
+                match req.op.as_str() {
+                    "drafts" => Ok(json!({
+                        "total": list.len(),
+                        "drafts": list.iter().take(MAX_DRAFTS_SHOWN).map(|d| {
+                            let (note, truncated) = crate::clean_clipped(&d.note, MAX_DRAFT_TEXT, false);
+                            json!({
+                                "id": d.id,
+                                "note": note,
+                                "truncated": truncated,
+                                "path": d.path.as_deref().map(|p| clean(p, 1024, true)),
+                                "line": d.line,
+                                "reply": d.reply,
+                            })
+                        }).collect::<Vec<_>>()
+                    })),
+                    "draft_publish" => {
+                        // 只送出使用者看過的 id：每個都要在這個 MR 重新列出的清單中，否則整批拒絕 (一則也不送)；
+                        // 逐則以單則 publish 送出，列出之後才建立的 draft 不會一起公開 (不用 bulk_publish)
+                        r.cfg.require(r.cfg.allow.comment, "comment")?;
+                        let ids = check_draft_ids(a.draft_ids.as_deref().unwrap_or_default())?;
+                        if let Some(bad) = ids.iter().find(|id| !list.iter().any(|d| d.id == **id)) {
+                            return Err(format!(
+                                "draft note {bad} is not on this merge request (nothing was published); reload the list"
+                            ));
+                        }
+                        // 失敗時停止並回報已送出的數量與原因 (成功的不會回復；原因含 `may have been applied` 時那一則可能也已送出)
+                        for (n, id) in ids.iter().enumerate() {
+                            if let Err(e) = r.gl.publish_draft(a.project_id, a.iid, *id).await {
+                                return Ok(json!({
+                                    "published": n,
+                                    "total": ids.len(),
+                                    "failed": clean(&e, 500, true),
+                                }));
+                            }
+                        }
+                        Ok(json!({"published": ids.len(), "total": ids.len()}))
+                    }
+                    _ => {
+                        let id = a.draft_id.unwrap_or(0);
+                        if !list.iter().any(|d| d.id == id) {
+                            return Err("no such draft note on this merge request".into());
+                        }
+                        r.gl.delete_draft(a.project_id, a.iid, id).await?;
+                        Ok(json!({"deleted": id}))
+                    }
+                }
+            }
             "mr_head" => {
                 let a: MrArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.approve, "approve")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1665,7 +1839,7 @@ impl Link {
             }
             "set_state" => {
                 let a: StateArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 notify(
                     &r,
                     &a.kind,
@@ -1680,7 +1854,7 @@ impl Link {
             }
             "issue_update" => {
                 let a: IssueArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.issue_update, "issue_update")?;
                 if a.iid == 0 {
                     return Err("invalid iid".into());
@@ -1696,13 +1870,9 @@ impl Link {
                     return Err("nothing to update".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                if !a.add_labels.is_empty() {
-                    let existing = r.gl.labels(a.project_id).await?;
-                    if let Some(missing) = a.add_labels.iter().find(|l| !existing.contains(l)) {
-                        return Err(format!(
-                            "label {:?} does not exist in the project",
-                            clean(missing, 255, true)
-                        ));
+                for l in &a.add_labels {
+                    if !r.gl.label_exists(a.project_id, l).await? {
+                        return Err(format!("label {:?} does not exist in the project", clean(l, 255, true)));
                     }
                 }
                 r.gl.update_issue(a.project_id, a.iid, &a.add_labels, &a.remove_labels, state)
@@ -1712,7 +1882,7 @@ impl Link {
             "mr_update" => {
                 let a: MrUpdateArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.mr_update, "mr_update")?;
                 if a.iid == 0
                     || a.add_reviewers.len() + a.remove_reviewers.len() > MAX_REVIEWERS
@@ -1760,7 +1930,7 @@ impl Link {
                 if a.expect_replaces.as_deref().is_some_and(|h| !git::valid_sha(h)) {
                     return Err("invalid expect_replaces".into());
                 }
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.push, "push")?;
                 // 同一個分支、同一個 repo (與 checkout、clone 共用) 同時只有一個
                 let keys = vec![
@@ -1795,7 +1965,7 @@ impl Link {
             "create_mr" => {
                 let a: CreateMrArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                let r = self.ready().await.ok_or("not initialized")?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.create_mr, "create_mr")?;
                 let project = checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                 let target = match a.target_branch {
@@ -1807,13 +1977,33 @@ impl Link {
                 }
                 let default = project.default_branch.clone().unwrap_or_default();
                 push::branch_allowed(&r.cfg, &a.branch, &default)?;
-                for mr in r.gl.open_mrs_from(a.project_id, &a.branch).await? {
+                let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
+                for mr in &open {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
                         return Err(format!(
                             "branch {} belongs to MR !{} not created by the bot",
                             a.branch, mr.iid
                         ));
                     }
+                }
+                // bot 已開過這個分支的 MR (重跑、requeue)：同一個目標回傳既有的，不再建立 (GitLab 會回 409)
+                if let Some(mr) = open
+                    .iter()
+                    .find(|m| m.source_project_id == 0 || m.source_project_id == a.project_id)
+                {
+                    if mr.target_branch != target {
+                        return Err(format!(
+                            "branch {} already has MR !{} into {}",
+                            a.branch,
+                            mr.iid,
+                            clean(&mr.target_branch, 255, true)
+                        ));
+                    }
+                    return Ok(json!({
+                        "iid": mr.iid,
+                        "web_url": crate::poll::safe_url(&mr.web_url, &r.cfg),
+                        "existing": true,
+                    }));
                 }
                 if r.gl.branch_head_opt(a.project_id, &a.branch).await?.is_none()
                     || r.gl.branch_head_opt(a.project_id, &target).await?.is_none()
@@ -1824,7 +2014,7 @@ impl Link {
                 if title.trim().is_empty() || a.description.len() > MAX_COMMENT {
                     return Err("invalid title or description".into());
                 }
-                let labels: Vec<String> = if r.gl.labels(a.project_id).await?.iter().any(|l| l == AGENT_LABEL) {
+                let labels: Vec<String> = if r.gl.label_exists(a.project_id, AGENT_LABEL).await? {
                     vec![AGENT_LABEL.into()]
                 } else {
                     vec![]
@@ -1890,26 +2080,27 @@ impl Link {
                     Err(_) => Err("invalid request".to_string()),
                     Ok(req) => self.handle(req).await,
                 };
-                let line = match reply {
-                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                    Err(e) => json!({"id": id, "ok": false, "error": e}),
-                };
-                let _ = tx.send(line.to_string()).await;
+                let _ = tx.send(reply_line(id, "init", reply)).await;
                 continue;
             }
             let me = self.clone();
             let tx = tx.clone();
             // checkout 可能很久：每個請求各自處理，不阻塞其他請求與 ack
             tokio::spawn(async move {
-                let reply = match serde_json::from_value::<Request>(value) {
-                    Err(_) => Err("invalid request".to_string()),
-                    Ok(req) => me.handle(req).await,
+                let (op, reply) = match serde_json::from_value::<Request>(value) {
+                    Err(_) => (String::new(), Err("invalid request".to_string())),
+                    Ok(req) => {
+                        let op = req.op.clone();
+                        // 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 (小於 core 的等待)
+                        let reply = if SHARED_DEADLINE_OPS.contains(&op.as_str()) {
+                            crate::gitlab::with_deadline(crate::gitlab::SEND_BUDGET, me.handle(req)).await
+                        } else {
+                            me.handle(req).await
+                        };
+                        (op, reply)
+                    }
                 };
-                let line = match reply {
-                    Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                    Err(e) => json!({"id": id, "ok": false, "error": e}),
-                };
-                let _ = tx.send(line.to_string()).await;
+                let _ = tx.send(reply_line(id, &op, reply)).await;
             });
         }
         write.abort();

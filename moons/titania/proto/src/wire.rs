@@ -20,8 +20,8 @@ use crate::admin::{
 };
 use crate::agents::{
     AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
-    ClaudeSet, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd,
-    MarketName, Rename, TaskAnswer, TaskMr, TaskTransfer,
+    ClaudeSet, DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart,
+    ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskMr, TaskTransfer,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -223,6 +223,9 @@ pub struct ById {
 pub struct Decide {
     pub id: Id,
     pub approve: bool,
+    /// 回覆的核准 (`propose_reply`)：使用者編輯後的內容；省略時發出 agent 提出的原文。只能與 `approve: true` 一起
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::review::ReplyText>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -308,6 +311,10 @@ pub enum Op {
     ConfigGet(Empty),
     /// 直接改的鍵寫入、待確認的鍵存成提案 (級別由 core 決定)；沒有套用提案的 op
     ConfigSet(ConfigSet),
+    /// 儲存前的檢查 (不寫入；條款風險的警告)
+    ConfigCheck(ConfigSet),
+    /// 條款風險的狀態 (警告 A、C、D)
+    TermsGet(Empty),
     ConfigCancel(ConfigCancel),
     /// 寫入 4 個 Secret 之一 (不能讀出、不能刪除)
     SecretsSet(SecretSet),
@@ -366,6 +373,8 @@ pub enum Op {
     ForwardList(Empty),
     ForwardPorts(Empty),
     ForwardStart(ForwardStart),
+    /// 轉送內建 PostgreSQL 到主機 (放寬)
+    ForwardDb(DbForwardStart),
     ForwardStop(ForwardStop),
     /// Prospero 報表的摘要 (不含 prompt)
     AuditSummary(Days),
@@ -397,6 +406,14 @@ pub enum Op {
     DashboardGet(DashboardArgs),
     /// 解除誘餌檔觸發後的 Environment 鎖 (放寬：允許再次啟動)；與 `uran decoy ack` 相同
     DecoyAck(ByName),
+    /// MR 任務：bot 在 MR 上的 draft note (`gitlab.mr.comment_draft`；經 oberon 讀 GitLab)
+    TasksDrafts(ById),
+    /// 送出 bot 在任務 MR 上、使用者看過的 draft note (逐則送出；id 由 oberon 確認屬於這個 MR)
+    TasksDraftPublish(crate::review::DraftPublish),
+    /// 刪除 bot 在任務 MR 上的一則 draft note (id 由 oberon 確認屬於這個 MR)
+    TasksDraftDelete(crate::review::DraftDelete),
+    /// agent 提出、等待核准的回覆 (`propose_reply`) 的內容
+    ApprovalsReply(ById),
 }
 
 impl Op {
@@ -421,6 +438,8 @@ impl Op {
             Op::Version(_) => "version",
             Op::ConfigGet(_) => "config.get",
             Op::ConfigSet(_) => "config.set",
+            Op::ConfigCheck(_) => "config.check",
+            Op::TermsGet(_) => "terms.get",
             Op::ConfigCancel(_) => "config.cancel",
             Op::SecretsSet(_) => "secrets.set",
             Op::CspReport(_) => "csp.report",
@@ -463,6 +482,7 @@ impl Op {
             Op::ForwardList(_) => "forward.list",
             Op::ForwardPorts(_) => "forward.ports",
             Op::ForwardStart(_) => "forward.start",
+            Op::ForwardDb(_) => "forward.db",
             Op::ForwardStop(_) => "forward.stop",
             Op::AuditSummary(_) => "audit.summary",
             Op::AuditRecords(_) => "audit.records",
@@ -481,6 +501,10 @@ impl Op {
             Op::QuotaGet(_) => "quota.get",
             Op::DashboardGet(_) => "dashboard.get",
             Op::DecoyAck(_) => "decoy.ack",
+            Op::TasksDrafts(_) => "tasks.drafts",
+            Op::TasksDraftPublish(_) => "tasks.draft_publish",
+            Op::TasksDraftDelete(_) => "tasks.draft_delete",
+            Op::ApprovalsReply(_) => "approvals.reply",
         }
     }
 
@@ -525,11 +549,14 @@ impl Op {
                 | Op::EnvClaudeReview(_)
                 | Op::SystemApply(_)
                 | Op::ForwardStart(_)
+                | Op::ForwardDb(_)
                 | Op::ForwardStop(_)
                 | Op::LearnStart(_)
                 | Op::LearnStop(_)
                 | Op::LearnApply(_)
                 | Op::DecoyAck(_)
+                | Op::TasksDraftPublish(_)
+                | Op::TasksDraftDelete(_)
         )
     }
 
@@ -545,7 +572,7 @@ impl Op {
     pub fn heavy_read(&self) -> bool {
         matches!(
             self,
-            Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_) | Op::MarketBrowse(_)
+            Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_) | Op::MarketBrowse(_) | Op::TasksDrafts(_)
         )
     }
 
@@ -573,6 +600,7 @@ impl Op {
             | Op::ForwardList(a)
             | Op::ForwardPorts(a)
             | Op::PendingList(a)
+            | Op::TermsGet(a)
             | Op::LearnStatus(a)
             | Op::LearnStop(a)
             | Op::LearnReview(a)
@@ -580,7 +608,9 @@ impl Op {
             | Op::QuotaGet(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::DecoyAck(a) => serde_json::to_value(a),
-            Op::TasksDetail(a) => serde_json::to_value(a),
+            Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
+            Op::TasksDraftPublish(a) => serde_json::to_value(a),
+            Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AutoStart(a) => serde_json::to_value(a),
             Op::AutoStop(a) => serde_json::to_value(a),
             Op::AutoOrder(a) => serde_json::to_value(a),
@@ -604,6 +634,7 @@ impl Op {
             Op::EnvClaudeReview(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
+            Op::ForwardDb(a) => serde_json::to_value(a),
             Op::ForwardStop(a) => serde_json::to_value(a),
             Op::AuditSummary(a) => serde_json::to_value(a),
             Op::AuditRecords(a) => serde_json::to_value(a),
@@ -622,7 +653,7 @@ impl Op {
             Op::NetworkAllow(a) => serde_json::to_value(a),
             Op::NetworkRemove(a) => serde_json::to_value(a),
             Op::PackagesAllow(a) | Op::PackagesRemove(a) => serde_json::to_value(a),
-            Op::ConfigSet(a) => serde_json::to_value(a),
+            Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
             Op::SecretsSet(a) => serde_json::to_value(a),
             Op::CspReport(a) => serde_json::to_value(a),
@@ -710,6 +741,8 @@ impl Request {
             "version" => Op::Version(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.get" => Op::ConfigGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.set" => Op::ConfigSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "config.check" => Op::ConfigCheck(args(raw.args).map_err(|e| (Some(id), e))?),
+            "terms.get" => Op::TermsGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.cancel" => Op::ConfigCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.set" => Op::SecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "csp.report" => Op::CspReport(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -752,6 +785,7 @@ impl Request {
             "forward.list" => Op::ForwardList(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.ports" => Op::ForwardPorts(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.start" => Op::ForwardStart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "forward.db" => Op::ForwardDb(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.stop" => Op::ForwardStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "audit.summary" => Op::AuditSummary(args(raw.args).map_err(|e| (Some(id), e))?),
             "audit.records" => Op::AuditRecords(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -770,6 +804,10 @@ impl Request {
             "quota.get" => Op::QuotaGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "dashboard.get" => Op::DashboardGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "decoy.ack" => Op::DecoyAck(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.drafts" => Op::TasksDrafts(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.draft_publish" => Op::TasksDraftPublish(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.draft_delete" => Op::TasksDraftDelete(args(raw.args).map_err(|e| (Some(id), e))?),
+            "approvals.reply" => Op::ApprovalsReply(args(raw.args).map_err(|e| (Some(id), e))?),
             _ => {
                 return Err((
                     Some(id),
@@ -1082,6 +1120,11 @@ mod tests {
             r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
             r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
             r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
+            r#"{"id":38,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":39,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
+            r#"{"id":40,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":501}}"#,
+            r#"{"id":41,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":42,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"ok\n\tx"}}"#,
         ];
         for l in lines {
             let r = ok(l);
@@ -1118,6 +1161,31 @@ mod tests {
             r#"{"id":1,"op":"decoy.ack","actor":"uran","args":{"name":"default","all":true}}"#,
             r#"{"id":1,"op":"decoy.ack","actor":"uran","args":["default"]}"#,
             r#"{"id":1,"op":"start","actor":"uran","args":{}}"#,
+            // draft note：id 都是正整數，未知欄位、型別混淆、缺少都拒絕；沒有 project_id、iid (core 由任務決定)
+            r#"{"id":1,"op":"tasks.drafts","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":1,"op":"tasks.drafts","actor":"uran","args":{"id":3,"project_id":7}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_id":5}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":"3"}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[]}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[5,5]}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[5],"all":true}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":0}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":-1}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":9007199254740992}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":5,"draft_id":6}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":5,"iid":4}}"#,
+            r#"{"id":1,"op":"tasks.draft_publish_all","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":1,"op":"tasks.draft_create","actor":"uran","args":{"id":3}}"#,
+            // 回覆的核准：內容的規則 (空白、bidi、零寬、型別)、未知欄位
+            r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3,"text":"x"}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":""}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":" \n "}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"a\u202eb"}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"a\u200bb"}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":1}}"#,
+            r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"x","sha256":"y"}}"#,
             // auto、學習模式：期間有上限；沒有「指定任務」「類型」的參數
             r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"a","minutes":1441}}"#,
             r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30}}"#,
@@ -1308,6 +1376,19 @@ mod tests {
                 .writes()
         );
         assert!(!ok(r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#).op.writes());
+        for w in [
+            r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
+            r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":5}}"#,
+        ] {
+            assert!(ok(w).op.writes(), "{w}");
+        }
+        let read = ok(r#"{"id":1,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#).op;
+        assert!(!read.writes() && read.heavy_read());
+        assert!(
+            !ok(r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#)
+                .op
+                .writes()
+        );
     }
 
     #[test]

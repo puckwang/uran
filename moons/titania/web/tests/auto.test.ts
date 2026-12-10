@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { approvalRisk, firstLines } from "../src/lib/approvals";
-import { checkName, checkRange, checkSettingsJson, isFailedResult, isMrTask, modeText, moveItem, mrRef, ruleDraft, rulesFromDrafts, ruleText, runSeconds, taskLeftSeconds } from "../src/lib/auto";
+import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isFailedResult, isMrTask, modeText, moveItem, mrRef, ruleDraft, rulesFromDrafts, ruleText, runSeconds, taskLeftSeconds, waitingReason } from "../src/lib/auto";
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
-import { byExpiry } from "../src/pages/Approvals";
-import { amendDraft, checkAnswer, checkIid, checkProject, mrRequest, needsHuman } from "../src/pages/Tasks";
+import { approvalOrder, byExpiry } from "../src/pages/Approvals";
+import { ApiError } from "../src/api/client";
+import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
 import { agentDirty } from "../src/pages/Agents";
 import type { AgentDetail } from "../src/api/types";
@@ -128,6 +129,21 @@ describe("Environment", () => {
     expect(errs({ pypi: Array.from({ length: 501 }, (_, i) => `p${i}`).join(" ") })).toEqual(["pypi"]);
     expect(errs({ memory: "a‮b" })).toEqual(["memory"]);
   });
+  it("停用的欄位不檢查：不是閒置停止時的分鐘數、繼承全域的清單", () => {
+    const env = (d: Partial<typeof base>) => {
+      const r = buildEnvironment({ ...base, ...d });
+      return "env" in r ? r.env : r.errors;
+    };
+    // 先清空分鐘數再改為一直執行：可以儲存 (分鐘數用預設值)；合格的照送
+    expect(env({ lifecycle: "always", idle_minutes: "" })).toMatchObject({ lifecycle: "always", idle_minutes: 30 });
+    expect(env({ lifecycle: "always", idle_minutes: "45" })).toMatchObject({ idle_minutes: 45 });
+    expect(env({ lifecycle: "idle", idle_minutes: "" })).toEqual({ idle_minutes: "5 到 1440 分鐘" });
+    // 繼承全域：不合格的清單不擋儲存、也不送出；合格的保留
+    expect(env({ domains_mode: "inherit", domains: "a​.example.com" })).toMatchObject({ domains_mode: "inherit", domains: [] });
+    expect(env({ domains_mode: "inherit" })).toMatchObject({ domains: ["a.example.com", ".b.example.com"] });
+    expect(env({ packages_mode: "inherit", npm: "x".repeat(215), pypi: "requests" })).toMatchObject({ npm: [], pypi: ["requests"] });
+    expect(Object.keys(env({ packages_mode: "append", npm: "x".repeat(215) }))).toEqual(["npm"]);
+  });
 });
 
 describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
@@ -138,10 +154,11 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     task_minutes: 30,
     rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: [] }],
     model: "opus",
+    permission_mode: "plan",
     supervises: ["a", "b"],
     supervisors: [],
   } as unknown as AgentDetail;
-  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", supervises: ["b", "a"], supervisors: [] as string[] };
+  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -158,6 +175,10 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     // 模型：前後空白不算修改，清空 (預設) 算
     expect(agentDirty(detail, { ...same, model: " opus " })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "" })).toBe(true);
+    expect(agentDirty(detail, { ...same, permission_mode: "" })).toBe(true);
+    expect(agentDirty(detail, { ...same, permission_mode: "auto" })).toBe(true);
+    // 清單外的值 (例：bypassPermissions) 當成沿用 settings.json
+    expect(agentDirty({ ...detail, permission_mode: null }, { ...same, permission_mode: "bypassPermissions" })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "sonnet" })).toBe(true);
     // 監督：順序不同不算修改
     expect(agentDirty(detail, { ...same, supervises: ["a"] })).toBe(true);
@@ -198,6 +219,12 @@ describe("核准的風險", () => {
     const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "pending", created: "", expires });
     const list = [a(1, "2026-12-05T10:00:00Z"), a(2, "x"), a(3, "2026-12-05T09:00:00Z"), a(4, "2026-12-05T09:00:00Z")];
     expect([...list].sort(byExpiry).map((x) => x.id)).toEqual([3, 4, 1, 2]);
+  });
+  it("已處理：新的在前 (不依到期時間)", () => {
+    const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "approved", created: "", expires });
+    const list = [a(1, "2026-12-05T10:00:00Z"), a(7, "2026-12-01T00:00:00Z"), a(3, "x")];
+    expect([...list].sort(approvalOrder("done")).map((x) => x.id)).toEqual([7, 3, 1]);
+    expect([...list].sort(approvalOrder("pending")).map((x) => x.id)).toEqual([7, 1, 3]);
   });
 });
 
@@ -242,5 +269,89 @@ describe("稽核的 GitLab 操作", () => {
     expect(isBadStatus(undefined)).toBe(false);
     expect(isGitlabEvent("gitlab_api_dropped")).toBe(true);
     expect(isGitlabEvent("task")).toBe(false);
+  });
+});
+
+describe("貼上 MR 或 Issue 的網址", () => {
+  const B = "https://gitlab.example.com";
+  it("辨識類型、專案與 iid", () => {
+    expect(gitlabRef(`${B}/group/sub/app/-/merge_requests/41`, B)).toEqual({ kind: "mr", project: "group/sub/app", iid: "41" });
+    expect(gitlabRef(`  ${B}/g/p/-/issues/7#note_3 `, `${B}/`)).toEqual({ kind: "issue", project: "g/p", iid: "7" });
+    expect(gitlabRef(`${B}/g/p/-/merge_requests/41/diffs?view=x`, B)).toEqual({ kind: "mr", project: "g/p", iid: "41" });
+    expect(gitlabRef("https://gl.lan:8443/a.b/c_d-e/-/issues/1", "https://gl.lan:8443")).toEqual({ kind: "issue", project: "a.b/c_d-e", iid: "1" });
+  });
+  it("未設定 gitlab.url 或不是它之下的網址一律拒絕", () => {
+    const bad = [
+      [`${B}/g/p/-/issues/1`, null],
+      [`${B}/g/p/-/issues/1`, ""],
+      ["https://evil.example/g/p/-/issues/1", B],
+      ["https://gitlab.example.com.evil/g/p/-/issues/1", B],
+      ["https://gitlab.example.comx/g/p/-/issues/1", B],
+      ["https://GITLAB.example.com/g/p/-/issues/1", B],
+      ["http://gitlab.example.com/g/p/-/issues/1", B],
+      ["https://user@gitlab.example.com/g/p/-/issues/1", B],
+      ["https://gitlab.example.com:443/g/p/-/issues/1", B],
+      [`${B}/g/p/-/issues/1`, "https://x@gitlab.example.com"],
+    ] as const;
+    for (const [u, b] of bad) expect(typeof gitlabRef(u, b)).toBe("string");
+  });
+  it("不認得的格式、路徑穿越與編碼變形一律拒絕", () => {
+    for (const u of [
+      `${B}/g/p/-/issues/0`,
+      `${B}/g/p/-/issues/12abc`,
+      `${B}/g/p/-/issues/`,
+      `${B}/g/p/-/pipelines/3`,
+      `${B}/g/p/merge_requests/3`,
+      `${B}/-/issues/3`,
+      `${B}/../p/-/issues/3`,
+      `${B}/g/../p/-/issues/3`,
+      `${B}/g/./p/-/issues/3`,
+      `${B}/g/%2e%2e/-/issues/3`,
+      `${B}/g%2Fp/-/issues/3`,
+      `${B}/g//p/-/issues/3`,
+      `${B}/-g/p/-/issues/3`,
+      `${B}/g p/-/issues/3`,
+      `${B}/g/<b>x</b>/-/issues/3`,
+      `${B}/g/p/-/issues/12345678901`,
+    ])
+      expect(typeof gitlabRef(u, B)).toBe("string");
+  });
+  it("看起來像網址", () => {
+    expect(looksLikeUrl("https://x")).toBe(true);
+    expect(looksLikeUrl(" HTTP://x")).toBe(true);
+    expect(looksLikeUrl("javascript://x")).toBe(true);
+    expect(looksLikeUrl("group/project")).toBe(false);
+    expect(looksLikeUrl("123")).toBe(false);
+  });
+});
+
+describe("Auto 的等待原因", () => {
+  it("core 的固定句子 → 中文", () => {
+    expect(waitingReason("held (waiting for the user's approval)")).toBe("保留中 (等待使用者回應)");
+    expect(waitingReason("no agent's rules match")).toBe("沒有符合規則的 Agent");
+    expect(waitingReason("auto-1: auto is off")).toBe("auto-1 的 Auto 未開啟");
+    expect(waitingReason("untrusted: waiting for the user's approval")).toBe("不可信的任務：等待使用者核准");
+    expect(waitingReason("auto-1 is busy (2/2)")).toBe("auto-1 忙碌中 (2/2)");
+  });
+  it("不認得的照原樣 (部分符合、大小寫不同、前後多字)", () => {
+    for (const r of ["", "something new", "No agent's rules match", "no agent's rules match ", "x no agent's rules match", "Auto-1 is busy (2/2)", "a is busy (2/2) now", "a is busy (x/2)", "a: auto is off!"]) expect(waitingReason(r), r).toBe(r);
+  });
+});
+
+describe("任務的批次操作", () => {
+  it("依序送出，第一筆失敗就停止", async () => {
+    const sent: number[] = [];
+    const r = await eachInOrder([1, 2, 3, 4], async (n) => {
+      sent.push(n);
+      if (n === 3) throw new ApiError(409, "task 3 is already done");
+    });
+    expect(sent).toEqual([1, 2, 3]);
+    expect(r.done).toBe(2);
+    expect(r.failed?.item).toBe(3);
+    expect(await eachInOrder([1, 2], async () => undefined)).toEqual({ done: 2, failed: null });
+  });
+  it("失敗訊息說明已完成幾個與未送出的數量", () => {
+    expect(batchError("取消", 2, 4, 9, new ApiError(409, "task 9 is already done"))).toBe("已取消 2 個任務；任務 #9 失敗：task 9 is already done，其餘 1 個未送出");
+    expect(batchError("取消", 0, 1, 5, new Error("x"))).toBe("已取消 0 個任務；任務 #5 失敗：請求失敗");
   });
 });

@@ -66,6 +66,7 @@ pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
     daemon::restart_if_changed(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
+    warn_terms(ctx);
     println!("uran is running (uran agent to open a session, uran stop to stop)");
     Ok(())
 }
@@ -844,6 +845,96 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     ensure_agent_container(ctx, env)
 }
 
+/// Environment 的 agent 容器載入了 API key (`ANTHROPIC_API_KEY` 非空)：以容器內的 root 檢查，值不離開容器。
+/// 容器的環境變數在建立時決定，agent 改不了；沒在執行、檢查失敗或逾時都視為沒有 (fail closed)。
+/// 結果保留 [`KEY_CHECK_TTL`]：WebUI 的鈴鐺與 Auto 每輪不必各自 `exec` (容器重建後最多晚這麼久反映)。
+pub fn container_has_api_key(ctx: &Context, env: &str) -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<KeyCache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let now = std::time::Instant::now();
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(env, now)) {
+        return v;
+    }
+    let v = exec_has_api_key(ctx, env);
+    if let Ok(mut c) = cache.lock() {
+        c.put(env, v, now);
+    }
+    v
+}
+
+const KEY_CHECK_TTL: Duration = Duration::from_secs(30);
+
+/// [`container_has_api_key`] 的快取 (Environment → 檢查時間、結果)
+#[derive(Default)]
+struct KeyCache(std::collections::HashMap<String, (std::time::Instant, bool)>);
+
+impl KeyCache {
+    fn get(&self, env: &str, now: std::time::Instant) -> Option<bool> {
+        self.0
+            .get(env)
+            .filter(|(at, _)| now.saturating_duration_since(*at) < KEY_CHECK_TTL)
+            .map(|(_, v)| *v)
+    }
+
+    fn put(&mut self, env: &str, v: bool, now: std::time::Instant) {
+        self.0.insert(env.to_string(), (now, v));
+    }
+}
+
+fn exec_has_api_key(ctx: &Context, env: &str) -> bool {
+    let Ok(engine) = ctx.engine() else {
+        return false;
+    };
+    let container = crate::agents::container(env);
+    process::succeeds_within(
+        engine.cli().args([
+            "exec",
+            "--user",
+            "0",
+            &container,
+            "/bin/sh",
+            "-c",
+            "test -n \"$ANTHROPIC_API_KEY\"",
+        ]),
+        Duration::from_secs(15),
+    )
+}
+
+/// 執行中、沒有載入 API key 的 Environment (警告 D)
+pub fn environments_missing_api_key(ctx: &Context) -> Vec<String> {
+    let cfg = crate::config::Config::load_readonly(&ctx.home).unwrap_or_else(|_| ctx.cfg.clone());
+    let running = running_services(ctx).unwrap_or_default();
+    crate::agents::environment_names(&cfg.environments)
+        .into_iter()
+        .filter(|env| running.contains(&crate::agents::service(env)))
+        .filter(|env| !container_has_api_key(ctx, env))
+        .collect()
+}
+
+/// CLI 的條款風險警告 (A、D：`uran start`、`status`、`auto start`)：停止處理 GitLab 任務時印到 stderr
+pub fn warn_terms(ctx: &Context) {
+    print_terms_warning(&terms_status(ctx));
+}
+
+fn print_terms_warning(st: &crate::terms::Status) {
+    if let (true, Some(msg)) = (st.stopped(), st.message()) {
+        eprintln!("[uran] warning: {}", crate::sanitize::terminal_safe(&msg));
+        if st.level == crate::terms::Level::Blocked {
+            eprintln!(
+                "[uran] see {}; change it with `uran config set gitlab.trusted_users ...`",
+                crate::terms::LEGAL_URL
+            );
+        }
+    }
+}
+
+/// 條款風險的警告 (CLI、WebUI 共用)
+pub fn terms_status(ctx: &Context) -> crate::terms::Status {
+    crate::terms::Status::of(crate::terms::Terms::load(&ctx.home), || {
+        environments_missing_api_key(ctx)
+    })
+}
+
 /// 刪除 Environment 的前提：沒有 session (稽核前先確認，不留下沒發生的刪除)
 pub fn check_environment_removable(ctx: &Context, env: &str) -> Result<()> {
     let sessions = agent::live_session_list(&ctx.path(home::STATE))
@@ -944,6 +1035,8 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
     };
     let sessions = agent::live_session_list(&ctx.path(home::STATE));
     let Ok(running) = running_services(ctx) else { return };
+    // WebUI 的暫時轉送 (daemon 的記憶體)
+    let forwarded = super::web_agents::forwarded_environments();
     let now = std::time::Instant::now();
     for env in crate::agents::environment_names(&cfg.environments) {
         let Some(e) = crate::agents::environment(&cfg.environments, &env) else {
@@ -955,8 +1048,7 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
             continue;
         }
         let used = last_used.entry(env.clone()).or_insert(now);
-        // 有 session 或永久轉送：不算閒置 (停止容器會讓轉送失效)
-        if sessions.iter().any(|s| s.environment == env) || !e.forwards.is_empty() {
+        if in_use(&env, &sessions, e, &forwarded) {
             *used = now;
             continue;
         }
@@ -972,6 +1064,17 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
             last_used.remove(&env);
         }
     }
+}
+
+/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送或執行中的暫時轉送
+/// (停止容器會讓轉送與 agent 起的 dev server 一起失效)
+fn in_use(
+    env: &str,
+    sessions: &[agent::LiveSession],
+    e: &crate::agents::EnvironmentConfig,
+    forwarded: &[String],
+) -> bool {
+    sessions.iter().any(|s| s.environment == env) || !e.forwards.is_empty() || forwarded.iter().any(|f| f == env)
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -1160,6 +1263,17 @@ pub fn status(ctx: &Context) -> Result<()> {
         "claude settings: {} (`uran config edit claude|claude-settings`, `uran agent --edit-claude`){mounts}",
         claude_dir.display()
     );
+    let terms = terms_status(ctx);
+    println!(
+        "claude auth: {} ({} can trigger GitLab tasks)",
+        if terms.terms.auth == crate::terms::Auth::ApiKey {
+            "api key"
+        } else {
+            "subscription (oauth)"
+        },
+        terms.terms.people.len()
+    );
+    print_terms_warning(&terms);
     match daemon::running(ctx) {
         Ok(Some(pid)) => println!("core daemon: running (pid {pid})"),
         Ok(None) => println!("core daemon: not running (uran start)"),
@@ -1251,17 +1365,41 @@ pub fn status(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
-pub fn logs(ctx: &Context, follow: bool, service: Option<Service>) -> Result<()> {
+/// `uran logs` 的 compose 服務：指定的一個，或所有要啟動的服務與每個 Environment 的 agent 容器
+/// (default 的 `agent` 已在 [`Context::services`] 內)。指定的 Environment 不在設定中時拒絕
+pub fn log_services(ctx: &Context, source: Option<&crate::cli::LogSource>) -> Result<Vec<String>> {
+    use crate::cli::LogSource;
+    match source {
+        Some(LogSource::Service(s)) => Ok(vec![s.name().to_string()]),
+        Some(LogSource::Environment(env)) => {
+            if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
+                return Err(Error::new(format!("no environment {env}")));
+            }
+            Ok(vec![crate::agents::service(env)])
+        }
+        Some(LogSource::Daemon | LogSource::Auto) => Err(Error::new("not a container log")),
+        None => {
+            let mut out: Vec<String> = ctx.services().into_iter().map(|s| s.name().to_string()).collect();
+            for env in crate::agents::environment_names(&ctx.cfg.environments) {
+                let svc = crate::agents::service(&env);
+                if !out.contains(&svc) {
+                    out.push(svc);
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+pub fn logs(ctx: &Context, follow: bool, source: Option<crate::cli::LogSource>) -> Result<()> {
+    let services = log_services(ctx, source.as_ref())?;
     let mut cmd = ctx.compose_all()?;
     // 時間以主機時區顯示 (容器的 log 為 UTC)
     cmd.args(["logs", "--timestamps"]);
     if follow {
         cmd.arg("-f");
     }
-    match service {
-        Some(s) => cmd.arg(s.name()),
-        None => cmd.args(ctx.services().into_iter().map(Service::name)),
-    };
+    cmd.args(services);
     // log 內容來自容器 (agent 可控制)：清除終端機控制序列、bidi 與零寬字元後才輸出
     process::run_terminal_safe_with(&mut cmd, |w| {
         Box::new(super::monitor::LocalTimeLines::new(w, crate::time::display_offset()))
@@ -1322,6 +1460,63 @@ mod tests {
     }
 
     use super::*;
+
+    /// `uran logs`：無參數時含每個 Environment 的 agent 容器；指定的 Environment 要存在
+    #[test]
+    fn logs_include_environment_containers() {
+        use crate::cli::LogSource;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        let ctx = Context::for_test(home, cfg);
+        let all = log_services(&ctx, None).unwrap();
+        assert!(
+            all.contains(&"agent".to_string()) && all.contains(&"agent-env-web".to_string()),
+            "{all:?}"
+        );
+        assert_eq!(all.iter().filter(|s| *s == "agent").count(), 1);
+        assert_eq!(
+            log_services(&ctx, Some(&LogSource::Environment("web".into()))).unwrap(),
+            ["agent-env-web"]
+        );
+        assert!(log_services(&ctx, Some(&LogSource::Environment("api".into()))).is_err());
+        assert_eq!(
+            log_services(&ctx, Some(&LogSource::Service(Service::Egress))).unwrap(),
+            ["egress"]
+        );
+    }
+
+    /// 閒置停止：session、永久轉送、暫時轉送都算使用中
+    #[test]
+    fn temporary_forwards_keep_an_environment_in_use() {
+        let e = crate::agents::EnvironmentConfig::default();
+        let none: Vec<String> = Vec::new();
+        assert!(!in_use("web", &[], &e, &none));
+        assert!(in_use("web", &[], &e, &["web".to_string()]));
+        assert!(!in_use("web", &[], &e, &["webx".to_string(), "default".to_string()]));
+        let permanent = crate::agents::EnvironmentConfig {
+            forwards: vec![3000],
+            ..Default::default()
+        };
+        assert!(in_use("web", &[], &permanent, &none));
+        let s = agent::LiveSession {
+            pid: 1,
+            id: "0123456789abcdef".into(),
+            agent: "a".into(),
+            environment: "web".into(),
+            kind: "agent",
+            task: None,
+        };
+        assert!(in_use("web", std::slice::from_ref(&s), &e, &none));
+        assert!(!in_use("other", &[s], &e, &none));
+    }
 
     /// 誘餌檔鎖住 default：不再要求它的 agent 容器 (其他 Environment 的 session 與 Auto 仍可啟動)，其他服務照常要求；
     /// default 與別的 Environment 被鎖住、鎖檔壞掉時，鎖住的 Environment 都由 check_unlocked 拒絕
@@ -1905,5 +2100,16 @@ mod tests {
         assert_ne!(s1, s3);
         assert_ne!(a1, a3);
         assert_eq!(hashes(Some("/Volumes/a/ws")), (s1, a1), "stable");
+    }
+
+    #[test]
+    fn api_key_checks_are_kept_for_a_while() {
+        let t = std::time::Instant::now();
+        let mut c = KeyCache::default();
+        assert_eq!(c.get("default", t), None);
+        c.put("default", true, t);
+        assert_eq!(c.get("default", t + KEY_CHECK_TTL - Duration::from_secs(1)), Some(true));
+        assert_eq!(c.get("default", t + KEY_CHECK_TTL), None);
+        assert_eq!(c.get("other", t), None);
     }
 }

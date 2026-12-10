@@ -19,6 +19,7 @@
     ]
   },
   "permissions": {
+    "disableBypassPermissionsMode": "disable",
     "deny": [
       "Bash(git push *--force*)",
       "Bash(git push *-f *)",

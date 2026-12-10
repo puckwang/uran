@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { AutoRunView, AutoStatusView, PendingItem } from "../api/types";
+import type { AutoRunView, AutoStatusView, TermsView } from "../api/types";
+import { TermsCallout } from "../components/Terms";
 import { Icon } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { BadText, Cmd, CmdBar, Empty, InfoTip, LoadBar, MessageBar, PageTitle, Spinner, Switch, Txt } from "../components/ui";
-import { isFailedResult, moveItem, runSeconds, taskLeftSeconds } from "../lib/auto";
+import { isFailedResult, moveItem, runSeconds, taskLeftSeconds, waitingReason } from "../lib/auto";
 import { formatMs, formatTime } from "../lib/format";
 import { clean } from "../lib/text";
 import { formatDuration, secondsLeft, TASK_LEFT_WARN_S } from "../lib/usage";
 import { useAction, useApi, useBusy } from "../lib/useApi";
-import { AutoStartDialog, autoBlocker } from "./Agents";
+import { AutoStartDialog } from "./Agents";
 
 const VIA: Record<string, string> = { cli: "CLI", web: "WebUI" };
 const OP: Record<string, string> = { start: "開啟", stop: "停止" };
@@ -105,16 +106,14 @@ function OrderEditor({ order, onSaved, onError }: { order: string[]; onSaved: (m
 }
 
 export function Auto() {
+  const terms = useApi<TermsView>("/api/terms", POLL);
   const { data, error, initial, refreshing, reload } = useApi<AutoStatusView>("/api/auto", POLL);
-  const pending = useApi<PendingItem[]>("/api/pending", POLL);
   const overview = useOverview();
   const action = useAction();
   const [starting, setStarting] = useState<string | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
-  const blocker = data ? autoBlocker(data.gitlab_ready, pending.data) : null;
   const refresh = () => {
     reload();
-    pending.reload();
     overview.reload();
   };
   const stop = async (agent: string) => {
@@ -135,13 +134,8 @@ export function Auto() {
       </CmdBar>
       <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LoadBar on={refreshing && !initial} />
+      <TermsCallout view={terms.data} />
       <div className="form ato" aria-busy={initial || undefined}>
-        {blocker && (
-          <a className="stbar-why ato-why" href={blocker.to}>
-            <Icon name="info" size={14} />
-            MR、Issue 不會交給 Auto：{blocker.text}
-          </a>
-        )}
         <section className="fcard" aria-label="Agent 狀態">
           <h3>Agent</h3>
           <table className="grid ato-grid">
@@ -213,8 +207,8 @@ export function Auto() {
                 <tr key={w.task_id}>
                   <TaskCell id={w.task_id} title={w.title} />
                   <td>{w.agent ? <Txt value={w.agent} /> : <span className="mute">—</span>}</td>
-                  <td className="ellipsis wide dim" title={clean(w.reason)}>
-                    <Txt value={w.reason} />
+                  <td className="ellipsis wide dim" title={clean(waitingReason(w.reason))}>
+                    <Txt value={waitingReason(w.reason)} />
                   </td>
                 </tr>
               ))}

@@ -1796,7 +1796,7 @@ def tgz(name, entries):
             if kind == "f":
                 i.size = len(data); t.addfile(i, io.BytesIO(data))
             elif kind == "d":
-                i.type = tarfile.DIRTYPE; t.addfile(i)
+                i.type = tarfile.DIRTYPE; i.mode = 0o755; t.addfile(i)
             elif kind == "l":
                 i.type = tarfile.SYMTYPE; i.linkname = data; t.addfile(i)
             elif kind == "h":
@@ -1984,6 +1984,338 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
     }
 }
 
+/// 配額與 token 的「已送出」紀錄只在送達 (5xx 以外的 HTTP 狀態) 後更新：送不出去的下次再送。需要 sh、jq
+#[test]
+fn hook_scripts_mark_sent_only_after_delivery() {
+    if linux_only("hook_scripts_mark_sent_only_after_delivery") {
+        return;
+    }
+    let have = |b: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("command -v {b}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !have("jq") {
+        eprintln!("hook scripts: jq missing; skipped");
+        return;
+    }
+    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let sent = bin.path().join("sent");
+    // 假的 curl：記下 --data-binary，`delay` 檔的秒數後回 `code` 檔的 HTTP 狀態 (000 為連不上)
+    let code = bin.path().join("code");
+    let delay = bin.path().join("delay");
+    std::fs::write(
+        bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\nsleep \"$(cat '{}' 2>/dev/null || echo 0)\"\ncat '{}'\n",
+            sent.display(),
+            delay.display(),
+            code.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let run = |script: &str, stdin: &str| {
+        let mut c = Command::new("sh")
+            .arg(format!("{hooks}/{script}"))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .env("HOME", home.path())
+            .env("URAN_AGENT", "main")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        c.wait().unwrap();
+    };
+    let lines = || -> usize { std::fs::read_to_string(&sent).unwrap_or_default().lines().count() };
+    // 背景送出：等到送出 want 次、且背景的程序結束 (最多 5 秒)
+    let wait_sent = |want: usize| {
+        for _ in 0..100 {
+            if lines() >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(lines(), want);
+    };
+    let state = home.path().join(".cache/uran-hook");
+    // statusLine 的配額：連不上 (000) 或 5xx 時不記下，同樣的內容下次再送；送達後才不重送
+    let quota = r#"{"rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1796700000}}}"#;
+    for (i, c) in ["000", "503"].into_iter().enumerate() {
+        std::fs::write(&code, c).unwrap();
+        run("statusline", quota);
+        wait_sent(i + 1);
+        assert!(!state.join("quota-main").exists(), "{c}");
+    }
+    std::fs::write(&code, "204").unwrap();
+    run("statusline", quota);
+    wait_sent(3);
+    assert!(state.join("quota-main").exists());
+    run("statusline", quota);
+    wait_sent(3);
+    // Stop：已讀行數在送達後才更新；送不出去時下一回合連同這回合的 token 一起送
+    std::fs::remove_file(&sent).unwrap();
+    let tp = home.path().join("t.jsonl");
+    let turn = |id: &str, n: u64| {
+        serde_json::json!({"type": "assistant", "message": {"id": id, "model": "m", "usage": {"input_tokens": n, "output_tokens": 1}}})
+            .to_string()
+            + "\n"
+    };
+    std::fs::write(&tp, turn("a", 10)).unwrap();
+    let stop = serde_json::json!({"hook_event_name": "Stop", "transcript_path": tp.display().to_string()}).to_string();
+    std::fs::write(&code, "000").unwrap();
+    run("report", &stop);
+    wait_sent(1);
+    let mut f = std::fs::OpenOptions::new().append(true).open(&tp).unwrap();
+    use std::io::Write as _;
+    f.write_all(turn("b", 5).as_bytes()).unwrap();
+    std::fs::write(&code, "200").unwrap();
+    run("report", &stop);
+    wait_sent(2);
+    let all = std::fs::read_to_string(&sent).unwrap();
+    let last: serde_json::Value = serde_json::from_str(all.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(last["input_tokens"], 15, "{all}");
+    // 送達後不重送
+    run("report", &stop);
+    wait_sent(2);
+    // 重疊的觸發 (第一個還在送)：同一段不重送，慢的不會以較小的行數蓋掉已讀行數
+    std::fs::remove_file(&sent).unwrap();
+    std::fs::write(&delay, "1").unwrap();
+    f.write_all(turn("c", 7).as_bytes()).unwrap();
+    run("report", &stop);
+    // 第一個已在送 (持有鎖) 時再觸發兩次
+    for _ in 0..50 {
+        if lines() >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    f.write_all(turn("d", 3).as_bytes()).unwrap();
+    run("report", &stop);
+    run("report", &stop);
+    for _ in 0..100 {
+        if lines() >= 2
+            && !std::fs::read_dir(&state)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "lock"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let all = std::fs::read_to_string(&sent).unwrap();
+    let tokens: Vec<u64> = all
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["input_tokens"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(tokens.iter().sum::<u64>(), 10, "each turn once: {all}");
+    assert_eq!(tokens, [7, 3], "{all}");
+    // 已讀行數是最後的行數 (4)
+    let marks: Vec<String> = std::fs::read_dir(&state)
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with("quota"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+        .collect();
+    assert_eq!(marks, ["4\n"], "{marks:?}");
+    // statusLine：送出中再觸發 (不同的內容) 不同時送；送完後再送新的內容
+    std::fs::remove_file(&sent).unwrap();
+    let quota2 = r#"{"rate_limits":{"five_hour":{"used_percentage":60,"resets_at":1796700000}}}"#;
+    let quota3 = r#"{"rate_limits":{"five_hour":{"used_percentage":70,"resets_at":1796700000}}}"#;
+    run("statusline", quota2);
+    run("statusline", quota3);
+    for _ in 0..50 {
+        if !state.join("quota-main.lock").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(lines(), 1, "only one send at a time");
+    assert!(
+        std::fs::read_to_string(state.join("quota-main"))
+            .unwrap()
+            .contains("60")
+    );
+    std::fs::write(&delay, "0").unwrap();
+    run("statusline", quota3);
+    wait_sent(2);
+    assert!(
+        std::fs::read_to_string(state.join("quota-main"))
+            .unwrap()
+            .contains("70")
+    );
+}
+
+/// 過期的鎖 (持有者異常結束，超過 1 分鐘) 以 mv 原子地接手：同時發現的只有一個接手，不會刪掉別人剛建立的鎖；
+/// 接手後送出、留下的改名目錄也清掉。新的鎖 (持有中) 不被接手。需要 sh、jq
+#[test]
+fn stale_hook_locks_are_taken_over_atomically() {
+    if linux_only("stale_hook_locks_are_taken_over_atomically") {
+        return;
+    }
+    let have = |b: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("command -v {b}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !have("jq") {
+        eprintln!("hook locks: jq missing; skipped");
+        return;
+    }
+    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let sent = bin.path().join("sent");
+    std::fs::write(
+        bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\necho 204\n",
+            sent.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let spawn = |script: &str, stdin: &str| {
+        let mut c = Command::new("sh")
+            .arg(format!("{hooks}/{script}"))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .env("HOME", home.path())
+            .env("URAN_AGENT", "main")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        c
+    };
+    let state = home.path().join(".cache/uran-hook");
+    std::fs::create_dir_all(&state).unwrap();
+    let age = |p: &std::path::Path| {
+        assert!(
+            Command::new("touch")
+                .args(["-d", "5 minutes ago"])
+                .arg(p)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let leftovers = || -> Vec<String> {
+        std::fs::read_dir(&state)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".lock"))
+            .collect()
+    };
+    let lines = || std::fs::read_to_string(&sent).unwrap_or_default().lines().count();
+    // 背景送出：等到送出 want 次、且沒有鎖與改名目錄 (最多 15 秒)
+    let settle = |want: usize| {
+        for _ in 0..150 {
+            if lines() >= want && leftovers().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    // Stop：過期的鎖，同時觸發多次 → 只有一個接手；每段 token 只送一次，最後沒有留下鎖與改名目錄
+    let tp = home.path().join("t.jsonl");
+    std::fs::write(
+        &tp,
+        serde_json::json!({"type": "assistant", "message": {"id": "a", "model": "m", "usage": {"input_tokens": 9, "output_tokens": 1}}})
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let stop = serde_json::json!({"hook_event_name": "Stop", "transcript_path": tp.display().to_string()}).to_string();
+    // 已讀行數檔的名稱由腳本決定：先跑一次得到名稱，再把它的鎖做成過期的
+    spawn("report", &stop).wait().unwrap();
+    settle(1);
+    assert_eq!(lines(), 1);
+    let mark = std::fs::read_dir(&state)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| !p.to_string_lossy().contains("quota"))
+        .unwrap();
+    std::fs::write(&mark, "0\n").unwrap();
+    let lock = std::path::PathBuf::from(format!("{}.lock", mark.display()));
+    std::fs::create_dir(&lock).unwrap();
+    age(&lock);
+    let kids: Vec<_> = (0..6).map(|_| spawn("report", &stop)).collect();
+    for mut k in kids {
+        k.wait().unwrap();
+    }
+    settle(2);
+    assert_eq!(lines(), 2, "sent once after the takeover");
+    assert!(leftovers().is_empty(), "{:?}", leftovers());
+    // 持有中 (新的) 鎖：不被接手，持有者放開後才送
+    std::fs::write(&mark, "0\n").unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    spawn("report", &stop).wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(lines(), 2);
+    assert!(lock.is_dir());
+    std::fs::remove_dir(&lock).unwrap();
+    settle(3);
+    assert_eq!(lines(), 3);
+    // statusLine：過期的鎖被接手後送出，同時觸發的只有一個送
+    std::fs::remove_file(&sent).unwrap();
+    let qlock = state.join("quota-main.lock");
+    std::fs::create_dir(&qlock).unwrap();
+    age(&qlock);
+    let quota = r#"{"rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1796700000}}}"#;
+    let kids: Vec<_> = (0..4).map(|_| spawn("statusline", quota)).collect();
+    for mut k in kids {
+        k.wait().unwrap();
+    }
+    settle(1);
+    // 同樣的內容在前一個送達後才比對的可能再送一次 (不同時送)；過期的鎖已接手並清掉
+    assert!((1..=4).contains(&lines()), "{}", lines());
+    assert!(leftovers().is_empty(), "{:?}", leftovers());
+    // 持有中的鎖：不送
+    std::fs::remove_file(&sent).unwrap();
+    std::fs::remove_file(state.join("quota-main")).unwrap();
+    std::fs::create_dir(&qlock).unwrap();
+    spawn("statusline", quota).wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(lines(), 0);
+    assert!(qlock.is_dir());
+    // 接手中途異常結束留下的 takeover 也超過 1 分鐘：清掉，之後的觸發接手過期的鎖並送出
+    age(&qlock);
+    let take = state.join("quota-main.lock.takeover");
+    std::fs::create_dir(&take).unwrap();
+    age(&take);
+    spawn("statusline", quota).wait().unwrap();
+    spawn("statusline", quota).wait().unwrap();
+    settle(1);
+    assert_eq!(lines(), 1);
+    assert!(leftovers().is_empty(), "{:?}", leftovers());
+}
+
 /// hook 腳本在 core (miranda) 連不上時不輸出、exit 0 (不影響 Claude Code)；statusLine 只採用使用者設定中
 /// type 為 command 的 statusLine，其他型別與壞掉的設定改印預設的狀態列。需要 sh、jq、curl，沒有時略過
 #[test]
@@ -2041,7 +2373,7 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
     std::fs::write(
         bin.path().join("curl"),
         format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\n",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\nprintf 204\n",
             sent.display()
         ),
     )

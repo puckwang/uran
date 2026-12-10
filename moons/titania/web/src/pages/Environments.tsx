@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SelectField, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, modeText } from "../lib/auto";
 import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
@@ -80,16 +80,25 @@ function checkList(items: string[], max: number): string | null {
 /** 草稿 → 送出的值；不合格時回各欄位的錯誤 */
 export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { errors: Record<string, string> } {
   const errors: Record<string, string> = {};
-  const lists = { domains: splitList(d.domains), npm: splitList(d.npm), nuget: splitList(d.nuget), pypi: splitList(d.pypi) };
   const put = (k: string, e: string | null) => {
     if (e) errors[k] = e;
   };
+  // 停用的欄位 (繼承全域的清單、不是閒置停止時的分鐘數) 不檢查：不合格的清單不送出，分鐘數用預設值
+  const list = (k: "domains" | "npm" | "nuget" | "pypi", max: number, inherit: boolean) => {
+    const v = splitList(d[k]);
+    const e = checkList(v, max);
+    if (!inherit) put(k, e);
+    return e ? [] : v;
+  };
+  const lists = {
+    domains: list("domains", 254, d.domains_mode === "inherit"),
+    npm: list("npm", 214, d.packages_mode === "inherit"),
+    nuget: list("nuget", 214, d.packages_mode === "inherit"),
+    pypi: list("pypi", 214, d.packages_mode === "inherit"),
+  };
   put("name", checkName(d.name));
-  put("domains", checkList(lists.domains, 254));
-  put("npm", checkList(lists.npm, 214));
-  put("nuget", checkList(lists.nuget, 214));
-  put("pypi", checkList(lists.pypi, 214));
-  put("idle_minutes", checkRange(d.idle_minutes, 5, 1440) && "5 到 1440 分鐘");
+  const idleBad = checkRange(d.idle_minutes, 5, 1440) !== null;
+  if (d.lifecycle === "idle") put("idle_minutes", idleBad ? "5 到 1440 分鐘" : null);
   put("memory", checkText(d.memory.replace(/\t/g, " "), true));
   if (Object.keys(errors).length > 0) return { errors };
   return {
@@ -100,7 +109,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
       packages_mode: d.packages_mode,
       package_requests: d.package_requests,
       lifecycle: d.lifecycle,
-      idle_minutes: Number(d.idle_minutes),
+      idle_minutes: idleBad ? Number(NEW_ENV.idle_minutes) : Number(d.idle_minutes),
       memory: d.memory,
     },
   };
@@ -370,10 +379,10 @@ export function Environments() {
 
 // ---------- 編輯頁 ----------
 
-function ListField({ label, name, value, error, onChange, rows = 3, placeholder }: { label: string; name: string; value: string; error?: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
+function ListField({ label, name, value, error, onChange, rows = 3, disabled = false }: { label: string; name: string; value: string; error?: string; onChange: (v: string) => void; rows?: number; disabled?: boolean }) {
   return (
-    <Field label={label} error={error}>
-      <textarea name={name} className="mono" rows={rows} value={value} placeholder={placeholder ?? "一行一項"} spellCheck={false} autoCapitalize="none" onChange={(e) => onChange(e.target.value)} />
+    <Field label={label} error={disabled ? undefined : error}>
+      <textarea name={name} className="mono" rows={rows} value={value} placeholder="一行一項" disabled={disabled} spellCheck={false} autoCapitalize="none" onChange={(e) => onChange(e.target.value)} />
     </Field>
   );
 }
@@ -480,7 +489,6 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       setFlash(`已刪除 ${d.name}`);
       go({ page: "environments" });
     });
-  const listHint = (mode: string) => (mode === "inherit" ? "繼承全域時不使用這裡的清單" : undefined);
   const canDelete = !isNew && d.name !== "default";
   // 新增時一律可按；編輯時沒有修改就停用
   const dirty = isNew || envDirty(initial, d);
@@ -501,7 +509,11 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
         <form aria-label="Environment 設定" onSubmit={(e) => void submit(e)} noValidate>
-          {canDelete && agents.length > 0 && <p className="env-note env-top">使用中的 Agent：{agents.map(clean).join("、")} (有 Agent 使用時無法刪除)</p>}
+          {canDelete && agents.length > 0 && (
+            <p className="env-note env-top">
+              使用中的 Agent：{agents.map(clean).join("、")} <Tip tone="info" text="有 Agent 使用時無法刪除" />
+            </p>
+          )}
           {!canDelete && !isNew && agents.length > 0 && <p className="env-note env-top">使用中的 Agent：{agents.map(clean).join("、")}</p>}
           {isNew && (
             <Group title="基本">
@@ -510,16 +522,16 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </Group>
           )}
-          <Group title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。">
+          <Group title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。繼承全域時不使用這裡的清單。">
             <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
-            <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} placeholder={listHint(d.domains_mode)} />
+            <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} disabled={d.domains_mode === "inherit"} />
           </Group>
-          <Group title="套件">
+          <Group title="套件" help="繼承全域時不使用這裡的清單。">
             <SelectField name="packages_mode" label="套件與全域白名單" value={d.packages_mode} options={LIST_MODES} onChange={set("packages_mode")} />
             <div className="env-cols">
-              <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} placeholder={listHint(d.packages_mode)} />
-              <ListField label="NuGet" name="nuget" value={d.nuget} error={errors.nuget} onChange={set("nuget")} rows={4} placeholder={listHint(d.packages_mode)} />
-              <ListField label="PyPI" name="pypi" value={d.pypi} error={errors.pypi} onChange={set("pypi")} rows={4} placeholder={listHint(d.packages_mode)} />
+              <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} disabled={d.packages_mode === "inherit"} />
+              <ListField label="NuGet" name="nuget" value={d.nuget} error={errors.nuget} onChange={set("nuget")} rows={4} disabled={d.packages_mode === "inherit"} />
+              <ListField label="PyPI" name="pypi" value={d.pypi} error={errors.pypi} onChange={set("pypi")} rows={4} disabled={d.packages_mode === "inherit"} />
             </div>
             <SelectField name="package_requests" label="清單外的套件請求" value={d.package_requests} options={REQUESTS} onChange={set("package_requests")} />
           </Group>

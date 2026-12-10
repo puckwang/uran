@@ -2,7 +2,7 @@
 //!
 //! 1. `~/.uran/claude/` 檢查後複製到 staging (`~/.uran/claude-edit/claude/`)
 //! 2. 啟動編輯容器 (staging 可寫，其餘與 agent 相同；空的 workspace；沒有 MCP server)，驗證掛載配置後開 session
-//! 3. 結束後移除容器，staging 再檢查一次 ([`claude::check`])，顯示差異；改到 hook、權限等 ([`claude::risky_changes`])
+//! 3. 結束後移除容器，staging 再檢查一次 ([`claude::check`])，顯示差異；改到 hook、權限、會執行程式的內容 (plugin 的 hook 與 MCP server、frontmatter 的 hooks；同 `uran claude add`) 等 ([`claude::risky_changes`])
 //!    時需輸入 `yes`，其他變更 `y`；確認後以 [`claude::replace`] 整個取代，下次 `uran start` 重建 agent 容器
 //!
 //! 預設 (`ask`) 編輯容器的 managed-settings 讓 agent 改檔與執行指令前先詢問 ([`claude::edit_managed_settings`])。

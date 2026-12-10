@@ -9,15 +9,98 @@
 
 ### Added
 - 新增 GitHub Release 的第三方授權聲明 `THIRD-PARTY-LICENSES`：列出 uran binary 靜態連結的 Rust crate 與其授權全文，放在 `uran-macos-arm64.tar.gz` 內，也單獨上傳
+- 新增 Agent 的 permission mode `[agents.<名稱>] permission_mode` (`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`)，session 與 Auto 都適用；`uran agent <名稱> --permission-mode`，WebUI 的 Agent 頁可改
+- 新增 GitLab 留言的前綴與後綴 `gitlab.comment_prefix`、`gitlab.comment_suffix` (`{agent}` 換成 Agent 名稱)，加在 agent 的留言與回覆、送出審查的總結與 MR 描述；WebUI「設定 → GitLab」可改
+- 新增 WebUI 檔案編輯區 (CLAUDE.md、settings.json、Tool 權限、Status line) 的 Toolbar：「格式整理」(Markdown、JSON) 與「放大」(全畫面編輯，右上角縮小)
+- 新增 WebUI「設定 → 資料庫」的轉送到主機 (暫時或永久，預設關閉)；永久的存在 `db.forward`，停用 db 時一併移除
+- WebUI 由 MR 或 Issue 建立任務時，專案欄可貼上網址，自動填入類型、專案與 iid (只接受 `gitlab.url` 之下的網址)
+- 新增 Claude 訂閱 (OAuth) 的觸發者限制：GitLab 的信任的使用者 (三個名單合起來，不含 bot) 多於一人時，不建立、不接手 GitLab 任務，Auto 也不啟動，`--yes` 與核准都不能繞過；接手前重新確認觸發者仍在名單，不在的取消並說明原因；以 API key (`anthropic-api-key`) 執行時，多人的 GitLab 任務只由 Auto 執行，且容器要有 key
+- 新增條款風險的警告：WebUI 鈴鐺、設定 → GitLab 的信任的使用者、Auto 頁，以及 `uran start`、`uran status`、`uran auto start`；WebUI 儲存設定與 `uran config set|unset`、`uran secret unset` 會造成停止時先警告
+- 新增待處理項目「需要 uran start」：執行中的 core daemon 讀入的 GitLab、WebUI 設定或秘密與現在的不同時列出
+- 新增 `gitlab.mr.comment_draft` (預設關閉)：agent 在 MR 上的留言存成 bot 的 draft note，由你在 WebUI 任務面板檢視、全部送出或逐則刪除 (都先確認、寫稽核)；Issue 不受影響
+- 新增 MCP tool `propose_reply`：agent 提出 GitLab 回覆，由你在 WebUI 預覽 (markdown，不顯示 HTML 與圖片、只有 https 連結)、可編輯後核准，daemon 再以核准的內容發出；稽核記原文與發出內容的 SHA-256
 
 ### Changed
 - MCP 合併單一功能的 tool (44 → 35 個)：`todo_*` 改為 `todo {action}`、`checklist_*` 改為 `checklist {action}`、`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines` 改為 `gitlab_list {kind}`；舊名稱不再可用，core 的核准、稽核與權限不變。自訂的 Claude Code 權限規則若寫了舊的 tool 名稱 (如 `mcp__uran__list_mrs`)，需改為 `mcp__uran__todo`、`mcp__uran__checklist`、`mcp__uran__gitlab_list`，否則不再生效
 - `read_threads`、`read_issue`、`mr_versions` 的差異、`read_reports`、`search_code`、`checklist` 的 `list` 改為分頁 (一次約 24 KiB，以 `offset` 與 `next_offset` 接續)：原本最多回傳約 512 KiB，超過 Claude Code 能讀的大小
 - 精簡 agent 的規則 (`/etc/claude-code/CLAUDE.md`) 的 Task List 段落：各 tool 的用法改由 MCP tool 的說明提供，只保留安全規則，減少每個 session 開場的 context
 - agent 讀檔、搜尋改用 Claude Code 的 Read、Grep、Glob (agent 規則)
+- WebUI 存設定後，所有 `gitlab.*` 與 Secret 都提示需要 `uran start` 才生效；CLI 設 `gitlab-bot-token` 時也提示
+- WebUI 的待處理從總覽的 widget 移到頂列的鈴鐺 (數量；有嚴重的為紅)，略過的項目可在清單下方還原
+- WebUI Agent 頁的模型改為選單 (預設、opus、sonnet、haiku、其他)，與其他欄位一致
+- WebUI 的 Auto 頁不再顯示「MR、Issue 不會交給 Auto」的提示 (開啟 Auto 的確認仍提醒)
+- WebUI 表格內的說明 icon 與標題旁的 ⓘ 一致
+- WebUI 處理序列的計時條改為原生 progress (螢幕閱讀器讀得到)、卡片標題為 heading；縮小版滑過或 focus 時展開完整標題
+- WebUI 處理序列與完成序列的卡片重新排列：狀態一律在卡片頭右側 (完成序列含多久以前)、來源與時間併成一列、用量貼齊卡片底、執行中改稱「處理中」(與狀態列一致)；失敗的執行不再加紅框
+- `docs/cli.md` 的 Remote Control 改為只限帳號擁有者本人，不要共用 Claude 帳號
+- managed 設定一律禁用 `bypassPermissions` (`disableBypassPermissionsMode`)，含 `--edit-claude --no-ask`
+- WebUI draft note 的「全部送出」只送出清單上看過的 (逐則送出，最多 20 則)，檢視後才新增的不送；超過 20 則時停用，先刪除或在 GitLab 上分批送出；中途失敗時顯示「已送出 n／N」與原因，提示重新載入，任務事件記 `drafts published n of N`
+- `gitlab.mr.comment_draft` 開啟時，`review reviewed` 只送出自己那一則 (不設 Reviewed 狀態)，agent 同時新增的 draft 留給你
+- 核准的回覆 (`propose_reply`) 逾時、GitLab 可能已套用或被拒絕時不再重試 (改為 denied 並記下原因)，避免重複貼出；確定沒送到 GitLab 時 (oberon 未連線或未初始化、限流、連不上 GitLab) 稍後重試
+- `uran agent --edit-claude` 與 WebUI 的 Claude 設定：宣告了 hook 或 MCP server 的 plugin、skill 資料夾 (`commands/`、`agents/` 等為整個目錄) 內任何檔案的變更、hook 與 `settings.json` 引用的路徑 (`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`)、`.md` 以外的任何檔案，都要輸入 `yes`
 
 ### Removed
 - agent image 移除 rtk：它以 PreToolUse hook 改寫每個 Bash 指令，需要 98 條 `rtk` 前綴的鏡像 deny 規則，建置時從 `github.com` 下載；實測省下的多為 `grep`、`cat`、`git diff` 等讀程式碼的輸出，壓縮可能讓 review 漏看
+
+### Fixed
+- 修正 GitLab 留言的清洗把清單或引用內的程式碼區塊 (縮排的圍欄) 當成最上層，之後的行原樣保留 (GitLab 可能當成一般文字，漏掉 mention 與圖片的清洗)：清單、引用 (含 `>>>`)、footnote 定義或 description list 出現後的圍欄一律不追蹤，每個圍欄字元前加 `\` 跳脫，內容照一般文字清洗；tab 縮排的圍欄同樣處理
+- 修正 WebUI 回覆審查在原文不是 NFC 或含 CRLF 時，沒有修改也被當成編輯
+- 修正終端機核准回覆 (`uran approval approve`) 時可能發出 WebUI 未完成的編輯：改為發出原提案；WebUI 的編輯與核准一起寫入
+- 修正每回合 token 的用量回報在重疊觸發時重複計算
+- 修正 GitLab API 的重試可能超過 core 的留言逾時：留言、送出審查、送出 draft 等寫入的操作內所有 API 呼叫合計最多 45 秒；送出 draft 遇到 5xx 不再自動重試 (可能已送出)
+- 修正 GitLab 留言的清洗漏掉引用 (`>`) 與清單內的 code fence：改為也移除 info string (例如 `plantuml`、`kroki`)，避免被 GitLab 當成圖表渲染；判斷不了的內容照一般文字清洗
+- 修正被誘餌鎖住的 Environment 可以改名或刪除而略過 `uran decoy ack` 的確認：改為拒絕；新增或改成留有舊誘餌鎖的名稱也拒絕
+- 修正刪除 Environment 少了改名有的檢查 (待核准的套件、轉送，Agent 正在修改 Claude 設定)，且未刪除 `~/.uran/environments/<名稱>/` 與 WebUI 的暫時轉送：之後同名的 Environment 會繼承舊的 CLAUDE.md 與 settings.json
+- 修正轉送只連容器內的 `127.0.0.1`：只聽 `::1` 的 dev server (Node 17 以上的 Vite 等) 改連 `[::1]`
+- 修正 WebUI 的暫時轉送還在時，Environment 仍會在 `idle_minutes` 後被停止
+- 修正 `uran agent --edit-claude` 新增 plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`／`mcpServers`、frontmatter 的 `hooks` 時只要輸入 `y`：改與 `uran claude add` 相同的判定，要輸入 `yes`
+- 修正 review checklist 漏掉還沒 `git add` 的新檔案，與沒有 hunk 的二進位檔、只改權限的檔案、空檔
+- 修正 `uran package learn` 的審查清單中，PyPI、NuGet 只差大小寫或分隔字元的同一個套件出現兩筆
+- 修正打開 WebUI 的 Agent 頁就會啟動 (或重建) Environment 的容器，Environment 被誘餌鎖住時整頁讀取失敗
+- 修正 `uran logs` 無法查看 default 以外 Environment 的 agent 容器：新增 `uran logs agent-env-<名稱>`，無參數時也包含
+- 修正 WebUI 的設定提案在其他設定變更 (例如核准套件、寫出預設值) 後就作廢：改為只綁定該鍵提出時的有效值 (套用預設值後)
+- 修正升級後 `tasks.db` 改 schema 前沒有備份：改先備份為 `tasks.db.bak-<版本>`；`settings.toml.bak-*` 與 `tasks.db.bak-*` 只留最新的 3 個
+- WebUI 總覽按「立即更新」後整個按鈕持續旋轉
+- WebUI 總覽頂端列的狀態左邊多出空白
+- 等待中的任務超過 100 筆時，agent 的 `list_tasks` 看不到自己 claim 中的任務
+- 任務取消或結束後，它等待中與已核准的核准仍可核准、使用 (例如核准後直接套用的套件、轉送)；已結束的核准改為保留 30 天
+- CLI 與 WebUI 同時開關不同 Agent 的 Auto 時，後寫入的一方蓋掉前者
+- Auto 取不到 MR 的 HEAD 而沒有建立核准時，等待原因仍顯示「等待使用者核准」
+- `read_mr` 讀 `gitlab.exclude` 的專案時仍先請使用者核准，核准後才拒絕
+- 帶核准的 `claim_task` 在核准剛好失效時回錯誤，任務卻已被 claim
+- 任務被取消或轉移後，執行中的 Auto session 不會停止，要跑到 `task_minutes`
+- done 的 todo 算進每個 Agent 200 筆的上限且永不清理，長期使用後無法新增
+- Agent 改名後提問、用量與 Auto 紀錄仍是舊名
+- `ask_human` 的任務在 Auto 歷程顯示「等待使用者核准」，改為等待回答
+- `list_tasks` 列出 claim 時需要核准的等待中任務 (不符合自己的 Auto 規則)
+- `uran logs -f` 遇到輪替時，漏掉舊檔在輪替前最後寫入的內容
+- 使用者拒絕不受信任任務的無人值守執行後，Auto 每 10 秒重新建立核准
+- 轉移任務後仍是對方 claim 中，對方沒有 session 時沒人會接手；改為回到等待中並指定給對方
+- 很晚才核准時，agent 剩下的使用時間不足；核准後的有效期改為從核准時起算 24 小時
+- WebUI 任務詳情只顯示最舊的 500 筆事件；改為最新的 500 筆，並標示省略的筆數
+- 刪除 Agent 後，它等待中與已核准的核准仍可核准、使用，同名重建的 Agent 也能用掉
+- WebUI 的核准頁、任務頁 (含任務面板的事件) 不會即時更新，CLI 或其他分頁處理過、已到期的核准仍留在畫面上
+- WebUI 鈴鐺沒有列出 agent 等待回答的提問；現在列出數量，「回答」開最早提問的任務
+- WebUI 開啟任務面板時，清單中不受信任任務的 `untrusted` 標記被隱藏
+- WebUI 部分說明以段落顯示 (已移除的 Agent、任務面板的按鈕、Environment 的刪除限制、待辦)，改放在說明 icon
+- WebUI Auto 頁的等待原因顯示 core 的英文字串，改為中文 (不認得的照原文)
+- WebUI 訂閱配額的重置時間已過、agent 沒有再回報時仍顯示舊的用量並列入鈴鐺，改為視為未知
+- WebUI Environment 繼承全域時清單仍可輸入，存檔後不生效；改為停用
+- WebUI Environment 改為「一直執行」後，停用的閒置分鐘數仍被檢查而無法儲存；停用的輸入框外觀改為看得出不能編輯
+- WebUI 任務的取消 (批次與「釋放任務」) 沒有確認；批次中途失敗時不說已完成幾個
+- WebUI 核准頁的「已處理」依到期時間排序，最新的在最後一頁；改為新的在前
+- WebUI 的 session 在主機睡眠時不計時 (闔上筆電一整晚，隔天仍有效)；改以 wall clock 計時，時鐘倒退時失效
+- 訂閱配額與每回合 token 送給 miranda 失敗時仍記為已送，之後不再重送 (WebUI 的配額停在舊值、token 遺失)
+- 修正留言的 mention 白名單可被 `@<允許的名稱>/<子群組>` 或反斜線跳脫 (`@alice\/sub`) 繞過，通知子群組全體
+- 修正行內程式碼 (`` `Vec<u8>` ``、`` `&mut self` ``、`` `@Override` ``) 在留言中被跳脫而顯示錯誤；段落有未配對的反引號、`$` (數學)、`[[` 或連結語法時，配對可能與 GitLab 不同，仍照一般文字清洗
+- 修正 GitLab 限流 (429) 或暫時錯誤 (502～504) 時 oberon 的 API 呼叫直接失敗：依 `Retry-After` 有限次重試，錯誤訊息標示可否重試
+- 修正行上留言在改名的檔案與未變更的行失敗或錨點錯誤：補上舊路徑與兩側的行號
+- 修正 `create_mr` 在 bot 已有同一分支的 MR 時收到 HTTP 409：改為回傳既有的 MR
+- 修正專案 (含上層群組) 的 label 超過 500 個時，`issue_update` 誤判 label 不存在、`create_mr` 不加 `uran-agent`
+- 修正 To-Do 觸發 (被指派、被 @) 的機密 Issue 仍建立任務、checkout 時必定失敗
+- 修正 label 觸發的一個群組或專案回 403、5xx 時整輪中止，其他範圍延後
+- 修正 label 觸發快取專案路徑：專案改名或移到排除的群組後仍依舊路徑判斷範圍
+- 修正 oberon 的記憶超過上限時一併清掉 label 觸發的每小時上限與等待中的 commit，上限被繞過、已等過的 MR 要重新等
 
 ## [0.2.0] - 2026-12-09
 

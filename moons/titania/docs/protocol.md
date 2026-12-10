@@ -20,8 +20,8 @@
 | | `supervises` 為這個 Agent 監督的 Agent (不是 supervisor 時為空) |
 | | `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱 |
 | | `state` 為 `waiting`、`working`、`session`、`idle`、`off` |
-| `GET /api/agents/detail?name=` | `AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], model, supervises, supervisors, memory, settings, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}` |
-| | `model` 為 `null` 時用 Claude Code 的預設；`supervisors` 為監督這個 Agent 的 Agent
+| `GET /api/agents/detail?name=` | `AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], model, permission_mode, supervises, supervisors, memory, settings, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}` |
+| | `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json；`supervisors` 為監督這個 Agent 的 Agent
 | `GET /api/environments` | `EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}` |
 | | `container` 為 `running`、`stopped`、`unknown` |
 | | `forwards` 為永久轉送的 port |
@@ -63,8 +63,9 @@
 | `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}` | `{saved, needs_confirm}` |
 | | 有未確認的高風險欄位時 `saved: false`，不寫入 |
 | | `needs_confirm` 列出這些欄位 |
-| `GET /api/forwards` | `[{environment, port, until_ms, permanent, active}]` |
-| | 永久轉送的 `until_ms` 為 `null` |
+| `GET /api/forwards` | `[{environment, port, until_ms, permanent, active, db}]` |
+| | 永久轉送的 `until_ms` 為 `null`；`db` 為 `true` 時是內建 PostgreSQL (`environment` 為空字串) |
+| `POST /api/forwards/db` `{port, minutes, permanent}` | `{until_ms}`：轉送內建 PostgreSQL 到主機的 `127.0.0.1:<port>`；停止用 `POST /api/forwards/stop` |
 | `GET /api/forwards/ports` | `[{environment, port, process}]` |
 | | `process` 為空字串 |
 | `POST /api/tasks/mr` | `{id}` |
@@ -73,6 +74,12 @@
 | `GET /api/approvals?status=pending\|all` | `ApprovalView[]` |
 | `POST /api/approvals/{id}/approve\|deny` | `{applied}` |
 | | `applied` 為直接套用的變更說明，沒有時為 `null` |
+| | 回覆的核准可帶 `{text}` (`ReplyText`，1..=64 KiB)，送 `approvals.decide` 的 `text`；拒絕只能空 body 或 `{}` |
+| `GET /api/approvals/{id}/reply` | `ReplyView`：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` (op `approvals.reply`) |
+| `GET /api/tasks/{id}/drafts` | `DraftList`：`{total, drafts: [{id, note, truncated, path, line, reply}]}`，最多 20 則 (op `tasks.drafts`，讀 GitLab) |
+| `POST /api/tasks/{id}/drafts/publish` | body `{draft_ids}` (看過的 id，1 到 20 個，不重複)；`{published, total, failed?}` (中途失敗時 `failed` 為原因；op `tasks.draft_publish`，args `{id, draft_ids}`) |
+| `POST /api/tasks/{id}/drafts/delete` `{draft_id}` | `{}` (op `tasks.draft_delete`，args `{id, draft_id}`) |
+| | 多的欄位、`draft_id` 不是 1..=2^53−1 的整數都回 400 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | `{entries: AuditEntry[] (最多 size 筆), total}` |
 | `GET /api/settings/network`、`/packages`、`/secrets` | `NetworkEntry[]`、`PackageEntry[]`、`SecretView[]` |
 | `GET /api/settings/config` | `{entries: [{key, value, writable, pending}]}` |
@@ -82,6 +89,9 @@
 | `POST /api/settings/config` `{changes: [{key, value}]}` | `{saved, proposed}`：直接寫入與存成提案的鍵數 |
 | | `value: null` 恢復預設 |
 | `POST /api/settings/config/cancel` `{key}` | `{}` |
+| `POST /api/settings/config/check` `{changes: [{key, value}]}` | `{would_block, message}`：套用後是否停止處理 GitLab 任務；`message` 為警告文字，沒有時為 `null`；不寫入 |
+| `GET /api/terms` | `{auth: "api_key"\|"oauth", level, people, environments, message}` |
+| | `level`：`none`、`single` (訂閱且一人)、`blocked` (訂閱且多人)、`key_missing` (API key 但 `environments` 的容器沒有 key) |
 | `POST /api/settings/secrets` `{name, value}` | `{}`，不回傳值 |
 | `GET /api/settings/version` | `{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days}` |
 | | 取不到的為 `null` |
@@ -107,10 +117,11 @@
 | `GET /api/audit/summary?days=` | `{tool_calls, tool_failures, rejected_tools, egress, egress_blocked, package_requests, package_denied, unparsed, missing}` |
 | `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表 |
 | `GET /api/audit/host?…` | 同 `GET /api/audit` |
-| `GET /api/pending` | `[{kind, count, at_ms}]` |
-| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`decoy` |
+| `GET /api/pending` | `[{kind, count, at_ms, task_id?}]` |
+| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`decoy`、`questions` |
+| | `questions`：agent 等待回答的提問數；`task_id` 為最早的提問所屬的任務 (只有這個種類有，其他種類省略) |
 | | `image_stale`：天數；`decoy`：鎖住的 Environment 數 |
-| | `at_ms`：發生的時間 (image 的建置、最新提案的建立、學習模式的結束、最新的鎖)，沒有時為 `null` |
+| | `at_ms`：發生的時間 (image 的建置、最新提案的建立、學習模式的結束、最新的鎖、最早的提問)，沒有時為 `null` |
 | `GET /api/logs?service=&lines=` | `{entries: [{ts_ms, source, message}]}`，舊到新 |
 | | `ts_ms` 讀不出時間時為 `null` |
 | `GET /api/learn` | `{state, started_ms, until_ms}` |

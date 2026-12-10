@@ -168,6 +168,14 @@ pub fn model_ok(m: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'[' | b']'))
 }
 
+/// Agent 可選的 permission mode (claude 的 `permissions.defaultMode`)。不含 `bypassPermissions`：managed 設定一律禁用
+/// (core 的 `agents::valid_permission_mode` 用同一份清單；位元組完全相等)
+pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "dontAsk"];
+
+pub fn permission_mode_ok(m: &str) -> bool {
+    PERMISSION_MODES.contains(&m)
+}
+
 impl<'de> Deserialize<'de> for AgentFilter {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         AgentFilter::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
@@ -585,15 +593,35 @@ pub struct RecordPage {
     pub total: u64,
 }
 
-/// 總覽的待處理項目 (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`decoy` (鎖住的 Environment 數))
+/// 以 Claude 訂閱 (OAuth) 執行他人請求的條款風險 (`terms.get`；判斷在 core)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TermsView {
+    /// `oauth` 或 `api_key`
+    pub auth: String,
+    /// `none`、`single` (OAuth 一人：說明)、`blocked` (OAuth 多人：停止)、`key_missing` (API key 多人，容器沒有 key：停止)
+    pub level: String,
+    /// 可觸發的人 (不含 bot)
+    pub people: Vec<String>,
+    /// `key_missing`：沒有載入 API key 的 Environment
+    pub environments: Vec<String>,
+    /// 給使用者看的文字 (`none` 時為 null)
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// 待處理項目 (頂列的鈴鐺) (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數))
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PendingItem {
     pub kind: String,
     pub count: u64,
-    /// 發生的時間 (epoch 毫秒；image 的建置時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間)；沒有時為 null
+    /// 發生的時間 (epoch 毫秒；image 的建置時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間、最早的提問時間)；沒有時為 null
     #[serde(default)]
     pub at_ms: Option<u64>,
+    /// `questions`：最早的提問所屬的任務 (其他種類省略)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<u64>,
 }
 
 /// `logs.get`：新到舊排列前的原順序 (舊到新)，每行已遮蔽與截斷
@@ -656,6 +684,28 @@ mod tests {
 
     fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
         serde_json::from_str(s)
+    }
+
+    #[test]
+    fn pending_items_take_an_optional_task_and_nothing_else() {
+        let p: PendingItem = de(r#"{"kind":"questions","count":2,"at_ms":5,"task_id":41}"#).unwrap();
+        assert_eq!(p.task_id, Some(41));
+        let p: PendingItem = de(r#"{"kind":"migration","count":1,"at_ms":null}"#).unwrap();
+        assert_eq!(p.task_id, None);
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"kind":"migration","count":1,"at_ms":null}"#
+        );
+        // 未知欄位、大小寫不同、型別不符、重複的 key 一律拒絕
+        for bad in [
+            r#"{"kind":"q","count":1,"at_ms":null,"task":1}"#,
+            r#"{"kind":"q","count":1,"at_ms":null,"Task_id":1}"#,
+            r#"{"kind":"q","count":1,"at_ms":null,"task_id":"1"}"#,
+            r#"{"kind":"q","count":1,"at_ms":null,"task_id":-1}"#,
+            r#"{"kind":"q","count":1,"at_ms":null,"task_id":1,"task_id":2}"#,
+        ] {
+            assert!(de::<PendingItem>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

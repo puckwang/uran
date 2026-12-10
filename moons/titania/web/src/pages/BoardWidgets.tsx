@@ -4,12 +4,13 @@
 // 點任務在總覽右側開任務面板 (#/?task=<id>)；點 Agent 名稱在側邊欄看 Agent。
 // 狀態列 (等待中、處理中、待核准、已完成、已失敗) 由總覽放在頂端列
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { setRootVar } from "../lib/rootVars";
 import { api } from "../api/client";
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Icon } from "../components/Icon";
+import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
 import { actionLabel, approvalRisk, firstLines } from "../lib/approvals";
@@ -73,34 +74,46 @@ interface TicketActions {
   onCancel: (id: number, title: string | null) => void;
 }
 
-/** 卡片頭的狀態：● 執行中 (藍)、○ 等待中；需要處理的卡片看底部的標籤 */
+/** 卡片頭右側的狀態 (所有卡片同一個位置；圓點與上方狀態列同色)：待核准、卡住、處理中、等待中、完成、失敗 */
+function CardState({ tone, label, warn, children }: { tone: string; label: string; warn?: boolean; children?: ReactNode }) {
+  return (
+    <span className={`bd-tk-t ${tone}${warn ? " warn" : ""}`}>
+      <i className={`bd-dot ${tone}`} aria-hidden="true" />
+      {label}
+      {children}
+    </span>
+  );
+}
+
 function TicketState({ t }: { t: Ticket }) {
-  if (t.wait) {
+  if (t.stuck) {
     return (
-      <span className="bd-tk-t">
-        <i className="bd-dot wait" aria-hidden="true" /> 等待中
-      </span>
+      <CardState tone="bad" label="卡住">
+        <Tip tone="bad" text="任務 claim 中，但這個 Agent 沒有執行中的 session (程序可能已結束)。取消或在任務面板重新排入" />
+      </CardState>
     );
   }
+  if (t.approvals.length > 0) return <CardState tone="ask" label="待核准" />;
+  if (t.wait) return <CardState tone="wait" label="等待中" />;
   if (!t.timer) return null;
   return (
-    <span className={t.timer.warn ? "bd-tk-t warn" : "bd-tk-t"}>
-      <i className="bd-dot run" aria-hidden="true" /> 執行中 {formatDuration(t.timer.elapsed)}
+    <CardState tone="run" label="處理中" warn={t.timer.warn}>
+      {" "}
+      {formatDuration(t.timer.elapsed)}
       {t.timer.overtime ? " · 超時" : ""}
-      {!t.timer.overtime && <span className="sr-only">，剩餘 {formatDuration(t.timer.left)}</span>}
-    </span>
+    </CardState>
   );
 }
 
 const ORIGIN_ICON: Record<string, IconName> = { mr: "mr", issue: "issue", repo: "repo", manual: "hand" };
 
 /** 來源：類型的圖示 (滑過看類型) 與 GitLab 的 project!iid (只開 https 的 GitLab 網址) */
-function OriginLine({ o }: { o: TaskOrigin | null }) {
+function Origin({ o }: { o: TaskOrigin | null }) {
   if (!o) return null;
   const { kind, ref } = originText(o);
   const link = safeLink(o.url);
   return (
-    <div className="bd-meta">
+    <span className="bd-origin">
       <Ii name={ORIGIN_ICON[o.kind] ?? "doc"} label={kind} />
       {ref === null && <span className="dim">{kind}</span>}
       {ref !== null &&
@@ -111,7 +124,7 @@ function OriginLine({ o }: { o: TaskOrigin | null }) {
         ) : (
           <Txt className="bd-ref" value={ref} />
         ))}
-    </div>
+    </span>
   );
 }
 
@@ -119,7 +132,7 @@ function OriginLine({ o }: { o: TaskOrigin | null }) {
 function UsageLine({ u }: { u: RunUsage | null }) {
   if (!u) return null;
   return (
-    <div className="bd-meta dim">
+    <div className="bd-meta bd-usage dim">
       <span>
         <Ii name="tool" label="tool 次數 (hook 回報，僅供參考)" /> {u.tools}
         {u.failures > 0 && (
@@ -145,7 +158,7 @@ function LastAction({ u, now }: { u: RunUsage | null; now: number }) {
       <span className="mono bd-last" title={clean(u.last_tool)}>
         <Txt value={u.last_tool} />
       </span>
-      {u.last_ms !== null && <span className="dim">{ago(Math.max(0, Math.floor((now - u.last_ms) / 1000)))}</span>}
+      {u.last_ms !== null && <span className="dim bd-ago">{ago(Math.max(0, Math.floor((now - u.last_ms) / 1000)))}</span>}
     </div>
   );
 }
@@ -241,20 +254,27 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
         )}
         <TicketState t={t} />
       </header>
-      <svg className="bd-tk-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true">
-        {t.timer && <rect className={t.timer.warn ? "warn" : undefined} x={0} y={0} width={Math.round(t.timer.ratio * 100)} height={3} />}
-      </svg>
-      <div className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? (t.timer ? null : summary)} /> : <Txt value={summary} />}</div>
-      <OriginLine o={t.origin} />
-      {t.timer && t.startedMs !== null && (
+      {/* 執行時間相對每個任務的分鐘上限：原生 progress (報讀百分比)；沒有計時的卡片只留空軌 */}
+      {t.timer ? (
+        <progress className={t.timer.warn ? "bd-tk-bar warn" : "bd-tk-bar"} max={100} value={Math.round(t.timer.ratio * 100)} aria-label="已用的執行時間 (相對上限)" />
+      ) : (
+        <span className="bd-tk-bar" aria-hidden="true" />
+      )}
+      <h3 className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? (t.timer ? null : summary)} /> : <Txt value={summary} />}</h3>
+      {(t.origin || (t.timer && t.startedMs !== null)) && (
         <div className="bd-meta dim">
-          <span>
-            <Ii name="clock" label="開始" /> {formatHm(new Date(t.startedMs))}
-          </span>
-          <span className={t.timer.warn ? "c-warn" : undefined}>
-            <Ii name="hour" label="剩餘" /> {t.timer.overtime ? "已超時" : formatDuration(t.timer.left)}
-          </span>
-          {t.timer.warn && <Tip text={t.timer.overtime ? "已到達每個任務的分鐘上限，daemon 會停止這個執行" : "即將到達每個任務的分鐘上限，到時 daemon 會停止這個執行"} />}
+          <Origin o={t.origin} />
+          {t.timer && t.startedMs !== null && (
+            <>
+              <span>
+                <Ii name="clock" label="開始" /> {formatHm(new Date(t.startedMs))}
+              </span>
+              <span className={t.timer.warn ? "c-warn" : undefined}>
+                <Ii name="hour" label="剩餘" /> {t.timer.overtime ? "已超時" : `剩 ${formatDuration(t.timer.left)}`}
+              </span>
+              {t.timer.warn && <Tip text={t.timer.overtime ? "已到達每個任務的分鐘上限，daemon 會停止這個執行" : "即將到達每個任務的分鐘上限，到時 daemon 會停止這個執行"} />}
+            </>
+          )}
         </div>
       )}
       <LastAction u={t.usage} now={now} />
@@ -266,8 +286,6 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
       )}
       {t.stuck && (
         <footer>
-          <span className="bd-lbl bad">卡住</span>
-          <Tip tone="bad" text="任務 claim 中，但這個 Agent 沒有執行中的 session (程序可能已結束)。取消或在任務面板重新排入" />
           <span className="sp" />
           <Btn className="sm" disabled={act.busy} onClick={() => act.onCancel(t.taskId!, t.title)}>
             取消任務
@@ -286,7 +304,6 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
   return (
     <footer>
       <div className="bd-tk-ap">
-        <span className="bd-lbl wait">待核准</span>
         <a className="bd-tk-n" href="#/approvals" title="到核准頁看完整內容">
           {clean(actionLabel(a.action))}
         </a>
@@ -320,25 +337,27 @@ function DoneCard({ d, known, onAgent }: { d: DoneItem; known: boolean; onAgent:
   const name = workerName(d.run.agent, d.slot);
   const title = d.run.session ? `${clean(d.run.agent)} · session ${d.run.session}` : clean(d.run.agent);
   return (
-    <article className={d.failed ? "bd-tk bd-done bad" : "bd-tk bd-done"} aria-label={`${name} 任務 #${d.run.task_id}`}>
+    <article className="bd-tk bd-done" aria-label={`${name} 任務 #${d.run.task_id}`}>
       <header>
         {/* 已改名或移除的 Agent (歷史紀錄不改) 沒有資料：不給連結 */}
         <AgentName agent={d.run.agent} label={name} title={title} known={known} onAgent={onAgent} />
-        <span className={d.failed ? "bd-d-s bad" : "bd-d-s"}>{d.failed ? "失敗" : "完成"}</span>
+        <CardState tone={d.failed ? "bad" : "ok"} label={d.failed ? "失敗" : "完成"}>
+          <span className="bd-ago" title={d.run.ended_ms !== null ? `結束：${formatTime(new Date(d.run.ended_ms).toISOString())}` : undefined}>
+            {" · "}
+            {ago(d.ago)}
+          </span>
+        </CardState>
       </header>
-      <div className="bd-tk-b">
+      <h3 className="bd-tk-b">
         <TaskRef id={d.run.task_id} title={d.run.task_title} />
-      </div>
-      <OriginLine o={d.run.origin ?? null} />
+      </h3>
       <div className="bd-meta dim">
+        <Origin o={d.run.origin ?? null} />
         <span title={formatTime(new Date(d.run.started_ms).toISOString())}>
           <Ii name="clock" label="開始" /> {formatHm(new Date(d.run.started_ms))}
         </span>
         <span>
           <Ii name="hour" label="用時" /> {formatDuration(d.seconds)}
-        </span>
-        <span>
-          <Ii name="ago" label="結束" /> {ago(d.ago)}
         </span>
       </div>
       {d.text && <Txt className={d.failed ? "bd-d-t bad" : "bd-d-t"} value={d.text} />}
@@ -405,6 +424,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const overview = useOverview();
   const action = useAction();
   const [confirming, setConfirming] = useState<Pending | null>(null);
+  // 回覆 (propose_reply)：核准前一定先看過內容
+  const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
   // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (資料沒有改變時計時仍會走)
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data]);
@@ -444,7 +465,12 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const act: TicketActions = {
     busy: action.busy,
     deciding,
-    onDecide: (a, v) => (v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming({ kind: "approve", a }) : void decide(a, v)),
+    onDecide: (a, v) =>
+      v === "approve" && a.action === "reply"
+        ? setReviewing(a)
+        : v === "approve" && approvalRisk(a.action, a.summary).risk === "high"
+          ? setConfirming({ kind: "approve", a })
+          : void decide(a, v),
     onCancel: (id, title) => setConfirming({ kind: "cancel", id, title }),
   };
 
@@ -468,7 +494,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     const limit = full ? cards.length : queueLimit;
     return (
       <>
-        {tickets.length === 0 && <p className="bd-empty">沒有執行中或等待中的任務</p>}
+        {tickets.length === 0 && <p className="bd-empty">沒有處理中或等待中的任務</p>}
         <div
           ref={full ? undefined : (el) => {
             area.current = el;
@@ -546,6 +572,14 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     );
   };
   const dialogs = (
+    <>
+    <ReplyReview
+      a={reviewing}
+      busy={action.busy}
+      onClose={() => setReviewing(null)}
+      onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
+      onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+    />
     <Confirm
       message={confirming === null ? null : confirming.kind === "approve" ? highRiskMessage(confirming.a) : `確定取消任務 #${confirming.id}？`}
       title={confirming?.kind === "approve" ? "核准高風險的操作" : "取消任務"}
@@ -566,6 +600,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
         else if (c?.kind === "cancel") void cancel(c.id);
       }}
     />
+    </>
   );
   return {
     action,

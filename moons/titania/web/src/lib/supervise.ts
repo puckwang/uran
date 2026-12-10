@@ -7,8 +7,38 @@ export const MAX_SUPERVISES = 16;
 /** 模型欄位的建議值 */
 export const MODEL_HINTS = ["opus", "sonnet", "haiku"] as const;
 
+/** 模型選單的「其他」：選了才顯示輸入完整 model ID 的欄位 */
+export const MODEL_CUSTOM = "*";
+
+/** 模型選單：預設 (空字串)、別名、其他 */
+export const MODEL_OPTIONS: readonly { value: string; label: string }[] = [{ value: "", label: "預設" }, ...MODEL_HINTS.map((m) => ({ value: m, label: m })), { value: MODEL_CUSTOM, label: "其他 (輸入 model ID)" }];
+
+/** 存的模型不是選單裡的別名 (例如完整的 model ID)：選單顯示「其他」 */
+export function isCustomModel(model: string | null | undefined): boolean {
+  const t = (model ?? "").trim();
+  return t !== "" && !(MODEL_HINTS as readonly string[]).includes(t);
+}
+
 // 同 proto 的 `model_ok`：小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
 const MODEL_RE = /^[a-z0-9][a-z0-9._[\]-]{0,63}$/;
+
+/** Agent 的 permission mode (同 proto 的 `PERMISSION_MODES`，不含 bypassPermissions)；空字串為沿用 settings.json */
+export const PERMISSION_MODE_OPTIONS = [
+  { value: "", label: "沿用 settings.json" },
+  { value: "default", label: "default (每次詢問)" },
+  { value: "acceptEdits", label: "acceptEdits (自動接受編輯)" },
+  { value: "plan", label: "plan (只規劃不修改)" },
+  { value: "auto", label: "auto (分類器判斷)" },
+  { value: "dontAsk", label: "dontAsk (未允許的一律拒絕)" },
+] as const;
+
+export const PERMISSION_MODE_HELP =
+  "session 與 Auto 的 permissions.defaultMode，下一個 session 生效。Auto 為 headless，需要詢問的操作一律拒絕。bypassPermissions 一律禁用。";
+
+/** 選單的值 → API 的值 (空字串為 null) */
+export function parsePermissionMode(s: string): string | null {
+  return PERMISSION_MODE_OPTIONS.some((o) => o.value === s && s !== "") ? s : null;
+}
 
 /** 模型欄位：空白為 Claude Code 的預設 (`null`)；格式不對時回錯誤訊息 */
 export function parseModel(s: string): { model: string | null } | { error: string } {

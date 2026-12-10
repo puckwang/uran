@@ -9,6 +9,7 @@
 //! | 觸發者 | 在 `trusted_users` 內，且在該專案是 Developer 以上 |
 //! | 建立者 | 在 `trusted_users` 內；`allow_untrusted_creators` 時不限 (任務標為 untrusted) |
 //! | 時間 | 晚於啟用時間 (`since`) |
+//! | 機密 | Issue 不是機密的 (clone 讀不到機密 Issue) |
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -55,6 +56,8 @@ pub struct Target {
     pub creator: String,
     pub changes: Option<String>,
     pub sha: Option<String>,
+    /// 機密的 Issue (欄位缺少時視為機密)
+    pub confidential: bool,
 }
 
 /// To-Do 是否值得處理 (不需要 API 的條件)。觸發者權限與建立者另外查。
@@ -82,7 +85,7 @@ pub enum Reason {
     Draft,
     /// label 觸發：帶有 `skip-ai`
     Excluded,
-    /// label 觸發：機密的 Issue
+    /// 機密的 Issue
     Confidential,
     /// label 觸發：超過每小時的任務上限 (下一輪再處理)
     RateLimited,
@@ -163,13 +166,18 @@ pub async fn target(gl: &GitLab, kind: Kind, project: u64, iid: u64) -> Result<T
                 creator: mr.author.username,
                 changes: mr.changes_count.map(|c| clean(&c, 16, true)),
                 sha: mr.sha.filter(|s| crate::git::valid_sha(s)),
+                confidential: false,
             }
         }
-        Kind::Issue => Target {
-            creator: gl.issue(project, iid).await?.author.username,
-            changes: None,
-            sha: None,
-        },
+        Kind::Issue => {
+            let issue = gl.issue(project, iid).await?;
+            Target {
+                creator: issue.author.username,
+                changes: None,
+                sha: None,
+                confidential: issue.confidential,
+            }
+        }
     })
 }
 
@@ -215,7 +223,7 @@ pub struct Memory {
     first_seen: HashMap<String, i64>,
     /// label 觸發：最近一小時交出的任務時間
     recent: VecDeque<i64>,
-    /// 專案 id → 路徑
+    /// 專案 id → 路徑 (只在一輪 label 觸發內有效)
     paths: HashMap<u64, String>,
 }
 
@@ -254,15 +262,7 @@ fn report(reported: &mut HashSet<u64>, out: &mut Outcome, todo: &Todo, reason: R
 
 /// 一次輪詢：符合條件的新任務；不符合的 To-Do 留在 GitLab，原因只回報一次。
 pub async fn poll_once(gl: &GitLab, cfg: &Init, mem: &mut Memory) -> Result<Outcome, String> {
-    if mem.rejected.len() > MAX_MEMORY
-        || mem.reported.len() > MAX_MEMORY
-        || mem.label_rejected.len() > MAX_MEMORY
-        || mem.label_reported.len() > MAX_MEMORY
-        || mem.delivered.len() > MAX_MEMORY
-        || mem.first_seen.len() > MAX_MEMORY
-    {
-        *mem = Memory::default();
-    }
+    mem.trim();
     let todos = gl.todos().await?;
     let mut out = Outcome {
         todos: todos.len(),
@@ -286,7 +286,10 @@ pub async fn poll_once(gl: &GitLab, cfg: &Init, mem: &mut Memory) -> Result<Outc
                 return Ok(Err(Reason::Role));
             }
             let target = target(gl, kind, todo.project.id, todo.target.iid).await?;
-            Ok::<_, String>(if creator_allowed(cfg, kind, &target.creator) {
+            // 機密 Issue：agent 的 clone 讀不到，任務必定失敗 (與 label 觸發相同)
+            Ok::<_, String>(if target.confidential {
+                Err(Reason::Confidential)
+            } else if creator_allowed(cfg, kind, &target.creator) {
                 Ok(target)
             } else {
                 Err(Reason::UntrustedCreator)
@@ -324,6 +327,8 @@ pub async fn poll_labels(
     while mem.recent.front().is_some_and(|t| now_ms - t >= HOUR_MS) {
         mem.recent.pop_front();
     }
+    // 專案路徑每輪重新查詢：改名或移到排除的群組後，範圍依新的路徑判斷
+    mem.paths.clear();
     for kind in [Kind::Mr, Kind::Issue] {
         let label = &cfg.kind(kind).label;
         if !cfg.handles(kind) || label.is_empty() {
@@ -335,7 +340,15 @@ pub async fn poll_labels(
         targets.extend(scope.project_paths.iter().map(|p| format!("projects/{}", encode(p))));
         let mut seen = HashSet::new();
         for target in targets {
-            for it in gl.labeled(kind, &target, label).await? {
+            // 一個群組或專案查不到 (403、5xx) 不影響其他範圍；下次輪詢再試
+            let items = match gl.labeled(kind, &target, label).await {
+                Ok(items) => items,
+                Err(e) => {
+                    eprintln!("oberon: label poll {target}: {e}");
+                    continue;
+                }
+            };
+            for it in items {
                 if !seen.insert((it.project_id, it.iid)) {
                     continue;
                 }
@@ -518,6 +531,29 @@ async fn label_candidate(
 }
 
 impl Memory {
+    /// 超過上限的集合各自清空。每小時的任務數 (`recent`，一小時後自動移除) 不清，否則上限會被繞過；
+    /// 等待穩定的 commit (`first_seen`) 先移除已交出或已拒絕的，仍超過才清空 (否則已等過的要重新等)。
+    fn trim(&mut self) {
+        if self.first_seen.len() > MAX_MEMORY {
+            let (delivered, rejected) = (&self.delivered, &self.label_rejected);
+            self.first_seen
+                .retain(|k, _| !delivered.contains(k) && !rejected.contains(k));
+        }
+        if self.first_seen.len() > MAX_MEMORY {
+            self.first_seen.clear();
+        }
+        for set in [&mut self.rejected, &mut self.reported] {
+            if set.len() > MAX_MEMORY {
+                set.clear();
+            }
+        }
+        for set in [&mut self.label_rejected, &mut self.label_reported, &mut self.delivered] {
+            if set.len() > MAX_MEMORY {
+                set.clear();
+            }
+        }
+    }
+
     /// label 觸發的任務已交給 core。
     pub fn delivered(&mut self, key: String, now_ms: i64) {
         self.delivered.insert(key);
@@ -723,6 +759,7 @@ mod tests {
             creator: "bob".into(),
             changes: Some("12".into()),
             sha: Some("a".repeat(40)),
+            confidential: false,
         };
         let n = new_task(&t, Kind::Mr, &bob, &cfg);
         assert_eq!(
@@ -763,6 +800,38 @@ mod tests {
         cfg.mr.allow_untrusted_creators = true;
         assert!(creator_allowed(&cfg, Kind::Mr, "mallory"));
         assert!(!creator_allowed(&cfg, Kind::Issue, "mallory"));
+    }
+
+    /// 一個集合超過上限只清它自己：每小時上限的計數與等待中的 commit 保留
+    #[test]
+    fn memory_trim_keeps_rate_limit_and_waiting_commits() {
+        let mut m = Memory::default();
+        m.rejected.extend(0..=MAX_MEMORY as u64);
+        m.reported.insert(1);
+        for i in 0..LABEL_TASKS_PER_HOUR {
+            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), 1000);
+        }
+        m.first_seen.insert("mr/7/1/b".into(), 5);
+        m.trim();
+        assert!(m.rejected.is_empty(), "over the limit");
+        assert_eq!(m.reported.len(), 1);
+        assert_eq!(m.recent.len(), LABEL_TASKS_PER_HOUR, "rate limit is kept");
+        assert_eq!(m.delivered.len(), LABEL_TASKS_PER_HOUR);
+        assert_eq!(m.first_seen.get("mr/7/1/b"), Some(&5));
+        // first_seen 超過：先移除已交出的
+        for i in 0..MAX_MEMORY {
+            m.first_seen.insert(format!("mr/7/{i}/{}", "a".repeat(40)), 1);
+        }
+        m.trim();
+        assert_eq!(m.first_seen.len(), MAX_MEMORY - LABEL_TASKS_PER_HOUR + 1);
+        assert_eq!(m.first_seen.get("mr/7/1/b"), Some(&5), "still waiting");
+        // 仍超過：清空
+        for i in 0..=MAX_MEMORY {
+            m.first_seen.insert(format!("x/{i}"), 1);
+        }
+        m.trim();
+        assert!(m.first_seen.is_empty());
+        assert_eq!(m.recent.len(), LABEL_TASKS_PER_HOUR);
     }
 
     #[test]

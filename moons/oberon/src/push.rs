@@ -634,6 +634,8 @@ mod tests {
                 username: who.into(),
             },
             source_project_id: src,
+            target_branch: String::new(),
+            web_url: String::new(),
         };
         assert_eq!(foreign_mr(&cfg, &[], 7).unwrap(), None);
         assert_eq!(foreign_mr(&cfg, &[mr(1, &bot, 7)], 7).unwrap(), None);

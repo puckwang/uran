@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentView } from "../src/api/types";
-import { addedPairs, checkSupervision, MAX_SUPERVISES, parseModel, superviseOptions, supervisorOptions, toggle } from "../src/lib/supervise";
+import { addedPairs, checkSupervision, isCustomModel, MAX_SUPERVISES, MODEL_CUSTOM, MODEL_OPTIONS, parseModel, parsePermissionMode, superviseOptions, supervisorOptions, toggle } from "../src/lib/supervise";
 
 const view = (name: string, supervises: string[] = [], configured = true): AgentView => ({
   name,
@@ -61,5 +61,27 @@ describe("監督的選項", () => {
   it("勾選保持選項的順序", () => {
     expect(toggle(["a", "b", "c"], ["c"], "a", true)).toEqual(["a", "c"]);
     expect(toggle(["a", "b", "c"], ["a", "c"], "a", false)).toEqual(["c"]);
+  });
+});
+
+describe("permission mode", () => {
+  it("選單的值：空白與清單外 (含 bypassPermissions) 為 null", () => {
+    expect(parsePermissionMode("")).toBeNull();
+    expect(parsePermissionMode("bypassPermissions")).toBeNull();
+    expect(parsePermissionMode("acceptedits")).toBeNull();
+    for (const m of ["default", "acceptEdits", "plan", "auto", "dontAsk"]) expect(parsePermissionMode(m)).toBe(m);
+  });
+});
+
+describe("模型選單", () => {
+  it("別名與預設在選單內，其他值顯示為「其他」", () => {
+    expect(MODEL_OPTIONS.map((o) => o.value)).toEqual(["", "opus", "sonnet", "haiku", MODEL_CUSTOM]);
+    expect(isCustomModel(null)).toBe(false);
+    expect(isCustomModel("  ")).toBe(false);
+    expect(isCustomModel("sonnet")).toBe(false);
+    expect(isCustomModel(" opus ")).toBe(false);
+    expect(isCustomModel("claude-opus-5-5")).toBe(true);
+    expect(isCustomModel("opus[1m]")).toBe(true);
+    expect(isCustomModel("Opus")).toBe(true);
   });
 });

@@ -134,7 +134,7 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await expect(page.locator("main h1")).toHaveText("default");
   await expect(page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");
   const form = page.getByRole("form", { name: "Environment 設定" });
-  const bar = page.getByRole("toolbar");
+  const bar = page.getByRole("toolbar", { name: "操作" });
   await expect(form).toContainText("api.anthropic.com 與 platform.claude.com 一律允許");
   await expect(bar.getByRole("button", { name: "刪除 Environment" })).toHaveCount(0);
   // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
@@ -272,7 +272,7 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   await expect(alert).toBeVisible();
   await expect(alert).not.toHaveClass(/\benter\b/);
   // 對話框開啟：容器移到對話框內，仍在右上角且可以關閉
-  await page.getByRole("toolbar").getByRole("button", { name: "改名" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "改名" }).click();
   const dlg = page.getByRole("dialog", { name: /改名/ });
   await expect(dlg).toBeVisible();
   expect(await toasts.evaluate((e) => e.parentElement?.tagName)).toBe("DIALOG");
@@ -292,7 +292,7 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   await form.getByRole("button", { name: "儲存 Environment 設定" }).click();
   await expect(alert).toHaveCount(1);
   // 對話框開著時換頁 (對話框卸載)：容器回到 body
-  await page.getByRole("toolbar").getByRole("button", { name: "改名" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "改名" }).click();
   await expect(page.getByRole("dialog", { name: /改名/ })).toBeVisible();
   await page.evaluate(() => (location.hash = "#/tasks"));
   await expect(page).toHaveURL(/#\/tasks$/);
@@ -316,7 +316,7 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
   await expect(page.locator("main h1")).toHaveText("CLAUDE.md");
   // 導覽標示所屬的「設定」
   await expect(page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "設定" })).toHaveAttribute("aria-current", "page");
-  const bar = page.getByRole("toolbar");
+  const bar = page.getByRole("toolbar", { name: "操作" });
   await expect(bar.getByRole("button", { name: "儲存" })).toBeDisabled();
   const memory = page.getByRole("textbox", { name: "CLAUDE.md" });
   // 大的編輯區
@@ -470,7 +470,7 @@ test("任務：agent 的提問顯示在清單與詳細，回答後消失；由 I
   await expect(page.getByRole("status")).toContainText("已回答提問 #3");
   await expect(row).not.toContainText("等待回答");
 
-  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
   const dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await page.getByRole("combobox", { name: "類型", exact: true }).click();
   await page.getByRole("option", { name: "Issue", exact: true }).click();
@@ -480,6 +480,23 @@ test("任務：agent 的提問顯示在清單與詳細，回答後消失；由 I
   await dlg.getByRole("button", { name: "建立任務" }).click();
   expect((await req).postDataJSON()).toEqual({ kind: "issue", project: "group/app", iid: 8, body: "" });
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "Issue #8 (group/app)" })).toHaveCount(1);
+
+  // 貼上網址：辨識類型、專案與 iid；不是 gitlab.url 之下的網址拒絕
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  const paste = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
+  await paste.getByLabel("專案").fill("https://evil.example/group/app/-/issues/9");
+  await expect(paste).toContainText("只接受 https://gitlab.example.com 的網址");
+  const blocked = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"), { timeout: 500 }).catch(() => null);
+  await paste.getByRole("button", { name: "建立任務" }).click();
+  expect(await blocked).toBeNull();
+  await paste.getByLabel("專案").fill("https://gitlab.example.com/group/sub/app/-/issues/9#note_1");
+  await expect(paste.getByLabel("專案")).toHaveValue("group/sub/app");
+  await expect(paste.getByLabel("Issue (iid)")).toHaveValue("9");
+  await paste.getByLabel("專案").fill("https://gitlab.example.com/group/app/-/merge_requests/12/diffs");
+  await expect(paste.getByLabel("MR (iid)")).toHaveValue("12");
+  const pasted = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));
+  await paste.getByRole("button", { name: "建立任務" }).click();
+  expect((await pasted).postDataJSON()).toEqual({ kind: "mr", project: "group/app", iid: 12, body: "" });
   await done();
 });
 
@@ -487,7 +504,7 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   const done = await guard(page);
   await login(page);
   await page.goto("/#/tasks");
-  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
   let dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await dlg.getByRole("button", { name: "建立任務" }).click();
   await expect(dlg).toContainText("專案 id 或 group/project");
@@ -599,7 +616,8 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   await expect(page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "看板" })).toHaveCount(0);
   const states = page.getByRole("list", { name: "狀態" });
   await expect(states.getByRole("listitem")).toHaveText([/等待中\s*\d+/, "處理中 1", "待核准 1", /已完成/, /已失敗/]);
-  await expect(page.getByRole("region", { name: "處理序列" }).locator(".bd-lbl", { hasText: "待核准" })).toBeVisible();
+  // 每張卡片的狀態都在卡片頭右側 (待核准、卡住、處理中)
+  await expect(page.getByRole("region", { name: "處理序列" }).locator("article header .bd-tk-t")).toHaveText(["待核准", /^卡住/, /^處理中 \d+ 分/]);
   await expect(states.getByRole("button", { name: /待核准/ })).toBeVisible();
   const run = page.getByRole("region", { name: "處理序列" });
   const cards = run.getByRole("article");
@@ -613,6 +631,11 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   // 時間、tool、token 用圖示代替文字 (滑過與螢幕閱讀器讀出名稱)；tool 的失敗以 ! 提示
   await expect(cards.nth(2).getByRole("img", { name: "開始" })).toBeVisible();
   await expect(cards.nth(2).getByRole("img", { name: "剩餘" })).toBeVisible();
+  // 來源、開始、剩餘同一列；最新動作的時間緊接在 tool 後面；用量貼齊卡片底
+  await expect(cards.nth(2).locator(".bd-meta").first()).toContainText("team/app!34");
+  await expect(cards.nth(2).locator(".bd-meta").first()).toContainText(/剩 \d+ 分/);
+  const bottom = async (l: ReturnType<typeof page.locator>) => { const b = (await l.boundingBox())!; return b.y + b.height; };
+  expect(Math.abs((await bottom(cards.nth(2).locator(".bd-usage"))) - (await bottom(cards.nth(2))))).toBeLessThan(2);
   await expect(cards.nth(2).getByRole("img", { name: "最新動作" })).toBeVisible();
   await expect(cards.nth(2)).toContainText("Bash");
   await expect(cards.nth(2).locator(".bd-meta").filter({ has: page.getByRole("img", { name: /^tool 次數/ }) })).toContainText("12");
@@ -626,13 +649,22 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   // 不需要處理的卡片沒有動作按鈕 (只有 Agent 名稱可點)
   await expect(cards.nth(2).getByRole("button")).toHaveText(["auto-1-1"]);
   await expect(cards.nth(2).locator("footer")).toHaveCount(0);
-  await expect(cards.nth(2)).toContainText("執行中");
+  await expect(cards.nth(2)).toContainText("處理中");
+  // 計時條為原生 progress (報讀百分比)；沒有計時的卡片沒有 progressbar；標題是卡片的 heading
+  await expect(cards.nth(2).getByRole("progressbar", { name: "已用的執行時間 (相對上限)" })).toHaveJSProperty("max", 100);
+  await expect(cards.nth(1).getByRole("progressbar")).toHaveCount(0);
+  await expect(cards.nth(2).getByRole("heading", { level: 3 })).toContainText("#16");
   const waiting = run.getByRole("list", { name: "等待中的任務" }).getByRole("listitem");
   await expect(waiting).toHaveCount(2);
   await expect(waiting.nth(0).getByRole("link", { name: /^#18/ })).toHaveAttribute("href", "#/?task=18");
   // 正常排隊 (名額都在用) 不顯示原因
   await expect(waiting.nth(0).locator(".bd-chip-why")).toHaveCount(0);
   await expect(waiting.nth(1)).toContainText("未分派");
+  // 縮小版的標題一行省略；滑過 (或鍵盤焦點) 時展開到完整標題
+  const chipLink = waiting.nth(0).getByRole("link");
+  const capped = await chipLink.evaluate((el) => getComputedStyle(el).maxWidth);
+  await chipLink.hover();
+  await expect.poll(() => chipLink.evaluate((el) => getComputedStyle(el).maxWidth)).not.toBe(capped);
   // 要你處理才會動的原因：! 圖示，滑過或 focus 看原因
   await expect(waiting.nth(1).getByRole("img", { name: "沒有 Agent 的規則符合" })).toBeVisible();
   // 點 Agent 名稱：在側邊欄看 Agent (不切頁)，可放大到視窗的 50% (存在這個瀏覽器)
@@ -655,7 +687,9 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   // Agent 的第幾個執行，滑過看 session
   await expect(cards.nth(2).getByTitle("auto-1 · session 3f9a2c71d04be58e")).toHaveText("auto-1-1");
   const recent = page.getByRole("region", { name: "完成序列" });
-  await expect(recent.getByText("失敗", { exact: true })).toHaveCount(1);
+  // 完成、失敗與多久以前在卡片頭；失敗不加紅框 (紅框只給要處理的卡片)
+  await expect(recent.locator("article header .bd-tk-t")).toHaveText([/^完成 · \d+ 分前$/, /^失敗 · /]);
+  await expect(recent.locator("article.bad")).toHaveCount(0);
   await expect(recent).toContainText("timeout after 15 minutes");
   // 完成的卡片沒有動作 (只有 Agent 名稱可點)
   await expect(recent.locator(".w-body footer")).toHaveCount(0);
@@ -902,7 +936,9 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   const quota = page.getByRole("button", { name: "訂閱配額 (在側邊欄開啟)" });
   await expect(quota).toContainText("42%");
   await expect(quota).toContainText("87%");
-  // 待處理：誘餌檔停止的 Environment，解除前先確認
+  // 待處理 (頂列的鈴鐺)：誘餌檔停止的 Environment，解除前先確認
+  const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
+  await bell.click();
   const alerts = page.getByRole("region", { name: "待處理" });
   await expect(alerts).toContainText("sandbox 讀取誘餌");
   await alerts.getByRole("button", { name: "解除" }).click();
@@ -911,10 +947,18 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   // 配額用到 80% 以上列入待處理；× 略過 24 小時 (存在這個瀏覽器)
   await expect(alerts).toContainText("訂閱配額每週已用 87%");
   await alerts.getByRole("button", { name: /^略過：訂閱配額/ }).click();
-  await expect(alerts).not.toContainText("訂閱配額");
+  await expect(alerts.locator(".bell-list li:not(.skipped)").filter({ hasText: "訂閱配額" })).toHaveCount(0);
+  // 略過的可還原
+  await alerts.getByText(/^已略過 1 項/).click();
+  await expect(alerts.locator(".skipped")).toContainText("訂閱配額");
   await page.reload();
+  await bell.click();
   await expect(alerts).toContainText("Agent image");
-  await expect(alerts).not.toContainText("訂閱配額");
+  await expect(alerts.locator(".bell-list li:not(.skipped)").filter({ hasText: "訂閱配額" })).toHaveCount(0);
+  await alerts.getByText(/^已略過 1 項/).click();
+  await alerts.getByRole("button", { name: "還原" }).click();
+  await expect(alerts.locator(".bell-list li").filter({ hasText: "訂閱配額" }).getByRole("button", { name: /^略過/ })).toBeVisible();
+  await page.keyboard.press("Escape");
   // 網路：依網域彙整，被拒的在前；一鍵允許先確認
   const net = page.getByRole("region", { name: "網路" });
   await expect(net.locator("tbody tr").first()).toContainText("blocked0.example.com");
@@ -946,5 +990,90 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await page.locator(".ovtop").getByRole("button", { name: "完成" }).click();
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
   await expect(page.getByRole("region", { name: "訂閱配額" })).toHaveCount(0);
+  await done();
+});
+
+test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (鈴鐺、設定、Auto)、條件解除後消失、帳號只顯示成文字", async ({ page }) => {
+  const done = await guard(page);
+  await page.request.get("/__e2e/terms?live=1&key=0&missing=&trusted=alice");
+  await login(page);
+  await page.goto("/#/settings/gitlab");
+  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
+  await expect(trusted).toHaveValue("alice");
+  // C：OAuth 一人，信任的使用者 (全域、MR、Issue) 下方的灰色說明
+  const notes = page.locator(".callout-note");
+  await expect(notes).toHaveCount(3);
+  await expect(notes.first()).toContainText("說明");
+  await expect(notes.first()).toContainText("使用 Claude 訂閱 (OAuth)：只能由你本人觸發，請勿用自動化代替他人觸發。");
+  await expect(page.locator(".callout-caution")).toHaveCount(0);
+
+  // B：變更後會停止 → 儲存前警告 (黃)；取消不儲存
+  await trusted.fill("alice bob");
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  const saves: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/settings/config")) saves.push(r.url());
+  });
+  await save.click();
+  const warn = page.getByRole("dialog", { name: "停止處理 GitLab 任務" });
+  await expect(warn.locator(".callout-warning")).toContainText("變更後將停止處理 GitLab 任務：使用 Claude 訂閱 (OAuth) 時，只能有一人可觸發。");
+  const legal = warn.getByRole("link", { name: "條款說明" });
+  await expect(legal).toHaveAttribute("href", "https://code.claude.com/docs/en/legal-and-compliance");
+  await expect(legal).toHaveAttribute("rel", "noopener noreferrer");
+  await warn.getByRole("button", { name: "取消" }).click();
+  await expect(warn).toBeHidden();
+  expect(saves).toEqual([]);
+  // 仍可儲存 (之後由 core 阻擋)
+  await save.click();
+  await warn.getByRole("button", { name: "仍要儲存" }).click();
+  await expect(page.getByRole("status")).toContainText("已儲存");
+  expect(saves).toHaveLength(1);
+
+  // A：紅色 (信任的使用者下方、鈴鐺、Auto)，沒有略過
+  const caution = page.locator(".callout-caution");
+  await expect(caution).toHaveCount(3);
+  await expect(caution.first()).toContainText("已停止處理 GitLab 任務：目前使用 Claude 訂閱 (OAuth)，但有 2 人可觸發：alice、bob。");
+  await expect(caution.first().getByRole("link", { name: "條款說明" })).toBeVisible();
+  await expect(notes).toHaveCount(0);
+  const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
+  await expect(bell.locator(".bell-cnt.bad")).toBeVisible();
+  await bell.click();
+  const row = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "已停止處理 GitLab 任務" });
+  await expect(row.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/gitlab");
+  await expect(row.getByRole("link", { name: "條款說明" })).toHaveAttribute("target", "_blank");
+  await expect(row.getByRole("button", { name: /^略過/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // 存的略過紀錄也不採用
+  await page.evaluate(() => localStorage.setItem("uran.alerts.dismissed", JSON.stringify({ "terms:blocked": Date.now() })));
+  await page.goto("/#/auto");
+  const auto = page.locator(".callout-caution");
+  await expect(auto).toContainText("有 2 人可觸發");
+  await expect(auto.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/gitlab");
+  await expect(bell.locator(".bell-cnt.bad")).toBeVisible();
+
+  // 設定 API key：A 消失；容器沒有載入 key：D (紅、不可略過)
+  await page.request.get("/__e2e/terms?key=1");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Auto" })).toBeVisible();
+  await expect(page.locator(".callout")).toHaveCount(0);
+  await page.request.get("/__e2e/terms?missing=default");
+  await page.reload();
+  await expect(page.locator(".callout-caution")).toHaveText(/已停止處理 GitLab 任務：Environment default 尚未載入 API key，請重建容器。/);
+  await bell.click();
+  const d = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "尚未載入 API key" });
+  await expect(d.getByRole("button", { name: /^略過/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.request.get("/__e2e/terms?missing=");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Auto" })).toBeVisible();
+  await expect(page.locator(".callout")).toHaveCount(0);
+
+  // 含 HTML 的帳號 (core 送來的訊息)：只顯示成文字，不執行
+  await page.request.get(`/__e2e/terms?key=0&trusted=${encodeURIComponent("alice,<img src=x onerror=alert(1)>")}`);
+  await page.reload();
+  await expect(page.locator(".callout-caution")).toContainText("alice、<img src=x onerror=alert(1)>");
+  await expect(page.locator(".callout-caution img")).toHaveCount(0);
+
+  await page.request.get("/__e2e/terms?live=0&key=0&missing=&trusted=alice,bob");
   await done();
 });

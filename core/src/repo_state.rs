@@ -379,8 +379,8 @@ impl Sha1 {
 
     fn block(&mut self, b: &[u8]) {
         let mut w = [0u32; 80];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        for (i, c) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*c);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -421,11 +421,11 @@ impl Sha1 {
                 self.block(&b);
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for c in &mut chunks {
+        let (chunks, rest) = data.as_chunks::<64>();
+        for c in chunks {
             self.block(c);
         }
-        self.buf.extend_from_slice(chunks.remainder());
+        self.buf.extend_from_slice(rest);
     }
 
     fn finish(mut self) -> Vec<u8> {

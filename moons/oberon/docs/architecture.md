@@ -42,12 +42,15 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | 建立者 | 在 `trusted_users`，或該類型 `allow_untrusted_creators` |
 | | 不符的 To-Do 記住，不再重查 |
 | 時間 | To-Do 建立時間晚於第一次啟用 `since` |
+| 機密 | 機密 Issue 不處理 (`confidential`)，不符的 To-Do 同樣記住 |
 | 完成 | core 確認寫入或已存在後，才把 To-Do 標為 done |
 | | 失敗時下次輪詢重送，core 以 To-Do id 去重 |
 | label 觸發 | 該類型設定 `label` 時，另列出範圍內開啟且有此 label 的 MR、Issue |
 | | 觸發者是這個 label 最新的事件，必須是加上 |
 | | 事件 500 筆以上時不處理 |
 | | 條件同上 |
+| | 一個群組或專案查詢失敗時略過它，其他範圍照常 |
+| | 專案路徑每輪重新查詢 (改名、移到排除的群組) |
 | label 略過 | Draft、`skip-ai` label、機密 Issue |
 | | MR 的大小由 core 判斷 |
 | | MR 同一個 HEAD 只交出一次 |
@@ -219,6 +222,20 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | refspec 不帶 `+` |
 | | force 只用 `--force-with-lease=refs/heads/<分支>:<剛 fetch 到的 commit>` |
 | | 期間有人 push 時，GitLab 拒絕 |
+
+## GitLab API 的限流與重試
+
+| 回應 | 處理 |
+|---|---|
+| 429 | 任何 method 都重試 (GitLab 在處理前拒絕) |
+| 502、503、504 | 只重試 GET、HEAD、PUT、DELETE；POST 與送出 draft (`PUT …/publish`) 可能已處理 (留言、建立 MR、公開 draft)，不重試，錯誤標示 `may have been applied` |
+| 重試後的 404 | 送出 draft 在 429 之後重試得到 404：可能已送出，錯誤標示 `may have been applied` |
+| 等待 | 依 `Retry-After` (秒)，沒有時 1、2 秒；最多重試 2 次、合計 5 秒 |
+| 總期限 | 寫入的控制請求 (`comment`、`review`、`draft_publish` 等) 內所有 API 呼叫的請求 (每次最多 30 秒) 與等待合計 45 秒，其他的每次呼叫 45 秒；小於 core 的留言逾時 60 秒 |
+| | 期限到時中止請求、不再重試：core 放棄等待後，oberon 不會再送出 |
+| 超過上限 | 錯誤訊息標示 `retryable` 與 `Retry-After` |
+| 確定沒送出 | 錯誤以 `not sent: ` 開頭：429、送出前期限已到、連線沒建立 (connection refused 等)、讀取 (GET、HEAD) 的失敗；寫入在 5xx 後重試過的不算 |
+| 其他 | 不重試，訊息只有 HTTP 狀態 |
 
 ## GitLab API 呼叫的紀錄
 

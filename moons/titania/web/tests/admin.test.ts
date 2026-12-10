@@ -4,7 +4,7 @@ import { notifyText, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
 import { autoOn, checkAutoMinutes, todosOf } from "../src/pages/Agents";
 import { todoLabel } from "../src/lib/labels";
-import { pendingText } from "../src/pages/Overview";
+import { pendingText } from "../src/lib/alerts";
 import { checkLearnMinutes } from "../src/pages/Settings";
 import { originLinks, safeLink } from "../src/pages/Tasks";
 

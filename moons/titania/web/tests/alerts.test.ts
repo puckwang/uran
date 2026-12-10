@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { allAlerts, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource } from "../src/lib/alerts";
+
+const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
+const now = Date.parse("2026-12-08T03:00:00Z");
+
+describe("待處理 (鈴鐺)", () => {
+  it("誘餌列出被停的 Agent；容器待重建；配額 80% 以上；image 過舊的 key 只用種類", () => {
+    const a = allAlerts(
+      base({
+        decoys: [{ environment: "web", path: "/opt/.env", events: ["open"], at: "2026-12-08T02:00:00Z" }],
+        agents: [{ name: "main", environment: "web" }],
+        outdated: 2,
+        quota: { agent: null, five_hour: { used: 81, resets_at: 1_800_000_123 }, seven_day: { used: 79, resets_at: 1 }, updated: null },
+        pending: [{ kind: "decoy", count: 1 }, { kind: "image_stale", count: 9, at_ms: null }],
+      }),
+      now,
+    );
+    expect(a.map((x) => x.key)).toEqual(["decoy:web:2026-12-08T02:00:00Z", "outdated:2", "quota:5 小時:500000", "image_stale"]);
+    expect(a[0]!.text).toContain("已停止 main");
+    expect(a[0]!.tone).toBe("bad");
+    expect(a[0]!.ack).toBe("web");
+  });
+
+  it("總覽資料還沒讀：誘餌檔以數量顯示 (紅，不能解除)；鎖檔讀不到時另一筆", () => {
+    const a = allAlerts(base({ pending: [{ kind: "decoy", count: 2, at_ms: 5 }] }), now);
+    expect(a).toEqual([{ key: "decoy", tone: "bad", at: new Date(5), text: "2 個 Environment 因誘餌檔被碰到而停止", go: { label: "查看", to: "#/audit/host?q=decoy" } }]);
+    expect(allAlerts(base({ decoys: null }), now).map((x) => [x.key, x.tone])).toEqual([["decoy:unreadable", "bad"]]);
+    expect(allAlerts(base({ pending: [{ kind: "decoy", count: 0 }] }), now)).toEqual([]);
+  });
+
+  it("需要 uran start：沒有按鈕 (要在終端機執行)", () => {
+    const [a] = allAlerts(base({ pending: [{ kind: "start_needed", count: 1 }] }), now);
+    expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "設定已變更：需要在終端機執行 uran start 才會生效", go: null });
+    expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/settings/general");
+  });
+
+  it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {
+    const [a] = allAlerts(base({ pending: [{ kind: "questions", count: 2, at_ms: 7, task_id: 41 }] }), now);
+    expect(a).toEqual({ key: "questions:2", tone: "warn", at: new Date(7), text: "Agent 有 2 個提問等待回答", go: { label: "回答", to: "#/tasks?id=41" } });
+    expect(pendingText({ kind: "questions", count: 1, task_id: 3 })).toEqual({ text: "Agent 有 1 個提問等待回答", to: "#/tasks?id=3" });
+    for (const bad of [undefined, 0, -1, 1.5, Number.NaN, 2 ** 60, "5" as unknown as number]) {
+      expect(pendingText({ kind: "questions", count: 1, task_id: bad }).to).toBe("#/tasks");
+    }
+    expect(allAlerts(base({ pending: [{ kind: "questions", count: 0, task_id: 1 }] }), now)).toEqual([]);
+  });
+
+  it("配額的重置時間已過 (agent 沒有再回報)：視為未知，不列", () => {
+    const nowS = Math.floor(now / 1000);
+    const q = (resets_at: number) => ({ agent: null, five_hour: { used: 95, resets_at }, seven_day: null, updated: null });
+    expect(allAlerts(base({ quota: q(nowS) }), now)).toEqual([]);
+    expect(allAlerts(base({ quota: q(nowS - 3600) }), now)).toEqual([]);
+    expect(allAlerts(base({ quota: q(nowS + 1) }), now).map((x) => x.text)).toEqual(["訂閱配額5 小時已用 95%，1 分後重置"]);
+  });
+
+  it("略過 24 小時後再出現；還原", () => {
+    const d = setDismissed({}, "image_stale", 1000);
+    expect(isDismissed(d, "image_stale", 1000 + DISMISS_MS - 1)).toBe(true);
+    expect(isDismissed(d, "image_stale", 1000 + DISMISS_MS)).toBe(false);
+    expect(isDismissed(d, "other", 1000)).toBe(false);
+    expect(setDismissed(d, "image_stale", null)).toEqual({});
+  });
+
+  it("存的略過項目：只留 24 小時內、時間合理的，最多 100 筆", () => {
+    const t = 10 * DISMISS_MS;
+    expect(parseDismissed(JSON.stringify({ a: t - 1, b: t - DISMISS_MS, c: t + 1, d: "x", e: null, ["k".repeat(201)]: t }), t)).toEqual({ a: t - 1 });
+    for (const raw of [null, "[]", "1", "{", " ".repeat(20_001)]) expect(parseDismissed(raw, t)).toEqual({});
+    const many = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`k${i}`, t - i]));
+    const kept = parseDismissed(JSON.stringify(many), t);
+    expect(Object.keys(kept)).toHaveLength(100);
+    expect(kept.k0).toBe(t);
+    expect(kept.k119).toBeUndefined();
+  });
+});
+
+describe("條款風險 (鈴鐺)", () => {
+  const view = (level: "none" | "single" | "blocked" | "key_missing", message: string | null) => ({ auth: "oauth" as const, level, people: [], environments: [], message });
+  it("A、D 為紅色 (不能略過)；A 附前往設定與條款說明；C、none 不列", () => {
+    const a = allAlerts(base({ terms: view("blocked", "已停止處理 GitLab 任務：…") }), now);
+    expect(a).toHaveLength(1);
+    expect(a[0]).toMatchObject({ key: "terms:blocked", tone: "bad", go: { label: "前往設定", to: "#/settings/gitlab" }, link: { href: "https://code.claude.com/docs/en/legal-and-compliance" } });
+    const d = allAlerts(base({ terms: view("key_missing", "已停止處理 GitLab 任務：Environment default 尚未載入 API key，請重建容器。") }), now);
+    expect(d[0]).toMatchObject({ key: "terms:key_missing", tone: "bad" });
+    expect(d[0]!.link).toBeUndefined();
+    expect(allAlerts(base({ terms: view("single", "使用 Claude 訂閱 (OAuth)") }), now)).toEqual([]);
+    expect(allAlerts(base({ terms: view("none", null) }), now)).toEqual([]);
+    expect(allAlerts(base({ terms: view("blocked", null) }), now)).toEqual([]);
+  });
+});

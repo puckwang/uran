@@ -57,7 +57,7 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
 
 export function CmdBar({ children }: { children: ReactNode }) {
   return (
-    <div className="cmdbar" role="toolbar">
+    <div className="cmdbar" role="toolbar" aria-label="操作">
       {children}
     </div>
   );
@@ -289,7 +289,7 @@ export function Tip({ text, tone = "warn" }: { text: string; tone?: "warn" | "ba
   const t = clean(text);
   return (
     <span className={`tipb tip ${tone}`} tabIndex={0} role="img" aria-label={t} data-tip={t}>
-      {tone === "info" ? "i" : "!"}
+      {tone === "info" ? <Icon name="info" size={14} /> : "!"}
     </span>
   );
 }
@@ -553,7 +553,8 @@ export function Empty({ cols, loading }: { cols: number; loading: boolean }) {
  * 標題與底部按鈕 (`.dialog-f`) 一直看得到；內容放在 `.dialog-b`，比視窗高時只有它捲動
  * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
  */
-export function Dialog({ open, title, onClose, children, wide = false }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+/** `closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
+export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉" }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -579,7 +580,7 @@ export function Dialog({ open, title, onClose, children, wide = false }: { open:
   return (
     <dialog
       ref={ref}
-      className={wide ? "dialog wide" : "dialog"}
+      className={["dialog", wide ? "wide" : "", full ? "full" : ""].filter(Boolean).join(" ")}
       aria-label={title}
       onClose={() => {
         if (ref.current) placeToasts(ref.current);
@@ -590,8 +591,8 @@ export function Dialog({ open, title, onClose, children, wide = false }: { open:
         <>
           <div className="dialog-h">
             <h2>{title}</h2>
-            <button type="button" className="icon-btn" aria-label="關閉" onClick={onClose}>
-              <Icon name="x" />
+            <button type="button" className="icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}>
+              <Icon name={closeIcon} />
             </button>
           </div>
           {children}

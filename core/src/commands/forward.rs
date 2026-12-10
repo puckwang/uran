@@ -23,11 +23,14 @@ use crate::process;
 pub const MAX_CONNECTIONS: usize = 64;
 /// image 內 root 擁有的 node (絕對路徑：不經 agent 可寫的 PATH，例如 `~/.npm-global/bin`)
 const NODE: &str = "/usr/local/bin/node";
-/// stdin/stdout ↔ 容器內 127.0.0.1:<port>；連不上時印出錯誤代碼並結束
-const PIPE: &str = "const s=require('net').connect(Number(process.argv[1]),'127.0.0.1');\
-process.stdin.pipe(s).pipe(process.stdout);\
-s.on('error',e=>{process.stderr.write(String(e.code||'error')+'\\n');process.exit(1)});\
-s.on('close',()=>process.exit(0));\
+/// stdin/stdout ↔ 容器內 127.0.0.1:<port>，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的服務，
+/// 例如 Node 17 以上的 Vite)；都連不上時印出錯誤代碼並結束。只連容器自己的 loopback
+const PIPE: &str = "const n=require('net'),p=Number(process.argv[1]);\
+const go=h=>{const s=n.connect(p,h[0]);let up=false;\
+s.on('connect',()=>{up=true;process.stdin.pipe(s).pipe(process.stdout)});\
+s.on('error',e=>{if(!up&&h.length>1)return go(h.slice(1));process.stderr.write(String(e.code||'error')+'\\n');process.exit(1)});\
+s.on('close',()=>{if(up)process.exit(0)})};\
+go(['127.0.0.1','::1']);\
 process.stdout.on('error',()=>process.exit(0));";
 
 /// db 容器內的管道：bash 的 `/dev/tcp` 接到 127.0.0.1:5432 (postgres image 沒有 node、nc；固定的指令)
@@ -209,7 +212,7 @@ mod tests {
                 .any(|x| x == "-t" || x == "-it" || x == "--privileged" || x == "--user")
         );
         assert!(
-            PIPE.contains("'127.0.0.1'"),
+            PIPE.contains("['127.0.0.1','::1']"),
             "connects only to the container's loopback"
         );
     }
@@ -278,6 +281,75 @@ mod tests {
             .output()
             .unwrap();
         assert!(!out.status.success() && out.stdout.is_empty());
+    }
+
+    /// node 的管道：先連 127.0.0.1，連不上時改連 ::1 (只聽 IPv6 loopback 的 dev server)；都連不上時非 0 結束。
+    /// 主機沒有 node 或沒有 IPv6 loopback 時略過
+    #[test]
+    fn node_pipe_falls_back_to_ipv6_loopback() {
+        let Ok(node) = which_node() else { return };
+        let echo = |l: TcpListener| {
+            std::thread::spawn(move || {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 5];
+                    if s.read_exact(&mut buf).is_ok() {
+                        let _ = s.write_all(b"pong:");
+                        let _ = s.write_all(&buf);
+                    }
+                }
+            });
+        };
+        let run_with = |pipe: &str, port: u16| {
+            let mut child = Command::new(&node)
+                .args(["-e", pipe, &port.to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let _ = child.stdin.take().unwrap().write_all(b"hello");
+            let mut out = String::new();
+            let _ = child.stdout.take().unwrap().read_to_string(&mut out);
+            (child.wait().unwrap().success(), out)
+        };
+        let run = |port: u16| run_with(PIPE, port);
+        let v4 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = v4.local_addr().unwrap().port();
+        echo(v4);
+        assert_eq!(run(port), (true, "pong:hello".to_string()));
+        // 備援的邏輯 (沒有 IPv6 的主機也驗證)：備援位址換成另一個 loopback 位址
+        let alt = TcpListener::bind(("127.0.0.2", 0)).unwrap();
+        let port = alt.local_addr().unwrap().port();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            echo(alt);
+            let pipe = PIPE.replace("'::1'", "'127.0.0.2'");
+            assert_eq!(run_with(&pipe, port), (true, "pong:hello".to_string()));
+        }
+        if let Ok(v6) = TcpListener::bind(("::1", 0)) {
+            let port = v6.local_addr().unwrap().port();
+            // 同一個 port 的 IPv4 沒人聽 (被占用時略過這一段)
+            if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                echo(v6);
+                assert_eq!(run(port), (true, "pong:hello".to_string()));
+            }
+        }
+        // 都連不上
+        let free = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (ok, out) = run(free);
+        assert!(!ok && out.is_empty());
+    }
+
+    fn which_node() -> std::result::Result<std::path::PathBuf, ()> {
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .map(|d| d.join("node"))
+            .find(|p| p.is_file())
+            .ok_or(())
     }
 
     /// 以 `cat` 代替容器內的 node：資料原樣往返 (含二進位與大於緩衝區的資料)，多個連線各自獨立

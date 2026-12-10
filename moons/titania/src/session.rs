@@ -6,9 +6,10 @@
 //! - cookie `__Host-uran-<啟動時的隨機 hex>`：`Secure; HttpOnly; SameSite=Strict; Path=/`，不設 `Max-Age`
 //! - 閒置或登入超過上限時失效 (init 的 `idle_minutes`、`max_hours`，預設 30 分鐘、12 小時)；帳密 (init) 改變時全部失效
 //! - 閒置以使用者操作計算：前端背景輪詢 (`X-Uran-Poll: 1`) 通過驗證也不延長閒置時間
+//! - 以 wall clock (`SystemTime`) 計時，主機睡眠的時間也算；時鐘倒退時視為失效
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
@@ -45,8 +46,8 @@ pub struct Session {
     pub csrf: String,
     /// 建立時的帳密版本 (init 換了帳號或密碼就失效)
     pub credentials: u64,
-    created: Instant,
-    last: Instant,
+    created: SystemTime,
+    last: SystemTime,
 }
 
 /// API 被拒絕的原因
@@ -98,7 +99,7 @@ impl Sessions {
 
     /// 新 session：回傳 (session id, CSRF token)。順便清掉已結束的 (idle、expired) 與超過上限時最舊的 (evicted)，
     /// 原因記在 [`Sessions::take_ended`]
-    pub fn create(&mut self, user: Username, credentials: u64, now: Instant) -> (String, String) {
+    pub fn create(&mut self, user: Username, credentials: u64, now: SystemTime) -> (String, String) {
         self.drop_dead(credentials, now);
         while self.map.len() >= MAX_SESSIONS {
             let oldest = self.map.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| *k);
@@ -125,7 +126,7 @@ impl Sessions {
     }
 
     /// 有效的 session (並更新最後使用時間)；過期或帳密已換的刪除
-    pub fn get(&mut self, id: &str, credentials: u64, now: Instant) -> Option<&Session> {
+    pub fn get(&mut self, id: &str, credentials: u64, now: SystemTime) -> Option<&Session> {
         let k = key(id);
         let ok = self
             .map
@@ -149,7 +150,7 @@ impl Sessions {
         token: Option<&[u8]>,
         poll: bool,
         credentials: u64,
-        now: Instant,
+        now: SystemTime,
     ) -> Result<Username, Denied> {
         let id = id.ok_or(Denied::Login)?;
         let k = key(id);
@@ -173,12 +174,12 @@ impl Sessions {
 
     /// 這次請求會讓 session 因時間到而結束時的原因 (先呼叫，再 [`Sessions::authorize`])：
     /// 閒置 30 分鐘為 `Idle`，登入滿 12 小時為 `Expired`。帳密改變、不存在的 id 不算 (`None`)
-    pub fn ending(&self, id: Option<&str>, credentials: u64, now: Instant) -> Option<LogoutReason> {
+    pub fn ending(&self, id: Option<&str>, credentials: u64, now: SystemTime) -> Option<LogoutReason> {
         end_reason(self.map.get(&key(id?))?, credentials, now, self.limits)
     }
 
     /// 已結束 (閒置、到期、帳密已換) 的 session 全部刪除；時間到的記下原因
-    fn drop_dead(&mut self, credentials: u64, now: Instant) {
+    fn drop_dead(&mut self, credentials: u64, now: SystemTime) {
         let ended = &mut self.ended;
         self.map.retain(|_, s| {
             let keep = alive(s, now, self.limits) && s.credentials == credentials;
@@ -190,7 +191,7 @@ impl Sessions {
     }
 
     /// 重新登入時換掉請求帶來的 session：仍有效為 `Replaced`，時間到為 idle、expired
-    pub fn replace(&mut self, id: &str, credentials: u64, now: Instant) {
+    pub fn replace(&mut self, id: &str, credentials: u64, now: SystemTime) {
         let Some(s) = self.map.remove(&key(id)) else { return };
         if s.credentials != credentials {
             return;
@@ -212,7 +213,7 @@ impl Sessions {
     }
 
     /// 有效的 session：(是否為 `current`、登入後經過、最後操作後經過)，新登入的在前。不含 id 與 token
-    pub fn list(&self, current: &str, credentials: u64, now: Instant) -> Vec<(bool, Duration, Duration)> {
+    pub fn list(&self, current: &str, credentials: u64, now: SystemTime) -> Vec<(bool, Duration, Duration)> {
         let me = key(current);
         let mut v: Vec<(bool, Duration, Duration)> = self
             .map
@@ -221,8 +222,8 @@ impl Sessions {
             .map(|(k, s)| {
                 (
                     *k == me,
-                    now.saturating_duration_since(s.created),
-                    now.saturating_duration_since(s.last),
+                    since(now, s.created).unwrap_or_default(),
+                    since(now, s.last).unwrap_or_default(),
                 )
             })
             .collect();
@@ -232,7 +233,7 @@ impl Sessions {
 
     /// `current` 以外的 session 全部刪除；回傳刪除的有效 session 數 (與 [`Sessions::list`] 一致)。
     /// 已結束的先刪除並記下原因 (idle、expired)，不算在回傳的數量內
-    pub fn revoke_others(&mut self, current: &str, credentials: u64, now: Instant) -> usize {
+    pub fn revoke_others(&mut self, current: &str, credentials: u64, now: SystemTime) -> usize {
         self.drop_dead(credentials, now);
         let me = key(current);
         let before = self.map.len();
@@ -286,16 +287,23 @@ impl Sessions {
     }
 }
 
-fn alive(s: &Session, now: Instant, l: Limits) -> bool {
-    now.saturating_duration_since(s.last) < l.idle && now.saturating_duration_since(s.created) < l.max_age
+/// `t` 之後經過的時間；時鐘倒退 (`now` 早於 `t`) 時為 `None`
+fn since(now: SystemTime, t: SystemTime) -> Option<Duration> {
+    now.duration_since(t).ok()
 }
 
-/// 時間到而結束的原因；仍有效或帳密已換 (不算登出) 為 `None`
-fn end_reason(s: &Session, credentials: u64, now: Instant, l: Limits) -> Option<LogoutReason> {
+/// 以 wall clock 計時：主機睡眠時容器所在的 VM 暫停，monotonic 時鐘不前進，睡眠的時間也要算進閒置與登入時間。
+/// 時鐘倒退時無法判斷經過多久，視為已失效 (fail closed)
+fn alive(s: &Session, now: SystemTime, l: Limits) -> bool {
+    since(now, s.last).is_some_and(|d| d < l.idle) && since(now, s.created).is_some_and(|d| d < l.max_age)
+}
+
+/// 時間到而結束的原因；仍有效或帳密已換 (不算登出) 為 `None`。時鐘倒退到登入之前為 `Expired`
+fn end_reason(s: &Session, credentials: u64, now: SystemTime, l: Limits) -> Option<LogoutReason> {
     if s.credentials != credentials || alive(s, now, l) {
         return None;
     }
-    Some(if now.saturating_duration_since(s.created) >= l.max_age {
+    Some(if since(now, s.created).is_none_or(|d| d >= l.max_age) {
         LogoutReason::Expired
     } else {
         LogoutReason::Idle
@@ -384,7 +392,7 @@ mod tests {
     #[test]
     fn ending_reasons_listing_and_revoking_others() {
         let mut s = Sessions::new();
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let (a, _) = s.create(user(), 1, t0);
         let (b, _) = s.create(user(), 1, t0 + Duration::from_secs(1));
         // 有效時沒有結束原因；不存在的 id、帳密已換的也沒有
@@ -422,7 +430,7 @@ mod tests {
     /// 登出其他 session 的數量只算有效的 (已結束的另記原因)
     #[test]
     fn sessions_cleared_on_the_side_leave_reasons() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let s_ = Duration::from_secs;
         let mut s = Sessions::new();
         // 舊帳密的 session (帳密改變後失效：不算登出)
@@ -617,7 +625,7 @@ mod tests {
 
     #[test]
     fn configured_limits_apply_to_existing_sessions() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, _) = s.create(user(), 1, t0);
         let min = |m: u64| Duration::from_secs(m * 60);
@@ -647,7 +655,7 @@ mod tests {
 
     #[test]
     fn sessions_expire_when_idle_or_too_old() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, csrf) = s.create(user(), 1, t0);
         assert_eq!(id.len(), 64);
@@ -674,9 +682,62 @@ mod tests {
         assert!(s.get(&id, 1, t0 + MAX_AGE).is_none());
     }
 
+    /// 繞過：以 wall clock 計時，睡眠 (VM 暫停) 後醒來的時間跳躍照算；時鐘倒退 (手動調時、NTP) 一律失效，
+    /// 不能藉倒退的時鐘延長閒置或登入時間
+    #[test]
+    fn wall_clock_jumps_and_backward_clocks_fail_closed() {
+        let t0 = SystemTime::now();
+        let s_ = Duration::from_secs;
+        // 睡了一整晚：醒來的第一個請求就是 401，原因依經過的時間
+        let mut s = Sessions::new();
+        let (id, csrf) = s.create(user(), 1, t0);
+        let night = t0 + s_(8 * 3600);
+        assert_eq!(s.ending(Some(&id), 1, night), Some(LogoutReason::Idle));
+        assert_eq!(
+            s.authorize(Some(&id), Some(csrf.as_bytes()), false, 1, night),
+            Err(Denied::Login)
+        );
+        assert!(s.is_empty());
+        // 時鐘倒退 1 秒到 1 天：authorize、get 都拒絕並刪除，list 不列出
+        for back in [s_(1), s_(60), s_(86_400)] {
+            let mut s = Sessions::new();
+            let (id, csrf) = s.create(user(), 1, t0);
+            let (other, _) = s.create(user(), 1, t0);
+            let earlier = t0 - back;
+            assert!(s.list(&id, 1, earlier).is_empty(), "{back:?}");
+            assert_eq!(s.ending(Some(&id), 1, earlier), Some(LogoutReason::Expired));
+            assert_eq!(
+                s.authorize(Some(&id), Some(csrf.as_bytes()), false, 1, earlier),
+                Err(Denied::Login)
+            );
+            assert!(s.get(&other, 1, earlier).is_none());
+            assert!(s.is_empty());
+            // 倒退後再回到原本的時間也不會復活
+            assert_eq!(
+                s.authorize(Some(&id), Some(csrf.as_bytes()), false, 1, t0),
+                Err(Denied::Login)
+            );
+        }
+        // 最後操作之後倒退 (登入之後)：閒置無法判斷，idle
+        let mut s = Sessions::new();
+        let (id, csrf) = s.create(user(), 1, t0);
+        assert!(s.get(&id, 1, t0 + s_(600)).is_some());
+        assert_eq!(s.ending(Some(&id), 1, t0 + s_(300)), Some(LogoutReason::Idle));
+        assert_eq!(
+            s.authorize(Some(&id), Some(csrf.as_bytes()), false, 1, t0 + s_(300)),
+            Err(Denied::Login)
+        );
+        // 新登入時順便清掉倒退時鐘下的 session，記下原因
+        let mut s = Sessions::new();
+        s.create(user(), 1, t0);
+        s.create(user(), 1, t0 - s_(10));
+        assert_eq!(s.take_ended(), [(LogoutReason::Expired, 1)]);
+        assert_eq!(s.len(), 1);
+    }
+
     #[test]
     fn authorize_needs_both_cookie_and_token() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, csrf) = s.create(user(), 1, t0);
         let (id2, csrf2) = s.create(user(), 1, t0);
@@ -707,7 +768,7 @@ mod tests {
 
     #[test]
     fn wrong_tokens_do_not_extend_and_old_tokens_die_with_the_session() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, csrf) = s.create(user(), 1, t0);
         // token 錯誤的請求不延長閒置時間
@@ -739,7 +800,7 @@ mod tests {
 
     #[test]
     fn polling_alone_does_not_extend_the_idle_time() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, csrf) = s.create(user(), 1, t0);
         let poll = |s: &mut Sessions, at| s.authorize(Some(&id), Some(csrf.as_bytes()), true, 1, at);
@@ -747,7 +808,7 @@ mod tests {
         let mut t = t0;
         while t + Duration::from_secs(10) < t0 + IDLE {
             t += Duration::from_secs(10);
-            assert_eq!(poll(&mut s, t), Ok(user()), "{:?}", t - t0);
+            assert_eq!(poll(&mut s, t), Ok(user()), "{:?}", t.duration_since(t0));
         }
         // 只有輪詢：登入後剛好 30 分鐘就 401 (輪詢與一般請求都一樣)
         assert_eq!(poll(&mut s, t0 + IDLE), Err(Denied::Login));
@@ -761,7 +822,7 @@ mod tests {
 
     #[test]
     fn user_requests_extend_even_between_polls() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, csrf) = s.create(user(), 1, t0);
         let call = |s: &mut Sessions, poll, at| s.authorize(Some(&id), Some(csrf.as_bytes()), poll, 1, at);
@@ -786,7 +847,7 @@ mod tests {
 
     #[test]
     fn sessions_end_when_credentials_change() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (id, _) = s.create(user(), 1, t0);
         assert!(s.get(&id, 2, t0).is_none());
@@ -795,7 +856,7 @@ mod tests {
 
     #[test]
     fn session_count_is_bounded() {
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let mut s = Sessions::new();
         let (first, _) = s.create(user(), 1, t0);
         for i in 1..=MAX_SESSIONS {

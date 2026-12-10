@@ -550,28 +550,33 @@ fn learned(report: &Value, cfg: &crate::config::Config) -> (Vec<(Ecosystem, Stri
         }
         let fold = |s: &str| fold_name(e, s);
         let allowed = policy::allowlist(cfg, e).iter().any(|p| glob(&fold(p), &fold(name)));
-        if !allowed && !out.iter().any(|(oe, on)| *oe == e && on == name) {
+        // 去重也以正規化後的名稱比對 (PyPI 的 `Requests` 與 `requests`、NuGet 的大小寫是同一個套件)
+        if !allowed && !out.iter().any(|(oe, on)| *oe == e && fold(on) == fold(name)) {
             out.push((e, name.to_string()));
         }
     }
     (out, skipped)
 }
 
-/// 與 Portia 相同的正規化：NuGet 小寫；PyPI 依 PEP 503 (小寫，連續的 `-_.` 換成 `-`)。
+/// 與 Portia 相同的正規化：NuGet 小寫；PyPI 依 PEP 503 (小寫，連續的 `-_.` 換成一個 `-`；
+/// 同 Portia，開頭與結尾的分隔字元去掉)。
 fn fold_name(e: Ecosystem, s: &str) -> String {
     match e {
         Ecosystem::Npm => s.to_string(),
         Ecosystem::Nuget => s.to_ascii_lowercase(),
         Ecosystem::Pypi => {
             let mut out = String::with_capacity(s.len());
+            let mut sep = false;
             for c in s.chars() {
                 if matches!(c, '-' | '_' | '.') {
-                    if !out.ends_with('-') {
-                        out.push('-');
-                    }
-                } else {
-                    out.push(c.to_ascii_lowercase());
+                    sep = true;
+                    continue;
                 }
+                if sep && !out.is_empty() {
+                    out.push('-');
+                }
+                sep = false;
+                out.push(c.to_ascii_lowercase());
             }
             out
         }
@@ -856,6 +861,8 @@ mod tests {
             {"ecosystem": "pypi", "package": "requests", "version": "2", "count": 1},
             {"ecosystem": "pypi", "package": "typing-extensions", "version": "4", "count": 1},
             {"ecosystem": "nuget", "package": "newtonsoft.json", "version": "13", "count": 1},
+            {"ecosystem": "pypi", "package": "Requests", "version": "2", "count": 1},
+            {"ecosystem": "nuget", "package": "Newtonsoft.Json", "version": "13", "count": 1},
             {"ecosystem": "cargo", "package": "serde", "version": "1", "count": 1},
             {"ecosystem": "npm", "package": 5},
         ]}});
@@ -878,6 +885,11 @@ mod tests {
         assert_eq!(fold_name(Ecosystem::Pypi, "zope.._interface"), "zope-interface");
         assert_eq!(fold_name(Ecosystem::Nuget, "Newtonsoft.Json"), "newtonsoft.json");
         assert_eq!(fold_name(Ecosystem::Npm, "JSONStream"), "JSONStream");
+        // 開頭與結尾的分隔字元 (同 Portia 的 normalize)
+        assert_eq!(fold_name(Ecosystem::Pypi, "Foo__Bar-.baz"), "foo-bar-baz");
+        assert_eq!(fold_name(Ecosystem::Pypi, "_foo_"), "foo");
+        assert_eq!(fold_name(Ecosystem::Pypi, ".-x"), "x");
+        assert_eq!(fold_name(Ecosystem::Pypi, "django-*"), "django-*");
     }
 
     #[test]

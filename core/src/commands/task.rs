@@ -96,6 +96,7 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
                                 "--{kind} must be <project>{sep}<iid> (project as id or group/project)"
                             ))
                         })?;
+                    crate::terms::Terms::load(&ctx.home).check_new()?;
                     let id = store.add_item_request(kind, project, iid, agent, &body)?;
                     println!(
                         "added task {id} for {}; the core daemon checks it with GitLab and then queues it (uran task list)",
@@ -188,12 +189,20 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
                 Some(done) => println!("approved {id}: {done}"),
                 None if store
                     .approval(id)?
+                    .is_some_and(|a| a.action == super::daemon::REPLY_ACTION) =>
+                {
+                    println!(
+                        "approved {id}: the daemon posts the reply as proposed (review and edit it in the WebUI instead)"
+                    )
+                }
+                None if store
+                    .approval(id)?
                     .is_some_and(|a| a.action == super::daemon::ASK_ACTION) =>
                 {
                     println!("approved {id}: the agent sees your answer (yes) with approval_status")
                 }
                 None => println!(
-                    "approved {id}; the agent can now retry with approval_id = {id} (valid once, within 24 hours)"
+                    "approved {id}; the agent can now retry with approval_id = {id} (valid once, within 24 hours from now)"
                 ),
             }
         }

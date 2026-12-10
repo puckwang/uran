@@ -309,6 +309,10 @@ pub struct AgentEntry {
     /// claude 的 `--model` (session 與 Auto)；省略時用 Claude Code 的預設
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// session 與 Auto 的 `permissions.defaultMode` (寫進 `--settings` 的 session.json)；省略時用 settings.json 的值。
+    /// 不可為 `bypassPermissions` ([`valid_permission_mode`])
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
     /// 監督的 Agent (只觀察與給建議，見 docs/architecture.md)；被監督的 Agent 不能再監督別人 (兩層)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supervises: Vec<String>,
@@ -320,6 +324,7 @@ impl Default for AgentEntry {
             environment: DEFAULT_ENV.into(),
             auto: AgentAuto::default(),
             model: None,
+            permission_mode: None,
             supervises: Vec::new(),
         }
     }
@@ -339,6 +344,23 @@ pub const MAX_SUPERVISES: usize = 16;
 /// 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 bytes (當成 `--model` 的值，不會被當成選項)
 pub fn valid_model(m: &str) -> bool {
     uran_web_proto::admin::model_ok(m)
+}
+
+/// Agent 可選的 permission mode (`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；位元組完全相等)。
+/// `bypassPermissions` 不在其中：會略過 managed 的 ask 規則，managed 設定也一律禁用
+pub fn valid_permission_mode(m: &str) -> bool {
+    uran_web_proto::admin::permission_mode_ok(m)
+}
+
+/// permission mode 的寬鬆程度 (稽核的 `loosening`)：plan、dontAsk < default < acceptEdits < auto。
+/// 未設定 (沿用 settings.json) 以 default 計，改成 acceptEdits、auto 都算放寬
+pub fn permission_mode_rank(m: Option<&str>) -> u8 {
+    match m {
+        Some("plan" | "dontAsk") => 0,
+        Some("acceptEdits") => 2,
+        Some("auto") => 3,
+        _ => 1,
+    }
 }
 
 /// 全部的 Environment 與 Agent 設定的檢查 (由 [`crate::config::Config::check`] 呼叫)。
@@ -414,6 +436,12 @@ pub fn check(
         if a.model.as_deref().is_some_and(|m| !valid_model(m)) {
             return Err(Error::new(format!(
                 "agents.{name}.model must be a model name or alias (a-z, 0-9 and .-_[], at most 64)"
+            )));
+        }
+        if a.permission_mode.as_deref().is_some_and(|m| !valid_permission_mode(m)) {
+            return Err(Error::new(format!(
+                "agents.{name}.permission_mode must be one of {}",
+                uran_web_proto::admin::PERMISSION_MODES.join(", ")
             )));
         }
         if a.supervises.len() > MAX_SUPERVISES {
@@ -592,6 +620,53 @@ mod tests {
             },
         );
         assert!(check(&envs, &bad_model, &[]).is_err());
+    }
+
+    #[test]
+    fn permission_mode_ranks() {
+        let r = permission_mode_rank;
+        assert!(r(Some("plan")) < r(None) && r(Some("dontAsk")) < r(Some("default")));
+        assert_eq!(r(None), r(Some("default")));
+        assert!(r(Some("default")) < r(Some("acceptEdits")) && r(Some("acceptEdits")) < r(Some("auto")));
+    }
+
+    /// permission mode：五個值可用；bypassPermissions 與其變形、未知值拒絕
+    #[test]
+    fn permission_modes_exclude_bypass() {
+        let envs = BTreeMap::new();
+        let with = |m: &str| {
+            let mut agents = BTreeMap::new();
+            agents.insert(
+                "a".to_string(),
+                AgentEntry {
+                    permission_mode: Some(m.into()),
+                    ..Default::default()
+                },
+            );
+            check(&envs, &agents, &[])
+        };
+        for ok in ["default", "acceptEdits", "plan", "auto", "dontAsk"] {
+            assert!(with(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "bypassPermissions",
+            "BypassPermissions",
+            "bypasspermissions",
+            " bypassPermissions",
+            "acceptedits",
+            "ACCEPTEDITS",
+            "plan\n",
+            "",
+            "--dangerously-skip-permissions",
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+        // TOML 讀入時同樣檢查
+        let toml = "environment = \"default\"\npermission_mode = \"bypassPermissions\"\n";
+        let entry: AgentEntry = toml::from_str(toml).unwrap();
+        let mut agents = BTreeMap::new();
+        agents.insert("a".to_string(), entry);
+        assert!(check(&envs, &agents, &[]).is_err());
     }
 
     /// runtime/compose.yml 的 agents 網路與這裡的常數一致 (default 的固定 IP 為 slot 0)

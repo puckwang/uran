@@ -641,6 +641,7 @@ async fn control_channel_init_comment_and_events() {
             creator: "alice".into(),
             changes: Some("3".into()),
             sha: None,
+            confidential: false,
         },
         &cfg(&s.uri()),
     );
@@ -2653,6 +2654,615 @@ async fn reviewed_publishes_a_draft_note() {
     assert_eq!(v["ok"], false, "{v}");
 }
 
+/// gitlab.mr.comment_draft：留言建立 bot 的 draft note (回在 thread、程式碼行上)，Issue 拒絕；
+/// reviewed 帶 keep_drafts 時有等待中的 draft 就拒絕 (不刪除)；WebUI 的列出、送出 (不改 reviewer 狀態)、刪除
+/// 只限這個 MR 的 bot draft (別的 MR 的 id、0、負數、超大、未知欄位、範圍外的專案都拒絕)
+#[tokio::test]
+async fn comment_drafts_and_web_draft_ops() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 3, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "a".repeat(40), "source_branch": "f", "target_branch": "main",
+            "diff_refs": {"base_sha": "b".repeat(40), "head_sha": "a".repeat(40), "start_sha": "b".repeat(40)}
+        })))
+        .with_priority(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/diffs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"old_path": "src/a.rs", "new_path": "src/a.rs", "diff": "@@ -1,2 +1,3 @@\n a\n+b\n c\n"}
+        ])))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "aaa111", "notes": [{"id": 5, "body": "@uran-bot hi", "author": {"id": 10, "username": "alice"},
+             "created_at": "2026-11-02T00:00:00Z", "system": false, "internal": true}]}
+        ])))
+        .mount(&s)
+        .await;
+    // 一般、回在 thread、程式碼行上的 draft
+    for (body, extra, id) in [
+        ("plain", json!({}), 501),
+        ("reply", json!({"in_reply_to_discussion_id": "aaa111"}), 502),
+        (
+            "line",
+            json!({"position": {"position_type": "text", "base_sha": "b".repeat(40), "start_sha": "b".repeat(40),
+                "head_sha": "a".repeat(40), "old_path": "src/a.rs", "new_path": "src/a.rs", "new_line": 2}}),
+            503,
+        ),
+    ] {
+        let mut want = json!({"note": body});
+        for (k, v) in extra.as_object().unwrap() {
+            want[k] = v.clone();
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/v4/projects/7/merge_requests/3/draft_notes"))
+            .and(header("PRIVATE-TOKEN", TOKEN))
+            .and(body_json(want))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": id})))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    // 留言不直接發出
+    for p in [
+        "/api/v4/projects/7/merge_requests/3/notes",
+        "/api/v4/projects/7/merge_requests/3/discussions",
+        "/api/v4/projects/7/merge_requests/3/discussions/aaa111/notes",
+        "/api/v4/projects/7/issues/3/notes",
+    ] {
+        Mock::given(method("POST"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 1})))
+            .expect(0)
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 501, "note": "plain\u{202e}txt <script>", "discussion_id": null},
+            {"id": 502, "note": "reply", "discussion_id": "aaa111"},
+            {"id": 503, "note": "line", "position": {"new_path": "src/a.rs", "new_line": 2}}
+        ])))
+        .mount(&s)
+        .await;
+    // 別的 MR (4) 的 draft：id 999
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/4/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 999, "note": "x"}])))
+        .mount(&s)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/502"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s)
+        .await;
+    for id in [501, 503, 999] {
+        for iid in [3, 4] {
+            Mock::given(method("DELETE"))
+                .and(path(format!(
+                    "/api/v4/projects/7/merge_requests/{iid}/draft_notes/{id}"
+                )))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(0)
+                .mount(&s)
+                .await;
+        }
+    }
+    // 使用者送出：只逐則送出看過的 id (不 bulk_publish，不改 bot 的 reviewer 狀態)
+    for (id, n) in [(501, 1), (503, 1), (502, 0), (999, 0)] {
+        Mock::given(method("PUT"))
+            .and(path(format!(
+                "/api/v4/projects/7/merge_requests/3/draft_notes/{id}/publish"
+            )))
+            .and(header("PRIVATE-TOKEN", TOKEN))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(n)
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/bulk_publish"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let mut n = 10;
+    let mut op = |name: &str, args: Value| {
+        n += 1;
+        json!({"id": n, "op": name, "args": args}).to_string()
+    };
+    for (args, id) in [
+        (
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "plain", "draft": true}),
+            501,
+        ),
+        (
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "reply", "reply_to": 5, "draft": true}),
+            502,
+        ),
+        (
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "line", "draft": true,
+                "position": {"path": "src/a.rs", "line": 2, "side": "new"}}),
+            503,
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, &op("comment", args)).await;
+        assert_eq!(v["result"], json!({"draft_id": id, "draft": true}), "{v}");
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &op(
+            "comment",
+            json!({"kind": "issue", "project_id": 7, "iid": 3, "body": "x", "draft": true}),
+        ),
+    )
+    .await;
+    assert_eq!(v["ok"], false, "issue drafts: {v}");
+    // reviewed：等待使用者的 draft 不刪除、不送出
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &op(
+            "review",
+            json!({"project_id": 7, "iid": 3, "action": "reviewed", "body": "done", "keep_drafts": true}),
+        ),
+    )
+    .await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("3 draft notes"), "{v}");
+    // 列出：隱藏字元移除，內容原樣 (不轉 HTML)
+    let v = call(&mut cw, &mut cr, &op("drafts", json!({"project_id": 7, "iid": 3}))).await;
+    assert_eq!(v["result"]["total"], 3, "{v}");
+    let d = &v["result"]["drafts"];
+    assert_eq!(d[0]["note"], "plaintxt <script>");
+    assert_eq!(d[0]["truncated"], false);
+    assert_eq!(d[1]["reply"], true);
+    assert_eq!(
+        (d[2]["path"].as_str(), d[2]["line"].as_u64()),
+        (Some("src/a.rs"), Some(2))
+    );
+    // 刪除：別的 MR 的 id、不存在、0、負數、超大、型別混淆、缺少、多餘與未知欄位都拒絕
+    for args in [
+        json!({"project_id": 7, "iid": 3, "draft_id": 999}),
+        json!({"project_id": 7, "iid": 3, "draft_id": 12345}),
+        json!({"project_id": 7, "iid": 3, "draft_id": 0}),
+        json!({"project_id": 7, "iid": 3, "draft_id": -501}),
+        json!({"project_id": 7, "iid": 3, "draft_id": "502"}),
+        json!({"project_id": 7, "iid": 3}),
+        json!({"project_id": 7, "iid": 4, "draft_id": 502}),
+        json!({"project_id": 8, "iid": 3, "draft_id": 502}),
+        json!({"project_id": 7, "iid": 3, "draft_id": 502, "force": true}),
+    ] {
+        let v = call(&mut cw, &mut cr, &op("draft_delete", args.clone())).await;
+        assert_eq!(v["ok"], false, "{args}: {v}");
+        assert!(!v.to_string().contains(TOKEN));
+    }
+    let huge = r#"{"id":99,"op":"draft_delete","args":{"project_id":7,"iid":3,"draft_id":18446744073709551616}}"#;
+    assert_eq!(call(&mut cw, &mut cr, huge).await["ok"], false);
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &op("draft_delete", json!({"project_id": 7, "iid": 3, "draft_id": 502})),
+    )
+    .await;
+    assert_eq!(v["result"], json!({"deleted": 502}), "{v}");
+    // 送出：別的 MR 的 id (999)、不存在的 id 混在裡面就整批拒絕 (一則也不送)；重複、0、超過上限、
+    // 缺少、draft_id、型別混淆、未知欄位都拒絕
+    let many: Vec<u64> = (1..=21).collect();
+    for args in [
+        json!({"project_id": 7, "iid": 3, "draft_ids": [501, 999]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [501, 12345]}),
+        json!({"project_id": 7, "iid": 4, "draft_ids": [501]}),
+        json!({"project_id": 8, "iid": 3, "draft_ids": [501]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [501, 501]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [0]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [-501]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": ["501"]}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": []}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": many}),
+        json!({"project_id": 7, "iid": 3}),
+        json!({"project_id": 7, "iid": 3, "draft_id": 501}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [501], "draft_id": 501}),
+        json!({"project_id": 7, "iid": 3, "draft_ids": [501], "all": true}),
+    ] {
+        let v = call(&mut cw, &mut cr, &op("draft_publish", args.clone())).await;
+        assert_eq!(v["ok"], false, "{args}: {v}");
+        assert!(!v.to_string().contains(TOKEN));
+    }
+    // 看過的是 501、503：列出之後才有的 502 (清單上仍在) 不會一起送出
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &op(
+            "draft_publish",
+            json!({"project_id": 7, "iid": 3, "draft_ids": [501, 503]}),
+        ),
+    )
+    .await;
+    assert_eq!(v["result"], json!({"published": 2, "total": 2}), "{v}");
+}
+
+/// draft_publish：送出到一半失敗時停止，以結構化的結果回報已送出的數量與原因 (之後的不送)
+#[tokio::test]
+async fn draft_publish_stops_at_the_first_failure() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 1, "note": "a"}, {"id": 2, "note": "b"}, {"id": 3, "note": "c"}
+        ])))
+        .mount(&s)
+        .await;
+    for (id, status, n) in [(1, 204, 1), (2, 403, 1), (3, 204, 0)] {
+        Mock::given(method("PUT"))
+            .and(path(format!(
+                "/api/v4/projects/7/merge_requests/3/draft_notes/{id}/publish"
+            )))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(n)
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 2, "op": "draft_publish", "args": {"project_id": 7, "iid": 3, "draft_ids": [1, 2, 3]}})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["result"]["published"], 1, "{v}");
+    assert_eq!(v["result"]["total"], 3, "{v}");
+    assert!(v["result"]["failed"].as_str().unwrap().contains("HTTP 403"), "{v}");
+    assert!(v.get("retry").is_none(), "{v}");
+}
+
+/// 送出 draft (PUT publish) 會改變狀態：5xx 可能已經送出，不自動重試 (同 POST)；
+/// 429 之後的重試得到 404 (draft 已不存在) 也標示可能已送出；都不標示可以重試
+#[tokio::test]
+async fn publishing_a_draft_is_not_retried_on_server_errors() {
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let url = "/api/v4/projects/7/merge_requests/3/draft_notes/5/publish";
+    for status in [502, 503, 504] {
+        Mock::given(method("PUT"))
+            .and(path(url))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "0"))
+            .expect(1)
+            .mount(&s)
+            .await;
+        let e = gl.publish_draft(7, 3, 5).await.unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "PUT /projects/7/merge_requests/3/draft_notes/5/publish: HTTP {status} (temporary, not retried: may have been applied)"
+            )
+        );
+        s.verify().await;
+        s.reset().await;
+    }
+    // 429 (處理前拒絕) 之後重試，得到 404
+    Mock::given(method("PUT"))
+        .and(path(url))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(url))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = gl.publish_draft(7, 3, 5).await.unwrap_err();
+    assert_eq!(
+        e,
+        "PUT /projects/7/merge_requests/3/draft_notes/5/publish: HTTP 404 (after a retry: may have been applied)"
+    );
+    assert!(!e.starts_with(oberon::gitlab::NOT_SENT));
+    s.verify().await;
+    s.reset().await;
+    // 第一次就 404：沒有送出 (不存在)，不加註
+    Mock::given(method("PUT"))
+        .and(path(url))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&s)
+        .await;
+    assert_eq!(
+        gl.publish_draft(7, 3, 5).await.unwrap_err(),
+        "PUT /projects/7/merge_requests/3/draft_notes/5/publish: HTTP 404"
+    );
+}
+
+/// comment 的錯誤：確定沒有改動 GitLab 的 (未初始化、限流、連不上 GitLab) 回覆加上 `retry: true`；
+/// 可能已貼出 (5xx)、拒絕 (範圍外、4xx) 的沒有。繞過：其他 op 的同樣錯誤不標示 (可能已有部分寫入)
+#[tokio::test]
+async fn comment_errors_mark_whether_gitlab_was_changed() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let comment = |id: u64| {
+        json!({"id": id, "op": "comment", "args": {"kind": "issue", "project_id": 7, "iid": 3, "body": "hi"}})
+            .to_string()
+    };
+    // 未初始化
+    let v = call(&mut cw, &mut cr, &comment(2)).await;
+    assert_eq!(
+        (v["ok"].as_bool(), v["retry"].as_bool()),
+        (Some(false), Some(true)),
+        "{v}"
+    );
+    assert_eq!(v["error"], "not initialized");
+    // 未初始化的其他 op：不標示
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 3, "op": "draft_delete", "args": {"project_id": 7, "iid": 3, "draft_id": 1}}).to_string(),
+    )
+    .await;
+    assert!(v.get("retry").is_none(), "{v}");
+    let init = json!({"id": 4, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let notes = "/api/v4/projects/7/issues/3/notes";
+    for (n, (status, retry)) in [(429, true), (502, false), (500, false), (403, false)]
+        .into_iter()
+        .enumerate()
+    {
+        s.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+                "path_with_namespace": "g/p"
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(notes))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "3600"))
+            .mount(&s)
+            .await;
+        let v = call(&mut cw, &mut cr, &comment(10 + n as u64)).await;
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(
+            v.get("retry").and_then(Value::as_bool).unwrap_or(false),
+            retry,
+            "{status}: {v}"
+        );
+        assert_eq!(
+            v["error"].as_str().unwrap().starts_with(oberon::gitlab::NOT_SENT),
+            retry,
+            "{v}"
+        );
+    }
+    // 範圍外：拒絕，不標示
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 20, "op": "comment", "args": {"kind": "issue", "project_id": 8, "iid": 3, "body": "hi"}})
+            .to_string(),
+    )
+    .await;
+    assert!(v["ok"] == false && v.get("retry").is_none(), "{v}");
+}
+
+/// 連不上 GitLab (connection refused)：請求沒有送出 (`not sent: `)；讀取的 5xx 也是；寫入的 5xx 重試後不是
+#[tokio::test]
+async fn unreachable_gitlab_is_marked_not_sent() {
+    // 沒有在聽的 port
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let gl = GitLab::new_insecure_for_tests(&format!("http://{addr}"), TOKEN).unwrap();
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert!(
+        e.starts_with(&format!(
+            "{}POST /projects/7/issues/3/notes: ",
+            oberon::gitlab::NOT_SENT
+        )),
+        "{e}"
+    );
+    assert!(!e.contains(TOKEN));
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&s)
+        .await;
+    assert_eq!(
+        gl.current_user().await.unwrap_err(),
+        format!("{}GET /user: HTTP 500", oberon::gitlab::NOT_SENT)
+    );
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/3/draft_notes/5"))
+        .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "0"))
+        .mount(&s)
+        .await;
+    assert_eq!(
+        gl.delete_draft(7, 3, 5).await.unwrap_err(),
+        "DELETE /projects/7/merge_requests/3/draft_notes/5: HTTP 503 (retryable, retry after 0s)"
+    );
+}
+
+/// 寫入的 op 內所有 API 呼叫共用一個總期限 (with_deadline)：前面的呼叫用掉的時間，後面的呼叫不能再用
+#[tokio::test]
+async fn calls_in_one_request_share_the_deadline() {
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(700))
+                .set_body_json(json!({"id": 99, "username": "uran-bot"})),
+        )
+        .mount(&s)
+        .await;
+    let started = std::time::Instant::now();
+    let (first, second) = oberon::gitlab::with_deadline(Duration::from_millis(1000), async {
+        (gl.current_user().await, gl.current_user().await)
+    })
+    .await;
+    assert!(first.is_ok());
+    let e = second.unwrap_err();
+    // 第二次只剩約 300 ms：在總期限到時中止 (不是各自 45 秒)
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        e.starts_with(&format!("{}GET /user: ", oberon::gitlab::NOT_SENT)),
+        "{e}"
+    );
+    // 期限外的呼叫不受影響
+    assert!(gl.current_user().await.is_ok());
+}
+
+/// reviewed + keep_drafts (`gitlab.mr.comment_draft`)：只以單則 publish 送出自己建立的 draft；
+/// 檢查之後 agent 並行建立的 draft (611) 不會一起公開 (不 bulk_publish)
+#[tokio::test]
+async fn reviewed_with_kept_drafts_publishes_only_its_own_draft() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/6"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 6, "title": "x", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "d".repeat(40), "source_branch": "fix", "target_branch": "main"
+        })))
+        .mount(&s)
+        .await;
+    // 檢查時沒有等待的 draft；之後的清單有 agent 並行建立的 611
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/6/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/6/draft_notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 611, "note": "agent"}, {"id": 610}])))
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/6/draft_notes"))
+        .and(body_json(json!({"note": "done"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 610})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    for (m, p, n) in [
+        ("PUT", "/api/v4/projects/7/merge_requests/6/draft_notes/610/publish", 1),
+        ("PUT", "/api/v4/projects/7/merge_requests/6/draft_notes/611/publish", 0),
+        (
+            "POST",
+            "/api/v4/projects/7/merge_requests/6/draft_notes/bulk_publish",
+            0,
+        ),
+        ("DELETE", "/api/v4/projects/7/merge_requests/6/draft_notes/611", 0),
+        ("DELETE", "/api/v4/projects/7/merge_requests/6/draft_notes/610", 0),
+    ] {
+        Mock::given(method(m))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(n)
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let v = call(
+        &mut cw,
+        &mut cr,
+        r#"{"id":2,"op":"review","args":{"project_id":7,"iid":6,"action":"reviewed","body":"done","keep_drafts":true}}"#,
+    )
+    .await;
+    assert_eq!(v["result"], json!({"action": "reviewed", "sha": "d".repeat(40)}), "{v}");
+}
+
 /// mirror 與 agent 的 repo (wiremock 以 dumb HTTP 提供上游)：
 /// - 第一次：建立 mirror (不 gc、不 prune)，repo 以 alternates 指向 mirror，origin 是 mirror，sparse-checkout 排除
 ///   Claude 設定；push 的檢查接受這個 repo；agent 自己 `git fetch origin` 可用
@@ -3149,4 +3759,440 @@ async fn resolve_ref_pins_branches_and_tags() {
     }
     let req = json!({"id": 3, "op": "resolve_ref", "args": {"project": "7", "rest": "main", "extra": 1}});
     assert!(call(&mut cw, &mut cr, &req.to_string()).await["error"].is_string());
+}
+
+/// 限流 (429) 與暫時的錯誤：依 Retry-After 有限次重試；超過等待上限、POST 的 5xx 不重試，錯誤標示 retryable
+#[tokio::test]
+async fn rate_limits_are_retried_within_the_budget() {
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    // 兩次 429 (Retry-After: 0) 後成功
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .expect(2)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 99, "username": "uran-bot"})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    assert_eq!(gl.current_user().await.unwrap().id, 99);
+    s.verify().await;
+    s.reset().await;
+
+    // 一直 429：最多重試 2 次 (共 3 次)
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .expect(3)
+        .mount(&s)
+        .await;
+    let e = gl.current_user().await.unwrap_err();
+    assert_eq!(e, "not sent: GET /user: HTTP 429 (retryable, retry after 0s)");
+    s.verify().await;
+    s.reset().await;
+
+    // Retry-After 超過等待上限：不等，直接回報
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "3600"))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let started = std::time::Instant::now();
+    let e = gl.current_user().await.unwrap_err();
+    assert_eq!(e, "not sent: GET /user: HTTP 429 (retryable, retry after 3600s)");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    s.verify().await;
+    s.reset().await;
+
+    // GET 的 503 (沒有 Retry-After：backoff) 重試；POST 的 503 可能已處理，不重試
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 99, "username": "uran-bot"})))
+        .mount(&s)
+        .await;
+    assert_eq!(gl.current_user().await.unwrap().id, 99);
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/issues/3/notes"))
+        .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "0"))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert_eq!(
+        e,
+        "POST /projects/7/issues/3/notes: HTTP 503 (temporary, not retried: may have been applied)"
+    );
+    s.verify().await;
+    s.reset().await;
+
+    // 500 與 4xx 不重試，訊息不變 (`HTTP 404` 結尾的判斷仍有效；讀取的 5xx 標示沒有送出)；token 不出現
+    for status in [500, 404, 409] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/user"))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "0"))
+            .expect(1)
+            .mount(&s)
+            .await;
+        let e = gl.current_user().await.unwrap_err();
+        let sent = if status == 500 { oberon::gitlab::NOT_SENT } else { "" };
+        assert_eq!(e, format!("{sent}GET /user: HTTP {status}"));
+        assert!(!e.contains(TOKEN));
+        s.verify().await;
+        s.reset().await;
+    }
+}
+
+/// 一次 API 呼叫的總期限 (所有請求與重試的等待)：小於 core 的留言逾時 (60 秒)；
+/// 慢的回應在期限到時中止，期限內不足以再等一次就不重試
+#[tokio::test]
+async fn retries_share_one_deadline() {
+    assert!(oberon::gitlab::SEND_BUDGET < Duration::from_secs(60));
+    assert_eq!(oberon::gitlab::SEND_BUDGET, Duration::from_secs(45));
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN)
+        .unwrap()
+        .with_send_budget_for_tests(Duration::from_millis(1500));
+    // 一直很慢的回應 (每次 1 秒的 503)：第一次的 1 秒後，backoff 1 秒會超過期限，不再重試
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_millis(1000)))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let started = std::time::Instant::now();
+    let e = gl.current_user().await.unwrap_err();
+    assert_eq!(e, "not sent: GET /user: HTTP 503 (retryable)");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    s.verify().await;
+    s.reset().await;
+    // 回應比剩下的期限慢：請求在期限到時中止 (不等每次請求的 30 秒)
+    Mock::given(method("GET"))
+        .and(path("/api/v4/user"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(10)))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let started = std::time::Instant::now();
+    let e = gl.current_user().await.unwrap_err();
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(1400) && took < Duration::from_secs(3),
+        "{took:?} {e}"
+    );
+    assert!(e.starts_with("not sent: GET /user: ") && !e.contains(TOKEN), "{e}");
+}
+
+/// To-Do 觸發的機密 Issue：與 label 觸發相同略過 (checkout 必定失敗)；欄位缺少時視為機密
+#[tokio::test]
+async fn confidential_issue_todos_are_skipped() {
+    let s = MockServer::start().await;
+    let mut t = todo(1, 10, "alice", "Issue", "assigned");
+    t["target_url"] = json!("");
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let mount = |member: ResponseTemplate, issue: Option<Value>| {
+        let (s, t) = (&s, &t);
+        async move {
+            s.reset().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/todos"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([t])))
+                .mount(s)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/projects/7/members/all/10"))
+                .respond_with(member)
+                .mount(s)
+                .await;
+            if let Some(body) = issue {
+                Mock::given(method("GET"))
+                    .and(path("/api/v4/projects/7/issues/3"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(s)
+                    .await;
+            }
+        }
+    };
+    let developer = || ResponseTemplate::new(200).set_body_json(json!({"access_level": 30}));
+    for (issue, confidential) in [
+        (json!({"confidential": true}), true),
+        (json!({}), true),
+        (json!({"confidential": false}), false),
+    ] {
+        let mut body = json!({"iid": 3, "title": "x", "state": "opened", "author": {"id": 10, "username": "alice"}});
+        for (k, v) in issue.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        mount(developer(), Some(body)).await;
+        let out = poll::poll_once(&gl, &cfg(&s.uri()), &mut poll::Memory::default())
+            .await
+            .unwrap();
+        if confidential {
+            assert!(out.tasks.is_empty(), "{issue}");
+            assert_eq!(out.skipped[0].reason, poll::Reason::Confidential);
+        } else {
+            assert_eq!(out.tasks.len(), 1, "{issue}");
+        }
+    }
+    // 查詢失敗 (5xx)：不略過，下次再試
+    mount(ResponseTemplate::new(500), None).await;
+    let out = poll::poll_once(&gl, &cfg(&s.uri()), &mut poll::Memory::default())
+        .await
+        .unwrap();
+    assert!(out.tasks.is_empty() && out.skipped.is_empty());
+}
+
+/// label 觸發：一個範圍讀不到 (403) 不影響其他範圍；專案路徑每輪重新查詢 (移到排除的群組後依新路徑判斷)
+#[tokio::test]
+async fn label_poll_survives_a_failing_scope_and_rechecks_paths() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/secret/issues"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/groups/team/issues"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"iid": 1, "project_id": 7, "title": "t", "author": {"id": 10, "username": "alice"},
+             "labels": ["ai-task"], "confidential": false, "web_url": ""}
+        ])))
+        .mount(&s)
+        .await;
+    let project = |p: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "path_with_namespace": p, "http_url_to_repo": format!("{}/{p}.git", s.uri())
+        }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(project("team/app"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(project("team/excluded/app"))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/issues/1/resource_label_events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 501, "user": {"id": 10, "username": "alice"}, "label": {"name": "ai-task"},
+             "action": "add", "created_at": "2026-11-02T00:00:00Z"}
+        ])))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/members/all/10"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_level": 30})))
+        .mount(&s)
+        .await;
+    let mut c = cfg(&s.uri());
+    c.scope.groups = vec!["secret".into(), "team".into()];
+    c.scope.project_ids = vec![];
+    c.scope.exclude_groups = vec!["team/excluded".into()];
+    c.issue.label = "ai-task".into();
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let mut mem = poll::Memory::default();
+    let now = 1_800_000_000_000;
+    let (tasks, _) = poll::poll_labels(&gl, &c, &mut mem, now).await.unwrap();
+    assert_eq!(tasks.len(), 1, "the 403 of one group does not stop the round");
+    assert_eq!(tasks[0].task.path, "team/app");
+    // core 沒有收下 (例如斷線)：下一輪專案已移到排除的群組
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now + 1).await.unwrap();
+    assert!(tasks.is_empty());
+    assert_eq!(skipped[0].reason, poll::Reason::Scope);
+    assert_eq!(skipped[0].project, "team/excluded/app");
+}
+
+/// 行上留言：改名檔案的 old_path 為舊名；未變更的行同時給 old_line 與 new_line
+#[tokio::test]
+async fn line_comments_follow_renames_and_context_lines() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "iid": 3, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"},
+            "sha": "a".repeat(40), "source_branch": "f", "target_branch": "main",
+            "diff_refs": {"base_sha": "b".repeat(40), "head_sha": "a".repeat(40), "start_sha": "b".repeat(40)}
+        })))
+        .with_priority(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/diffs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"old_path": "src/old.rs", "new_path": "src/new.rs", "renamed_file": true,
+             "diff": "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n"}
+        ])))
+        .mount(&s)
+        .await;
+    let base = json!({"position_type": "text", "base_sha": "b".repeat(40), "start_sha": "b".repeat(40),
+                      "head_sha": "a".repeat(40), "old_path": "src/old.rs", "new_path": "src/new.rs"});
+    for (body, lines) in [
+        ("context", json!({"old_line": 2, "new_line": 3})),
+        ("added", json!({"new_line": 2})),
+    ] {
+        let mut position = base.clone();
+        for (k, v) in lines.as_object().unwrap() {
+            position[k] = v.clone();
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(body_json(
+                json!({"body": body, "position": position, "internal": false}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"notes": [{"id": 61}]})))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let mut c = cfg(&s.uri());
+    c.internal_notes = false;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (id, body, line) in [(2, "context", 3), (3, "added", 2)] {
+        let req = json!({"id": id, "op": "comment", "args": {"kind": "mr", "project_id": 7, "iid": 3, "body": body,
+            "position": {"path": "src/new.rs", "line": line, "side": "new"}}});
+        let v = call(&mut cw, &mut cr, &req.to_string()).await;
+        assert_eq!(v["result"]["note_id"], 61, "{body}: {v}");
+    }
+}
+
+/// create_mr：bot 已有同一個分支的 MR 時回傳既有的 (不再 POST)；label 以 search 查詢 (不受分頁上限)；
+/// issue_update 的 label 也一樣
+#[tokio::test]
+async fn create_mr_returns_the_bots_existing_mr_and_labels_are_searched() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/p"
+        })))
+        .mount(&s)
+        .await;
+    let open = |branch: &str, target: &str| {
+        json!([{"iid": 12, "author": {"id": 99, "username": "uran-bot"}, "source_project_id": 7,
+                "target_branch": target, "web_url": format!("{}/g/p/-/merge_requests/12", s.uri()),
+                "source_branch": branch}])
+    };
+    for (branch, body) in [
+        ("uran/fix", open("uran/fix", "main")),
+        ("uran/other", open("uran/other", "release")),
+        ("uran/new", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests"))
+            .and(query_param("source_branch", branch))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&s)
+            .await;
+    }
+    for b in ["uran%2Fnew", "main"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/projects/7/repository/branches/{b}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": "a".repeat(40)}})))
+            .mount(&s)
+            .await;
+    }
+    // 以 search 查詢、名稱完全相同才算 (500 個以上的 label 時，完整清單讀不到後面的)
+    let many: Vec<Value> = (0..100).map(|i| json!({"name": format!("many-{i}")})).collect();
+    for (search, body) in [
+        (
+            "uran-agent",
+            json!([{"name": "uran-agent-old"}, {"name": "uran-agent"}]),
+        ),
+        ("bug", json!([{"name": "bugfix"}])),
+        ("many", json!(many)),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/labels"))
+            .and(query_param("search", search))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"source_branch": "uran/new", "labels": "uran-agent"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"iid": 13, "web_url": ""})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/issues/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(0)
+        .mount(&s)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let create = |id: u64, branch: &str| {
+        json!({"id": id, "op": "create_mr", "args": {"project_id": 7, "branch": branch, "title": "t", "description": "d"}})
+            .to_string()
+    };
+    let v = call(&mut cw, &mut cr, &create(2, "uran/fix")).await;
+    assert_eq!(v["result"]["iid"], 12, "{v}");
+    assert_eq!(v["result"]["existing"], true);
+    assert_eq!(v["result"]["web_url"], format!("{}/g/p/-/merge_requests/12", s.uri()));
+    // 既有的 MR 目標不同：說明是哪個 MR
+    let v = call(&mut cw, &mut cr, &create(3, "uran/other")).await;
+    assert_eq!(v["error"], "branch uran/other already has MR !12 into release", "{v}");
+    let v = call(&mut cw, &mut cr, &create(4, "uran/new")).await;
+    assert_eq!(v["result"]["iid"], 13, "{v}");
+    // issue_update：搜尋結果只有相似的名稱 → 不存在；搜尋結果達到上限 → 無法確定，拒絕
+    for (id, label, want) in [
+        (5, "bug", "label \"bug\" does not exist in the project"),
+        (6, "many", "GET /projects/7/labels: too many labels match"),
+    ] {
+        let req = json!({"id": id, "op": "issue_update", "args": {"project_id": 7, "iid": 3, "add_labels": [label], "remove_labels": []}});
+        let v = call(&mut cw, &mut cr, &req.to_string()).await;
+        assert_eq!(v["error"], want, "{v}");
+    }
 }

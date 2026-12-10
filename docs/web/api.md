@@ -18,7 +18,7 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、監督的 Agent、Supervisor |
+| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、permission mode、監督的 Agent、Supervisor |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text}` |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、Auto 開啟、持有或被指定任務時拒絕 |
@@ -41,10 +41,19 @@
 | `POST /api/tasks/transfer` | 轉移：`{id, to}` |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
+| | 回覆 (`reply`) 的核准可帶 `{text}`：編輯後的內容，body 上限 192 KiB；其他核准與拒絕的 body 只能是 `{}` |
+| `GET /api/approvals/{id}/reply` | Agent 提出的回覆：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` |
+| | `body` 是 markdown 原文，遮蔽秘密；不是回覆的核准回錯誤 |
+| `GET /api/tasks/{id}/drafts` | MR 任務上 bot 的 draft note：`{total, drafts: [{id, note, truncated, path, line, reply}]}`，最多 20 則 |
+| `POST /api/tasks/{id}/drafts/publish` | 送出 bot 在這個 MR 上、清單上看過的 draft note：body `{draft_ids}` (1 到 20 個，不重複)，結果 `{published, total, failed?}`：中途失敗時 `failed` 為原因，`published` 為已送出的數量 |
+| `POST /api/tasks/{id}/drafts/delete` | 刪除一則：`{draft_id}` |
+| | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單 |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |
+| `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
+| `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
 | `GET /api/settings/version` | 版本 |
 | `POST /api/csp-report` | CSP 違規寫進 `daemon.log` 與主機稽核 |
@@ -77,7 +86,8 @@
 | | 永久轉送尚未開始時 `active` 為 false |
 | `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
 | `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent}` |
-| `POST /api/forwards/stop` | 停止：`{port}`，永久轉送一併從設定移除 |
+| `POST /api/forwards/db` | 轉送 db：`{port, minutes, permanent}` |
+| `POST /api/forwards/stop` | 停止：`{port}`，永久轉送一併從設定移除 (Environment 的 `forwards` 或 `db.forward`) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
 | `GET /api/audit/host?days=&q=&category=&origin=&event=&page=&size=` | 主機稽核，可篩選 |
@@ -141,6 +151,13 @@
 | | 只回未完成的 todo：`open`、`doing` |
 | | 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元 |
 | | 合計 ≤ 768 KiB |
+| 回覆的核准：`approvals.decide` 帶 `text` | 只用在 `reply` 的核准；先寫稽核，再在同一個 UPDATE 寫入內容、SHA-256 與核准 |
+| | daemon 發出前比對 SHA-256，不符就不發出 (核准改為 `denied`) |
+| | 核准後立即喚醒 daemon 發出；確定沒送到 GitLab (斷線、限流等) 時每 30 秒重試，到期後停止 |
+| `approvals.decide` 的稽核 | 寫稽核之後核准才失敗 (這之間被其他程序決定、任務取消、內容被改寫) 時，補一筆同欄位加 `result: conflict` |
+| draft note：`tasks.drafts`、`tasks.draft_publish`、`tasks.draft_delete` | 經 daemon 的 oberon 連線；GitLab 沒有啟用時回錯誤 |
+| | 專案與 iid 取自任務，不由 titania 提供 |
+| | oberon 的結果嚴格解析，多的欄位視為錯誤；內容遮蔽秘密 |
 | Agent 的 `CLAUDE.md`：`agents.get`、`agents.file` | 檔案在 agent 可寫的 workspace，core 不在主機讀寫 |
 | | core 在 Environment 的容器內以 `exec` 執行固定的 `sh -c`，`PATH=/usr/bin:/bin`，路徑以參數傳入 |
 | | agent 換成 symlink 也只落在容器看得到的範圍 |
@@ -155,11 +172,17 @@
 | | daemon 啟動時與每 30 秒依設定恢復或停止永久轉送 |
 | | port 小於 1024、等於 `web.port` 或已轉送時拒絕 |
 | | 暫時的轉送綁不到主機 port 時拒絕 |
+| 轉送 db：`forward.db` | 預設關閉；`db.enabled = false` 時拒絕 |
+| | 每條連線以 `compose exec -T db` 接到 db 容器的 5432，同 `uran db forward` |
+| | 暫時的規則同上 |
+| | 永久的只能一個，寫進 `db.forward`，稽核記 `loosening` |
+| | 停用 db 時一併移除 `db.forward` 並停止轉送 |
+| | WebUI 不顯示 db 的密碼，連線網址以 `uran db url` 取得 |
 
 | 類別 | core 的每分鐘上限 | 超過時每分鐘另記 |
 |---|---|---|
 | 讀取 | 1200 | |
-| 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse` | 30 | |
+| 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts` | 30 | |
 | 寫入 | 60 | |
 | Secret 寫入 | 5 | |
 | 其他帳號登入失敗 | 30 | |

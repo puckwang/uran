@@ -220,7 +220,7 @@ test("對話框：內容比視窗高時，標題與按鈕固定在視窗內，�
   await page.setViewportSize({ width: 1280, height: 600 });
   await login(page);
   await page.goto("/#/tasks");
-  await page.getByRole("toolbar").getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
   const dlg = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   // 先送出一次：每個欄位都顯示錯誤，內容變高
   await dlg.getByRole("button", { name: "建立任務" }).click();
@@ -284,7 +284,7 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   await login(page);
   // 新增 Agent 的 Environment 下拉：對話框內容不變成可捲動，卡片在按鈕下方且在視窗內
   await page.goto("/#/agents");
-  await page.getByRole("toolbar").getByRole("button", { name: "新增 Agent" }).click();
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "新增 Agent" }).click();
   const dlg = page.getByRole("dialog", { name: "新增 Agent" });
   const body = dlg.locator(".dialog-b");
   const scrolls = () => body.evaluate((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth);
@@ -327,5 +327,89 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   // 移開收起
   await page.mouse.move(1, 1);
   await expect(tip).toBeHidden();
+  await done();
+});
+
+test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的連結只是文字)、編輯後核准送出編輯的內容；CSP 不放寬也沒有違規", async ({ page }) => {
+  const done = await guard(page);
+  await page.request.get("/__e2e/approvals?reset=1&reply=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "回覆審查", exact: true }) });
+  await expect(card).toHaveClass(/ap-medium/);
+  // 核准前一定先開審查對話框
+  await card.getByRole("button", { name: "審查並核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "審查回覆" });
+  const preview = dlg.locator(".reply-preview");
+  await expect(preview.locator("h2")).toHaveText("修改建議");
+  await expect(preview.locator("strong")).toHaveText("請補上測試");
+  // 連結只有 https 的兩個：文件，與圖片語法 (image 規則關閉，剩下 `!` 與 https 的連結，不載入圖片)
+  await expect(preview.locator("a")).toHaveCount(2);
+  await expect(preview.locator("a").nth(1)).toHaveAttribute("href", "https://x.example/a.png");
+  const link = preview.locator("a").first();
+  await expect(link).toHaveAttribute("href", "https://docs.example.com/testing");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(preview.locator("script, img, iframe, [onerror]")).toHaveCount(0);
+  await expect(preview).toContainText("<script>alert(1)</script>");
+  await expect(preview).toContainText("危險");
+  expect((await page.request.get("/__e2e/decided").then((r) => r.json())).length).toBe(0);
+  // 編輯：預覽跟著更新，核准送出編輯後的內容
+  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByLabel("回覆內容").fill("改過的 **回覆**");
+  await expect(preview.locator("strong")).toHaveText("回覆");
+  await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
+  await expect(dlg).toBeHidden();
+  await expect(page.getByText("已核准：the reply will be posted by the GitLab bot")).toBeVisible();
+  expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "改過的 **回覆**" }]);
+  await done();
+});
+
+test("MR 任務的 draft note：純文字列出、刪除與全部送出都先確認 (取消不送出)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks?id=12");
+  const section = page.getByRole("region", { name: "Bot 的 draft note" });
+  await section.getByRole("button", { name: "檢視 draft note" }).click();
+  const items = section.locator(".tk-draft-list > li");
+  await expect(items).toHaveCount(2);
+  await expect(items.first().locator("pre")).toHaveText("LGTM <b>x</b>");
+  await expect(items.first().locator("b")).toHaveCount(0);
+  await expect(items.nth(1)).toContainText("src/login.ts:42");
+  // 刪除：取消不送出，確認後刪除
+  await items.first().getByRole("button", { name: "刪除" }).click();
+  let dlg = page.getByRole("dialog", { name: "刪除 draft note" });
+  await dlg.getByRole("button", { name: "取消" }).click();
+  await expect(items).toHaveCount(2);
+  await items.first().getByRole("button", { name: "刪除" }).click();
+  dlg = page.getByRole("dialog", { name: "刪除 draft note" });
+  await dlg.getByRole("button", { name: "刪除" }).click();
+  await expect(items).toHaveCount(1);
+  // 全部送出：確認的事實寫明會公開；只送出列出的 id (列出之後才在 GitLab 新增的不送出)
+  await section.getByRole("button", { name: "全部送出" }).click();
+  dlg = page.getByRole("dialog", { name: "送出 draft note" });
+  await expect(dlg).toContainText("無法改回 draft");
+  await page.request.get("/__e2e/drafts?add=1");
+  await dlg.getByRole("button", { name: "全部送出" }).click();
+  await expect(page.getByText("已送出 1 則 draft note")).toBeVisible();
+  expect(await page.request.get("/__e2e/drafts").then((r) => r.json())).toEqual([[102]]);
+  await expect(items).toHaveCount(1);
+  await expect(items.first().locator("pre")).toHaveText("新增的 201");
+  // 中途失敗：顯示已送出 n／N 與原因，提示重新載入
+  await page.request.get("/__e2e/drafts?add=1&fail=1");
+  await section.getByRole("button", { name: "重新整理" }).click();
+  await expect(items).toHaveCount(2);
+  await section.getByRole("button", { name: "全部送出" }).click();
+  await page.getByRole("dialog", { name: "送出 draft note" }).getByRole("button", { name: "全部送出" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: /已送出 1／2 則.*HTTP 502.*重新載入/ })).toBeVisible();
+  await expect(items).toHaveCount(1);
+  // 超過顯示上限 (20 則)：停用全部送出，以提示說明
+  await page.request.get("/__e2e/drafts?add=20");
+  await section.getByRole("button", { name: "重新整理" }).click();
+  await expect(items).toHaveCount(20);
+  await expect(section.getByText("只列出前 20 則 (共 21 則)")).toBeVisible();
+  await expect(section.getByRole("button", { name: "全部送出" })).toBeDisabled();
+  await expect(section.getByRole("img", { name: /超過 20 則時無法一次送出/ })).toBeVisible();
+  await page.request.get("/__e2e/reset");
   await done();
 });

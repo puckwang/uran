@@ -101,6 +101,16 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
   return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, reload };
 }
 
+/** `key` 改變時呼叫 `reload` (第一次 render 不呼叫：useApi 已在讀取)。例如清單即時更新後重讀詳情 */
+export function useReloadOn(key: unknown, reload: () => void): void {
+  const prev = useRef(key);
+  useEffect(() => {
+    if (Object.is(prev.current, key)) return;
+    prev.current = key;
+    reload();
+  }, [key, reload]);
+}
+
 /**
  * 送出中的狀態：同時只執行一個 (送出中再按會被忽略，即使畫面還沒更新成停用)。
  * 回傳 fn 的結果；被忽略時回 undefined。

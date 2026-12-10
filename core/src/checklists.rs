@@ -1,4 +1,4 @@
-//! review checklist：由 `git diff -U0` 產生，一個 hunk 一項；agent 為每一項加上 tag (例：`reviewed`、`issue`)，
+//! review checklist：由 `git diff -U0` (含還沒 `git add` 的新檔案) 產生，一個 hunk 一項 (沒有 hunk 的檔案一項)；agent 為每一項加上 tag (例：`reviewed`、`issue`)，
 //! 再以 tag 或缺少的 tag 篩選，確認每一段變更都看過。只能動自己的 checklist (docs/protocol.md)。
 //!
 //! 是 [`Store`] 的子模組 (共用連線與交易)。
@@ -70,31 +70,33 @@ pub fn valid_base(b: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'~' | b'^' | b'-'))
 }
 
-/// 在 agent 容器內執行的 git 參數 (repo 在 `/workspace/<agent>/<rel>`)：關閉 repo 設定能觸發的外部程式
-/// (fsmonitor、hooks、external diff、textconv)，`--end-of-options` 之後的基準不會被當成選項
+/// 在 agent 容器內執行 git 的 shell 腳本 (`$1` 為 repo、`$2` 為基準；都是位置參數，不經字串組合)：
+/// 1. `git diff -U0 <基準>`：已追蹤的檔案
+/// 2. 還沒 `git add` 的新檔案 (`ls-files --others --exclude-standard`，最多 [`MAX_ITEMS`] 個)：各以
+///    `git diff --no-index /dev/null <檔案>` 輸出 (檔名在 `--` 之後，不會被當成選項)
+///
+/// 關閉 repo 設定能觸發的外部程式 (fsmonitor、hooks、external diff、textconv)，固定 `a/`、`b/` 前綴；
+/// 非 ASCII 的檔名照原樣輸出 (其餘特殊字元仍以引號表示，parse_diff 會還原)
+const GIT_SCRIPT: &str = "\
+C='-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= -c diff.noprefix=false -c diff.mnemonicPrefix=false'
+O='--no-ext-diff --no-textconv --no-color --no-renames -U0 --src-prefix=a/ --dst-prefix=b/'
+cd -- \"$1\" || exit 1
+git $C diff $O --end-of-options \"$2\" -- || exit 1
+cd -- \"$(git $C rev-parse --show-toplevel)\" || exit 1
+git $C ls-files -z --others --exclude-standard | head -z -n 2000 | xargs -0 -r -n 1 git $C diff $O --no-index -- /dev/null
+exit 0
+";
+
+/// 在 agent 容器內執行的指令 (repo 在 `/workspace/<agent>/<rel>`)：固定的 [`GIT_SCRIPT`]，repo 與基準為位置參數
 pub fn git_args(agent: &str, rel: &str, base: &str) -> Vec<String> {
+    debug_assert_eq!(MAX_ITEMS, 2000, "GIT_SCRIPT 的 head -n");
     [
-        "git",
+        "/bin/sh",
         "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        // 非 ASCII 的檔名照原樣輸出 (其餘特殊字元仍以引號表示，parse_diff 會還原)
-        "core.quotePath=false",
-        "-c",
-        "diff.external=",
-        "-C",
+        GIT_SCRIPT,
+        "sh",
         &format!("/workspace/{agent}/{rel}"),
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--no-renames",
-        "-U0",
-        "--end-of-options",
         base,
-        "--",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -145,8 +147,41 @@ fn header_path(p: &str, prefix: &str) -> String {
     p.strip_prefix(prefix).unwrap_or(&p).to_string()
 }
 
+/// `diff --git a/<path> b/<path>` 的路徑 (`--no-renames`：兩邊相同)：有引號時取第一個，
+/// 沒有引號時以兩邊等長切開 (檔名可含空白)；切不開時取最後一個 ` b/` 之後
+fn git_line_path(rest: &str) -> String {
+    if rest.starts_with('"') {
+        let b = rest.as_bytes();
+        let mut i = 1;
+        while i < b.len() && b[i] != b'"' {
+            i += if b[i] == b'\\' { 2 } else { 1 };
+        }
+        let end = (i + 1).min(rest.len());
+        return header_path(&rest[..end], "a/");
+    }
+    if rest.len() >= 5 && (rest.len() - 5).is_multiple_of(2) {
+        let n = (rest.len() - 5) / 2;
+        if rest.is_char_boundary(2 + n)
+            && rest.starts_with("a/")
+            && rest[2 + n..].strip_prefix(" b/") == Some(&rest[2..2 + n])
+        {
+            return rest[2..2 + n].to_string();
+        }
+    }
+    rest.rsplit_once(" b/").map_or_else(String::new, |(_, p)| p.to_string())
+}
+
+/// 檔名：清除控制字元並截斷
+fn clean_file(p: &str) -> String {
+    p.chars()
+        .filter(|c| !crate::sanitize::is_unsafe(*c))
+        .take(MAX_FILE)
+        .collect()
+}
+
 /// `git diff -U0` 的輸出 → hunk 清單 (新檔案的行號；刪除的 hunk 以刪除位置的下一行標示)。
-/// 檔名取 `+++ b/` (刪除的檔案取 `--- a/`)，清除控制字元並截斷。
+/// 檔名取 `+++ b/` (刪除的檔案取 `--- a/`；都沒有時取 `diff --git` 那一行)，清除控制字元並截斷。
+/// 沒有 hunk 的檔案 (二進位、只改權限、新增或刪除的空檔) 列一項，行號為 0 (整個檔案)。
 /// `---`、`+++` 只在檔案的標頭 (`diff --git` 之後、第一個 `@@` 之前) 才是檔名：
 /// 內容中以 `-- `、`++ ` 開頭的行在 diff 裡也是 `--- `、`+++ `，不當成檔名
 pub fn parse_diff(text: &str) -> Vec<Hunk> {
@@ -154,24 +189,32 @@ pub fn parse_diff(text: &str) -> Vec<Hunk> {
     let mut old = String::new();
     let mut file = String::new();
     let mut header = false;
+    // 目前的檔案還沒有 hunk
+    let mut bare = false;
+    let flush = |out: &mut Vec<Hunk>, file: &str, bare: bool| {
+        if bare && !file.is_empty() {
+            out.push(Hunk {
+                file: file.to_string(),
+                start: 0,
+                end: 0,
+            });
+        }
+    };
     for line in text.lines() {
-        if line.starts_with("diff --git ") {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(&mut out, &file, bare);
             header = true;
+            bare = true;
             old.clear();
-            file.clear();
+            file = clean_file(&git_line_path(rest));
         } else if let Some(p) = line.strip_prefix("--- ").filter(|_| header) {
             old = header_path(p, "a/");
         } else if let Some(p) = line.strip_prefix("+++ ").filter(|_| header) {
-            file = if p == "/dev/null" {
+            file = clean_file(&if p == "/dev/null" {
                 old.clone()
             } else {
                 header_path(p, "b/")
-            };
-            file = file
-                .chars()
-                .filter(|c| !crate::sanitize::is_unsafe(*c))
-                .take(MAX_FILE)
-                .collect();
+            });
         } else if let Some(rest) = line.strip_prefix("@@ ") {
             header = false;
             // @@ -a[,b] +c[,d] @@
@@ -186,6 +229,7 @@ pub fn parse_diff(text: &str) -> Vec<Hunk> {
             if file.is_empty() {
                 continue;
             }
+            bare = false;
             let (start, end) = if count == 0 {
                 (start + 1, start + 1)
             } else {
@@ -198,6 +242,7 @@ pub fn parse_diff(text: &str) -> Vec<Hunk> {
             });
         }
     }
+    flush(&mut out, &file, bare);
     out
 }
 
@@ -575,12 +620,131 @@ diff --git a/my file.txt b/my file.txt
         ] {
             assert!(!valid_base(bad), "{bad}");
         }
+        // 固定的腳本；repo 與基準是位置參數 (不組進腳本)
         let a = git_args("main", "work/app", "origin/main");
-        let i = a.iter().position(|x| x == "--end-of-options").unwrap();
-        assert_eq!(&a[i + 1..], ["origin/main", "--"]);
-        assert!(a.contains(&"core.fsmonitor=false".to_string()));
-        assert!(a.contains(&"--no-ext-diff".to_string()) && a.contains(&"--no-textconv".to_string()));
-        assert!(a.contains(&"/workspace/main/work/app".to_string()));
+        assert_eq!(&a[..2], ["/bin/sh", "-c"]);
+        assert_eq!(&a[3..], ["sh", "/workspace/main/work/app", "origin/main"]);
+        assert_eq!(git_args("x", "y", "$(id)")[2], a[2]);
+        for want in [
+            "core.fsmonitor=false",
+            "core.hooksPath=/dev/null",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options \"$2\" --",
+            "--no-index -- /dev/null",
+        ] {
+            assert!(a[2].contains(want), "{want}");
+        }
+    }
+
+    /// 實際的 git (主機有 git、GNU head 與 xargs 時)：已追蹤的修改、還沒 `git add` 的新檔案、二進位、
+    /// 只改權限、新增的空檔都列出；.gitignore 的檔案不列；`-` 開頭、含空白或引號的檔名不被當成選項
+    #[test]
+    fn git_script_lists_untracked_binary_and_mode_changes() {
+        let has = |c: &str| {
+            std::process::Command::new(c)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !has("git") || !has("xargs") || !has("head") {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "1\n2\n").unwrap();
+        std::fs::write(repo.join("run.sh"), "echo\n").unwrap();
+        std::fs::write(repo.join("img.bin"), [0u8, 1, 2, 3]).unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("a.txt"), "1\nx\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(repo.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(repo.join("img.bin"), [9u8, 0, 8]).unwrap();
+        std::fs::write(repo.join("new.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        std::fs::write(repo.join("sub/-rf my \"f\".txt"), "x\n").unwrap();
+        std::fs::write(repo.join("empty"), "").unwrap();
+        std::fs::write(repo.join("ignored.txt"), "x\n").unwrap();
+        let mut argv = git_args("main", "x", "HEAD");
+        // 從子資料夾執行：新檔案的路徑仍相對於 repo 的根 (與 git diff 相同)
+        argv[4] = repo.join("sub").display().to_string();
+        let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let mut got: Vec<(String, i64, i64)> = parse_diff(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .map(|h| (h.file, h.start, h.end))
+            .collect();
+        got.sort();
+        let w = |f: &str, s, e| (f.to_string(), s, e);
+        assert_eq!(
+            got,
+            [
+                w("a.txt", 2, 2),
+                w("empty", 0, 0),
+                w("img.bin", 0, 0),
+                w("new.rs", 1, 2),
+                w("run.sh", 0, 0),
+                w("sub/-rf my \"f\".txt", 1, 1),
+            ]
+        );
+        // 不存在的基準：失敗 (不產生空的 checklist)
+        argv[5] = "no-such-ref".into();
+        let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert!(!out.status.success());
+    }
+
+    /// 沒有 hunk 的檔案 (二進位、只改權限、空檔) 列一項，行號 0；`diff --git` 那一行的路徑可含空白與引號
+    #[test]
+    fn files_without_hunks_are_listed() {
+        let diff = "\
+diff --git a/img.png b/img.png
+index 1..2 100644
+Binary files a/img.png and b/img.png differ
+diff --git a/my run.sh b/my run.sh
+old mode 100644
+new mode 100755
+diff --git \"a/q\\\"x\" \"b/q\\\"x\"
+new file mode 100644
+diff --git a/a b/a
+--- a/a
++++ b/a
+@@ -1 +1 @@
+";
+        let got: Vec<(String, i64)> = parse_diff(diff).into_iter().map(|h| (h.file, h.start)).collect();
+        assert_eq!(
+            got,
+            [
+                ("img.png".to_string(), 0),
+                ("my run.sh".to_string(), 0),
+                ("q\"x".to_string(), 0),
+                ("a".to_string(), 1),
+            ]
+        );
+        assert_eq!(git_line_path("a/x b/y"), "y");
+        assert_eq!(git_line_path("a/a b/c b/a b/c"), "a b/c");
+        // 沒有結尾的引號、跳脫在最後：不 panic
+        let _ = git_line_path("\"a/\\");
+        let _ = git_line_path("\"");
+        assert_eq!(git_line_path(""), "");
     }
 
     fn store() -> (tempfile::TempDir, Store) {

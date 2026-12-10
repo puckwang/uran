@@ -77,7 +77,7 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
-  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, supervises: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
+  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
     main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
@@ -128,6 +128,8 @@ const CONFIG_DEFAULTS = {
   "gitlab.extra_branch_prefixes": "",
   "gitlab.poll_interval": 60,
   "gitlab.comment_visibility": "internal",
+  "gitlab.comment_prefix": "",
+  "gitlab.comment_suffix": "",
   "gitlab.projects": ["group/app"],
   "gitlab.groups": [],
   "gitlab.exclude.projects": [],
@@ -170,13 +172,41 @@ const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user"
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
 const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
 
+/** agent 提出的回覆：markdown 與 XSS 的嘗試 */
+const REPLY_BODY = [
+  "## 修改建議",
+  "",
+  "**請補上測試**，參考 [文件](https://docs.example.com/testing)。",
+  "",
+  "<script>alert(1)</script> <img src=x onerror=alert(1)>",
+  "",
+  "[危險](javascript:alert(1)) [大小寫](JaVaScRiPt:alert(1)) [entity](&#106;avascript:alert(1)) [data](data:text/html,x) <javascript:alert(1)>",
+  "",
+  "![圖片](https://x.example/a.png)",
+].join("\n");
+
+const initialDrafts = () => [
+  { id: 101, note: "LGTM <b>x</b>", truncated: false, path: null, line: null, reply: false },
+  { id: 102, note: "這裡要檢查 null", truncated: false, path: "src/login.ts", line: 42, reply: false },
+];
+
 const state = {
+  // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
+  startNeeded: false,
+  /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
+  terms: { live: false, missing: [] },
   /** 誘餌檔被碰到而鎖住的 Environment */
   decoys: [{ environment: "sandbox", path: "/opt/backup/.env", events: ["open", "read"], at: iso(-30) }],
   sessions: new Map(), // sid -> { csrf, last }
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
   streams: [], // 每次 /api/stream 訂閱的 topic
   cspReports: [],
+  /** 核准與拒絕的請求 (回覆的編輯內容) */
+  decided: [],
+  /** bot 在 MR 上的 draft note */
+  drafts: initialDrafts(),
+  /** 送出的 draft id (每次一組) */
+  publishedDrafts: [],
   tasks: [
     { id: 12, title: "MR !34 review: 修正登入流程", body: "第一行\n第二行", status: "claimed", source: "gitlab", agent: "main", untrusted: false, created: iso(-90), updated: iso(-5) },
     { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n‮evil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
@@ -474,6 +504,31 @@ const mirrors = () => [
 /** 現在起 offsetMin 分鐘 (呼叫時的時間) */
 const isoNow = (offsetMin) => new Date(Date.now() + offsetMin * 60_000).toISOString();
 
+// ---- 條款風險 (同 core 的 crate::terms)
+const lower = (x) => x.replace(/[A-Z]/g, (c) => c.toLowerCase());
+function triggerers(cfg) {
+  const g = cfg.get("gitlab.trusted_users") ?? [];
+  const bot = lower(cfg.get("gitlab.bot_username") ?? "");
+  const out = [];
+  for (const n of [...g, ...(cfg.get("gitlab.mr.trusted_users") ?? g), ...(cfg.get("gitlab.issue.trusted_users") ?? g)]) {
+    if (lower(n) !== bot && !out.some((x) => lower(x) === lower(n))) out.push(n);
+  }
+  return out;
+}
+const apiKey = () => state.secrets.find((x) => x.name === "anthropic-api-key")?.set === true;
+const blockedBy = (cfg) => !apiKey() && triggerers(cfg).length > 1;
+function termsView() {
+  const auth = apiKey() ? "api_key" : "oauth";
+  if (!state.terms.live) return { auth, level: "none", people: [], environments: [], message: null };
+  const people = triggerers(state.config);
+  if (blockedBy(state.config))
+    return { auth, level: "blocked", people, environments: [], message: `已停止處理 GitLab 任務：目前使用 Claude 訂閱 (OAuth)，但有 ${people.length} 人可觸發：${people.join("、")}。以個人訂閱執行他人的請求，可能違反 Anthropic 條款。請只保留你自己，或設定 anthropic-api-key。` };
+  if (auth === "api_key" && people.length > 1 && state.terms.missing.length > 0)
+    return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：Environment ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
+  if (auth === "oauth" && people.length === 1) return { auth, level: "single", people, environments: [], message: "使用 Claude 訂閱 (OAuth)：只能由你本人觸發，請勿用自動化代替他人觸發。" };
+  return { auth, level: "none", people, environments: [], message: null };
+}
+
 /** 測試用：多種風險的待核准 (/__e2e/approvals?add=1) */
 const extraApprovals = () => [
   { id: 4, action: "package", agent: "reviewer", task_id: 16, summary: "npm is-odd 3.0.1\nreason: 需要判斷奇數\nline 3\nline 4\nline 5\nline 6 (展開後才看得到)\nline 7", status: "pending", created: isoNow(-5), expires: isoNow(50) },
@@ -709,10 +764,25 @@ async function handleApi(req, res, url) {
     const pending = url.searchParams.get("status") !== "all";
     return send(res, 200, state.approvals.filter((a) => !pending || a.status === "pending"));
   }
+  m = /^\/api\/approvals\/(\d+)\/reply$/.exec(path);
+  if (m && method === "GET") {
+    const a = state.approvals.find((x) => x.id === Number(m[1]));
+    if (!a || a.action !== "reply") return send(res, 409, { error: `approval ${m[1]} is not a reply (or does not exist)` });
+    return send(res, 200, { id: a.id, task_id: a.task_id, agent: a.agent, kind: "mr", project: "group/app", iid: 34, body: REPLY_BODY, sha256: "0".repeat(64), status: a.status, edited: false });
+  }
   m = /^\/api\/approvals\/(\d+)\/(approve|deny)$/.exec(path);
   if (m && method === "POST") {
     const a = state.approvals.find((x) => x.id === Number(m[1]));
     if (!a || a.status !== "pending") return send(res, 409, { error: "not pending" });
+    // 回覆的核准才可帶編輯後的內容 (其他與拒絕只能 {})
+    const body = await readBody(req, 200_000);
+    const keys = Object.keys(body ?? {});
+    if (keys.some((k) => k !== "text") || (keys.length > 0 && (a.action !== "reply" || m[2] !== "approve" || typeof body.text !== "string"))) return send(res, 400, { error: "invalid value", field: "text" });
+    state.decided.push({ id: a.id, verb: m[2], ...(keys.length > 0 ? { text: body.text } : {}) });
+    if (a.action === "reply" && m[2] === "approve") {
+      a.status = "approved";
+      return send(res, 200, { applied: "the reply will be posted by the GitLab bot" });
+    }
     a.status = m[2] === "approve" ? "approved" : "denied";
     if (m[2] === "approve" && a.action === "package") return send(res, 200, { applied: "added npm is-odd to the web environment" });
     return send(res, 200, {});
@@ -720,6 +790,36 @@ async function handleApi(req, res, url) {
   if (path === "/api/system") return send(res, 200, system());
   if (path === "/api/agents/usage") return send(res, 200, usage());
   if (path === "/api/agents/todos" && method === "GET") return send(res, 200, agentTodos());
+  m = /^\/api\/tasks\/(\d+)\/drafts(\/publish|\/delete)?$/.exec(path);
+  if (m) {
+    const t = state.tasks.find((x) => x.id === Number(m[1]));
+    if (!t || t.source !== "gitlab") return send(res, 409, { error: `task ${m[1]} is not a merge request task` });
+    if (!m[2] && method === "GET") return send(res, 200, { total: state.drafts.length, drafts: state.drafts.slice(0, 20) });
+    if (m[2] === "/publish" && method === "POST") {
+      // 只送出看過的 id (1–20 個、不重複)；有一個不在這個 MR 就整批拒絕
+      const b = await readBody(req);
+      const ids = b?.draft_ids;
+      if (Object.keys(b ?? {}).join() !== "draft_ids" || !Array.isArray(ids) || ids.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length || !ids.every((i) => Number.isInteger(i) && i > 0))
+        return send(res, 400, { error: "invalid value", field: "draft_ids" });
+      if (!ids.every((i) => state.drafts.some((d) => d.id === i))) return send(res, 409, { error: "a draft note is not on this merge request (nothing was published)" });
+      // ?fail=1 之後的一次：只送出第一則，第二則失敗 (oberon 中途停止)
+      const sent = state.failDraft ? ids.slice(0, 1) : ids;
+      state.drafts = state.drafts.filter((d) => !sent.includes(d.id));
+      state.publishedDrafts.push(sent);
+      if (state.failDraft && ids.length > 1) {
+        state.failDraft = false;
+        return send(res, 200, { published: sent.length, total: ids.length, failed: "PUT /projects/7/merge_requests/34/draft_notes/2/publish: HTTP 502 (temporary, not retried: may have been applied)" });
+      }
+      return send(res, 200, { published: ids.length, total: ids.length });
+    }
+    if (m[2] === "/delete" && method === "POST") {
+      const b = await readBody(req);
+      if (Object.keys(b ?? {}).join() !== "draft_id" || !Number.isInteger(b.draft_id)) return send(res, 400, { error: "invalid value", field: "draft_id" });
+      if (!state.drafts.some((d) => d.id === b.draft_id)) return send(res, 409, { error: "no such draft note on this merge request" });
+      state.drafts = state.drafts.filter((d) => d.id !== b.draft_id);
+      return send(res, 200, {});
+    }
+  }
   m = /^\/api\/tasks\/(\d+)\/events$/.exec(path);
   if (m && method === "GET") {
     const t = state.tasks.find((x) => x.id === Number(m[1]));
@@ -768,7 +868,7 @@ async function handleApi(req, res, url) {
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -780,7 +880,8 @@ async function handleApi(req, res, url) {
     if (!rulesOk) return send(res, 400, { error: "invalid value", field: "rules" });
     // 同 proto：model 必填 (可為 null)、名稱的清單
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "concurrency,environment,model,name,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "concurrency,environment,model,name,permission_mode,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
+    if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
     if (!names(b.supervises, 16) || !names(b.supervisors, 64)) return send(res, 400, { error: "invalid value", field: "supervises" });
@@ -794,7 +895,7 @@ async function handleApi(req, res, url) {
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, supervises: b.supervises, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1092,7 +1193,10 @@ async function handleApi(req, res, url) {
     return send(
       res,
       200,
-      state.forwards.filter((f) => f.permanent || f.until_ms > Date.now()).map((f) => ({ ...f, active: running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.port) })),
+      state.forwards
+        .filter((f) => f.permanent || f.until_ms > Date.now())
+        .filter((f) => !f.db || state.config.get("db.enabled") === true)
+        .map((f) => ({ ...f, active: f.db ? true : running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.port) })),
     );
   }
   if (path === "/api/forwards/ports" && method === "GET") return send(res, 200, listening());
@@ -1109,6 +1213,21 @@ async function handleApi(req, res, url) {
       if (!env.forwards.includes(b.port)) env.forwards.push(b.port);
     }
     return send(res, 200, {});
+  }
+  // 內建 PostgreSQL 的轉送 (core 的 forward.db)：db 停用時拒絕；永久只有一個
+  if (path === "/api/forwards/db" && method === "POST") {
+    const b = await readBody(req);
+    const keys = Object.keys(b);
+    if (keys.some((k) => !["port", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (!Number.isInteger(b.port) || b.port < 1 || b.port > 65535) return send(res, 400, { error: "invalid value", field: "port" });
+    if (!Number.isInteger(b.minutes) || b.minutes < 1 || b.minutes > 480) return send(res, 400, { error: "invalid value", field: "minutes" });
+    if (b.permanent !== undefined && typeof b.permanent !== "boolean") return send(res, 400, { error: "invalid value", field: "permanent" });
+    if (b.port < 1024) return send(res, 409, { error: "ports below 1024 cannot be forwarded to the host" });
+    if (state.config.get("db.enabled") !== true) return send(res, 409, { error: "the database is disabled" });
+    if (state.forwards.some((f) => f.port === b.port)) return send(res, 409, { error: `port ${b.port} is already forwarded` });
+    if (b.permanent && state.forwards.some((f) => f.db && f.permanent)) return send(res, 409, { error: "the database is already forwarded" });
+    state.forwards.push({ environment: "", db: true, port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: !!b.permanent });
+    return send(res, 200, { until_ms: null });
   }
   if (path === "/api/forwards/stop" && method === "POST") {
     const b = await readBody(req);
@@ -1149,6 +1268,8 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/pending") {
     return send(res, 200, [
+      ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
+      ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
       ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1, at_ms: now - 80 * 60_000 }] : []),
@@ -1305,6 +1426,7 @@ async function handleApi(req, res, url) {
     s.set = true;
     s.updated = iso(0);
     state.secretWrites.push(b.name);
+    state.startNeeded = true;
     return send(res, 200, {});
   }
   if (path === "/api/settings/config" && method === "GET") {
@@ -1329,10 +1451,25 @@ async function handleApi(req, res, url) {
         proposed++;
       } else {
         state.config.set(c.key, c.value === null ? CONFIG_DEFAULTS[c.key] : c.value);
+        if (c.key.startsWith("gitlab.")) state.startNeeded = true;
+        // 停用 db：db 的轉送一併停止並從設定移除 (同 core)
+        if (c.key === "db.enabled" && state.config.get("db.enabled") !== true) state.forwards = state.forwards.filter((f) => !f.db);
         saved++;
       }
     }
     return send(res, 200, { saved, proposed });
+  }
+  if (path === "/api/terms" && method === "GET") return send(res, 200, termsView());
+  if (path === "/api/settings/config/check" && method === "POST") {
+    const b = await readBody(req);
+    const changes = Array.isArray(b.changes) ? b.changes : [];
+    const next = new Map(state.config);
+    for (const c of changes) {
+      if (!state.config.has(c.key)) return send(res, 400, { error: "unknown setting", field: "key" });
+      if (!CONFIRM.has(c.key) && !READ_ONLY.has(c.key)) next.set(c.key, c.value === null ? CONFIG_DEFAULTS[c.key] : c.value);
+    }
+    const would = !blockedBy(state.config) && blockedBy(next);
+    return send(res, 200, { would_block: would, message: would ? "變更後將停止處理 GitLab 任務：使用 Claude 訂閱 (OAuth) 時，只能有一人可觸發。" : null });
   }
   if (path === "/api/settings/config/cancel" && method === "POST") {
     const b = await readBody(req);
@@ -1352,11 +1489,17 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
     if (url.pathname === "/__e2e/reset") {
+      state.drafts = initialDrafts();
+      state.publishedDrafts = [];
+      state.failDraft = false;
+      state.decided = [];
       state.network = structuredClone(INITIAL.network);
       state.packages = structuredClone(INITIAL.packages);
       state.learn = structuredClone(INITIAL.learn);
       for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
+      state.startNeeded = false;
+      state.terms = { live: false, missing: [] };
       return send(res, 200, {});
     }
     // 測試用：多種風險的待核准 (?add=1)；?reset=1 回到初始的核准
@@ -1371,11 +1514,37 @@ const server = createServer(async (req, res) => {
           { id: 11, action: "claim", agent: "reviewer", task_id: 18, summary: "claim task 18 (not in the auto rules)", status: "pending", created: isoNow(-1), expires: isoNow(40) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
+      // ?reply=1：agent 以 propose_reply 提出的回覆
+      if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       // ?forward=1：agent 以 request_forward 要求的永久轉送
       if (url.searchParams.get("forward") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 8), { id: 8, action: "forward", agent: "main", task_id: 12, summary: "forward port 5173 of environment default (permanent)", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       return send(res, 200, {});
     }
+    if (url.pathname === "/__e2e/decided") return send(res, 200, state.decided);
+    // 測試用：bot 的 draft note (?add=N 在 GitLab 上新增 N 則；回傳送出過的 id)
+    if (url.pathname === "/__e2e/drafts") {
+      const n = Number(url.searchParams.get("add") ?? 0);
+      if (url.searchParams.get("fail") === "1") state.failDraft = true;
+      for (let i = 0; i < n; i++) {
+        state.nextDraft = (state.nextDraft ?? 200) + 1;
+        const id = state.nextDraft;
+        state.drafts.push({ id, note: `新增的 ${id}`, truncated: false, path: null, line: null, reply: false });
+      }
+      return send(res, 200, state.publishedDrafts);
+    }
     // 測試用：白名單與學習模式的狀態
+    // 測試用：條款風險 (?live=1|0、?missing=default,web、?key=1|0 為 anthropic-api-key 是否設定)
+    if (url.pathname === "/__e2e/terms") {
+      if (url.searchParams.has("live")) state.terms.live = url.searchParams.get("live") === "1";
+      if (url.searchParams.has("missing")) state.terms.missing = (url.searchParams.get("missing") ?? "").split(",").filter(Boolean);
+      // ?trusted=a,b：直接改信任的使用者 (core 送來含 HTML 的帳號時的顯示)
+      if (url.searchParams.has("trusted")) state.config.set("gitlab.trusted_users", (url.searchParams.get("trusted") ?? "").split(",").filter(Boolean));
+      if (url.searchParams.has("key")) {
+        const k = state.secrets.find((x) => x.name === "anthropic-api-key");
+        k.set = url.searchParams.get("key") === "1";
+      }
+      return send(res, 200, {});
+    }
     // 測試用：auto 是否可以啟動 (?ready=0|1)
     if (url.pathname === "/__e2e/auto") {
       // ?failOrder=1：分派順序的儲存失敗 (409)

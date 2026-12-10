@@ -29,6 +29,8 @@ pub enum Route {
     SecretsSet,
     Config,
     ConfigSave,
+    ConfigCheck,
+    Terms,
     ConfigCancel,
     Version,
     CspReport,
@@ -36,6 +38,12 @@ pub enum Route {
     AgentsUsage,
     AgentsTodos,
     TaskEvents(Id),
+    /// MR 任務：bot 的 draft note (列出、全部送出、刪除一則)
+    TaskDrafts(Id),
+    TaskDraftPublish(Id),
+    TaskDraftDelete(Id),
+    /// agent 提出的回覆 (`propose_reply`) 的內容
+    ApprovalReply(Id),
     Auto,
     AutoStart,
     AutoStop,
@@ -70,6 +78,7 @@ pub enum Route {
     Forwards,
     ForwardPorts,
     ForwardStart,
+    ForwardDb,
     ForwardStop,
     AuditSummary,
     AuditRecords,
@@ -126,12 +135,13 @@ impl Route {
         use Route::*;
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
-            | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCancel | AutoStart
-            | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
-            | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
-            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel
+            | AutoStart | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
+            | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave
+            | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
-            | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream => Method::POST,
+            | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
+            | TaskDraftPublish(_) | TaskDraftDelete(_) => Method::POST,
             _ => Method::GET,
         }
     }
@@ -147,9 +157,11 @@ impl Route {
             Route::AddTask => TASK_BODY,
             Route::CspReport => CSP_BODY,
             Route::SecretsSet => SECRET_BODY,
-            Route::ConfigSave => CONFIG_BODY,
+            Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             Route::LearnApply => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
+            // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
+            Route::Decide(_, true) => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
             Route::AgentSave => AGENT_BODY,
@@ -165,7 +177,15 @@ impl Route {
         self.method() == Method::POST
             && !matches!(
                 self,
-                Login | Logout | SessionsRevoke | CspReport | Stream | ClaudeAdd | ClaudeUpdate | MarketBrowse
+                Login
+                    | Logout
+                    | SessionsRevoke
+                    | CspReport
+                    | Stream
+                    | ClaudeAdd
+                    | ClaudeUpdate
+                    | MarketBrowse
+                    | ConfigCheck
             )
     }
 
@@ -186,6 +206,7 @@ impl Route {
                 | ForwardPorts
                 | Mirrors
                 | Pending
+                | Terms
                 | Quota
                 | Learn
                 | Tasks
@@ -218,7 +239,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 71] = [
+pub const FIXED: [(&str, Route); 74] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -234,6 +255,8 @@ pub const FIXED: [(&str, Route); 71] = [
     ("/api/settings/secrets", Route::Secrets),
     ("/api/settings/config", Route::Config),
     ("/api/settings/config/cancel", Route::ConfigCancel),
+    ("/api/settings/config/check", Route::ConfigCheck),
+    ("/api/terms", Route::Terms),
     ("/api/settings/version", Route::Version),
     ("/api/csp-report", Route::CspReport),
     ("/api/system", Route::System),
@@ -273,6 +296,7 @@ pub const FIXED: [(&str, Route); 71] = [
     ("/api/forwards", Route::Forwards),
     ("/api/forwards/ports", Route::ForwardPorts),
     ("/api/forwards/start", Route::ForwardStart),
+    ("/api/forwards/db", Route::ForwardDb),
     ("/api/forwards/stop", Route::ForwardStop),
     ("/api/audit/summary", Route::AuditSummary),
     ("/api/audit/records", Route::AuditRecords),
@@ -293,12 +317,16 @@ pub const FIXED: [(&str, Route); 71] = [
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 5] = [
+pub const WITH_ID: [&str; 9] = [
     "/api/tasks/{id}/cancel",
     "/api/tasks/{id}/requeue",
     "/api/tasks/{id}/events",
+    "/api/tasks/{id}/drafts",
+    "/api/tasks/{id}/drafts/publish",
+    "/api/tasks/{id}/drafts/delete",
     "/api/approvals/{id}/approve",
     "/api/approvals/{id}/deny",
+    "/api/approvals/{id}/reply",
 ];
 
 /// 路徑 → 路由；API 以外的路徑一律是頁面或靜態檔。未知的 API 路徑為 `None` (404)。
@@ -319,6 +347,10 @@ pub fn route(path: &str) -> Option<Route> {
         ["", "api", "tasks", n, "cancel"] => Some(CancelTask(id(n)?)),
         ["", "api", "tasks", n, "requeue"] => Some(RequeueTask(id(n)?)),
         ["", "api", "tasks", n, "events"] => Some(TaskEvents(id(n)?)),
+        ["", "api", "tasks", n, "drafts"] => Some(TaskDrafts(id(n)?)),
+        ["", "api", "tasks", n, "drafts", "publish"] => Some(TaskDraftPublish(id(n)?)),
+        ["", "api", "tasks", n, "drafts", "delete"] => Some(TaskDraftDelete(id(n)?)),
+        ["", "api", "approvals", n, "reply"] => Some(ApprovalReply(id(n)?)),
         ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
         ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
         _ => None,
@@ -413,6 +445,22 @@ mod tests {
             "/api/todo",
             "/api/todos",
             "/api/../index.html",
+            "/api/tasks/0/drafts",
+            "/api/tasks/-1/drafts",
+            "/api/tasks/01/drafts",
+            "/api/tasks/9007199254740992/drafts",
+            "/api/tasks/1/drafts/",
+            "/api/tasks/1/DRAFTS",
+            "/api/tasks/1/drafts/Publish",
+            "/api/tasks/1/drafts/publish/",
+            "/api/tasks/1/drafts/1",
+            "/api/tasks/1/drafts/1/delete",
+            "/api/tasks/1/drafts%2Fdelete",
+            "/api/tasks/1/drafts/create",
+            "/api/tasks/1/drafts/../cancel",
+            "/api/approvals/1/Reply",
+            "/api/approvals/0/reply",
+            "/api/approvals/1/reply/",
         ] {
             assert_eq!(route(unknown), None, "{unknown}");
         }
@@ -501,6 +549,17 @@ mod tests {
         assert_eq!(Route::LearnApply.body_limit(), 163_840);
         assert_eq!(Route::AutoStart.body_limit(), 4096);
         assert_eq!(Route::System.body_limit(), 0);
+        let one = id("1").unwrap();
+        assert_eq!(Route::Decide(one, true).body_limit(), DOCUMENT_BODY);
+        assert_eq!(Route::Decide(one, false).body_limit(), SMALL_BODY);
+        assert_eq!(Route::TaskDrafts(one).method(), Method::GET);
+        assert_eq!(Route::TaskDrafts(one).body_limit(), 0);
+        assert_eq!(Route::ApprovalReply(one).method(), Method::GET);
+        for r in [Route::TaskDraftPublish(one), Route::TaskDraftDelete(one)] {
+            assert_eq!(r.method(), Method::POST, "{r:?}");
+            assert_eq!(r.body_limit(), SMALL_BODY, "{r:?}");
+            assert!(r.needs_session() && r.changes_data(), "{r:?}");
+        }
         for r in [
             Route::AutoStart,
             Route::AutoStop,

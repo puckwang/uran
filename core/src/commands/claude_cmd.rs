@@ -11,6 +11,8 @@ use std::path::Path;
 
 use super::Context;
 use crate::claude;
+use crate::claude::PLUGIN_MANIFEST;
+pub use crate::claude::{code_files, runs_code};
 use crate::cli::{ClaudeCmd, ClaudeKind, MarketplaceCmd};
 use crate::error::{Error, Result};
 use crate::sanitize::terminal_safe;
@@ -50,105 +52,7 @@ fn subdir(kind: ClaudeKind) -> &'static str {
     }
 }
 
-const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
 const MARKETPLACE_MANIFEST: &str = ".claude-plugin/marketplace.json";
-
-/// Markdown frontmatter (`---` 之間) 有沒有頂層的 `hooks`、`mcpServers` (skill、subagent、command 可在此宣告 hook)。
-/// 頂層只接受 `key:`、`"key":`、`'key':` (key 為英數、`_`、`-`)、註解與空行；其他 YAML 寫法 (flow mapping、`?`、
-/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。
-fn frontmatter_runs_code(data: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(data);
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        return false;
-    }
-    for line in lines {
-        if line.trim_end() == "---" {
-            return false;
-        }
-        if line.starts_with([' ', '\t']) || line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // 頂層的 key (不論大小寫)：`hooks:`、`"mcpServers":`；看不懂的寫法視為有
-        let Some((raw, _)) = line.split_once(':') else {
-            return true;
-        };
-        let raw = raw.trim_end();
-        let key = match raw.as_bytes() {
-            [q @ (b'"' | b'\''), .., e] if q == e && raw.len() >= 2 => &raw[1..raw.len() - 1],
-            _ => raw,
-        };
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return true;
-        }
-        if ["hooks", "mcpservers"].contains(&key.to_ascii_lowercase().as_str()) {
-            return true;
-        }
-    }
-    true
-}
-
-/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook 與 MCP server (`hooks/hooks.json`、`.mcp.json`，
-/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`。
-/// 檔名不分大小寫 (macOS 的掛載不分大小寫)。回傳原因 (空的表示沒有)。
-pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
-    let mut why: Vec<String> = code_files(base, files).into_iter().map(|(w, _)| w).collect();
-    why.dedup();
-    why
-}
-
-/// 會執行程式的原因與對應的檔案 (`rel`；hook 的資料夾為其中每個檔案)
-pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
-    let mut why = Vec::new();
-    if base.to_ascii_lowercase().starts_with("hooks/") {
-        why.push(("a hook script".to_string(), ""));
-        for (rel, _) in files {
-            why.push(("a hook script".to_string(), rel.as_str()));
-        }
-    }
-    for (rel, data) in files {
-        // 單一檔案 (rule、command 等) 的相對路徑是空的
-        let tail = if rel.is_empty() || rel == base {
-            base.to_string()
-        } else {
-            match rel.strip_prefix(&format!("{base}/")) {
-                Some(t) => t.to_string(),
-                None => continue,
-            }
-        };
-        let tail = tail.to_ascii_lowercase();
-        let tail = tail.as_str();
-        if tail.ends_with(".md") && frontmatter_runs_code(data) {
-            why.push((
-                format!(
-                    "hooks or MCP servers in the frontmatter of {}",
-                    terminal_safe(if rel.is_empty() { base } else { rel })
-                ),
-                rel.as_str(),
-            ));
-        }
-        if tail == "hooks/hooks.json" {
-            why.push(("plugin hooks (hooks/hooks.json)".into(), rel.as_str()));
-        }
-        if tail == ".mcp.json" {
-            why.push(("MCP servers (.mcp.json)".into(), rel.as_str()));
-        }
-        if tail == ".lsp.json" {
-            why.push(("LSP servers (.lsp.json)".into(), rel.as_str()));
-        }
-        if tail == PLUGIN_MANIFEST {
-            // 解析失敗時視為可能含有 (fail closed)
-            let v: serde_json::Value = serde_json::from_slice(data).unwrap_or(serde_json::Value::Null);
-            for key in ["hooks", "mcpServers", "lspServers"] {
-                if v.is_null() || v.get(key).is_some() {
-                    why.push((format!("{key} in plugin.json"), rel.as_str()));
-                }
-            }
-        }
-    }
-    why.dedup();
-    why
-}
 
 /// (相對路徑, 內容) 的清單
 type Files = Vec<(String, Vec<u8>)>;

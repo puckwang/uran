@@ -25,6 +25,7 @@ pub mod repo_state;
 pub mod sanitize;
 pub mod secrets;
 pub mod tasks;
+pub mod terms;
 pub mod time;
 pub mod tls;
 pub mod trend;

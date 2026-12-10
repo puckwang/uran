@@ -31,7 +31,7 @@ struct State {
     token: String,
     log: Vec<Value>,
     posted_notes: Vec<Value>,
-    /// 未發布的 draft note (bulk_publish 時移到 `posted_notes`，DELETE 時刪除)
+    /// 未發布的 draft note (bulk_publish 與單則 publish 時移到 `posted_notes`，DELETE 時刪除)
     drafts: Vec<Value>,
     created_mrs: Vec<Value>,
     done: HashSet<u64>,
@@ -363,13 +363,17 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 .filter(|x| x["project"] == pid && x["source_branch"] == src.as_str())
                 .map(|x| {
                     json!({"iid": x["iid"], "author": st.user(x["author"].as_str().unwrap_or("")),
-                        "source_project_id": x.get("source_project").cloned().unwrap_or(json!(pid))})
+                        "source_project_id": x.get("source_project").cloned().unwrap_or(json!(pid)),
+                        "target_branch": x["target_branch"].as_str().unwrap_or("main")})
                 })
                 .chain(
                     st.created_mrs
                         .iter()
                         .filter(|x| x["project"] == pid && x["source_branch"] == src.as_str())
-                        .map(|x| json!({"iid": x["iid"], "author": bot, "source_project_id": pid})),
+                        .map(|x| {
+                            json!({"iid": x["iid"], "author": bot, "source_project_id": pid,
+                                "target_branch": x["target_branch"].as_str().unwrap_or("main")})
+                        }),
                 )
                 .collect();
             page(req, items)
@@ -496,6 +500,24 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 body: Vec::new(),
             }
         }
+        ("PUT", ["projects", pid, "merge_requests", iid, "draft_notes", did, "publish"]) => {
+            let (p, i, d) = (num(pid).unwrap_or(0), num(iid).unwrap_or(0), num(did).unwrap_or(0));
+            let Some(at) = st
+                .drafts
+                .iter()
+                .position(|x| x["project"] == p && x["iid"] == i && x["id"] == d)
+            else {
+                return json_resp(404, json!({"message": "404 Not found"}));
+            };
+            let draft = st.drafts.remove(at);
+            st.posted_notes.push(draft);
+            st.record(req, json!({}));
+            Resp {
+                status: 204,
+                headers: vec![],
+                body: Vec::new(),
+            }
+        }
         ("DELETE", ["projects", pid, "merge_requests", iid, "draft_notes", did]) => {
             let (p, i, d) = (num(pid).unwrap_or(0), num(iid).unwrap_or(0), num(did).unwrap_or(0));
             let Some(at) = st
@@ -555,10 +577,13 @@ fn api(st: &mut State, req: &Req) -> Resp {
         }
         ("GET", ["projects", pid, "labels"]) => {
             let pid = num(pid).unwrap_or(0);
+            // `search`：名稱含這個字串 (不分大小寫)，與 GitLab 相同
+            let search = req.query("search").unwrap_or_default().to_lowercase();
             let items = st
                 .list("labels")
                 .into_iter()
                 .filter(|l| l["project"] == pid)
+                .filter(|l| l["name"].as_str().unwrap_or("").to_lowercase().contains(&search))
                 .map(|l| json!({"name": l["name"]}))
                 .collect();
             page(req, items)

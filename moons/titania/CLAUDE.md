@@ -56,6 +56,7 @@ podman compose --profile dev run --rm dev
 - 回給前端的 JSON 以 struct 序列化 (固定結構)，不轉送 core 的整包結果；core 的錯誤訊息先限制長度並換掉隱藏字元。
 - 新增 API：更新 `src/routes.rs` 的白名單與 body 上限、`src/api.rs`、`docs/protocol.md`、根目錄 `docs/web/README.md`，並在 `tests/server.rs` 加入案例；需要新的 op 時同時修改 `proto/` 與 core。
 - 前端的說明文字一律放在說明 icon (`InfoTip` 的 ⓘ、`Tip` 的 `i` 或 `!`，hover 或 focus 顯示)，不在頁面、表單、對話框或空狀態寫說明段落；確認對話框列出的後果 (`facts`) 不算說明。
+    - 例外：條款風險 (以 Claude 訂閱執行他人的請求) 的提示要一直看得到，以 `Callout` (同 GitHub 的 alert：說明、注意、警告) 顯示在頁面上。
 
 ### 安全
 

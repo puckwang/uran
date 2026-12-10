@@ -1,9 +1,28 @@
 #!/bin/sh
 # uran：managed 的 statusLine。把 Claude 訂閱的配額 (rate_limits：5 小時、每週的使用百分比與重置時間)
-# 交給 miranda (POST /hook/quota，有變化時才送，背景送出)，再印出狀態列：使用者設定 (~/.claude/settings.json)
+# 交給 miranda (POST /hook/quota，和上次送達的不同時才送，背景送出)，再印出狀態列：使用者設定 (~/.claude/settings.json)
 # 有自己的 statusLine 指令時改由它輸出，其次是 WebUI 編輯的 ~/.claude/hooks/statusline.sh，否則印出模型與配額。
 # 失敗不影響 Claude Code。
 set -u
+# 超過 1 分鐘的鎖 `$1` (持有者異常結束) 的接手：接手本身以 `$1.takeover` (mkdir) 序列化，取得後重新確認仍是過期的，
+# 才以 mv 原子地改名後刪除 (同時發現過期的程序不會刪掉別人剛接手建立的新鎖)。接手的鎖也超過 1 分鐘時同樣改名刪除。
+# 刪除了過期的鎖回傳 0；否則 (沒有過期、別人正在接手) 回傳非 0，呼叫端繼續等待或這次不送
+unstale() {
+	old() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
+	old "$1" || return 1
+	if ! mkdir "$1.takeover" 2>/dev/null; then
+		old "$1.takeover" && mv "$1.takeover" "$1.takeover.stale.$$" 2>/dev/null && rmdir "$1.takeover.stale.$$" 2>/dev/null
+		return 1
+	fi
+	rc=1
+	if old "$1" && mv "$1" "$1.stale.$$" 2>/dev/null; then
+		rmdir "$1.stale.$$" 2>/dev/null
+		rc=0
+	fi
+	rmdir "$1.takeover" 2>/dev/null
+	return $rc
+}
+
 input=$(head -c 1048576) || exit 0
 if [ -n "${URAN_AGENT:-}" ]; then
 	# 只有一個區間時也回報 (另一個不放進 body)
@@ -17,11 +36,17 @@ if [ -n "${URAN_AGENT:-}" ]; then
 	if [ -n "$body" ]; then
 		state="${HOME:-/tmp}/.cache/uran-hook"
 		last="$state/quota-${URAN_AGENT}"
-		if [ "$(cat "$last" 2>/dev/null)" != "$body" ] && mkdir -p "$state" 2>/dev/null; then
-			printf '%s' "$body" >"$last" 2>/dev/null
-			(curl -s -m 3 --noproxy '*' -o /dev/null -X POST "http://miranda:8080/hook/quota" \
+		# 送達 (miranda 回了 5xx 以外的 HTTP 狀態) 後才記下已送的內容：送不出去時下次再送。
+		# 每個 agent 同時只有一個在送 (mkdir 鎖；拿不到就這次不送，下次的狀態列再送)：較舊的內容不會晚到而蓋掉較新的。
+		# 持有者異常結束留下的鎖 (超過 1 分鐘) 由 unstale 接手 (同 report)；接手失敗時這次不送
+		lock="$last.lock"
+		unstale "$lock"
+		if [ "$(cat "$last" 2>/dev/null)" != "$body" ] && mkdir -p "$state" 2>/dev/null && mkdir "$lock" 2>/dev/null; then
+			(trap 'rmdir "$lock" 2>/dev/null' EXIT
+			code=$(curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code}' -X POST "http://miranda:8080/hook/quota" \
 				-H 'Content-Type: application/json' -H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION:-}" \
-				--data-binary "$body" >/dev/null 2>&1 &)
+				--data-binary "$body" 2>/dev/null)
+			case "$code" in [1-4][0-9][0-9]) printf '%s' "$body" >"$last" 2>/dev/null ;; esac) </dev/null >/dev/null 2>&1 &
 		fi
 	fi
 fi

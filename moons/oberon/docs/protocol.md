@@ -21,6 +21,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 |---|---|
 | core → oberon 請求 | `{"id":N,"op":"…","args":{…}}` |
 | oberon → core 回覆 | `{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}` |
+| | `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭 |
+| | 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`) 中所有 API 呼叫共用一個 45 秒的總期限 |
 | oberon → core 事件 | `{"event":"new_task","seq":S,"task":{…}}` |
 | | `{"event":"poll","report":{…}}` |
 | | `{"event":"api","calls":[…],"dropped":N}` |
@@ -177,10 +179,14 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | `comment` | `kind`、`project_id`、`iid` | |
 | | `body` | core 已清洗，≤ 512 KiB |
 | | `position` | 選用，只限 MR：`path`、`line`、`side` `new`\|`old` |
+| | | 依 MR 的 `/diffs` 補上改名檔案的 `old_path`，未變更的行同時給 `old_line` 與 `new_line`；查不到時只給指定的一側 |
 | | `reply_to` | 選用，回在這則留言的 thread |
 | | | 不可與 `position` 同時 |
 | | `context_note` | 選用，觸發任務的留言 |
-| | `result` | `note_id` |
+| | `draft` | 選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`) |
+| | | 只限 MR；`reply_to` 轉成 `in_reply_to_discussion_id`，`position` 同上 |
+| | | draft note 沒有 internal，使用者送出後是公開留言 |
+| | `result` | `note_id`；`draft` 時為 `draft_id`、`draft: true` |
 | | | 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal |
 | `review` | `project_id`、`iid`、`action` | |
 | | `action: approve`、`unapprove` | 需 `allow.approve` |
@@ -196,7 +202,23 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed |
 | | | bot 不是 reviewer 時，GitLab 忽略這個欄位 |
 | | | 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤 |
+| | | `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除) |
+| | | 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則 |
+| | | 之後 agent 並行建立的 draft 不會一起送出；不設 reviewer 狀態 |
 | | `result` | `action`、`sha`：目前的 MR HEAD |
+| `drafts` | `project_id`、`iid` | WebUI：bot 在這個 MR 的 draft note，範圍內才可以 |
+| | `result` | `total`；`drafts`：最多 20 則 `{id, note, truncated, path, line, reply}` |
+| | | `note` 移除隱藏字元，最多 10000 個字元 (`truncated`)；`path`、`line` 為程式碼行上的 draft |
+| | | 500 則以上時拒絕 |
+| `draft_publish` | `project_id`、`iid`、`draft_ids` | WebUI：使用者看過的 draft，1 到 20 個正整數，不可重複 |
+| | | 需要 `allow.comment` |
+| | | 重新 `GET …/draft_notes`，有一個 id 不在這個 MR 的 bot draft 清單中就整批拒絕 (一則也不送) |
+| | | 逐則 `PUT …/draft_notes/:draft_note_id/publish`，不用 `bulk_publish` (之後才建立的不送；不改 reviewer 狀態) |
+| | | 中途失敗時停止，之後的不送；回傳結果 (不是錯誤)，`failed` 為原因 |
+| | | 送出 (`PUT …/publish`) 回 5xx 時不重試 (可能已送出)；429 後重試得到 404 時標示 `may have been applied` |
+| | `result` | `published`：確定送出的數量；`total`：要送出的數量；`failed`：中途失敗的原因 (全部送出時沒有) |
+| `draft_delete` | `project_id`、`iid`、`draft_id` | WebUI：`draft_id` 要在這個 MR 的 bot draft 清單 (`GET …/draft_notes`) 中，不在就拒絕 |
+| | `result` | `deleted` |
 | `mr_head` | `project_id`、`iid` | |
 | | `result` | `sha`，core 以此綁定 approve 的核准 |
 | | | 需要 `allow.approve` |
@@ -210,7 +232,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 範圍內才可以 |
 | `issue_update` | `project_id`、`iid` | |
 | | `add_labels`、`remove_labels` | 合計 ≤ 20 |
-| | | 加入的 label 必須已存在 |
+| | | 加入的 label 必須已存在：以 `GET …/labels?search=` 查詢，名稱完全相同才算；結果 500 筆以上又沒找到時拒絕 |
 | | `state` | 選用，`close`、`reopen` |
 | | | 三項都沒有要改時拒絕 |
 | | `result` | `updated` |
@@ -234,10 +256,11 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | `create_mr` | `project_id`、`title` | |
 | | `branch` | bot 前綴、已存在 |
 | | | 有別人開的開啟中 MR 時拒絕 |
+| | | bot 已開過同一個目標的 MR 時回傳它 (`existing: true`)，不再建立；目標不同時拒絕 |
 | | `target_branch` | 選用，預設為預設分支 |
 | | `description` | core 已清洗 |
-| | `result` | `iid`、`web_url` |
-| | | 專案有 `uran-agent` label 時加在 MR 上 |
+| | `result` | `iid`、`web_url`，回傳既有的 MR 時另有 `existing` |
+| | | 專案有 `uran-agent` label 時加在 MR 上 (以 `search` 查詢) |
 
 `push` 的結果：
 
@@ -339,8 +362,8 @@ oberon 記錄每個 GitLab API 呼叫，每 5 秒送出一次，core 寫進主�
 | | 同上，不再重查 |
 | `draft` | 草稿 MR |
 | `excluded` | `skip-ai` |
-| `confidential` | 機密 Issue |
+| `confidential` | 機密 Issue (To-Do 與 label 觸發；欄位缺少時視為機密) |
 | `too_many_events` | label 事件 500 筆以上，無法確認觸發者 |
 | `rate_limited` | 每小時超過 20 個 |
 
-- `draft` 至 `rate_limited`：label 觸發的略過，`todo_id` 為 0。
+- `draft`、`excluded`、`too_many_events`、`rate_limited` 只用於 label 觸發；label 觸發的略過 `todo_id` 為 0。

@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { ECOSYSTEMS, type AuditPage, type LearnView, type SessionItem, type ConfigEntry, type ConfigSaved, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
+import { Callout } from "../components/Callout";
+import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
-import { useOverview } from "../components/OverviewContext";
+import { POLL, useOverview } from "../components/OverviewContext";
 import { BadText, InfoTip, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StartHint, StatusBar, Switch, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_ECO_OPTIONS, learnKey, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { clean } from "../lib/text";
 import { formatDuration, secondsLeft } from "../lib/usage";
+import { FORWARD_MAX, forwardable, forwardPeriod } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
@@ -769,6 +772,9 @@ function ConfigForm({ section }: { section: FormSection }) {
   const [startItems, setStartItems] = useState<string[]>([]);
   const save = useAction();
   const cancel = useAction();
+  // 條款風險 (GitLab 分頁)：信任的使用者下方的警告；儲存前的檢查 (B)
+  const terms = useApi<TermsView>(section === "gitlab" ? "/api/terms" : null, POLL);
+  const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
   // 讀取 (含儲存後重新讀取) 時以伺服器的值為準
   useEffect(() => {
     setDraft(base);
@@ -787,11 +793,28 @@ function ConfigForm({ section }: { section: FormSection }) {
     }
     setErrors({});
     const need = startNeeded(changed);
-    const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
-    if (ok) {
-      setStartItems(need);
-      reload();
+    const commit = async () => {
+      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
+      if (ok) {
+        setStartItems(need);
+        reload();
+        terms.reload();
+      }
+    };
+    // 變更後會停止處理 GitLab 任務 (core 判斷)：先警告，仍可儲存
+    if (section === "gitlab") {
+      let check: ConfigCheck | null = null;
+      const ok = await save.run(async () => {
+        check = await api<ConfigCheck>("/api/settings/config/check", { method: "POST", body: { changes: built.changes } });
+      });
+      if (!ok) return;
+      const c = check as ConfigCheck | null;
+      if (c?.would_block) {
+        setStopWarn({ message: c.message ?? "", run: () => void commit() });
+        return;
+      }
     }
+    await commit();
   };
   const onCancel = async (key: string) => {
     if (await cancel.run(() => api("/api/settings/config/cancel", { method: "POST", body: { key } }))) reload();
@@ -819,7 +842,7 @@ function ConfigForm({ section }: { section: FormSection }) {
             <h3>{g.title}</h3>
             {g.rows.map((r) => {
               const e = entries.get(r.key);
-              return (
+              const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
                   {e?.pending && (
@@ -835,12 +858,43 @@ function ConfigForm({ section }: { section: FormSection }) {
                   )}
                 </FormRow>
               );
+              return TRUSTED_KEYS.includes(r.key) ? (
+                <Fragment key={r.key}>
+                  {row}
+                  <TermsCallout view={terms.data} single settings={false} />
+                </Fragment>
+              ) : (
+                row
+              );
             })}
             {webui && <WebPassword />}
           </section>
         ))}
         {webui && <SessionCards />}
+        {section === "db" && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
       </div>
+      <Dialog open={stopWarn !== null} title="停止處理 GitLab 任務" onClose={() => setStopWarn(null)}>
+        <div className="dialog-b">
+          <Callout kind="warning" actions={<LegalLink />}>
+            <Txt value={stopWarn?.message} />
+          </Callout>
+        </div>
+        <div className="dialog-f">
+          <Btn
+            primary
+            onClick={() => {
+              const run = stopWarn?.run;
+              setStopWarn(null);
+              run?.();
+            }}
+          >
+            仍要儲存
+          </Btn>
+          <button type="button" className="btn" onClick={() => setStopWarn(null)} autoFocus>
+            取消
+          </button>
+        </div>
+      </Dialog>
       {groups.some((g) => g.rows.some((r) => writable(r.key))) && (
         <SaveBar
           dirty={dirty}
@@ -856,6 +910,115 @@ function ConfigForm({ section }: { section: FormSection }) {
   );
 }
 
+/** 可觸發 GitLab 任務的名單：下方顯示條款風險的警告 */
+const TRUSTED_KEYS = ["gitlab.trusted_users", "gitlab.mr.trusted_users", "gitlab.issue.trusted_users"];
+
+/** db 轉送的預設主機 port (同 `uran db forward`) */
+export const DB_FORWARD_PORT = 15432;
+
+const DB_FORWARD_HELP =
+  "把內建 PostgreSQL 轉送到主機的 127.0.0.1 (給 TablePlus、DBeaver、psql 等工具)，預設關閉。帳號 agent_db_user、資料庫 agent_db；密碼不在網頁顯示，用終端機的 uran db url 取得。暫時轉送到期後自動停止，永久轉送寫進設定 (db.forward)，重啟後仍會轉送；停用資料庫時一併停止並移除。";
+
+/** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
+function DbForward({ enabled }: { enabled: boolean }) {
+  const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
+  const act = useAction();
+  const [port, setPort] = useState(String(DB_FORWARD_PORT));
+  const [portErr, setPortErr] = useState<string | null>(null);
+  const [ask, setAsk] = useState<"temporary" | "permanent" | "stop" | null>(null);
+  const current = (fwd.data ?? []).filter((f) => f.db);
+  const n = Number(port);
+  const facts: [string, ReactNode][] = [
+    ["轉送", `PostgreSQL → 127.0.0.1:${port}`],
+    ["帳號", "agent_db_user (資料庫 agent_db)"],
+    ["內容", "由 agent 寫入：不要在工具裡執行看不懂的 SQL"],
+  ];
+  const pick = (kind: "temporary" | "permanent") => {
+    const e = forwardable(n) && /^\d+$/.test(port) ? null : "1024–65535";
+    setPortErr(e);
+    if (!e) setAsk(kind);
+  };
+  const start = async (minutes: number, permanent: boolean) => {
+    await api("/api/forwards/db", { method: "POST", body: { port: n, minutes, permanent } });
+    fwd.reload();
+  };
+  const stop = (f: ForwardView) =>
+    void act
+      .run(() => api("/api/forwards/stop", { method: "POST", body: { port: f.port } }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`)
+      .then(() => fwd.reload());
+  return (
+    <section className="fcard" aria-label="轉送到主機">
+      <h3>
+        轉送到主機
+        <InfoTip id="db-forward-help" text={DB_FORWARD_HELP} />
+      </h3>
+      <MessageBar error={act.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      {current.map((f) => (
+        <FormRow key={f.port} label="轉送中" labelId={`db-fwd-${f.port}`}>
+          <span className="mono">127.0.0.1:{f.port}</span>
+          <span className={f.permanent ? "env-period" : "env-period dim"}>{forwardPeriod(f)}</span>
+          {f.active ? <Dot tone="ok">轉送中</Dot> : <Dot tone="warn">尚未開始</Dot>}
+          <Btn disabled={act.busy} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
+            停止
+          </Btn>
+        </FormRow>
+      ))}
+      {current.length === 0 && (
+        <FormRow label="主機 port" labelId="db-fwd-port" error={portErr}>
+          <input name="db_forward_port" className="mono" inputMode="numeric" aria-labelledby="db-fwd-port" value={port} disabled={!enabled} onChange={(e) => setPort(e.target.value)} />
+          <Btn disabled={!enabled || act.busy} onClick={() => pick("temporary")}>
+            暫時轉送
+          </Btn>
+          <Btn disabled={!enabled || act.busy} onClick={() => pick("permanent")}>
+            永久轉送
+          </Btn>
+          {!enabled && <span className="frow-t">資料庫未啟用</span>}
+        </FormRow>
+      )}
+      {ask === "temporary" && (
+        <MinutesDialog
+          open
+          title="暫時轉送資料庫"
+          max={FORWARD_MAX}
+          initial={30}
+          confirmLabel="確認轉送"
+          risk={{ headline: "主機上的程式都能連到這個 port，資料由 agent 寫入。", facts }}
+          onClose={() => setAsk(null)}
+          onSubmit={async (minutes) => {
+            await start(minutes, false);
+            act.setNotice(`已轉送到 127.0.0.1:${n}`);
+          }}
+        />
+      )}
+      <Confirm
+        message={ask === "permanent" ? "永久轉送會一直放寬，重啟後仍會轉送。" : null}
+        facts={ask === "permanent" ? [...facts, ["期間", "寫進設定，直到你停止或停用資料庫"]] : []}
+        title="永久轉送資料庫"
+        confirmLabel="確認永久轉送"
+        danger
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          setAsk(null);
+          void act.run(() => start(FORWARD_MAX, true), `已永久轉送到 127.0.0.1:${n}`);
+        }}
+      />
+      <Confirm
+        message={ask === "stop" ? "停止轉送資料庫並從設定移除？" : null}
+        facts={[["之後", "重啟後不再轉送"]]}
+        title="停止永久轉送"
+        confirmLabel="停止並從設定移除"
+        danger
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          setAsk(null);
+          const f = current.find((x) => x.permanent);
+          if (f) stop(f);
+        }}
+      />
+    </section>
+  );
+}
+
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
@@ -867,6 +1030,8 @@ function Secrets() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
   const dirty = SECRET_NAMES.some((n) => draft[n] !== "");
+  // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
+  const [startItems, setStartItems] = useState<string[]>([]);
 
   const onSave = async () => {
     const local: Record<string, string> = {};
@@ -877,25 +1042,30 @@ function Secrets() {
     }
     setErrors(local);
     if (Object.keys(local).length > 0) return;
+    const saved: string[] = [];
     await save.run(async () => {
       try {
         for (const n of SECRET_NAMES) {
           const value = draft[n]!;
           if (value === "") continue;
           await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
+          saved.push(n);
           // 寫入成功的立即清掉 (記憶體中也不留)
           setDraft((d) => ({ ...d, [n]: "" }));
         }
       } finally {
+        // 部分失敗時，已寫入的也要提醒
+        if (saved.length > 0) setStartItems((prev) => [...new Set([...prev, ...saved])]);
         reload();
       }
-    }, "已儲存");
+    }, "已儲存；需要在終端機執行 uran start 才會生效");
   };
 
   return (
     <>
       <MessageBar error={save.error ?? error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
+        {startItems.length > 0 && <StartHint items={startItems} />}
         <section className="fcard" aria-label="Secret">
           <h3>Secret</h3>
           {SECRET_NAMES.map((n) => {

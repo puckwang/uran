@@ -175,6 +175,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列 |
 | 配額可偽造 | 同用量：statusLine 由 agent 容器回報 |
 | 用量可偽造 | hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計 |
+| | 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次 |
 | | 灌資料的上限是每個 agent 每分鐘 600 筆 |
 | | WebUI 在 Auto 執行超過 2 分鐘卻沒有任何回報時警示 |
 | 主機端執行 | agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor` |
@@ -216,6 +217,13 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | push 觸發 CI | agent push 的程式會在 GitLab CI 執行 |
 | | 改 CI 設定需要核准，但測試或 build script 本身也會執行 |
 | | 敏感的 CI 變數請設為只在受保護分支提供，因為 bot 分支不受保護 |
+| draft note 送出後公開 | GitLab 的 draft note 沒有 internal：`gitlab.mr.comment_draft` 的留言送出後是一般留言，`comment_visibility = internal` 不適用 |
+| | WebUI 的「全部送出」只逐則送出清單上看過的 draft note (最多 20 則)，檢視後才新增的不送出 |
+| | oberon 送出前重新列出，有一個 id 不屬於這個 MR 就整批拒絕 |
+| | 超過 20 則時不能一次送出：先刪除，或在 GitLab 上分批送出 |
+| | 中途失敗時停止，回報已送出 n／N 與原因 (任務事件 `drafts published n of N`)；GitLab 回 5xx 的那一則可能已送出，不自動重試 |
+| 回覆的預覽 | Agent 寫的 markdown 在 WebUI 渲染：不解析 HTML、不顯示圖片、只有 `https:` 的連結，不用 `innerHTML` |
+| | 預覽與 GitLab 的渲染可能不同，發出前仍經清洗 |
 | 秘密比對只是輔助檢查 | 留言只比對已知秘密的原文、base64、hex 與 key 形狀 |
 | | push 在每個位置比對指紋與 key 形狀 |
 | | 分散到多行、其他編碼的秘密可繞過 |
@@ -254,10 +262,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | agent 讀得到所有 mirror | `/mirrors` 整個唯讀掛給 agent |
 | | 每個 agent 都讀得到任何曾被 checkout 或 clone 的專案的所有分支與 MR head，包括不是指派給自己的 |
 | | 範圍以 `gitlab` 的設定為上限 |
-| reviewed 的 reviewer 狀態 | 以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援 |
+| reviewed 的 reviewer 狀態 | `gitlab.mr.comment_draft` 關閉時以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援 |
 | | 不支援的版本只會發出留言 |
 | | 送出前清除 bot 在該 MR 的殘留 draft |
-| | bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除 |
+| | bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除，清除後到送出之間新增的會一起送出 |
+| | `comment_draft` 開啟時只以單則 publish 送出自己建立的那一則，不設 Reviewed 狀態；agent 並行建立的 draft 留給你 |
+| 回覆不重試 | `propose_reply` 核准的回覆只在確定沒有送到 GitLab 時重試 |
+| | 確定沒送到：oberon 未連線，或 oberon 在回覆標示 `retry` (未初始化、限流、連不上 GitLab、送出前期限已到) |
+| | 逾時、連線中斷、GitLab 回 5xx (可能已貼出) 或被拒絕時改為 `denied`，任務事件記 `reply_failed` 與原因 |
+| | 結果不明時可能其實已貼出，或其實沒有：請到討論串確認，不會重複貼出 |
 | 大 MR 是成本關卡 | GitLab 尚未計算檔案數時不算大 |
 | | 核准後交付的是當下的 HEAD |
 | | 進行中的任務收到新的觸發直接併入，不重新確認 |
@@ -283,6 +296,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 請用 `*.localhost`，或 `/etc/hosts` 對應的 `.test` |
 | 加入的 plugin、hook | `uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行 |
 | | 寫入前列出內容，含這些時要完整輸入來源的 repo，本機路徑則輸入 `yes` |
+| | `uran agent --edit-claude` 與 WebUI 的修改以字面比對引用的路徑，見[設定](configuration.md#uran-agent---edit-claude)：以變數、指令替換或編碼組出的路徑偵測不到，被執行的 `.md` 改了也只要輸入 `y` |
 | | uran 不審查程式內容 |
 | | GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變 |
 | | commit SHA 不保證出處 |

@@ -1,11 +1,12 @@
+import { editorKind, FileEditor } from "../components/FileEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import { TASK_KINDS, type AgentDetail, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type PendingItem, type SystemView, type UsageView } from "../api/types";
+import { TASK_KINDS, type AgentDetail, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Tip, Txt } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
 import { go, href } from "../lib/router";
 import { checkName, checkRange, checkSettingsJson, kindText, ruleDraft, rulesFromDrafts, taskLeftSeconds, type RuleDraft } from "../lib/auto";
@@ -15,7 +16,7 @@ import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percen
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
 import { checkMinutes } from "../lib/validate";
-import { addedPairs, checkSupervision, MODEL_HINTS, parseModel, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle } from "../lib/supervise";
+import { addedPairs, checkSupervision, isCustomModel, MODEL_CUSTOM, MODEL_OPTIONS, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle } from "../lib/supervise";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 export const MAX_AUTO_MINUTES = 1440;
@@ -29,17 +30,6 @@ export function checkAutoMinutes(s: string): string | null {
 export function todosOf(data: AgentTodos | null | undefined, agent: string): AgentTodo[] {
   const rank = (s: string) => (s === "doing" ? 0 : 1);
   return (data?.todos ?? []).filter((t) => t.agent === agent).sort((a, b) => rank(a.status) - rank(b.status) || a.todo_id - b.todo_id);
-}
-
-/**
- * MR、Issue 不能交給 Auto 的原因 (GitLab 啟用、bot token 已設定)。
- * `secret_missing` 只在 GitLab 啟用且 token 未設定時出現，所以沒有它就是 GitLab 未啟用。
- */
-export function autoBlocker(ready: boolean, pending: PendingItem[] | null | undefined): { text: string; to: string } | null {
-  if (ready) return null;
-  return pending?.some((p) => p.kind === "secret_missing" && p.count > 0)
-    ? { text: "需要設定 GitLab bot token", to: "#/settings/secrets" }
-    : { text: "需要啟用 GitLab", to: "#/settings/gitlab" };
 }
 
 /** Auto 開啟中 */
@@ -97,7 +87,7 @@ function TodosView({ data, loading }: { data: AgentTodos | null; loading: boolea
       <p className="ag-todos-sum">
         共 {all.length} 項 · 進行中 {c.doing} · 待辦 {c.open}
         {c.other > 0 && ` · 其他 ${c.other}`}
-        <span className="dim"> · Agent 以 MCP tool 寫入；完成的不列出</span>
+        <Tip tone="info" text="Agent 以 MCP tool 寫入；完成的不列出" />
       </p>
       {loading && <span className="skel skel-line" aria-hidden="true" />}
       {!loading && groups.length === 0 && <div className="empty">沒有待辦</div>}
@@ -245,6 +235,7 @@ export interface AgentDraft {
   task_minutes: string;
   rules: RuleDraft[];
   model: string;
+  permission_mode: string;
   supervises: string[];
   supervisors: string[];
 }
@@ -259,6 +250,7 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     x.task_minutes !== String(detail.task_minutes) ||
     rulesKey(x.rules) !== rulesKey(detail.rules.map(ruleDraft)) ||
     x.model.trim() !== (detail.model ?? "") ||
+    parsePermissionMode(x.permission_mode) !== detail.permission_mode ||
     set(x.supervises) !== set(detail.supervises) ||
     set(x.supervisors) !== set(detail.supervisors)
   );
@@ -273,22 +265,26 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [minutes, setMinutes] = useState(String(detail.task_minutes));
   const [rules, setRules] = useState<RuleDraft[]>(() => detail.rules.map(ruleDraft));
   const [model, setModel] = useState(detail.model ?? "");
+  const [customModel, setCustomModel] = useState(() => isCustomModel(detail.model));
+  const [mode, setMode] = useState<string>(detail.permission_mode ?? "");
   const [supervises, setSupervises] = useState<string[]>(detail.supervises);
   const [supervisors, setSupervisors] = useState<string[]>(detail.supervisors);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [confirm, setConfirm] = useState<{ pairs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.concurrency, detail.task_minutes, detail.rules, detail.model, detail.supervises, detail.supervisors]);
+  const sig = JSON.stringify([detail.environment, detail.concurrency, detail.task_minutes, detail.rules, detail.model, detail.permission_mode, detail.supervises, detail.supervisors]);
   useEffect(() => {
     setEnv(detail.environment);
     setConcurrency(String(detail.concurrency));
     setMinutes(String(detail.task_minutes));
     setRules(detail.rules.map(ruleDraft));
     setModel(detail.model ?? "");
+    setCustomModel(isCustomModel(detail.model));
+    setMode(detail.permission_mode ?? "");
     setSupervises(detail.supervises);
     setSupervisors(detail.supervisors);
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, concurrency, task_minutes: minutes, rules, model, supervises, supervisors });
+  const dirty = agentDirty(detail, { environment: env, concurrency, task_minutes: minutes, rules, model, permission_mode: mode, supervises, supervisors });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -307,7 +303,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in built || "error" in m) return;
-    const body = { name: detail.name, environment: env, concurrency: Number(concurrency), task_minutes: Number(minutes), rules: built.rules, model: m.model, supervises, supervisors };
+    const body = { name: detail.name, environment: env, concurrency: Number(concurrency), task_minutes: Number(minutes), rules: built.rules, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors };
     const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
     if (pairs.length > 0) setConfirm({ pairs, body });
     else await send(body);
@@ -324,14 +320,26 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           <Field label="每個任務 (分鐘，1–120)" error={errors.minutes}>
             <input name="task_minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           </Field>
-          <Field label="模型 (空白為預設)" error={errors.model}>
-            <input name="model" className="mono" list="ag-models" value={model} placeholder="預設" onChange={(e) => setModel(e.target.value)} spellCheck={false} autoCapitalize="none" />
-          </Field>
-          <datalist id="ag-models">
-            {MODEL_HINTS.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+          <SelectField
+            name="model_choice"
+            label="模型"
+            value={customModel ? MODEL_CUSTOM : model.trim()}
+            options={MODEL_OPTIONS}
+            onChange={(v) => {
+              setCustomModel(v === MODEL_CUSTOM);
+              // 選「其他」時保留原本的值，方便從別名改成完整的 model ID
+              if (v !== MODEL_CUSTOM) setModel(v);
+            }}
+          />
+          {customModel && (
+            <Field label="Model ID" error={errors.model}>
+              <input name="model" className="mono" value={model} placeholder="claude-opus-5-5" onChange={(e) => setModel(e.target.value)} spellCheck={false} autoCapitalize="none" />
+            </Field>
+          )}
+          <div className="ag-mode">
+            <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={setMode} />
+            <InfoTip id="ag-mode-help" text={PERMISSION_MODE_HELP} label="Permission mode 的說明" />
+          </div>
         </div>
       </section>
       <section className="dsec" aria-label="監督">
@@ -408,7 +416,7 @@ function AgentFile({ name, file, text, onSaved }: { name: string; file: AgentFil
       </h2>
       <ClaudeLayers file={file} scope="agent" agent={name} />
       <div className="field">
-        <textarea className="mono" name={file} aria-label={t.title} rows={file === "memory" ? 12 : 8} value={draft} spellCheck={false} autoCapitalize="none" onChange={(e) => setDraft(e.target.value)} />
+        <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={draft} onChange={setDraft} />
         {err && (
           <span className="field-e" role="alert">
             <Txt value={err} />
@@ -453,7 +461,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
           近 24 小時的 Auto 執行沒有任何用量回報：hook 可能沒有作用 (例如組織設定停用了 hook)。
         </p>
       )}
-      {empty && !usage.hook_warning && <p className="ag-note">沒有回報。</p>}
+      {empty && !usage.hook_warning && <div className="empty">沒有回報</div>}
       {usage.tokens.length > 0 && (
         <table className="grid ag-utab" aria-label="Token">
           <thead>
@@ -707,7 +715,7 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
     const supervises = supervisor ? picked.filter((n) => n !== name) : [];
     await run(async () => {
       try {
-        await api("/api/agents/save", { method: "POST", body: { name, environment: env, concurrency: 1, task_minutes: 15, rules: [], model: null, supervises, supervisors: [] } });
+        await api("/api/agents/save", { method: "POST", body: { name, environment: env, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises, supervisors: [] } });
         onCreated(name);
         close();
       } catch (err) {
@@ -883,7 +891,10 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                       <div className="at dim">—</div>
                     )}
                     {!a.configured && (
-                      <p className="dim ag-removed">已從設定移除：結束它的 session，並在任務面板「釋放任務」後就不再列出</p>
+                      <p className="ag-removed">
+                        <span className="dim">已從設定移除</span>
+                        <Tip tone="info" text="結束它的 session，並在任務面板「釋放任務」後就不再列出" />
+                      </p>
                     )}
                     {a.configured && <div className="ag-autorow">
                       <Dot tone={on ? "run" : "off"}>Auto {on ? "開啟" : "關閉"}</Dot>

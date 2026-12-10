@@ -51,6 +51,10 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `new_thread`：選用 | | |
 | | `file`、`line`、`side`：選用，行內留言 | | |
 | | `side`：`new`、`old` | | |
+| | | `gitlab.mr.comment_draft` 開啟時 MR 的留言存成 bot 的 draft note，另回 `note` | |
+| `propose_reply` | `id`：自己 claim 中的 MR、Issue 任務 | `pending_approval`：使用者審查 (可編輯) 後由 daemon 發出 | |
+| | `body`：1..=64 KiB，不可只有空白 | 含秘密、清洗後太長、等待中的回覆超過 3 則時為錯誤 | |
+| | | `approval_status`：`used` 已發出、`denied` 拒絕或不能發出、`expired` | |
 | `review` | `id`、`action` | `approve`、`unapprove` 第一次回傳 `pending_approval` | 60 秒 |
 | | `action`：`approve`、`unapprove`、`request_changes`、`reviewed` | `gitlab.approval.approve = auto` 時直接送出 | |
 | | `body`：選用，≤ 64 KiB。留言設為 internal 時 `reviewed` 不送 `body`，也不檢查長度 | `request_changes` 以「要求修改」留言發出，需要 `allow.comment` | |

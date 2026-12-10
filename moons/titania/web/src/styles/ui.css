@@ -1136,6 +1136,15 @@ div.empty {
   border-color: var(--input-hover);
 }
 
+/* 停用的欄位 (例如繼承全域的清單) 看得出不能編輯 */
+.field input:disabled,
+.field textarea:disabled {
+  border-color: var(--input-line);
+  color: var(--dim);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .field input {
   height: 32px;
 }
@@ -1531,3 +1540,50 @@ div.empty {
   font-variant-numeric: tabular-nums;
 }
 
+
+/* 提示框 (同 GitHub 的 alert)：左側色條、標題列為種類；note 灰、warning 黃、caution 紅 */
+.callout {
+  --callout: var(--dim);
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border-left: 4px solid var(--callout);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  line-height: 20px;
+}
+
+.callout-warning {
+  --callout: var(--warn-dot);
+}
+
+.callout-caution {
+  --callout: var(--bad);
+}
+
+.callout-t {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--callout);
+  font-weight: 600;
+}
+
+.callout-warning .callout-t {
+  color: var(--warn);
+}
+
+.callout-b {
+  overflow-wrap: anywhere;
+}
+
+.callout-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.fcard > .callout {
+  margin: 4px 16px 12px;
+}

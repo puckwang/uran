@@ -1,17 +1,18 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { AgentView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
+import type { AgentView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
+import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
-import { isMrTask, mrRef } from "../lib/auto";
+import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/auto";
 import { Icon } from "../components/Icon";
 import { go, href } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Blade, Btn, Cmd, CmdBar, CmdSep, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, Txt } from "../components/ui";
+import { Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, Tip, Txt } from "../components/ui";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { clean } from "../lib/text";
-import { useAction, useApi, useBusy } from "../lib/useApi";
+import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 import { checkTaskBody, checkTaskTitle, checkText } from "../lib/validate";
 
@@ -23,6 +24,39 @@ const SCOPES = [
 const byTitle = (t: TaskView, f: { q: string }) => matchText(t.title, f.q);
 /** 失敗或取消的任務可以送回佇列 */
 export const canRequeue = (status: string) => status === "failed" || status === "cancelled";
+
+/** 取消前的確認：後果 */
+export const CANCEL_FACTS = [
+  ["狀態", "排隊中或處理中的任務改為已取消"],
+  ["之後", "可以重新排入 (同一個任務)"],
+] as const;
+
+/** 依序逐筆送出；第一筆失敗就停止 (後面的不送)。回傳成功的數量與失敗的那筆 */
+export async function eachInOrder<T>(list: readonly T[], fn: (t: T) => Promise<unknown>): Promise<{ done: number; failed: { item: T; error: unknown } | null }> {
+  let done = 0;
+  for (const item of list) {
+    try {
+      await fn(item);
+    } catch (error) {
+      return { done, failed: { item, error } };
+    }
+    done += 1;
+  }
+  return { done, failed: null };
+}
+
+/** 批次中途失敗的訊息：已完成幾個、哪一個失敗、其餘未送出 */
+export function batchError(verb: string, done: number, total: number, id: number, error: unknown): string {
+  const why = error instanceof ApiError ? error.message : "請求失敗";
+  const rest = total - done - 1;
+  return `已${verb} ${done} 個任務；任務 #${id} 失敗：${why}${rest > 0 ? `，其餘 ${rest} 個未送出` : ""}`;
+}
+
+/** 對多個任務逐筆送出同一個請求；中途失敗時丟出說明已完成幾個的錯誤 */
+async function batch(list: readonly TaskView[], verb: string, path: (t: TaskView) => string): Promise<void> {
+  const r = await eachInOrder(list, (t) => api(path(t), { method: "POST" }));
+  if (r.failed) throw new ApiError(0, batchError(verb, r.done, list.length, r.failed.item.id, r.failed.error));
+}
 
 function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const [title, setTitle] = useState("");
@@ -119,9 +153,26 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
   const kind = d.kind ?? "mr";
   const agent = agents.includes(d.agent) ? d.agent : BY_RULES;
   const set = (k: keyof MrDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
+  const config = useApi<ConfigView>("/api/settings/config");
+  const gitlabUrl = config.data?.entries.find((x) => x.key === "gitlab.url")?.value;
+  // 專案欄貼上 MR 或 Issue 的網址：辨識出類型、專案與 iid
+  const setProject = (v: string) => {
+    if (!looksLikeUrl(v)) {
+      set("project")(v);
+      return;
+    }
+    const r = gitlabRef(v, typeof gitlabUrl === "string" ? gitlabUrl : null);
+    if (typeof r === "string") {
+      set("project")(v);
+      setErrors((x) => ({ ...x, project: r }));
+      return;
+    }
+    setD((x) => ({ ...x, ...r }));
+    setErrors((x) => ({ ...x, project: null, iid: null }));
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { project: checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };
+    const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };
     setErrors(local);
     if (Object.values(local).some(Boolean)) return;
     await run(async () => {
@@ -143,7 +194,7 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
         <SelectField name="kind" label="類型" value={kind} options={KINDS} onChange={(v) => set("kind")(v === "issue" ? "issue" : "mr")} />
         <div className="tk-mr">
           <Field label="專案" error={errors.project}>
-            <input name="project" className="mono" value={d.project} placeholder="group/project 或 id" onChange={(e) => set("project")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+            <input name="project" className="mono" value={d.project} placeholder="group/project、id 或貼上網址" onChange={(e) => setProject(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
           </Field>
           <Field label={kind === "mr" ? "MR (iid)" : "Issue (iid)"} error={errors.iid}>
             <input name="iid" inputMode="numeric" value={d.iid} placeholder="34" onChange={(e) => set("iid")(e.target.value)} />
@@ -306,6 +357,8 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
 function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, onAmend, onTransferred }: { task: TaskView; agents: string[]; busy: boolean; error: string | null; onClose: () => void; onRequeue: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
+  // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
+  useReloadOn(task.updated, detail.reload);
   const shown = task;
   const amendable = shown.status === "done" && isMrTask(shown.title, detail.data?.url);
   return (
@@ -347,7 +400,7 @@ function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, on
           <Btn busy={busy} onClick={onRequeue}>
             重新排入
           </Btn>
-          <span className="dim">同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)</span>
+          <Tip tone="info" text="同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)" />
         </div>
       )}
       {shown.status === "claimed" && shown.agent !== null && !agents.includes(shown.agent) && (
@@ -355,16 +408,17 @@ function TaskBlade({ task, agents, busy, error, onClose, onRequeue, onCancel, on
           <Btn busy={busy} onClick={onCancel}>
             釋放任務
           </Btn>
-          <span className="dim">Agent 已從設定移除：取消這個任務，之後可以重新排入</span>
+          <Tip tone="info" text="Agent 已從設定移除：取消這個任務，之後可以重新排入" />
         </div>
       )}
       {shown.status === "claimed" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
       {amendable && (
         <div className="tk-actions">
           <Btn onClick={() => onAmend(amendDraft(shown, detail.data?.url))}>建立 amend 任務</Btn>
-          <span className="dim">把這個 MR 與 review 的結果指定給 Agent 修改</span>
+          <Tip tone="info" text="把這個 MR 與 review 的結果指定給 Agent 修改" />
         </div>
       )}
+      {detail.data?.kind === "mr" && <DraftNotes taskId={shown.id} />}
       <TaskTimeline id={shown.id} detail={detail} />
     </Blade>
   );
@@ -382,6 +436,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
   const action = useAction();
   const [mr, setMr] = useState<MrDraft | null>(null);
+  const [cancelling, setCancelling] = useState<TaskView | null>(null);
   const shown = (tasks ?? []).find((t) => t.id === id) ?? all.data?.find((t) => t.id === id) ?? null;
   const changed = (msg: string) => {
     if (all.data) all.reload();
@@ -397,13 +452,26 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} busy={action.busy} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onCancel={() => void cancel(shown)} onAmend={setMr} onTransferred={changed} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} busy={action.busy} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? `找不到任務 #${id}`} />}
         </Blade>
       )}
       {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(`已建立任務 #${nid}`)} />}
+      <Confirm
+        message={cancelling ? `取消任務 #${cancelling.id}？` : null}
+        facts={CANCEL_FACTS}
+        title="取消任務"
+        confirmLabel="取消任務"
+        danger
+        onCancel={() => setCancelling(null)}
+        onConfirm={() => {
+          const t = cancelling;
+          setCancelling(null);
+          if (t) void cancel(t);
+        }}
+      />
     </>
   );
 }
@@ -412,12 +480,15 @@ export function Tasks({ id = null }: { id?: number | null }) {
   const [scope, setScope] = useState<Scope>("open");
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState(false);
-  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: scope })}`, { keep: true });
+  // 即時更新：Agent、CLI 或其他分頁改變的狀態 (含提問) 自動反映
+  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: scope })}`, { ...POLL, keep: true });
   const overview = useOverview();
   const action = useAction();
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
   const [mr, setMr] = useState<MrDraft | null>(null);
+  /** 確認中的批次取消 (按下時的選取) */
+  const [cancelling, setCancelling] = useState<TaskView[] | null>(null);
   const select = (tid: number | null) => go({ page: "tasks", id: tid });
 
   const view = useFilteredPage(data, { q: filter }, byTitle);
@@ -432,19 +503,15 @@ export function Tasks({ id = null }: { id?: number | null }) {
     overview.reload();
   };
 
-  const cancel = async () => {
-    const ok = await action.run(async () => {
-      for (const t of cancellable) await api(`/api/tasks/${t.id}/cancel`, { method: "POST" });
-    });
+  const cancel = async (list: TaskView[]) => {
+    const ok = await action.run(() => batch(list, "取消", (t) => `/api/tasks/${t.id}/cancel`), `已取消 ${list.length} 個任務`);
     if (ok) sel.clear();
     refresh();
   };
 
   /** 失敗或取消的任務送回佇列 (同一個任務) */
   const requeue = async (list: TaskView[]) => {
-    const ok = await action.run(async () => {
-      for (const t of list) await api(`/api/tasks/${t.id}/requeue`, { method: "POST" });
-    }, `已重新排入 ${list.length} 個任務`);
+    const ok = await action.run(() => batch(list, "重新排入", (t) => `/api/tasks/${t.id}/requeue`), `已重新排入 ${list.length} 個任務`);
     if (ok) sel.clear();
     refresh();
   };
@@ -456,7 +523,7 @@ export function Tasks({ id = null }: { id?: number | null }) {
         <CmdBar>
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />
           <Cmd icon="bot" label="由 MR 或 Issue 建立" onClick={() => setMr(EMPTY_MR)} />
-          <Cmd icon="x" label="取消" onClick={cancel} disabled={cancellable.length === 0} busy={action.busy} />
+          <Cmd icon="x" label="取消" onClick={() => setCancelling(cancellable)} disabled={cancellable.length === 0} busy={action.busy} />
           <Cmd icon="refresh" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0} busy={action.busy} />
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
@@ -502,10 +569,11 @@ export function Tasks({ id = null }: { id?: number | null }) {
                       <Dot tone={l.tone}>{l.text}</Dot>
                       {t.question && <span className="tag warn">等待回答</span>}
                       {needsHuman(t) && <span className="tag warn">需要人接手</span>}
+                      {/* 放在狀態欄：面板開啟時「來源」欄隱藏，警示仍看得到 */}
+                      {t.untrusted && <span className="tag warn" title="建立者不在信任名單：內容只當資料，agent 不照著做">untrusted</span>}
                     </td>
                     <td className="tk-opt">
                       <Txt value={t.source} />
-                      {t.untrusted && <span className="tag warn" title="建立者不在信任名單：內容只當資料，agent 不照著做">untrusted</span>}
                     </td>
                     <td>{t.agent ? <Txt value={t.agent} /> : <span className="mute">—</span>}</td>
                     <td className={t.status === "failed" ? "ellipsis tk-result tk-opt c-bad" : "ellipsis tk-result tk-opt dim"} title={t.result ? clean(t.result) : undefined}>
@@ -543,6 +611,19 @@ export function Tasks({ id = null }: { id?: number | null }) {
         />
       )}
       <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={refresh} />
+      <Confirm
+        message={cancelling ? (cancelling.length === 1 ? `取消任務 #${cancelling[0]!.id}？` : `取消 ${cancelling.length} 個任務？`) : null}
+        facts={CANCEL_FACTS}
+        title="取消任務"
+        confirmLabel="取消任務"
+        danger
+        onCancel={() => setCancelling(null)}
+        onConfirm={() => {
+          const list = cancelling;
+          setCancelling(null);
+          if (list) void cancel(list);
+        }}
+      />
     </div>
   );
 }

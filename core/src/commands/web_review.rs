@@ -1,0 +1,617 @@
+//! WebUI 的留言審查：MR 任務上 bot 的 draft note (`tasks.drafts`、`tasks.draft_publish`、`tasks.draft_delete`，
+//! `gitlab.mr.comment_draft`) 與 agent 提出的回覆 (`approvals.reply`、回覆的 `approvals.decide`，`propose_reply`)。
+//!
+//! draft note 一律經 daemon 的 oberon 連線：core 先確認是 MR 任務 (project、iid 取自任務，不由 titania 提供)，
+//! oberon 再以 GitLab 的清單確認 draft id 屬於這個 MR。送出只送使用者看過的 id (逐則送出，不用 bulk_publish)。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use uran_web_proto::Username;
+use uran_web_proto::review::{DraftDelete, DraftList, DraftPublish, MAX_DRAFTS_SHOWN, Published, ReplyText, ReplyView};
+use uran_web_proto::wire::Id;
+
+use super::Context;
+use super::daemon::{REPLY_ACTION, ReplyDetail};
+use super::oberon::{self, Oberon};
+use super::web::{Masker, OpResult, audit_first, id_i64, internal, to_value};
+use crate::tasks::{Approval, External, Store};
+
+/// draft note 的顯示上限 (字元；oberon 已截到 10,000)
+const MAX_DRAFT_CHARS: usize = 10_000;
+
+/// MR 任務的 MR (不存在、不是 MR 任務：錯誤，不呼叫 oberon)
+fn mr_of(store: &Store, id: Id) -> Result<External, String> {
+    let t = store
+        .get(id_i64(id))
+        .map_err(internal)?
+        .ok_or_else(|| format!("task {} does not exist", id.get()))?;
+    match t.ext {
+        Some(ext) if ext.kind == "mr" && ext.project_id > 0 && ext.iid > 0 => Ok(ext),
+        _ => Err(format!("task {} is not a merge request task", id.get())),
+    }
+}
+
+fn args(ext: &External, draft_id: Option<u64>) -> Value {
+    let mut a = json!({"project_id": ext.project_id, "iid": ext.iid});
+    if let Some(d) = draft_id {
+        a["draft_id"] = json!(d);
+    }
+    a
+}
+
+/// `tasks.drafts`：bot 在這個 MR 上的 draft note (遮蔽秘密；前端以純文字顯示)
+pub(super) fn drafts(store: &Store, link: &Oberon, mask: &Masker, id: Id) -> OpResult {
+    let ext = mr_of(store, id)?;
+    let v = link
+        .call("drafts", args(&ext, None), oberon::COMMENT_TIMEOUT)
+        .map_err(|e| mask.field(&e.0))?;
+    // oberon 的結果也嚴格解析 (多的欄位、型別不對都是錯誤)
+    let mut list: DraftList =
+        serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid draft list: {e}"))?;
+    list.drafts.truncate(MAX_DRAFTS_SHOWN);
+    for d in &mut list.drafts {
+        d.note = mask.text(&d.note, MAX_DRAFT_CHARS);
+        d.path = d.path.as_deref().map(|p| mask.field(p));
+    }
+    to_value(list)
+}
+
+/// `tasks.draft_publish`：送出 bot 在這個 MR 上、使用者看過的 draft note (先寫稽核)。
+/// oberon 重新列出這個 MR 的 draft：有任何 id 不屬於這個 MR 就整批拒絕；只逐則送出這些 id
+pub(super) fn draft_publish(
+    ctx: &Context,
+    store: &Store,
+    link: &Oberon,
+    mask: &Masker,
+    actor: &Username,
+    a: &DraftPublish,
+) -> OpResult {
+    let ext = mr_of(store, a.id)?;
+    let ids = a.draft_ids.get();
+    audit_first(
+        ctx,
+        "web",
+        Some(actor),
+        json!({"op": "tasks.draft_publish", "task_id": a.id.get(), "project_id": ext.project_id, "iid": ext.iid,
+               "draft_ids": ids}),
+    )?;
+    let mut call = args(&ext, None);
+    call["draft_ids"] = json!(ids);
+    let v = link
+        .call("draft_publish", call, oberon::COMMENT_TIMEOUT)
+        .map_err(|e| mask.field(&e.0))?;
+    let mut p: Published = serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid result: {e}"))?;
+    if p.total != ids.len() as u64 || p.published > p.total || (p.published < p.total) != p.failed.is_some() {
+        return Err("oberon returned an invalid result".into());
+    }
+    // 中途失敗 (部分送出)：送出的數量與原因記在任務的事件，前端顯示 n／N 並提示重新載入
+    p.failed = p.failed.as_deref().map(|f| mask.field(f));
+    let event = match &p.failed {
+        None => format!("drafts published {}", p.published),
+        Some(f) => format!("drafts published {} of {} (stopped: {f})", p.published, p.total),
+    };
+    let _ = store.event(id_i64(a.id), &format!("web:{}", actor.as_str()), &event);
+    to_value(p)
+}
+
+/// `tasks.draft_delete`：刪除 bot 在這個 MR 上的一則 draft note (oberon 確認 id 屬於這個 MR)
+pub(super) fn draft_delete(
+    ctx: &Context,
+    store: &Store,
+    link: &Oberon,
+    mask: &Masker,
+    actor: &Username,
+    a: &DraftDelete,
+) -> OpResult {
+    let ext = mr_of(store, a.id)?;
+    audit_first(
+        ctx,
+        "web",
+        Some(actor),
+        json!({"op": "tasks.draft_delete", "task_id": a.id.get(), "project_id": ext.project_id, "iid": ext.iid,
+               "draft_id": a.draft_id.get()}),
+    )?;
+    let v = link
+        .call(
+            "draft_delete",
+            args(&ext, Some(a.draft_id.get())),
+            oberon::COMMENT_TIMEOUT,
+        )
+        .map_err(|e| mask.field(&e.0))?;
+    if v["deleted"].as_u64() != Some(a.draft_id.get()) {
+        return Err("oberon returned an invalid result".into());
+    }
+    let _ = store.event(
+        id_i64(a.id),
+        &format!("web:{}", actor.as_str()),
+        &format!("draft deleted {}", a.draft_id.get()),
+    );
+    Ok(json!({}))
+}
+
+/// 回覆的核准與它綁定的內容 (不是回覆的核准：錯誤)
+fn reply_of(store: &Store, id: Id) -> Result<(Approval, ReplyDetail), String> {
+    let ap = store
+        .approval(id_i64(id))
+        .map_err(internal)?
+        .filter(|a| a.action == REPLY_ACTION)
+        .ok_or_else(|| format!("approval {} is not a reply (or does not exist)", id.get()))?;
+    let d: ReplyDetail = serde_json::from_str(&ap.detail).map_err(|_| "invalid reply record".to_string())?;
+    Ok((ap, d))
+}
+
+/// `approvals.reply`：agent 提出的回覆 (markdown 原文，遮蔽秘密；前端以安全的設定渲染)
+pub(super) fn reply_view(store: &Store, mask: &Masker, id: Id) -> OpResult {
+    store.expire().map_err(internal)?;
+    let (ap, d) = reply_of(store, id)?;
+    to_value(ReplyView {
+        id: ap.id as u64,
+        task_id: ap.task_id as u64,
+        agent: mask.field(&ap.agent),
+        kind: d.kind.clone(),
+        project: mask.field(&d.path),
+        iid: d.iid,
+        body: mask.editable(&d.body),
+        sha256: d.sha256.clone(),
+        status: mask.field(&ap.status),
+        edited: d.edited_body.is_some(),
+    })
+}
+
+/// 回覆的核准 (`approvals.decide`) 的準備 (不寫入)
+pub(super) struct PreparedReply {
+    /// 稽核的欄位：原文與發出內容的 SHA-256、是否編輯
+    pub audit: Value,
+    /// 準備時讀到的內部資料 (核准時比對：中間被改過就不核准)
+    read: String,
+    /// 核准時寫進核准的內容 (發出的內容與 SHA-256)；拒絕時為 `None`
+    detail: Option<String>,
+}
+
+impl PreparedReply {
+    /// 稽核寫入後呼叫：核准或拒絕，核准時在同一個 UPDATE 寫入發出的內容與 SHA-256
+    /// (只在還在等待、內部資料與準備時相同時生效：稽核的 `final_sha256` 就是存入的內容)
+    pub(super) fn decide(&self, store: &Store, mask: &Masker, id: Id, approve: bool) -> Result<(), String> {
+        let detail = self.detail.as_deref().map(|d| (self.read.as_str(), d));
+        store
+            .decide_with_detail(id_i64(id), approve, detail)
+            .map_err(|e| mask.field(&e.0))
+    }
+}
+
+/// 回覆的核准：決定發出的內容 (使用者編輯的或原文) 與它的 SHA-256。`text` 只能用在回覆的核准；
+/// 含 uran 的秘密或遮蔽記號時拒絕。不是回覆的核准且沒有 `text` 時為 `None`
+pub(super) fn prepare_reply(
+    store: &Store,
+    mask: &Masker,
+    id: Id,
+    approve: bool,
+    text: Option<&ReplyText>,
+) -> Result<Option<PreparedReply>, String> {
+    let ap = store
+        .approval(id_i64(id))
+        .map_err(internal)?
+        .ok_or_else(|| format!("approval {} does not exist", id.get()))?;
+    if ap.action != REPLY_ACTION {
+        return match text {
+            Some(_) => Err("text only applies to a reply approval".into()),
+            None => Ok(None),
+        };
+    }
+    let (cur, mut d) = reply_of(store, id)?;
+    if !approve {
+        if text.is_some() {
+            return Err("text only applies when approving".into());
+        }
+        return Ok(Some(PreparedReply {
+            audit: json!({"original_sha256": d.sha256}),
+            read: cur.detail,
+            detail: None,
+        }));
+    }
+    let edited = match text {
+        Some(t) if t.as_str() != d.body => {
+            let t = t.as_str();
+            // 顯示時遮蔽過的原文：送回的內容還帶著遮蔽記號就拒絕 (否則把 `[secret]`、`�` 發出去)
+            mask.check_edit(&d.body, t)?;
+            if mask.editable(t) != t {
+                return Err("the reply contains a uran secret or hidden characters".into());
+            }
+            Some(t.to_string())
+        }
+        _ => None,
+    };
+    d.final_sha256 = Some(crate::assets::sha256_hex(
+        edited.as_deref().unwrap_or(&d.body).as_bytes(),
+    ));
+    d.edited_body = edited;
+    let fields =
+        json!({"original_sha256": d.sha256, "final_sha256": d.final_sha256, "edited": d.edited_body.is_some()});
+    let detail = serde_json::to_string(&d).map_err(|e| e.to_string())?;
+    Ok(Some(PreparedReply {
+        audit: fields,
+        read: cur.detail,
+        detail: Some(detail),
+    }))
+}
+
+/// daemon 的 oberon 連線 (GitLab 沒有啟用或沒有 token 時錯誤)
+pub(super) fn link() -> Result<Arc<Oberon>, String> {
+    super::gitlab_src::web_link().map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::config::Config;
+
+    fn ctx() -> (tempfile::TempDir, Context) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        (tmp, Context::for_test(home, Config::default()))
+    }
+
+    fn id(n: u64) -> Id {
+        serde_json::from_value(json!(n)).unwrap()
+    }
+
+    fn actor() -> Username {
+        serde_json::from_value(json!("admin")).unwrap()
+    }
+
+    fn external(store: &Store, kind: &str, project_id: u64, iid: u64) -> i64 {
+        let ext = External {
+            kind: kind.into(),
+            project_id,
+            iid,
+            note_id: Some(5),
+            author: "alice".into(),
+            web_url: "https://gitlab.example/g/p".into(),
+            path: "g/p".into(),
+            creator: "alice".into(),
+        };
+        store
+            .add_external("t", "", "gitlab", &format!("{kind}-{project_id}-{iid}"), &ext, false)
+            .unwrap()
+            .0
+    }
+
+    /// 假的 oberon：MR 7!3 上有 draft 11、12，其他 MR 沒有；記錄請求
+    fn fake(calls: Arc<Mutex<Vec<(String, Value)>>>) -> Arc<Oberon> {
+        Oberon::fake(move |op, a| {
+            calls.lock().unwrap().push((op.to_string(), a.clone()));
+            let ours = a["project_id"] == 7 && a["iid"] == 3;
+            match op {
+                "drafts" if ours => Ok(json!({"total": 2, "drafts": [
+                    {"id": 11, "note": "LGTM topsecretvalue", "truncated": false, "path": null, "line": null, "reply": false},
+                    {"id": 12, "note": "nit", "truncated": false, "path": "src/a.rs", "line": 4, "reply": false}]})),
+                "drafts" => Ok(json!({"total": 0, "drafts": []})),
+                "draft_publish" if ours => {
+                    let ids = a["draft_ids"].as_array().cloned().unwrap_or_default();
+                    if ids.iter().all(|i| *i == 11 || *i == 12) {
+                        Ok(json!({"published": ids.len(), "total": ids.len()}))
+                    } else {
+                        Err("draft note 99 is not on this merge request (nothing was published)".into())
+                    }
+                }
+                "draft_delete" if ours && (a["draft_id"] == 11 || a["draft_id"] == 12) => {
+                    Ok(json!({"deleted": a["draft_id"]}))
+                }
+                _ => Err("no such draft note on this merge request".into()),
+            }
+        })
+    }
+
+    fn masker() -> Masker {
+        Masker::new(&["topsecretvalue".into()])
+    }
+
+    #[test]
+    fn drafts_are_listed_masked_and_bound_to_the_task_mr() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3) as u64;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let link = fake(calls.clone());
+        let v = drafts(&s, &link, &masker(), id(mr)).unwrap();
+        assert_eq!(v["total"], 2);
+        assert!(!v.to_string().contains("topsecretvalue"));
+        assert_eq!(v["drafts"][1]["path"], "src/a.rs");
+        // project 與 iid 取自任務
+        assert_eq!(calls.lock().unwrap()[0].1, json!({"project_id": 7, "iid": 3}));
+    }
+
+    /// 繞過：Issue 任務、一般任務、不存在的任務不呼叫 oberon
+    #[test]
+    fn drafts_only_apply_to_mr_tasks() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let issue = external(&s, "issue", 7, 3) as u64;
+        let repo = external(&s, "repo", 7, 3) as u64;
+        let plain = s.add("x", "y", "user").unwrap() as u64;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let link = fake(calls.clone());
+        let m = masker();
+        for t in [issue, repo, plain, 999] {
+            assert!(drafts(&s, &link, &m, id(t)).is_err(), "{t}");
+            assert!(
+                draft_publish(&c, &s, &link, &m, &actor(), &publish(t, &[11])).is_err(),
+                "{t}"
+            );
+            let a = DraftDelete {
+                id: id(t),
+                draft_id: id(11),
+            };
+            assert!(draft_delete(&c, &s, &link, &m, &actor(), &a).is_err(), "{t}");
+        }
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    /// 繞過：其他 MR 的 draft id、另一個任務的 MR 的 id 都由 oberon 以這個 MR 的清單拒絕
+    #[test]
+    fn draft_delete_is_bound_to_the_task_mr() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3) as u64;
+        let other = external(&s, "mr", 7, 4) as u64;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let link = fake(calls.clone());
+        let m = masker();
+        let del = |t: u64, d: u64| {
+            draft_delete(
+                &c,
+                &s,
+                &link,
+                &m,
+                &actor(),
+                &DraftDelete {
+                    id: id(t),
+                    draft_id: id(d),
+                },
+            )
+        };
+        assert!(del(mr, 11).is_ok());
+        assert!(del(mr, 99).is_err());
+        // 11 屬於 7!3：從 7!4 的任務刪除不行
+        assert!(del(other, 11).is_err());
+        let sent: Vec<Value> = calls.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();
+        assert_eq!(sent[2], json!({"project_id": 7, "iid": 4, "draft_id": 11}));
+        let audit = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>();
+        assert!(audit.contains("tasks.draft_delete"), "{audit}");
+        assert_eq!(
+            draft_publish(&c, &s, &link, &m, &actor(), &publish(mr, &[12])).unwrap()["published"],
+            1
+        );
+        assert!(draft_publish(&c, &s, &link, &m, &actor(), &publish(other, &[11])).is_err());
+    }
+
+    fn publish(task: u64, ids: &[u64]) -> DraftPublish {
+        serde_json::from_value(json!({"id": task, "draft_ids": ids})).unwrap()
+    }
+
+    /// 送出：只把看過的 id 交給 oberon (project、iid 取自任務)；oberon 拒絕 (不屬於這個 MR) 就是錯誤；
+    /// oberon 回報送出的數量多於要求的：拒絕 (不轉給前端)
+    #[test]
+    fn draft_publish_sends_only_the_listed_ids() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3) as u64;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let link = fake(calls.clone());
+        let m = masker();
+        let v = draft_publish(&c, &s, &link, &m, &actor(), &publish(mr, &[12, 11])).unwrap();
+        assert_eq!(v, json!({"published": 2, "total": 2}));
+        assert_eq!(
+            calls.lock().unwrap()[0],
+            (
+                "draft_publish".to_string(),
+                json!({"project_id": 7, "iid": 3, "draft_ids": [12, 11]})
+            )
+        );
+        assert!(draft_publish(&c, &s, &link, &m, &actor(), &publish(mr, &[11, 99])).is_err());
+        // 繞過：送出的數量多於要求、總數不符、少了卻沒有原因、全部送出卻有原因
+        for liar in [
+            json!({"published": 5, "total": 1}),
+            json!({"published": 5}),
+            json!({"published": 1, "total": 2}),
+            json!({"published": 0, "total": 1}),
+            json!({"published": 1, "total": 1, "failed": "x"}),
+        ] {
+            let l = liar.clone();
+            let link = Oberon::fake(move |_, _| Ok(l.clone()));
+            assert!(
+                draft_publish(&c, &s, &link, &m, &actor(), &publish(mr, &[11])).is_err(),
+                "{liar}"
+            );
+        }
+        let audit = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>();
+        assert!(audit.contains(r#""draft_ids":[12,11]"#), "{audit}");
+    }
+
+    /// 部分送出：結果含送出的數量與原因 (遮蔽秘密)，任務事件記 `drafts published n of N`
+    #[test]
+    fn partially_published_drafts_are_reported() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3) as u64;
+        let link = Oberon::fake(|_, _| {
+            Ok(json!({"published": 1, "total": 2,
+                "failed": "PUT /projects/7/merge_requests/3/draft_notes/12/publish: HTTP 502 (temporary, not retried: may have been applied) topsecretvalue"}))
+        });
+        let v = draft_publish(&c, &s, &link, &masker(), &actor(), &publish(mr, &[11, 12])).unwrap();
+        assert_eq!((v["published"].as_u64(), v["total"].as_u64()), (Some(1), Some(2)));
+        let failed = v["failed"].as_str().unwrap();
+        assert!(
+            failed.contains("may have been applied") && !failed.contains("topsecretvalue"),
+            "{failed}"
+        );
+        let events: Vec<String> = s.task_events(mr as i64, 10).unwrap().into_iter().map(|e| e.2).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.starts_with("drafts published 1 of 2 (stopped: ")),
+            "{events:?}"
+        );
+    }
+
+    /// oberon 的結果多了欄位：拒絕 (不轉給前端)
+    #[test]
+    fn unexpected_oberon_results_are_refused() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3) as u64;
+        let link = Oberon::fake(|_, _| {
+            Ok(
+                json!({"total": 1, "drafts": [{"id": 1, "note": "<b>", "truncated": false, "path": null,
+                "line": null, "reply": false, "html": "<script>"}]}),
+            )
+        });
+        assert!(drafts(&s, &link, &masker(), id(mr)).is_err());
+    }
+
+    fn propose(s: &Store, task: i64, body: &str) -> i64 {
+        let d = ReplyDetail {
+            kind: "issue".into(),
+            project_id: 7,
+            iid: 3,
+            path: "g/p".into(),
+            note_id: Some(5),
+            body: body.into(),
+            sha256: crate::assets::sha256_hex(body.as_bytes()),
+            edited_body: None,
+            final_sha256: None,
+        };
+        s.request_approval(
+            task,
+            "a1",
+            REPLY_ACTION,
+            body,
+            "reply",
+            &serde_json::to_string(&d).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn text(s: &str) -> ReplyText {
+        serde_json::from_value(json!(s)).unwrap()
+    }
+
+    #[test]
+    fn reply_edits_are_bound_by_hash() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = external(&s, "issue", 7, 3);
+        let m = masker();
+        // 原文：沒有編輯
+        let ap = propose(&s, task, "hello");
+        let f = prepare_reply(&s, &m, id(ap as u64), true, None).unwrap().unwrap().audit;
+        assert_eq!(f["edited"], false);
+        assert_eq!(f["final_sha256"], crate::assets::sha256_hex(b"hello"));
+        // 送回相同的內容：不算編輯
+        let f = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("hello")))
+            .unwrap()
+            .unwrap()
+            .audit;
+        assert_eq!(f["edited"], false);
+        // 編輯
+        let p = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("hi **there**")))
+            .unwrap()
+            .unwrap();
+        let f = &p.audit;
+        assert_eq!(f["edited"], true);
+        assert_eq!(f["original_sha256"], crate::assets::sha256_hex(b"hello"));
+        assert_eq!(f["final_sha256"], crate::assets::sha256_hex(b"hi **there**"));
+        // 準備時不寫入 (稽核寫入後，核准時一起寫進核准)
+        assert_eq!(reply_of(&s, id(ap as u64)).unwrap().1.edited_body, None);
+        p.decide(&s, &m, id(ap as u64), true).unwrap();
+        let (a, d) = reply_of(&s, id(ap as u64)).unwrap();
+        assert_eq!(a.status, "approved");
+        assert_eq!(d.final_body(), "hi **there**");
+        // 稽核的 final_sha256 就是存入的內容
+        assert_eq!(Some(f["final_sha256"].as_str().unwrap()), d.final_sha256.as_deref());
+        assert_eq!(
+            d.final_sha256.unwrap(),
+            crate::assets::sha256_hex(d.edited_body.unwrap().as_bytes())
+        );
+        let v = reply_view(&s, &m, id(ap as u64)).unwrap();
+        assert_eq!(v["body"], "hello");
+        assert_eq!(v["edited"], true);
+        // 已決定：再核准 (另一個編輯) 不生效
+        assert!(p.decide(&s, &m, id(ap as u64), true).is_err());
+    }
+
+    /// 競態：WebUI 準備了編輯後，CLI 先核准 (發出原提案；WebUI 的編輯不會寫入)；兩個 WebUI 分頁各自編輯，
+    /// 只有先核准的生效，另一個的內容不會蓋掉它 (稽核的內容就是存入的內容)
+    #[test]
+    fn reply_decisions_are_atomic() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = external(&s, "issue", 7, 3);
+        let m = masker();
+        let ap = propose(&s, task, "original");
+        let web = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("edited in the WebUI")))
+            .unwrap()
+            .unwrap();
+        // CLI：uran approval approve
+        s.decide(ap, true).unwrap();
+        assert!(web.decide(&s, &m, id(ap as u64), true).is_err());
+        let (a, d) = reply_of(&s, id(ap as u64)).unwrap();
+        assert_eq!(a.status, "approved");
+        assert_eq!((&d.edited_body, &d.final_sha256), (&None, &None));
+        assert_eq!(d.final_body(), "original");
+
+        let ap = propose(&s, task, "second");
+        let one = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("tab one")))
+            .unwrap()
+            .unwrap();
+        let two = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("tab two")))
+            .unwrap()
+            .unwrap();
+        two.decide(&s, &m, id(ap as u64), true).unwrap();
+        assert!(one.decide(&s, &m, id(ap as u64), true).is_err());
+        let (_, d) = reply_of(&s, id(ap as u64)).unwrap();
+        assert_eq!(d.final_body(), "tab two");
+        assert_eq!(
+            d.final_sha256.as_deref(),
+            two.audit["final_sha256"].as_str(),
+            "audit matches the stored content"
+        );
+        // 拒絕的準備不改內容
+        let ap = propose(&s, task, "third");
+        let no = prepare_reply(&s, &m, id(ap as u64), false, None).unwrap().unwrap();
+        no.decide(&s, &m, id(ap as u64), false).unwrap();
+        let (a, d) = reply_of(&s, id(ap as u64)).unwrap();
+        assert_eq!((a.status.as_str(), d.edited_body), ("denied", None));
+    }
+
+    /// 繞過：拒絕時帶內容、非回覆的核准帶內容、秘密、遮蔽記號
+    #[test]
+    fn reply_text_is_refused_where_it_does_not_apply() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = external(&s, "issue", 7, 3);
+        let m = masker();
+        let ap = id(propose(&s, task, "token topsecretvalue here") as u64);
+        assert!(prepare_reply(&s, &m, ap, false, Some(&text("x"))).is_err());
+        assert!(prepare_reply(&s, &m, ap, true, Some(&text("leak topsecretvalue"))).is_err());
+        // 顯示的是遮蔽後的原文：照抄回來不可發出 `[secret]`
+        let shown = reply_view(&s, &m, ap).unwrap()["body"].as_str().unwrap().to_string();
+        assert!(prepare_reply(&s, &m, ap, true, Some(&text(&format!("{shown}!")))).is_err());
+        let other = id(s.request_approval(task, "a1", "ask", "h2", "x", "").unwrap() as u64);
+        assert!(prepare_reply(&s, &m, other, true, Some(&text("x"))).is_err());
+        assert!(prepare_reply(&s, &m, other, true, None).unwrap().is_none());
+        assert!(reply_view(&s, &m, other).is_err());
+        assert!(reply_view(&s, &m, id(9999)).is_err());
+    }
+}

@@ -1301,8 +1301,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 79 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 79, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 86 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 86, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1975,6 +1975,9 @@ fn admin_answer() -> Answer {
                 "group": "", "detail": "ls", "outcome": "ok"}], "total": 1}),
             "audit.host" => json!({"entries": [], "total": 0}),
             "pending.list" => json!([{"kind": "proposals", "count": 1}]),
+            "terms.get" => json!({"auth": "oauth", "level": "blocked", "people": ["alice", "<b>bob</b>"],
+                "environments": [], "message": "已停止處理 GitLab 任務"}),
+            "config.check" => json!({"would_block": true, "message": "變更後將停止處理 GitLab 任務"}),
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
@@ -2013,6 +2016,7 @@ fn admin_answer() -> Answer {
             | "environments.delete"
             | "tasks.transfer"
             | "forward.start"
+            | "forward.db"
             | "forward.stop"
             | "decoy.ack" => json!({}),
             "session.login" | "session.logout" | "web.view" | "web.suppressed" => json!({}),
@@ -2020,6 +2024,37 @@ fn admin_answer() -> Answer {
         };
         reply_ok(req, r)
     })
+}
+
+/// 條款風險：`/api/terms` 以固定結構回傳 (core 多送的欄位或型別不對時不轉送)；
+/// `/api/settings/config/check` 與儲存相同的格式檢查 (未知欄位、重複的 key、表外的鍵在 titania 就拒絕)，不寫入
+#[tokio::test]
+async fn terms_and_config_check() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/terms", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(v["people"], json!(["alice", "<b>bob</b>"]));
+    assert_eq!(v["level"], "blocked");
+    let ok = r#"{"changes":[{"key":"gitlab.trusted_users","value":["alice","bob"]}]}"#;
+    let r = send(h.addr, "POST", "/api/settings/config/check", &l.post(), ok).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "config.check");
+    assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap()["would_block"], true);
+    for bad in [
+        r#"{"changes":[{"key":"gitlab.trusted_users","value":["alice"]}],"save":true}"#,
+        r#"{"changes":[{"key":"gitlab.trusted_users","value":["a"]},{"key":"gitlab.trusted_users","value":["b"]}]}"#,
+        r#"{"changes":[{"key":"GITLAB.trusted_users","value":["a"]}]}"#,
+        r#"{"changes":[{"key":"web.password","value":"x"}]}"#,
+        r#"{"changes":[]}"#,
+        r#"{"changes":"gitlab.trusted_users"}"#,
+    ] {
+        let before = h.core.ops().len();
+        let r = send(h.addr, "POST", "/api/settings/config/check", &l.post(), bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+        assert_eq!(h.core.ops().len(), before, "{bad}");
+    }
 }
 
 /// 新的 GET API：以 proto 的型別嚴格解析 core 的結果、以固定結構回傳
@@ -2041,6 +2076,7 @@ async fn admin_views_have_a_fixed_structure() {
             "audit.host",
         ),
         ("/api/pending", "pending.list"),
+        ("/api/terms", "terms.get"),
         ("/api/agents/todos", "agents.todos"),
         ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
         ("/api/learn", "learn.status"),
@@ -2378,6 +2414,19 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/agents/save",
             r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":"b","supervisors":[]}"#,
         ),
+        // permission mode：bypassPermissions (含大小寫變形) 與未知值
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[]}"#,
+        ),
         ("/api/agents/file", r#"{"name":"a","file":"hooks","text":""}"#),
         ("/api/agents/file", r#"{"name":"a","file":"memory","text":"a\u202eb"}"#),
         ("/api/environments/delete", r#"{"name":"../x"}"#),
@@ -2488,6 +2537,18 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"environment":"default","port":0,"minutes":30}"#,
         ),
         ("/api/forwards/stop", r#"{"port":"3000"}"#),
+        // db 的轉送：不能指定 Environment 或容器內的 port、型別混淆、超出範圍、重複的 key
+        ("/api/forwards/db", r#"{"port":15432,"minutes":481}"#),
+        ("/api/forwards/db", r#"{"port":"15432","minutes":30}"#),
+        (
+            "/api/forwards/db",
+            r#"{"port":15432,"minutes":30,"environment":"default"}"#,
+        ),
+        (
+            "/api/forwards/db",
+            r#"{"port":15432,"minutes":30,"container_port":5432}"#,
+        ),
+        ("/api/forwards/db", r#"{"port":15432,"port":22,"minutes":30}"#),
         ("/api/learn/start", r#"{"minutes":61}"#),
         ("/api/learn/stop", r#"{"now":true}"#),
         ("/api/learn/apply", r#"{"packages":[{"ecosystem":"npm","name":"*"}]}"#),
@@ -2536,11 +2597,11 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","supervises":["a"],"supervisors":[]}"#,
+            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web", "concurrency": 2, "task_minutes": 30,
                    "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}],
-                   "model": "opus", "supervises": ["a"], "supervisors": []}),
+                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": []}),
         ),
         (
             "/api/agents/file",
@@ -2595,6 +2656,12 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"environment":"default","port":3000,"minutes":30}"#,
             "forward.start",
             json!({"environment": "default", "port": 3000, "minutes": 30, "permanent": false}),
+        ),
+        (
+            "/api/forwards/db",
+            r#"{"port":15432,"minutes":30}"#,
+            "forward.db",
+            json!({"port": 15432, "minutes": 30, "permanent": false}),
         ),
         (
             "/api/learn/start",
@@ -2814,6 +2881,156 @@ async fn approve_result_is_cleaned_and_strict() {
             assert!(v["applied"].as_str().unwrap().starts_with("added left-pad"), "{v}");
         }
     }
+}
+
+/// MR 任務的 draft note 與回覆的事前審查：
+/// - 列出、送出、刪除與回覆內容只以固定結構轉送 (多的欄位、型別不符 → 502)
+/// - draft id、任務 id 的變形 (0、負數、超大、字串、小數、重複的 key、未知欄位) 與多餘的 body 都 400，不送到 core
+/// - 核准可帶編輯後的 `text` (隱藏字元、空白、型別混淆、未知欄位拒絕)；拒絕不能帶 body
+#[tokio::test]
+async fn drafts_and_reply_review_are_strict() {
+    let h = start_with(Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "tasks.drafts" if req["args"]["id"] == 9 => json!({"total": 1, "drafts": [
+                {"id": 5, "note": "x", "truncated": false, "path": null, "line": null, "reply": false, "html": "<b>"}
+            ]}),
+            "tasks.drafts" => json!({"total": 2, "drafts": [
+                {"id": 5, "note": "<script>alert(1)</script>", "truncated": false, "path": "a.rs", "line": 3, "reply": false}
+            ]}),
+            "tasks.draft_publish" => json!({"published": 2, "total": 2}),
+            "approvals.reply" => json!({"id": 4, "task_id": 3, "agent": "main", "kind": "issue", "project": "g/p",
+                "iid": 5, "body": "# hi", "sha256": "a".repeat(64), "status": "pending", "edited": false}),
+            "approvals.decide" => json!({}),
+            _ => json!({}),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/tasks/3/drafts", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        v["drafts"][0]["note"], "<script>alert(1)</script>",
+        "plain text, rendered as text by the UI"
+    );
+    assert_eq!(h.core.last()["args"], json!({"id": 3}));
+    let r = send(h.addr, "GET", "/api/tasks/9/drafts", &l.get(), "").await;
+    assert_eq!(r.status, 502, "unknown fields from core: {}", r.body);
+    let r = send(h.addr, "GET", "/api/approvals/4/reply", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "approvals.reply");
+    for (path, body, op, args) in [
+        (
+            "/api/tasks/3/drafts/publish",
+            r#"{"draft_ids":[501,502]}"#,
+            "tasks.draft_publish",
+            json!({"id": 3, "draft_ids": [501, 502]}),
+        ),
+        (
+            "/api/tasks/3/drafts/delete",
+            r#"{"draft_id":5}"#,
+            "tasks.draft_delete",
+            json!({"id": 3, "draft_id": 5}),
+        ),
+        (
+            "/api/approvals/4/approve",
+            "",
+            "approvals.decide",
+            json!({"id": 4, "approve": true}),
+        ),
+        (
+            "/api/approvals/4/approve",
+            "{}",
+            "approvals.decide",
+            json!({"id": 4, "approve": true}),
+        ),
+        (
+            "/api/approvals/4/approve",
+            r##"{"text":"# 修改後\n\n- a\tb"}"##,
+            "approvals.decide",
+            json!({"id": 4, "approve": true, "text": "# 修改後\n\n- a\tb"}),
+        ),
+        (
+            "/api/approvals/4/deny",
+            "",
+            "approvals.decide",
+            json!({"id": 4, "approve": false}),
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status, 200, "{path} {body}: {}", r.body);
+        assert_eq!(
+            (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+            (Some(op), &args),
+            "{path} {body}"
+        );
+    }
+    let before = h.core.seen.lock().unwrap().len();
+    for (path, body) in [
+        ("/api/tasks/3/drafts/publish", r#"{"draft_id":5}"#),
+        ("/api/tasks/3/drafts/publish", r#"{"id":4}"#),
+        // 送出：只限看過的 id (不可省略、空的、重複、超過清單上限、未知欄位、重複的 key)
+        ("/api/tasks/3/drafts/publish", ""),
+        ("/api/tasks/3/drafts/publish", "{}"),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":[]}"#),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":[5,5]}"#),
+        (
+            "/api/tasks/3/drafts/publish",
+            r#"{"draft_ids":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]}"#,
+        ),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":[0]}"#),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":["5"]}"#),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":[5],"all":true}"#),
+        ("/api/tasks/3/drafts/publish", r#"{"draft_ids":[5],"draft_ids":[6]}"#),
+        ("/api/tasks/3/drafts/publish", r#"[5]"#),
+        ("/api/tasks/3/drafts/delete", ""),
+        ("/api/tasks/3/drafts/delete", "{}"),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":0}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":-5}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":9007199254740992}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":18446744073709551616}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":"5"}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":5.0}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":5,"draft_id":6}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":5,"id":4}"#),
+        ("/api/tasks/3/drafts/delete", r#"{"draft_id":5,"project_id":7,"iid":3}"#),
+        ("/api/tasks/3/drafts/delete", r#"[5]"#),
+        ("/api/approvals/4/approve", r#"{"text":""}"#),
+        ("/api/approvals/4/approve", r#"{"text":"  \n "}"#),
+        ("/api/approvals/4/approve", r#"{"text":"a\u202eb"}"#),
+        ("/api/approvals/4/approve", r#"{"text":"a\u200bb"}"#),
+        ("/api/approvals/4/approve", r#"{"text":"a\u0000b"}"#),
+        ("/api/approvals/4/approve", r#"{"text":1}"#),
+        ("/api/approvals/4/approve", r#"{"text":["x"]}"#),
+        ("/api/approvals/4/approve", r#"{"text":"x","text":"y"}"#),
+        ("/api/approvals/4/approve", r#"{"text":"x","sha256":"y"}"#),
+        ("/api/approvals/4/approve", r#"{"approve":false}"#),
+        ("/api/approvals/4/deny", r#"{"text":"x"}"#),
+        ("/api/approvals/4/deny", "{}x"),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
+    }
+    // 超過 64 KiB 的內容
+    let big = format!(r#"{{"text":"{}"}}"#, "a".repeat(64 * 1024 + 1));
+    let r = send(h.addr, "POST", "/api/approvals/4/approve", &l.post(), &big).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    // body 上限：拒絕 (deny) 只有 4 KiB
+    let big = format!(r#"{{"text":"{}"}}"#, "a".repeat(5000));
+    let r = send(h.addr, "POST", "/api/approvals/4/deny", &l.post(), &big).await;
+    assert_eq!(r.status, 413, "{}", r.body);
+    assert_eq!(h.core.seen.lock().unwrap().len(), before, "nothing reached core");
+    // GET 不能送出或刪除
+    for p in ["/api/tasks/3/drafts/publish", "/api/tasks/3/drafts/delete"] {
+        assert_eq!(send(h.addr, "GET", p, &l.get(), "").await.status, 405, "{p}");
+    }
+    assert_eq!(
+        send(h.addr, "POST", "/api/tasks/3/drafts", &l.post(), "{}")
+            .await
+            .status,
+        405
+    );
 }
 
 // ---- 送往 core 的排隊與即時更新 (SSE)
