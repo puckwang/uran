@@ -135,7 +135,7 @@ describe("處理序列：只有待核准的卡片", () => {
     created: new Date(NOW - 60 * S).toISOString(),
     expires: new Date(NOW + 3600 * S).toISOString(),
   });
-  const auto: AutoStatusView = { agents: [], order: [], duration_minutes: 60, gitlab_ready: true, waiting_total: 0, waiting: [], history: [], toggles: [], finished: [] };
+  const auto: AutoStatusView = { agents: [], order: [], duration_minutes: 60, gitlab_ready: true, waiting_total: 0, waiting: [], history: [], toggles: [], finished: [], today_done: 0, today_failed: 0 };
 
   it("任務標題由 Agent 目前的任務取得；不是同一個任務或沒有任務時為 null", () => {
     const b = buildBoard(auto, [agent("main", 12, "修正登入"), agent("rev", 99, "別的任務")], [approval(1, "main", 12), approval(2, "rev", 15), approval(3, "main", 0)], NOW);

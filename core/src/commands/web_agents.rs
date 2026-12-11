@@ -947,14 +947,14 @@ fn finished(
     gitlab_url: &str,
 ) -> Result<Vec<FinishedView>, String> {
     let mut out: Vec<FinishedView> = Vec::new();
-    for (t, ended_ms) in store.ended_tasks(MAX_FINISHED).map_err(internal)? {
-        let run = store
-            .last_auto_run(t.id)
-            .map_err(internal)?
-            .filter(|r| r.started_ms <= ended_ms && r.ended_ms.is_none_or(|e| e >= ended_ms));
+    for e in store.ended_tasks(MAX_FINISHED).map_err(internal)? {
+        let (t, ended_ms) = (e.task, e.ended_ms);
+        let run = e
+            .last_run
+            .filter(|r| r.started_ms <= ended_ms && r.ended_ms.is_none_or(|x| x >= ended_ms));
         let source = if run.is_some() {
             "auto"
-        } else if store.task_has_chat(t.id).map_err(internal)? {
+        } else if e.has_chat {
             "chat"
         } else {
             "session"
@@ -1076,6 +1076,9 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         .collect();
     toggles.reverse();
     toggles.truncate(100);
+    let (today_done, today_failed) = store
+        .ended_counts(day_start(crate::time::now_ms(), crate::time::display_offset()))
+        .map_err(internal)?;
     to_value(AutoStatusView {
         agents: agents_view,
         order: cfg.auto.order.clone(),
@@ -1086,7 +1089,15 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         history,
         toggles,
         finished,
+        today_done,
+        today_failed,
     })
+}
+
+/// 顯示時區的今天 0 點 (epoch 毫秒)
+fn day_start(now_ms: i64, offset_s: i64) -> i64 {
+    let day = 86_400_000;
+    (now_ms + offset_s * 1000).div_euclid(day) * day - offset_s * 1000
 }
 
 pub(super) fn auto_start(ctx: &Context, actor: &Username, a: &AgentAutoStart) -> OpResult {
@@ -1988,42 +1999,15 @@ pub(super) fn forward_db(ctx: &Context, actor: &Username, a: &DbForwardStart) ->
 /// 執行中的轉送中，對象 (Environment；`None` 為內建 PostgreSQL) 與主機 port 都相符的那一筆
 fn find_forward<'a>(list: &'a [Forward], environment: Option<&str>, port: u16) -> Option<&'a Forward> {
     list.iter()
-        .find(|f| serves(f.db, &f.environment, f.port, environment, port))
+        .find(|f| !f.permanent && serves(f.db, &f.environment, f.port, environment, port))
 }
 
-/// `forward.stop`：以 (對象, 主機 port) 找到那一筆；對象不符時不停止 (不會停掉別的 Environment 的轉送)
+/// `forward.stop`：以 (對象, 主機 port) 找到那一筆；對象不符時不停止 (不會停掉別的 Environment 的轉送)。
+/// `permanent` 時只從設定移除永久轉送；否則只停止暫時轉送 (同一個主機 port 等待中的永久轉送不受影響)
 pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> OpResult {
     let target = a.environment.as_ref().map(|n| n.as_str().to_string());
-    // 永久轉送：從設定移除後對齊
-    let (_g, _lock, mut cfg) = write_lock(ctx)?;
-    match &target {
-        None if cfg.db.forward == Some(a.port) => {
-            cfg.db.forward = None;
-            audit_first(
-                ctx,
-                "settings_changed",
-                Some(actor),
-                json!({"key": "db.forward", "op": "unset", "value": a.port}),
-            )?;
-            save_config(ctx, cfg, false)?;
-            reconcile_forwards(ctx);
-            return Ok(json!({}));
-        }
-        Some(env) if cfg.environments.get(env).is_some_and(|e| e.forwards.contains(&a.port)) => {
-            if let Some(e) = cfg.environments.get_mut(env) {
-                e.forwards.retain(|p| *p != a.port);
-            }
-            audit_first(
-                ctx,
-                "settings_changed",
-                Some(actor),
-                json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": a.port}),
-            )?;
-            save_config(ctx, cfg, false)?;
-            reconcile_forwards(ctx);
-            return Ok(json!({}));
-        }
-        _ => {}
+    if a.permanent {
+        return forward_unset(ctx, actor, target.as_deref(), a.port);
     }
     let list = forwards();
     let Some(f) = find_forward(&list, target.as_deref(), a.port) else {
@@ -2040,6 +2024,43 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
     )?;
     f.stop.store(true, Ordering::SeqCst);
     Ok(json!({}))
+}
+
+/// 永久轉送：從設定移除後對齊
+fn forward_unset(ctx: &Context, actor: &Username, target: Option<&str>, port: u16) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    match target {
+        None if cfg.db.forward == Some(port) => {
+            cfg.db.forward = None;
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": "db.forward", "op": "unset", "value": port}),
+            )?;
+            save_config(ctx, cfg, false)?;
+            reconcile_forwards(ctx);
+            Ok(json!({}))
+        }
+        Some(env) if cfg.environments.get(env).is_some_and(|e| e.forwards.contains(&port)) => {
+            if let Some(e) = cfg.environments.get_mut(env) {
+                e.forwards.retain(|p| *p != port);
+            }
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": port}),
+            )?;
+            save_config(ctx, cfg, false)?;
+            reconcile_forwards(ctx);
+            Ok(json!({}))
+        }
+        _ => Err(match target {
+            None => format!("port {port} is not a permanent forward of the database"),
+            Some(env) => format!("port {port} is not a permanent forward of {env}"),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -2155,8 +2176,17 @@ mod tests {
         let as_env = ForwardStop {
             port: 25432,
             environment: Some(uran_web_proto::agents::Name::parse("default").unwrap()),
+            permanent: true,
         };
         assert!(forward_stop(&ctx, &me, &as_env).is_err());
+        assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
+        // 停止暫時轉送 (同一個主機 port 的暫時轉送) 不會刪除永久設定
+        let temporary = ForwardStop {
+            port: 25432,
+            environment: None,
+            permanent: false,
+        };
+        assert!(forward_stop(&ctx, &me, &temporary).is_err());
         assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
         forward_stop(
             &ctx,
@@ -2164,6 +2194,7 @@ mod tests {
             &ForwardStop {
                 port: 25432,
                 environment: None,
+                permanent: true,
             },
         )
         .unwrap();
@@ -2192,6 +2223,10 @@ mod tests {
             fwd("", true, 15432, DB_PORT),
         ];
         let hit = |env: Option<&str>, port| find_forward(&list, env, port).map(|f| (f.environment.clone(), f.port));
+        // 永久轉送不由停止暫時轉送找到 (只從設定移除)
+        let mut perm = fwd("web", false, 18080, 8080);
+        perm.permanent = true;
+        assert!(find_forward(std::slice::from_ref(&perm), Some("web"), 18080).is_none());
         assert_eq!(hit(Some("api"), 15173), Some(("api".into(), 15173)));
         assert_eq!(hit(Some("web"), 5173), Some(("web".into(), 5173)));
         assert_eq!(hit(None, 15432), Some((String::new(), 15432)));
@@ -2336,12 +2371,26 @@ mod tests {
                     &me,
                     &ForwardStop {
                         port: 3000,
-                        environment: env
+                        environment: env,
+                        permanent: true,
                     }
                 )
                 .is_err()
             );
         }
+        // 暫時轉送的停止不碰永久設定 (bug 133)
+        assert!(
+            forward_stop(
+                &ctx,
+                &me,
+                &ForwardStop {
+                    port: 3000,
+                    environment: Some(name("default")),
+                    permanent: false,
+                }
+            )
+            .is_err()
+        );
         assert_eq!(forwards("default"), [3000]);
         forward_stop(
             &ctx,
@@ -2349,6 +2398,7 @@ mod tests {
             &ForwardStop {
                 port: 3000,
                 environment: Some(name("default")),
+                permanent: true,
             },
         )
         .unwrap();
@@ -2653,6 +2703,41 @@ mod tests {
         assert!(find(open).is_none());
         assert_eq!(f.len(), 4);
         assert!(f.windows(2).all(|w| w[0].ended_ms >= w[1].ended_ms));
+    }
+
+    /// 今天 0 點：UTC+8 的 2026-12-11 01:30 (UTC 12-10 17:30) → 12-10 16:00 UTC；UTC−5 與 UTC 各自的 0 點
+    #[test]
+    fn day_start_follows_the_display_offset() {
+        let at = |s: &str| crate::time::parse_rfc3339(s).unwrap();
+        assert_eq!(
+            day_start(at("2026-12-10T17:30:00Z"), 8 * 3600),
+            at("2026-12-10T16:00:00Z")
+        );
+        assert_eq!(
+            day_start(at("2026-12-10T15:59:59Z"), 8 * 3600),
+            at("2026-12-09T16:00:00Z")
+        );
+        assert_eq!(
+            day_start(at("2026-12-11T03:00:00Z"), -5 * 3600),
+            at("2026-12-10T05:00:00Z")
+        );
+        assert_eq!(day_start(at("2026-12-11T00:00:00Z"), 0), at("2026-12-11T00:00:00Z"));
+    }
+
+    /// 今日的數字只算 done、failed，取消的不算；從 `since` 起算
+    #[test]
+    fn ended_counts_only_done_and_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        for (i, st) in [Status::Done, Status::Done, Status::Failed].into_iter().enumerate() {
+            let id = store.add(&format!("t{i}"), "", "cli").unwrap();
+            store.claim(id, "dev").unwrap();
+            store.complete(id, "dev", st, "x").unwrap();
+        }
+        let c = store.add("c", "", "cli").unwrap();
+        store.cancel(c).unwrap();
+        assert_eq!(store.ended_counts(0).unwrap(), (2, 1));
+        assert_eq!(store.ended_counts(crate::time::now_ms() + 60_000).unwrap(), (0, 0));
     }
 
     #[test]

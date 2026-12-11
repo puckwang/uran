@@ -2010,7 +2010,7 @@ fn admin_answer() -> Answer {
             }
             "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null,
                 "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
-                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": [], "finished": []}),
+                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0}),
             "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
                 "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -2243,7 +2243,7 @@ async fn auto_run_session_is_strict() {
     let status = |run: Value| {
         json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null, "concurrency": 1,
             "task_minutes": 15, "rules": 1, "running": [run.clone()]}], "order": [], "duration_minutes": 30,
-            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": [], "finished": []})
+            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0})
     };
     let with = |f: &dyn Fn(&mut Value)| {
         let mut v = run.clone();

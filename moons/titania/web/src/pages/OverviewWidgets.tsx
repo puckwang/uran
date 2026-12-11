@@ -2041,7 +2041,7 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
   const tickets = s.board.tickets.filter((t) =>
     k === "waiting" ? t.wait && t.approvals.length === 0 && !t.stuck : k === "approvals" ? t.approvals.length > 0 : k === "running" ? !t.wait && t.approvals.length === 0 && !t.stuck : false,
   );
-  const done = s.board.done.filter((d) => (k === "done" ? !d.failed : k === "failed" ? d.failed : false));
+  const done = s.board.done.filter((d) => (k === "done" ? d.outcome === "done" : k === "failed" ? d.outcome === "failed" : false));
   const empty = tickets.length === 0 && done.length === 0;
   const task = (id: number | null, title: string | null) =>
     id === null ? (

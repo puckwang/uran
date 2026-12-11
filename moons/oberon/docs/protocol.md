@@ -293,7 +293,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 
 - `web_list` (`kind`、`project`、`state`、`search`、`labels`、`author`、`page`)：每頁 50 筆
     - `result`：`items` (`project_id`、`path`、`iid`、`title`、`state`、`author`、`created_at`、`updated_at`、`labels`、`user_notes_count`、`web_url`；MR 另有 `draft`、`sha`)、`page`、`next_page`
-- `web_item` (`kind`、`project_id`、`iid`、`section`、`page`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`
+- `web_item` (`kind`、`project_id`、`iid`、`section`、`page`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`
+    - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
@@ -303,6 +304,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `approve`、`unapprove`、`merge` 帶 `sha`，GitLab 的 MR HEAD 不同時拒絕
     - `merge`：`detailed_merge_status` 不是 `mergeable` 時拒絕，不送出
     - `resolve` 不限 bot 的討論串；`delete_note` 只限 bot 的留言
+    - `labels` 的 `add` 先確認專案有這個 label，不存在時拒絕 (GitLab 會自動建立)
     - `edit` 帶 `updated_at`，GitLab 上較新時回 `conflict`
     - `result`：`ok`，或 GitLab 的錯誤 (狀態碼與訊息，≤ 500 字元)
 

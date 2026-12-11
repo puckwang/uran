@@ -174,14 +174,15 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 ## 等核准
 
-core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `approval_status` 查一次，最多 600 秒。
+core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `approval_status` 查一次，最多 600 秒。一次 tool 呼叫的總時間 (第一次呼叫、等待、重試) 不超過 1290 秒 (Claude Code 的 `MCP_TOOL_TIMEOUT` 1300 秒減 10 秒)：等待只到剩下的時間。
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`) | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，上限放不進剩下的時間 (`push`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
-| 600 秒仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
+| 600 秒 (或剩下的時間) 仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
 | core 斷線、agent 斷線 | 停止等待；agent 斷線時不重試 |
 
 - 重試的「等 core」照該 tool 的上限，從重試時起算。

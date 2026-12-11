@@ -47,8 +47,8 @@ sequenceDiagram
 | 類型 | `Merge requests`、`Issues`，各顯示 Open 的數量 |
 | 狀態 | MR：Open、Merged、Closed、All；Issue：Open、Closed、All |
 | 篩選 | 專案 (範圍內)、搜尋 (標題與描述)、label、作者 |
-| 每列 | 編號、標題、專案、作者頭像、建立與更新時間、label (`key::value` 顯示為 scoped label)、未解決的討論數 |
-| | MR 另有 pipeline 狀態 icon；有 uran 任務時顯示任務狀態 |
+| 每列 | 編號、標題、專案、作者頭像、建立與更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
+| | MR 另有 Draft 標示；有 uran 任務時顯示任務狀態 (pipeline 在詳細與追蹤顯示：GitLab 的清單不含 pipeline) |
 | 排序 | 更新時間，新的在前 |
 | 分頁 | 每頁 50 筆 |
 
@@ -80,7 +80,7 @@ sequenceDiagram
 | 圖片、影片、附件 (`/uploads/…`) | 不在 uran 載入，改成「在 GitLab 看 ↗」的連結 |
 | 相對路徑 | 補成 `gitlab.url` 之下的網址 |
 | `!123`、`#45`、`group/project!12`、`@user` | 連到 GitLab 上對應的頁面 |
-| 連結 | 只有 `https:`，且在 `gitlab.url` 之下或是一般的 `https:` 網址；另開分頁 |
+| 連結 | `https:` 網址，或在 `gitlab.url` 之下 (`gitlab.url` 是 `http:` 時也可)；另開分頁 |
 | GitLab 專有語法 (Mermaid、數學式、`[[_TOC_]]` 等) | 顯示原文 |
 
 ### 操作
@@ -91,7 +91,7 @@ sequenceDiagram
 |---|---|---|---|
 | 留言、回覆討論串 (可選 internal note) | ✓ | ✓ | |
 | 解決、重新開啟討論串 | ✓ | — | |
-| label 的新增、移除 | ✓ | ✓ | |
+| label 的新增、移除 (只能選專案已有的 label) | ✓ | ✓ | |
 | reviewer | ✓ | — | |
 | assignee、milestone、標題、描述 | ✓ | ✓ | |
 | Draft、Ready | ✓ | — | |
@@ -141,19 +141,19 @@ sequenceDiagram
 | 指派給我 | assignee 包含 bot、Open 的 MR 與 Issue |
 | 提到我 | bot 最近 30 天被 @ 的 MR 與 Issue (GitLab 的 To-Do，含 oberon 已標為 done 的) |
 
-- **每列**：pipeline icon、標題、新動態 (例如「2 則新留言」「新的 push」)、專案與編號、作者、label、uran 任務的狀態、討論數、更新時間
-- **新動態**：你上次在 WebUI 開啟這個項目之後的變化；沒開過的不標
+- **每列**：標題、新動態 (例如「2 則新留言」「新的 push」)、專案與編號、作者、label、uran 任務的狀態、留言數、更新時間
+- **新動態**：你 (目前登入的 WebUI 使用者) 上次在 WebUI 開啟這個項目之後的變化；沒開過的不標
 - **滑過一列**：「⇢ Agent」指派、「☆」追蹤、「↗」在 GitLab 開啟
 - **點一列**：在總覽的側邊欄看完整內容，分頁與操作同 GitLab 頁 (概要、討論、變更、uran)；可放大到畫面寬度的 50%
 - **資料**：每 60 秒更新一次，各分頁最多 50 筆
 
 ### 追蹤 (總覽 widget)
 
-- **加入**：在清單、詳細或「我的 GitLab」按 ☆；再按一次取消
+- **加入**：在清單、詳細或「我的 GitLab」按 ☆；再按一次取消。追蹤清單每個 WebUI 使用者各自一份
 - **內容**：每項顯示最近一次的新動態與時間，有新動態的排在前面；點開同「我的 GitLab」
 - **新動態**：新留言、新的 push、pipeline 結果改變、狀態改變 (merge、關閉、重新開啟)
     - daemon 每 2 分鐘查一次；看過 (在 WebUI 開啟) 後清除標示
-- **上限**：200 項；滿了再加入時 409
+- **上限**：每個 WebUI 使用者 200 項；滿了再加入時 409
 - **移除**：MR、Issue 已刪除、移出範圍或變成機密時自動移除，任務事件不記
 
 ## 介面
@@ -163,7 +163,7 @@ sequenceDiagram
 | Method 與路徑 | 用途 |
 |---|---|
 | `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=` | 清單 |
-| `GET /api/gitlab/item?kind=&project=&iid=&section=&page=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran` |
+| `GET /api/gitlab/item?kind=&project=&iid=&section=&page=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran`、`labels` (專案可用的 label，最多 200 個，給 label 的選單) |
 | `GET /api/gitlab/mine?tab=` | 我的 GitLab：`tab` 為 `review`、`mine`、`assigned`、`mention` |
 | `GET /api/gitlab/watch` | 追蹤的項目與新動態 |
 | `POST /api/gitlab/update` | 更新：`{kind, project, iid, action, …}`，見下表 |
@@ -176,7 +176,7 @@ sequenceDiagram
 |---|---|
 | `comment` | `body`，選用 `discussion_id` (回覆)、`internal` |
 | `resolve` | `discussion_id`、`resolved` |
-| `labels` | `add`、`remove`：合計 1..=20 |
+| `labels` | `add`、`remove`：合計 1..=20；`add` 只接受專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立 |
 | `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式 |
 | `milestone` | `milestone_id` 或 `null` |
 | `edit` | `title`、`description` 至少一個，`updated_at` |
@@ -222,13 +222,14 @@ sequenceDiagram
 
 | 資料 | 位置 | 說明 |
 |---|---|---|
-| 追蹤的項目 | `tasks.db` | 專案 id、類型、iid、加入時間、最後一次看到的狀態 (`updated_at`、留言數、HEAD、pipeline 狀態)、最近的新動態 |
-| 開啟紀錄 | `tasks.db` | 每個項目最後一次在 WebUI 開啟的時間與當時的狀態，保存 30 天、最多 2000 筆 |
+| 追蹤的項目 | `tasks.db` | WebUI 使用者、專案 id、類型、iid、加入時間、最後一次看到的狀態 (`updated_at`、留言數、HEAD、pipeline 狀態)、最近的新動態 |
+| 開啟紀錄 | `tasks.db` | 每個 WebUI 使用者、每個項目最後一次在 WebUI 開啟的時間與當時的狀態，保存 30 天、最多 2000 筆 (全部使用者合計) |
 
 | 上限 | 超過時 |
 |---|---|
-| 寫入每分鐘 30 次 | 429 |
-| 清單與詳細的讀取每分鐘 120 次 | 429 |
+| 更新 (`gitlab.update`) 每個 WebUI 使用者每分鐘 30 次 | 429 |
+| 清單與詳細的讀取每個 WebUI 使用者每分鐘 120 次 | 429 |
+| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限；同一個項目 10 秒內只記一次 |
 | 同一個清單、詳細 | core 快取 15 秒，寫入後清除 |
 
 ## 限制

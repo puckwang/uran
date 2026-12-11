@@ -195,6 +195,14 @@ impl Store {
         Ok(())
     }
 
+    /// 使用者停止了回合：清除 session，之後才決定的核准不自動接續
+    pub fn chat_clear_session(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET last_session = NULL WHERE id = ?1", params![id])
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
     /// 回合已結束 (`idle`、`failed`)、記有最後一個回合 session 的對話：(對話, session, 已接續過的最大核准編號)
     pub fn chats_after_turn(&self) -> Result<Vec<(Chat, String, i64)>> {
         let mut stmt = self

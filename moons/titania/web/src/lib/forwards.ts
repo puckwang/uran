@@ -10,9 +10,11 @@ export const forwardable = (port: number) => Number.isInteger(port) && port >= 1
 /** 網址：主機的 port */
 export const forwardUrl = (hostPort: number) => `http://127.0.0.1:${hostPort}`;
 
-/** 停止轉送的 body：主機的 port 與對象 (db 不帶 environment) */
-export const stopBody = (f: Pick<ForwardView, "port" | "environment" | "db">): ForwardStop =>
-  f.db ? { port: f.port } : { port: f.port, environment: f.environment };
+/** 停止轉送的 body：主機的 port 與對象 (db 不帶 environment)；永久轉送帶 `permanent` (從設定移除) */
+export const stopBody = (f: Pick<ForwardView, "port" | "environment" | "db" | "permanent">): ForwardStop => ({
+  ...(f.db ? { port: f.port } : { port: f.port, environment: f.environment }),
+  ...(f.permanent ? { permanent: true } : {}),
+});
 
 /** 容器 port 的轉送 (主機 port 可能不同)：Environment 的轉送中有沒有轉送這個容器 port */
 export const forwardedFrom = (forwards: Pick<ForwardView, "container_port" | "port">[], containerPort: number) =>

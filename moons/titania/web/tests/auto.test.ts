@@ -9,7 +9,7 @@ import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrde
 import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
 import { agentDirty } from "../src/pages/Agents";
 import type { AgentDetail } from "../src/api/types";
-import { forwardable, forwardPeriod, forwardUrl } from "../src/lib/forwards";
+import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
 
 describe("Agent 與 Auto", () => {
   it("名稱與範圍", () => {
@@ -357,5 +357,13 @@ describe("任務的批次操作", () => {
   it("失敗訊息說明已完成幾個與未送出的數量", () => {
     expect(batchError("取消", 2, 4, 9, new ApiError(409, "task 9 is already done"))).toBe("已取消 2 個任務；任務 #9 失敗：task 9 is already done，其餘 1 個未送出");
     expect(batchError("取消", 0, 1, 5, new Error("x"))).toBe("已取消 0 個任務；任務 #5 失敗：請求失敗");
+  });
+});
+
+describe("stopBody", () => {
+  it("永久轉送帶 permanent (從設定移除)，暫時的不帶；db 不帶 environment", () => {
+    expect(stopBody({ port: 15173, environment: "web", db: false, permanent: false })).toEqual({ port: 15173, environment: "web" });
+    expect(stopBody({ port: 15173, environment: "web", db: false, permanent: true })).toEqual({ port: 15173, environment: "web", permanent: true });
+    expect(stopBody({ port: 15432, environment: "", db: true, permanent: true })).toEqual({ port: 15432, permanent: true });
   });
 });

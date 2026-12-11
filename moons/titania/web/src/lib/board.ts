@@ -26,9 +26,9 @@ export interface Counts {
   running: number;
   /** 待核准 */
   approvals: number;
-  /** 今天成功 (`done`) 結束的執行 (最近 100 筆執行紀錄內) */
+  /** 今天成功 (`done`) 結束的任務 (core 計算) */
   done: number;
-  /** 今天沒有成功結束的執行 (失敗、取消、重新排入、daemon 停止；同上) */
+  /** 今天失敗 (`failed`) 結束的任務 (core 計算；取消、重新排入、停止不算) */
   failed: number;
 }
 
@@ -87,7 +87,10 @@ export interface DoneItem {
   /** Auto 執行 (只有 `auto`) */
   run: AutoRunView | null;
   slot: number | null;
-  failed: boolean;
+  /** `done`、`failed`，其他 (取消、重新排入、停止) 為 `other` */
+  outcome: "done" | "failed" | "other";
+  /** 狀態的文字 (完成、失敗、已取消、重新排入、已停止) */
+  label: string;
   /** 結果的第一行 (去掉 `done: `、`failed: `) */
   text: string;
   /** 結果的原文第一行 (title) */
@@ -104,6 +107,8 @@ export interface DoneItem {
 /** 完成序列的來源 → 畫面的文字 */
 export const SOURCE_TEXT: Record<string, string> = { auto: "Auto", chat: "對話", session: "session" };
 
+const END_LABEL: Record<string, string> = { done: "完成", failed: "失敗", cancelled: "已取消", queued: "重新排入", stopped: "已停止" };
+
 /** core 的一項 → 卡片：任務的結果沒有前綴 (取消的補上 `cancelled`)；執行的結果照 core 的 */
 export function doneItem(f: FinishedView, now: number): DoneItem {
   const run = f.run ?? null;
@@ -117,7 +122,8 @@ export function doneItem(f: FinishedView, now: number): DoneItem {
     source: f.source,
     run,
     slot: run && run.slot > 0 ? run.slot : null,
-    failed: f.status !== "done",
+    outcome: f.status === "done" || f.status === "failed" ? f.status : "other",
+    label: END_LABEL[f.status] ?? "未完成",
     text: resultText(raw),
     raw: raw.split("\n", 1)[0]!,
     seconds: run ? runSeconds(run.started_ms, run.ended_ms ?? f.ended_ms, now) : null,
@@ -234,18 +240,16 @@ function byUrgency(x: Ticket, y: Ticket): number {
 
 export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
   const pending = approvals.filter((a) => a.status === "pending");
-  const today = startOfDay(now);
   const finished = auto.finished ?? [];
 
   const running = auto.agents.flatMap((a) => a.running);
   const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
-  const todays = finished.filter((f) => f.ended_ms >= today);
   const counts: Counts = {
     waiting: Math.max(auto.waiting.length, auto.waiting_total),
     running: running.length,
     approvals: pending.length,
-    done: todays.filter((f) => f.status === "done").length,
-    failed: todays.filter((f) => f.status !== "done").length,
+    done: auto.today_done,
+    failed: auto.today_failed,
   };
 
   // 任務卡：每個 Auto 執行一張

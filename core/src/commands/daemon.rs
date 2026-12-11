@@ -8266,8 +8266,9 @@ mod tests {
                 .map(|x| x.0)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids("3f9a2c71d04be58e"), [one]);
-        assert!(ids("0123456789abcdef").is_empty());
+        // 對話的下一回合 (新的 session) 再提出同一個請求：改記最後一次的 session，核准後接續的是新的回合
+        assert_eq!(ids("0123456789abcdef"), [one]);
+        assert!(ids("3f9a2c71d04be58e").is_empty());
         assert!(!ids("").contains(&two));
         assert!(s.approvals_of_session("b", "3f9a2c71d04be58e").unwrap().is_empty());
     }

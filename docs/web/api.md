@@ -96,7 +96,7 @@
 | `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent, host_port?}` |
 | | `port` 為容器內的 port；`host_port` 為主機的 port，省略時同 `port`；永久轉送不能指定不同的 `host_port` |
 | `POST /api/forwards/db` | 轉送 db：`{port, minutes, permanent}` |
-| `POST /api/forwards/stop` | 停止：`{port, environment?}`，`port` 為主機 port；Environment 的轉送要帶 `environment`，省略時是 db 的 |
+| `POST /api/forwards/stop` | 停止：`{port, environment?, permanent?}`，`port` 為主機 port；Environment 的轉送要帶 `environment`，省略時是 db 的；`permanent: true` 從設定移除永久轉送，省略時只停止暫時轉送 |
 | | 不屬於該 Environment 的轉送回錯誤；永久轉送一併從設定移除 (Environment 的 `forwards` 或 `db.forward`) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |

@@ -38,8 +38,8 @@
 - WebUI 的 draft note 標示不是本任務建立的 (別的任務、已結束、來源不明)，可「只送出本任務的」，全部送出前列出它們；還沒送出的 draft 列在鈴鐺的待處理
 
 ### Changed
-- 需要核准的 MCP tool 呼叫改為等你決定 (最多 10 分鐘)，核准後由 miranda 自動帶 `approval_id` 重試，不必再通知 Agent；WebUI 對話的回合已結束時，核准或拒絕後自動接續下一句
-- 總覽的完成序列與頂端的已完成、已失敗改以任務結束為準，含在 `uran agent` 或對話中完成的任務，並標示來源
+- 需要核准的 MCP tool 呼叫改為等你決定 (最多 10 分鐘)，核准後由 miranda 自動帶 `approval_id` 重試，不必再通知 Agent (`push`、`request_related_mrs` 為了不超過 tool 的逾時，核准後交回 Agent 重試)；WebUI 對話的回合已結束時，核准或拒絕後自動接續下一句 (你按停止的回合不接續；接續失敗時對話顯示原因)
+- 總覽的完成序列與頂端的已完成、已失敗改以任務結束為準，含在 `uran agent` 或對話中完成的任務，並標示來源；已失敗只算 `failed`，取消、重新排入改為灰色
 - Agent 的 `auto.concurrency` 只限制 Auto 自己開始的任務：`uran agent`、WebUI 的對話與任務的立即開始不計入，也不受限制 (原本互動 session 會佔 Auto 的名額)
 - **不相容**：`uran logs auto` 只剩每次執行的開始與結束，agent 的輸出改在對話 (`uran chat show <id>` 或 WebUI)
 - MCP 合併單一功能的 tool (44 → 35 個)：`todo_*` 改為 `todo {action}`、`checklist_*` 改為 `checklist {action}`、`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines` 改為 `gitlab_list {kind}`；舊名稱不再可用，core 的核准、稽核與權限不變。自訂的 Claude Code 權限規則若寫了舊的 tool 名稱 (如 `mcp__uran__list_mrs`)，需改為 `mcp__uran__todo`、`mcp__uran__checklist`、`mcp__uran__gitlab_list`，否則不再生效
@@ -88,6 +88,7 @@
 - agent image 移除 rtk：它以 PreToolUse hook 改寫每個 Bash 指令，需要 98 條 `rtk` 前綴的鏡像 deny 規則，建置時從 `github.com` 下載；實測省下的多為 `grep`、`cat`、`git diff` 等讀程式碼的輸出，壓縮可能讓 review 漏看
 
 ### Fixed
+- WebUI 停止暫時轉送時，若同一個主機 port 有等待中的永久轉送，會誤刪永久設定而暫時轉送繼續執行；現在兩者分開停止
 - WebUI 的訂閱配額在只用對話或 Auto (沒有開 `uran agent`) 時也會更新：改讀回合輸出的 `rate_limit_event` (headless 的 Claude Code 不執行 statusLine)
 - 修正 GitLab 留言的清洗把清單或引用內的程式碼區塊 (縮排的圍欄) 當成最上層，之後的行原樣保留 (GitLab 可能當成一般文字，漏掉 mention 與圖片的清洗)：清單、引用 (含 `>>>`)、footnote 定義或 description list 出現後的圍欄一律不追蹤，每個圍欄字元前加 `\` 跳脫，內容照一般文字清洗；tab 縮排的圍欄同樣處理
 - 修正 WebUI 回覆審查在原文不是 NFC 或含 CRLF 時，沒有修改也被當成編輯

@@ -275,6 +275,11 @@ fn push_sized(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Res
     Ok(size)
 }
 
+/// 回合以外的失敗 (例如核准後無法自動接續)：顯示同失敗的回合結果
+pub fn failure_event(text: &str) -> ChatEvent {
+    turn_end(text, true)
+}
+
 fn turn_end(text: &str, error: bool) -> ChatEvent {
     ChatEvent {
         error,
@@ -675,14 +680,22 @@ pub fn serve(ctx: &Context, secrets: &[String]) -> ! {
     for s in secrets {
         add_secret(s);
     }
+    std::thread::scope(|sc| {
+        // 核准後的自動接續在另一個 thread (可能要啟動容器、建置 image)，不阻塞回合的收尾
+        sc.spawn(|| {
+            loop {
+                super::web_chats::continue_after_approvals(ctx);
+                std::thread::sleep(APPROVAL_CHECK);
+            }
+        });
+        finish_loop(ctx)
+    })
+}
+
+fn finish_loop(ctx: &Context) -> ! {
     let mut pruned: Option<Instant> = None;
-    let mut approvals: Option<Instant> = None;
     loop {
         tick(ctx);
-        if approvals.is_none_or(|t| t.elapsed() >= APPROVAL_CHECK) {
-            super::web_chats::continue_after_approvals(ctx);
-            approvals = Some(Instant::now());
-        }
         if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
             if let Err(e) = prune(&ctx.home) {
                 dlog!("chat: {}", sanitize::terminal_safe(&e.0));
@@ -838,6 +851,12 @@ fn finish(ctx: &Context, mut l: Live) {
     };
     let mut events = Vec::new();
     if user_stop {
+        // 使用者停止的回合：之後才決定的核准不自動接續
+        if let Ok(store) = Store::open(&ctx.home)
+            && let Err(e) = store.chat_clear_session(&l.chat)
+        {
+            dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
+        }
         events.push(turn_end(STOPPED_BY_USER, false));
     } else if let Some(e) = &error
         && ended.is_none_or(|failed| !failed || stopped.is_some())

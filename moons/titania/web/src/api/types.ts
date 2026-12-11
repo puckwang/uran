@@ -623,6 +623,9 @@ export interface AutoStatusView {
   toggles: AutoToggle[];
   /** 最近結束的任務 (完成序列，新的在前，最多 100 筆)：不論由 Auto、對話或 session 完成 */
   finished: FinishedView[];
+  /** 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數 */
+  today_done: number;
+  today_failed: number;
 }
 
 /** 完成序列的一項：結束的任務，或沒有結束任務的 Auto 執行 (重新排入、daemon 停止) */
@@ -759,6 +762,8 @@ export interface ForwardStart {
 export interface ForwardStop {
   port: number;
   environment?: string;
+  /** 停止永久轉送 (從設定移除)；省略時只停止暫時轉送 */
+  permanent?: true;
 }
 
 export interface ListeningPort {

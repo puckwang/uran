@@ -509,7 +509,8 @@ pub struct DbForwardStart {
 }
 
 /// `forward.stop`：主機的 port 與它轉送的對象 (Environment；省略時為內建 PostgreSQL)。
-/// 對象與 port 都要相符才停止 (不會停掉別的 Environment 的轉送)
+/// 對象與 port 都要相符才停止 (不會停掉別的 Environment 的轉送)；`permanent` 分開永久與暫時的轉送
+/// (同一個主機 port 可能有等待中的永久轉送與執行中的暫時轉送)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardStop {
@@ -517,6 +518,9 @@ pub struct ForwardStop {
     pub port: u16,
     #[serde(default, deserialize_with = "some_name", skip_serializing_if = "Option::is_none")]
     pub environment: Option<Name>,
+    /// 停止永久轉送 (從設定移除)；省略時只停止暫時轉送
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permanent: bool,
 }
 
 /// 有給就要是名稱 (`null` 不等於省略：拒絕)
@@ -803,6 +807,9 @@ pub struct AutoStatusView {
     pub toggles: Vec<AutoToggle>,
     /// 最近結束的任務 (完成序列；新的在前，最多 [`MAX_FINISHED`] 筆)：不論由 Auto、對話或 session 完成
     pub finished: Vec<FinishedView>,
+    /// 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數
+    pub today_done: u64,
+    pub today_failed: u64,
 }
 
 /// 完成序列最多的筆數
@@ -1513,7 +1520,16 @@ mod tests {
         let s = de::<ForwardStop>(r#"{"port":15173,"environment":"web"}"#).unwrap();
         assert_eq!((s.port, s.environment.as_ref().map(Name::as_str)), (15173, Some("web")));
         assert!(de::<ForwardStop>(r#"{"port":15432}"#).unwrap().environment.is_none());
+        assert!(!de::<ForwardStop>(r#"{"port":15432}"#).unwrap().permanent);
+        assert!(
+            de::<ForwardStop>(r#"{"port":15432,"permanent":true}"#)
+                .unwrap()
+                .permanent
+        );
         for bad in [
+            r#"{"port":15173,"permanent":"true"}"#,
+            r#"{"port":15173,"permanent":1}"#,
+            r#"{"port":15173,"permanent":null}"#,
             r#"{"port":0,"environment":"web"}"#,
             r#"{"port":"15173","environment":"web"}"#,
             r#"{"port":15173,"environment":"../web"}"#,
