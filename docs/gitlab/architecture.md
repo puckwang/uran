@@ -70,6 +70,11 @@
     - force push 的核准綁定新的 commit 與被覆蓋的 commit
     - 別人開的 MR 的來源分支：oberon 回報 `foreign`，每次都要核准
 - **create_mr**：專案有 `uran-agent` label 時加上
+- **WebUI**：[GitLab 頁](../web/gitlab.md)的讀寫同樣經 core 交給 oberon，以 bot 身分發出
+    - 範圍同 agent，core 與 oberon 各檢查一次；不受 `gitlab.allow.*` 限制 (那是 agent 的開關)
+    - merge 只開放給 WebUI：oberon 只在 core 帶來的 `sha` 等於 MR HEAD、`detailed_merge_status` 為 `mergeable` 時送出
+    - 留言照 agent 的規則清洗；稽核寫 `gitlab_web`
+    - 追蹤的項目由 daemon 每 2 分鐘經 oberon 查一次
 - **稽核**：core 為 agent 的每個 GitLab tool 呼叫寫 `gitlab`，不含留言內容
     - oberon 記錄每個 GitLab API 呼叫：method、不含 query 的路徑、狀態碼、耗時
     - 交給 core 寫 `gitlab_api`，見[欄位](../configuration.md#稽核)

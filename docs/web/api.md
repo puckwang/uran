@@ -65,6 +65,7 @@
 | `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
+| `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
@@ -171,6 +172,11 @@
     - agent 換成 symlink 也只落在容器看得到的範圍
     - 讀取最多 64 KiB、15 秒
     - 稽核只記內容的 SHA-256
+- **GitLab 頁：`gitlab.*`**：經 daemon 的 oberon 連線；GitLab 沒有啟用時回錯誤
+    - 專案要在範圍內，core 與 oberon 各檢查一次；`action` 與參數只接受[列出的](gitlab.md#前端-api)
+    - 留言與描述照 agent 的規則清洗後才送出
+    - oberon 的結果嚴格解析，多的欄位視為錯誤；內容遮蔽秘密
+    - 寫入先寫稽核，寫不進去就不送出
 - **對話：`chats.*`**：只有 daemon 啟動與停止 claude，titania 不提供指令與參數
     - Agent、任務、對話 id 都重新查主機的紀錄，不採用 titania 的說法
     - 文字只作為 claude 的一個參數，不經 shell

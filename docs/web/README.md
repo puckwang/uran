@@ -1,6 +1,6 @@
 # WebUI
 
-在瀏覽器查看狀態、與 Agent [對話](chats.md)、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
+在瀏覽器查看狀態、與 Agent [對話](chats.md)、讀寫 [GitLab](gitlab.md) 的 MR 與 Issue、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
 
 ## 概觀
 
@@ -116,6 +116,7 @@ uran start
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
 - **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`、`/api/chats`、`/api/chats/events`：3 秒
+    - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功後，所有 topic 立即重取
     - 同時最多 4 個，core 的 8 個名額至少留一半給使用者
@@ -134,6 +135,8 @@ uran start
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
 | `/api/dashboard` | `range` |
+| `/api/gitlab/mine` | `tab` |
+| `/api/gitlab/watch` | 無 |
 | `/api/logs` | `service`、`lines` |
 | `/api/audit/host` | `days`、`q`、`category`、`origin`、`event`、`page`、`size` |
 
@@ -246,6 +249,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 各頁的內容與操作 | [畫面](screens.md) |
 | 各頁共用的元件與顯示 | [共用元件](components.md) |
 | 對話的行為、API、稽核與限制 | [對話](chats.md) |
+| GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
 ## 權限
@@ -272,6 +276,9 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看對話、事件與 repo 的變更 | `chats.list`、`chats.events`、`chats.diff` |
 | 開始對話、送出下一句、停止、結束 | `chats.start`、`chats.send`、`chats.stop`、`chats.close` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
+| 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` |
+| 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
+| 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
 | 查看、新增、移除私有套件 registry，調整順序 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
@@ -290,7 +297,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。
@@ -306,6 +313,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容
     - 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯
     - draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除
+- `gitlab_web`：GitLab 頁的更新與追蹤，見 [GitLab 頁](gitlab.md#稽核)
 - `decoy`：解除誘餌檔的鎖，記 `environment`、`action: ack`、`path`
     - 先寫入，寫不進去就不解除
 - `claude_add_preview`：加入 Skill 等的預覽，記 `source`

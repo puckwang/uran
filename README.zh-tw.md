@@ -51,7 +51,7 @@ uran web open                            # https://uran.localhost:1781
 | 有哪些指令 | [CLI](docs/cli/README.md)：[Agent 與 Environment](docs/cli/agents.md)、[任務與核准](docs/cli/tasks.md)、[網路與套件](docs/cli/policy.md)、[Claude 設定](docs/cli/claude.md) |
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
 | Claude 設定的層級 | [Claude 設定](docs/claude-settings.md) |
-| 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md) |
+| 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md)、[GitLab 頁](docs/web/gitlab.md) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |

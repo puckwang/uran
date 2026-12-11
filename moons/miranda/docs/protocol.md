@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 35 個 tool 與 `permission_prompt` |
+| `tools/list` | 下表的 36 個 tool 與 `permission_prompt` |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -153,6 +153,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
 | `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used` | |
+| `wait_approval` | `approval_id` | 同 `approval_status`，`pending` 時等到有結果，最多 600 秒 | 最多 10 分鐘 |
+| | | 不是自己的核准時為錯誤 | |
 | `permission_prompt` | `tool_name`：1..=200 bytes | 只給 claude 的 `--permission-prompt-tool` 用 (WebUI 對話的回合)，見下方 | 最多 11 分鐘 |
 | | `input`：object | 回覆的文字：`{"behavior":"allow","updatedInput":<原輸入>}` 或 `{"behavior":"deny","message":…}` | |
 | | `tool_use_id`：選用，≤ 200 bytes | 任何錯誤 (參數、沒有 session、core 拒絕或沒連線、逾時) 都回 deny，不回 `isError` | |
@@ -169,6 +171,22 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | 未知的 method、tool、參數欄位 | JSON-RPC error |
 
 - 沒有 `X-Uran-Session` 時視為空字串。
+
+## 等核准
+
+core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `approval_status` 查一次，最多 600 秒。
+
+| 結果 | 回給 agent |
+|---|---|
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`) | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
+| `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
+| 600 秒仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
+| core 斷線、agent 斷線 | 停止等待；agent 斷線時不重試 |
+
+- 重試的「等 core」照該 tool 的上限，從重試時起算。
+- 同時等待的呼叫每個 agent 最多 8 個，超過時直接回 `pending_approval`。
+- 不保存請求：miranda 重啟時等待中的呼叫中斷，agent 以 `approval_status` 或 `wait_approval` 接續。
 
 ## hook (agent → miranda)
 

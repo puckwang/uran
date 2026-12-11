@@ -8,6 +8,9 @@
 ## [Unreleased]
 
 ### Added
+- 新增 WebUI「GitLab」頁：以 bot 身分讀寫範圍內的 MR、Issue 與留言 (留言、討論串、label、reviewer、assignee、milestone、標題描述、Draft、approve、merge、重新執行 pipeline、關閉與重新開啟、Issue 的到期日與機密、由 Issue 建立 MR)，描述與留言以 markdown 顯示 (圖片與附件連回 GitLab)，可直接指派給 Agent；merge 只開放給 WebUI，綁定確認時的 HEAD
+- 總覽新增「我的 GitLab」(待我 Review、我的 MR、指派給我、提到我) 與「追蹤」widget，點開在側邊欄看完整內容；追蹤的項目由 daemon 每 2 分鐘查新動態
+- 新增 MCP tool `wait_approval`：等一個核准有結果，最多 10 分鐘
 - 新增 WebUI「對話」：對 Agent 下指令、即時看輸出、接續下一句、回答權限詢問 (10 分鐘沒回答視為拒絕；Auto 與不受信任的任務不詢問)、每個回合的時限 `web.chat_minutes` (預設 300 分鐘，等回答權限詢問的時間不計入)、看 repo 的 diff；新對話與 Claude 網頁版相同 (直接輸入第一句、Enter 送出)，以頭像顏色區分 Agent；任務面板可「立即開始」，不必先開 Auto；`uran chat list|show|stop`
 - Auto 的每次執行成為可接續的對話，結束後可在 WebUI 追問
 - WebUI 新增私有套件 registry 的管理、刪除 agent 登記的 repo (Agent 頁)、在待處理套用等待確認的設定遷移
@@ -35,6 +38,8 @@
 - WebUI 的 draft note 標示不是本任務建立的 (別的任務、已結束、來源不明)，可「只送出本任務的」，全部送出前列出它們；還沒送出的 draft 列在鈴鐺的待處理
 
 ### Changed
+- 需要核准的 MCP tool 呼叫改為等你決定 (最多 10 分鐘)，核准後由 miranda 自動帶 `approval_id` 重試，不必再通知 Agent；WebUI 對話的回合已結束時，核准或拒絕後自動接續下一句
+- 總覽的完成序列與頂端的已完成、已失敗改以任務結束為準，含在 `uran agent` 或對話中完成的任務，並標示來源
 - Agent 的 `auto.concurrency` 只限制 Auto 自己開始的任務：`uran agent`、WebUI 的對話與任務的立即開始不計入，也不受限制 (原本互動 session 會佔 Auto 的名額)
 - **不相容**：`uran logs auto` 只剩每次執行的開始與結束，agent 的輸出改在對話 (`uran chat show <id>` 或 WebUI)
 - MCP 合併單一功能的 tool (44 → 35 個)：`todo_*` 改為 `todo {action}`、`checklist_*` 改為 `checklist {action}`、`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines` 改為 `gitlab_list {kind}`；舊名稱不再可用，core 的核准、稽核與權限不變。自訂的 Claude Code 權限規則若寫了舊的 tool 名稱 (如 `mcp__uran__list_mrs`)，需改為 `mcp__uran__todo`、`mcp__uran__checklist`、`mcp__uran__gitlab_list`，否則不再生效

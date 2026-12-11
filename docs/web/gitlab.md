@@ -1,0 +1,246 @@
+# GitLab 頁
+
+在 WebUI 讀寫範圍內 GitLab 的 MR、Issue 與留言，並指派給 Agent。總覽另有「我的 GitLab」與「追蹤」兩個 widget。整體的連線與權限見 [WebUI](README.md)，GitLab connector 見 [GitLab](../gitlab/README.md)。
+
+範例：在「GitLab」選 `platform/api!128` → 讀完討論後回覆一則留言、加上 label `workflow::in review` → 按「指派給 Agent」交給 `amend`，勾「建立後立即開始」。
+
+## 運作原理
+
+讀寫都以 bot 的身分發出。titania 不直接連 GitLab，請求經 core 驗證後交給 oberon，與 agent 的 GitLab tool 走同一條路。
+
+```mermaid
+sequenceDiagram
+  participant U as 瀏覽器
+  participant T as titania
+  participant D as core daemon
+  participant O as oberon
+  participant G as GitLab
+  U->>T: GET /api/gitlab/…、POST /api/gitlab/update
+  T->>D: op gitlab.*
+  D->>D: 範圍、欄位、清洗、稽核
+  D->>O: 控制通道的請求
+  O->>G: REST API (bot token)
+  G-->>O: 結果
+  O-->>D: 嚴格解析、清除控制字元
+  D-->>T: 遮蔽秘密，標示不可信
+  T-->>U: 顯示
+```
+
+追蹤的項目由 daemon 每 2 分鐘經 oberon 查一次新動態，存在 `tasks.db`，不靠瀏覽器開著。
+
+## 行為
+
+### 範圍與身分
+
+- **範圍**：與 agent 相同，[`gitlab`](../gitlab/configuration.md) 的範圍扣掉 `gitlab.exclude`；core 與 oberon 各檢查一次
+    - 範圍外的 MR、Issue 不能讀寫，連結也不能開
+    - 機密 (confidential) Issue 不列出、不能讀寫，與 agent 相同
+- **身分**：讀寫都以 bot 的 token；「我」就是 `gitlab.bot_username`
+    - 使用者與 bot 是同一個帳號時，GitLab 上顯示的就是你的名字
+- **前提**：GitLab 已啟用、oberon 已連線；否則頁面與 widget 顯示原因，不能操作
+- **不可信**：作者或留言者不在信任名單時以 `!` 標示，內容只顯示，不會交給 Agent 當作指示
+
+### 清單
+
+| 項目 | 規則 |
+|---|---|
+| 類型 | `Merge requests`、`Issues`，各顯示 Open 的數量 |
+| 狀態 | MR：Open、Merged、Closed、All；Issue：Open、Closed、All |
+| 篩選 | 專案 (範圍內)、搜尋 (標題與描述)、label、作者 |
+| 每列 | 編號、標題、專案、作者頭像、建立與更新時間、label (`key::value` 顯示為 scoped label)、未解決的討論數 |
+| | MR 另有 pipeline 狀態 icon；有 uran 任務時顯示任務狀態 |
+| 排序 | 更新時間，新的在前 |
+| 分頁 | 每頁 50 筆 |
+
+網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>` (Issue 為 `#`)，重新整理後保留。不合格的參數整個忽略。
+
+### 詳細
+
+選一列在右側開啟。版面參考 GitLab：標題列 (狀態徽章、編號、標題、作者與分支)、分頁、右側屬性欄。
+
+| 分頁 | MR | Issue |
+|---|---|---|
+| 概要 | 描述、merge 區塊、活動 (留言與討論串) | 描述、活動 |
+| Commits | commit 清單：sha、標題、作者、時間 | — |
+| Pipelines | 最近的 pipeline 與每個 job 的狀態 | — |
+| 變更 | 每個檔案的 diff，大檔案收合 | — |
+| uran | 相關的任務、待核准、bot 的 draft note | 相關的任務、待核准 |
+
+- **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
+- **merge 區塊**：pipeline 結果、核准數 (已核准 n/m 與誰)、Approve、Merge…，見 [Merge](#merge)
+- **活動**：討論串依時間排序，可展開已解決的；行內留言顯示檔案與行號
+- **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB；超過的截斷並標示，附「在 GitLab 看 ↗」
+
+### 內容的顯示
+
+描述與留言以 markdown 顯示，規則同[回覆的預覽](validation.md)，另外：
+
+| 項目 | 處理 |
+|---|---|
+| 圖片、影片、附件 (`/uploads/…`) | 不在 uran 載入，改成「在 GitLab 看 ↗」的連結 |
+| 相對路徑 | 補成 `gitlab.url` 之下的網址 |
+| `!123`、`#45`、`group/project!12`、`@user` | 連到 GitLab 上對應的頁面 |
+| 連結 | 只有 `https:`，且在 `gitlab.url` 之下或是一般的 `https:` 網址；另開分頁 |
+| GitLab 專有語法 (Mermaid、數學式、`[[_TOC_]]` 等) | 顯示原文 |
+
+### 操作
+
+所有更新以 bot 身分發出，經 core 再驗證並寫稽核。
+
+| 操作 | MR | Issue | 確認 |
+|---|---|---|---|
+| 留言、回覆討論串 (可選 internal note) | ✓ | ✓ | |
+| 解決、重新開啟討論串 | ✓ | — | |
+| label 的新增、移除 | ✓ | ✓ | |
+| reviewer | ✓ | — | |
+| assignee、milestone、標題、描述 | ✓ | ✓ | |
+| Draft、Ready | ✓ | — | |
+| approve、unapprove | ✓ | — | 先確認 |
+| merge | ✓ | — | 先確認，見 [Merge](#merge) |
+| 重新執行 pipeline | ✓ | — | |
+| 關閉、重新開啟 | ✓ | ✓ | 先確認 |
+| 刪除 bot 的留言 | ✓ | ✓ | 先確認 |
+| 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出 |
+| 由 Issue 建立分支與 MR | — | ✓ | |
+| 指派給 Agent、交給 Agent 回覆 | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
+
+- **不提供**：push、刪除分支、刪除 MR 或 Issue、改其他人的留言
+- **留言**：照 agent 的規則清洗：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
+    - 預覽與送出的是清洗後的內容
+    - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
+- **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
+- **結果**：成功後重新讀取這個項目；失敗時顯示 GitLab 的錯誤 (遮蔽秘密、截到 500 字元)
+
+### Merge
+
+只有你在 WebUI 能 merge，agent 仍然不能。
+
+| 情況 | 結果 |
+|---|---|
+| GitLab 的 `detailed_merge_status` 不是 `mergeable` | Merge 停用，顯示原因 (pipeline 失敗、有未解決的討論、衝突、需要核准等) |
+| 按 Merge… | 確認對話框列出：來源與目標分支、HEAD sha、pipeline 結果、未解決的討論數、衝突、核准數 |
+| | 可選 squash；merge 後是否刪除來源分支照 MR 原本的設定，不能在 uran 改 |
+| 確認 | 綁定對話框顯示的 HEAD：之後有新的 push 時 GitLab 拒絕，顯示「有新的 commit，請重新整理」 |
+| approve | 同樣綁定畫面上的 HEAD |
+
+### 指派給 Agent
+
+- **指派**：沿用[由既有的 MR 或 Issue 建立任務](api.md#前端-api)：選 Agent、填指示 (選填)
+    - 勾「建立後立即開始」時接著以[立即開始](chats.md#開始)開對話，規則相同
+    - 不受信任的作者：照現有的規則，交給 Agent 前要核准 `auto untrusted`
+    - 已有進行中的任務時不另開，顯示那個任務
+- **交給 Agent 回覆**：在討論串上按，指示預填討論串的位置，Agent 以 `propose_reply` 提出回覆，你審查後才發出
+- **貼網址**：「我的 GitLab」的標題列貼上 MR、Issue 網址也能直接指派；網址要在 `gitlab.url` 之下且在範圍內
+
+### 我的 GitLab (總覽 widget)
+
+| 分頁 | 內容 |
+|---|---|
+| 待我 Review | reviewer 包含 bot、Open 的 MR |
+| 我的 MR | bot 建立、Open 的 MR |
+| 指派給我 | assignee 包含 bot、Open 的 MR 與 Issue |
+| 提到我 | bot 最近 30 天被 @ 的 MR 與 Issue (GitLab 的 To-Do，含 oberon 已標為 done 的) |
+
+- **每列**：pipeline icon、標題、新動態 (例如「2 則新留言」「新的 push」)、專案與編號、作者、label、uran 任務的狀態、討論數、更新時間
+- **新動態**：你上次在 WebUI 開啟這個項目之後的變化；沒開過的不標
+- **滑過一列**：「⇢ Agent」指派、「☆」追蹤、「↗」在 GitLab 開啟
+- **點一列**：在總覽的側邊欄看完整內容，分頁與操作同 GitLab 頁 (概要、討論、變更、uran)；可放大到畫面寬度的 50%
+- **資料**：每 60 秒更新一次，各分頁最多 50 筆
+
+### 追蹤 (總覽 widget)
+
+- **加入**：在清單、詳細或「我的 GitLab」按 ☆；再按一次取消
+- **內容**：每項顯示最近一次的新動態與時間，有新動態的排在前面；點開同「我的 GitLab」
+- **新動態**：新留言、新的 push、pipeline 結果改變、狀態改變 (merge、關閉、重新開啟)
+    - daemon 每 2 分鐘查一次；看過 (在 WebUI 開啟) 後清除標示
+- **上限**：200 項；滿了再加入時 409
+- **移除**：MR、Issue 已刪除、移出範圍或變成機密時自動移除，任務事件不記
+
+## 介面
+
+### 前端 API
+
+| Method 與路徑 | 用途 |
+|---|---|
+| `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=` | 清單 |
+| `GET /api/gitlab/item?kind=&project=&iid=&section=&page=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran` |
+| `GET /api/gitlab/mine?tab=` | 我的 GitLab：`tab` 為 `review`、`mine`、`assigned`、`mention` |
+| `GET /api/gitlab/watch` | 追蹤的項目與新動態 |
+| `POST /api/gitlab/update` | 更新：`{kind, project, iid, action, …}`，見下表 |
+| `POST /api/gitlab/watch` | 追蹤、取消：`{kind, project, iid, watch}` |
+| `POST /api/gitlab/seen` | 記下已開啟：`{kind, project, iid}`，詳細開啟時自動送出 |
+
+`/api/gitlab/mine`、`/api/gitlab/watch` 可以訂閱，抓取間隔 60 秒。
+
+| `action` | 參數 |
+|---|---|
+| `comment` | `body`，選用 `discussion_id` (回覆)、`internal` |
+| `resolve` | `discussion_id`、`resolved` |
+| `labels` | `add`、`remove`：合計 1..=20 |
+| `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式 |
+| `milestone` | `milestone_id` 或 `null` |
+| `edit` | `title`、`description` 至少一個，`updated_at` |
+| `draft` | `draft`：`true`、`false` |
+| `approve`、`unapprove` | `sha` |
+| `merge` | `sha`、`squash` |
+| `retry_pipeline` | `pipeline_id` |
+| `state` | `close`、`reopen` |
+| `delete_note` | `note_id` |
+| `due_date` | `YYYY-MM-DD` 或 `null` |
+| `confidential` | `true` |
+| `create_mr` | `branch`、`title` |
+
+| 欄位 | 規則 |
+|---|---|
+| `kind` | `mr`、`issue` |
+| `project` | 範圍內的專案 id |
+| `iid`、`note_id`、`pipeline_id`、`milestone_id` | 1 到 2^53−1 |
+| `body`、`description` | 1 到 64 KiB (`description` 可為空)，NFC，可換行與 tab，無其他看不見的字元 |
+| `title` | 同[任務標題](validation.md) |
+| `sha` | 40 位小寫 hex |
+| `discussion_id` | 1 到 64 個 hex 字元 |
+| `branch` | 同 agent 的分支規則，要以 `gitlab.branch_prefix` 開頭 |
+
+### op
+
+`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` 為讀取；`gitlab.update`、`gitlab.watch`、`gitlab.seen` 為寫入。`gitlab.update` 的 `approve`、`merge`、`confidential` 屬於放寬的操作。讀取都算慢的 op (要等 GitLab)。
+
+### 稽核
+
+| 事件 | 內容 |
+|---|---|
+| `gitlab_web`，`action` 同上 | 專案 id、iid、`action`；`comment`、`edit` 另記內容的 SHA-256，不記內容 |
+| | `approve`、`merge` 另記 `sha`；`merge` 記 `squash` |
+| | 結果 `ok` 或錯誤原因 |
+| `gitlab_web`，`action: watch` | 專案 id、iid、`watch` |
+
+都帶 `via: web`、`actor`，先寫入，寫不進去就不送出。`approve`、`merge`、`confidential` 記 `loosening: true`。讀取不另記，同其他頁的 `web_view`；oberon 的 API 呼叫照常記 `gitlab_api`。
+
+## 設定與資料
+
+沒有新的設定鍵，沿用 [`gitlab.*`](../gitlab/configuration.md)。
+
+| 資料 | 位置 | 說明 |
+|---|---|---|
+| 追蹤的項目 | `tasks.db` | 專案 id、類型、iid、加入時間、最後一次看到的狀態 (`updated_at`、留言數、HEAD、pipeline 狀態)、最近的新動態 |
+| 開啟紀錄 | `tasks.db` | 每個項目最後一次在 WebUI 開啟的時間與當時的狀態，保存 30 天、最多 2000 筆 |
+
+| 上限 | 超過時 |
+|---|---|
+| 寫入每分鐘 30 次 | 429 |
+| 清單與詳細的讀取每分鐘 120 次 | 429 |
+| 同一個清單、詳細 | core 快取 15 秒，寫入後清除 |
+
+## 限制
+
+- 以 bot 身分操作：GitLab 上看不出是你本人或 Agent。要區分時看 uran 的稽核。
+- titania 被攻破時可以 bot 的權限讀寫範圍內的 MR、Issue，含 approve 與 merge，見[已知風險](../security.md#已知風險)。
+- 「提到我」只有 GitLab 的 To-Do，不含沒有產生 To-Do 的提及 (例如 bot 自己的留言)。
+- 新動態每 2 分鐘查一次，可能晚 2 分鐘才出現。每個專案以一次清單查詢取得最多 100 項，MR 的 pipeline 另外逐項查；追蹤 200 個 MR 時每次最多約 200 個 GitLab API 呼叫 (估計)。
+- 圖片、影片與附件要到 GitLab 看。
+
+## 實作位置
+
+- `core/src/commands/`：op 在 `web` 一系列模組，追蹤的查詢在 daemon
+- `moons/oberon`：GitLab API 的讀寫
+- `moons/titania`：`web/` 的 GitLab 頁與總覽 widget、`proto/` 的驗證
