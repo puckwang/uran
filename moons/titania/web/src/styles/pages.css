@@ -5231,3 +5231,261 @@ button.ov-quota:hover {
 .ov-start .btn {
   text-decoration: none;
 }
+
+/* ---------------------------------------------------------------- GitLab 頁 (pages/GitLab.tsx) */
+
+.gl-star {
+  font-size: 16px;
+  line-height: 1;
+  color: var(--warn-dot);
+}
+
+.gl-star-h {
+  width: 28px;
+}
+
+.gl-label {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.gl-scoped {
+  padding-left: 0;
+  overflow: hidden;
+}
+
+.gl-scope {
+  display: inline-block;
+  padding: 0 6px;
+  margin-right: 6px;
+  background: var(--active);
+  color: var(--fg);
+}
+
+.gl-author {
+  white-space: nowrap;
+}
+
+.gl-task {
+  text-decoration: none;
+}
+
+.gl-pager {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+}
+
+.gl-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gl-h {
+  margin: 4px 0;
+  font-size: 16px;
+}
+
+.gl-state.gl-opened {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.gl-state.gl-merged {
+  background: var(--pri-bg);
+  color: var(--pri);
+}
+
+.gl-state.gl-closed {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.gl-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gl-tabs .tab {
+  border: 0;
+  background: none;
+  padding: 6px 10px;
+  color: var(--dim);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.gl-tabs .tab.on {
+  color: var(--pri);
+  border-bottom-color: var(--pri);
+  font-weight: 600;
+}
+
+.gl-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .gl-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gl-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gl-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.gl-attr-h {
+  display: flex;
+  justify-content: space-between;
+  color: var(--dim);
+  font-weight: 600;
+}
+
+.gl-side-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.gl-merge {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+
+.gl-merge p {
+  margin: 2px 0;
+}
+
+.gl-pl {
+  font-weight: 600;
+}
+
+.gl-pl-success {
+  color: var(--ok);
+}
+
+.gl-pl-failed {
+  color: var(--bad);
+}
+
+.gl-pl-running,
+.gl-pl-pending {
+  color: var(--run);
+}
+
+.gl-thread {
+  border-top: 1px solid var(--line2);
+  padding: 6px 0;
+}
+
+.gl-system {
+  font-size: 12px;
+}
+
+.gl-note + .gl-note {
+  margin-left: 16px;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+
+.gl-note-h {
+  margin: 0 0 2px;
+  font-size: 12px;
+}
+
+.gl-del {
+  margin-left: 8px;
+  font-size: 12px;
+}
+
+.gl-compose textarea {
+  width: 100%;
+}
+
+.gl-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.gl-rows li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line2);
+}
+
+.gl-file summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.gl-diff {
+  font-size: 12px;
+  line-height: 18px;
+  max-height: 480px;
+  overflow: auto;
+}
+
+.gl-diff .d-add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.gl-diff .d-del {
+  background: var(--bad-bg);
+}
+
+.gl-diff .d-hunk {
+  color: var(--dim);
+}
+
+.gl-pick {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.gl-news {
+  margin-left: 6px;
+}
+
+.gl-widget-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.gl-wrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line2);
+}
+
+.gl-wrow .gl-wtitle {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

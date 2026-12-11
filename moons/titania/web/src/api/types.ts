@@ -1185,3 +1185,179 @@ export interface MigrationView {
 
 /** Agent 登記的 repo (DashboardView 的 repos) */
 export type RepoEntry = DashboardView["repos"][number];
+
+// ---------------------------------------------------------------- GitLab 頁 (docs/web/gitlab.md)
+
+export type GitLabKind = "mr" | "issue";
+
+/** uran 任務的狀態 (這個項目最新的 GitLab 任務) */
+export interface GitLabTaskRef {
+  id: number;
+  status: string;
+}
+
+/** 新動態：新留言數、新的 push、pipeline 結果、狀態 (沒有的欄位為沒變) */
+export interface GitLabNews {
+  notes?: number;
+  push?: boolean;
+  pipeline?: string;
+  state?: string;
+}
+
+/** 清單、我的 GitLab 的一列 */
+export interface GitLabRow {
+  kind: GitLabKind;
+  project_id: number;
+  path: string;
+  iid: number;
+  title: string;
+  state: string;
+  author: string;
+  untrusted: boolean;
+  created_at: string;
+  updated_at: string;
+  labels: string[];
+  user_notes_count: number;
+  web_url: string;
+  draft?: boolean;
+  sha?: string;
+  task: GitLabTaskRef | null;
+  watched: boolean;
+  /** 我的 GitLab：上次開啟後的新動態 (沒開過的為 null) */
+  news?: GitLabNews | null;
+  /** 提到我 */
+  action?: string;
+  mentioned_at?: string;
+  mentioned_by?: string;
+}
+
+export interface GitLabListView {
+  items: GitLabRow[];
+  page: number;
+  next_page: number | null;
+}
+
+export interface GitLabNote {
+  note_id: number;
+  author: string;
+  untrusted: boolean;
+  body: string;
+  body_truncated?: boolean;
+  created_at: string;
+  system?: boolean;
+  internal?: boolean;
+  file?: string | null;
+  line?: number | null;
+}
+
+export interface GitLabDiscussion {
+  discussion_id?: string;
+  resolvable?: boolean;
+  resolved?: boolean;
+  notes?: GitLabNote[];
+  /** 超過上限：之後的討論沒有列出 */
+  truncated?: boolean;
+}
+
+export interface GitLabMilestone {
+  id: number | null;
+  title: string;
+}
+
+/** 詳細的概要 */
+export interface GitLabOverview {
+  kind: GitLabKind;
+  project_id: number;
+  path: string;
+  iid: number;
+  title: string;
+  state: string;
+  author: string;
+  untrusted: boolean;
+  created_at: string;
+  updated_at: string;
+  description: string;
+  description_truncated: boolean;
+  labels: string[];
+  assignees: string[];
+  milestone: GitLabMilestone | null;
+  user_notes_count: number;
+  web_url: string;
+  due_date?: string;
+  draft?: boolean;
+  source_branch?: string;
+  target_branch?: string;
+  sha?: string;
+  detailed_merge_status?: string;
+  has_conflicts?: boolean;
+  blocking_discussions_resolved?: boolean;
+  head_pipeline?: { id: number | null; status: string; sha: string; web_url: string } | null;
+  reviewers?: string[];
+  squash_on_merge?: boolean;
+  force_remove_source_branch?: boolean;
+  approved_by?: string[];
+  approvals_required?: number;
+  approvals_left?: number;
+  discussions: GitLabDiscussion[];
+  page: number;
+  next_page: number | null;
+}
+
+export interface GitLabCommit {
+  sha: string;
+  title: string;
+  author: string;
+  created_at: string;
+  web_url?: string;
+}
+
+export interface GitLabJob {
+  id: number;
+  name: string;
+  stage: string;
+  status: string;
+  web_url?: string;
+}
+
+export interface GitLabPipeline {
+  id: number;
+  status: string;
+  sha: string;
+  ref?: string;
+  created_at: string;
+  web_url?: string;
+}
+
+export interface GitLabChange {
+  old_path: string;
+  new_path: string;
+  new_file?: boolean;
+  deleted_file?: boolean;
+  renamed_file?: boolean;
+  diff: string;
+  truncated?: boolean;
+  collapsed?: boolean;
+}
+
+export interface GitLabLabel {
+  name: string;
+  color: string;
+  description: string;
+}
+
+export interface GitLabUranView {
+  tasks: TaskView[];
+  approvals: ApprovalView[];
+}
+
+/** 追蹤的一項 */
+export interface GitLabWatchItem {
+  kind: GitLabKind;
+  project_id: number;
+  iid: number;
+  added_ms: number;
+  state: { path?: string; title?: string; state?: string; updated_at?: string; user_notes_count?: number; sha?: string; pipeline?: string | null; web_url?: string };
+  news: GitLabNews | null;
+  news_ms: number | null;
+  task: GitLabTaskRef | null;
+}

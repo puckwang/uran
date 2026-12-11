@@ -1,0 +1,288 @@
+// GitLab 頁 (docs/web/gitlab.md) 的純函式：網址的參數、API 路徑、新動態與狀態的文字、scoped label、
+// GitLab 內容中的連結與參照 (`!123`、`#45`、`group/project!12`、`@user`)。
+
+import type { GitLabKind, GitLabNews, GitLabOverview } from "../api/types";
+
+export type ListState = "opened" | "merged" | "closed" | "all";
+export type Section = "overview" | "commits" | "pipelines" | "changes" | "uran" | "labels";
+export type MineTab = "review" | "mine" | "assigned" | "mention";
+
+export interface ItemRef {
+  kind: GitLabKind;
+  project: number;
+  iid: number;
+}
+
+/** GitLab 頁的選擇 (寫進網址) */
+export interface GitLabQuery {
+  kind: GitLabKind;
+  state: ListState;
+  /** 專案 id (null：全部) */
+  project: number | null;
+  q: string;
+  item: ItemRef | null;
+}
+
+export const GITLAB_QUERY: GitLabQuery = { kind: "mr", state: "opened", project: null, q: "", item: null };
+
+/** 搜尋字的上限 (字元；同 proto 的 Search) */
+export const MAX_SEARCH = 100;
+/** 1 到 2^53−1 的十進位 (無前導 0) */
+const ID_RE = /^[1-9][0-9]{0,15}$/;
+
+export function parseId(s: string): number | null {
+  if (!ID_RE.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** `<project>!<iid>` (MR) 或 `<project>#<iid>` (Issue；網址中為 `%23`) */
+function parseItem(v: string, kind: GitLabKind): ItemRef | null {
+  const m = /^([0-9]+)([!#])([0-9]+)$/.exec(v);
+  if (!m) return null;
+  if ((m[2] === "!") !== (kind === "mr")) return null;
+  const project = parseId(m[1]!);
+  const iid = parseId(m[3]!);
+  return project !== null && iid !== null ? { kind, project, iid } : null;
+}
+
+/** `?kind=&state=&project=&q=&item=`：只認這些鍵、各一次；任何一個不合格就整個忽略 */
+export function gitlabQuery(search: string): GitLabQuery {
+  const out: GitLabQuery = { ...GITLAB_QUERY };
+  if (search === "") return out;
+  const seen = new Map<string, string>();
+  for (const part of search.split("&")) {
+    const m = /^(kind|state|project|q|item)=([^&=]*)$/.exec(part);
+    if (!m || seen.has(m[1]!)) return { ...GITLAB_QUERY };
+    let v: string;
+    try {
+      v = decodeURIComponent(m[2]!);
+    } catch {
+      return { ...GITLAB_QUERY };
+    }
+    seen.set(m[1]!, v);
+  }
+  const kind = seen.get("kind") ?? "mr";
+  if (kind !== "mr" && kind !== "issue") return { ...GITLAB_QUERY };
+  out.kind = kind;
+  const state = seen.get("state");
+  if (state !== undefined) {
+    if (!(state === "opened" || state === "closed" || state === "all" || (state === "merged" && kind === "mr"))) return { ...GITLAB_QUERY };
+    out.state = state;
+  }
+  const project = seen.get("project");
+  if (project !== undefined) {
+    const p = parseId(project);
+    if (p === null) return { ...GITLAB_QUERY };
+    out.project = p;
+  }
+  const q = seen.get("q");
+  if (q !== undefined) {
+    if (q === "" || Array.from(q).length > MAX_SEARCH) return { ...GITLAB_QUERY };
+    out.q = q;
+  }
+  const item = seen.get("item");
+  if (item !== undefined) {
+    const it = parseItem(item, kind);
+    if (it === null) return { ...GITLAB_QUERY };
+    out.item = it;
+  }
+  return out;
+}
+
+/** 網址的查詢字串 (預設值不寫) */
+export function gitlabSearch(q: GitLabQuery): string {
+  const parts: string[] = [];
+  if (q.kind !== "mr") parts.push(`kind=${q.kind}`);
+  if (q.state !== "opened") parts.push(`state=${q.state}`);
+  if (q.project !== null) parts.push(`project=${q.project}`);
+  if (q.q !== "") parts.push(`q=${encodeURIComponent(q.q)}`);
+  if (q.item !== null) parts.push(`item=${q.item.project}${q.item.kind === "mr" ? "!" : "%23"}${q.item.iid}`);
+  return parts.join("&");
+}
+
+/** `GET /api/gitlab/list` (查詢參數全部都要有，選填的空著) */
+export function listPath(q: GitLabQuery, page: number, labels: readonly string[] = [], author = ""): string {
+  const p = new URLSearchParams();
+  p.set("kind", q.kind);
+  p.set("state", q.state);
+  p.set("project", q.project === null ? "" : String(q.project));
+  p.set("q", q.q);
+  p.set("labels", labels.join(","));
+  p.set("author", author);
+  p.set("page", page > 1 ? String(page) : "");
+  return `/api/gitlab/list?${p.toString().replace(/\+/g, "%20")}`;
+}
+
+export function itemPath(r: ItemRef, section: Section, page = 1, q = ""): string {
+  const p = new URLSearchParams();
+  p.set("kind", r.kind);
+  p.set("project", String(r.project));
+  p.set("iid", String(r.iid));
+  p.set("section", section);
+  p.set("page", page > 1 ? String(page) : "");
+  p.set("q", q);
+  return `/api/gitlab/item?${p.toString().replace(/\+/g, "%20")}`;
+}
+
+export const minePath = (tab: MineTab) => `/api/gitlab/mine?tab=${tab}`;
+export const WATCH_PATH = "/api/gitlab/watch";
+
+/** 畫面上的編號：`group/project!12`、`group/project#3` */
+export function refText(kind: GitLabKind, path: string, iid: number): string {
+  return `${path}${kind === "mr" ? "!" : "#"}${iid}`;
+}
+
+export const sameItem = (a: ItemRef | null, b: ItemRef | null) => a !== null && b !== null && a.kind === b.kind && a.project === b.project && a.iid === b.iid;
+
+const PIPELINE_TEXT: Record<string, string> = {
+  success: "成功",
+  failed: "失敗",
+  running: "執行中",
+  pending: "等待中",
+  canceled: "已取消",
+  skipped: "略過",
+  manual: "待手動",
+  created: "已建立",
+};
+
+export const pipelineText = (s: string) => PIPELINE_TEXT[s] ?? s;
+
+const STATE_TEXT: Record<string, string> = { opened: "Open", merged: "Merged", closed: "Closed", locked: "Locked" };
+export const stateText = (s: string) => STATE_TEXT[s] ?? s;
+
+/** 新動態的文字 (沒有時為空字串)：例如「2 則新留言、新的 push、pipeline 失敗」 */
+export function newsText(n: GitLabNews | null | undefined): string {
+  if (!n) return "";
+  const out: string[] = [];
+  if (n.notes !== undefined && n.notes > 0) out.push(`${n.notes} 則新留言`);
+  if (n.push === true) out.push("新的 push");
+  if (n.pipeline !== undefined) out.push(`pipeline ${pipelineText(n.pipeline)}`);
+  if (n.state !== undefined) out.push(n.state === "merged" ? "已 merge" : n.state === "closed" ? "已關閉" : n.state === "opened" ? "重新開啟" : n.state);
+  return out.join("、");
+}
+
+/** scoped label (`key::value`)：最後一個 `::` 之前為 scope */
+export function scopedLabel(name: string): { scope: string; value: string } | null {
+  const i = name.lastIndexOf("::");
+  if (i <= 0 || i + 2 >= name.length) return null;
+  return { scope: name.slice(0, i), value: name.slice(i + 2) };
+}
+
+/** 項目的網址 (`<gitlab.url>/<path>/-/merge_requests/<iid>`) → GitLab 的網址 (`gitlab.url`)；不合時 null */
+export function gitlabBase(webUrl: string, path: string): string | null {
+  const marker = `/${path}/-/`;
+  const i = webUrl.indexOf(marker);
+  if (i <= 0) return null;
+  let u: URL;
+  try {
+    u = new URL(webUrl.slice(0, i));
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username !== "" || u.password !== "") return null;
+  return u.href.replace(/\/$/, "");
+}
+
+/** GitLab 內容中的連結 → 可開啟的網址：`https:`，或在 `gitlab.url` 之下 (含 `http:` 的 gitlab.url)；
+ * 相對路徑補成專案之下 (`/` 開頭為 gitlab.url 之下)。其他 (javascript:、data:、帳密等) 為 null */
+export function gitlabHref(href: string | null | undefined, base: string | null, projectPath: string | null): string | null {
+  if (!href) return null;
+  let u: URL;
+  try {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) u = new URL(href);
+    else if (base === null) return null;
+    else if (href.startsWith("//")) return null;
+    else if (href.startsWith("/")) u = new URL(base + href);
+    else u = new URL(href, `${base}/${projectPath ?? ""}/`);
+  } catch {
+    return null;
+  }
+  if (u.username !== "" || u.password !== "") return null;
+  if (u.protocol === "https:") return u.href;
+  if (u.protocol === "http:" && base !== null && base.startsWith("http:") && (u.href === base || u.href.startsWith(base + "/"))) return u.href;
+  return null;
+}
+
+/** 附件 (`/uploads/…`)：不在 uran 載入，改成「在 GitLab 看」 */
+export function isUpload(href: string): boolean {
+  return /^(?:\/[^?#]*)?\/uploads\//.test(href) || href.startsWith("uploads/");
+}
+
+export type Segment = string | { text: string; href: string };
+
+/** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭或空白、括號) */
+const REF_RE = /(^|[\s(（])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
+
+/** 文字中的參照換成連結 (沒有 gitlab.url 時不換) */
+export function linkRefs(text: string, base: string | null, projectPath: string | null): Segment[] {
+  if (base === null) return [text];
+  const out: Segment[] = [];
+  let last = 0;
+  for (const m of text.matchAll(REF_RE)) {
+    const start = m.index + m[1]!.length;
+    const whole = m[0].slice(m[1]!.length);
+    let href: string | null = null;
+    if (m[5] !== undefined) {
+      href = `${base}/${m[5]}`;
+    } else {
+      const path = m[2] ?? projectPath;
+      if (path !== null && path !== undefined) href = `${base}/${path}/-/${m[3] === "!" ? "merge_requests" : "issues"}/${m[4]}`;
+    }
+    if (href === null) continue;
+    if (start > last) out.push(text.slice(last, start));
+    out.push({ text: whole, href });
+    last = start + whole.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/** merge 區塊：能不能 merge 與原因 */
+export function mergeBlock(o: GitLabOverview): { ok: boolean; reason: string } {
+  if (o.state !== "opened") return { ok: false, reason: o.state === "merged" ? "已 merge" : "已關閉" };
+  if (o.draft) return { ok: false, reason: "Draft：先標為 Ready" };
+  if (o.has_conflicts) return { ok: false, reason: "有衝突" };
+  const status = o.detailed_merge_status ?? "";
+  if (status === "mergeable") return { ok: true, reason: "可以 merge" };
+  const why: Record<string, string> = {
+    ci_must_pass: "pipeline 要先成功",
+    ci_still_running: "pipeline 執行中",
+    discussions_not_resolved: "有未解決的討論",
+    not_approved: "需要核准",
+    blocked_status: "被其他 MR 擋住",
+    draft_status: "Draft：先標為 Ready",
+    conflict: "有衝突",
+    need_rebase: "需要 rebase",
+    checking: "GitLab 檢查中",
+    unchecked: "GitLab 尚未檢查",
+    not_open: "不是 Open",
+    jira_association_missing: "缺少 Jira 關聯",
+    requested_changes: "有人要求修改",
+  };
+  return { ok: false, reason: why[status] ?? (status === "" ? "GitLab 沒有回報狀態" : status) };
+}
+
+/** 未解決的討論數 (可解決且未解決的討論串) */
+export function unresolved(o: GitLabOverview): number {
+  return o.discussions.filter((d) => d.resolvable === true && d.resolved === false).length;
+}
+
+/** 分支名稱：以前綴開頭、之後至少一個字元；git 的規則 (簡化，最後由 core 與 oberon 確認) */
+export function branchOk(branch: string, prefix: string): boolean {
+  if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length || branch.length > 255) return false;
+  if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch) || branch.includes("..") || branch.includes("@{") || branch.includes("//")) return false;
+  return !branch.endsWith("/") && !branch.endsWith(".") && !branch.endsWith(".lock") && !branch.split("/").some((p) => p.startsWith("."));
+}
+
+/** Issue 建立分支的預設名稱：`<前綴><iid>-<標題的 slug>` (最多 60 字元) */
+export function defaultBranch(prefix: string, iid: number, title: string): string {
+  const slug = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return `${prefix}${iid}${slug === "" ? "" : `-${slug}`}`;
+}

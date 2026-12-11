@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Markdown, safeHref } from "../src/lib/markdown";
+import { GitLabMarkdown, Markdown, safeHref } from "../src/lib/markdown";
 
 const html = (source: string) => renderToStaticMarkup(createElement(Markdown, { source }));
 
@@ -99,6 +99,31 @@ describe("回覆的 markdown 預覽", () => {
     for (const h of [null, undefined, "", "javascript:alert(1)", "http://x", "//x", "/x", "x", "data:,x", " https://x", "https://u:p@x"]) {
       if (h === " https://x") continue; // URL 會去掉前後空白：仍是 https，可以
       expect(safeHref(h), String(h)).toBeNull();
+    }
+  });
+});
+
+describe("GitLab 的內容", () => {
+  const gl = { base: "https://gitlab.example.com", path: "team/api" };
+  const out = (source: string) => renderToStaticMarkup(createElement(GitLabMarkdown, { source, gl }));
+  it("相對路徑、參照與附件", () => {
+    expect(out("[doc](docs/a.md) see !12 @bob")).toBe(
+      '<div class="md"><p><a href="https://gitlab.example.com/team/api/docs/a.md" rel="noopener noreferrer" target="_blank">doc</a> see <a href="https://gitlab.example.com/team/api/-/merge_requests/12" rel="noopener noreferrer" target="_blank">!12</a> <a href="https://gitlab.example.com/bob" rel="noopener noreferrer" target="_blank">@bob</a></p></div>',
+    );
+    expect(out("![shot](/uploads/abc/x.png)")).toBe(
+      '<div class="md"><p>!<a href="https://gitlab.example.com/uploads/abc/x.png" rel="noopener noreferrer" target="_blank">在 GitLab 看 ↗</a></p></div>',
+    );
+    // 連結文字內的參照不再換 (不產生巢狀連結)
+    expect(out("[see #3](https://example.com)")).toBe('<div class="md"><p><a href="https://example.com/" rel="noopener noreferrer" target="_blank">see #3</a></p></div>');
+    // code 內不換
+    expect(out("`#3`")).toBe('<div class="md"><p><code>#3</code></p></div>');
+  });
+
+  it("危險的連結只顯示文字", () => {
+    for (const s of ["[x](javascript:alert(1))", "[x](//evil.example.com)", "[x](http://evil.example.com)", "<img src=x onerror=alert(1)>", "[x](data:text/html,<script>)"]) {
+      const o = out(s);
+      assertInert(o);
+      expect(o).not.toContain("evil.example.com\"");
     }
   });
 });
