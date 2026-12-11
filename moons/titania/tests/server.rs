@@ -138,6 +138,13 @@ fn default_answer() -> Answer {
                 "untrusted": false, "created": "2026-12-02T00:00:00Z", "updated": "2026-12-02T00:00:00Z"
             }]),
             "tasks.add" => json!({"id": 8}),
+            "gitlab.list" => json!({"items": [], "page": 1, "next_page": null}),
+            "gitlab.item" if req["args"]["section"] == "labels" => {
+                json!({"items": [], "more": false, "path": "team/api"})
+            }
+            "gitlab.item" => json!({"items": [], "page": 1, "next_page": null, "path": "team/api", "html": "<b>x</b>"}),
+            "gitlab.mine" | "gitlab.watch_list" => json!({"items": []}),
+            "gitlab.update" => json!({"ok": true}),
             "network.allow" | "network.remove" | "packages.allow" | "packages.remove" => json!({"applied": true}),
             // 錯誤訊息含控制字元與 bidi：titania 換成可見的 �
             "tasks.cancel" => {
@@ -4185,6 +4192,17 @@ async fn gitlab_routes_check_queries_and_bodies() {
         h.core.last()["args"],
         json!({"kind": "mr", "project": 7, "iid": 3, "section": "labels", "q": "ui"})
     );
+    // core 的結果有多的欄位：502 (不原樣轉送)
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=commits&page=&q=",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 502, "{}", r.body);
+    assert!(!r.body.contains("<b>"));
     let n = h.core.ops().len();
     for bad in [
         // Issue 沒有 merged、commits；搜尋字只給 labels

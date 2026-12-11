@@ -160,7 +160,7 @@
 - GitLab 頁 (行為見 [docs/web/gitlab.md](../../../docs/web/gitlab.md))：查詢參數全部都要有，選填的可以空著 (空著的不送給 core)
     - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=`：`labels` 以逗號分隔
     - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
-    - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，titania 不另外解析
+    - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
     - `POST /api/gitlab/update`：core 的結果；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次
 - `POST /api/stream` `{topics: string[]}`：`text/event-stream`；事件見下表

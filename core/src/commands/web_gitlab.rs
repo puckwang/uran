@@ -555,7 +555,8 @@ mod tests {
 
     fn row(pid: u64, path: &str, iid: u64, author: &str) -> Value {
         json!({"kind": "mr", "project_id": pid, "path": path, "iid": iid, "title": "t", "state": "opened",
-               "author": author, "user_notes_count": 2, "sha": "a1", "updated_at": "2026-12-11T00:00:00Z"})
+               "author": author, "user_notes_count": 2, "sha": "a1", "updated_at": "2026-12-11T00:00:00Z",
+               "created_at": "2026-12-10T00:00:00Z", "labels": [], "web_url": "https://gitlab.example.com/x", "draft": false})
     }
 
     #[test]
@@ -580,6 +581,10 @@ mod tests {
         assert_eq!(out[1]["untrusted"], json!(true));
         assert_eq!(out[0]["watched"], json!(false));
         assert_eq!(out[0]["task"], Value::Null);
+        // titania 嚴格解析的結構
+        for r in &out {
+            serde_json::from_value::<uran_web_proto::gitlab_view::Row>(r.clone()).unwrap();
+        }
     }
 
     #[test]
@@ -825,6 +830,7 @@ mod tests {
         let wl = watch_list(&c, &s, &m, &actor()).unwrap();
         assert_eq!(wl["items"].as_array().unwrap().len(), 1);
         assert_eq!(wl["items"][0]["state"]["user_notes_count"], json!(3));
+        serde_json::from_value::<uran_web_proto::gitlab_view::WatchView>(wl.clone()).unwrap();
         watch(&c, &l, &s, &m, &actor(), &w(1, false)).unwrap();
         assert!(
             watch_list(&c, &s, &m, &actor()).unwrap()["items"]

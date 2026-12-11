@@ -37,6 +37,7 @@ use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username
 use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
 use uran_web_proto::gitlab as gl;
+use uran_web_proto::gitlab_view as gv;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -1109,7 +1110,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 ]
             ));
             try_parse!(args.check());
-            view!(serde_json::Value, Op::GitLabList(args))
+            view!(gv::ListView, Op::GitLabList(args))
         }
         Route::GitLabItem => {
             let args: gl::GitLabItem = try_parse!(optional_args(
@@ -1124,14 +1125,21 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 ]
             ));
             try_parse!(args.check());
-            view!(serde_json::Value, Op::GitLabItem(args))
+            match args.section {
+                gl::Section::Overview => view!(gv::Overview, Op::GitLabItem(args)),
+                gl::Section::Commits => view!(gv::CommitsView, Op::GitLabItem(args)),
+                gl::Section::Pipelines => view!(gv::PipelinesView, Op::GitLabItem(args)),
+                gl::Section::Changes => view!(gv::ChangesView, Op::GitLabItem(args)),
+                gl::Section::Uran => view!(gv::UranView, Op::GitLabItem(args)),
+                gl::Section::Labels => view!(gv::LabelsView, Op::GitLabItem(args)),
+            }
         }
         Route::GitLabMine => {
             let args: gl::GitLabMine =
                 try_parse!(query_args(json!({"tab": "review"}), &[("tab", json!(param(q, "tab")))]));
-            view!(serde_json::Value, Op::GitLabMine(args))
+            view!(gv::MineView, Op::GitLabMine(args))
         }
-        Route::GitLabWatchList => view!(serde_json::Value, Op::GitLabWatchList(Empty {})),
+        Route::GitLabWatchList => view!(gv::WatchView, Op::GitLabWatchList(Empty {})),
         Route::GitLabWatch => write_op!(Op::GitLabWatch(try_parse!(structure(body)))),
         Route::GitLabSeen => {
             // 開啟紀錄不影響總覽：不清快取
@@ -1142,7 +1150,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::GitLabUpdate => {
             let args: gl::GitLabUpdate = try_parse!(structure(body));
-            let r = core.call::<serde_json::Value>(user, Op::GitLabUpdate(args)).await;
+            let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
             *app.overview.lock().await = None;
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
