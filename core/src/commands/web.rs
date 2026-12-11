@@ -1040,12 +1040,11 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
-        Op::GitLabUpdate(a) => super::web_gitlab::update(ctx, &*super::web_gitlab::link(ctx)?, mask, actor, a),
-        Op::GitLabWatch(a) => super::web_gitlab::watch(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
-        Op::GitLabSeen(a) => {
-            let link = super::web_gitlab::link(ctx).ok();
-            super::web_gitlab::seen(ctx, link.as_deref(), &store()?, actor, a)
+        Op::GitLabUpdate(a) => {
+            super::web_gitlab::update(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a)
         }
+        Op::GitLabWatch(a) => super::web_gitlab::watch(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
+        Op::GitLabSeen(a) => super::web_gitlab::seen(&store()?, actor, a),
         Op::TasksDrafts(a) => super::web_review::drafts(&store()?, &*super::web_review::link()?, mask, a.id),
         Op::TasksDraftPublish(a) => {
             super::web_review::draft_publish(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)

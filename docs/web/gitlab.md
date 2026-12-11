@@ -32,7 +32,7 @@ sequenceDiagram
 
 ### 範圍與身分
 
-- **範圍**：與 agent 相同，[`gitlab`](../gitlab/configuration.md) 的範圍扣掉 `gitlab.exclude`；core 與 oberon 各檢查一次
+- **範圍**：與 agent 相同，[`gitlab`](../gitlab/configuration.md) 的範圍扣掉 `gitlab.exclude`；core 與 oberon 各檢查一次 (更新前 core 先以 oberon 回報的專案路徑確認)
     - 範圍外的 MR、Issue 不能讀寫，連結也不能開
     - 機密 (confidential) Issue 不列出、不能讀寫，與 agent 相同
 - **身分**：讀寫都以 bot 的 token；「我」就是 `gitlab.bot_username`
@@ -153,6 +153,7 @@ sequenceDiagram
 - **內容**：每項顯示最近一次的新動態與時間，有新動態的排在前面；點開同「我的 GitLab」
 - **新動態**：新留言、新的 push、pipeline 結果改變、狀態改變 (merge、關閉、重新開啟)
     - daemon 每 2 分鐘查一次；看過 (在 WebUI 開啟) 後清除標示
+    - 你在 WebUI 的操作 (留言、改狀態等) 不算新動態
 - **上限**：每個 WebUI 使用者 200 項；滿了再加入時 409
 - **移除**：MR、Issue 已刪除、移出範圍或變成機密時自動移除，任務事件不記
 
@@ -229,7 +230,7 @@ sequenceDiagram
 |---|---|
 | 更新 (`gitlab.update`) 每個 WebUI 使用者每分鐘 30 次 | 429 |
 | 清單與詳細的讀取每個 WebUI 使用者每分鐘 120 次 | 429 |
-| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限；同一個項目 10 秒內只記一次 |
+| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限：不查 GitLab，狀態取自詳細的快取；同一個項目 10 秒內只記一次 |
 | 同一個清單、詳細 | core 快取 15 秒，寫入後清除 |
 
 ## 限制

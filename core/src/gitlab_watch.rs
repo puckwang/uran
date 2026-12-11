@@ -244,6 +244,15 @@ impl Store {
     /// 記下使用者在 WebUI 開啟了這個項目 (`state` 為當時的狀態)：清除這個使用者追蹤的新動態。
     /// [`SEEN_DEDUP_MS`] 內已記過時不記，回 false。之後清掉過期與超過上限的紀錄
     pub fn seen_mark(&self, user: &str, item: &Item, state: Option<&Value>) -> Result<bool> {
+        self.seen_record(user, item, state, true)
+    }
+
+    /// 使用者在 WebUI 操作了這個項目 (`state` 為操作後的狀態)：同開啟，不去重
+    pub fn seen_set(&self, user: &str, item: &Item, state: &Value) -> Result<bool> {
+        self.seen_record(user, item, Some(state), false)
+    }
+
+    fn seen_record(&self, user: &str, item: &Item, state: Option<&Value>, dedup: bool) -> Result<bool> {
         let now = time::now_ms();
         let recorded = self.immediate(|| {
             let last: Option<i64> = self
@@ -255,20 +264,23 @@ impl Store {
                 )
                 .optional()
                 .map_err(|e| self.db(e))?;
-            if last.is_some_and(|t| (now - t).abs() < SEEN_DEDUP_MS) {
+            if dedup && last.is_some_and(|t| (now - t).abs() < SEEN_DEDUP_MS) {
                 return Ok(false);
             }
             let state = state.map(state_of);
             self.conn
                 .execute(
                     "INSERT INTO gitlab_seen (user, kind, project_id, iid, seen_ms, state_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT (user, kind, project_id, iid) DO UPDATE SET seen_ms = ?5, state_json = COALESCE(?6, state_json)",
+                     ON CONFLICT (user, kind, project_id, iid) DO UPDATE SET seen_ms = ?5, state_json = (CASE
+                         WHEN ?6 IS NULL THEN state_json WHEN state_json IS NULL THEN ?6 ELSE json_patch(state_json, ?6) END)",
                     params![user, item.kind, i(item.project_id), i(item.iid), now, state.as_ref().map(Value::to_string)],
                 )
                 .map_err(|e| self.db(e))?;
             self.conn
                 .execute(
-                    "UPDATE gitlab_watch SET news = NULL, news_ms = NULL, state_json = COALESCE(?5, state_json)
+                    // 新的狀態只覆蓋有的欄位 (概要沒有 pipeline：保留輪詢記下的)
+                    "UPDATE gitlab_watch SET news = NULL, news_ms = NULL, state_json = (CASE
+                         WHEN ?5 IS NULL THEN state_json WHEN state_json IS NULL THEN ?5 ELSE json_patch(state_json, ?5) END)
                      WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
                     params![user, item.kind, i(item.project_id), i(item.iid), state.as_ref().map(Value::to_string)],
                 )

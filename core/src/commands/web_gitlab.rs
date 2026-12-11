@@ -64,6 +64,23 @@ fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Valu
     Ok(v)
 }
 
+/// 詳細 (概要) 的快取中這個項目的狀態
+fn cached_state(it: &Item) -> Option<Value> {
+    let c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    c.iter()
+        .filter(|(k, (at, _))| k.starts_with("web_item ") && at.elapsed().as_millis() < CACHE_MS)
+        .map(|(_, (_, v))| v)
+        .find(|v| row_item(v).as_ref() == Some(it) && v.get("user_notes_count").is_some())
+        .map(|v| {
+            let mut s = state_of(v);
+            // 概要沒有 pipeline：不覆蓋保存的
+            if let Some(m) = s.as_object_mut() {
+                m.remove("pipeline");
+            }
+            s
+        })
+}
+
 /// GitLab 啟用且 oberon 已連線
 pub(super) fn link(ctx: &Context) -> std::result::Result<Arc<Oberon>, String> {
     if !ctx.cfg.gitlab.enabled {
@@ -352,14 +369,14 @@ fn watch_fields(it: &Item, watch: bool) -> Value {
 }
 
 /// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態
-pub(super) fn seen(ctx: &Context, link: Option<&Oberon>, store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
+pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let user = actor.as_str();
     if store.seen_recent(user, &it).map_err(internal)? {
         return Ok(json!({"recorded": false}));
     }
-    // 目前的狀態 (之後的新動態以它為準)；GitLab 沒有連線時只記時間
-    let state = link.and_then(|l| current(l, &ctx.cfg.gitlab, &it).ok().flatten());
+    // 當時的狀態：取自詳細的快取 (不另外查 GitLab；沒有時只記時間)
+    let state = cached_state(&it);
     let recorded = store.seen_mark(user, &it, state.as_ref()).map_err(internal)?;
     Ok(json!({"recorded": recorded}))
 }
@@ -391,9 +408,21 @@ fn clean_body(
 }
 
 /// `gitlab.update`：core 的檢查 → 稽核 → oberon `web_update`
-pub(super) fn update(ctx: &Context, link: &Oberon, mask: &Masker, actor: &Username, a: &GitLabUpdate) -> OpResult {
+pub(super) fn update(
+    ctx: &Context,
+    link: &Oberon,
+    store: &Store,
+    mask: &Masker,
+    actor: &Username,
+    a: &GitLabUpdate,
+) -> OpResult {
     let cfg = &ctx.cfg.gitlab;
     let kind = a.kind.as_str();
+    let it = item_of(a.kind, a.project.get(), a.iid.get());
+    // core 的範圍檢查 (oberon 回報的路徑)：不存在、範圍外、機密的不送出
+    current(link, cfg, &it)
+        .map_err(|e| mask.field(&e))?
+        .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     let mut action = serde_json::to_value(&a.action).map_err(|e| e.to_string())?;
     let mut fields = json!({
         "action": a.action.name(),
@@ -456,6 +485,10 @@ pub(super) fn update(ctx: &Context, link: &Oberon, mask: &Masker, actor: &Userna
         Ok(v) => {
             fields["result"] = json!("ok");
             let _ = audit_first(ctx, "gitlab_web", Some(actor), fields);
+            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)
+            if let Ok(Some(after)) = current(link, cfg, &it) {
+                let _ = store.seen_set(actor.as_str(), &it, &after);
+            }
             let mut v = v;
             clean(&mut v, mask, cfg, kind);
             Ok(v)
@@ -595,12 +628,30 @@ mod tests {
     fn updates_are_checked_cleaned_and_audited_before_sending() {
         let (_t, c) = ctx();
         let m = Masker::new(&["topsecretvalue".into()]);
-        let log: Log = Default::default();
-        let l = fake(log.clone(), |_, _| json!({"ok": true}));
+        let s = Store::open(&c.home).unwrap();
+        let all: Log = Default::default();
+        let l = fake(all.clone(), |op, a| match op {
+            "web_watch" => {
+                let it = &a["items"][0];
+                json!({"items": [{"kind": it["kind"], "project_id": it["project_id"], "iid": it["iid"], "gone": false,
+                    "path": "team/api", "user_notes_count": 4, "state": "opened"}]})
+            }
+            _ => json!({"ok": true}),
+        });
+        // 送出 (web_update) 的呼叫
+        let log = || -> Vec<(String, Value)> {
+            all.lock()
+                .unwrap()
+                .iter()
+                .filter(|(op, _)| op == "web_update")
+                .cloned()
+                .collect()
+        };
         // 秘密：整則拒絕，不送出
         let e = update(
             &c,
             &l,
+            &s,
             &m,
             &actor(),
             &update_of(json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": "x topsecretvalue"})),
@@ -610,6 +661,7 @@ mod tests {
         let e = update(
             &c,
             &l,
+            &s,
             &m,
             &actor(),
             &update_of(
@@ -618,10 +670,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("secret"), "base64: {e}");
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log().is_empty());
         // quick action 清掉、mention 白名單外的去掉、不加 agent 前綴
-        update(&c, &l, &m, &actor(), &update_of(json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": "/merge\nhi @mallory @alice"}))).unwrap();
-        let (op, a) = log.lock().unwrap()[0].clone();
+        update(&c, &l, &s, &m, &actor(), &update_of(json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": "/merge\nhi @mallory @alice"}))).unwrap();
+        let (op, a) = log()[0].clone();
         assert_eq!(op, "web_update");
         let body = a["body"].as_str().unwrap();
         assert!(!body.starts_with('/') && !body.contains("\n/merge"), "{body}");
@@ -638,18 +690,19 @@ mod tests {
                 json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": b, "title": "t"}),
             );
             assert!(
-                parsed.is_err() || update(&c, &l, &m, &actor(), &parsed.unwrap()).is_err(),
+                parsed.is_err() || update(&c, &l, &s, &m, &actor(), &parsed.unwrap()).is_err(),
                 "{b}"
             );
         }
-        assert_eq!(log.lock().unwrap().len(), 1);
-        update(&c, &l, &m, &actor(), &update_of(json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": "uran/fix-2", "title": "t"}))).unwrap();
-        assert_eq!(log.lock().unwrap().len(), 2);
+        assert_eq!(log().len(), 1);
+        update(&c, &l, &s, &m, &actor(), &update_of(json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": "uran/fix-2", "title": "t"}))).unwrap();
+        assert_eq!(log().len(), 2);
         // 稽核：送出前一筆、結果一筆；merge 記 sha、squash 與 loosening
         let sha = "0123456789abcdef0123456789abcdef01234567";
         update(
             &c,
             &l,
+            &s,
             &m,
             &actor(),
             &update_of(json!({"kind": "mr", "project": 1, "iid": 2, "action": "merge", "sha": sha, "squash": true})),
@@ -671,6 +724,80 @@ mod tests {
         assert_eq!(merges[0]["loosening"], json!(true));
         assert_eq!(merges[1]["result"], json!("ok"));
         assert!(!audit.contains("@alice"), "留言內容不記，只記 SHA-256");
+    }
+
+    #[test]
+    fn updates_outside_the_scope_are_refused_by_core() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        let all: Log = Default::default();
+        // oberon 回報的路徑 (oberon 的範圍有誤時 core 也拒絕)
+        let l = fake(all.clone(), |op, a| match op {
+            "web_watch" => {
+                let it = &a["items"][0];
+                let pid = it["project_id"].as_u64().unwrap();
+                let path = match pid {
+                    2 => "TEAM/api",
+                    3 => "team/api/",
+                    4 => "teamx/api",
+                    5 => "other/team/api",
+                    7 => "team/../other",
+                    99 => "team/hidden",
+                    _ => "team/api",
+                };
+                json!({"items": [{"kind": it["kind"], "project_id": pid, "iid": it["iid"], "gone": pid == 6,
+                    "path": path, "user_notes_count": 0, "state": "opened"}]})
+            }
+            _ => json!({"ok": true}),
+        });
+        let sent = || all.lock().unwrap().iter().filter(|(op, _)| op == "web_update").count();
+        let close =
+            |pid: u64| update_of(json!({"kind": "mr", "project": pid, "iid": 1, "action": "state", "state": "close"}));
+        for pid in [3, 4, 5, 6, 7, 99] {
+            assert!(update(&c, &l, &s, &m, &actor(), &close(pid)).is_err(), "{pid}");
+        }
+        assert_eq!(sent(), 0);
+        // 大小寫不同仍在群組內
+        update(&c, &l, &s, &m, &actor(), &close(2)).unwrap();
+        assert_eq!(sent(), 1);
+    }
+
+    #[test]
+    fn own_updates_are_not_news() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        let it = Item {
+            kind: "mr".into(),
+            project_id: 1,
+            iid: 1,
+        };
+        let row = json!({"kind": "mr", "project_id": 1, "iid": 1, "gone": false, "path": "team/api",
+            "user_notes_count": 4, "sha": "b", "pipeline": "running", "state": "opened"});
+        s.watch_add(
+            "admin",
+            &it,
+            &json!({"user_notes_count": 3, "sha": "b", "pipeline": "running", "state": "opened"}),
+        )
+        .unwrap();
+        let r = row.clone();
+        let l = fake(Default::default(), move |op, _| match op {
+            "web_watch" => json!({"items": [r.clone()]}),
+            _ => json!({"ok": true}),
+        });
+        update(
+            &c,
+            &l,
+            &s,
+            &m,
+            &actor(),
+            &update_of(json!({"kind": "mr", "project": 1, "iid": 1, "action": "comment", "body": "hi"})),
+        )
+        .unwrap();
+        // 下一次輪詢是同樣的狀態：沒有新動態
+        s.watch_update(&it, &row).unwrap();
+        assert_eq!(s.watch_list("admin").unwrap()[0].news, None);
     }
 
     #[test]

@@ -29,10 +29,13 @@ pub const INTERVAL: Duration = Duration::from_secs(10);
 /// 要人回應或有到期時間的 topic 的抓取間隔 (core 只讀 Task List 或設定檔，成本低)
 pub const FAST_INTERVAL: Duration = Duration::from_secs(3);
 
-/// topic 的抓取間隔：待核准、待處理、任務與 todo 用 [`FAST_INTERVAL`]，其他 [`INTERVAL`]
+/// GitLab 的 topic (要等 GitLab)：我的 GitLab、追蹤
+pub const GITLAB_INTERVAL: Duration = Duration::from_secs(60);
+/// topic 的抓取間隔：待核准、待處理、任務與 todo 用 [`FAST_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
 pub fn interval(route: Route) -> Duration {
     match route {
         Route::Approvals | Route::Pending | Route::Tasks | Route::AgentsTodos => FAST_INTERVAL,
+        Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
         _ => INTERVAL,
     }
 }
@@ -448,6 +451,17 @@ mod tests {
         ] {
             assert!(parse(raw).is_err(), "{}", String::from_utf8_lossy(raw));
         }
+    }
+
+    #[test]
+    fn gitlab_topics_are_fetched_every_60_seconds() {
+        for r in [Route::GitLabMine, Route::GitLabWatchList] {
+            assert!(r.streamable());
+            assert_eq!(interval(r), Duration::from_secs(60), "{r:?}");
+        }
+        assert!(!Route::GitLabList.streamable() && !Route::GitLabItem.streamable());
+        assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review"]}"#).is_ok());
+        assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review&x=1"]}"#).is_err());
     }
 
     #[test]
