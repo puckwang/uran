@@ -4371,6 +4371,20 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                 }
             });
+            // WebUI 的 GitLab 頁：追蹤的項目每 2 分鐘查一次新動態
+            scope.spawn(move || {
+                loop {
+                    std::thread::sleep(super::web_gitlab::POLL_EVERY);
+                    if !link.connected_now() {
+                        continue;
+                    }
+                    if let Err(e) =
+                        Store::open(&ctx.home).and_then(|s| super::web_gitlab::poll(&s, &env_ref.gitlab(), link))
+                    {
+                        dlog!("gitlab watch: {}", sanitize::terminal_safe(&e.0));
+                    }
+                }
+            });
             // 大 MR 的確認結果、使用者取消的任務：每 30 秒處理一次
             scope.spawn(move || {
                 loop {

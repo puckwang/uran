@@ -105,7 +105,7 @@ sequenceDiagram
 | 指派給 Agent、交給 Agent 回覆 | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
 
 - **不提供**：push、刪除分支、刪除 MR 或 Issue、改其他人的留言
-- **留言**：照 agent 的規則清洗：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
+- **留言**：照 agent 的規則清洗 (不加 agent 的前綴)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
     - 預覽與送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
 - **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
@@ -163,7 +163,7 @@ sequenceDiagram
 | Method 與路徑 | 用途 |
 |---|---|
 | `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=` | 清單 |
-| `GET /api/gitlab/item?kind=&project=&iid=&section=&page=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran`、`labels` (專案可用的 label，最多 200 個，給 label 的選單) |
+| `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran`、`labels` (專案可用的 label，最多 200 個，給 label 的選單；`q` 依名稱與說明搜尋，超過 200 個時以搜尋縮小) |
 | `GET /api/gitlab/mine?tab=` | 我的 GitLab：`tab` 為 `review`、`mine`、`assigned`、`mention` |
 | `GET /api/gitlab/watch` | 追蹤的項目與新動態 |
 | `POST /api/gitlab/update` | 更新：`{kind, project, iid, action, …}`，見下表 |

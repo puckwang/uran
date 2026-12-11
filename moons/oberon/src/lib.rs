@@ -20,6 +20,7 @@ pub mod mirror;
 pub mod poll;
 pub mod push;
 pub mod time;
+pub mod web;
 
 /// 控制通道一行的上限 (兩個方向)
 pub const MAX_LINE: usize = 1024 * 1024;

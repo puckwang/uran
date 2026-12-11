@@ -44,6 +44,8 @@ pub mod chats;
 pub mod checklists;
 #[path = "dashboard.rs"]
 pub mod dashboard;
+#[path = "gitlab_watch.rs"]
+pub mod gitlab_watch;
 #[path = "guidance.rs"]
 pub mod guidance;
 

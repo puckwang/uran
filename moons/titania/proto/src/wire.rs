@@ -479,6 +479,16 @@ pub enum Op {
     /// 等待確認的設定遷移、套用 (放寬)
     MigrationsList(Empty),
     MigrationsApply(crate::settings::MigrationApply),
+    /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (經 oberon 讀 GitLab)
+    GitLabList(crate::gitlab::GitLabList),
+    GitLabItem(crate::gitlab::GitLabItem),
+    GitLabMine(crate::gitlab::GitLabMine),
+    GitLabWatchList(Empty),
+    /// 以 bot 身分更新 MR、Issue (approve、merge、設為機密是放寬)
+    GitLabUpdate(crate::gitlab::GitLabUpdate),
+    /// 追蹤、取消追蹤；記下已開啟
+    GitLabWatch(crate::gitlab::GitLabWatch),
+    GitLabSeen(crate::gitlab::GitLabRef),
 }
 
 impl Op {
@@ -585,6 +595,13 @@ impl Op {
             Op::ReposRemove(_) => "repos.remove",
             Op::MigrationsList(_) => "migrations.list",
             Op::MigrationsApply(_) => "migrations.apply",
+            Op::GitLabList(_) => "gitlab.list",
+            Op::GitLabItem(_) => "gitlab.item",
+            Op::GitLabMine(_) => "gitlab.mine",
+            Op::GitLabWatchList(_) => "gitlab.watch_list",
+            Op::GitLabUpdate(_) => "gitlab.update",
+            Op::GitLabWatch(_) => "gitlab.watch",
+            Op::GitLabSeen(_) => "gitlab.seen",
         }
     }
 
@@ -647,6 +664,9 @@ impl Op {
                 | Op::UpstreamsOrder(_)
                 | Op::ReposRemove(_)
                 | Op::MigrationsApply(_)
+                | Op::GitLabUpdate(_)
+                | Op::GitLabWatch(_)
+                | Op::GitLabSeen(_)
         )
     }
 
@@ -673,6 +693,10 @@ impl Op {
                 | Op::MarketBrowse(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
+                | Op::GitLabList(_)
+                | Op::GitLabItem(_)
+                | Op::GitLabMine(_)
+                | Op::GitLabWatchList(_)
         )
     }
 
@@ -774,6 +798,13 @@ impl Op {
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
+            Op::GitLabList(a) => serde_json::to_value(a),
+            Op::GitLabItem(a) => serde_json::to_value(a),
+            Op::GitLabMine(a) => serde_json::to_value(a),
+            Op::GitLabWatchList(a) => serde_json::to_value(a),
+            Op::GitLabUpdate(a) => serde_json::to_value(a),
+            Op::GitLabWatch(a) => serde_json::to_value(a),
+            Op::GitLabSeen(a) => serde_json::to_value(a),
         };
         v.unwrap_or(serde_json::Value::Null)
     }
@@ -939,6 +970,21 @@ impl Request {
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.apply" => Op::MigrationsApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "gitlab.list" => {
+                let a: crate::gitlab::GitLabList = args(raw.args).map_err(|e| (Some(id), e))?;
+                a.check().map_err(|e| (Some(id), e))?;
+                Op::GitLabList(a)
+            }
+            "gitlab.item" => {
+                let a: crate::gitlab::GitLabItem = args(raw.args).map_err(|e| (Some(id), e))?;
+                a.check().map_err(|e| (Some(id), e))?;
+                Op::GitLabItem(a)
+            }
+            "gitlab.mine" => Op::GitLabMine(args(raw.args).map_err(|e| (Some(id), e))?),
+            "gitlab.watch_list" => Op::GitLabWatchList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "gitlab.update" => Op::GitLabUpdate(args(raw.args).map_err(|e| (Some(id), e))?),
+            "gitlab.watch" => Op::GitLabWatch(args(raw.args).map_err(|e| (Some(id), e))?),
+            "gitlab.seen" => Op::GitLabSeen(args(raw.args).map_err(|e| (Some(id), e))?),
             _ => {
                 return Err((
                     Some(id),

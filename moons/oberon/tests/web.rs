@@ -1,0 +1,581 @@
+//! WebUI 的 GitLab 頁 (`web_*`)：以 wiremock 模擬 GitLab。範圍、機密 Issue、HEAD 綁定、mergeable、
+//! bot 的留言、不存在的 label、分支前綴、redirect 等繞過案例。
+
+use oberon::config::Init;
+use oberon::gitlab::GitLab;
+use oberon::web::{self, WebUpdateArgs};
+use serde_json::{Value, json};
+use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const TOKEN: &str = "glpat-web-secret";
+const HEAD: &str = "abcdef1111111111111111111111111111111111";
+const OTHER: &str = "2222222222222222222222222222222222222222";
+
+fn cfg(url: &str) -> Init {
+    serde_json::from_value(json!({
+        "url": url, "token": TOKEN, "trusted_users": [], "bot_username": "uran-bot", "branch_prefix": "uran/",
+        "scope": {"project_ids": [7], "project_paths": [], "groups": [], "exclude_project_ids": [9]},
+        "allow": {"review_mr": false, "process_issue": false, "comment": false, "issue_update": false,
+                  "clone": false, "push": false, "create_mr": false, "approve": false},
+        "mr": {"allow_untrusted_creators": false, "label": ""},
+        "issue": {"allow_untrusted_creators": false, "label": ""},
+        "keep_repo_claude": [], "poll_secs": 60, "since": "2026-11-01T00:00:00Z", "internal_notes": true
+    }))
+    .unwrap()
+}
+
+async fn get(s: &MockServer, p: &str, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v4{p}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(s)
+        .await;
+}
+
+/// 不應該被呼叫的寫入
+async fn never(s: &MockServer, m: &str, p: &str) {
+    Mock::given(method(m))
+        .and(path(format!("/api/v4{p}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(0)
+        .mount(s)
+        .await;
+}
+
+async fn server() -> (MockServer, GitLab, Init) {
+    let s = MockServer::start().await;
+    for (id, p) in [(7u64, "g/p"), (8u64, "g/q"), (9u64, "g/p2")] {
+        get(
+            &s,
+            &format!("/projects/{id}"),
+            json!({"id": id, "path_with_namespace": p, "http_url_to_repo": format!("{}/{p}.git", s.uri()),
+                   "default_branch": "main"}),
+        )
+        .await;
+    }
+    get(
+        &s,
+        "/projects/7/merge_requests/3",
+        json!({"iid": 3, "title": "Fix", "state": "opened", "sha": HEAD, "detailed_merge_status": "mergeable",
+               "updated_at": "2026-12-01T00:00:00Z", "author": {"username": "alice"},
+               "reviewers": [{"id": 5, "username": "bob"}]}),
+    )
+    .await;
+    get(
+        &s,
+        "/projects/7/merge_requests/4",
+        json!({"iid": 4, "title": "WIP", "state": "opened", "sha": HEAD, "detailed_merge_status": "ci_still_running"}),
+    )
+    .await;
+    get(
+        &s,
+        "/projects/7/issues/5",
+        json!({"iid": 5, "title": "Bug", "state": "opened", "confidential": false,
+                                          "updated_at": "2026-12-01T00:00:00Z"}),
+    )
+    .await;
+    get(
+        &s,
+        "/projects/7/issues/6",
+        json!({"iid": 6, "title": "Secret", "state": "opened", "confidential": true}),
+    )
+    .await;
+    get(
+        &s,
+        "/projects/7/issues/10",
+        json!({"iid": 10, "title": "No field", "state": "opened"}),
+    )
+    .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    (s, gl, c)
+}
+
+async fn update(gl: &GitLab, c: &Init, v: Value) -> Result<Value, String> {
+    web::update(gl, c, WebUpdateArgs::parse(v)?).await
+}
+
+fn mr(action: Value) -> Value {
+    let mut v = json!({"kind": "mr", "project_id": 7, "iid": 3});
+    v.as_object_mut().unwrap().extend(action.as_object().unwrap().clone());
+    v
+}
+
+/// 範圍外、排除的專案與機密 (含沒有欄位) 的 Issue：讀寫都拒絕，不呼叫寫入
+#[tokio::test]
+async fn scope_and_confidential_are_enforced() {
+    let (s, gl, c) = server().await;
+    never(&s, "POST", "/projects/7/issues/6/notes").await;
+    never(&s, "POST", "/projects/8/merge_requests/3/notes").await;
+    let item =
+        |kind: &str, pid: u64, iid: u64| json!({"kind": kind, "project_id": pid, "iid": iid, "section": "overview"});
+    for (kind, pid, iid, why) in [
+        ("mr", 8, 3, "not in the gitlab scope"),
+        ("mr", 9, 3, "not in the gitlab scope"),
+        ("issue", 7, 6, "confidential"),
+        ("issue", 7, 10, "confidential"),
+    ] {
+        let e = web::dispatch(&gl, &c, "web_item", item(kind, pid, iid))
+            .await
+            .unwrap_err();
+        assert!(e.contains(why), "{kind} {pid} {iid}: {e}");
+        let e = update(
+            &gl,
+            &c,
+            json!({"kind": kind, "project_id": pid, "iid": iid, "action": "comment", "body": "hi"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains(why), "{kind} {pid} {iid}: {e}");
+    }
+    // 未知的欄位、section
+    assert!(
+        web::dispatch(
+            &gl,
+            &c,
+            "web_item",
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "section": "raw"})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        web::dispatch(&gl, &c, "web_list", json!({"kind": "mr", "per_page": 100}))
+            .await
+            .is_err()
+    );
+    assert!(
+        web::dispatch(&gl, &c, "web_list", json!({"kind": "mr", "project": 8}))
+            .await
+            .is_err()
+    );
+}
+
+/// 清單：範圍內的專案以 id 查，篩選值編碼；回傳的列再以範圍與機密過濾
+#[tokio::test]
+async fn lists_filter_rows() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/issues"))
+        .and(query_param("scope", "all"))
+        .and(query_param("search", "a&b"))
+        .and(query_param("confidential", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"project_id": 7, "iid": 1, "references": {"full": "g/p#1"}, "confidential": false, "title": "ok"},
+            {"project_id": 7, "iid": 2, "references": {"full": "g/p#2"}, "confidential": true},
+            {"project_id": 8, "iid": 3, "references": {"full": "g/q#3"}, "confidential": false},
+        ])))
+        .mount(&s)
+        .await;
+    let v = web::dispatch(&gl, &c, "web_list", json!({"kind": "issue", "search": "a&b"}))
+        .await
+        .unwrap();
+    let iids: Vec<u64> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["iid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(iids, [1]);
+    assert!(v["next_page"].is_null());
+}
+
+/// 詳細：描述與留言截斷並標示，控制字元清除；MR 附核准與 merge 狀態
+#[tokio::test]
+async fn overview_is_cleaned_and_clipped() {
+    let (s, gl, c) = server().await;
+    get(&s, "/projects/7/merge_requests/3/approvals", json!({"approved_by": [{"user": {"username": "bob"}}, {"user": {"username": "a b"}}], "approvals_required": 2, "approvals_left": 1})).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "abc123", "notes": [{"id": 11, "body": format!("x\u{202e}{}", "y".repeat(20_000)), "author": {"username": "eve"},
+              "resolvable": true, "resolved": false, "position": {"new_path": "../etc/passwd", "new_line": 3}}]},
+            {"id": "not-hex!", "notes": [{"id": 12, "body": "dropped"}]},
+        ])))
+        .mount(&s)
+        .await;
+    let v = web::dispatch(
+        &gl,
+        &c,
+        "web_item",
+        json!({"kind": "mr", "project_id": 7, "iid": 3, "section": "overview"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["detailed_merge_status"], "mergeable");
+    assert_eq!(v["approved_by"], json!(["bob"]));
+    let d = v["discussions"].as_array().unwrap();
+    assert_eq!(d.len(), 1);
+    let n = &d[0]["notes"][0];
+    assert_eq!(n["body"].as_str().unwrap().chars().count(), web::MAX_NOTE);
+    assert!(!n["body"].as_str().unwrap().contains('\u{202e}'));
+    assert_eq!(n["body_truncated"], true);
+    assert!(
+        n["file"].is_null() && n["line"].is_null(),
+        "path traversal is not shown as a file"
+    );
+    assert_eq!(d[0]["resolvable"], true);
+}
+
+/// merge：HEAD 不同、不是 mergeable 時不送出；成功時帶畫面上的 sha，不帶刪除分支的選項
+#[tokio::test]
+async fn merge_is_bound_to_the_head() {
+    let (s, gl, c) = server().await;
+    never(&s, "PUT", "/projects/7/merge_requests/4/merge").await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3/merge"))
+        .and(body_json(json!({"sha": HEAD, "squash": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"iid": 3})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    for (iid, sha, why) in [
+        (3, OTHER, "new commits"),
+        (3, &HEAD.to_uppercase()[..], "40 lowercase"),
+        (3, &HEAD[..39], "40 lowercase"),
+        (4, HEAD, "not mergeable"),
+    ] {
+        let e = update(
+            &gl,
+            &c,
+            json!({"kind": "mr", "project_id": 7, "iid": iid, "action": "merge", "sha": sha}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains(why), "{iid} {sha}: {e}");
+    }
+    update(&gl, &c, mr(json!({"action": "merge", "sha": HEAD, "squash": true})))
+        .await
+        .unwrap();
+    // approve 同樣綁定
+    never(&s, "POST", "/projects/7/merge_requests/3/approve").await;
+    assert!(
+        update(&gl, &c, mr(json!({"action": "approve", "sha": OTHER})))
+            .await
+            .is_err()
+    );
+}
+
+/// 只能刪除 bot 自己的留言 (大小寫不同仍是 bot)；system note、別人的、id 不符的都拒絕
+#[tokio::test]
+async fn only_bot_notes_are_deleted() {
+    let (s, gl, c) = server().await;
+    for (id, who, system) in [(21u64, "URAN-bot", false), (22, "alice", false), (23, "uran-bot", true)] {
+        get(
+            &s,
+            &format!("/projects/7/merge_requests/3/notes/{id}"),
+            json!({"id": id, "author": {"username": who}, "system": system}),
+        )
+        .await;
+    }
+    get(
+        &s,
+        "/projects/7/merge_requests/3/notes/24",
+        json!({"id": 99, "author": {"username": "uran-bot"}, "system": false}),
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/projects/7/merge_requests/3/notes/21"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s)
+        .await;
+    for id in [22, 23, 24] {
+        never(&s, "DELETE", &format!("/projects/7/merge_requests/3/notes/{id}")).await;
+        assert!(
+            update(&gl, &c, mr(json!({"action": "delete_note", "note_id": id})))
+                .await
+                .is_err(),
+            "{id}"
+        );
+    }
+    update(&gl, &c, mr(json!({"action": "delete_note", "note_id": 21})))
+        .await
+        .unwrap();
+}
+
+/// label：不存在的不加 (GitLab 會自動建立)；名稱含逗號拒絕
+#[tokio::test]
+async fn labels_must_exist() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/labels"))
+        .and(query_param("search", "bug"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name": "bug"}, {"name": "bugfix"}])))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/labels"))
+        .and(query_param("search", "bgu"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3"))
+        .and(body_json(json!({"add_labels": "bug"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = update(&gl, &c, mr(json!({"action": "labels", "add": ["bgu"]})))
+        .await
+        .unwrap_err();
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(
+        update(&gl, &c, mr(json!({"action": "labels", "add": ["bug,admin"]})))
+            .await
+            .is_err()
+    );
+    update(&gl, &c, mr(json!({"action": "labels", "add": ["bug"]})))
+        .await
+        .unwrap();
+}
+
+/// 編輯：開啟後 GitLab 上被改過時衝突，不送出
+#[tokio::test]
+async fn edits_detect_conflicts() {
+    let (s, gl, c) = server().await;
+    never(&s, "PUT", "/projects/7/issues/5").await;
+    let e = update(
+        &gl,
+        &c,
+        json!({"kind": "issue", "project_id": 7, "iid": 5, "action": "edit",
+                                   "title": "New", "updated_at": "2026-11-30T00:00:00Z"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("conflict"), "{e}");
+    let e = update(
+        &gl,
+        &c,
+        json!({"kind": "issue", "project_id": 7, "iid": 5, "action": "edit",
+                                   "title": "a\nb", "updated_at": "2026-12-01T00:00:00Z"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("invalid title"), "{e}");
+}
+
+/// 由 Issue 建立分支與 MR：分支要以前綴開頭、合法、不是預設分支、還不存在
+#[tokio::test]
+async fn created_branches_keep_the_prefix() {
+    let (s, gl, c) = server().await;
+    never(&s, "POST", "/projects/7/repository/branches").await;
+    for b in [
+        "main",
+        "URAN/x",
+        "uran/",
+        "uran/../main",
+        "uran/x y",
+        "-uran/x",
+        "uran/x.lock",
+        "other/x",
+    ] {
+        let e = update(
+            &gl,
+            &c,
+            json!({"kind": "issue", "project_id": 7, "iid": 5, "action": "create_mr",
+                                       "branch": b, "title": "t"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("branch"), "{b}: {e}");
+    }
+}
+
+/// 重新執行 pipeline：只限這個 MR 的
+#[tokio::test]
+async fn pipelines_must_belong_to_the_mr() {
+    let (s, gl, c) = server().await;
+    get(&s, "/projects/7/merge_requests/3/pipelines", json!([{"id": 50}])).await;
+    never(&s, "POST", "/projects/7/pipelines/51/retry").await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/pipelines/50/retry"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 52})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    assert!(
+        update(&gl, &c, mr(json!({"action": "retry_pipeline", "pipeline_id": 51})))
+            .await
+            .is_err()
+    );
+    update(&gl, &c, mr(json!({"action": "retry_pipeline", "pipeline_id": 50})))
+        .await
+        .unwrap();
+}
+
+/// redirect 不跟隨 (例如導到別的 host)；錯誤訊息截到 500 字元且不含 token
+#[tokio::test]
+async fn redirects_are_errors() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/projects/7/merge_requests/3/notes"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "https://evil.example/steal"))
+        .mount(&s)
+        .await;
+    let e = update(&gl, &c, mr(json!({"action": "comment", "body": "hi"})))
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("302") && !e.contains(TOKEN) && e.chars().count() <= web::MAX_ERROR,
+        "{e}"
+    );
+    // 回覆討論串不能改可見度
+    assert!(
+        update(
+            &gl,
+            &c,
+            mr(json!({"action": "comment", "body": "hi", "discussion_id": "abc", "internal": true}))
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        update(
+            &gl,
+            &c,
+            mr(json!({"action": "comment", "body": "hi", "discussion_id": "../x"}))
+        )
+        .await
+        .is_err()
+    );
+}
+
+/// 提到我：只有 mentioned、directly_addressed，最近 30 天，範圍內、不是機密；同一個項目只列一次
+#[tokio::test]
+async fn mentions_are_filtered() {
+    let (s, gl, c) = server().await;
+    let now = oberon::time::parse_rfc3339("2026-12-11T00:00:00Z").unwrap();
+    let todo = |action: &str, at: &str, pid: u64, path: &str, kind: &str, iid: u64, conf: Value| {
+        json!({"action_name": action, "created_at": at, "target_type": kind, "state": "pending",
+               "author": {"username": "alice"},
+               "project": {"id": pid, "path_with_namespace": path},
+               "target": {"iid": iid, "title": "t", "confidential": conf}})
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/v4/todos"))
+        .and(query_param("state", "pending"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            todo(
+                "mentioned",
+                "2026-12-10T00:00:00Z",
+                7,
+                "g/p",
+                "MergeRequest",
+                1,
+                Value::Null
+            ),
+            todo(
+                "mentioned",
+                "2026-12-09T00:00:00Z",
+                7,
+                "g/p",
+                "MergeRequest",
+                1,
+                Value::Null
+            ),
+            todo("assigned", "2026-12-10T00:00:00Z", 7, "g/p", "Issue", 2, json!(false)),
+            todo(
+                "directly_addressed",
+                "2026-12-10T00:00:00Z",
+                7,
+                "g/p",
+                "Issue",
+                3,
+                json!(true)
+            ),
+            todo("mentioned", "2026-10-01T00:00:00Z", 7, "g/p", "Issue", 4, json!(false)),
+            todo("mentioned", "2026-12-10T00:00:00Z", 8, "g/q", "Issue", 5, json!(false)),
+        ])))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/todos"))
+        .and(query_param("state", "done"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([todo(
+            "directly_addressed",
+            "2026-12-08T00:00:00Z",
+            7,
+            "g/p",
+            "Issue",
+            6,
+            json!(false)
+        ),])))
+        .mount(&s)
+        .await;
+    let v = web::mine(&gl, &c, serde_json::from_value(json!({"tab": "mention"})).unwrap(), now)
+        .await
+        .unwrap();
+    let got: Vec<(String, u64)> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["kind"].as_str().unwrap().to_string(), i["iid"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(got, [("mr".to_string(), 1), ("issue".to_string(), 6)]);
+}
+
+/// 追蹤：不存在、移出範圍、變成機密的標 gone；GitLab 的其他錯誤整個失敗 (不誤標)
+#[tokio::test]
+async fn watch_marks_gone_items() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/issues"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"iid": 5, "state": "opened", "confidential": false, "updated_at": "u", "user_notes_count": 2},
+            {"iid": 6, "state": "opened", "confidential": true},
+        ])))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/404"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&s)
+        .await;
+    let items = json!({"items": [
+        {"kind": "issue", "project_id": 7, "iid": 5}, {"kind": "issue", "project_id": 7, "iid": 6},
+        {"kind": "issue", "project_id": 7, "iid": 99}, {"kind": "issue", "project_id": 8, "iid": 1},
+        {"kind": "issue", "project_id": 404, "iid": 1}]});
+    let v = web::dispatch(&gl, &c, "web_watch", items).await.unwrap();
+    let gone: Vec<(u64, u64, bool)> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["project_id"].as_u64().unwrap(),
+                i["iid"].as_u64().unwrap(),
+                i["gone"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        gone,
+        [(7, 5, false), (7, 6, true), (7, 99, true), (8, 1, true), (404, 1, true)]
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/500"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&s)
+        .await;
+    assert!(
+        web::dispatch(
+            &gl,
+            &c,
+            "web_watch",
+            json!({"items": [{"kind": "mr", "project_id": 500, "iid": 1}]})
+        )
+        .await
+        .is_err()
+    );
+    let many: Vec<Value> = (1..=201)
+        .map(|i| json!({"kind": "mr", "project_id": 7, "iid": i}))
+        .collect();
+    assert!(
+        web::dispatch(&gl, &c, "web_watch", json!({"items": many}))
+            .await
+            .is_err()
+    );
+}

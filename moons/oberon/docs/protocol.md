@@ -293,12 +293,12 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 
 - `web_list` (`kind`、`project`、`state`、`search`、`labels`、`author`、`page`)：每頁 50 筆
     - `result`：`items` (`project_id`、`path`、`iid`、`title`、`state`、`author`、`created_at`、`updated_at`、`labels`、`user_notes_count`、`web_url`；MR 另有 `draft`、`sha`)、`page`、`next_page`
-- `web_item` (`kind`、`project_id`、`iid`、`section`、`page`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`
-    - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個
+- `web_item` (`kind`、`project_id`、`iid`、`section`、`page`、`search`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`；結果帶專案的 `path` (core 再確認範圍)
+    - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
-- `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的 `updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在或範圍外的標 `gone`
+- `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`
 - `web_update` (`kind`、`project_id`、`iid`、`action`、參數)：`action` 與參數同 GitLab 頁的 `POST /api/gitlab/update`
     - `comment`、`edit` 的內容由 core 清洗後交來，oberon 不再改寫
     - `approve`、`unapprove`、`merge` 帶 `sha`，GitLab 的 MR HEAD 不同時拒絕

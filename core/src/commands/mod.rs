@@ -40,6 +40,7 @@ mod web_agents;
 mod web_chats;
 mod web_claude;
 mod web_dashboard;
+mod web_gitlab;
 mod web_review;
 mod web_upkeep;
 

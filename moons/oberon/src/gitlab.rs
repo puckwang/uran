@@ -927,6 +927,19 @@ impl GitLab {
         self.get(path).await
     }
 
+    /// WebUI 的讀取 ([`crate::web`])：`path` 已檢查並編碼；回傳原始 JSON，由呼叫端挑欄位
+    pub async fn web_get(&self, path: &str) -> Result<Value, String> {
+        self.send(Method::GET, path, None).await
+    }
+
+    /// WebUI 的寫入 ([`crate::web`])：只有 POST、PUT、DELETE
+    pub async fn web_write(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+        if !matches!(method, Method::POST | Method::PUT | Method::DELETE) {
+            return Err("invalid method".into());
+        }
+        self.send(method, path, body).await
+    }
+
     /// token 的擁有者 (init 時確認等於 `bot_username`)。
     pub async fn current_user(&self) -> Result<User, String> {
         self.get("/user").await
