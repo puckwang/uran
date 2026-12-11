@@ -56,7 +56,7 @@ uran web open                            # https://uran.localhost:1781
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
 | 怎麼編譯、測試、釋出版本 | [開發](docs/development.md) |
-| 各版本的變更 | [CHANGELOG](CHANGELOG.md) |
+| 各版本的變更 | [CHANGELOG](CHANGELOG.md) (0.2.0 以前：[CHANGELOG-archive](CHANGELOG-archive.md)) |
 | 尚未實作的項目 | [Roadmap](docs/roadmap.md) |
 | 每次變更講定的決定與實作規格 | [開發紀錄](.teiso/changes/) |
 

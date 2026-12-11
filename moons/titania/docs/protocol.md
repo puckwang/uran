@@ -121,9 +121,10 @@
 | `GET /api/audit/records?…` | `{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表 |
 | `GET /api/audit/host?…` | 同 `GET /api/audit` |
 | `GET /api/pending` | `[{kind, count, at_ms, task_id?}]` |
-| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring`、`web_cert_expired`、`decoy`、`questions`、`drafts` |
+| | `kind` 為 `image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring`、`web_cert_expired`、`decoy`、`questions`、`drafts`、`chat_permit` |
 | | `questions`：agent 等待回答的提問數；`task_id` 為最早的提問所屬的任務 |
 | | `drafts`：bot 建立、還沒送出或刪除的 draft note 數 (依任務事件)；`task_id` 為最早那則所屬的任務 |
+| | `chat_permit`：對話中等待回答的權限詢問數 |
 | | 其他種類省略 `task_id` |
 | | `image_stale`：天數；`web_cert_expiring`：自備憑證剩下的天數；`decoy`：鎖住的 Environment 數 |
 | | `at_ms`：發生的時間 (image 的建置、最新提案的建立、學習模式的結束、最新的鎖、最早的提問、自備憑證的到期)，沒有時為 `null` |

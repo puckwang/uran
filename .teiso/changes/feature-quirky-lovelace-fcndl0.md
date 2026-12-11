@@ -1,22 +1,22 @@
 # feature/quirky-lovelace-fcndl0
 
 ## 已確定的決定
-- [ ] WebUI 新增「對話」：對 Agent 下指令、即時看輸出、接續下一句；Auto 的執行也成為可接續的對話；任務面板加「立即開始」 (通過 Propose)
-- [ ] 權限詢問 (Tool 權限的 `ask`) 可以在網頁回答，10 分鐘沒回答視為拒絕 (回覆 Propose 第 1 題：「其餘能幫助到我的功能都先加上去」)
-- [ ] 不做開機自動啟動 (launchd)；`uran start`、`uran stop` 由使用者在終端機執行 (回覆 Propose 第 2 題：「我可以接受自己執行 start stop」)
-- [ ] 網頁不提供「套用設定」與「重建 image」，改完設定仍以 `uran start` 套用 (回覆 Propose 第 3 題，同上)
-- [ ] `uran package upstream`、`uran repo remove`、`uran config migrate` 搬到 WebUI (回覆 Propose 第 4 題)
-- [ ] 對話頁顯示 repo 的 diff：core 在容器內以 agent 身分執行 `git diff`，唯讀 (回覆 Propose 第 5 題)
-- [ ] 功能一次開放、之後再收緊，不分批逐步開放，避免漏掉 (對話：「先開放再收緊，避免逐步開放漏掉」)
+- [x] WebUI 新增「對話」：對 Agent 下指令、即時看輸出、接續下一句；Auto 的執行也成為可接續的對話；任務面板加「立即開始」 (通過 Propose)
+- [x] 權限詢問 (Tool 權限的 `ask`) 可以在網頁回答，10 分鐘沒回答視為拒絕 (回覆 Propose 第 1 題：「其餘能幫助到我的功能都先加上去」)
+- [x] 不做開機自動啟動 (launchd)；`uran start`、`uran stop` 由使用者在終端機執行 (回覆 Propose 第 2 題：「我可以接受自己執行 start stop」)
+- [x] 網頁不提供「套用設定」與「重建 image」，改完設定仍以 `uran start` 套用 (回覆 Propose 第 3 題，同上)
+- [x] `uran package upstream`、`uran repo remove`、`uran config migrate` 搬到 WebUI (回覆 Propose 第 4 題)
+- [x] 對話頁顯示 repo 的 diff：core 在容器內以 agent 身分執行 `git diff`，唯讀 (回覆 Propose 第 5 題)
+- [x] 功能一次開放、之後再收緊，不分批逐步開放，避免漏掉 (對話：「先開放再收緊，避免逐步開放漏掉」)
 - [x] 審查模式：事前審查 (回覆提問：「兩個問題照你建議」)
-- [x] `uran confirm` (workspace、`gitlab.url`)、WebUI 與 db 密碼、`uran web cert`、`web.*`、刪除 Secret、從主機路徑加入 skill 維持只在 CLI，「先開放」不包含這些 (回覆提問，同上；已在 `docs/web/README.md`「權限」、`docs/security.md`)
-- [ ] 對話頁的畫面照示意圖：左側清單與右側對話並排；tool 呼叫預設收合；導覽的「對話」放在 Agent 與 Auto 之間，有待回答的權限詢問時顯示數字 (看過示意圖：「畫面暫時沒問題」)
+- [x] 只有部分高敏感的設定與操作維持只在 CLI：`uran confirm` (workspace、`gitlab.url`)、WebUI 與 db 密碼、`uran web cert`、唯讀的鍵 (`web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages`)、刪除 Secret、從主機路徑加入 skill；「先開放」不包含這些。`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 可在 WebUI 直接改，延長 `web.chat_minutes` 不另外確認 (回覆提問，同上；對話：「只有部分 web 高敏感設定才只能在 CLI 改」「不用要求確認」；已在 `docs/web/README.md`「設定」「權限」、`docs/security.md`)
+- [x] 對話頁的畫面照示意圖：左側清單與右側對話並排；tool 呼叫預設收合；導覽的「對話」放在 Agent 與 Auto 之間，有待回答的權限詢問時顯示數字 (看過示意圖：「畫面暫時沒問題」)
 - [x] 對話紀錄這次不加密，維持 0600 與存入前遮蔽秘密；「靜態資料加密」記進 Roadmap，範圍含對話紀錄與其他敏感資料 (對話：「或者也包含一些敏感資料？先寄到 roadmap」；已寫入 `docs/roadmap.md`)
-- [ ] 新對話同 Claude 網頁版：不開對話框，在對話頁直接輸入第一句、輸入框下方選 Agent；Enter 送出、Shift+Enter 換行；以頭像顏色與名稱區分 Agent (對話：「對話畫面仿照 Claude 網頁版對話操作流程，也在畫面上可以方便的區分是哪個 Agent」)
-- [ ] 開始對話時不再說明 Agent 在 Environment 的容器內執行 (對話：「不用在畫面再說明一次 Agent 會在環境跑之類的，這應該本來就要知道」)
-- [ ] 等待確認的設定遷移放在待處理 (鈴鐺) 套用，設定頁不顯示 (對話：「設定遷移確認應該放在待處理 (右上)」)
-- [ ] 對話另設每回合的時限 `web.chat_minutes`，預設 300 分鐘；Auto 仍用 Agent 的 `task_minutes` (對話：「對話另設時限，預設 300 分鐘」)
-- [ ] 等使用者回答權限詢問的時間不計入對話的時限 (對話：「認同」)
+- [x] 新對話同 Claude 網頁版：不開對話框，在對話頁直接輸入第一句、輸入框下方選 Agent；Enter 送出、Shift+Enter 換行；以頭像顏色與名稱區分 Agent (對話：「對話畫面仿照 Claude 網頁版對話操作流程，也在畫面上可以方便的區分是哪個 Agent」)
+- [x] 開始對話時不再說明 Agent 在 Environment 的容器內執行 (對話：「不用在畫面再說明一次 Agent 會在環境跑之類的，這應該本來就要知道」)
+- [x] 等待確認的設定遷移放在待處理 (鈴鐺) 套用，設定頁不顯示 (對話：「設定遷移確認應該放在待處理 (右上)」)
+- [x] 對話另設每回合的時限 `web.chat_minutes`，預設 300 分鐘；Auto 仍用 Agent 的 `task_minutes` (對話：「對話另設時限，預設 300 分鐘」)
+- [x] 等使用者回答權限詢問的時間不計入對話的時限 (對話：「認同」)
 
 ## 實作規格
 - 對話 id：小寫 UUID v4，同時是 claude 的 `--session-id`；與 16 個 hex 的 `URAN_SESSION` 是兩個值，每回合各產生一個新的 `URAN_SESSION`
@@ -24,17 +24,17 @@
 - 事件檔：`~/.uran/state/chats/<id>.jsonl`，0600，目錄 0700，不跟隨 symlink；每行 `{seq, ts, turn, kind, …}`，`kind` 為 `user`、`text`、`tool_use`、`tool_result`、`permit` (詢問與回答，`allow` 為 `null`、`true`、`false`)、`turn_end`
 - 事件來源：`claude -p --output-format stream-json --verbose` 的 stdout 逐行解析；只取 `assistant` 的 `text`、`tool_use`，`user` 的 `tool_result`，以及 `result`；`thinking` 與不認得的型別丟棄；解析失敗的行丟棄並在 `daemon.log` 記一次
 - 存入前：遮蔽秘密 (`Masker`)、控制字元換掉、單一事件截到 64 KiB 並標 `truncated`
-- 回合的指令：沿用 Auto 的 `timeout -k 30s <分鐘*60*(web 為 2，其他 1)+寬限>s claude --settings … [LSP] [plugin] [--model]`，再加 `--output-format stream-json --verbose`、第一回合 `--session-id <id>`、之後 `--resume <id>`、`-p <提示>`
+- 回合的指令：沿用 Auto 的 `timeout -k 30s <分鐘*60*(可回答權限詢問的回合為 2，其他 1)+寬限>s claude --settings … [LSP] [plugin] [--model]`，再加 `--output-format stream-json --verbose`、claude 的 session 還沒建立 (沒看到 stream-json 的 `system` `init`) 時 `--session-id <id>`，建立後 `--resume <id>`、`-p <提示>`
 - 提示一律以 `[uran chat <URAN_SESSION> <agent>…]` 的標記開頭，使用者的文字接在後面：參數不會以 `-` 開頭
-- `web` 來源的回合加 `--permission-prompt-tool mcp__uran__permission_prompt`；`auto` 來源的不加，`ask` 維持拒絕
+- 可回答權限詢問的回合 (`web` 來源、且不是不受信任的任務與它留下的對話) 加 `--permission-prompt-tool mcp__uran__permission_prompt`；其他回合不加，`ask` 維持拒絕
 - session 紀錄的種類：新對話為 `chat`，立即開始與 Auto 為 `auto`；觸發者限制把 `chat` 視為互動 session
 - 權限詢問不讓 core 的請求卡住：miranda 的 tool 先呼叫 `permit_ask` 取得 `request_id`，再每秒呼叫 `permit_poll`，直到有答案或 core 回逾時；等待中的詢問只在 daemon 的記憶體
 - `permit_ask` 的檢查順序：`URAN_SESSION` 是主機紀錄中執行中的 `web` 回合 → 來源 IP 是該 Environment 的固定 IP → 這段對話沒有等待中的詢問；任一不符回拒絕，不建立詢問
 - tool 的回覆：允許 `{"behavior":"allow","updatedInput":<原輸入>}`，拒絕 `{"behavior":"deny","message":…}`；不修改輸入
-- 回答綁定 `sha256(chat_id ‖ turn ‖ tool_name ‖ 正規化的輸入 JSON)`
+- 回答以 `request_id` 對應等待中的詢問；`sha256(chat_id ‖ turn ‖ tool_name ‖ 正規化的輸入 JSON)` 只記在稽核的 `bind_sha256`
 - `chats.diff`：沿用 checklist `gen` 在容器內執行 `git diff` 的函式，對 `HEAD`、帶 3 行上下文，含未追蹤的檔案
-- 保留：daemon 每小時清一次；先刪 `closed` 滿 30 天的，再依 `updated` 由舊到新刪 `closed` 的直到合計 ≤ 2 GiB
-- op 分類：`chats.start`、`chats.send` 新類別，每分鐘 20；`upstreams.add` 歸 Secret 寫入；其餘依讀取、寫入
+- 保留：daemon 每小時清一次；先把 30 天沒有活動的 `idle`、`failed` 改為 `closed`，再刪 `closed` 滿 30 天的，合計仍 > 2 GiB 時依 `updated` 由舊到新刪 `closed`，仍超過再刪 `idle`、`failed` (回合進行中的不刪)
+- op 分類：`chats.start`、`chats.send` 新類別，每分鐘 20；`chats.diff` 歸啟動容器的讀取，每分鐘 30；`upstreams.add` 歸 Secret 寫入；其餘依讀取、寫入
 - 前端：新頁 `pages/Chats.tsx`，事件的顯示邏輯放 `lib/chat.ts` 並有 vitest；設定頁新增的每個欄位都有 ⓘ 說明
 - 測試：core 的整合測試以假的 `claude` (shell script，輸出固定的 stream-json) 驗證回合、接續、停止、逾時；`protocol.rs` 加 miranda 的權限詢問來回；繞過測試見各任務
 

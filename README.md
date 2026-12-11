@@ -58,7 +58,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
 | The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |
 | How to build, test, and release | [Development](docs/development.md) |
-| Changes in each version | [CHANGELOG](CHANGELOG.md) |
+| Changes in each version | [CHANGELOG](CHANGELOG.md) (0.2.0 and earlier: [CHANGELOG-archive](CHANGELOG-archive.md)) |
 | What is not implemented yet | [Roadmap](docs/roadmap.md) |
 | Decisions and specs agreed for each change | [Change records](.teiso/changes/) |
 
