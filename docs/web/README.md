@@ -106,26 +106,24 @@ uran start
                                   core (同時最多 8 個請求，見控制通道)
 ```
 
-| 項目 | 行為 |
-|---|---|
-| 連線 | 每個分頁一條 `POST /api/stream`，body `{"topics": [...]}` |
-| | 分頁隱藏時關閉，回到前景時重新連線 |
-| | 例外：開啟核准通知時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，增加時發通知 |
-| | 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數 |
-| | 瀏覽器 15 秒不讀取時結束 |
-| 第一次載入、重新整理按鈕 | 用一般的 `GET`，算使用者操作 |
-| topic | 下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100` |
-| | 查詢參數的檢查同該 API |
-| | 每條 1–32 個，完全相同的重複時 400 |
-| 抓取間隔 | `/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`、`/api/chats`、`/api/chats/events`：3 秒 |
-| | 其他：10 秒 |
-| | WebUI 的寫入成功後，所有 topic 立即重取 |
-| | 同時最多 4 個，core 的 8 個名額至少留一半給使用者 |
-| session | 每秒重新檢查 session 與 CSRF token，失效時結束串流 |
-| | 不延長閒置時間，不記 `web_view` |
-| 上限 | 同時 16 條串流，超過回 503 |
-| | 所有串流的 topic 合計 64 個，超過回 503 |
-| | 相同的 topic 只算一個 |
+- **連線**：每個分頁一條 `POST /api/stream`，body `{"topics": [...]}`
+    - 分頁隱藏時關閉，回到前景時重新連線
+    - 例外：開啟核准通知時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，增加時發通知
+    - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
+    - 瀏覽器 15 秒不讀取時結束
+- **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
+- **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
+    - 查詢參數的檢查同該 API
+    - 每條 1–32 個，完全相同的重複時 400
+- **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`、`/api/chats`、`/api/chats/events`：3 秒
+    - 其他：10 秒
+    - WebUI 的寫入成功後，所有 topic 立即重取
+    - 同時最多 4 個，core 的 8 個名額至少留一半給使用者
+- **session**：每秒重新檢查 session 與 CSRF token，失效時結束串流
+    - 不延長閒置時間，不記 `web_view`
+- **上限**：同時 16 條串流，超過回 503
+    - 所有串流的 topic 合計 64 個，超過回 503
+    - 相同的 topic 只算一個
 
 可訂閱的 API：
 
@@ -220,28 +218,26 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 `[agents]`、`[environments]`、`auto.order` 不在級別表，由 Agent、Environment、Auto 的 op 修改，規則相同。
 
-| 項目 | 行為 |
-|---|---|
-| 寫入 | 在全域鎖內重讀 `settings.toml`，有等待確認的遷移就拒絕 |
-| | 一個變更不合格就全部不寫 |
-| | 先寫稽核，寫不進去就拒絕 |
-| 稽核 | `settings_changed`，帶 `via: web`、`actor` |
-| | 寫入：`op: set`，含每個鍵的 `old`、`new`、`loosening` |
-| | 提案：`op: propose` |
-| | 取消：`op: cancel` |
-| 提案 | 每個鍵最多一筆，新的取代舊的 |
-| | 全部最多 8 筆 |
-| | 1 小時後過期 |
-| | 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響 |
-| | 套用或拒絕後刪除 |
-| | 不含 Secret |
-| Secret | 只接受上面 4 個名稱，`db-*`、`web-password` 拒絕 |
-| | 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入 |
-| | 已設定的也直接覆蓋 |
-| | 不能刪除、不能讀出 |
-| | core 寫入後立即把新值加入遮蔽 |
-| | 稽核只記名稱 |
-| | titania 不記錄、不回傳值 |
+- **寫入**：在全域鎖內重讀 `settings.toml`，有等待確認的遷移就拒絕
+    - 一個變更不合格就全部不寫
+    - 先寫稽核，寫不進去就拒絕
+- **稽核**：`settings_changed`，帶 `via: web`、`actor`
+    - 寫入：`op: set`，含每個鍵的 `old`、`new`、`loosening`
+    - 提案：`op: propose`
+    - 取消：`op: cancel`
+- **提案**：每個鍵最多一筆，新的取代舊的
+    - 全部最多 8 筆
+    - 1 小時後過期
+    - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
+    - 套用或拒絕後刪除
+    - 不含 Secret
+- **Secret**：只接受上面 4 個名稱，`db-*`、`web-password` 拒絕
+    - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
+    - 已設定的也直接覆蓋
+    - 不能刪除、不能讀出
+    - core 寫入後立即把新值加入遮蔽
+    - 稽核只記名稱
+    - titania 不記錄、不回傳值
 
 ## 介面
 
@@ -304,46 +300,44 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 所有操作都寫主機稽核，帶 `via: web`、`actor`。
 
-| 事件 | 內容 |
-|---|---|
-| `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
-| `web` | 任務與核准 |
-| | 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容 |
-| | 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容 |
-| | 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯 |
-| | draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除 |
-| `decoy` | 解除誘餌檔的鎖，記 `environment`、`action: ack`、`path` |
-| | 先寫入，寫不進去就不解除 |
-| `claude_add_preview` | 加入 Skill 等的預覽，記 `source` |
-| `claude_update_preview` | 更新的預覽，記 `item` |
-| `claude_added` | 確認，記 `item`、`source`、`replacing`、`files`、`runs_code` |
-| `claude_removed` | 移除，記 `item` |
-| `claude_marketplace_add_request`、`claude_marketplace_remove_request` | 登錄、移除 marketplace 的請求，記 `source`、`name` |
-| `claude_marketplace_add` | 登錄的結果，記 `name`、`source` |
-| `claude_marketplace_remove` | 移除的結果，記 `name` |
-| `claude_market_browse` | 瀏覽 marketplace，記 `name` |
-| | 取得前先寫，寫不進去就拒絕 |
-| `web_login`、`web_login_failed` | 登入成功、失敗 |
-| `web_logout` | `reason`：`user`，登出 |
-| | `idle`：閒置超過 `web.idle_minutes` |
-| | `expired`：登入滿 `web.max_hours` |
-| | `others`：登出其他 session，`count` 為有效 session 的數量 |
-| | 沒有其他有效 session 時，`others` 不記 |
-| | `evicted`：超過 32 個被淘汰 |
-| | `replaced`：同一個瀏覽器重新登入，換掉仍有效的 session |
-| | 帳號或密碼雜湊改變而失效的不記 |
-| `web_view` | 使用者操作的 GET 驗證通過、成功回應後，記 `path`、`query` |
-| | `query` 是正規化的參數，最多 512 bytes，core 遮蔽秘密後寫入 |
-| | 同一個 API 與正規化的參數 1 分鐘內只記一次 |
-| | 即時更新、帶 `X-Uran-Poll` 的背景請求與確認 session 不記 |
-| `web_events_suppressed` | titania 沒送到 core 的 `logins`、`logouts`、`views` 數量 |
-| | 原因：core 斷線或拒絕 |
-| | 或同時送出的超過 16 個，登入登出與查看各自計算 |
-| | 或查看超過每分鐘 60 筆 |
-| | 登入不等 core 回覆，core 斷線時仍可登入 |
-| `web_login_failed_suppressed` | `web.user` 登入失敗超過[每分鐘上限](api.md#控制通道-core--titania) |
-| `web_session_suppressed`、`web_view_suppressed` | core 端登入登出、查看超過每分鐘上限，記 `per_minute` |
-| `web_csp_violation` | CSP 違規，記 `directive` |
+- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用
+- `web`：任務與核准
+    - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
+    - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容
+    - 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯
+    - draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除
+- `decoy`：解除誘餌檔的鎖，記 `environment`、`action: ack`、`path`
+    - 先寫入，寫不進去就不解除
+- `claude_add_preview`：加入 Skill 等的預覽，記 `source`
+- `claude_update_preview`：更新的預覽，記 `item`
+- `claude_added`：確認，記 `item`、`source`、`replacing`、`files`、`runs_code`
+- `claude_removed`：移除，記 `item`
+- `claude_marketplace_add_request`、`claude_marketplace_remove_request`：登錄、移除 marketplace 的請求，記 `source`、`name`
+- `claude_marketplace_add`：登錄的結果，記 `name`、`source`
+- `claude_marketplace_remove`：移除的結果，記 `name`
+- `claude_market_browse`：瀏覽 marketplace，記 `name`
+    - 取得前先寫，寫不進去就拒絕
+- `web_login`、`web_login_failed`：登入成功、失敗
+- `web_logout`：`reason`：`user`，登出
+    - `idle`：閒置超過 `web.idle_minutes`
+    - `expired`：登入滿 `web.max_hours`
+    - `others`：登出其他 session，`count` 為有效 session 的數量
+    - 沒有其他有效 session 時，`others` 不記
+    - `evicted`：超過 32 個被淘汰
+    - `replaced`：同一個瀏覽器重新登入，換掉仍有效的 session
+    - 帳號或密碼雜湊改變而失效的不記
+- `web_view`：使用者操作的 GET 驗證通過、成功回應後，記 `path`、`query`
+    - `query` 是正規化的參數，最多 512 bytes，core 遮蔽秘密後寫入
+    - 同一個 API 與正規化的參數 1 分鐘內只記一次
+    - 即時更新、帶 `X-Uran-Poll` 的背景請求與確認 session 不記
+- `web_events_suppressed`：titania 沒送到 core 的 `logins`、`logouts`、`views` 數量
+    - 原因：core 斷線或拒絕
+    - 或同時送出的超過 16 個，登入登出與查看各自計算
+    - 或查看超過每分鐘 60 筆
+    - 登入不等 core 回覆，core 斷線時仍可登入
+- `web_login_failed_suppressed`：`web.user` 登入失敗超過[每分鐘上限](api.md#控制通道-core--titania)
+- `web_session_suppressed`、`web_view_suppressed`：core 端登入登出、查看超過每分鐘上限，記 `per_minute`
+- `web_csp_violation`：CSP 違規，記 `directive`
 
 主機稽核以 UTC 每天一個日檔，保存 90 天。
 
@@ -357,22 +351,25 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 設定鍵見 [configuration.md](../configuration.md#web)。
 
-| 資料 | 位置 | 說明 |
-|---|---|---|
-| 密碼雜湊 | `~/.uran/secrets/web-password` | argon2id PHC |
-| 本機 CA | `~/.uran/tls/web-ca.{crt,key}` | 效期 10 年 |
-| | | 名稱限制 `DNS:localhost`：只能簽 `localhost` 與 `*.localhost` |
-| | | 重新產生後要再 `uran web trust` |
-| 網頁憑證 | `~/.uran/tls/web.{crt,key}` | 效期 397 天 |
-| | | SAN 只有 `web.hostname` |
-| | | 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 連上 titania 或 `uran web trust` 時重簽 |
-| | | daemon 在剩 30 天時重新連線 titania 並重簽，不需重啟 (每小時檢查一次) |
-| 自備憑證 | `~/.uran/tls/web-custom.{crt,key}` | `uran web cert` 複製，私鑰 0600，各 64 KiB 以內 |
-| | | 有時優先於本機 CA 的憑證 |
-| | | 效期與更新由使用者管理 |
-| | | 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待處理也列出 |
-| | | 讀不出到期日時照常存入，但不提醒 |
-| session | titania 記憶體 | 不落地 |
+- **密碼雜湊**：`~/.uran/secrets/web-password`
+    - argon2id PHC
+- **本機 CA**：`~/.uran/tls/web-ca.{crt,key}`
+    - 效期 10 年
+    - 名稱限制 `DNS:localhost`：只能簽 `localhost` 與 `*.localhost`
+    - 重新產生後要再 `uran web trust`
+- **網頁憑證**：`~/.uran/tls/web.{crt,key}`
+    - 效期 397 天
+    - SAN 只有 `web.hostname`
+    - 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 連上 titania 或 `uran web trust` 時重簽
+    - daemon 在剩 30 天時重新連線 titania 並重簽，不需重啟 (每小時檢查一次)
+- **自備憑證**：`~/.uran/tls/web-custom.{crt,key}`
+    - `uran web cert` 複製，私鑰 0600，各 64 KiB 以內
+    - 有時優先於本機 CA 的憑證
+    - 效期與更新由使用者管理
+    - 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待處理也列出
+    - 讀不出到期日時照常存入，但不提醒
+- **session**：titania 記憶體
+    - 不落地
 
 ## 限制
 

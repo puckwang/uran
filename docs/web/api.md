@@ -129,75 +129,73 @@
 | | titania 逾時回 504 也不釋放名額 |
 | core → titania | `{"id", "ok": true, "result"}` 或 `{"id", "ok": false, "error"}` |
 
-| 情況 | core 的處理 |
-|---|---|
-| op 不在[權限](README.md#權限)表 | 拒絕 |
-| `actor` 不是 `web.user` | 拒絕 |
-| 容器的 `io.uran.home` label 不是這個資料目錄 | 不連線 |
-| `DOCKER_HOST`、`CONTAINER_HOST` 為未加密的 `tcp://` | 不啟動 WebUI |
-| 寫入類 op | 先寫主機稽核，寫不進去就拒絕 |
-| 每分鐘超過下表的上限 | 回錯誤，不執行 |
-| 同時處理中的請求超過 8 個 | 回錯誤 `the core daemon is busy; try again` |
-| 容器指令：系統、程序、log、報表 | 固定參數 |
-| | 服務名稱、行數、紀錄種類只來自列舉 |
-| | 關鍵字與 agent 名稱只作為 `prospero records` 的參數值，不經 shell |
-| | 只用 daemon 已偵測的容器引擎，結果快取 5 秒 |
-| | agent 容器內的指令以 `PATH=/usr/bin:/bin` 執行，不用 agent 可寫的 `~/.npm-global/bin`、`~/.local/bin` |
-| | `stats` 只查執行中的 uran 容器 |
-| 容器指令的輸出 | 每個指令有時間上限 |
-| | 輸出上限 2 MiB，學習模式的報表 16 MiB |
-| | 逾時或超過上限時終止整個程序群組，視為失敗 |
-| 容器內的輸出：程序的指令列、log、Prospero | 嚴格解析，格式不符的項目略過 |
-| | 遮蔽秘密、清除控制字元、截斷 |
-| | 截斷：指令 200、log 每行 500 個字元 |
-| | Prospero 紀錄的欄位：`detail` 1000、`name` 300、`outcome` 120、`agent` 64、`group` 32 個字元 |
-| | `URAN_AGENT` 在容器內截到 64 bytes |
-| Prospero 紀錄的關鍵字與 agent 篩選 | 秘密經 stdin 交給 `prospero records --secrets-stdin` |
-| | 在無網路、唯讀的一次性容器執行 |
-| | 每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算 |
-| | 不能以關鍵字逐字探測秘密 |
-| | 沒有秘密清單時 prospero 拒絕 |
-| agent 寫的 todo：`agents.todos` | 沒有參數 |
-| | 只回未完成的 todo：`open`、`doing` |
-| | 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元 |
-| | 合計 ≤ 768 KiB |
-| 回覆的核准：`approvals.decide` 帶 `text` | 只用在 `reply` 的核准；先寫稽核，再在同一個 UPDATE 寫入內容、SHA-256 與核准 |
-| | daemon 發出前比對 SHA-256，不符就不發出 (核准改為 `denied`) |
-| | 核准後立即喚醒 daemon 發出；確定沒送到 GitLab (斷線、限流等) 時每 30 秒重試，到期後停止 |
-| `approvals.decide` 的稽核 | 寫稽核之後核准才失敗 (這之間被其他程序決定、任務取消、內容被改寫) 時，補一筆同欄位加 `result: conflict` |
-| draft note：`tasks.drafts`、`tasks.draft_publish`、`tasks.draft_delete` | 經 daemon 的 oberon 連線；GitLab 沒有啟用時回錯誤 |
-| | 專案與 iid 取自任務，不由 titania 提供 |
-| | oberon 的結果嚴格解析，多的欄位視為錯誤；內容遮蔽秘密 |
-| Agent 的 `CLAUDE.md`：`agents.get`、`agents.file` | 檔案在 agent 可寫的 workspace，core 不在主機讀寫 |
-| | core 在 Environment 的容器內以 `exec` 執行固定的 `sh -c`，`PATH=/usr/bin:/bin`，路徑以參數傳入 |
-| | agent 換成 symlink 也只落在容器看得到的範圍 |
-| | 讀取最多 64 KiB、15 秒 |
-| | 稽核只記內容的 SHA-256 |
-| 對話：`chats.*` | 只有 daemon 啟動與停止 claude，titania 不提供指令與參數 |
-| | Agent、任務、對話 id 都重新查主機的紀錄，不採用 titania 的說法 |
-| | 文字只作為 claude 的一個參數，不經 shell |
-| | 事件存檔前遮蔽秘密、清除控制字元、截斷 |
-| | `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等 |
-| 權限詢問：`chats.permit` | `request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符 |
-| | 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合 |
-| 私有 registry：`upstreams.*` | 規則與套用同 `uran package upstream`，憑證存成秘密後不回傳 |
-| 設定遷移：`migrations.apply` | 只套用名稱相符、等待確認的遷移，內容由 core 產生 |
-| 轉送：`forward.*` | daemon 在 `127.0.0.1:<port>` 監聽 |
-| | 每條連線以 `exec` 接到 Environment 容器內的 `port`，同 `uran forward` |
-| | 同時 64 條 |
-| | 暫時的轉送最長 480 分鐘，同時 8 個 |
-| | 暫時的只在 daemon 的記憶體，daemon 重啟就關閉 |
-| | 永久轉送：`permanent: true`，寫進 Environment 的 `forwards`，稽核記 `loosening` |
-| | daemon 啟動時與每 30 秒依設定恢復或停止永久轉送 |
-| | 主機 port 小於 1024、等於 `web.port` 或已轉送時拒絕；容器 port 不限 |
-| | 主機 port 在所有轉送中唯一，停止以 (Environment、主機 port) 找到那一個 |
-| | 暫時的轉送綁不到主機 port 時拒絕 |
-| 轉送 db：`forward.db` | 預設關閉；`db.enabled = false` 時拒絕 |
-| | 每條連線以 `compose exec -T db` 接到 db 容器的 5432，同 `uran db forward` |
-| | 暫時的規則同上 |
-| | 永久的只能一個，寫進 `db.forward`，稽核記 `loosening` |
-| | 停用 db 時一併移除 `db.forward` 並停止轉送 |
-| | WebUI 不顯示 db 的密碼，連線網址以 `uran db url` 取得 |
+- **op 不在[權限](README.md#權限)表**：拒絕
+- **`actor` 不是 `web.user`**：拒絕
+- **容器的 `io.uran.home` label 不是這個資料目錄**：不連線
+- **`DOCKER_HOST`、`CONTAINER_HOST` 為未加密的 `tcp://`**：不啟動 WebUI
+- **寫入類 op**：先寫主機稽核，寫不進去就拒絕
+- **每分鐘超過下表的上限**：回錯誤，不執行
+- **同時處理中的請求超過 8 個**：回錯誤 `the core daemon is busy; try again`
+- **容器指令：系統、程序、log、報表**：固定參數
+    - 服務名稱、行數、紀錄種類只來自列舉
+    - 關鍵字與 agent 名稱只作為 `prospero records` 的參數值，不經 shell
+    - 只用 daemon 已偵測的容器引擎，結果快取 5 秒
+    - agent 容器內的指令以 `PATH=/usr/bin:/bin` 執行，不用 agent 可寫的 `~/.npm-global/bin`、`~/.local/bin`
+    - `stats` 只查執行中的 uran 容器
+- **容器指令的輸出**：每個指令有時間上限
+    - 輸出上限 2 MiB，學習模式的報表 16 MiB
+    - 逾時或超過上限時終止整個程序群組，視為失敗
+- **容器內的輸出：程序的指令列、log、Prospero**：嚴格解析，格式不符的項目略過
+    - 遮蔽秘密、清除控制字元、截斷
+    - 截斷：指令 200、log 每行 500 個字元
+    - Prospero 紀錄的欄位：`detail` 1000、`name` 300、`outcome` 120、`agent` 64、`group` 32 個字元
+    - `URAN_AGENT` 在容器內截到 64 bytes
+- **Prospero 紀錄的關鍵字與 agent 篩選**：秘密經 stdin 交給 `prospero records --secrets-stdin`
+    - 在無網路、唯讀的一次性容器執行
+    - 每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算
+    - 不能以關鍵字逐字探測秘密
+    - 沒有秘密清單時 prospero 拒絕
+- **agent 寫的 todo：`agents.todos`**：沒有參數
+    - 只回未完成的 todo：`open`、`doing`
+    - 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元
+    - 合計 ≤ 768 KiB
+- **回覆的核准：`approvals.decide` 帶 `text`**：只用在 `reply` 的核准；先寫稽核，再在同一個 UPDATE 寫入內容、SHA-256 與核准
+    - daemon 發出前比對 SHA-256，不符就不發出 (核准改為 `denied`)
+    - 核准後立即喚醒 daemon 發出；確定沒送到 GitLab (斷線、限流等) 時每 30 秒重試，到期後停止
+- **`approvals.decide` 的稽核**：寫稽核之後核准才失敗 (這之間被其他程序決定、任務取消、內容被改寫) 時，補一筆同欄位加 `result: conflict`
+- **draft note：`tasks.drafts`、`tasks.draft_publish`、`tasks.draft_delete`**：經 daemon 的 oberon 連線；GitLab 沒有啟用時回錯誤
+    - 專案與 iid 取自任務，不由 titania 提供
+    - oberon 的結果嚴格解析，多的欄位視為錯誤；內容遮蔽秘密
+- **Agent 的 `CLAUDE.md`：`agents.get`、`agents.file`**：檔案在 agent 可寫的 workspace，core 不在主機讀寫
+    - core 在 Environment 的容器內以 `exec` 執行固定的 `sh -c`，`PATH=/usr/bin:/bin`，路徑以參數傳入
+    - agent 換成 symlink 也只落在容器看得到的範圍
+    - 讀取最多 64 KiB、15 秒
+    - 稽核只記內容的 SHA-256
+- **對話：`chats.*`**：只有 daemon 啟動與停止 claude，titania 不提供指令與參數
+    - Agent、任務、對話 id 都重新查主機的紀錄，不採用 titania 的說法
+    - 文字只作為 claude 的一個參數，不經 shell
+    - 事件存檔前遮蔽秘密、清除控制字元、截斷
+    - `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等
+- **權限詢問：`chats.permit`**：`request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符
+    - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合
+- **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
+- **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
+- **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
+    - 每條連線以 `exec` 接到 Environment 容器內的 `port`，同 `uran forward`
+    - 同時 64 條
+    - 暫時的轉送最長 480 分鐘，同時 8 個
+    - 暫時的只在 daemon 的記憶體，daemon 重啟就關閉
+    - 永久轉送：`permanent: true`，寫進 Environment 的 `forwards`，稽核記 `loosening`
+    - daemon 啟動時與每 30 秒依設定恢復或停止永久轉送
+    - 主機 port 小於 1024、等於 `web.port` 或已轉送時拒絕；容器 port 不限
+    - 主機 port 在所有轉送中唯一，停止以 (Environment、主機 port) 找到那一個
+    - 暫時的轉送綁不到主機 port 時拒絕
+- **轉送 db：`forward.db`**：預設關閉；`db.enabled = false` 時拒絕
+    - 每條連線以 `compose exec -T db` 接到 db 容器的 5432，同 `uran db forward`
+    - 暫時的規則同上
+    - 永久的只能一個，寫進 `db.forward`，稽核記 `loosening`
+    - 停用 db 時一併移除 `db.forward` 並停止轉送
+    - WebUI 不顯示 db 的密碼，連線網址以 `uran db url` 取得
 
 | 類別 | core 的每分鐘上限 | 超過時每分鐘另記 |
 |---|---|---|

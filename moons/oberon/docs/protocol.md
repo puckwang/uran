@@ -4,269 +4,265 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 
 oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
 
-| 規則 | 內容 |
-|---|---|
-| 連線 | 一次只有一條 |
-| | 已有連線時，新的連線直接關閉 |
-| 格式 | 一行一個 JSON，每行上限 1 MiB |
-| | 超過、非 UTF-8 或格式錯誤就中斷連線 |
-| 開始 | core 先送 `init` |
-| | 連線中斷時，oberon 丟棄設定與 token，等下一次 `init` |
-| 每個 op | 以 GitLab API 重新確認專案在範圍內：id、路徑或群組，且不在排除的專案與群組 |
-| | repo 網址在設定的 GitLab 之下 |
-| | 再檢查一次對應的 `allow` 開關 |
-| | `read_mr` 的範圍外讀取例外，見下表 |
+- **連線**：一次只有一條
+    - 已有連線時，新的連線直接關閉
+- **格式**：一行一個 JSON，每行上限 1 MiB
+    - 超過、非 UTF-8 或格式錯誤就中斷連線
+- **開始**：core 先送 `init`
+    - 連線中斷時，oberon 丟棄設定與 token，等下一次 `init`
+- **每個 op**：以 GitLab API 重新確認專案在範圍內：id、路徑或群組，且不在排除的專案與群組
+    - repo 網址在設定的 GitLab 之下
+    - 再檢查一次對應的 `allow` 開關
+    - `read_mr` 的範圍外讀取例外，見下列
 
-| 方向 | 格式 |
-|---|---|
-| core → oberon 請求 | `{"id":N,"op":"…","args":{…}}` |
-| oberon → core 回覆 | `{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}` |
-| | `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭 |
-| | 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`) 中所有 API 呼叫共用一個 45 秒的總期限 |
-| oberon → core 事件 | `{"event":"new_task","seq":S,"task":{…}}` |
-| | `{"event":"poll","report":{…}}` |
-| | `{"event":"api","calls":[…],"dropped":N}` |
-| | `poll`、`api` 不需確認 |
-| core → oberon 確認 | `{"ack":S,"ok":true\|false,"state":…,"reply":…}` |
-| | `state` 為任務的狀態 label，省略為 `queued` |
-| | `reply` 為 core 的固定通知，選用 |
-| | 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送) |
+<!-- -->
+
+- **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
+- **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
+    - `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`) 中所有 API 呼叫共用一個 45 秒的總期限
+- **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
+    - `{"event":"poll","report":{…}}`
+    - `{"event":"api","calls":[…],"dropped":N}`
+    - `poll`、`api` 不需確認
+- **core → oberon 確認**：`{"ack":S,"ok":true|false,"state":…,"reply":…}`
+    - `state` 為任務的狀態 label，省略為 `queued`
+    - `reply` 為 core 的固定通知，選用
+    - 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送)
 
 ## 請求
 
-| op | `args`、`result` | 說明 |
-|---|---|---|
-| `init` | `url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`extra_branch_prefixes` (選用，最多 10 個) | |
-| | `scope` | `project_ids`、`project_paths`、`groups`，不可全空 |
-| | | 專案合計最多 100，群組最多 100 |
-| | | 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍 |
-| | | 排除的專案合計最多 100，群組最多 100 |
-| | `allow` | `review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕 |
-| | | `mr_update` 選用，預設 `false` |
-| | | `create_mr` 需要 `push` |
-| | `mr`、`issue` | `label`、`allow_untrusted_creators`、`trusted_users`、`triggers` (省略時全部開啟) |
-| | | `trusted_users` 選用，設定時取代全域的名單 |
-| | `keep_repo_claude` | `claude_md`、`claude_dir`、`mcp` |
-| | `poll_secs` | 60..3600 |
-| | `since`、`internal_notes`、`state_labels` | |
-| | `force_push_branches` | 選用，可以 force push 的分支 pattern |
-| | | `*` 萬用字元，最多 100 |
-| | | 空或省略為一律不可 |
-| | `result` | `{}` |
-| | | 先以 `GET /user` 確認 token 的擁有者等於 `bot_username`，大小寫不分 |
-| | | 不同或讀不到時拒絕 |
-| | | 驗證失敗時，core 中斷連線並重試 |
-| `checkout` | `agent`、`project_id`、`iid` | |
-| | `kind` | `mr`、`issue` |
-| | `note_id` | 選用，觸發的留言 |
-| | `repo` | agent 資料夾內的相對路徑 |
-| | | MR 必填，Issue 不可 |
-| | | core 的預設為 `gitlab/<group>/<project>/-/mr-<iid>/repo` |
-| | `result` | `path`、`context`：agent 容器內的路徑 |
-| | | MR 另有容器內路徑 `repo`、`head`、`created` |
-| | | `created: false`：已存在的同一個專案的 repo，沒有改動 |
-| `fetch_discussion` | 同 `checkout`，不帶 `repo` | 必須已 checkout |
-| | `include_untrusted` | |
-| | `result` | `discussion`：`DISCUSSION.md` |
-| | | `untrusted`：`CONTEXT-untrusted.md`，`include_untrusted` 時 |
-| `resolve_project` | `project` | id 或 `group/project` |
-| | `purpose` | 選用，`link` 或 `read_mr` |
-| | | `read_mr`：範圍外但 bot 看得到、未排除的專案也可以 (core 依 `gitlab.read_mr_out_of_scope` 決定是否核准)，回傳正規的 id 與路徑；需要 `allow.review_mr` |
-| | `result` | `project_id`、`path` |
-| | | 必須在範圍內，repo 網址在設定的 GitLab 之下 |
-| | | 需要 `allow.clone`，`purpose` 為 `link` 時需要 `allow.push` |
-| `clone` | `agent`、`project_id` | |
-| | `repo` | 同 `checkout` |
-| | | core 的預設為 `gitlab/<group>/<project>/-/repo` |
-| | `result` | `project_id`、`project`、`branch`、`repo`、`head`、`created` |
-| | | 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md` |
-| `mr_info` | `project` | id 或 `group/project` |
-| | `iid` | |
-| | `result` | `project_id`、`path`、`iid`、`state` |
-| | | `author`：建立者，不合法的 username 為空字串 |
-| | | `title`：清除控制字元，≤ 150 字元 |
-| | | `web_url`：在設定的 GitLab 之下，否則空字串 |
-| | | `sha`：HEAD，不合法時 `null` |
-| | | `changes`：變更的檔案數，GitLab 的 `changes_count` |
-| | | `changes` 同輪詢事件：字串，如 `"1000+"` |
-| | | `changes` 清除控制字元、≤ 16 字元，尚未計算時 `null` |
-| | | core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷 |
-| | | 範圍與 repo 網址檢查同 `resolve_project` |
-| | | 需要 `allow.review_mr` |
-| `issue_info` | `project`、`iid` | 同 `mr_info` |
-| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`web_url` |
-| | | 機密 Issue 拒絕；範圍檢查同 `resolve_project`；需要 `allow.process_issue` |
-| `list_projects` | `search`、`page` | `search` 1..=100 字元，不可有控制字元；`page` 1..=50，每頁 50 筆 |
-| | `result` | `items` (`project_id`、`path`、`web_url`、…)、`page`、`next_page` |
-| | | 未封存且在範圍內的專案：範圍只有一個群組 (沒有 `projects`) 時列該群組含子群組中 bot 看得到的專案 (`GET /groups/:id/projects`)，否則列 bot 是成員的專案 |
-| `list_mrs`、`list_issues` | `project`、`search`、`state`、`labels`、`author`、`page` | `list_mrs` 另可 `reviewer`，`list_issues` 另可 `assignee` |
-| | | 其他類型的篩選欄位一律拒絕；值都經 URL encode |
-| | `result` | `project_id`、`path`、`items`、`page`、`next_page` |
-| | | `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄 |
-| | | 需要 `allow.review_mr`、`allow.process_issue` |
-| `list_branches` | `project`、`search`、`page` | 每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged` |
-| `list_pipelines` | `project`、`ref`、`status`、`page` | 每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url` |
-| | | `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue` |
-| `read_mr` | `project` | id 或 `group/project` |
-| | `iid` | |
-| | `out_of_scope` | 選用，使用者已核准讀範圍外的 MR |
-| | | 只要 bot 看得到、repo 網址在設定的 GitLab 之下、未被排除 |
-| | `section` | `overview` (預設)、`discussions`、`diff` |
-| | `offset` | 選用，從 0 起算：`overview` 為檔案清單、`discussions` 為留言、`diff` 為檔案的起點 |
-| | `path`、`line` | 選用，只限 `diff`：只讀 `new_path` 或 `old_path` 相同的檔案；第一個檔案從第 `line` 行 (從 0 起算) 開始 |
-| | `result` | 共同：`project_id`、`path`、`in_scope`、`iid`、`sha`、`section`、`next`、`truncated` |
-| | | 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null` |
-| | | `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`) |
-| | | `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url` |
-| | | `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則 |
-| | | `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行 |
-| | | `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB |
-| | | `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算 |
-| | | 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕 |
-| | | 文字清除控制字元 |
-| | | 需要 `allow.review_mr` |
-| `read_threads` | `kind`、`project_id`、`iid` | 任務的 MR 或 Issue |
-| | `note_offset` | 選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串) |
-| | `offset` | 選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null` |
-| | `result` | `total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true` |
-| | | `discussion_id`：hex，不合法時 `null` |
-| | | `by_bot`：第一則留言是 `bot_username` |
-| | | 一頁放不下的討論串：`note_offset` (這頁的第一則)、`omitted_notes` (略過的則數)、`next_note_offset` (其餘留言的起點，沒有時 `null`) |
-| | | `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved` |
-| | | `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`)、`omitted_notes` (一個討論串超過一頁時略過的則數) |
-| | | 需要 `allow.review_mr` (MR) 或 `allow.process_issue` (Issue) |
-| `resolve_thread` | `project_id`、`iid`、`discussion_id`、`resolved` | MR 的討論串 |
-| | | 重新讀取討論串：第一則非系統留言必須是 `bot_username`、討論串可解決 |
-| | | `discussion_id` 為 1..=64 個 hex 字元 |
-| | `result` | `discussion_id`、`resolved` |
-| | | 需要 `allow.comment` |
-| `mr_versions` | `project_id`、`iid` | |
-| | `from`、`to` | 選用，兩個都給或都不給 |
-| | `offset` | 選用，`diffs` 的檔案起點 |
-| | `result` | 都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated` |
-| | | 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated` |
-| | | `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB |
-| | | 需要 `allow.review_mr` |
-| `read_issue` | `project`、`iid` | 範圍內的 Issue |
-| | `offset` | 選用，留言的起點 |
-| | `result` | `project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description` (只在 `offset` 為 0 時)、`web_url`、`note_count`、`notes`、`next_offset`、`truncated` |
-| | | 機密 Issue (或沒有 `confidential` 欄位) 拒絕 |
-| | | `notes` 不含系統留言與 internal note；`description` ≤ 12 KiB，每則留言 ≤ 8 KiB |
-| | | 需要 `allow.review_mr` 或 `allow.process_issue` |
-| `read_reports` | `kind`：`mr`、`project_id`、`iid` | |
-| | `offset` | 選用，失敗測試的起點 |
-| | `result` | MR 沒有 `head_pipeline` 時 `pipeline: null` |
-| | | `pipeline`：`id`、`status`、`sha`、`coverage` |
-| | | `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時 |
-| | | `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset` |
-| | | 來源為 pipeline 的 `test_report` |
-| | | 需要 `allow.review_mr` |
-| `search_code` | `project`、`query` | `query` 2..=200 字元，不可有控制字元 |
-| | `offset` | 選用，結果的起點 |
-| | `result` | `project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2 KiB)、`next_offset`、`truncated` |
-| | | 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆 |
-| | | 需要 `allow.review_mr` 或 `allow.process_issue` |
-| `resolve_ref` | `project`、`rest` | 加入 Claude 的 skill、plugin 等時，把分支或 tag 解析成 commit SHA |
-| | | `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；第一段是 7..=39 位小寫 hex 且不是分支或 tag 時，以 `GET /repository/commits/:ref` 解析，回傳的 commit 必須以它開頭，否則要求完整的 SHA；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤 |
-| | `result` | `project_id`、`path` (專案路徑)、`sha`、`file_path` (repo 內的路徑) |
-| | | 範圍內的專案；需要 `allow.clone` |
-| `repo_tree` | `project`、`sha`、`path` | 加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI) |
-| | | 範圍內的專案；`sha` 為 40 位小寫 hex；`path` 為 repo 內的相對路徑，空字串為整個 repo |
-| | `result` | `project_id`、`path`、`single_file`、`files` (`path`、`blob`) |
-| | | `path` 是檔案時 `single_file: true`，`files` 只有一筆、`path` 為空字串 |
-| | | 資料夾：`path` 之下的一般檔案 (100644、100755)，路徑相對於 `path`；symlink、submodule 或不安全的路徑整個拒絕 |
-| | | 最多 1024 個檔案，單檔 256 KiB |
-| | | 需要 `allow.clone` |
-| `repo_blob` | `project_id`、`blob` | 範圍內的專案；`blob` 為 40 位小寫 hex |
-| | `result` | `hex`：檔案內容，超過 256 KiB 拒絕 |
-| | | 需要 `allow.clone` |
-| `comment` | `kind`、`project_id`、`iid` | |
-| | `body` | core 已清洗，≤ 512 KiB |
-| | `position` | 選用，只限 MR：`path`、`line`、`side` `new`\|`old` |
-| | | 依 MR 的 `/diffs` 補上改名檔案的 `old_path`，未變更的行同時給 `old_line` 與 `new_line`；查不到時只給指定的一側 |
-| | | `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕 |
-| | `reply_to` | 選用，回在這則留言的 thread |
-| | | 不可與 `position` 同時 |
-| | `context_note` | 選用，觸發任務的留言 |
-| | `internal` | 選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶) |
-| | `draft` | 選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`) |
-| | | 只限 MR；`reply_to` 轉成 `in_reply_to_discussion_id`，`position` 同上 |
-| | | draft note 沒有 internal，使用者送出後是公開留言 |
-| | `result` | `note_id`；`draft` 時為 `draft_id`、`draft: true` |
-| | | 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal |
-| `review` | `project_id`、`iid`、`action` | |
-| | `action: approve`、`unapprove` | 需 `allow.approve` |
-| | | core 已取得使用者核准，或設定為自動核准 |
-| | | `expect_sha`：approve 必填，核准時的 MR HEAD，不同就拒絕 |
-| | | 不可帶 `body` |
-| | `action: reviewed` | 需 `allow.comment` |
-| | | `body` 必填，core 已清洗，≤ 512 KiB |
-| | | 不可帶 `expect_sha` |
-| | | 先 `GET …/draft_notes` 列出 bot 在這個 MR 殘留的 draft |
-| | | 逐一 `DELETE …/draft_notes/:draft_note_id`，刪除失敗就中止 |
-| | | 再 `POST …/draft_notes` 帶 `note`，之後 `POST …/draft_notes/bulk_publish` |
-| | | `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed |
-| | | bot 不是 reviewer 時，GitLab 忽略這個欄位 |
-| | | 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤 |
-| | | `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除) |
-| | | 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則 |
-| | | 之後 agent 並行建立的 draft 不會一起送出；不設 reviewer 狀態 |
-| | `result` | `action`、`sha`：目前的 MR HEAD |
-| `drafts` | `project_id`、`iid` | WebUI：bot 在這個 MR 的 draft note，範圍內才可以 |
-| | `result` | `total`；`drafts`：最多 20 則 `{id, note, truncated, path, line, reply}` |
-| | | `note` 移除隱藏字元，最多 10000 個字元 (`truncated`)；`path`、`line` 為程式碼行上的 draft |
-| | | 500 則以上時拒絕 |
-| `draft_publish` | `project_id`、`iid`、`draft_ids` | WebUI：使用者看過的 draft，1 到 20 個正整數，不可重複 |
-| | | 需要 `allow.comment` |
-| | | 重新 `GET …/draft_notes`，有一個 id 不在這個 MR 的 bot draft 清單中就整批拒絕 (一則也不送) |
-| | | 逐則 `PUT …/draft_notes/:draft_note_id/publish`，不用 `bulk_publish` (之後才建立的不送；不改 reviewer 狀態) |
-| | | 中途失敗時停止，之後的不送；回傳結果 (不是錯誤)，`failed` 為原因 |
-| | | 送出 (`PUT …/publish`) 回 5xx 時不重試 (可能已送出)；429 後重試得到 404 時標示 `may have been applied` |
-| | `result` | `published`：確定送出的數量；`total`：要送出的數量；`failed`：中途失敗的原因 (全部送出時沒有) |
-| `draft_delete` | `project_id`、`iid`、`draft_id` | WebUI：`draft_id` 要在這個 MR 的 bot draft 清單 (`GET …/draft_notes`) 中，不在就拒絕 |
-| | `result` | `deleted` |
-| `mr_head` | `project_id`、`iid` | |
-| | `result` | `sha`，core 以此綁定 approve 的核准 |
-| | | 需要 `allow.approve` |
-| `set_state` | `kind`、`project_id`、`iid` | |
-| | `state` | `queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped` |
-| | `reply` | 選用，core 的固定通知，需要 `allow.comment` |
-| | | bot 已發過同樣的內容時不再發 |
-| | `reply_to` | 選用 |
-| | `result` | `state` |
-| | | `state_labels` 開啟時加上 `agent::<state>`、移除其他 `agent::` label |
-| | | 範圍內才可以 |
-| `issue_update` | `project_id`、`iid` | |
-| | `add_labels`、`remove_labels` | 合計 ≤ 20 |
-| | | 加入的 label 必須已存在：以 `GET …/labels?search=` 查詢，名稱完全相同才算；結果 500 筆以上又沒找到時拒絕 |
-| | `state` | 選用，`close`、`reopen` |
-| | | 三項都沒有要改時拒絕 |
-| | `result` | `updated` |
-| `mr_update` | `project_id`、`iid` | |
-| | `add_reviewers`、`remove_reviewers` | 合計 1..=10 |
-| | | 加入的只能是 MR 的信任名單內的人或 bot，oberon 再檢查一次 |
-| | | 需要 `allow.mr_update` |
-| | `result` | `reviewers`：設定後的人數 |
-| | | 保留其他既有的 reviewer |
-| `push` | `agent`、`project_id`、`branch` | |
-| | `repo` | agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo |
-| | `secret_digests` | `len`、`rk`、`sha256`，最多 1000 筆 |
-| | | `rk` 為 mod 2^32、base 257 的 rolling hash |
-| | `allow_ci` | 必填，改到 CI 已核准 |
-| | `allow_large` | 選用，使用者已核准空專案的第一次 push 或超過一般上限 |
-| | `expect_head` | 選用 |
-| | `allow_force` | 選用，不是 fast-forward 也 push |
-| | `expect_replaces` | 選用，核准時 GitLab 上的分支，不同就拒絕 |
-| | `allow_foreign` | 選用，使用者已核准推到別人開的 MR 的來源分支 |
-| | `result` | 見下表 |
-| `create_mr` | `project_id`、`title` | |
-| | `branch` | bot 前綴、已存在 |
-| | | 有別人開的開啟中 MR 時拒絕 |
-| | | bot 已開過同一個目標的 MR 時回傳它 (`existing: true`)，不再建立；目標不同時拒絕 |
-| | `target_branch` | 選用，預設為預設分支 |
-| | `description` | core 已清洗 |
-| | `result` | `iid`、`web_url`，回傳既有的 MR 時另有 `existing` |
-| | | 專案有 `uran-agent` label 時加在 MR 上 (以 `search` 查詢) |
+- `init` (`url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`extra_branch_prefixes` (選用，最多 10 個))
+    - `scope`：`project_ids`、`project_paths`、`groups`，不可全空
+        - 專案合計最多 100，群組最多 100
+        - 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍
+        - 排除的專案合計最多 100，群組最多 100
+    - `allow`：`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕
+        - `mr_update` 選用，預設 `false`
+        - `create_mr` 需要 `push`
+    - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trusted_users`、`triggers` (省略時全部開啟)
+        - `trusted_users` 選用，設定時取代全域的名單
+    - `keep_repo_claude`：`claude_md`、`claude_dir`、`mcp`
+    - `poll_secs`：60..3600
+    - `since`、`internal_notes`、`state_labels`
+    - `force_push_branches`：選用，可以 force push 的分支 pattern
+        - `*` 萬用字元，最多 100
+        - 空或省略為一律不可
+    - `result`：`{}`
+        - 先以 `GET /user` 確認 token 的擁有者等於 `bot_username`，大小寫不分
+        - 不同或讀不到時拒絕
+        - 驗證失敗時，core 中斷連線並重試
+- `checkout` (`agent`、`project_id`、`iid`)
+    - `kind`：`mr`、`issue`
+    - `note_id`：選用，觸發的留言
+    - `repo`：agent 資料夾內的相對路徑
+        - MR 必填，Issue 不可
+        - core 的預設為 `gitlab/<group>/<project>/-/mr-<iid>/repo`
+    - `result`：`path`、`context`：agent 容器內的路徑
+        - MR 另有容器內路徑 `repo`、`head`、`created`
+        - `created: false`：已存在的同一個專案的 repo，沒有改動
+- `fetch_discussion` (同 `checkout`，不帶 `repo`)：必須已 checkout
+    - `include_untrusted`
+    - `result`：`discussion`：`DISCUSSION.md`
+        - `untrusted`：`CONTEXT-untrusted.md`，`include_untrusted` 時
+- `resolve_project` (`project`)：id 或 `group/project`
+    - `purpose`：選用，`link` 或 `read_mr`
+        - `read_mr`：範圍外但 bot 看得到、未排除的專案也可以 (core 依 `gitlab.read_mr_out_of_scope` 決定是否核准)，回傳正規的 id 與路徑；需要 `allow.review_mr`
+    - `result`：`project_id`、`path`
+        - 必須在範圍內，repo 網址在設定的 GitLab 之下
+        - 需要 `allow.clone`，`purpose` 為 `link` 時需要 `allow.push`
+- `clone` (`agent`、`project_id`)
+    - `repo`：同 `checkout`
+        - core 的預設為 `gitlab/<group>/<project>/-/repo`
+    - `result`：`project_id`、`project`、`branch`、`repo`、`head`、`created`
+        - 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md`
+- `mr_info` (`project`)：id 或 `group/project`
+    - `iid`
+    - `result`：`project_id`、`path`、`iid`、`state`
+        - `author`：建立者，不合法的 username 為空字串
+        - `title`：清除控制字元，≤ 150 字元
+        - `web_url`：在設定的 GitLab 之下，否則空字串
+        - `sha`：HEAD，不合法時 `null`
+        - `changes`：變更的檔案數，GitLab 的 `changes_count`
+        - `changes` 同輪詢事件：字串，如 `"1000+"`
+        - `changes` 清除控制字元、≤ 16 字元，尚未計算時 `null`
+        - core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷
+        - 範圍與 repo 網址檢查同 `resolve_project`
+        - 需要 `allow.review_mr`
+- `issue_info` (`project`、`iid`)：同 `mr_info`
+    - `result`：`project_id`、`path`、`iid`、`state`、`author`、`title`、`web_url`
+        - 機密 Issue 拒絕；範圍檢查同 `resolve_project`；需要 `allow.process_issue`
+- `list_projects` (`search`、`page`)：`search` 1..=100 字元，不可有控制字元；`page` 1..=50，每頁 50 筆
+    - `result`：`items` (`project_id`、`path`、`web_url`、…)、`page`、`next_page`
+        - 未封存且在範圍內的專案：範圍只有一個群組 (沒有 `projects`) 時列該群組含子群組中 bot 看得到的專案 (`GET /groups/:id/projects`)，否則列 bot 是成員的專案
+- `list_mrs`、`list_issues` (`project`、`search`、`state`、`labels`、`author`、`page`)：`list_mrs` 另可 `reviewer`，`list_issues` 另可 `assignee`
+    - 其他類型的篩選欄位一律拒絕；值都經 URL encode
+    - `result`：`project_id`、`path`、`items`、`page`、`next_page`
+        - `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄
+        - 需要 `allow.review_mr`、`allow.process_issue`
+- `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
+- `list_pipelines` (`project`、`ref`、`status`、`page`)：每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url`
+    - `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue`
+- `read_mr` (`project`)：id 或 `group/project`
+    - `iid`
+    - `out_of_scope`：選用，使用者已核准讀範圍外的 MR
+        - 只要 bot 看得到、repo 網址在設定的 GitLab 之下、未被排除
+    - `section`：`overview` (預設)、`discussions`、`diff`
+    - `offset`：選用，從 0 起算：`overview` 為檔案清單、`discussions` 為留言、`diff` 為檔案的起點
+    - `path`、`line`：選用，只限 `diff`：只讀 `new_path` 或 `old_path` 相同的檔案；第一個檔案從第 `line` 行 (從 0 起算) 開始
+    - `result`：共同：`project_id`、`path`、`in_scope`、`iid`、`sha`、`section`、`next`、`truncated`
+        - 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null`
+        - `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`)
+        - `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url`
+        - `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
+        - `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行
+        - `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB
+        - `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算
+        - 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕
+        - 文字清除控制字元
+        - 需要 `allow.review_mr`
+- `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
+    - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
+    - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
+    - `result`：`total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true`
+        - `discussion_id`：hex，不合法時 `null`
+        - `by_bot`：第一則留言是 `bot_username`
+        - 一頁放不下的討論串：`note_offset` (這頁的第一則)、`omitted_notes` (略過的則數)、`next_note_offset` (其餘留言的起點，沒有時 `null`)
+        - `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved`
+        - `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`)、`omitted_notes` (一個討論串超過一頁時略過的則數)
+        - 需要 `allow.review_mr` (MR) 或 `allow.process_issue` (Issue)
+- `resolve_thread` (`project_id`、`iid`、`discussion_id`、`resolved`)：MR 的討論串
+    - 重新讀取討論串：第一則非系統留言必須是 `bot_username`、討論串可解決
+    - `discussion_id` 為 1..=64 個 hex 字元
+    - `result`：`discussion_id`、`resolved`
+        - 需要 `allow.comment`
+- `mr_versions` (`project_id`、`iid`)
+    - `from`、`to`：選用，兩個都給或都不給
+    - `offset`：選用，`diffs` 的檔案起點
+    - `result`：都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated`
+        - 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated`
+        - `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB
+        - 需要 `allow.review_mr`
+- `read_issue` (`project`、`iid`)：範圍內的 Issue
+    - `offset`：選用，留言的起點
+    - `result`：`project_id`、`path`、`iid`、`state`、`author`、`title`、`labels`、`description` (只在 `offset` 為 0 時)、`web_url`、`note_count`、`notes`、`next_offset`、`truncated`
+        - 機密 Issue (或沒有 `confidential` 欄位) 拒絕
+        - `notes` 不含系統留言與 internal note；`description` ≤ 12 KiB，每則留言 ≤ 8 KiB
+        - 需要 `allow.review_mr` 或 `allow.process_issue`
+- `read_reports` (`kind`：`mr`、`project_id`、`iid`)
+    - `offset`：選用，失敗測試的起點
+    - `result`：MR 沒有 `head_pipeline` 時 `pipeline: null`
+        - `pipeline`：`id`、`status`、`sha`、`coverage`
+        - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
+        - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
+        - 來源為 pipeline 的 `test_report`
+        - 需要 `allow.review_mr`
+- `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
+    - `offset`：選用，結果的起點
+    - `result`：`project_id`、`path`、`results` (`path`、`line`、`data` ≤ 2 KiB)、`next_offset`、`truncated`
+        - 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆
+        - 需要 `allow.review_mr` 或 `allow.process_issue`
+- `resolve_ref` (`project`、`rest`)：加入 Claude 的 skill、plugin 等時，把分支或 tag 解析成 commit SHA
+    - `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；第一段是 7..=39 位小寫 hex 且不是分支或 tag 時，以 `GET /repository/commits/:ref` 解析，回傳的 commit 必須以它開頭，否則要求完整的 SHA；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤
+    - `result`：`project_id`、`path` (專案路徑)、`sha`、`file_path` (repo 內的路徑)
+        - 範圍內的專案；需要 `allow.clone`
+- `repo_tree` (`project`、`sha`、`path`)：加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI)
+    - 範圍內的專案；`sha` 為 40 位小寫 hex；`path` 為 repo 內的相對路徑，空字串為整個 repo
+    - `result`：`project_id`、`path`、`single_file`、`files` (`path`、`blob`)
+        - `path` 是檔案時 `single_file: true`，`files` 只有一筆、`path` 為空字串
+        - 資料夾：`path` 之下的一般檔案 (100644、100755)，路徑相對於 `path`；symlink、submodule 或不安全的路徑整個拒絕
+        - 最多 1024 個檔案，單檔 256 KiB
+        - 需要 `allow.clone`
+- `repo_blob` (`project_id`、`blob`)：範圍內的專案；`blob` 為 40 位小寫 hex
+    - `result`：`hex`：檔案內容，超過 256 KiB 拒絕
+        - 需要 `allow.clone`
+- `comment` (`kind`、`project_id`、`iid`)
+    - `body`：core 已清洗，≤ 512 KiB
+    - `position`：選用，只限 MR：`path`、`line`、`side` `new`|`old`
+        - 依 MR 的 `/diffs` 補上改名檔案的 `old_path`，未變更的行同時給 `old_line` 與 `new_line`；查不到時只給指定的一側
+        - `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕
+    - `reply_to`：選用，回在這則留言的 thread
+        - 不可與 `position` 同時
+    - `context_note`：選用，觸發任務的留言
+    - `internal`：選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶)
+    - `draft`：選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`)
+        - 只限 MR；`reply_to` 轉成 `in_reply_to_discussion_id`，`position` 同上
+        - draft note 沒有 internal，使用者送出後是公開留言
+    - `result`：`note_id`；`draft` 時為 `draft_id`、`draft: true`
+        - 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal
+- `review` (`project_id`、`iid`、`action`)
+    - `action: approve`、`unapprove`：需 `allow.approve`
+        - core 已取得使用者核准，或設定為自動核准
+        - `expect_sha`：approve 必填，核准時的 MR HEAD，不同就拒絕
+        - 不可帶 `body`
+    - `action: reviewed`：需 `allow.comment`
+        - `body` 必填，core 已清洗，≤ 512 KiB
+        - 不可帶 `expect_sha`
+        - 先 `GET …/draft_notes` 列出 bot 在這個 MR 殘留的 draft
+        - 逐一 `DELETE …/draft_notes/:draft_note_id`，刪除失敗就中止
+        - 再 `POST …/draft_notes` 帶 `note`，之後 `POST …/draft_notes/bulk_publish`
+        - `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed
+        - bot 不是 reviewer 時，GitLab 忽略這個欄位
+        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤
+        - `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除)
+        - 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則
+        - 之後 agent 並行建立的 draft 不會一起送出；不設 reviewer 狀態
+    - `result`：`action`、`sha`：目前的 MR HEAD
+- `drafts` (`project_id`、`iid`)：WebUI：bot 在這個 MR 的 draft note，範圍內才可以
+    - `result`：`total`；`drafts`：最多 20 則 `{id, note, truncated, path, line, reply}`
+        - `note` 移除隱藏字元，最多 10000 個字元 (`truncated`)；`path`、`line` 為程式碼行上的 draft
+        - 500 則以上時拒絕
+- `draft_publish` (`project_id`、`iid`、`draft_ids`)：WebUI：使用者看過的 draft，1 到 20 個正整數，不可重複
+    - 需要 `allow.comment`
+    - 重新 `GET …/draft_notes`，有一個 id 不在這個 MR 的 bot draft 清單中就整批拒絕 (一則也不送)
+    - 逐則 `PUT …/draft_notes/:draft_note_id/publish`，不用 `bulk_publish` (之後才建立的不送；不改 reviewer 狀態)
+    - 中途失敗時停止，之後的不送；回傳結果 (不是錯誤)，`failed` 為原因
+    - 送出 (`PUT …/publish`) 回 5xx 時不重試 (可能已送出)；429 後重試得到 404 時標示 `may have been applied`
+    - `result`：`published`：確定送出的數量；`total`：要送出的數量；`failed`：中途失敗的原因 (全部送出時沒有)
+- `draft_delete` (`project_id`、`iid`、`draft_id`)：WebUI：`draft_id` 要在這個 MR 的 bot draft 清單 (`GET …/draft_notes`) 中，不在就拒絕
+    - `result`：`deleted`
+- `mr_head` (`project_id`、`iid`)
+    - `result`：`sha`，core 以此綁定 approve 的核准
+        - 需要 `allow.approve`
+- `set_state` (`kind`、`project_id`、`iid`)
+    - `state`：`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`
+    - `reply`：選用，core 的固定通知，需要 `allow.comment`
+        - bot 已發過同樣的內容時不再發
+    - `reply_to`：選用
+    - `result`：`state`
+        - `state_labels` 開啟時加上 `agent::<state>`、移除其他 `agent::` label
+        - 範圍內才可以
+- `issue_update` (`project_id`、`iid`)
+    - `add_labels`、`remove_labels`：合計 ≤ 20
+        - 加入的 label 必須已存在：以 `GET …/labels?search=` 查詢，名稱完全相同才算；結果 500 筆以上又沒找到時拒絕
+    - `state`：選用，`close`、`reopen`
+        - 三項都沒有要改時拒絕
+    - `result`：`updated`
+- `mr_update` (`project_id`、`iid`)
+    - `add_reviewers`、`remove_reviewers`：合計 1..=10
+        - 加入的只能是 MR 的信任名單內的人或 bot，oberon 再檢查一次
+        - 需要 `allow.mr_update`
+    - `result`：`reviewers`：設定後的人數
+        - 保留其他既有的 reviewer
+- `push` (`agent`、`project_id`、`branch`)
+    - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
+    - `secret_digests`：`len`、`rk`、`sha256`，最多 1000 筆
+        - `rk` 為 mod 2^32、base 257 的 rolling hash
+    - `allow_ci`：必填，改到 CI 已核准
+    - `allow_large`：選用，使用者已核准空專案的第一次 push 或超過一般上限
+    - `expect_head`：選用
+    - `allow_force`：選用，不是 fast-forward 也 push
+    - `expect_replaces`：選用，核准時 GitLab 上的分支，不同就拒絕
+    - `allow_foreign`：選用，使用者已核准推到別人開的 MR 的來源分支
+    - `result`：見下表
+- `create_mr` (`project_id`、`title`)
+    - `branch`：bot 前綴、已存在
+        - 有別人開的開啟中 MR 時拒絕
+        - bot 已開過同一個目標的 MR 時回傳它 (`existing: true`)，不再建立；目標不同時拒絕
+    - `target_branch`：選用，預設為預設分支
+    - `description`：core 已清洗
+    - `result`：`iid`、`web_url`，回傳既有的 MR 時另有 `existing`
+        - 專案有 `uran-agent` label 時加在 MR 上 (以 `search` 查詢)
 
 `push` 的結果：
 
@@ -278,18 +274,16 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
 
-| `reasons` | 條件 |
-|---|---|
-| `ci` | 改到 CI 且 `allow_ci = false` |
-| `initial` | 空專案的第一次 push：預設分支還不存在 |
-| `large` | 超過 50 個 commit 或 50 MB |
-| | 核准後的絕對上限 5000 個 commit、500 MB |
-| `force` | 既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false` |
-| | 不符合 pattern 時直接拒絕 |
-| `foreign` | 分支有不是 bot 開的開啟中 MR，且 `allow_foreign = false` |
-| | 限同一個專案的來源分支 |
-| | fork 的 MR、不合法的作者名稱直接拒絕 |
-| | 這時不要求 `branch_prefix`，仍不可是預設分支 |
+- `ci`：改到 CI 且 `allow_ci = false`
+- `initial`：空專案的第一次 push：預設分支還不存在
+- `large`：超過 50 個 commit 或 50 MB
+    - 核准後的絕對上限 5000 個 commit、500 MB
+- `force`：既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false`
+    - 不符合 pattern 時直接拒絕
+- `foreign`：分支有不是 bot 開的開啟中 MR，且 `allow_foreign = false`
+    - 限同一個專案的來源分支
+    - fork 的 MR、不合法的作者名稱直接拒絕
+    - 這時不要求 `branch_prefix`，仍不可是預設分支
 
 `ci_primary` 是 `ci_files` 中的 CI 設定本身，core 排在核准摘要最前面。根設定在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案。根設定指自訂的 `ci_config_path` 或 `.gitlab-ci.yml`。
 
@@ -326,15 +320,15 @@ oberon 記錄每個 GitLab API 呼叫，每 5 秒送出一次，core 寫進主�
 - 一行最多 500 筆，超過時分成多行。
 - core 收到格式不對、未知欄位或超過 500 筆時中斷連線。
 
-| 欄位 | 說明 |
-|---|---|
-| `calls` | `[{ts_ms, method, path, status, ms}]`，不含 body 與 token |
-| | `method`：`GET`、`POST`、`PUT`、`DELETE`、`HEAD` |
-| | `path`：`/` 開頭、不含 query、≤ 512 字元的可見 ASCII |
-| | `path` 的 `?` 之後捨棄 |
-| | `status`：HTTP 狀態碼，連線失敗為 0 |
-| | `ms`：耗時 |
-| `dropped` | 上次送出後丟掉的筆數，core 寫進 `gitlab_api_dropped` |
+<!-- -->
+
+- `calls`：`[{ts_ms, method, path, status, ms}]`，不含 body 與 token
+    - `method`：`GET`、`POST`、`PUT`、`DELETE`、`HEAD`
+    - `path`：`/` 開頭、不含 query、≤ 512 字元的可見 ASCII
+    - `path` 的 `?` 之後捨棄
+    - `status`：HTTP 狀態碼，連線失敗為 0
+    - `ms`：耗時
+- `dropped`：上次送出後丟掉的筆數，core 寫進 `gitlab_api_dropped`
 
 ### 輪詢結果 (`poll`)
 
@@ -344,16 +338,16 @@ oberon 記錄每個 GitLab API 呼叫，每 5 秒送出一次，core 寫進主�
 - 略過的 To-Do 與錯誤在改變時寫進 daemon.log。
 - 格式不對、未知欄位或略過超過 100 筆時中斷連線。
 
-| 欄位 | 說明 |
-|---|---|
-| `ok`、`error` | 輪詢是否成功，與失敗時的錯誤 |
-| | 錯誤含 GitLab 的路徑與狀態碼，不含 token |
-| `todos`、`tasks` | 待處理的 To-Do 數、這次交給 core 並確認的任務數 |
-| `skipped` | 這次新略過的 To-Do，最多 100 筆 |
-| | 每個只回報一次，收到新的 `init` 後重新回報 |
-| | `todo_id`、`reason`、`kind`、`project`、`iid`、`user` |
-| | `kind` 為 `mr`、`issue`、`other` |
-| | `user`：觸發者 |
+<!-- -->
+
+- `ok`、`error`：輪詢是否成功，與失敗時的錯誤
+    - 錯誤含 GitLab 的路徑與狀態碼，不含 token
+- `todos`、`tasks`：待處理的 To-Do 數、這次交給 core 並確認的任務數
+- `skipped`：這次新略過的 To-Do，最多 100 筆
+    - 每個只回報一次，收到新的 `init` 後重新回報
+    - `todo_id`、`reason`、`kind`、`project`、`iid`、`user`
+    - `kind` 為 `mr`、`issue`、`other`
+    - `user`：觸發者
 
 條件見[輪詢](architecture.md#輪詢)。
 

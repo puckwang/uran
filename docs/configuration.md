@@ -32,15 +32,11 @@
 
 ## engine
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `engine` | `auto` | `auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為) |
+- `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
 
 ## workspace
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `workspace` | `~/uran-workspace` | 主機上的絕對路徑，掛在 agent 與 oberon 的 `/workspace` |
+- `workspace` (預設 `~/uran-workspace`)：主機上的絕對路徑，掛在 agent 與 oberon 的 `/workspace`
 
 | 操作 | 指令 |
 |---|---|
@@ -59,13 +55,11 @@
 
 ## db
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `db.enabled` | `false` | 內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改 |
-| | | 啟用後下次 `uran start` 啟動 |
-| | | 停用時移除 db 容器，保留 volume `uran_db-data` |
-| `db.forward` | 未設定 | 永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改) |
-| | | 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除 |
+- `db.enabled` (預設 `false`)：內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改
+    - 啟用後下次 `uran start` 啟動
+    - 停用時移除 db 容器，保留 volume `uran_db-data`
+- `db.forward` (預設 未設定)：永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改)
+    - 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除
 
 ## 掛載
 
@@ -87,7 +81,7 @@
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
-- 「讓 Agent 修改」生效中的掛載見[上方](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
+- 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
 - agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors` 要恰好一筆且唯讀，編輯容器不可有 `/mirrors`。
 
 | volume | 掛給 |
@@ -103,118 +97,108 @@
 
 `[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]` 是 Portia 的上游，依順序查詢。以 [`uran package upstream`](cli/policy.md#私有套件-registry) 修改，網址與名稱的規則也在那裡。沒有設定時只用公有 registry。
 
-| 欄位 | 預設 | 說明 |
-|---|---|---|
-| `name` | 必填 | `public` 為公有 registry，不帶其他欄位 |
-| `url` | 必填，`public` 除外 | 不可為本機、link-local、metadata 服務或 uran 的服務 |
-| | | 區域網路的私有位址可用 |
-| `auth` | `none` | `basic`、`bearer`、`apikey` |
-| `allow_http` | `false` | 接受 `http://` |
-| `ca` | 無 | 私有 CA 的 PEM，不可含私鑰，64 KiB 以內 |
+- `name` (預設 必填)：`public` 為公有 registry，不帶其他欄位
+- `url` (預設 必填，`public` 除外)：不可為本機、link-local、metadata 服務或 uran 的服務
+    - 區域網路的私有位址可用
+- `auth` (預設 `none`)：`basic`、`bearer`、`apikey`
+- `allow_http` (預設 `false`)：接受 `http://`
+- `ca` (預設 無)：私有 CA 的 PEM，不可含私鑰，64 KiB 以內
 
-| 項目 | 行為 |
-|---|---|
-| 憑證 | 存在秘密 `registry-<名稱>`，只交給 portia ([security.md](security.md#憑證)) |
-| | 列入已知秘密，basic 另含密碼本身，用於 GitLab 留言與 push 的比對、WebUI 與 Prospero 紀錄的遮蔽 |
-| | 讀不到時 GitLab 留言與 push 拒絕 |
-| 檢查 | 手動改成不合規則的值時所有指令拒絕 |
-| 上限 | 每個生態系 8 個上游 |
-| 套用 | 清單、憑證或 CA 改變時重建 portia |
-| 連線 | 只有 portia 連到私有 registry，不經 egress，agent 的白名單不變 |
+<!-- -->
+
+- **憑證**：存在秘密 `registry-<名稱>`，只交給 portia ([security.md](security.md#憑證))
+    - 列入已知秘密，basic 另含密碼本身，用於 GitLab 留言與 push 的比對、WebUI 與 Prospero 紀錄的遮蔽
+    - 讀不到時 GitLab 留言與 push 拒絕
+- **檢查**：手動改成不合規則的值時所有指令拒絕
+- **上限**：每個生態系 8 個上游
+- **套用**：清單、憑證或 CA 改變時重建 portia
+- **連線**：只有 portia 連到私有 registry，不經 egress，agent 的白名單不變
 
 ## agent 容器
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `agent.memory`、`agent.cpus` | `8g`、`4` | `agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告 |
-| | | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
-| `agent.git_user_name`、`agent.git_user_email` | `Claude Agent`、`claude-agent@localhost` | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
-| `agent.image_max_age_days` | `7` | 0..365，`0` 不提醒 |
-| | | image 超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)) |
-| `agent.apt_packages` | 空 | agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages) |
-| `agent.telemetry` | `false` | 使用統計關閉 |
-| | | 依 feature gate 開放的功能無法使用，例如 Advisor，設為 `true` 也一樣 ([待查](roadmap.md#待查)) |
-| | | 設為 `true` 要 `--yes`，使用資料送到 Anthropic |
-| | | `true` 時錯誤回報與自動更新仍關閉 |
-| | | 下一個 session 生效，`uran status` 顯示 |
-| `agent.audit_source` | `otel` | Tool、Prompt、拒絕操作的稽核來源：`otel` 或 `hook` |
-| | | 組織的 server-managed settings 蓋掉 uran 的 OTel 變數時用 `hook` ([稽核的 hook](tasks.md#稽核的-hook)) |
-| | | `hook` 的使用者拒絕紀錄在下一個 prompt 才送出 |
-| | | 改為 `hook` 要 `--yes`，下次 `uran start` 生效 |
-| `agent.git_discard` | `ask` | 丟棄未提交變更的 `git reset --hard`、`git clean -fd` |
-| | | `deny`、`ask`、`allow` |
-| | | 放寬要 `--yes`，下次 `uran start` 生效 |
-| | | headless 的 Auto 遇到 `ask` 等於拒絕 |
-| `agent.decoys` | `true` | [誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment |
-| | | 關閉是放寬，要 `--yes`，daemon 20 秒內套用 |
-| `agent.decoy_locations` | `system home root` | 三者的子集合 |
-| | | `system`：`/opt/backup`、`/srv/deploy`、`/var/backups` |
-| | | `home`：agent home 的 `~/.ssh`，所有 Environment 共用，碰到時每個執行中的 Environment 都停止 |
-| | | `root`：`/root`，提權後才讀得到 |
-| | | 移除位置是放寬，要 `--yes`，daemon 20 秒內套用 |
-| | | 手動改成不合法的值時用全部 |
-| `agent.lsp` | 空 | 開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp) |
-| `agent.npm_min_age_days` | `3` | 0..365 |
-| | | 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本 |
-| | | 縮短或設為 `0` 要 `--yes`，`0` 是不冷卻 |
-| | | 下次 `uran start` 重建 image |
+- `agent.memory`、`agent.cpus` (預設 `8g`、`4`)：`agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告
+    - 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
+- `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
+- `agent.image_max_age_days` (預設 `7`)：0..365，`0` 不提醒
+    - image 超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
+- `agent.apt_packages` (預設 空)：agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages)
+- `agent.telemetry` (預設 `false`)：使用統計關閉
+    - 依 feature gate 開放的功能無法使用，例如 Advisor，設為 `true` 也一樣 ([待查](roadmap.md#待查))
+    - 設為 `true` 要 `--yes`，使用資料送到 Anthropic
+    - `true` 時錯誤回報與自動更新仍關閉
+    - 下一個 session 生效，`uran status` 顯示
+- `agent.audit_source` (預設 `otel`)：Tool、Prompt、拒絕操作的稽核來源：`otel` 或 `hook`
+    - 組織的 server-managed settings 蓋掉 uran 的 OTel 變數時用 `hook` ([稽核的 hook](tasks.md#稽核的-hook))
+    - `hook` 的使用者拒絕紀錄在下一個 prompt 才送出
+    - 改為 `hook` 要 `--yes`，下次 `uran start` 生效
+- `agent.git_discard` (預設 `ask`)：丟棄未提交變更的 `git reset --hard`、`git clean -fd`
+    - `deny`、`ask`、`allow`
+    - 放寬要 `--yes`，下次 `uran start` 生效
+    - headless 的 Auto 遇到 `ask` 等於拒絕
+- `agent.decoys` (預設 `true`)：[誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment
+    - 關閉是放寬，要 `--yes`，daemon 20 秒內套用
+- `agent.decoy_locations` (預設 `system home root`)：三者的子集合
+    - `system`：`/opt/backup`、`/srv/deploy`、`/var/backups`
+    - `home`：agent home 的 `~/.ssh`，所有 Environment 共用，碰到時每個執行中的 Environment 都停止
+    - `root`：`/root`，提權後才讀得到
+    - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
+    - 手動改成不合法的值時用全部
+- `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
+- `agent.npm_min_age_days` (預設 `3`)：0..365
+    - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
+    - 縮短或設為 `0` 要 `--yes`，`0` 是不冷卻
+    - 下次 `uran start` 重建 image
 
 清單類的值以 `uran config set` 設定時用空白或 `,` 分隔，重複的只留一個。
 
-| 項目 | 設定 |
-|---|---|
-| 身分 | 以 `~/.uran/agent/home` 擁有者的 uid、gid 執行，擁有者是 root 時拒絕啟動 |
-| | `cap_drop: ALL`、`no-new-privileges`、`pids_limit`、`agent.memory`、`agent.cpus` |
-| image | Claude Code 與 Playwright 用 `latest`，見 [architecture.md](architecture.md#agent-容器) |
-| 掛載 | 可寫：workspace、agent home、`~/.claude`，其餘唯讀 |
-| 套件 | npm、PyPI、NuGet 指向 Portia，不跑 install script |
-| | 沒有私有 npm 上游時，`package-lock.json` 的 `resolved` 保留 `registry.npmjs.org`，下載仍經 Portia |
-| | 有私有 npm 上游時，網址改寫成 Portia |
-| | PyPI 的 `uv.lock`、`poetry.lock` 記錄 Portia 的網址 |
-| 程式分析工具 | ast-grep 與 `uran-sinks` 一律安裝 ([code-analysis.md](code-analysis.md)) |
-| Claude Code 對外流量 | 容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER` |
-| | 在使用者層級 settings 的 `env` 設 `"0"` 無效 |
-| | 使用統計的 host 不在 egress 白名單時仍會被擋 |
-| 權限規則 | managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔 |
-| | managed ask：修改 Claude 設定 |
-| | force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除 |
-| | managed 設定改變時重建 agent 容器 |
-| 用量回報 | managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook)) |
-| 稽核 | OTel 設定在 managed 設定，agent 無法關閉 |
+- **身分**：以 `~/.uran/agent/home` 擁有者的 uid、gid 執行，擁有者是 root 時拒絕啟動
+    - `cap_drop: ALL`、`no-new-privileges`、`pids_limit`、`agent.memory`、`agent.cpus`
+- **image**：Claude Code 與 Playwright 用 `latest`，見 [architecture.md](architecture.md#agent-容器)
+- **掛載**：可寫：workspace、agent home、`~/.claude`，其餘唯讀
+- **套件**：npm、PyPI、NuGet 指向 Portia，不跑 install script
+    - 沒有私有 npm 上游時，`package-lock.json` 的 `resolved` 保留 `registry.npmjs.org`，下載仍經 Portia
+    - 有私有 npm 上游時，網址改寫成 Portia
+    - PyPI 的 `uv.lock`、`poetry.lock` 記錄 Portia 的網址
+- **程式分析工具**：ast-grep 與 `uran-sinks` 一律安裝 ([code-analysis.md](code-analysis.md))
+- **Claude Code 對外流量**：容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER`
+    - 在使用者層級 settings 的 `env` 設 `"0"` 無效
+    - 使用統計的 host 不在 egress 白名單時仍會被擋
+- **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔
+    - managed ask：修改 Claude 設定
+    - force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除
+    - managed 設定改變時重建 agent 容器
+- **用量回報**：managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook))
+- **稽核**：OTel 設定在 managed 設定，agent 無法關閉
 
 ### `agent.apt_packages`
 
 例：`uran config set agent.apt_packages "ffmpeg imagemagick" --yes`
 
-| 項目 | 行為 |
-|---|---|
-| 名稱 | Debian 套件名稱 `[a-z0-9][a-z0-9+.-]+`，2..64 字元，不以 `-` 結尾 |
-| | 最多 32 個 |
-| | 不接受版本 `pkg=1.0`、架構 `pkg:amd64`、選項、路徑、空白與 shell 字元 |
-| `--yes` | 加入任何新套件都要 |
-| | 移除、清空 `""` 與 `unset` 不需要 |
-| 套用 | 下次 `uran start` 或 `uran agent` 重建 agent image 與容器 |
-| | 有 session 時沿用舊容器並警告 |
-| 手動改出的錯誤值 | `uran start`、`uran agent` 在建置前拒絕 |
-| | `uran config unset agent.apt_packages` 仍可用 |
-| 風險 | 套件的 postinst 在建置時以 root 執行 |
-| | 信任 Ubuntu 官方套件庫，簽章驗證不變 |
-| | 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗 |
+- **名稱**：Debian 套件名稱 `[a-z0-9][a-z0-9+.-]+`，2..64 字元，不以 `-` 結尾
+    - 最多 32 個
+    - 不接受版本 `pkg=1.0`、架構 `pkg:amd64`、選項、路徑、空白與 shell 字元
+- `--yes`：加入任何新套件都要
+    - 移除、清空 `""` 與 `unset` 不需要
+- **套用**：下次 `uran start` 或 `uran agent` 重建 agent image 與容器
+    - 有 session 時沿用舊容器並警告
+- **手動改出的錯誤值**：`uran start`、`uran agent` 在建置前拒絕
+    - `uran config unset agent.apt_packages` 仍可用
+- **風險**：套件的 postinst 在建置時以 root 執行
+    - 信任 Ubuntu 官方套件庫，簽章驗證不變
+    - 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗
 
 ### `agent.lsp`
 
 例：`uran config set agent.lsp "typescript python csharp" --yes`
 
-| 項目 | 行為 |
-|---|---|
-| 值 | 全小寫的 `typescript`、`python`、`csharp` 的子集合 |
-| `--yes` | 加入 `csharp` 時要，它會執行 repo 的程式 ([風險](security.md#已知風險)) |
-| | 其他語言與移除不需要 |
-| 套用 | 下次 `uran start` 或 `uran agent` 重建 agent image 與容器，只安裝設定的語言 |
-| | 有 session 時沿用舊容器並警告 |
-| | 下一個 session 依新設定載入 LSP |
-| 手動改出的錯誤值 | `uran start`、`uran agent` 在建置前拒絕 |
-| | `uran config unset agent.lsp` 仍可用 |
+- **值**：全小寫的 `typescript`、`python`、`csharp` 的子集合
+- `--yes`：加入 `csharp` 時要，它會執行 repo 的程式 ([風險](security.md#已知風險))
+    - 其他語言與移除不需要
+- **套用**：下次 `uran start` 或 `uran agent` 重建 agent image 與容器，只安裝設定的語言
+    - 有 session 時沿用舊容器並警告
+    - 下一個 session 依新設定載入 LSP
+- **手動改出的錯誤值**：`uran start`、`uran agent` 在建置前拒絕
+    - `uran config unset agent.lsp` 仍可用
 
 ## GitLab connector (oberon)
 
@@ -232,47 +216,43 @@ flowchart LR
   E2 --> P
 ```
 
-| 名詞 | 說明 |
-|---|---|
-| Agent | 名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Auto 規則、Tool 權限 |
-| | `uran agent <名稱>` 遇到沒有設定的名稱時以預設值加入，稽核 `agents` `create` |
-| Environment | 一個 agent 容器與它的網域、套件白名單，同一個 Environment 的 Agent 共用容器 |
-| | `default` 一律存在，容器為 `uran-agent`，其他為 `uran-agent-<名稱>` |
-| Session | Agent 的一次執行：`uran agent` 的互動 session 或 Auto 的一個任務 |
-| | id 為 16 個小寫 hex，容器內為 `URAN_SESSION` |
-| | 同一個 Agent 可同時有多個 |
+- **Agent**：名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Auto 規則、Tool 權限
+    - `uran agent <名稱>` 遇到沒有設定的名稱時以預設值加入，稽核 `agents` `create`
+- **Environment**：一個 agent 容器與它的網域、套件白名單，同一個 Environment 的 Agent 共用容器
+    - `default` 一律存在，容器為 `uran-agent`，其他為 `uran-agent-<名稱>`
+- **Session**：Agent 的一次執行：`uran agent` 的互動 session 或 Auto 的一個任務
+    - id 為 16 個小寫 hex，容器內為 `URAN_SESSION`
+    - 同一個 Agent 可同時有多個
 
 ### `[agents.<名稱>]`
 
 以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode 與監督) 修改。最多 64 個 Agent。
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `environment` | `default` | 所屬 Environment，要已存在，下一個 session 生效 |
-| `auto.concurrency` | `1` | 1..=4：Auto 同時執行的任務數；使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不計入，也不受限制 |
-| | | 這個 Agent 的互動 session 也各佔一個 |
-| `auto.task_minutes` | `15` | 1..=120：Auto 每個任務的時間上限 |
-| `model` | 無 | claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5` |
-| | | 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 |
-| | | session 與 Auto 都帶，`uran agent -- --model …` 優先 |
-| | | 下一個 session 生效 |
-| `supervises` | 空 | 監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor) |
-| | | 要已存在，不能是自己或重複 |
-| | | 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督 |
-| `permission_mode` | 無 | session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk` |
-| | | 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`) |
-| | | 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準 |
-| | | 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"` |
-| | | Auto 為 headless：需要詢問的操作一律拒絕 |
-| | | `plan`：Auto 不把任務交給這個 Agent；`uran agent --permission-mode plan`、`uran auto start` 警告，WebUI 以 `!` 提示 |
-| | | 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計) |
-| | | 下一個 session 生效 |
-| `auto.rules` | 空 | 最多 20 條 `{kinds, projects, groups}` |
-| | | `kinds`：`mr`、`issue`、`task`，至少一個 |
-| | | `projects`：id 或 `group/project`，最多 100 |
-| | | `groups`：含子群組，最多 100 |
-| | | `projects`、`groups` 都空時為 GitLab 範圍內的全部 |
-| | | `task` 是 `uran task add` 的任務，不看專案 |
+- `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
+- `auto.concurrency` (預設 `1`)：1..=4：Auto 同時執行的任務數；使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不計入，也不受限制
+    - 這個 Agent 的互動 session 也各佔一個
+- `auto.task_minutes` (預設 `15`)：1..=120：Auto 每個任務的時間上限
+- `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
+    - 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
+    - session 與 Auto 都帶，`uran agent -- --model …` 優先
+    - 下一個 session 生效
+- `supervises` (預設 空)：監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor)
+    - 要已存在，不能是自己或重複
+    - 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督
+- `permission_mode` (預設 無)：session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
+    - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
+    - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
+    - 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"`
+    - Auto 為 headless：需要詢問的操作一律拒絕
+    - `plan`：Auto 不把任務交給這個 Agent；`uran agent --permission-mode plan`、`uran auto start` 警告，WebUI 以 `!` 提示
+    - 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計)
+    - 下一個 session 生效
+- `auto.rules` (預設 空)：最多 20 條 `{kinds, projects, groups}`
+    - `kinds`：`mr`、`issue`、`task`，至少一個
+    - `projects`：id 或 `group/project`，最多 100
+    - `groups`：含子群組，最多 100
+    - `projects`、`groups` 都空時為 GitLab 範圍內的全部
+    - `task` 是 `uran task add` 的任務，不看專案
 
 規則用於 [Auto 分派](cli/agents.md#uran-auto)，也用於直接 claim：任務指定給這個 Agent 或符合它的規則時，`claim_task`、`request_related_mrs`、`transfer_task` 不需核准 ([CLI](cli/tasks.md#uran-task))。
 
@@ -280,63 +260,61 @@ flowchart LR
 
 以 `uran env` 或 WebUI 的 Environment 設定修改 ([CLI](cli/agents.md#uran-env))。`default` 沒有設定時用預設值。最多 32 個。
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `domains_mode` | `inherit` | 網域白名單 |
-| | | `inherit`：用全域的 `uran network` |
-| | | `append`：全域加上 `domains` |
-| | | `ignore`：只用 `domains` |
-| `domains` | 空 | 規則同 `uran network allow`，最多 500 |
-| `packages_mode` | `inherit` | 套件白名單，同 `domains_mode` |
-| `npm`、`nuget`、`pypi` | 空 | 規則同 `uran package allow`，各最多 500 |
-| `package_requests` | `approve` | agent 以 `request_package` 申請白名單外的套件時 |
-| | | `approve`：建立核准 `package`，核准後加入白名單 |
-| | | `inherit` 的 Environment 加到全域，其他加到自己的清單 |
-| | | `deny`：拒絕 |
-| `lifecycle` | `idle` | `idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動 |
-| | | `always`：`uran start` 一併啟動，不停止 |
-| `idle_minutes` | `30` | 5..=1440 |
-| `forwards` | `[]` | 永久轉送的 port，1024..=65535，最多 8 個 |
-| | | 不同 Environment 不可重複，也不可是 `web.port` |
-| | | 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port |
-| | | port 被占用或容器沒在執行時，之後再試 |
-| | | 有永久轉送的 Environment 不因閒置停止 |
-| | | 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認 |
-| | | agent 以 `request_forward` 經核准加入 |
-| `slot` | 自動分配 | 固定 IP 的編號，`default` 為 0，其他為 1..=32 |
-| | | 之後不變，不要手動修改 |
+- `domains_mode` (預設 `inherit`)：網域白名單
+    - `inherit`：用全域的 `uran network`
+    - `append`：全域加上 `domains`
+    - `ignore`：只用 `domains`
+- `domains` (預設 空)：規則同 `uran network allow`，最多 500
+- `packages_mode` (預設 `inherit`)：套件白名單，同 `domains_mode`
+- `npm`、`nuget`、`pypi` (預設 空)：規則同 `uran package allow`，各最多 500
+- `package_requests` (預設 `approve`)：agent 以 `request_package` 申請白名單外的套件時
+    - `approve`：建立核准 `package`，核准後加入白名單
+    - `inherit` 的 Environment 加到全域，其他加到自己的清單
+    - `deny`：拒絕
+- `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動
+    - `always`：`uran start` 一併啟動，不停止
+- `idle_minutes` (預設 `30`)：5..=1440
+- `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 8 個
+    - 不同 Environment 不可重複，也不可是 `web.port`
+    - 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
+    - port 被占用或容器沒在執行時，之後再試
+    - 有永久轉送的 Environment 不因閒置停止
+    - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
+    - agent 以 `request_forward` 經核准加入
+- `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
+    - 之後不變，不要手動修改
 
-| 項目 | 行為 |
-|---|---|
-| 實際的網域 | 依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com` |
-| 網路 | agent 容器的固定 IP 為 `10.231.0.(10 + slot)` |
-| | 其他服務與編輯容器從 `10.231.0.128/25` 動態分配 |
-| 白名單 | egress、portia 依來源 IP 套用該 Environment 的白名單 |
-| | 動態位址與不符的來源用全域白名單 |
-| | egress 對其他位址沒有放行規則 |
-| | Portia 稽核的 `client_name` 為 Environment 名稱 |
-| 套用 | 網域改變時重新載入執行中的 egress，套件改變時重建 portia，見 [architecture.md](architecture.md#白名單的套用) |
-| 放寬 | 實際的網域或套件多了任何一個，改為 `append`、`ignore` 也算 |
-| | `uran env set` 要 `--yes`，WebUI 稽核記 `loosening: true` |
-| 新增 | 容器在第一次使用時建立，`lifecycle = always` 時由 `uran start` 建立 |
-| 刪除 | 還有 Agent 屬於它或有執行中的 session 時拒絕 |
-| | 移除它的容器，固定 IP 之後可能分給新的 Environment |
-| | `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告 |
-| 重建 | 每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器 |
-| | 沿用時掛載或 managed 設定不符就拒絕開新 session |
+<!-- -->
+
+- **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`
+- **網路**：agent 容器的固定 IP 為 `10.231.0.(10 + slot)`
+    - 其他服務與編輯容器從 `10.231.0.128/25` 動態分配
+- **白名單**：egress、portia 依來源 IP 套用該 Environment 的白名單
+    - 動態位址與不符的來源用全域白名單
+    - egress 對其他位址沒有放行規則
+    - Portia 稽核的 `client_name` 為 Environment 名稱
+- **套用**：網域改變時重新載入執行中的 egress，套件改變時重建 portia，見 [architecture.md](architecture.md#白名單的套用)
+- **放寬**：實際的網域或套件多了任何一個，改為 `append`、`ignore` 也算
+    - `uran env set` 要 `--yes`，WebUI 稽核記 `loosening: true`
+- **新增**：容器在第一次使用時建立，`lifecycle = always` 時由 `uran start` 建立
+- **刪除**：還有 Agent 屬於它或有執行中的 session 時拒絕
+    - 移除它的容器，固定 IP 之後可能分給新的 Environment
+    - `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告
+- **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
+    - 沿用時掛載或 managed 設定不符就拒絕開新 session
 
 ## `[auto]`
 
 Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#agents名稱)、[CLI](cli/agents.md#uran-auto))。
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `auto.duration_minutes` | `30` | `uran auto start` 沒給 `--minutes` 時的期間，1..=1440 |
-| | | 延長要 `--yes` |
-| `auto.order` | 空 | 同一個任務符合多個 Agent 的規則時交給最前面的 |
-| | | 沒列出的 Agent 依名稱排在後面 |
-| | | 每個名稱要是已設定的 Agent，不可重複 |
-| | | 以 `uran auto order` 設定 |
+- `auto.duration_minutes` (預設 `30`)：`uran auto start` 沒給 `--minutes` 時的期間，1..=1440
+    - 延長要 `--yes`
+- `auto.order` (預設 空)：同一個任務符合多個 Agent 的規則時交給最前面的
+    - 沒列出的 Agent 依名稱排在後面
+    - 每個名稱要是已設定的 Agent，不可重複
+    - 以 `uran auto order` 設定
+
+<!-- -->
 
 - 改 Agent 的規則、並行數與分鐘數不需 `--yes`，開啟 Auto 要。
 - core daemon 每 10 秒重讀。讀不到或格式錯誤時，這一輪不啟動新的任務。
@@ -344,22 +322,22 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 
 ## web
 
-| key | 預設 | 說明 |
-|---|---|---|
-| `web.enabled` | `false` | 啟用要 `--yes` |
-| `web.port` | `1781` | 1024..65535，WebUI 啟用時改變要 `--yes` |
-| `web.hostname` | `uran.localhost` | 瀏覽器網址的網域，Host 與 Origin 以 `<web.hostname>:<web.port>` 比對 |
-| | | 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode |
-| | | 不接受 IP、尾點、萬用字元、埠號 |
-| | | 仍只監聽 `127.0.0.1` 與 `[::1]` |
-| | | `localhost`、`*.localhost` 由瀏覽器解析到 loopback，用本機 CA 的憑證 |
-| | | 其他名稱要自己解析到 `127.0.0.1`，並要有 [`uran web cert`](cli/README.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
-| | | WebUI 啟用時改變要 `--yes`，WebUI 上唯讀 |
-| `web.user` | `uran` | 登入帳號：`[a-z][a-z0-9-]{2,31}` |
-| `web.idle_minutes` | `30` | 閒置多久登出：5..=480，延長要 `--yes` |
-| `web.max_hours` | `12` | 登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes` |
-| `web.chat_minutes` | `300` | [對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes` |
-| | | 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入 |
+- `web.enabled` (預設 `false`)：啟用要 `--yes`
+- `web.port` (預設 `1781`)：1024..65535，WebUI 啟用時改變要 `--yes`
+- `web.hostname` (預設 `uran.localhost`)：瀏覽器網址的網域，Host 與 Origin 以 `<web.hostname>:<web.port>` 比對
+    - 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode
+    - 不接受 IP、尾點、萬用字元、埠號
+    - 仍只監聽 `127.0.0.1` 與 `[::1]`
+    - `localhost`、`*.localhost` 由瀏覽器解析到 loopback，用本機 CA 的憑證
+    - 其他名稱要自己解析到 `127.0.0.1`，並要有 [`uran web cert`](cli/README.md#uran-web) 的自備憑證，否則 WebUI 不啟動
+    - WebUI 啟用時改變要 `--yes`，WebUI 上唯讀
+- `web.user` (預設 `uran`)：登入帳號：`[a-z][a-z0-9-]{2,31}`
+- `web.idle_minutes` (預設 `30`)：閒置多久登出：5..=480，延長要 `--yes`
+- `web.max_hours` (預設 `12`)：登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes`
+- `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
+    - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
+
+<!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
 - 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes` 不用，下一個回合生效。
@@ -380,50 +358,46 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 | `uran config migrate` | 顯示內容，`--yes` 套用 |
 | `uran config set` | 拒絕存檔 |
 
-| 遷移 | 內容 |
-|---|---|
-| `2026110401_legacy_settings` | 移除舊版的 `project_roots`、`[job]`、`[worker]`、`[oberon]` |
-| `2026111501_gitlab_scope_by_kind` | 舊的 `gitlab.projects` 與 `authors` 轉成 `mr`、`issue` 的專案與 `trusted_users` |
-| `2026120101_gitlab_single_scope` | `mr`、`issue` 的範圍合併成 `gitlab.projects`、`groups` |
-| | 設 `allow.clone = false`，要用時以 `uran config set gitlab.allow.clone true --yes` 開啟 |
-| | 兩類的範圍不同時要 `uran config migrate --yes`，因為合併後只在其中一類的專案也能做另一類的事 |
-| `2026120501_agents` | 移除 `auto.max_agents`、`auto.task_minutes`、`auto.daily_limit`，自動套用 |
-| | 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移 |
-| `2026120801_web_hostname` | `web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用 |
+- `2026110401_legacy_settings`：移除舊版的 `project_roots`、`[job]`、`[worker]`、`[oberon]`
+- `2026111501_gitlab_scope_by_kind`：舊的 `gitlab.projects` 與 `authors` 轉成 `mr`、`issue` 的專案與 `trusted_users`
+- `2026120101_gitlab_single_scope`：`mr`、`issue` 的範圍合併成 `gitlab.projects`、`groups`
+    - 設 `allow.clone = false`，要用時以 `uran config set gitlab.allow.clone true --yes` 開啟
+    - 兩類的範圍不同時要 `uran config migrate --yes`，因為合併後只在其中一類的專案也能做另一類的事
+- `2026120501_agents`：移除 `auto.max_agents`、`auto.task_minutes`、`auto.daily_limit`，自動套用
+    - 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移
+- `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
 
 ## 稽核
 
-| 來源 | 內容 |
-|---|---|
-| Claude Code | tool 與參數、拒絕、prompt |
-| egress | 每個連線的 host、放行或封鎖 |
-| egress-oberon | oberon 連 GitLab 的 host、放行或封鎖 |
-| egress-github | oberon-github 連 `github.com` 的 host、放行或封鎖 |
-| Portia | 套件、版本、決策 |
-| uran：`state/audit/` | 設定變更、Task List 的狀態轉換、GitLab 操作 |
-| | WebUI 的操作，見 [WebUI](web/README.md#webui-的稽核) |
-| | 日檔以 UTC 分日，保存 90 天 |
+- **Claude Code**：tool 與參數、拒絕、prompt
+- **egress**：每個連線的 host、放行或封鎖
+- **egress-oberon**：oberon 連 GitLab 的 host、放行或封鎖
+- **egress-github**：oberon-github 連 `github.com` 的 host、放行或封鎖
+- **Portia**：套件、版本、決策
+- **uran：`state/audit/`**：設定變更、Task List 的狀態轉換、GitLab 操作
+    - WebUI 的操作，見 [WebUI](web/README.md#webui-的稽核)
+    - 日檔以 UTC 分日，保存 90 天
 
-| GitLab 稽核事件 | 欄位 |
-|---|---|
-| `gitlab` | agent 的每個 GitLab tool 呼叫一筆 |
-| | `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason` |
-| | `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id` |
-| | `result`：`ok`、`pending`、`error`，`pending` 是建立了核准 |
-| | `reason`：錯誤原因，主機路徑換成通用訊息 |
-| | 不含留言與描述的內容 |
-| `gitlab_api` | oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms` |
-| | `path` 不含 query，連線失敗時 `status` 為 0 |
-| `gitlab_api_dropped` | oberon 未送出的紀錄超過 2000 筆而丟棄的筆數 `count` |
-| `reply_sent` | daemon 發出核准的回覆 (`propose_reply`)：`approval_id`、`task_id`、`agent`、`kind`、`project_id`、`iid` |
-| | `original_sha256`、`final_sha256`、`edited`，不含內容 |
+<!-- -->
 
-| 限制 | 說明 |
-|---|---|
-| 偽造 Claude 事件 | agent 可送假事件或灌資料 |
-| | 網站與套件紀錄無法偽造 |
-| collector 中斷 | 中斷期間的 Claude 事件遺失 |
-| 磁碟滿 | 寫入失敗只記 log |
-| | WebUI 的寫入類操作例外：稽核寫不進去就拒絕該操作 |
+- `gitlab`：agent 的每個 GitLab tool 呼叫一筆
+    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason`
+    - `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id`
+    - `result`：`ok`、`pending`、`error`，`pending` 是建立了核准
+    - `reason`：錯誤原因，主機路徑換成通用訊息
+    - 不含留言與描述的內容
+- `gitlab_api`：oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms`
+    - `path` 不含 query，連線失敗時 `status` 為 0
+- `gitlab_api_dropped`：oberon 未送出的紀錄超過 2000 筆而丟棄的筆數 `count`
+- `reply_sent`：daemon 發出核准的回覆 (`propose_reply`)：`approval_id`、`task_id`、`agent`、`kind`、`project_id`、`iid`
+    - `original_sha256`、`final_sha256`、`edited`，不含內容
+
+<!-- -->
+
+- **偽造 Claude 事件**：agent 可送假事件或灌資料
+    - 網站與套件紀錄無法偽造
+- **collector 中斷**：中斷期間的 Claude 事件遺失
+- **磁碟滿**：寫入失敗只記 log
+    - WebUI 的寫入類操作例外：稽核寫不進去就拒絕該操作

@@ -16,43 +16,41 @@ uran task cancel 3
 uran task requeue 3                        # 失敗或取消的任務送回佇列
 ```
 
-| 項目 | 說明 |
-|---|---|
-| 狀態 | `queued` → `claimed` → `done`／`failed` |
-| | 使用者可取消 `queued`、`claimed`，可把 `failed`、`cancelled` 送回 `queued` |
-| claim | 一個任務只會被一個 agent claim |
-| | 只有 claim 的 agent 能完成它 |
-| | agent 名稱沒有認證，見[已知風險](../security.md#已知風險) |
-| 直接 claim 或核准 | 任務指定給這個 agent，或符合它的 [Auto 規則](../configuration.md#agents名稱)：直接 claim |
-| | 其他的第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent |
-| | 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出 |
-| | 設定讀不到時一律要核准 |
-| `--agent` | 指定給 Agent，要已設定 |
-| | 只有它能 claim，Auto 只交給它 |
-| `--mr <專案>!<iid>`、`--issue <專案>#<iid>` | 由既有的 MR 或 Issue 建立任務 |
-| | 觸發關閉時用這個補建 |
-| | `--agent` 省略時不指定，由 Auto 的規則挑選 |
-| | 專案為 id 或 `group/project` |
-| | 內文為 stdin 或 `--body-file`，例如 review 的結論 |
-| | core daemon 確認範圍、開啟中與建立者信任後才放行 |
-| | 建立者信任依 `allow_untrusted_creators` |
-| | Issue 另要 `gitlab.allow.process_issue`，機密 Issue 拒絕 |
-| | 不符或讀不到時關閉並寫明原因 |
-| | 同一個 MR 已有進行中的任務時拒絕 |
-| `questions`、`answer` | agent 以 `ask_human` 提問時，任務回到 `queued`，等回答後只交給它 |
-| | 回答 ≤ 4000 字元，只能回答一次 |
-| | 取消或結束的任務不能回答 |
-| | WebUI 任務頁也可回答 |
-| `requeue` | `failed`、`cancelled` 的任務回到 `queued`，同一個任務 |
-| | 清除 claim 與結果，舊的結果寫進事件 |
-| | `--mr`、`--issue` 任務還沒確認時重新確認範圍與信任 |
-| | 同一個 MR／Issue 已有其他進行中的任務時拒絕 |
-| | `repo` 任務拒絕 |
-| 輸出 | `uran task list` 把控制字元、bidi、換行換成 `?` |
-| | 建立者不受信任的 GitLab 任務在 source 欄加 `!` |
-| | status 欄 `question`：等待回答 |
-| | `approval`：等待核准或 core daemon 確認 |
-| daemon | `uran task` 不需要 core daemon 執行 |
+- **狀態**：`queued` → `claimed` → `done`／`failed`
+    - 使用者可取消 `queued`、`claimed`，可把 `failed`、`cancelled` 送回 `queued`
+- **claim**：一個任務只會被一個 agent claim
+    - 只有 claim 的 agent 能完成它
+    - agent 名稱沒有認證，見[已知風險](../security.md#已知風險)
+- **直接 claim 或核准**：任務指定給這個 agent，或符合它的 [Auto 規則](../configuration.md#agents名稱)：直接 claim
+    - 其他的第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent
+    - 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出
+    - 設定讀不到時一律要核准
+- `--agent`：指定給 Agent，要已設定
+    - 只有它能 claim，Auto 只交給它
+- `--mr <專案>!<iid>`、`--issue <專案>#<iid>`：由既有的 MR 或 Issue 建立任務
+    - 觸發關閉時用這個補建
+    - `--agent` 省略時不指定，由 Auto 的規則挑選
+    - 專案為 id 或 `group/project`
+    - 內文為 stdin 或 `--body-file`，例如 review 的結論
+    - core daemon 確認範圍、開啟中與建立者信任後才放行
+    - 建立者信任依 `allow_untrusted_creators`
+    - Issue 另要 `gitlab.allow.process_issue`，機密 Issue 拒絕
+    - 不符或讀不到時關閉並寫明原因
+    - 同一個 MR 已有進行中的任務時拒絕
+- `questions`、`answer`：agent 以 `ask_human` 提問時，任務回到 `queued`，等回答後只交給它
+    - 回答 ≤ 4000 字元，只能回答一次
+    - 取消或結束的任務不能回答
+    - WebUI 任務頁也可回答
+- `requeue`：`failed`、`cancelled` 的任務回到 `queued`，同一個任務
+    - 清除 claim 與結果，舊的結果寫進事件
+    - `--mr`、`--issue` 任務還沒確認時重新確認範圍與信任
+    - 同一個 MR／Issue 已有其他進行中的任務時拒絕
+    - `repo` 任務拒絕
+- **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`
+    - 建立者不受信任的 GitLab 任務在 source 欄加 `!`
+    - status 欄 `question`：等待回答
+    - `approval`：等待核准或 core daemon 確認
+- **daemon**：`uran task` 不需要 core daemon 執行
 
 agent 以 [MCP tool](../mcp-tools.md#任務) 處理任務，例如對 agent 說「每隔幾分鐘查一次 Task List，有任務就 claim 並處理」。
 
@@ -60,15 +58,13 @@ agent 以 [MCP tool](../mcp-tools.md#任務) 處理任務，例如對 agent 說�
 
 WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 WebUI。
 
-| 指令 | 行為 |
-|---|---|
-| `list` | 未結束的對話：id、Agent、任務、來源、狀態、最後活動 |
-| | `--all` 含 `closed` |
-| | 最多 1,000 段，超過時在 stderr 說明只列出最近有活動的 |
-| `show <id>` | 對話的事件，控制字元、bidi、零寬字元換成 `?` |
-| `stop <id>` | 停止執行中的回合，稽核 `chat` `stop` |
-| | 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行) |
-| | 沒有執行中的回合時錯誤 |
+- `list`：未結束的對話：id、Agent、任務、來源、狀態、最後活動
+    - `--all` 含 `closed`
+    - 最多 1,000 段，超過時在 stderr 說明只列出最近有活動的
+- `show <id>`：對話的事件，控制字元、bidi、零寬字元換成 `?`
+- `stop <id>`：停止執行中的回合，稽核 `chat` `stop`
+    - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
+    - 沒有執行中的回合時錯誤
 
 ## `uran todo`
 
@@ -76,11 +72,9 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
 uran todo list                 # 所有 agent 未完成的 todo；--agent main 只看一個，--all 含 done
 ```
 
-| 項目 | 說明 |
-|---|---|
-| todo | agent 以 [MCP tool](../mcp-tools.md#todo) 管理自己的 todo |
-| 唯讀 | 只列出 |
-| 輸出 | agent 寫的文字把控制字元、bidi、換行換成 `?` |
+- **todo**：agent 以 [MCP tool](../mcp-tools.md#todo) 管理自己的 todo
+- **唯讀**：只列出
+- **輸出**：agent 寫的文字把控制字元、bidi、換行換成 `?`
 
 ## agent 之間的協作
 
@@ -112,19 +106,17 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的核准頁 |
 | | 摘要只有第一行，整則在 WebUI 看 |
 
-| 項目 | 說明 |
-|---|---|
-| 流程 | agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫 |
-| 綁定 | 核准綁定請求內容，push 綁定當時的 commit |
-| | 內容不同、別的 agent 都不適用 |
-| | 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算 |
-| | 任務取消、Agent 刪除或改名時，它的核准失效 |
-| | 只能用一次 |
-| | `ask` 例外：只供 `approval_status` 查詢，核准後不過期 |
-| | `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准 |
-| | 相關 MR 的核准在每個 MR 都成功後才用掉 |
-| 直接套用 | `package`、`forward`、`transfer` 核准後由 uran 套用 |
-| | 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次 |
-| | 不能套用 (Environment 已刪除、任務已不是 agent 的) 時改為拒絕，任務事件記 `approval_failed` |
-| `list` | 附到期時間 |
-| | CI push 的摘要先列 CI 設定本身 |
+- **流程**：agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫
+- **綁定**：核准綁定請求內容，push 綁定當時的 commit
+    - 內容不同、別的 agent 都不適用
+    - 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算
+    - 任務取消、Agent 刪除或改名時，它的核准失效
+    - 只能用一次
+    - `ask` 例外：只供 `approval_status` 查詢，核准後不過期
+    - `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准
+    - 相關 MR 的核准在每個 MR 都成功後才用掉
+- **直接套用**：`package`、`forward`、`transfer` 核准後由 uran 套用
+    - 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次
+    - 不能套用 (Environment 已刪除、任務已不是 agent 的) 時改為拒絕，任務事件記 `approval_failed`
+- `list`：附到期時間
+    - CI push 的摘要先列 CI 設定本身

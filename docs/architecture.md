@@ -148,35 +148,33 @@ flowchart LR
 
 ## 安裝與資料
 
-| 項目 | 設計 |
-|---|---|
-| 安裝 | 只有 binary，安全基準以 binary 為準 |
-| | compose、預設設定、agent Containerfile、衛星原始碼都內嵌，執行時寫到 `~/.uran/build` |
-| 衛星 | 原始碼以白名單內嵌，在本機容器內編譯 |
-| | `FROM`、`--from=` 要以 digest 鎖定 |
-| 啟動 | `uran start` 建置缺少或過期的 image，再啟動所有容器，`uran agent` 時也自動做 |
-| | 任一步驟失敗就中止 |
-| compose | 在 `~/.uran/build` 執行，所有變數由 CLI 設定 |
-| | 不讀 `.env` 或 override 檔 |
-| 資料目錄 | `~/.uran` 權限 0700，內容見 [configuration.md](configuration.md#資料目錄) |
-| | 設定、秘密、狀態等信任資料，與 agent 可寫的 `agent/home` 分開 |
-| `mirrors/` | 權限 0700，不可是 symlink |
-| | 只有 oberon 寫入，agent 唯讀，主機從不在其中執行 git |
-| `agent/home` 內建目錄 | 每一層都不可是 symlink，實際位置要在 `agent/home` 內 |
-| | 遇到競態時拒絕 |
-| workspace 檢查 | 設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace) |
-| | 要是絕對路徑，每一層都不是 symlink |
-| | 擁有者是目前使用者 |
-| | 與 `~/.uran` 互不包含 |
-| | 不可是系統目錄、`$HOME` 本身或其上層 |
-| | 不可是 `$HOME` 底下的隱藏目錄或 `~/Library` |
-| | 上層不存在時拒絕，只建最後一層 |
-| Claude 設定 | managed 層 `/etc/claude-code/` 由 uran 決定 |
-| | 使用者層級與 plugin 來自 `~/.uran/claude/`，唯讀掛給 agent，見[層級](claude-settings.md) |
-| `~/.claude` | 獨立的掛載點，來源是 `~/.uran/agent/claude`，agent 換不掉來源 |
-| | 建立容器後以 root 讀 mountinfo 驗證掛載 |
-| | 不符時移除容器，fail closed |
-| 實例 | 一個容器引擎只服務一個資料目錄，以 `io.uran.home` 標籤區分 |
+- **安裝**：只有 binary，安全基準以 binary 為準
+    - compose、預設設定、agent Containerfile、衛星原始碼都內嵌，執行時寫到 `~/.uran/build`
+- **衛星**：原始碼以白名單內嵌，在本機容器內編譯
+    - `FROM`、`--from=` 要以 digest 鎖定
+- **啟動**：`uran start` 建置缺少或過期的 image，再啟動所有容器，`uran agent` 時也自動做
+    - 任一步驟失敗就中止
+- **compose**：在 `~/.uran/build` 執行，所有變數由 CLI 設定
+    - 不讀 `.env` 或 override 檔
+- **資料目錄**：`~/.uran` 權限 0700，內容見 [configuration.md](configuration.md#資料目錄)
+    - 設定、秘密、狀態等信任資料，與 agent 可寫的 `agent/home` 分開
+- `mirrors/`：權限 0700，不可是 symlink
+    - 只有 oberon 寫入，agent 唯讀，主機從不在其中執行 git
+- **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
+    - 遇到競態時拒絕
+- **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
+    - 要是絕對路徑，每一層都不是 symlink
+    - 擁有者是目前使用者
+    - 與 `~/.uran` 互不包含
+    - 不可是系統目錄、`$HOME` 本身或其上層
+    - 不可是 `$HOME` 底下的隱藏目錄或 `~/Library`
+    - 上層不存在時拒絕，只建最後一層
+- **Claude 設定**：managed 層 `/etc/claude-code/` 由 uran 決定
+    - 使用者層級與 plugin 來自 `~/.uran/claude/`，唯讀掛給 agent，見[層級](claude-settings.md)
+- `~/.claude`：獨立的掛載點，來源是 `~/.uran/agent/claude`，agent 換不掉來源
+    - 建立容器後以 root 讀 mountinfo 驗證掛載
+    - 不符時移除容器，fail closed
+- **實例**：一個容器引擎只服務一個資料目錄，以 `io.uran.home` 標籤區分
 
 ## agent 容器
 
@@ -186,59 +184,57 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
        └─ Session：uran agent 或 Auto 的一次執行
 ```
 
-| 項目 | 設計 |
-|---|---|
-| 容器 | 每個 Environment 一個，各有固定 IP，見[網路](#網路) |
-| | `default` 的容器 `uran-agent` 由 `uran start` 啟動 |
-| | 其他 Environment 沿用 `default` 的設定，只換容器名稱、固定 IP 與 Claude 設定 |
-| | 設定見 [configuration.md](configuration.md#agent-與-environment) |
-| 生命週期 | `uran agent`、Auto 使用前啟動 |
-| | `lifecycle = idle`：沒有 session 超過 `idle_minutes` 後由 daemon 停止 |
-| | 有永久轉送或 WebUI 暫時轉送的 Environment 不算閒置 |
-| | `lifecycle = always`：由 `uran start` 啟動 |
-| session | `uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude |
-| | WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動 |
-| | 工作目錄是 `/workspace/<名稱>` |
-| | 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，Auto 也一樣 |
-| | plugin 名稱只接受英數與 `._-` |
-| 規則 | `runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀 |
-| | 各層的規則見[層級](claude-settings.md) |
-| | 主機上改了 managed 設定，執行中的容器立即看得到 |
-| | 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本 |
-| 重建 | image、內嵌設定、managed-settings、token、路徑、其他 compose 變數改變時重建 |
-| | 使用者層級的 Claude 設定改變時也重建 |
-| | 掛載配置不符，或容器內的 managed 設定與主機不同時也重建 |
-| | 每個 Environment 的容器各自判斷 |
-| | 仍有該 Environment 的 session 時只警告 |
-| | 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch` |
-| Claude Code、Playwright 版本 | 不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本) |
-| | 版本字串只接受完整的 `latest` 或 x.y.z |
-| 建置時的安裝腳本 | `npm install --ignore-scripts`：套件的 lifecycle script 不在建置時以 root 執行 |
-| | Claude Code 的原生 binary 由 uran 的建置腳本複製到定位 |
-| | 只複製對應平台、版本相符、不是 symlink 的 binary |
-| | Chromium 由 `playwright install` 從 `cdn.playwright.dev` 下載，備援 `playwright.download.prss.microsoft.com` |
-| | 只在建置時連線 |
-| 額外 Ubuntu 套件 | `agent.apt_packages` 在建置時從 Ubuntu 官方套件庫安裝 |
-| | 不經 egress，來源與簽章驗證不變 |
-| | 規則與風險見 [configuration.md](configuration.md#agentapt_packages) |
-| 程式分析工具 | LSP 依 `agent.lsp` 安裝，ast-grep 與 `uran-sinks` 一律安裝，見 [code-analysis.md](code-analysis.md) |
-| | 建置時從 `registry.npmjs.org` 下載 TypeScript、pyright、ast-grep |
-| | 有 `csharp` 時另從 `api.nuget.org` 下載 roslyn-language-server |
-| | 版本與 SHA-256 固定，不符就建置失敗，不受 npm 冷卻期影響 |
-| Claude Code 對外流量 | 使用統計、錯誤回報、自動更新預設關閉 |
-| | `agent.telemetry` 只開啟使用統計，egress 白名單不變，見 [configuration.md](configuration.md#agent-容器) |
-| 套件 proxy 的 HTTPS | agent 經 `https://portia:8443` 安裝套件，因為 NuGet 要求 HTTPS |
-| | 憑證由 uran 產生，CA 有名稱限制，只能簽 `portia` |
-| | CA 私鑰只在 `~/.uran/tls` |
-| | Portia 只拿到自己的憑證與私鑰 |
-| | agent 只拿到 CA 的公開憑證 `/etc/uran/ca` |
-| | 沒有 `PIP_TRUSTED_HOST` 等不驗證憑證的例外 |
-| npm 冷卻期 | Claude Code、Playwright、其 npm 相依與 Chromium 只裝發佈夠久的版本 |
-| | 天數是 `agent.npm_min_age_days`，預設 3 天 |
-| | 用來避開剛發佈、尚未被發現的惡意版本 |
-| | 安全修補也延後同樣天數 |
-| | 縮短要加 `--yes` |
-| | Portia 不做冷卻期：agent 執行期安裝的套件只受名稱白名單限制 |
+- **容器**：每個 Environment 一個，各有固定 IP，見[網路](#網路)
+    - `default` 的容器 `uran-agent` 由 `uran start` 啟動
+    - 其他 Environment 沿用 `default` 的設定，只換容器名稱、固定 IP 與 Claude 設定
+    - 設定見 [configuration.md](configuration.md#agent-與-environment)
+- **生命週期**：`uran agent`、Auto 使用前啟動
+    - `lifecycle = idle`：沒有 session 超過 `idle_minutes` 後由 daemon 停止
+    - 有永久轉送或 WebUI 暫時轉送的 Environment 不算閒置
+    - `lifecycle = always`：由 `uran start` 啟動
+- **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
+    - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
+    - 工作目錄是 `/workspace/<名稱>`
+    - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，Auto 也一樣
+    - plugin 名稱只接受英數與 `._-`
+- **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
+    - 各層的規則見[層級](claude-settings.md)
+    - 主機上改了 managed 設定，執行中的容器立即看得到
+    - 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本
+- **重建**：image、內嵌設定、managed-settings、token、路徑、其他 compose 變數改變時重建
+    - 使用者層級的 Claude 設定改變時也重建
+    - 掛載配置不符，或容器內的 managed 設定與主機不同時也重建
+    - 每個 Environment 的容器各自判斷
+    - 仍有該 Environment 的 session 時只警告
+    - 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`
+- **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
+    - 版本字串只接受完整的 `latest` 或 x.y.z
+- **建置時的安裝腳本**：`npm install --ignore-scripts`：套件的 lifecycle script 不在建置時以 root 執行
+    - Claude Code 的原生 binary 由 uran 的建置腳本複製到定位
+    - 只複製對應平台、版本相符、不是 symlink 的 binary
+    - Chromium 由 `playwright install` 從 `cdn.playwright.dev` 下載，備援 `playwright.download.prss.microsoft.com`
+    - 只在建置時連線
+- **額外 Ubuntu 套件**：`agent.apt_packages` 在建置時從 Ubuntu 官方套件庫安裝
+    - 不經 egress，來源與簽章驗證不變
+    - 規則與風險見 [configuration.md](configuration.md#agentapt_packages)
+- **程式分析工具**：LSP 依 `agent.lsp` 安裝，ast-grep 與 `uran-sinks` 一律安裝，見 [code-analysis.md](code-analysis.md)
+    - 建置時從 `registry.npmjs.org` 下載 TypeScript、pyright、ast-grep
+    - 有 `csharp` 時另從 `api.nuget.org` 下載 roslyn-language-server
+    - 版本與 SHA-256 固定，不符就建置失敗，不受 npm 冷卻期影響
+- **Claude Code 對外流量**：使用統計、錯誤回報、自動更新預設關閉
+    - `agent.telemetry` 只開啟使用統計，egress 白名單不變，見 [configuration.md](configuration.md#agent-容器)
+- **套件 proxy 的 HTTPS**：agent 經 `https://portia:8443` 安裝套件，因為 NuGet 要求 HTTPS
+    - 憑證由 uran 產生，CA 有名稱限制，只能簽 `portia`
+    - CA 私鑰只在 `~/.uran/tls`
+    - Portia 只拿到自己的憑證與私鑰
+    - agent 只拿到 CA 的公開憑證 `/etc/uran/ca`
+    - 沒有 `PIP_TRUSTED_HOST` 等不驗證憑證的例外
+- **npm 冷卻期**：Claude Code、Playwright、其 npm 相依與 Chromium 只裝發佈夠久的版本
+    - 天數是 `agent.npm_min_age_days`，預設 3 天
+    - 用來避開剛發佈、尚未被發現的惡意版本
+    - 安全修補也延後同樣天數
+    - 縮短要加 `--yes`
+    - Portia 不做冷卻期：agent 執行期安裝的套件只受名稱白名單限制
 
 ## Task List
 
@@ -259,27 +255,25 @@ core ─ compose run --rm oberon-github github-fetch <spec> ─▶ oberon-github
 core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨機>/ (讀完即刪除)
 ```
 
-| 項目 | 設計 |
-|---|---|
-| 容器 | 與 oberon 同一個 image，一次性執行，結束即移除 |
-| | egress-github 用完由 core 移除 |
-| | 不放任何 token，不掛 workspace、mirror、Claude 設定 |
-| | 只把 0700 的空輸出目錄 `~/.uran/github/<隨機>/` 掛為 `/out` |
-| | 根檔案系統唯讀、`/tmp` 為 tmpfs、cap_drop ALL、非 root |
-| 網路 | 只在 internal 的 `github-net`，對外只經 egress-github |
-| | egress-github 的白名單固定只有 `github.com` |
-| | 與 agent、oberon 的 egress 分開，access log 送稽核 |
-| 參數 | spec 不經 shell，core 與 oberon 各檢查一次 |
-| | `@<commit SHA>`：只接受完整的 40 位小寫 SHA |
-| | `:<分支或 tag>`：先解析成 commit SHA，之後同 `@`，core 確認與記錄解析出的 SHA |
-| | 同名時分支優先於 tag |
-| 取得 | 只取指定 commit，先檢查全部項目再寫出 |
-| | 有 symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突時整個拒絕 |
-| | 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時也整個拒絕 |
-| 寫入 Claude 設定 | 之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/` |
-| | 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo` |
-| 稽核 | 主機稽核 `claude_github_fetch`：`source`、`ok` |
-| | egress-github 的連線記在 Squid access log |
+- **容器**：與 oberon 同一個 image，一次性執行，結束即移除
+    - egress-github 用完由 core 移除
+    - 不放任何 token，不掛 workspace、mirror、Claude 設定
+    - 只把 0700 的空輸出目錄 `~/.uran/github/<隨機>/` 掛為 `/out`
+    - 根檔案系統唯讀、`/tmp` 為 tmpfs、cap_drop ALL、非 root
+- **網路**：只在 internal 的 `github-net`，對外只經 egress-github
+    - egress-github 的白名單固定只有 `github.com`
+    - 與 agent、oberon 的 egress 分開，access log 送稽核
+- **參數**：spec 不經 shell，core 與 oberon 各檢查一次
+    - `@<commit SHA>`：只接受完整的 40 位小寫 SHA
+    - `:<分支或 tag>`：先解析成 commit SHA，之後同 `@`，core 確認與記錄解析出的 SHA
+    - 同名時分支優先於 tag
+- **取得**：只取指定 commit，先檢查全部項目再寫出
+    - 有 symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突時整個拒絕
+    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時也整個拒絕
+- **寫入 Claude 設定**：之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/`
+    - 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo`
+- **稽核**：主機稽核 `claude_github_fetch`：`source`、`ok`
+    - egress-github 的連線記在 Squid access log
 
 ## Claude 設定的 GitLab 來源
 
@@ -290,80 +284,84 @@ uran CLI、WebUI ─▶ core daemon ─▶ oberon ─▶ egress-oberon ─▶ Gi
 core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完即刪除)
 ```
 
-| 項目 | 設計 |
-|---|---|
-| 條件 | `gitlab.enabled`、`gitlab.allow.clone` |
-| | oberon 與 core 各檢查一次範圍，扣除排除的專案與群組 |
-| 分支與 tag | 先解析成 commit SHA，規則同 GitHub |
-| 取得 | oberon 以 bot token 依 commit SHA 讀取 |
-| | 只接受一般檔案，拒絕 symlink、submodule |
-| | 上限單檔 256 KiB、1024 個檔案 |
-| | core 再檢查路徑與大小 |
-| 寫入 Claude 設定 | 同 `github:`：core 檢查、列出內容，確認才寫入 |
-| | 含 hook 或 MCP server 時要完整輸入 oberon 回報的專案路徑，不是數字 ID |
-| WebUI | 來源只接受網址、`github:`、`gitlab:` 與 marketplace 的 plugin，不能讀主機上的路徑 |
-| | 預覽的內容最多保留 4 筆、10 分鐘、只用一次 |
-| | 確認時寫入的就是預覽過的內容 |
-| 稽核 | `claude_gitlab_fetch`：`source`、`ok` |
-| | WebUI 另記 `claude_add_preview`、`claude_update_preview`、`claude_added`、`claude_removed` |
+- **條件**：`gitlab.enabled`、`gitlab.allow.clone`
+    - oberon 與 core 各檢查一次範圍，扣除排除的專案與群組
+- **分支與 tag**：先解析成 commit SHA，規則同 GitHub
+- **取得**：oberon 以 bot token 依 commit SHA 讀取
+    - 只接受一般檔案，拒絕 symlink、submodule
+    - 上限單檔 256 KiB、1024 個檔案
+    - core 再檢查路徑與大小
+- **寫入 Claude 設定**：同 `github:`：core 檢查、列出內容，確認才寫入
+    - 含 hook 或 MCP server 時要完整輸入 oberon 回報的專案路徑，不是數字 ID
+- **WebUI**：來源只接受網址、`github:`、`gitlab:` 與 marketplace 的 plugin，不能讀主機上的路徑
+    - 預覽的內容最多保留 4 筆、10 分鐘、只用一次
+    - 確認時寫入的就是預覽過的內容
+- **稽核**：`claude_gitlab_fetch`：`source`、`ok`
+    - WebUI 另記 `claude_add_preview`、`claude_update_preview`、`claude_added`、`claude_removed`
 
 ## Claude 設定的網址、分支與 marketplace
 
 使用者貼的網址與 marketplace 的內容都只轉成上面兩種來源，不新增連線的端點。
 
-| 項目 | 設計 |
-|---|---|
-| 網址 | core 轉成 `github:`、`gitlab:` |
-| | 只接受 `https`，不可帶帳密 |
-| | host 要與 `github.com`、`www.github.com` 或 `gitlab.url` 的 host 完全相同 |
-| | 每段只能有英數與 `._-`，不解碼 `%`，拒絕 `.`、`..` |
-| | 查詢字串與 `#` 之後忽略 |
-| 固定 | 分支與 tag 在預覽前解析成 commit SHA |
-| | 使用者確認、寫入與記錄的都是同一個 SHA 的內容 |
-| 追蹤 | `claude-sources.toml` 另記追蹤的分支或 `<plugin>@<marketplace>` |
-| | `update` 重新解析，走同樣的預覽與確認 |
-| | 解析出的項目不同時拒絕 |
-| Marketplace | 最多登錄 32 個 |
-| | `.claude-plugin/marketplace.json` 上限 1 MiB、500 個 plugin |
-| | plugin 的 `source` 是相對路徑時，留在同一個 repo 與 commit |
-| | 其他來源經同樣的網址檢查，不是 GitHub 或範圍內 GitLab 的拒絕 |
-| | `npm` 等其他種類不支援 |
-| | 名稱、說明與版本是外部文字：遮蔽秘密、限制長度，輸出到終端機時換掉控制字元 |
-| 稽核 | `claude_marketplace_add`、`claude_marketplace_remove`，取得內容同 `claude_github_fetch`、`claude_gitlab_fetch` |
+- **網址**：core 轉成 `github:`、`gitlab:`
+    - 只接受 `https`，不可帶帳密
+    - host 要與 `github.com`、`www.github.com` 或 `gitlab.url` 的 host 完全相同
+    - 每段只能有英數與 `._-`，不解碼 `%`，拒絕 `.`、`..`
+    - 查詢字串與 `#` 之後忽略
+- **固定**：分支與 tag 在預覽前解析成 commit SHA
+    - 使用者確認、寫入與記錄的都是同一個 SHA 的內容
+- **追蹤**：`claude-sources.toml` 另記追蹤的分支或 `<plugin>@<marketplace>`
+    - `update` 重新解析，走同樣的預覽與確認
+    - 解析出的項目不同時拒絕
+- **Marketplace**：最多登錄 32 個
+    - `.claude-plugin/marketplace.json` 上限 1 MiB、500 個 plugin
+    - plugin 的 `source` 是相對路徑時，留在同一個 repo 與 commit
+    - 其他來源經同樣的網址檢查，不是 GitHub 或範圍內 GitLab 的拒絕
+    - `npm` 等其他種類不支援
+    - 名稱、說明與版本是外部文字：遮蔽秘密、限制長度，輸出到終端機時換掉控制字元
+- **稽核**：`claude_marketplace_add`、`claude_marketplace_remove`，取得內容同 `claude_github_fetch`、`claude_gitlab_fetch`
 
 ## 網路
 
-| network | 成員 | 對外 |
-|---|---|---|
-| `agents`：`10.231.0.0/24` | agent 容器：每個 Environment 一個，固定 IP `10.231.0.(10 + slot)` | 無，internal |
-| | `default` 是 `10.231.0.10` | |
-| | 編輯容器、egress、portia、telemetry、miranda | |
-| | db，啟用時才有 | |
-| | 固定 IP 以外從 `10.231.0.128/25` 動態分配 | |
-| `outbound` | egress、portia、egress-oberon、egress-github | 有 |
-| | | portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路 |
-| `audit` | egress、egress-oberon、egress-github、audit | 無，internal |
-| `oberon-net` | oberon、egress-oberon | 無，internal |
-| `github-net` | oberon-github、egress-github，只在 `uran claude add github:…` 時 | 無，internal |
-| 無：`network_mode: none` | titania | 無 |
-| | | 瀏覽器的連線由 core 經 `exec` 轉送 |
+- **`agents`：`10.231.0.0/24`**
+    - 成員：agent 容器：每個 Environment 一個，固定 IP `10.231.0.(10 + slot)`
+        - `default` 是 `10.231.0.10`
+        - 編輯容器、egress、portia、telemetry、miranda
+        - db，啟用時才有
+        - 固定 IP 以外從 `10.231.0.128/25` 動態分配
+    - 對外：無，internal
+- `outbound`
+    - 成員：egress、portia、egress-oberon、egress-github
+    - 對外：有
+        - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
+- `audit`
+    - 成員：egress、egress-oberon、egress-github、audit
+    - 對外：無，internal
+- `oberon-net`
+    - 成員：oberon、egress-oberon
+    - 對外：無，internal
+- `github-net`
+    - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
+    - 對外：無，internal
+- **無：`network_mode: none`**
+    - 成員：titania
+    - 對外：無
+        - 瀏覽器的連線由 core 經 `exec` 轉送
 
 ### 白名單的套用
 
 網域 (`uran network`、`uran env`、WebUI) 與套件改變時，core 寫入 `~/.uran/build/config` 後立即套用到執行中的服務：
 
-| 服務 | 方式 |
-|---|---|
-| egress | 重新載入，不重建：已建立的連線不中斷 |
-| | 白名單檔在唯讀掛載的目錄 `config/egress/` (全域 `_global.txt`、每個 Environment 一個 `<名稱>.txt`)，以 rename 原子寫入 |
-| | 1. 確認容器內 `access.conf` 的 SHA-256 與主機相同 (單檔掛載看不到新檔：不同就直接重建，不等待)，再確認每個白名單檔的 SHA-256 都與主機相同，最多等 6 秒 |
-| | 2. 送 SIGHUP 給 Squid (`kill -HUP 1`，以 image 的非 root 使用者執行) |
-| | 3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案 |
-| | 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功 |
-| | `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建 |
-| | 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響 |
-| portia | 沒有重新載入，重建 |
-| | WebUI 一次移除多個套件是一個操作，只重建一次 |
+- **egress**：重新載入，不重建：已建立的連線不中斷
+    - 白名單檔在唯讀掛載的目錄 `config/egress/` (全域 `_global.txt`、每個 Environment 一個 `<名稱>.txt`)，以 rename 原子寫入
+    1. 確認容器內 `access.conf` 的 SHA-256 與主機相同 (單檔掛載看不到新檔：不同就直接重建，不等待)，再確認每個白名單檔的 SHA-256 都與主機相同，最多等 6 秒
+    2. 送 SIGHUP 給 Squid (`kill -HUP 1`，以 image 的非 root 使用者執行)
+    3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案
+    - 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功
+    - `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建
+    - 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響
+- **portia**：沒有重新載入，重建
+    - WebUI 一次移除多個套件是一個操作，只重建一次
 
 ## 安全
 

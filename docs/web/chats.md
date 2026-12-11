@@ -59,25 +59,23 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 
 ### 回合
 
-| 項目 | 行為 |
-|---|---|
-| 時限 | [`web.chat_minutes`](../configuration.md#web) (預設 300 分鐘)，含立即開始的回合；到了由 daemon 停止，下一句接續同一個 session |
-| | 等使用者回答權限詢問的時間不計入，最多不計入時限本身 (牆上時間最多兩倍)；10 分鐘沒回答而逾時的計入 |
-| | Auto 執行的回合用 Agent 的 `task_minutes`，等待都計入 |
-| 權限 | Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 Auto 相同 |
-| | 不受信任的任務留下的對話，接續的回合也不載入會執行 repo 程式的 LSP |
-| | 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣 |
-| 模型 | Agent 的 `model` |
-| claude 的 session | claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的 |
-| 事件檔到 16 MiB | 停止回合，之後的輸出不記錄；回合結束的事件寫明原因，對話為 `failed` |
-| | Auto 的回合同樣停止，任務標為 failed |
-| 下一句 | 只有 `idle`、`failed` 的對話可以送出 |
-| | 回合進行中送出時回 409，要先停止 |
-| 停止 | 10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle` |
-| | 回合 claim 的任務標為 `failed`，規則同 Auto 的 session 被停止 |
-| 任務結束 | Agent 以 `complete_task` 結束任務後，對話留著，可以再送下一句 |
-| | 之後的回合沒有 claim 中的任務 |
-| 來源為 `auto` 的對話 | 在 WebUI 送出下一句後，那些回合的權限詢問由你回答 |
+- **時限**：[`web.chat_minutes`](../configuration.md#web) (預設 300 分鐘)，含立即開始的回合；到了由 daemon 停止，下一句接續同一個 session
+    - 等使用者回答權限詢問的時間不計入，最多不計入時限本身 (牆上時間最多兩倍)；10 分鐘沒回答而逾時的計入
+    - Auto 執行的回合用 Agent 的 `task_minutes`，等待都計入
+- **權限**：Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 Auto 相同
+    - 不受信任的任務留下的對話，接續的回合也不載入會執行 repo 程式的 LSP
+    - 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣
+- **模型**：Agent 的 `model`
+- **claude 的 session**：claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的
+- **事件檔到 16 MiB**：停止回合，之後的輸出不記錄；回合結束的事件寫明原因，對話為 `failed`
+    - Auto 的回合同樣停止，任務標為 failed
+- **下一句**：只有 `idle`、`failed` 的對話可以送出
+    - 回合進行中送出時回 409，要先停止
+- **停止**：10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle`
+    - 回合 claim 的任務標為 `failed`，規則同 Auto 的 session 被停止
+- **任務結束**：Agent 以 `complete_task` 結束任務後，對話留著，可以再送下一句
+    - 之後的回合沒有 claim 中的任務
+- **來源為 `auto` 的對話**：在 WebUI 送出下一句後，那些回合的權限詢問由你回答
 
 ### 狀態
 
@@ -136,15 +134,13 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 
 對話頁的「變更」顯示 Agent 登記的 repo 相對於 `HEAD` 的 diff，含還沒 `git add` 的新檔案。唯讀。
 
-| 項目 | 行為 |
-|---|---|
-| 執行位置 | core 在 Environment 的容器內以 agent 身分執行 `git diff`，不在主機執行 |
-| | 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../tasks.md) 相同 |
-| repo | 只能選這個 Agent 登記的 repo |
-| 容器沒在執行 | 不啟動容器，顯示說明 |
-| 上限 | 輸出 2 MiB：超過時只顯示前面的完整行，以 `!` 標示 (檔案數與行數只算顯示的部分) |
-| | 15 秒，超過時顯示錯誤 |
-| 顯示 | 純文字，遮蔽秘密 |
+- **執行位置**：core 在 Environment 的容器內以 agent 身分執行 `git diff`，不在主機執行
+    - 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../tasks.md) 相同
+- **repo**：只能選這個 Agent 登記的 repo
+- **容器沒在執行**：不啟動容器，顯示說明
+- **上限**：輸出 2 MiB：超過時只顯示前面的完整行，以 `!` 標示 (檔案數與行數只算顯示的部分)
+    - 15 秒，超過時顯示錯誤
+- **顯示**：純文字，遮蔽秘密
 
 ## 介面
 

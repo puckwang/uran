@@ -22,11 +22,9 @@ uran web open                            # 開啟 https://uran.localhost:1781
 
 二選一：
 
-| 帳號 | 作法 |
-|---|---|
-| Anthropic API key | WebUI「設定 → Secret」填入 `anthropic-api-key` |
-| claude.ai 帳號 | 在終端機執行 `uran agent`，進入 session 後執行 `/login` |
-| | 登入狀態所有 session 共用，登入一次即可 |
+- **Anthropic API key**：WebUI「設定 → Secret」填入 `anthropic-api-key`
+- **claude.ai 帳號**：在終端機執行 `uran agent`，進入 session 後執行 `/login`
+    - 登入狀態所有 session 共用，登入一次即可
 
 Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 

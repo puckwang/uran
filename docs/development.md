@@ -20,24 +20,22 @@
 
 測試不需要容器引擎，也不碰真實的 `~/.uran`：`HOME`、`URAN_HOME` 指向暫存目錄。
 
-| 測試 | 內容 |
-|---|---|
-| `core/src/` 單元測試 | 資料目錄、workspace 路徑、設定鍵與秘密檔的檢查 |
-| | 衛星原始碼內嵌白名單、Containerfile 鎖定、留言清洗、Task List |
-| | 控制通道的惡意請求 |
-| | 使用者層級 Claude 設定、掛載點與容器內 managed 設定的檢查 |
-| | Environment 的白名單與 Tool 權限、Auto 的分派與核准 |
-| `core/tests/sandbox.rs` | compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試 |
-| | 安裝與檢查腳本的繞過案例 |
-| | 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過 |
-| `core/tests/decoy_watch.rs` | 誘餌檔 watcher 的繞過案例，需要 python3 |
-| | `check-lsp.sh`、`install-code-tools.sh` 的繞過案例 |
-| `core/tests/sinks.rs` | `uran-sinks` 的規則與輸出 |
-| | 需要 ast-grep：`URAN_TEST_AST_GREP` 指向執行檔，沒有時略過 |
-| | 預設白名單、`agents` 網路、agent 與編輯容器的掛載 |
-| `core/tests/cli.rs` | 實際執行 binary：設定子指令、秘密不外洩、不合格名稱與 workspace 的拒絕 |
-| `core/tests/credential.rs` | credential helper 只對 `https://github.com` 回傳 token |
-| `core/tests/protocol.rs` | 整合測試 A 層 |
+- `core/src/` 單元測試：資料目錄、workspace 路徑、設定鍵與秘密檔的檢查
+    - 衛星原始碼內嵌白名單、Containerfile 鎖定、留言清洗、Task List
+    - 控制通道的惡意請求
+    - 使用者層級 Claude 設定、掛載點與容器內 managed 設定的檢查
+    - Environment 的白名單與 Tool 權限、Auto 的分派與核准
+- `core/tests/sandbox.rs`：compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試
+    - 安裝與檢查腳本的繞過案例
+    - 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過
+- `core/tests/decoy_watch.rs`：誘餌檔 watcher 的繞過案例，需要 python3
+    - `check-lsp.sh`、`install-code-tools.sh` 的繞過案例
+- `core/tests/sinks.rs`：`uran-sinks` 的規則與輸出
+    - 需要 ast-grep：`URAN_TEST_AST_GREP` 指向執行檔，沒有時略過
+    - 預設白名單、`agents` 網路、agent 與編輯容器的掛載
+- `core/tests/cli.rs`：實際執行 binary：設定子指令、秘密不外洩、不合格名稱與 workspace 的拒絕
+- `core/tests/credential.rs`：credential helper 只對 `https://github.com` 回傳 token
+- `core/tests/protocol.rs`：整合測試 A 層
 
 ### 整合測試
 
@@ -143,28 +141,24 @@ docker exec uran-agent curl -s -H 'X-Uran-Agent: main' -H 'Content-Type: applica
 
 CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗證與安裝 binary 見 [installation.md](installation.md)。
 
-| 取得方式 | 說明 |
-|---|---|
-| GitHub Release | 手動執行 `.github/workflows/release.yml`，在 macOS arm64 runner 上建置，步驟見[釋出版本](#釋出版本) |
-| | 以 `release.yml` 的 `RUST_VERSION` 執行 `cargo test` 與建置，升級相依套件後要確認能建置 |
-| | 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token |
-| | `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生，授權不在 `deny.toml` 白名單內就失敗 |
-| | 發佈的 job 比對 SHA-256 後建立 tag 與 Release，附 build provenance attestation |
-| | 只有對 repo 有寫入權限的人能執行 workflow |
-| macOS VM 原生建置 | `cd core && cargo build --release --locked`，產出 `core/target/release/uran` |
+- **GitHub Release**：手動執行 `.github/workflows/release.yml`，在 macOS arm64 runner 上建置，步驟見[釋出版本](#釋出版本)
+    - 以 `release.yml` 的 `RUST_VERSION` 執行 `cargo test` 與建置，升級相依套件後要確認能建置
+    - 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token
+    - `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生，授權不在 `deny.toml` 白名單內就失敗
+    - 發佈的 job 比對 SHA-256 後建立 tag 與 Release，附 build provenance attestation
+    - 只有對 repo 有寫入權限的人能執行 workflow
+- **macOS VM 原生建置**：`cd core && cargo build --release --locked`，產出 `core/target/release/uran`
 
 ### 釋出版本
 
 在 `master` 上釋出，版本號遵循 Semantic Versioning。
 
-| 步驟 | 做法 |
-|---|---|
-| 1. 準備 | 在功能分支把 `CHANGELOG.md` 的 `[Unreleased]` 移到新版本段落 `## [x.y.z] - 日期` |
-| | `core/Cargo.toml` 的 `version` 改成 `x.y.z`，`cargo build` 更新 `Cargo.lock` |
-| 2. 合併 | 跑 CI 並勾選 `full`，PR 經 approve 後合併進 `master` |
-| 3. 釋出 | Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z` |
-| | 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release |
-| 4. 確認 | Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes |
+- **1. 準備**：在功能分支把 `CHANGELOG.md` 的 `[Unreleased]` 移到新版本段落 `## [x.y.z] - 日期`
+    - `core/Cargo.toml` 的 `version` 改成 `x.y.z`，`cargo build` 更新 `Cargo.lock`
+- **2. 合併**：跑 CI 並勾選 `full`，PR 經 approve 後合併進 `master`
+- **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
+    - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
+- **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
 
 release notes 取 `CHANGELOG.md` 中該版本的段落。
 
