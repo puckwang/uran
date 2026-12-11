@@ -142,8 +142,26 @@ pub fn ref_query(rest: &str) -> Result<RefQuery, String> {
     }
 }
 
+/// 短 SHA 的最短長度 (GitHub、GitLab 網址常見 7 位)
+pub const MIN_SHORT_SHA: usize = 7;
+
+/// `rest` 的第一段像短 SHA (7～39 位小寫 hex) 時回傳 (前綴, 路徑)。
+/// 同名的分支或 tag 優先，找不到時才當成 commit
+pub fn short_sha(rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim_end_matches('/');
+    let (first, path) = rest.split_once('/').unwrap_or((rest, ""));
+    ((MIN_SHORT_SHA..40).contains(&first.len()) && first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| (first.to_string(), path.to_string()))
+}
+
+/// 短 SHA 解析不到時的錯誤 (不猜測：要完整的 SHA)
+pub fn short_sha_error(prefix: &str) -> String {
+    format!("{prefix} looks like a short commit SHA that is not a branch or tag tip; use the full 40-character SHA")
+}
+
 /// `git ls-remote` 的結果 (commit, ref 名稱) → `rest` 指的 commit 與路徑。分支優先於 tag；
-/// annotated tag 以 `^{}` (指向的 commit) 為準
+/// annotated tag 以 `^{}` (指向的 commit) 為準。短 SHA (網址中的 `/tree/a1b2c3d/…`) 只能對到
+/// 分支或 tag 指向的 commit (ls-remote 只列這些；git 不能以短 SHA 取得)，且要唯一
 pub fn resolve_ref(refs: &[(String, String)], rest: &str) -> Result<(String, String), String> {
     let find = |name: &str| refs.iter().find(|(_, r)| r == name).map(|(s, _)| s.clone());
     let sha = |s: Option<String>| s.filter(|s| valid_sha(s));
@@ -160,7 +178,25 @@ pub fn resolve_ref(refs: &[(String, String)], rest: &str) -> Result<(String, Str
                     .or_else(|| sha(find(&format!("refs/tags/{name}"))))
                     .map(|s| (s, p))
             })
-            .ok_or_else(|| "no such branch or tag (or use a full commit SHA)".into()),
+            .map_or_else(
+                || match short_sha(rest) {
+                    Some((prefix, p)) => {
+                        let mut hits: Vec<&String> = refs
+                            .iter()
+                            .map(|(s, _)| s)
+                            .filter(|s| valid_sha(s) && s.starts_with(&prefix))
+                            .collect();
+                        hits.sort();
+                        hits.dedup();
+                        match hits.as_slice() {
+                            [one] => Ok(((*one).clone(), p)),
+                            _ => Err(short_sha_error(&prefix)),
+                        }
+                    }
+                    None => Err("no such branch or tag (or use a full commit SHA)".into()),
+                },
+                Ok,
+            ),
     }
 }
 
@@ -421,6 +457,32 @@ mod tests {
             assert!(resolve_ref(&refs(), bad).is_err(), "{bad}");
         }
         assert!(resolve_ref(&[], "").is_err(), "no HEAD");
+    }
+
+    /// 短 SHA：同名的分支、tag 優先；否則只對到唯一的 ref tip；大寫、太短、對到多個或都不是 tip 時錯誤並說明要完整 SHA
+    #[test]
+    fn short_shas_resolve_only_to_unique_tips() {
+        let x = |c: char| c.to_string().repeat(40);
+        let mut r = refs();
+        r.push(("ddd1234".to_string() + &"0".repeat(33), "refs/heads/ddd1234".into()));
+        r.push(("ab12345".to_string() + &"1".repeat(33), "refs/heads/z1".into()));
+        r.push(("ab12345".to_string() + &"2".repeat(33), "refs/heads/z2".into()));
+        // 7 位 a：main 與 HEAD 是同一個 commit (去重後唯一)
+        assert_eq!(resolve_ref(&r, "aaaaaaa/skills").unwrap(), (x('a'), "skills".into()));
+        assert_eq!(resolve_ref(&r, &"b".repeat(39)).unwrap(), (x('b'), "".into()));
+        // 同名的分支優先 (不是以它為前綴的 commit)
+        assert_eq!(
+            resolve_ref(&r, "ddd1234").unwrap().0,
+            "ddd1234".to_string() + &"0".repeat(33)
+        );
+        for bad in ["ab12345", "1234567", "AAAAAAA", "aaaaaa", "aaaaaaz"] {
+            let e = resolve_ref(&r, bad).unwrap_err();
+            assert!(e.contains("full") && e.contains("SHA"), "{bad}: {e}");
+        }
+        assert_eq!(short_sha("a1b2c3d/x/y"), Some(("a1b2c3d".into(), "x/y".into())));
+        for no in ["main", "a1b2c3", &"a".repeat(40), "A1B2C3D", "a1b2c3g"] {
+            assert_eq!(short_sha(no), None, "{no}");
+        }
     }
 
     #[test]

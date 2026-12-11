@@ -28,6 +28,7 @@ uran start
 | 對話 | 只有 trusted_users @bot 的留言是對 agent 說的話 |
 | | agent 預設回在那則留言的 thread |
 | | 同一個 MR／Issue 處理中又被 @ 時併入原任務 |
+| | agent 沒重新 `checkout` 看過併入的要求前，不能把任務標為 done |
 | 自動審查 | 用 MR 範本或 GitLab 的自動化規則自動加上觸發 label |
 | | 範圍內的 MR 就都自動審查 |
 | | 個別 MR 加 `skip-ai` 跳過 |
@@ -53,6 +54,8 @@ uran start
 | | 失敗時附原因 |
 | | 超過 3 個間隔沒有回報時標示 STALE |
 | 沒有任務時 | `~/.uran/state/daemon.log` 列出每個被略過的 To-Do 與原因 |
+| | 範圍外、類型或觸發關閉、觸發者或建立者不可信的 To-Do 會標為 done，之後改設定也不再處理，要重新 @ bot |
+| | 用自己的帳號當 bot 時，這些 To-Do 也會從你的 To-Do 清單消失 |
 | | 例如不在範圍、觸發者不在 trusted_users、不是 Developer |
 | | 或建立者不可信、早於啟用時間 |
 | | 換了 token 或權限後，之前因權限略過的 To-Do 會重新檢查 |

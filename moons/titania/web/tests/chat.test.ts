@@ -1,0 +1,298 @@
+import { describe, expect, it } from "vitest";
+import type { ChatEvent, ChatView } from "../src/api/types";
+import {
+  clampListWidth,
+  LIST_WIDTH,
+  parseListWidth,
+  stepListWidth,
+  activeAsk,
+  canClose,
+  canSend,
+  canStop,
+  chatOfTask,
+  checkChatText,
+  cleanBlock,
+  countdown,
+  diffKind,
+  diffStat,
+  firstWaiting,
+  groupEvents,
+  mergeEvents,
+  REBASE,
+  streamBase,
+  visibleFrom,
+  WINDOW,
+  permitState,
+  preview,
+  resumable,
+  shown,
+  toolSummary,
+  TRUNCATED_MARK,
+  type Item,
+} from "../src/lib/chat";
+import { REPLACEMENT as R } from "../src/lib/text";
+
+const ev = (seq: number, kind: string, extra: Partial<ChatEvent> = {}): ChatEvent => ({ seq, ts_ms: 1000 * seq, turn: 1, kind, ...extra });
+const chat = (extra: Partial<ChatView> = {}): ChatView => ({
+  id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+  agent: "main",
+  environment: "default",
+  origin: "web",
+  state: "idle",
+  task_id: null,
+  title: "t",
+  turn: 1,
+  created_ms: 0,
+  updated_ms: 0,
+  permit: null,
+  ...extra,
+});
+const ch = (n: number) => String.fromCodePoint(n);
+
+describe("看不見的字元", () => {
+  it("控制、bidi、零寬字元換成 �；保留換行與 tab", () => {
+    expect(cleanBlock(`a${ch(0x202e)}b${ch(0x200b)}c${ch(0x1b)}[0m`)).toBe(`a${R}b${R}c${R}[0m`);
+    expect(cleanBlock("x\n\ty")).toBe("x\n\ty");
+    expect(cleanBlock("a\rb")).toBe(`a${R}b`);
+    expect(cleanBlock(null)).toBe("");
+  });
+
+  it("事件的文字、tool 名稱與輸入都經過清洗", () => {
+    const items = groupEvents([ev(1, "user", { text: `hi${ch(0x2066)}` }), ev(2, "tool_use", { tool: `Ba${ch(0x200d)}sh`, input: `{"command":"ls${ch(0x202e)}"}` })]);
+    expect(items[0]).toMatchObject({ kind: "user", text: `hi${R}` });
+    expect(items[1]).toMatchObject({ kind: "tool", tool: `Ba${R}sh`, summary: `ls${R}` });
+  });
+});
+
+describe("長內容收合", () => {
+  it("超過行數時截到第 N 行", () => {
+    const text = Array.from({ length: 50 }, (_, i) => `L${i + 1}`).join("\n");
+    const p = preview(text, 30, 100_000);
+    expect(p.more).toBe(true);
+    expect(p.head.split("\n")).toHaveLength(30);
+    expect(p.head.endsWith("L30")).toBe(true);
+  });
+
+  it("超過字元數時截到上限 (以字元計，不切開代理對)", () => {
+    const p = preview("😀".repeat(10), 30, 4);
+    expect(p).toEqual({ head: "😀😀😀😀", more: true });
+  });
+
+  it("剛好在上限內、或只多最後的換行：不收合", () => {
+    const text = Array.from({ length: 30 }, (_, i) => `L${i}`).join("\n");
+    expect(preview(text, 30, 100_000)).toEqual({ head: text, more: false });
+    expect(preview(`${text}\n`, 30, 100_000).more).toBe(false);
+    expect(preview("abcd", 30, 4)).toEqual({ head: "abcd", more: false });
+  });
+});
+
+describe("截斷標示", () => {
+  it("被截斷的內容接上標示 (另起一行)", () => {
+    expect(shown("abc", true)).toBe(`abc\n${TRUNCATED_MARK}`);
+    expect(shown("abc\n", true)).toBe(`abc\n${TRUNCATED_MARK}`);
+    expect(shown("abc", false)).toBe("abc");
+  });
+
+  it("tool 結果與回合結束保留 truncated 旗標", () => {
+    const items = groupEvents([ev(1, "tool_use", { tool: "Read", input: "{}" }), ev(2, "tool_result", { text: "x", truncated: true }), ev(3, "turn_end", { text: "done", truncated: true, duration_ms: 1500 })]);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ kind: "tool", result: { text: "x", error: false, truncated: true } });
+    expect(items[1]).toMatchObject({ kind: "end", truncated: true, durationMs: 1500, error: false });
+    expect(items[1]).toMatchObject({ tokens: null });
+    const used = groupEvents([ev(1, "turn_end", { text: "ok", duration_ms: 10, input_tokens: 1200, output_tokens: 340 })]);
+    expect(used[0]).toMatchObject({ kind: "end", tokens: { input: 1200, output: 340 } });
+  });
+});
+
+describe("tool 呼叫與結果", () => {
+  it("結果接到同一回合最早還沒有結果的呼叫 (並行呼叫依序)", () => {
+    const items = groupEvents([
+      ev(1, "tool_use", { tool: "Read", input: '{"file_path":"a.ts"}' }),
+      ev(2, "tool_use", { tool: "Grep", input: '{"pattern":"foo"}' }),
+      ev(3, "tool_result", { text: "A" }),
+      ev(4, "tool_result", { text: "B", error: true }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["tool", "tool"]);
+    expect(items[0]).toMatchObject({ tool: "Read", summary: "a.ts", result: { text: "A", error: false } });
+    expect(items[1]).toMatchObject({ tool: "Grep", summary: "foo", result: { text: "B", error: true } });
+  });
+
+  it("找不到呼叫的結果 (別的回合) 單獨顯示", () => {
+    const items = groupEvents([ev(1, "tool_use", { tool: "Read", input: "{}" }), ev(2, "turn_end", { text: "" }), ev(3, "tool_result", { text: "orphan", turn: 2 })]);
+    expect(items.map((i) => i.kind)).toEqual(["tool", "end", "tool"]);
+    expect(items[0]).toMatchObject({ result: null });
+    expect(items[2]).toMatchObject({ tool: "", result: { text: "orphan" } });
+  });
+
+  it("摘要：常見欄位優先，單行、最多 120 字元；不是 JSON 時用原文", () => {
+    expect(toolSummary('{"description":"d","command":"npm test\\n  -- csv"}')).toBe("npm test -- csv");
+    expect(toolSummary('{"x":1,"y":"first"}')).toBe("first");
+    expect(toolSummary("not json")).toBe("not json");
+    expect(toolSummary('{"a":1}')).toBe("");
+    expect(toolSummary(undefined)).toBe("");
+    const long = toolSummary(JSON.stringify({ path: "p".repeat(500) }));
+    expect(Array.from(long)).toHaveLength(120);
+    expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("合併事件", () => {
+  it("只加入比最後一筆新的；重複與亂序的推送不重複", () => {
+    const a = [ev(1, "user"), ev(2, "text")];
+    expect(mergeEvents(a, [ev(2, "text"), ev(4, "text"), ev(3, "text")]).map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+    expect(mergeEvents(a, [ev(1, "user")])).toEqual(a);
+    expect(mergeEvents([], [ev(5, "text")]).map((e) => e.seq)).toEqual([5]);
+  });
+});
+
+describe("權限詢問", () => {
+  const ask = ev(1, "permit", { tool: "Bash", input: '{"command":"npm test"}', allow: null });
+  const permit = { request_id: "0f8fad5b-d9cb-469f-a165-70867728950f", tool: "Bash", input: "{}", truncated: false, sha256: "0".repeat(64), expires_ms: 600_000 };
+
+  it("詢問與回答合成一張卡片 (回答接到同一回合最後一個還沒回答的詢問)", () => {
+    const items = groupEvents([ask, ev(2, "permit", { tool: "Bash", allow: true, ts_ms: 4242 })]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "permit", tool: "Bash", allow: true, answeredMs: 4242, reason: "" });
+  });
+
+  it("狀態：可回答、已允許、已拒絕、逾時、回合已結束", () => {
+    const [open] = groupEvents([ask]) as [Extract<Item, { kind: "permit" }>];
+    expect(permitState(open, true, 0, 600_000)).toBe("ask");
+    expect(permitState(open, true, 600_000, 600_000)).toBe("expired");
+    expect(permitState(open, false, 0, null)).toBe("void");
+    const [yes] = groupEvents([ask, ev(2, "permit", { allow: true })]) as [Extract<Item, { kind: "permit" }>];
+    expect(permitState(yes, false, 0, null)).toBe("allowed");
+    const [no] = groupEvents([ask, ev(2, "permit", { allow: false })]) as [Extract<Item, { kind: "permit" }>];
+    expect(permitState(no, false, 0, null)).toBe("denied");
+    const [late] = groupEvents([ask, ev(2, "permit", { allow: false, text: "no answer in 10 minutes" })]) as [Extract<Item, { kind: "permit" }>];
+    expect(permitState(late, false, 0, null)).toBe("expired");
+  });
+
+  it("可以回答的只有 waiting 對話最後一個還沒回答的詢問", () => {
+    const items = groupEvents([ask, ev(2, "permit", { allow: false }), ev(3, "permit", { tool: "Edit", allow: null })]);
+    expect(activeAsk(items, chat({ state: "waiting", permit }))).toBe(3);
+    expect(activeAsk(items, chat({ state: "running", permit: null }))).toBeNull();
+    expect(activeAsk(items, chat({ state: "waiting", permit: null }))).toBeNull();
+    expect(activeAsk(items, null)).toBeNull();
+    // 回合結束後的舊詢問不能回答
+    expect(activeAsk(groupEvents([ask, ev(2, "turn_end", { text: "" })]), chat({ state: "waiting", permit }))).toBeNull();
+  });
+
+  it("剩餘時間 m:ss (無條件進位到秒；到期為 0:00)", () => {
+    expect(countdown(600_000, 0)).toBe("10:00");
+    expect(countdown(582_001, 0)).toBe("9:43");
+    expect(countdown(1, 0)).toBe("0:01");
+    expect(countdown(0, 5)).toBe("0:00");
+  });
+
+  it("最早到期的詢問 (鈴鐺的「回答」開這段)", () => {
+    const a = chat({ id: "a", state: "waiting", permit: { ...permit, expires_ms: 9 } });
+    const b = chat({ id: "b", state: "waiting", permit: { ...permit, expires_ms: 5 } });
+    expect(firstWaiting([chat(), a, b])?.id).toBe("b");
+    expect(firstWaiting([chat()])).toBeNull();
+  });
+});
+
+describe("操作與輸入", () => {
+  it("狀態決定可以做的事", () => {
+    expect(["running", "waiting", "idle", "failed", "closed"].map((s) => [canSend(s), canStop(s), canClose(s)])).toEqual([
+      [false, true, false],
+      [false, true, false],
+      [true, false, true],
+      [true, false, true],
+      [false, false, false],
+    ]);
+  });
+
+  it("送出的文字：不可空白、可換行與 tab、不可有看不見的字元、NFC、64 KiB", () => {
+    expect(checkChatText("檔名加上日期\n\tok")).toBeNull();
+    expect(checkChatText("")).not.toBeNull();
+    expect(checkChatText(" \n\t")).not.toBeNull();
+    expect(checkChatText(`a${ch(0x200b)}b`)).not.toBeNull();
+    expect(checkChatText(`a${ch(0x202e)}b`)).not.toBeNull();
+    expect(checkChatText("a\rb")).not.toBeNull();
+    expect(checkChatText(`e${ch(0x301)}`)).not.toBeNull();
+    expect(checkChatText("a".repeat(65536))).toBeNull();
+    expect(checkChatText("a".repeat(65537))).not.toBeNull();
+    // 中文 3 bytes：21845 字 = 65535 bytes
+    expect(checkChatText("字".repeat(21845))).toBeNull();
+    expect(checkChatText("字".repeat(21846))).not.toBeNull();
+  });
+
+  it("接續的對話：同一個 Agent 的 idle 對話，新的在前；任務的對話取最近的", () => {
+    const list = [chat({ id: "1", updated_ms: 1 }), chat({ id: "2", updated_ms: 3 }), chat({ id: "3", state: "running" }), chat({ id: "4", agent: "other" })];
+    expect(resumable(list, "main").map((c) => c.id)).toEqual(["2", "1"]);
+    const tasks = [chat({ id: "x", task_id: 7, updated_ms: 1 }), chat({ id: "y", task_id: 7, updated_ms: 2 }), chat({ id: "z", task_id: 8 })];
+    expect(chatOfTask(tasks, 7)?.id).toBe("y");
+    expect(chatOfTask(tasks, 9)).toBeNull();
+  });
+});
+
+describe("diff", () => {
+  const diff = ["diff --git a/x b/x", "index 1..2 100644", "--- a/x", "+++ b/x", "@@ -1,2 +1,3 @@", " keep", "-old", "+new", "+more", "diff --git a/y b/y", "new file mode 100644", "@@ -0,0 +1 @@", "+y"].join("\n");
+
+  it("檔案數與增減行數 (不含 ---、+++ 標頭)", () => {
+    expect(diffStat(diff)).toEqual({ files: 2, add: 3, del: 1 });
+    expect(diffStat("")).toEqual({ files: 0, add: 0, del: 0 });
+  });
+
+  it("每一行的種類", () => {
+    expect(diff.split("\n").map(diffKind)).toEqual(["file", "file", "file", "file", "hunk", "ctx", "del", "add", "add", "file", "file", "hunk", "add"]);
+  });
+});
+
+describe("清單寬度", () => {
+  it("限制在 180–560 並取整數", () => {
+    expect(clampListWidth(100)).toBe(180);
+    expect(clampListWidth(180)).toBe(180);
+    expect(clampListWidth(300.4)).toBe(300);
+    expect(clampListWidth(300.5)).toBe(301);
+    expect(clampListWidth(560)).toBe(560);
+    expect(clampListWidth(561)).toBe(560);
+    expect(clampListWidth(Number.NaN)).toBe(300);
+    expect(clampListWidth(Number.POSITIVE_INFINITY)).toBe(300);
+  });
+  it("存的值只認十進位整數", () => {
+    expect(parseListWidth(null)).toBe(LIST_WIDTH.initial);
+    expect(parseListWidth("420")).toBe(420);
+    expect(parseListWidth("9999")).toBe(560);
+    expect(parseListWidth("12")).toBe(180);
+    for (const bad of ["", "-1", "1e3", "0x200", " 300", "300px", "300.5", "12345", "３００"]) expect(parseListWidth(bad)).toBe(300);
+  });
+  it("鍵盤：←→ 16px、Home、End，其他鍵不處理", () => {
+    expect(stepListWidth(300, "ArrowLeft")).toBe(284);
+    expect(stepListWidth(300, "ArrowRight")).toBe(316);
+    expect(stepListWidth(190, "ArrowLeft")).toBe(180);
+    expect(stepListWidth(550, "ArrowRight")).toBe(560);
+    expect(stepListWidth(300, "Home")).toBe(180);
+    expect(stepListWidth(300, "End")).toBe(560);
+    expect(stepListWidth(300, "ArrowUp")).toBeNull();
+    expect(stepListWidth(300, "Enter")).toBeNull();
+  });
+});
+
+describe("streamBase (即時更新的起點)", () => {
+  it("只在落後 REBASE 個以上、第一次或換了對話時前進", () => {
+    expect(streamBase(null, 120)).toBe(120);
+    expect(streamBase(120, 120)).toBe(120);
+    expect(streamBase(120, 120 + REBASE - 1)).toBe(120);
+    expect(streamBase(120, 120 + REBASE)).toBe(120 + REBASE);
+    expect(streamBase(120, 0)).toBe(0);
+    expect(streamBase(null, 0)).toBe(0);
+    // 一次推送最多 200 筆：REBASE 小於它，起點在推送填滿之前前進
+    expect(REBASE).toBeLessThan(200);
+  });
+});
+
+describe("visibleFrom (長對話只顯示最後幾項)", () => {
+  it("超過顯示數時從後面算起，不超過時從頭", () => {
+    expect(visibleFrom(10, WINDOW)).toBe(0);
+    expect(visibleFrom(WINDOW, WINDOW)).toBe(0);
+    expect(visibleFrom(WINDOW + 1, WINDOW)).toBe(1);
+    expect(visibleFrom(1000, WINDOW)).toBe(700);
+    expect(visibleFrom(1000, WINDOW * 2)).toBe(400);
+    expect(visibleFrom(1000, 5000)).toBe(0);
+    expect(visibleFrom(0, WINDOW)).toBe(0);
+    expect(visibleFrom(5, -3)).toBe(5);
+  });
+});

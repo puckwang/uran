@@ -19,6 +19,10 @@ use crate::MAX_LINE;
 
 type Reply = Result<Value, String>;
 
+/// 等不到 core 的回覆：core 仍可能完成 (留言、push)；同樣的參數重送時 core 回傳上次的結果或說明，不會重複送出
+pub const TIMED_OUT: &str = "uran core did not answer in time; the request may still complete: \
+call the same tool again with the same arguments to get its result instead of changing them";
+
 #[derive(Default)]
 struct Inner {
     /// (連線編號, 寫入端)
@@ -128,7 +132,7 @@ impl Relay {
             Ok(Err(_)) => Err("uran core disconnected".into()),
             Err(_) => {
                 self.inner.lock().await.pending.remove(&id);
-                Err("uran core did not answer in time".into())
+                Err(TIMED_OUT.into())
             }
         }
     }
@@ -302,8 +306,9 @@ mod tests {
         );
         assert_eq!(
             relay.call("complete_task", "main", "", json!({})).await.unwrap_err(),
-            "uran core did not answer in time"
+            TIMED_OUT
         );
+        assert!(TIMED_OUT.starts_with("uran core did not answer in time"));
     }
 
     #[tokio::test]

@@ -83,6 +83,7 @@ titania serve：uran-titania 容器，network_mode: none
 | 一條控制通道 | 已有通道時，新的連線直接關閉 |
 | | 通道中斷時，等待中的請求立即失敗 |
 | 送往 core 的請求 | 同時最多 8 個 (core 的上限)，其他排隊 |
+| | 慢的 op (`Op::slow` 與 `claude.add` 等取得) 另外要拿 4 個名額之一：再多也只佔 4 個，總覽、任務、核准的讀取不必等它們 |
 | | 名額跟著等待中的請求，收到回覆或通道中斷時才釋放；HTTP 端逾時不釋放，所以 core 端不會超過上限 |
 | | 通道中斷後的 API 回 503，session 保留 |
 | init 更新 | 新通道的 init 可更新帳密、憑證、port、網域與 session 的時間上限 |

@@ -71,7 +71,9 @@ pub fn valid_base(b: &str) -> bool {
 }
 
 /// 在 agent 容器內執行 git 的 shell 腳本 (`$1` 為 repo、`$2` 為基準；都是位置參數，不經字串組合)：
-/// 1. `git diff -U0 <基準>`：已追蹤的檔案
+/// 1. `git diff -U0 $(git merge-base <基準> HEAD)`：已追蹤的檔案。與基準的分歧點比較 (同 `<基準>...HEAD` 再加上
+///    工作目錄的修改)：基準 (例如 MR 的目標分支) 在開分支後前進時，基準上別人的變更不會變成反向的項目。
+///    找不到分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與基準比較
 /// 2. 還沒 `git add` 的新檔案 (`ls-files --others --exclude-standard`，最多 [`MAX_ITEMS`] 個)：各以
 ///    `git diff --no-index /dev/null <檔案>` 輸出 (檔名在 `--` 之後，不會被當成選項)
 ///
@@ -81,7 +83,8 @@ const GIT_SCRIPT: &str = "\
 C='-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= -c diff.noprefix=false -c diff.mnemonicPrefix=false'
 O='--no-ext-diff --no-textconv --no-color --no-renames -U0 --src-prefix=a/ --dst-prefix=b/'
 cd -- \"$1\" || exit 1
-git $C diff $O --end-of-options \"$2\" -- || exit 1
+b=$(git $C merge-base --end-of-options \"$2\" HEAD 2>/dev/null) || b=$2
+git $C diff $O --end-of-options \"$b\" -- || exit 1
 cd -- \"$(git $C rev-parse --show-toplevel)\" || exit 1
 git $C ls-files -z --others --exclude-standard | head -z -n 2000 | xargs -0 -r -n 1 git $C diff $O --no-index -- /dev/null
 exit 0
@@ -101,6 +104,13 @@ pub fn git_args(agent: &str, rel: &str, base: &str) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+/// WebUI 對話的「變更」：同 [`git_args`] 對 `HEAD`，但帶 3 行上下文 (給人看)
+pub fn view_args(agent: &str, rel: &str) -> Vec<String> {
+    let mut a = git_args(agent, rel, "HEAD");
+    a[2] = GIT_SCRIPT.replace(" -U0 ", " -U3 ");
+    a
 }
 
 /// git 以 C 字串引號表示的路徑 (含引號、反斜線、控制字元的檔名：`"b/we\"ird\tname"`) → 原本的路徑；
@@ -456,6 +466,22 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// 對話的「變更」：與 git_args 相同的腳本 (關閉 hooks、fsmonitor、外部 diff)，只把上下文改為 3 行
+    #[test]
+    fn view_args_only_widen_the_context() {
+        let base = git_args("main", "team/app", "HEAD");
+        let view = view_args("main", "team/app");
+        assert_eq!(base.len(), view.len());
+        assert!(base[2].contains(" -U0 ") && !base[2].contains(" -U3 "));
+        assert!(view[2].contains(" -U3 ") && !view[2].contains(" -U0 "));
+        assert_eq!(view[2].replace(" -U3 ", " -U0 "), base[2]);
+        for (i, (a, b)) in base.iter().zip(&view).enumerate() {
+            if i != 2 {
+                assert_eq!(a, b, "{i}");
+            }
+        }
+    }
+
     #[test]
     fn diff_hunks_use_new_line_numbers() {
         let diff = "\
@@ -630,7 +656,8 @@ diff --git a/my file.txt b/my file.txt
             "core.hooksPath=/dev/null",
             "--no-ext-diff",
             "--no-textconv",
-            "--end-of-options \"$2\" --",
+            "merge-base --end-of-options \"$2\" HEAD",
+            "--end-of-options \"$b\" --",
             "--no-index -- /dev/null",
         ] {
             assert!(a[2].contains(want), "{want}");
@@ -710,6 +737,93 @@ diff --git a/my file.txt b/my file.txt
         argv[5] = "no-such-ref".into();
         let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
         assert!(!out.status.success());
+    }
+
+    /// 基準在開分支後前進：只列這個分支 (含工作目錄) 的變更，基準上別人的變更不會變成反向的項目 (merge-base)；
+    /// 基準是 HEAD 的祖先時與原本相同；沒有共同祖先時直接與基準比較；`..` 範圍仍不接受
+    #[test]
+    fn git_script_diffs_from_the_merge_base() {
+        let has = |c: &str| {
+            std::process::Command::new(c)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !has("git") || !has("xargs") || !has("head") {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "1\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(repo.join("a.txt"), "1\nX\n3\n").unwrap();
+        git(&["commit", "-q", "-am", "feature"]);
+        // 目標分支前進：別人改了 b.txt、新增 c.txt
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(repo.join("b.txt"), "1\nother\n").unwrap();
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "main moved"]);
+        git(&["checkout", "-q", "feature"]);
+        // 還沒 commit 的修改也列出
+        std::fs::write(repo.join("a.txt"), "1\nX\n3\n4\n").unwrap();
+        let run = |base: &str| {
+            let mut argv = git_args("main", "x", base);
+            argv[4] = repo.display().to_string();
+            let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+            assert!(out.status.success(), "{base}: {}", String::from_utf8_lossy(&out.stderr));
+            let mut got: Vec<(String, i64, i64)> = parse_diff(&String::from_utf8_lossy(&out.stdout))
+                .into_iter()
+                .map(|h| (h.file, h.start, h.end))
+                .collect();
+            got.sort();
+            got
+        };
+        let w = |f: &str, s, e| (f.to_string(), s, e);
+        assert_eq!(run("main"), [w("a.txt", 2, 2), w("a.txt", 4, 4)]);
+        // 基準是 HEAD 的祖先 (HEAD~1)：與直接比較相同
+        assert_eq!(run("HEAD~1"), [w("a.txt", 2, 2), w("a.txt", 4, 4)]);
+        assert_eq!(run("HEAD"), [w("a.txt", 4, 4)]);
+        // 沒有共同祖先：直接與基準比較 (不失敗)
+        git(&["checkout", "-q", "--orphan", "lonely"]);
+        git(&["rm", "-rqf", "--cached", "."]);
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            let _ = std::fs::remove_file(repo.join(f));
+        }
+        std::fs::write(repo.join("z.txt"), "z\n").unwrap();
+        git(&["add", "z.txt"]);
+        git(&["commit", "-q", "-m", "lonely"]);
+        git(&["checkout", "-q", "feature"]);
+        let got = run("lonely");
+        assert!(
+            got.iter().any(|h| h.0 == "z.txt") && got.iter().any(|h| h.0 == "a.txt"),
+            "{got:?}"
+        );
+        // 範圍與選項形狀的基準仍拒絕
+        for bad in ["main...HEAD", "main..HEAD", "--output=/tmp/x", "-p"] {
+            assert!(!valid_base(bad), "{bad}");
+        }
     }
 
     /// 沒有 hunk 的檔案 (二進位、只改權限、空檔) 列一項，行號 0；`diff --git` 那一行的路徑可含空白與引號

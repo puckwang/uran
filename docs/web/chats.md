@@ -1,0 +1,223 @@
+# 對話
+
+在 WebUI 對 Agent 下指令、即時看它的輸出、回答它的權限詢問、接著講下一句。Auto 的每次執行也是一段對話，結束後可以接續。整體的連線與權限見 [WebUI](README.md)。
+
+範例：在「對話」選 Agent `main`，輸入「在 team/app 加上匯出 CSV」。畫面即時顯示 Agent 的文字、tool 呼叫與結果。它要執行 `npm test` 時出現權限詢問，按「允許」。回合結束後輸入「檔名加上日期」，Agent 接著同一段對話繼續。
+
+## 運作原理
+
+每一回合是 core daemon 在 Agent 所屬 Environment 的容器內啟動的一個 `claude -p`，回合之間沒有程序在執行。下一句用同一個 id 接續。
+
+```mermaid
+sequenceDiagram
+  participant U as 瀏覽器
+  participant D as core daemon
+  participant C as 容器內的 claude
+  U->>D: 開始 (Agent、文字或任務)
+  D->>C: 啟動 claude -p，指定對話 id
+  C-->>D: 輸出事件
+  D-->>U: 遮蔽秘密後存檔，推送
+  C->>D: 權限詢問，經 miranda
+  D-->>U: 顯示 tool 與輸入
+  U->>D: 允許或拒絕
+  D-->>C: 結果
+  C-->>D: 回合結束
+  U->>D: 下一句
+  D->>C: 啟動 claude -p，接續同一個 id
+```
+
+titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
+
+## 行為
+
+### 開始
+
+| 方式 | 入口 | 結果 |
+|---|---|---|
+| 新對話 | 對話頁、Agent 頁的「新對話」 (新對話的畫面，不是對話框) | 以輸入的第一句開始第一回合 |
+| 立即開始 | 任務面板，`queued` 的任務 | daemon 以 Agent 的名義 claim 任務並開始，不必開 Auto |
+| 繼續對話 | 任務面板，這個任務有對話時 | 開啟那段對話 |
+| Auto | daemon 交付任務時 | 建立一段來源為 `auto` 的對話 |
+
+| 情況 | 結果 |
+|---|---|
+| Environment 被誘餌檔鎖住，或容器的掛載、managed 設定不符 | 409，回傳原因 |
+| Environment 的容器沒在執行 | 先啟動容器 |
+| 稽核寫不進去 | 拒絕，不啟動 |
+| 立即開始：任務指定給別的 Agent | 只能用那個 Agent |
+| 立即開始：任務沒有指定 | 要選 Agent，任務改為指定給它 |
+| 立即開始：不受信任的任務還沒核准 | 409，先核准 `auto untrusted` |
+| 立即開始：GitLab 任務而 oberon 沒連線 | 409 |
+| 立即開始：[觸發者限制](../architecture.md#claude-訂閱的觸發者限制)使 Auto 不啟動這個任務 | 409，規則與 Auto 相同 |
+| 立即開始：選「接續」這個 Agent 的一段 `idle` 對話 | 任務在那段對話的下一回合處理 |
+| 接續：Agent 已改到別的 Environment | 409，要開新對話 (對話固定在建立時的 Environment) |
+| 接續：Environment 改名後 | 可以：改名時對話跟著改成新名稱 |
+
+- 新對話是互動 session：觸發者限制下能做的事與 `uran agent` 相同；但不會讓同一個 Environment 執行中的 Auto 失去 Auto 身分 (`uran agent` 會)。
+- 立即開始的回合在觸發者限制下視為 Auto 的 session。
+- 提示不含 GitLab 上的文字，與 Auto 相同。
+
+### 回合
+
+| 項目 | 行為 |
+|---|---|
+| 時限 | [`web.chat_minutes`](../configuration.md#web) (預設 300 分鐘)，含立即開始的回合；到了由 daemon 停止，下一句接續同一個 session |
+| | 等使用者回答權限詢問的時間不計入，最多不計入時限本身 (牆上時間最多兩倍)；10 分鐘沒回答而逾時的計入 |
+| | Auto 執行的回合用 Agent 的 `task_minutes`，等待都計入 |
+| 權限 | Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 Auto 相同 |
+| | 不受信任的任務留下的對話，接續的回合也不載入會執行 repo 程式的 LSP |
+| | 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣 |
+| 模型 | Agent 的 `model` |
+| claude 的 session | claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的 |
+| 事件檔到 16 MiB | 停止回合，之後的輸出不記錄；回合結束的事件寫明原因，對話為 `failed` |
+| | Auto 的回合同樣停止，任務標為 failed |
+| 下一句 | 只有 `idle`、`failed` 的對話可以送出 |
+| | 回合進行中送出時回 409，要先停止 |
+| 停止 | 10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle` |
+| | 回合 claim 的任務標為 `failed`，規則同 Auto 的 session 被停止 |
+| 任務結束 | Agent 以 `complete_task` 結束任務後，對話留著，可以再送下一句 |
+| | 之後的回合沒有 claim 中的任務 |
+| 來源為 `auto` 的對話 | 在 WebUI 送出下一句後，那些回合的權限詢問由你回答 |
+
+### 狀態
+
+| 狀態 | 何時進入 | 可以做 |
+|---|---|---|
+| `running` | 開始、送出下一句、Auto 交付任務、權限詢問回答後 | 停止 |
+| `waiting` | 有權限詢問還沒回答 | 允許、拒絕、停止 |
+| `idle` | 回合正常結束，或被使用者停止 | 送出下一句、結束對話 |
+| `failed` | 回合逾時、claude 以非 0 結束 | 送出下一句、結束對話 |
+| | daemon 重啟時回合還在執行 (新的 daemon 在開始任何回合之前，停止容器內留下的回合) | |
+| `closed` | 使用者結束對話 | 只能看 |
+| | Agent 被刪除或改名 | |
+| | 30 天沒有活動 | |
+
+Agent 有 `running`、`waiting` 的對話時，改名、刪除、`uran stop`、`uran down` 都拒絕。
+
+### 權限詢問
+
+Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebUI 由你回答。
+
+| 情況 | 結果 |
+|---|---|
+| 來源為 `web` 的回合遇到詢問 | 對話進入 `waiting`，顯示 tool 名稱與輸入 |
+| | 列入待處理與鈴鐺 |
+| 允許、拒絕 | 只對這一次呼叫生效 |
+| | 要一律允許時修改 Agent 的 Tool 權限 |
+| 10 分鐘沒有回答 | 視為拒絕 |
+| 回合被停止、daemon 重啟 | 視為拒絕 |
+| 同一個詢問回答第二次 | 409 |
+| 來源為 `auto` 的回合遇到詢問 | 一律拒絕，不詢問 |
+| 不受信任的任務 (立即開始，或接續它留下的對話) 遇到詢問 | 一律拒絕，不詢問，與 Auto 相同 |
+| managed-settings 與 Tool 權限的 `deny` | 不詢問，直接拒絕 |
+| 同一段對話已有一個詢問還沒回答 | 新的詢問拒絕 |
+
+- 顯示的輸入遮蔽秘密，截到 16 KiB。截斷時標示，並顯示完整輸入的 SHA-256。
+- 回答以每個詢問的 `request_id` 對應，只能回答一次；稽核另記綁定 hash `sha256(對話 ‖ 回合 ‖ tool ‖ 正規化的輸入)`。
+
+### 內容
+
+| 事件 | 顯示 |
+|---|---|
+| 你的文字 | 原文 |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](README.md#資料驗證) |
+| tool 呼叫 | 名稱與輸入，預設收合 |
+| tool 結果 | 純文字，預設收合 |
+| 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
+| 回合結束 | 結果、耗時、用量 |
+
+- 不保存 Agent 的思考內容。
+- 每個事件截到 64 KiB。
+- 對話頁以[即時更新](README.md#即時更新)每 3 秒取一次新的事件。訂閱的 `after` 落後最後一筆 50 個以上才前進，不會每來一批就重新連線。
+- 長的對話只顯示最後 300 項，按「顯示較早的」每次再往前 300 項。
+- core 讀事件時以序號二分搜尋檔案中的位置，不從檔頭掃描。
+
+### 變更
+
+對話頁的「變更」顯示 Agent 登記的 repo 相對於 `HEAD` 的 diff，含還沒 `git add` 的新檔案。唯讀。
+
+| 項目 | 行為 |
+|---|---|
+| 執行位置 | core 在 Environment 的容器內以 agent 身分執行 `git diff`，不在主機執行 |
+| | 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../architecture.md#task-list) 相同 |
+| repo | 只能選這個 Agent 登記的 repo |
+| 容器沒在執行 | 不啟動容器，顯示說明 |
+| 上限 | 輸出 2 MiB：超過時只顯示前面的完整行，以 `!` 標示 (檔案數與行數只算顯示的部分) |
+| | 15 秒，超過時顯示錯誤 |
+| 顯示 | 純文字，遮蔽秘密 |
+
+## 介面
+
+### 前端 API
+
+| Method 與路徑 | 用途 |
+|---|---|
+| `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟) |
+| `GET /api/chats/events?id=&after=` | `after` 之後的事件，一次最多 200 筆 |
+| `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
+| `POST /api/chats/send` | 下一句：`{id, text}` |
+| `POST /api/chats/stop` | 停止回合：`{id}` |
+| `POST /api/chats/close` | 結束對話：`{id}` |
+| `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow}` |
+| `GET /api/chats/diff?id=&repo=` | 變更；超過 2 MiB 時 `truncated` |
+
+`/api/chats`、`/api/chats/events` 可以訂閱。
+
+| 欄位 | 規則 |
+|---|---|
+| `text` | 1 到 64 KiB，不全是空白，NFC |
+| | 可換行與 tab，無其他看不見的字元 |
+| `id`、`chat_id`、`request_id` | 小寫的 UUID |
+| `after` | 0 到 2^53−1 |
+| `repo` | 這個 Agent 登記的路徑，1 到 1024 bytes |
+
+### op
+
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.close`、`chats.permit`、`chats.diff`。`chats.start`、`chats.send` 屬於放寬的操作。
+
+### CLI
+
+`uran chat list|show <id>|stop <id>`，見 [cli.md](../cli.md#uran-chat)。
+
+### 稽核
+
+| 事件 | 內容 |
+|---|---|
+| `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256，不記文字 |
+| `chat`，`action: stop`、`close` | 對話 id |
+| `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash) |
+| `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
+
+都帶 `via: web`、`actor`，先寫入，寫不進去就不執行。`start`、`send` 與允許的 `permit` 記 `loosening: true`。
+
+## 設定與資料
+
+| 資料 | 位置 | 說明 |
+|---|---|---|
+| 對話紀錄 | `~/.uran/state/chats/` | 每段對話一個檔，權限 0600 |
+| | | 存入前遮蔽秘密 |
+| claude 的對話歷史 | agent home | agent 可寫，接續時由 claude 讀取 |
+
+| 上限 | 超過時 |
+|---|---|
+| 每段對話 16 MiB | 回合進行中到達時停止回合；之後不能再送出下一句，要開新對話 |
+| 合計 2 GiB | 依最後活動刪除最舊的 `closed` 對話；仍超過時刪除最舊的 `idle`、`failed` 對話 (回合進行中的不刪) |
+| `closed` 後 30 天 | 刪除 (30 天沒有活動而結束的，從結束時起算：最後活動後 60 天) |
+| 刪除的對話 | Auto 執行紀錄的對話一併清除 |
+| 在 WebUI 開始的未結束對話 200 段 | 開始新對話時 409 (Auto 的對話不算) |
+
+## 限制
+
+- 回合進行中不能插話，只能停止後再送出。
+- 在終端機以 `uran agent` 開的 session 不是對話，不出現在對話頁。
+- 權限詢問沒有「之後都允許」。
+- 遮蔽只認得 uran 保存的秘密。Agent 印出的其他秘密，例如 repo 內的 `.env`，會原樣存檔與顯示。
+- Agent 可以改寫 agent home 內的對話歷史，下一回合接續的內容可能與主機保存的紀錄不同。
+- Agent 直接呼叫權限詢問的 tool 時，你會看到一個詢問，但回答不會讓任何 tool 被允許。
+- titania 被攻破時的影響見[已知風險](../security.md#已知風險)。
+
+## 實作位置
+
+- `core/src/commands/`：對話的啟動、接續與紀錄在 daemon，op 在 `web` 一系列模組
+- `moons/miranda`：權限詢問的 tool
+- `moons/titania`：`web/` 的對話頁、`proto/` 的驗證

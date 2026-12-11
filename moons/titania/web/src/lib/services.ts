@@ -20,3 +20,26 @@ export function serviceAbout(name: string): string | null {
   if (name === "agent" || /^agent-env-[a-z][a-z0-9-]{0,31}$/.test(name)) return AGENT;
   return null;
 }
+
+const ROLE: Record<string, string> = {
+  egress: "對外連線",
+  "egress-oberon": "GitLab 連線",
+  "egress-github": "GitHub 連線",
+  portia: "套件 proxy",
+  prospero: "稽核",
+  audit: "稽核",
+  telemetry: "稽核",
+  miranda: "MCP relay",
+  oberon: "GitLab",
+  "oberon-github": "GitHub 取得",
+  titania: "WebUI",
+  db: "資料庫",
+  "agent-edit": "編輯 Claude 設定",
+};
+
+/** 服務名稱旁的短用途 (內部代號看不出用途)；不認得的為 null */
+export function serviceRole(name: string): string | null {
+  if (Object.prototype.hasOwnProperty.call(ROLE, name)) return ROLE[name]!;
+  if (name === "agent" || /^agent-env-[a-z][a-z0-9-]{0,31}$/.test(name)) return "Agent";
+  return null;
+}

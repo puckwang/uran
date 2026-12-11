@@ -2,6 +2,15 @@
 
 `settings.toml` 中 `gitlab.*` 的設定鍵與 oberon 容器。其他設定見 [configuration.md](../configuration.md)。
 
+執行中的 core daemon 以「啟動時的設定」與「目前存檔的設定」中較嚴格的一方處理請求：
+
+| 變更 | 生效 |
+|---|---|
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除信任的人、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push、Auto 啟動) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
+| 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
+| 設定讀不到 | 停止處理 GitLab |
+
 | key | 預設 | 說明 |
 |---|---|---|
 | `gitlab.enabled` | `false` | 為 `true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon |
@@ -46,14 +55,16 @@
 | | | 改變需 `--yes` |
 | | | 例外是別人開的 MR 的來源分支，見 [push 的分支](README.md#push-的分支) |
 | `gitlab.comment_visibility` | `internal` | `internal`：只有專案成員看得到的 internal note |
-| | | `public`：需 `--yes` |
-| | | 下次 `uran start` 生效，`uran status` 顯示目前的設定 |
+| | | `public`：需 `--yes`，下次 `uran start` 生效 |
+| | | `uran status` 顯示目前的設定 |
 | | | 觸發的 thread 是 internal 時，回覆與新的 thread 都是 internal |
 | `gitlab.comment_prefix` | 空 | agent 的留言與回覆、送出審查的總結、MR 描述之前加上的文字，以空行分隔 |
 | | | 例：`<sub>此內容由 {agent} 產生。</sub>`；`{agent}` 換成 Agent 名稱 |
-| | | 清洗 agent 的內容之後才加上，HTML 不跳脫 (使用者設定的可信內容) |
+| | | 清洗 agent 的內容之後才加上，不改寫；改以留言清洗的規則檢查，不合時拒絕 |
 | | | 一行、最多 255 字，不可有控制字元與隱藏字元 |
 | | | 開頭 (略過空白) 不可是 `/`：GitLab 會當成 quick action |
+| | | 不可有 @mention (`@all` 等；`@` 前面要是 ASCII 英數或 `_`，`{agent}` 後面不可接 `@`)、`&`、圖片與影音嵌入 (`![`) |
+| | | HTML 只限不帶屬性的 `<sub>`、`<sup>`、`<b>`、`<i>`、`<em>`、`<strong>`、`<small>`、`<br>` |
 | | | bot 的固定通知與 internal 時送出審查的固定文字不加 |
 | | | 下次 `uran start` 生效 |
 | `gitlab.comment_suffix` | 空 | 加在上述內容之後，規則同 `comment_prefix` |
@@ -96,6 +107,10 @@
 | | | 前後綴與清洗照常；Issue 不受影響 |
 | | | 你在 WebUI 的任務面板檢視 (純文字)、全部送出或逐則刪除，都先確認、寫主機稽核 |
 | | | 全部送出只送清單上看過的 (最多 20 則)，檢視後才新增的不送 |
+| | | 任務取消、失敗或被新的 commit 取代時 draft 保留，不自動刪除 |
+| | | 清單標示不是本任務建立的 draft (別的任務、已結束、來源不明)，可以只送出本任務的；全部送出前列出這些 draft |
+| | | 還沒送出的 draft 列在 WebUI 的待處理 (鈴鐺)，連到最早那則所屬的任務 |
+| | | 來源依任務事件 `comment (draft N)`、`review request_changes (draft N)` 判斷；`comment_on` 建立的與這個版本之前的為來源不明 |
 | | | draft note 沒有 internal：送出後是一般留言，看得到 MR 的人都看得到 |
 | | | `reviewed` 只送固定通知；還有 draft note 時拒絕，先送出或刪除 |
 | | | `reviewed` 只送出自己那一則 (單則 publish，不設 Reviewed 狀態)，並行新增的 draft 留給你 |

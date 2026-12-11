@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentView, AuditPage, AuditRecord, AuditSummary, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
-import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
-import { formatTime, query } from "../lib/format";
-import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, originText, outcomeText, summaryFields } from "../lib/labels";
+import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SubNav, Txt } from "../components/ui";
+import { hostEventLabel, toolLabel } from "../lib/coreText";
+import { formatNumber, formatTime, query, withDays } from "../lib/format";
+import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, hostFields, kvLabel, loginEventText, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
 import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
 import { LogViewer } from "./System";
@@ -116,12 +117,47 @@ function useKeyword(initial: string) {
   return { draft, setDraft, q, err, submit };
 }
 
+/** 日期標題列 (同一天的列只顯示時間) */
+function DayRow({ day, cols }: { day: string; cols: number }) {
+  return (
+    <tr className="au-day">
+      <th colSpan={cols} scope="colgroup">
+        {day}
+      </th>
+    </tr>
+  );
+}
+
+/** 時間欄：只有時間，完整時間在 title */
+function TimeCell({ ts, time }: { ts: string; time: string }) {
+  return (
+    <td className="dim au-time" title={formatTime(ts)}>
+      {time}
+    </td>
+  );
+}
+
+/** 事件：認得的代碼以中文顯示，代碼在 title */
+function EventName({ event }: { event: string }) {
+  if (isGitlabEvent(event)) return <>{gitlabEventText(event)}</>;
+  const zh = hostEventLabel(event) ?? (event.startsWith("web_log") ? loginEventText(event, new Map()) : null);
+  if (zh === null || zh === event) return <Txt value={event} />;
+  return <span title={clean(event)}>{zh}</span>;
+}
+
+/** Tool：uran 的 MCP tool 以中文短名顯示，MCP 名稱在 title */
+function ToolName({ name }: { name: string }) {
+  const zh = toolLabel(name);
+  if (zh === null) return <Txt value={name} />;
+  return <span title={clean(name)}>{zh}</span>;
+}
+
 function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols: number; loading: boolean; empty: boolean; children: ReactNode }) {
   return (
     <>
     <LoadBar on={loading && !empty} />
     <div className="tablewrap">
-      <table className="grid mono">
+      <table className="grid mono au-table">
         <thead>
           <tr>{head}</tr>
         </thead>
@@ -138,12 +174,13 @@ function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols
 function Summary() {
   const [days, setDays] = useState(1);
   const { data, error, reload, refreshing } = useApi<AuditSummary>(`/api/audit/summary${query({ days })}`);
-  const items: [string, number | undefined, number | undefined, string][] = [
-    ["Tool 呼叫", data?.tool_calls, data?.tool_failures, "失敗"],
-    ["拒絕的操作", data?.rejected_tools, undefined, ""],
-    ["對外連線", data?.egress, data?.egress_blocked, "封鎖"],
-    ["套件請求", data?.package_requests, data?.package_denied, "拒絕"],
-    ["無法解析", data?.unparsed, undefined, ""],
+  // 最後一欄：點了到對應的分頁 (無法解析的沒有分頁)
+  const items: [string, number | undefined, number | undefined, string, AuditTab | null][] = [
+    ["Tool 呼叫", data?.tool_calls, data?.tool_failures, "失敗", "tools"],
+    ["拒絕的操作", data?.rejected_tools, undefined, "", "rejected"],
+    ["對外連線", data?.egress, data?.egress_blocked, "封鎖", "hosts"],
+    ["套件請求", data?.package_requests, data?.package_denied, "拒絕", "packages"],
+    ["無法解析", data?.unparsed, undefined, "", null],
   ];
   return (
     <>
@@ -156,17 +193,17 @@ function Summary() {
       </Filters>
       <div className="page-body">
         <div className="au-sum">
-          {items.map(([label, n, bad, badLabel]) => (
-            <section key={label} className="w au-card" aria-label={label}>
-              <div className="cap">{label}</div>
-              <div className="big">{n ?? (data ? 0 : <span className="skel skel-big" aria-hidden="true" />)}</div>
+          {items.map(([label, n, bad, badLabel, to]) => (
+            <section key={label} className={to ? "w au-card au-card-link" : "w au-card"} aria-label={label}>
+              <div className="cap">{to ? <a href={href({ page: "audit", tab: to, q: "" })}>{label}</a> : label}</div>
+              <div className="big">{n !== undefined ? formatNumber(n) : data ? 0 : <span className="skel skel-big" aria-hidden="true" />}</div>
               {bad !== undefined &&
                 (bad > 0 ? (
                   <div className="cap c-bad">
-                    <BadText>{`${badLabel} ${bad}`}</BadText>
+                    <BadText>{`${badLabel} ${formatNumber(bad)}`}</BadText>
                   </div>
                 ) : (
-                  <div className="cap">{`${badLabel} ${bad}`}</div>
+                  <div className="cap">{`${badLabel} ${formatNumber(bad)}`}</div>
                 ))}
             </section>
           ))}
@@ -191,13 +228,27 @@ function Host({ initialQ }: { initialQ: string }) {
   const [eventErr, setEventErr] = useState<string | null>(null);
   const p = useServerPage<AuditPage["entries"][number]>("/api/audit/host", { days, q: kw.q, category, origin, event }, `${days}|${kw.q}|${category}|${origin}|${event}`);
   const entries = p.data?.entries ?? [];
+  // 展開原文的列 (`頁-列`)；換篩選時清空
+  const [raw, setRaw] = useState<ReadonlySet<string>>(new Set());
+  const toggleRaw = (k: string) =>
+    setRaw((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(k)) next.add(k);
+      return next;
+    });
+  const filterKey = `${days}|${kw.q}|${category}|${origin}|${event}`;
+  const [rawKey, setRawKey] = useState(filterKey);
+  if (rawKey !== filterKey) {
+    setRawKey(filterKey);
+    setRaw(new Set());
+  }
   return (
     <>
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={p.reload} busy={p.refreshing} />
       </CmdBar>
       <MessageBar error={kw.err ?? eventErr ?? p.error} />
-      <Filters>
+      <Filters active={activeCount([[kw.q, ""], [days, 7], [category, "main"], [origin, "all"], [event, ""]])}>
         <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
         <Dropdown label="類別" value={category} options={CATEGORIES} onChange={setCategory} />
@@ -217,17 +268,56 @@ function Host({ initialQ }: { initialQ: string }) {
         />
       </Filters>
       <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} loading={p.initial} empty={entries.length === 0}>
-        {entries.map((e, i) => (
-          <tr key={`${p.page}-${i}`}>
-            <td className="dim">{formatTime(e.ts)}</td>
-            <td className="au-origin">{originText(e.event, summaryFields(e.summary), e.origin)}</td>
-            <td>{isGitlabEvent(e.event) ? gitlabEventText(e.event) : <Txt value={e.event} />}</td>
-            <td className="wrap-cell">{isGitlabEvent(e.event) ? <GitlabSummary event={e.event} summary={e.summary} /> : <Txt value={e.summary} />}</td>
-          </tr>
+        {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
+          <Fragment key={`${p.page}-${i}`}>
+            {day && <DayRow day={day} cols={4} />}
+            <tr>
+              <TimeCell ts={e.ts} time={time} />
+              <td className="au-origin">{originText(e.event, summaryFields(e.summary), e.origin)}</td>
+              <td className="au-ev">
+                <EventName event={e.event} />
+              </td>
+              <td className="wrap-cell au-host-c">
+                {isGitlabEvent(e.event) ? <GitlabSummary event={e.event} summary={e.summary} /> : <KvSummary summary={e.summary} />}
+                <button type="button" className="linkbtn au-raw-btn" aria-expanded={raw.has(`${p.page}-${i}`)} onClick={() => toggleRaw(`${p.page}-${i}`)}>
+                  原文
+                </button>
+              </td>
+            </tr>
+            {raw.has(`${p.page}-${i}`) && (
+              <tr className="au-raw">
+                <td colSpan={4} className="wrap-cell">
+                  <Txt value={e.summary} />
+                </td>
+              </tr>
+            )}
+          </Fragment>
         ))}
       </Table>
       <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
     </>
+  );
+}
+
+/** 主機稽核的內容：`key=value` 一個欄位一組 (認得的名稱以中文顯示，原名在 title；換行時不拆開)；不是這個格式時照原文 */
+function KvSummary({ summary }: { summary: string }) {
+  const pairs = hostFields(summary);
+  if (pairs === null) return <Txt value={summary} />;
+  if (pairs.length === 0) return <span className="mute">—</span>;
+  return (
+    <span className="au-kv">
+      {pairs.map(([k, v], i) => (
+        <Fragment key={i}>
+          {i > 0 && " "}
+          <span className="au-kv-p">
+            <span className="au-kv-k" title={k}>
+              {kvLabel(k) ?? k}
+            </span>{" "}
+            <Txt value={v} />
+          </span>
+        </Fragment>
+      ))}
+    </span>
   );
 }
 
@@ -294,21 +384,24 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
         <Cmd icon="refresh" label="重新整理" onClick={p.reload} busy={p.refreshing} />
       </CmdBar>
       <MessageBar error={kw.err ?? p.error} />
-      <Filters>
+      <Filters active={activeCount([[kw.q, ""], [days, 7]])}>
         <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
       </Filters>
       <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} loading={p.initial} empty={entries.length === 0}>
-        {entries.map((e, i) => (
-          <tr key={`${p.page}-${i}`}>
-            <td className="dim">{formatTime(e.ts)}</td>
-            <td>
-              <Txt value={e.event} />
-            </td>
-            <td className="wrap-cell">
-              <Txt value={e.summary} />
-            </td>
-          </tr>
+        {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
+          <Fragment key={`${p.page}-${i}`}>
+            {day && <DayRow day={day} cols={3} />}
+            <tr>
+              <TimeCell ts={e.ts} time={time} />
+              <td className="au-ev">
+                <Txt value={e.event} />
+              </td>
+              <td className="wrap-cell">
+                <Txt value={e.summary} />
+              </td>
+            </tr>
+          </Fragment>
         ))}
       </Table>
       <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
@@ -453,15 +546,17 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
           <Txt value={done} />
         </div>
       )}
-      <Filters>
+      <Filters active={activeCount([[kw.q, ""], [days, 7], [agent, ALL_AGENTS]])}>
         <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
         {byAgent && <Dropdown label="Agent" value={agent} options={agentOptions} onChange={setAgent} />}
       </Filters>
       <Table head={head} cols={cols} loading={p.initial} empty={entries.length === 0}>
-        {entries.map((r, i) => (
-          <tr key={`${p.page}-${i}`}>
-            <td className="dim">{formatTime(r.ts)}</td>
+        {withDays(entries, (r) => r.ts).map(({ row: r, day, time }, i) => (
+          <Fragment key={`${p.page}-${i}`}>
+          {day && <DayRow day={day} cols={cols} />}
+          <tr>
+            <TimeCell ts={r.ts} time={time} />
             {kind === "hosts" ? (
               <>
                 <td className="dim">
@@ -497,7 +592,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
                   <Txt value={r.agent} />
                 </td>
                 <td>
-                  <Txt value={r.name} />
+                  <ToolName name={r.name} />
                 </td>
                 <td className="wrap-cell">
                   <Txt value={r.detail} />
@@ -513,6 +608,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
             )}
             {allowCol && allowCell(r)}
           </tr>
+          </Fragment>
         ))}
       </Table>
       <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
@@ -538,7 +634,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
   );
 }
 
-/** 稽核：左側內層選單；伺服器分頁 (page、size 參數) */
+/** 稽核：頁首的子分頁 (窄螢幕為下拉)；伺服器分頁 (page、size 參數) */
 export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
   let body: ReactNode;
   switch (tab) {
@@ -565,14 +661,8 @@ export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
   return (
     <div className="page">
       <PageTitle icon="doc" title="稽核紀錄" />
-      <div className="side">
-        <nav className="subnav" aria-label="稽核">
-          {AUDIT_TABS.map((t) => (
-            <a key={t} href={href({ page: "audit", tab: t, q: "" })} className={t === tab ? "on" : undefined} aria-current={t === tab ? "page" : undefined}>
-              {TAB_LABEL[t]}
-            </a>
-          ))}
-        </nav>
+      <div className="side-tabs">
+        <SubNav tabs label="稽核" current={tab} items={AUDIT_TABS.map((t) => ({ key: t, label: TAB_LABEL[t], href: href({ page: "audit", tab: t, q: "" }) }))} />
         <div className="side-main" key={`${tab}|${q}`}>
           {body}
         </div>

@@ -8,10 +8,10 @@ import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
+import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
 import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
-import { formatMs } from "../lib/format";
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
@@ -220,8 +220,10 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
       return done;
     }, "已登錄 marketplace");
   };
+  const [browsing, setBrowsing] = useState<string | null>(null);
   const browse = (market: string) =>
     void act.run(async () => {
+      setBrowsing(market);
       setView(null);
       setView(await api<MarketView>("/api/settings/claude/marketplaces/browse", { method: "POST", body: { name: market } }));
     });
@@ -261,7 +263,7 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
                 <span className="mono mute cl-src" title={`來源：${m.source}`}>
                   <Txt value={shortSource(m.source)} />
                 </span>
-                <Btn disabled={act.busy} onClick={() => browse(m.name)} aria-label={`瀏覽 ${m.name}`}>
+                <Btn disabled={act.busy} busy={act.busy && browsing === m.name} onClick={() => browse(m.name)} aria-label={`瀏覽 ${m.name}`}>
                   瀏覽
                 </Btn>
                 <button type="button" className="icon-btn" aria-label={`移除 marketplace ${m.name}`} title="移除" disabled={act.busy} onClick={() => setRemoving(m.name)}>
@@ -431,9 +433,13 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
   );
 }
 
+type MirrorSort = "id" | "project" | "bytes" | "fetched" | "repos";
+const mirrorValue = (m: MirrorView, k: MirrorSort) => (k === "id" ? m.project_id : k === "project" ? (m.project === "" ? null : m.project) : k === "bytes" ? m.bytes : k === "fetched" ? (m.fetched_ms ?? null) : m.repos);
+
 export function Mirrors() {
   const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");
-  const rows = data ?? [];
+  const { sort, sorted, onSort } = useSort<MirrorView, MirrorSort>(data, null, mirrorValue);
+  const rows = sorted ?? [];
   return (
     <>
       <CmdBar>
@@ -445,11 +451,11 @@ export function Mirrors() {
         <table className="grid">
           <thead>
             <tr>
-              <th className="num">專案 ID</th>
-              <th>專案</th>
-              <th className="num">大小</th>
-              <th>最後 fetch</th>
-              <th className="num">Repo</th>
+              <SortTh k="id" label="專案 ID" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="project" label="專案" sort={sort} onSort={onSort} />
+              <SortTh k="bytes" label="大小" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="fetched" label="最後 fetch" sort={sort} onSort={onSort} />
+              <SortTh k="repos" label="Repo" className="num" sort={sort} onSort={onSort} />
             </tr>
           </thead>
           <tbody>
@@ -459,7 +465,7 @@ export function Mirrors() {
                 <td className="num">{m.project_id}</td>
                 <td className="mono">{m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}</td>
                 <td className="num">{formatBytes(m.bytes)}</td>
-                <td className="dim">{formatMs(m.fetched_ms)}</td>
+                <td className="dim"><When ts={m.fetched_ms} /></td>
                 <td className="num">{m.repos}</td>
               </tr>
             ))}

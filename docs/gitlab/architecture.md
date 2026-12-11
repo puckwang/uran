@@ -12,7 +12,10 @@
 | | core 與 oberon 各檢查一次 |
 | 輪詢 | 每 `gitlab.poll_interval` 秒輪詢 bot 的 To-Do |
 | | core 確認後才把 To-Do 標為 done，並回覆狀態與固定通知 |
+| | 範圍外、類型或觸發關閉、觸發者或建立者不受信任而略過的 To-Do 也標為 done，不累積 |
 | | 狀態以 `agent::*` label 表示 |
+| | 同一個 MR／Issue 的狀態依序設定，只送最新的；失敗時於 2、10、30 秒後重試，期間有更新的狀態就改送新的 |
+| | 固定通知的確認逾時後重送時，最新的留言已是 bot 10 分鐘內的同一則就不再發出 |
 | | 同一個 MR／Issue 已有進行中的任務時併入，不另開任務 |
 | mirror | 每個專案一個 bare repo `~/.uran/mirrors/<project_id>.git` |
 | | oberon 可寫，agent 唯讀，都掛在 `/mirrors` |
@@ -50,6 +53,7 @@
 | | MR 沒有任務時建立已 claim 的任務，沿用發起任務的任務鏈 |
 | | 別的 agent 持有時回報持有者，由使用者協調或由持有者 `transfer_task` |
 | read_mr | 範圍外的 MR，oberon 只確認 bot 看得到、在設定的 GitLab 之下、未被排除 |
+| | core 先請 oberon 把專案 (id 或路徑) 解析成正規的 id，核准綁定 id：同一個專案的不同寫法共用核准，路徑別名繞不過排除 |
 | | 上限：描述 12 KiB、每則留言 8 KiB、每行 2 KiB |
 | | 清除控制字元，core 標示為不可信 |
 | review 用的讀取 | `read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務 |

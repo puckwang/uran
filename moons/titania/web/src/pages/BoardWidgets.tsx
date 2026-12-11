@@ -13,7 +13,7 @@ import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
-import { actionLabel, approvalRisk, firstLines } from "../lib/approvals";
+import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
 import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
@@ -260,7 +260,8 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
       ) : (
         <span className="bd-tk-bar" aria-hidden="true" />
       )}
-      <h3 className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? (t.timer ? null : summary)} /> : <Txt value={summary} />}</h3>
+      {/* 第一行固定為任務 (沒有標題時只有編號)；核准的摘要在下方的核准區 */}
+      <h3 className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
       {(t.origin || (t.timer && t.startedMs !== null)) && (
         <div className="bd-meta dim">
           <Origin o={t.origin} />
@@ -292,7 +293,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
           </Btn>
         </footer>
       )}
-      {a && <ApprovalFooter a={a} more={more} showSummary={t.timer !== null} act={act} now={now} />}
+      {a && <ApprovalFooter a={a} more={more} showSummary={t.taskId !== null} act={act} now={now} />}
     </article>
   );
 }
@@ -305,6 +306,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
     <footer>
       <div className="bd-tk-ap">
         <a className="bd-tk-n" href="#/approvals" title="到核准頁看完整內容">
+          <Icon name={actionIcon(a.action, a.summary)} size={14} />
           {clean(actionLabel(a.action))}
         </a>
         {high && <Tip tone="bad" text={`高風險：${firstLines(clean(a.summary), 1).head}`} />}
@@ -360,7 +362,12 @@ function DoneCard({ d, known, onAgent }: { d: DoneItem; known: boolean; onAgent:
           <Ii name="hour" label="用時" /> {formatDuration(d.seconds)}
         </span>
       </div>
-      {d.text && <Txt className={d.failed ? "bd-d-t bad" : "bd-d-t"} value={d.text} />}
+      {d.text && (
+        <span className={d.failed ? "bd-d-t bad" : "bd-d-t"} title={clean((d.run.result ?? "").split("\n", 1)[0])}>
+          {d.failed && <Icon name="alert" size={14} />}
+          {clean(d.text)}
+        </span>
+      )}
       <UsageLine u={d.run.usage ?? null} />
     </article>
   );
@@ -417,7 +424,7 @@ function DoneRow({ d }: { d: DoneItem }) {
 
 /** 處理序列與完成序列 (總覽的 widget)：資料、計時、就地核准與取消；任務面板在總覽右側 (#/?task=<id>) */
 /** `on` 為 false 時 (用到它的 widget 都隱藏) 不讀取；`onAgent`：點 Agent 名稱 (在側邊欄開啟) */
-export function useBoard(on: boolean = true, onAgent: (name: string, from?: EventTarget | null) => void = () => {}, mode: { wait: "mini" | "card" | "hide"; recent: "list" | "mini" | "card" } = { wait: "mini", recent: "list" }) {
+export function useBoard(on: boolean = true, onAgent: (name: string, from?: EventTarget | null) => void = () => {}, mode: { wait: "mini" | "card" | "hide"; recent: "list" | "mini" | "card"; agent?: string } = { wait: "mini", recent: "list" }) {
   const auto = useApi<AutoStatusView>(on ? "/api/auto" : null, POLL);
   const agents = useApi<AgentView[]>(on ? "/api/agents" : null, POLL);
   const approvals = useApi<ApprovalView[]>(on ? "/api/approvals?status=pending" : null, POLL);
@@ -484,8 +491,13 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const [recentRef, recentCols] = useColumns(doneMin);
   // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
   const isWaiting = (t: Ticket) => t.wait !== null && t.approvals.length === 0 && !t.stuck;
-  const cards = tickets.filter((t) => !isWaiting(t) || mode.wait === "card");
-  const waiting = mode.wait === "mini" ? tickets.filter(isWaiting) : [];
+  // 齒輪選了 Agent 時只顯示它的卡片 (處理序列與完成序列)
+  const pick = mode.agent ?? "";
+  const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
+  const doneAll = board?.done ?? [];
+  const doneShown = pick === "" ? doneAll : doneAll.filter((d) => d.run.agent === pick);
+  const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
+  const waiting = mode.wait === "mini" ? mine.filter(isWaiting) : [];
   // widget 中最多兩列
   const queueLimit = queueCols * QUEUE_ROWS;
   /** `full`：側邊欄的完整清單 (不限列數) */
@@ -494,7 +506,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     const limit = full ? cards.length : queueLimit;
     return (
       <>
-        {tickets.length === 0 && <p className="bd-empty">沒有處理中或等待中的任務</p>}
+        {mine.length === 0 && <p className="bd-empty">{pick === "" ? "沒有處理中或等待中的任務" : `${pick} 沒有處理中或等待中的任務`}</p>}
         <div
           ref={full ? undefined : (el) => {
             area.current = el;
@@ -515,7 +527,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
             {waiting.map((t) => (
               <WaitChip key={t.key} t={t} />
             ))}
-            {mode.wait === "mini" && board.waitingMore > 0 && (
+            {mode.wait === "mini" && pick === "" && board.waitingMore > 0 && (
               <li className="bd-chip more">
                 <a href="#/auto">另有 {board.waitingMore} 筆</a>
               </li>
@@ -530,13 +542,13 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const recent = (full: boolean) => {
     if (!board) return skeleton;
     // 第一列為卡片；其餘依齒輪：一行一筆的清單 (預設)、縮小版或卡片
-    const first = full || mode.recent === "card" ? board.done.length : recentCols;
-    const rest = board.done.slice(first);
+    const first = full || mode.recent === "card" ? doneShown.length : recentCols;
+    const rest = doneShown.slice(first);
     return (
       <>
-        {board.done.length === 0 && <p className="bd-empty">還沒有完成的任務</p>}
+        {doneShown.length === 0 && <p className="bd-empty">還沒有完成的任務</p>}
         <div ref={full ? undefined : recentRef} className={full ? "bd-tks done one" : "bd-tks done"}>
-          {board.done.slice(0, first).map((d) => (
+          {doneShown.slice(0, first).map((d) => (
             <DoneCard key={d.run.run_id} d={d} known={known.has(d.run.agent)} onAgent={onAgent} />
           ))}
         </div>
@@ -618,6 +630,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     queueHidden,
     recent,
     dialogs,
+    /** 設定中的 Agent (齒輪的篩選選項) */
+    agentNames: [...known].sort(),
     /** 卡片最小寬度的設定 (widget 的齒輪) */
     cardWidth: <CardWidth />,
     doneWidth: <DoneWidth />,

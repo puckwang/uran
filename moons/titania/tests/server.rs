@@ -574,7 +574,7 @@ async fn api_requires_login() {
         "/api/session",
         "/api/overview",
         "/api/agents",
-        "/api/tasks?status=open",
+        "/api/tasks?status=open&q=",
         "/api/settings/secrets",
     ] {
         let r = send(h.addr, "GET", p, &base(), "").await;
@@ -886,9 +886,18 @@ async fn json_is_strict() {
     // 查詢字串
     for p in [
         "/api/tasks",
-        "/api/tasks?status=done",
-        "/api/tasks?status=open&status=all",
-        "/api/tasks?status=open&x=1",
+        "/api/tasks?status=done&q=",
+        "/api/tasks?status=open&status=all&q=",
+        "/api/tasks?status=open&q=&x=1",
+        // 任務的關鍵字：必填、不重複、規則同稽核的關鍵字 (長度、看不見的字元、換行、編碼變形)
+        "/api/tasks?status=open",
+        "/api/tasks?status=open&q=a&q=b",
+        "/api/tasks?status=open&q=a&Q=b",
+        "/api/tasks?status=open&q=%E2%80%AE",
+        "/api/tasks?status=open&q=a%0Ab",
+        "/api/tasks?status=open&q=a%00b",
+        "/api/tasks?status=open&q=%zz",
+        "/api/tasks?status=open&q=%C0%AF",
         "/api/agents?x=1",
         "/api/audit?source=host&days=0&q=&page=1&size=50",
         "/api/audit?source=host&days=1&q=&page=1001&size=50",
@@ -935,10 +944,14 @@ async fn json_is_strict() {
 async fn api_results_have_a_fixed_structure() {
     let h = start().await;
     let l = login(h.addr).await;
-    let r = send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+    let r = send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
     assert_eq!(r.status, 200);
     assert_eq!(r.json()[0]["title"], "修 bug");
-    assert_eq!(h.core.last()["args"], json!({"all": false}));
+    assert_eq!(h.core.last()["args"], json!({"all": false, "q": ""}));
+    // 關鍵字原樣 (解碼後) 交給 core 篩選
+    let r = send(h.addr, "GET", "/api/tasks?status=all&q=MR%20!34", &l.get(), "").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(h.core.last()["args"], json!({"all": true, "q": "MR !34"}));
     let r = send(h.addr, "GET", "/api/approvals?status=all", &l.get(), "").await;
     assert_eq!(r.json()[0]["id"], 4);
     assert_eq!(h.core.last()["args"], json!({"all": true}));
@@ -1271,7 +1284,7 @@ async fn cookie_alone_is_useless_on_every_api() {
             }
             // 合法的查詢字串 (確認被擋的是 token，不是查詢字串)
             let target = match path.as_str() {
-                "/api/tasks" if m == Method::GET => "/api/tasks?status=open".to_string(),
+                "/api/tasks" if m == Method::GET => "/api/tasks?status=open&q=".to_string(),
                 "/api/approvals" => "/api/approvals?status=all".to_string(),
                 "/api/audit" => "/api/audit?source=host&days=1&q=&page=1&size=50".to_string(),
                 "/api/audit/summary" => "/api/audit/summary?days=1".to_string(),
@@ -1301,8 +1314,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 86 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 86, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 101 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 101, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1588,7 +1601,7 @@ async fn token_appears_only_in_the_login_response() {
         ("GET", "/api/session", l.cookie_only(), ""),
         ("GET", "/api/overview", l.get(), ""),
         ("GET", "/api/nope", l.get(), ""),
-        ("GET", "/api/tasks?status=x", l.get(), ""),
+        ("GET", "/api/tasks?status=x&q=", l.get(), ""),
         ("PUT", "/api/tasks", l.get(), ""),
         ("GET", "/api/login", l.get(), ""),
         ("POST", "/api/tasks", l.post(), "{"),
@@ -1647,6 +1660,52 @@ async fn network_remove_accepts_entries_as_listed() {
         r#"{"domain":"a.com","domain":"b.com"}"#.to_string(),
     ] {
         let r = send(h.addr, "POST", "/api/settings/network/remove", &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+}
+
+/// 套件的批次移除：一個請求一個 op (core 只重建一次 portia)；舊的單筆格式、空的、重複、超過上限、型別混淆、
+/// 未知欄位、重複的 key 都在 titania 拒絕
+#[tokio::test]
+async fn packages_remove_is_one_batch() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let body = json!({"packages": [
+        {"ecosystem": "npm", "name": "react"},
+        {"ecosystem": "pypi", "name": "requests"},
+        {"ecosystem": "npm", "name": "@types/*"}
+    ]});
+    let n = h.core.ops().len();
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/settings/packages/remove",
+        &l.post(),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!((r.status, r.json()), (200, json!({})), "{}", r.body);
+    assert_eq!(h.core.ops().len(), n + 1, "one op for the batch");
+    let last = h.core.last();
+    assert_eq!((last["op"].as_str(), &last["args"]), (Some("packages.remove"), &body));
+    let many: Vec<Value> = (0..501)
+        .map(|i| json!({"ecosystem": "npm", "name": format!("p{i}")}))
+        .collect();
+    let n = h.core.ops().len();
+    for body in [
+        json!({"ecosystem": "npm", "name": "react"}).to_string(),
+        json!({"packages": []}).to_string(),
+        json!({ "packages": many }).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "react"}, {"ecosystem": "npm", "name": "react"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "React"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": 1}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "react", "environment": "web"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "react"}], "all": true}).to_string(),
+        r#"{"packages":[{"ecosystem":"npm","name":"a"}],"packages":[{"ecosystem":"npm","name":"b"}]}"#.to_string(),
+        r#"{"packages":[{"ecosystem":"npm","name":"a","name":"b"}]}"#.to_string(),
+    ] {
+        let r = send(h.addr, "POST", "/api/settings/packages/remove", &l.post(), &body).await;
         assert_eq!(r.status, 400, "{body}");
     }
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
@@ -1951,9 +2010,11 @@ fn admin_answer() -> Answer {
             }
             "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null,
                 "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
-                "gitlab_ready": true, "waiting": [], "history": [], "toggles": []}),
+                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": []}),
             "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
                 "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "memory": "", "settings": "{}",
+                "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "settings_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
                 "auto_until_ms": null, "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
                 "skills": [{"name": "pdf", "count": 1}], "tokens": [{"model": "m", "input": 1, "output": 2,
                 "cache_read": 3, "cache_creation": 4, "turns": 1}], "last_ms": 1, "hook_warning": false}}),
@@ -2182,7 +2243,7 @@ async fn auto_run_session_is_strict() {
     let status = |run: Value| {
         json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null, "concurrency": 1,
             "task_minutes": 15, "rules": 1, "running": [run.clone()]}], "order": [], "duration_minutes": 30,
-            "gitlab_ready": true, "waiting": [], "history": [run], "toggles": []})
+            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": []})
     };
     let with = |f: &dyn Fn(&mut Value)| {
         let mut v = run.clone();
@@ -2427,8 +2488,32 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/agents/save",
             r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[]}"#,
         ),
-        ("/api/agents/file", r#"{"name":"a","file":"hooks","text":""}"#),
-        ("/api/agents/file", r#"{"name":"a","file":"memory","text":"a\u202eb"}"#),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"hooks","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"memory","text":"a\u202eb","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        // 基準版本：必填、64 個小寫 hex
+        ("/api/agents/file", r#"{"name":"a","file":"memory","text":""}"#),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"memory","text":"","base":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"}"#,
+        ),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"memory","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"}"#,
+        ),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"memory","text":"","base":null}"#,
+        ),
+        (
+            "/api/agents/file",
+            r#"{"name":"a","file":"memory","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
         ("/api/environments/delete", r#"{"name":"../x"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"../b"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"B"}"#),
@@ -2537,6 +2622,46 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"environment":"default","port":0,"minutes":30}"#,
         ),
         ("/api/forwards/stop", r#"{"port":"3000"}"#),
+        // 主機的 port：0、特權 port、超出範圍、型別混淆、null、重複的 key、未知欄位 (不能指定 bind 的位址)
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":0,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":443,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":65536,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":"15173","minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":null,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":15173,"host_port":443,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":15173,"bind":"0.0.0.0","minutes":30}"#,
+        ),
+        // 停止：對象的名稱格式、null、重複的 key、未知欄位
+        ("/api/forwards/stop", r#"{"port":15173,"environment":"../web"}"#),
+        ("/api/forwards/stop", r#"{"port":15173,"environment":null}"#),
+        (
+            "/api/forwards/stop",
+            r#"{"port":15173,"environment":"web","environment":"api"}"#,
+        ),
+        (
+            "/api/forwards/stop",
+            r#"{"port":15173,"environment":"web","container_port":5173}"#,
+        ),
         // db 的轉送：不能指定 Environment 或容器內的 port、型別混淆、超出範圍、重複的 key
         ("/api/forwards/db", r#"{"port":15432,"minutes":481}"#),
         ("/api/forwards/db", r#"{"port":"15432","minutes":30}"#),
@@ -2605,9 +2730,9 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/file",
-            r##"{"name":"rev","file":"memory","text":"# review rules\n- be strict"}"##,
+            r##"{"name":"rev","file":"memory","text":"# review rules\n- be strict","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"##,
             "agents.file",
-            json!({"name": "rev", "file": "memory", "text": "# review rules\n- be strict"}),
+            json!({"name": "rev", "file": "memory", "text": "# review rules\n- be strict", "base": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
         ),
         (
             "/api/settings/claude/save",
@@ -2658,6 +2783,24 @@ async fn auto_and_learn_writes_are_strict() {
             json!({"environment": "default", "port": 3000, "minutes": 30, "permanent": false}),
         ),
         (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"host_port":15173,"minutes":30}"#,
+            "forward.start",
+            json!({"environment": "web", "port": 5173, "host_port": 15173, "minutes": 30, "permanent": false}),
+        ),
+        (
+            "/api/forwards/stop",
+            r#"{"port":15173,"environment":"web"}"#,
+            "forward.stop",
+            json!({"port": 15173, "environment": "web"}),
+        ),
+        (
+            "/api/forwards/stop",
+            r#"{"port":15432}"#,
+            "forward.stop",
+            json!({"port": 15432}),
+        ),
+        (
             "/api/forwards/db",
             r#"{"port":15432,"minutes":30}"#,
             "forward.db",
@@ -2697,13 +2840,15 @@ async fn web_events_are_sent_to_core() {
     let mut poll = l.get();
     poll.push("X-Uran-Poll: 1".into());
     for _ in 0..3 {
-        send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+        send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
     }
-    send(h.addr, "GET", "/api/tasks?status=all", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?status=all&q=", &l.get(), "").await;
     // 編碼變形、型別不合格：同一筆 (合併) 或不記
-    send(h.addr, "GET", "/api/tasks?%73tatus=%6Fpen", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?%73tatus=%6Fpen&%71=", &l.get(), "").await;
     assert_eq!(
-        send(h.addr, "GET", "/api/tasks?status=OPEN", &l.get(), "").await.status,
+        send(h.addr, "GET", "/api/tasks?status=OPEN&q=", &l.get(), "")
+            .await
+            .status,
         400
     );
     send(h.addr, "GET", "/api/agents", &poll, "").await;
@@ -2719,8 +2864,8 @@ async fn web_events_are_sent_to_core() {
         ["session.login", "web.view", "web.view", "session.logout"],
         "{ev:?}"
     );
-    assert_eq!(ev[1]["args"], json!({"path": "/api/tasks", "query": "status=open"}));
-    assert_eq!(ev[2]["args"], json!({"path": "/api/tasks", "query": "status=all"}));
+    assert_eq!(ev[1]["args"], json!({"path": "/api/tasks", "query": "status=open&q="}));
+    assert_eq!(ev[2]["args"], json!({"path": "/api/tasks", "query": "status=all&q="}));
     assert_eq!(ev[3]["args"], json!({"reason": "user", "count": 1}));
     assert!(ev.iter().all(|v| v["actor"] == "uran"));
 }
@@ -2845,7 +2990,7 @@ async fn dropped_logins_are_recorded_later() {
     .await;
     let l = login(h.addr).await;
     assert_eq!(send(h.addr, "GET", "/api/session", &l.get(), "").await.status, 200);
-    send(h.addr, "GET", "/api/tasks?status=open", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let ev = h.core.events().await;
     let ops: Vec<&str> = ev.iter().map(|v| v["op"].as_str().unwrap()).collect();
@@ -2895,7 +3040,9 @@ async fn drafts_and_reply_review_are_strict() {
                 {"id": 5, "note": "x", "truncated": false, "path": null, "line": null, "reply": false, "html": "<b>"}
             ]}),
             "tasks.drafts" => json!({"total": 2, "drafts": [
-                {"id": 5, "note": "<script>alert(1)</script>", "truncated": false, "path": "a.rs", "line": 3, "reply": false}
+                {"id": 5, "note": "<script>alert(1)</script>", "truncated": false, "path": "a.rs", "line": 3, "reply": false},
+                {"id": 6, "note": "old", "truncated": false, "path": null, "line": null, "reply": false, "task_id": 2,
+                 "task_ended": true}
             ]}),
             "tasks.draft_publish" => json!({"published": 2, "total": 2}),
             "approvals.reply" => json!({"id": 4, "task_id": 3, "agent": "main", "kind": "issue", "project": "g/p",
@@ -2915,6 +3062,15 @@ async fn drafts_and_reply_review_are_strict() {
         "plain text, rendered as text by the UI"
     );
     assert_eq!(h.core.last()["args"], json!({"id": 3}));
+    // 建立它的任務 (core 填入；不知道時 null)
+    assert_eq!(
+        (&v["drafts"][0]["task_id"], &v["drafts"][0]["task_ended"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(
+        (&v["drafts"][1]["task_id"], &v["drafts"][1]["task_ended"]),
+        (&json!(2), &json!(true))
+    );
     let r = send(h.addr, "GET", "/api/tasks/9/drafts", &l.get(), "").await;
     assert_eq!(r.status, 502, "unknown fields from core: {}", r.body);
     let r = send(h.addr, "GET", "/api/approvals/4/reply", &l.get(), "").await;
@@ -3122,6 +3278,67 @@ async fn at_most_eight_requests_wait_on_core_and_timeouts_keep_the_slot() {
     assert!(core.next(Duration::from_millis(200)).await.is_none());
     core.reply(&req, json!([]));
     assert_eq!(t.await.unwrap().status, 200);
+}
+
+/// 慢的 op (要啟動容器的稽核、寫入等) 同時最多佔 4 個名額：連點稽核分頁時，總覽、任務、核准的讀取
+/// 不必排隊等它們 (core 仍不會收到第 9 個)；慢的 op 回覆後，排隊的慢 op 才送出
+#[tokio::test]
+async fn slow_ops_never_take_every_slot() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let mut slow = Vec::new();
+    for _ in 0..6 {
+        let h = l.get();
+        slow.push(tokio::spawn(async move {
+            send(addr, "GET", "/api/audit/summary?days=7", &h, "").await
+        }));
+    }
+    let mut got = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        got.push(r);
+    }
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert!(got.iter().all(|r| r["op"] == "audit.summary"), "{got:?}");
+    // 一般讀取照樣送到 core (不等慢的 op)
+    let mut fast = Vec::new();
+    for _ in 0..4 {
+        let h = l.get();
+        fast.push(tokio::spawn(
+            async move { send(addr, "GET", "/api/agents", &h, "").await },
+        ));
+    }
+    let mut reads = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        reads.push(r);
+    }
+    assert_eq!(reads.len(), 4, "{reads:?}");
+    assert!(reads.iter().all(|r| r["op"] == "agents.list"), "{reads:?}");
+    for r in &reads {
+        core.reply(r, json!([]));
+    }
+    for f in fast {
+        assert_eq!(f.await.unwrap().status, 200);
+    }
+    // 慢的 op 回覆一個：排隊的慢 op 送出一個
+    core.reply(&got[0], json!({}));
+    let next = core
+        .next(Duration::from_secs(2))
+        .await
+        .expect("a queued slow op is sent");
+    assert_eq!(next["op"], "audit.summary");
+    assert!(core.next(Duration::from_millis(300)).await.is_none());
+    for r in got[1..].iter().chain([&next]) {
+        core.reply(r, json!({}));
+    }
+    let last = core
+        .next(Duration::from_secs(2))
+        .await
+        .expect("the last queued slow op is sent");
+    core.reply(&last, json!({}));
+    for s in slow {
+        // 回覆的結構不符 (502) 也表示已送到 core 並收到回覆
+        assert_ne!(s.await.unwrap().status, 504);
+    }
 }
 
 /// SSE 的串流 (一條連線，讀到結束或逾時)
@@ -3579,4 +3796,353 @@ async fn stream_and_topic_limits() {
         }
     }
     assert!(ok, "the slot comes back after a stream closes");
+}
+
+/// 對話：查詢參數、body 的繞過案例 (大寫 UUID、未知欄位、重複的 key、型別混淆、text 與 task_id 同時或都沒有)
+/// 不到 core；回應以固定結構轉送 (core 多給的欄位 502)
+#[tokio::test]
+async fn chats_are_strict() {
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let h = start_with(Arc::new(|req: &Value| {
+        let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
+            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
+        let r = match req["op"].as_str()? {
+            "chats.list" if req["args"]["all"] == true => json!([view]),
+            "chats.list" => json!({"chats": [view], "truncated": true}),
+            "chats.events" if req["args"]["after"] == 9 => json!({"chat": view, "events": [], "more": false, "x": 1}),
+            "chats.events" => json!({"chat": view, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
+                "text": "hi", "error": false, "truncated": false}], "more": false}),
+            "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
+            "chats.start" => json!({"id": ID}),
+            "chats.send" | "chats.stop" | "chats.close" | "chats.permit" => json!({}),
+            _ => return default_answer()(req),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/chats?status=open", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"all": false}));
+    assert_eq!(r.json()["truncated"], true);
+    assert_eq!(r.json()["chats"][0]["id"], ID);
+    // 舊的形式 (陣列) 不轉送
+    let r = send(h.addr, "GET", "/api/chats?status=all", &l.get(), "").await;
+    assert_eq!(r.status, 502, "a bare array from core: {}", r.body);
+    let r = send(
+        h.addr,
+        "GET",
+        &format!("/api/chats/events?id={ID}&after=0"),
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["events"][0]["text"], "hi");
+    let r = send(
+        h.addr,
+        "GET",
+        &format!("/api/chats/events?id={ID}&after=9"),
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    let r = send(
+        h.addr,
+        "GET",
+        &format!("/api/chats/diff?id={ID}&repo=work%2Fapp"),
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "repo": "work/app"}));
+    assert_eq!(
+        (r.json()["truncated"].clone(), r.json()["diff"].clone()),
+        (json!(true), json!("a\n"))
+    );
+    let n = h.core.ops().len();
+    let upper = ID.to_uppercase();
+    for path in [
+        "/api/chats".to_string(),
+        "/api/chats?status=closed".into(),
+        "/api/chats?status=all&status=open".into(),
+        format!("/api/chats/events?id={upper}&after=0"),
+        format!("/api/chats/events?id={{{ID}}}&after=0"),
+        format!("/api/chats/events?id={ID}&after=-1"),
+        format!("/api/chats/events?id={ID}&after=00"),
+        format!("/api/chats/events?id={ID}&after=9007199254740992"),
+        format!("/api/chats/events?id={ID}"),
+        format!("/api/chats/events?id={ID}&after=0&x=1"),
+        format!("/api/chats/diff?id={ID}&repo="),
+        format!("/api/chats/diff?id={ID}&repo=a%0Ab"),
+        format!("/api/chats/diff?id={ID}&repo=a%E2%80%8Bb"),
+    ] {
+        let r = send(h.addr, "GET", &path, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{path}: {}", r.body);
+    }
+    for (path, body) in [
+        ("/api/chats/start", r#"{"agent":"main"}"#.to_string()),
+        ("/api/chats/start", r#"{"agent":"main","text":"hi","task_id":1}"#.into()),
+        (
+            "/api/chats/start",
+            format!(r#"{{"agent":"main","text":"hi","chat_id":"{ID}"}}"#),
+        ),
+        ("/api/chats/start", r#"{"agent":"main","text":"   "}"#.into()),
+        ("/api/chats/start", "{\"agent\":\"main\",\"text\":\"a\\u202eb\"}".into()),
+        ("/api/chats/start", r#"{"agent":"Main","text":"hi"}"#.into()),
+        ("/api/chats/start", r#"{"agent":"main","text":"hi","text":"ho"}"#.into()),
+        ("/api/chats/start", r#"{"agent":"main","text":"hi","x":1}"#.into()),
+        ("/api/chats/start", r#"{"agent":"main","task_id":"1"}"#.into()),
+        ("/api/chats/start", r#"{"agent":"main","task_id":0}"#.into()),
+        (
+            "/api/chats/start",
+            format!(r#"{{"agent":"main","text":"{}"}}"#, "a".repeat(64 * 1024 + 1)),
+        ),
+        ("/api/chats/send", format!(r#"{{"id":"{upper}","text":"hi"}}"#)),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
+        ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
+        ("/api/chats/close", format!(r#"{{"id":["{ID}"]}}"#)),
+        (
+            "/api/chats/permit",
+            format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":"true"}}"#),
+        ),
+        (
+            "/api/chats/permit",
+            format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":true,"allow":false}}"#),
+        ),
+        ("/api/chats/permit", format!(r#"{{"id":"{ID}","allow":true}}"#)),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert!(
+            matches!(r.status, 400 | 413),
+            "{path} {}: {}",
+            &body[..body.len().min(80)],
+            r.body
+        );
+    }
+    // GET 不行
+    let r = send(h.addr, "GET", "/api/chats/start", &l.get(), "").await;
+    assert_ne!(r.status, 200);
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/chats/start",
+        &l.post(),
+        r#"{"agent":"main","text":"hi\nthere"}"#,
+    )
+    .await;
+    assert_eq!((r.status, r.json()["id"].as_str()), (200, Some(ID)), "{}", r.body);
+    assert_eq!(h.core.last()["op"], "chats.start");
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/chats/start",
+        &l.post(),
+        &format!(r#"{{"agent":"main","task_id":3,"chat_id":"{ID}"}}"#),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    for (path, body, op) in [
+        (
+            "/api/chats/send",
+            format!(r#"{{"id":"{ID}","text":"next"}}"#),
+            "chats.send",
+        ),
+        ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
+        ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
+        (
+            "/api/chats/permit",
+            format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":false}}"#),
+            "chats.permit",
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(h.core.last()["op"], op);
+    }
+}
+
+/// 私有 registry、repo 登記的刪除、設定遷移：body 的繞過案例 (大小寫、路徑穿越、未知欄位、重複的 key、型別混淆、
+/// 隱藏字元、私鑰) 不到 core；憑證不出現在回應；清單以固定結構轉送 (core 多給的欄位 502)
+#[tokio::test]
+async fn settings_upkeep_is_strict() {
+    const CRED: &str = "registry-token-12345";
+    let extra = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let e = extra.clone();
+    let h = start_with(Arc::new(move |req: &Value| {
+        let mut row = json!({"ecosystem": "npm", "position": 1, "name": "corp", "url": "https://npm.corp.example/",
+            "auth": "bearer", "secret": "registry-corp", "credential_set": true, "ca": false, "allow_http": false,
+            "default": false});
+        if e.load(std::sync::atomic::Ordering::SeqCst) {
+            row["credential"] = json!(CRED);
+        }
+        let r = match req["op"].as_str()? {
+            "upstreams.list" => json!([row]),
+            "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
+            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" => json!({}),
+            "migrations.apply" => json!({"restart": true}),
+            _ => return default_answer()(req),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/settings/upstreams", &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()[0]["secret"], "registry-corp");
+    let r = send(h.addr, "GET", "/api/settings/migrations", &l.get(), "").await;
+    assert_eq!(r.json()[0]["name"], "gitlab_single_scope", "{}", r.body);
+    extra.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = send(h.addr, "GET", "/api/settings/upstreams", &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    assert!(!r.body.contains(CRED));
+    for path in ["/api/settings/upstreams?x=1", "/api/settings/migrations?name=a"] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{path}: {}", r.body);
+    }
+    let n = h.core.ops().len();
+    let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    let key = format!("{pem}-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n");
+    for (path, body) in [
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"pypi","name":"corp","url":"https://x/","auth":"none"}"#.to_string(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"Corp","url":"https://x/","auth":"none"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"../corp","url":"https://x/","auth":"none"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","url":"https://x/ y","auth":"none"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            "{\"ecosystem\":\"npm\",\"name\":\"corp\",\"url\":\"https://x/\\u202e\",\"auth\":\"none\"}".into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"Bearer"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"none","allow_http":1}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","name":"x","url":"https://x/","auth":"none"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"none","secret":"github"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams",
+            format!(r#"{{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"bearer","credential":" {CRED}"}}"#),
+        ),
+        (
+            "/api/settings/upstreams",
+            format!(
+                r#"{{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"none","ca":{}}}"#,
+                serde_json::to_string(&key).unwrap()
+            ),
+        ),
+        (
+            "/api/settings/upstreams",
+            format!(
+                r#"{{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"none","ca":"{}"}}"#,
+                "a".repeat(64 * 1024 + 1)
+            ),
+        ),
+        ("/api/settings/upstreams/remove", r#"{"ecosystem":"npm"}"#.into()),
+        (
+            "/api/settings/upstreams/remove",
+            r#"{"ecosystem":"npm","name":"PUBLIC"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/order",
+            r#"{"ecosystem":"npm","names":["a","a"]}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/order",
+            r#"{"ecosystem":"npm","names":[]}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/order",
+            r#"{"ecosystem":"npm","names":"a"}"#.into(),
+        ),
+        ("/api/repos/remove", r#"{"agent":"main","path":""}"#.into()),
+        ("/api/repos/remove", r#"{"agent":"Main","path":"a"}"#.into()),
+        ("/api/repos/remove", "{\"agent\":\"main\",\"path\":\"a\\u0000\"}".into()),
+        (
+            "/api/repos/remove",
+            "{\"agent\":\"main\",\"path\":\"a\\u200bb\"}".into(),
+        ),
+        (
+            "/api/repos/remove",
+            format!(r#"{{"agent":"main","path":"{}"}}"#, "a".repeat(1025)),
+        ),
+        (
+            "/api/repos/remove",
+            r#"{"agent":"main","path":"a","files":true}"#.into(),
+        ),
+        (
+            "/api/settings/migrations/apply",
+            r#"{"name":"Gitlab_single_scope"}"#.into(),
+        ),
+        ("/api/settings/migrations/apply", r#"{"name":"a","yes":true}"#.into()),
+        ("/api/settings/migrations/apply", r#"{"id":2026120101}"#.into()),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert!(
+            matches!(r.status, 400 | 413),
+            "{path} {}: {}",
+            &body[..body.len().min(80)],
+            r.body
+        );
+        assert!(!r.body.contains(CRED), "{path}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let ca = serde_json::to_string(pem).unwrap();
+    for (path, body, op) in [
+        (
+            "/api/settings/upstreams",
+            format!(
+                r#"{{"ecosystem":"npm","name":"corp","url":"https://npm.corp.example/","auth":"bearer","credential":"{CRED}","ca":{ca}}}"#
+            ),
+            "upstreams.add",
+        ),
+        (
+            "/api/settings/upstreams/remove",
+            r#"{"ecosystem":"npm","name":"public"}"#.into(),
+            "upstreams.remove",
+        ),
+        (
+            "/api/settings/upstreams/order",
+            r#"{"ecosystem":"nuget","names":["public","corp"]}"#.into(),
+            "upstreams.order",
+        ),
+        (
+            "/api/repos/remove",
+            r#"{"agent":"main","path":"gitlab/g/p/1/repo"}"#.into(),
+            "repos.remove",
+        ),
+        (
+            "/api/settings/migrations/apply",
+            r#"{"name":"gitlab_single_scope"}"#.into(),
+            "migrations.apply",
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(!r.body.contains(CRED));
+        assert_eq!(h.core.last()["op"], op);
+    }
 }

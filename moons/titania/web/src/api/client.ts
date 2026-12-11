@@ -10,12 +10,22 @@ import type { ApiErrorBody, LoginResponse, SessionInfo } from "./types";
 export class ApiError extends Error {
   readonly status: number;
   readonly field: string | undefined;
-  constructor(status: number, message: string, field?: string) {
+  /** 429 的 Retry-After (秒)；沒有或讀不出時 undefined */
+  readonly retryAfter: number | undefined;
+  constructor(status: number, message: string, field?: string, retryAfter?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.field = field;
+    this.retryAfter = retryAfter;
   }
+}
+
+/** Retry-After 的秒數 (只收 1–86400 的整數；日期格式不收) */
+export function parseRetryAfter(v: string | null): number | undefined {
+  if (v === null || !/^[0-9]{1,5}$/.test(v)) return undefined;
+  const n = Number(v);
+  return n >= 1 && n <= 86_400 ? n : undefined;
 }
 
 /** localStorage 的 key */
@@ -202,7 +212,7 @@ async function send<T>(
   }
   if (!res.ok) {
     const err = asErrorBody(data);
-    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field);
+    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field, res.status === 429 ? parseRetryAfter(res.headers.get("retry-after")) : undefined);
   }
   return data as T;
 }

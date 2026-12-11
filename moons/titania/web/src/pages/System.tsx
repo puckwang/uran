@@ -7,7 +7,7 @@ import { POLL } from "../components/OverviewContext";
 import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
 import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
-import { serviceAbout } from "../lib/services";
+import { serviceAbout, serviceRole } from "../lib/services";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, percentOf } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
@@ -165,6 +165,7 @@ export function System() {
               {rows.map((c, i) => {
                 const st = containerLabel(c.state);
                 const about = serviceAbout(c.name);
+                const role = serviceRole(c.name);
                 const ports = clean(c.ports);
                 return (
                   <tr key={c.name} className={log === c.name ? "picked" : undefined}>
@@ -173,6 +174,7 @@ export function System() {
                         <button type="button" className="lnk" onClick={() => open(c)} disabled={!isLogSource(c.name)}>
                           {c.name}
                         </button>
+                        {role && <span className="dim sys-role">{role}</span>}
                         {about && <InfoTip id={`sys-about-${i}`} text={about} label={`${clean(c.name)} 的說明`} />}
                       </span>
                     </td>

@@ -54,6 +54,25 @@ impl Report {
     }
 }
 
+impl Report {
+    /// 只留通過檢查的區間 (一個區間不合理時，另一個仍可記錄)；都不合理時為 `None`
+    pub fn valid_windows(self, now: u64) -> Option<Report> {
+        let one = |five: Option<Window>, week: Option<Window>| {
+            let r = Report {
+                five_hour: five,
+                seven_day: week,
+            };
+            r.check(now).is_ok().then_some(r)
+        };
+        let five = one(self.five_hour, None).and_then(|r| r.five_hour);
+        let week = one(None, self.seven_day).and_then(|r| r.seven_day);
+        (five.is_some() || week.is_some()).then_some(Report {
+            five_hour: five,
+            seven_day: week,
+        })
+    }
+}
+
 fn path(home: &Home) -> std::path::PathBuf {
     home.path(crate::home::STATE).join(FILE)
 }
@@ -82,6 +101,30 @@ pub fn record(home: &Home, agent: &str, report: Report, now: u64) -> Result<()> 
     crate::home::write_atomic(&path(home), &body)
 }
 
+/// headless 的 claude (`-p`，對話與 Auto) 不執行 statusLine：改由 stream-json 的
+/// `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":…},…}}}`
+/// 取得 (Claude Code 2.1.341 實測；`utilization` 是 0..=1 的比例)。不是這種事件或沒有任何區間時為 `None`
+pub fn from_stream(v: &serde_json::Value) -> Option<Report> {
+    if v.get("type")?.as_str()? != "rate_limit_event" {
+        return None;
+    }
+    let windows = v.pointer("/rate_limit_info/unifiedWindows")?;
+    let w = |name: &str| {
+        let x = windows.get(name)?;
+        let used = x.get("utilization")?.as_f64()?;
+        Some(Window {
+            // 換算成百分比，取到小數兩位 (0.42 → 42，不留浮點誤差)
+            used_percentage: (used * 10000.0).round() / 100.0,
+            resets_at: x.get("resetsAt")?.as_u64()?,
+        })
+    };
+    let r = Report {
+        five_hour: w("five_hour"),
+        seven_day: w("seven_day"),
+    };
+    (r.five_hour.is_some() || r.seven_day.is_some()).then_some(r)
+}
+
 /// 最新一筆；沒有、讀不到或格式不對時為 `None`
 pub fn load(home: &Home) -> Option<Stored> {
     let bytes = std::fs::read(path(home)).ok()?;
@@ -102,6 +145,55 @@ mod tests {
             used_percentage: p,
             resets_at: r,
         })
+    }
+
+    /// Claude Code 2.1.341 的 `rate_limit_event` (以假的 API 回應 header 實測取得的那一行)
+    #[test]
+    fn stream_rate_limit_events_become_reports() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796924050,"rateLimitType":"five_hour","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1796924050,"status":"allowed"},"seven_day":{"utilization":0.13,"resetsAt":1797179650,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            from_stream(&v),
+            Some(Report {
+                five_hour: w(42.0, 1_796_924_050),
+                seven_day: w(13.0, 1_797_179_650),
+            })
+        );
+        // 只有一個區間；utilization 0.075 → 7.5
+        let one = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.075,"resetsAt":5}}}});
+        assert_eq!(
+            from_stream(&one),
+            Some(Report {
+                five_hour: None,
+                seven_day: w(7.5, 5)
+            })
+        );
+        // 其他型別、沒有區間、欄位型別不對：不是配額
+        for bad in [
+            serde_json::json!({"type":"assistant","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.1,"resetsAt":5}}}}),
+            serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}),
+            serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":"0.1","resetsAt":5}}}}),
+            serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.1,"resetsAt":-5}}}}),
+        ] {
+            assert_eq!(from_stream(&bad), None, "{bad}");
+        }
+        // 超出範圍的區間 (例：用量超過 100%) 去掉，另一個照樣保留
+        let over = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{
+            "five_hour":{"utilization":1.5,"resetsAt":NOW + 60},"seven_day":{"utilization":0.6,"resetsAt":NOW + 86400}}}});
+        let r = from_stream(&over).unwrap();
+        assert!(r.clone().check(NOW).is_err());
+        assert_eq!(
+            r.valid_windows(NOW),
+            Some(Report {
+                five_hour: None,
+                seven_day: w(60.0, NOW + 86400)
+            })
+        );
+        let none = Report {
+            five_hour: w(101.0, NOW + 60),
+            seven_day: None,
+        };
+        assert_eq!(none.valid_windows(NOW), None);
     }
 
     #[test]

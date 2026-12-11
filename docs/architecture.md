@@ -197,6 +197,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
 | | 有永久轉送或 WebUI 暫時轉送的 Environment 不算閒置 |
 | | `lifecycle = always`：由 `uran start` 啟動 |
 | session | `uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude |
+| | WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動 |
 | | 工作目錄是 `/workspace/<名稱>` |
 | | 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，Auto 也一樣 |
 | | plugin 名稱只接受英數與 `._-` |
@@ -246,7 +247,7 @@ uran task add (使用者) ──▶ core (~/.uran/state/tasks.db)
 GitLab To-Do ◀─輪詢─ oberon ◀─exec -i─ core daemon (寫入 Task List)
 uran approval approve (使用者) ──▶ core (approvals)
 agent ─MCP、hook─▶ miranda ◀─exec -i─ core daemon
-core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
+core daemon (Auto、WebUI 的對話) ─exec─▶ Environment 的容器：claude -p
 ```
 
 | 項目 | 設計 |
@@ -276,8 +277,11 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | | core 比對來源 IP 與 Environment 的固定 IP，不符或沒有來源 IP 時拒絕 |
 | | | 每份 2000 項、每項 16 個 tag |
 | | | 每個 agent 50 份、保留 30 天 |
-| `auto_runs` | Auto 的每一次執行：Agent、任務、session、開始、結束、結果 | daemon 寫入 |
-| | | daemon 重啟時，上一個 daemon 未結束的任務標為 failed |
+| `auto_runs` | Auto 的每一次執行：Agent、任務、session、[對話](web/chats.md)、開始、結束、結果 | daemon 寫入 |
+| | | daemon 重啟時，上一個 daemon 未結束的執行標為結束；任務仍是那個 Agent claim 中的送回佇列 (「立即開始」的標為 failed)，事件記 `requeue (auto: the core daemon restarted during the run)` |
+| | | 已因重啟送回過一次的任務不再送回，標為 failed |
+| | | 對話被清理刪除時清除它的對話 |
+| | | 在開始任何新的執行之前處理；容器內留下的回合以 `pkill -f` 比對回合的提示開頭 (`-p [uran chat <16 hex 的 session>`) 停止，agent 自己的指令不受影響 |
 | | | 任務被取消、轉移或交給別人時，daemon 在下一輪停止它的 session |
 | Agent 改名 | repo 登記、todo、checklist、guidance、提問、用量、Auto 紀錄、指定給它的未結束任務跟著改名 | 已結束任務的 `claimed_by` 與稽核維持舊名 |
 | `usage` | hook 回報的用量，見[用量回報](#用量回報-hook) | 每個 agent 每分鐘 600 筆，超過的丟棄 |
@@ -354,6 +358,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | | 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA |
 | | 核准只能用一次 |
 | | 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時 |
+| | 已核准的大 MR 確認、提問 (`ask`) 與不受信任任務的無人值守執行 (`auto untrusted`) 不過期 |
 | | 任務取消時，它等待中與已核准未使用的核准失效 |
 | | Agent 刪除或改名時，它的與轉移給它的核准失效，名稱不分大小寫 |
 | | 失效後不能核准、不能使用，同名重建的 Agent 也不能用 |
@@ -366,12 +371,18 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | Auto | 每個 Agent 各自開關，分派與執行方式見 [cli.md](cli.md#uran-auto) |
 | | daemon 每 10 秒重讀設定並挑任務 |
 | | 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡 |
-| | agent 沒完成就結束、逾時、`uran auto stop` 或 daemon 重啟時，任務標為 failed |
+| | agent 沒完成就結束、逾時、`uran auto stop` 時，任務標為 failed |
+| | daemon 重啟時送回佇列一次，再次因重啟中斷時標為 failed；「立即開始」的不送回，標為 failed |
+| | `permission_mode` 為 `plan` 的 Agent 不交給它 (只能提出計畫，任務做不完) |
+| | WebUI 的等待原因與分派時跳過的情況一致：保留中、沒有規則符合、Auto 沒開、`plan`、oberon 沒連線 (GitLab 任務)、Environment 被誘餌檔鎖住、不受信任等待核准、忙碌 |
 | | daemon 不在時，由容器內的 `timeout` 保證停止 |
 | daemon | `uran start` 在背景啟動，`uran stop`、`uran down` 停止 |
 | | log 在 `state/daemon.log`，見 [cli.md](cli.md#uran-logs) |
 | | 每分鐘停止閒置的 Environment 容器 |
-| | GitLab 設定、秘密、workspace 位置、WebUI 設定、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon |
+| | GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon |
+| | 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md) |
+| | 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放 |
+| | session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算) |
 | | 只有 binary 改變而 Auto 的 session 仍在執行時不重啟，改為警告 |
 | | 寫進 log 的衛星 stderr 與錯誤訊息，先清除控制字元與 bidi |
 | | 回給 agent 的錯誤含資料目錄、`$HOME` 或 workspace 的路徑時，只回通用訊息，細節只在 log |
@@ -383,7 +394,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 | 項目 | 規則 |
 |---|---|
 | 認證 | Secret `anthropic-api-key` 有值 (非空白)：API key；其他 (`claude-oauth-token`、容器內 `/login`、讀不到)：OAuth |
-| 可觸發的人 | `gitlab.trusted_users`、`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users` 實際名單的聯集，去掉 `bot_username` |
+| 可觸發的人 | 開啟的類型 (`allow.review_mr`、`allow.process_issue`) 實際使用的名單 (`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users`，沒設定時用 `gitlab.trusted_users`) 的聯集，去掉 `bot_username` |
 | | 只有 ASCII 大小寫不同的算同一人；其他字元 (含外觀相近的) 算不同的人 |
 | | `settings.toml` 讀不到：視為停止 (fail closed) |
 
@@ -397,7 +408,7 @@ core daemon (Auto) ─exec─▶ Environment 的容器：claude -p
 - 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的沒有觸發者，視為本人。
 - 核准、`--yes`、`gitlab.approval = auto` 都不能繞過：判斷在核准之前。
 - 容器的 API key：以容器內的 root 執行 `test -n "$ANTHROPIC_API_KEY"`，值不離開容器；容器在 key 設定前建立 (session 未結束而沿用) 時不執行；結果保留 30 秒。
-- Auto 的 session：請求的 session id 要是 session 紀錄 (主機寫入) 中這個 agent 的 `auto` session，且同一個 Environment 沒有互動 session。session id 與 agent 名稱是容器內的 client 帶的 header，同一個容器的程序讀得到，所以以容器為邊界；有互動 session 時 Auto 也不啟動 GitLab 任務。
+- Auto 的 session：請求的 session id 要是 session 紀錄 (主機寫入) 中這個 agent 的 `auto` session，且同一個 Environment 沒有互動 session。session id 與 agent 名稱是容器內的 client 帶的 header，同一個容器的程序讀得到，所以以容器為邊界；有互動 session 時 Auto 也不啟動 GitLab 任務。互動 session 只指 `uran agent`；WebUI 對話的回合 (uran 以 `claude -p` 啟動，與 Auto 相同的容器環境) 本身不算 Auto，但不影響同一個 Environment 的 Auto。
 
 | 警告 | 條件 | 顏色 | 位置 |
 |---|---|---|---|
@@ -492,13 +503,15 @@ daemon ─exec -u 0─▶ agent 容器的 watcher：建立誘餌、監看
 ### 訂閱配額
 
 ```
-claude ─statusLine─▶ sh /opt/uran/hooks/statusline ─POST /hook/quota─▶ miranda ─▶ core ─▶ state/quota.json ─▶ WebUI 總覽的頂端列
+claude (互動) ─statusLine─▶ sh /opt/uran/hooks/statusline ─POST /hook/quota─▶ miranda ─▶ core ─┐
+claude -p (對話、Auto) ─stream-json 的 rate_limit_event─▶ core (讀取回合輸出) ───────────────────┴▶ state/quota.json ─▶ WebUI 總覽的頂端列
 ```
 
 | 項目 | 設計 |
 |---|---|
 | 來源 | Claude Code 交給 statusLine 的 5 小時與每週的使用百分比與重置時間 |
 | | 只有 Pro、Max 等訂閱，且 session 收到第一個回應之後才有 |
+| | headless (`-p`) 不執行 statusLine：對話與 Auto 的回合改讀 stream-json 的 `rate_limit_event` (`unifiedWindows` 的 `utilization` 0..=1 換算成百分比) |
 | statusLine | managed-settings 固定為 `sh /opt/uran/hooks/statusline` |
 | | 狀態列的輸出依序採用使用者設定的 `statusLine` 指令、`~/.claude/hooks/statusline.sh` |
 | | 都沒有時印出模型與配額 |
@@ -528,6 +541,7 @@ WebUI 總覽的 Repo。repo 的設定會讓 git 執行程式，所以 core 不�
 | 項目 | 設計 |
 |---|---|
 | 推送狀態 | 比對分支與 `origin/<分支>`：已推送、與 origin 不同、未推送過 |
+| | `push` 成功後 oberon 更新 `origin/<分支>` 與 mirror ([oberon 架構](../moons/oberon/docs/architecture.md#push)) |
 | 未推送的 commit 數 | 由 reflog 計算 |
 | | 有 merge、reset、rebase、pull，或 origin 比較新時算不出來，顯示與 origin 不同 |
 | 未提交的變更 | 比對 index 與工作目錄的已追蹤檔案，以及未追蹤的檔案 |
@@ -563,13 +577,18 @@ supervisor ─guide─▶ miranda ─▶ core ─▶ tasks.db guidance
 | 層數 | 兩層：被監督的 Agent 不能再監督別人，supervisor 不能被監督 |
 | | 一個 Agent 可以有多個 supervisor |
 | 送達 | hook 取得建議、交給 claude 後才確認送達 |
+| | 使用者送出 prompt 時每次取；tool 呼叫之後每個 session 最多每 30 秒取一次，時間記在 agent home 的 `.cache/uran-hook/` |
 | | 沒確認的下一次 hook 再給：可能重複，不會遺失 |
+| | 指定 `task_id` 的建議只給處理那個任務的 session (Auto、立即開始的 session 記下任務)，其他 session 取不到也確認不了 |
+| | 沒指定的給這個 Agent 先問到的 session |
+| | 指定的任務必須是對方 claim 中或指定給對方、還沒結束的 |
+| | 對方 claim 中、但沒有 session 記下這個任務 (互動 session、對話 claim 的)：不綁任務，回傳的 `task_id` 為 `null` |
 | | supervisor 與被監督 Agent 可在不同 Environment |
 | | 只交換狀態與建議的文字，不跨 Environment 執行任何東西 |
 | 建議 | 單行，1..=2000 字元，清除控制、bidi、零寬字元 |
-| | 每個被監督 Agent 未取走的上限 20 則，hook 一次取 5 則 |
+| | 每個被監督 Agent 未取走的上限 20 則 (指定的任務已結束的不算)，hook 一次取 5 則 |
 | | 7 天後刪除 |
-| | 寫稽核 `guidance`：from、to、id，不含內容 |
+| | 寫稽核 `guidance`：from、to、id、task_id，不含內容 |
 | 投遞 | claude 看到的內容標明是另一個 agent 的建議，只在符合任務與規則時採用 |
 | 信任 | supervisor 的身分與其他 agent 一樣未認證，見[已知風險](security.md#已知風險) |
 | | 狀態中的任務標題、todo 標示為不可信 |
@@ -677,6 +696,23 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 | `github-net` | oberon-github、egress-github，只在 `uran claude add github:…` 時 | 無，internal |
 | 無：`network_mode: none` | titania | 無 |
 | | | 瀏覽器的連線由 core 經 `exec` 轉送 |
+
+### 白名單的套用
+
+網域 (`uran network`、`uran env`、WebUI) 與套件改變時，core 寫入 `~/.uran/build/config` 後立即套用到執行中的服務：
+
+| 服務 | 方式 |
+|---|---|
+| egress | 重新載入，不重建：已建立的連線不中斷 |
+| | 白名單檔在唯讀掛載的目錄 `config/egress/` (全域 `_global.txt`、每個 Environment 一個 `<名稱>.txt`)，以 rename 原子寫入 |
+| | 1. 確認容器內 `access.conf` 的 SHA-256 與主機相同 (單檔掛載看不到新檔：不同就直接重建，不等待)，再確認每個白名單檔的 SHA-256 都與主機相同，最多等 6 秒 |
+| | 2. 送 SIGHUP 給 Squid (`kill -HUP 1`，以 image 的非 root 使用者執行) |
+| | 3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案 |
+| | 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功 |
+| | `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建 |
+| | 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響 |
+| portia | 沒有重新載入，重建 |
+| | WebUI 一次移除多個套件是一個操作，只重建一次 |
 
 ## 安全
 

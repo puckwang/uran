@@ -200,7 +200,7 @@ export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: (
   };
   const locked = edit !== null;
   return (
-    <section className="dsec ec" aria-label="Claude 設定">
+    <section id="env-sec-claude" tabIndex={-1} className="dsec ec" aria-label="Claude 設定">
       <h2 className="ag-h">Claude 設定</h2>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <EditControl env={env.name} edit={edit} act={act} onStart={() => setStarting(true)} onStop={stop} />

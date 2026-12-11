@@ -2,20 +2,22 @@
 //!
 //! 只需要 UTC 與固定位移，不引入時間套件；演算法為 Howard Hinnant 的 days_from_civil。
 
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DAY_MS: i64 = 86_400_000;
 
-/// 給人看的時間用的時區位移 (秒)：`--utc` 時為 0，否則為主機時區 (`date +%z`，讀不到時為 0)。
-static DISPLAY: OnceLock<(i64, String)> = OnceLock::new();
+/// 給人看的時間用的時區位移 (秒) 與 `+HHMM`：`--utc` 時為 0，否則為主機時區 (`date +%z`，讀不到時為 0)。
+/// 每 [`DISPLAY_REFRESH`] 重讀一次 (常駐的 daemon 跨過夏令時間的切換後跟著改)
+static DISPLAY: Mutex<Option<(Instant, i64, String)>> = Mutex::new(None);
+/// 主機時區的重讀間隔
+const DISPLAY_REFRESH: Duration = Duration::from_secs(3600);
 /// 使用者指定 `--utc` (時間後面標 ` UTC`；主機本身在 UTC 時不標)
 static FORCED_UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `--utc`：給人看的時間一律用 UTC (要在第一次顯示時間前呼叫)。
 pub fn set_display_utc() {
     FORCED_UTC.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = DISPLAY.set((0, "+0000".into()));
 }
 
 /// `+HHMM`／`-HHMM` 才接受，其他輸出 (含錯誤) 一律忽略。
@@ -41,23 +43,43 @@ pub fn offset_secs(tz: &str) -> Option<i64> {
     Some(if b[0] == b'-' { -secs } else { secs })
 }
 
-fn display() -> &'static (i64, String) {
-    DISPLAY.get_or_init(|| {
-        let tz = std::process::Command::new("date")
-            .arg("+%z")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .and_then(|o| valid_tz(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or_else(|| "+0000".into());
-        (offset_secs(&tz).unwrap_or(0), tz)
-    })
+fn host_tz() -> String {
+    std::process::Command::new("date")
+        .arg("+%z")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| valid_tz(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_else(|| "+0000".into())
+}
+
+/// `at` 讀到的時區到 `now` 已超過 [`DISPLAY_REFRESH`]
+fn stale(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at) >= DISPLAY_REFRESH
+}
+
+/// 目前的 (位移秒數, `+HHMM`)：`--utc` 時固定為 UTC；否則讀過的值超過 [`DISPLAY_REFRESH`] 時重讀
+fn display() -> (i64, String) {
+    if FORCED_UTC.load(std::sync::atomic::Ordering::Relaxed) {
+        return (0, "+0000".into());
+    }
+    let mut d = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some((at, off, tz)) = d.as_ref()
+        && !stale(*at, now)
+    {
+        return (*off, tz.clone());
+    }
+    let tz = host_tz();
+    let off = offset_secs(&tz).unwrap_or(0);
+    *d = Some((now, off, tz.clone()));
+    (off, tz)
 }
 
 /// 給人看的時區 (`+HHMM`)。
 pub fn display_tz() -> String {
-    display().1.clone()
+    display().1
 }
 
 /// `YYYY-MM-DD HH:MM` (位移 `offset_s` 後的當地時間)。
@@ -106,7 +128,7 @@ impl Clock {
         let (offset_s, tz) = display();
         Self {
             now_ms: now_ms(),
-            offset_s: *offset_s,
+            offset_s,
             utc: FORCED_UTC.load(std::sync::atomic::Ordering::Relaxed) && tz == "+0000",
         }
     }
@@ -246,6 +268,18 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 主機時區每小時重讀：3599 秒內沿用，滿 3600 秒重讀 (時鐘倒退時沿用)
+    #[test]
+    fn display_tz_is_refreshed_hourly() {
+        let at = Instant::now();
+        assert!(!stale(at, at));
+        assert!(!stale(at, at + Duration::from_secs(3599)));
+        assert!(stale(at, at + Duration::from_secs(3600)));
+        assert!(!stale(at + Duration::from_secs(10), at));
+        let (off, tz) = display();
+        assert_eq!(offset_secs(&tz), Some(off));
+    }
 
     #[test]
     fn civil_conversion_known_values() {

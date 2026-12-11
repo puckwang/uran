@@ -30,6 +30,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | core → oberon 確認 | `{"ack":S,"ok":true\|false,"state":…,"reply":…}` |
 | | `state` 為任務的狀態 label，省略為 `queued` |
 | | `reply` 為 core 的固定通知，選用 |
+| | 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送) |
 
 ## 請求
 
@@ -69,7 +70,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `result` | `discussion`：`DISCUSSION.md` |
 | | | `untrusted`：`CONTEXT-untrusted.md`，`include_untrusted` 時 |
 | `resolve_project` | `project` | id 或 `group/project` |
-| | `purpose` | 選用，`link` |
+| | `purpose` | 選用，`link` 或 `read_mr` |
+| | | `read_mr`：範圍外但 bot 看得到、未排除的專案也可以 (core 依 `gitlab.read_mr_out_of_scope` 決定是否核准)，回傳正規的 id 與路徑；需要 `allow.review_mr` |
 | | `result` | `project_id`、`path` |
 | | | 必須在範圍內，repo 網址在設定的 GitLab 之下 |
 | | | 需要 `allow.clone`，`purpose` 為 `link` 時需要 `allow.push` |
@@ -96,7 +98,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 機密 Issue 拒絕；範圍檢查同 `resolve_project`；需要 `allow.process_issue` |
 | `list_projects` | `search`、`page` | `search` 1..=100 字元，不可有控制字元；`page` 1..=50，每頁 50 筆 |
 | | `result` | `items` (`project_id`、`path`、`web_url`、…)、`page`、`next_page` |
-| | | 只有 bot 是成員、未封存且在範圍內的專案 |
+| | | 未封存且在範圍內的專案：範圍只有一個群組 (沒有 `projects`) 時列該群組含子群組中 bot 看得到的專案 (`GET /groups/:id/projects`)，否則列 bot 是成員的專案 |
 | `list_mrs`、`list_issues` | `project`、`search`、`state`、`labels`、`author`、`page` | `list_mrs` 另可 `reviewer`，`list_issues` 另可 `assignee` |
 | | | 其他類型的篩選欄位一律拒絕；值都經 URL encode |
 | | `result` | `project_id`、`path`、`items`、`page`、`next_page` |
@@ -124,10 +126,12 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 文字清除控制字元 |
 | | | 需要 `allow.review_mr` |
 | `read_threads` | `kind`、`project_id`、`iid` | 任務的 MR 或 Issue |
+| | `note_offset` | 選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串) |
 | | `offset` | 選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null` |
 | | `result` | `total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true` |
 | | | `discussion_id`：hex，不合法時 `null` |
 | | | `by_bot`：第一則留言是 `bot_username` |
+| | | 一頁放不下的討論串：`note_offset` (這頁的第一則)、`omitted_notes` (略過的則數)、`next_note_offset` (其餘留言的起點，沒有時 `null`) |
 | | | `resolvable`、`resolved`：任一則可解決時 `resolvable`；可解決的都已解決時 `resolved` |
 | | | `file`、`line`、`replies` (第一則之後的留言數)、`notes` (`author`、`created_at`、`body`)、`omitted_notes` (一個討論串超過一頁時略過的則數) |
 | | | 需要 `allow.review_mr` (MR) 或 `allow.process_issue` (Issue) |
@@ -163,7 +167,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | | 範圍內的專案，GitLab 的 `scope=blobs` 搜尋，最多 50 筆 |
 | | | 需要 `allow.review_mr` 或 `allow.process_issue` |
 | `resolve_ref` | `project`、`rest` | 加入 Claude 的 skill、plugin 等時，把分支或 tag 解析成 commit SHA |
-| | | `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤 |
+| | | `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；第一段是 7..=39 位小寫 hex 且不是分支或 tag 時，以 `GET /repository/commits/:ref` 解析，回傳的 commit 必須以它開頭，否則要求完整的 SHA；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤 |
 | | `result` | `project_id`、`path` (專案路徑)、`sha`、`file_path` (repo 內的路徑) |
 | | | 範圍內的專案；需要 `allow.clone` |
 | `repo_tree` | `project`、`sha`、`path` | 加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI) |
@@ -180,9 +184,11 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | | `body` | core 已清洗，≤ 512 KiB |
 | | `position` | 選用，只限 MR：`path`、`line`、`side` `new`\|`old` |
 | | | 依 MR 的 `/diffs` 補上改名檔案的 `old_path`，未變更的行同時給 `old_line` 與 `new_line`；查不到時只給指定的一側 |
+| | | `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕 |
 | | `reply_to` | 選用，回在這則留言的 thread |
 | | | 不可與 `position` 同時 |
 | | `context_note` | 選用，觸發任務的留言 |
+| | `internal` | 選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶) |
 | | `draft` | 選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`) |
 | | | 只限 MR；`reply_to` 轉成 `in_reply_to_discussion_id`，`position` 同上 |
 | | | draft note 沒有 internal，使用者送出後是公開留言 |
@@ -267,6 +273,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | 情況 | result |
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`forced` |
+| 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
@@ -308,6 +315,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | `web_url` | 只保留設定的 GitLab 之下的網址，其他為空字串 |
 
 core 寫入 Task List 後回 `ok: true`，oberon 才把 To-Do 標為 done，並依 `state`、`reply` 標示狀態與回覆。已存在、併入進行中的任務、依設定略過時也一樣。30 秒內沒有確認視為失敗，下次輪詢重送。
+
+oberon 自己略過的 To-Do (見[輪詢結果](#輪詢結果-poll)的 `reason`)：`action`、`disabled`、`trigger_off`、`scope`、`untrusted_trigger`、`untrusted_creator` 也標為 done，不在 bot 的 To-Do 清單累積 (之後改設定也不會再處理這些 To-Do)；`before_since`、`role`、`confidential` 保留。bot 與使用者是同一個帳號時，這些 To-Do 也會從使用者的清單消失。
 
 ### GitLab API 呼叫 (`api`)
 

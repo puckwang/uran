@@ -77,9 +77,9 @@ services:
     read_only: true
     tmpfs: [/tmp]
     volumes:
-      - ./config/allowlist.txt:/etc/squid/allowlist.txt:ro
-      # 放行規則：來源 IP 對應 Environment 的網域白名單 (uran 依設定產生)
+      # 放行規則：來源 IP 對應 Environment 的網域白名單 (uran 依設定產生)。image 內建的 allowlist.txt 是空的 (不使用)
       - ./config/access.conf:/etc/squid/access.conf:ro
+      # 白名單 (Environment 的 <名稱>.txt 與全域的 _global.txt)：目錄掛載，網域改變時 uran 換檔後以 SIGHUP 熱載
       - ./config/egress:/etc/squid/env:ro
 
   # Portia：套件 proxy (npm、NuGet、PyPI)，自行連線 registry，不經 egress；稽核 volume 不掛給 agent

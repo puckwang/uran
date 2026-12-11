@@ -44,6 +44,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | 時間 | To-Do 建立時間晚於第一次啟用 `since` |
 | 機密 | 機密 Issue 不處理 (`confidential`)，不符的 To-Do 同樣記住 |
 | 完成 | core 確認寫入或已存在後，才把 To-Do 標為 done |
+| | 範圍外、類型或觸發關閉、觸發者或建立者不受信任而略過的 To-Do 也標為 done，見[協定](protocol.md#事件) |
 | | 失敗時下次輪詢重送，core 以 To-Do id 去重 |
 | label 觸發 | 該類型設定 `label` 時，另列出範圍內開啟且有此 label 的 MR、Issue |
 | | 觸發者是這個 label 最新的事件，必須是加上 |
@@ -83,6 +84,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 帶 `--prune`：上游已刪除的分支 ref 先刪除，只刪 ref，物件保留 |
 | | 上游刪除 `feature` 後再推 `feature/x`，不會因 ref 的目錄、檔案衝突而失敗 |
 | | 同一個 mirror 以 mutex 序列化，不同專案可同時 |
+| 整理 | MR 的 fetch 後刪除已不是開啟中的 MR 的 `refs/merge-requests/<iid>/head` (只刪 ref；清單取得失敗或超過上限時不刪) |
+| | loose object ≥ 5000 或 pack ≥ 30 時，交付後在背景 `repack -a -d --keep-unreachable`，持有同一個 mutex；物件不刪除 |
 | 驗證 | fetch 後，MR 的 `refs/merge-requests/<iid>/head` 或 clone 的 `refs/heads/<預設分支>` 必須等於 GitLab 回報的 SHA |
 
 ## checkout
@@ -156,6 +159,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 系統紀錄只列類型 |
 | | trusted_users @bot 的留言，標示觸發的那則 |
 | | diff stat |
+| | repo 任何一層的 `.gitattributes` 有 `filter=lfs` 時，提示 LFS 的檔案只是 pointer、不要修改 (只是固定的提示，不含 repo 的內容) |
 | | commit 只列數量：message 的作者與 email 可偽造 |
 | | repo 內仍可用 `git log` 查看 |
 | `DISCUSSION.md`、`CONTEXT-untrusted.md` | 由 `fetch_discussion` 寫入 |
@@ -207,7 +211,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求) |
 | | 新增的行與 commit 訊息不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與作者、committer 的名稱和 email 都掃描 |
 | | 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史 |
-| | 任一項超過 64 MB 時拒絕 |
+| | 以串流逐批掃描 (不整份載入記憶體)：單行超過 64 MiB 或合計超過 4 GiB 時拒絕 |
+| | 推上去的每個 commit 中 Git LFS 管理的變更檔案 (`git check-attr --source=<該 commit> filter` 為 `lfs`，含子目錄的 `.gitattributes` 與巨集) 必須是 LFS pointer (spec v1，≤ 1024 bytes) 或空檔，否則拒絕：oberon 不上傳 LFS 物件 (中間 commit 放進原始內容也會留在歷史)；用到 LFS 的 commit 變更的路徑不是 UTF-8 時拒絕 |
+| | 刪除的檔案不檢查；超過 2000 個時拒絕 |
 | | 如 `sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰 |
 | 秘密比對 | core 交付指紋，oberon 不知道秘密本身 |
 | | 原文、hex、base64 的長度、rolling hash 與 sha256 |
@@ -222,6 +228,11 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | | refspec 不帶 `+` |
 | | force 只用 `--force-with-lease=refs/heads/<分支>:<剛 fetch 到的 commit>` |
 | | 期間有人 push 時，GitLab 拒絕 |
+| 推送後 | push 成功或 GitLab 已是這個 commit 時同步，失敗只記 log，不影響結果 |
+| | mirror 已存在時，持 mirror 的 lock 從 GitLab fetch `refs/heads/<分支>`；不存在時不建立 |
+| | agent repo 的 `refs/remotes/origin/<分支>` 寫成推上去的 commit，不執行 git |
+| | 從 workspace 起逐層以 fd 開啟，任何一層是 symlink 即失敗；`.git`、`.git/refs` 必須已是目錄 |
+| | 以 `<分支>.lock` 寫好再改名；lock 已存在 (git 正在更新) 時不寫；ref 是 symlink 時只取代連結 |
 
 ## GitLab API 的限流與重試
 

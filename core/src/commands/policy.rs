@@ -1,5 +1,5 @@
 //! `uran network`、`uran package`：egress 與 Portia 的白名單。
-//! 改完立即套用：重建執行中的 egress 或 portia，egress 另比對容器內檔案的 hash。
+//! 改完立即套用：egress 熱載 (Squid 重新讀取白名單，失敗時重建)，portia 重建；egress 另比對容器內檔案的 hash。
 
 use serde_json::json;
 
@@ -155,7 +155,7 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
     save_and_apply(ctx, cfg, Service::Portia, event)
 }
 
-/// 存檔、重寫 `build/` 的設定檔，並重建執行中的服務。
+/// 存檔、重寫 `build/` 的設定檔，並套用到執行中的服務 (egress 熱載、portia 重建)。
 /// 稽核在存檔成功後才寫入。
 pub(super) fn save_and_apply(
     ctx: &mut Context,
@@ -170,7 +170,7 @@ pub(super) fn save_and_apply(
     apply(ctx, service)
 }
 
-/// 重建執行中的服務。Portia：先寫出私有 registry 的憑證；缺少時不重建 (Portia 讀不到憑證會拒絕啟動)。
+/// 套用到執行中的服務。Portia：先寫出私有 registry 的憑證；缺少時不重建 (Portia 讀不到憑證會拒絕啟動)。
 fn apply(ctx: &Context, service: Service) -> Result<()> {
     if service == Service::Portia {
         let missing = assets::write_registry_credentials(&ctx.home, &ctx.cfg)?;
@@ -183,7 +183,7 @@ fn apply(ctx: &Context, service: Service) -> Result<()> {
         }
     }
     let applied = match ctx.engine() {
-        Ok(_) => services::recreate(ctx, service)?,
+        Ok(_) => services::apply(ctx, service)?,
         Err(_) => false,
     };
     if !applied {
@@ -203,7 +203,7 @@ fn upstream_with_auth<'a>(cfg: &'a crate::config::Config, name: &str) -> Option<
 }
 
 /// 憑證的格式 (單行可見 ASCII 由 `secrets` 檢查)：Basic 必須是 `帳號:密碼`。
-fn check_credential(auth: registry::Auth, value: &str) -> Result<()> {
+pub(super) fn check_credential(auth: registry::Auth, value: &str) -> Result<()> {
     if auth == registry::Auth::Basic && !assets::valid_basic(value) {
         return Err(Error::new("basic auth expects user:password"));
     }

@@ -107,6 +107,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.user", Kind::Text),
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),
+    ("web.chat_minutes", Kind::Int),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {
@@ -356,6 +357,26 @@ pub struct SecretSet {
     pub value: SecretValue,
 }
 
+/// `migrations.apply`：等待確認的遷移的名稱 (core 只套用名稱相符的那一個)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationApply {
+    #[serde(deserialize_with = "migration_name")]
+    pub name: String,
+}
+
+fn migration_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    let ok = (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if ok {
+        Ok(s)
+    } else {
+        Err(de::Error::custom("invalid migration name"))
+    }
+}
+
 // ---- 結果 ----
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +389,9 @@ pub struct ConfigEntry {
     pub writable: bool,
     /// 有未過期、未作廢的提案
     pub pending: bool,
+    /// 提案的值 (`uran config set` 的原始值，遮蔽秘密)；沒有提案或提案為恢復預設時為 `None`
+    #[serde(default)]
+    pub proposed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +417,15 @@ pub struct ConfigSaved {
     pub saved: u32,
     /// 存成提案的鍵數
     pub proposed: u32,
+}
+
+/// 等待確認的設定遷移 (`reason` 由 core 產生，經遮蔽與隱藏字元處理)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationView {
+    pub id: u64,
+    pub name: String,
+    pub reason: String,
 }
 
 #[cfg(test)]
@@ -518,6 +551,22 @@ mod tests {
             .map(|(k, _)| serde_json::json!({"key": k, "value": null}))
             .collect();
         assert!(set(&serde_json::json!({ "changes": changes }).to_string()).is_ok());
+    }
+
+    #[test]
+    fn migration_names_are_plain() {
+        let a: MigrationApply = serde_json::from_str(r#"{"name":"web_hostname"}"#).unwrap();
+        assert_eq!(a.name, "web_hostname");
+        for bad in [
+            r#"{"name":""}"#,
+            r#"{"name":"Web"}"#,
+            r#"{"name":"../x"}"#,
+            r#"{"name":"a b"}"#,
+            r#"{"name":1}"#,
+            r#"{"name":"a","id":1}"#,
+        ] {
+            assert!(serde_json::from_str::<MigrationApply>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

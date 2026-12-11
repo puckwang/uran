@@ -13,6 +13,7 @@ export function Menu({
   buttonClass,
   button,
   title,
+  disabled = false,
   children,
 }: {
   /** 按鈕的 aria-label (同時是選單的名稱) */
@@ -20,6 +21,7 @@ export function Menu({
   buttonClass: string;
   button: ReactNode;
   title?: string;
+  disabled?: boolean;
   children: (api: MenuApi) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -90,7 +92,7 @@ export function Menu({
 
   return (
     <div className="menu-wrap" ref={wrap} onKeyDown={onKey}>
-      <button ref={btn} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button ref={btn} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         {button}
       </button>
       {open && (

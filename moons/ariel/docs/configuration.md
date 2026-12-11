@@ -4,13 +4,14 @@
 
 | 路徑 | 必要 | 說明 |
 |---|---|---|
-| `/etc/squid/allowlist.txt` | 是 | 網域白名單，唯讀掛載 |
+| `/etc/squid/allowlist.txt` | 否 | 網域白名單，唯讀掛載 |
 | | | 未掛載時使用內建的空白名單，全部拒絕 |
 | `/etc/squid/access.conf` | 否 | 放行規則，以 `include` 載入 |
 | | | 載入位置在 port 檢查之後、`http_access deny all` 之前 |
 | | | 未掛載時為 image 內建的 `http_access allow allowlist` |
 | `/etc/squid/env/` | 否 | `access.conf` 引用的白名單檔，格式同 allowlist |
-| | | uran 為每個 Environment 寫一個 `<名稱>.txt` |
+| | | uran 為每個 Environment 寫一個 `<名稱>.txt`，全域白名單為 `_global.txt` |
+| | | uran 不掛載 `/etc/squid/allowlist.txt`，白名單都在這個目錄 |
 
 `config/squid.conf` 已建入 image，不開放覆寫。
 
@@ -21,7 +22,8 @@ acl uran_env_0 src 10.231.0.10/32
 acl uran_env_0_domains dstdomain -n "/etc/squid/env/default.txt"
 http_access allow uran_env_0 uran_env_0_domains
 acl uran_dynamic src 10.231.0.128/25
-http_access allow uran_dynamic allowlist
+acl uran_dynamic_domains dstdomain -n "/etc/squid/env/_global.txt"
+http_access allow uran_dynamic uran_dynamic_domains
 ```
 
 ## 稽核接收端
@@ -64,7 +66,9 @@ http_access allow uran_dynamic allowlist
 | 不可加入 `nip.io`、`sslip.io` 等萬用 DNS 網域 | 白名單網域解析到內網也會放行，可被用來觸及 LAN |
 | 不可加入可由他人自訂 DNS 的網域 | 同上 |
 
-套用變更的指令如下。uran 則以重建 egress 套用。
+套用變更的指令如下。Squid 以 `pid_filename none` 執行，不能用 `squid -k reconfigure`，要對 PID 1 送 SIGHUP。uran 也這樣重新載入，再以 log 的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections` 確認完成，確認不到時重建 egress。
+
+單檔的 bind mount 在檔案以 rename 取代後仍指向舊檔，要重新載入的白名單放在目錄掛載 (`/etc/squid/env/`)。
 
 ```sh
 podman compose exec egress kill -HUP 1

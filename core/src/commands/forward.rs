@@ -150,35 +150,64 @@ pub fn serve_counted(
     });
 }
 
-/// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay`]
-pub fn relay_stream(stream: TcpStream, cmd: Command) -> std::io::Result<()> {
-    relay(stream, cmd)
+/// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay_until`]
+pub fn relay_stream(stream: TcpStream, cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
+    relay_until(stream, cmd, closed)
 }
 
+fn relay(stream: TcpStream, cmd: Command) -> std::io::Result<()> {
+    relay_until(stream, cmd, || false)
+}
+
+/// 檢查 `closed` 的間隔
+const CLOSE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// 一個連線：socket → 子程序 stdin、子程序 stdout → socket；任一端結束就關閉另一端。
-fn relay(stream: TcpStream, mut cmd: Command) -> std::io::Result<()> {
-    let mut child = cmd
+/// `closed()` 成立 (轉送停止或到期) 時關閉 socket 並結束子程序：長連線 (WebSocket、HMR、long-poll) 也一併中斷
+fn relay_until(stream: TcpStream, mut cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
+    let child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
+    let child = std::sync::Mutex::new(child);
+    let lock = || child.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = {
+        let mut c = lock();
+        (c.stdin.take(), c.stdout.take())
+    };
+    let (Some(mut stdin), Some(mut stdout)) = taken else {
+        let mut c = lock();
+        let _ = c.kill();
+        let _ = c.wait();
         return Ok(());
     };
     let mut from = stream.try_clone()?;
+    let watch = stream.try_clone()?;
     let mut to = stream;
+    let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(move || {
             let _ = copy(&mut from, &mut stdin);
             // 關閉子程序的 stdin：容器內的連線收到 EOF
         });
+        s.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                if closed() {
+                    let _ = watch.shutdown(Shutdown::Both);
+                    let _ = lock().kill();
+                    return;
+                }
+                std::thread::sleep(CLOSE_POLL);
+            }
+        });
         let _ = copy(&mut stdout, &mut to);
         let _ = to.shutdown(Shutdown::Both);
+        done.store(true, Ordering::SeqCst);
     });
-    let _ = child.kill();
-    let _ = child.wait();
+    let mut c = lock();
+    let _ = c.kill();
+    let _ = c.wait();
     Ok(())
 }
 
@@ -374,6 +403,31 @@ mod tests {
         assert!(roundtrip(port, b"x").is_empty());
         let port = start(MAX_CONNECTIONS, || Command::new("/nonexistent-uran-test"));
         assert!(roundtrip(port, b"x").is_empty());
+    }
+
+    /// 轉送停止 (`closed` 成立) 時已建立的長連線也中斷：用戶端讀到 EOF、子程序結束
+    #[test]
+    fn stopping_closes_established_connections() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let relayed = s.spawn(|| {
+                let (stream, _) = listener.accept().unwrap();
+                relay_stream(stream, Command::new("cat"), || stop.load(Ordering::SeqCst)).unwrap();
+            });
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            client.write_all(b"ping").unwrap();
+            let mut buf = [0u8; 4];
+            client.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"ping", "still open before the stop");
+            stop.store(true, Ordering::SeqCst);
+            let mut rest = vec![];
+            // EOF (而不是逾時)：連線被關閉
+            assert!(client.read_to_end(&mut rest).is_ok() && rest.is_empty());
+            relayed.join().unwrap();
+        });
     }
 
     /// 超過連線上限時新的連線直接關閉；舊的結束後又能接受

@@ -243,8 +243,9 @@ stateDiagram-v2
 
 | key | 預設 | 說明 |
 |---|---|---|
-| `agent.memory`、`agent.cpus` | `8g`、`4` | `agent.cpus` 超過可用的 CPU 數時自動調降並警告 |
-| `agent.git_user_name`、`agent.git_user_email` | `Claude Agent`、`claude-agent@localhost` | |
+| `agent.memory`、`agent.cpus` | `8g`、`4` | `agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告 |
+| | | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
+| `agent.git_user_name`、`agent.git_user_email` | `Claude Agent`、`claude-agent@localhost` | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
 | `agent.image_max_age_days` | `7` | 0..365，`0` 不提醒 |
 | | | image 超過這個天數時提醒 `uran start --rebuild` ([cli.md](cli.md#uran-start---rebuild-與-claude-code-版本)) |
 | `agent.apt_packages` | 空 | agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages) |
@@ -365,7 +366,7 @@ flowchart LR
 | key | 預設 | 說明 |
 |---|---|---|
 | `environment` | `default` | 所屬 Environment，要已存在，下一個 session 生效 |
-| `auto.concurrency` | `1` | 1..=4：Auto 同時執行的任務數 |
+| `auto.concurrency` | `1` | 1..=4：Auto 同時執行的任務數；使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不計入，也不受限制 |
 | | | 這個 Agent 的互動 session 也各佔一個 |
 | `auto.task_minutes` | `15` | 1..=120：Auto 每個任務的時間上限 |
 | `model` | 無 | claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5` |
@@ -379,7 +380,8 @@ flowchart LR
 | | | 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`) |
 | | | 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準 |
 | | | 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"` |
-| | | Auto 為 headless：需要詢問的操作一律拒絕，`plan` 不會修改檔案 |
+| | | Auto 為 headless：需要詢問的操作一律拒絕 |
+| | | `plan`：Auto 不把任務交給這個 Agent；`uran agent --permission-mode plan`、`uran auto start` 警告，WebUI 以 `!` 提示 |
 | | | 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計) |
 | | | 下一個 session 生效 |
 | `auto.rules` | 空 | 最多 20 條 `{kinds, projects, groups}` |
@@ -430,7 +432,7 @@ flowchart LR
 | | 動態位址與不符的來源用全域白名單 |
 | | egress 對其他位址沒有放行規則 |
 | | Portia 稽核的 `client_name` 為 Environment 名稱 |
-| 套用 | 網域或套件改變時重建執行中的 egress、portia |
+| 套用 | 網域改變時重新載入執行中的 egress，套件改變時重建 portia，見 [architecture.md](architecture.md#白名單的套用) |
 | 放寬 | 實際的網域或套件多了任何一個，改為 `append`、`ignore` 也算 |
 | | `uran env set` 要 `--yes`，WebUI 稽核記 `loosening: true` |
 | 新增 | 容器在第一次使用時建立，`lifecycle = always` 時由 `uran start` 建立 |
@@ -473,9 +475,11 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 | `web.user` | `uran` | 登入帳號：`[a-z][a-z0-9-]{2,31}` |
 | `web.idle_minutes` | `30` | 閒置多久登出：5..=480，延長要 `--yes` |
 | `web.max_hours` | `12` | 登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes` |
+| `web.chat_minutes` | `300` | [對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes` |
+| | | 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入 |
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes` 不用，下一個回合生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

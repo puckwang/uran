@@ -99,12 +99,29 @@ pub struct Git {
     pub protocol: &'static str,
 }
 
-/// diff 的大小上限 (含)：超過時整個 push 拒絕 (秘密掃描無法涵蓋)。
-fn check_diff_len(len: usize, max: usize) -> Result<(), String> {
+/// 掃描秘密時一行的大小上限 (含)：超過時整個 push 拒絕 (秘密掃描無法涵蓋)。
+fn check_line_len(len: usize, max: usize) -> Result<(), String> {
     if len > max {
-        return Err(format!("the diff is larger than {max} bytes"));
+        return Err(format!(
+            "a line of the changes is larger than {max} bytes (e.g. a large binary file), so it cannot be scanned for secrets"
+        ));
     }
     Ok(())
+}
+
+/// 逐批掃描的對象 (例如秘密掃描)：每批是完整的行，批次之間可保留狀態。找到時回傳 `true`
+pub trait Scan: Send + 'static {
+    fn feed(&mut self, chunk: &[u8]) -> bool;
+}
+
+/// 每批交給 [`Scan`] 的大約大小
+pub const SCAN_BATCH: usize = 4 * 1024 * 1024;
+
+/// 逐批掃描的上限：一行、整段輸出
+#[derive(Debug, Clone, Copy)]
+pub struct ScanLimits {
+    pub line: usize,
+    pub total: u64,
 }
 
 /// `ls_remote` 的筆數上限
@@ -239,6 +256,79 @@ impl Git {
         }
         c.args(["--", url]).args(refspecs);
         Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// mirror 中不在 `keep` 的 MR head (`refs/merge-requests/<iid>/head`) 刪除 (只刪 ref，物件保留)。回傳刪除的數量
+    pub async fn prune_mr_refs(&self, dir: &Path, keep: &[u64]) -> Result<usize, String> {
+        use tokio::io::AsyncWriteExt;
+        let mut c = self.command(dir);
+        c.args(["for-each-ref", "--format=%(refname)", "refs/merge-requests"]);
+        let out = Self::run(c, SHORT_TIMEOUT, "for-each-ref").await?;
+        let stale: Vec<&str> = out
+            .lines()
+            .filter(|r| {
+                r.strip_prefix("refs/merge-requests/")
+                    .and_then(|x| x.strip_suffix("/head"))
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .is_some_and(|n| !keep.contains(&n))
+            })
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let mut input = String::new();
+        for r in &stale {
+            input.push_str(&format!("delete {r}\n"));
+        }
+        let mut c = self.command(dir);
+        c.args(["update-ref", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git update-ref: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("git update-ref: no stdin")?;
+        let res = tokio::time::timeout(SHORT_TIMEOUT, async {
+            stdin
+                .write_all(input.as_bytes())
+                .await
+                .map_err(|e| format!("git update-ref: {e}"))?;
+            drop(stdin);
+            child.wait().await.map_err(|e| format!("git update-ref: {e}"))
+        })
+        .await
+        .map_err(|_| "git update-ref: timed out".to_string())??;
+        if !res.success() {
+            return Err("git update-ref failed".into());
+        }
+        Ok(stale.len())
+    }
+
+    /// 物件庫的 loose 物件數與 pack 數 (`count-objects -v`)
+    pub async fn object_counts(&self, dir: &Path) -> Result<(u64, u64), String> {
+        let mut c = self.command(dir);
+        c.args(["count-objects", "-v"]);
+        let out = Self::run(c, SHORT_TIMEOUT, "count-objects").await?;
+        let get = |k: &str| {
+            out.lines()
+                .find_map(|l| l.strip_prefix(k).and_then(|v| v.trim().parse::<u64>().ok()))
+                .unwrap_or(0)
+        };
+        Ok((get("count:"), get("packs:")))
+    }
+
+    /// 重新打包成一個 pack，**不刪除任何物件**：`-a -d --keep-unreachable` 把不可達的物件 (含 loose) 也放進新的 pack，
+    /// 不執行 prune (借用物件的 agent repo 不會失效)
+    pub async fn repack_keep_all(&self, dir: &Path) -> Result<(), String> {
+        let mut c = self.command(dir);
+        c.args([
+            "repack",
+            "-q",
+            "-a",
+            "-d",
+            "--keep-unreachable",
+            "--no-write-bitmap-index",
+        ]);
+        Self::run(c, FETCH_TIMEOUT, "repack").await.map(drop)
     }
 
     /// `patterns` (例：`refs/heads`) 底下每個 ref 指向的 commit。
@@ -500,6 +590,52 @@ impl Git {
             .map_err(|_| "rev-list: invalid count".into())
     }
 
+    /// `range` 的 commit (最多 `max` 個，超過為錯誤)。
+    pub async fn rev_list(&self, dir: &Path, range: &str, max: u64) -> Result<Vec<String>, String> {
+        let mut c = self.command(dir);
+        c.args(["rev-list", range]);
+        let out = Self::run(c, SHORT_TIMEOUT, "rev-list").await?;
+        let ids: Vec<String> = out.lines().map(str::to_string).collect();
+        if ids.len() as u64 > max || !ids.iter().all(|i| valid_sha(i)) {
+            return Err("rev-list: too many commits or an invalid object name".into());
+        }
+        Ok(ids)
+    }
+
+    /// 一個 commit 變更的檔案 (對每個 parent；第一個 commit 對空 tree；不偵測 rename)。
+    /// 路徑不是 UTF-8 時錯誤 (之後的檢查以字串指定路徑，不能讓它對不到而略過)
+    pub async fn commit_files(&self, dir: &Path, commit: &str) -> Result<Vec<String>, String> {
+        let mut c = self.command(dir);
+        c.args([
+            "diff-tree",
+            "-r",
+            "-m",
+            "--root",
+            "--no-commit-id",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            commit,
+        ]);
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git diff-tree: timed out".to_string())?
+            .map_err(|e| format!("git diff-tree: {e}"))?;
+        if !out.status.success() {
+            return Err("git diff-tree failed".into());
+        }
+        let mut files = Vec::new();
+        for p in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let p = std::str::from_utf8(p).map_err(|_| "a changed path is not valid UTF-8".to_string())?;
+            if !files.iter().any(|f| f == p) {
+                files.push(p.to_string());
+            }
+        }
+        Ok(files)
+    }
+
     /// `range` 新增物件的大小 (bytes)。
     pub async fn disk_usage(&self, dir: &Path, range: &str) -> Result<u64, String> {
         let mut c = self.command(dir);
@@ -508,6 +644,107 @@ impl Git {
             .await?
             .parse()
             .map_err(|_| "rev-list: invalid size".into())
+    }
+
+    /// `rev` 的 `.gitattributes` (任何一層) 有 `filter=lfs`：repo 使用 Git LFS。只讀 tree 中的檔案 (`git grep`，不執行 filter)
+    pub async fn uses_lfs(&self, dir: &Path, rev: &str) -> Result<bool, String> {
+        let mut c = self.command(dir);
+        c.args([
+            "grep",
+            "-q",
+            "-I",
+            "--no-textconv",
+            "-F",
+            "-e",
+            "filter=lfs",
+            rev,
+            "--",
+            ".gitattributes",
+            ":(glob)**/.gitattributes",
+        ]);
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git grep: timed out".to_string())?
+            .map_err(|e| format!("git grep: {e}"))?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err("git grep failed".into()),
+        }
+    }
+
+    /// `files` 之中，依 `rev` 的 `.gitattributes` 由 Git LFS 管理 (`filter=lfs`) 的路徑。
+    /// `git check-attr --source` 只讀 tree 中的 `.gitattributes` (私有 repo 的 `info/attributes` 是空的，全域設定已關閉)
+    pub async fn lfs_paths(&self, dir: &Path, rev: &str, files: &[String]) -> Result<Vec<String>, String> {
+        use tokio::io::AsyncWriteExt;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut c = self.command(dir);
+        c.args(["check-attr", "-z", "--stdin"])
+            .arg(format!("--source={rev}"))
+            .arg("filter")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git check-attr: {e}"))?;
+        let mut input = Vec::new();
+        for f in files {
+            if f.as_bytes().contains(&0) {
+                return Err("git check-attr: invalid path".into());
+            }
+            input.extend_from_slice(f.as_bytes());
+            input.push(0);
+        }
+        let mut stdin = child.stdin.take().ok_or("git check-attr: no stdin")?;
+        let writer = async move {
+            let r = stdin.write_all(&input).await;
+            drop(stdin);
+            r
+        };
+        let (w, out) = tokio::time::timeout(SHORT_TIMEOUT, async { tokio::join!(writer, child.wait_with_output()) })
+            .await
+            .map_err(|_| "git check-attr: timed out".to_string())?;
+        w.map_err(|e| format!("git check-attr: {e}"))?;
+        let out = out.map_err(|e| format!("git check-attr: {e}"))?;
+        if !out.status.success() {
+            return Err("git check-attr failed".into());
+        }
+        // 每個路徑三個欄位：`<path>\0filter\0<value>\0`
+        let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+        let mut lfs = Vec::new();
+        for chunk in fields.chunks(3) {
+            if let [path, _, value] = chunk
+                && *value == b"lfs"
+            {
+                lfs.push(String::from_utf8_lossy(path).into_owned());
+            }
+        }
+        Ok(lfs)
+    }
+
+    /// `spec` (`<rev>:<path>`) 的 blob：(物件 id, 大小)。不存在 (例如已刪除的檔案) 或不是 blob (submodule) 時為 `None`
+    pub async fn blob_at(&self, dir: &Path, spec: &str) -> Result<Option<(String, u64)>, String> {
+        let mut c = self.command(dir);
+        c.args(["rev-parse", "--verify", "-q", "--end-of-options", spec]);
+        let Ok(id) = Self::run(c, SHORT_TIMEOUT, "rev-parse").await else {
+            return Ok(None);
+        };
+        if !valid_sha(&id) {
+            return Err("rev-parse: invalid object name".into());
+        }
+        let mut c = self.command(dir);
+        c.args(["cat-file", "-t", &id]);
+        if Self::run(c, SHORT_TIMEOUT, "cat-file").await.ok().as_deref() != Some("blob") {
+            return Ok(None);
+        }
+        let mut c = self.command(dir);
+        c.args(["cat-file", "-s", &id]);
+        let size = Self::run(c, SHORT_TIMEOUT, "cat-file")
+            .await?
+            .parse()
+            .map_err(|_| "cat-file: invalid size".to_string())?;
+        Ok(Some((id, size)))
     }
 
     /// 兩個 commit 之間變更的檔案 (不偵測 rename：新舊路徑都列出)。
@@ -545,8 +782,15 @@ impl Git {
         Self::run(c, SHORT_TIMEOUT, "cat-file").await
     }
 
-    /// 兩個 commit 之間的 diff (`-U0`，不執行外部 diff 與 textconv)；超過 `max` bytes 為錯誤。
-    pub async fn diff(&self, dir: &Path, base: &str, head: &str, max: usize) -> Result<String, String> {
+    /// `base`..`head` 的最終差異 (`-U0`，二進位檔也以文字展開)，逐批交給 `scanner`；找到時回傳 `true`。
+    pub async fn scan_diff<S: Scan>(
+        &self,
+        dir: &Path,
+        base: &str,
+        head: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<bool, String> {
         let mut c = self.command(dir);
         c.args([
             "diff",
@@ -558,12 +802,18 @@ impl Git {
             base,
             head,
         ]);
-        self.capture(c, "git diff", max).await
+        self.scan(c, "git diff", scanner, limits).await
     }
 
     /// `range` 中每個 commit 的差異 (`log -p -U0`；merge 以第一個 parent 為準)，以 hunk 格式給秘密掃描：
-    /// commit 的分隔行為 `commit <sha>` (不含訊息)，訊息另以 [`Git::messages`] 取得。超過 `max` bytes 為錯誤。
-    pub async fn log_patches(&self, dir: &Path, range: &str, max: usize) -> Result<String, String> {
+    /// commit 的分隔行為 `commit <sha>` (不含訊息)，訊息另以 [`Git::scan_messages`] 掃描。
+    pub async fn scan_log_patches<S: Scan>(
+        &self,
+        dir: &Path,
+        range: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<bool, String> {
         let mut c = self.command(dir);
         c.args([
             "log",
@@ -579,11 +829,17 @@ impl Git {
             "--end-of-options",
             range,
         ]);
-        self.capture(c, "git log", max).await
+        self.scan(c, "git log", scanner, limits).await
     }
 
-    /// `range` 中每個 commit 的作者、committer 與訊息，轉成新增行的 hunk (給秘密掃描)。超過 `max` bytes 為錯誤。
-    pub async fn messages(&self, dir: &Path, range: &str, max: usize) -> Result<String, String> {
+    /// `range` 中每個 commit 的作者、committer 與訊息 (`scanner` 要把每一行當作新增行)。
+    pub async fn scan_messages<S: Scan>(
+        &self,
+        dir: &Path,
+        range: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<bool, String> {
         let mut c = self.command(dir);
         // 作者與 committer 的名稱、email 也由 agent 決定：一併掃描
         c.args([
@@ -593,27 +849,72 @@ impl Git {
             "--end-of-options",
             range,
         ]);
-        let text = self.capture(c, "git log", max).await?;
-        let mut out = String::with_capacity(text.len() * 2 + 4);
-        out.push_str("@@\n");
-        for line in text.split('\n') {
-            out.push('+');
-            out.push_str(line);
-            out.push('\n');
-        }
-        Ok(out)
+        self.scan(c, "git log", scanner, limits).await
     }
 
-    async fn capture(&self, mut c: tokio::process::Command, what: &str, max: usize) -> Result<String, String> {
-        let out = tokio::time::timeout(FETCH_TIMEOUT, c.output())
+    /// 逐批讀取 stdout (每批是完整的行，約 [`SCAN_BATCH`] bytes)，在 blocking thread 交給 `scanner`：
+    /// 不把整段輸出放進記憶體。找到時停止並結束程序；單行或總量超過 `limits`、逾時、非 0 結束為錯誤
+    async fn scan<S: Scan>(&self, mut c: Command, what: &str, scanner: S, limits: ScanLimits) -> Result<bool, String> {
+        use tokio::io::AsyncReadExt;
+        c.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("{what}: {e}"))?;
+        let mut out = child.stdout.take().ok_or_else(|| format!("{what}: no output"))?;
+        let mut slot = Some(scanner);
+        let work = async {
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = vec![0u8; 64 * 1024];
+            let mut total: u64 = 0;
+            loop {
+                let n = out.read(&mut chunk).await.map_err(|e| format!("{what}: {e}"))?;
+                total += n as u64;
+                if total > limits.total {
+                    return Err(format!(
+                        "{what}: more than {} bytes of changes to scan for secrets; push fewer or smaller commits",
+                        limits.total
+                    ));
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let eof = n == 0;
+                let cut = if eof {
+                    buf.len()
+                } else {
+                    buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)
+                };
+                // 尚未讀到換行的部分 (一行) 超過上限
+                check_line_len(buf.len() - cut, limits.line)?;
+                if cut > 0 && (eof || cut >= SCAN_BATCH) {
+                    let rest = buf.split_off(cut);
+                    let batch = std::mem::replace(&mut buf, rest);
+                    for l in batch.split(|b| *b == b'\n') {
+                        check_line_len(l.len(), limits.line)?;
+                    }
+                    let mut s = slot.take().ok_or("secret scan failed")?;
+                    let (hit, s) = tokio::task::spawn_blocking(move || (s.feed(&batch), s))
+                        .await
+                        .map_err(|_| "secret scan failed".to_string())?;
+                    slot = Some(s);
+                    if hit {
+                        return Ok(true);
+                    }
+                }
+                if eof {
+                    return Ok(false);
+                }
+            }
+        };
+        let found = tokio::time::timeout(FETCH_TIMEOUT, work)
             .await
-            .map_err(|_| format!("{what}: timed out"))?
-            .map_err(|e| format!("{what}: {e}"))?;
-        if !out.status.success() {
+            .map_err(|_| format!("{what}: timed out"))??;
+        if found {
+            let _ = child.kill().await;
+            return Ok(true);
+        }
+        let status = child.wait().await.map_err(|e| format!("{what}: {e}"))?;
+        if !status.success() {
             return Err(format!("{what} failed"));
         }
-        check_diff_len(out.stdout.len(), max)?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(false)
     }
 
     /// push 一個 refspec (不帶 `+`：不允許 force)；認證以環境變數提供。
@@ -860,11 +1161,11 @@ pub fn valid_sha(s: &str) -> bool {
 mod bounds {
     #[test]
     fn diff_limit_is_inclusive() {
-        assert!(super::check_diff_len(0, 10).is_ok());
-        assert!(super::check_diff_len(10, 10).is_ok());
-        assert!(super::check_diff_len(11, 10).is_err());
-        assert!(super::check_diff_len(64 * 1024 * 1024, crate::push::MAX_DIFF_BYTES).is_ok());
-        assert!(super::check_diff_len(64 * 1024 * 1024 + 1, crate::push::MAX_DIFF_BYTES).is_err());
+        assert!(super::check_line_len(0, 10).is_ok());
+        assert!(super::check_line_len(10, 10).is_ok());
+        assert!(super::check_line_len(11, 10).is_err());
+        assert!(super::check_line_len(64 * 1024 * 1024, crate::push::MAX_DIFF_BYTES).is_ok());
+        assert!(super::check_line_len(64 * 1024 * 1024 + 1, crate::push::MAX_DIFF_BYTES).is_err());
     }
 }
 

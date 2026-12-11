@@ -1,0 +1,776 @@
+//! WebUI 的對話 op (`chats.*`，`docs/web/chats.md`)：檢查與稽核在這裡，回合的執行在 [`super::chat`]。
+
+use std::time::Duration;
+
+use serde_json::json;
+use uran_web_proto::Username;
+use uran_web_proto::chats::{
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, DiffView,
+};
+
+use super::chat::{self, Spec};
+use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
+use super::{Context, agent, auto, services};
+use crate::config::Config;
+use crate::tasks::chats::{self as store_chats, Chat, State};
+use crate::tasks::{Status, Store, Task};
+
+/// `chats.diff` 的等待與輸出上限
+const DIFF_TIMEOUT: Duration = Duration::from_secs(15);
+const DIFF_MAX: usize = 2 * 1024 * 1024;
+/// 對話清單的上限
+const LIST_MAX: usize = 200;
+
+/// 新對話的提示 (接在標記之後)：使用者的文字原樣附上
+fn chat_prompt(text: &str) -> String {
+    format!(
+        "You are in a uran WebUI chat: the user reads your replies and answers your permission prompts. \
+         The user's message follows.\n\n{text}"
+    )
+}
+
+fn sha(text: &str) -> String {
+    crate::assets::sha256_hex(text.as_bytes())
+}
+
+fn store(ctx: &Context) -> Result<Store, String> {
+    Store::open(&ctx.home).map_err(internal)
+}
+
+fn get(s: &Store, id: &str) -> Result<Chat, String> {
+    s.chat(id)
+        .map_err(internal)?
+        .ok_or_else(|| format!("chat {id} does not exist"))
+}
+
+/// 對話清單：最多 [`LIST_MAX`] 段 (再受回應大小限制)；還有更舊的時 `truncated`
+pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
+    let s = store(ctx)?;
+    let (list, more) = s.chats_page(all, LIST_MAX).map_err(internal)?;
+    let chats = fit(list.iter().map(chat::view));
+    to_value(ChatList {
+        truncated: more || chats.len() < list.len(),
+        chats,
+    })
+}
+
+pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let path = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
+    let (events, more) =
+        store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
+    to_value(ChatEventsPage {
+        chat: chat::view(&c),
+        events,
+        more,
+    })
+}
+
+/// 開始回合前的共同檢查：Agent 存在、Environment 的容器可用 (誘餌鎖、設定不符時拒絕)。
+/// 使用者開的回合不受 `auto.concurrency` 限制 (同 `uran agent`)
+fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
+    let a = cfg
+        .agents
+        .get(name)
+        .ok_or_else(|| format!("agent {name} does not exist"))?;
+    services::ensure_environment(&fresh(ctx, cfg.clone()), &a.environment)
+        .map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+    Ok(())
+}
+
+/// 不受信任的任務留下的對話：接續的回合也不開啟權限詢問、不載入會執行 repo 程式的 LSP (任務找不到時視為不受信任)。
+/// 看「曾經」不受信任的旗標，不只目前的任務：之後換成受信任的任務，上下文仍有外部人寫的內容
+fn continues_untrusted(s: &Store, c: &store_chats::Chat) -> crate::error::Result<bool> {
+    if c.untrusted {
+        return Ok(true);
+    }
+    match c.task_id {
+        Some(id) => Ok(s.get(id)?.is_none_or(|t| t.untrusted)),
+        None => Ok(false),
+    }
+}
+
+/// 接續的回合在對話建立時的 Environment 執行：Agent 已改到別的 Environment 時拒絕 (檢查的與執行的要是同一個)
+fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
+    let now = cfg
+        .agents
+        .get(&c.agent)
+        .map(|a| a.environment.as_str())
+        .ok_or_else(|| format!("agent {} does not exist", c.agent))?;
+    if now != c.environment {
+        return Err(format!(
+            "chat {} runs in Environment {}, but {} now uses {now}; start a new chat",
+            c.id, c.environment, c.agent
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStart) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let name = a.agent.as_str();
+    match (&a.text, a.task_id) {
+        (Some(text), None) => {
+            check_agent(ctx, &cfg, name)?;
+            let s = store(ctx)?;
+            // 上限在稽核之前先看 (chat_create 內再確認一次)
+            if s.chats_open_web().map_err(internal)? >= store_chats::MAX_OPEN {
+                return Err(format!(
+                    "at most {} open chats; close some first",
+                    store_chats::MAX_OPEN
+                ));
+            }
+            let environment = cfg.agents[name].environment.clone();
+            let id = chat::new_uuid().map_err(internal)?;
+            audit_first(
+                ctx,
+                "chat",
+                Some(actor),
+                json!({"action": "start", "chat": id, "agent": name, "sha256": sha(text.as_str()),
+                       "bytes": text.as_str().len(), "loosening": true}),
+            )?;
+            let c = s
+                .chat_create(&id, name, &environment, "web", None, &chat::masked_title(text.as_str()))
+                .map_err(|e| mask.field(&e.0))?;
+            chat::begin(
+                ctx,
+                &cfg,
+                Spec {
+                    chat: &c,
+                    session: agent::new_session_id(),
+                    kind: "chat",
+                    web: true,
+                    user_text: Some(text.as_str()),
+                    prompt: chat_prompt(text.as_str()),
+                    task: None,
+                    untrusted: false,
+                },
+            )
+            .map_err(|e| mask.field(&e.0))?;
+            to_value(ChatStarted { id })
+        }
+        (None, Some(task_id)) => start_task(
+            ctx,
+            mask,
+            actor,
+            &cfg,
+            name,
+            id_i64(task_id),
+            a.chat_id.as_ref().map(|c| c.as_str()),
+        ),
+        // proto 已擋下 (text 與 task_id 恰好一個)
+        _ => Err("give either text or task_id".into()),
+    }
+}
+
+/// 立即開始：daemon 以 Agent 的名義 claim 任務並開始 (`chat` 有值時接續那段 `idle` 對話)
+fn start_task(
+    ctx: &Context,
+    mask: &Masker,
+    actor: &Username,
+    cfg: &Config,
+    name: &str,
+    task_id: i64,
+    chat_id: Option<&str>,
+) -> OpResult {
+    let s = store(ctx)?;
+    let t = s
+        .get(task_id)
+        .map_err(internal)?
+        .ok_or_else(|| format!("task {task_id} does not exist"))?;
+    check_task(ctx, &s, &t, name)?;
+    if let Some(id) = chat_id {
+        let c = get(&s, id)?;
+        if c.agent != name {
+            return Err(format!("chat {id} belongs to agent {}", c.agent));
+        }
+        if c.state != State::Idle {
+            return Err(format!(
+                "chat {id} is {}; only an idle chat can take a task",
+                c.state.as_str()
+            ));
+        }
+        same_environment(cfg, &c)?;
+    }
+    check_agent(ctx, cfg, name)?;
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "start", "agent": name, "task_id": task_id, "chat": chat_id, "loosening": true}),
+    )?;
+    let actor_tag = format!("web:{}", actor.as_str());
+    if t.assignee.is_none() {
+        s.assign(task_id, Some(name), &actor_tag)
+            .map_err(|e| mask.field(&e.0))?;
+    }
+    s.claim(task_id, name).map_err(|e| mask.field(&e.0))?;
+    if let Some(ap) = auto::untrusted_approval(&s, &t).filter(|_| t.untrusted) {
+        let _ = s.use_approval(ap);
+    }
+    let sid = agent::new_session_id();
+    let fail = |why: String| {
+        if s.complete(task_id, name, Status::Failed, &why).is_err() {
+            dlog!("chat: task {task_id}: could not mark it failed");
+        }
+    };
+    let run_id = match s.auto_run_start_by(name, task_id, &sid, true) {
+        Ok(id) => id,
+        Err(e) => {
+            fail("could not record the start".into());
+            return Err(internal(e));
+        }
+    };
+    let kind = auto::task_kind(&t).unwrap_or("task").to_string();
+    match auto::start_turn_in(ctx, cfg, &s, name, &t, &kind, &sid, run_id, "web", true, chat_id) {
+        Ok(run) => {
+            let id = run.chat.clone();
+            auto::adopt(run);
+            to_value(ChatStarted { id })
+        }
+        Err(e) => {
+            let why = format!("could not start the agent: {}", e.0);
+            fail(why.clone());
+            let _ = s.auto_run_end(run_id, &format!("failed: {why}"));
+            Err(mask.field(&why))
+        }
+    }
+}
+
+/// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：與 Auto 相同的條件
+fn check_task(ctx: &Context, s: &Store, t: &Task, name: &str) -> Result<(), String> {
+    if t.status != Status::Queued || t.held {
+        return Err(format!("task {} is not waiting in the queue", t.id));
+    }
+    if auto::task_kind(t).is_none() {
+        return Err(format!("task {} cannot be started from the WebUI", t.id));
+    }
+    if let Some(other) = t.assignee.as_deref().filter(|a| *a != name) {
+        return Err(format!("task {} is assigned to {other}", t.id));
+    }
+    if t.untrusted && auto::untrusted_approval(s, t).is_none() {
+        return Err(format!(
+            "task {} is untrusted: approve `{}` first",
+            t.id,
+            auto::UNTRUSTED_ACTION
+        ));
+    }
+    if t.ext.is_some() && !super::web_review::link().is_ok_and(|l| l.connected_now()) {
+        return Err("the GitLab connector (oberon) is not connected".into());
+    }
+    crate::terms::Terms::load(&ctx.home).check_run(t, true).map_err(|e| e.0)
+}
+
+pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if !matches!(c.state, State::Idle | State::Failed) {
+        return Err(format!(
+            "chat {} is {}; wait for the turn to end or stop it",
+            c.id,
+            c.state.as_str()
+        ));
+    }
+    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
+        return Err("this chat has reached its size limit; start a new chat".into());
+    }
+    same_environment(&cfg, &c)?;
+    check_agent(ctx, &cfg, &c.agent)?;
+    let untrusted = continues_untrusted(&s, &c).map_err(internal)?;
+    let text = a.text.as_str();
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
+               "loosening": true}),
+    )?;
+    chat::begin(
+        ctx,
+        &cfg,
+        Spec {
+            chat: &c,
+            session: agent::new_session_id(),
+            kind: "chat",
+            web: true,
+            user_text: Some(text),
+            prompt: chat_prompt(text),
+            task: None,
+            untrusted,
+        },
+    )
+    .map_err(|e| mask.field(&e.0))?;
+    Ok(json!({}))
+}
+
+pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if !chat::running(&c.id) {
+        return Err(format!("chat {} has no running turn", c.id));
+    }
+    audit_first(ctx, "chat", Some(actor), json!({"action": "stop", "chat": c.id}))?;
+    chat::stop(&c.id, None);
+    Ok(json!({}))
+}
+
+pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if !matches!(c.state, State::Idle | State::Failed) {
+        return Err(format!("chat {} is {}; stop it first", c.id, c.state.as_str()));
+    }
+    audit_first(ctx, "chat", Some(actor), json!({"action": "close", "chat": c.id}))?;
+    s.chat_transition(&c.id, store_chats::Transition::Close)
+        .map_err(|e| e.0)?;
+    Ok(json!({}))
+}
+
+pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if c.state != State::Waiting {
+        return Err(format!("chat {} has no permission prompt waiting", c.id));
+    }
+    // 稽核先寫 (寫不進去就不回答)；回答失敗 (已回答、逾時) 時補一筆 conflict
+    let mut fields = json!({"action": "permit", "chat": c.id, "request_id": a.request_id.as_str(), "allow": a.allow});
+    if a.allow {
+        fields["loosening"] = json!(true);
+    }
+    audit_first(ctx, "chat", Some(actor), fields.clone())?;
+    match chat::permit_answer(&ctx.home, &c.id, a.request_id.as_str(), a.allow) {
+        Ok(done) => {
+            fields["tool"] = json!(done.tool);
+            fields["input_sha256"] = json!(done.input_sha256);
+            fields["bind_sha256"] = json!(done.bind_sha256);
+            fields["result"] = json!("answered");
+            let _ = audit_first(ctx, "chat", Some(actor), fields);
+            Ok(json!({}))
+        }
+        Err(e) => {
+            fields["result"] = json!("conflict");
+            let _ = audit_first(ctx, "chat", Some(actor), fields);
+            Err(e)
+        }
+    }
+}
+
+/// 變更：在 Environment 的容器內 (以 agent 的身分) 對登記的 repo 執行 `git diff HEAD` 與未追蹤的檔案
+pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let repos: Vec<String> = s
+        .repos(Some(&c.agent))
+        .map_err(internal)?
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    // 只接受登記的 repo (位元組完全相等)
+    let Some(rel) = repos.iter().find(|r| r.as_str() == a.repo.as_str()) else {
+        return Err(format!("{} is not a registered repo of {}", a.repo.as_str(), c.agent));
+    };
+    // 容器沒在執行時不讀取 (exec 不會啟動容器；這裡不等它失敗)
+    let service = crate::agents::service(&c.environment);
+    if !services::running_services(ctx).map_err(internal)?.contains(&service) {
+        return to_value(DiffView {
+            repos: repos.clone(),
+            diff: String::new(),
+            truncated: false,
+            running: false,
+        });
+    }
+    let engine = ctx.engine().map_err(internal)?;
+    let mut cmd = engine.cli();
+    cmd.args([
+        "exec",
+        "-e",
+        super::monitor::SAFE_PATH,
+        &crate::agents::container(&c.environment),
+    ])
+    .args(crate::tasks::checklists::view_args(&c.agent, rel));
+    let (out, truncated) = crate::process::capture_head(&mut cmd, DIFF_TIMEOUT, DIFF_MAX)
+        .ok_or_else(|| "git diff failed or took longer than 15 seconds".to_string())?;
+    to_value(DiffView {
+        repos: repos.clone(),
+        diff: mask.editable(&String::from_utf8_lossy(&whole_lines(out, truncated))),
+        truncated,
+        running: true,
+    })
+}
+
+/// 截斷的輸出只留完整的行 (遮蔽秘密前：秘密不會被切成兩半而漏掉遮蔽)
+fn whole_lines(mut out: Vec<u8>, truncated: bool) -> Vec<u8> {
+    if truncated {
+        let end = out.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        out.truncate(end);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::super::web::{Limiter, handle};
+    use super::*;
+
+    fn ctx() -> (tempfile::TempDir, Context) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        (tmp, Context::for_test(home, cfg))
+    }
+
+    fn call_with(ctx: &Context, limiter: &Limiter, op: &str, args: Value) -> Value {
+        let m = Masker::new(&[]);
+        let line = json!({"id": 1, "op": op, "actor": "uran", "args": args}).to_string();
+        serde_json::from_str(&handle(ctx, &m, limiter, line.as_bytes())).unwrap()
+    }
+
+    fn call(ctx: &Context, op: &str, args: Value) -> Value {
+        call_with(ctx, &Limiter::default(), op, args)
+    }
+
+    fn err(v: &Value) -> &str {
+        assert_eq!(v["ok"], false, "{v}");
+        v["error"].as_str().unwrap()
+    }
+
+    fn audits(ctx: &Context) -> String {
+        let dir = ctx.home.path(crate::audit::HOST_DIR);
+        let mut s = String::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            s.push_str(&std::fs::read_to_string(e.path()).unwrap());
+        }
+        s
+    }
+
+    fn chat_in(ctx: &Context, state: &str) -> String {
+        let s = Store::open(&ctx.home).unwrap();
+        let id = chat::new_uuid().unwrap();
+        s.chat_create(&id, "main", "default", "web", None, "hi").unwrap();
+        if state != "idle" {
+            s.chat_transition(&id, store_chats::Transition::StartTurn).unwrap();
+        }
+        if state == "failed" {
+            s.chat_transition(&id, store_chats::Transition::TurnFailed).unwrap();
+        }
+        id
+    }
+
+    /// 開始的拒絕條件：Agent 不存在、Environment 不可用 (誘餌鎖、容器不符、引擎不在都經 ensure_environment)、
+    /// 並行數已滿；都不寫稽核、不建立對話
+    #[test]
+    fn start_is_refused_before_anything_runs() {
+        let (_t, c) = ctx();
+        let start = |agent: &str| call(&c, "chats.start", json!({"agent": agent, "text": "hello"}));
+        assert!(err(&start("ghost")).contains("does not exist"));
+        // 誘餌檔鎖住的 Environment：容器之前就拒絕
+        super::super::decoy::lock(
+            &c.home,
+            crate::agents::DEFAULT_ENV,
+            "/opt/backup/.env",
+            &["open".into()],
+        )
+        .unwrap();
+        let e = err(&start("main")).to_string();
+        assert!(e.contains("decoy") || e.contains("locked"), "{e}");
+        std::fs::remove_file(c.home.path(crate::home::STATE).join(super::super::decoy::LOCK_FILE)).unwrap();
+        // 大小寫變形不是同一個 Agent
+        err(&start("Main"));
+        // 容器引擎不在：拒絕
+        let _ = c.engine.set(crate::engine::Engine::new(
+            crate::engine::Kind::Docker,
+            std::path::Path::new("/nonexistent/uran-test-build"),
+        ));
+        assert!(!err(&start("main")).contains("does not exist"));
+        // 使用者開的不受 auto.concurrency 限制：互動 session 與 Auto 已佔滿名額時仍不以「忙碌」拒絕
+        // (這裡因容器引擎不在而拒絕)
+        let state = c.path(crate::home::STATE);
+        agent::Session::record(
+            &state,
+            std::process::id(),
+            &agent::session_label("chat", "main", "0123456789abcdef", "default", None),
+        )
+        .unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let tid = s.add("t", "", "user").unwrap();
+        s.auto_run_start("main", tid, "a").unwrap();
+        assert!(!err(&start("main")).contains("busy"));
+        assert!(s.chats(true, 10).unwrap().is_empty());
+        assert!(!audits(&c).contains("\"chat\""));
+    }
+
+    /// 開始與送出每分鐘 20 次 (另一個類別，不影響其他寫入)
+    #[test]
+    fn turns_are_rate_limited_separately() {
+        let (_t, c) = ctx();
+        let limiter = Limiter::default();
+        for _ in 0..20 {
+            let v = call_with(&c, &limiter, "chats.start", json!({"agent": "ghost", "text": "x"}));
+            assert!(!err(&v).contains("too many"));
+        }
+        let v = call_with(
+            &c,
+            &limiter,
+            "chats.send",
+            json!({"id": chat_in(&c, "idle"), "text": "x"}),
+        );
+        assert!(err(&v).contains("too many requests"));
+        let v = call_with(&c, &limiter, "chats.close", json!({"id": chat_in(&c, "idle")}));
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn send_close_and_stop_follow_the_state() {
+        let (_t, c) = ctx();
+        let running = chat_in(&c, "running");
+        assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("is running"));
+        assert!(err(&call(&c, "chats.close", json!({"id": running}))).contains("stop it first"));
+        // 程序不在這個 daemon：沒有可停止的回合
+        assert!(err(&call(&c, "chats.stop", json!({"id": running}))).contains("no running turn"));
+        let s = Store::open(&c.home).unwrap();
+        let big = chat_in(&c, "idle");
+        s.chat_appended(&big, 1, store_chats::MAX_CHAT_BYTES as i64).unwrap();
+        assert!(err(&call(&c, "chats.send", json!({"id": big, "text": "x"}))).contains("size limit"));
+        let failed = chat_in(&c, "failed");
+        assert_eq!(call(&c, "chats.close", json!({"id": failed}))["ok"], true);
+        assert_eq!(s.chat(&failed).unwrap().unwrap().state, State::Closed);
+        assert!(err(&call(&c, "chats.send", json!({"id": failed, "text": "x"}))).contains("closed"));
+        assert!(audits(&c).contains("\"action\":\"close\""));
+        // 不存在的、格式不對的 id
+        assert!(err(&call(&c, "chats.close", json!({"id": chat::new_uuid().unwrap()}))).contains("does not exist"));
+        assert_eq!(
+            call(&c, "chats.close", json!({"id": failed.to_uppercase()}))["ok"],
+            false
+        );
+        // 沒有等待中的詢問
+        let v = call(
+            &c,
+            "chats.permit",
+            json!({"id": running, "request_id": chat::new_uuid().unwrap(), "allow": true}),
+        );
+        assert!(err(&v).contains("no permission prompt"));
+    }
+
+    /// Agent 移到別的 Environment 後，舊的對話不能接續 (檢查的與執行的 Environment 要相同)；拒絕時不寫稽核
+    #[test]
+    fn chats_of_a_moved_agent_cannot_continue() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = chat::new_uuid().unwrap();
+        s.chat_create(&id, "main", "open", "web", None, "hi").unwrap();
+        let e = err(&call(&c, "chats.send", json!({"id": id, "text": "x"}))).to_string();
+        assert!(
+            e.contains("runs in Environment open") && e.contains("start a new chat"),
+            "{e}"
+        );
+        // 大小寫不同也不是同一個 Environment
+        let upper = chat::new_uuid().unwrap();
+        s.chat_create(&upper, "main", "Default", "web", None, "hi").unwrap();
+        assert!(err(&call(&c, "chats.send", json!({"id": upper, "text": "x"}))).contains("start a new chat"));
+        let t = s.add("t", "", "user").unwrap();
+        let v = call(&c, "chats.start", json!({"agent": "main", "task_id": t, "chat_id": id}));
+        assert!(
+            err(&v).contains("start a new chat") || err(&v).contains("cannot be started"),
+            "{v}"
+        );
+        assert!(!audits(&c).contains("\"action\":\"send\""));
+    }
+
+    /// 不受信任的任務 (或已刪除的任務) 留下的對話，接續時仍視為不受信任
+    #[test]
+    fn continuing_an_untrusted_task_stays_untrusted() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mk = |task: Option<i64>| {
+            let id = chat::new_uuid().unwrap();
+            s.chat_create(&id, "main", "default", "auto", task, "x").unwrap()
+        };
+        let trusted = s.add("t", "", "user").unwrap();
+        let untrusted = s.add("u", "", "user").unwrap();
+        s.conn_for_tests()
+            .execute("UPDATE tasks SET untrusted = 1 WHERE id = ?1", [untrusted])
+            .unwrap();
+        assert!(!continues_untrusted(&s, &mk(None)).unwrap());
+        assert!(!continues_untrusted(&s, &mk(Some(trusted))).unwrap());
+        assert!(continues_untrusted(&s, &mk(Some(untrusted))).unwrap());
+        assert!(continues_untrusted(&s, &mk(Some(9999))).unwrap());
+    }
+
+    /// 繞過 (taint laundering)：跑過不受信任任務的對話，以 chat_id 接著開受信任的任務、蓋掉 task_id 之後，
+    /// 接續的回合仍不受信任；受信任的任務也不能洗掉旗標，任務被刪除後也一樣
+    #[test]
+    fn a_trusted_task_does_not_launder_an_untrusted_chat() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let trusted = s.add("t", "", "user").unwrap();
+        let untrusted = s.add("u", "", "user").unwrap();
+        s.conn_for_tests()
+            .execute("UPDATE tasks SET untrusted = 1 WHERE id = ?1", [untrusted])
+            .unwrap();
+        let id = chat::new_uuid().unwrap();
+        let chat = s.chat_create(&id, "main", "default", "web", None, "x").unwrap();
+        assert!(!chat.untrusted);
+        s.chat_set_task(&id, trusted).unwrap();
+        assert!(
+            !s.chat(&id).unwrap().unwrap().untrusted,
+            "a trusted task keeps it trusted"
+        );
+        s.chat_set_task(&id, untrusted).unwrap();
+        assert!(s.chat(&id).unwrap().unwrap().untrusted);
+        // 換成受信任的任務：task_id 換掉，旗標仍在
+        s.chat_set_task(&id, trusted).unwrap();
+        let after = s.chat(&id).unwrap().unwrap();
+        assert_eq!(after.task_id, Some(trusted));
+        assert!(after.untrusted, "sticky");
+        assert!(continues_untrusted(&s, &after).unwrap());
+        // 不存在的任務 (已刪除) 也設定旗標
+        let other = chat::new_uuid().unwrap();
+        s.chat_create(&other, "main", "default", "web", None, "x").unwrap();
+        s.chat_set_task(&other, 9999).unwrap();
+        assert!(s.chat(&other).unwrap().unwrap().untrusted);
+        s.chat_set_task(&other, trusted).unwrap();
+        assert!(s.chat(&other).unwrap().unwrap().untrusted);
+        // 一開始就帶不受信任的任務建立的對話
+        let third = chat::new_uuid().unwrap();
+        assert!(
+            s.chat_create(&third, "main", "default", "auto", Some(untrusted), "x")
+                .unwrap()
+                .untrusted
+        );
+    }
+
+    /// 允許的權限回答記為放寬 (拒絕的不記)
+    #[test]
+    fn allowing_a_permission_is_recorded_as_loosening() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = chat_in(&c, "running");
+        s.chat_transition(&id, store_chats::Transition::Ask).unwrap();
+        let rid = chat::new_uuid().unwrap();
+        err(&call(
+            &c,
+            "chats.permit",
+            json!({"id": id, "request_id": rid, "allow": false}),
+        ));
+        let a = audits(&c);
+        assert!(a.contains("\"allow\":false") && !a.contains("loosening"), "{a}");
+        err(&call(
+            &c,
+            "chats.permit",
+            json!({"id": id, "request_id": rid, "allow": true}),
+        ));
+        let a = audits(&c);
+        assert!(
+            a.lines()
+                .any(|l| l.contains("\"allow\":true") && l.contains("\"loosening\":true")),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn list_and_events_show_masked_views() {
+        let (_t, c) = ctx();
+        let id = chat_in(&c, "idle");
+        let v = call(&c, "chats.list", json!({"all": false}));
+        assert_eq!(v["result"]["chats"][0]["id"], id.as_str());
+        assert_eq!(v["result"]["chats"][0]["state"], "idle");
+        assert_eq!(v["result"]["truncated"], false);
+        let v = call(&c, "chats.events", json!({"id": id, "after": 0}));
+        assert_eq!(v["result"]["events"], json!([]));
+        assert_eq!(v["result"]["more"], false);
+        assert!(
+            err(&call(
+                &c,
+                "chats.events",
+                json!({"id": chat::new_uuid().unwrap(), "after": 0})
+            ))
+            .contains("does not exist")
+        );
+    }
+
+    /// 清單超過上限：只列最近的 LIST_MAX 段，標示截斷
+    #[test]
+    fn list_reports_truncation() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        for i in 0..=LIST_MAX {
+            s.chat_create(
+                &format!("00000000-0000-4000-8000-{i:012}"),
+                "main",
+                "default",
+                "auto",
+                Some(1),
+                "x",
+            )
+            .unwrap();
+        }
+        let v = call(&c, "chats.list", json!({"all": true}));
+        assert_eq!(v["result"]["chats"].as_array().unwrap().len(), LIST_MAX);
+        assert_eq!(v["result"]["truncated"], true);
+    }
+
+    /// 截斷的 diff 只留完整的行：秘密不會被切成兩半而漏掉遮蔽
+    #[test]
+    fn truncated_diff_keeps_whole_lines() {
+        assert_eq!(whole_lines(b"a\nb\ntok".to_vec(), true), b"a\nb\n");
+        assert_eq!(whole_lines(b"token-without-newline".to_vec(), true), b"");
+        assert_eq!(whole_lines(b"a\nb\ntok".to_vec(), false), b"a\nb\ntok");
+        let m = Masker::new(&["sekrit-token-123".to_string()]);
+        let cut = whole_lines(b"+x\n+sekrit-tok".to_vec(), true);
+        assert!(!m.editable(&String::from_utf8_lossy(&cut)).contains("sekrit"));
+    }
+
+    /// 變更：只接受登記的 repo，位元組完全相等 (大小寫、`..`、前後空白都不是)
+    #[test]
+    fn diff_only_reads_registered_repos() {
+        let (_t, c) = ctx();
+        let id = chat_in(&c, "idle");
+        Store::open(&c.home)
+            .unwrap()
+            .register_repo("main", "work/app", 7, "g/app")
+            .unwrap();
+        for bad in [
+            "work/App",
+            "work/app/..",
+            "work/../work/app",
+            "work/app ",
+            "../main/work/app",
+            "work",
+        ] {
+            let v = call(&c, "chats.diff", json!({"id": id, "repo": bad}));
+            assert!(err(&v).contains("not a registered repo"), "{bad}: {v}");
+        }
+    }
+
+    /// 立即開始：任務不在佇列、指定給別人、不受信任未核准時拒絕，不 claim
+    #[test]
+    fn start_task_checks_the_task_first() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let start = |task: i64| call(&c, "chats.start", json!({"agent": "main", "task_id": task}));
+        assert!(err(&start(999)).contains("does not exist"));
+        let t = s.add("t", "body", "user").unwrap();
+        s.assign(t, Some("other"), "test").unwrap();
+        assert!(err(&start(t)).contains("assigned to other"));
+        let t2 = s.add("t2", "body", "user").unwrap();
+        s.claim(t2, "main").unwrap();
+        assert!(err(&start(t2)).contains("not waiting"));
+        assert_eq!(s.get(t).unwrap().unwrap().status, Status::Queued);
+        // 接續的對話必須是同一個 Agent 的 idle 對話
+        let t3 = s.add("t3", "body", "user").unwrap();
+        let running = chat_in(&c, "running");
+        let v = call(
+            &c,
+            "chats.start",
+            json!({"agent": "main", "task_id": t3, "chat_id": running}),
+        );
+        assert!(err(&v).contains("only an idle chat"));
+        assert!(!audits(&c).contains("\"chat\""));
+    }
+}

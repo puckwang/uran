@@ -1150,23 +1150,235 @@ fn up_args(force: bool) -> &'static [&'static str] {
     }
 }
 
-/// 容器內的白名單必須與 `build/` 的相同 (單檔 bind mount 在 rename 後可能還看到舊檔)。
-pub fn verify_egress(ctx: &Context) -> Result<()> {
-    let want = assets::sha256_hex(assets::render_allowlist(&ctx.cfg).as_bytes());
+/// egress 讀取的設定檔 (主機上 `build/` 的路徑, 容器內的路徑)：`access.conf` 與 `config/egress/` 的每個白名單
+/// (Environment 的與全域的 `_global.txt`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
+/// 比對不符時只能重建；`config/egress/` 是目錄掛載，rename 換掉的新檔容器看得到 (可以熱載)
+fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
+    let build = ctx.home.build_dir();
+    let mut out = vec![(build.join(assets::EGRESS_ACCESS), "/etc/squid/access.conf".to_string())];
+    let dir = build.join(assets::EGRESS_ENV_DIR);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| Error::io(dir.display(), e))?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    for n in names {
+        out.push((dir.join(&n), format!("/etc/squid/env/{n}")));
+    }
+    Ok(out)
+}
+
+/// `sha256sum` 的輸出與預期 (容器內路徑, hash) 完全相同 (缺一個、多一個或不同都是不符)
+fn sha256sum_matches(out: &str, want: &[(String, String)]) -> bool {
+    let mut got: Vec<(String, String)> = out
+        .lines()
+        .filter_map(|l| {
+            let (hash, path) = l.split_once("  ")?;
+            Some((path.to_string(), hash.to_string()))
+        })
+        .collect();
+    let mut want = want.to_vec();
+    got.sort();
+    want.sort();
+    !want.is_empty() && got == want
+}
+
+fn egress_container(ctx: &Context) -> Result<String> {
     let id = process::output(ctx.engine()?.compose().args(["ps", "-q", Service::Egress.name()]))?;
     let id = id.lines().next().unwrap_or_default().trim().to_string();
-    let out = process::output(
-        ctx.engine()?
-            .cli()
-            .args(["exec", &id, "sha256sum", "/etc/squid/allowlist.txt"]),
-    )?;
-    if out.split_whitespace().next() == Some(want.as_str()) {
+    if id.is_empty() {
+        return Err(Error::new("egress is not running"));
+    }
+    Ok(id)
+}
+
+/// 容器內看到的設定檔與 `build/` 的相同
+fn egress_sees_files(ctx: &Context, id: &str) -> Result<bool> {
+    egress_sees(ctx, id, &egress_files(ctx)?)
+}
+
+/// 容器內的這些檔案 (主機路徑, 容器內路徑) 與主機的相同
+fn egress_sees(ctx: &Context, id: &str, files: &[(std::path::PathBuf, String)]) -> Result<bool> {
+    let mut want = Vec::new();
+    for (host, inside) in files {
+        let data = std::fs::read(host).map_err(|e| Error::io(host.display(), e))?;
+        want.push((inside.clone(), assets::sha256_hex(&data)));
+    }
+    let mut cmd = ctx.engine()?.cli();
+    cmd.args(["exec", id, "sha256sum"]).args(want.iter().map(|(p, _)| p));
+    // 容器內缺檔時 sha256sum 失敗：視為不符 (重建)
+    let out = process::output_within(&mut cmd, Duration::from_secs(10)).unwrap_or_default();
+    Ok(sha256sum_matches(&out, &want))
+}
+
+/// 容器內的白名單與放行規則必須與 `build/` 的相同 (單檔 bind mount 在 rename 後可能還看到舊檔)。
+pub fn verify_egress(ctx: &Context) -> Result<()> {
+    if egress_sees_files(ctx, &egress_container(ctx)?)? {
         Ok(())
     } else {
         Err(Error::new(
             "egress did not pick up the allowlist; run `uran down` and `uran start`",
         ))
     }
+}
+
+/// Squid 在 cache log (容器的 stderr) 印的重新載入標記：開始 (`Reconfiguring Squid Cache`) 與重新開始接受連線
+/// (`Accepting HTTP Socket connections`；重新載入期間 listen 的 port 關閉，新的連線不會以舊規則放行)
+const RECONFIGURING: &str = "Reconfiguring Squid Cache";
+const ACCEPTING: &str = "Accepting HTTP Socket connections";
+
+/// log 中 (開始, 接受連線) 的次數
+fn reconfigure_marks(log: &str) -> (usize, usize) {
+    log.lines().fold((0, 0), |(r, a), l| {
+        (
+            r + usize::from(l.contains(RECONFIGURING)),
+            a + usize::from(l.contains(ACCEPTING)),
+        )
+    })
+}
+
+/// 送出 SIGHUP 後兩個標記都多了：重新載入完成 (失敗時 Squid 結束，不會印出接受連線)
+fn reconfigured(before: (usize, usize), after: (usize, usize)) -> bool {
+    after.0 > before.0 && after.1 > before.1
+}
+
+/// 熱載 egress 的步驟 (測試以假的實作驗證失敗時的處理)
+trait EgressReload {
+    /// 容器內的 `access.conf` 與 `build/` 的相同 (單檔掛載：不同時等待也看不到新檔)
+    fn access_matches(&self) -> Result<bool>;
+    /// 容器看得到 `build/` 的新檔案
+    fn sees_files(&self) -> Result<bool>;
+    /// 目前 log 中的標記次數
+    fn marks(&self) -> Result<(usize, usize)>;
+    /// 對 Squid (容器的 PID 1) 送 SIGHUP
+    fn hangup(&self) -> Result<()>;
+    /// 重建容器 (fail closed 的退路)；回傳是否已重建
+    fn recreate(&self) -> Result<bool>;
+    fn wait(&self);
+}
+
+/// 等待容器看到新檔案、等待 Squid 確認重新載入的輪詢次數 (間隔見 [`EgressReload::wait`])
+const RELOAD_POLLS: usize = 30;
+/// 輪詢的間隔 (等待新檔案最多 [`RELOAD_POLLS`] × 200 ms = 6 秒；`docs/architecture.md`)
+const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// 讀 egress log 的時間與位元組上限 (引擎卡住時不無限等待)
+const RELOAD_LOG_TIMEOUT: Duration = Duration::from_secs(10);
+const RELOAD_LOG_MAX: usize = 4 * 1024 * 1024;
+
+/// 熱載：`access.conf` 相同 → 容器看到新檔案 → SIGHUP → 等 Squid 確認重新載入完成。任何一步失敗或逾時都改為重建
+/// (`access.conf` 不同時不等待，直接重建)
+/// (重建會切斷既有連線，但保證新的白名單生效)；重建也失敗時回報錯誤 (不回報成功)
+fn reload_or_recreate(r: &dyn EgressReload) -> Result<bool> {
+    match hot_reload(r) {
+        Ok(()) => Ok(true),
+        Err(why) => {
+            eprintln!("[uran] egress hot reload failed ({}); recreating egress", why.0);
+            if r.recreate()? {
+                Ok(true)
+            } else {
+                Err(Error::new("egress could not be reloaded or recreated"))
+            }
+        }
+    }
+}
+
+fn hot_reload(r: &dyn EgressReload) -> Result<()> {
+    if !r.access_matches()? {
+        return Err(Error::new(
+            "access.conf changed (a single-file mount does not see the new file)",
+        ));
+    }
+    // 目錄掛載的白名單：rename 換掉的新檔可能稍後才看得到 (virtiofs 快取)，輪詢等待
+    let mut seen = false;
+    for _ in 0..RELOAD_POLLS {
+        if r.sees_files()? {
+            seen = true;
+            break;
+        }
+        r.wait();
+    }
+    if !seen {
+        return Err(Error::new("the container does not see the new allowlist"));
+    }
+    let before = r.marks()?;
+    r.hangup()?;
+    for _ in 0..RELOAD_POLLS {
+        r.wait();
+        if reconfigured(before, r.marks()?) {
+            // 送出 SIGHUP 後才換的檔案 (同時的另一個變更) 由它自己的熱載處理；這裡再確認一次內容
+            return if r.sees_files()? {
+                Ok(())
+            } else {
+                Err(Error::new("the allowlist changed during the reload"))
+            };
+        }
+    }
+    Err(Error::new("squid did not confirm the reload"))
+}
+
+/// 實際的容器引擎
+struct Engine<'a> {
+    ctx: &'a Context,
+    id: String,
+    /// 讀 log 的起點 (epoch 秒)：送出 SIGHUP 前 60 秒 (容許主機與 VM 的時鐘差)；前後以次數比較
+    since: String,
+}
+
+impl EgressReload for Engine<'_> {
+    fn access_matches(&self) -> Result<bool> {
+        let access = egress_files(self.ctx)?;
+        egress_sees(self.ctx, &self.id, &access[..1])
+    }
+
+    fn sees_files(&self) -> Result<bool> {
+        egress_sees_files(self.ctx, &self.id)
+    }
+
+    fn marks(&self) -> Result<(usize, usize)> {
+        // 只讀 cache log (容器的 stderr)：access log 在 stdout，內容含 agent 的請求，不計入
+        let mut cmd = self.ctx.engine()?.cli();
+        cmd.args(["logs", "--since", &self.since, &self.id]);
+        let err = process::capture_stderr(&mut cmd, RELOAD_LOG_TIMEOUT, RELOAD_LOG_MAX)
+            .ok_or_else(|| Error::new("reading the egress log failed"))?;
+        Ok(reconfigure_marks(&String::from_utf8_lossy(&err)))
+    }
+
+    fn hangup(&self) -> Result<()> {
+        // squid 以 -N 執行 (PID 1、沒有 pid 檔，`squid -k reconfigure` 不能用)；exec 與 squid 同為 squid 使用者
+        process::run_timeout(
+            self.ctx.engine()?.cli().args(["exec", &self.id, "kill", "-HUP", "1"]),
+            Duration::from_secs(10),
+        )
+    }
+
+    fn recreate(&self) -> Result<bool> {
+        recreate(self.ctx, Service::Egress)
+    }
+
+    fn wait(&self) {
+        std::thread::sleep(RELOAD_POLL_INTERVAL);
+    }
+}
+
+/// 白名單改變後套用到執行中的服務；未執行時不動作，回傳是否已套用。
+/// egress：熱載 (Squid 重新讀取白名單，既有連線不中斷)，失敗時重建；portia：重建 (Portia 只在啟動時讀設定)
+pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
+    if service != Service::Egress {
+        return recreate(ctx, service);
+    }
+    if !running_services(ctx)?.iter().any(|s| s == service.name()) {
+        return Ok(false);
+    }
+    let since = (time::now_ms() / 1000 - 60).to_string();
+    let engine = Engine {
+        ctx,
+        id: egress_container(ctx)?,
+        since,
+    };
+    let applied = reload_or_recreate(&engine)?;
+    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx)?)?;
+    Ok(applied)
 }
 
 /// 重建單一服務 (設定檔改變後)；未執行時不動作，回傳是否已重建。
@@ -1408,6 +1620,168 @@ pub fn logs(ctx: &Context, follow: bool, source: Option<crate::cli::LogSource>) 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    /// 假的 egress：每一步的結果可設定，記錄呼叫
+    #[derive(Default)]
+    struct Fake {
+        /// 容器內的 `access.conf` 不同 (Environment 增減)
+        stale_access: bool,
+        /// 容器看不到新檔案
+        stale_files: bool,
+        hangup_fails: bool,
+        /// SIGHUP 後 Squid 印出的標記 (開始, 接受連線)
+        after_hup: (usize, usize),
+        /// 重建的結果 (`None`：失敗)
+        recreate: Option<bool>,
+        hup: Cell<bool>,
+        recreated: Cell<bool>,
+        log: RefCell<Vec<&'static str>>,
+    }
+
+    impl EgressReload for Fake {
+        fn access_matches(&self) -> Result<bool> {
+            self.log.borrow_mut().push("access");
+            Ok(!self.stale_access)
+        }
+        fn sees_files(&self) -> Result<bool> {
+            self.log.borrow_mut().push("files");
+            Ok(!self.stale_files)
+        }
+        fn marks(&self) -> Result<(usize, usize)> {
+            Ok(if self.hup.get() { self.after_hup } else { (2, 3) })
+        }
+        fn hangup(&self) -> Result<()> {
+            self.log.borrow_mut().push("hup");
+            if self.hangup_fails {
+                return Err(Error::new("exec failed"));
+            }
+            self.hup.set(true);
+            Ok(())
+        }
+        fn recreate(&self) -> Result<bool> {
+            self.log.borrow_mut().push("recreate");
+            self.recreated.set(true);
+            self.recreate.ok_or_else(|| Error::new("up failed"))
+        }
+        fn wait(&self) {}
+    }
+
+    /// 熱載：容器看到新檔案、Squid 確認重新載入 (開始與接受連線都多了) 才算成功，不重建
+    #[test]
+    fn egress_hot_reload_succeeds_only_when_squid_confirms() {
+        let ok = Fake {
+            after_hup: (3, 4),
+            ..Default::default()
+        };
+        assert!(reload_or_recreate(&ok).unwrap());
+        assert!(!ok.recreated.get());
+        assert_eq!(ok.log.borrow().as_slice(), ["access", "files", "hup", "files"]);
+    }
+
+    /// 繞過：熱載的任何一步失敗都不能回報成功卻沿用舊的白名單 (移除的網域仍放行)：一律改為重建；
+    /// 重建也失敗時是錯誤
+    #[test]
+    fn egress_hot_reload_failures_fall_back_to_recreate() {
+        let cases = [
+            // 容器看不到新檔案 (virtiofs 快取)：輪詢後不送 SIGHUP
+            Fake {
+                stale_files: true,
+                after_hup: (3, 4),
+                ..Default::default()
+            },
+            // access.conf 不同 (單檔掛載)：不輪詢、不送 SIGHUP
+            Fake {
+                stale_access: true,
+                after_hup: (3, 4),
+                ..Default::default()
+            },
+            // exec 失敗
+            Fake {
+                hangup_fails: true,
+                after_hup: (3, 4),
+                ..Default::default()
+            },
+            // 只開始、沒有重新接受連線 (設定錯誤時 Squid 結束)
+            Fake {
+                after_hup: (3, 3),
+                ..Default::default()
+            },
+            // 沒有任何標記 (訊號沒送到、log 格式不同)
+            Fake {
+                after_hup: (2, 3),
+                ..Default::default()
+            },
+        ];
+        for (i, f) in cases.into_iter().enumerate() {
+            let f = Fake {
+                recreate: Some(true),
+                ..f
+            };
+            assert!(reload_or_recreate(&f).unwrap(), "case {i}");
+            assert!(f.recreated.get(), "case {i}: recreated");
+            if i == 0 {
+                assert!(!f.log.borrow().contains(&"hup"), "no SIGHUP when the files are stale");
+                let polls = f.log.borrow().iter().filter(|s| **s == "files").count();
+                assert_eq!(polls, RELOAD_POLLS);
+                // 文件寫的「最多等 6 秒」
+                assert_eq!(RELOAD_POLL_INTERVAL * RELOAD_POLLS as u32, Duration::from_secs(6));
+            }
+            if i == 1 {
+                assert_eq!(
+                    f.log.borrow().as_slice(),
+                    ["access", "recreate"],
+                    "recreated without polling"
+                );
+            }
+            // 重建失敗、或服務已不在 (沒有重建)：錯誤
+            for recreate in [None, Some(false)] {
+                let g = Fake {
+                    stale_access: f.stale_access,
+                    stale_files: f.stale_files,
+                    hangup_fails: f.hangup_fails,
+                    after_hup: f.after_hup,
+                    recreate,
+                    ..Default::default()
+                };
+                assert!(reload_or_recreate(&g).is_err(), "case {i} {recreate:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn squid_reconfigure_marks_are_counted() {
+        let log = "2026/12/10 kid1| Reconfiguring Squid Cache (version 6.13)...\n\
+                   1765400000.000 0 10.231.0.10 TCP_DENIED/403 3900 CONNECT example.com:443 - HIER_NONE/- text/html\n\
+                   2026/12/10 kid1| Accepting HTTP Socket connections at conn5 local=[::]:3128 remote=[::] FD 12 flags=9\n";
+        assert_eq!(reconfigure_marks(log), (1, 1));
+        assert!(reconfigured((0, 1), (1, 2)));
+        assert!(!reconfigured((1, 2), (2, 2)), "started but not accepting");
+        assert!(!reconfigured((1, 2), (1, 3)), "accepting without a reconfigure");
+    }
+
+    /// 容器內的 hash 要與每個檔案完全相同：少一個、多一個、不同、格式不對都是不符
+    #[test]
+    fn egress_file_hashes_must_all_match() {
+        let want = vec![
+            ("/etc/squid/access.conf".to_string(), "aa".to_string()),
+            ("/etc/squid/env/_global.txt".to_string(), "bb".to_string()),
+        ];
+        assert!(sha256sum_matches(
+            "bb  /etc/squid/env/_global.txt\naa  /etc/squid/access.conf\n",
+            &want
+        ));
+        for bad in [
+            "aa  /etc/squid/access.conf\n",
+            "aa  /etc/squid/access.conf\ncc  /etc/squid/env/_global.txt\n",
+            "aa  /etc/squid/access.conf\nbb  /etc/squid/env/_global.txt\nbb  /etc/squid/env/x.txt\n",
+            "aa /etc/squid/access.conf\nbb /etc/squid/env/_global.txt\n",
+            "",
+        ] {
+            assert!(!sha256sum_matches(bad, &want), "{bad:?}");
+        }
+        assert!(!sha256sum_matches("", &[]), "nothing to compare is not a match");
+    }
 
     /// 容器內的 managed 設定：讀不到 (rename 換掉、刪除)、被截斷、內容不同時一律拒絕
     #[test]

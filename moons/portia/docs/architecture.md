@@ -105,6 +105,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | | 只接受協定定義的路徑結構 |
 | | 解碼後含 `..`、`%`、`\` 的路徑視為無法辨識 |
 | redirect 繞過 | 上游 redirect 到 proxy 以外的位置時回 502 |
+| 連到本機或 metadata | 連線上游時 DNS 解析的結果剔除 loopback、未指定位址、link-local (含 `169.254.169.254`、`fe80::/10`)、廣播、multicast、`100.100.100.200`、`fd00:ec2::254`；IPv4-mapped、IPv4-compatible、NAT64 (`64:ff9b::`)、6to4 (`2002::/16`) 的 IPv6 依內嵌的 IPv4 判斷 |
+| | 全部被剔除時連線失敗；每次連線時檢查 (DNS 之後改變也擋)；網址是 IP 字面時由 uran 寫出設定時檢查 |
 | 名稱混淆 | 依各生態系規則正規化，見[白名單](configuration.md#白名單) |
 | 偽造 Host header | `enforce` 模式要設定 `public_url` |
 | 偽造稽核 IP | 要開啟 `trust_forwarded`，且只取 `X-Forwarded-For` 最後一個值 |

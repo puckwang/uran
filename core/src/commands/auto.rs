@@ -9,10 +9,8 @@
 //! - 每次執行記在 `auto_runs` (開始、結束、結果)；提示只含任務 id 與類型，agent 照常經 miranda 使用 tools
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -36,12 +34,8 @@ const FILE: &str = "auto.toml";
 const LOCK_FILE: &str = "auto.lock";
 /// 等鎖的上限
 const LOCK_WAIT: Duration = Duration::from_secs(10);
-/// 提示開頭的標記：停止時以 `pkill -f` 找到容器內的 agent (`<MARKER> <session> `)
-const MARKER: &str = "uran-auto-run";
 /// daemon 檢查的間隔
 pub const TICK: Duration = Duration::from_secs(10);
-/// 容器內的 `timeout` 比 daemon 的期限多這麼久：daemon 先停止並寫下原因；daemon 不在時由 `timeout` 保證停止
-const GRACE_SECS: u64 = 30;
 /// agent 的一行輸出寫進 auto.log 的上限
 const MAX_LINE: usize = 64 * 1024;
 /// 不受信任的任務交給 Auto 之前的核准
@@ -228,6 +222,9 @@ fn start(ctx: &mut Context, name: &str, minutes: u64, yes: bool) -> Result<()> {
         eprintln!("[uran] warning: the core daemon is not running, so no task is started; see `uran logs daemon`");
     }
     services::warn_terms(ctx);
+    if plan_only(&a) {
+        eprintln!("[uran] warning: {}", plan_only_reason(&name));
+    }
     println!(
         "auto on for {name} until {}; see `uran auto status`, `uran logs auto -f`; stop with `uran auto stop {name}`",
         time::friendly((until * 1000) as i64)
@@ -257,12 +254,12 @@ fn stop(ctx: &Context, agent: Option<&str>, all: bool) -> Result<()> {
                     .and_then(|s| s.auto_runs(true, 1000))
                     .unwrap_or_default();
                 for r in runs.iter().filter(|r| r.agent == name) {
-                    kill_in_container(ctx, &env, Some(&r.session));
+                    super::chat::kill_in_container(ctx, &env, Some(&r.session));
                 }
             }
             None => {
                 for env in crate::agents::environment_names(&ctx.cfg.environments) {
-                    kill_in_container(ctx, &env, None);
+                    super::chat::kill_in_container(ctx, &env, None);
                 }
             }
         }
@@ -426,32 +423,8 @@ pub fn rule_text(r: &crate::agents::AutoRule) -> String {
     )
 }
 
-/// 容器內以 `pkill -f` 停止 Auto 的 session (`session` 為 `None` 時全部)。只是保險：失敗只略過。
-fn kill_in_container(ctx: &Context, env: &str, session: Option<&str>) {
-    let Ok(engine) = ctx.engine() else { return };
-    let pattern = match session {
-        Some(s) => format!("{MARKER} {s} "),
-        None => format!("{MARKER} "),
-    };
-    let _ = engine
-        .cli()
-        .args([
-            "exec",
-            &crate::agents::container(env),
-            "pkill",
-            "-TERM",
-            "-f",
-            "--",
-            &pattern,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// 給 headless agent 的提示：只含 session、agent 名稱、任務 id、類型與時間 (不含任何外部文字)。
-fn prompt(session: &str, agent: &str, id: i64, kind: &str, minutes: u64) -> String {
+/// 給 headless agent 的提示 (接在對話的標記之後)：只含 agent 名稱、任務 id、類型與時間 (不含任何外部文字)。
+pub(super) fn prompt(agent: &str, id: i64, kind: &str, minutes: u64) -> String {
     let what = match kind {
         "mr" => "GitLab merge request",
         "issue" => "GitLab issue",
@@ -466,7 +439,7 @@ fn prompt(session: &str, agent: &str, id: i64, kind: &str, minutes: u64) -> Stri
             .to_string()
     };
     format!(
-        "[{MARKER} {session} {agent} task {id}] You are running unattended in uran Auto: nobody watches this session \
+        "You are running unattended in uran Auto: nobody watches this session \
          and questions in your replies are not answered. Task {id} ({what}) in the uran Task List is already claimed by you ({agent}). \
          Work only on this task; do not claim other tasks. If list_tasks shows `questions` for task {id}, they are \
          your earlier ask_human questions with the user's answers: use them. {how} \
@@ -476,38 +449,6 @@ fn prompt(session: &str, agent: &str, id: i64, kind: &str, minutes: u64) -> Stri
          request_human_takeover {{\"id\": {id}, \"reason\": …}} instead of complete_task. Otherwise finish with complete_task {{\"id\": {id}, \"status\": \"done\" or \"failed\", \"result\": a short summary}}. \
          You have {minutes} minutes."
     )
-}
-
-/// `claude` 的額外參數：LSP、plugin 與模型 (Agent 的 `model`)
-struct Extras<'a> {
-    lsp: &'a [&'a str],
-    plugins: &'a [String],
-    model: Option<&'a str>,
-}
-
-/// `timeout` 包住 `claude -p` (帶 Agent 的 Tool 權限)：daemon 不在 (重啟、停止) 時，容器內的 agent 也會在期限後停止。
-fn agent_args(session: &str, agent: &str, id: i64, kind: &str, minutes: u64, x: Extras) -> Vec<OsString> {
-    let Extras { lsp, plugins, model } = x;
-    [
-        "/usr/bin/timeout".to_string(),
-        "-k".into(),
-        "30s".into(),
-        format!("{}s", minutes * 60 + GRACE_SECS),
-        "claude".into(),
-        "--settings".into(),
-        format!(
-            "{}/{agent}/{}",
-            crate::claude::AGENTS_MOUNT,
-            crate::claude::SESSION_SETTINGS
-        ),
-    ]
-    .into_iter()
-    .chain(agent::lsp_args(lsp))
-    .chain(crate::claude::plugin_args(plugins))
-    .chain(agent::model_args(model, &[]))
-    .chain(["-p".into(), prompt(session, agent, id, kind, minutes)])
-    .map(OsString::from)
-    .collect()
 }
 
 /// 任務的類型 (Auto 規則用)：GitLab 的 `mr`、`issue`，手動新增的 `task`；其他 (repo) 為 `None`
@@ -530,14 +471,20 @@ pub fn target_agent(cfg: &Config, t: &Task) -> Option<String> {
         .find(|n| super::daemon::may_take(cfg, n, t))
 }
 
-/// 任務沒有交給 Auto 的原因 (WebUI 的 Auto 歷程)；會交給時為 `None`
-pub fn waiting_reason(
-    cfg: &Config,
-    home: &Home,
-    store: &Store,
-    sessions: &[agent::LiveSession],
-    t: &Task,
-) -> Option<String> {
+/// Agent 的 `permission_mode` 是 `plan`：只能提出計畫、不能改檔，無人值守的任務一定做不完，Auto 不交給它
+pub fn plan_only(a: &crate::agents::AgentEntry) -> bool {
+    a.permission_mode.as_deref() == Some("plan")
+}
+
+/// [`plan_only`] 的 Agent 不交給 Auto 的原因 (WebUI 的等待原因、`uran auto start` 的警告)
+pub fn plan_only_reason(agent: &str) -> String {
+    format!("{agent}: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")
+}
+
+/// 任務沒有交給 Auto 的原因 (WebUI 的 Auto 歷程)；會交給時為 `None`。
+/// `gitlab`：oberon 已連線 (GitLab 任務要它才能 checkout、留言)。與 [`Runner::launch`] 跳過的情況一致；
+/// 容器的掛載、managed 設定不符等要實際啟動才知道的不在這裡
+pub fn waiting_reason(cfg: &Config, home: &Home, store: &Store, t: &Task, gitlab: bool) -> Option<String> {
     if t.held {
         // ask_human 的任務也是保留中：等的是使用者的回答，不是核准
         let asked = store
@@ -555,6 +502,23 @@ pub fn waiting_reason(
     if !active(home).contains_key(&agent) {
         return Some(format!("{agent}: auto is off"));
     }
+    let entry = cfg.agents.get(&agent)?;
+    if plan_only(entry) {
+        return Some(plan_only_reason(&agent));
+    }
+    if t.ext.is_some() && !gitlab {
+        return Some("the GitLab connector (oberon) is not connected".into());
+    }
+    match super::decoy::locks(home) {
+        Ok(l) if l.contains_key(&entry.environment) => {
+            return Some(format!(
+                "Environment {} is locked by a decoy file; check the audit log, then uran decoy ack {}",
+                entry.environment, entry.environment
+            ));
+        }
+        Ok(_) => {}
+        Err(_) => return Some("cannot read the decoy locks".into()),
+    }
     if t.untrusted && untrusted_approval(store, t).is_none() {
         // 依最新的核准說明：還沒建立核准 (要先從 GitLab 取得 MR 的 HEAD) 時不說「等待核准」
         let latest = store.latest_approval(t.id, UNTRUSTED_ACTION).ok().flatten();
@@ -566,29 +530,23 @@ pub fn waiting_reason(
             _ => "untrusted: asking for the user's approval (needs the merge request's commit from GitLab)".into(),
         });
     }
-    let busy = busy_count(store, sessions, &agent);
-    let limit = cfg.agents.get(&agent).map_or(1, |a| a.auto.concurrency) as usize;
+    let busy = busy_count(store, &agent);
+    let limit = entry.auto.concurrency as usize;
     if busy >= limit {
         return Some(format!("{agent} is busy ({busy}/{limit})"));
     }
     None
 }
 
-/// Agent 佔用的名額：執行中的 Auto 與互動 session
-fn busy_count(store: &Store, sessions: &[agent::LiveSession], agent: &str) -> usize {
-    // 查不到執行中的 Auto 時當作已滿 (fail closed：不超過並行上限)
-    let Ok(runs) = store.auto_runs(true, 100) else {
-        return usize::MAX;
-    };
-    let auto = runs.iter().filter(|x| x.agent == agent).count();
-    auto + sessions
-        .iter()
-        .filter(|s| s.agent == agent && s.kind == "agent")
-        .count()
+/// Agent 佔用的 Auto 名額：Auto 自己開始、執行中的。使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不算，
+/// 也不受 `auto.concurrency` 限制
+pub(super) fn busy_count(store: &Store, agent: &str) -> usize {
+    // 查不到時當作已滿 (fail closed：不超過並行上限)
+    store.auto_busy(agent).unwrap_or(usize::MAX)
 }
 
 /// 不受信任的任務的核准：已核准且內容沒變的核准 id
-fn untrusted_approval(store: &Store, t: &Task) -> Option<i64> {
+pub(super) fn untrusted_approval(store: &Store, t: &Task) -> Option<i64> {
     let ap = store.latest_approval(t.id, UNTRUSTED_ACTION).ok().flatten()?;
     (ap.status == "approved").then_some(ap.id)
 }
@@ -605,7 +563,7 @@ fn declined(store: &Store, t: &Task) -> bool {
 
 /// 執行中的 Auto session 要不要因任務而停：任務已取消、被轉移或交給別人 (不再是這個 agent claim 中)。
 /// 完成 (done、failed) 的讓 agent 自己結束；`ask_human` 後保留給自己的也讓它結束 (提示要它結束 session)
-fn task_reason(t: Option<&Task>, agent: &str) -> Option<String> {
+pub(super) fn task_reason(t: Option<&Task>, agent: &str) -> Option<String> {
     let Some(t) = t else {
         return Some("auto: the task no longer exists".into());
     };
@@ -628,27 +586,96 @@ fn untrusted_hash(t: &Task, head: &str) -> String {
     )
 }
 
-struct Run {
-    agent: String,
-    env: String,
-    session: String,
-    task: i64,
-    run_id: i64,
-    child: Child,
-    started: Instant,
-    limit: Duration,
-    record: PathBuf,
+/// 執行中的 Auto 任務：回合的程序在對話的執行環境 ([`super::chat`])，這裡只收尾任務
+pub(super) struct Run {
+    pub agent: String,
+    pub task: i64,
+    pub run_id: i64,
+    pub chat: String,
+    pub turn: i64,
+    /// 在 WebUI 立即開始的：Auto 關閉時不停止
+    pub manual: bool,
+}
+
+/// WebUI 立即開始的任務：交給 Auto 的 thread 收尾 (下一輪取走)
+static ADOPT: std::sync::Mutex<Vec<Run>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn adopt(run: Run) {
+    ADOPT.lock().unwrap_or_else(|e| e.into_inner()).push(run);
 }
 
 /// daemon 端：執行中的 Auto session。
 #[derive(Default)]
 pub struct Runner {
     runs: Vec<Run>,
-    cleaned: bool,
     /// 上一次因條款風險暫停的原因 (相同的只寫一次 log)
     held_by_terms: Option<String>,
     /// 使用者拒絕、內容也沒變的不受信任任務：任務 id → (拒絕的核准 id, 任務的 `updated`)，不再查 GitLab
     declined: BTreeMap<i64, (i64, String)>,
+    /// 啟動前查過的 MR／Issue 狀態：任務 id → (查的時間, 開啟中)。[`STATE_RETRY`] 內不再查 GitLab
+    /// (其他條件讓任務一直等待時，不會每輪都查)；讀不到的這段時間內不啟動
+    state_checked: BTreeMap<i64, (Instant, bool)>,
+}
+
+/// 同一個任務的 MR／Issue 狀態再查的間隔
+const STATE_RETRY: Duration = Duration::from_secs(60);
+
+/// oberon `mr_info`／`issue_info` 的結果：開啟中 `Ok(None)`；已合併、關閉等 `Ok(Some(狀態))`。
+/// iid 不符、沒有狀態或狀態格式不對時 `Err` (不啟動，fail closed)
+fn closed_state(iid: u64, v: &serde_json::Value) -> Result<Option<String>> {
+    let invalid = || Error::new("oberon: invalid state of the merge request or issue");
+    if v.get("iid").and_then(serde_json::Value::as_u64) != Some(iid) {
+        return Err(invalid());
+    }
+    match v.get("state").and_then(serde_json::Value::as_str) {
+        Some("opened") => Ok(None),
+        Some(s) if (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+            Ok(Some(s.to_string()))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// Auto 啟動 GitLab 任務前確認 MR／Issue 仍開啟 (排隊期間合併或關閉的不再開 session)
+fn item_closed(env: &Env, e: &crate::tasks::External) -> Result<Option<String>> {
+    let link = env
+        .oberon
+        .as_ref()
+        .ok_or_else(|| Error::new("GitLab connector is not running"))?;
+    let op = if e.kind == "mr" { "mr_info" } else { "issue_info" };
+    let v = link.call(
+        op,
+        json!({"project": e.project_id.to_string(), "iid": e.iid}),
+        super::oberon::COMMENT_TIMEOUT,
+    )?;
+    closed_state(e.iid, &v)
+}
+
+/// daemon 啟動時 (其他 thread 啟動前，見 `daemon::run`)：上一個 daemon 留下、未結束的執行結束紀錄。
+/// 任務仍由那個 Agent claim 中的送回佇列一次 (之後照常分派)；已因重啟送回過的與「立即開始」的標為 failed。
+/// 容器內的 session 由 [`super::chat::recover`] 停止。之後才開始的執行 (Auto、立即開始) 不受影響
+pub(super) fn recover(store: &Store, env: &Env) -> Result<()> {
+    for r in store.auto_runs(true, 1000)? {
+        let reason = "auto: the core daemon restarted";
+        store.auto_run_end(r.run_id, reason)?;
+        // 使用者以「立即開始」開始的：不送回 Auto 的佇列 (不在無人看著時重跑)
+        if r.by_user {
+            fail_task(store, env, &r.agent, r.task_id, reason);
+            continue;
+        }
+        match store.requeue_interrupted(r.task_id, &r.agent) {
+            Ok(true) => {
+                log_line(&format!("[{} #{}] queued again: {reason}", r.agent, r.task_id));
+                dlog!("auto: task {} queued again after the restart", r.task_id);
+            }
+            Ok(false) => fail_task(store, env, &r.agent, r.task_id, reason),
+            Err(e) => {
+                dlog!("auto: task {}: {}", r.task_id, sanitize::terminal_safe(&e.0));
+                fail_task(store, env, &r.agent, r.task_id, reason);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Runner {
@@ -669,18 +696,6 @@ impl Runner {
     fn tick(&mut self, ctx: &Context, store: &Store, env: &Env) -> Result<()> {
         // 設定每輪重讀 (規則、並行數、Environment 不必重啟 daemon)；讀不到時這輪不啟動 (fail closed)
         let cfg = Config::load_readonly(&ctx.home)?;
-        if !self.cleaned {
-            // 上一個 daemon 留下的：結束紀錄、任務標為 failed、容器內的 session 停止
-            for r in store.auto_runs(true, 1000)? {
-                let reason = "auto: the core daemon restarted";
-                store.auto_run_end(r.run_id, reason)?;
-                fail_task(store, env, &r.agent, r.task_id, reason);
-            }
-            for e in crate::agents::environment_names(&cfg.environments) {
-                kill_in_container(ctx, &e, None);
-            }
-            self.cleaned = true;
-        }
         let on = active(&ctx.home);
         // 停止 = 使用者關閉 (視窗從 auto.toml 移除)；到期只是不再啟動新任務，執行中的跑完 (最多 task_minutes)
         let kept: std::collections::BTreeSet<String> = load(&ctx.home).agents.into_keys().collect();
@@ -691,31 +706,36 @@ impl Runner {
         self.launch(ctx, store, env, &cfg, &on)
     }
 
-    /// 結束的、超過時間的、被關掉的：收尾 (任務還是這個 agent claim 中的標為 failed)。
-    fn reap(&mut self, ctx: &Context, store: &Store, env: &Env, kept: &std::collections::BTreeSet<String>) {
+    /// 結束的、被關掉的、任務被拿走的：收尾 (任務還是這個 agent claim 中的標為 failed)。逾時由對話的執行環境停止
+    fn reap(&mut self, _ctx: &Context, store: &Store, env: &Env, kept: &std::collections::BTreeSet<String>) {
+        let adopted: Vec<Run> = std::mem::take(&mut *ADOPT.lock().unwrap_or_else(|e| e.into_inner()));
+        for r in &adopted {
+            super::daemon::notify_claimed_state(store, env, r.task);
+        }
+        self.runs.extend(adopted);
         let mut keep = Vec::new();
-        for mut run in std::mem::take(&mut self.runs) {
-            let reason = match run.child.try_wait() {
-                Ok(Some(st)) => Some(format!("auto: the agent exited ({st})")),
-                Err(e) => Some(format!("auto: lost the agent process: {e}")),
-                Ok(None) => running_reason(kept.contains(&run.agent), run.started.elapsed(), run.limit).or_else(|| {
-                    // 讀不到任務時這輪不判斷 (資料庫暫時忙碌)；任務被取消或轉走時停止，不跑到 task_minutes
-                    match store.get(run.task) {
-                        Ok(t) => task_reason(t.as_ref(), &run.agent),
-                        Err(_) => None,
+        for run in std::mem::take(&mut self.runs) {
+            let reason = match super::chat::take_outcome(&run.chat, run.turn) {
+                Some(o) => match (o.stopped, o.error) {
+                    (_, Some(e)) => format!("auto: {e}"),
+                    (Some(s), None) => format!("auto: {s}"),
+                    (None, None) => "auto: the agent finished".to_string(),
+                },
+                None if super::chat::running(&run.chat) => {
+                    let why =
+                        running_reason(kept.contains(&run.agent), run.manual).or_else(|| match store.get(run.task) {
+                            // 讀不到任務時這輪不判斷 (資料庫暫時忙碌)
+                            Ok(t) => task_reason(t.as_ref(), &run.agent),
+                            Err(_) => None,
+                        });
+                    if let Some(why) = why {
+                        super::chat::stop(&run.chat, Some(why.trim_start_matches("auto: ")));
                     }
-                }),
+                    keep.push(run);
+                    continue;
+                }
+                None => "auto: lost the agent process".to_string(),
             };
-            let Some(reason) = reason else {
-                keep.push(run);
-                continue;
-            };
-            if run.child.try_wait().ok().flatten().is_none() {
-                let _ = run.child.kill();
-                let _ = run.child.wait();
-                kill_in_container(ctx, &run.env, Some(&run.session));
-            }
-            let _ = std::fs::remove_file(&run.record);
             // 結果：agent 完成的 (done、failed 與它寫的結果)，否則為上面的原因 (任務標為 failed)
             let result = match store.get(run.task) {
                 Ok(Some(t)) if matches!(t.status, Status::Done | Status::Failed) => {
@@ -735,6 +755,7 @@ impl Runner {
                 _ => reason.clone(),
             };
             let _ = store.auto_run_end(run.run_id, &result);
+            log_line(&format!("[{} #{}] finished: {result}", run.agent, run.task));
             dlog!(
                 "auto: {} finished task {} ({})",
                 run.agent,
@@ -758,6 +779,7 @@ impl Runner {
         let terms = crate::terms::Terms::load(&ctx.home);
         let mut held: Option<String> = None;
         let mut keyed: BTreeMap<String, bool> = BTreeMap::new();
+        self.state_checked.retain(|_, (at, _)| at.elapsed() < STATE_RETRY);
         for task in store.list(false)? {
             if task.status != Status::Queued || task.held || task_kind(&task).is_none() {
                 continue;
@@ -784,7 +806,13 @@ impl Runner {
                 continue;
             }
             let Some(a) = cfg.agents.get(&name) else { continue };
-            if busy_count(store, &sessions, &name) >= a.auto.concurrency as usize {
+            if plan_only(a) || busy_count(store, &name) >= a.auto.concurrency as usize {
+                continue;
+            }
+            // 存檔後收緊的 GitLab 設定 (範圍、排除、信任的人、類型開關)：不再符合的任務不啟動 (留在佇列，放寬並重啟後再跑)
+            if let Some(e) = &task.ext
+                && super::daemon::still_allowed(&env.gitlab(), e).is_err()
+            {
                 continue;
             }
             let untrusted_ap = if task.untrusted {
@@ -795,6 +823,36 @@ impl Runner {
             } else {
                 None
             };
+            // 排隊期間 MR 已合併或關閉、Issue 已關閉：取消，不開 session (不留言、不改 label)。
+            // 在不受信任任務的核准之後才查 (等使用者核准的期間不查 GitLab)。
+            // 讀不到狀態時這輪不啟動 (fail closed)，同一個任務 [`STATE_RETRY`] 後再查
+            if let Some(e) = task.ext.as_ref().filter(|e| e.kind == "mr" || e.kind == "issue") {
+                let opened = match self.state_checked.get(&task.id) {
+                    Some((_, opened)) => *opened,
+                    None => match item_closed(env, e) {
+                        Ok(None) => true,
+                        Ok(Some(state)) => {
+                            let what = if e.kind == "mr" { "merge request" } else { "issue" };
+                            let why = format!("auto: the {what} is {state}; not started");
+                            let _ = store.close(task.id, "uran", &why);
+                            dlog!("auto: task {} not run: the {what} is {state}", task.id);
+                            continue;
+                        }
+                        Err(err) => {
+                            dlog!(
+                                "auto: task {}: could not read the state on GitLab: {}",
+                                task.id,
+                                sanitize::terminal_safe(&err.0)
+                            );
+                            false
+                        }
+                    },
+                };
+                self.state_checked.entry(task.id).or_insert((Instant::now(), opened));
+                if !opened {
+                    continue;
+                }
+            }
             // 每輪重讀的設定 (daemon 啟動後新增的 Environment 也找得到)
             if let Err(e) = services::ensure_environment(&super::web::fresh(ctx, cfg.clone()), &a.environment) {
                 dlog!("auto: environment {}: {}", a.environment, sanitize::terminal_safe(&e.0));
@@ -810,11 +868,12 @@ impl Runner {
                 held = Some(why);
                 continue;
             }
-            // 同一個 Environment 有互動 session 時，core 不把這個 Auto 的請求當成 Auto (容器內可冒用 session id)
+            // 同一個 Environment 有互動 session 時，core 不把這個 Auto 的請求當成 Auto (容器內可冒用 session id)；
+            // WebUI 對話的回合不算 ([`agent::LiveSession::demotes_auto`])
             if needs_container_key(&terms, &task)
                 && sessions
                     .iter()
-                    .any(|s| s.environment == a.environment && s.kind != "auto")
+                    .any(|s| s.environment == a.environment && s.demotes_auto())
             {
                 held = Some(format!(
                     "Environment {} has an interactive session; GitLab tasks run only when no interactive session shares the container",
@@ -840,30 +899,10 @@ impl Runner {
             };
             super::daemon::notify_claimed_state(store, env, task.id);
             let kind = task_kind(&task).unwrap_or("task").to_string();
-            match spawn(
-                ctx,
-                cfg,
-                &name,
-                &a.environment,
-                &sid,
-                task.id,
-                &kind,
-                u64::from(a.auto.task_minutes),
-                task.untrusted,
-            ) {
-                Ok((child, record)) => {
+            match start_turn(ctx, cfg, store, &name, &task, &kind, &sid, run_id, "auto", false) {
+                Ok(run) => {
                     dlog!("auto: {name} started task {}", task.id);
-                    self.runs.push(Run {
-                        agent: name,
-                        env: a.environment.clone(),
-                        session: sid,
-                        task: task.id,
-                        run_id,
-                        child,
-                        started: Instant::now(),
-                        limit: Duration::from_secs(u64::from(a.auto.task_minutes) * 60),
-                        record,
-                    });
+                    self.runs.push(run);
                 }
                 Err(e) => {
                     let why = format!("auto: could not start the agent: {}", e.0);
@@ -999,84 +1038,88 @@ fn fail_task(store: &Store, env: &Env, agent: &str, id: i64, reason: &str) {
     }
 }
 
-/// `cfg` 是這一輪重讀的設定；workspace 用 daemon 啟動時的 (與 agent 容器的掛載一致，改變時 daemon 會重啟)。
+/// 任務的回合 (Auto 與 WebUI 的立即開始)：`chat` 為 `None` 時建立來源為 `origin` 的新對話，否則接續那段對話。
+/// 呼叫端已 claim 任務並記下 `auto_runs`；`cfg` 是這一輪重讀的設定
 #[allow(clippy::too_many_arguments)]
-fn spawn(
+pub(super) fn start_turn(
     ctx: &Context,
     cfg: &Config,
-    name: &str,
-    environment: &str,
-    sid: &str,
-    id: i64,
+    store: &Store,
+    agent: &str,
+    task: &Task,
     kind: &str,
-    minutes: u64,
-    untrusted: bool,
-) -> Result<(Child, PathBuf)> {
-    let workspace = agent::workspace_path(&ctx.cfg)?;
-    // agent 可能把資料夾換成 symlink：不跟隨 (fail closed)
-    home::create_dirs_nofollow(&workspace, Path::new(name))?;
-    crate::claude::write_session_settings(&ctx.home, cfg, name)?;
-    let mut cmd = agent::exec_command(
-        ctx.engine()?,
-        &agent::Exec {
-            env: environment,
-            agent: name,
-            session: sid,
-            interactive: false,
-            shell: true,
-            telemetry: cfg.agent.telemetry,
-            lsp: &[],
-            plugins: &[],
-            model: None,
-        },
-        // untrusted 任務不載入會執行 repo 程式的 LSP (C#)
-        &agent_args(
-            sid,
-            name,
-            id,
-            kind,
-            minutes,
-            Extras {
-                lsp: &cfg.agent.lsp_languages(!untrusted),
-                plugins: &super::services::container_plugins(ctx, environment),
-                model: cfg.agents.get(name).and_then(|a| a.model.as_deref()),
-            },
-        ),
-    );
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Error::io("exec agent", e))?;
-    // 之後失敗時停止已啟動的 agent (不留下沒人追蹤的程序)
-    let record = match agent::Session::record(
-        &ctx.path(home::STATE),
-        child.id(),
-        &agent::session_label("auto", name, sid, environment, Some(id)),
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            kill_in_container(ctx, environment, Some(sid));
-            return Err(e);
+    sid: &str,
+    run_id: i64,
+    origin: &str,
+    web: bool,
+) -> Result<Run> {
+    start_turn_in(ctx, cfg, store, agent, task, kind, sid, run_id, origin, web, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_turn_in(
+    ctx: &Context,
+    cfg: &Config,
+    store: &Store,
+    agent: &str,
+    task: &Task,
+    kind: &str,
+    sid: &str,
+    run_id: i64,
+    origin: &str,
+    web: bool,
+    chat: Option<&str>,
+) -> Result<Run> {
+    let a = cfg
+        .agents
+        .get(agent)
+        .ok_or_else(|| Error::new(format!("no agent {agent}")))?;
+    let chat = match chat {
+        Some(id) => {
+            store.chat_set_task(id, task.id)?;
+            store.chat(id)?.ok_or_else(|| Error::new("no such chat"))?
         }
+        None => store.chat_create(
+            &super::chat::new_uuid()?,
+            agent,
+            &a.environment,
+            origin,
+            Some(task.id),
+            &super::chat::masked_title(&task.title),
+        )?,
     };
-    let tag = format!("[{name} #{id}] ");
-    for out in [
-        child
-            .stdout
-            .take()
-            .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tag = tag.clone();
-        std::thread::spawn(move || copy_lines(out, &tag, LogWriter::auto()));
-    }
-    Ok((child, record))
+    store.auto_run_chat(run_id, &chat.id)?;
+    log_line(&format!("[{agent} #{}] started (chat {})", task.id, chat.id));
+    super::chat::begin(
+        ctx,
+        cfg,
+        super::chat::Spec {
+            chat: &chat,
+            session: sid.to_string(),
+            kind: "auto",
+            web,
+            user_text: None,
+            prompt: prompt(agent, task.id, kind, super::chat::turn_minutes(cfg, a, web)),
+            task: Some(task.id),
+            // 接續的對話曾經處理過不受信任的任務時，受信任的任務也當不受信任 (上下文已被污染)
+            untrusted: task.untrusted || chat.untrusted,
+        },
+    )?;
+    Ok(Run {
+        agent: agent.to_string(),
+        task: task.id,
+        run_id,
+        chat: chat.id.clone(),
+        turn: chat.turn + 1,
+        manual: web,
+    })
+}
+
+/// `uran logs auto`：每次執行的開始與結束 (agent 的輸出在對話裡)
+fn log_line(s: &str) {
+    use std::io::Write;
+    let line = format!("{} {}\n", time::rfc3339(time::now_ms()), sanitize::terminal_safe(s));
+    let _ = LogWriter::auto().write_all(line.as_bytes());
 }
 
 /// agent 的輸出逐行加上時間與前綴、清除控制字元後寫入 (一行一次寫入，不與其他 agent 交錯)。
@@ -1124,16 +1167,10 @@ fn copy_lines_at<R: std::io::Read, W: std::io::Write>(r: R, tag: &str, w: &mut W
     }
 }
 
-/// 執行中的 agent 要不要停：使用者關閉 (視窗從 auto.toml 移除) 或超過任務時間。
-/// 視窗到期只是不再啟動新任務，執行中的跑完 (最多 task_minutes)
-fn running_reason(kept: bool, elapsed: Duration, limit: Duration) -> Option<String> {
-    if !kept {
-        Some("auto: stopped".to_string())
-    } else if elapsed > limit {
-        Some(format!("auto: timed out after {} minutes", limit.as_secs() / 60))
-    } else {
-        None
-    }
+/// 執行中的 agent 要不要停：使用者關閉 Auto (視窗從 auto.toml 移除)。視窗到期只是不再啟動新任務，
+/// 執行中的跑完 (最多 task_minutes，由對話的執行環境停止)；WebUI 立即開始的不受 Auto 開關影響
+fn running_reason(kept: bool, manual: bool) -> Option<String> {
+    (!kept && !manual).then(|| "auto: stopped".to_string())
 }
 
 #[cfg(test)]
@@ -1142,17 +1179,13 @@ mod tests {
 
     #[test]
     fn expiry_does_not_stop_running_agents() {
-        let (min, limit) = (Duration::from_secs(60), Duration::from_secs(30 * 60));
         assert_eq!(
-            running_reason(true, min, limit),
+            running_reason(true, false),
             None,
             "window expired but still in auto.toml"
         );
-        assert_eq!(running_reason(false, min, limit).as_deref(), Some("auto: stopped"));
-        assert_eq!(
-            running_reason(true, limit + min, limit).as_deref(),
-            Some("auto: timed out after 30 minutes")
-        );
+        assert_eq!(running_reason(false, false).as_deref(), Some("auto: stopped"));
+        assert_eq!(running_reason(false, true), None, "started from the WebUI");
     }
 
     #[test]
@@ -1303,7 +1336,7 @@ mod tests {
         cfg.agents.insert("main".into(), crate::agents::AgentEntry::default());
         switch_on(&cfg, &home, "main", 10).unwrap();
         let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
-        let reason = |id: i64| waiting_reason(&cfg, &home, &s, &[], &s.get(id).unwrap().unwrap()).unwrap_or_default();
+        let reason = |id: i64| waiting_reason(&cfg, &home, &s, &s.get(id).unwrap().unwrap(), true).unwrap_or_default();
         // ask_human：等的是回答
         let q = s.add_for("q", "", "user", Some("main")).unwrap();
         s.claim(q, "main").unwrap();
@@ -1351,6 +1384,94 @@ mod tests {
         let ap2 = s.latest_approval(u, UNTRUSTED_ACTION).unwrap().unwrap().id;
         s.decide(ap2, true).unwrap();
         assert_eq!(check(&mut runner), Some(ap2));
+    }
+
+    /// 等待原因與 launch 跳過的情況一致：permission_mode 為 plan、oberon 沒連線 (GitLab 任務)、Environment 被誘餌鎖住、
+    /// 誘餌鎖讀不到 (fail closed)
+    #[test]
+    fn waiting_reasons_follow_the_launch_skips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), crate::agents::AgentEntry::default());
+        switch_on(&cfg, &home, "main", 10).unwrap();
+        let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
+        let manual = s.add_for("m", "", "user", Some("main")).unwrap();
+        let mut ext = task(0, Some("issue"), 7, "g/p").ext.unwrap();
+        ext.web_url = "https://gitlab.example.com/g/p/-/issues/1".into();
+        let (gl, _) = s.add_external("issue", "", "gitlab", "k", &ext, false).unwrap();
+        s.assign(gl, Some("main"), "user").unwrap();
+        let reason =
+            |cfg: &Config, id: i64, gitlab: bool| waiting_reason(cfg, &home, &s, &s.get(id).unwrap().unwrap(), gitlab);
+        assert_eq!(reason(&cfg, manual, false), None, "manual tasks do not need oberon");
+        assert_eq!(reason(&cfg, gl, true), None);
+        assert!(reason(&cfg, gl, false).unwrap().contains("oberon"));
+        // plan：手動與 GitLab 的任務都不交給它
+        let mut plan = cfg.clone();
+        plan.agents.get_mut("main").unwrap().permission_mode = Some("plan".into());
+        for id in [manual, gl] {
+            assert_eq!(reason(&plan, id, true), Some(plan_only_reason("main")));
+        }
+        // 誘餌鎖：鎖住這個 Agent 的 Environment 時等待；鎖住別的不影響；讀不到時也等待
+        let locks = home.path(home::STATE).join(super::super::decoy::LOCK_FILE);
+        std::fs::write(
+            &locks,
+            r#"{"other":{"path":"/x","events":[],"at":"2026-12-10T00:00:00Z"}}"#,
+        )
+        .unwrap();
+        assert_eq!(reason(&cfg, manual, true), None);
+        std::fs::write(
+            &locks,
+            r#"{"default":{"path":"/x","events":[],"at":"2026-12-10T00:00:00Z"}}"#,
+        )
+        .unwrap();
+        assert!(reason(&cfg, manual, true).unwrap().contains("decoy ack default"));
+        std::fs::write(&locks, "not json").unwrap();
+        assert!(
+            reason(&cfg, manual, true)
+                .unwrap()
+                .contains("cannot read the decoy locks")
+        );
+    }
+
+    /// daemon 重啟時執行中的 Auto 任務：送回佇列一次並記下事件；已因重啟送回過的、已不是它 claim 的不送回
+    #[test]
+    fn a_restart_queues_interrupted_tasks_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), crate::agents::AgentEntry::default());
+        cfg.save(&home).unwrap();
+        let s = Store::open(&home).unwrap();
+        let first = s.add_for("a", "", "user", Some("main")).unwrap();
+        s.claim(first, "main").unwrap();
+        s.auto_run_start("main", first, "0123456789abcdef").unwrap();
+        // 已因重啟送回過一次
+        let again = s.add_for("b", "", "user", Some("main")).unwrap();
+        s.claim(again, "main").unwrap();
+        assert!(s.requeue_interrupted(again, "main").unwrap());
+        assert!(!s.requeue_interrupted(again, "main").unwrap(), "not claimed");
+        s.claim(again, "main").unwrap();
+        s.auto_run_start("main", again, "1123456789abcdef").unwrap();
+        // 立即開始的 (使用者開始)：不送回佇列
+        let manual = s.add_for("c", "", "user", Some("main")).unwrap();
+        s.claim(manual, "main").unwrap();
+        s.auto_run_start_by("main", manual, "2123456789abcdef", true).unwrap();
+        let env = super::super::daemon::Env::default();
+        recover(&s, &env).unwrap();
+        let t = s.get(first).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by, t.assignee.as_deref()),
+            (Status::Queued, None, Some("main"))
+        );
+        let evs = s.task_events(first, 50).unwrap();
+        assert!(
+            evs.iter().any(|(_, _, e)| e == crate::tasks::REQUEUE_INTERRUPTED),
+            "{evs:?}"
+        );
+        assert_eq!(s.get(again).unwrap().unwrap().status, Status::Failed);
+        assert_eq!(s.get(manual).unwrap().unwrap().status, Status::Failed);
+        assert!(s.auto_runs(true, 10).unwrap().is_empty(), "runs are ended");
     }
 
     fn task(id: i64, kind: Option<&str>, project: u64, path: &str) -> Task {
@@ -1415,6 +1536,60 @@ mod tests {
         assert!(!needs_container_key(&Terms::new(Auth::ApiKey, &gl(&["alice"])), &mr));
     }
 
+    /// 啟動前的 MR／Issue 狀態：只有 `opened` 會啟動；iid 不符、沒有或奇怪的狀態都不啟動 (fail closed)
+    #[test]
+    fn closed_items_are_not_started() {
+        assert_eq!(closed_state(3, &json!({"iid": 3, "state": "opened"})).unwrap(), None);
+        assert_eq!(
+            closed_state(3, &json!({"iid": 3, "state": "merged"}))
+                .unwrap()
+                .as_deref(),
+            Some("merged")
+        );
+        assert_eq!(
+            closed_state(3, &json!({"iid": 3, "state": "closed"}))
+                .unwrap()
+                .as_deref(),
+            Some("closed")
+        );
+        for bad in [
+            json!({"iid": 4, "state": "opened"}),
+            json!({"iid": "3", "state": "opened"}),
+            json!({"iid": 3}),
+            json!({"iid": 3, "state": "Opened"}),
+            json!({"iid": 3, "state": "opened "}),
+            json!({"iid": 3, "state": ""}),
+            json!({"iid": 3, "state": "x".repeat(21)}),
+            json!({"iid": 3, "state": "closed\u{1b}[2J"}),
+            json!({"iid": 3, "state": ["opened"]}),
+        ] {
+            assert!(closed_state(3, &bad).is_err(), "{bad}");
+        }
+        // MR 用 mr_info、Issue 用 issue_info；oberon 沒有啟動或回錯誤時不啟動
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let mut env = super::super::daemon::Env::default();
+        let e = task(0, Some("mr"), 7, "g/p").ext.unwrap();
+        assert!(item_closed(&env, &e).is_err(), "no oberon");
+        env.oberon = Some(super::super::oberon::Oberon::fake(move |op, a| {
+            seen.lock().unwrap().push((op.to_string(), a.clone()));
+            match a["iid"].as_u64() {
+                Some(9) => Err("boom".into()),
+                Some(i) => Ok(json!({"iid": i, "state": if op == "issue_info" { "closed" } else { "merged" }})),
+                None => Err("bad".into()),
+            }
+        }));
+        assert_eq!(item_closed(&env, &e).unwrap().as_deref(), Some("merged"));
+        let mut issue = task(0, Some("issue"), 7, "g/p").ext.unwrap();
+        assert_eq!(item_closed(&env, &issue).unwrap().as_deref(), Some("closed"));
+        issue.iid = 9;
+        assert!(item_closed(&env, &issue).is_err());
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[0].0, "mr_info");
+        assert_eq!(calls[0].1, json!({"project": "7", "iid": e.iid}));
+        assert_eq!(calls[1].0, "issue_info");
+    }
+
     #[test]
     fn dispatch_goes_to_the_first_matching_agent_in_order() {
         use crate::agents::{AgentEntry, AutoRule};
@@ -1465,111 +1640,71 @@ mod tests {
     }
 
     #[test]
-    fn prompt_has_only_the_session_id_and_kind() {
-        let sid = "0123456789abcdef";
-        let p = prompt(sid, "reviewer", 12, "mr", 15);
-        assert!(p.starts_with("[uran-auto-run 0123456789abcdef reviewer task 12] "));
+    fn prompt_has_only_the_task_id_and_kind() {
+        let p = prompt("reviewer", 12, "mr", 15);
+        assert!(p.starts_with("You are running unattended in uran Auto"));
         assert!(p.contains("GitLab merge request") && p.contains("15 minutes") && p.contains("checkout {\"id\": 12}"));
-        assert!(prompt(sid, "x", 3, "issue", 1).contains("GitLab issue"));
+        assert!(prompt("x", 3, "issue", 1).contains("GitLab issue"));
         assert!(p.contains("ask_human {\"id\": 12,") && p.contains("request_human_takeover {\"id\": 12,"));
         // 回答後再啟動的 Auto：從 list_tasks 的 questions 拿到回答
         assert!(p.contains("If list_tasks shows `questions` for task 12"));
-        assert!(prompt(sid, "x", 3, "task", 1).contains("task added by the user"));
-        let args = agent_args(
-            sid,
-            "reviewer",
-            12,
-            "mr",
-            15,
-            Extras {
-                lsp: &[],
-                plugins: &[],
-                model: None,
-            },
-        );
-        let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(
-            &args[..8],
-            [
-                "/usr/bin/timeout",
-                "-k",
-                "30s",
-                "930s",
-                "claude",
-                "--settings",
-                "/etc/uran/agents/reviewer/session.json",
-                "-p"
-            ]
-        );
-        assert_eq!(args.len(), 9);
+        assert!(prompt("x", 3, "task", 1).contains("task added by the user"));
     }
 
-    /// LSP plugin 接在 --settings 之後、-p 之前；untrusted 任務不載入 C#；設定不合法時都不載入
+    fn chat_for(task: i64) -> crate::tasks::chats::Chat {
+        crate::tasks::chats::Chat {
+            id: "0f8fad5b-d9cb-469f-a165-70867728950e".into(),
+            agent: "main".into(),
+            environment: "default".into(),
+            origin: "auto".into(),
+            state: crate::tasks::chats::State::Running,
+            task_id: Some(task),
+            title: String::new(),
+            turn: 1,
+            session_started: false,
+            seq: 0,
+            bytes: 0,
+            created_ms: 0,
+            updated_ms: 0,
+            untrusted: false,
+        }
+    }
+
+    /// LSP plugin 接在 --settings 之後；untrusted 任務不載入 C#；設定不合法時都不載入；Auto 的回合沒有權限詢問
     #[test]
     fn auto_lsp_plugins_skip_repo_code_for_untrusted() {
         let mut cfg = Config::default();
         cfg.agent.lsp = vec!["csharp".into(), "python".into()];
-        let run = |untrusted: bool, cfg: &Config| -> Vec<String> {
-            agent_args(
-                "0123456789abcdef",
-                "main",
-                1,
-                "mr",
-                1,
-                Extras {
-                    lsp: &cfg.agent.lsp_languages(!untrusted),
-                    plugins: &[],
-                    model: None,
-                },
-            )
-            .iter()
-            .map(|a| a.to_str().unwrap().to_string())
-            .collect()
+        let args = |lsp: &[&str], plugins: &[String], model: Option<&str>| -> Vec<String> {
+            super::super::chat::turn_args(&chat_for(1), "0123456789abcdef", 1, false, "p", lsp, plugins, model)
+                .iter()
+                .map(|a| a.to_str().unwrap().to_string())
+                .collect()
         };
+        let run = |untrusted: bool, cfg: &Config| args(&cfg.agent.lsp_languages(!untrusted), &[], None);
         let trusted = run(false, &cfg);
+        assert_eq!(&trusted[5..7], ["--settings", "/etc/uran/agents/main/session.json"]);
         assert_eq!(
-            &trusted[7..12],
+            &trusted[7..11],
             [
                 "--plugin-dir",
                 "/opt/uran/lsp/python",
                 "--plugin-dir",
-                "/opt/uran/lsp/csharp",
-                "-p"
+                "/opt/uran/lsp/csharp"
             ]
         );
+        assert!(!trusted.iter().any(|a| a == "--permission-prompt-tool"));
         let untrusted = run(true, &cfg);
-        assert_eq!(&untrusted[7..10], ["--plugin-dir", "/opt/uran/lsp/python", "-p"]);
+        assert_eq!(&untrusted[7..9], ["--plugin-dir", "/opt/uran/lsp/python"]);
+        assert!(!untrusted.iter().any(|a| a.contains("csharp")));
         // 使用者加入的 plugin 接在 LSP 之後
-        let with = agent_args(
-            "0123456789abcdef",
-            "main",
-            1,
-            "mr",
-            1,
-            Extras {
-                lsp: &[],
-                plugins: &["review".into()],
-                model: None,
-            },
-        );
+        let with = args(&[], &["review".into()], None);
+        assert_eq!(&with[7..9], ["--plugin-dir", "/etc/uran/plugins/review"]);
         // Agent 的模型：-p 之前帶 --model
-        let m = agent_args(
-            "0123456789abcdef",
-            "main",
-            1,
-            "mr",
-            1,
-            Extras {
-                lsp: &[],
-                plugins: &[],
-                model: Some("opus"),
-            },
-        );
+        let m = args(&[], &[], Some("opus"));
         let i = m.iter().position(|a| a == "--model").unwrap();
         assert_eq!(m[i + 1], "opus");
         assert!(i < m.iter().position(|a| a == "-p").unwrap());
-        assert_eq!(&with[7..10], ["--plugin-dir", "/etc/uran/plugins/review", "-p"]);
-        assert!(!untrusted.iter().any(|a| a.contains("csharp")));
         for bad in [
             vec!["CSharp".to_string()],
             vec!["csharp".into(), "csharp".into()],

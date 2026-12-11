@@ -1,8 +1,8 @@
 //! `uran env`：Environment (agent 容器、對外網域與套件白名單、生命週期) 的管理，與核准後的設定變更
 //! (`request_package` 核准後加入白名單、`transfer_task` 核准後轉移)。
 //!
-//! Environment 的網域與套件改變時重寫 `build/` (egress 的 `access.conf`、`config/egress/`、portia.toml) 並重建
-//! egress 與 portia；新增的 Environment 的容器在第一次使用時建立 (`uran agent`、Auto)。
+//! Environment 的網域與套件改變時重寫 `build/` (egress 的 `access.conf`、`config/egress/`、portia.toml) 並套用到
+//! egress (熱載) 與 portia (重建)；新增的 Environment 的容器在第一次使用時建立 (`uran agent`、Auto)。
 
 use serde_json::json;
 
@@ -70,6 +70,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 revert_rename(ctx, &name, &new);
                 return Err(e);
             }
+            rename_chats(&store, &name, &new);
             println!("renamed environment {name} to {new}");
             Ok(())
         }
@@ -118,6 +119,13 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 json!({"key": format!("agents.{agent}.environment"), "op": "set", "value": env, "loosening": loosening}),
             )?;
             println!("{agent} now runs in {env} (from its next session)");
+            let running = super::agent::live_session_list(&ctx.path(crate::home::STATE))
+                .iter()
+                .filter(|s| s.agent == agent && s.environment != env)
+                .count();
+            if running > 0 {
+                println!("{running} running session(s) stay in their environment until they end");
+            }
             Ok(())
         }
     }
@@ -167,6 +175,16 @@ fn list(ctx: &Context) {
 pub fn rename_environment(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
     check_rename_names(cfg, old, new)?;
     rename_checked(ctx, cfg, store, old, new)
+}
+
+/// 設定存檔後：對話跟著新名稱 (接續的回合在改名後的 Environment 執行)。失敗只警告：那些對話不能接續，要開新對話
+pub fn rename_chats(store: &Store, old: &str, new: &str) {
+    if let Err(e) = store.chats_rename_environment(old, new) {
+        eprintln!(
+            "[uran] warning: the chats of {old} still name it, so they cannot be continued: {}",
+            crate::sanitize::terminal_safe(&e.0)
+        );
+    }
 }
 
 /// 改名後儲存設定失敗時，把 `~/.uran/environments/<new>/` 搬回 `<old>` (設定仍是舊名稱)
@@ -518,7 +536,7 @@ pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     }
 }
 
-/// 存檔、重寫 `build/`，並重建執行中的 egress 與 portia (白名單在掛載的檔案)
+/// 存檔、重寫 `build/`，並套用到執行中的 egress 與 portia (白名單在掛載的檔案)
 pub fn save(ctx: &mut Context, cfg: Config, event: serde_json::Value) -> Result<()> {
     cfg.check()?;
     cfg.save(&ctx.home)?;
@@ -528,34 +546,55 @@ pub fn save(ctx: &mut Context, cfg: Config, event: serde_json::Value) -> Result<
     apply(ctx)
 }
 
-/// egress 與 portia 在執行時重建 (沒在執行時下次 `uran start` 套用)
+/// 執行中的 egress 熱載 (放行規則 `access.conf` 改變時重建)、portia 重建 (沒在執行時下次 `uran start` 套用)
 pub fn apply(ctx: &Context) -> Result<()> {
     if ctx.engine().is_err() {
         return Ok(());
     }
     for s in [Service::Egress, Service::Portia] {
-        services::recreate(ctx, s)?;
+        services::apply(ctx, s)?;
     }
     Ok(())
 }
 
-/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`transfer` 轉移任務。其他核准由 agent 重試時使用
+/// 核准後由 uran 直接套用的操作 (其他核准由 agent 重試時使用)
+pub const APPLIED_ACTIONS: &[&str] = &[
+    super::daemon::PACKAGE_ACTION,
+    super::daemon::FORWARD_ACTION,
+    super::daemon::TRANSFER_ACTION,
+];
+
+/// 已核准、還沒套用 (套用失敗) 的核准：可以再套用一次
+pub fn reapplicable(ap: &crate::tasks::Approval) -> bool {
+    ap.status == "approved" && APPLIED_ACTIONS.contains(&ap.action.as_str())
+}
+
+/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務。
+/// 其他核准由 agent 重試時使用。
+///
+/// | 失敗 | 結果 |
+/// |---|---|
+/// | 暫時的 (等鎖逾時、讀不到設定、稽核或存檔失敗) | 保持 approved：daemon 每 30 秒重試 ([`retry_approvals`])，使用者也可再核准一次，過期後停止 |
+/// | 不能套用 (內容不合、Environment 已刪除、任務已不是 agent 的) | 改為 denied 並記 `approval_failed`：agent 以 `approval_status` 得知，可重新申請 |
+///
+/// 狀態在鎖內重查：同時套用 (daemon 重試與使用者核准) 時只有一個生效
 pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<String>> {
     let Some(ap) = store.approval(id)? else { return Ok(None) };
     if ap.status != "approved" {
         return Ok(None);
     }
+    let still_approved = || -> Result<bool> { Ok(store.approval(id)?.is_some_and(|a| a.status == "approved")) };
     match ap.action.as_str() {
         super::daemon::PACKAGE_ACTION => {
             let mut parts = ap.detail.splitn(3, ' ');
             let (Some(env), Some(eco), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
-                return Err(Error::new("invalid package approval"));
+                return refuse_approved(store, &ap, "invalid package approval");
             };
             let eco = match eco {
                 "npm" => uran_web_proto::Ecosystem::Npm,
                 "nuget" => uran_web_proto::Ecosystem::Nuget,
                 "pypi" => uran_web_proto::Ecosystem::Pypi,
-                _ => return Err(Error::new("invalid package approval")),
+                _ => return refuse_approved(store, &ap, "invalid package approval"),
             };
             // 與其他設定變更互斥，鎖內重讀 (核准期間可能有其他變更)
             let _lock = crate::lock::Lock::wait_at(
@@ -563,9 +602,13 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 "another uran is starting services",
                 30,
             )?;
+            if !still_approved()? {
+                return Ok(None);
+            }
             let mut cfg = Config::load(&ctx.home)?;
-            add_package(&mut cfg, env, eco, name)?;
-            cfg.check()?;
+            if let Err(e) = add_package(&mut cfg, env, eco, name).and_then(|_| cfg.check()) {
+                return refuse_approved(store, &ap, &e.0);
+            }
             // 稽核寫不進去就不變更；存檔後立即消耗核准 (之後的步驟失敗也不重複套用)
             audit_required(
                 ctx,
@@ -599,22 +642,27 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 .map(|(e, p)| (Some(e.to_string()), p.parse::<u16>().ok()))
                 .unwrap_or((None, None))
             else {
-                return Err(Error::new("invalid forward approval"));
+                return refuse_approved(store, &ap, "invalid forward approval");
             };
             let _lock = crate::lock::Lock::wait_at(
                 &ctx.path(crate::lock::START_FILE),
                 "another uran is starting services",
                 30,
             )?;
+            if !still_approved()? {
+                return Ok(None);
+            }
             let mut cfg = Config::load(&ctx.home)?;
             if agents::environment(&cfg.environments, &env).is_none() {
-                return Err(Error::new(format!("no environment {env}")));
+                return refuse_approved(store, &ap, &format!("no environment {env}"));
             }
             let e = cfg.environments.entry(env.clone()).or_default();
             if !e.forwards.contains(&port) {
                 e.forwards.push(port);
             }
-            cfg.check()?;
+            if let Err(e) = cfg.check() {
+                return refuse_approved(store, &ap, &e.0);
+            }
             audit_required(
                 ctx,
                 json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": port, "approval": id, "loosening": true}),
@@ -626,8 +674,18 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         super::daemon::TRANSFER_ACTION => {
-            store.transfer(ap.task_id, &ap.agent, &ap.detail, "user")?;
-            store.use_approval(id)?;
+            // 先取用 (同時只有一個成功)，轉移失敗 (任務已不是 agent 的) 時改為 denied
+            if !store.take_approval(id)? {
+                return Ok(None);
+            }
+            if let Err(e) = store.transfer(ap.task_id, &ap.agent, &ap.detail, "user") {
+                let _ = store.event(ap.task_id, "uran", &format!("approval_failed {id}: {}", e.0));
+                let _ = store.refuse_taken(id);
+                return Err(Error::new(format!(
+                    "approval {id} cannot be applied: {}; it is now denied",
+                    e.0
+                )));
+            }
             Ok(Some(format!(
                 "task {} is now queued for {}",
                 ap.task_id,
@@ -635,6 +693,55 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         _ => Ok(None),
+    }
+}
+
+/// 已核准但不能套用：改為 denied、記 `approval_failed` (不再重試)，回傳錯誤
+fn refuse_approved(store: &Store, ap: &crate::tasks::Approval, why: &str) -> Result<Option<String>> {
+    if store.take_approval(ap.id)? {
+        let _ = store.event(ap.task_id, "uran", &format!("approval_failed {}: {why}", ap.id));
+        store.refuse_taken(ap.id)?;
+    }
+    Err(Error::new(format!(
+        "approval {} cannot be applied: {why}; it is now denied",
+        ap.id
+    )))
+}
+
+/// 使用者核准 (WebUI、CLI) 後套用：暫時的失敗在訊息註明仍是 approved、會重試
+pub fn apply_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<String>> {
+    after_approval(ctx, store, id).map_err(|e| {
+        if store
+            .approval(id)
+            .ok()
+            .flatten()
+            .is_some_and(|a| a.status == "approved")
+        {
+            Error::new(format!(
+                "{} (still approved: the daemon retries every 30 s until it expires, or approve it again)",
+                e.0
+            ))
+        } else {
+            e
+        }
+    })
+}
+
+/// daemon 每 30 秒：已核准、套用失敗 (保持 approved) 的套件、轉送、轉移再套用一次
+pub fn retry_approvals(ctx: &Context) {
+    // 有 Environment 被誘餌檔鎖住 (或讀不到) 時不自動套用：可能已被入侵，等使用者處理 (fail closed)
+    if !super::decoy::locks(&ctx.home).is_ok_and(|l| l.is_empty()) {
+        return;
+    }
+    let Ok(store) = Store::open(&ctx.home) else { return };
+    for action in APPLIED_ACTIONS {
+        for ap in store.approved(action).unwrap_or_default() {
+            match after_approval(ctx, &store, ap.id) {
+                Ok(Some(done)) => dlog!("approval {} applied on retry: {done}", ap.id),
+                Ok(None) => {}
+                Err(e) => dlog!("approval {}: {}", ap.id, terminal_safe(&e.0)),
+            }
+        }
     }
 }
 
@@ -777,6 +884,104 @@ mod tests {
         let store = Store::open(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         (tmp, ctx, store)
+    }
+
+    /// 核准後套用失敗 (#72)：暫時的失敗保持 approved，之後重試 (daemon 或再核准) 可以套用；
+    /// 不能套用的 (Environment 已刪除、任務已不是 agent 的) 改為 denied 並記 approval_failed；
+    /// 已套用的不會再套用一次 (稽核只有一筆)
+    #[test]
+    fn approvals_that_fail_to_apply_are_retried_or_denied() {
+        use super::super::daemon::{FORWARD_ACTION, PACKAGE_ACTION, TRANSFER_ACTION};
+        let (_t, ctx, store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        let audit_dir = ctx.home.path(crate::audit::HOST_DIR);
+        let audits = || -> String {
+            std::fs::read_dir(&audit_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+                .collect()
+        };
+        let pkg = store
+            .request_approval(0, "a", PACKAGE_ACTION, "h1", "s", "web npm left-pad")
+            .unwrap();
+        store.decide(pkg, true).unwrap();
+        // 稽核寫不進去 (暫時的失敗)：不變更、保持 approved，訊息說明會重試
+        let _ = std::fs::remove_dir_all(&audit_dir);
+        std::fs::create_dir_all(audit_dir.parent().unwrap()).unwrap();
+        std::fs::write(&audit_dir, "not a directory").unwrap();
+        let e = apply_approval(&ctx, &store, pkg).unwrap_err().0;
+        assert!(e.contains("still approved"), "{e}");
+        assert_eq!(store.approval(pkg).unwrap().unwrap().status, "approved");
+        assert!(
+            Config::load(&ctx.home).unwrap().package.npm.is_empty(),
+            "inherit: the global list"
+        );
+        assert!(reapplicable(&store.approval(pkg).unwrap().unwrap()));
+        // 恢復後由 daemon 的重試套用；之後再套用 (重複核准、daemon 下一輪) 不再變更
+        std::fs::remove_file(&audit_dir).unwrap();
+        // 繞過：有 Environment 被誘餌檔鎖住時不自動套用 (鎖檔讀不到時也一樣)
+        super::super::decoy::lock(&ctx.home, "web", "/x", &[]).unwrap();
+        retry_approvals(&ctx);
+        assert_eq!(store.approval(pkg).unwrap().unwrap().status, "approved");
+        super::super::decoy::ack(&ctx.home, "web").unwrap();
+        let lock_file = ctx.home.path(crate::home::STATE).join(super::super::decoy::LOCK_FILE);
+        std::fs::write(&lock_file, "not json").unwrap();
+        retry_approvals(&ctx);
+        assert_eq!(store.approval(pkg).unwrap().unwrap().status, "approved");
+        std::fs::remove_file(&lock_file).unwrap();
+        retry_approvals(&ctx);
+        assert_eq!(store.approval(pkg).unwrap().unwrap().status, "used");
+        assert_eq!(Config::load(&ctx.home).unwrap().package.npm, ["left-pad"]);
+        assert!(after_approval(&ctx, &store, pkg).unwrap().is_none());
+        retry_approvals(&ctx);
+        assert_eq!(audits().matches(r#""op":"allow""#).count(), 1);
+        assert!(!reapplicable(&store.approval(pkg).unwrap().unwrap()));
+
+        // Environment 已刪除：不能套用，改為 denied (agent 重新申請時是新的核准，不會一直等)
+        let fwd = store
+            .request_approval(0, "a", FORWARD_ACTION, "h2", "s", "gone 5173")
+            .unwrap();
+        store.decide(fwd, true).unwrap();
+        let e = apply_approval(&ctx, &store, fwd).unwrap_err().0;
+        assert!(e.contains("no environment gone") && e.contains("now denied"), "{e}");
+        assert_eq!(store.approval(fwd).unwrap().unwrap().status, "denied");
+        assert!(
+            store
+                .request_approval(0, "a", FORWARD_ACTION, "h2", "s", "gone 5173")
+                .unwrap()
+                != fwd
+        );
+        // 繞過：Environment 名稱的大小寫變形不是同一個
+        let bad = store
+            .request_approval(0, "a", PACKAGE_ACTION, "h3", "s", "WEB npm x")
+            .unwrap();
+        store.decide(bad, true).unwrap();
+        assert!(after_approval(&ctx, &store, bad).is_err());
+        assert_eq!(store.approval(bad).unwrap().unwrap().status, "denied");
+
+        // 轉移：任務已不是 agent 的 → denied，事件記 approval_failed
+        let task = store.add("t", "", "user").unwrap();
+        let tr = store
+            .request_approval(task, "a", TRANSFER_ACTION, "h4", "s", "b")
+            .unwrap();
+        store.decide(tr, true).unwrap();
+        assert!(after_approval(&ctx, &store, tr).is_err());
+        assert_eq!(store.approval(tr).unwrap().unwrap().status, "denied");
+        let events: Vec<String> = store.task_events(task, 100).unwrap().into_iter().map(|e| e.2).collect();
+        assert!(
+            events.iter().any(|e| e.starts_with(&format!("approval_failed {tr}:"))),
+            "{events:?}"
+        );
+        // claim 中的任務照常轉移
+        store.claim(task, "a").unwrap();
+        let tr = store
+            .request_approval(task, "a", TRANSFER_ACTION, "h5", "s", "b")
+            .unwrap();
+        store.decide(tr, true).unwrap();
+        assert!(after_approval(&ctx, &store, tr).unwrap().is_some());
+        assert_eq!(store.approval(tr).unwrap().unwrap().status, "used");
     }
 
     /// 被誘餌鎖住的 Environment 不可改名或刪除 (會略過 `uran decoy ack` 的確認)；鎖檔壞掉時也拒絕 (fail closed)。

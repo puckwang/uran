@@ -426,7 +426,8 @@ fn sparse_patterns_escape_and_refuse() {
 /// 逐 commit 掃描：中間 commit 加入又刪除的秘密、只出現在 commit 訊息的秘密、merge 帶進來的秘密，最終差異看不到但仍會擋下
 #[tokio::test]
 async fn secrets_in_intermediate_commits_and_messages_are_found() {
-    use oberon::push::{MAX_DIFF_BYTES, SecretDigest, leaks, rolling};
+    use oberon::git::ScanLimits;
+    use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
     use sha2::{Digest, Sha256};
     let digest = |s: &str| SecretDigest {
         len: s.len(),
@@ -449,13 +450,13 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
     let digests = [digest(secret)];
     async fn scan(git: &Git, repo: &Path, range: String, digests: &[SecretDigest]) -> (bool, bool, bool) {
         let base = range.split("..").next().unwrap();
-        let final_diff = git.diff(repo, base, "HEAD", MAX_DIFF_BYTES).await.unwrap();
-        let patches = git.log_patches(repo, &range, MAX_DIFF_BYTES).await.unwrap();
-        let messages = git.messages(repo, &range, MAX_DIFF_BYTES).await.unwrap();
+        let sc = |all| LeakScanner::new(digests.to_vec(), all);
         (
-            leaks(&final_diff, digests),
-            leaks(&patches, digests),
-            leaks(&messages, digests),
+            git.scan_diff(repo, base, "HEAD", sc(false), SCAN_LIMITS).await.unwrap(),
+            git.scan_log_patches(repo, &range, sc(false), SCAN_LIMITS)
+                .await
+                .unwrap(),
+            git.scan_messages(repo, &range, sc(true), SCAN_LIMITS).await.unwrap(),
         )
     }
     // 1. 加入又刪除：最終差異沒有，逐 commit 有
@@ -503,8 +504,158 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
     // 4. merge 帶進加入又刪除的歷史：merge 的第一個 parent 之外的 commit 也逐一掃描
     sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "uran/a"]);
     assert!(scan(&git, &repo, format!("{base}..HEAD"), &digests).await.1);
+    let sc = || LeakScanner::new(digests.to_vec(), false);
     // 5. range 以 `-` 開頭不會被當成選項
-    assert!(git.log_patches(&repo, "--output=/tmp/x", MAX_DIFF_BYTES).await.is_err());
-    // 6. 超過上限：錯誤 (拒絕 push)
-    assert!(git.log_patches(&repo, &format!("{base}..HEAD"), 10).await.is_err());
+    assert!(
+        git.scan_log_patches(&repo, "--output=/tmp/x", sc(), SCAN_LIMITS)
+            .await
+            .is_err()
+    );
+    // 6. 超過上限：錯誤 (拒絕 push)，訊息說明原因
+    let range = format!("{base}..HEAD");
+    let e = git
+        .scan_log_patches(
+            &repo,
+            &range,
+            sc(),
+            ScanLimits {
+                line: 1 << 20,
+                total: 10,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("bytes of changes to scan for secrets"), "{e}");
+    let e = git
+        .scan_log_patches(
+            &repo,
+            &range,
+            sc(),
+            ScanLimits {
+                line: 5,
+                total: 1 << 30,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("cannot be scanned for secrets"), "{e}");
+}
+
+/// 大的差異逐批掃描：超過一批 (SCAN_BATCH) 之後、跨批次邊界的秘密也找得到；hunk 狀態跨批保留
+#[tokio::test]
+async fn large_diffs_are_scanned_in_batches() {
+    use oberon::git::SCAN_BATCH;
+    use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let secret = "s3cr3t-value-123456";
+    let d = SecretDigest {
+        len: secret.len(),
+        rk: rolling(secret.as_bytes()),
+        sha256: Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("r");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sh(&repo, &["rev-parse", "HEAD"]);
+    // 約 3 批的新增行，秘密在最後
+    let line = format!("{}\n", "x".repeat(99));
+    let filler = line.repeat(3 * SCAN_BATCH / line.len());
+    std::fs::write(repo.join("big.txt"), format!("{filler}token={secret}\n")).unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-q", "-m", "big"]);
+    let git = Git::FILE_FOR_TESTS;
+    let sc = || LeakScanner::new(vec![d.clone()], false);
+    assert!(git.scan_diff(&repo, &base, "HEAD", sc(), SCAN_LIMITS).await.unwrap());
+    assert!(
+        git.scan_log_patches(&repo, &format!("{base}..HEAD"), sc(), SCAN_LIMITS)
+            .await
+            .unwrap()
+    );
+    // 沒有秘密時讀完整段並成功結束
+    std::fs::write(repo.join("big.txt"), &filler).unwrap();
+    sh(&repo, &["commit", "-qam", "clean"]);
+    let head1 = sh(&repo, &["rev-parse", "HEAD~1"]);
+    assert!(!git.scan_diff(&repo, &head1, "HEAD", sc(), SCAN_LIMITS).await.unwrap());
+}
+
+/// mirror 的 MR head：不在開啟中清單的刪除 (只刪 ref，物件保留)；分支、名稱不合格式的 ref 不動
+#[tokio::test]
+async fn stale_merge_request_refs_are_pruned_but_objects_stay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("m");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a"), "1\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-qm", "a"]);
+    let old = sh(&repo, &["rev-parse", "HEAD"]);
+    for r in [
+        "refs/merge-requests/1/head",
+        "refs/merge-requests/2/head",
+        "refs/merge-requests/30/head",
+        "refs/merge-requests/2/merge",
+        "refs/merge-requests/x/head",
+        "refs/heads/feature",
+    ] {
+        sh(&repo, &["update-ref", r, &old]);
+    }
+    let git = Git::FILE_FOR_TESTS;
+    assert_eq!(git.prune_mr_refs(&repo, &[2, 3]).await.unwrap(), 2);
+    let refs = sh(&repo, &["for-each-ref", "--format=%(refname)"]);
+    let refs: Vec<&str> = refs.lines().collect();
+    assert_eq!(
+        refs,
+        [
+            "refs/heads/feature",
+            "refs/heads/main",
+            "refs/merge-requests/2/head",
+            "refs/merge-requests/2/merge",
+            "refs/merge-requests/x/head",
+        ]
+    );
+    // 物件仍在 (agent 的 repo 以 alternates 借用)
+    sh(&repo, &["cat-file", "-e", &old]);
+    assert_eq!(git.prune_mr_refs(&repo, &[2]).await.unwrap(), 0);
+}
+
+/// 重新打包不刪除任何物件：可達的收進一個 pack，不可達的 (分支刪除後的 commit、loose blob) 都留著
+#[tokio::test]
+async fn repack_keeps_unreachable_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("m");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "--bare"]);
+    let work = tmp.path().join("w");
+    std::fs::create_dir_all(&work).unwrap();
+    sh(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("a"), "1\n").unwrap();
+    sh(&work, &["add", "-A"]);
+    sh(&work, &["commit", "-qm", "a"]);
+    let gone = sh(&work, &["rev-parse", "HEAD"]);
+    sh(&work, &["push", "-q", repo.to_str().unwrap(), "main:refs/heads/tmp"]);
+    std::fs::write(work.join("a"), "2\n").unwrap();
+    sh(&work, &["commit", "-qam", "b"]);
+    let kept = sh(&work, &["rev-parse", "HEAD"]);
+    sh(&work, &["push", "-q", repo.to_str().unwrap(), "main:refs/heads/main"]);
+    // 分支刪除後 commit 不可達；另加一個不可達的 loose blob
+    sh(&repo, &["update-ref", "-d", "refs/heads/tmp"]);
+    let blob_file = tmp.path().join("blob");
+    std::fs::write(&blob_file, "dangling\n").unwrap();
+    let blob = sh(&repo, &["hash-object", "-w", blob_file.to_str().unwrap()]);
+    let git = Git::FILE_FOR_TESTS;
+    let (before, _) = git.object_counts(&repo).await.unwrap();
+    git.repack_keep_all(&repo).await.unwrap();
+    let (after, packs) = git.object_counts(&repo).await.unwrap();
+    assert_eq!(packs, 1);
+    assert!(after < before, "{before} -> {after}");
+    for obj in [&gone, &kept, &blob] {
+        sh(&repo, &["cat-file", "-e", obj]);
+    }
 }

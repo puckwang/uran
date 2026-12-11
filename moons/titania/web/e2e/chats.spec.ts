@@ -1,0 +1,273 @@
+// 對話頁 (docs/web/chats.md) 的 E2E：新對話 → 即時看到輸出 → 回答權限詢問 → 送出下一句、變更分頁、任務的立即開始。
+// 假伺服器 (e2e/server.mjs) 以計時器模擬回合，只模仿前端需要的部分。
+
+import { expect, test, type Page } from "@playwright/test";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、alert、style 屬性 (測試刻意觸發的 409 以外不可有 console 錯誤) */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if ((m.type() === "error" || m.type() === "warning") && !/status of 409/.test(m.text())) errors.push(m.text());
+  });
+  page.on("dialog", async (d) => {
+    errors.push(`dialog: ${d.message()}`);
+    await d.dismiss();
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      (window as unknown as { __v: string[] }).__v = [...((window as unknown as { __v?: string[] }).__v ?? []), e.effectiveDirective];
+    });
+  });
+  return async () => {
+    expect(await page.evaluate(() => (window as unknown as { __v?: string[] }).__v ?? [])).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await page.locator("main [style], dialog [style]").count()).toBe(0);
+  };
+}
+
+test.afterEach(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
+test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結束後送出下一句 → 結束對話", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "對話" }).click();
+  await expect(page.getByText("沒有對話")).toBeVisible();
+  await page.getByRole("button", { name: "新對話" }).click();
+  // 新對話不是對話框：右側直接輸入第一句 (同 Claude 網頁版)；不再列出 Agent 在哪裡執行的說明
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+  const pane = page.getByRole("region", { name: "新對話" });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(pane.locator(".ch-hello")).toHaveText("M要 main 做什麼？");
+  await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
+  await expect(pane.locator(".cmp-tools .tag")).toHaveCount(0);
+  const first = pane.getByRole("textbox", { name: "第一句" });
+  await expect(first).toBeFocused();
+  // 空白不能送出 (Enter 也一樣)
+  await expect(pane.getByRole("button", { name: "送出" })).toBeDisabled();
+  await first.press("Enter");
+  await first.fill("  \n ");
+  await first.press("Enter");
+  await expect(pane.getByRole("alert")).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+  await first.fill("");
+  // 指定的 Agent 不存在：不改選別的 Agent，不能送出
+  await page.goto("/#/chats/new?agent=ghost");
+  const ghost = page.getByRole("region", { name: "新對話" });
+  await expect(ghost.locator(".ch-hello")).toHaveText("找不到 Agent ghost");
+  await expect(ghost.getByRole("textbox", { name: "第一句" })).toBeDisabled();
+  await expect(ghost.getByRole("combobox", { name: "Agent" })).toContainText("選擇 Agent");
+  await expect(page).toHaveURL(/agent=ghost$/);
+  await page.getByRole("button", { name: "新對話" }).click();
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+  // Shift+Enter 換行，Enter 送出
+  await first.fill("在 team/app");
+  await first.press("Shift+Enter");
+  await first.pressSequentially("加上匯出 CSV");
+  await expect(first).toHaveValue("在 team/app\n加上匯出 CSV");
+  await first.fill("在 team/app 加上匯出 CSV");
+  await first.press("Enter");
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  await expect(main.locator(".ch-bubble")).toHaveText("在 team/app 加上匯出 CSV");
+  // 是哪個 Agent：標題、清單、回覆的開頭與輸入框都有頭像與名稱
+  await expect(main.locator(".ch-head .ch-agent")).toHaveText("Mmain");
+  await expect(page.locator(".ch-row .av")).toHaveText("M");
+  await expect(main.locator(".ch-who").first()).toHaveText("Mmain");
+  await expect(main.locator(".ch-send .cmp-tools .av-name")).toHaveText("Mmain");
+  // Agent 的文字 (markdown)、tool 呼叫預設收合
+  await expect(main.locator(".ch-text strong")).toHaveText("匯出");
+  const read = main.locator("details.ch-tool").first();
+  await expect(read.locator("summary")).toContainText("Read");
+  await expect(read.locator("summary")).toContainText("src/pages/Report.tsx");
+  await expect(read.locator("pre").first()).toBeHidden();
+  await read.locator("summary").click();
+  await expect(read.locator("pre").last()).toContainText("return null;");
+
+  // 權限詢問：tool、輸入、剩餘時間；回合進行中不能送出
+  const card = main.getByRole("region", { name: "權限詢問" });
+  await expect(card).toContainText("Bash");
+  await expect(card.locator("pre")).toContainText('"command": "npm test -- csv"');
+  await expect(card.locator(".ch-left")).toHaveText(/^剩 (10:00|9:\d\d)$/);
+  await expect(page.getByRole("textbox", { name: "下一句" })).toBeDisabled();
+  await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
+  // 鈴鐺與導覽的數字
+  const navChats = page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: /^對話/ });
+  await expect(navChats.locator(".nav-cnt")).toHaveText("1");
+  await card.getByRole("button", { name: "允許" }).click();
+  await expect(card.locator(".ch-permit-r")).toContainText("已允許");
+  await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
+  await expect(main.locator(".ch-end")).toContainText("回合結束");
+  await expect(navChats.locator(".nav-cnt")).toHaveCount(0);
+
+  // 下一句
+  const box = page.getByRole("textbox", { name: "下一句" });
+  await expect(box).toBeEnabled();
+  await expect(box).toHaveAttribute("placeholder", "回覆 main");
+  await box.fill("檔名加上日期");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect(main.locator(".ch-bubble")).toHaveText(["在 team/app 加上匯出 CSV", "檔名加上日期"]);
+  await expect(main.locator(".ch-text").last()).toHaveText("已處理：檔名加上日期");
+
+  // 結束對話：確認後只能看
+  await main.getByRole("button", { name: "結束對話" }).click();
+  await page.getByRole("dialog", { name: "結束對話" }).getByRole("button", { name: "結束對話" }).click();
+  await expect(box).toBeDisabled();
+  await expect(box).toHaveAttribute("placeholder", "對話已結束");
+  await expect(page.locator(".ch-row")).toHaveCount(0);
+  await page.getByRole("button", { name: "全部" }).click();
+  await expect(page.locator(".ch-row")).toHaveCount(1);
+  await done();
+});
+
+test("對話：拒絕權限詢問；變更分頁以純文字顯示 diff，只列登記的 repo", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/main");
+  await page.getByRole("button", { name: "新對話" }).click();
+  // Agent 頁的新對話：預先選好這個 Agent
+  await expect(page).toHaveURL(/#\/chats\/new\?agent=main$/);
+  const pane = page.getByRole("region", { name: "新對話" });
+  await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
+  await pane.getByRole("textbox", { name: "第一句" }).fill("試試看");
+  await pane.getByRole("button", { name: "送出" }).click();
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const card = main.getByRole("region", { name: "權限詢問" });
+  await card.getByRole("button", { name: "拒絕" }).click();
+  await expect(card.locator(".ch-permit-r")).toContainText("已拒絕");
+  await expect(main.locator(".ch-end")).toContainText("回合失敗");
+  await expect(main.locator(".ch-end pre")).toHaveText("the user denied this tool call");
+
+  // 變更：repo 選單與 diff (HTML 只當文字)
+  await main.getByRole("tab", { name: "變更" }).click();
+  await expect(main.getByRole("combobox", { name: "Repo" })).toContainText("gitlab/group/app/1/repo");
+  await expect(main.locator(".chip")).toHaveText("1 個檔案 · +2 −0");
+  await expect(main.locator(".ch-diff-t")).toContainText("+// <img src=x onerror=alert(1)>");
+  await expect(main.locator(".ch-diff-t img")).toHaveCount(0);
+  await expect(main.locator(".dl-add")).toHaveCount(2);
+  await expect(main.locator(".dl-file").first()).toHaveText("diff --git a/src/lib/csv.ts b/src/lib/csv.ts");
+
+  // 失敗後仍可送出下一句
+  await main.getByRole("tab", { name: "對話" }).click();
+  await page.getByRole("textbox", { name: "下一句" }).fill("再試一次");
+  await page.getByRole("button", { name: "送出" }).click();
+  await expect(main.locator(".ch-text").last()).toHaveText("已處理：再試一次");
+  await done();
+});
+
+test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話)，之後可繼續對話", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  // 先有一段 main 的 idle 對話 (權限詢問時停止回合)
+  await page.goto("/#/chats");
+  await page.getByRole("button", { name: "新對話" }).click();
+  await page.getByRole("textbox", { name: "第一句" }).fill("暖身");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  await expect(main.getByRole("region", { name: "權限詢問" }).getByRole("button", { name: "允許" })).toBeVisible();
+  await main.getByRole("button", { name: "停止" }).click();
+  await expect(main.getByRole("region", { name: "權限詢問" }).locator(".ch-permit-r")).toContainText("已拒絕");
+  await expect(main.locator(".ch-end")).toContainText("回合結束");
+  await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
+
+  await page.goto("/#/tasks?id=18");
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  await blade.getByRole("button", { name: "立即開始" }).click();
+  const dlg = page.getByRole("dialog", { name: "立即開始 #18" });
+  await dlg.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await page.getByRole("option", { name: "main", exact: true }).click();
+  await expect(dlg.getByRole("radio", { name: "開一段新對話" })).toBeChecked();
+  await dlg.getByRole("radio", { name: "接續「暖身」" }).check();
+  await expect(dlg.locator(".risk-facts")).toHaveCount(0);
+  await dlg.getByRole("button", { name: "開始" }).click();
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+  await expect(main.locator(".ch-bubble").last()).toHaveText("任務 #18：整理 roadmap");
+  await expect(main.getByRole("link", { name: "任務 #18" })).toBeVisible();
+
+  await page.goto("/#/tasks?id=18");
+  await expect(blade.getByRole("button", { name: "立即開始" })).toHaveCount(0);
+  await blade.getByRole("link", { name: "繼續對話" }).click();
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+  await done();
+});
+
+test("對話清單可以收合、拖拉與用鍵盤調整寬度，重新整理後保留", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const check = await guard(page);
+  await login(page);
+  await page.goto("/#/chats");
+  const list = page.getByRole("complementary", { name: "對話清單" });
+  const sep = page.getByRole("separator", { name: "對話清單寬度" });
+  await expect(list).toBeVisible();
+  const width = async () => Math.round((await list.boundingBox())!.width);
+  expect(await width()).toBe(300);
+
+  // 鍵盤：→ 兩次 +32、Home 最窄、End 最寬
+  await sep.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(sep).toHaveAttribute("aria-valuenow", "332");
+  expect(await width()).toBe(332);
+  await page.keyboard.press("Home");
+  expect(await width()).toBe(180);
+  // 最窄時按鈕文字不折行 (一行高)，放不下時整顆換到下一行
+  for (const b of [list.getByRole("button", { name: "新對話" }), list.getByRole("button", { name: "未結束" }), list.getByRole("button", { name: "全部" })]) {
+    expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth)).toBe(true);
+  }
+  await page.keyboard.press("End");
+  expect(await width()).toBe(560);
+
+  // 拖拉：超出範圍時停在上下限
+  const box = (await sep.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 160, box.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await expect(sep).toHaveAttribute("aria-valuenow", "400");
+  expect(await width()).toBe(400);
+  const at = (await sep.boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(at.x - 1000, at.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await expect(sep).toHaveAttribute("aria-valuenow", "180");
+
+  // 雙擊回到預設
+  await sep.dblclick();
+  await expect(sep).toHaveAttribute("aria-valuenow", "300");
+  await sep.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sep).toHaveAttribute("aria-valuenow", "284");
+
+  // 收合：清單與分隔線不見，按鈕改為展開；重新整理後保留
+  await page.getByRole("button", { name: "收合對話清單" }).click();
+  await expect(list).toBeHidden();
+  await expect(sep).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "展開對話清單" })).toBeVisible();
+  await expect(list).toBeHidden();
+  await page.getByRole("button", { name: "展開對話清單" }).click();
+  await expect(list).toBeVisible();
+  expect(await width()).toBe(284);
+
+  // 窄螢幕：上下排列，收合過也顯示清單，沒有分隔線與收合鈕
+  await page.getByRole("button", { name: "收合對話清單" }).click();
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(list).toBeVisible();
+  await expect(sep).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "展開對話清單" })).toBeHidden();
+  await check();
+});

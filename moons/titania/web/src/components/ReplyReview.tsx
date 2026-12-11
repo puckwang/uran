@@ -30,6 +30,8 @@ export function ReplyReview({
   const { data, error } = useApi<ReplyView>(a ? `/api/approvals/${a.id}/reply` : null);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(false);
+  /** 按下的是拒絕 (轉圈只在按下的那顆) */
+  const [denying, setDenying] = useState(false);
   useEffect(() => {
     if (data) setText(data.body);
     setEditing(false);
@@ -62,10 +64,16 @@ export function ReplyReview({
         )}
       </div>
       <div className="dialog-f">
-        <Btn success busy={busy} disabled={busy || !a || !data || draft?.error !== null} onClick={() => a && draft && onApprove(a, draft.edited ? draft.text : undefined)}>
+        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
+          setDenying(false);
+          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
+        }}>
           {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
         </Btn>
-        <Btn className="danger" disabled={busy || !a} onClick={() => a && onDeny(a)}>
+        <Btn className="danger" busy={busy && denying} disabled={busy || !a} onClick={() => {
+          setDenying(true);
+          if (a) onDeny(a);
+        }}>
           拒絕
         </Btn>
       </div>

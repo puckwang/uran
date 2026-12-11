@@ -43,6 +43,10 @@
 | WebUI 第二階段 | Portia 套件請求的 widget、PWA manifest、報告、任務樹 |
 | WebUI 的授權聲明 | 「關於」顯示 uran binary、titania 伺服器與前端的第三方授權 |
 | | 建置時內嵌，顯示時不連外部 |
+| 靜態資料加密 | 加密主機上的敏感資料：對話紀錄、`tasks.db`、主機稽核、秘密 |
+| | 要先決定金鑰位置：`~/.uran/secrets/` 的檔案、macOS 鑰匙圈，或 `uran start` 時輸入的密語 |
+| | 限制：agent home 內 claude 的對話歷史是明文，`--resume` 要讀它 |
+| | 限制：擋不住 WebUI 被攻破與執行中的 daemon 被攻破 |
 | 主機 MCP | 給使用者自己的 Claude，只開放唯讀與「請求」類的 tool |
 | | 核准仍在 CLI 或網頁 |
 | 更多 connector | Slack、webhook，以及 GitLab 的 reaction 與處理結果通知 |

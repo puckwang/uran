@@ -61,6 +61,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 | oberon | GitLab 的內容、bot token | agent、core | agent 連不到 oberon：不開 port、不接 agents |
 | | | | oberon 送來的任務在 core 再驗證一次，core 沒有 token |
 | | | | oberon 從不在 agent 的 repo 執行 git，只以 `file://` fetch |
+| | | | push 後只寫 agent repo 的 `refs/remotes/origin/<分支>` 一個 ref 檔，逐層以 fd 開啟、不跟隨 symlink |
 | | | | 根檔案系統唯讀，暫存在私有 tmpfs |
 | | | | 可寫的只有 workspace 與 `~/.uran/mirrors` |
 | | | | 被攻破時可用 bot token 讀寫 GitLab、寫入 workspace 與 mirror |
@@ -90,6 +91,11 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 | | | | cookie 單獨外洩無法使用 |
 | | | | 每個 API 都要另帶只存在 WebUI origin 的 CSRF token，見 [WebUI](web/README.md#請求檢查) |
 | 核准 | agent 的高風險操作 | GitLab、白名單、其他 agent 的任務 | 只有使用者能核准：主機上的 `uran approval approve`，或登入 WebUI 後的「核准」 |
+| 權限詢問 | [對話](web/chats.md#權限詢問)中 Agent 的 tool 呼叫 | Tool 權限 `ask` 之後的操作 | 只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；Auto 與不受信任的任務不詢問，一律拒絕 |
+| | | | `deny` 規則不經過詢問；逾時、停止、daemon 重啟都視為拒絕 |
+| | | | 詢問只接受來自對話所屬 Environment 的固定 IP 與主機紀錄中的 session |
+| 對話紀錄 | Agent 的輸出、tool 的輸入與結果 | 瀏覽器 | 存在主機 `~/.uran/state/chats/`，權限 0600，存入前遮蔽秘密 |
+| | | | 前端只以純文字與既有的 markdown 規則顯示 |
 | | | | agent 只能請求與查詢狀態 |
 | Task List | 可能來自他人的任務內容 | agent、使用者的終端機 | agent 的 tool 說明要求把任務當作資料 |
 | | | | `uran task list` 輸出前清除控制字元 |
@@ -140,6 +146,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | 風險 | 說明 |
 |---|---|
 | 白名單網域可外洩資料 | 只能稽核，無法完全阻擋 |
+| 移除網域不切斷既有連線 | egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用 |
+| | 新的連線立即依新白名單判斷；要立刻切斷時 `uran restart` 或重建 egress |
 | Claude 認證、GitHub token 對 agent 可見 | 可撤銷重發 |
 | | 以 API key hash 稽核偵測冒用 |
 | agent 共用 workspace、home 與 db | 同一個 Environment 的 agent 共用容器，看得到彼此的程序 |
@@ -164,16 +172,18 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | agent 身分可偽造 | `X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL |
 | | agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務 |
 | | session id 由 `list_agents` 列出，可冒用別的 session 回報用量 |
+| | WebUI 對話的回合與 Auto 在同一個 Environment 時，可冒用 Auto 的 session id 操作 Auto claim 的 GitLab 任務 (API key 多人時)；兩者都是 `claude -p`、相同的容器環境 |
 | | 「只有 claim 的 agent 能完成」、「直接 claim 只限符合自己規則的任務」只防誤操作，不防惡意 agent |
 | supervisor 可被冒用 | 同上，任何 agent 可用 supervisor 的名稱呼叫 `guide`，對被監督 Agent 送建議 |
 | | 也可用被監督 Agent 的名稱先取得建議再確認送達，讓建議不送給它 |
 | | 這時總覽仍顯示為已送達 |
 | | 建議只進入對方的 context，不改權限、任務、managed 規則與核准關卡 |
 | | 被監督 Agent 的 session 也可以不取走建議 |
+| | 或改寫 hook 的時間紀錄，讓 tool 呼叫之後不取建議 (使用者送出 prompt 時仍會取) |
 | 誘餌檔可被察覺 | agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開 |
 | | 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制 |
 | | agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列 |
-| 配額可偽造 | 同用量：statusLine 由 agent 容器回報 |
+| 配額可偽造 | 同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；只用於顯示 |
 | 用量可偽造 | hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計 |
 | | 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次 |
 | | 灌資料的上限是每個 agent 每分鐘 600 筆 |
@@ -221,6 +231,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | WebUI 的「全部送出」只逐則送出清單上看過的 draft note (最多 20 則)，檢視後才新增的不送出 |
 | | oberon 送出前重新列出，有一個 id 不屬於這個 MR 就整批拒絕 |
 | | 超過 20 則時不能一次送出：先刪除，或在 GitLab 上分批送出 |
+| | 任務結束後 draft 保留：取消、失敗或被取代的任務留下的可能是過時的審查意見；清單標示來源，全部送出前列出不屬於本任務的 |
+| | 來源只是 core 的任務事件，標示錯誤不影響送出的範圍 (仍只送清單上看過、屬於這個 MR 的) |
 | | 中途失敗時停止，回報已送出 n／N 與原因 (任務事件 `drafts published n of N`)；GitLab 回 5xx 的那一則可能已送出，不自動重試 |
 | 回覆的預覽 | Agent 寫的 markdown 在 WebUI 渲染：不解析 HTML、不顯示圖片、只有 `https:` 的連結，不用 `innerHTML` |
 | | 預覽與 GitLab 的渲染可能不同，發出前仍經清洗 |
@@ -249,6 +261,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | agent 搬走目錄時，最壞落在 workspace 內的其他位置，agent 本來就互相可寫 |
 | | 已存在但不是 oberon 建立的 mirror 一律拒絕使用，要使用者刪除後重建 |
 | mirror 的物件只增不減 | mirror 的物件不 prune、不 gc，agent 的 repo 以 alternates 借用物件 |
+| | 已關閉、合併的 MR 的 `refs/merge-requests/<iid>/head` 在 MR checkout 時刪除，只刪 ref |
+| | loose object 或 pack 過多時在背景 `repack --keep-unreachable`：只合併成 pack，不刪除物件 |
 | | GitLab 上刪除的分支、被 force-push 覆蓋或管理員清除的 commit 仍留在 `~/.uran/mirrors`，例如誤推的秘密 |
 | | 所有 agent 知道 SHA 就讀得到 |
 | | agent 的 repo 在下次 `git fetch origin` 之前仍有舊的 `origin/<branch>` |
@@ -262,6 +276,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | agent 讀得到所有 mirror | `/mirrors` 整個唯讀掛給 agent |
 | | 每個 agent 都讀得到任何曾被 checkout 或 clone 的專案的所有分支與 MR head，包括不是指派給自己的 |
 | | 範圍以 `gitlab` 的設定為上限 |
+| 寫入 GitLab 的重送保護 | 內容相同的留言與開 MR 30 分鐘內不再送出 (core 的記憶體，daemon 重啟即忘記) |
+| | 不分 agent：兩個 agent 在同一處送出完全相同的內容時，後者拿到前者的結果 |
+| | 結果不明 (逾時、GitLab 可能已套用) 的不再送出，要看 GitLab 確認 |
 | reviewed 的 reviewer 狀態 | `gitlab.mr.comment_draft` 關閉時以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援 |
 | | 不支援的版本只會發出留言 |
 | | 送出前清除 bot 在該 MR 的殘留 draft |
@@ -270,6 +287,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | 回覆不重試 | `propose_reply` 核准的回覆只在確定沒有送到 GitLab 時重試 |
 | | 確定沒送到：oberon 未連線，或 oberon 在回覆標示 `retry` (未初始化、限流、連不上 GitLab、送出前期限已到) |
 | | 逾時、連線中斷、GitLab 回 5xx (可能已貼出) 或被拒絕時改為 `denied`，任務事件記 `reply_failed` 與原因 |
+| | daemon 在發送途中結束時，下次啟動同樣改為 `denied` 並記 `reply_failed` |
+| | 發出前重查條款限制：停止處理 GitLab 任務時暫停 (保持核准到過期)，觸發者已不在信任名單時改為 `denied` |
 | | 結果不明時可能其實已貼出，或其實沒有：請到討論串確認，不會重複貼出 |
 | 大 MR 是成本關卡 | GitLab 尚未計算檔案數時不算大 |
 | | 核准後交付的是當下的 HEAD |
@@ -278,6 +297,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 例如核准、放寬白名單與 Environment、放寬 GitLab 與 Auto 設定、開啟 Auto、開始套件學習模式、開啟轉送 |
 | | 也可改寫 Agent 的 Tool 權限、`CLAUDE.md` 與使用者層級的 `CLAUDE.md`、`settings.json` |
 | | 高風險欄位的確認也在網頁 |
+| | 可開始[對話](web/chats.md)、在 Tool 權限內指揮 Agent、替你回答權限詢問 |
+| | 可讀取所有對話的內容，含 Agent 讀到的程式碼與 GitLab 內容 |
+| | 可新增私有套件 registry、套用放寬的設定遷移 |
 | | 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑 |
 | | 可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret |
 | | 可經使用者的瀏覽器送出它讀得到的資料 |
@@ -320,7 +342,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 帳號資訊 `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens` 都拒絕 |
 | | 搜尋也拒絕，因為它會列舉私有套件 |
 | | 上游不可為本機、含雲端 metadata 的 link-local 或 uran 自己的服務 |
-| | 只檢查網址字面：以 DNS 名稱設定時，名稱解析到本機或 metadata 位址不會被擋 |
+| | 以 DNS 名稱設定時，Portia 在每次連線時剔除解析到本機、link-local、metadata 的位址，全部被剔除就不連線 |
+| | 名稱解析到 uran 自己服務的內部位址 (私有網段) 不會被擋：與區域網路的 registry 無法區分 |
 | | 憑證請用唯讀、只限該 repository 的帳號 |
 | | `--allow-http` 時憑證以明文經過區域網路 |
 | `uran db forward` | 使用者主動執行才開，只綁 `127.0.0.1` |

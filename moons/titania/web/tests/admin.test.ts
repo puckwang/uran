@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FORMS, HELP, rowsOf } from "../src/lib/settings";
-import { notifyText, titleFor } from "../src/lib/notify";
+import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
 import { autoOn, checkAutoMinutes, todosOf } from "../src/pages/Agents";
 import { todoLabel } from "../src/lib/labels";
@@ -23,6 +23,15 @@ describe("待核准提醒", () => {
     expect(titleFor(0)).toBe("uran");
     expect(titleFor(1)).toBe("(1) uran");
     expect(titleFor(120)).toBe("(99+) uran");
+    expect(titleFor(0, "核准")).toBe("核准 · uran");
+    expect(titleFor(3, "任務")).toBe("(3) 任務 · uran");
+  });
+
+  it("通知只在筆數增加時 (第一次讀到的不算)", () => {
+    expect(shouldNotify(null, 3)).toBe(false);
+    expect(shouldNotify(2, 3)).toBe(true);
+    expect(shouldNotify(3, 3)).toBe(false);
+    expect(shouldNotify(3, 1)).toBe(false);
     expect(notifyText(3)).toBe("3 筆待核准");
   });
 });

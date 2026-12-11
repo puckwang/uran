@@ -8,6 +8,9 @@
 ## [Unreleased]
 
 ### Added
+- 新增 WebUI「對話」：對 Agent 下指令、即時看輸出、接續下一句、回答權限詢問 (10 分鐘沒回答視為拒絕；Auto 與不受信任的任務不詢問)、每個回合的時限 `web.chat_minutes` (預設 300 分鐘，等回答權限詢問的時間不計入)、看 repo 的 diff；新對話與 Claude 網頁版相同 (直接輸入第一句、Enter 送出)，以頭像顏色區分 Agent；任務面板可「立即開始」，不必先開 Auto；`uran chat list|show|stop`
+- Auto 的每次執行成為可接續的對話，結束後可在 WebUI 追問
+- WebUI 新增私有套件 registry 的管理、刪除 agent 登記的 repo (Agent 頁)、在待處理套用等待確認的設定遷移
 - 新增 GitHub Release 的第三方授權聲明 `THIRD-PARTY-LICENSES`：列出 uran binary 靜態連結的 Rust crate 與其授權全文，放在 `uran-macos-arm64.tar.gz` 內，也單獨上傳
 - 新增 Agent 的 permission mode `[agents.<名稱>] permission_mode` (`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`)，session 與 Auto 都適用；`uran agent <名稱> --permission-mode`，WebUI 的 Agent 頁可改
 - 新增 GitLab 留言的前綴與後綴 `gitlab.comment_prefix`、`gitlab.comment_suffix` (`{agent}` 換成 Agent 名稱)，加在 agent 的留言與回覆、送出審查的總結與 MR 描述；WebUI「設定 → GitLab」可改
@@ -19,8 +22,21 @@
 - 新增待處理項目「需要 uran start」：執行中的 core daemon 讀入的 GitLab、WebUI 設定或秘密與現在的不同時列出
 - 新增 `gitlab.mr.comment_draft` (預設關閉)：agent 在 MR 上的留言存成 bot 的 draft note，由你在 WebUI 任務面板檢視、全部送出或逐則刪除 (都先確認、寫稽核)；Issue 不受影響
 - 新增 MCP tool `propose_reply`：agent 提出 GitLab 回覆，由你在 WebUI 預覽 (markdown，不顯示 HTML 與圖片、只有 https 連結)、可編輯後核准，daemon 再以核准的內容發出；稽核記原文與發出內容的 SHA-256
+- 新增 `read_threads` 的 `note_offset`，可讀過長 thread 的其餘留言；行內留言可帶 `sha`，指定審查時的 commit
+- 新增 Auto 等待原因：oberon 未連線、Environment 被誘餌檔鎖住、permission mode 為 `plan` (Auto 不把任務交給 `plan` 的 Agent，設定與開啟時警告)
+- WebUI 新增斷線提示、登入嘗試太多次時的倒數、複製鈕 (任務 ID、來源連結、重建指令)，以及分頁隱藏時的核准通知；listen 的 port 顯示程序名稱
+- 新增 supervisor 的 `guide` 可指定 `task_id`，只給處理那個任務的 session
+- WebUI 設定頁「待確認」可看到提議的值；自備的 WebUI 憑證快到期時列入待處理
+- WebUI 任務的欄位排序 (ID、狀態、Agent、建立時間)，篩選寫進網址 (`#/tasks?status=&q=`)；核准可依到期、建立時間、狀態、Agent 排序，處理後的訊息附稽核連結；對話清單可依 Agent 篩選
+- WebUI 失敗或取消的任務依失敗原因列出下一步：重新排入、交給其他 Agent (重新排入後由選的 Agent 立即開始)、看 log
+- WebUI 總覽的 widget 標題旁顯示上次更新，停止自動更新時變灰；設定第一次載入顯示骨架、空的任務清單附「新增任務」；資料庫未啟用時停用轉送區；網路白名單輸入 `*.` 時提示改用「含子網域」
+- WebUI 無障礙：篩選列為 search 地標、總覽的列可念出操作方式、頁首念出權限詢問數、圖表的文字替代含時間範圍與合計，送出中只在按下的按鈕轉圈
+- WebUI 的轉送可指定主機 port (預設同容器 port)：1024 以下的容器 port 也能暫時轉到其他主機 port；轉送的表格列出主機與容器 port
+- WebUI 的 draft note 標示不是本任務建立的 (別的任務、已結束、來源不明)，可「只送出本任務的」，全部送出前列出它們；還沒送出的 draft 列在鈴鐺的待處理
 
 ### Changed
+- Agent 的 `auto.concurrency` 只限制 Auto 自己開始的任務：`uran agent`、WebUI 的對話與任務的立即開始不計入，也不受限制 (原本互動 session 會佔 Auto 的名額)
+- **不相容**：`uran logs auto` 只剩每次執行的開始與結束，agent 的輸出改在對話 (`uran chat show <id>` 或 WebUI)
 - MCP 合併單一功能的 tool (44 → 35 個)：`todo_*` 改為 `todo {action}`、`checklist_*` 改為 `checklist {action}`、`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines` 改為 `gitlab_list {kind}`；舊名稱不再可用，core 的核准、稽核與權限不變。自訂的 Claude Code 權限規則若寫了舊的 tool 名稱 (如 `mcp__uran__list_mrs`)，需改為 `mcp__uran__todo`、`mcp__uran__checklist`、`mcp__uran__gitlab_list`，否則不再生效
 - `read_threads`、`read_issue`、`mr_versions` 的差異、`read_reports`、`search_code`、`checklist` 的 `list` 改為分頁 (一次約 24 KiB，以 `offset` 與 `next_offset` 接續)：原本最多回傳約 512 KiB，超過 Claude Code 能讀的大小
 - 精簡 agent 的規則 (`/etc/claude-code/CLAUDE.md`) 的 Task List 段落：各 tool 的用法改由 MCP tool 的說明提供，只保留安全規則，減少每個 session 開場的 context
@@ -38,11 +54,36 @@
 - `gitlab.mr.comment_draft` 開啟時，`review reviewed` 只送出自己那一則 (不設 Reviewed 狀態)，agent 同時新增的 draft 留給你
 - 核准的回覆 (`propose_reply`) 逾時、GitLab 可能已套用或被拒絕時不再重試 (改為 denied 並記下原因)，避免重複貼出；確定沒送到 GitLab 時 (oberon 未連線或未初始化、限流、連不上 GitLab) 稍後重試
 - `uran agent --edit-claude` 與 WebUI 的 Claude 設定：宣告了 hook 或 MCP server 的 plugin、skill 資料夾 (`commands/`、`agents/` 等為整個目錄) 內任何檔案的變更、hook 與 `settings.json` 引用的路徑 (`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`)、`.md` 以外的任何檔案，都要輸入 `yes`
+- **不相容**：`agent.memory` 需要單位 (k、m、g) 且至少 512m；`gitlab.comment_prefix`、`comment_suffix` 不可有 @mention、`&`、圖片，HTML 只限 sub、sup、b、i、em、strong、small、br。不符合時所有指令拒絕執行，需手動修改設定
+- 依設定或名單略過的 To-Do (動作、觸發者、範圍等) 標為 done，不在 bot 的清單累積；之後改設定也不會再處理，需重新 @ bot
+- 已核准的不受信任任務在排隊超過一天時不再過期 (仍綁定任務內容與 MR 的 HEAD)
+- daemon 重啟時執行中的 Auto 任務送回佇列一次，不再一律標為 failed (「立即開始」的仍標為 failed)
+- WebUI 的手機版 (390px)：導覽改為抽屜、篩選收成按鈕、稽核紀錄改為卡片並依日期分組、設定與稽核的分頁改為下拉、按鈕至少 44px、對話的清單與內容分開顯示
+- WebUI 以中文顯示稽核的主機事件、uran 的 Tool、Auto 與任務的停止原因、core 的常見錯誤，原文放在 title 或「詳細」
+- WebUI 的無障礙：跳到主要內容、對話框關閉後焦點回到原按鈕、狀態圓點另以形狀區分、提高次要文字的對比；已移除的 Agent 收合、Agent 設定的未儲存提示、轉送改為選單
+- `uran web cert` 拒絕已過期的憑證，快到期時警告；本機 CA 的 WebUI 憑證到期前自動重簽，不需重啟
+- 收緊 GitLab 設定 (關閉能力、加入排除、移除信任的人、關閉 GitLab、改回 internal 留言) 存檔後立即生效，已排入與進行中的任務也重新檢查；放寬與 `gitlab.url` 仍要 `uran start` (改 `gitlab.url` 後停止處理 GitLab 直到 `uran start`)
+- 改 `agent.memory`、`cpus`、`git_user_*`、`db.enabled` 後，`uran start` 一併重啟 core daemon
+- Agent 申請套件、轉送 port、產生 checklist 依請求來自的 Environment 判斷：不是 Agent 設定或它執行中 session 的 Environment 時拒絕
+- guidance hook 在 tool 呼叫之後每個 session 最多每 30 秒查詢一次 (送出 prompt 時照常)，減少 tool 呼叫的延遲
+- 有未看過的併入觸發時拒絕 `complete_task done`：`new_triggers` 改為 agent 上次 checkout 之後的數量
+- push 時每個 commit 中 Git LFS 追蹤的檔案都必須是 LFS pointer (或空檔)；CONTEXT.md 提示 LFS 檔案只是 pointer
+- **不相容**：WebUI 的 `GET /api/tasks` 必須帶 `q`，`POST /api/agents/file` 必須帶 `base` (開頁後檔案被改過時拒絕)；titania 與 core 需同版
+- 改善 WebUI：稽核分頁移到上方且摘要可點；Agent、Environment、GitLab 設定加區段導覽；設定顯示變更數、離開前確認，唯讀值改為純文字
+- WebUI 表單即時檢查記憶體、CPU、名稱與 JSON；輸入框加長度上限；刪除 Agent、Environment 要輸入名稱確認
+- WebUI 白名單與 Mirror 可排序、私有 registry 依生態系分組；核准篩選寫進網址並依任務分組；待辦可篩選；總覽序列可只看一個 Agent；對話顯示執行中的 tool 與經過時間
+- WebUI 的清單時間統一：24 小時內為相對時間 (`3 分前`)，其他為日期，完整時間在 title；頁首顯示目前頁名
+- WebUI 的核准類型以中文名稱與類型 icon 顯示 (含 GitLab 留言、審查大 MR、繼續任務鏈)，分頁列跟在卡片後面；總覽處理序列只有待核准的卡片也顯示任務標題，核准另起一行並標類型 icon
+- WebUI 主機稽核的欄位名稱以中文顯示，不重複來源，「原文」展開 `key=value` 原文；Environment 卡片的 Agent 改為可點的 chip，未開始的轉送分為「等待容器」與「port 被占用」；手機的任務表格標題最多兩行，Agent 欄留在畫面內
+- 網域白名單改變時 egress 改為重新載入 (SIGHUP)，不再重建而中斷所有 agent 的連線；確認不到新白名單生效時改為重建，重建也失敗時回報錯誤。全域白名單移到 `config/egress/_global.txt`
+- WebUI 一次移除多個套件改為一個操作，只重建 portia 一次；`POST /api/settings/packages/remove` 的 body 改為 `{packages: [...]}`
+- WebUI 停止 Environment 的轉送要帶 `environment`，只停止該 Environment 的轉送
 
 ### Removed
 - agent image 移除 rtk：它以 PreToolUse hook 改寫每個 Bash 指令，需要 98 條 `rtk` 前綴的鏡像 deny 規則，建置時從 `github.com` 下載；實測省下的多為 `grep`、`cat`、`git diff` 等讀程式碼的輸出，壓縮可能讓 review 漏看
 
 ### Fixed
+- WebUI 的訂閱配額在只用對話或 Auto (沒有開 `uran agent`) 時也會更新：改讀回合輸出的 `rate_limit_event` (headless 的 Claude Code 不執行 statusLine)
 - 修正 GitLab 留言的清洗把清單或引用內的程式碼區塊 (縮排的圍欄) 當成最上層，之後的行原樣保留 (GitLab 可能當成一般文字，漏掉 mention 與圖片的清洗)：清單、引用 (含 `>>>`)、footnote 定義或 description list 出現後的圍欄一律不追蹤，每個圍欄字元前加 `\` 跳脫，內容照一般文字清洗；tab 縮排的圍欄同樣處理
 - 修正 WebUI 回覆審查在原文不是 NFC 或含 CRLF 時，沒有修改也被當成編輯
 - 修正終端機核准回覆 (`uran approval approve`) 時可能發出 WebUI 未完成的編輯：改為發出原提案；WebUI 的編輯與核准一起寫入
@@ -101,6 +142,38 @@
 - 修正 label 觸發的一個群組或專案回 403、5xx 時整輪中止，其他範圍延後
 - 修正 label 觸發快取專案路徑：專案改名或移到排除的群組後仍依舊路徑判斷範圍
 - 修正 oberon 的記憶超過上限時一併清掉 label 觸發的每小時上限與等待中的 commit，上限被繞過、已等過的 MR 要重新等
+- 修正 miranda 逾時後 agent 重試會重複留言、開 MR 或 push：30 分鐘內相同的留言與開 MR 回傳上次的結果，push 遇到遠端已是同一個 commit 時回報已是最新
+- 修正曾處理過不受信任任務的 WebUI 對話，之後的回合 (接著開受信任的任務或送出下一句) 被當成受信任：改為一直視為不受信任
+- 修正發出已核准的回覆前不重查條款限制與觸發者；daemon 在發送途中結束時記為 `reply_failed`，不重試
+- 修正套件、轉送、轉移的核准套用失敗時直接失效：保持核准，由 daemon 每 30 秒重試；不能套用的改為拒絕
+- 修正在 WebUI 開對話讓同一個 Environment 執行中的 Auto 失去 Auto 身分
+- 修正 daemon 重啟時停掉剛開始的回合，以及 agent 自己含 `uran chat ` 字樣的指令
+- 修正把完成的 todo 改回未完成時不受 200 筆上限限制
+- 修正 WebUI 新增私有上游失敗時，被覆寫的同名秘密沒有還原
+- 修正對話的事件檔到達 16 MiB 後回合繼續執行卻不記錄輸出：改為停止回合並寫明原因
+- 修正 30 天沒有活動的對話一關閉就被刪除，以及對話總量超過 2 GiB 時只刪已結束的對話
+- 修正 Environment 改名後它的對話不能接續；第一回合在建立 session 前失敗時之後的回合都 resume 失敗
+- 修正對話清單與 Auto 的等待中超過上限時沒有提示；變更分頁的 diff 超過 2 MiB 時整個失敗
+- 修正常駐的 daemon 跨過夏令時間切換後時間差一小時
+- 修正狀態 label 可能停在舊狀態、固定通知被誤判為重複而不發出
+- 修正短 SHA 的網址無法加入 Claude 設定；`read_mr` 以 id 與路徑各問一次就要核准兩次
+- 修正 push 的秘密掃描超過 64 MB 就失敗：改為串流掃描，合計上限 4 GiB
+- 修正 mirror 無限累積 MR ref 與 loose object；mirror 頁在大 mirror 上卡住
+- 修正 `gitlab_list` 的 `kind: projects` 列出範圍外的專案；條款判斷誤算沒有開啟的類型的名單
+- 修正 WebUI 轉送停止或到期後長連線不中斷、無法立即重開同一個 port
+- 修正 Portia 的私有上游以解析到本機或 metadata 位址的 DNS 名稱設定時可以連線
+- 修正當機、重開機後殘留的鎖檔或 session 紀錄讓 `uran start`、`stop`、`down` 卡住：全域鎖改用 flock，session 比對程序的開始時間 (升級前先 `uran down`：舊版的鎖與新版不互斥；退回舊版時刪除 `~/.uran/state/uran.lock`)
+- 修正改 `agent.*` 的容器設定後，Auto 以舊設定重建 agent 容器
+- 修正把 Agent 移到其他 Environment 後，舊 session 的申請套用到新的 Environment
+- 修正 review checklist 在目標分支前進後列出別人的變更 (改以 merge-base 比較)
+- 修正 Auto 對排隊期間已合併或關閉的 MR、Issue 仍開 session
+- 修正 push 後總覽仍顯示未推送、agent 的 `git fetch origin` 拿不到剛推的分支
+- 修正 WebUI 任務清單只篩選最新 200 筆、無法開啟較舊的任務
+- 修正 WebUI 編輯 Agent 的檔案時可能蓋掉 Agent 剛寫入的內容
+- 修正慢的操作 (Claude 設定、marketplace、稽核) 可能佔滿 WebUI 所有連線名額
+- 修正沒有預設 agent 容器時系統頁沒有主機統計；RAM 上限改依各 Environment 計算
+- 修正格式整理把 `-0` 改成 `0`、破壞清單內的程式碼區塊
+- 改善長對話開啟後的捲動與即時更新的重新連線
 
 ## [0.2.0] - 2026-12-09
 

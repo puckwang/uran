@@ -135,7 +135,8 @@ pub fn query(kind: List, a: &ListArgs) -> Result<String, String> {
     }
     let mut q: Vec<String> = Vec::new();
     match kind {
-        List::Projects => q.push("membership=true&simple=true&archived=false&order_by=last_activity_at".into()),
+        // membership 的條件在 [`path`] (群組的清單不需要)
+        List::Projects => q.push("simple=true&archived=false&order_by=last_activity_at".into()),
         List::Mrs | List::Issues => q.push("order_by=updated_at".into()),
         List::Pipelines => q.push("order_by=id".into()),
         List::Branches => {}
@@ -287,14 +288,21 @@ pub fn item(kind: List, v: &Value, cfg: &Init) -> Option<Value> {
     })
 }
 
-/// 清單的 API 路徑
-fn path(kind: List, project: Option<&Project>) -> String {
+/// 清單的 API 路徑 (含開頭的 `?` 與之後要接的條件)。
+/// list_projects：範圍只有一個群組 (沒有個別的專案) 時列那個群組 (含子群組) 的專案，否則列 bot 是成員的專案
+/// (結果都再以範圍過濾；整個 GitLab 的清單在大型實例上，範圍內的專案可能在讀取上限之後)
+fn path(kind: List, project: Option<&Project>, cfg: &Init) -> String {
+    let sc = &cfg.scope;
     match (kind, project) {
-        (List::Projects, _) | (_, None) => "/projects".into(),
-        (List::Mrs, Some(p)) => format!("/projects/{}/merge_requests", p.id),
-        (List::Issues, Some(p)) => format!("/projects/{}/issues", p.id),
-        (List::Branches, Some(p)) => format!("/projects/{}/repository/branches", p.id),
-        (List::Pipelines, Some(p)) => format!("/projects/{}/pipelines", p.id),
+        (List::Projects, _) if sc.groups.len() == 1 && sc.project_ids.is_empty() && sc.project_paths.is_empty() => {
+            format!("/groups/{}/projects?include_subgroups=true&", encode(&sc.groups[0]))
+        }
+        (List::Projects, _) => "/projects?membership=true&".into(),
+        (_, None) => "/projects?".into(),
+        (List::Mrs, Some(p)) => format!("/projects/{}/merge_requests?", p.id),
+        (List::Issues, Some(p)) => format!("/projects/{}/issues?", p.id),
+        (List::Branches, Some(p)) => format!("/projects/{}/repository/branches?", p.id),
+        (List::Pipelines, Some(p)) => format!("/projects/{}/pipelines?", p.id),
     }
 }
 
@@ -310,8 +318,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, kind: List, a: &ListArgs) -> Result<Va
     let sep = if q.is_empty() { "" } else { "&" };
     let raw = gl
         .list_page(&format!(
-            "{}?{q}{sep}per_page={PAGE_SIZE}&page={page}",
-            path(kind, project.as_ref())
+            "{}{q}{sep}per_page={PAGE_SIZE}&page={page}",
+            path(kind, project.as_ref(), cfg)
         ))
         .await?;
     let full = raw.len() >= PAGE_SIZE as usize;
@@ -417,6 +425,24 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// list_projects：範圍只有一個群組時列群組 (含子群組，路徑編碼)；另有個別專案或多個群組時列 bot 是成員的專案
+    #[test]
+    fn project_lists_use_the_group_when_it_is_the_whole_scope() {
+        let mut c = cfg();
+        assert_eq!(path(List::Projects, None, &c), "/projects?membership=true&");
+        c.scope.project_ids.clear();
+        c.scope.groups = vec!["team/sub group".into()];
+        assert_eq!(
+            path(List::Projects, None, &c),
+            "/groups/team%2Fsub%20group/projects?include_subgroups=true&"
+        );
+        c.scope.groups.push("other".into());
+        assert_eq!(path(List::Projects, None, &c), "/projects?membership=true&");
+        c.scope.groups.truncate(1);
+        c.scope.project_paths = vec!["x/y".into()];
+        assert_eq!(path(List::Projects, None, &c), "/projects?membership=true&");
     }
 
     fn cfg() -> Init {

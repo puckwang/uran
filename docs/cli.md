@@ -16,6 +16,7 @@
 | 寫設定 | 不蓋掉 WebUI 或另一個 uran 同時存的變更 |
 | | 等待超過 30 秒時失敗 |
 | 時間 | 顯示為主機時區加相對時間，例：`2026-12-02 11:14 (3 min ago)` |
+| | 主機時區每小時重讀 (常駐的 daemon 跨過夏令時間切換後跟著改)；所有時間用現在的位移換算 |
 | | 任何指令加 `--utc` 改用 UTC |
 | | 檔案一律記 UTC，例如 daemon.log、稽核檔 |
 
@@ -75,6 +76,7 @@
 | | core daemon 是否執行 | |
 | | 啟用時：GitLab 輪詢狀態 | |
 | `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>\|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>` | Task List | [說明](#uran-task) |
+| `uran chat list [--all]`、`show <id>`、`stop <id>` | WebUI 的對話，不能開始或送出 | [說明](#uran-chat) |
 | `uran todo list [--agent 名稱] [--all]` | agent 的 todo，唯讀 | [說明](#uran-todo) |
 | `uran decoy list`、`ack <Environment>` | [誘餌檔](architecture.md#誘餌檔)被碰到而鎖住的 Environment | |
 | | `list`：Environment、時間、誘餌檔、事件 | |
@@ -228,6 +230,20 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
 
 agent 以 [MCP tool](mcp-tools.md#任務) 處理任務，例如對 agent 說「每隔幾分鐘查一次 Task List，有任務就 claim 並處理」。
 
+## `uran chat`
+
+WebUI 的[對話](web/chats.md)。開始、送出與回答權限詢問只在 WebUI。
+
+| 指令 | 行為 |
+|---|---|
+| `list` | 未結束的對話：id、Agent、任務、來源、狀態、最後活動 |
+| | `--all` 含 `closed` |
+| | 最多 1,000 段，超過時在 stderr 說明只列出最近有活動的 |
+| `show <id>` | 對話的事件，控制字元、bidi、零寬字元換成 `?` |
+| `stop <id>` | 停止執行中的回合，稽核 `chat` `stop` |
+| | 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行) |
+| | 沒有執行中的回合時錯誤 |
+
 ## `uran todo`
 
 ```
@@ -332,7 +348,11 @@ uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
 | | 任務取消、Agent 刪除或改名時，它的核准失效 |
 | | 只能用一次 |
 | | `ask` 例外：只供 `approval_status` 查詢，核准後不過期 |
+| | `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准 |
 | | 相關 MR 的核准在每個 MR 都成功後才用掉 |
+| 直接套用 | `package`、`forward`、`transfer` 核准後由 uran 套用 |
+| | 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次 |
+| | 不能套用 (Environment 已刪除、任務已不是 agent 的) 時改為拒絕，任務事件記 `approval_failed` |
 | `list` | 附到期時間 |
 | | CI push 的摘要先列 CI 設定本身 |
 
@@ -345,7 +365,7 @@ uran auto order reviewer main                           # 同一個任務符合�
 uran auto start reviewer --yes                          # 期間為 auto.duration_minutes
 uran auto start reviewer --minutes 120 --yes
 uran auto status                                        # 開啟中的 Agent、執行中的任務
-uran logs auto -f                                       # agent 的輸出
+uran logs auto -f                                       # 每次執行的開始與結束；輸出用 uran chat show <id>
 uran auto stop reviewer                                 # 或 --all；執行中的 session 一併停止
 ```
 
@@ -360,11 +380,14 @@ uran auto stop reviewer                                 # 或 --all；執行中�
 | 挑哪些任務 | 依 id 先後挑 `queued` 的 GitLab MR、Issue 與 `uran task add` 的任務 |
 | | 等待核准或確認的、`repo` 任務不挑 |
 | | GitLab 任務需要 oberon 連線中 |
+| | MR、Issue 啟動前向 GitLab 確認仍開啟：已合併或關閉的取消 (原因記在結果)，不開 session、不改 label |
+| | 讀不到狀態時不啟動，同一個任務 60 秒後再查 |
 | 交給誰 | `--agent` 指定的 Agent |
 | | 或依分派順序 `auto.order`，第一個規則符合的 Agent |
 | | 沒列出的依名稱 |
 | | 它的 Auto 沒開或忙碌時等它，不交給下一個 |
-| | 忙碌：執行中的 Auto 與互動 session 數達到 `auto.concurrency` |
+| | 忙碌：Auto 自己開始、執行中的任務數達到 `auto.concurrency` |
+| | 使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不計入，也不受限制 |
 | 不受信任的任務 | `untrusted` 的 MR、Issue 先建立核准 `auto untrusted` |
 | | 核准綁定任務的標題、內文、GitLab 對應與 MR 的 HEAD |
 | | 同一個內容只建立一次 |
@@ -379,7 +402,8 @@ uran auto stop reviewer                                 # 或 --all；執行中�
 | | `uran auto stop` 在 10 秒內停止 |
 | | 任務被取消、轉移或交給別人時，也在 10 秒內停止 |
 | | agent 沒有 `complete_task` 就結束時，任務標為 failed，GitLab 任務標 `agent::needs-human` |
-| | 逾時、停止、daemon 重啟都算 |
+| | 逾時、停止都算 |
+| | daemon 重啟時中斷的任務送回佇列一次 (事件記原因)，再次因重啟中斷時標為 failed；「立即開始」的不送回，標為 failed |
 | 核准 | 照常等你核准 |
 | | agent 不等待，在回覆中說明後結束 |
 | | 任務結束後核准不再適用，需要時重新觸發 |
@@ -389,6 +413,7 @@ uran auto stop reviewer                                 # 或 --all；執行中�
 | 權限 | Agent 的 Tool 權限 |
 | | Agent 的 [`permission_mode`](configuration.md#agents名稱)，未設定時為使用者層級 `settings.json` 的 `permissions.defaultMode`，預設 `auto` |
 | | `ask` 規則一律拒絕 |
+| | `permission_mode` 為 `plan` 的 Agent 不交給它；`uran auto start` 時警告 |
 | `status` | 每個開啟中的 Agent 的到期時間與執行中的任務數 |
 | | 關閉後仍在收尾的任務 |
 | `rule` | `list [agent]`、`add <agent> --kind mr\|issue\|task (可重複) [--project …] [--group …]`、`remove <agent> <n>`、`limits <agent> [--concurrency 1..4] [--task-minutes 1..120]` |
@@ -445,7 +470,7 @@ uran env remove frontend
 | | 確認不了容器狀態時拒絕 |
 | | 容器下次使用時重建，`/tmp` 與背景程序不保留 |
 | | 搬移 `~/.uran/environments/<名稱>/` |
-| | 使用它的 Agent、永久轉送跟著改 |
+| | 使用它的 Agent、永久轉送、[對話](web/chats.md)跟著改 |
 | | 暫時轉送：CLI 改名時停止，WebUI 改名時跟著改 |
 | | 稽核 `environments` `rename` |
 | `claude <名稱> show` | 各層 CLAUDE.md、settings.json 的[位置](configuration.md#claude-設定的層級)與「讓 Agent 修改」的階段 |
@@ -459,7 +484,7 @@ uran env remove frontend
 | | Environment 層會清除控制字元 |
 | | `--apply` 寫回正本、`--discard` 捨棄 |
 | 套用 | 寫入主機稽核 `settings_changed` |
-| | 立即重建執行中的 egress、portia |
+| | 立即套用到執行中的 egress (重新載入) 與 portia (重建)，見 [architecture.md](architecture.md#白名單的套用) |
 
 `set` 的欄位：
 
@@ -495,7 +520,8 @@ uran env remove frontend
 | | 憑證可含中繼憑證，SAN 要涵蓋 [`web.hostname`](configuration.md#web) |
 | | 來源要是一般檔案，各 64 KiB 以內 |
 | | 可經 symlink，例如 certbot 的 `live/` |
-| | 憑證檔含私鑰、私鑰加密、不是 PEM 時拒絕 |
+| | 憑證檔含私鑰、私鑰加密、不是 PEM、已過期時拒絕 |
+| | 30 天內到期或讀不出到期日時警告 |
 | | 複製到 `~/.uran/tls/`，權限 0600 |
 | | 下次 `uran start` 生效 |
 | | SAN 不符或私鑰不配對時 WebUI 不啟動，原因在 `uran logs daemon` |
@@ -527,7 +553,8 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
 | | 指向主機或區域網路的名稱，例如 `host.docker.internal` |
 | | 這類名稱的頂級網域：`internal`、`localhost`、`local`、`arpa`、`lan`、`home`、`corp` |
 | | WebUI 用同一套規則 |
-| 套用 | 立即重建執行中的 egress 或 portia |
+| 套用 | 網域：執行中的 egress 重新載入，不中斷其他連線；套件：重建執行中的 portia |
+| | 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](architecture.md#白名單的套用) |
 | 舊項目 | 白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>` |
 | | 移除前仍然生效 |
 
@@ -789,7 +816,8 @@ WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |
 | | 超過 10 MB 輪替，只保留一份；`-f` 會先讀完輪替前寫入的部分 |
-| `uran logs auto` | Auto 的 agent 輸出，每行前綴 `[<agent> #<任務 id>]` |
+| `uran logs auto` | Auto 每次執行的開始與結束，每行前綴 `[<agent> #<任務 id>]` |
+| | agent 的輸出在[對話](web/chats.md)，以 `uran chat show <id>` 或 WebUI 查看 |
 
 - 輸出前把控制字元、bidi 與零寬字元換成 `?`，保留換行與 tab。
 - 時間以主機時區顯示，`--utc` 時為 UTC。
