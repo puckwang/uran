@@ -74,3 +74,9 @@ export function hiddenPicked(list: readonly LearnCandidate[], visible: readonly 
   const shown = new Set(visible.map(learnKey));
   return list.filter((c) => selected.has(learnKey(c)) && !shown.has(learnKey(c))).length;
 }
+
+/** 一次最多加入幾個 (proto 的 LEARN_APPLY_MAX)；沒勾的會被捨棄，所以不能分批，超過時改用 CLI */
+export const LEARN_APPLY_MAX = 500;
+
+/** 勾選的數量超過上限 */
+export const overApplyLimit = (picked: number) => picked > LEARN_APPLY_MAX;

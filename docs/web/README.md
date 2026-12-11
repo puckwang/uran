@@ -1,6 +1,6 @@
 # WebUI
 
-在瀏覽器查看狀態、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
+在瀏覽器查看狀態、與 Agent [對話](chats.md)、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
 
 ## 概觀
 
@@ -97,7 +97,7 @@ uran start
 
 ### 即時更新
 
-會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢。同一份資料所有分頁共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
+會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的核准通知除外)。同一份資料所有分頁共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
 
 ```
 分頁 A ──POST /api/stream {topics}──┐
@@ -106,31 +106,33 @@ uran start
                                   core (同時最多 8 個請求，見控制通道)
 ```
 
-| 項目 | 行為 |
-|---|---|
-| 連線 | 每個分頁一條 `POST /api/stream`，body `{"topics": [...]}` |
-| | 分頁隱藏時關閉，回到前景時重新連線 |
-| | 瀏覽器 15 秒不讀取時結束 |
-| 第一次載入、重新整理按鈕 | 用一般的 `GET`，算使用者操作 |
-| topic | 下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100` |
-| | 查詢參數的檢查同該 API |
-| | 每條 1–32 個，完全相同的重複時 400 |
-| 抓取間隔 | `/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`：3 秒 |
-| | 其他：10 秒 |
-| | WebUI 的寫入成功後，所有 topic 立即重取 |
-| | 同時最多 4 個，core 的 8 個名額至少留一半給使用者 |
-| session | 每秒重新檢查 session 與 CSRF token，失效時結束串流 |
-| | 不延長閒置時間，不記 `web_view` |
-| 上限 | 同時 16 條串流，超過回 503 |
-| | 所有串流的 topic 合計 64 個，超過回 503 |
-| | 相同的 topic 只算一個 |
+- **連線**：每個分頁一條 `POST /api/stream`，body `{"topics": [...]}`
+    - 分頁隱藏時關閉，回到前景時重新連線
+    - 例外：開啟核准通知時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，增加時發通知
+    - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
+    - 瀏覽器 15 秒不讀取時結束
+- **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
+- **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
+    - 查詢參數的檢查同該 API
+    - 每條 1–32 個，完全相同的重複時 400
+- **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`、`/api/chats`、`/api/chats/events`：3 秒
+    - 其他：10 秒
+    - WebUI 的寫入成功後，所有 topic 立即重取
+    - 同時最多 4 個，core 的 8 個名額至少留一半給使用者
+- **session**：每秒重新檢查 session 與 CSRF token，失效時結束串流
+    - 不延長閒置時間，不記 `web_view`
+- **上限**：同時 16 條串流，超過回 503
+    - 所有串流的 topic 合計 64 個，超過回 503
+    - 相同的 topic 只算一個
 
 可訂閱的 API：
 
 | API | 查詢參數 |
 |---|---|
 | `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/agents/todos`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
-| `/api/tasks`、`/api/approvals` | `status` |
+| `/api/tasks` | `status`、`q` |
+| `/api/approvals`、`/api/chats` | `status` |
+| `/api/chats/events` | `id`、`after` |
 | `/api/dashboard` | `range` |
 | `/api/logs` | `service`、`lines` |
 | `/api/audit/host` | `days`、`q`、`category`、`origin`、`event`、`page`、`size` |
@@ -150,7 +152,7 @@ uran start
 | 沒有 `X-Uran-Poll`，或正好一個 `1` | 400 |
 | 查詢參數齊全、不重複、都認得 | 400 |
 | body 不超過上限 | 413 |
-| JSON 符合[資料驗證](#資料驗證) | 400，回傳欄位名稱 |
+| JSON 符合[資料驗證](validation.md) | 400，回傳欄位名稱 |
 | method 在白名單，不含 `OPTIONS` | 405，不回 `Access-Control-*` |
 
 - 頁面導覽的 `Sec-Fetch-Site` 可為 `none`。
@@ -196,114 +198,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 ### 資料驗證
 
-titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。
-
-| 欄位 | 規則 |
-|---|---|
-| 所有 JSON | 無未知欄位、重複的 key |
-| | 型別相符，`"1"` 不等於 `1` |
-| | 深度 ≤ 8 |
-| 帳號 | `[a-z][a-z0-9-]{2,31}` |
-| 密碼 | 12 到 128 個字元，無控制字元 |
-| 任務標題 | 1 到 200 個字元，不全是空白 |
-| | NFC |
-| | 無換行與看不見的字元：控制、bidi、零寬、tag 字元等 |
-| 任務內文 | 0 到 65536 bytes |
-| | 同標題，但允許 `\n` |
-| 加入的網域 | 規則同 `uran network allow` |
-| | 已是小寫，前後無空白 |
-| | 不以 `.` 開頭，子網域用勾選指定 |
-| 移除的網域 | 清單上的原樣，1 到 254 個可見 ASCII 字元 |
-| | 現在被禁止的舊項目也能移除 |
-| 套件 | 生態系：`npm`、`nuget`、`pypi` |
-| | 名稱規則同 `uran package allow` |
-| ID | 1 到 2^53−1 |
-| 設定鍵 | [級別表](#設定)內的鍵，位元組完全相等 |
-| | 大小寫、空白、多的 `.`、全形字元都拒絕 |
-| | 一次 1 到 64 個，不可重複 |
-| 設定值 | 開關：`true`、`false` |
-| | 數字：0 到 10^9 的整數 |
-| | 文字：0 到 255 個字元，規則同標題，可為空 |
-| | 選項：只能是列出的值 |
-| | 清單：0 到 100 項，每項 1 到 255 個字元 |
-| | 每項不含 `,` 與空白 |
-| | `null`：恢復預設 |
-| | core 再以 `uran config set` 的規則檢查範圍與格式 |
-| Secret 名稱 | `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token` |
-| Secret 值 | 1 到 4095 個可見 ASCII 字元，不含空白 |
-| | 錯誤訊息不含值 |
-| 稽核查詢 | `source`：`host`、`tasks` |
-| | `days`：1 到 90 |
-| | `q`：≤ 100 個字元，規則同標題 |
-| | `page`：1 到 1000 |
-| | `size`：每頁筆數，20、50、100 |
-| 主機稽核篩選 | 同稽核查詢，另加 |
-| | `category`：`main`、`changes`、`logins`、`views`、`gitlab`、`all` |
-| | `origin`：`all`、`cli`、`web`、`daemon` |
-| | `event`：空白，或 1 到 64 個 `[a-z_]`，完全相等 |
-| Prospero 紀錄 | `kind`：`tools`、`rejected`、`hosts`、`packages`，沒有 prompt |
-| | `agent`：空白或 agent 名稱規則 |
-| | `hosts`、`packages` 的 `agent` 只能空白 |
-| | 其他同稽核查詢 |
-| log | `service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`auto`、`daemon` |
-| | `lines`：100、500、1000 |
-| 分鐘數，整數 | Auto：1 到 1440 |
-| | 學習模式：1 到 60 |
-| | 讓 Agent 修改：1 到 480 |
-| Agent、Environment 名稱 | `[a-z][a-z0-9-]{0,31}` |
-| | Environment 不可為 `edit` |
-| 改名 | `{name, to}`，兩者都是上面的名稱規則 |
-| Agent 的設定 | `concurrency`：1 到 4 |
-| | `task_minutes`：1 到 120 |
-| | 規則的 `kinds`：1 到 3 項，`mr`、`issue`、`task` |
-| | 規則的 `projects`、`groups`：各 0 到 100 項，每項 1 到 255 bytes、單行、無空白 |
-| | core 再以 `settings.toml` 的規則檢查，最多 20 條規則 |
-| Environment | `domains_mode`、`packages_mode`：`inherit`、`append`、`ignore` |
-| | `domains`：0 到 500 項，每項 ≤ 254 bytes，網域規則同上 |
-| | `npm`、`nuget`、`pypi`：各 0 到 500 項，每項 ≤ 214 bytes，套件規則同上 |
-| | `package_requests`：`approve`、`deny` |
-| | `lifecycle`：`idle`、`always` |
-| | `idle_minutes`：5 到 1440 |
-| Agent、Environment 的 CLAUDE.md 與 Tool 權限 | 0 到 64 KiB |
-| | 可換行與 tab，無其他看不見的字元 |
-| | Tool 權限另依 [Agent 的 Tool 權限](../configuration.md#claude-設定的層級) 檢查 |
-| 使用者層級、Environment 的 CLAUDE.md、settings.json | 0 到 256 KiB，同上 |
-| | settings.json 依 `uran config edit` 的規則檢查 |
-| | core 再把 Environment 的 CLAUDE.md 限制為 64 KiB |
-| MR 指定 | `project`：1 到 255 bytes，id 或 `group/project`，core 再檢查 |
-| | `iid`：同 ID |
-| | `body`：0 到 64 KiB |
-| 回覆的編輯 | 1 到 64 KiB，不全是空白，NFC |
-| | 前端把原文同樣 NFC、CRLF 換成 LF 後比較，相同就不送內容 (發出原文) |
-| | 可換行與 tab，無其他看不見的字元 |
-| | 只能在核准回覆時送出，拒絕或其他核准帶內容都拒絕 |
-| | core 再拒絕含 uran 秘密與遮蔽記號 `[secret]`、`�` 的內容 |
-| draft note 的刪除 | `draft_id`：同 ID |
-| | core 只用任務的 MR，oberon 以 GitLab 上 bot 的 draft note 清單確認屬於這個 MR |
-| draft note 的送出 | `draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複 |
-| | oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id |
-| 轉送 | Environment 名稱 |
-| | 容器 port：1 到 65535，主機 port 相同 |
-| | core 再拒絕小於 1024 的 port |
-| | 分鐘數：1 到 480 |
-| 學習模式的勾選 | 0 到 500 個不重複的套件 |
-| | 名稱規則同上，不可含 `*` |
-
-- `category` 的 `main` 是變更與登入。
-- `category` 的 `gitlab` 是 agent 的 GitLab 操作與 oberon 的 GitLab API 呼叫。
-
-顯示 agent 或 GitLab 產生的文字時，core 遮蔽 8 bytes 以上的秘密。前端只以純文字顯示，看不見的字元換成 `�`。
-
-例外是 Agent 提出的回覆的預覽：以 markdown-it 解析成 token，再組成 React 元素，不產生 HTML 字串，CSP 不變。
-
-| 項目 | 處理 |
-|---|---|
-| HTML | 不解析，原樣顯示為文字 |
-| 圖片 | 不載入 (`image` 規則關閉)：`![替代文字](網址)` 剩下 `!` 與一般的連結，同樣只有 `https:` 才是連結 |
-| 網址 | 不自動連結 |
-| 連結 | 只有絕對的 `https:`，帶帳密的不算；其他只顯示文字 |
-| | 另開分頁，`rel="noopener noreferrer"` |
-| 其他 token | 只認得段落、標題、清單、引用、強調、刪除線、表格、程式碼、分隔線；其他的顯示內容 |
+見 [validation.md](validation.md)。
 
 ### 設定
 
@@ -313,8 +208,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours` | |
-| 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli.md#uran-confirm) 才套用 |
+| | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` | |
+| 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
@@ -323,33 +218,34 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 `[agents]`、`[environments]`、`auto.order` 不在級別表，由 Agent、Environment、Auto 的 op 修改，規則相同。
 
-| 項目 | 行為 |
-|---|---|
-| 寫入 | 在全域鎖內重讀 `settings.toml`，有等待確認的遷移就拒絕 |
-| | 一個變更不合格就全部不寫 |
-| | 先寫稽核，寫不進去就拒絕 |
-| 稽核 | `settings_changed`，帶 `via: web`、`actor` |
-| | 寫入：`op: set`，含每個鍵的 `old`、`new`、`loosening` |
-| | 提案：`op: propose` |
-| | 取消：`op: cancel` |
-| 提案 | 每個鍵最多一筆，新的取代舊的 |
-| | 全部最多 8 筆 |
-| | 1 小時後過期 |
-| | 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響 |
-| | 套用或拒絕後刪除 |
-| | 不含 Secret |
-| Secret | 只接受上面 4 個名稱，`db-*`、`web-password` 拒絕 |
-| | 已設定的也直接覆蓋 |
-| | 不能刪除、不能讀出 |
-| | core 寫入後立即把新值加入遮蔽 |
-| | 稽核只記名稱 |
-| | titania 不記錄、不回傳值 |
+- **寫入**：在全域鎖內重讀 `settings.toml`，有等待確認的遷移就拒絕
+    - 一個變更不合格就全部不寫
+    - 先寫稽核，寫不進去就拒絕
+- **稽核**：`settings_changed`，帶 `via: web`、`actor`
+    - 寫入：`op: set`，含每個鍵的 `old`、`new`、`loosening`
+    - 提案：`op: propose`
+    - 取消：`op: cancel`
+- **提案**：每個鍵最多一筆，新的取代舊的
+    - 全部最多 8 筆
+    - 1 小時後過期
+    - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
+    - 套用或拒絕後刪除
+    - 不含 Secret
+- **Secret**：只接受上面 4 個名稱，`db-*`、`web-password` 拒絕
+    - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
+    - 已設定的也直接覆蓋
+    - 不能刪除、不能讀出
+    - core 寫入後立即把新值加入遮蔽
+    - 稽核只記名稱
+    - titania 不記錄、不回傳值
 
 ## 介面
 
 | 內容 | 文件 |
 |---|---|
 | 各頁的內容與操作 | [畫面](screens.md) |
+| 各頁共用的元件與顯示 | [共用元件](components.md) |
+| 對話的行為、API、稽核與限制 | [對話](chats.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
 ## 權限
@@ -373,6 +269,12 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 查看使用者層級的 Claude 設定、轉送與 listen 的 port | `claude.get`、`forward.list`、`forward.ports` |
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
+| 查看對話、事件與 repo 的變更 | `chats.list`、`chats.events`、`chats.diff` |
+| 開始對話、送出下一句、停止、結束 | `chats.start`、`chats.send`、`chats.stop`、`chats.close` |
+| 回答 Agent 的權限詢問 | `chats.permit` |
+| 查看、新增、移除私有套件 registry，調整順序 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order` |
+| 刪除 agent 登記的 repo | `repos.remove` |
+| 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
 | 開啟、關閉 Auto，分派順序 | `auto.start`、`auto.stop`、`auto.order` |
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
@@ -388,7 +290,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖。
+- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。
@@ -398,46 +300,44 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 所有操作都寫主機稽核，帶 `via: web`、`actor`。
 
-| 事件 | 內容 |
-|---|---|
-| `settings_changed` | 設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用 |
-| `web` | 任務與核准 |
-| | 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容 |
-| | 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容 |
-| | 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯 |
-| | draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除 |
-| `decoy` | 解除誘餌檔的鎖，記 `environment`、`action: ack`、`path` |
-| | 先寫入，寫不進去就不解除 |
-| `claude_add_preview` | 加入 Skill 等的預覽，記 `source` |
-| `claude_update_preview` | 更新的預覽，記 `item` |
-| `claude_added` | 確認，記 `item`、`source`、`replacing`、`files`、`runs_code` |
-| `claude_removed` | 移除，記 `item` |
-| `claude_marketplace_add_request`、`claude_marketplace_remove_request` | 登錄、移除 marketplace 的請求，記 `source`、`name` |
-| `claude_marketplace_add` | 登錄的結果，記 `name`、`source` |
-| `claude_marketplace_remove` | 移除的結果，記 `name` |
-| `claude_market_browse` | 瀏覽 marketplace，記 `name` |
-| | 取得前先寫，寫不進去就拒絕 |
-| `web_login`、`web_login_failed` | 登入成功、失敗 |
-| `web_logout` | `reason`：`user`，登出 |
-| | `idle`：閒置超過 `web.idle_minutes` |
-| | `expired`：登入滿 `web.max_hours` |
-| | `others`：登出其他 session，`count` 為有效 session 的數量 |
-| | 沒有其他有效 session 時，`others` 不記 |
-| | `evicted`：超過 32 個被淘汰 |
-| | `replaced`：同一個瀏覽器重新登入，換掉仍有效的 session |
-| | 帳號或密碼雜湊改變而失效的不記 |
-| `web_view` | 使用者操作的 GET 驗證通過、成功回應後，記 `path`、`query` |
-| | `query` 是正規化的參數，最多 512 bytes，core 遮蔽秘密後寫入 |
-| | 同一個 API 與正規化的參數 1 分鐘內只記一次 |
-| | 即時更新、帶 `X-Uran-Poll` 的背景請求與確認 session 不記 |
-| `web_events_suppressed` | titania 沒送到 core 的 `logins`、`logouts`、`views` 數量 |
-| | 原因：core 斷線或拒絕 |
-| | 或同時送出的超過 16 個，登入登出與查看各自計算 |
-| | 或查看超過每分鐘 60 筆 |
-| | 登入不等 core 回覆，core 斷線時仍可登入 |
-| `web_login_failed_suppressed` | `web.user` 登入失敗超過[每分鐘上限](api.md#控制通道-core--titania) |
-| `web_session_suppressed`、`web_view_suppressed` | core 端登入登出、查看超過每分鐘上限，記 `per_minute` |
-| `web_csp_violation` | CSP 違規，記 `directive` |
+- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用
+- `web`：任務與核准
+    - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
+    - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容
+    - 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯
+    - draft note 記 `task_id`、`project_id`、`iid`，送出另記 `draft_ids`、刪除另記 `draft_id`；先寫入，寫不進去就不送出、不刪除
+- `decoy`：解除誘餌檔的鎖，記 `environment`、`action: ack`、`path`
+    - 先寫入，寫不進去就不解除
+- `claude_add_preview`：加入 Skill 等的預覽，記 `source`
+- `claude_update_preview`：更新的預覽，記 `item`
+- `claude_added`：確認，記 `item`、`source`、`replacing`、`files`、`runs_code`
+- `claude_removed`：移除，記 `item`
+- `claude_marketplace_add_request`、`claude_marketplace_remove_request`：登錄、移除 marketplace 的請求，記 `source`、`name`
+- `claude_marketplace_add`：登錄的結果，記 `name`、`source`
+- `claude_marketplace_remove`：移除的結果，記 `name`
+- `claude_market_browse`：瀏覽 marketplace，記 `name`
+    - 取得前先寫，寫不進去就拒絕
+- `web_login`、`web_login_failed`：登入成功、失敗
+- `web_logout`：`reason`：`user`，登出
+    - `idle`：閒置超過 `web.idle_minutes`
+    - `expired`：登入滿 `web.max_hours`
+    - `others`：登出其他 session，`count` 為有效 session 的數量
+    - 沒有其他有效 session 時，`others` 不記
+    - `evicted`：超過 32 個被淘汰
+    - `replaced`：同一個瀏覽器重新登入，換掉仍有效的 session
+    - 帳號或密碼雜湊改變而失效的不記
+- `web_view`：使用者操作的 GET 驗證通過、成功回應後，記 `path`、`query`
+    - `query` 是正規化的參數，最多 512 bytes，core 遮蔽秘密後寫入
+    - 同一個 API 與正規化的參數 1 分鐘內只記一次
+    - 即時更新、帶 `X-Uran-Poll` 的背景請求與確認 session 不記
+- `web_events_suppressed`：titania 沒送到 core 的 `logins`、`logouts`、`views` 數量
+    - 原因：core 斷線或拒絕
+    - 或同時送出的超過 16 個，登入登出與查看各自計算
+    - 或查看超過每分鐘 60 筆
+    - 登入不等 core 回覆，core 斷線時仍可登入
+- `web_login_failed_suppressed`：`web.user` 登入失敗超過[每分鐘上限](api.md#控制通道-core--titania)
+- `web_session_suppressed`、`web_view_suppressed`：core 端登入登出、查看超過每分鐘上限，記 `per_minute`
+- `web_csp_violation`：CSP 違規，記 `directive`
 
 主機稽核以 UTC 每天一個日檔，保存 90 天。
 
@@ -451,26 +351,32 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 
 設定鍵見 [configuration.md](../configuration.md#web)。
 
-| 資料 | 位置 | 說明 |
-|---|---|---|
-| 密碼雜湊 | `~/.uran/secrets/web-password` | argon2id PHC |
-| 本機 CA | `~/.uran/tls/web-ca.{crt,key}` | 效期 10 年 |
-| | | 名稱限制 `DNS:localhost`：只能簽 `localhost` 與 `*.localhost` |
-| | | 重新產生後要再 `uran web trust` |
-| 網頁憑證 | `~/.uran/tls/web.{crt,key}` | 效期 397 天 |
-| | | SAN 只有 `web.hostname` |
-| | | 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 下次連上 titania 或 `uran web trust` 時重簽 |
-| 自備憑證 | `~/.uran/tls/web-custom.{crt,key}` | `uran web cert` 複製，私鑰 0600，各 64 KiB 以內 |
-| | | 有時優先於本機 CA 的憑證 |
-| | | 效期與更新由使用者管理 |
-| session | titania 記憶體 | 不落地 |
+- **密碼雜湊**：`~/.uran/secrets/web-password`
+    - argon2id PHC
+- **本機 CA**：`~/.uran/tls/web-ca.{crt,key}`
+    - 效期 10 年
+    - 名稱限制 `DNS:localhost`：只能簽 `localhost` 與 `*.localhost`
+    - 重新產生後要再 `uran web trust`
+- **網頁憑證**：`~/.uran/tls/web.{crt,key}`
+    - 效期 397 天
+    - SAN 只有 `web.hostname`
+    - 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 連上 titania 或 `uran web trust` 時重簽
+    - daemon 在剩 30 天時重新連線 titania 並重簽，不需重啟 (每小時檢查一次)
+- **自備憑證**：`~/.uran/tls/web-custom.{crt,key}`
+    - `uran web cert` 複製，私鑰 0600，各 64 KiB 以內
+    - 有時優先於本機 CA 的憑證
+    - 效期與更新由使用者管理
+    - 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待處理也列出
+    - 讀不出到期日時照常存入，但不提醒
+- **session**：titania 記憶體
+    - 不落地
 
 ## 限制
 
 - 單一帳號，無角色。
 - 一鍵允許的網域與套件名稱來自 agent 的請求，可能是仿冒或外洩用的名稱。
 - WebUI 只提醒並標示國際化網域，不判斷名稱是否可信。
-- Prompt 只在 `uran audit`。
+- 稽核頁不顯示 Prompt，只在 `uran audit`。對話頁顯示對話中的文字。
 - worker 稽核不在 WebUI。
 - 網站紀錄只有來源 IP，不能依 agent 篩選。
 - 自訂網域的名稱解析由使用者處理。uran 不改 `/etc/hosts`，也不檢查名稱是否解析到 loopback。
@@ -483,7 +389,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - 其他回給 titania 的錯誤不含主機路徑。
 - 清單只回最新 200 筆，合計約 768 KiB 內。
 - 清單中的內文截到 1000 個字元。
-- Agent 的用量來自 hook 的回報，agent 可以偽造或不送，見[用量回報](../architecture.md#用量回報-hook)。
+- Agent 的用量來自 hook 的回報，agent 可以偽造或不送，見[用量回報](../tasks.md#用量回報-hook)。
 - 學習模式的審查沒有相依關係的分組，因為 Portia 不記錄 metadata 中的相依。
 - 稽核查詢每個日檔只讀最後 16 MiB、合計 64 MiB。
 - 每條連線一次 `exec`，啟動頻率無上限。

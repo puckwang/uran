@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LearnCandidate } from "../src/api/types";
-import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, learnKey, pickedPackages, toggleVisible } from "../src/lib/learn";
+import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, learnKey, overApplyLimit, pickedPackages, toggleVisible } from "../src/lib/learn";
 
 const c = (ecosystem: LearnCandidate["ecosystem"], name: string, similar_to: string | null = null): LearnCandidate => ({
   ecosystem,
@@ -75,5 +75,12 @@ describe("learn", () => {
     expect(pickedPackages(LIST, new Set(["npm\u0000gone"]))).toEqual([]);
     expect(hiddenPicked(LIST, filterCandidates(LIST, { eco: "pypi", q: "" }), sel)).toBe(1);
     expect(hiddenPicked(LIST, LIST, sel)).toBe(0);
+  });
+});
+
+describe("一次加入的上限", () => {
+  it("超過 500 才算超過 (proto 的 LEARN_APPLY_MAX)", () => {
+    expect(LEARN_APPLY_MAX).toBe(500);
+    expect([0, 499, 500, 501].map(overApplyLimit)).toEqual([false, false, false, true]);
   });
 });

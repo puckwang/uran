@@ -26,7 +26,7 @@ use super::{Context, agent, auto, envs, services};
 use crate::agents::{self, EnvironmentConfig, Inherit};
 use crate::config::{Config, ProjectRef};
 use crate::error::Error;
-use crate::tasks::{Status, Store};
+use crate::tasks::{Status, Store, Task};
 use crate::{process, time};
 
 fn safe(e: Error) -> String {
@@ -154,7 +154,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
     let settings = crate::claude::read_agent_settings(&ctx.home, name).map_err(safe)?;
     // 只讀，不啟動或重建容器：容器沒在執行 (停止、被誘餌鎖住) 時顯示說明 (存檔時拒絕)；
     // 執行中卻讀不到時回錯誤 (顯示空白的話，存檔會蓋掉原檔)
-    let memory = view_agent_memory(ctx, &a.environment, name).map_err(safe)?;
+    let memory = mask.editable(&view_agent_memory(ctx, &a.environment, name).map_err(safe)?);
+    let settings = mask.editable(&settings);
     to_value(AgentDetail {
         name: name.to_string(),
         environment: a.environment.clone(),
@@ -165,8 +166,10 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         permission_mode: a.permission_mode.clone(),
         supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
         supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
-        memory: mask.editable(&memory),
-        settings: mask.editable(&settings),
+        memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
+        settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
+        memory,
+        settings,
         auto_until_ms: auto::active(&ctx.home).get(name).map(|u| *u as i64 * 1000),
         usage: usage_view(ctx, mask, name).unwrap_or_default(),
     })
@@ -346,6 +349,7 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
         AgentFileKind::Settings => {
             crate::claude::check_agent_settings(a.text.as_str()).map_err(safe)?;
             let old = crate::claude::read_agent_settings(&ctx.home, name).map_err(safe)?;
+            unchanged_since(mask, &old, a)?;
             mask.check_edit(&old, a.text.as_str())?;
             audit_first(
                 ctx,
@@ -362,6 +366,7 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
             }
             services::ensure_environment(&fresh(ctx, cfg.clone()), &entry.environment).map_err(safe)?;
             let old = read_agent_memory(ctx, &entry.environment, name).map_err(safe)?;
+            unchanged_since(mask, &old, a)?;
             mask.check_edit(&old, a.text.as_str())?;
             audit_first(
                 ctx,
@@ -374,6 +379,20 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
         }
     }
     Ok(json!({}))
+}
+
+/// 檔案從開頁 (`agents.get`) 之後沒被改過：比對當時顯示的 (遮蔽後的) 內容的 SHA-256。
+/// 不相符 (Agent 或 CLI 改了檔案、秘密改變) 時拒絕，不蓋掉別人的修改 (不寫稽核)
+fn unchanged_since(mask: &Masker, current: &str, a: &AgentFile) -> std::result::Result<(), String> {
+    if crate::assets::sha256_hex(mask.editable(current).as_bytes()) == a.base.as_str() {
+        Ok(())
+    } else {
+        Err(
+            "the file was changed after the page was loaded (for example by the agent); \
+             reload the page and apply your edits again"
+                .into(),
+        )
+    }
 }
 
 /// Agent 頁面在容器沒在執行時顯示的說明的開頭 (不是 CLAUDE.md 的內容：以它開頭的內容不存檔)
@@ -835,6 +854,7 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         super::envs::revert_rename(ctx, old, new);
         return Err(e);
     }
+    super::envs::rename_chats(&store, old, new);
     // 暫時轉送跟著 Environment (永久轉送在設定內)
     for f in forwards().iter_mut().filter(|f| f.environment == old) {
         f.environment = new.to_string();
@@ -940,23 +960,28 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
             })
         })
         .collect();
-    let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
-    let waiting = store
+    let gitlab = super::web_review::link().is_ok_and(|l| l.connected_now());
+    let all_waiting: Vec<(Task, String)> = store
         .list(false)
         .map_err(internal)?
         .into_iter()
         .filter(|t| t.status == Status::Queued && auto::task_kind(t).is_some())
         .filter_map(|t| {
-            let reason = auto::waiting_reason(&cfg, &ctx.home, store, &sessions, &t)?;
-            Some(AutoWaiting {
-                task_id: t.id.max(0) as u64,
-                title: mask.field(&t.title),
-                agent: auto::target_agent(&cfg, &t),
-                reason: mask.field(&reason),
-                origin: Some(task_origin(&t, &cfg.gitlab.url, mask)),
-            })
+            let reason = auto::waiting_reason(&cfg, &ctx.home, store, &t, gitlab)?;
+            Some((t, reason))
         })
-        .take(100)
+        .collect();
+    let waiting_total = all_waiting.len() as u64;
+    let waiting = all_waiting
+        .into_iter()
+        .take(uran_web_proto::agents::MAX_AUTO_WAITING)
+        .map(|(t, reason)| AutoWaiting {
+            task_id: t.id.max(0) as u64,
+            title: mask.field(&t.title),
+            agent: auto::target_agent(&cfg, &t),
+            reason: mask.field(&reason),
+            origin: Some(task_origin(&t, &cfg.gitlab.url, mask)),
+        })
         .collect();
     let history = store
         .auto_runs(false, 100)
@@ -991,6 +1016,7 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         duration_minutes: cfg.auto.duration_minutes,
         gitlab_ready: cfg.gitlab.enabled && crate::secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?,
         waiting,
+        waiting_total,
         history,
         toggles,
     })
@@ -1105,6 +1131,7 @@ pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpRes
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return to_value(out);
     };
+    let mut budget = SizeBudget::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(id) = name
@@ -1130,7 +1157,7 @@ pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpRes
         out.push(MirrorView {
             project_id: id,
             project: mine.first().map(|r| mask.field(&r.project_path)).unwrap_or_default(),
-            bytes: dir_size(&e.path(), 0),
+            bytes: mirror_size(&e.path(), fetched_ms, &mut budget),
             fetched_ms,
             repos: mine.len() as u32,
         });
@@ -1139,20 +1166,78 @@ pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpRes
     to_value(out)
 }
 
-/// 目錄的大小 (一般檔案，不跟隨 symlink；最多 32 層)
-fn dir_size(p: &std::path::Path, depth: usize) -> u64 {
+/// 一次 mirror 清單計算大小的上限：走訪的項目數與時間 (mirror 有大量 loose object 時不卡住 daemon)
+const SIZE_MAX_ENTRIES: usize = 200_000;
+const SIZE_MAX_TIME: Duration = Duration::from_secs(2);
+/// 大小的快取時間 (同一個 mirror、最後 fetch 時間沒變時沿用)
+const SIZE_CACHE: Duration = Duration::from_secs(10 * 60);
+
+/// 走訪的剩餘額度 (一次請求內所有 mirror 共用)
+struct SizeBudget {
+    entries: usize,
+    deadline: std::time::Instant,
+}
+
+impl SizeBudget {
+    fn new() -> Self {
+        SizeBudget {
+            entries: SIZE_MAX_ENTRIES,
+            deadline: std::time::Instant::now() + SIZE_MAX_TIME,
+        }
+    }
+
+    /// 還能走訪下一個項目
+    fn take(&mut self) -> bool {
+        if self.entries == 0 || std::time::Instant::now() >= self.deadline {
+            self.entries = 0;
+            return false;
+        }
+        self.entries -= 1;
+        true
+    }
+}
+
+type SizeCache = std::collections::HashMap<std::path::PathBuf, (Option<i64>, std::time::Instant, u64)>;
+static SIZES: Mutex<Option<SizeCache>> = Mutex::new(None);
+
+/// mirror 的大小：快取 (最後 fetch 時間相同且未過期) 或在額度內走訪。額度用完時是已走訪部分的大小 (下限)，不快取
+fn mirror_size(p: &std::path::Path, fetched_ms: Option<i64>, budget: &mut SizeBudget) -> u64 {
+    let now = std::time::Instant::now();
+    if let Some((f, t, bytes)) = SIZES.lock().ok().and_then(|g| g.as_ref()?.get(p).copied())
+        && f == fetched_ms
+        && now.duration_since(t) < SIZE_CACHE
+    {
+        return bytes;
+    }
+    let bytes = dir_size(p, 0, budget);
+    if budget.entries > 0
+        && let Ok(mut g) = SIZES.lock()
+    {
+        let cache = g.get_or_insert_with(Default::default);
+        cache.retain(|_, (_, t, _)| now.duration_since(*t) < SIZE_CACHE);
+        cache.insert(p.to_path_buf(), (fetched_ms, now, bytes));
+    }
+    bytes
+}
+
+/// 目錄的大小 (一般檔案，不跟隨 symlink；最多 32 層；額度用完時停止)
+fn dir_size(p: &std::path::Path, depth: usize, budget: &mut SizeBudget) -> u64 {
     if depth > 32 {
         return 0;
     }
     let Ok(entries) = std::fs::read_dir(p) else { return 0 };
-    entries
-        .flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => dir_size(&e.path(), depth + 1),
+    let mut total = 0;
+    for e in entries.flatten() {
+        if !budget.take() {
+            break;
+        }
+        total += match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path(), depth + 1, budget),
             Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
             _ => 0,
-        })
-        .sum()
+        };
+    }
+    total
 }
 
 // ---------------------------------------------------------------- 使用者層級的 Claude 設定 (#24)
@@ -1314,7 +1399,10 @@ struct Forward {
     environment: String,
     /// 轉送內建 PostgreSQL (`db` 容器內的 5432)
     db: bool,
+    /// 主機的 port (所有轉送中唯一)
     port: u16,
+    /// 容器內的 port (db 為 5432)
+    container_port: u16,
     /// 到期時間；永久轉送為 `i64::MAX`
     until_ms: i64,
     permanent: bool,
@@ -1346,26 +1434,48 @@ fn stop_forwards_of(env: &str) {
     }
 }
 
-/// 執行中的轉送 + 設定了但還沒開始的永久轉送 (`active: false`)
+/// 轉送 (`db`、`environment`、主機 `port`) 是不是這個目標 (`env`：`None` 為 db) 的 `port`
+/// 永久轉送轉到的容器 port：db 為 PostgreSQL 的 port，Environment 為與主機相同的 port
+fn permanent_inner(env: Option<&str>, host: u16) -> u16 {
+    if env.is_some() { host } else { DB_PORT }
+}
+
+fn serves(db: bool, environment: &str, port: u16, env: Option<&str>, p: u16) -> bool {
+    port == p
+        && match env {
+            None => db,
+            Some(e) => !db && environment == e,
+        }
+}
+
+/// 執行中的轉送 + 設定了但還沒開始的永久轉送 (`active: false`；容器沒在執行、port 被別的轉送或程式占用)
 pub(super) fn forward_list(ctx: &Context) -> OpResult {
     let mut list: Vec<ForwardView> = forwards()
         .iter()
         .map(|f| ForwardView {
             environment: f.environment.clone(),
             port: f.port,
+            container_port: f.container_port,
             until_ms: (!f.permanent).then_some(f.until_ms),
             permanent: f.permanent,
             active: true,
             db: f.db,
         })
         .collect();
+    // 永久轉送以 (Environment、port) 比對：port 被別的轉送占用時仍列出 (等待中)，不藏起來
+    let running = |env: Option<&str>, p: u16, l: &[ForwardView]| {
+        l.iter().any(|f| {
+            f.active && f.container_port == permanent_inner(env, p) && serves(f.db, &f.environment, f.port, env, p)
+        })
+    };
     if let Ok(cfg) = load_cfg(ctx) {
         if let Some(p) = cfg.db.forward
-            && !list.iter().any(|f| f.port == p)
+            && !running(None, p, &list)
         {
             list.push(ForwardView {
                 environment: String::new(),
                 port: p,
+                container_port: DB_PORT,
                 until_ms: None,
                 permanent: true,
                 active: false,
@@ -1374,10 +1484,11 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
         }
         for (env, e) in &cfg.environments {
             for p in &e.forwards {
-                if !list.iter().any(|f| f.port == *p) {
+                if !running(Some(env), *p, &list) {
                     list.push(ForwardView {
                         environment: env.clone(),
                         port: *p,
+                        container_port: *p,
                         until_ms: None,
                         permanent: true,
                         active: false,
@@ -1410,15 +1521,101 @@ pub(super) fn forward_ports(ctx: &Context) -> OpResult {
         let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
             continue;
         };
-        let mut ports = listening(&String::from_utf8_lossy(&text));
-        ports.dedup();
-        out.extend(ports.into_iter().map(|port| ListeningPort {
-            environment: env.clone(),
-            port,
-            process: String::new(),
+        let text = String::from_utf8_lossy(&text);
+        let ports = listening(&text);
+        if ports.is_empty() {
+            continue;
+        }
+        // 程序名稱：取不到 (逾時、其他使用者的程序) 時空白
+        let mut cmd = ctx.engine().map_err(internal)?.cli();
+        cmd.args(["exec", &agents::container(&env), "/bin/sh", "-c", SOCKET_OWNERS]);
+        let owners = process::output_bytes_within(&mut cmd, Duration::from_secs(6))
+            .map(|b| socket_owners(&String::from_utf8_lossy(&b)))
+            .unwrap_or_default();
+        let inodes = listen_inodes(&text);
+        out.extend(ports.into_iter().map(|port| {
+            ListeningPort {
+                environment: env.clone(),
+                port,
+                process: inodes
+                    .iter()
+                    .filter(|(p, _)| *p == port)
+                    .find_map(|(_, i)| owners.get(i).cloned())
+                    .unwrap_or_default(),
+            }
         }));
     }
     to_value(out)
+}
+
+/// 容器內列出 socket 的擁有者 (固定的指令，不含任何輸入)：`s /proc/<pid>/fd socket:[<inode>]` 與 `c <pid> <comm>`
+const SOCKET_OWNERS: &str = "find /proc -mindepth 3 -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname 'socket:*' \
+-printf 's %h %l\\n' 2>/dev/null; \
+for d in /proc/[0-9]*; do read -r n < \"$d/comm\" 2>/dev/null && echo \"c ${d#/proc/} $n\"; done";
+
+/// 程序名稱的字元數上限 (Linux 的 comm 最多 15 bytes；其餘是容器回傳的不可信資料)
+const MAX_PROCESS_CHARS: usize = 32;
+
+/// `/proc/net/tcp` 的 LISTEN 列的 (port, inode)
+fn listen_inodes(text: &str) -> Vec<(u16, u64)> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 10 || f[3] != "0A" {
+                return None;
+            }
+            let port = u16::from_str_radix(f[1].rsplit(':').next()?, 16).ok()?;
+            Some((port, f[9].parse().ok().filter(|i| *i > 0)?))
+        })
+        .collect()
+}
+
+/// [`SOCKET_OWNERS`] 的輸出 → socket inode 對應的程序名稱 (同一個 socket 有多個程序時取 pid 最小的)。
+/// 內容來自 agent 容器：格式不符的行略過，名稱去掉控制字元並截斷
+fn socket_owners(text: &str) -> std::collections::HashMap<u64, String> {
+    let mut comm = std::collections::HashMap::new();
+    let mut sockets: Vec<(u64, u64)> = vec![];
+    for l in text.lines() {
+        let mut f = l.splitn(3, ' ');
+        let (Some(kind), Some(pid), Some(rest)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let pid = if kind == "s" {
+            pid.strip_prefix("/proc/")
+                .and_then(|p| p.strip_suffix("/fd"))
+                .unwrap_or("")
+        } else {
+            pid
+        };
+        let Ok(pid) = pid.parse::<u64>() else { continue };
+        match kind {
+            "c" => {
+                let name: String = crate::sanitize::terminal_safe(rest)
+                    .chars()
+                    .take(MAX_PROCESS_CHARS)
+                    .collect();
+                comm.insert(pid, name);
+            }
+            "s" => {
+                if let Some(i) = rest
+                    .strip_prefix("socket:[")
+                    .and_then(|r| r.strip_suffix(']'))
+                    .and_then(|i| i.parse().ok())
+                {
+                    sockets.push((pid, i));
+                }
+            }
+            _ => {}
+        }
+    }
+    sockets.sort_unstable();
+    let mut out = std::collections::HashMap::new();
+    for (pid, inode) in sockets {
+        if let Some(name) = comm.get(&pid) {
+            out.entry(inode).or_insert_with(|| name.clone());
+        }
+    }
+    out
 }
 
 /// `/proc/net/tcp` 的 LISTEN (`0A`) 列的本機 port (排序、去重)
@@ -1442,11 +1639,14 @@ pub fn listening(text: &str) -> Vec<u16> {
 /// 轉送的目的地
 #[derive(Clone, Copy)]
 enum Target<'a> {
-    /// Environment 容器內的同一個 port
-    Env(&'a str),
+    /// Environment 容器內的 port
+    Env(&'a str, u16),
     /// 內建 PostgreSQL (`db` 容器內的 5432，同 `uran db forward`)
     Db,
 }
+
+/// db 容器內 PostgreSQL 的 port
+const DB_PORT: u16 = 5432;
 
 /// 開始轉送主機的 `127.0.0.1:<port>` → 目的地 (每條連線 `exec` 一次)。
 /// 永久轉送沒有期限，設定移除時由 [`reconcile_forwards`] 停止
@@ -1474,25 +1674,28 @@ fn spawn_forward(
         }
     }
     let engine = ctx.engine().map_err(internal)?.clone();
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+    let listener = bind_forward(port).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
-    let (environment, args, db) = match target {
-        Target::Env(env) => (
+    let (environment, args, db, container_port) = match target {
+        Target::Env(env, inside) => (
             env.to_string(),
-            super::forward::exec_args_in(&agents::container(env), port),
+            super::forward::exec_args_in(&agents::container(env), inside),
             false,
+            inside,
         ),
         Target::Db => (
             String::new(),
             super::forward::db_exec_args().iter().map(|s| s.to_string()).collect(),
             true,
+            DB_PORT,
         ),
     };
     forwards().push(Forward {
         environment,
         db,
         port,
+        container_port,
         until_ms,
         permanent,
         stop: stop.clone(),
@@ -1507,7 +1710,7 @@ fn spawn_forward(
                         active.fetch_sub(1, Ordering::SeqCst);
                         continue;
                     }
-                    let (engine, args, active) = (engine.clone(), args.clone(), active.clone());
+                    let (engine, args, active, stop) = (engine.clone(), args.clone(), active.clone(), stop.clone());
                     std::thread::spawn(move || {
                         // db：compose 的服務名稱 (db 沒有固定的容器名稱)；Environment：容器名稱
                         let mut cmd = if db {
@@ -1516,17 +1719,37 @@ fn spawn_forward(
                             engine.cli()
                         };
                         cmd.args(&args);
-                        let _ = super::forward::relay_stream(stream, cmd);
+                        // 停止或到期時已建立的連線也一併關閉
+                        let closed = || stop.load(Ordering::SeqCst) || time::now_ms() >= until_ms;
+                        let _ = super::forward::relay_stream(stream, cmd, closed);
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                Err(_) => std::thread::sleep(ACCEPT_POLL),
             }
         }
         stop.store(true, Ordering::SeqCst);
+        drop(listener);
         dlog!("forward: 127.0.0.1:{port} closed");
     });
     Ok(())
+}
+
+/// accept 迴圈檢查停止的間隔 (停止後 listener 最晚在這之後釋放)
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
+
+/// 監聽轉送的 port。剛停止的轉送在 [`ACCEPT_POLL`] 內才釋放 listener：port 被占用時再試幾次 (最多約 0.5 秒)
+fn bind_forward(port: u16) -> std::io::Result<TcpListener> {
+    let mut tries = 0;
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(ACCEPT_POLL);
+            }
+            r => return r,
+        }
+    }
 }
 
 /// 永久轉送與設定對齊 (daemon 每 30 秒、設定變更後)：設定有、還沒開始的開始 (port 被占用時下次再試)；
@@ -1555,9 +1778,21 @@ pub fn reconcile_forwards(ctx: &Context) {
             f.stop.store(true, Ordering::SeqCst);
         }
     }
-    let running: Vec<u16> = forwards().iter().map(|f| f.port).collect();
+    // 以 (Environment、port) 判斷是否已在轉送；port 被別的轉送占用時等待 (之後再試，不重複記錄)
+    // 永久轉送的主機 port 等於容器 port：同一個 Environment 的暫時轉送占用同一主機 port 但轉到別的容器 port 時不算
+    let running: Vec<(bool, String, u16, u16)> = forwards()
+        .iter()
+        .map(|f| (f.db, f.environment.clone(), f.port, f.container_port))
+        .collect();
+    let started = |env: Option<&str>, p: u16| {
+        running
+            .iter()
+            .any(|(db, e, port, inner)| *inner == permanent_inner(env, p) && serves(*db, e, *port, env, p))
+    };
+    let taken = |p: u16| running.iter().any(|(_, _, port, _)| *port == p);
     if let Some(port) = db_want
-        && !running.contains(&port)
+        && !started(None, port)
+        && !taken(port)
     {
         match spawn_forward(ctx, Target::Db, port, i64::MAX, true) {
             Ok(()) => dlog!("forward: 127.0.0.1:{port} → db (permanent)"),
@@ -1568,10 +1803,10 @@ pub fn reconcile_forwards(ctx: &Context) {
         }
     }
     for (env, port) in want {
-        if running.contains(&port) {
+        if started(Some(&env), port) || taken(port) {
             continue;
         }
-        match spawn_forward(ctx, Target::Env(&env), port, i64::MAX, true) {
+        match spawn_forward(ctx, Target::Env(&env, port), port, i64::MAX, true) {
             Ok(()) => dlog!("forward: 127.0.0.1:{port} → {env} (permanent)"),
             Err(e) => dlog!(
                 "forward: permanent 127.0.0.1:{port} → {env} not started: {}",
@@ -1583,7 +1818,12 @@ pub fn reconcile_forwards(ctx: &Context) {
 
 pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -> OpResult {
     let env = a.environment.as_str().to_string();
+    let host = a.host();
     if a.permanent {
+        // 永久：設定只記一個 port (主機與容器相同)
+        if host != a.port {
+            return Err("a permanent forward uses the container port on the host; omit host_port".into());
+        }
         // 永久：寫進 Environment 的 forwards (放寬，稽核記 loosening)，再對齊
         let (_g, _lock, mut cfg) = write_lock(ctx)?;
         if agents::environment(&cfg.environments, &env).is_none() {
@@ -1616,17 +1856,18 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
     if forwards().iter().filter(|f| !f.permanent).count() >= MAX_FORWARDS {
         return Err(format!("at most {MAX_FORWARDS} forwards at a time"));
     }
-    if a.port < agents::MIN_FORWARD_PORT {
-        return Err("ports below 1024 cannot be forwarded to the host".into());
+    // 同 `uran forward`：容器內的 port 不限，主機的 port 要 1024 以上 (proto 已檢查，這裡再確認)
+    if host < agents::MIN_FORWARD_PORT {
+        return Err("host ports below 1024 cannot be used; give a host_port of 1024 or above".into());
     }
     audit_first(
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "minutes": a.minutes, "loosening": true}),
+        json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "host_port": host, "minutes": a.minutes, "loosening": true}),
     )?;
     let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
-    spawn_forward(ctx, Target::Env(&env), a.port, until_ms, false)?;
+    spawn_forward(ctx, Target::Env(&env, a.port), host, until_ms, false)?;
     Ok(json!({"until_ms": until_ms}))
 }
 
@@ -1677,43 +1918,58 @@ pub(super) fn forward_db(ctx: &Context, actor: &Username, a: &DbForwardStart) ->
     Ok(json!({"until_ms": until_ms}))
 }
 
+/// 執行中的轉送中，對象 (Environment；`None` 為內建 PostgreSQL) 與主機 port 都相符的那一筆
+fn find_forward<'a>(list: &'a [Forward], environment: Option<&str>, port: u16) -> Option<&'a Forward> {
+    list.iter()
+        .find(|f| serves(f.db, &f.environment, f.port, environment, port))
+}
+
+/// `forward.stop`：以 (對象, 主機 port) 找到那一筆；對象不符時不停止 (不會停掉別的 Environment 的轉送)
 pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> OpResult {
+    let target = a.environment.as_ref().map(|n| n.as_str().to_string());
     // 永久轉送：從設定移除後對齊
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
-    if cfg.db.forward == Some(a.port) {
-        cfg.db.forward = None;
-        audit_first(
-            ctx,
-            "settings_changed",
-            Some(actor),
-            json!({"key": "db.forward", "op": "unset", "value": a.port}),
-        )?;
-        save_config(ctx, cfg, false)?;
-        reconcile_forwards(ctx);
-        return Ok(json!({}));
-    }
-    if let Some((env, e)) = cfg.environments.iter_mut().find(|(_, e)| e.forwards.contains(&a.port)) {
-        let env = env.clone();
-        e.forwards.retain(|p| *p != a.port);
-        audit_first(
-            ctx,
-            "settings_changed",
-            Some(actor),
-            json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": a.port}),
-        )?;
-        save_config(ctx, cfg, false)?;
-        reconcile_forwards(ctx);
-        return Ok(json!({}));
+    match &target {
+        None if cfg.db.forward == Some(a.port) => {
+            cfg.db.forward = None;
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": "db.forward", "op": "unset", "value": a.port}),
+            )?;
+            save_config(ctx, cfg, false)?;
+            reconcile_forwards(ctx);
+            return Ok(json!({}));
+        }
+        Some(env) if cfg.environments.get(env).is_some_and(|e| e.forwards.contains(&a.port)) => {
+            if let Some(e) = cfg.environments.get_mut(env) {
+                e.forwards.retain(|p| *p != a.port);
+            }
+            audit_first(
+                ctx,
+                "settings_changed",
+                Some(actor),
+                json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": a.port}),
+            )?;
+            save_config(ctx, cfg, false)?;
+            reconcile_forwards(ctx);
+            return Ok(json!({}));
+        }
+        _ => {}
     }
     let list = forwards();
-    let Some(f) = list.iter().find(|f| f.port == a.port) else {
-        return Err(format!("port {} is not forwarded", a.port));
+    let Some(f) = find_forward(&list, target.as_deref(), a.port) else {
+        return Err(match &target {
+            None => format!("port {} is not forwarded from the database", a.port),
+            Some(env) => format!("port {} is not forwarded from {env}", a.port),
+        });
     };
     audit_first(
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": "forward", "op": "stop", "environment": f.environment, "db": f.db, "port": a.port}),
+        json!({"key": "forward", "op": "stop", "environment": f.environment, "db": f.db, "port": a.port, "container_port": f.container_port}),
     )?;
     f.stop.store(true, Ordering::SeqCst);
     Ok(json!({}))
@@ -1722,6 +1978,64 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mirror 的大小：額度內為正確值並快取；額度用完時停止 (下限) 且不快取
+    #[test]
+    fn mirror_sizes_are_bounded_and_cached() {
+        let t = tempfile::tempdir().unwrap();
+        let m = t.path().join("7.git");
+        std::fs::create_dir_all(m.join("objects/ab")).unwrap();
+        std::fs::write(m.join("HEAD"), b"0123456789").unwrap();
+        for i in 0..5 {
+            std::fs::write(m.join(format!("objects/ab/{i}")), vec![0u8; 100]).unwrap();
+        }
+        // 項目：HEAD、objects、ab、5 個檔案 = 8；大小 10 + 500
+        let mut budget = SizeBudget::new();
+        assert_eq!(mirror_size(&m, Some(1), &mut budget), 510);
+        assert_eq!(budget.entries, SIZE_MAX_ENTRIES - 8);
+        // 快取：最後 fetch 時間相同時不再走訪
+        std::fs::write(m.join("objects/ab/new"), vec![0u8; 1000]).unwrap();
+        assert_eq!(mirror_size(&m, Some(1), &mut budget), 510);
+        assert_eq!(budget.entries, SIZE_MAX_ENTRIES - 8);
+        // fetch 過：重算
+        assert_eq!(mirror_size(&m, Some(2), &mut budget), 1510);
+        // 額度用完：停止且不快取
+        let mut small = SizeBudget {
+            entries: 3,
+            deadline: std::time::Instant::now() + SIZE_MAX_TIME,
+        };
+        assert!(mirror_size(&m, Some(3), &mut small) < 1510);
+        assert_eq!(small.entries, 0);
+        let mut done = SizeBudget {
+            entries: 0,
+            deadline: std::time::Instant::now() + SIZE_MAX_TIME,
+        };
+        assert_eq!(mirror_size(&m, Some(3), &mut done), 0, "not cached");
+        // 時間到也停止
+        let mut late = SizeBudget {
+            entries: SIZE_MAX_ENTRIES,
+            deadline: std::time::Instant::now(),
+        };
+        assert_eq!(mirror_size(&m, Some(4), &mut late), 0);
+    }
+
+    /// 剛停止的轉送稍後才釋放 port：再試直到釋放；一直被占用時仍是錯誤
+    #[test]
+    fn forward_port_is_reusable_right_after_stop() {
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert_eq!(
+            bind_forward(port).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse,
+            "still in use"
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(ACCEPT_POLL * 2);
+            drop(held);
+        });
+        assert!(bind_forward(port).is_ok());
+        release.join().unwrap();
+    }
 
     /// db 的轉送：db 停用、1024 以下拒絕；永久只有一個、寫進 db.forward ，
     /// forward.stop 從設定移除；停用 db 後對齊時不會再開始
@@ -1770,8 +2084,208 @@ mod tests {
             list.iter()
                 .any(|f| f.db && f.port == 25432 && f.permanent && f.environment.is_empty())
         );
-        forward_stop(&ctx, &me, &ForwardStop { port: 25432 }).unwrap();
+        // 對象不符 (Environment 的轉送) 時不停止 db 的轉送
+        let as_env = ForwardStop {
+            port: 25432,
+            environment: Some(uran_web_proto::agents::Name::parse("default").unwrap()),
+        };
+        assert!(forward_stop(&ctx, &me, &as_env).is_err());
+        assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
+        forward_stop(
+            &ctx,
+            &me,
+            &ForwardStop {
+                port: 25432,
+                environment: None,
+            },
+        )
+        .unwrap();
         assert_eq!(Config::load(&home).unwrap().db.forward, None);
+    }
+
+    fn fwd(environment: &str, db: bool, port: u16, container_port: u16) -> Forward {
+        Forward {
+            environment: environment.into(),
+            db,
+            port,
+            container_port,
+            until_ms: i64::MAX,
+            permanent: false,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 停止轉送以 (對象, 主機 port) 找：兩個 Environment 用同一個容器 port 時停到正確的那一筆；
+    /// 對象或 port 不符 (別的 Environment、db、容器的 port) 都找不到
+    #[test]
+    fn forward_stop_finds_the_exact_forward() {
+        let list = vec![
+            fwd("web", false, 5173, 5173),
+            fwd("api", false, 15173, 5173),
+            fwd("", true, 15432, DB_PORT),
+        ];
+        let hit = |env: Option<&str>, port| find_forward(&list, env, port).map(|f| (f.environment.clone(), f.port));
+        assert_eq!(hit(Some("api"), 15173), Some(("api".into(), 15173)));
+        assert_eq!(hit(Some("web"), 5173), Some(("web".into(), 5173)));
+        assert_eq!(hit(None, 15432), Some((String::new(), 15432)));
+        for (env, port) in [
+            (Some("web"), 15173),
+            (Some("api"), 5173),
+            (Some("other"), 5173),
+            (None, 5173),
+            (Some(""), 15432),
+            (Some("api"), 15432),
+            (None, DB_PORT),
+        ] {
+            assert_eq!(hit(env, port), None, "{env:?} {port}");
+        }
+    }
+
+    /// 永久轉送以 (Environment、port) 比對：別的 Environment 的暫時轉送占用同一個主機 port 時，
+    /// 永久轉送列為等待中 (`active: false`)，不藏起來；對齊時也不把它當成已在轉送
+    #[test]
+    fn permanent_forwards_wait_when_another_environment_holds_the_port() {
+        assert!(serves(false, "a", 31999, Some("a"), 31999));
+        for (db, env, port, want, p) in [
+            (false, "a", 31999, Some("b"), 31999),
+            (false, "a", 31999, Some("a"), 31998),
+            (false, "", 31999, None, 31999),
+            (true, "", 31999, Some(""), 31999),
+            (false, "A", 31999, Some("a"), 31999),
+        ] {
+            assert!(!serves(db, env, port, want, p), "{db} {env} {port} {want:?} {p}");
+        }
+        assert!(serves(true, "", 31999, None, 31999));
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::with_workspace(Some("/w"));
+        for (name, slot, fw) in [("zzhold", 1, vec![31998]), ("zzwait", 2, vec![31999])] {
+            cfg.environments.insert(
+                name.into(),
+                agents::EnvironmentConfig {
+                    slot,
+                    forwards: fw,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        // zzhold 的暫時轉送占用主機 31999 (轉送到容器的 3000)
+        let stop = Arc::new(AtomicBool::new(false));
+        forwards().push(Forward {
+            environment: "zzhold".into(),
+            db: false,
+            port: 31999,
+            container_port: 3000,
+            until_ms: time::now_ms() + 600_000,
+            permanent: false,
+            stop: stop.clone(),
+        });
+        // zzhold 自己的暫時轉送占用主機 31998 但轉到容器的 3000 (zzhold 的永久轉送是 31998 → 31998)
+        forwards().push(Forward {
+            environment: "zzhold".into(),
+            db: false,
+            port: 31998,
+            container_port: 3000,
+            until_ms: time::now_ms() + 600_000,
+            permanent: false,
+            stop: stop.clone(),
+        });
+        let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
+        let row = |env: &str| list.iter().find(|f| f.environment == env && f.port == 31999).cloned();
+        assert!(row("zzhold").is_some_and(|f| f.active && !f.permanent && f.container_port == 3000));
+        // 同一個 Environment 的暫時轉送占用同一主機 port 但轉到別的容器 port：永久轉送仍列為等待，不當成已轉送
+        assert!(
+            list.iter()
+                .any(|f| f.environment == "zzhold" && f.port == 31998 && f.permanent && !f.active)
+        );
+        assert!(row("zzwait").is_some_and(|f| !f.active && f.permanent && f.container_port == 31999));
+        // 對齊：zzhold 的暫時轉送不受影響，zzwait 等待 (不搶占)
+        reconcile_forwards(&ctx);
+        let held: Vec<(String, bool)> = forwards()
+            .iter()
+            .filter(|f| f.port == 31999)
+            .map(|f| (f.environment.clone(), f.permanent))
+            .collect();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(held, [("zzhold".to_string(), false)]);
+    }
+
+    /// 永久轉送：主機的 port 只能同容器的 port；停止時對象要相符 (不能停掉別的 Environment 的轉送)；
+    /// 暫時轉送的主機 port 低於 1024 時拒絕 (proto 已擋，core 再確認)
+    #[test]
+    fn environment_forwards_are_bound_to_their_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::with_workspace(Some("/w"));
+        cfg.environments.insert(
+            "web".into(),
+            agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home.clone(), cfg);
+        let me = Username::parse("uran").unwrap();
+        let name = |n: &str| uran_web_proto::agents::Name::parse(n).unwrap();
+        let start = |env: &str, port, host_port, permanent| ForwardStart {
+            environment: name(env),
+            port,
+            host_port,
+            minutes: 30,
+            permanent,
+        };
+        assert!(
+            forward_start(&ctx, &me, &start("default", 3000, Some(13000), true))
+                .unwrap_err()
+                .contains("permanent")
+        );
+        for (port, host) in [(3000, Some(80)), (80, None), (3000, Some(0))] {
+            let e = forward_start(&ctx, &me, &start("default", port, host, false)).unwrap_err();
+            assert!(e.contains("1024"), "{port} {host:?}: {e}");
+        }
+        forward_start(&ctx, &me, &start("default", 3000, Some(3000), true)).unwrap();
+        let forwards = |env: &str| {
+            Config::load(&home)
+                .unwrap()
+                .environments
+                .get(env)
+                .map(|e| e.forwards.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(forwards("default"), [3000]);
+        let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
+        assert!(
+            list.iter()
+                .any(|f| f.environment == "default" && f.port == 3000 && f.container_port == 3000)
+        );
+        // 別的 Environment、db 的名義都停不掉
+        for env in [Some(name("web")), None] {
+            assert!(
+                forward_stop(
+                    &ctx,
+                    &me,
+                    &ForwardStop {
+                        port: 3000,
+                        environment: env
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(forwards("default"), [3000]);
+        forward_stop(
+            &ctx,
+            &me,
+            &ForwardStop {
+                port: 3000,
+                environment: Some(name("default")),
+            },
+        )
+        .unwrap();
+        assert!(forwards("default").is_empty());
     }
 
     /// 打開 Agent 頁面不啟動容器：被誘餌鎖住或沒在執行時回傳說明 (不是錯誤：其他設定照常顯示)；
@@ -1795,9 +2309,84 @@ mod tests {
         let v = view_agent_memory(&ctx, "default", "main").unwrap();
         assert!(v.starts_with(MEMORY_NOT_LOADED), "{v}");
         let f: AgentFile =
-            serde_json::from_value(json!({"name": "main", "file": "memory", "text": v + "\nmore"})).unwrap();
+            serde_json::from_value(json!({"name": "main", "file": "memory", "text": v.clone() + "\nmore",
+                                          "base": crate::assets::sha256_hex(v.as_bytes())}))
+            .unwrap();
         let e = agent_file(&ctx, &Masker::new(&[]), &Username::parse("uran").unwrap(), &f).unwrap_err();
         assert!(e.contains("not loaded"), "{e}");
+    }
+
+    /// Tool 權限的儲存帶開頁時的 SHA-256：之後被改過 (Agent、CLI) 就拒絕且不寫檔、不寫稽核；
+    /// 基準是畫面上 (遮蔽後) 的內容：送原始檔案的 SHA-256 (猜秘密) 或其他檔案的都不算
+    #[test]
+    fn agent_file_refuses_a_stale_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.entry("main".into()).or_default();
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        let mask = Masker::new(&["topsecretvalue".into()]);
+        let user = Username::parse("uran").unwrap();
+        let save = |text: &str, base: &str| {
+            let f: AgentFile =
+                serde_json::from_value(json!({"name": "main", "file": "settings", "text": text, "base": base}))
+                    .unwrap();
+            agent_file(&ctx, &mask, &user, &f)
+        };
+        let audits = || {
+            std::fs::read_dir(ctx.home.path(crate::audit::HOST_DIR))
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+                .matches("agents.main.settings")
+                .count()
+        };
+        let a = r#"{"permissions":{"allow":["Bash(ls)"]}}"#;
+        let b = r#"{"permissions":{"allow":["Bash(git status)"]}}"#;
+        let c = r#"{"permissions":{"deny":["Bash(rm)"]}}"#;
+        let loaded = agent_get(&ctx, &mask, "main").unwrap();
+        let base = loaded["settings_sha256"].as_str().unwrap().to_string();
+        assert_eq!(
+            base,
+            crate::assets::sha256_hex(loaded["settings"].as_str().unwrap().as_bytes())
+        );
+        save(a, &base).unwrap();
+        assert_eq!(audits(), 1);
+        // 同一個基準再存一次：檔案已改變 (是自己存的也一樣)
+        assert!(
+            save(b, &base)
+                .unwrap_err()
+                .contains("changed after the page was loaded")
+        );
+        // 開頁後 Agent 改了檔案：拒絕，檔案仍是 Agent 的版本
+        let base = agent_get(&ctx, &mask, "main").unwrap()["settings_sha256"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        crate::claude::write_agent_settings(&ctx.home, "main", c).unwrap();
+        assert!(save(b, &base).is_err());
+        assert_eq!(crate::claude::read_agent_settings(&ctx.home, "main").unwrap(), c);
+        assert_eq!(audits(), 1);
+        // 含秘密的檔案：基準只認遮蔽後的內容
+        let secret = r#"{"permissions":{"allow":["Bash(echo topsecretvalue)"]}}"#;
+        crate::claude::write_agent_settings(&ctx.home, "main", secret).unwrap();
+        let raw = crate::assets::sha256_hex(secret.as_bytes());
+        assert!(save(b, &raw).unwrap_err().contains("changed after the page was loaded"));
+        let shown = agent_get(&ctx, &mask, "main").unwrap();
+        assert!(!shown["settings"].as_str().unwrap().contains("topsecretvalue"));
+        let base = shown["settings_sha256"].as_str().unwrap();
+        assert_ne!(base, raw);
+        save(b, base).unwrap();
+        assert_eq!(crate::claude::read_agent_settings(&ctx.home, "main").unwrap(), b);
+        assert_eq!(audits(), 2);
+        // 大寫的 hex 在 proto 就拒絕 (位元組完全相等比對)
+        let f: Result<AgentFile, _> =
+            serde_json::from_value(json!({"name": "main", "file": "settings", "text": a, "base": base.to_uppercase()}));
+        assert!(f.is_err());
     }
 
     #[test]
@@ -1904,6 +2493,31 @@ mod tests {
         // 3000 (0BB8) 重複、8080 (1F90)；ESTABLISHED (01) 不算
         assert_eq!(listening(text), [3000, 8080]);
         assert!(listening("").is_empty());
+        assert_eq!(listen_inodes(text), [(3000, 1), (8080, 2)]);
+    }
+
+    /// 程序名稱：socket inode → 擁有者的 comm (pid 最小的)；格式不符的行略過，名稱清除控制字元並截斷
+    #[test]
+    fn listening_ports_show_their_process() {
+        let out = "s /proc/40/fd socket:[1]\n\
+                   s /proc/12/fd socket:[1]\n\
+                   s /proc/12/fd socket:[7]\n\
+                   s /proc/13/fd socket:[2]\n\
+                   s /proc/x/fd socket:[3]\n\
+                   s /proc/14/fd pipe:[4]\n\
+                   s /proc/15/fd socket:[abc]\n\
+                   c 12 node\n\
+                   c 40 vite\n\
+                   c 13 evil\u{1b}[31m name that is far too long to show\n\
+                   garbage\n\
+                   s 16 socket:[9]\n";
+        let owners = socket_owners(out);
+        assert_eq!(owners[&1], "node");
+        assert_eq!(owners[&7], "node");
+        assert_eq!(owners[&2].chars().count(), MAX_PROCESS_CHARS);
+        assert!(!owners[&2].contains('\u{1b}'), "{}", owners[&2]);
+        assert_eq!(owners.len(), 3);
+        assert!(socket_owners("").is_empty());
     }
 
     #[test]

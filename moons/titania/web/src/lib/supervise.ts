@@ -33,7 +33,7 @@ export const PERMISSION_MODE_OPTIONS = [
 ] as const;
 
 export const PERMISSION_MODE_HELP =
-  "session 與 Auto 的 permissions.defaultMode，下一個 session 生效。Auto 為 headless，需要詢問的操作一律拒絕。bypassPermissions 一律禁用。";
+  "session 與 Auto 的 permissions.defaultMode，下一個 session 生效。Auto 為 headless，需要詢問的操作一律拒絕；plan 時 Auto 不把任務交給這個 Agent。bypassPermissions 一律禁用。";
 
 /** 選單的值 → API 的值 (空字串為 null) */
 export function parsePermissionMode(s: string): string | null {

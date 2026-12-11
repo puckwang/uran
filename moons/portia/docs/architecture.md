@@ -4,12 +4,17 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 ## 範圍
 
-| 版本 | 做 | 不做 |
-|---|---|---|
-| v0.1 | npm、NuGet V3、PyPI Simple API 唯讀轉發 | publish、NuGet V2 |
-| | 套件名稱白名單，`record`／`enforce` 兩種模式 | 版本過濾、cooldown、聲望判斷 |
-| | JSON Lines 稽核紀錄 | 使用者認證 |
-| | 改寫回應內網址，讓套件檔都經過 proxy | 套件與 metadata 的 cache、回應壓縮 |
+- **v0.1**
+    - 做
+        - npm、NuGet V3、PyPI Simple API 唯讀轉發
+        - 套件名稱白名單，`record`／`enforce` 兩種模式
+        - JSON Lines 稽核紀錄
+        - 改寫回應內網址，讓套件檔都經過 proxy
+    - 不做
+        - publish、NuGet V2
+        - 版本過濾、cooldown、聲望判斷
+        - 使用者認證
+        - 套件與 metadata 的 cache、回應壓縮
 
 ## 請求流程
 
@@ -105,6 +110,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | | 只接受協定定義的路徑結構 |
 | | 解碼後含 `..`、`%`、`\` 的路徑視為無法辨識 |
 | redirect 繞過 | 上游 redirect 到 proxy 以外的位置時回 502 |
+| 連到本機或 metadata | 連線上游時 DNS 解析的結果剔除 loopback、未指定位址、link-local (含 `169.254.169.254`、`fe80::/10`)、廣播、multicast、`100.100.100.200`、`fd00:ec2::254`；IPv4-mapped、IPv4-compatible、NAT64 (`64:ff9b::`)、6to4 (`2002::/16`) 的 IPv6 依內嵌的 IPv4 判斷 |
+| | 全部被剔除時連線失敗；每次連線時檢查 (DNS 之後改變也擋)；網址是 IP 字面時由 uran 寫出設定時檢查 |
 | 名稱混淆 | 依各生態系規則正規化，見[白名單](configuration.md#白名單) |
 | 偽造 Host header | `enforce` 模式要設定 `public_url` |
 | 偽造稽核 IP | 要開啟 `trust_forwarded`，且只取 `X-Forwarded-For` 最後一個值 |
@@ -119,35 +126,33 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 設定 `upstreams` 時，也就是多個上游或私有 registry：
 
-| 風險 | 做法 |
-|---|---|
-| dependency confusion：私有上游故障時改用公有的同名套件 | 只有套件的 metadata 回 404 才問下一個上游 |
-| | 401、403、5xx、逾時、連線失敗回 502 |
-| | redirect 不往下：查擁有者時回 502 |
-| | 直接請求時的 redirect 見上方「redirect 繞過」 |
-| 以套件檔網址指定上游 | 擁有者以套件為單位 |
-| | 套件檔與其他 metadata 只向第一個有該套件的上游請求 |
-| | 沒有 `~/{host}/` 轉發 |
-| 憑證送到其他位置 | 憑證只在建立上游請求時附加 |
-| | 網址要在該上游的範圍之下：scheme、host、port、路徑前綴 |
-| | 不跟隨 redirect |
-| | metadata 內指向其他位置的網址，Portia 不會去請求 |
-| service index 把資源指到其他位置 | NuGet 的資源網址不在該上游範圍內時不採用，回 502 |
-| 客戶端指定憑證或目的地 | 客戶端的 `Authorization`、`X-NuGet-ApiKey`、`Cookie` 與 query 不轉送 |
-| | 路徑只能落在各上游的資源根之下 |
-| 以索引 API 讀帳號或列舉私有套件 | 索引不經白名單，所以只允許 npm 的 `-/ping` |
-| | `-/ping` 以原始路徑逐字元比對，不附憑證 |
-| | `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search`、根路徑等回 403 |
-| | NuGet 只有 Portia 產生的 service index，search 等不轉送 |
-| 帶憑證的請求跳出 repository | 路徑段解碼後為 `.`、`..` 或含 `\` 時回 404 |
-| | 無法辨識套件的請求不分 `mode` 回 403 |
-| 憑證外洩 | 憑證只在 `credential_file`，不在設定檔、環境變數、稽核、log |
-| | 網址含帳密時拒絕啟動 |
-| | 上游的 401、403、5xx 不轉送 body |
-| 明文與私有 CA | 只接受 `https` |
-| | `http` 要設 `allow_http` |
-| | 私有 CA 要設 `ca_file`，該上游就只信任它 |
-| 設定錯誤時不帶憑證照常服務 | `credential_file`、`ca_file` 讀不到或格式不符時拒絕啟動 |
+- **dependency confusion：私有上游故障時改用公有的同名套件**：只有套件的 metadata 回 404 才問下一個上游
+    - 401、403、5xx、逾時、連線失敗回 502
+    - redirect 不往下：查擁有者時回 502
+    - 直接請求時的 redirect 見上方「redirect 繞過」
+- **以套件檔網址指定上游**：擁有者以套件為單位
+    - 套件檔與其他 metadata 只向第一個有該套件的上游請求
+    - 沒有 `~/{host}/` 轉發
+- **憑證送到其他位置**：憑證只在建立上游請求時附加
+    - 網址要在該上游的範圍之下：scheme、host、port、路徑前綴
+    - 不跟隨 redirect
+    - metadata 內指向其他位置的網址，Portia 不會去請求
+- **service index 把資源指到其他位置**：NuGet 的資源網址不在該上游範圍內時不採用，回 502
+- **客戶端指定憑證或目的地**：客戶端的 `Authorization`、`X-NuGet-ApiKey`、`Cookie` 與 query 不轉送
+    - 路徑只能落在各上游的資源根之下
+- **以索引 API 讀帳號或列舉私有套件**：索引不經白名單，所以只允許 npm 的 `-/ping`
+    - `-/ping` 以原始路徑逐字元比對，不附憑證
+    - `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search`、根路徑等回 403
+    - NuGet 只有 Portia 產生的 service index，search 等不轉送
+- **帶憑證的請求跳出 repository**：路徑段解碼後為 `.`、`..` 或含 `\` 時回 404
+    - 無法辨識套件的請求不分 `mode` 回 403
+- **憑證外洩**：憑證只在 `credential_file`，不在設定檔、環境變數、稽核、log
+    - 網址含帳密時拒絕啟動
+    - 上游的 401、403、5xx 不轉送 body
+- **明文與私有 CA**：只接受 `https`
+    - `http` 要設 `allow_http`
+    - 私有 CA 要設 `ca_file`，該上游就只信任它
+- **設定錯誤時不帶憑證照常服務**：`credential_file`、`ca_file` 讀不到或格式不符時拒絕啟動
 
 ## 已知限制
 

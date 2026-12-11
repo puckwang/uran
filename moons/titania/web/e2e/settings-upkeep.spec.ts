@@ -1,0 +1,227 @@
+// 設定的私有 registry、待處理的設定遷移與 Agent 頁的負責的 Repository 的 E2E。
+// 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
+
+import { expect, test, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、style 屬性；測試刻意觸發的 400、409 以外不可有 console 錯誤 */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/status of 40[09]/.test(m.text())) errors.push(m.text());
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      (window as unknown as { __v: string[] }).__v = [...((window as unknown as { __v?: string[] }).__v ?? []), e.effectiveDirective];
+    });
+  });
+  return async () => {
+    expect(await page.evaluate(() => (window as unknown as { __v?: string[] }).__v ?? [])).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await page.locator("main [style], dialog [style]").count()).toBe(0);
+  };
+}
+
+async function choose(page: Page, name: string, option: string) {
+  await page.getByRole("combobox", { name, exact: true }).click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+interface Upkeep {
+  added: Record<string, unknown>[];
+  removedRepos: { agent: string; path: string }[];
+  applied: string[];
+}
+
+test.beforeEach(async ({ page, request }) => {
+  await request.get("/__e2e/reset");
+  track(page);
+});
+
+test.afterAll(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
+test("私有 registry：清單、新增前確認 (連線、順序、明文 http)、檢查、憑證不回傳", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/registries");
+  const rows = page.locator("table.up-t tbody tr:not(.up-g)");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("nexus");
+  await expect(rows.nth(0)).toContainText("憑證已設定");
+  await expect(rows.nth(0)).toContainText("私有 CA");
+  // NuGet 只有預設的 public：不能移動、移除
+  await expect(rows.nth(2).getByRole("button", { name: "移除 NuGet 的 public" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新增私有 registry" });
+  // 每個欄位旁都有說明
+  for (const l of ["生態系", "名稱", "網址", "認證", "CA"]) await expect(dialog.getByRole("button", { name: `${l}的說明` })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "允許 http 的說明" })).toBeVisible();
+
+  // 格式不對：不送出
+  await dialog.getByLabel("名稱", { exact: true }).fill("public");
+  await dialog.getByLabel("網址", { exact: true }).fill("http://feed.example.internal/index.json");
+  await dialog.getByRole("button", { name: "新增" }).click();
+  await expect(dialog).toContainText("public 是公有 registry 的名稱");
+  await expect(dialog).toContainText("http 要勾選「允許 http」");
+
+  await choose(page, "生態系", "NuGet");
+  await choose(page, "認證", "Basic");
+  await dialog.getByLabel("名稱", { exact: true }).fill("feed");
+  await dialog.getByLabel("憑證", { exact: true }).fill("userpass");
+  await dialog.getByLabel("CA", { exact: true }).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+  await dialog.getByRole("checkbox", { name: "允許 http" }).check();
+  await expect(dialog).toContainText("憑證以明文傳送");
+  await dialog.getByRole("button", { name: "新增" }).click();
+  await expect(dialog).toContainText("格式為 帳號:密碼");
+  await dialog.getByLabel("憑證", { exact: true }).fill("ci:s3cret");
+  await dialog.getByRole("button", { name: "新增" }).click();
+
+  // 先確認：取消時不送出
+  const confirm = page.getByRole("dialog", { name: "確認新增 registry" });
+  await expect(confirm).toContainText("Portia 會連到 http://feed.example.internal/index.json");
+  await expect(confirm).toContainText("排在 NuGet 的公有 registry 與其他 registry 之前");
+  await expect(confirm).toContainText("http 明文");
+  await expect(confirm).toContainText("registry-feed");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).added).toEqual([]);
+
+  await dialog.getByRole("button", { name: "新增" }).click();
+  await confirm.getByRole("button", { name: "確認新增" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(rows).toHaveCount(4);
+  const feed = rows.filter({ hasText: "feed" });
+  await expect(feed).toContainText("1");
+  await expect(feed).toContainText("憑證已設定");
+  await expect(feed).toContainText("http");
+  await expect(page.locator("main")).not.toContainText("s3cret");
+  const added = ((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).added;
+  expect(added).toEqual([{ ecosystem: "nuget", name: "feed", url: "http://feed.example.internal/index.json", auth: "basic", credential: "[set]", ca: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", allow_http: true }]);
+
+  // 再開對話框：上一次的憑證不留
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(dialog.getByLabel("名稱", { exact: true })).toHaveValue("");
+  // 速率限制 (core 回 409)：顯示錯誤
+  await dialog.getByLabel("名稱", { exact: true }).fill("limited");
+  await dialog.getByLabel("網址", { exact: true }).fill("https://limited.example.internal/npm");
+  await dialog.getByRole("button", { name: "新增" }).click();
+  await confirm.getByRole("button", { name: "確認新增" }).click();
+  await expect(dialog).toContainText("too many upstream changes");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await settle(page);
+  await done();
+});
+
+test("私有 registry：public 排到私有之前、移除私有前確認", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/registries");
+  const rows = page.locator("table.up-t tbody tr:not(.up-g)");
+  await expect(rows).toHaveCount(3);
+  // public 上移到 nexus 之前：確認
+  await page.getByRole("button", { name: "上移 npm 的 public" }).click();
+  const order = page.getByRole("dialog", { name: "公有 registry 排到私有之前" });
+  await expect(order).toContainText("public → nexus");
+  await expect(order).toContainText("別人可在公有 registry 註冊");
+  await order.getByRole("button", { name: "取消" }).click();
+  await expect(rows.nth(0)).toContainText("nexus");
+  await page.getByRole("button", { name: "上移 npm 的 public" }).click();
+  await order.getByRole("button", { name: "確認調整順序" }).click();
+  await expect(rows.nth(0)).toContainText("public");
+  // 改回來 (收緊)：不必確認
+  await page.getByRole("button", { name: "上移 npm 的 nexus" }).click();
+  await expect(rows.nth(0)).toContainText("nexus");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "移除 npm 的 nexus" }).click();
+  const remove = page.getByRole("dialog", { name: "移除 registry" });
+  await expect(remove).toContainText("它的套件名稱改由公有 registry 解析");
+  await expect(remove).toContainText("registry-nexus");
+  await remove.getByRole("button", { name: "確認移除" }).click();
+  await expect(rows.filter({ hasText: "nexus" })).toHaveCount(0);
+  await settle(page);
+  await done();
+});
+
+test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，刪除前確認，以清單上的路徑原樣送出", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/reviewer");
+  const sec = page.getByRole("region", { name: "負責的 Repository" });
+  await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
+  await expect(sec.getByText(/push 只能推這些 repo/)).toBeVisible();
+  const rows = sec.locator("table.grid tbody tr");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0)).not.toContainText("gitlab/group/app/1/repo");
+  await rows.nth(0).getByRole("button", { name: /^刪除 gitlab\/group\/app\/2\/repo/ }).click();
+  const dialog = page.getByRole("dialog", { name: "刪除 repo 登記" });
+  await expect(dialog).toContainText("gitlab/group/app/2/repo");
+  await expect(dialog).toContainText("只刪登記，不刪 workspace 的檔案");
+  await expect(dialog).toContainText("這個路徑不能 push，直到 Agent 再次登記");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).removedRepos).toEqual([]);
+
+  await rows.nth(0).getByRole("button", { name: /^刪除 gitlab\/group\/app\/2\/repo/ }).click();
+  await dialog.getByRole("button", { name: "刪除登記" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(sec).toContainText("沒有");
+  expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).removedRepos).toEqual([{ agent: "reviewer", path: "gitlab/group/app/2/repo" }]);
+  await settle(page);
+  await done();
+});
+
+test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用前確認放寬的項目 (隱藏字元可見)，之後提示 uran start；設定頁不再顯示", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  const bell = page.locator("button.bell");
+  const panel = page.getByRole("region", { name: "待處理" });
+  const row = panel.locator(".bell-list li").filter({ hasText: "設定遷移待確認" });
+  await bell.click();
+  await expect(row).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await request.get("/__e2e/migration");
+  await page.goto("/#/settings/network");
+  await expect(page.locator(".side-main .callout")).toHaveCount(0);
+  await bell.click();
+  await expect(row).toContainText("設定遷移待確認：2026120101_gitlab_scope");
+  await expect(row.getByRole("button", { name: /^略過/ })).toHaveCount(0);
+
+  // 等待確認時其他寫入被拒絕 (409)：照常顯示錯誤
+  await page.keyboard.press("Escape");
+  await page.goto("/#/settings/registries");
+  await page.getByRole("button", { name: "移除 npm 的 nexus" }).click();
+  await page.getByRole("dialog", { name: "移除 registry" }).getByRole("button", { name: "確認移除" }).click();
+  await expect(page.locator("#toasts")).toContainText("a settings migration is waiting for confirmation");
+
+  await bell.click();
+  await row.getByRole("button", { name: "套用" }).click();
+  const dialog = page.getByRole("dialog", { name: "套用設定遷移" });
+  await expect(dialog).toContainText("gitlab.trusted_users: 空白改為所有成員�");
+  await expect(dialog).not.toContainText(String.fromCodePoint(0x202e));
+  await expect(dialog).toContainText("package.learn: 開放 PyPI");
+  await expect(dialog).toContainText("下次 uran start");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  // 對話框關閉後待處理仍開著
+  await expect(row).toBeVisible();
+  expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).applied).toEqual([]);
+
+  await row.getByRole("button", { name: "套用" }).click();
+  await dialog.getByRole("button", { name: "套用" }).click();
+  await expect(page.locator("#toasts")).toContainText("已套用；需要在終端機執行 uran start 才會生效");
+  await expect(row).toHaveCount(0);
+  await expect(panel).toContainText("需要在終端機執行 uran start 才會生效");
+  expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).applied).toEqual(["2026120101_gitlab_scope"]);
+  await settle(page);
+  await done();
+});

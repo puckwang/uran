@@ -1,4 +1,4 @@
-//! 誘餌檔 (docs/architecture.md 的「誘餌檔」)：每個執行中的 agent 容器內，由 daemon 以 root 執行
+//! 誘餌檔 (docs/tasks.md 的「誘餌檔」)：每個執行中的 agent 容器內，由 daemon 以 root 執行
 //! `/opt/uran/hooks/decoy-watch.py` 建立看起來像秘密的檔案並以 inotify 監看。任何程式碰到時：
 //! 寫稽核、停止整個 Environment 的容器、鎖住 (`state/decoy-locks.json`)，直到使用者確認
 //! (`uran decoy ack`、WebUI)。位置依 `agent.decoy_locations`：`system` 與 `root` 在容器自己的檔案系統，

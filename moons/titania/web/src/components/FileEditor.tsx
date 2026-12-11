@@ -1,7 +1,7 @@
 // CLAUDE.md、settings.json、status line 等整個檔案的編輯區：上方的 Toolbar (格式、格式整理、放大)，放大為全畫面對話框 (右上角縮小或 Esc)
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { type EditorKind, formatText } from "../lib/tidy";
+import { type EditorKind, formatText, jsonError } from "../lib/tidy";
 import { Icon, type IconName } from "./Icon";
 import { Dialog, Txt } from "./ui";
 
@@ -105,9 +105,11 @@ export function FileEditor({ kind, name, label, value, onChange, className, rows
       onChange={(e) => edit(e.target.value)}
     />
   );
-  const error = err && (
-    <span className="field-e" role="alert">
-      <Txt value={err} />
+  // JSON 在輸入中就檢查 (格式整理的錯誤優先)
+  const shown = err ?? (kind === "json" && !disabled ? jsonError(value) : null);
+  const error = shown && (
+    <span className="field-e" role={err ? "alert" : "status"}>
+      <Txt value={shown} />
     </span>
   );
   return (

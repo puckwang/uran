@@ -1,0 +1,209 @@
+// 手機 (390px)：導覽抽屜、跳到主要內容、篩選收合、稽核的卡片與日期分組、設定的內層選單、核准按鈕、對話的清單與內容分開、
+// 登入的倒數、複製指令。假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
+
+import { expect, test, type Page } from "@playwright/test";
+import { settle, track } from "./settle";
+
+test.use({ viewport: { width: 390, height: 844 } });
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、style 屬性；測試刻意觸發的 4xx 以外不可有 console 錯誤 */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if ((m.type() === "error" || m.type() === "warning") && !/status of 4(0[019]|29)/.test(m.text())) errors.push(m.text());
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      (window as unknown as { __v: string[] }).__v = [...((window as unknown as { __v?: string[] }).__v ?? []), e.effectiveDirective];
+    });
+  });
+  return async () => {
+    expect(await page.evaluate(() => (window as unknown as { __v?: string[] }).__v ?? [])).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await page.locator("[style]").count()).toBe(0);
+  };
+}
+
+/** 整頁不水平捲動 */
+async function noHScroll(page: Page, what: string) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over, what).toBeLessThanOrEqual(0);
+}
+
+test.beforeEach(({ page }) => track(page));
+
+test.afterEach(async ({ request }) => {
+  await request.get("/__e2e/approvals?reset=1");
+  await request.get("/__e2e/reset");
+});
+
+test("手機：導覽收成抽屜 (預設關閉，換頁、Esc、點背景關閉)；跳到主要內容；每頁不水平捲動", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const nav = page.getByRole("navigation", { name: "主要" });
+  const tog = page.getByRole("button", { name: "開啟導覽" });
+  await expect(nav).toBeHidden();
+  await expect(tog).toHaveAttribute("aria-expanded", "false");
+  // 頂列的按鈕至少 44px
+  expect((await tog.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // 開啟 → 點導覽項目換頁後關閉
+  await tog.click();
+  await expect(nav).toBeVisible();
+  await expect(page.getByRole("button", { name: "關閉導覽" }).first()).toHaveAttribute("aria-expanded", "true");
+  await nav.getByRole("link", { name: /^任務/ }).click();
+  await expect(page).toHaveURL(/#\/tasks/);
+  await expect(nav).toBeHidden();
+  // Esc 關閉，焦點回到開關
+  await tog.click();
+  await expect(nav).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav).toBeHidden();
+  await expect(tog).toBeFocused();
+  // 點背景關閉
+  await tog.click();
+  await page.locator(".nav-back").click({ position: { x: 370, y: 400 } });
+  await expect(nav).toBeHidden();
+  // 跳到主要內容：第一個 Tab
+  await page.goto("/#/approvals");
+  await page.reload();
+  await expect(page.locator("main h1")).toHaveCount(1);
+  await page.keyboard.press("Tab");
+  const skip = page.getByRole("link", { name: "跳到主要內容" });
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport();
+  await skip.press("Enter");
+  await expect(page.locator("#main")).toBeFocused();
+  // 每頁不水平捲動
+  for (const r of ["#/", "#/agents", "#/agents/main", "#/chats", "#/auto", "#/tasks", "#/approvals", "#/environments", "#/audit/host", "#/system", "#/settings/general"]) {
+    await page.goto(`/${r}`);
+    await expect(page.locator("main h1")).toHaveCount(1);
+    await settle(page);
+    await noHScroll(page, r);
+  }
+  await done();
+});
+
+test("手機：篩選收成按鈕 (顯示已套用的數量)；稽核為卡片並依日期分組；內層選單為下拉", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/audit/host");
+  const filters = page.locator(".filters");
+  const tog = filters.getByRole("button", { name: /^篩選/ });
+  await expect(tog).toHaveText("篩選");
+  await expect(page.locator(".filters-body")).toBeHidden();
+  await tog.click();
+  await expect(page.locator(".filters-body")).toBeVisible();
+  await page.getByRole("combobox", { name: "類別", exact: true }).click();
+  await page.getByRole("option", { name: "登入", exact: true }).click();
+  await expect(tog).toHaveText("篩選 (1)");
+  // 日期列 + 卡片 (表頭隱藏，每列是一張卡)
+  await expect(page.locator("tr.au-day").first()).toHaveText(/^\d{4}-\d{2}-\d{2}/);
+  await expect(page.locator("table.au-table thead")).toBeHidden();
+  const row = page.locator("table.au-table tbody tr:not(.au-day)").first();
+  const box = (await row.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(390);
+  expect(await row.evaluate((e) => getComputedStyle(e).display)).not.toBe("table-row");
+  // 內層選單：下拉 (換頁)
+  const sub = page.getByRole("navigation", { name: "稽核" });
+  await expect(sub.getByRole("link")).toHaveCount(0);
+  await sub.getByRole("combobox", { name: "稽核" }).click();
+  await page.getByRole("option", { name: "Tool", exact: true }).click();
+  await expect(page).toHaveURL(/#\/audit\/tools/);
+  await page.goto("/#/settings/general");
+  await page.getByRole("navigation", { name: "設定" }).getByRole("combobox", { name: "設定" }).click();
+  await page.getByRole("option", { name: "版本", exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings\/version$/);
+  await noHScroll(page, "settings/version");
+  await done();
+});
+
+test("手機：核准的按鈕一列平分且至少 44px 高", async ({ page, request }) => {
+  const done = await guard(page);
+  await request.get("/__e2e/approvals?reset=1&more=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.locator("article.ap-card").first();
+  const ok = (await card.getByRole("button", { name: "核准" }).boundingBox())!;
+  const no = (await card.getByRole("button", { name: "拒絕" }).boundingBox())!;
+  const c = (await card.boundingBox())!;
+  expect(ok.height).toBeGreaterThanOrEqual(44);
+  expect(Math.abs(ok.width - no.width)).toBeLessThanOrEqual(2);
+  expect(ok.width + no.width).toBeGreaterThan(c.width * 0.7);
+  expect(Math.round(ok.y)).toBe(Math.round(no.y));
+  await noHScroll(page, "approvals");
+  await done();
+});
+
+test("手機：對話的清單與內容分開顯示，內容頁有回清單的鈕；權限詢問的按鈕平分一列", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats");
+  // 只有清單 (不自動打開第一個對話)
+  await expect(page).toHaveURL(/#\/chats$/);
+  await page.getByRole("button", { name: "新對話" }).click();
+  const pane = page.getByRole("region", { name: "新對話" });
+  const first = pane.getByRole("textbox", { name: "第一句" });
+  await first.fill("在 team/app 加上匯出 CSV");
+  await first.press("Enter");
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+  await expect(page.locator(".ch-wrap")).toHaveClass(/ch-only-pane/);
+  await expect(page.locator(".ch-row")).toBeHidden();
+  const card = page.getByRole("region", { name: "權限詢問" });
+  const allow = (await card.getByRole("button", { name: "允許" }).boundingBox())!;
+  const deny = (await card.getByRole("button", { name: "拒絕" }).boundingBox())!;
+  expect(allow.height).toBeGreaterThanOrEqual(44);
+  expect(Math.abs(allow.width - deny.width)).toBeLessThanOrEqual(2);
+  await noHScroll(page, "chat");
+  // 鈴鐺：權限詢問不能略過
+  await page.locator("button.bell").click();
+  const bell = page.locator("#bell-panel");
+  await expect(bell).toContainText("權限詢問");
+  await expect(bell.getByRole("button", { name: /^略過：.*權限詢問/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // 回清單
+  await page.getByRole("link", { name: "對話清單" }).click();
+  await expect(page).toHaveURL(/#\/chats$/);
+  await expect(page.locator(".ch-wrap")).toHaveClass(/ch-only-list/);
+  await expect(page.locator(".ch-row")).toHaveCount(1);
+  await done();
+});
+
+test("手機：登入嘗試太多次時倒數，時間到才能再按；複製重建的指令", async ({ page, context }) => {
+  const done = await guard(page);
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("throttled");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  const btn = page.locator("form button[type=submit]");
+  await expect(btn).toHaveText(/^登入 \([12]\)$/);
+  await expect(btn).toBeDisabled();
+  await expect(page.getByRole("alert")).toContainText(/嘗試太多次，[12] 秒後可再試/);
+  await expect(btn).toHaveText("登入", { timeout: 4000 });
+  await expect(btn).toBeEnabled();
+  // 複製：agent image 過舊時的重建指令 (頁面不允許讀剪貼簿，改記下寫入的內容)
+  await context.grantPermissions(["clipboard-write"]);
+  await page.addInitScript(() => {
+    const w = window as unknown as { __copied?: string };
+    const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = (t: string) => {
+      w.__copied = t;
+      return orig(t);
+    };
+  });
+  await login(page);
+  await page.goto("/#/settings/version");
+  const copy = page.getByRole("button", { name: "複製重建的指令" });
+  await copy.click();
+  await expect(copy).toHaveAttribute("title", "已複製");
+  expect(await page.evaluate(() => (window as unknown as { __copied?: string }).__copied)).toBe("uran start --rebuild");
+  await done();
+});

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -71,6 +71,114 @@ pub struct Oberon {
     audit_root: Mutex<Option<std::path::PathBuf>>,
     /// 條款風險的判斷每次重讀這個資料目錄的設定與 Secret；`None` 時以連線的設定、OAuth 判斷 (測試)
     terms_home: Mutex<Option<crate::home::Home>>,
+    /// 寫入 GitLab 的請求的重送保護 (見 [`REPLAYED_OPS`])
+    replays: Replays,
+}
+
+/// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。
+/// miranda 逾時後 core 與 oberon 仍會完成，agent 以同樣參數重試時拿到上次的結果，不會重複留言。
+/// 只限重送會多建立一份的 op：`review`、`issue_update`、`mr_update` 重送的結果相同，而且同樣的參數可能是刻意的
+/// (approve、unapprove 後再 approve；第二輪審查的 draft 要發布)，不攔截。
+/// push 不在其中 (oberon 比對遠端分支，已是同一個 commit 時回報 `up_to_date`)
+const REPLAYED_OPS: &[&str] = &["comment", "create_mr"];
+/// 結果保留的時間
+const REPLAY_TTL: Duration = Duration::from_secs(30 * 60);
+/// 保留的筆數上限 (超過時丟掉最舊的)
+const REPLAY_MAX: usize = 512;
+
+enum Replay {
+    Running,
+    Done(Instant, Value),
+    /// 結果不明 (逾時、連線中斷、GitLab 回報可能已執行)：同樣的請求不再送出
+    Unknown(Instant),
+}
+
+/// 以 op 與參數的 SHA-256 為鍵。執行中的同樣請求立即回錯誤；成功的回傳上次的結果 (加上 `replayed`)；
+/// 結果不明的拒絕；確定失敗的可以重試
+#[derive(Default)]
+struct Replays {
+    map: Mutex<std::collections::BTreeMap<[u8; 32], Replay>>,
+}
+
+impl Replays {
+    fn run(
+        &self,
+        op: &str,
+        args: &Value,
+        f: impl FnOnce() -> std::result::Result<Value, CallError>,
+    ) -> std::result::Result<Value, CallError> {
+        if !REPLAYED_OPS.contains(&op) {
+            return f();
+        }
+        let key: [u8; 32] = sha2::Sha256::digest(json!({"op": op, "args": args}).to_string()).into();
+        {
+            let mut g = self
+                .map
+                .lock()
+                .map_err(|_| CallError::NotSent(Error::new("oberon: lock poisoned")))?;
+            let now = Instant::now();
+            g.retain(|_, r| match r {
+                Replay::Running => true,
+                Replay::Done(t, _) | Replay::Unknown(t) => now.duration_since(*t) < REPLAY_TTL,
+            });
+            match g.get(&key) {
+                Some(Replay::Running) => {
+                    return Err(CallError::Failed(Error::new(
+                        "the same request is still being processed and was not sent again; call again later with the same arguments to get its result",
+                    )));
+                }
+                Some(Replay::Done(_, v)) => {
+                    let mut v = v.clone();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("replayed".into(), json!(true));
+                    }
+                    return Ok(v);
+                }
+                Some(Replay::Unknown(_)) => {
+                    return Err(CallError::Failed(Error::new(
+                        "an earlier identical request may already have been applied (its result is unknown), so it was not sent again; check GitLab before trying again",
+                    )));
+                }
+                None => {}
+            }
+            while g.len() >= REPLAY_MAX {
+                let oldest = g
+                    .iter()
+                    .filter_map(|(k, r)| match r {
+                        Replay::Done(t, _) | Replay::Unknown(t) => Some((*t, *k)),
+                        Replay::Running => None,
+                    })
+                    .min();
+                match oldest {
+                    Some((_, k)) => g.remove(&k),
+                    // 全部都在執行中 (請求有並行上限，實際不會發生)
+                    None => break,
+                };
+            }
+            g.insert(key, Replay::Running);
+        }
+        // 執行途中 panic 也要移除 Running
+        struct Guard<'a>(&'a Replays, [u8; 32], Option<Replay>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut g) = self.0.map.lock() {
+                    match self.2.take() {
+                        Some(r) => g.insert(self.1, r),
+                        None => g.remove(&self.1),
+                    };
+                }
+            }
+        }
+        let mut guard = Guard(self, key, None);
+        let out = f();
+        guard.2 = match &out {
+            Ok(v) => Some(Replay::Done(Instant::now(), v.clone())),
+            Err(CallError::Unknown(_)) => Some(Replay::Unknown(Instant::now())),
+            Err(CallError::Failed(e)) if e.0.contains("may have been applied") => Some(Replay::Unknown(Instant::now())),
+            Err(_) => None,
+        };
+        out
+    }
 }
 
 /// oberon 的 GitLab API 呼叫紀錄 (`{"event":"api",...}`)
@@ -297,6 +405,9 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         _ => return Err(Error::new("unknown task kind")),
     };
     let (label, allow_untrusted_creators) = cfg.kind(kind).ok_or_else(|| Error::new("unknown task kind"))?;
+    if !cfg.enabled {
+        return Err(Error::new("gitlab.enabled is off"));
+    }
     if !cfg.handles(kind) {
         return Err(Error::new(format!(
             "gitlab.allow.{} is off",
@@ -658,7 +769,12 @@ impl Oberon {
     }
 
     /// 同 [`Oberon::call`]，錯誤分成確定沒送出 (可以重試)、結果不明與 oberon 回覆的錯誤
+    /// 寫入 GitLab 的 op 經過重送保護 (見 [`REPLAYED_OPS`])
     pub fn call_checked(&self, op: &str, args: Value, timeout: Duration) -> std::result::Result<Value, CallError> {
+        self.replays.run(op, &args, || self.send_and_wait(op, &args, timeout))
+    }
+
+    fn send_and_wait(&self, op: &str, args: &Value, timeout: Duration) -> std::result::Result<Value, CallError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -698,6 +814,14 @@ impl Oberon {
     pub fn terms_from(&self, home: crate::home::Home) {
         if let Ok(mut f) = self.terms_home.lock() {
             *f = Some(home);
+        }
+    }
+
+    /// 接受新任務用的設定：有資料目錄時為 [`GitlabConfig::current`]，否則為連線的設定 (測試)
+    fn current(&self, cfg: &GitlabConfig) -> GitlabConfig {
+        match self.terms_home.lock().ok().and_then(|h| h.clone()) {
+            Some(h) => cfg.current(&h),
+            None => cfg.clone(),
         }
     }
 
@@ -817,7 +941,9 @@ impl Oberon {
             if value.get("event").is_some() {
                 let ev: Event = serde_json::from_value(value).map_err(|_| Error::new("oberon: invalid event"))?;
                 let accepted = if ev.event == "new_task" {
-                    match accept_trigger(store, cfg, &self.terms(cfg), &ev.task) {
+                    // 存檔後收緊的設定立即生效 (與處理請求相同，[`GitlabConfig::current`])
+                    let now = self.current(cfg);
+                    match accept_trigger(store, &now, &self.terms(&now), &ev.task) {
                         Ok(a) => Some(a),
                         Err(e) => {
                             dlog!("gitlab task refused: {}", crate::sanitize::terminal_safe(&e.0));
@@ -876,6 +1002,116 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// 同樣的寫入 (op 與參數相同) 不再送一次：成功的回傳上次的結果；結果不明的拒絕；確定失敗的可以重試
+    #[test]
+    fn identical_gitlab_writes_are_not_sent_twice() {
+        let sent = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = sent.clone();
+        let link = Oberon::fake(move |op, args| {
+            let body = args["body"].as_str().unwrap_or_default().to_string();
+            s2.lock().unwrap().push(format!("{op}:{body}"));
+            match body.as_str() {
+                "502" => Err("POST /x: HTTP 502 (temporary, not retried: may have been applied)".into()),
+                "refused" => Err("GitLab said no".into()),
+                _ => Ok(json!({"note_id": 5})),
+            }
+        });
+        let n = || sent.lock().unwrap().len();
+        let comment = |body: &str| {
+            link.call(
+                "comment",
+                json!({"project_id": 7, "iid": 3, "body": body}),
+                COMMENT_TIMEOUT,
+            )
+        };
+        let first = comment("LGTM").unwrap();
+        assert!(first.get("replayed").is_none());
+        let again = comment("LGTM").unwrap();
+        assert_eq!(again["replayed"], true);
+        assert_eq!(again["note_id"], 5);
+        assert_eq!(n(), 1, "the retry is not sent to oberon");
+        // 內容不同 (空白不同也算) 或回覆對象不同：照常送出
+        comment("LGTM ").unwrap();
+        link.call(
+            "comment",
+            json!({"project_id": 7, "iid": 3, "body": "LGTM", "reply_to": 9}),
+            COMMENT_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(n(), 3);
+        // GitLab 回報可能已執行：不再送出
+        assert!(comment("502").is_err());
+        let e = comment("502").unwrap_err().0;
+        assert!(e.contains("may already have been applied"), "{e}");
+        assert_eq!(n(), 4);
+        // 確定失敗：可以重試
+        assert!(comment("refused").is_err());
+        assert!(comment("refused").is_err());
+        assert_eq!(n(), 6);
+        // 讀取與不在名單內的 op 一律送出
+        link.call("mr_head", json!({"project_id": 7, "iid": 3}), COMMENT_TIMEOUT)
+            .unwrap();
+        link.call("mr_head", json!({"project_id": 7, "iid": 3}), COMMENT_TIMEOUT)
+            .unwrap();
+        assert_eq!(n(), 8);
+        // 另一個連線物件 (重啟後的 daemon)：不沿用
+        let fresh = Oberon::fake(|_, _| Ok(json!({"note_id": 6})));
+        let r = fresh
+            .call(
+                "comment",
+                json!({"project_id": 7, "iid": 3, "body": "LGTM"}),
+                COMMENT_TIMEOUT,
+            )
+            .unwrap();
+        assert_eq!(r["note_id"], 6);
+    }
+
+    /// 逾時 (結果不明) 的寫入不再送出；執行中的同樣請求立即回錯誤，不同的請求照常進行
+    #[test]
+    fn unknown_and_running_writes_are_refused() {
+        let silent = Oberon::with_writer(Box::new(std::io::sink()));
+        let args = json!({"project_id": 7, "iid": 3, "body": "x"});
+        let e = silent
+            .call("comment", args.clone(), Duration::from_millis(10))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("did not answer in time"), "{e}");
+        let e = silent
+            .call("comment", args.clone(), Duration::from_millis(10))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("may already have been applied"), "{e}");
+        let r = Replays::default();
+        let out = r.run("comment", &args, || {
+            let e = r.run("comment", &args, || panic!("must not run twice")).unwrap_err();
+            assert!(e.into_error().0.contains("still being processed"));
+            assert!(r.run("comment", &json!({"body": "y"}), || Ok(json!({}))).is_ok());
+            Ok(json!({"note_id": 1}))
+        });
+        assert!(out.is_ok());
+        // panic 後不留下執行中的紀錄
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = r.run("create_mr", &args, || panic!("boom"));
+        }));
+        assert!(caught.is_err());
+        assert!(r.run("create_mr", &args, || Ok(json!({}))).is_ok());
+        // 重送結果相同的 op 不攔截：approve、unapprove 後再 approve 要真的送出
+        let approve = json!({"project_id": 7, "iid": 3, "action": "approve"});
+        let sent = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            for op in ["review", "issue_update", "mr_update"] {
+                let v = r
+                    .run(op, &approve, || {
+                        sent.set(sent.get() + 1);
+                        Ok(json!({}))
+                    })
+                    .unwrap();
+                assert!(v.get("replayed").is_none());
+            }
+        }
+        assert_eq!(sent.get(), 6);
     }
 
     /// 只有確定沒送出 (未連線、內容沒寫完) 是 NotSent；換行沒寫出、逾時、oberon 的錯誤都不是 (可能已執行)
@@ -993,6 +1229,48 @@ mod tests {
             changes: None,
             mr_sha: None,
         }
+    }
+
+    /// 新任務 (繞過)：daemon 啟動後存檔的收緊 (移除信任的人、排除專案的路徑大小寫變形、關閉 GitLab、改 url) 立即生效；
+    /// 放寬 (新的信任者) 要重啟；設定讀不到時拒絕 (fail closed)
+    #[test]
+    fn new_tasks_follow_the_saved_tightening() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let start = cfg();
+        let mut saved = crate::config::Config {
+            gitlab: start.clone(),
+            ..Default::default()
+        };
+        saved.save(&home).unwrap();
+        let link = Oberon::default();
+        link.terms_from(home.clone());
+        let accept = |author: &str, iid: u64| {
+            let now = link.current(&start);
+            let mut t = task(7, author, "x");
+            t.iid = iid;
+            accept_trigger(&s, &now, &oauth(&now), &t)
+        };
+        assert!(accept("alice", 1).is_ok());
+        let tight: [&dyn Fn(&mut GitlabConfig); 4] = [
+            &|g| g.trusted_users = vec!["bob".into()],
+            &|g| g.exclude.projects = vec![crate::config::ProjectRef::Path("G/p".into())],
+            &|g| g.enabled = false,
+            &|g| g.url = "https://other.example.com".into(),
+        ];
+        for (n, f) in tight.iter().enumerate() {
+            let mut c = saved.clone();
+            f(&mut c.gitlab);
+            c.save(&home).unwrap();
+            assert!(accept("alice", 10 + n as u64).is_err(), "case {n}");
+        }
+        // 放寬：啟動時的設定為上限
+        saved.gitlab.trusted_users.push("mallory".into());
+        saved.save(&home).unwrap();
+        assert!(accept("mallory", 20).is_err());
+        // 讀不到：拒絕
+        std::fs::write(home.path(crate::home::SETTINGS), "gitlab = 3\n").unwrap();
+        assert!(accept("alice", 21).is_err());
     }
 
     /// bot 自己觸發：在信任名單內才接受；任務鏈的深度 (人觸發為 0，bot 觸發為同一個 MR／Issue 或開出它的任務 + 1)，
@@ -1621,16 +1899,21 @@ mod tests {
             .unwrap();
         assert_eq!(call.join().unwrap().unwrap(), json!({"note_id": 42}));
         // 錯誤的 `retry`：確定沒有改動 GitLab 的才是 NotApplied (沒有這個欄位時為 Failed)
-        for (line, not_applied) in [
+        // 參數各不相同 (同樣的寫入不再送出)
+        for (n, (line, not_applied)) in [
             (
                 r#"{"id":ID,"ok":false,"error":"not sent: not initialized","retry":true}"#,
                 true,
             ),
             (r#"{"id":ID,"ok":false,"error":"not sent: not initialized"}"#, false),
             (r#"{"id":ID,"ok":false,"error":"HTTP 502","retry":false}"#, false),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let l3 = link.clone();
-            let call = std::thread::spawn(move || l3.call_checked("comment", json!({"x": 1}), Duration::from_secs(5)));
+            let call =
+                std::thread::spawn(move || l3.call_checked("comment", json!({"x": 2, "n": n}), Duration::from_secs(5)));
             let mut text = String::new();
             while !text.contains('\n') {
                 text.push_str(&core_out.recv().unwrap());

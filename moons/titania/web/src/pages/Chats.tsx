@@ -1,0 +1,754 @@
+// 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：左側清單 (未結束、全部)，右側為對話 (即時更新、權限詢問、下一句) 與「變更」(diff)；
+// 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
+
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { AgentDetail, ChatList, ChatStarted, ChatView, DashboardView, DiffView, PermitView } from "../api/types";
+import { AgentAvatar, AgentName } from "../components/AgentAvatar";
+import { errText, useAgentList } from "../components/ChatDialogs";
+import { Composer } from "../components/Composer";
+import { Icon } from "../components/Icon";
+import { POLL } from "../components/OverviewContext";
+import { Select } from "../components/Select";
+import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { compactCount } from "../lib/board";
+import { chatListFolded, chatListWidth } from "../lib/prefs";
+import {
+  runningTool,
+  activeAsk,
+  canClose,
+  canSend,
+  canStop,
+  clampListWidth,
+  checkChatText,
+  cleanBlock,
+  countdown,
+  diffKind,
+  LIST_WIDTH,
+  diffStat,
+  firstWaiting,
+  groupEvents,
+  permitInput,
+  permitState,
+  preview,
+  shown,
+  stepListWidth,
+  TRUNCATED_MARK,
+  visibleFrom,
+  WINDOW,
+  type Item,
+  type PermitState,
+} from "../lib/chat";
+import { formatMs, query, shortTime } from "../lib/format";
+import { chatLabel } from "../lib/labels";
+import { Markdown } from "../lib/markdown";
+import { go, href } from "../lib/router";
+import { setRootVar } from "../lib/rootVars";
+import { clean } from "../lib/text";
+import { useAction, useApi } from "../lib/useApi";
+import { useChatEvents } from "../lib/useChat";
+import { formatDuration } from "../lib/usage";
+import { useNarrow } from "../lib/viewport";
+
+type Scope = "open" | "all";
+
+/** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動 */
+function ChatRow({ c, on, now }: { c: ChatView; on: boolean; now: number }) {
+  const l = chatLabel(c.state);
+  return (
+    <li>
+      <a href={href({ page: "chats", id: c.id })} className={on ? "ch-row on" : "ch-row"} aria-current={on ? "page" : undefined}>
+        <AgentAvatar name={c.agent} />
+        <span className="ch-row-c">
+        <span className="ch-row-t" title={clean(c.title)}>
+          <Txt value={c.title} />
+        </span>
+        <span className="ch-row-m">
+          <Dot tone={l.tone}>{l.text}</Dot>
+          <span>· {clean(c.agent)}</span>
+          {c.origin === "auto" && <span>· Auto</span>}
+          {c.task_id !== null && <span>· #{c.task_id}</span>}
+          <span>· <When ts={c.updated_ms} now={now} /></span>
+        </span>
+        </span>
+      </a>
+    </li>
+  );
+}
+
+/** 收合、展開對話清單的按鈕 (放在對話的標題列，收合後仍看得到) */
+function FoldButton({ folded, onToggle }: { folded: boolean; onToggle: () => void }) {
+  // 窄螢幕：清單與對話分開顯示，這顆是「回到清單」
+  if (useNarrow())
+    return (
+      <a className="icon-btn ch-fold ch-back" href={href({ page: "chats", id: null })} aria-label="對話清單" title="對話清單">
+        <Icon name="prev" />
+      </a>
+    );
+  return (
+    <button type="button" className="icon-btn ch-fold" aria-expanded={!folded} aria-controls="ch-list" aria-label={folded ? "展開對話清單" : "收合對話清單"} title={folded ? "展開清單" : "收合清單"} onClick={onToggle}>
+      <Icon name={folded ? "next" : "prev"} />
+    </button>
+  );
+}
+
+/** 清單與對話之間的分隔線：拖拉或 ←→、Home、End 調整寬度，連點兩下回到預設 */
+function ListSplitter() {
+  const [width, setWidth] = chatListWidth.use();
+  const drag = useRef<{ x: number; w: number; now: number } | null>(null);
+  const show = (w: number) => setRootVar("--ch-list-w", w);
+  const down = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, w: width, now: width };
+  };
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    d.now = clampListWidth(d.w + e.clientX - d.x);
+    show(d.now);
+  };
+  const up = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (d) setWidth(d.now);
+  };
+  const key = (e: KeyboardEvent<HTMLDivElement>) => {
+    const next = stepListWidth(width, e.key);
+    if (next === null) return;
+    e.preventDefault();
+    setWidth(next);
+  };
+  return (
+    <div
+      className="ch-sep"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="對話清單寬度"
+      aria-controls="ch-list"
+      aria-valuemin={LIST_WIDTH.min}
+      aria-valuemax={LIST_WIDTH.max}
+      aria-valuenow={width}
+      tabIndex={0}
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={up}
+      onDoubleClick={() => setWidth(LIST_WIDTH.initial)}
+      onKeyDown={key}
+    />
+  );
+}
+
+export function Chats({ id, compose }: { id: string | null; compose?: { agent: string | null } }) {
+  const [scope, setScope] = useState<Scope>("open");
+  const list = useApi<ChatList>(`/api/chats${query({ status: scope })}`, { ...POLL, keep: true, keepKey: scope });
+  // Agent 篩選 (空字串為全部)：選項為清單上出現的 Agent
+  const [agent, setAgent] = useState("");
+  const all = list.data?.chats ?? [];
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const pick = agents.includes(agent) ? agent : "";
+  const rows = pick === "" ? all : all.filter((c) => c.agent === pick);
+  const now = Date.now();
+  const [width] = chatListWidth.use();
+  const [foldPref, setFold] = chatListFolded.use();
+  const narrow = useNarrow();
+  // 窄螢幕：清單與對話分開顯示 (#/chats 為清單，開啟對話或新對話時只有對話)
+  const paneOpen = id !== null || compose !== undefined;
+  const folded = narrow ? paneOpen : foldPref === "folded";
+  const fold = <FoldButton folded={folded} onToggle={() => setFold(folded ? "open" : "folded")} />;
+  // 寬度寫在 :root 的 CSS 變數 (lib/rootVars，不產生 style 屬性)
+  useLayoutEffect(() => setRootVar("--ch-list-w", width), [width]);
+  // 沒有指定對話：開最早到期的權限詢問，沒有時開最近的一段
+  useEffect(() => {
+    if (narrow || id !== null || compose || !list.data) return;
+    const first = firstWaiting(rows) ?? rows[0];
+    if (first) go({ page: "chats", id: first.id }, true);
+    // rows 由 list.data 與篩選算出：資料或篩選改變時重新判斷
+  }, [narrow, id, compose, list.data, pick]);
+  return (
+    <div className="page ch-page">
+      {narrow && !paneOpen && <h1 className="sr-only">對話</h1>}
+      <div className={["ch-wrap", folded ? "folded" : "", narrow ? (paneOpen ? "ch-only-pane" : "ch-only-list") : ""].filter(Boolean).join(" ")}>
+        <aside className="ch-list" id="ch-list" aria-label="對話清單" hidden={folded}>
+          <div className="ch-list-h">
+            <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
+              <Icon name="add" />
+              新對話
+            </Btn>
+            <span className="sp" />
+            <div className="seg" role="group" aria-label="範圍">
+              {(
+                [
+                  ["open", "未結束"],
+                  ["all", "全部"],
+                ] as const
+              ).map(([v, label]) => (
+                <button key={v} type="button" className={scope === v ? "on" : undefined} aria-pressed={scope === v} onClick={() => setScope(v)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
+          </div>
+          {(agents.length > 1 || pick !== "") && (
+            <div className="ch-list-f">
+              <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
+            </div>
+          )}
+          {list.error && (
+            <p className="ch-list-e">
+              <BadText>
+                <Txt value={list.error} />
+              </BadText>
+            </p>
+          )}
+          {list.initial && <span className="skel skel-line" aria-hidden="true" />}
+          {list.data && rows.length === 0 && <div className="empty">{all.length > 0 ? "沒有符合的對話" : "沒有對話"}</div>}
+          <ul className="ch-rows">
+            {rows.map((c) => (
+              <ChatRow key={c.id} c={c} on={c.id === id} now={now} />
+            ))}
+          </ul>
+        </aside>
+        {!folded && !narrow && <ListSplitter />}
+        {narrow && !paneOpen ? null : id !== null ? (
+          <ChatPane key={id} id={id} fold={fold} />
+        ) : compose || (list.data && all.length === 0) ? (
+          <NewChatPane key={compose ? `new:${compose.agent ?? ""}` : "empty"} want={compose?.agent ?? null} fold={fold} />
+        ) : (
+          <section className="ch-main" aria-label="對話">
+            <div className="ch-head">{fold}</div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 新對話
+
+/** Agent 指定的 permission mode */
+function ModeTag({ agent }: { agent: string }) {
+  const d = useApi<AgentDetail>(agent === "" ? null : `/api/agents/detail${query({ name: agent })}`);
+  // 沒有指定時由 Agent 的 settings.json 決定，WebUI 看不到實際的模式：不顯示
+  if (!d.data || d.data.name !== agent || d.data.permission_mode === null) return null;
+  return (
+    <span className="tag" title="Permission mode">
+      {clean(d.data.permission_mode)}
+    </span>
+  );
+}
+
+/** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
+function NewChatPane({ want, fold }: { want: string | null; fold: ReactNode }) {
+  const loaded = useAgentList();
+  const names = loaded ?? [];
+  const [picked, setPicked] = useState<string | null>(want);
+  // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
+  const agent = picked !== null ? (names.includes(picked) ? picked : "") : (names[0] ?? "");
+  const missing = loaded !== null && picked !== null && !names.includes(picked);
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const local = agent === "" ? "請選擇 Agent" : checkChatText(text);
+    setErr(local);
+    if (local || busy) return;
+    setBusy(true);
+    try {
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
+      go({ page: "chats", id: r.id });
+    } catch (x) {
+      setErr(errText(x));
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="ch-main ch-new" aria-label="新對話">
+      <div className="ch-head">
+        {fold}
+        <h1 className="ch-title">新對話</h1>
+      </div>
+      <div className="ch-new-b">
+        <p className="ch-hello">
+          {loaded === null ? (
+            <span className="skel skel-line" aria-hidden="true" />
+          ) : missing ? (
+            <BadText>
+              <Txt value={`找不到 Agent ${picked}`} />
+            </BadText>
+          ) : agent === "" ? (
+            "沒有設定好的 Agent"
+          ) : (
+            <>
+              <AgentAvatar name={agent} />
+              <span>要 {clean(agent)} 做什麼？</span>
+            </>
+          )}
+        </p>
+        <Composer
+          value={text}
+          onChange={setText}
+          onSubmit={() => void submit()}
+          label="第一句"
+          placeholder="輸入要做的事"
+          disabled={agent === ""}
+          busy={busy}
+          error={err}
+          autoFocus
+          tools={
+            <>
+              {names.length > 0 && (
+                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && setPicked(v)} />
+              )}
+              <ModeTag agent={agent} />
+            </>
+          }
+        />
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- 一段對話
+
+type Tab = "chat" | "diff";
+
+function ChatPane({ id, fold }: { id: string; fold: ReactNode }) {
+  const ev = useChatEvents(id);
+  const chat = ev.chat;
+  const [tab, setTab] = useState<Tab>("chat");
+  const act = useAction();
+  const [closing, setClosing] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
+  const [doing, setDoing] = useState<"stop" | "close" | null>(null);
+  const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (ev.refresh(), ok));
+  const stop = () => {
+    setDoing("stop");
+    void post("/api/chats/stop", { id }, "已停止這個回合");
+  };
+  const state = chat?.state ?? "";
+  const taskId = chat?.task_id ?? null;
+  return (
+    <section className="ch-main" aria-label="對話">
+      <div className="ch-head">
+        {fold}
+        <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h1>
+        {chat && (
+          <span className="ch-tags">
+            <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
+            <a className="ch-agent" href={href({ page: "agent", name: chat.agent })}>
+              <AgentName name={chat.agent} />
+            </a>
+            <a className="tag" href={href({ page: "environment", name: chat.environment })}>
+              {clean(chat.environment)}
+            </a>
+            {chat.origin === "auto" && <span className="tag">Auto</span>}
+            {chat.task_id !== null && (
+              <a className="tag" href={href({ page: "tasks", id: chat.task_id })}>
+                任務 #{chat.task_id}
+              </a>
+            )}
+          </span>
+        )}
+        <span className="sp" />
+        {canStop(state) && (
+          <Btn className="danger" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (taskId !== null ? setStopping(true) : stop())}>
+            停止
+          </Btn>
+        )}
+        {canClose(state) && (
+          <Btn busy={act.busy && doing === "close"} disabled={act.busy} onClick={() => setClosing(true)}>
+            結束對話
+          </Btn>
+        )}
+      </div>
+      <div className="tabs ch-tabs" role="tablist" aria-label="檢視">
+        {(
+          [
+            ["chat", "對話"],
+            ["diff", "變更"],
+          ] as const
+        ).map(([t, label]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? "on" : undefined} onClick={() => setTab(t)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      {tab === "chat" ? (
+        <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} onPermit={(request_id, allow) => {
+          setDoing(null);
+          void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
+        }} />
+      ) : chat ? (
+        <DiffPane chat={chat} />
+      ) : (
+        <div className="ch-body" />
+      )}
+      {chat && (
+        <SendBox
+          key={id}
+          chat={chat}
+          onSend={(text) => {
+            setDoing(null);
+            return post("/api/chats/send", { id, text });
+          }}
+        />
+      )}
+      <Confirm
+        message={closing ? "結束這段對話？" : null}
+        title="結束對話"
+        confirmLabel="結束對話"
+        facts={[
+          ["之後", "只能看，不能再送出"],
+          ["保留", "對話紀錄 30 天"],
+        ]}
+        onCancel={() => setClosing(false)}
+        onConfirm={() => {
+          setClosing(false);
+          setDoing("close");
+          void post("/api/chats/close", { id }, "已結束對話");
+        }}
+      />
+      <Confirm
+        message={stopping ? "停止這個回合？" : null}
+        title="停止回合"
+        confirmLabel="停止"
+        danger
+        facts={[
+          ["任務", taskId !== null ? `#${taskId} 標為失敗` : "—"],
+          ["對話", "回到閒置，可以再送出"],
+        ]}
+        onCancel={() => setStopping(false)}
+        onConfirm={() => {
+          setStopping(false);
+          stop();
+        }}
+      />
+    </section>
+  );
+}
+
+/** 下一句：只有 idle、failed 可以送出；Enter 送出、Shift+Enter 換行 */
+function SendBox({ chat, onSend }: { chat: ChatView; onSend: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ok = canSend(chat.state);
+  const submit = async () => {
+    if (!ok || busy) return;
+    const local = checkChatText(text);
+    setErr(local);
+    if (local) return;
+    setBusy(true);
+    if (await onSend(text)) setText("");
+    setBusy(false);
+  };
+  const placeholder = chat.state === "closed" ? "對話已結束" : ok ? `回覆 ${clean(chat.agent)}` : "回合進行中，停止後才能送出";
+  return (
+    <div className="ch-send">
+      <Composer
+        value={text}
+        onChange={setText}
+        onSubmit={() => void submit()}
+        label="下一句"
+        placeholder={placeholder}
+        disabled={!ok}
+        busy={busy}
+        error={err}
+        tools={
+          <>
+            <AgentName name={chat.agent} />
+            <ModeTag agent={chat.agent} />
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 內容
+
+/** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
+const STICK_PX = 80;
+
+function Conversation({ ev, agent, busy, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+  const items = groupEvents(ev.events);
+  const ask = activeAsk(items, ev.chat);
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  // 長的對話只把最後 shown 項放進 DOM；「顯示較早的」往前加 WINDOW 項，捲動位置維持在原本的內容
+  const [shown, setShown] = useState(WINDOW);
+  const from = visibleFrom(items.length, shown);
+  const fromBottom = useRef<number | null>(null);
+  const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [sig]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && fromBottom.current !== null) el.scrollTop = el.scrollHeight - fromBottom.current;
+    fromBottom.current = null;
+  }, [shown]);
+  return (
+    <div
+      ref={box}
+      className="ch-body"
+      aria-busy={ev.loading || undefined}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+      }}
+    >
+      {ev.loading && items.length === 0 && <span className="skel skel-line" aria-hidden="true" />}
+      {!ev.loading && items.length === 0 && <div className="empty">沒有內容</div>}
+      {from > 0 && (
+        <button
+          type="button"
+          className="linkbtn ch-earlier"
+          onClick={() => {
+            const el = box.current;
+            if (el) fromBottom.current = el.scrollHeight - el.scrollTop;
+            stick.current = false;
+            setShown((n) => n + WINDOW);
+          }}
+        >
+          顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項)
+        </button>
+      )}
+      <ol className="ch-items">
+        {items.slice(from).map((it, j) => {
+          const i = from + j;
+          return (
+          <li key={it.seq} className={`ch-i ch-i-${it.kind}`}>
+            {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
+            {it.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
+              <div className="ch-who">
+                <AgentName name={agent} />
+              </div>
+            )}
+            <ItemView it={it} permit={it.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} onPermit={onPermit} />
+          </li>
+          );
+        })}
+      </ol>
+      {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
+    </div>
+  );
+}
+
+/** 回合進行中：執行中的 tool 與已執行的時間 (每秒更新) */
+function RunningLine({ tool }: { tool: { tool: string; startedMs: number } | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (tool === null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [tool]);
+  return (
+    <p className="ch-run dim">
+      <Spinner /> {tool === null ? "執行中" : <>執行 <span className="mono">{tool.tool}</span> · {formatDuration(Math.max(0, (now - tool.startedMs) / 1000))}</>}
+    </p>
+  );
+}
+
+/** 長內容：先顯示前段，按「顯示全部」展開 */
+function LongPre({ text, className }: { text: string; className?: string }) {
+  const [all, setAll] = useState(false);
+  const p = preview(text);
+  return (
+    <>
+      <pre className={className ? `pre ${className}` : "pre"}>{all || !p.more ? text : `${p.head}\n…`}</pre>
+      {p.more && (
+        <button type="button" className="linkbtn ch-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? "收合" : "顯示全部"}
+        </button>
+      )}
+    </>
+  );
+}
+
+function ItemView({ it, permit, busy, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+  switch (it.kind) {
+    case "user":
+      return <div className="ch-bubble">{it.text}</div>;
+    case "text":
+      return (
+        <div className="ch-text">
+          <Markdown source={it.text} />
+          {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
+        </div>
+      );
+    case "tool":
+      return (
+        <details className="ch-tool">
+          <summary>
+            <Icon name="next" size={12} />
+            <strong>{it.tool === "" ? "tool 結果" : it.tool}</strong>
+            <span className="mono ch-tool-s">{it.summary}</span>
+            <span className="sp" />
+            {it.result === null ? <Spinner size={14} /> : it.result.error ? <span className="c-bad" role="img" aria-label="失敗"><Icon name="alert" size={14} /></span> : <span className="c-ok" role="img" aria-label="完成"><Icon name="check" size={14} /></span>}
+          </summary>
+          {it.input !== "" && <LongPre text={shown(it.input, it.inputTruncated)} />}
+          {it.result && <LongPre text={shown(it.result.text, it.result.truncated)} className={it.result.error ? "ch-err" : undefined} />}
+        </details>
+      );
+    case "permit":
+      return <PermitCard it={it} permit={permit} busy={busy} onPermit={onPermit} />;
+    case "end":
+      return (
+        <div className={it.error ? "ch-end bad" : "ch-end"}>
+          <span>
+            {it.error ? <BadText>回合失敗</BadText> : "回合結束"}
+            {it.durationMs !== null && ` · ${formatDuration(it.durationMs / 1000)}`}
+            {it.tokens !== null && ` · token ${compactCount(it.tokens.input)} / ${compactCount(it.tokens.output)}`}
+          </span>
+          {it.text !== "" && (it.error ? <LongPre text={shown(it.text, it.truncated)} className="ch-err" /> : (
+            <details>
+              <summary>結果</summary>
+              <LongPre text={shown(it.text, it.truncated)} />
+            </details>
+          ))}
+        </div>
+      );
+    case "other":
+      return <span className="dim">{it.name}</span>;
+  }
+}
+
+const PERMIT_TEXT: Record<Exclude<PermitState, "ask">, { text: string; tone: Tone }> = {
+  allowed: { text: "已允許", tone: "ok" },
+  denied: { text: "已拒絕", tone: "bad" },
+  expired: { text: "沒有回答，已拒絕", tone: "bad" },
+  void: { text: "回合已結束，視為拒絕", tone: "off" },
+};
+
+/** 權限詢問：tool 與輸入 (純文字)、允許與拒絕、剩餘時間；回答後顯示結果與時間 */
+function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  const live = permit !== null;
+  useEffect(() => {
+    if (!live) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [live]);
+  const st = permitState(it, live, now, permit?.expires_ms ?? null);
+  // 按下的是允許或拒絕 (送出中只在那顆轉圈)
+  const [answer, setAnswer] = useState<boolean | null>(null);
+  const answerWith = (allow: boolean) => {
+    if (!permit) return;
+    setAnswer(allow);
+    onPermit(permit.request_id, allow);
+  };
+  const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
+  return (
+    <section className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label="權限詢問">
+      <div className="ch-permit-h">
+        <span>
+          要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？
+        </span>
+        <span className="sp" />
+        {st === "ask" && permit && (
+          <span className="ch-left num" title={formatMs(permit.expires_ms)}>
+            剩 {countdown(permit.expires_ms, now)}
+          </span>
+        )}
+      </div>
+      {input !== "" && <LongPre text={input} />}
+      {permit?.truncated && (
+        <p className="dim ch-sha">
+          完整輸入的 SHA-256 <span className="mono">{clean(permit.sha256)}</span>
+        </p>
+      )}
+      {st === "ask" && permit ? (
+        <div className="ch-permit-a">
+          <Btn primary busy={busy && answer === true} disabled={busy} onClick={() => answerWith(true)}>
+            允許
+          </Btn>
+          <Btn busy={busy && answer === false} disabled={busy} onClick={() => answerWith(false)}>
+            拒絕
+          </Btn>
+          <span className="sp" />
+          <InfoTip id={`permit-${it.seq}`} text="只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。" />
+        </div>
+      ) : (
+        st !== "ask" && (
+          <p className="ch-permit-r">
+            <Dot tone={PERMIT_TEXT[st].tone}>{PERMIT_TEXT[st].text}</Dot>
+            {it.answeredMs !== null && <span className="dim"> · {shortTime(it.answeredMs)}</span>}
+          </p>
+        )
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- 變更
+
+/** diff 上色的行數上限：超過時整段以純文字顯示 */
+const COLOR_LINES = 20000;
+
+function DiffPane({ chat }: { chat: ChatView }) {
+  // 選單：先用總覽的 Agent 登記的 repo，讀到 diff 後以它回傳的清單為準
+  const dash = useApi<DashboardView>("/api/dashboard?range=1h");
+  const known = (dash.data?.repos ?? []).filter((r) => r.agent === chat.agent).map((r) => r.path);
+  const [repo, setRepo] = useState<string | null>(null);
+  const first = repo ?? known[0] ?? null;
+  const diff = useApi<DiffView>(first === null ? null : `/api/chats/diff${query({ id: chat.id, repo: first })}`, { keep: true, keepKey: chat.id });
+  const repos = diff.data?.repos ?? known;
+  const text = diff.data ? cleanBlock(diff.data.diff) : "";
+  const stat = diffStat(text);
+  const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
+  return (
+    <div className="ch-body ch-diff">
+      <div className="ch-diff-h">
+        {repos.length > 0 && first !== null && <Select name="repo" label="Repo" value={first} options={repos.map((r) => ({ value: r, label: clean(r) }))} onChange={setRepo} />}
+        {diff.data && (
+          <span className="chip">
+            {stat.files} 個檔案 · +{stat.add} −{stat.del}
+          </span>
+        )}
+        {diff.data?.running === false && <Tip tone="warn" text="Environment 的容器沒在執行，無法讀取變更" />}
+        {diff.data?.truncated && <Tip tone="warn" text="變更超過 2 MiB，只顯示前面的部分 (檔案數與行數也只算這部分)" />}
+        <span className="sp" />
+        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" disabled={first === null} onClick={diff.reload}>
+          {diff.refreshing ? <Spinner /> : <Icon name="refresh" />}
+        </button>
+      </div>
+      {diff.error && (
+        <p>
+          <BadText>
+            <Txt value={diff.error} />
+          </BadText>
+        </p>
+      )}
+      {dash.data && first === null && <div className="empty">沒有登記的 repo</div>}
+      {dash.error && first === null && (
+        <p>
+          <BadText>
+            <Txt value={dash.error} />
+          </BadText>
+        </p>
+      )}
+      {diff.data && lines.length === 0 && <div className="empty">沒有變更</div>}
+      {lines.length > 0 &&
+        (lines.length > COLOR_LINES ? (
+          <pre className="ch-diff-t">{text}</pre>
+        ) : (
+          <pre className="ch-diff-t">
+            {lines.map((l, i) => (
+              <span key={i} className={`dl dl-${diffKind(l)}`}>
+                {l}
+                {"\n"}
+              </span>
+            ))}
+          </pre>
+        ))}
+    </div>
+  );
+}

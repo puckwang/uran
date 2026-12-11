@@ -175,6 +175,7 @@ const KEYS: &[&str] = &[
     "web.user",
     "web.idle_minutes",
     "web.max_hours",
+    "web.chat_minutes",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -265,6 +266,8 @@ const LEVELS: &[(&str, Level)] = &[
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
     ("web.idle_minutes", Level::Direct),
     ("web.max_hours", Level::Direct),
+    // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
+    ("web.chat_minutes", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -368,7 +371,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .and_then(|r| r.parse::<i64>().ok())
                 .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
         ),
-        "idle_minutes" | "max_hours" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
@@ -506,9 +509,11 @@ fn git_loosened(old: &Config, new: &Config) -> bool {
             .any(|p| !old.gitlab.force_push_patterns().contains(p))
 }
 
-/// WebUI 的登入維持更久 (閒置或登入上限延長)。
+/// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長 (agent 無人看管地跑更久)。
 fn web_session_longer(old: &Config, new: &Config) -> bool {
-    new.web.idle_minutes > old.web.idle_minutes || new.web.max_hours > old.web.max_hours
+    new.web.idle_minutes > old.web.idle_minutes
+        || new.web.max_hours > old.web.max_hours
+        || new.web.chat_minutes > old.web.chat_minutes
 }
 
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
@@ -917,6 +922,7 @@ mod tests {
         for (key, longer, shorter, max) in [
             ("web.idle_minutes", "60", "10", "480"),
             ("web.max_hours", "24", "2", "72"),
+            ("web.chat_minutes", "600", "60", "1440"),
         ] {
             let n = apply_web(&cfg, key, Some(longer)).unwrap();
             assert!(loosening(&cfg, &n), "{key} longer");

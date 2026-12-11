@@ -22,13 +22,11 @@ uran web open                            # 開啟 https://uran.localhost:1781
 
 二選一：
 
-| 帳號 | 作法 |
-|---|---|
-| Anthropic API key | WebUI「設定 → Secret」填入 `anthropic-api-key` |
-| claude.ai 帳號 | 在終端機執行 `uran agent`，進入 session 後執行 `/login` |
-| | 登入狀態所有 session 共用，登入一次即可 |
+- **Anthropic API key**：WebUI「設定 → Secret」填入 `anthropic-api-key`
+- **claude.ai 帳號**：在終端機執行 `uran agent`，進入 session 後執行 `/login`
+    - 登入狀態所有 session 共用，登入一次即可
 
-Secret 只能寫入、不能讀出，見 [cli.md](cli.md#uran-secret)。
+Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 
 ## 3. 建立 Agent
 
@@ -60,7 +58,7 @@ Secret 只能寫入、不能讀出，見 [cli.md](cli.md#uran-secret)。
 | agent 的提問 | 任務標「等待回答」，在任務面板回答，任務重新排隊 |
 | agent 的輸出 | 「稽核紀錄 → Auto log」、「稽核紀錄 → Tool」 |
 
-想在旁邊看著 agent 做事，改在終端機執行 `uran agent`，對它說「查 Task List，有任務就 claim 並處理」，見 [cli.md](cli.md#uran-agent)。
+想在旁邊看著 agent 做事，改在終端機執行 `uran agent`，對它說「查 Task List，有任務就 claim 並處理」，見 [CLI](cli/agents.md#uran-agent)。
 
 ## 5. 試試沙箱
 
@@ -77,7 +75,7 @@ agent 只連得到白名單內的網站，預設只有 `api.anthropic.com` 與 `
 
 套件也一樣，只裝得到「設定 → 套件白名單」內的。agent 也可以自己申請套件，申請停在「核准」頁，由你按核准或拒絕。總覽的「待處理」也會列出等你核准的項目。
 
-規則見 [cli.md](cli.md#uran-networkuran-package)。
+規則見 [CLI](cli/policy.md#uran-networkuran-package)。
 
 ## 6. 看稽核
 
@@ -95,17 +93,17 @@ uran stop    # 停止容器，保留狀態；下次 uran start 沿用
 
 ## 注意：不要在主機上操作 agent 的 repo
 
-workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主機上執行 `git status`、用 IDE 開啟或執行 `Makefile`，都可能執行 agent 寫入的指令。請在 `uran agent --shell` 內檢查，見 [cli.md](cli.md#uran-agent)。
+workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主機上執行 `git status`、用 IDE 開啟或執行 `Makefile`，都可能執行 agent 寫入的指令。請在 `uran agent --shell` 內檢查，見 [CLI](cli/agents.md#uran-agent)。
 
 ## 接下來
 
 | 想做 | WebUI | 文件 |
 |---|---|---|
-| 讓 agent 用 GitHub | 「設定 → 網路白名單」加入 `github.com`，「設定 → Secret」填入 `github` | [cli.md](cli.md#uran-secret) |
-| 多個 agent 各自分工 | 「Agent」新增，「Auto」調整分派順序 | [cli.md](cli.md#uran-agent) |
-| 不同 agent 用不同白名單 | 「Environment」新增，在 Agent 頁選用 | [Environment](cli.md#uran-env) |
-| 依規則自動接任務 | Agent 頁的 Auto 規則 | [Auto](cli.md#uran-auto) |
+| 讓 agent 用 GitHub | 「設定 → 網路白名單」加入 `github.com`，「設定 → Secret」填入 `github` | [CLI](cli/README.md#uran-secret) |
+| 多個 agent 各自分工 | 「Agent」新增，「Auto」調整分派順序 | [CLI](cli/agents.md#uran-agent) |
+| 不同 agent 用不同白名單 | 「Environment」新增，在 Agent 頁選用 | [Environment](cli/agents.md#uran-env) |
+| 依規則自動接任務 | Agent 頁的 Auto 規則 | [Auto](cli/agents.md#uran-auto) |
 | 讓 agent review GitLab 的 MR | 「設定 → GitLab」 | [GitLab](gitlab/README.md) |
-| 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](configuration.md#claude-設定的層級) |
+| 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](claude-settings.md) |
 | WebUI 各頁的操作 | | [WebUI 畫面](web/screens.md) |
 | 了解防護怎麼運作 | | [架構](architecture.md)、[安全](security.md) |

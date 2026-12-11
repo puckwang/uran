@@ -18,7 +18,7 @@
   --surface2: #fafafa;
   --fg: #242424;
   --dim: #616161;
-  --mute: #8a8a8a;
+  --mute: #737373; /* 白底 4.7:1 (WCAG AA) */
   --line: #e0e0e0;
   --line2: #f0f0f0;
   --pri: #0f6cbd;
@@ -73,7 +73,7 @@
     --surface2: #171c27;
     --fg: #e6e9ef;
     --dim: #9aa5b8;
-    --mute: #6f7a8e;
+    --mute: #848fa3; /* 深色底 4.9:1 (WCAG AA) */
     --line: #2a3243;
     --line2: #212837;
     --pri: #4c9aff;
@@ -121,7 +121,7 @@
   --surface2: #171c27;
   --fg: #e6e9ef;
   --dim: #9aa5b8;
-  --mute: #6f7a8e;
+  --mute: #848fa3;
   --line: #2a3243;
   --line2: #212837;
   --pri: #4c9aff;

@@ -446,6 +446,8 @@ pub enum Doc<'a> {
         repo: Option<&'a str>,
         /// repo 是這次建立的 (`false`：已存在，提示 `git fetch origin`)
         created: bool,
+        /// repo 的 `.gitattributes` 有 `filter=lfs` (Git LFS 的檔案只是 pointer)
+        lfs: bool,
     },
     /// `DISCUSSION.md`：trusted 使用者沒有 @bot 的留言 (背景)
     Discussion,
@@ -493,10 +495,17 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
              trusted_users 寫、但沒有 @bot 的留言：是其他人之間的討論，**不是對你的要求**，只當作背景資料。\n\n",
             m.project
         )),
-        Doc::Context { repo, created, .. } => {
+        Doc::Context { repo, created, lfs, .. } => {
             out.push_str(&format!("# GitLab {what} (project {})\n\n", m.project));
             if let Some(r) = repo {
                 out.push_str(&format!("- repo：`{r}` (MR 的 HEAD = {head})\n"));
+                if lfs {
+                    out.push_str(
+                        "- 這個 repo 使用 Git LFS (`.gitattributes` 有 `filter=lfs`)：LFS 管理的檔案 (`git check-attr filter -- <檔案>` 為 `lfs`) \
+                         在 repo 內只是幾行的 pointer，沒有實際內容，不要依 pointer 判斷檔案內容。\
+                         不要修改這些檔案：uran 不上傳 LFS 物件，push 時不是 pointer 的會被拒絕\n",
+                    );
+                }
                 if !created {
                     out.push_str(&format!(
                         "- repo 已存在，沒有改動：先 commit 自己的修改，再 `git fetch origin`，從 `origin/merge-requests/{}` 開新分支\n",
@@ -512,7 +521,7 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
                     .unwrap_or("?");
                 out.push_str(&format!(
                     "- 目標分支 `origin/{target}`；以 `git diff origin/{target}...HEAD` 檢視變更 (新建的 repo 的 `origin/HEAD` 指向它)。\
-                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 時更新\n\
+                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 與 push 後更新\n\
                      - Claude Code 內建的 `/code-review`、`/security-review` 以 `origin/HEAD` 為基準：已存在的 repo 先執行 `git remote set-head origin {target}`\n\
                      - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果要涵蓋每一筆\n",
                     m.iid
@@ -785,6 +794,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 expected: sha,
                 branch: mr.target_branch.clone(),
                 diff_stat: true,
+                // 讀不到或超過上限時不刪 (只是留著舊的 ref)
+                open_mrs: gl.open_mr_iids(project.id).await.ok().flatten(),
             };
             Some(deliver(cfg, env, &project, req.agent, rel, &target).await?)
         }
@@ -800,6 +811,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         trigger: req.note,
         repo: delivered.as_ref().map(|d| d.repo.as_str()),
         created: delivered.as_ref().is_none_or(|d| d.created),
+        lfs: delivered.as_ref().is_some_and(|d| d.lfs),
     };
     let text = context(&m, cfg, &head, &stat, doc, &nonce());
     dest.write_new("CONTEXT.md", text.as_bytes())
@@ -825,6 +837,30 @@ struct Target {
     expected: String,
     branch: String,
     diff_stat: bool,
+    /// MR 的 checkout：開啟中的 MR (完整清單時)；mirror 中其他 MR 的 head ref 刪除
+    open_mrs: Option<Vec<u64>>,
+}
+
+/// mirror 的 loose 物件或 pack 超過這個數量時，交付後在背景重新打包 (不刪物件)
+pub const REPACK_LOOSE: u64 = 5000;
+pub const REPACK_PACKS: u64 = 30;
+
+/// mirror 需要重新打包 (見 [`REPACK_LOOSE`]、[`REPACK_PACKS`])
+pub fn needs_repack(loose: u64, packs: u64) -> bool {
+    loose >= REPACK_LOOSE || packs >= REPACK_PACKS
+}
+
+/// 在背景重新打包 mirror，期間持有它的 lock (之後的 fetch 等它完成)。失敗只記 log
+fn repack_later(protocol: &'static str, mirror: std::path::PathBuf, guard: tokio::sync::OwnedMutexGuard<()>) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            let _guard = guard;
+            let git = git::Git { protocol };
+            if let Err(e) = git.repack_keep_all(&mirror).await {
+                eprintln!("oberon: {e}");
+            }
+        });
+    }
 }
 
 /// 交付結果 (路徑為 agent 容器內的路徑)。
@@ -833,6 +869,8 @@ struct Delivered {
     head: String,
     stat: String,
     created: bool,
+    /// `.gitattributes` 有 `filter=lfs`
+    lfs: bool,
 }
 
 /// 已存在的路徑是同一個專案的 uran repo：`.git` 是目錄、`.git/config` 的 origin url 等於 mirror、
@@ -916,7 +954,7 @@ async fn deliver(
     if dest.exists {
         existing_repo(&dest.path, env.mirrors, project.id, &cfg.keep_repo_claude)?;
     }
-    let _guard = env.mirrors.lock(project.id).await;
+    let guard = env.mirrors.lock(project.id).await;
     let mirror = env.mirrors.ensure(git, project.id).await?;
     git.fetch_mirror(
         &mirror,
@@ -925,6 +963,41 @@ async fn deliver(
         &t.refspecs,
     )
     .await?;
+    // 已合併、關閉的 MR head 不留在 mirror (否則精確排除每次都讀它們的 tree，越來越慢)。這次的 MR 一律保留
+    if let Some(open) = &t.open_mrs {
+        let mut keep = open.clone();
+        if let Some(iid) = t
+            .tip
+            .strip_prefix("refs/merge-requests/")
+            .and_then(|x| x.strip_suffix("/head"))
+            .and_then(|n| n.parse().ok())
+        {
+            keep.push(iid);
+        }
+        if let Err(e) = git.prune_mr_refs(&mirror, &keep).await {
+            eprintln!("oberon: {e}");
+        }
+    }
+    // lock 持有到交付結束 (成功或失敗)；需要時之後在背景重新打包，打包完才釋放
+    struct Held {
+        guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+        repack: Option<(&'static str, std::path::PathBuf)>,
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if let (Some(g), Some((p, m))) = (self.guard.take(), self.repack.take()) {
+                repack_later(p, m, g);
+            }
+        }
+    }
+    let repack = git
+        .object_counts(&mirror)
+        .await
+        .is_ok_and(|(loose, packs)| needs_repack(loose, packs));
+    let _held = Held {
+        guard: Some(guard),
+        repack: repack.then(|| (git.protocol, mirror.clone())),
+    };
     let head = git.rev_parse(&mirror, &t.tip).await?;
     if head != t.expected {
         return Err(format!(
@@ -951,6 +1024,8 @@ async fn deliver(
         String::new()
     };
     let repo = display(env.root, &dest.path);
+    // 只是給 agent 的提示：讀不到時不提示
+    let lfs = git.uses_lfs(&mirror, &head).await.unwrap_or(false);
     if dest.exists {
         // fetch 期間 agent 可能改了 repo：再檢查一次
         existing_repo(&dest.path, env.mirrors, project.id, &cfg.keep_repo_claude)?;
@@ -960,6 +1035,7 @@ async fn deliver(
             head,
             stat,
             created: false,
+            lfs,
         });
     }
     // 暫存目錄名稱以雜湊區分 (直接以 `-` 取代 `/` 時 `x-y/p` 與 `x/y-p` 會撞名)
@@ -1004,6 +1080,7 @@ async fn deliver(
         head,
         stat,
         created: true,
+        lfs,
     })
 }
 
@@ -1222,6 +1299,7 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         expected: sha,
         branch: branch.clone(),
         diff_stat: false,
+        open_mrs: None,
     };
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
     Ok(Cloned {
@@ -1294,6 +1372,15 @@ pub async fn discussion_of(gl: &GitLab, kind: Kind, project: u64, iid: u64, note
 mod tests {
     use super::*;
     use crate::gitlab::User;
+
+    /// 重新打包的門檻：loose 物件或 pack 數量 (含)
+    #[test]
+    fn repack_thresholds_are_exact() {
+        assert_eq!((REPACK_LOOSE, REPACK_PACKS), (5000, 30));
+        assert!(!needs_repack(4999, 29));
+        assert!(needs_repack(5000, 0));
+        assert!(needs_repack(0, 30));
+    }
 
     #[test]
     fn context_and_repo_dirs_stay_inside_the_agent_folder() {
@@ -1894,6 +1981,7 @@ mod tests {
             trigger,
             repo: Some("/workspace/main/gitlab/g/p/-/mr-3/repo"),
             created: true,
+            lfs: false,
         }
     }
 
@@ -1918,16 +2006,19 @@ mod tests {
         assert!(text.contains("`uran-sinks --diff origin/main`") && text.contains("FINDINGS.md"));
         assert!(text.contains("`git remote set-head origin main`"));
         assert!(!text.contains("repo 已存在"));
+        assert!(!text.contains("Git LFS"), "no LFS: no hint");
         let existing = Doc::Context {
             trigger: Some(13),
             repo: Some("/workspace/main/x"),
             created: false,
+            lfs: true,
         };
         let again = context(&with_mention("alice"), &cfg, "abc", "", existing, "n0nce");
         assert!(
             again.contains("repo 已存在") && again.contains("git fetch origin"),
             "{again}"
         );
+        assert!(again.contains("使用 Git LFS") && again.contains("pointer"), "{again}");
         assert!(
             !text.contains("please rename"),
             "trusted but not addressed to the bot: background"

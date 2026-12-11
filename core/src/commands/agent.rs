@@ -591,6 +591,8 @@ pub fn remove_agent(
     actor: &str,
 ) -> Result<()> {
     store.revoke_agent_approvals(name, actor)?;
+    // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
+    store.chats_close_agent(name)?;
     cfg.agents.remove(name);
     cfg.auto.order.retain(|n| n != name);
     // 監督它的 supervisor 不再監督它
@@ -654,6 +656,9 @@ pub fn set_cli(
         p.as_deref().unwrap_or("inherit"),
         if s.is_empty() { "none".to_string() } else { s.join(", ") }
     );
+    if p.as_deref() == Some("plan") {
+        eprintln!("[uran] warning: {}", super::auto::plan_only_reason(&name));
+    }
     Ok(())
 }
 
@@ -756,6 +761,8 @@ pub fn rename_agent(
     new: &str,
     actor: &str,
 ) -> Result<()> {
+    // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：全部結束
+    store.chats_close_agent(old)?;
     let ws = workspace_path(cfg)?;
     let tools = home.path(crate::claude::AGENTS_DIR);
     let moves = [(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))];
@@ -940,6 +947,8 @@ impl Session {
 pub const AGENT_LABEL: &str = "agent ";
 /// Auto 的 session 紀錄內容前綴 (後接 agent 名稱)
 pub const AUTO_LABEL: &str = "auto ";
+/// WebUI 的對話的 session 紀錄內容前綴 (後接 agent 名稱)：觸發者限制視為互動 session
+pub const CHAT_LABEL: &str = "chat ";
 
 /// 執行中的 Session：Agent 的一次執行 (`uran agent` 的互動 session 或 Auto 的一次任務)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,10 +958,19 @@ pub struct LiveSession {
     pub id: String,
     pub agent: String,
     pub environment: String,
-    /// `agent` (互動) 或 `auto`
+    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (Auto 與立即開始)
     pub kind: &'static str,
     /// Auto 處理的任務
     pub task: Option<i64>,
+}
+
+impl LiveSession {
+    /// 同一個 Environment 有這個 session 時，core 不把 Auto 的請求當成 Auto (觸發者限制的容器邊界)。
+    /// 只有 `uran agent` 的互動 session (人在終端機操作，可以 `/login` 換成訂閱)；WebUI 對話的回合是 uran 以
+    /// `claude -p` 啟動、與 Auto 相同的容器環境，不影響同 Environment 的 Auto (對話本身仍不算 Auto)
+    pub fn demotes_auto(&self) -> bool {
+        self.kind == "agent"
+    }
 }
 
 /// session id 的格式：16 個小寫 hex
@@ -989,6 +1007,8 @@ pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
     let first = lines.next()?;
     let (kind, agent) = if let Some(n) = first.strip_prefix(AGENT_LABEL) {
         ("agent", n)
+    } else if let Some(n) = first.strip_prefix(CHAT_LABEL) {
+        ("chat", n)
     } else {
         let n = first.strip_prefix(AUTO_LABEL)?;
         ("auto", n)
@@ -1019,7 +1039,17 @@ pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
     })
 }
 
-/// 執行中的 session (程序已不存在的紀錄不算)
+/// 紀錄 `file` 的程序 `pid` 仍在執行：程序存在，且在紀錄寫入前就已啟動。
+/// 當機、重開機或 `kill -9` 後殘留的紀錄，pid 被之後的程序重用時不算 (例如 root 的程序：`kill -0` 為 EPERM)。
+/// 讀不到紀錄的時間時只看程序是否存在 (fail safe)。
+fn record_alive(file: &Path, pid: u32) -> bool {
+    match std::fs::symlink_metadata(file).and_then(|m| m.modified()) {
+        Ok(t) => lock::alive_since(pid, t),
+        Err(_) => lock::alive(pid),
+    }
+}
+
+/// 執行中的 session (程序已不存在、pid 被重用的紀錄不算)
 pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
     let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
         return Vec::new();
@@ -1032,7 +1062,7 @@ pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
                 .to_str()?
                 .parse::<u32>()
                 .ok()
-                .filter(|p| lock::alive(*p))?;
+                .filter(|p| record_alive(&e.path(), *p))?;
             let content = std::fs::read(e.path()).ok()?;
             parse_session(pid, std::str::from_utf8(&content).ok()?)
         })
@@ -1047,7 +1077,7 @@ pub fn live_auto_sessions(state: &Path) -> usize {
     live_session_list(state).iter().filter(|s| s.kind == "auto").count()
 }
 
-/// 仍在執行的 session 數；程序已不存在的紀錄一併清除。
+/// 仍在執行的 session 數；程序已不存在、pid 被重用的紀錄一併清除。
 pub fn live_sessions(state: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
         return 0;
@@ -1055,7 +1085,7 @@ pub fn live_sessions(state: &Path) -> usize {
     let mut alive = 0;
     for e in entries.flatten() {
         match e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
-            Some(pid) if lock::alive(pid) => alive += 1,
+            Some(pid) if record_alive(&e.path(), pid) => alive += 1,
             _ => {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -1619,5 +1649,32 @@ mod tests {
         std::fs::write(dir.join("garbage"), "").unwrap();
         assert_eq!(live_sessions(tmp.path()), 1);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    /// 殘留的紀錄 (當機、重開機後)，pid 被之後才啟動的程序重用：不算 session，並被清除
+    #[test]
+    fn sessions_with_reused_pids_are_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        let label = session_label("agent", "main", "0123456789abcdef", "default", None);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 365 * 24 * 3600);
+        // 這個測試程序與 pid 1 (非 root 時 kill -0 為 EPERM)：都比紀錄晚啟動
+        for pid in [std::process::id(), 1] {
+            let f = dir.join(pid.to_string());
+            std::fs::write(&f, &label).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        assert!(live_session_list(tmp.path()).is_empty());
+        assert_eq!(live_sessions(tmp.path()), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // 程序啟動後寫入的紀錄：存在
+        std::fs::write(dir.join(std::process::id().to_string()), &label).unwrap();
+        assert_eq!(live_session_list(tmp.path()).len(), 1);
     }
 }

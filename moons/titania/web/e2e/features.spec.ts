@@ -8,7 +8,7 @@ async function login(page: Page) {
   await page.getByLabel("帳號").fill("uran");
   await page.getByLabel("密碼").fill("correct horse battery");
   await page.getByRole("button", { name: "登入" }).click();
-  await expect(page.getByRole("navigation", { name: "主要" })).toBeVisible();
+  await expect(page.locator("#main")).toBeVisible();
 }
 
 /** CSP 違規、頁面錯誤、alert；測試刻意觸發的 400、401、409 以外不可有 console 錯誤 */
@@ -93,11 +93,11 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   const deny = page.waitForRequest((r) => r.url().endsWith("/api/approvals/5/deny"));
   await untrusted.getByRole("button", { name: "拒絕" }).click();
   await deny;
-  await expect(page.getByRole("status")).toHaveText("已拒絕 不可信任務交給 Auto");
+  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已拒絕 #\d+ 不可信任務交給 Auto \(.+\)$/);
   await expect(cards).toHaveCount(3);
   // 套件請求：核准後顯示套用的結果
   await pkg.getByRole("button", { name: "核准" }).click();
-  await expect(page.getByRole("status")).toHaveText("已核准：added npm is-odd to the web environment");
+  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ .+：added npm is-odd to the web environment$/);
   await expect(cards).toHaveCount(2);
   await expect(page.locator(".nav-cnt")).toHaveText("2");
   // 已處理：一行，沒有核准按鈕
@@ -127,7 +127,9 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await expect(web).toContainText("一直執行");
   const def = page.getByRole("region", { name: "Environment default" });
   await expect(def).toContainText("閒置 30 分鐘停止");
-  await expect(def).toContainText("main、auto-1");
+  // 使用中的 Agent 是 chip，點了到 Agent 頁
+  await expect(def.locator(".env-sum a.env-agent")).toHaveText(["main", "auto-1"]);
+  await expect(def.getByRole("link", { name: "auto-1", exact: true })).toHaveAttribute("href", "#/agents/auto-1");
   // default：整頁編輯，沒有刪除
   await def.getByRole("link", { name: "default", exact: true }).click();
   await expect(page).toHaveURL(/#\/environments\/default$/);
@@ -192,7 +194,8 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   // 有 Agent 使用時不能刪除 (直接開網址)
   await page.goto("/#/environments/web");
   await expect(bar.getByRole("button", { name: "刪除 Environment" })).toBeDisabled();
-  await expect(form).toContainText("使用中的 Agent：reviewer");
+  await expect(form.locator(".env-agents")).toContainText("使用中的 Agent");
+  await expect(form.getByRole("link", { name: "reviewer" })).toHaveAttribute("href", "#/agents/reviewer");
   // 新增 (整頁)
   await page.goto("/#/environments");
   await bar.getByRole("button", { name: "新增 Environment" }).click();
@@ -203,10 +206,10 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   const create = form.getByRole("button", { name: "建立 Environment" });
   await expect(create).toBeEnabled();
   await expect(form.getByRole("button", { name: "儲存 Environment 設定" })).toHaveCount(0);
-  await form.getByLabel("名稱").fill("-bad");
+  await form.getByLabel("名稱", { exact: true }).fill("-bad");
   await create.click();
   await expect(form).toContainText("小寫英文字母開頭");
-  await form.getByLabel("名稱").fill("data");
+  await form.getByLabel("名稱", { exact: true }).fill("data");
   await choose(page, "套件與全域白名單", "只用自己的");
   await form.getByLabel("PyPI").fill("pandas numpy");
   await choose(page, "清單外的套件請求", "拒絕");
@@ -223,6 +226,12 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await expect(confirm.locator(".risk-facts")).toContainText("永久轉送一併移除");
   await confirm.getByRole("button", { name: "取消" }).click();
   await bar.getByRole("button", { name: "刪除 Environment" }).click();
+  // 要輸入名稱才能刪除 (取消後重開為空白)
+  await expect(confirm.getByLabel("輸入 data 確認")).toHaveValue("");
+  await expect(confirm.getByRole("button", { name: "刪除" })).toBeDisabled();
+  await confirm.getByLabel("輸入 data 確認").fill("data ");
+  await expect(confirm.getByRole("button", { name: "刪除" })).toBeDisabled();
+  await confirm.getByLabel("輸入 data 確認").fill("data");
   const del = page.waitForRequest((r) => r.url().endsWith("/api/environments/delete"));
   await confirm.getByRole("button", { name: "刪除" }).click();
   expect((await del).postDataJSON()).toEqual({ name: "data" });
@@ -362,7 +371,8 @@ test("Mirror：唯讀表格 (專案 id、專案、大小、最後 fetch 的本�
   await page.goto("/#/settings/mirror");
   const rows = page.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(2);
-  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, "3"]);
+  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^(剛剛|\d+ (分|小時)前|\d{4}-\d{2}-\d{2})$/, "3"]);
+  await expect(rows.first().locator("td").nth(3).locator("[title]")).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0"]);
   await expect(page.getByRole("button", { name: /刪除|移除/ })).toHaveCount(0);
   await page.getByRole("button", { name: "重新整理" }).click();
@@ -370,7 +380,7 @@ test("Mirror：唯讀表格 (專案 id、專案、大小、最後 fetch 的本�
   await done();
 });
 
-test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘數)、永久轉送 (確認)、連結、期間、尚未開始、停止 (永久要確認從設定移除)；1024 以下不能轉送", async ({ page }) => {
+test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘數與主機 port)、永久轉送 (確認)、連結、期間、尚未開始、停止 (永久要確認從設定移除)；1024 以下的容器 port 只能以其他主機 port 暫時轉送", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/environments");
@@ -378,9 +388,11 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   const ports = def.getByRole("table", { name: "default 的 port" }).locator("tbody tr");
   const active = def.getByRole("table", { name: "default 的轉送" }).locator("tbody tr");
   await expect(ports).toHaveCount(2);
-  await expect(def.getByRole("button", { name: "暫時轉送 default 的 80" })).toBeDisabled();
-  await expect(def.getByRole("button", { name: "永久轉送 default 的 80" })).toBeDisabled();
-  await expect(def.getByRole("button", { name: "暫時轉送 default 的 80" })).toHaveAttribute("title", "只能轉送 1024 以上的 port");
+  await expect(def.getByRole("button", { name: "轉送 default 的 80", exact: true })).toBeEnabled();
+  const fwd = async (kind: string) => {
+    await def.getByRole("button", { name: "轉送 default 的 5173", exact: true }).click();
+    await page.getByRole("menuitem", { name: `${kind} default 的 5173` }).click();
+  };
   await expect(active).toHaveText(["沒有轉送"]);
   // web：容器停止中的永久轉送 → 尚未開始
   const web = page.getByRole("region", { name: "Environment web" });
@@ -388,11 +400,12 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   const webFwd = web.getByRole("table", { name: "web 的轉送" }).locator("tbody tr");
   await expect(webFwd).toHaveCount(1);
   await expect(webFwd).toContainText("永久");
-  await expect(webFwd).toContainText("尚未開始");
-  await expect(webFwd).toContainText("容器沒在執行或 port 被占用；每 30 秒重試");
+  // 容器沒在執行：等待容器 (容器在執行時為 port 被占用)
+  await expect(webFwd.locator(".chip.warn")).toHaveText("等待容器");
+  await expect(webFwd.getByRole("img", { name: "容器沒在執行：容器啟動後開始轉送；每 30 秒重試" })).toBeVisible();
 
   // 暫時轉送
-  await def.getByRole("button", { name: "暫時轉送 default 的 5173" }).click();
+  await fwd("暫時轉送");
   let dlg = page.getByRole("dialog", { name: "暫時轉送 default 的 5173" });
   await expect(dlg.locator(".lz-warn")).toHaveText("Agent 的網頁會在你的瀏覽器執行，不受 egress 白名單限制。");
   await expect(dlg.locator(".risk-facts")).toContainText("期間到期後自動停止");
@@ -401,6 +414,15 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   await dlg.getByRole("button", { name: "確認轉送" }).click();
   await expect(dlg).toContainText("1 到 480 分鐘");
   await dlg.getByLabel("分鐘").fill("60");
+  // 主機的 port：預設同容器的 port；別的轉送占用的主機 port (web 的 8080) 由 core 拒絕
+  await expect(dlg.getByLabel("主機 port")).toHaveValue("5173");
+  await dlg.getByLabel("主機 port").fill("80");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg).toContainText("1024 到 65535");
+  await dlg.getByLabel("主機 port").fill("8080");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg.getByRole("alert")).toContainText("port 8080 is already forwarded");
+  await dlg.getByLabel("主機 port").fill("5173");
   let start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
   await dlg.getByRole("button", { name: "確認轉送" }).click();
   expect((await start).postDataJSON()).toEqual({ environment: "default", port: 5173, minutes: 60, permanent: false });
@@ -413,24 +435,48 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   await expect(active).toContainText(/剩餘 (59|60) 分/);
   await expect(active).toContainText("轉送中");
   await expect(ports.filter({ hasText: "5173" })).toContainText("轉送中");
-  // 暫時轉送的停止不用確認
+  // 暫時轉送的停止不用確認；停止以 (Environment, 主機 port) 指定
+  let stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
   await active.getByRole("button", { name: "停止轉送 5173" }).click();
+  expect((await stop).postDataJSON()).toEqual({ port: 5173, environment: "default" });
+  await expect(active).toHaveText(["沒有轉送"]);
+
+  // 1024 以下的容器 port：永久轉送不行，暫時轉送要指定 1024 以上的主機 port
+  await def.getByRole("button", { name: "轉送 default 的 80", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "永久轉送 default 的 80" })).toBeDisabled();
+  await page.getByRole("menuitem", { name: "暫時轉送 default 的 80" }).click();
+  dlg = page.getByRole("dialog", { name: "暫時轉送 default 的 80" });
+  await expect(dlg.getByLabel("主機 port")).toHaveValue("");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg).toContainText("1024 到 65535");
+  await dlg.getByLabel("主機 port").fill("8000");
+  start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  expect((await start).postDataJSON()).toEqual({ environment: "default", port: 80, host_port: 8000, minutes: 30, permanent: false });
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已轉送到 http://127.0.0.1:8000" })).toBeVisible();
+  await expect(active).toHaveCount(1);
+  await expect(active.getByRole("link", { name: "http://127.0.0.1:8000" })).toHaveAttribute("href", "http://127.0.0.1:8000");
+  await expect(active.locator("td").nth(1)).toHaveText("80");
+  await expect(ports.filter({ hasText: "nginx" })).toContainText("轉送中");
+  stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
+  await active.getByRole("button", { name: "停止轉送 8000" }).click();
+  expect((await stop).postDataJSON()).toEqual({ port: 8000, environment: "default" });
   await expect(active).toHaveText(["沒有轉送"]);
 
   // 永久轉送：確認 (取消不送出)
-  await def.getByRole("button", { name: "永久轉送 default 的 5173" }).click();
+  await fwd("永久轉送");
   dlg = page.getByRole("dialog", { name: "永久轉送" });
   await expect(dlg.locator(".lz-warn")).toContainText("重啟後仍會轉送");
   await expect(dlg.locator(".risk-facts")).toContainText("寫進設定，直到你停止");
   await dlg.getByRole("button", { name: "取消" }).click();
   await expect(active).toHaveText(["沒有轉送"]);
-  await def.getByRole("button", { name: "永久轉送 default 的 5173" }).click();
+  await fwd("永久轉送");
   start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
   await dlg.getByRole("button", { name: "確認永久轉送" }).click();
   expect((await start).postDataJSON()).toEqual({ environment: "default", port: 5173, minutes: 480, permanent: true });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已永久轉送到 http://127.0.0.1:5173" })).toBeVisible();
   await expect(active).toHaveCount(1);
-  await expect(active.locator("td").nth(1)).toHaveText("永久");
+  await expect(active.locator("td").nth(2)).toHaveText("永久");
   // 寫進設定 (Environment 的 forwards)
   const forwardsOf = async (name: string) => ((await (await page.request.get("/__e2e/lists")).json()) as { environments: { name: string; forwards: number[] }[] }).environments.find((e) => e.name === name)?.forwards;
   expect(await forwardsOf("default")).toEqual([5173]);
@@ -441,13 +487,13 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示與分鐘
   await stopDlg.getByRole("button", { name: "取消" }).click();
   await expect(active).toHaveCount(1);
   await active.getByRole("button", { name: "停止轉送 5173" }).click();
-  const stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
+  stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
   await stopDlg.getByRole("button", { name: "停止並從設定移除" }).click();
-  expect((await stop).postDataJSON()).toEqual({ port: 5173 });
+  expect((await stop).postDataJSON()).toEqual({ port: 5173, environment: "default" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已停止轉送 5173 並從設定移除" })).toBeVisible();
   await expect(active).toHaveText(["沒有轉送"]);
   expect(await forwardsOf("default")).toEqual([]);
-  await expect(def.getByRole("button", { name: "暫時轉送 default 的 5173" })).toBeEnabled();
+  await expect(def.getByRole("button", { name: "轉送 default 的 5173", exact: true })).toBeEnabled();
   await done();
 });
 
@@ -561,7 +607,7 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   const req = page.waitForRequest((r) => /\/api\/audit\/host\?.*&category=gitlab&/.test(r.url()));
   await choose(page, "類別", "GitLab 操作");
   await req;
-  const rows = page.locator("table.grid tbody tr");
+  const rows = page.locator("table.grid tbody tr:not(.au-day)");
   await expect(rows).toHaveCount(6);
   const ok = rows.nth(0);
   await expect(ok.locator("td").nth(2)).toHaveText("GitLab 操作");

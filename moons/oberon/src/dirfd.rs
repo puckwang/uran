@@ -230,6 +230,25 @@ impl Dir {
         Err("safe file access needs Linux".into())
     }
 
+    /// 以 `<name>.lock` 寫好再改名取代 `name` (同 git 更新 ref 的方式)：`<name>.lock` 已存在 (例如 git 正在更新) 時失敗；
+    /// `name` 是 symlink 時只取代連結本身，是目錄時失敗。
+    pub fn replace<N: AsRef<OsStr>>(&self, name: N, data: &[u8]) -> Result<(), String> {
+        let name = name.as_ref();
+        let mut lock = name.to_os_string();
+        lock.push(".lock");
+        let res = self
+            .create_file(&lock, 0o644)?
+            .write_all(data)
+            .map_err(|e| format!("{}: {e}", self.shown(&lock)))
+            .and_then(|_| {
+                std::fs::rename(self.at(&lock)?, self.at(name)?).map_err(|e| format!("{}: {e}", self.shown(name)))
+            });
+        if res.is_err() {
+            let _ = std::fs::remove_file(self.at(&lock)?);
+        }
+        res
+    }
+
     /// 寫一個新檔：已存在的同名檔案或 symlink 先移除 (不跟隨)，再以 `create_new` 建立。
     pub fn write_new<N: AsRef<OsStr>>(&self, name: N, data: &[u8]) -> Result<(), String> {
         let name = name.as_ref();

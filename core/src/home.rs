@@ -190,11 +190,20 @@ fn open_new_private(path: &Path) -> std::io::Result<std::fs::File> {
 /// 唯讀開啟一般檔案，不跟隨 symlink：開啟前 `lstat` 必須是一般檔案，開啟後的檔案 (dev、inode) 必須是同一個
 /// (期間被換成 symlink 時拒絕)
 pub fn open_nofollow(path: &Path) -> Result<std::fs::File> {
+    open_checked(path, std::fs::OpenOptions::new().read(true))
+}
+
+/// 附加寫入開啟一般檔案，不跟隨 symlink (檢查同 [`open_nofollow`])
+pub fn open_append_nofollow(path: &Path) -> Result<std::fs::File> {
+    open_checked(path, std::fs::OpenOptions::new().append(true))
+}
+
+fn open_checked(path: &Path, opts: &std::fs::OpenOptions) -> Result<std::fs::File> {
     let before = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
     if !before.file_type().is_file() {
         return Err(Error::new(format!("{}: must be a regular file", path.display())));
     }
-    let f = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let f = opts.open(path).map_err(|e| Error::io(path.display(), e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

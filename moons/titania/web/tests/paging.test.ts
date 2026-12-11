@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampPage, DEFAULT_PAGE_SIZE, matchText, MAX_PAGE_ITEMS, pageCount, pageItems, PAGE_SIZES, parsePageSize, rangeText, slicePage } from "../src/lib/paging";
+import { clampPage, DEFAULT_PAGE_SIZE, matchText, MAX_PAGE_ITEMS, pageCount, pageItems, PAGE_SIZES, parsePageSize, rangeText, serverKeyword, slicePage } from "../src/lib/paging";
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -144,5 +144,16 @@ describe("paging", () => {
         }
       }
     }
+  });
+});
+
+describe("任務的關鍵字 (伺服器篩選)", () => {
+  it("去掉前後空白；不合規則 (超過 100 字元、看不見的字元) 時不送 (只在畫面上篩選)", () => {
+    expect(serverKeyword("  MR !34 ")).toBe("MR !34");
+    expect(serverKeyword("")).toBe("");
+    expect(serverKeyword("字".repeat(100))).toBe("字".repeat(100));
+    expect(serverKeyword("字".repeat(101))).toBe("");
+    expect(serverKeyword("a‮b")).toBe("");
+    expect(serverKeyword("a​b")).toBe("");
   });
 });

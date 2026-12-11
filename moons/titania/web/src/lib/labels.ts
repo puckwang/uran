@@ -41,6 +41,14 @@ const TODO: Record<string, Label> = {
   done: { text: "完成", tone: "ok" },
 };
 
+const CHAT: Record<string, Label> = {
+  running: { text: "執行中", tone: "run" },
+  waiting: { text: "等你回答", tone: "warn" },
+  idle: { text: "閒置", tone: "off" },
+  failed: { text: "失敗", tone: "bad" },
+  closed: { text: "已結束", tone: "off" },
+};
+
 const lookup = (table: Record<string, Label>, v: string): Label =>
   Object.hasOwn(table, v) ? table[v]! : { text: clean(v), tone: "off" };
 
@@ -49,6 +57,7 @@ export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
 export const serviceLabel = (s: string) => lookup(SERVICE, s);
 export const todoLabel = (s: string) => lookup(TODO, s);
+export const chatLabel = (s: string) => lookup(CHAT, s);
 
 const ENV_CONTAINER: Record<string, Label> = {
   running: { text: "執行中", tone: "ok" },
@@ -88,6 +97,70 @@ export function summaryFields(summary: string): Map<string, string> {
     if (i > 0 && !out.has(tok.slice(0, i))) out.set(tok.slice(0, i), tok.slice(i + 1));
   }
   return out;
+}
+
+/** 欄位名稱 (`key=` 的 key)：小寫英數、底線、點、連字號 */
+const KV_KEY = /^([a-z_][a-z0-9_.-]{0,40})=(.*)$/;
+
+/**
+ * 稽核內容 `k=v k=v ...` → 依序的欄位 (同名的都保留)；值含空白時，接到前一個欄位。
+ * 第一段不是 `key=` 時回 null (照原文顯示)。
+ */
+export function kvPairs(summary: string): [string, string][] | null {
+  const out: [string, string][] = [];
+  for (const tok of summary.split(" ")) {
+    const m = KV_KEY.exec(tok);
+    if (m) out.push([m[1]!, m[2]!]);
+    else if (out.length === 0) return null;
+    else out[out.length - 1]![1] += ` ${tok}`;
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** 主機稽核的欄位名稱 → 中文 (不認得的照原文) */
+const KV_LABEL: Record<string, string> = {
+  actor: "操作者",
+  user: "使用者",
+  agent: "Agent",
+  environment: "Environment",
+  task: "任務",
+  task_id: "任務",
+  todo_id: "待辦",
+  chat: "對話",
+  project: "專案",
+  key: "設定鍵",
+  value: "值",
+  old: "原本",
+  new: "改為",
+  from: "從",
+  to: "到",
+  name: "名稱",
+  path: "路徑",
+  op: "操作",
+  kind: "類型",
+  ok: "成功",
+  result: "結果",
+  reason: "原因",
+  count: "數量",
+  minutes: "分鐘",
+  port: "Port",
+  domain: "網域",
+  ecosystem: "生態系",
+  scope: "範圍",
+  loosening: "放寬",
+  note: "備註",
+  failures: "失敗次數",
+};
+
+/** 欄位名稱的中文；不認得的為 null */
+export function kvLabel(key: string): string | null {
+  return Object.hasOwn(KV_LABEL, key) ? KV_LABEL[key]! : null;
+}
+
+/** 主機稽核要顯示的欄位：來源 (`via`、`source`) 已在來源欄，不重複；格式不符時 null */
+export function hostFields(summary: string): [string, string][] | null {
+  const pairs = kvPairs(summary);
+  return pairs === null ? null : pairs.filter(([k]) => k !== "via" && k !== "source");
 }
 
 const LOGOUT_REASON: Record<string, string> = { user: "登出", idle: "閒置登出", expired: "到期登出", evicted: "被新的 session 取代", others: "登出其他 session" };

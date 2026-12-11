@@ -4,12 +4,10 @@
 
 一行一筆，格式為 Squid 預設的 `squid` logformat，同時輸出到：
 
-| 目的地 | 用途 |
-|---|---|
-| 容器 stdout | 除錯、補查 |
-| | 容器重建後消失 |
-| `tcp://audit.invalid:5140` | 稽核服務長期保存與統計，例如 uran 的 Prospero |
-| | 接收端需求與中斷時的行為見[設定](configuration.md#稽核接收端) |
+- **容器 stdout**：除錯、補查
+    - 容器重建後消失
+- `tcp://audit.invalid:5140`：稽核服務長期保存與統計，例如 uran 的 Prospero
+    - 接收端需求與中斷時的行為見[設定](configuration.md#稽核接收端)
 
 | 欄位 | 說明 |
 |---|---|

@@ -15,7 +15,7 @@ use super::Context;
 use super::daemon::{REPLY_ACTION, ReplyDetail};
 use super::oberon::{self, Oberon};
 use super::web::{Masker, OpResult, audit_first, id_i64, internal, to_value};
-use crate::tasks::{Approval, External, Store};
+use crate::tasks::{Approval, External, Status, Store};
 
 /// draft note 的顯示上限 (字元；oberon 已截到 10,000)
 const MAX_DRAFT_CHARS: usize = 10_000;
@@ -40,21 +40,63 @@ fn args(ext: &External, draft_id: Option<u64>) -> Value {
     a
 }
 
-/// `tasks.drafts`：bot 在這個 MR 上的 draft note (遮蔽秘密；前端以純文字顯示)
+/// `tasks.drafts`：bot 在這個 MR 上的 draft note (遮蔽秘密；前端以純文字顯示)。
+/// 每則標上建立它的任務與那個任務是否已結束 (前端的「全部送出」預設不送別的或已結束的任務的 draft)；
+/// GitLab 上的清單完整時，追蹤中、這個 MR 上已不存在的 draft 記為 `draft gone` (鈴鐺不再提醒)；
+/// 只看向 oberon 取清單前已記錄的 draft (取清單期間新建的不在清單裡，不是不存在)
 pub(super) fn drafts(store: &Store, link: &Oberon, mask: &Masker, id: Id) -> OpResult {
     let ext = mr_of(store, id)?;
+    let before = store.last_event_id().map_err(internal)?;
     let v = link
         .call("drafts", args(&ext, None), oberon::COMMENT_TIMEOUT)
         .map_err(|e| mask.field(&e.0))?;
     // oberon 的結果也嚴格解析 (多的欄位、型別不對都是錯誤)
     let mut list: DraftList =
         serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid draft list: {e}"))?;
+    let complete = list.total == list.drafts.len() as u64;
+    if complete {
+        forget_gone(store, &ext, &list, before);
+    }
     list.drafts.truncate(MAX_DRAFTS_SHOWN);
     for d in &mut list.drafts {
         d.note = mask.text(&d.note, MAX_DRAFT_CHARS);
         d.path = d.path.as_deref().map(|p| mask.field(p));
+        (d.task_id, d.task_ended) = owner(store, d.id);
     }
     to_value(list)
+}
+
+/// 建立這則 draft 的任務與它是否已結束而沒有完成 (失敗、取消；被新的 commit 取代也是取消)
+fn owner(store: &Store, draft_id: u64) -> (Option<u64>, bool) {
+    let Ok(Some(task)) = store.draft_owner(draft_id) else {
+        return (None, false);
+    };
+    let ended = store
+        .get(task)
+        .ok()
+        .flatten()
+        .is_some_and(|t| matches!(t.status, Status::Failed | Status::Cancelled));
+    (u64::try_from(task).ok(), ended)
+}
+
+/// 追蹤中、屬於這個 MR (建立它的任務是這個 MR 的任務)、GitLab 上已沒有的 draft：記為 `draft gone`
+/// (使用者送出或在 GitLab 上刪除了)。只在清單完整時呼叫；`before` 之後才記錄的 draft 不算
+fn forget_gone(store: &Store, ext: &External, list: &DraftList, before: i64) {
+    let Ok(open) = store.open_drafts() else { return };
+    for d in open {
+        if d.event_id > before || list.drafts.iter().any(|x| x.id == d.draft_id) {
+            continue;
+        }
+        let same_mr = store
+            .get(d.task_id)
+            .ok()
+            .flatten()
+            .and_then(|t| t.ext)
+            .is_some_and(|x| x.kind == "mr" && x.project_id == ext.project_id && x.iid == ext.iid);
+        if same_mr {
+            let _ = store.event(d.task_id, "uran", &format!("draft gone {}", d.draft_id));
+        }
+    }
 }
 
 /// `tasks.draft_publish`：送出 bot 在這個 MR 上、使用者看過的 draft note (先寫稽核)。
@@ -322,6 +364,77 @@ mod tests {
         assert_eq!(v["drafts"][1]["path"], "src/a.rs");
         // project 與 iid 取自任務
         assert_eq!(calls.lock().unwrap()[0].1, json!({"project_id": 7, "iid": 3}));
+    }
+
+    /// 每則 draft 標上建立它的任務與那個任務是否已結束 (取消、被取代)；不知道來源的不標。
+    /// 清單完整時，追蹤中但這個 MR 上已不存在的 draft 不再追蹤 (鈴鐺消失)；別的 MR 的不受影響
+    #[test]
+    fn drafts_are_marked_with_their_task() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let ext = |iid| External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid,
+            note_id: None,
+            author: "alice".into(),
+            web_url: String::new(),
+            path: "g/p".into(),
+            creator: "alice".into(),
+        };
+        // 同一個 MR 的舊任務 (被新的 commit 取代) 與目前的任務
+        let old = s.add_external("t", "", "gitlab", "old", &ext(3), false).unwrap().0;
+        let cur = s.add_external("t", "", "gitlab", "cur", &ext(3), false).unwrap().0;
+        let elsewhere = s.add_external("t", "", "gitlab", "other", &ext(4), false).unwrap().0;
+        s.event(old, "main", &crate::tasks::draft_created("comment", 11))
+            .unwrap();
+        s.close(old, "gitlab", "superseded by a new commit").unwrap();
+        s.event(cur, "main", &crate::tasks::draft_created("comment", 13))
+            .unwrap();
+        s.event(elsewhere, "main", &crate::tasks::draft_created("comment", 20))
+            .unwrap();
+        let link = fake(Arc::new(Mutex::new(Vec::new())));
+        let v = drafts(&s, &link, &masker(), id(cur as u64)).unwrap();
+        assert_eq!(
+            (
+                &v["drafts"][0]["id"],
+                &v["drafts"][0]["task_id"],
+                &v["drafts"][0]["task_ended"]
+            ),
+            (&json!(11), &json!(old), &json!(true))
+        );
+        // 12：不知道來源 (例如 comment_on 或在 GitLab 上建立)
+        assert_eq!(
+            (&v["drafts"][1]["task_id"], &v["drafts"][1]["task_ended"]),
+            (&Value::Null, &json!(false))
+        );
+        // 13 已不在 GitLab 上 (送出或刪除了)：不再追蹤；別的 MR 的 20 照舊
+        let open: Vec<u64> = s.open_drafts().unwrap().iter().map(|d| d.draft_id).collect();
+        assert_eq!(open, [11, 20]);
+    }
+
+    /// race：向 oberon 取清單期間 agent 新建的 draft (已記錄建立事件、不在這次的清單裡) 不記為 gone；
+    /// 取清單前就追蹤、清單裡沒有的照樣記為 gone
+    #[test]
+    fn drafts_created_while_listing_are_not_forgotten() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3);
+        s.event(mr, "main", &crate::tasks::draft_created("comment", 13))
+            .unwrap();
+        let home = c.home.clone();
+        // 假的 oberon：回清單前，agent 在同一個 MR 上建立 draft 14 (另一條連線寫入)
+        let link = Oberon::fake(move |op, _| {
+            assert_eq!(op, "drafts");
+            let other = Store::open(&home).unwrap();
+            other
+                .event(mr, "main", &crate::tasks::draft_created("comment", 14))
+                .unwrap();
+            Ok(json!({"total": 0, "drafts": []}))
+        });
+        drafts(&s, &link, &masker(), id(mr as u64)).unwrap();
+        let open: Vec<u64> = s.open_drafts().unwrap().iter().map(|d| d.draft_id).collect();
+        assert_eq!(open, [14]);
     }
 
     /// 繞過：Issue 任務、一般任務、不存在的任務不呼叫 oberon

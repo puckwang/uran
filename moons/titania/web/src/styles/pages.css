@@ -54,6 +54,19 @@
   font-size: 13px;
 }
 
+/* widget 的上次更新：停止自動更新 (斷線、讀取失敗) 時變灰 (文字另加「已停止」) */
+.wh .w-upd {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.wh .w-upd.off {
+  color: var(--mute);
+  font-style: italic;
+}
+
 .more {
   font-size: 12px;
   padding: 1px 4px;
@@ -1984,13 +1997,6 @@ a.ag-todo-n {
 .env-act .btn + .btn {
   margin-left: 6px;
 }
-
-.env-wait {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .env-hint {
   color: var(--dim);
   font-size: 12px;
@@ -2823,6 +2829,12 @@ a.ag-todo-n {
 a.bd-tk-n {
   color: var(--run);
   text-decoration: underline;
+}
+
+/* 核准的類型 icon */
+.bd-tk-n svg {
+  margin-right: 4px;
+  vertical-align: -2px;
 }
 
 .bd-tk-left {
@@ -4293,4 +4305,929 @@ button.ov-quota:hover {
   align-items: center;
   gap: 8px;
   margin: 8px 0 4px;
+}
+
+/* 對話 (ch-)：左側清單、右側對話與變更 */
+.ch-page .sp {
+  flex: 1;
+}
+.ch-wrap {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--ch-list-w, 300px) 0 minmax(0, 1fr);
+}
+.ch-wrap > .ch-main {
+  grid-column: 3;
+}
+.ch-wrap.folded {
+  grid-template-columns: 0 0 minmax(0, 1fr);
+}
+/* 分隔線：寬 0 的欄，本體跨在清單的右框上 */
+.ch-sep {
+  grid-column: 2;
+  position: relative;
+  z-index: 2;
+  width: 8px;
+  margin-left: -4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.ch-sep:hover,
+.ch-sep:focus-visible {
+  background: var(--pri);
+  opacity: 0.5;
+  outline: none;
+}
+.ch-fold {
+  flex: none;
+}
+.ch-list {
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.ch-list-h {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+/* 依 Agent 篩選 (清單上有兩個以上的 Agent 時) */
+.ch-list-f {
+  display: flex;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.ch-list-f .drop {
+  flex: 1;
+  min-width: 0;
+}
+/* 清單最窄時：按鈕文字不折行，放不下時整顆換到下一行 */
+.ch-list-h .btn,
+.ch-list-h .seg {
+  flex: none;
+}
+.ch-list-h .btn,
+.ch-list-h .seg button {
+  white-space: nowrap;
+}
+.ch-list-e {
+  padding: 8px 14px;
+}
+.ch-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line2);
+  border-left: 3px solid transparent;
+  color: var(--fg);
+  text-decoration: none;
+}
+.ch-row:hover {
+  background: var(--row-hover);
+}
+.ch-row.on {
+  background: var(--sel);
+  border-left-color: var(--pri);
+}
+.ch-row-c {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ch-row-t {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ch-row-m {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.ch-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ch-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.ch-title {
+  min-width: 0;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ch-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.ch-tags .tag {
+  text-decoration: none;
+}
+.ch-tabs {
+  flex: none;
+}
+.ch-tabs button {
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ch-tabs button:hover {
+  color: var(--fg);
+}
+.ch-tabs button.on {
+  border-bottom-color: var(--pri);
+  color: var(--fg);
+}
+.ch-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  background: var(--surface2);
+}
+.ch-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+.ch-i-user {
+  display: flex;
+  justify-content: flex-end;
+}
+.ch-bubble {
+  max-width: 80%;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  background: var(--pri-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-text {
+  padding: 2px 0;
+  font-size: 14px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.ch-tool {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.ch-tool > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.ch-tool > summary::-webkit-details-marker {
+  display: none;
+}
+.ch-tool[open] > summary .icon:first-child {
+  transform: rotate(90deg);
+}
+.ch-tool-s {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-tool > .pre {
+  margin: 0 12px 8px;
+  tab-size: 4;
+}
+.ch-err {
+  border-color: var(--bad);
+}
+.ch-more {
+  margin: 0 12px 8px;
+}
+.ch-earlier {
+  display: block;
+  margin: 0 auto 10px;
+}
+.ch-end {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+.ch-end summary {
+  cursor: pointer;
+}
+.ch-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.ch-permit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.ch-permit.ask {
+  border-color: var(--warn-dot);
+  background: var(--warn-bg);
+}
+.ch-permit-h,
+.ch-permit-a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ch-permit .pre {
+  background: var(--surface);
+}
+.ch-left {
+  color: var(--ask-fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ch-sha {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ch-permit-r {
+  font-size: 13px;
+}
+.ch-send {
+  flex: none;
+  padding: 8px 20px 16px;
+  background: var(--surface2);
+}
+.ch-agent {
+  color: var(--fg);
+  text-decoration: none;
+}
+.ch-agent:hover {
+  text-decoration: underline;
+}
+.ch-who {
+  margin: 6px 0 4px;
+  font-size: 13px;
+}
+
+/* Agent 的頭像 (lib/agentColor：名稱固定對應一色；白字對比 ≥ 4.5) */
+.av {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+  font-weight: 700;
+  line-height: 1;
+}
+.av-md {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+.av-sm {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+}
+.av-0 {
+  background: #1d4ed8;
+}
+.av-1 {
+  background: #6d28d9;
+}
+.av-2 {
+  background: #a21caf;
+}
+.av-3 {
+  background: #be123c;
+}
+.av-4 {
+  background: #c2410c;
+}
+.av-5 {
+  background: #a16207;
+}
+.av-6 {
+  background: #15803d;
+}
+.av-7 {
+  background: #0f766e;
+}
+.av-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+/* 對話的輸入框 (components/Composer)：圓角框，下方左側為標籤、右側為送出 */
+.cmp {
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--input-line);
+  border-radius: 16px;
+  background: var(--input);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 6%);
+  transition: border-color var(--ease);
+}
+.cmp:focus-within {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 2px var(--pri-bg);
+}
+.cmp textarea {
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  line-height: 22px;
+  resize: none;
+  outline: none;
+}
+.cmp.off {
+  opacity: 0.7;
+}
+.cmp textarea:disabled {
+  cursor: not-allowed;
+}
+.cmp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cmp-tools {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.cmp-agent {
+  min-width: 140px;
+}
+.cmp-send {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pri);
+  color: #fff;
+  cursor: pointer;
+}
+.cmp-send:disabled {
+  background: var(--line);
+  color: var(--dim);
+  cursor: not-allowed;
+}
+.cmp-e {
+  padding: 0 2px;
+}
+
+/* 新對話：輸入框在畫面中間 (同 Claude 網頁版) */
+.ch-new-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 20px 18vh;
+  background: var(--surface2);
+}
+.ch-new-b .cmp {
+  width: 100%;
+}
+.ch-hello {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ch-diff {
+  padding: 0;
+}
+.ch-diff-h {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.ch-diff > .empty,
+.ch-diff > p {
+  margin: 16px 20px;
+}
+.ch-diff-t {
+  margin: 0;
+  padding: 12px 20px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  tab-size: 4;
+  white-space: pre;
+}
+.dl {
+  display: block;
+}
+.dl-file {
+  font-weight: 700;
+}
+.dl-hunk {
+  color: var(--run);
+}
+.dl-add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.dl-del {
+  background: var(--bad-bg);
+}
+.radios {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.radios label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ag-chats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ag-chats li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 960px) {
+  .ch-wrap,
+  .ch-wrap.folded {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 40%) minmax(0, 1fr);
+  }
+  .ch-wrap > .ch-main {
+    grid-column: 1;
+  }
+  /* 窄螢幕上下排列：不調寬、不收合 */
+  .ch-wrap .ch-list[hidden] {
+    display: block;
+  }
+  .ch-sep,
+  .ch-fold {
+    display: none;
+  }
+  .ch-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+/* 設定：私有 registry、Repo、設定遷移 */
+.field-l .set-info {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.up-acts {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.up-acts-h {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.up-tag {
+  margin-left: 6px;
+}
+
+.up-url {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.up-auth {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.up-http {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mig-r {
+  display: block;
+  white-space: pre-wrap;
+}
+
+
+/* ---------------------------------------------------------------- 窄螢幕 (手機) */
+@media (max-width: 720px) {
+  /* 核准：拒絕、核准在底部整列，各占一半 */
+  .ap-f .btn {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+
+  .ap-h {
+    flex-wrap: wrap;
+  }
+
+  /* 詳細頁的表單欄位不超出卡片 */
+  .dsec input,
+  .dsec select,
+  .dsec textarea,
+  .dsec .sel {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
+/* 任務：寬度不夠時先隱藏次要欄位，標題至少 200px */
+.grid th.tk-title,
+.grid td.tk-title {
+  min-width: 200px;
+}
+
+@media (max-width: 1100px) {
+  .grid .tk-opt {
+    display: none;
+  }
+}
+
+/* 窄螢幕：只留選取、標題、狀態、Agent (其他在任務面板) */
+@media (max-width: 720px) {
+  .grid .tk-id {
+    display: none;
+  }
+
+  .grid th.tk-title,
+  .grid td.tk-title {
+    min-width: 110px;
+    max-width: 40vw;
+  }
+
+  /* 標題最多兩行、狀態的標籤換行：Agent 欄留在畫面內 */
+  .grid td.tk-title {
+    white-space: normal;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .grid td.tk-title a {
+    display: -webkit-box;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .grid td.tk-st {
+    white-space: normal;
+  }
+
+  .grid td.tk-st .tag {
+    display: table;
+    margin: 2px 0 0;
+  }
+}
+
+/* 稽核：日期標題列 (同一天的列只顯示時間) */
+.grid tr.au-day th {
+  position: static;
+  height: 28px;
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line2);
+}
+
+/* 窄螢幕：稽核的表格改為卡片列 (時間、來源、事件在第一行，內容在下一行) */
+@media (max-width: 720px) {
+  .au-table thead {
+    display: none;
+  }
+
+  .au-table,
+  .au-table tbody {
+    display: block;
+  }
+
+  .au-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line2);
+  }
+
+  .grid.au-table td {
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .grid.au-table td.wrap-cell,
+  .grid.au-table td.empty {
+    flex-basis: 100%;
+  }
+
+  .grid.au-table tr.au-day {
+    padding: 4px 12px;
+    background: var(--surface2);
+  }
+
+  .grid.au-table tr.au-day th {
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .grid.au-table td.au-act:empty {
+    display: none;
+  }
+}
+
+/* 窄螢幕的對話：清單與對話分開顯示；權限詢問的按鈕各占一半 */
+@media (max-width: 720px) {
+  .ch-wrap.ch-only-list,
+  .ch-wrap.ch-only-pane {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .ch-wrap.ch-only-pane .ch-list[hidden] {
+    display: none;
+  }
+
+  .ch-wrap .ch-back {
+    display: inline-flex;
+  }
+
+  .ch-send {
+    padding: 8px 12px 12px;
+  }
+
+  .ch-permit-a .btn {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+}
+
+/* 連結與它的複製按鈕 */
+.tk-link-g {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tk-links {
+  flex-wrap: wrap;
+}
+
+.copy-btn {
+  vertical-align: middle;
+}
+
+.sys-role {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Agent 清單：已移除 (有殘留) 的收在下方 */
+.ag-removed-sec {
+  margin-top: 20px;
+}
+
+.ag-removed-sec > summary {
+  margin-bottom: 12px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.ag-save.dirty {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 10px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+.ag-dirty {
+  font-size: 13px;
+}
+
+.env-agents {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.env-act .menu-wrap {
+  display: inline-block;
+}
+
+.env-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* 稽核摘要：整張卡片可點，到對應的分頁 */
+.au-card-link {
+  position: relative;
+  transition: border-color var(--ease);
+}
+
+.au-card-link:hover {
+  border-color: var(--pri);
+}
+
+.au-card-link .cap a {
+  color: inherit;
+}
+
+.au-card-link .cap a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* 主機稽核的內容：key=value 拆成欄位 */
+.au-kv {
+  word-spacing: 8px;
+}
+
+.au-kv-p {
+  word-spacing: normal;
+}
+
+.au-kv-k {
+  color: var(--dim);
+}
+
+/* 主機稽核：「原文」鈕在內容後面，展開列為 key=value 原文 */
+.au-raw-btn {
+  margin-left: 12px;
+  font-size: 12px;
+  word-spacing: normal;
+}
+
+.grid tr.au-raw td {
+  background: var(--surface2);
+  color: var(--dim);
+}
+
+.savebar-n {
+  min-width: 72px;
+  font-size: 13px;
+}
+
+.sec-at {
+  font-size: 12px;
+}
+
+/* 資料庫未啟用：轉送區停用 (變淡) */
+.db-off .frow {
+  opacity: 0.6;
+}
+
+/* 設定第一次載入的骨架列 */
+.frow-skel {
+  padding: 10px 0;
+}
+
+.frow-skel .skel-line {
+  width: 60%;
+}
+
+/* 核准：同一個任務的多個核准 */
+.ap-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0 0 12px;
+  border-left: 3px solid var(--line);
+}
+
+.ap-group-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+
+/* 總覽：第一次使用的捷徑 */
+.ov-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ov-start h2 {
+  margin: 0 8px 0 0;
+  font-size: 15px;
+}
+
+.ov-start .btn {
+  text-decoration: none;
 }

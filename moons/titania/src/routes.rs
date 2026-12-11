@@ -94,6 +94,25 @@ pub enum Route {
     Quota,
     Dashboard,
     DecoyAck,
+    /// 對話 (`docs/web/chats.md`)：清單、事件、變更、開始、送出、停止、結束、回答權限詢問
+    Chats,
+    ChatsEvents,
+    ChatsDiff,
+    ChatsStart,
+    ChatsSend,
+    ChatsStop,
+    ChatsClose,
+    ChatsPermit,
+    /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
+    Upstreams,
+    UpstreamsAdd,
+    UpstreamsRemove,
+    UpstreamsOrder,
+    /// 刪除 Agent 登記的 repo
+    ReposRemove,
+    /// 等待確認的設定遷移、套用
+    Migrations,
+    MigrationsApply,
     /// 這個帳號的 session (titania 自己處理，不經 core)
     Sessions,
     SessionsRevoke,
@@ -141,7 +160,10 @@ impl Route {
             | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
             | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
-            | TaskDraftPublish(_) | TaskDraftDelete(_) => Method::POST,
+            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
+            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MigrationsApply => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -158,8 +180,13 @@ impl Route {
             Route::CspReport => CSP_BODY,
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
-            Route::LearnApply => LEARN_BODY,
+            // 批次移除套件：同學習模式的勾選，最多 500 筆
+            Route::LearnApply | Route::PackagesRemove => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
+            // 對話的文字 64 KiB (跳脫後最多約兩倍)
+            Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
+            // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
+            Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
             Route::Decide(_, true) => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
@@ -214,13 +241,16 @@ impl Route {
                 | Dashboard
                 | Logs
                 | AuditHost
+                | Chats
+                | ChatsEvents
         )
     }
 
     /// GET API 允許的查詢參數 (全部必填)；`None` 表示不檢查 (頁面與靜態檔)
     pub fn query_keys(self) -> Option<&'static [&'static str]> {
         match self {
-            Route::Tasks | Route::Approvals => Some(&["status"]),
+            Route::Tasks => Some(&["status", "q"]),
+            Route::Approvals => Some(&["status"]),
             Route::Audit => Some(&["source", "days", "q", "page", "size"]),
             Route::AuditSummary => Some(&["days"]),
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
@@ -228,6 +258,9 @@ impl Route {
             Route::Logs => Some(&["service", "lines"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
+            Route::Chats => Some(&["status"]),
+            Route::ChatsEvents => Some(&["id", "after"]),
+            Route::ChatsDiff => Some(&["id", "repo"]),
             Route::Asset | Route::Index => None,
             _ => Some(&[]),
         }
@@ -239,7 +272,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 74] = [
+pub const FIXED: [(&str, Route); 88] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -314,6 +347,20 @@ pub const FIXED: [(&str, Route); 74] = [
     ("/api/sessions", Route::Sessions),
     ("/api/sessions/revoke-others", Route::SessionsRevoke),
     ("/api/stream", Route::Stream),
+    ("/api/chats", Route::Chats),
+    ("/api/chats/events", Route::ChatsEvents),
+    ("/api/chats/diff", Route::ChatsDiff),
+    ("/api/chats/start", Route::ChatsStart),
+    ("/api/chats/send", Route::ChatsSend),
+    ("/api/chats/stop", Route::ChatsStop),
+    ("/api/chats/close", Route::ChatsClose),
+    ("/api/chats/permit", Route::ChatsPermit),
+    ("/api/settings/upstreams", Route::Upstreams),
+    ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
+    ("/api/settings/upstreams/order", Route::UpstreamsOrder),
+    ("/api/repos/remove", Route::ReposRemove),
+    ("/api/settings/migrations", Route::Migrations),
+    ("/api/settings/migrations/apply", Route::MigrationsApply),
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
@@ -357,7 +404,7 @@ pub fn route(path: &str) -> Option<Route> {
     }
 }
 
-/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`)
+/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`)
 pub fn for_method(route: Route, method: &Method) -> Route {
     match (route, *method == Method::POST) {
         (Route::Tasks, true) => Route::AddTask,
@@ -365,6 +412,7 @@ pub fn for_method(route: Route, method: &Method) -> Route {
         (Route::Packages, true) => Route::PackagesAllow,
         (Route::Config, true) => Route::ConfigSave,
         (Route::Secrets, true) => Route::SecretsSet,
+        (Route::Upstreams, true) => Route::UpstreamsAdd,
         (r, _) => r,
     }
 }

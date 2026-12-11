@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { errorText, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
+import { formatNumber, withDays } from "../src/lib/format";
+import { serviceRole } from "../src/lib/services";
+
+describe("core 的代碼與訊息 → 中文", () => {
+  it("主機稽核的事件：認得的轉中文，不認得的為 null", () => {
+    expect(hostEventLabel("settings_changed")).toBe("設定變更");
+    expect(hostEventLabel("claude_github_fetch")).toBe("從 GitHub 取得 Claude 設定");
+    expect(hostEventLabel("Settings_changed")).toBeNull();
+    expect(hostEventLabel("toString")).toBeNull();
+  });
+
+  it("MCP tool：去掉 mcp__uran__ 前綴；Bash 等其他 tool 為 null", () => {
+    expect(toolLabel("propose_reply")).toBe("提出回覆");
+    expect(toolLabel("mcp__uran__mr_versions")).toBe("MR 版本");
+    expect(toolLabel("Bash")).toBeNull();
+    expect(toolLabel("mcp__other__push")).toBeNull();
+    expect(toolLabel("constructor")).toBeNull();
+  });
+
+  it("停止原因：逾時、重啟、取消；未完成任務的後綴；不認得的照原文", () => {
+    expect(reasonText("timed out after 15 minutes")).toBe("逾時 (15 分)");
+    expect(reasonText("auto: timed out after 15 minutes without completing the task")).toBe("逾時 (15 分)，未完成任務");
+    expect(reasonText("auto: the core daemon restarted without completing the task")).toBe("core daemon 重新啟動，未完成任務");
+    expect(reasonText("auto: the task is no longer claimed by auto-1")).toBe("任務已不由 auto-1 處理");
+    expect(reasonText("auto: could not start the agent: no image")).toBe("無法啟動 agent：no image");
+    expect(reasonText("LGTM")).toBe("LGTM");
+  });
+
+  it("執行的結果：完成、失敗與原因 (第一行)", () => {
+    expect(runResultText("done: LGTM")).toBe("完成：LGTM");
+    expect(runResultText("done")).toBe("完成");
+    expect(runResultText("failed: auto: stopped without completing the task\nmore")).toBe("失敗：Auto 已停止，未完成任務");
+    expect(runResultText("auto: lost the agent process")).toBe("agent 的程序不見了");
+    expect(runResultText("cancelled: auto: the task was cancelled")).toBe("已取消：任務已取消");
+  });
+
+  it("操作失敗的訊息：整句比對，欄位前綴保留；不認得的為 null", () => {
+    expect(errorText("at most 200 open or doing todos per agent")).toBe("每個 Agent 最多 200 個未完成的待辦");
+    expect(errorText("minutes: at most 480 minutes")).toBe("minutes：最多 480 分鐘");
+    expect(errorText("too many requests; try again in a minute")).toBe("請求太頻繁，請稍後再試");
+    expect(errorText("name: already exists")).toBe("name：已存在");
+    expect(errorText("no such agent")).toBe("找不到 Agent");
+    expect(errorText("unknown field")).toBe("不認得的欄位");
+    expect(errorText("password: must be 12-128 characters")).toBe("password：需為 12–128 個字元");
+    expect(errorText("already exists here")).toBeNull();
+    expect(errorText("某個中文錯誤")).toBeNull();
+  });
+
+  it("服務的短用途", () => {
+    expect(serviceRole("portia")).toBe("套件 proxy");
+    expect(serviceRole("agent-env-web")).toBe("Agent");
+    expect(serviceRole("agent-env-")).toBeNull();
+    expect(serviceRole("hasOwnProperty")).toBeNull();
+  });
+});
+
+describe("數字與時間", () => {
+  it("千分位", () => {
+    expect(formatNumber(1290)).toBe("1,290");
+    expect(formatNumber(1_234_567.5)).toBe("1,234,567.5");
+    expect(formatNumber(0)).toBe("0");
+    expect(formatNumber(NaN)).toBe("—");
+    expect(formatNumber(null)).toBe("—");
+  });
+
+  it("依日期分組：日期改變時才有標題列，列內只有時間；讀不出的照原文", () => {
+    // 本地時間建構，避免時區影響
+    const iso = (y: number, mo: number, d: number, h: number, mi: number, s: number) => new Date(y, mo - 1, d, h, mi, s).toISOString();
+    const rows = [iso(2026, 12, 10, 17, 0, 35), iso(2026, 12, 10, 9, 5, 1), "bad", iso(2026, 12, 9, 23, 59, 59)];
+    expect(withDays(rows, (r) => r).map(({ day, time }) => [day, time])).toEqual([
+      ["2026-12-10", "17:00:35"],
+      [null, "09:05:01"],
+      [null, "bad"],
+      ["2026-12-09", "23:59:59"],
+    ]);
+  });
+});

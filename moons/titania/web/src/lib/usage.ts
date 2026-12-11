@@ -1,6 +1,7 @@
 // 資源用量的換算與顯示 (純函式)：比例、色調門檻、bytes、CPU、時間長度
 
 import type { SystemView } from "../api/types";
+import { envService } from "./dashboard";
 
 /** 用量的色調：≥ 90% 紅、≥ 80% 黃 */
 export type UsageTone = "ok" | "warn" | "bad";
@@ -24,9 +25,9 @@ export function worstTone(percents: readonly (number | null)[]): UsageTone {
   return percents.map(usageTone).reduce<UsageTone>((a, b) => (RANK[b] > RANK[a] ? b : a), "ok");
 }
 
-/** agent 容器的 RAM 上限 (Agent 的 RAM 以此為 100%)；取不到時為 null */
-export function agentMemLimit(sys: SystemView | null | undefined): number | null {
-  return sys?.containers.find((c) => c.name === "agent")?.mem_limit ?? null;
+/** Agent 所在 Environment 的容器的 RAM 上限 (Agent 的 RAM 以此為 100%)；取不到時為 null */
+export function agentMemLimit(sys: SystemView | null | undefined, environment: string): number | null {
+  return sys?.containers.find((c) => c.name === envService(environment))?.mem_limit ?? null;
 }
 
 /** 任務剩餘時間 ≤ 2 分鐘時轉黃 */

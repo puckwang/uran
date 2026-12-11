@@ -24,10 +24,49 @@ export function formatTime(s: string | null | undefined, withSeconds = true): st
   return `${date} ${time}`;
 }
 
+/** 依日期分組 (稽核的表格)：每列的時間 (`HH:mm:ss`)；日期與前一列不同時 `day` 為日期 (日期標題列)，否則為 null。
+ *  讀不出的時間照原文、不產生標題列 */
+export function withDays<T>(rows: readonly T[], ts: (r: T) => string | null | undefined): { row: T; day: string | null; time: string }[] {
+  let last: string | null = null;
+  return rows.map((row) => {
+    const full = formatTime(ts(row));
+    const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}(?::\d{2})?)$/.exec(full);
+    if (!m) return { row, day: null, time: full };
+    const day = m[1]! === last ? null : m[1]!;
+    last = m[1]!;
+    return { row, day, time: m[2]! };
+  });
+}
+
 /** epoch 毫秒 → 本地 `YYYY-MM-DD HH:mm:ss`；null 為「—」 */
 export function formatMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
   return formatTime(new Date(ms).toISOString());
+}
+
+/** 多久以前：`剛剛` (< 60 秒)、`n 分前`、`n 小時前`、`n 天前` */
+export function ago(s: number): string {
+  if (s < 60) return "剛剛";
+  if (s < 3600) return `${Math.floor(s / 60)} 分前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+/** 相對時間只用在 24 小時內 */
+export const RECENT_S = 86400;
+
+/**
+ * 清單的時間 (全站統一)：24 小時內為相對時間 (`3 分前`)，其他為日期 (`YYYY-MM-DD`)；`full` 為完整時間 (hover 顯示)。
+ * 未來的時間 (時鐘誤差) 在 1 分鐘內算「剛剛」，更久的顯示日期。讀不出的時間 `text` 與 `full` 都照原文。
+ */
+export function relTime(ts: string | number | null | undefined, now: number = Date.now()): { text: string; full: string } {
+  if (ts === null || ts === undefined || ts === "") return { text: "—", full: "" };
+  const ms = typeof ts === "number" ? ts : parseIso(ts);
+  if (ms === null || !Number.isFinite(ms)) return { text: clean(String(ts)), full: clean(String(ts)) };
+  const full = formatMs(ms);
+  const s = Math.floor((now - ms) / 1000);
+  if (s >= -60 && s < RECENT_S) return { text: ago(Math.max(0, s)), full };
+  return { text: full.slice(0, 10), full };
 }
 
 /** 本地時間的時:分 */
@@ -74,4 +113,11 @@ export function formatRemaining(expires: string, now: number = Date.now()): stri
 export function query(params: Record<string, string | number>): string {
   const parts = Object.entries(params).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join("&")}` : "";
+}
+
+const NUM = new Intl.NumberFormat("en-US");
+
+/** 數字加千分位；非有限數為「—」 */
+export function formatNumber(n: number | null | undefined): string {
+  return typeof n === "number" && Number.isFinite(n) ? NUM.format(n) : "—";
 }

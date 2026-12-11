@@ -38,6 +38,8 @@ use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::time;
 
+#[path = "chats.rs"]
+pub mod chats;
 #[path = "checklists.rs"]
 pub mod checklists;
 #[path = "dashboard.rs"]
@@ -45,6 +47,8 @@ pub mod dashboard;
 #[path = "guidance.rs"]
 pub mod guidance;
 
+/// Auto 的執行因 core daemon 重啟而中斷、任務送回佇列的事件 ([`Store::requeue_interrupted`])
+pub const REQUEUE_INTERRUPTED: &str = "requeue (auto: the core daemon restarted during the run)";
 pub const FILE: &str = "state/tasks.db";
 /// 核准的有效期：等待中的從請求起算，已核准的從核准的時間起算 (核准後未使用即過期)
 pub const APPROVAL_TTL_MS: i64 = 24 * 3600 * 1000;
@@ -93,6 +97,41 @@ impl Status {
             other => return Err(Error::new(format!("tasks.db: unknown status {other:?}"))),
         })
     }
+}
+
+/// 會建立 bot draft note 的任務事件 (`gitlab.mr.comment_draft`)：留言與要求修改
+pub const DRAFT_SOURCES: [&str; 2] = ["comment", "review request_changes"];
+
+/// 建立 draft note 的任務事件：`<來源> (draft <id>)`
+pub fn draft_created(source: &str, draft_id: u64) -> String {
+    format!("{source} (draft {draft_id})")
+}
+
+fn parse_draft_id(s: &str) -> Option<u64> {
+    // 只接受十進位的正整數 (前導 0、符號、空白都不是)
+    (!s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+fn parse_draft_created(event: &str) -> Option<u64> {
+    DRAFT_SOURCES.iter().find_map(|src| {
+        event
+            .strip_prefix(src)?
+            .strip_prefix(" (draft ")?
+            .strip_suffix(')')
+            .and_then(parse_draft_id)
+    })
+}
+
+/// 追蹤中的 bot draft note ([`Store::open_drafts`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedDraft {
+    pub task_id: i64,
+    pub draft_id: u64,
+    pub created_ms: i64,
+    /// 建立紀錄的事件 id (與 [`Store::last_event_id`] 比較先後)
+    pub event_id: i64,
 }
 
 /// 外部來源 (GitLab) 的 MR 或 Issue
@@ -211,6 +250,9 @@ pub struct AutoRun {
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
     pub result: Option<String>,
+    /// 使用者開始的 (任務的立即開始)；不送給 WebUI
+    #[serde(skip)]
+    pub by_user: bool,
 }
 
 /// 每個 agent 每分鐘最多的用量紀錄 (超過的丟棄)
@@ -587,6 +629,52 @@ impl Store {
         )
     }
 
+    /// WebUI 的清單：最新的 `limit` 筆 (新的在前)，`all` 為 false 時只有未結束的。
+    /// `title` 篩選標題時先只讀 id 與標題，再讀選中的整筆 (不讀全部任務的內文)
+    pub fn recent(&self, all: bool, limit: usize, title: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<Task>> {
+        let filter = if all {
+            ""
+        } else {
+            "WHERE status IN ('queued','claimed')"
+        };
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let Some(keep) = title else {
+            return self.query(
+                &format!("SELECT {} FROM tasks {filter} ORDER BY id DESC LIMIT ?1", Self::COLUMNS),
+                &[&limit],
+            );
+        };
+        let mut ids = Vec::new();
+        {
+            let mut st = self
+                .conn
+                .prepare(&format!("SELECT id, title FROM tasks {filter} ORDER BY id DESC"))
+                .map_err(|e| self.db(e))?;
+            let mut rows = st.query([]).map_err(|e| self.db(e))?;
+            while let Some(r) = rows.next().map_err(|e| self.db(e))? {
+                let title: String = r.get(1).map_err(|e| self.db(e))?;
+                if keep(&title) {
+                    ids.push(r.get::<_, i64>(0).map_err(|e| self.db(e))?);
+                    if ids.len() as i64 >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; ids.len()].join(",");
+        let args: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+        self.query(
+            &format!(
+                "SELECT {} FROM tasks WHERE id IN ({marks}) ORDER BY id DESC",
+                Self::COLUMNS
+            ),
+            &args,
+        )
+    }
+
     /// agent 看的清單：自己 claim 的任務 (全部，在前)，接著是 `take` 接受的等待中任務 (最多 [`LIST_LIMIT`] 筆)。
     /// 等待中的任務再多，自己 claim 中的也不會被擠掉
     pub fn list_for(&self, agent: &str, take: impl Fn(&Task) -> bool) -> Result<Vec<Task>> {
@@ -728,6 +816,72 @@ impl Store {
     /// 所有問題 (舊到新)
     pub fn all_questions(&self) -> Result<Vec<Question>> {
         self.question_rows("ORDER BY id", &[])
+    }
+
+    /// 追蹤中的 bot draft note (`gitlab.mr.comment_draft`)：任務事件記下建立的 draft id ([`draft_created`])，
+    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 在 WebUI 列出時對齊) 就不再追蹤；
+    /// 其他寫入者的同名事件不算 (不能藉事件文字隱藏 draft)。
+    /// 由舊時間到新時間排列
+    pub fn open_drafts(&self) -> Result<Vec<TrackedDraft>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, task_id, ts_ms, event, actor FROM events \
+                 WHERE event LIKE '% (draft %)' OR event LIKE 'draft deleted %' OR event LIKE 'draft gone %' ORDER BY id",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| self.db(e))?;
+        let mut open: Vec<TrackedDraft> = Vec::new();
+        for row in rows {
+            let (event_id, task_id, ts_ms, event, actor) = row.map_err(|e| self.db(e))?;
+            if let Some(id) = parse_draft_created(&event) {
+                open.retain(|d| d.draft_id != id);
+                open.push(TrackedDraft {
+                    task_id,
+                    draft_id: id,
+                    created_ms: ts_ms,
+                    event_id,
+                });
+            } else if let Some(id) = event
+                .strip_prefix("draft deleted ")
+                .filter(|_| actor.starts_with("web:"))
+                .or_else(|| event.strip_prefix("draft gone ").filter(|_| actor == "uran"))
+                .and_then(parse_draft_id)
+            {
+                open.retain(|d| d.draft_id != id);
+            }
+        }
+        Ok(open)
+    }
+
+    /// 目前最新的事件 id (沒有事件：0)
+    pub fn last_event_id(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))
+            .map_err(|e| self.db(e))
+    }
+
+    /// 建立這則 draft note 的任務 (任務事件中有建立的紀錄才知道)
+    pub fn draft_owner(&self, draft_id: u64) -> Result<Option<i64>> {
+        let events = DRAFT_SOURCES.map(|s| draft_created(s, draft_id));
+        self.conn
+            .query_row(
+                "SELECT task_id FROM events WHERE event IN (?1, ?2) ORDER BY id DESC LIMIT 1",
+                params![events[0], events[1]],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.db(e))
     }
 
     /// 等待回答的問題：任務仍保留中 (取消或結束的不列)
@@ -912,6 +1066,41 @@ impl Store {
             self.event(id, "uran", "notice queued")?;
         }
         Ok(())
+    }
+
+    /// Auto 的執行因 core daemon 重啟而中斷：任務還是 `agent` claim 中、而且之前沒有因重啟送回佇列過時，送回佇列
+    /// (清掉 claimed_by 與結果，記下事件 [`REQUEUE_INTERRUPTED`]；GitLab 任務另送 `agent::queued`)，回傳 `true`。
+    /// 第二次中斷不再送回 (重啟一再發生時不無限重跑)，由呼叫端標為 failed
+    pub fn requeue_interrupted(&self, id: i64, agent: &str) -> Result<bool> {
+        self.immediate(|| {
+            let before: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM events WHERE task_id = ?1 AND actor = 'uran' AND event = ?2",
+                    params![id, REQUEUE_INTERRUPTED],
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))?;
+            if before > 0 {
+                return Ok(false);
+            }
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, updated_ms = ?3
+                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                    params![id, agent, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Ok(false);
+            }
+            self.event(id, "uran", REQUEUE_INTERRUPTED)?;
+            if self.get(id)?.is_some_and(|t| t.source == "gitlab") {
+                self.event(id, "uran", "notice queued")?;
+            }
+            Ok(true)
+        })
     }
 
     pub fn path(home: &Home) -> PathBuf {
@@ -1158,6 +1347,15 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 已取用 (`used`) 但任務的 events 沒有 `<done_event> <核准 id>` 的核准 (取用後沒有完成就中斷)
+    pub fn used_without_event(&self, action: &str, done_event: &str) -> Result<Vec<Approval>> {
+        self.approval_rows(
+            "WHERE status = 'used' AND action = ?1 AND NOT EXISTS (
+               SELECT 1 FROM events e WHERE e.task_id = approvals.task_id AND e.event = ?2 || ' ' || approvals.id)",
+            &[&action, &done_event],
+        )
+    }
+
     /// 取用後執行失敗：放回 approved (之後重試；有效期不變，過期後不再重試)
     pub fn untake_approval(&self, id: i64) -> Result<()> {
         self.conn
@@ -1325,6 +1523,25 @@ impl Store {
             .query_row(
                 "SELECT COUNT(*) FROM events WHERE task_id = ?1 AND event LIKE 'merge %'",
                 [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as u64)
+            .map_err(|e| self.db(e))
+    }
+
+    /// `agent` 最後一次 `checkout` (或 `fetch_discussion`) 之後才併入的觸發數：agent 還沒看過的新要求。
+    /// 這個 agent 沒有 checkout 過時是全部併入的觸發 (接手別人的任務也要先看過)。
+    /// 以成功的那次開始時 (`<op> started`，呼叫 oberon 之前寫入) 為準：取得內容的期間才併入的觸發不算看過
+    pub fn unseen_triggers(&self, id: i64, agent: &str) -> Result<u64> {
+        self.conn
+            .query_row(
+                "WITH done AS (SELECT MAX(id) AS d FROM events
+                    WHERE task_id = ?1 AND actor = ?2 AND event IN ('checkout', 'fetch_discussion'))
+                 SELECT COUNT(*) FROM events WHERE task_id = ?1 AND event LIKE 'merge %' AND id > COALESCE(
+                    (SELECT MAX(e.id) FROM events e, done WHERE e.task_id = ?1 AND e.actor = ?2
+                        AND e.event IN ('checkout started', 'fetch_discussion started') AND e.id < done.d),
+                    (SELECT d FROM done), 0)",
+                params![id, agent],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n as u64)
@@ -1501,19 +1718,7 @@ impl Store {
             return Err(Error::new(format!("task {t} does not exist")));
         }
         let id = self.immediate(|| {
-            let n: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COUNT(*) FROM todos WHERE agent = ?1 AND status != 'done'",
-                    [agent],
-                    |r| r.get(0),
-                )
-                .map_err(|e| self.db(e))?;
-            if n >= MAX_TODOS as i64 {
-                return Err(Error::new(format!(
-                    "at most {MAX_TODOS} open or doing todos per agent: finish or delete some first"
-                )));
-            }
+            self.todo_check_open_cap(agent)?;
             self.conn
                 .execute(
                     &format!(
@@ -1537,7 +1742,25 @@ impl Store {
         Ok(id)
     }
 
-    /// 修改自己的 todo (文字或狀態)。
+    /// 未完成 (open、doing) 的 todo 已達 [`MAX_TODOS`] 時拒絕；新增與把 done 改回未完成時共用。
+    fn todo_check_open_cap(&self, agent: &str) -> Result<()> {
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM todos WHERE agent = ?1 AND status != 'done'",
+                [agent],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))?;
+        if n >= MAX_TODOS as i64 {
+            return Err(Error::new(format!(
+                "at most {MAX_TODOS} open or doing todos per agent: finish or delete some first"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 修改自己的 todo (文字或狀態)。把 done 改回 open 或 doing 時同樣受 [`MAX_TODOS`] 限制。
     pub fn todo_update(&self, agent: &str, id: i64, text: Option<&str>, status: Option<&str>) -> Result<()> {
         if text.is_none() && status.is_none() {
             return Err(Error::new("give text or status"));
@@ -1546,14 +1769,29 @@ impl Store {
             return Err(Error::new("status must be open, doing or done"));
         }
         let text = text.map(|t| clean_line(t, MAX_TODO_TEXT, "text")).transpose()?;
-        let n = self
-            .conn
-            .execute(
-                "UPDATE todos SET text = COALESCE(?3, text), status = COALESCE(?4, status), updated_ms = ?5
-                 WHERE id = ?1 AND agent = ?2",
-                params![id, agent, text, status, time::now_ms()],
-            )
-            .map_err(|e| self.db(e))?;
+        let n = self.immediate(|| {
+            if status.is_some_and(|s| s != "done") {
+                let cur: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT status FROM todos WHERE id = ?1 AND agent = ?2",
+                        params![id, agent],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| self.db(e))?;
+                if cur.as_deref() == Some("done") {
+                    self.todo_check_open_cap(agent)?;
+                }
+            }
+            self.conn
+                .execute(
+                    "UPDATE todos SET text = COALESCE(?3, text), status = COALESCE(?4, status), updated_ms = ?5
+                     WHERE id = ?1 AND agent = ?2",
+                    params![id, agent, text, status, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))
+        })?;
         if n != 1 {
             return Err(Error::new(format!("no todo {id} for {agent}")));
         }
@@ -1617,13 +1855,16 @@ impl Store {
         self.conn
             .execute(
                 // 已核准的大 MR 確認不過期：daemon 稍後才處理 (例如當時 oberon 沒連線) 時仍照使用者的決定放行；
-                // 已核准的提問 (`ask`) 也不過期：agent 晚點查 approval_status 時仍是「同意」，不會變成「沒有回覆」
+                // 已核准的提問 (`ask`) 也不過期：agent 晚點查 approval_status 時仍是「同意」，不會變成「沒有回覆」；
+                // 已核准的不受信任任務 (`auto untrusted`) 也不過期：Auto 並行數滿、排隊超過一天時不必再核准一次
+                // (核准綁定任務內容與 MR 的 HEAD，內容改變時要重新核准；開始時用掉、任務取消時失效)
                 "UPDATE approvals SET status = 'expired' WHERE expires_ms < ?1
-                 AND (status = 'pending' OR (status = 'approved' AND action NOT IN (?2, ?3)))",
+                 AND (status = 'pending' OR (status = 'approved' AND action NOT IN (?2, ?3, ?4)))",
                 params![
                     now_ms,
                     crate::commands::oberon::LARGE_MR_ACTION,
-                    crate::commands::daemon::ASK_ACTION
+                    crate::commands::daemon::ASK_ACTION,
+                    crate::commands::auto::UNTRUSTED_ACTION
                 ],
             )
             .map_err(|e| self.db(e))?;
@@ -1993,9 +2234,14 @@ impl Store {
     /// Auto 的一次執行開始
     /// 編號取這個 Agent 執行中沒用到的最小正整數 (候選為 1 與每個執行中編號 + 1)，在同一個 INSERT 內算出
     pub fn auto_run_start(&self, agent: &str, task_id: i64, session: &str) -> Result<i64> {
+        self.auto_run_start_by(agent, task_id, session, false)
+    }
+
+    /// [`Store::auto_run_start`]；`by_user`：使用者開始的 (WebUI 的立即開始)，不佔 Auto 的並行名額
+    pub fn auto_run_start_by(&self, agent: &str, task_id: i64, session: &str, by_user: bool) -> Result<i64> {
         self.conn
             .execute(
-                "INSERT INTO auto_runs (agent, task_id, session, started_ms, slot) VALUES (?1, ?2, ?3, ?4, (
+                "INSERT INTO auto_runs (agent, task_id, session, started_ms, by_user, slot) VALUES (?1, ?2, ?3, ?4, ?5, (
                     SELECT MIN(c.n) FROM (
                         SELECT 1 AS n UNION ALL
                         SELECT slot + 1 FROM auto_runs WHERE agent = ?1 AND ended_ms IS NULL AND slot > 0
@@ -2004,7 +2250,7 @@ impl Store {
                         SELECT 1 FROM auto_runs o WHERE o.agent = ?1 AND o.ended_ms IS NULL AND o.slot = c.n
                     )
                 ))",
-                params![agent, task_id, session, time::now_ms()],
+                params![agent, task_id, session, time::now_ms(), by_user],
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
@@ -2023,13 +2269,25 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// Agent 執行中、由 Auto 自己開始的執行數 (`auto.concurrency` 的名額；使用者開始的不算)
+    pub fn auto_busy(&self, agent: &str) -> Result<usize> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM auto_runs WHERE agent = ?1 AND ended_ms IS NULL AND by_user = 0",
+                [agent],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as usize)
+            .map_err(|e| self.db(e))
+    }
+
     /// Auto 的執行紀錄 (新的在前)；`open` 時只有還沒結束的
     pub fn auto_runs(&self, open: bool, limit: usize) -> Result<Vec<AutoRun>> {
         let filter = if open { "WHERE ended_ms IS NULL" } else { "" };
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, agent, task_id, session, slot, started_ms, ended_ms, result FROM auto_runs {filter}
+                "SELECT id, agent, task_id, session, slot, started_ms, ended_ms, result, by_user FROM auto_runs {filter}
                  ORDER BY id DESC LIMIT {}",
                 limit.min(1000)
             ))
@@ -2045,6 +2303,7 @@ impl Store {
                     started_ms: r.get(5)?,
                     ended_ms: r.get(6)?,
                     result: r.get(7)?,
+                    by_user: r.get::<_, i64>(8)? != 0,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2309,14 +2568,99 @@ mod tests {
 
     use super::*;
 
+    /// draft note 的追蹤：建立後追蹤到刪除或對齊為不存在；同一個 id 以最後的建立為準；格式不對的事件不算
+    #[test]
+    fn drafts_are_tracked_from_task_events() {
+        let (_t, s) = store();
+        let a = s.add("a", "", "user").unwrap();
+        let b = s.add("b", "", "user").unwrap();
+        s.event(a, "main", &draft_created("comment", 11)).unwrap();
+        s.event(a, "main", &draft_created("review request_changes", 12))
+            .unwrap();
+        s.event(b, "main", &draft_created("comment", 13)).unwrap();
+        // 不是建立的事件 (舊格式、前導 0、負數、多餘的字)
+        for e in [
+            "comment (draft)",
+            "comment (draft 014)",
+            "comment (draft -15)",
+            "comment (draft 16) x",
+            "comment (draft 1e3)",
+        ] {
+            s.event(b, "main", e).unwrap();
+        }
+        let ids = |s: &Store| {
+            s.open_drafts()
+                .unwrap()
+                .iter()
+                .map(|d| (d.task_id, d.draft_id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&s), [(a, 11), (a, 12), (b, 13)]);
+        assert_eq!(s.draft_owner(12).unwrap(), Some(a));
+        assert_eq!(s.draft_owner(13).unwrap(), Some(b));
+        assert_eq!(s.draft_owner(14).unwrap(), None);
+        // 寫入者不對的同名事件不算 (agent 不能藉事件文字隱藏 draft)
+        s.event(b, "main", "draft deleted 11").unwrap();
+        s.event(b, "main", "draft gone 12").unwrap();
+        s.event(b, "web:alice", "draft gone 12").unwrap();
+        s.event(b, "uran", "draft deleted 12").unwrap();
+        s.event(b, "Web:alice", "draft deleted 12").unwrap();
+        assert_eq!(ids(&s), [(a, 11), (a, 12), (b, 13)]);
+        // 別的任務的面板刪除或對齊也算 (以 draft id 為準)
+        s.event(b, "web:alice", "draft deleted 11").unwrap();
+        s.event(b, "uran", "draft gone 13").unwrap();
+        s.event(b, "uran", "draft gone 012").unwrap();
+        assert_eq!(ids(&s), [(a, 12)]);
+    }
+
     fn store() -> (tempfile::TempDir, Store) {
         let tmp = tempfile::tempdir().unwrap();
         let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
         (tmp, s)
     }
 
+    /// WebUI 的清單：最新的 N 筆 (新的在前)；篩選標題時先篩再取 N 筆 (舊的任務也找得到)
+    #[test]
+    fn recent_takes_the_newest_after_filtering() {
+        let (_t, s) = store();
+        for i in 1..=10 {
+            s.add(&format!("{} {i}", if i % 2 == 0 { "MR" } else { "整理" }), "", "user")
+                .unwrap();
+        }
+        s.cancel(9).unwrap();
+        let ids = |v: Vec<Task>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.recent(true, 3, None).unwrap()), [10, 9, 8]);
+        assert_eq!(ids(s.recent(false, 3, None).unwrap()), [10, 8, 7]);
+        assert_eq!(ids(s.recent(true, 100, None).unwrap()).len(), 10);
+        let mr = |t: &str| t.starts_with("MR");
+        assert_eq!(ids(s.recent(true, 2, Some(&mr)).unwrap()), [10, 8]);
+        assert_eq!(ids(s.recent(true, 100, Some(&mr)).unwrap()), [10, 8, 6, 4, 2]);
+        let old = |t: &str| t == "整理 1";
+        assert_eq!(ids(s.recent(true, 1, Some(&old)).unwrap()), [1]);
+        let odd = |t: &str| t.starts_with("整理");
+        assert_eq!(ids(s.recent(false, 100, Some(&odd)).unwrap()), [7, 5, 3, 1]);
+        assert!(s.recent(true, 5, Some(&|_: &str| false)).unwrap().is_empty());
+        // 內容完整 (與 get 相同)
+        let got = s.recent(true, 1, Some(&old)).unwrap().remove(0);
+        assert_eq!(Some(got), s.get(1).unwrap());
+    }
+
     /// Auto 執行的編號：同一個 Agent 執行中沒用到的最小正整數，結束後釋出；各 Agent 分開；
     /// 執行中的編號不因別的執行結束而改變；舊紀錄 (slot 0) 不佔編號
+    /// Auto 的名額只算 Auto 自己開始、還在執行的；使用者開始的 (立即開始) 與結束的不算，其他 Agent 的不算
+    #[test]
+    fn auto_busy_counts_only_runs_auto_started() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        let a = s.auto_run_start("dev", id, "a").unwrap();
+        s.auto_run_start_by("dev", id, "u", true).unwrap();
+        s.auto_run_start("rev", id, "r").unwrap();
+        assert_eq!(s.auto_busy("dev").unwrap(), 1);
+        s.auto_run_end(a, "done").unwrap();
+        assert_eq!(s.auto_busy("dev").unwrap(), 0);
+        assert_eq!(s.auto_busy("rev").unwrap(), 1);
+    }
+
     #[test]
     fn auto_run_slots_take_the_lowest_free_number() {
         let (_t, s) = store();
@@ -2908,11 +3252,27 @@ mod tests {
             (st(yes), st(open), st(no)),
             ("approved".into(), "expired".into(), "denied".into())
         );
-        // 動作名稱比對位元組完全相等：大小寫或空白不同的不算提問
+        // 已核准的不受信任任務 (排隊中超過一天) 也不過期；待核准的照常過期
+        let untrusted = crate::commands::auto::UNTRUSTED_ACTION;
+        let (queued, unanswered) = (
+            s.request_approval(id, "main", untrusted, "u1", "x", "").unwrap(),
+            s.request_approval(id, "main", untrusted, "u2", "x", "").unwrap(),
+        );
+        s.decide(queued, true).unwrap();
+        s.expire_at(i64::MAX).unwrap();
+        assert_eq!((st(queued), st(unanswered)), ("approved".into(), "expired".into()));
+        // 動作名稱比對位元組完全相等：大小寫或空白不同的不算提問或不受信任任務的核准
         let fake = s.request_approval(id, "main", "Ask", "a4", "x", "").unwrap();
         s.decide(fake, true).unwrap();
+        let fake2 = s
+            .request_approval(id, "main", "auto  untrusted", "u3", "x", "")
+            .unwrap();
+        s.decide(fake2, true).unwrap();
+        let fake3 = s.request_approval(id, "main", "Auto untrusted", "u4", "x", "").unwrap();
+        s.decide(fake3, true).unwrap();
         s.expire_at(i64::MAX).unwrap();
         assert_eq!(st(fake), "expired");
+        assert_eq!((st(fake2), st(fake3)), ("expired".into(), "expired".into()));
         // 摘要最多 2000 個字元 (多位元組也以字元計)
         let e = s
             .request_approval(id, "main", "push", "h5", &"界".repeat(2001), "")
@@ -3159,6 +3519,30 @@ mod tests {
         let left = s.todos(Some("main"), true).unwrap();
         assert!(left.iter().all(|t| t.todo_id != id), "the oldest done todo is gone");
         assert!(left.iter().any(|t| t.todo_id == more[0]), "recent done todos are kept");
+    }
+
+    /// 把 done 改回 open 或 doing 也受未完成上限限制 (不能先完成再全部改回、繞過 MAX_TODOS)
+    #[test]
+    fn todo_reopen_respects_the_open_cap() {
+        let (_t, s) = store();
+        let ids: Vec<i64> = (0..MAX_TODOS)
+            .map(|i| s.todo_add("main", &format!("t{i}"), None).unwrap())
+            .collect();
+        s.todo_update("main", ids[0], None, Some("done")).unwrap();
+        s.todo_add("main", "fills the slot", None).unwrap();
+        for st in ["open", "doing"] {
+            let e = s.todo_update("main", ids[0], None, Some(st)).unwrap_err().to_string();
+            assert!(e.contains("at most 200"), "{st}: {e}");
+        }
+        // 未完成的之間互換、改文字、改成 done 都不受影響
+        s.todo_update("main", ids[1], None, Some("doing")).unwrap();
+        s.todo_update("main", ids[1], None, Some("open")).unwrap();
+        s.todo_update("main", ids[0], Some("still done"), None).unwrap();
+        s.todo_update("main", ids[1], None, Some("done")).unwrap();
+        // 空出一格後可以改回
+        s.todo_update("main", ids[0], None, Some("open")).unwrap();
+        let open = s.todos(Some("main"), false).unwrap().len();
+        assert_eq!(open, MAX_TODOS);
     }
 
     /// 相關 MR：直接以 claimed 建立 (不經佇列)；同一個 MR 已有開啟中的任務時不重複建立

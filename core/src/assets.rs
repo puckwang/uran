@@ -69,7 +69,11 @@ pub const SATELLITE_DIR: &str = "moons";
 const DEFAULT_ALLOWLIST: &str = include_str!("../../runtime/config/allowlist.txt");
 const PORTIA_TEMPLATE: &str = include_str!("../../runtime/config/portia.toml");
 
-pub const ALLOWLIST: &str = "config/allowlist.txt";
+/// 全域白名單 (`uran network`)：egress 的目錄掛載 (`config/egress/`) 之下，換檔後熱載看得到 (單檔 bind mount 看不到 rename 後的新檔)。
+/// 檔名以 `_` 開頭，不會與 Environment 的白名單 (`<名稱>.txt`，名稱以小寫字母開頭) 同名
+pub const ALLOWLIST: &str = "config/egress/_global.txt";
+/// 舊版的全域白名單 (單檔掛載)：寫出 `build/` 時移除
+const OLD_ALLOWLIST: &str = "config/allowlist.txt";
 /// agent 的 managed-settings：內嵌的版本再依設定調整可設定的 git 規則 ([`render_managed_settings`])
 pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
 /// agent 的 MCP server (只有 miranda)，掛在 `/etc/claude-code/managed-mcp.json`
@@ -217,6 +221,7 @@ pub fn render_allowlist_oberon(cfg: &Config) -> String {
 
 /// egress 的放行規則 (`config/access.conf`，掛到 `/etc/squid/access.conf`) 與各 Environment 的網域白名單
 /// (`config/egress/<名稱>.txt`，掛到 `/etc/squid/env/`)：來源 IP 對應 Environment；動態位址 (編輯容器等) 用全域白名單
+/// (`config/egress/_global.txt`)。白名單只在 `config/egress/` (目錄掛載)：網域改變時 egress 熱載即可
 pub const EGRESS_ACCESS: &str = "config/access.conf";
 pub const EGRESS_ENV_DIR: &str = "config/egress";
 
@@ -229,7 +234,7 @@ pub fn render_access_conf(cfg: &Config) -> String {
         ));
     }
     out.push_str(&format!(
-        "acl uran_dynamic src {}\nhttp_access allow uran_dynamic allowlist\n",
+        "acl uran_dynamic src {}\nacl uran_dynamic_domains dstdomain -n \"/etc/squid/env/_global.txt\"\nhttp_access allow uran_dynamic uran_dynamic_domains\n",
         crate::agents::AGENT_DYNAMIC
     ));
     out
@@ -276,11 +281,11 @@ fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
     }
     for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
         let entry = entry.map_err(|e| Error::io(dir.display(), e))?;
-        let keep = entry
-            .file_name()
-            .to_str()
-            .and_then(|f| f.strip_suffix(".txt"))
-            .is_some_and(|n| names.iter().any(|x| x == n));
+        // Environment 的白名單與全域白名單 ([`ALLOWLIST`]) 以外的都移除
+        let keep = entry.file_name().to_str().is_some_and(|f| {
+            Path::new(ALLOWLIST).file_name().is_some_and(|g| g == f)
+                || f.strip_suffix(".txt").is_some_and(|n| names.iter().any(|x| x == n))
+        });
         if !keep {
             remove_tree(&entry.path())?;
         }
@@ -607,6 +612,7 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
         "satellites",
         "config/claude-settings.json",
         "config/claude-user",
+        OLD_ALLOWLIST,
     ] {
         remove_tree(&build.join(old))?;
     }
@@ -768,7 +774,7 @@ mod tests {
         for d in ["agent", "config", "db"] {
             walk(root, &root.join(d), &mut want);
         }
-        want.retain(|p| p != ALLOWLIST && p != PORTIA && p != ALLOWLIST_OBERON);
+        want.retain(|p| p != OLD_ALLOWLIST && p != PORTIA && p != ALLOWLIST_OBERON);
         want.sort();
         let mut have: Vec<String> = ASSETS.iter().map(|a| a.0.to_string()).collect();
         have.sort();
@@ -836,9 +842,12 @@ mod tests {
                 "acl uran_env_2_domains dstdomain -n \"/etc/squid/env/web.txt\"",
                 "http_access allow uran_env_2 uran_env_2_domains",
                 "acl uran_dynamic src 10.231.0.128/25",
-                "http_access allow uran_dynamic allowlist",
+                "acl uran_dynamic_domains dstdomain -n \"/etc/squid/env/_global.txt\"",
+                "http_access allow uran_dynamic uran_dynamic_domains",
             ]
         );
+        // 放行規則只引用目錄掛載的白名單 (熱載看得到新檔)，不用 image 內建的 allowlist ACL
+        assert!(!conf.contains("allowlist"), "{conf}");
         // 固定 IP 不在動態範圍內 (不會同時符合兩條規則)
         for slot in 0..=crate::agents::MAX_ENVIRONMENTS as u32 {
             let last: u32 = crate::agents::env_ip(slot).rsplit('.').next().unwrap().parse().unwrap();
@@ -864,6 +873,37 @@ mod tests {
             render_access_conf(&more)
                 .contains("10.231.0.11/32\nacl uran_env_3_domains dstdomain -n \"/etc/squid/env/web.txt\"")
         );
+    }
+
+    /// 全域白名單寫在 `config/egress/_global.txt` (目錄掛載)，不被 Environment 的清理刪掉；舊的單檔 `config/allowlist.txt`
+    /// 移除。繞過：移除的網域 (含大小寫、尾點變形) 不留在任何 egress 讀取的白名單；變形的名稱不會被當成另一個檔案
+    #[test]
+    fn global_allowlist_lives_in_the_egress_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let build = t.path();
+        std::fs::create_dir_all(build.join("config/egress")).unwrap();
+        std::fs::write(build.join(OLD_ALLOWLIST), "evil.example\n").unwrap();
+        std::fs::write(build.join("config/egress/stale.txt"), "evil.example\n").unwrap();
+        let mut cfg = with_envs();
+        cfg.network = Some(vec!["api.anthropic.com".into(), "remove.example".into()]);
+        write_build_dir(build, &cfg, None).unwrap();
+        let global = std::fs::read_to_string(build.join(ALLOWLIST)).unwrap();
+        assert!(global.lines().any(|l| l == "remove.example"), "{global}");
+        assert!(!build.join(OLD_ALLOWLIST).exists(), "old single-file allowlist removed");
+        assert!(!build.join("config/egress/stale.txt").exists(), "stale lists removed");
+        // 移除後：egress 讀取的所有白名單都不含它 (不分大小寫、尾點)
+        cfg.network = Some(vec!["api.anthropic.com".into()]);
+        write_build_dir(build, &cfg, None).unwrap();
+        for e in std::fs::read_dir(build.join("config/egress")).unwrap() {
+            let text = std::fs::read_to_string(e.unwrap().path()).unwrap();
+            for l in text.lines() {
+                let l = l.trim().trim_end_matches('.').to_ascii_lowercase();
+                assert!(!l.ends_with("remove.example"), "{text}");
+                assert!(l != "evil.example");
+            }
+        }
+        // 檔名不能變成 Environment 名稱：名稱規則不允許 `_` 開頭
+        assert!(!crate::agents::valid_name("_global"));
     }
 
     #[test]

@@ -7,7 +7,16 @@ import { clean } from "./text";
 
 /** Agent 與 Environment 的名稱 (proto 的 Name：`[a-z][a-z0-9-]{0,31}`) */
 export function checkName(s: string): Check {
-  return /^[a-z][a-z0-9-]{0,31}$/.test(s) ? null : "1 到 32 個字元：小寫英文字母開頭，只能用 a-z、0-9、-";
+  return /^[a-z][a-z0-9-]{0,31}$/.test(s) ? null : NAME_RULE;
+}
+
+/** 名稱的上限 (字元) 與規則 (說明 icon) */
+export const NAME_MAX = 32;
+export const NAME_RULE = "1 到 32 個字元：小寫英文字母開頭，只能用 a-z、0-9、-";
+
+/** 輸入中的名稱：空白時不提示 (送出時才檢查必填) */
+export function liveName(s: string): Check {
+  return s === "" ? null : checkName(s);
 }
 
 /** 1..=max 的整數 (只收半形數字) */
@@ -142,6 +151,10 @@ const WAITING: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT}: auto is off$`), (m) => `${m[1]} 的 Auto 未開啟`],
   [/^untrusted: waiting for the user's approval$/, () => "不可信的任務：等待使用者核准"],
   [new RegExp(`^${AGENT} is busy \\(([0-9]{1,4})/([0-9]{1,4})\\)$`), (m) => `${m[1]} 忙碌中 (${m[2]}/${m[3]})`],
+  [new RegExp(`^${AGENT}: permission_mode is plan, which cannot finish a task unattended; Auto does not start it$`), (m) => `${m[1]} 的 permission mode 是 plan，Auto 不交給它`],
+  [/^the GitLab connector \(oberon\) is not connected$/, () => "GitLab connector (oberon) 未連線"],
+  [new RegExp(`^Environment ${AGENT} is locked by a decoy file; check the audit log, then uran decoy ack ${AGENT}$`), (m) => `Environment ${m[1]} 被誘餌檔鎖住`],
+  [/^cannot read the decoy locks$/, () => "讀不到誘餌檔的鎖"],
 ];
 
 export function waitingReason(reason: string): string {

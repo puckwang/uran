@@ -3,8 +3,9 @@ import type { ApprovalView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt } from "../components/ui";
-import { actionHint, actionLabel, approvalRisk, approvalTask, firstLines, RISK_TEXT } from "../lib/approvals";
+import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
+import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, firstLines, groupByTask, RISK_TEXT } from "../lib/approvals";
+import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { formatRemaining, formatTime, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
@@ -48,6 +49,37 @@ export const byNewest = (a: ApprovalView, b: ApprovalView) => b.id - a.id;
 /** 待核准：先到期的在前 (要先處理)；已處理：新的在前 */
 export const approvalOrder = (scope: Scope) => (scope === "pending" ? byExpiry : byNewest);
 
+/** 排序：到期 (待核准的預設)、建立時間 (新的在前；已處理的預設)、狀態、Agent；相同時新的在前 */
+export type ApprovalSort = "expiry" | "created" | "status" | "agent";
+const STATUS_RANK: Record<string, number> = { approved: 0, denied: 1, used: 2, expired: 3 };
+const statusRank = (a: ApprovalView) => (Object.hasOwn(STATUS_RANK, a.status) ? STATUS_RANK[a.status]! : 9);
+export function approvalSorter(k: ApprovalSort): (a: ApprovalView, b: ApprovalView) => number {
+  switch (k) {
+    case "expiry":
+      return byExpiry;
+    case "created":
+      return byNewest;
+    case "status":
+      return (a, b) => statusRank(a) - statusRank(b) || byNewest(a, b);
+    case "agent":
+      return (a, b) => a.agent.localeCompare(b.agent, "en", { numeric: true }) || byNewest(a, b);
+  }
+}
+const SORTS: Record<Scope, { value: ApprovalSort; label: string }[]> = {
+  pending: [
+    { value: "expiry", label: "先到期" },
+    { value: "created", label: "建立時間" },
+    { value: "agent", label: "Agent" },
+  ],
+  done: [
+    { value: "created", label: "建立時間" },
+    { value: "status", label: "狀態" },
+    { value: "agent", label: "Agent" },
+  ],
+};
+/** 這個範圍可用的排序 (換範圍時不可用的回到預設) */
+export const sortFor = (scope: Scope, k: ApprovalSort | null): ApprovalSort => (k !== null && SORTS[scope].some((o) => o.value === k) ? k : SORTS[scope][0]!.value);
+
 const optionsOf = (values: string[], label: (v: string) => string = (v) => v) => [
   { value: ALL, label: "全部" },
   ...[...new Set(values)].sort().map((v) => ({ value: v, label: clean(label(v)) })),
@@ -88,7 +120,7 @@ function PendingCard({ a, busy, deciding, onDecide }: { a: ApprovalView; busy: b
     <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))}>
       <div className="ap-h">
         <span className="ap-ic" aria-hidden="true">
-          <Icon name={r.icon} />
+          <Icon name={actionIcon(a.action, a.summary)} />
         </span>
         <h2>
           <ActionName action={a.action} />
@@ -135,7 +167,7 @@ function DoneLine({ a }: { a: ApprovalView }) {
   return (
     <article className={`ap-line ap-${r.risk}`} aria-label={clean(actionLabel(a.action))}>
       <span className="ap-ic" aria-hidden="true">
-        <Icon name={r.icon} size={14} />
+        <Icon name={actionIcon(a.action, a.summary)} size={14} />
       </span>
       <ActionName className="ap-line-a" action={a.action} />
       <Dot tone={l.tone}>{l.text}</Dot>
@@ -143,23 +175,43 @@ function DoneLine({ a }: { a: ApprovalView }) {
         <AgentTask a={a} link={false} />
       </span>
       <span className="sp" />
-      <span className="dim" title={`建立時間 ${formatTime(a.created)}`}>
-        {formatTime(a.created, false)}
-      </span>
+      <When className="dim" ts={a.created} />
     </article>
   );
 }
 
-export function Approvals() {
-  const [scope, setScope] = useState<Scope>("pending");
-  const [type, setType] = useState(ALL);
-  const [agent, setAgent] = useState(ALL);
-  const [q, setQ] = useState("");
+export function Approvals({ filter = APPROVAL_QUERY }: { filter?: ApprovalQuery }) {
+  const [scope, setScope] = useState<Scope>(filter.status);
+  const [type, setType] = useState(filter.kind);
+  const [agent, setAgent] = useState(filter.agent);
+  const [q, setQ] = useState(filter.q);
+  // 網址換了 (導覽、上一頁：每次 hashchange 都是新的 filter 物件) 時以網址的篩選為準
+  const [lastFilter, setLastFilter] = useState(filter);
+  if (filter !== lastFilter) {
+    setLastFilter(filter);
+    setScope(filter.status);
+    setType(filter.kind);
+    setAgent(filter.agent);
+    setQ(filter.q);
+  }
+  // 篩選寫進網址 (不加入上一頁的紀錄、不觸發換頁)：重新整理或分享連結後還在。
+  // 只在使用者改篩選時寫：effect 寫的話，可能蓋掉剛換掉、還沒觸發 hashchange 的網址
+  const set = (patch: Partial<ApprovalQuery>) => {
+    const f = { status: scope, kind: type, agent, q, ...patch };
+    if (patch.status !== undefined) setScope(patch.status);
+    if (patch.kind !== undefined) setType(patch.kind);
+    if (patch.agent !== undefined) setAgent(patch.agent);
+    if (patch.q !== undefined) setQ(patch.q);
+    const h = href({ page: "approvals", filter: { ...f, q: f.q.trim() === "" ? "" : f.q } });
+    if (window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
+  };
   // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
   const { data, error, initial, refreshing, reload } = useApi<ApprovalView[]>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
   const overview = useOverview();
   const action = useAction();
-  const sorted = useMemo(() => (data ? [...data].sort(approvalOrder(scope)) : null), [data, scope]);
+  const [sortPick, setSort] = useState<ApprovalSort | null>(null);
+  const sortKey = sortFor(scope, sortPick);
+  const sorted = useMemo(() => (data ? [...data].sort(approvalSorter(sortKey)) : null), [data, sortKey]);
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), actionLabel), [data]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent)), [data]);
@@ -172,7 +224,7 @@ export function Approvals() {
     reload();
     overview.reload();
   };
-  const { deciding, decide } = useDecide(action, refresh);
+  const { deciding, decide, link } = useDecide(action, refresh);
 
   return (
     <div className="page">
@@ -180,36 +232,52 @@ export function Approvals() {
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
       </CmdBar>
-      <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
-      <Filters>
-        <Dropdown label="狀態" value={scope} options={SCOPES} onChange={setScope} />
-        <Dropdown label="類型" value={type} options={typeOptions} onChange={setType} />
-        <Dropdown label="Agent" value={agent} options={agentOptions} onChange={setAgent} />
-        <SearchBox value={q} onChange={setQ} placeholder="關鍵字" />
+      <MessageBar error={action.error ?? error} notice={action.notice} link={link} onClose={action.error ? () => action.setError(null) : undefined} />
+      <Filters active={activeCount([[scope, "pending"], [type, ALL], [agent, ALL], [q, ""]])}>
+        <Dropdown label="狀態" value={scope} options={SCOPES} onChange={(v) => set({ status: v })} />
+        <Dropdown label="類型" value={type} options={typeOptions} onChange={(v) => set({ kind: v })} />
+        <Dropdown label="Agent" value={agent} options={agentOptions} onChange={(v) => set({ agent: v })} />
+        <SearchBox value={q} onChange={(v) => set({ q: v })} placeholder="關鍵字" />
+        <Dropdown label="排序" value={sortKey} options={SORTS[scope]} onChange={setSort} />
       </Filters>
       <LoadBar on={refreshing && !initial} />
       <div className="page-body">
         <div className="ap-list" aria-busy={initial || undefined}>
           {initial && <span className="skel skel-line" aria-hidden="true" />}
           {!initial && view.rows.length === 0 && <div className="empty">沒有資料</div>}
-          {view.rows.map((a) =>
-            a.status === "pending" ? (
-              <PendingCard
-                key={a.id}
-                a={a}
-                busy={action.busy}
-                deciding={deciding?.id === a.id ? deciding.verb : null}
-                onDecide={(v) =>
-                  v === "approve" && a.action === "reply" ? setReviewing(a) : v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v)
-                }
-              />
-            ) : (
-              <DoneLine key={a.id} a={a} />
-            ),
-          )}
+          {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
+          {/* 待核准：同一個任務的多個核准放在一組 */}
+          {scope === "pending" &&
+            groupByTask(view.rows).map((g) => {
+              const cards = g.items.map((a) => (
+                <PendingCard
+                  key={a.id}
+                  a={a}
+                  busy={action.busy}
+                  deciding={deciding?.id === a.id ? deciding.verb : null}
+                  onDecide={(v) =>
+                    v === "approve" && a.action === "reply" ? setReviewing(a) : v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v)
+                  }
+                />
+              ));
+              if (g.items.length === 1) return cards[0];
+              return (
+                <section key={`t${g.task}`} className="ap-group" aria-label={`任務 #${g.task} 的核准`}>
+                  <h2 className="ap-group-h">
+                    <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
+                    <span className="dim">
+                      <Txt value={g.items[0]!.agent} />
+                    </span>
+                    <span className="ag-h-n">{g.items.length}</span>
+                  </h2>
+                  {cards}
+                </section>
+              );
+            })}
         </div>
+        {/* 分頁列跟在卡片後面 (不貼在視窗底部)；只有一頁時不顯示 */}
+        <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} hideSingle />
       </div>
-      <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} />
       <ReplyReview
         a={reviewing}
         busy={action.busy}

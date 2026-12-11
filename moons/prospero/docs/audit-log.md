@@ -40,16 +40,14 @@
 | `result`／`decision`／`end` | 報表的「結果」欄，依事件取第一個存在的 |
 | `reason`／`error` | 報表的「原因」欄 |
 
-| 規則 | 說明 |
-|---|---|
-| 略過 | 成功的 `action`、`worker_start`、`worker_stop` |
-| 摘要計數 | job 數為 `job_start` 筆數 |
-| | 失敗數為 `job_end` 中 `result=failed` 的筆數 |
-| 結尾行 | 資料後要有 `{"source":"uran","event":"end","bytes":N}`，N 為之前的資料 bytes |
-| | 沒有結尾行或 bytes 不符時，摘要標示「worker (傳輸不完整)」，不會靜默顯示 0 筆 |
-| 大小上限 | stdin 資料 64 MiB，不含結尾行 |
-| | 超過時其餘不讀並標示 |
-| | 單行 64 KiB |
+- **略過**：成功的 `action`、`worker_start`、`worker_stop`
+- **摘要計數**：job 數為 `job_start` 筆數
+    - 失敗數為 `job_end` 中 `result=failed` 的筆數
+- **結尾行**：資料後要有 `{"source":"uran","event":"end","bytes":N}`，N 為之前的資料 bytes
+    - 沒有結尾行或 bytes 不符時，摘要標示「worker (傳輸不完整)」，不會靜默顯示 0 筆
+- **大小上限**：stdin 資料 64 MiB，不含結尾行
+    - 超過時其餘不讀並標示
+    - 單行 64 KiB
 
 ## Squid access log
 
@@ -57,7 +55,7 @@
 
 ## 常用查詢
 
-`uran audit` 的用法見 [cli.md](../../../docs/cli.md)。以下指令在 uran 根目錄執行。
+`uran audit` 的用法見 [CLI](../../../docs/cli/README.md)。以下指令在 uran 根目錄執行。
 
 | 目的 | 指令 |
 |---|---|

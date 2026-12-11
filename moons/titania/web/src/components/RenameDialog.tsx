@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import { checkName } from "../lib/auto";
+import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/auto";
 import { useBusy } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, RiskNote, type Fact } from "./ui";
 
@@ -34,8 +34,8 @@ export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed
     <Dialog open={open} title={`${kind} ${name} 改名`} onClose={close}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <div className="dialog-b">
-          <Field label="新名稱" error={errors.to}>
-            <input name="to" className="mono" value={to} onChange={(e) => setTo(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+          <Field label="新名稱" error={errors.to ?? liveName(to)} help={NAME_RULE} htmlFor="rename-to">
+            <input id="rename-to" name="to" className="mono" value={to} maxLength={NAME_MAX} onChange={(e) => setTo(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
           </Field>
           <RiskNote tone="plain" headline={`閒置時才能改名；改名後 ${kind} 的資料跟著搬移。`} facts={facts} />
           <InlineError error={errors.form ?? null} />

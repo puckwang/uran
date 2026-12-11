@@ -9,6 +9,7 @@ import { Approvals } from "./pages/Approvals";
 import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
 import { Auto } from "./pages/Auto";
+import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
@@ -26,6 +27,10 @@ function PageFor({ route }: { route: Route }) {
       return <Agents todos={route.todos === true} />;
     case "agent":
       return <AgentPage key={route.name} name={route.name} />;
+    case "chats":
+      return <Chats id={route.id} />;
+    case "newChat":
+      return <Chats id={null} compose={{ agent: route.agent }} />;
     case "environments":
       return <Environments />;
     case "environment":
@@ -33,9 +38,9 @@ function PageFor({ route }: { route: Route }) {
     case "auto":
       return <Auto />;
     case "tasks":
-      return <Tasks id={route.id} />;
+      return <Tasks id={route.id} filter={route.filter} />;
     case "approvals":
-      return <Approvals />;
+      return <Approvals filter={route.filter} />;
     case "system":
       return <System />;
     case "audit":

@@ -264,6 +264,18 @@ pub struct MrVersion {
     pub created_at: String,
 }
 
+/// MR 的一個版本的細節 (行上留言綁定 agent 審查的 commit 時用)
+#[derive(Debug, Clone, Deserialize)]
+pub struct MrVersionDetail {
+    pub head_commit_sha: String,
+    #[serde(default)]
+    pub base_commit_sha: String,
+    #[serde(default)]
+    pub start_commit_sha: String,
+    #[serde(default)]
+    pub diffs: Vec<FileDiff>,
+}
+
 /// `repository/compare` 的結果
 #[derive(Debug, Clone, Deserialize)]
 pub struct Compare {
@@ -1092,6 +1104,12 @@ impl GitLab {
             .await
     }
 
+    /// MR 的一個版本：diff refs 與當時的檔案差異 (`versions/:id`)
+    pub async fn mr_version(&self, project: u64, iid: u64, version: u64) -> Result<MrVersionDetail, String> {
+        self.get(&format!("/projects/{project}/merge_requests/{iid}/versions/{version}"))
+            .await
+    }
+
     pub async fn mr_commits(&self, project: u64, iid: u64) -> Result<Vec<Commit>, String> {
         self.get_pages(&format!("/projects/{project}/merge_requests/{iid}/commits"))
             .await
@@ -1118,6 +1136,18 @@ impl GitLab {
             encode(branch)
         ))
         .await
+    }
+
+    /// 專案開啟中的 MR 的 iid；超過讀取上限 ([`MAX_ITEMS`]) 時為 `None` (清單可能不完整)
+    pub async fn open_mr_iids(&self, project: u64) -> Result<Option<Vec<u64>>, String> {
+        #[derive(Deserialize)]
+        struct Iid {
+            iid: u64,
+        }
+        let items: Vec<Iid> = self
+            .get_pages(&format!("/projects/{project}/merge_requests?state=opened"))
+            .await?;
+        Ok((items.len() < MAX_ITEMS).then(|| items.into_iter().map(|i| i.iid).collect()))
     }
 
     /// 程式碼行上的留言 (MR 的 diff 討論)。

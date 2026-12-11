@@ -28,15 +28,23 @@ describe("usage", () => {
     expect(worstTone([null, 89.6])).toBe("bad");
   });
 
-  it("Agent 的 RAM 以 agent 容器的上限為 100%", () => {
+  it("Agent 的 RAM 以所在 Environment 的容器的上限為 100%", () => {
     const c = (name: string, mem_limit: number | null) => ({ name, state: "running", cpu_x10: 0, mem_used: 0, mem_limit, swap_used: null, swap_total: null, net_rx: null, net_tx: null, pids: null, ports: "" });
-    const sys = { containers: [c("egress", 100), c("agent", 8 * 1024 ** 3)], cpus: 4, mem_total: 16 * 1024 ** 3, swap_total: null, swap_used: null };
-    expect(agentMemLimit(sys)).toBe(8 * 1024 ** 3);
+    const sys = { containers: [c("egress", 100), c("agent", 8 * 1024 ** 3), c("agent-env-web", 4 * 1024 ** 3)], cpus: 4, mem_total: 16 * 1024 ** 3, swap_total: null, swap_used: null };
+    expect(agentMemLimit(sys, "default")).toBe(8 * 1024 ** 3);
     // 2.4 GiB / 8 GiB = 30%
-    expect(percentOf(2.4 * 1024 ** 3, agentMemLimit(sys))).toBeCloseTo(30, 10);
-    expect(agentMemLimit({ ...sys, containers: [c("egress", 100)] })).toBeNull();
-    expect(agentMemLimit({ ...sys, containers: [c("agent", null)] })).toBeNull();
-    expect(agentMemLimit(null)).toBeNull();
+    expect(percentOf(2.4 * 1024 ** 3, agentMemLimit(sys, "default"))).toBeCloseTo(30, 10);
+    // 其他 Environment：該 Environment 的容器 (default 停止時也有值)；1 GiB / 4 GiB = 25%
+    const webOnly = { ...sys, containers: [c("egress", 100), c("agent-env-web", 4 * 1024 ** 3)] };
+    expect(agentMemLimit(webOnly, "web")).toBe(4 * 1024 ** 3);
+    expect(percentOf(1024 ** 3, agentMemLimit(webOnly, "web"))).toBe(25);
+    expect(agentMemLimit(webOnly, "default")).toBeNull();
+    expect(agentMemLimit(sys, "api")).toBeNull();
+    // 名稱完全相等 (Environment 名稱不是容器名稱)
+    expect(agentMemLimit(sys, "agent")).toBeNull();
+    expect(agentMemLimit({ ...sys, containers: [c("egress", 100)] }, "default")).toBeNull();
+    expect(agentMemLimit({ ...sys, containers: [c("agent", null)] }, "default")).toBeNull();
+    expect(agentMemLimit(null, "default")).toBeNull();
   });
 
   it("百分比與 CPU 占比的精確值", () => {

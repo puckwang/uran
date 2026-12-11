@@ -2,6 +2,7 @@
 // 偏好以小型 store 保存：同一分頁內的元件 (例如所有清單的每頁筆數) 一起更新。
 
 import { useSyncExternalStore } from "react";
+import { parseListWidth } from "./chat";
 
 /** localStorage 讀取；例外時回 null */
 export function loadPref(key: string): string | null {
@@ -54,3 +55,7 @@ export function saveNavCollapsed(collapsed: boolean): void {
   savePref(NAV_KEY, collapsed ? "collapsed" : "open");
 }
 
+
+/** 對話清單的寬度與收合 (src/pages/Chats.tsx) */
+export const chatListWidth = prefStore<number>("uran.chats.width", (raw) => parseListWidth(raw));
+export const chatListFolded = prefStore<string>("uran.chats.list", (raw) => (raw === "folded" ? "folded" : "open"));

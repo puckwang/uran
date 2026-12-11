@@ -360,6 +360,127 @@ pub fn check_custom_pem(cert: &[u8], key: &[u8]) -> Result<(String, String)> {
     Ok((c, k))
 }
 
+/// PEM 的第一個憑證的到期時間 (X.509 的 notAfter，毫秒)；讀不出來時為 `None`。
+/// 只用來提醒到期 (瀏覽器自己會拒絕過期的憑證)，不是信任判斷。
+pub fn not_after_ms(pem: &str) -> Option<i64> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    let body = &pem[pem.find(BEGIN)? + BEGIN.len()..];
+    let der = base64_decode(&body[..body.find("-----END CERTIFICATE-----")?])?;
+    let (_, cert, _) = der_tlv(&der, 0x30)?;
+    let (_, tbs, _) = der_tlv(cert, 0x30)?;
+    let mut rest = tbs;
+    // [0] version (選用)、serialNumber、signature、issuer
+    if rest.first() == Some(&0xa0) {
+        rest = der_tlv(rest, 0xa0)?.2;
+    }
+    rest = der_tlv(rest, 0x02)?.2;
+    rest = der_tlv(rest, 0x30)?.2;
+    rest = der_tlv(rest, 0x30)?.2;
+    let (_, validity, _) = der_tlv(rest, 0x30)?;
+    let (_, _, after) = der_any(validity)?;
+    let (tag, t, _) = der_any(after)?;
+    der_time(tag, t)
+}
+
+/// 一個 DER 的 TLV (只接受 definite 長度，最多 4 bytes)：(tag, 內容, 之後的資料)
+fn der_any(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, b) = b.split_first()?;
+    let (&first, mut b) = b.split_first()?;
+    let len = if first < 0x80 {
+        usize::from(first)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if !(1..=4).contains(&n) || b.len() < n {
+            return None;
+        }
+        let len = b[..n].iter().fold(0usize, |acc, x| (acc << 8) | usize::from(*x));
+        b = &b[n..];
+        len
+    };
+    (b.len() >= len).then(|| (tag, &b[..len], &b[len..]))
+}
+
+fn der_tlv(b: &[u8], tag: u8) -> Option<(u8, &[u8], &[u8])> {
+    der_any(b).filter(|(t, _, _)| *t == tag)
+}
+
+/// UTCTime (`YYMMDDHHMMSSZ`，50 以上為 19xx) 或 GeneralizedTime (`YYYYMMDDHHMMSSZ`) → 毫秒
+fn der_time(tag: u8, v: &[u8]) -> Option<i64> {
+    // 只接受 ASCII (之後以位元組位置切字串，多位元組字元會 panic)
+    if !v.is_ascii() {
+        return None;
+    }
+    let s = std::str::from_utf8(v).ok()?;
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    let full = match (tag, s.len()) {
+        (0x17, 13) => {
+            let yy: u32 = s.get(..2).filter(|x| digits(x))?.parse().ok()?;
+            format!("{}{s}", if yy >= 50 { 19 } else { 20 })
+        }
+        (0x18, 15) => s.to_string(),
+        _ => return None,
+    };
+    if !digits(&full[..14]) || &full[14..] != "Z" {
+        return None;
+    }
+    let f = |a: usize, b: usize| &full[a..b];
+    crate::time::parse_rfc3339(&format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        f(0, 4),
+        f(4, 6),
+        f(6, 8),
+        f(8, 10),
+        f(10, 12),
+        f(12, 14)
+    ))
+}
+
+/// 標準 base64 (忽略空白；`=` 只能在結尾)
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits, mut pad) = (0u32, 0u32, 0usize);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                pad += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if pad > 0 {
+            return None;
+        }
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (pad <= 2).then_some(out)
+}
+
+/// 自備憑證的到期時間 (毫秒)；沒有自備憑證或讀不出來時為 `None`
+pub fn custom_web_not_after(home: &Home) -> Option<i64> {
+    custom_web(home).ok().flatten().and_then(|(c, _)| not_after_ms(&c))
+}
+
+/// 本機 CA 簽發的 WebUI 憑證 (與 CA) 要重新簽發的時間 (毫秒)：到期前 [`RENEW_DAYS`] 天。沒有狀態時為 `None`
+pub fn web_renew_at_ms(home: &Home) -> Option<i64> {
+    let state = load_state(&home.path(DIR), WEB.state);
+    (state.leaf_not_after_ms > 0 && state.ca_not_after_ms > 0)
+        .then(|| state.leaf_not_after_ms.min(state.ca_not_after_ms) - RENEW_DAYS * DAY_MS)
+}
+
+/// 自備憑證剩下的天數少於這個值時提醒 (待處理、`uran web cert`)
+pub const CUSTOM_WARN_DAYS: i64 = RENEW_DAYS;
+
 /// 讀使用者指定的來源檔 (可為 symlink，例如 certbot 的 `live/`)：必須是一般檔案且不超過上限
 fn read_source(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
@@ -375,9 +496,19 @@ fn read_source(path: &Path) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// 複製自備憑證到資料目錄；回傳憑證的 SHA-256 (稽核用)
+/// 複製自備憑證到資料目錄；回傳憑證的 SHA-256 (稽核用)。已過期的拒絕。
 pub fn set_custom_web(home: &Home, cert: &Path, key: &Path) -> Result<String> {
+    set_custom_web_at(home, cert, key, crate::time::now_ms())
+}
+
+fn set_custom_web_at(home: &Home, cert: &Path, key: &Path, now_ms: i64) -> Result<String> {
     let (c, k) = check_custom_pem(&read_source(cert)?, &read_source(key)?)?;
+    if let Some(t) = not_after_ms(&c).filter(|t| *t <= now_ms) {
+        return Err(Error::new(format!(
+            "certificate: expired at {}",
+            crate::time::rfc3339(t)
+        )));
+    }
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
     write_key(&dir.join(CUSTOM_KEY), &k)?;
@@ -447,6 +578,16 @@ pub fn published(build: &Path) -> Vec<PathBuf> {
         out.extend(names);
     }
     out
+}
+
+/// 測試用：`y-m-d` 午夜到期的自簽憑證 (rcgen：2050 年前為 UTCTime，之後為 GeneralizedTime)
+#[cfg(test)]
+pub(crate) fn test_cert_until(y: i32, m: u8, d: u8) -> String {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = CertificateParams::new(vec!["uran.test".to_string()]).unwrap();
+    p.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    p.not_after = rcgen::date_time_ymd(y, m, d);
+    p.self_signed(&key).unwrap().pem()
 }
 
 #[cfg(test)]
@@ -847,5 +988,98 @@ mod tests {
         assert!(remove_custom_web(&h).unwrap());
         assert!(!remove_custom_web(&h).unwrap());
         assert!(custom_web(&h).unwrap().is_none());
+    }
+
+    use super::test_cert_until as cert_until;
+
+    /// 數值以 Python 的 `datetime(...).timestamp()` 獨立算出
+    #[test]
+    fn certificate_expiry_is_read() {
+        assert_eq!(not_after_ms(&cert_until(2027, 1, 31)), Some(1_801_353_600_000));
+        assert_eq!(not_after_ms(&cert_until(2049, 12, 31)), Some(2_524_521_600_000));
+        assert_eq!(not_after_ms(&cert_until(2050, 1, 1)), Some(2_524_608_000_000));
+        // 鏈：第一個憑證 (葉) 的值
+        let chain = format!("{}{}", cert_until(2027, 1, 31), cert_until(2049, 12, 31));
+        assert_eq!(not_after_ms(&chain), Some(1_801_353_600_000));
+        // UTCTime 50 以上為 19xx；格式不對、時區不是 Z、日期不存在：讀不出
+        assert_eq!(der_time(0x17, b"991231235959Z"), Some(946_684_799_000));
+        assert_eq!(der_time(0x17, b"490101000000Z"), Some(2_493_072_000_000));
+        assert_eq!(der_time(0x18, b"20270131000000Z"), Some(1_801_353_600_000));
+        for (tag, bad) in [
+            (0x17, &b"270131000000+0800"[..]),
+            (0x17, b"2701310000Z"),
+            (0x18, b"270131000000Z"),
+            (0x18, b"20270231000000Z"),
+            (0x18, b"2027013100000aZ"),
+            // 非 ASCII (以位元組位置切開會 panic)
+            (0x18, "2027013100000é".as_bytes()),
+            (0x17, "27013100000é".as_bytes()),
+            (0x18, b"+0270131000000Z"),
+            (0x02, b"20270131000000Z"),
+        ] {
+            assert_eq!(der_time(tag, bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+        // 不是憑證、截斷、base64 錯誤：None (不 panic)
+        let good = cert_until(2027, 1, 31);
+        for bad in [
+            CERT.to_string(),
+            String::new(),
+            good.replace("-----END CERTIFICATE-----", ""),
+            good.replacen('M', "*", 1),
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                "MIIFAAAA"
+            ),
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                "MIQAAAAAAA=="
+            ),
+        ] {
+            assert_eq!(not_after_ms(&bad), None, "{bad}");
+        }
+        let body: String = good.lines().filter(|l| !l.starts_with("-----")).collect();
+        let der = base64_decode(&body).unwrap();
+        for n in 0..der.len() {
+            let pem = format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                crate::sanitize::base64(&der[..n])
+            );
+            assert_eq!(not_after_ms(&pem), None, "truncated at {n}");
+        }
+        assert_eq!(base64_decode("QUJD"), Some(b"ABC".to_vec()));
+        assert_eq!(base64_decode("QQ=="), Some(b"A".to_vec()));
+        assert_eq!(base64_decode("Q=Q="), None);
+        assert_eq!(base64_decode("QQ==="), None);
+    }
+
+    /// `uran web cert`：過期的拒絕，未過期、讀不出到期時間的照常存入 (titania 在 init 時再驗證)
+    #[test]
+    fn expired_custom_certificate_is_refused() {
+        let (tmp, h) = home();
+        let (c, k) = (tmp.path().join("c.pem"), tmp.path().join("k.pem"));
+        std::fs::write(&k, KEY).unwrap();
+        std::fs::write(&c, cert_until(2027, 1, 31)).unwrap();
+        let e = set_custom_web_at(&h, &c, &k, 1_801_353_600_000).unwrap_err().0;
+        assert!(e.contains("expired at 2027-01-31"), "{e}");
+        assert!(custom_web(&h).unwrap().is_none(), "nothing is written");
+        set_custom_web_at(&h, &c, &k, 1_801_353_599_999).unwrap();
+        assert_eq!(custom_web_not_after(&h), Some(1_801_353_600_000));
+        std::fs::write(&c, CERT).unwrap();
+        set_custom_web_at(&h, &c, &k, 1_801_353_600_000).unwrap();
+        assert_eq!(custom_web_not_after(&h), None);
+    }
+
+    /// 本機 CA 的 WebUI 憑證：重新簽發的時間是葉憑證與 CA 較早到期者的前 30 天
+    #[test]
+    fn web_renewal_time_follows_the_state() {
+        let (_tmp, h) = home();
+        assert_eq!(web_renew_at_ms(&h), None);
+        let now = 1_796_860_800_000; // 2026-12-10
+        let dir = h.path(DIR);
+        home::ensure_private_dir(&dir).unwrap();
+        ensure_profile(&dir, now, &WEB, "localhost").unwrap();
+        // 葉憑證：397 天後的午夜 (2028-01-11 = 1_831_161_600_000)，減 30 天
+        assert_eq!(web_renew_at_ms(&h), Some(now + (LEAF_DAYS - RENEW_DAYS) * DAY_MS));
+        assert_eq!(web_renew_at_ms(&h), Some(1_831_161_600_000 - 30 * 86_400_000));
     }
 }

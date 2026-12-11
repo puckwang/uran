@@ -1,5 +1,5 @@
 //! agent 登記的 repo 的狀態 (WebUI 總覽的 Repo)：只在主機上讀 `.git` 的 `HEAD`、ref、reflog 與 index，
-//! 不執行 git (repo 的設定由 agent 寫，git 會依它執行程式，見 docs/architecture.md 的 Repo 的狀態與大小)。
+//! 不執行 git (repo 的設定由 agent 寫，git 會依它執行程式，見 docs/tasks.md 的 Repo 的狀態與大小)。
 //!
 //! 路徑在 agent 可寫的 workspace：每一層都不跟隨 symlink，只讀一般檔案 (另一個 thread、逾時、大小上限)，
 //! 讀不到或格式不對時為「不明」。

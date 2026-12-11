@@ -184,8 +184,12 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
             }
         }
         ApprovalCmd::Approve { id } => {
-            store.decide(id, true)?;
-            match super::envs::after_approval(ctx, &store, id)? {
+            // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用
+            store.expire()?;
+            if !store.approval(id)?.is_some_and(|a| super::envs::reapplicable(&a)) {
+                store.decide(id, true)?;
+            }
+            match super::envs::apply_approval(ctx, &store, id)? {
                 Some(done) => println!("approved {id}: {done}"),
                 None if store
                     .approval(id)?

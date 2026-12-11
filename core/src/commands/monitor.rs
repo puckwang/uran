@@ -259,6 +259,16 @@ static CPUS: OnceLock<Option<u32>> = OnceLock::new();
 
 /// 每個 uran 容器 (compose project `uran` 且 `io.uran.home` 是這個資料目錄) 的資源用量。
 /// 容器引擎尚未偵測 (daemon 只用已偵測的引擎) 時為空。
+/// 讀整台資源的容器：default 的 agent 容器優先，否則名稱排序第一個執行中的 Environment 容器
+/// (名稱來自 `ps` 的過濾結果：執行中、service 為 `agent` 或 `agent-env-*`、英數開頭)
+pub fn host_container<'a>(running_agents: &[&'a str]) -> Option<&'a str> {
+    running_agents
+        .iter()
+        .copied()
+        .find(|n| *n == agent::CONTAINER)
+        .or_else(|| running_agents.iter().copied().min())
+}
+
 pub fn system(ctx: &Context, mask: &Masker) -> SystemView {
     cached(&SYSTEM, || collect_system(ctx, mask))
 }
@@ -302,7 +312,6 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
     );
     let rows = parse_ps(&String::from_utf8_lossy(&ps.unwrap_or_default()));
     let running = running_names(&rows);
-    let agent_running = running.contains(&agent::CONTAINER);
     // stats、agent 容器的 /proc、各 Environment 容器的 cgroup swap、主機的 df 同時執行
     // (最慢為 ps 加上一個 STEP，在 titania 的等待之內)
     let ws = other_disk(ctx);
@@ -316,6 +325,8 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         })
         .map(|r| r.name.as_str())
         .collect();
+    // 整台的 RAM、Swap、CPU：從任一個執行中的 agent 容器讀 (default 閒置被停、Agent 都在其他 Environment 時也有值)
+    let host_from = host_container(&env_names);
     let (stats, (mem_total, swap_total, swap_used, mem_available, stat), disk, ws_disk, cg) =
         std::thread::scope(|scope| {
             let disk = scope.spawn(|| disk_usage(&ctx.home.root));
@@ -345,11 +356,11 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
                     .map(|b| parse_stats(&String::from_utf8_lossy(&b)))
                     .unwrap_or_default()
             });
-            let mem = if agent_running {
+            let mem = if let Some(name) = host_from {
                 process::output_bytes_within(
                     engine
                         .cli()
-                        .args(["exec", "-e", SAFE_PATH, agent::CONTAINER, "/bin/sh", "-c", HOST_SCRIPT]),
+                        .args(["exec", "-e", SAFE_PATH, name, "/bin/sh", "-c", HOST_SCRIPT]),
                     STEP,
                 )
                 .map(|b| parse_host(&String::from_utf8_lossy(&b)))
@@ -862,6 +873,21 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
 
 #[cfg(test)]
 mod tests {
+    /// 整台的資源：default 的 agent 容器優先；沒在執行時改用其他 Environment 的容器 (名稱排序第一個)；都沒有時不讀
+    #[test]
+    fn host_stats_come_from_any_running_agent_container() {
+        assert_eq!(
+            host_container(&["uran-agent-env-web", "uran-agent", "uran-agent-env-a"]),
+            Some("uran-agent")
+        );
+        assert_eq!(
+            host_container(&["uran-agent-env-web", "uran-agent-env-api"]),
+            Some("uran-agent-env-api")
+        );
+        assert_eq!(host_container(&["uran-agent-env-web"]), Some("uran-agent-env-web"));
+        assert_eq!(host_container(&[]), None);
+    }
+
     use super::*;
 
     /// 整台的 CPU：兩次 /proc/stat 之間忙碌的比例 × CPU 數 × 1000。
