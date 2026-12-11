@@ -170,6 +170,9 @@ pub struct Approval {
     pub expires: String,
 }
 
+/// 一個 session 請求的核准：(id, action, status, decided_ms)
+pub type SessionApproval = (i64, String, String, Option<i64>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Task {
     pub id: i64,
@@ -1974,6 +1977,33 @@ impl Store {
         }
     }
 
+    /// 記下請求這個核准的 session (miranda 的 `X-Uran-Session`)：只記第一次、只限同一個 agent
+    pub fn approval_set_session(&self, id: i64, agent: &str, session: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE approvals SET session = ?3 WHERE id = ?1 AND agent = ?2 AND session IS NULL",
+                params![id, agent, session],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id
+    pub fn approvals_of_session(&self, agent: &str, session: &str) -> Result<Vec<SessionApproval>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, action, status, decided_ms FROM approvals WHERE agent = ?1 AND session = ?2 ORDER BY id",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(params![agent, session], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
     pub fn approval(&self, id: i64) -> Result<Option<Approval>> {
         Ok(self.approval_rows("WHERE id = ?1", &[&id])?.into_iter().next())
     }
@@ -2278,6 +2308,63 @@ impl Store {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n as usize)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 最近結束 (`done`、`failed`、`cancelled`) 的任務與結束時間 (`updated_ms`，epoch 毫秒)，新的在前
+    pub fn ended_tasks(&self, limit: usize) -> Result<Vec<(Task, i64)>> {
+        let limit = i64::try_from(limit.min(1000)).unwrap_or(1000);
+        let tasks = self.query(
+            &format!(
+                "SELECT {} FROM tasks WHERE status IN ('done','failed','cancelled') ORDER BY updated_ms DESC, id DESC LIMIT ?1",
+                Self::COLUMNS
+            ),
+            &[&limit],
+        )?;
+        let mut out = Vec::with_capacity(tasks.len());
+        for t in tasks {
+            let ms: i64 = self
+                .conn
+                .query_row("SELECT updated_ms FROM tasks WHERE id = ?1", [t.id], |r| r.get(0))
+                .map_err(|e| self.db(e))?;
+            out.push((t, ms));
+        }
+        Ok(out)
+    }
+
+    /// 這個任務最後一次的 Auto 執行 (含立即開始)
+    pub fn last_auto_run(&self, task_id: i64) -> Result<Option<AutoRun>> {
+        self.conn
+            .query_row(
+                "SELECT id, agent, task_id, session, slot, started_ms, ended_ms, result, by_user FROM auto_runs
+                 WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+                [task_id],
+                |r| {
+                    Ok(AutoRun {
+                        run_id: r.get(0)?,
+                        agent: r.get(1)?,
+                        task_id: r.get(2)?,
+                        session: r.get(3)?,
+                        slot: r.get(4)?,
+                        started_ms: r.get(5)?,
+                        ended_ms: r.get(6)?,
+                        result: r.get(7)?,
+                        by_user: r.get::<_, i64>(8)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| self.db(e))
+    }
+
+    /// 有處理過這個任務的對話
+    pub fn task_has_chat(&self, task_id: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM chats WHERE task_id = ?1)",
+                [task_id],
+                |r| r.get(0),
+            )
             .map_err(|e| self.db(e))
     }
 

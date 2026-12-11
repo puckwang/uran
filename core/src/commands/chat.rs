@@ -40,6 +40,8 @@ const WEB_WALL_FACTOR: u32 = 2;
 const TICK: Duration = Duration::from_secs(1);
 /// 停止後等程序結束的時間；超過再從容器內停止
 const STOP_WAIT: Duration = Duration::from_secs(5);
+/// 檢查核准結果、自動接續對話的間隔
+const APPROVAL_CHECK: Duration = Duration::from_secs(3);
 /// 清理舊對話的間隔
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// stream-json 一行的上限：超過的行丟棄 (tool 的結果可能很大)
@@ -471,6 +473,7 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     // 之前的回合留下的停止要求不套用到這個回合
     let _ = stop_requested(&ctx.home, &spec.chat.id);
     let chat = store.chat_transition(&spec.chat.id, Transition::StartTurn)?;
+    let _ = store.chat_set_session(&chat.id, &spec.session);
     // 開始之後的錯誤一律把回合記為失敗 (不留下沒有程序的 `running`)
     let started = match spec.user_text {
         Some(t) => push(
@@ -673,8 +676,13 @@ pub fn serve(ctx: &Context, secrets: &[String]) -> ! {
         add_secret(s);
     }
     let mut pruned: Option<Instant> = None;
+    let mut approvals: Option<Instant> = None;
     loop {
         tick(ctx);
+        if approvals.is_none_or(|t| t.elapsed() >= APPROVAL_CHECK) {
+            super::web_chats::continue_after_approvals(ctx);
+            approvals = Some(Instant::now());
+        }
         if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
             if let Err(e) = prune(&ctx.home) {
                 dlog!("chat: {}", sanitize::terminal_safe(&e.0));

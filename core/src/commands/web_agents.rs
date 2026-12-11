@@ -16,8 +16,9 @@ use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
     AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile,
-    ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView, ForwardStart, ForwardStop, ForwardView,
-    ListeningPort, MAX_RUN_SLOT, MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
+    ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView,
+    ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin,
+    TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -937,6 +938,74 @@ fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker, gitlab_url:
     }
 }
 
+/// 完成序列：最近結束的任務 (不論由誰完成)，加上沒有結束任務的 Auto 執行 (重新排入、daemon 停止)。
+/// 來源：任務在某次 Auto 執行 (含立即開始) 期間結束的為 `auto`，有對話處理過的為 `chat`，其他為 `session`
+fn finished(
+    store: &Store,
+    runs: &[crate::tasks::AutoRun],
+    mask: &Masker,
+    gitlab_url: &str,
+) -> Result<Vec<FinishedView>, String> {
+    let mut out: Vec<FinishedView> = Vec::new();
+    for (t, ended_ms) in store.ended_tasks(MAX_FINISHED).map_err(internal)? {
+        let run = store
+            .last_auto_run(t.id)
+            .map_err(internal)?
+            .filter(|r| r.started_ms <= ended_ms && r.ended_ms.is_none_or(|e| e >= ended_ms));
+        let source = if run.is_some() {
+            "auto"
+        } else if store.task_has_chat(t.id).map_err(internal)? {
+            "chat"
+        } else {
+            "session"
+        };
+        out.push(FinishedView {
+            task_id: t.id.max(0) as u64,
+            title: Some(mask.field(&t.title)),
+            agent: t
+                .claimed_by
+                .as_deref()
+                .or(run.as_ref().map(|r| r.agent.as_str()))
+                .map(|a| mask.field(a)),
+            status: t.status.as_str().to_string(),
+            result: t.result.as_deref().map(|x| mask.text(x, 1000)),
+            ended_ms,
+            source: source.into(),
+            origin: Some(task_origin(&t, gitlab_url, mask)),
+            run: run.as_ref().map(|r| run_view(store, r, mask, gitlab_url)),
+        });
+    }
+    // 執行結束了、任務沒有結束 (結果不是 done、failed、cancelled 開頭)
+    for r in runs {
+        let (Some(ended_ms), Some(result)) = (r.ended_ms, r.result.as_deref()) else {
+            continue;
+        };
+        let head = result.split(':').next().unwrap_or_default();
+        if ["done", "failed", "cancelled"].contains(&head) {
+            continue;
+        }
+        let view = run_view(store, r, mask, gitlab_url);
+        out.push(FinishedView {
+            task_id: view.task_id,
+            title: view.task_title.clone(),
+            agent: Some(view.agent.clone()),
+            status: if head == "queued" {
+                "queued".into()
+            } else {
+                "stopped".into()
+            },
+            result: view.result.clone(),
+            ended_ms,
+            source: "auto".into(),
+            origin: view.origin.clone(),
+            run: Some(view),
+        });
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.ended_ms));
+    out.truncate(MAX_FINISHED);
+    Ok(out)
+}
+
 pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let on = auto::active(&ctx.home);
@@ -983,12 +1052,9 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
             origin: Some(task_origin(&t, &cfg.gitlab.url, mask)),
         })
         .collect();
-    let history = store
-        .auto_runs(false, 100)
-        .map_err(internal)?
-        .iter()
-        .map(|r| run_view(store, r, mask, &cfg.gitlab.url))
-        .collect();
+    let runs = store.auto_runs(false, 100).map_err(internal)?;
+    let finished = finished(store, &runs, mask, &cfg.gitlab.url)?;
+    let history = runs.iter().map(|r| run_view(store, r, mask, &cfg.gitlab.url)).collect();
     // 開關紀錄：主機稽核的 `key = "auto"` (CLI 與 WebUI)，最近 7 天、新的在前
     let mut toggles: Vec<AutoToggle> = host_lines(ctx, 7)?
         .iter()
@@ -1019,6 +1085,7 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         waiting_total,
         history,
         toggles,
+        finished,
     })
 }
 
@@ -2530,6 +2597,62 @@ mod tests {
             s(&["removed", "dev"]).into_iter(),
         );
         assert_eq!(names, s(&["amend", "dev", "removed"]));
+    }
+
+    /// 完成序列：session、對話、Auto 完成的任務都列出，來源正確；沒有結束任務的 Auto 執行也列出
+    #[test]
+    fn finished_lists_every_ended_task_with_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        let mask = Masker::new(&[]);
+        let by_session = store.add("by session", "", "cli").unwrap();
+        store.claim(by_session, "dev").unwrap();
+        store.complete(by_session, "dev", Status::Done, "ok").unwrap();
+        let by_chat = store.add("by chat", "", "cli").unwrap();
+        store
+            .chat_create(
+                "0b5c2f7e-4a1d-4c3e-9f80-1a2b3c4d5e6f",
+                "dev",
+                "default",
+                "web",
+                Some(by_chat),
+                "t",
+            )
+            .unwrap();
+        store.claim(by_chat, "dev").unwrap();
+        store.complete(by_chat, "dev", Status::Failed, "boom").unwrap();
+        let by_auto = store.add("by auto", "", "cli").unwrap();
+        store.claim(by_auto, "ops").unwrap();
+        let run = store.auto_run_start("ops", by_auto, "3f9a2c71d04be58e").unwrap();
+        store.complete(by_auto, "ops", Status::Done, "fine").unwrap();
+        store.auto_run_end(run, "done: fine").unwrap();
+        let requeued = store.add("requeued", "", "cli").unwrap();
+        let run2 = store.auto_run_start("ops", requeued, "3f9a2c71d04be58f").unwrap();
+        store.auto_run_end(run2, "queued: the core daemon restarted").unwrap();
+        let open = store.add("still queued", "", "cli").unwrap();
+
+        let runs = store.auto_runs(false, 100).unwrap();
+        let f = finished(&store, &runs, &mask, "").unwrap();
+        let find = |id: i64| f.iter().find(|x| x.task_id == id as u64);
+        let s = find(by_session).unwrap();
+        assert_eq!(
+            (s.source.as_str(), s.status.as_str(), s.agent.as_deref()),
+            ("session", "done", Some("dev"))
+        );
+        assert!(s.run.is_none());
+        let c = find(by_chat).unwrap();
+        assert_eq!(
+            (c.source.as_str(), c.status.as_str(), c.result.as_deref()),
+            ("chat", "failed", Some("boom"))
+        );
+        let a = find(by_auto).unwrap();
+        assert_eq!((a.source.as_str(), a.status.as_str()), ("auto", "done"));
+        assert_eq!(a.run.as_ref().unwrap().run_id, run as u64);
+        let q = find(requeued).unwrap();
+        assert_eq!((q.source.as_str(), q.status.as_str()), ("auto", "queued"));
+        assert!(find(open).is_none());
+        assert_eq!(f.len(), 4);
+        assert!(f.windows(2).all(|w| w[0].ended_ms >= w[1].ended_ms));
     }
 
     #[test]

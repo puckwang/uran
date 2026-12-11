@@ -29,3 +29,10 @@
 - 等核准：miranda 每個 agent 同時等待最多 8 個呼叫；重試後再得到 `pending_approval` 不再等；miranda 重啟時中斷，agent 以 `approval_status`、`wait_approval` 接續
 - 核准後自動接續的訊息：`[uran] 核准 #<id> (<類型>) 已核准，請繼續。` 或 `…已拒絕。`；同一回合多個核准時最後一個決定後送一次
 - approve、merge、設為機密列為放寬的操作，稽核記 `loosening: true`
+
+## 實作規格
+- 完成序列：`auto.status` 新增 `finished`，最近結束 (`done`、`failed`、`cancelled`) 的 100 個任務，依結束時間新的在前；來源判斷順序：有 `auto_runs` 的為 `auto`，有 `chats.task_id` 的為 `chat`，其他為 `session`；Auto 執行沒有結束任務的 (重新排入、daemon 停止) 以執行列出
+- 等核准：`approvals` 加 `session` 欄 (建立核准時記下請求的 `X-Uran-Session`，只記第一次)；不新增 core 的 op：miranda 的 `wait_approval` 與等待都以既有的 `approval_status` 每秒查詢 (同一個 agent 的核准才查得到)
+- 核准後自動接續：`chats` 加 `last_session` (回合開始時記下) 與 `notified_approval`；daemon 的對話 thread 每 3 秒檢查 `idle`、`failed` 對話最後一個回合的核准：沒有 pending、且有回合結束 (`updated_ms`) 之後才決定 (不含 expired) 的，先把 `notified_approval` 推到最大的編號再送出下一句 (稽核 `chat action: auto_continue`)
+- GitLab 頁：core 模組 `web_gitlab.rs`；oberon 新請求放在 `control.rs` 分派、GitLab API 在新模組 `web.rs` (oberon)；`tasks.db` 新表 `gitlab_watch (project_id, kind, iid, added_ms, state_json, news, news_ms)`、`gitlab_seen (project_id, kind, iid, seen_ms, state_json)`
+- GitLab 專用 markdown：沿用 `markdown.tsx` 的 token 轉 React 元素，另加參數：基準網址 (`gitlab.url` + 專案路徑)，圖片 token 轉成「在 GitLab 看 ↗」連結

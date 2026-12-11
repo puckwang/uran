@@ -621,6 +621,23 @@ export interface AutoStatusView {
   /** 新的在前 */
   history: AutoRunView[];
   toggles: AutoToggle[];
+  /** 最近結束的任務 (完成序列，新的在前，最多 100 筆)：不論由 Auto、對話或 session 完成 */
+  finished: FinishedView[];
+}
+
+/** 完成序列的一項：結束的任務，或沒有結束任務的 Auto 執行 (重新排入、daemon 停止) */
+export interface FinishedView {
+  task_id: number;
+  title: string | null;
+  agent: string | null;
+  /** `done`、`failed`、`cancelled`；執行沒有結束任務時為 `queued`、`stopped` */
+  status: string;
+  result: string | null;
+  ended_ms: number;
+  source: "auto" | "chat" | "session";
+  origin?: TaskOrigin | null;
+  /** Auto 執行的時間與用量 (只有 `auto`) */
+  run?: AutoRunView | null;
 }
 
 export interface MirrorView {

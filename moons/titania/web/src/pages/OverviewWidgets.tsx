@@ -2067,8 +2067,8 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
           </li>
         ))}
         {done.map((d) => (
-          <li key={`${d.run.task_id}-${d.run.started_ms}`}>
-            {task(d.run.task_id, d.run.task_title)} <span className="dim">{clean(d.run.agent)} · {ago(d.ago)}</span>
+          <li key={d.key}>
+            {task(d.taskId, d.title)} <span className="dim">{d.agent === null ? "—" : clean(d.agent)} · {ago(d.ago)}</span>
           </li>
         ))}
       </ul>
