@@ -1132,20 +1132,10 @@ fn gatekeepers_are_hardened() {
     for name in ["egress", "portia", "audit", "telemetry", "miranda"] {
         assert!(has(&svc[name], "read_only: true"), "{name}");
     }
-    // 白名單與放行規則都唯讀掛載；白名單只在目錄掛載 (熱載時換檔看得到)，不再單檔掛載 allowlist.txt
-    assert!(has(&svc["egress"], "- ./config/access.conf:/etc/squid/access.conf:ro"));
-    assert!(has(&svc["egress"], "- ./config/egress:/etc/squid/env:ro"));
-    assert!(
-        !svc["egress"].iter().any(|l| l.contains("allowlist.txt")),
-        "the global allowlist is config/egress/_global.txt"
-    );
-    assert!(
-        svc["egress"]
-            .iter()
-            .filter(|l| l.trim_start().starts_with("- ./"))
-            .all(|l| l.trim_end().ends_with(":ro")),
-        "every egress mount is read-only"
-    );
+    assert!(has(
+        &svc["egress"],
+        "- ./config/allowlist.txt:/etc/squid/allowlist.txt:ro"
+    ));
     assert!(has(&svc["portia"], "- ./config/portia.toml:/etc/portia/portia.toml:ro"));
     // db 選用、不 publish、只在 internal network
     assert!(has(&svc["db"], "profiles: [db]"));
@@ -1995,115 +1985,6 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
 }
 
 /// 配額與 token 的「已送出」紀錄只在送達 (5xx 以外的 HTTP 狀態) 後更新：送不出去的下次再送。需要 sh、jq
-/// guidance hook：PostToolUse 每個 session 最多每 30 秒問 miranda 一次，UserPromptSubmit 每次都問；
-/// 紀錄的時間被改寫 (未來、非數字、溢位、八進位、空白) 時不能用來讓 hook 出錯或永久不問，session 名稱不能指到其他路徑
-#[test]
-fn guidance_hook_throttles_post_tool_use() {
-    if linux_only("guidance_hook_throttles_post_tool_use") {
-        return;
-    }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook scripts: jq missing; skipped");
-        return;
-    }
-    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
-    let home = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let calls = bin.path().join("calls");
-    // 假的 curl：記下一次呼叫，回沒有建議
-    std::fs::write(
-        bin.path().join("curl"),
-        format!(
-            "#!/bin/sh\necho x >> '{}'\necho '{{\"guidance\":[]}}'\n",
-            calls.display()
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let run = |event: &str, session: &str| -> bool {
-        let mut c = Command::new("sh")
-            .arg(format!("{hooks}/guidance"))
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
-            .env("HOME", home.path())
-            .env("URAN_AGENT", "main")
-            .env("URAN_SESSION", session)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        use std::io::Write as _;
-        c.stdin
-            .take()
-            .unwrap()
-            .write_all(serde_json::json!({"hook_event_name": event}).to_string().as_bytes())
-            .unwrap();
-        c.wait().unwrap().success()
-    };
-    let count = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
-    let sid = "0123456789abcdef";
-    assert!(run("PostToolUse", sid));
-    assert_eq!(count(), 1);
-    for _ in 0..3 {
-        assert!(run("PostToolUse", sid));
-    }
-    assert_eq!(count(), 1, "within 30 s: not asked again");
-    assert!(run("UserPromptSubmit", sid));
-    assert_eq!(count(), 2, "a new prompt always asks");
-    // 另一個 session 各自計算
-    assert!(run("PostToolUse", "fedcba9876543210"));
-    assert_eq!(count(), 3);
-    // 30 秒前的紀錄：再問一次
-    let mark = home.path().join(".cache/uran-hook").join(format!("guidance-{sid}"));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    std::fs::write(&mark, format!("{}\n", now - 31)).unwrap();
-    assert!(run("PostToolUse", sid));
-    assert_eq!(count(), 4);
-    // 改寫的紀錄：照常問 (exit 0)，並重寫成現在的時間
-    for bad in [
-        format!("{}", now + 3600),
-        "abc".to_string(),
-        "99999999999999999999999".to_string(),
-        "09".to_string(),
-        "-5".to_string(),
-        String::new(),
-        "1 2".to_string(),
-    ] {
-        std::fs::write(&mark, &bad).unwrap();
-        let before = count();
-        assert!(run("PostToolUse", sid), "{bad:?}");
-        assert_eq!(count(), before + 1, "{bad:?}");
-        let saved: u64 = std::fs::read_to_string(&mark).unwrap().trim().parse().unwrap();
-        assert!(saved >= now, "{bad:?}");
-    }
-    // session 名稱含路徑字元：不寫紀錄 (每次都問)，不寫到 .cache 以外
-    for evil in ["../../x", "a/b", "x y", "$(id)"] {
-        let before = count();
-        assert!(run("PostToolUse", evil));
-        assert!(run("PostToolUse", evil));
-        assert_eq!(count(), before + 2, "{evil}");
-    }
-    assert!(!home.path().join("x").exists());
-    let names: Vec<String> = std::fs::read_dir(home.path().join(".cache/uran-hook"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(names.iter().all(|n| n.starts_with("guidance-")), "{names:?}");
-    assert_eq!(names.len(), 2, "{names:?}");
-}
-
 #[test]
 fn hook_scripts_mark_sent_only_after_delivery() {
     if linux_only("hook_scripts_mark_sent_only_after_delivery") {

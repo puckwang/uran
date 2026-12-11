@@ -82,27 +82,29 @@ uran 的套件學習模式以這些欄位彙整每個學到的套件 ([WebUI](..
 prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin
 ```
 
-- `--secrets-stdin`：必填
-    - stdin 一行 `{"secrets":["…"]}`，內容是 uran 遮蔽的秘密
-    - 最多 1 MiB，只接受這個鍵與字串
-    - 每個欄位先把秘密換成 `[secret]`，長的先換
-    - 換完才比對 `--q`、`--agent` 與計算 `total`，不能以關鍵字逐字探測秘密
-    - 沒有或格式不符時 exit 2
-- `--kind`：必填，沒有 prompt
-    - `summary` 輸出報表 JSON 的 `summary`
-- `--days`：必填，1–90
-    - 範圍是現在往前 N × 24 小時
-- `--q`：0–100 個字元
-    - 含控制、bidi、零寬等字元時拒絕
-    - 不分大小寫比對所有欄位
-- `--agent`：依 agent 名稱規則 `[a-z][a-z0-9-]{0,31}`，完全相等
-    - `--kind` 不是 `tools`、`rejected` 時指定就拒絕
-    - `hosts` 只有來源 IP
-- `--page`：1–1000，預設 1
-- `--size`：20、50、100，預設 50
-- **共通**：每個參數最多一次
-    - 數字只接受十進位，不可有 `+`、前導 0、空白
-    - 不合格時 exit 2，不輸出資料
+| 參數 | 規則 |
+|---|---|
+| `--secrets-stdin` | 必填 |
+| | stdin 一行 `{"secrets":["…"]}`，內容是 uran 遮蔽的秘密 |
+| | 最多 1 MiB，只接受這個鍵與字串 |
+| | 每個欄位先把秘密換成 `[secret]`，長的先換 |
+| | 換完才比對 `--q`、`--agent` 與計算 `total`，不能以關鍵字逐字探測秘密 |
+| | 沒有或格式不符時 exit 2 |
+| `--kind` | 必填，沒有 prompt |
+| | `summary` 輸出報表 JSON 的 `summary` |
+| `--days` | 必填，1–90 |
+| | 範圍是現在往前 N × 24 小時 |
+| `--q` | 0–100 個字元 |
+| | 含控制、bidi、零寬等字元時拒絕 |
+| | 不分大小寫比對所有欄位 |
+| `--agent` | 依 agent 名稱規則 `[a-z][a-z0-9-]{0,31}`，完全相等 |
+| | `--kind` 不是 `tools`、`rejected` 時指定就拒絕 |
+| | `hosts` 只有來源 IP |
+| `--page` | 1–1000，預設 1 |
+| `--size` | 20、50、100，預設 50 |
+| 共通 | 每個參數最多一次 |
+| | 數字只接受十進位，不可有 `+`、前導 0、空白 |
+| | 不合格時 exit 2，不輸出資料 |
 
 輸出 `{"total":N,"entries":[{ms,agent,name,group,detail,outcome}]}`，新到舊排列。
 

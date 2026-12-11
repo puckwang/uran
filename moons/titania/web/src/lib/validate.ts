@@ -39,7 +39,7 @@ export function checkPassword(s: string): Check {
 }
 
 /** Rust `str::trim` 去掉的字元 (Unicode White_Space)；與 JS `trim` 不同 (含 U+0085、不含 U+FEFF) */
-export const RUST_BLANK = /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*$/u;
+const RUST_BLANK = /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*$/u;
 
 export function checkTaskTitle(s: string): Check {
   const n = chars(s).length;
@@ -113,11 +113,6 @@ export function checkPackage(eco: string, name: string): Check {
 }
 
 // ---- auto、學習模式 ----
-
-/** 轉送的主機 port：1024 到 65535 的整數 (只收半形數字；特權 port 不轉送，同 uran forward) */
-export function checkHostPort(s: string): Check {
-  return /^[0-9]{4,5}$/.test(s) && Number(s) >= 1024 && Number(s) <= 65535 ? null : "1024 到 65535";
-}
 
 /** 分鐘數：1..=max 的整數 (只收半形數字) */
 export function checkMinutes(s: string, max: number): Check {

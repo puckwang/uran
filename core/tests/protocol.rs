@@ -351,36 +351,6 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "not a GitLab task"
     );
 
-    // 權限詢問 (`permission_prompt`)：miranda → core 的 `permit_ask` 來回。主機紀錄沒有這個 session 的
-    // 執行中回合 (偽造的 session)、沒有 session：core 拒絕，miranda 回 deny (fail closed)，不等待
-    let ask = |session: Option<&str>| {
-        let body = json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "permission_prompt",
-            "arguments": {"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "t1"}}})
-        .to_string();
-        let mut headers = vec![("Content-Type", "application/json"), ("X-Uran-Agent", "main")];
-        if let Some(s) = session {
-            headers.push(("X-Uran-Session", s));
-        }
-        let started = std::time::Instant::now();
-        let (status, out) = http(&m.mcp.addr, "POST", "/mcp", &headers, body.as_bytes());
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&out));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "a refused prompt does not wait"
-        );
-        let v: Value = serde_json::from_slice(&out).unwrap();
-        let text = v["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
-    };
-    for session in [Some("0123456789abcdef"), None] {
-        let answer = ask(session);
-        assert_eq!(answer["behavior"], "deny", "{session:?}: {answer}");
-        assert!(answer.get("updatedInput").is_none(), "{answer}");
-    }
-
     // HTTP 入口的檢查 (body 上限、header)
     let big = vec![b'a'; 256 * 1024 + 1];
     let (status, _) = http(
@@ -633,16 +603,22 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     assert!(tasks.iter().all(|t| !t.untrusted && t.source == "gitlab"));
     store.assign(mr, Some("main"), "user").unwrap();
     store.assign(issue, Some("main"), "user").unwrap();
-    // 已建立任務的 (1、4) 與依名單、設定略過的 (2：不受信任的觸發者，3：不受信任的建立者) 都標為 done，
-    // 不在 bot 的清單累積；略過的不建立任務 (上面只有 2 個)
     wait_for("To-Dos marked as done", Duration::from_secs(10), || {
         let done: Vec<String> = fake_log(&gl_addr)
             .iter()
             .filter(|e| e["path"].as_str().unwrap_or("").ends_with("mark_as_done"))
             .map(|e| e["path"].as_str().unwrap().to_string())
             .collect();
-        (1..=4).all(|i| done.iter().any(|p| p.contains(&format!("/todos/{i}/"))))
+        done.iter().any(|p| p.contains("/todos/1/")) && done.iter().any(|p| p.contains("/todos/4/"))
     });
+    let logs = fake_log(&gl_addr);
+    assert!(
+        !logs.iter().any(|e| {
+            let p = e["path"].as_str().unwrap_or("");
+            p.contains("/todos/2/") || p.contains("/todos/3/")
+        }),
+        "refused To-Dos stay pending: {logs:?}"
+    );
 
     let env = Env {
         gitlab: cfg.clone(),
@@ -855,9 +831,6 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         &["fetch", "-q", "origin", "+refs/heads/fix:refs/remotes/origin/fix"],
     );
     sh(&repo, &["checkout", "-q", "-B", "fix", "origin/fix"]);
-    // 繞過：本地分支就是遠端的同一個 commit 時 push，沒有核准就拒絕 (不回「已是最新」，不留下 push 紀錄)
-    let same = mcp.tool("main", "push", json!({"id": mr, "repo": rel, "branch": "fix"}));
-    assert!(same.as_ref().is_err_and(|e| e.contains("nothing to push")), "{same:?}");
     std::fs::write(repo.join("amend.txt"), "amended\n").unwrap();
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "amend"]);
@@ -1332,10 +1305,10 @@ fn titania_control_channel_end_to_end() {
         assert_eq!(code, 200, "{v}");
         assert_eq!(v, json!({"id": 1}));
         // cookie 單獨外洩無法使用：沒有 token 的 GET 也被拒
-        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open&q=", None, None);
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open", None, None);
         assert_eq!(code, 403, "{v}");
         assert!(!v.to_string().contains(&csrf));
-        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open&q=", Some(&csrf), None);
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open", Some(&csrf), None);
         assert_eq!(code, 200, "{v}");
         assert_eq!(v[0]["title"], "修正登入");
         assert_eq!(v[0]["source"], "user");

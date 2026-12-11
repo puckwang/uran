@@ -555,12 +555,6 @@ table {
   color: var(--dim);
 }
 
-/* 卡片清單 (核准)：分頁列跟在清單後面 */
-.page-body > .foot {
-  margin-top: 12px;
-  padding: 8px 0 0;
-}
-
 .foot-size {
   display: inline-flex;
   align-items: center;
@@ -678,14 +672,6 @@ div.empty {
   padding: 20px;
 }
 
-/* 空狀態的動作 (例如新增)：在「沒有資料」下方 */
-.empty-act {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 10px;
-}
-
 .lnk {
   border: 0;
   padding: 0;
@@ -736,31 +722,16 @@ div.empty {
   background: var(--ok);
 }
 
-/* 不只靠顏色：完成為實心圓、失敗為方形、注意為三角形、執行中為圓環加中心點、其他為空心圓 */
 .st-bad::before {
-  width: 9px;
-  height: 9px;
-  border-radius: 1px;
   background: var(--bad);
 }
 
 .st-warn::before {
-  width: 11px;
-  border-radius: 0;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
   background: var(--warn-dot);
 }
 
 .st-run::before {
-  box-sizing: border-box;
-  border: 2px solid var(--run);
-  background: radial-gradient(circle, var(--run) 0 30%, transparent 35%);
-}
-
-.st-off::before {
-  box-sizing: border-box;
-  border: 2px solid var(--off);
-  background: none;
+  background: var(--run);
 }
 
 .tag {
@@ -971,16 +942,6 @@ div.empty {
   word-break: break-word;
 }
 
-/* 翻成中文的錯誤：原文 (按「詳細」) */
-.toast-d {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  opacity: 0.85;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 /* 長訊息：只顯示前 3 行，其餘展開才看得到 */
 .toast-t.clamp {
   display: -webkit-box;
@@ -1002,13 +963,6 @@ div.empty {
 
 .toast-more:hover {
   text-decoration: underline;
-}
-
-.toast-link {
-  display: inline-block;
-  margin-right: 8px;
-  color: var(--pri);
-  font-size: 12px;
 }
 
 .toast-x {
@@ -1632,172 +1586,4 @@ div.empty {
 
 .fcard > .callout {
   margin: 4px 16px 12px;
-}
-
-/* 窄螢幕的篩選：「篩選 (N)」按鈕，展開後一個一行占滿寬度 */
-.filters-narrow {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.filt-tog {
-  align-self: flex-start;
-}
-
-.filters-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.filters-body[hidden] {
-  display: none;
-}
-
-.filters-body > * {
-  width: 100%;
-  max-width: none;
-  flex: none;
-}
-
-/* 窄螢幕的子選單 (設定、稽核)：頂部的下拉 */
-.subnav.subnav-drop {
-  display: block;
-  padding: 8px 16px;
-}
-
-.subnav-drop .sel {
-  width: 100%;
-}
-
-@media (max-width: 720px) {
-  .title,
-  .filters,
-  .cmdbar {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  .page-body,
-  .detail {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  /* 詳細頁的位置：只顯示目前頁 (上一層在導覽與瀏覽器的上一頁) */
-  .crumb {
-    display: none;
-  }
-
-  /* 點擊區至少 44px */
-  .btn,
-  .cmd,
-  .apb,
-  .pg,
-  .linkbtn,
-  .sel-btn,
-  .fsearch,
-  .foot-size select {
-    min-height: 44px;
-  }
-
-  .ax,
-  .set-info-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  input[type="text"],
-  input[type="number"],
-  input[type="password"],
-  input[type="url"],
-  select,
-  textarea {
-    max-width: 100%;
-  }
-}
-
-/* 可排序的欄位標題 */
-.th-sort {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  border: 0;
-  padding: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.th-sort:hover {
-  color: var(--fg);
-  text-decoration: underline;
-}
-
-.th-sort-i {
-  display: inline-block;
-  min-width: 10px;
-}
-
-/* 頁內的區段導覽 (Agent 頁、Environment 頁、設定 GitLab) */
-.secnav {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 0;
-  background: var(--bg);
-}
-
-.secnav-b {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--fg);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.secnav-b:hover {
-  background: var(--hover);
-}
-
-[tabindex="-1"]:focus {
-  outline: none;
-}
-
-/* 稽核的子分頁：頁首 tabs (放不下時橫向捲動) */
-.tabs.subtabs {
-  flex: none;
-  overflow-x: auto;
-  white-space: nowrap;
-}
-
-.subtabs a {
-  border-radius: var(--radius) var(--radius) 0 0;
-  transition: background-color var(--ease);
-}
-
-.subtabs a:hover {
-  background: var(--hover);
-  text-decoration: none;
-}
-
-.side-tabs {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.check-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }

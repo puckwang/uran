@@ -12,7 +12,7 @@ async function login(page: Page) {
   await page.getByLabel("帳號").fill("uran");
   await page.getByLabel("密碼").fill("correct horse battery");
   await page.getByRole("button", { name: "登入" }).click();
-  await expect(page.locator("#main")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主要" })).toBeVisible();
 }
 
 /** CSP 違規、頁面錯誤、alert、style 屬性 (整份文件)；測試刻意觸發的 4xx 以外不可有 console 錯誤 */
@@ -118,7 +118,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   // 核准：綠色，緊接在拒絕右邊
   await push.getByRole("button", { name: "核准" }).click();
   await page.getByRole("dialog", { name: "核准高風險的操作" }).getByRole("button", { name: "確認核准" }).click();
-  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ 推送 \(main\)$/);
+  await expect(page.getByRole("status")).toHaveText("已核准 推送");
   // 已處理：一行，沒有任務 #0
   await page.getByRole("combobox", { name: "狀態" }).click();
   await page.getByRole("option", { name: "已處理" }).click();
@@ -370,8 +370,7 @@ test("設定：需要 uran start 的鍵存檔後提示在終端機執行；Envir
   await page.getByLabel("記憶體").fill("12g");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：記憶體。");
-  // 不需要重啟的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
-  await page.getByLabel("Image 過舊提醒 (天)").fill("14");
+  await page.getByLabel("名稱").fill("Bot");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存");
   await expect(page.getByRole("note")).toHaveCount(0);

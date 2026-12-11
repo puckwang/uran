@@ -130,12 +130,10 @@ pub struct Upstream {
 /// (讀取時間, 資源)
 type IndexCache = Option<(Instant, Arc<Resources>)>;
 
-/// 上游用的 HTTP client：不跟隨 redirect；DNS 解析剔除本機與 metadata 的位址 ([`crate::resolve`])；
-/// `ca_file` 有設定時只信任其中的 CA。
+/// 上游用的 HTTP client：不跟隨 redirect；`ca_file` 有設定時只信任其中的 CA。
 pub(crate) fn client(ca_file: Option<&Path>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(crate::resolve::Guarded))
         .connect_timeout(crate::proxy::CONNECT_TIMEOUT)
         .read_timeout(crate::proxy::READ_TIMEOUT);
     if let Some(file) = ca_file {

@@ -610,7 +610,7 @@ pub struct TermsView {
     pub message: Option<String>,
 }
 
-/// 待處理項目 (頂列的鈴鐺) (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring` (自備憑證剩下的天數)、`web_cert_expired`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數)、`drafts` (MR 上等待送出的 bot draft note 數))
+/// 待處理項目 (頂列的鈴鐺) (`pending.list`；`kind`：`image_stale`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數))
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PendingItem {
@@ -619,7 +619,7 @@ pub struct PendingItem {
     /// 發生的時間 (epoch 毫秒；image 的建置時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間、最早的提問時間)；沒有時為 null
     #[serde(default)]
     pub at_ms: Option<u64>,
-    /// `questions`：最早的提問所屬的任務；`drafts`：最早的 draft 所屬的任務 (其他種類省略)
+    /// `questions`：最早的提問所屬的任務 (其他種類省略)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<u64>,
 }
@@ -676,9 +676,6 @@ pub struct TaskDetail {
     /// 專案的 GitLab 網址 (只在 `gitlab.url` 之下時提供；舊版 core 沒有)
     #[serde(default)]
     pub repo_url: Option<String>,
-    /// 任務本身 (同 `tasks.list` 的一筆)：不在清單 (最新 200 筆) 內的舊任務也能顯示 (舊版 core 沒有)
-    #[serde(default)]
-    pub task: Option<crate::wire::TaskView>,
 }
 
 #[cfg(test)]

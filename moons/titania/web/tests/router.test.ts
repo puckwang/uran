@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { APPROVAL_QUERY, href, navPage, parseRoute, TASK_QUERY, type Route } from "../src/lib/router";
+import { href, parseRoute, type Route } from "../src/lib/router";
 
 describe("parseRoute", () => {
   it("各頁", () => {
     expect(parseRoute("")).toEqual({ page: "overview" });
     expect(parseRoute("#/")).toEqual({ page: "overview" });
     expect(parseRoute("#/agents")).toEqual({ page: "agents" });
-    expect(parseRoute("#/tasks/")).toEqual({ page: "tasks", id: null, filter: TASK_QUERY });
-    expect(parseRoute("#/approvals")).toEqual({ page: "approvals", filter: APPROVAL_QUERY });
+    expect(parseRoute("#/tasks/")).toEqual({ page: "tasks", id: null });
+    expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
     // 看板併入總覽：舊的 #/board 導到總覽，任務面板一樣以 ?task= 開啟
     expect(parseRoute("#/board")).toEqual({ page: "overview" });
     expect(parseRoute("#/board?task=7")).toEqual({ page: "overview", task: 7 });
@@ -30,30 +30,6 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings/webui")).toEqual({ page: "settings", section: "webui" });
     expect(parseRoute("#/settings/packages")).toEqual({ page: "settings", section: "packages" });
     expect(parseRoute("#/settings/secrets")).toEqual({ page: "settings", section: "secrets" });
-    expect(parseRoute("#/settings/registries")).toEqual({ page: "settings", section: "registries" });
-    // Repo 的登記移到 Agent 頁：舊的分頁網址不再是設定的分頁
-    expect(parseRoute("#/settings/repos")).toEqual({ page: "overview" });
-  });
-
-  it("對話：清單與小寫的 UUID", () => {
-    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    expect(parseRoute("#/chats")).toEqual({ page: "chats", id: null });
-    expect(parseRoute(`#/chats/${id}`)).toEqual({ page: "chats", id });
-    expect(href({ page: "chats", id })).toBe(`#/chats/${id}`);
-    expect(href({ page: "chats", id: null })).toBe("#/chats");
-    for (const bad of [id.toUpperCase(), `{${id}}`, `urn:uuid:${id}`, id.replace(/-/g, ""), `${id}0`, `${id}/x`, "..", `${id}?x=1`, encodeURIComponent(id).replace("-", "%2D")]) {
-      expect(parseRoute(`#/chats/${bad}`)).toEqual({ page: "overview" });
-    }
-    expect(parseRoute("#/chats?id=1")).toEqual({ page: "overview" });
-    // 新對話 (new 不是 UUID，不會與對話 id 重複)；agent 要是合法的名稱
-    expect(parseRoute("#/chats/new")).toEqual({ page: "newChat", agent: null });
-    expect(parseRoute("#/chats/new?agent=main")).toEqual({ page: "newChat", agent: "main" });
-    expect(href({ page: "newChat", agent: null })).toBe("#/chats/new");
-    expect(href({ page: "newChat", agent: "rev-1" })).toBe("#/chats/new?agent=rev-1");
-    expect(navPage({ page: "newChat", agent: null })).toBe("chats");
-    for (const bad of ["#/chats/new?agent=", "#/chats/new?agent=Main", "#/chats/new?agent=a%2Fb", "#/chats/new?agent=main&x=1", "#/chats/new?agent=main&agent=x", "#/chats/New", "#/chats/new/x", "#/chats/new?id=1"]) {
-      expect(parseRoute(bad)).toEqual({ page: "overview" });
-    }
   });
 
   it("不認得的路徑回總覽", () => {
@@ -65,9 +41,9 @@ describe("parseRoute", () => {
   it("詳細頁：Agent、任務、Environment (新增為 _new)；舊的設定 → Environment 轉到新頁面", () => {
     expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
     expect(parseRoute("#/agents/auto-1/")).toEqual({ page: "agent", name: "auto-1" });
-    expect(parseRoute("#/tasks?id=12")).toEqual({ page: "tasks", id: 12, filter: TASK_QUERY });
-    expect(parseRoute("#/tasks/12")).toEqual({ page: "tasks", id: 12, filter: TASK_QUERY });
-    for (const h of ["#/tasks?id=0", "#/tasks?id=01", "#/tasks?id=1x", "#/tasks?id=1&id=2", "#/tasks?x=1", `#/tasks?id=${"9".repeat(11)}`]) expect(parseRoute(h)).toEqual({ page: "tasks", id: null, filter: TASK_QUERY });
+    expect(parseRoute("#/tasks?id=12")).toEqual({ page: "tasks", id: 12 });
+    expect(parseRoute("#/tasks/12")).toEqual({ page: "tasks", id: 12 });
+    for (const h of ["#/tasks?id=0", "#/tasks?id=01", "#/tasks?id=1x", "#/tasks?id=1&id=2", "#/tasks?x=1", `#/tasks?id=${"9".repeat(11)}`]) expect(parseRoute(h)).toEqual({ page: "tasks", id: null });
     expect(parseRoute("#/environments")).toEqual({ page: "environments" });
     expect(parseRoute("#/environments/web")).toEqual({ page: "environment", name: "web" });
     expect(parseRoute("#/environments/_new")).toEqual({ page: "environment", name: null });
@@ -90,12 +66,12 @@ describe("parseRoute", () => {
     const routes: Route[] = [
       { page: "overview" },
       { page: "agents" },
-      { page: "tasks", id: null, filter: TASK_QUERY },
-      { page: "approvals", filter: APPROVAL_QUERY },
+      { page: "tasks", id: null },
+      { page: "approvals" },
       { page: "overview", task: 7 },
       { page: "system" },
       { page: "agent", name: "auto-1" },
-      { page: "tasks", id: 12, filter: TASK_QUERY },
+      { page: "tasks", id: 12 },
       { page: "environments" },
       { page: "environment", name: "web" },
       { page: "environment", name: null },
@@ -112,7 +88,6 @@ describe("parseRoute", () => {
       { page: "settings", section: "network" },
       { page: "settings", section: "packages" },
       { page: "settings", section: "secrets" },
-      { page: "settings", section: "registries" },
     ];
     for (const r of routes) expect(parseRoute(href(r))).toEqual(r);
   });

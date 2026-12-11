@@ -176,42 +176,6 @@ pub struct ByName {
     pub name: Name,
 }
 
-/// `repos.remove`：Agent 登記的 repo 路徑 (1..=1024 bytes，不含控制與隱藏字元；不要求 NFC，
-/// core 以位元組完全相等比對登記的路徑)
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct RepoPath(String);
-
-impl RepoPath {
-    pub fn parse(s: &str) -> Result<Self, Invalid> {
-        let bad = |reason| Invalid { field: "path", reason };
-        if s.is_empty() || s.len() > 1024 {
-            return Err(bad("must be 1-1024 bytes"));
-        }
-        if s.chars().any(crate::text::is_hidden) {
-            return Err(bad("control or hidden characters are not allowed"));
-        }
-        Ok(Self(s.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for RepoPath {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        RepoPath::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RepoRemove {
-    pub agent: Name,
-    pub path: RepoPath,
-}
-
 /// 改名：Agent 或 Environment 的舊名與新名
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -261,37 +225,6 @@ pub struct AgentFile {
     pub name: Name,
     pub file: AgentFileKind,
     pub text: Document<MAX_DOCUMENT>,
-    /// 開頁時讀到的內容的 SHA-256 (`agents.get` 的 `memory_sha256`、`settings_sha256`)：
-    /// 檔案之後被改過 (例如 Agent 自己改了 CLAUDE.md) 時 core 拒絕，不蓋掉別人的修改
-    pub base: Sha256Hex,
-}
-
-/// SHA-256：64 個小寫 hex (位元組完全相等比對，不接受大寫或其他長度)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct Sha256Hex(String);
-
-impl Sha256Hex {
-    pub fn parse(s: &str) -> Result<Self, Invalid> {
-        if s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            Ok(Self(s.to_string()))
-        } else {
-            Err(Invalid {
-                field: "base",
-                reason: "must be 64 lowercase hex digits",
-            })
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for Sha256Hex {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Sha256Hex::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -471,29 +404,14 @@ pub struct EnvClaudeReview {
 #[serde(deny_unknown_fields)]
 pub struct ForwardStart {
     pub environment: Name,
-    /// 容器內的 port
     #[serde(deserialize_with = "port")]
     pub port: u16,
-    /// 主機的 port ([`MIN_HOST_PORT`] 以上；省略時同容器的 port)。兩個 Environment 的服務用同一個容器 port 時，
-    /// 以不同的主機 port 轉送。永久轉送只能與容器的 port 相同 (設定只記一個 port)
-    #[serde(default, deserialize_with = "host_port", skip_serializing_if = "Option::is_none")]
-    pub host_port: Option<u16>,
     #[serde(deserialize_with = "bounded::<_, 1, 480>")]
     pub minutes: u16,
     /// 永久轉送 (寫入 Environment 的 `forwards`，重啟後恢復；`minutes` 不用)
     #[serde(default)]
     pub permanent: bool,
 }
-
-impl ForwardStart {
-    /// 主機的 port (省略時同容器的 port)
-    pub fn host(&self) -> u16 {
-        self.host_port.unwrap_or(self.port)
-    }
-}
-
-/// 主機的 port 下限：特權 port 不轉送 (與 `uran forward` 相同)
-pub const MIN_HOST_PORT: u16 = 1024;
 
 /// `forward.db`：轉送內建 PostgreSQL 到主機的 127.0.0.1:<port> (分鐘數有上限)；停止用 `forward.stop`
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -508,20 +426,12 @@ pub struct DbForwardStart {
     pub permanent: bool,
 }
 
-/// `forward.stop`：主機的 port 與它轉送的對象 (Environment；省略時為內建 PostgreSQL)。
-/// 對象與 port 都要相符才停止 (不會停掉別的 Environment 的轉送)
+/// `forward.stop`：主機的 port
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardStop {
     #[serde(deserialize_with = "port")]
     pub port: u16,
-    #[serde(default, deserialize_with = "some_name", skip_serializing_if = "Option::is_none")]
-    pub environment: Option<Name>,
-}
-
-/// 有給就要是名稱 (`null` 不等於省略：拒絕)
-fn some_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Name>, D::Error> {
-    Name::deserialize(d).map(Some)
 }
 
 /// 執行編號的上限 (並行數最多 4，留餘裕)
@@ -539,15 +449,6 @@ fn session_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Ok(s)
     } else {
         Err(serde::de::Error::custom("invalid session id"))
-    }
-}
-
-fn host_port<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
-    let v = u16::deserialize(d)?;
-    if v >= MIN_HOST_PORT {
-        Ok(Some(v))
-    } else {
-        Err(serde::de::Error::custom("host_port must be 1024 to 65535"))
     }
 }
 
@@ -591,9 +492,6 @@ pub struct AgentDetail {
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
     pub settings: String,
-    /// `memory`、`settings` (上面顯示的文字) 的 SHA-256：儲存時當作 `agents.file` 的 `base`
-    pub memory_sha256: String,
-    pub settings_sha256: String,
     /// Auto 開啟時的到期時間 (epoch 毫秒)
     pub auto_until_ms: Option<i64>,
     /// 近 7 天的用量 (Claude Code 的 hook 回報)
@@ -781,9 +679,6 @@ pub struct AutoToggle {
     pub actor: String,
 }
 
-/// `auto.status` 列出的等待中任務的上限
-pub const MAX_AUTO_WAITING: usize = 100;
-
 /// `auto.status`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -794,10 +689,7 @@ pub struct AutoStatusView {
     pub duration_minutes: u64,
     /// GitLab 已啟用且 bot token 已設定 (MR、Issue 才會交給 Auto)
     pub gitlab_ready: bool,
-    /// 等待中的任務 (最多 [`MAX_AUTO_WAITING`] 筆)
     pub waiting: Vec<AutoWaiting>,
-    /// 等待中的任務總數 (大於 `waiting` 的筆數時為截斷)
-    pub waiting_total: u64,
     /// 最近的執行 (新的在前)
     pub history: Vec<AutoRunView>,
     pub toggles: Vec<AutoToggle>,
@@ -1120,10 +1012,7 @@ pub struct ClaudeSaved {
 #[serde(deny_unknown_fields)]
 pub struct ForwardView {
     pub environment: String,
-    /// 主機的 port
     pub port: u16,
-    /// 容器內的 port (內建 PostgreSQL 為 5432)
-    pub container_port: u16,
     /// 到期時間；永久轉送為 `None`
     pub until_ms: Option<i64>,
     pub permanent: bool,
@@ -1150,28 +1039,6 @@ mod tests {
 
     fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
         serde_json::from_str(s)
-    }
-
-    #[test]
-    fn repo_paths_reject_hidden_characters() {
-        let r: RepoRemove = de(r#"{"agent":"main","path":"gitlab/g/p/1/repo"}"#).unwrap();
-        assert_eq!(r.path.as_str(), "gitlab/g/p/1/repo");
-        // NFD 不轉換 (以位元組比對登記的路徑)
-        assert!(de::<RepoRemove>(r#"{"agent":"main","path":"cafe\u0301"}"#).is_ok());
-        let long = format!(r#"{{"agent":"main","path":"{}"}}"#, "a".repeat(1025));
-        for bad in [
-            r#"{"agent":"main","path":""}"#,
-            r#"{"agent":"main","path":"a\nb"}"#,
-            r#"{"agent":"main","path":"a\u0000"}"#,
-            r#"{"agent":"main","path":"a\u202eb"}"#,
-            r#"{"agent":"main","path":"a\u200bb"}"#,
-            r#"{"agent":"Main","path":"a"}"#,
-            r#"{"agent":"main","path":"a","force":true}"#,
-            r#"{"agent":"main","path":["a"]}"#,
-            long.as_str(),
-        ] {
-            assert!(de::<RepoRemove>(bad).is_err(), "{bad}");
-        }
     }
 
     #[test]
@@ -1360,33 +1227,18 @@ mod tests {
 
     #[test]
     fn documents_allow_newlines_but_not_hidden_characters() {
-        let base = "0123456789abcdef".repeat(4);
-        let ok =
-            &format!(r##"{{"name":"main","file":"memory","text":"# rules\n\n- be careful\n\tcode","base":"{base}"}}"##);
+        let ok = r##"{"name":"main","file":"memory","text":"# rules\n\n- be careful\n\tcode"}"##;
         assert!(de::<AgentFile>(ok).is_ok());
         for bad in [
             ok.replace("be careful", "be\u{202e}careful"),
             ok.replace("be careful", "be\u{200b}careful"),
             ok.replace("be careful", "be\\u0000careful"),
             ok.replace("\"memory\"", "\"hooks\""),
-            // 基準版本：必填、64 個小寫 hex (大寫、長度、非 hex、型別、重複的 key 都拒絕)
-            ok.replace(&format!(",\"base\":\"{base}\""), ""),
-            ok.replace(&base, &base.to_uppercase()),
-            ok.replace(&base, &base[1..]),
-            ok.replace(&base, &format!("{base}0")),
-            ok.replace(&base, &format!("{}g", &base[1..])),
-            ok.replace(&base, &format!(" {}", &base[1..])),
-            ok.replace(&format!("\"{base}\""), "null"),
-            ok.replace(&format!("\"{base}\""), "1"),
-            ok.replace(
-                &format!("\"base\":\"{base}\""),
-                &format!("\"base\":\"{base}\",\"base\":\"{base}\""),
-            ),
         ] {
             assert!(de::<AgentFile>(&bad).is_err(), "{bad}");
         }
         let big = format!(
-            r#"{{"name":"main","file":"settings","text":"{}","base":"{base}"}}"#,
+            r#"{{"name":"main","file":"settings","text":"{}"}}"#,
             "a".repeat(MAX_DOCUMENT + 1)
         );
         assert!(de::<AgentFile>(&big).is_err());
@@ -1428,48 +1280,6 @@ mod tests {
         assert_eq!(de::<AgentAutoStop>(r#"{}"#).unwrap().agent, None);
         assert!(de::<AgentAutoStop>(r#"{"agent":"Main"}"#).is_err());
         assert!(de::<ForwardStart>(r#"{"environment":"default","port":3000,"minutes":30}"#).is_ok());
-        // 主機的 port：省略時同容器的 port；1024 以上
-        let a = de::<ForwardStart>(r#"{"environment":"web","port":5173,"host_port":15173,"minutes":30}"#).unwrap();
-        assert_eq!((a.port, a.host()), (5173, 15173));
-        assert_eq!(
-            de::<ForwardStart>(r#"{"environment":"web","port":5173,"minutes":30}"#)
-                .unwrap()
-                .host(),
-            5173
-        );
-        assert!(de::<ForwardStart>(r#"{"environment":"web","port":80,"host_port":1024,"minutes":1}"#).is_ok());
-        // 繞過：0、特權 port、超出範圍、型別混淆、null、負數、小數、重複 key、未知欄位
-        for bad in [
-            r#"{"environment":"web","port":5173,"host_port":0,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":80,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":1023,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":65536,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":"8080","minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":null,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":-8080,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":8080.5,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":[8080],"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":8080,"host_port":8081,"minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host":"0.0.0.0","minutes":30}"#,
-            r#"{"environment":"web","port":5173,"host_port":8080,"container":"uran-agent","minutes":30}"#,
-        ] {
-            assert!(crate::json::parse::<ForwardStart>(bad.as_bytes()).is_err(), "{bad}");
-        }
-        // 停止：主機 port 與對象 (Environment；省略時為資料庫)
-        let s = de::<ForwardStop>(r#"{"port":15173,"environment":"web"}"#).unwrap();
-        assert_eq!((s.port, s.environment.as_ref().map(Name::as_str)), (15173, Some("web")));
-        assert!(de::<ForwardStop>(r#"{"port":15432}"#).unwrap().environment.is_none());
-        for bad in [
-            r#"{"port":0,"environment":"web"}"#,
-            r#"{"port":"15173","environment":"web"}"#,
-            r#"{"port":15173,"environment":"../web"}"#,
-            r#"{"port":15173,"environment":"Web"}"#,
-            r#"{"port":15173,"environment":null}"#,
-            r#"{"port":15173,"environment":"web","container_port":5173}"#,
-            r#"{"port":15173,"environment":"web","environment":"api"}"#,
-        ] {
-            assert!(crate::json::parse::<ForwardStop>(bad.as_bytes()).is_err(), "{bad}");
-        }
         for bad in [
             r#"{"environment":"default","port":0,"minutes":30}"#,
             r#"{"environment":"default","port":70000,"minutes":30}"#,

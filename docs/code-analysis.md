@@ -28,13 +28,15 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 
 ### 安全
 
-- **TypeScript**：不載入 tsconfig 指定的 plugin，不使用 repo 內的 `node_modules/typescript`
-- **Python**：pyright 不執行 repo 內的 Python 直譯器或 venv
-- **C#**：MSBuild 會執行 repo 的 `.csproj`、`Directory.Build.*` 內的 target，等於執行 repo 的程式
-    - 加入 `csharp` 算放寬，見[已知風險](security.md#已知風險)
-    - 關閉遙測，不用跨 session 共用的 daemon 模式，不載入額外的 extension
-- **網路**：language server 在 image 建置時裝好，執行期不下載任何東西
-- **資源**：language server 佔用 agent 容器的記憶體 `agent.memory`，大型 repo 每種語言可能用到數 GB
+| 項目 | 設計 |
+|---|---|
+| TypeScript | 不載入 tsconfig 指定的 plugin，不使用 repo 內的 `node_modules/typescript` |
+| Python | pyright 不執行 repo 內的 Python 直譯器或 venv |
+| C# | MSBuild 會執行 repo 的 `.csproj`、`Directory.Build.*` 內的 target，等於執行 repo 的程式 |
+| | 加入 `csharp` 算放寬，見[已知風險](security.md#已知風險) |
+| | 關閉遙測，不用跨 session 共用的 daemon 模式，不載入額外的 extension |
+| 網路 | language server 在 image 建置時裝好，執行期不下載任何東西 |
+| 資源 | language server 佔用 agent 容器的記憶體 `agent.memory`，大型 repo 每種語言可能用到數 GB |
 
 ## 敏感呼叫清單 `uran-sinks`
 
@@ -58,11 +60,13 @@ MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --dif
 
 Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
 
-- `origin/HEAD` 指向基準分支：`checkout`、`clone` 新建的 repo 已指向 MR 的目標分支或預設分支
-    - 已存在的 repo 由 agent 執行 `git remote set-head origin <分支>`，`CONTEXT.md` 會提示
-- **完整歷史**：agent 的 repo 經 mirror 取得完整歷史，`merge-base` 可用
-- **git 指令**：只用到 `status`、`diff`、`log`，不受 managed-settings 的 deny 與 ask 影響
-- `gh`：不需要：不帶參數時審查本機的變更
+| 需要 | 狀態 |
+|---|---|
+| `origin/HEAD` 指向基準分支 | `checkout`、`clone` 新建的 repo 已指向 MR 的目標分支或預設分支 |
+| | 已存在的 repo 由 agent 執行 `git remote set-head origin <分支>`，`CONTEXT.md` 會提示 |
+| 完整歷史 | agent 的 repo 經 mirror 取得完整歷史，`merge-base` 可用 |
+| git 指令 | 只用到 `status`、`diff`、`log`，不受 managed-settings 的 deny 與 ask 影響 |
+| `gh` | 不需要：不帶參數時審查本機的變更 |
 
 | 選項 | 行為 |
 |---|---|

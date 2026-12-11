@@ -200,8 +200,6 @@ async fn poll_selects_allowed_developers_only() {
     // 略過的原因：bob 只是 Reporter、mallory 不在 trusted_users (只回報代碼與已清除的欄位)
     let reasons: Vec<(u64, poll::Reason)> = out.skipped.iter().map(|k| (k.todo_id, k.reason)).collect();
     assert_eq!(reasons, [(2, poll::Reason::Role), (3, poll::Reason::UntrustedTrigger)]);
-    // 確定不會成為任務的 (觸發者不受信任) 標為 done；角色可能改變，不標
-    assert_eq!(out.dismiss, [3]);
     assert_eq!(
         (
             out.skipped[0].kind,
@@ -245,7 +243,6 @@ async fn unreadable_membership_is_reported() {
     let out = poll::poll_once(&gl, &cfg(&s.uri()), &mut mem).await.unwrap();
     assert!(out.tasks.is_empty());
     assert_eq!(out.skipped[0].reason, poll::Reason::Role);
-    assert!(out.dismiss.is_empty(), "role may change: keep the To-Do pending");
     // 記住拒絕：同一份記憶不再查成員 (expect(1))
     let again = poll::poll_once(&gl, &cfg(&s.uri()), &mut mem).await.unwrap();
     assert!(again.tasks.is_empty() && again.skipped.is_empty());
@@ -284,7 +281,6 @@ async fn untrusted_creators_are_skipped_unless_allowed() {
     let out = poll::poll_once(&gl, &c, &mut poll::Memory::default()).await.unwrap();
     assert!(out.tasks.is_empty());
     assert_eq!(out.skipped[0].reason, poll::Reason::UntrustedCreator);
-    assert_eq!(out.dismiss, [1]);
     c.mr.allow_untrusted_creators = true;
     let tasks = poll::poll_once(&gl, &c, &mut poll::Memory::default())
         .await
@@ -743,12 +739,6 @@ async fn disabled_switches_are_refused_by_oberon() {
             "push",
         ),
         (
-            51,
-            "resolve_project",
-            json!({"project": "other/x", "purpose": "read_mr"}),
-            "review_mr",
-        ),
-        (
             6,
             "clone",
             json!({"agent": "main", "project_id": 7, "repo": "gitlab/g/p/-/repo"}),
@@ -919,7 +909,6 @@ async fn new_threads_stay_internal_when_the_trigger_thread_is_internal() {
         ("missing", true),
         ("public-thread", false),
         ("no-context", false),
-        ("forced", true),
     ] {
         Mock::given(method("POST"))
             .and(path("/api/v4/projects/7/merge_requests/3/notes"))
@@ -972,8 +961,6 @@ async fn new_threads_stay_internal_when_the_trigger_thread_is_internal() {
         (3, "missing", json!({"context_note": 99})),
         (4, "public-thread", json!({"context_note": 6})),
         (5, "no-context", json!({})),
-        // 啟動後存檔改回 internal (core 帶 `internal`)：公開 thread 的文脈也是 internal
-        (8, "forced", json!({"context_note": 6, "internal": true})),
         (
             6,
             "line",
@@ -983,19 +970,12 @@ async fn new_threads_stay_internal_when_the_trigger_thread_is_internal() {
         let v = call(&mut cw, &mut cr, &comment(id, body, extra)).await;
         assert!(v["result"]["note_id"].is_u64(), "{body}: {v}");
     }
-    // 型別變形 (字串、數字) 拒絕，不會被當成 false 而公開
-    for (id, extra) in [
-        (7, json!({"context_note": "5"})),
-        (9, json!({"internal": "true"})),
-        (10, json!({"internal": 1})),
-    ] {
-        assert!(
-            call(&mut cw, &mut cr, &comment(id, "x", extra)).await["error"]
-                .as_str()
-                .unwrap()
-                .contains("invalid arguments")
-        );
-    }
+    assert!(
+        call(&mut cw, &mut cr, &comment(7, "x", json!({"context_note": "5"}))).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid arguments")
+    );
 }
 
 #[tokio::test]
@@ -1318,22 +1298,7 @@ async fn state_labels_replace_each_other() {
     }
 }
 
-/// 現在的 UTC 時間 (RFC 3339)，偏移 `secs` 秒
-fn utc_now(secs: i64) -> String {
-    let out = std::process::Command::new("date")
-        .args([
-            "-u",
-            "-d",
-            &format!("@{}", oberon::time::now_ms() / 1000 + secs),
-            "+%Y-%m-%dT%H:%M:%SZ",
-        ])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-/// 固定通知重送時不重複留言：最新的留言是 bot 剛發的同樣內容就略過 (core 沒收到上次的回覆時會重送)；
-/// 之後有別的留言、或已超過時間窗時，同樣的內容 (例如再次被拒絕) 要再發
+/// 固定通知重送時不重複留言：bot 已經發過同樣內容就略過 (core 沒收到上次的回覆時會重送)
 #[tokio::test]
 async fn repeated_notices_are_posted_once() {
     let s = MockServer::start().await;
@@ -1344,44 +1309,18 @@ async fn repeated_notices_are_posted_once() {
         })))
         .mount(&s)
         .await;
-    let now = utc_now(-60);
-    let note = |id: u64, who: &str, body: &str, at: &str| {
+    let note = |id: u64, who: &str, body: &str| {
         json!({"id": id, "body": body, "author": {"id": 1, "username": who},
-               "created_at": at, "system": false, "internal": true})
+               "created_at": "2026-11-02T00:00:00Z", "system": false, "internal": true})
     };
-    // 新到舊：最新的是 bot 一分鐘前的 "already sent"
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/7/merge_requests/3/notes"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            note(7, "uran-bot", "already sent\n", &now),
-            note(6, "alice", "not yet sent", &now),
+            note(5, "uran-bot", "already sent\n"),
+            note(6, "alice", "not yet sent"),
         ])))
         .mount(&s)
         .await;
-    // 同樣內容但之後有人留言 (再次觸發)，或已是很久以前：再發
-    for (iid, notes) in [
-        (
-            4,
-            json!([
-                note(9, "alice", "@uran-bot again", &now),
-                note(8, "uran-bot", "already sent", &now)
-            ]),
-        ),
-        (5, json!([note(8, "uran-bot", "already sent", "2026-01-01T00:00:00Z")])),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(format!("/api/v4/projects/7/merge_requests/{iid}/notes")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(notes))
-            .mount(&s)
-            .await;
-        Mock::given(method("POST"))
-            .and(path(format!("/api/v4/projects/7/merge_requests/{iid}/notes")))
-            .and(body_json(json!({"body": "already sent", "internal": true})))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 10})))
-            .expect(1)
-            .mount(&s)
-            .await;
-    }
     Mock::given(method("POST"))
         .and(path("/api/v4/projects/7/merge_requests/3/notes"))
         .and(body_json(json!({"body": "not yet sent", "internal": true})))
@@ -1402,11 +1341,6 @@ async fn repeated_notices_are_posted_once() {
     };
     for body in ["already sent", "not yet sent"] {
         oberon::control::notify(&r, "mr", 7, 3, "declined", Some(body), None)
-            .await
-            .unwrap();
-    }
-    for iid in [4, 5] {
-        oberon::control::notify(&r, "mr", 7, iid, "declined", Some("already sent"), None)
             .await
             .unwrap();
     }
@@ -2311,67 +2245,6 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         (r["failure_count"].clone(), r["failures"][0]["name"].clone()),
         (json!(2), json!("boom"))
     );
-    // 一個 thread 超過一頁：回報 next_note_offset，以 offset + note_offset 讀其餘的留言 (含最新的回覆)
-    let long: Vec<Value> = (0..6)
-        .map(|i| note("alice", &format!("{i}:{}", "x".repeat(7000)), false, false))
-        .collect();
-    get(
-        "/api/v4/projects/7/merge_requests/9/discussions".into(),
-        json!([{"id": "e".repeat(40), "notes": [note("bob", "short", false, false)]},
-               {"id": "f".repeat(40), "notes": long}]),
-    )
-    .mount(&s)
-    .await;
-    let threads = |extra: Value| {
-        let mut a = json!({"kind": "mr", "project_id": 7, "iid": 9});
-        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        req("read_threads", a)
-    };
-    let v = call(&mut cw, &mut cr, &threads(json!({"offset": 1}))).await;
-    let t = &v["result"]["threads"][0];
-    assert_eq!(
-        (
-            t["notes"].as_array().unwrap().len(),
-            t["omitted_notes"].clone(),
-            t["next_note_offset"].clone()
-        ),
-        (3, json!(3), json!(3)),
-        "{v}"
-    );
-    let v = call(&mut cw, &mut cr, &threads(json!({"offset": 1, "note_offset": 3}))).await;
-    let r = &v["result"];
-    let t = &r["threads"][0];
-    let bodies: Vec<String> = t["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["body"].as_str().unwrap()[..2].to_string())
-        .collect();
-    assert_eq!(bodies, ["3:", "4:", "5:"], "{v}");
-    assert_eq!(
-        (
-            t["index"].clone(),
-            t["note_offset"].clone(),
-            t["next_note_offset"].clone(),
-            r["next_offset"].clone()
-        ),
-        (json!(1), json!(3), Value::Null, Value::Null)
-    );
-    // 第一個 thread 的其餘留言之後還有 thread：next_offset 指向下一個
-    let v = call(&mut cw, &mut cr, &threads(json!({"offset": 0, "note_offset": 0}))).await;
-    assert_eq!(v["result"]["next_offset"], 1, "{v}");
-    // 超出範圍、型別混淆
-    for (extra, why) in [
-        (json!({"offset": 2, "note_offset": 0}), "no such thread"),
-        (json!({"offset": 1, "note_offset": 6}), "note_offset must be below 6"),
-        (json!({"offset": 1, "note_offset": -1}), "invalid arguments"),
-        (json!({"offset": 1, "note_offset": "3"}), "invalid arguments"),
-        (json!({"offset": 1, "note_offset": 1.5}), "invalid arguments"),
-    ] {
-        let v = call(&mut cw, &mut cr, &threads(extra.clone())).await;
-        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{extra}: {v}");
-    }
-
     // 型別混淆與未知欄位 (控制通道的 schema 仍是 deny_unknown_fields)
     for (op, args) in [
         (
@@ -3807,8 +3680,6 @@ async fn resolve_ref_pins_branches_and_tags() {
     // 完整的 ref 名稱：分支、tag (v2 兩者都有：分支優先)；只給名稱 (GitLab 會先找 tag) 或短 SHA 都不查
     let e = "e".repeat(40);
     let f = "f".repeat(40);
-    // 網址中的短 SHA：GitLab 回傳的 commit 要以它開頭
-    let short = format!("1234abc{}", "0".repeat(33));
     for (r, sha) in [
         ("refs%2Fheads%2Fmain", &a),
         ("refs%2Fheads%2Ffeature%2Fx", &b),
@@ -3818,7 +3689,6 @@ async fn resolve_ref_pins_branches_and_tags() {
         ("refs%2Ftags%2Fv2", &f),
         ("v2", &f),
         ("abc1234", &f),
-        ("1234abc", &short),
     ] {
         Mock::given(method("GET"))
             .and(path(format!("/api/v4/projects/7/repository/commits/{r}")))
@@ -3859,7 +3729,6 @@ async fn resolve_ref_pins_branches_and_tags() {
         ("v1.0/plugins/p", &c, "plugins/p"),
         (&format!("{d}/rules/style.md"), &d, "rules/style.md"),
         ("v2/x", &e, "x"),
-        ("1234abc/skills/a", &short, "skills/a"),
     ] {
         let v = resolve("7", rest).await;
         assert_eq!(v["result"]["sha"], json!(sha), "{rest}: {v}");
@@ -3868,10 +3737,8 @@ async fn resolve_ref_pins_branches_and_tags() {
     }
     for (project, rest, want) in [
         ("7", "nope/skills", "no such branch or tag"),
-        // 短 SHA：GitLab 回傳的 commit 不以它開頭 (例如同名的 tag 指向別處) 時拒絕，不接受別的 commit
-        ("7", "abc1234", "full 40-character SHA"),
-        // 解析不到的短 SHA
-        ("7", "7777777", "full 40-character SHA"),
+        // 短 SHA 不當成 commit (GitLab 只給名稱時會接受)
+        ("7", "abc1234", "no such branch or tag"),
         // 大寫 SHA 不是 commit：當成名稱查詢 (不存在)
         ("7", &"D".repeat(40), "no such branch or tag"),
         ("7", "main/../x", "invalid branch"),
@@ -4225,77 +4092,6 @@ async fn line_comments_follow_renames_and_context_lines() {
         let v = call(&mut cw, &mut cr, &req.to_string()).await;
         assert_eq!(v["result"]["note_id"], 61, "{body}: {v}");
     }
-    // 審查的是舊版本 (sha = c…)：位置與行號依那個版本 (之後有人 push 了 a…)
-    Mock::given(method("GET"))
-        .and(path("/api/v4/projects/7/merge_requests/3/versions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id": 12, "head_commit_sha": "a".repeat(40), "base_commit_sha": "b".repeat(40)},
-            {"id": 11, "head_commit_sha": "c".repeat(40), "base_commit_sha": "b".repeat(40)},
-            {"id": 10, "head_commit_sha": "e".repeat(40), "base_commit_sha": "b".repeat(40)}
-        ])))
-        .mount(&s)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v4/projects/7/merge_requests/3/versions/11"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 11, "head_commit_sha": "c".repeat(40), "base_commit_sha": "b".repeat(40),
-            "start_commit_sha": "d".repeat(40),
-            "diffs": [{"old_path": "src/new.rs", "new_path": "src/new.rs", "diff": "@@ -1,2 +1,3 @@\n a\n+old\n b\n"}]
-        })))
-        .mount(&s)
-        .await;
-    // GitLab 回傳的版本與要求的不同 (竄改或錯誤)：拒絕
-    Mock::given(method("GET"))
-        .and(path("/api/v4/projects/7/merge_requests/3/versions/10"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 10, "head_commit_sha": "f".repeat(40), "base_commit_sha": "b".repeat(40),
-            "start_commit_sha": "b".repeat(40), "diffs": []
-        })))
-        .mount(&s)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
-        .and(body_json(
-            json!({"body": "old version", "internal": false, "position": {
-            "position_type": "text", "base_sha": "b".repeat(40), "start_sha": "d".repeat(40),
-            "head_sha": "c".repeat(40), "old_path": "src/new.rs", "new_path": "src/new.rs", "new_line": 2}}),
-        ))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"notes": [{"id": 62}]})))
-        .expect(1)
-        .mount(&s)
-        .await;
-    let comment = |id: u64, body: &str, sha: Value| {
-        json!({"id": id, "op": "comment", "args": {"kind": "mr", "project_id": 7, "iid": 3, "body": body,
-            "position": {"path": "src/new.rs", "line": 2, "side": "new", "sha": sha}}})
-        .to_string()
-    };
-    let v = call(&mut cw, &mut cr, &comment(4, "old version", json!("c".repeat(40)))).await;
-    assert_eq!(v["result"]["note_id"], 62, "{v}");
-    // 目前的 HEAD：照常 (目前的 diff refs 與差異)
-    let mut current = base.clone();
-    current["new_line"] = json!(2);
-    Mock::given(method("POST"))
-        .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
-        .and(body_json(
-            json!({"body": "current", "position": current, "internal": false}),
-        ))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"notes": [{"id": 63}]})))
-        .expect(1)
-        .mount(&s)
-        .await;
-    let v = call(&mut cw, &mut cr, &comment(5, "current", json!("a".repeat(40)))).await;
-    assert_eq!(v["result"]["note_id"], 63, "{v}");
-    for (sha, why) in [
-        (json!("9".repeat(40)), "is not a version of this merge request"),
-        (json!("e".repeat(40)), "does not match"),
-        (json!("C".repeat(40)), "full 40-character"),
-        (json!("c".repeat(39)), "full 40-character"),
-        (json!("--output=/tmp/x"), "full 40-character"),
-        (json!(7), "invalid arguments"),
-    ] {
-        let v = call(&mut cw, &mut cr, &comment(6, "x", sha.clone())).await;
-        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{sha}: {v}");
-    }
 }
 
 /// create_mr：bot 已有同一個分支的 MR 時回傳既有的 (不再 POST)；label 以 search 查詢 (不受分頁上限)；
@@ -4399,85 +4195,4 @@ async fn create_mr_returns_the_bots_existing_mr_and_labels_are_searched() {
         let v = call(&mut cw, &mut cr, &req.to_string()).await;
         assert_eq!(v["error"], want, "{v}");
     }
-}
-
-/// resolve_project 的 `read_mr`：範圍外但 bot 看得到的專案也回傳 id 與路徑 (core 以 id 綁定 read_mr 的核准)；
-/// 排除的專案、GitLab 之外的 repo 網址、回傳的路徑與要求的不同都拒絕；不讀 MR
-#[tokio::test]
-async fn resolve_project_for_read_mr_returns_the_canonical_id() {
-    let s = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v4/user"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 99, "username": "uran-bot"})))
-        .mount(&s)
-        .await;
-    let project = |id: u64, p: &str, url: String| json!({"id": id, "path_with_namespace": p, "http_url_to_repo": url});
-    for (route, body) in [
-        (
-            "/api/v4/projects/99",
-            project(99, "other/x", format!("{}/other/x.git", s.uri())),
-        ),
-        (
-            "/api/v4/projects/other%2Fx",
-            project(99, "other/x", format!("{}/other/x.git", s.uri())),
-        ),
-        (
-            "/api/v4/projects/secret%2Fy",
-            project(98, "secret/y", format!("{}/secret/y.git", s.uri())),
-        ),
-        (
-            "/api/v4/projects/evil%2Fz",
-            project(97, "evil/z", "https://evil.example/evil/z.git".into()),
-        ),
-        (
-            "/api/v4/projects/a%2Fb",
-            project(96, "a/c", format!("{}/a/c.git", s.uri())),
-        ),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(route))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(&s)
-            .await;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let link = link(tmp.path());
-    let (ours, theirs) = tokio::io::duplex(1 << 20);
-    let (r, w) = tokio::io::split(theirs);
-    let l2 = link.clone();
-    tokio::spawn(async move { l2.attach(r, w).await });
-    let (cr, mut cw) = tokio::io::split(ours);
-    let mut cr = BufReader::new(cr);
-    let mut init = cfg(&s.uri()).token_json();
-    init["scope"]["exclude_project_paths"] = json!(["secret/y"]);
-    let init = json!({"id": 1, "op": "init", "args": init});
-    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
-    for p in ["99", "other/x"] {
-        let req = json!({"id": 2, "op": "resolve_project", "args": {"project": p, "purpose": "read_mr"}});
-        let v = call(&mut cw, &mut cr, &req.to_string()).await;
-        assert_eq!(v["result"], json!({"project_id": 99, "path": "other/x"}), "{p}: {v}");
-    }
-    for (p, why) in [
-        ("secret/y", "excluded"),
-        ("evil/z", "not under the configured GitLab"),
-        ("a/b", "was not found"),
-        ("../x", "project must be"),
-        ("0", "invalid project"),
-    ] {
-        let req = json!({"id": 3, "op": "resolve_project", "args": {"project": p, "purpose": "read_mr"}});
-        let v = call(&mut cw, &mut cr, &req.to_string()).await;
-        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{p}: {v}");
-    }
-    // 其他用途仍只限範圍內
-    let req = json!({"id": 4, "op": "resolve_project", "args": {"project": "other/x"}});
-    let v = call(&mut cw, &mut cr, &req.to_string()).await;
-    assert!(
-        v["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not in the gitlab scope"),
-        "{v}"
-    );
-    let reqs = s.received_requests().await.unwrap();
-    assert!(reqs.iter().all(|r| !r.url.path().contains("merge_requests")));
 }

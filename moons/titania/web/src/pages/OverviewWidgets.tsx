@@ -60,7 +60,7 @@ import {
   type LogLevel,
 } from "../lib/dashboard";
 import { ago, secondsUntil } from "../lib/board";
-import { go, href } from "../lib/router";
+import { go } from "../lib/router";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
 import { agentLabel } from "../lib/labels";
@@ -115,15 +115,11 @@ function Open({ s, to, children }: { s: Shared; to: BladeTarget; children: React
 /** 列內的按鈕、連結、輸入 (它們的點擊與 Enter 不開側邊欄) */
 const fromControl = (t: EventTarget, row: EventTarget) => t instanceof Element && t !== row && t.closest("button, a, input, select, textarea, [role=button]") !== null;
 
-/** 可操作的列的說明 (總覽頁放一份隱藏的文字，列以 aria-describedby 指向它：螢幕閱讀器念出可以按 Enter) */
-export const ROW_HINT_ID = "ov-row-hint";
-
 /** 清單的一列：點擊或 Enter 在側邊欄看全部欄位 (列內的按鈕照常動作) */
 export function rowProps(s: Shared, to: BladeTarget) {
   return {
     className: "ov-row",
     tabIndex: 0,
-    "aria-describedby": ROW_HINT_ID,
     onClick: (e: { target: EventTarget; currentTarget: EventTarget }) => {
       if (!fromControl(e.target, e.currentTarget)) s.open(to, e.currentTarget);
     },
@@ -532,28 +528,8 @@ function BarTips({ tips }: { tips: readonly string[] }) {
   );
 }
 
-/** 趨勢圖的文字替代：時間範圍內的合計 */
-/** 任務趨勢的文字替代 (圖表的 aria-label)：時間範圍內的合計，例如「過去 24 小時 42 個任務：完成 40、失敗 2、核准請求 3」 */
-export function trendSummary(trend: readonly { done: number; failed: number; approvals: number }[], range?: string): string {
-  const sum = (k: "done" | "failed" | "approvals") => trend.reduce((n, b) => n + b[k], 0);
-  const head = range === undefined ? "任務趨勢" : `過去 ${range} ${sum("done") + sum("failed")} 個任務`;
-  return `${head}：完成 ${sum("done")}、失敗 ${sum("failed")}、核准請求 ${sum("approvals")}`;
-}
-
-/** 活動條的文字替代：有活動、等待核准、tool 失敗各幾格 (共幾格) */
-export function stripSummary(name: string, strip: readonly number[]): string {
-  const n = (v: number) => strip.filter((x) => x === v).length;
-  return `${name} 的活動 (共 ${strip.length} 格)：有活動 ${n(1)}、等待核准 ${n(2)}、tool 失敗 ${n(3)}`;
-}
-
-/** 直方圖的文字替代：標題加上合計與其中被拒的 */
-export function histogramSummary(label: string, all: readonly number[], bad: readonly number[]): string {
-  const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
-  return `${label}：共 ${sum(all)} 筆，拒絕 ${sum(bad)} 筆`;
-}
-
 /** 密集長條：每格由下而上為完成 (淺灰藍)、失敗 (紅)、送出的核准請求 (黃) */
-function TrendBars({ d, range }: { d: DashboardView; range: string }) {
+function TrendBars({ d }: { d: DashboardView }) {
   const n = d.trend.length;
   const max = Math.max(1, ...d.trend.map((b) => b.done + b.failed + b.approvals));
   const w = 100 / Math.max(1, n);
@@ -563,7 +539,7 @@ function TrendBars({ d, range }: { d: DashboardView; range: string }) {
   });
   return (
     <div className="ov-bars">
-      <svg className="ov-trend" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label={trendSummary(d.trend, range)}>
+      <svg className="ov-trend" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="任務趨勢：完成、失敗、核准請求">
       {d.trend.map((b, i) => {
         if (b.done + b.failed + b.approvals === 0) return null;
         const h = (v: number) => (v / max) * 38;
@@ -600,16 +576,9 @@ function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number })
     if (a.task_id !== null && a.task_id !== undefined) go({ page: "overview", task: a.task_id });
   };
   return (
-    // 整列可點 (滑鼠)；鍵盤與螢幕閱讀器用動作名稱的連結 (列內有按鈕，列本身不做成按鈕)
-    <li className="ov-row" onClick={openTask}>
+    <li className="ov-row" tabIndex={0} onClick={openTask} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && openTask(e)}>
       <span className="ov-model">
-        {a.task_id !== null && a.task_id !== undefined ? (
-          <a href={href({ page: "overview", task: a.task_id })} className="ov-row-a">
-            <Txt value={actionLabel(a.action)} />
-          </a>
-        ) : (
-          <Txt value={actionLabel(a.action)} />
-        )}
+        <Txt value={actionLabel(a.action)} />
       </span>
       <span className="apt tip" tabIndex={0} data-tip={`${clean(a.agent)} · ${summary}`}>
         <b>
@@ -662,7 +631,7 @@ export function TrendBody({ s, full }: { s: Shared; full: boolean }) {
           {d.approvals.avg_response_s !== null ? `核准平均 ${formatDuration(d.approvals.avg_response_s)}` : `核准 ${d.approvals.decided} 筆`}
         </span>
       </div>
-      <TrendBars d={d} range={RANGE_LABEL[s.range]} />
+      <TrendBars d={d} />
       <div className="ov-axis dim">
         <span>{RANGE_LABEL[s.range]}前</span>
         <span>每格 {formatDuration(d.bucket_ms / 1000)}</span>
@@ -802,7 +771,7 @@ function Strip({ a, label }: { a: DashboardAgent; label: string }) {
   const w = 100 / n;
   const CLS = ["", "c-data-f", "c-warn-f", "c-bad-f"] as const;
   return (
-    <svg className="ov-strip" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={stripSummary(label, a.strip)}>
+    <svg className="ov-strip" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={label}>
       <rect className="track" x={0} y={0} width={100} height={10} />
       {a.strip.map((v, i) => (v > 0 && v < 4 ? <rect key={i} className={CLS[v]} x={i * w} y={0} width={w} height={10} /> : null))}
     </svg>
@@ -953,7 +922,7 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
                   <td className="ov-n">{use ? `${pctInt(cpuShare(use.cpu_x10, s.sys?.cpus))} · ${formatBytes(use.mem)}` : <span className="dim">—</span>}</td>
                   <td className="num">{m?.repos ?? 0}</td>
                   <td className="ov-col-strip">
-                    <Strip a={act} label={clean(a.name)} />
+                    <Strip a={act} label={`${clean(a.name)} 的活動`} />
                   </td>
                 </tr>
               );
@@ -970,19 +939,10 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
   );
 }
 
-/** 處理序列與完成序列共用的 Agent 篩選 */
-function BoardAgent({ s }: { s: Shared }) {
-  const names = s.board.agentNames;
-  const v = s.layout.opts.boardAgent;
-  const options = [{ value: "", label: "全部" }, ...(v !== "" && !names.includes(v) ? [v] : []).map((n) => ({ value: n, label: n })), ...names.map((n) => ({ value: n, label: clean(n) }))];
-  return <Dropdown label="Agent" value={v} options={options} onChange={(boardAgent) => setOpt(s, { boardAgent })} />;
-}
-
-/** 處理序列的齒輪：Agent、卡片寬度、等待中的任務 */
+/** 處理序列的齒輪：卡片寬度、等待中的任務 */
 export function QueueSettings({ s }: { s: Shared }) {
   return (
     <div className="ov-opts">
-      <BoardAgent s={s} />
       {s.board.cardWidth}
       <Dropdown
         label="等待中的任務"
@@ -1002,7 +962,6 @@ export function QueueSettings({ s }: { s: Shared }) {
 export function RecentSettings({ s }: { s: Shared }) {
   return (
     <div className="ov-opts">
-      <BoardAgent s={s} />
       {s.board.doneWidth}
       <Dropdown
         label="其餘"
@@ -1406,7 +1365,7 @@ function Histogram({ all, bad, label, tip }: { all: readonly number[]; bad: read
   const w = 100 / Math.max(1, n);
   return (
     <div className="ov-bars">
-      <svg className="ov-hist" viewBox="0 0 100 20" preserveAspectRatio="none" role="img" aria-label={histogramSummary(label, all, bad)}>
+      <svg className="ov-hist" viewBox="0 0 100 20" preserveAspectRatio="none" role="img" aria-label={label}>
         {all.map((v, i) => {
           if (v === 0) return null;
           const h = (v / max) * 19;
@@ -1939,7 +1898,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
             </span>
           </h3>
           {/* 範圍內沒有活動也畫空的活動條 */}
-          <Strip a={act ?? { name, run_ms: 0, done: 0, failed: 0, tools: 0, tool_failures: 0, input_tokens: 0, output_tokens: 0, strip: [] }} label={clean(name)} />
+          <Strip a={act ?? { name, run_ms: 0, done: 0, failed: 0, tools: 0, tool_failures: 0, input_tokens: 0, output_tokens: 0, strip: [] }} label={`${clean(name)} 的活動`} />
           <div className="ov-axis dim">
             <span>{RANGE_LABEL[s.range]}前</span>
             <span>現在</span>

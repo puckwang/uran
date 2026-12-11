@@ -1,6 +1,5 @@
-/* 手機鍵盤彈出時跟著可見區域變矮 (--vvh 由 lib/viewport 設定；沒有時用 100dvh) */
 .app {
-  height: var(--vvh, 100dvh);
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -65,21 +64,6 @@
 
 .brand:hover {
   text-decoration: none;
-}
-
-/* 頁首的目前頁名 (brand 右側，以分隔線隔開) */
-.hdr-page {
-  min-width: 0;
-  overflow: hidden;
-  padding-left: 12px;
-  border-left: 1px solid var(--bar-hover);
-  margin-left: 4px;
-  font-size: 15px;
-  line-height: 24px;
-  font-weight: 600;
-  color: var(--bar-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .hdr-sp {
@@ -523,99 +507,4 @@
 .bell-skipped summary {
   cursor: pointer;
   color: var(--dim);
-}
-
-/* 跳到主要內容：平時在畫面外，鍵盤 focus 時出現在左上角 */
-.skip {
-  position: absolute;
-  left: 8px;
-  top: -48px;
-  z-index: 50;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--fg);
-  box-shadow: var(--menu-shadow);
-}
-
-.skip:focus {
-  top: 8px;
-}
-
-.main:focus {
-  outline: none;
-}
-
-/* 與 uran 失去連線 */
-.offline {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 4px 12px;
-  font-size: 13px;
-  background: var(--warn-bg);
-  color: var(--warn);
-  border-bottom: 1px solid var(--line);
-}
-
-/* 窄螢幕：導覽為蓋在內容上的抽屜 (預設隱藏)；後面的半透明背景點了關閉 */
-.wrap.drawer {
-  position: relative;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.wrap.drawer .nav {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 30;
-  width: min(280px, 85vw);
-  box-shadow: var(--menu-shadow);
-}
-
-.wrap.drawer .nav[hidden] {
-  display: none;
-}
-
-.wrap.drawer .nav a {
-  height: 44px;
-}
-
-.nav-back {
-  position: absolute;
-  inset: 0;
-  z-index: 25;
-  border: 0;
-  background: rgba(0, 0, 0, 0.35);
-  cursor: default;
-}
-
-/* 窄螢幕：頂列的按鈕至少 44px */
-@media (max-width: 720px) {
-  .navtog,
-  .hdr-btn {
-    width: 44px;
-    height: 44px;
-  }
-
-  .hdr-user {
-    height: 44px;
-  }
-
-  .brand {
-    margin-left: 0;
-  }
-
-  /* 窄螢幕：只留 logo，讓出位置給頁名 */
-  .brand-t {
-    display: none;
-  }
-
-  .hdr-page {
-    padding-left: 8px;
-    margin-left: 0;
-  }
 }

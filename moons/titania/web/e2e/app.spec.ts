@@ -110,7 +110,7 @@ async function login(page: Page) {
   await page.getByLabel("帳號").fill(USER);
   await page.getByLabel("密碼").fill(PASSWORD);
   await page.getByRole("button", { name: "登入" }).click();
-  await expect(page.locator("#main")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主要" })).toBeVisible();
 }
 
 test("頁面帶有 CSP 與每次不同的 nonce，script/link 都是帶 nonce 與 SRI 的外部檔", async ({ request }) => {
@@ -175,7 +175,7 @@ test("每頁載入都沒有 CSP 違規", async ({ page }) => {
   // 每頁筆數
   await page.goto("/#/audit/host");
   await page.getByLabel("每頁筆數").selectOption("20");
-  await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(20);
+  await expect(page.locator("table.grid tbody tr")).toHaveCount(20);
   await expectClean(page, w);
 });
 
@@ -270,11 +270,7 @@ test("含 HTML、bidi、零寬字元的任務標題只顯示成文字", async ({
   await page.reload();
   await expect(page.getByRole("region", { name: "主機稽核" })).toContainText("onerror=alert(1)");
   await page.goto("/#/audit/host");
-  await expect(page.locator("table.grid")).toContainText("onerror alert(1)> �gnp.exe�尾");
-  // 原文 (展開列)：key=value 照原樣，只是文字
-  const first = page.locator("table.grid tbody tr:not(.au-day)").first();
-  await first.getByRole("button", { name: "原文" }).click();
-  await expect(page.locator("tr.au-raw")).toHaveText("via=web user=uran note=<img src=x onerror=alert(1)> �gnp.exe�尾");
+  await expect(page.locator("table.grid")).toContainText("note=<img src=x onerror=alert(1)> �gnp.exe�尾");
   expect(await page.locator("main img, main script").count()).toBe(0);
   await expectClean(page, w);
 });
@@ -346,7 +342,7 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: "核准" }).click();
   await dlg.getByRole("button", { name: "確認核准" }).click();
-  await expect(page.getByRole("status")).toContainText(/已核准 #\d+ 改 CI 的 push \(.+\)/);
+  await expect(page.getByRole("status")).toContainText("已核准 改 CI 的 push");
   await expect(page.locator(".ap-list")).toContainText("沒有資料");
   await expect(page.locator(".nav-cnt")).toHaveCount(0);
   await choose(page, "狀態", "已處理");
@@ -361,7 +357,7 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   const pager = page.getByRole("navigation", { name: "分頁" });
   const range = page.locator(".foot-range");
   await expect(range).toHaveText("1 - 50 / 250");
-  await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(50);
+  await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
   await expect(pager.locator("[aria-current=page]")).toHaveText("1");
   await expect(pager.getByRole("button", { name: /^第 \d+ 頁$/ })).toHaveText(["1", "2", "3", "4", "5"]);
   await expect(pager.getByRole("button", { name: "上一頁" })).toBeDisabled();
@@ -372,18 +368,18 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   await expect(range).toHaveText("51 - 100 / 250");
   await expect(pager.locator("[aria-current=page]")).toHaveText("2");
   await pager.getByRole("button", { name: "第 5 頁" }).click();
-  await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(50);
+  await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
   await expect(range).toHaveText("201 - 250 / 250");
   await expect(pager.getByRole("button", { name: "下一頁" })).toBeDisabled();
   await pager.getByRole("button", { name: "第 1 頁" }).click();
-  await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(50);
+  await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
   // 來源分頁在篩選列
   await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "任務事件" }).click();
   await expect(pager.locator("[aria-current=page]")).toHaveText("1");
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).toContainText("task_claimed");
+  await expect(page.locator("table.grid tbody tr").first()).toContainText("task_claimed");
   await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "主機" }).click();
   await expect(page).toHaveURL(/#\/audit\/host$/);
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).not.toContainText("task_claimed");
+  await expect(page.locator("table.grid tbody tr").first()).not.toContainText("task_claimed");
   await page.getByLabel("關鍵字").fill("settings_changed");
   await page.getByLabel("關鍵字").press("Enter");
   await expect(range).toHaveText("1 - 50 / 84");
@@ -398,7 +394,7 @@ test("底部列：每頁筆數 (20、50、100)、範圍文字、最多 7 個頁�
   const pager = page.getByRole("navigation", { name: "分頁" });
   const range = page.locator(".foot-range");
   const size = page.getByLabel("每頁筆數");
-  const rows = page.locator("table.grid tbody tr:not(.au-day)");
+  const rows = page.locator("table.grid tbody tr");
   const numbers = pager.getByRole("button", { name: /^第 \d+ 頁$/ });
   // 預設 50；選項 20、50、100；版面為「每頁 [50] 筆」
   await expect(size).toHaveValue("50");
@@ -599,18 +595,6 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await nameFilter.fill("@types");
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "@types/*" })).toContainText("萬用字元");
   await expect(page.locator(".foot-range")).toHaveText("1 - 1 / 1");
-  // 批次移除：勾選的套件一個請求送出 (portia 只重建一次)
-  await nameFilter.fill("pylib");
-  await expect(rows).toHaveCount(8);
-  await rows.filter({ hasText: "pylib1" }).first().getByRole("checkbox").check();
-  await rows.filter({ hasText: "pylib2" }).first().getByRole("checkbox").check();
-  const removeBefore = await posts("/api/settings/packages/remove");
-  const rm = page.waitForRequest((r) => r.url().endsWith("/api/settings/packages/remove"));
-  await page.getByRole("button", { name: "移除" }).click();
-  const names = ((await rm).postDataJSON() as { packages: { ecosystem: string; name: string }[] }).packages.map((p) => p.name);
-  expect(names).toEqual(expect.arrayContaining(["pylib1", "pylib2"]));
-  await expect(rows).toHaveCount(6);
-  expect(await posts("/api/settings/packages/remove")).toBe(removeBefore + 1);
 
   await expectClean(page, w);
 });
@@ -671,7 +655,7 @@ test("版型：沒有麵包屑；標題 → 操作列 → 篩選列 → 表格 (
   await expectClean(page, w);
 });
 
-test("窄螢幕 (< 900px)：篩選列收合、展開後換行，整頁不水平捲動", async ({ page }) => {
+test("窄螢幕 (< 900px)：篩選列換行，整頁不水平捲動", async ({ page }) => {
   const w = await watch(page);
   await page.setViewportSize({ width: 600, height: 800 });
   await login(page);
@@ -688,14 +672,9 @@ test("窄螢幕 (< 900px)：篩選列收合、展開後換行，整頁不水平�
       expect(box && main && box.x + box.width <= main.x + main.width + 0.5, r).toBe(true);
     }
   }
-  // 稽核的篩選列 (來源、關鍵字、時間) 在窄螢幕收成「篩選」鈕，展開後換成多行
+  // 稽核的篩選列 (來源、關鍵字、時間) 在窄螢幕換成多行
   await page.goto("/#/audit/host");
-  const tog = page.locator(".filters").getByRole("button", { name: /^篩選/ });
-  await expect(tog).toHaveAttribute("aria-expanded", "false");
-  await expect(page.locator(".filters-body")).toBeHidden();
-  await tog.click();
-  await expect(page.locator(".filters-body")).toBeVisible();
-  const heights = await page.locator(".filters-body > *").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  const heights = await page.locator(".filters > *").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
   expect(new Set(heights.map(Math.round)).size).toBeGreaterThan(1);
   await expectClean(page, w);
 });
@@ -887,7 +866,7 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
   const calls: [string, string][] = [
     ["GET", "/api/session"],
     ["GET", "/api/overview"],
-    ["GET", "/api/tasks?status=all&q="],
+    ["GET", "/api/tasks?status=all"],
     ["GET", "/api/settings/network"],
     ["GET", "/api/settings/secrets"],
     ["POST", "/api/tasks"],
@@ -1255,14 +1234,14 @@ test("載入中：資料到達前顯示骨架；重新整理時保留舊資料�
   await expect(page.locator("table.grid tbody tr.skel-row").first()).toBeVisible();
   await expect(page.locator("table.grid tbody")).toContainText("載入中");
   await expect(page.locator("table.grid tbody tr.skel-row")).toHaveCount(0, { timeout: 5000 });
-  const firstRow = page.locator("table.grid tbody tr:not(.au-day)").first();
+  const firstRow = page.locator("table.grid tbody tr").first();
   await expect(firstRow).toContainText(/\S/);
-  const before = await page.locator("table.grid tbody tr:not(.au-day)").count();
+  const before = await page.locator("table.grid tbody tr").count();
   // 重新整理：不閃爍 (保留舊資料、沒有骨架)，頂列下緣有進度條
   await page.getByRole("button", { name: "重新整理" }).click();
   await expect(page.locator(".toprog.on")).toBeAttached();
   expect(await page.locator("table.grid tbody tr.skel-row").count()).toBe(0);
-  expect(await page.locator("table.grid tbody tr:not(.au-day)").count()).toBe(before);
+  expect(await page.locator("table.grid tbody tr").count()).toBe(before);
   await expect(page.locator(".toprog.on")).toHaveCount(0, { timeout: 5000 });
 
   // 稽核換頁：保留目前頁到新資料到達
@@ -1272,9 +1251,9 @@ test("載入中：資料到達前顯示骨架；重新整理時保留舊資料�
   await delay(page, "GET", "/api/audit/host", 1000);
   await page.getByRole("navigation", { name: "分頁" }).getByRole("button", { name: "第 2 頁" }).click();
   expect(await page.locator("table.grid tbody tr.skel-row").count()).toBe(0);
-  await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(50);
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).toContainText("備註");
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).not.toContainText("備註", { timeout: 5000 });
+  await expect(page.locator("table.grid tbody tr")).toHaveCount(50);
+  await expect(page.locator("table.grid tbody tr").first()).toContainText("via=web");
+  await expect(page.locator("table.grid tbody tr").first()).not.toContainText("via=web", { timeout: 5000 });
   await expectClean(page, w);
 });
 
@@ -1285,7 +1264,7 @@ test("hover 與 active 有視覺回饋 (按鈕、分頁、操作列、頂列)", 
   await page.goto("/#/audit/host");
   await expect(page.locator(".foot-range")).toHaveText("1 - 50 / 250");
   const bgOf = (sel: string) => page.locator(sel).first().evaluate((e) => getComputedStyle(e).backgroundColor);
-  for (const sel of [".pager .pg:not(.on):not(:disabled)", ".cmdbar .cmd", ".hdr-user", ".hdr .hdr-btn", ".subtabs a:not(.on)"]) {
+  for (const sel of [".pager .pg:not(.on):not(:disabled)", ".cmdbar .cmd", ".hdr-user", ".hdr .hdr-btn", ".subnav a:not(.on)"]) {
     await page.mouse.move(0, 0);
     const base = await bgOf(sel);
     await page.locator(sel).first().hover();
@@ -1311,7 +1290,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "Agent", "GitLab", "Auto", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "Secret", "Claude", "Mirror", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "Agent", "GitLab", "Auto", "資料庫", "WebUI", "網路白名單", "套件白名單", "Secret", "Claude", "Mirror", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText("uran ");
@@ -1324,18 +1303,11 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(memory).toHaveValue("8g");
   await expect(save).toBeDisabled();
   await expect(reset).toBeDisabled();
-  // 唯讀的鍵：純文字 (不是停用的輸入框)
-  await expect(page.getByLabel("額外 Ubuntu 套件")).toHaveCount(0);
-  await expect(page.locator(".frow").filter({ hasText: "額外 Ubuntu 套件" }).locator(".frow-t")).toBeVisible();
-  // 沒有修改時顯示「沒有變更」
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  // 唯讀的鍵：停用
+  await expect(page.getByLabel("額外 Ubuntu 套件")).toBeDisabled();
   // 改回原值：不算修改
   await memory.fill("16g");
   await expect(save).toBeEnabled();
-  await expect(page.locator(".savebar-n")).toHaveText("1 項變更");
-  // 輸入中就檢查格式 (不必等儲存)
-  await memory.fill("16");
-  await expect(page.locator(".frow").filter({ hasText: "記憶體" }).getByRole("alert")).toHaveText("數字加單位 (k、m、g)，至少 512m，例如 8g");
   await memory.fill("8g");
   await expect(save).toBeDisabled();
   // 復原
@@ -1404,8 +1376,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
 
   // WebUI：存取設定唯讀，登入的時間可改；密碼只顯示時間
   await sub.getByRole("link", { name: "WebUI" }).click();
-  await expect(page.locator(".frow", { hasText: "Port" }).locator(".frow-t")).toHaveText("1781");
-  await expect(page.locator(".frow", { hasText: "帳號" }).first().locator("input")).toHaveCount(0);
+  await expect(page.getByLabel("Port")).toBeDisabled();
+  await expect(page.getByLabel("Port")).toHaveValue("1781");
+  await expect(page.getByLabel("帳號", { exact: true })).toBeDisabled();
   await expect(page.getByRole("switch", { name: "啟用" })).toBeDisabled();
   await expect(page.locator(".frow", { hasText: "密碼" }).locator(".frow-t")).toHaveText(/^最後變更 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   const idle = page.getByLabel("閒置登出 (分鐘)");
@@ -1425,16 +1398,14 @@ test("設定：待確認的鍵存成提案，可取消", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/general");
   const ws = page.locator(".frow", { hasText: "Workspace" });
-  // 既有的提案：ⓘ 顯示提議的值與套用方式 (uran confirm)
+  // 既有的提案
   await expect(ws.locator(".pend")).toHaveText("待確認");
-  await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", "提議的值：/Volumes/Data/uran-workspace。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
-  await expect(ws.getByRole("textbox")).toHaveValue("/home/uran/uran-workspace");
   await ws.getByRole("button", { name: "取消" }).click();
   await expect(ws.locator(".pend")).toHaveCount(0);
-  // 再提一次：輸入框仍是目前的值 (等 uran confirm 才套用)，ⓘ 是提議的值
+  // 再提一次：值不變 (等 uran confirm 才套用)，顯示待確認
   await ws.getByRole("textbox").fill("/Volumes/Work");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", /^提議的值：\/Volumes\/Work。/);
+  await expect(ws.locator(".pend")).toHaveText("待確認");
   await expect(ws.getByRole("textbox")).toHaveValue("/home/uran/uran-workspace");
   await expect(page.locator(".savebar").getByRole("button", { name: "儲存" })).toBeDisabled();
   await expectClean(page, w);
@@ -1558,15 +1529,14 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await page.goto("/#/settings/secrets");
   await expect(page.locator("main h1")).toHaveText("設定");
   const rows = page.locator(".frow");
-  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/]);
+  await expect(rows.locator(".frow-k")).toHaveText(["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"]);
   await expect(page.locator("main")).not.toContainText("web-password");
   await expect(page.locator("main")).not.toContainText("db-password");
   const gh = page.getByLabel("github", { exact: true });
   await expect(gh).toHaveAttribute("type", "password");
   await expect(gh).toHaveAttribute("placeholder", "輸入新值");
   await expect(gh).toHaveValue("");
-  await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定", /^設定於 \d{4}-\d{2}-\d{2}$/]);
+  await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", /^•{8} {2}\d{4}-\d{2}-\d{2}$/);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
@@ -1579,8 +1549,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await save.click();
   // 寫入後清空，placeholder 換成設定日期；值不在畫面上
   await expect(gh).toHaveValue("");
-  await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}$/);
+  await expect(gh).toHaveAttribute("placeholder", /^•{8} {2}\d{4}-\d{2}-\d{2}$/);
   await expect(save).toBeDisabled();
   // agent 容器與 core daemon 在 uran start 後才拿到新值：提示並列出名稱
   await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
@@ -1671,7 +1640,6 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
   await save.click();
   expect((await post).postDataJSON()).toEqual({ changes: [{ key: "gitlab.mr.max_related", value: 10 }] });
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
   await page.reload();
   await expect(page.getByLabel("相關 MR 上限")).toHaveValue("10");
   // 恢復 (其他測試沿用預設值)
@@ -1731,7 +1699,7 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await page.goto("/#/settings/db");
   await page.getByRole("switch", { name: "啟用" }).click();
   await save.click();
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  await expect(save).toBeDisabled();
   await page.reload();
   await expect(page.getByRole("region", { name: "轉送到主機" }).getByLabel("主機 port")).toBeDisabled();
   await expect(page.getByRole("region", { name: "轉送到主機" }).locator(".env-period")).toHaveCount(0);
@@ -1754,7 +1722,6 @@ test("設定：LSP 語言 (三個勾選框、C# 顯示警告、依選項順序�
   const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
   await save.click();
   expect((await post).postDataJSON()).toEqual({ changes: [{ key: "agent.lsp", value: ["typescript", "csharp"] }] });
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
   await page.reload();
   await expect(page.getByRole("group", { name: "LSP 語言" }).getByRole("checkbox", { name: "C#" })).toBeChecked();
   // 取消再勾回：不算修改
@@ -1777,11 +1744,9 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   await expect(row("Claude Code")).toContainText("2.1.335");
   await expect(row("Playwright")).toContainText("1.65.1");
   await expect(row("Chromium")).toContainText("—");
-  await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
-  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "已建置 9 天");
-  await expect(row("Agent image")).toContainText("uran start --rebuild");
+  await expect(row("Agent image").locator(".pend")).toHaveText("9 天前");
   await expect(page.locator(".savebar")).toHaveCount(0);
-  await expect(page.locator(".form input, .form button:not(.copy-btn):not(.set-info-btn)")).toHaveCount(0);
+  await expect(page.locator(".form input, .form button")).toHaveCount(0);
   await expectClean(page, w);
 });
 

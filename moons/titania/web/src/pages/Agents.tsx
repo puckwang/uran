@@ -1,18 +1,17 @@
 import { editorKind, FileEditor } from "../components/FileEditor";
-import { AgentRepos } from "./AgentRepos";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import { TASK_KINDS, type AgentDetail, type ChatList, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
+import { TASK_KINDS, type AgentDetail, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { activeCount, Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Dropdown, Field, Filters, InfoTip, InlineError, MessageBar, type Fact, MinutesDialog, PageTitle, SectionNav, SelectField, Tip, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, type Fact, MinutesDialog, PageTitle, SelectField, Tip, Txt } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
 import { go, href } from "../lib/router";
-import { checkName, checkRange, checkSettingsJson, kindText, liveName, NAME_MAX, NAME_RULE, ruleDraft, rulesFromDrafts, taskLeftSeconds, type RuleDraft } from "../lib/auto";
-import { formatMs, formatNumber, query } from "../lib/format";
-import { agentLabel, chatLabel, todoLabel } from "../lib/labels";
+import { checkName, checkRange, checkSettingsJson, kindText, ruleDraft, rulesFromDrafts, taskLeftSeconds, type RuleDraft } from "../lib/auto";
+import { formatMs, formatTime, query } from "../lib/format";
+import { agentLabel, todoLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf, secondsLeft, TASK_LEFT_WARN_S } from "../lib/usage";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
@@ -78,47 +77,13 @@ export function todoCounts(todos: readonly AgentTodo[]): { doing: number; open: 
   return { doing, open, other: todos.length - doing - open };
 }
 
-export interface TodoFilter {
-  agent: string;
-  status: "all" | "doing" | "open";
-  task: "all" | "with" | "without";
-}
-export const TODO_ALL: TodoFilter = { agent: "", status: "all", task: "all" };
-const TODO_STATUS = [
-  { value: "all" as const, label: "全部" },
-  { value: "doing" as const, label: "進行中" },
-  { value: "open" as const, label: "待辦" },
-];
-const TODO_TASK = [
-  { value: "all" as const, label: "全部" },
-  { value: "with" as const, label: "有任務" },
-  { value: "without" as const, label: "沒有任務" },
-];
-
-/** 待辦的篩選：Agent (空字串為全部)、狀態、有沒有任務 */
-export function filterTodos(data: AgentTodos | null | undefined, f: TodoFilter): AgentTodos | null {
-  if (!data) return null;
-  return {
-    ...data,
-    todos: data.todos.filter((t) => (f.agent === "" || t.agent === f.agent) && (f.status === "all" || t.status === f.status) && (f.task === "all" || (t.task_id !== null) === (f.task === "with"))),
-  };
-}
-
 /** 待辦 (所有 Agent)：依 Agent 分組的清單 */
 function TodosView({ data, loading }: { data: AgentTodos | null; loading: boolean }) {
-  const [f, setF] = useState<TodoFilter>(TODO_ALL);
-  const shown = filterTodos(data, f);
-  const groups = todoGroups(shown);
-  const all = shown?.todos ?? [];
+  const groups = todoGroups(data);
+  const all = data?.todos ?? [];
   const c = todoCounts(all);
-  const agentOptions = [{ value: "", label: "全部" }, ...[...new Set((data?.todos ?? []).map((t) => t.agent))].sort().map((a) => ({ value: a, label: clean(a) }))];
   return (
     <section className="dsec ag-todos" aria-label="所有待辦">
-      <Filters active={activeCount([[f.agent, ""], [f.status, "all"], [f.task, "all"]])}>
-        <Dropdown label="Agent" value={f.agent} options={agentOptions} onChange={(agent) => setF((x) => ({ ...x, agent }))} />
-        <Dropdown label="狀態" value={f.status} options={TODO_STATUS} onChange={(status) => setF((x) => ({ ...x, status }))} />
-        <Dropdown label="任務" value={f.task} options={TODO_TASK} onChange={(task) => setF((x) => ({ ...x, task }))} />
-      </Filters>
       <p className="ag-todos-sum">
         共 {all.length} 項 · 進行中 {c.doing} · 待辦 {c.open}
         {c.other > 0 && ` · 其他 ${c.other}`}
@@ -153,7 +118,7 @@ function TodoList({ todos }: { todos: AgentTodo[] }) {
                 #{t.task_id}
               </a>
             )}
-            <When className="ag-todo-at dim" ts={t.updated} />
+            <span className="ag-todo-at dim">{formatTime(t.updated, false)}</span>
           </li>
         );
       })}
@@ -173,10 +138,10 @@ function CmdCell({ command }: { command: string }) {
   );
 }
 
-function ProcSection({ agent, environment, sys }: { agent: AgentUsage; environment: string; sys: SystemView | null }) {
-  const limit = agentMemLimit(sys, environment);
+function ProcSection({ agent, sys }: { agent: AgentUsage; sys: SystemView | null }) {
+  const limit = agentMemLimit(sys);
   return (
-    <section id="ag-sec-procs" tabIndex={-1} className="dsec" aria-label="程序">
+    <section className="dsec" aria-label="程序">
       <h2 className="ag-h">
         資源與程序 <span className="ag-h-n">背景 {agent.background}</span>
       </h2>
@@ -294,7 +259,6 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
 /** Agent 的設定：Environment、並行數、每個任務的分鐘數、模型、監督、Auto 規則；由表單底部的「儲存 Agent 設定」送出。
  * 新增監督關係時先確認 */
 function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; agents: readonly AgentView[]; onSaved: () => void }) {
-  const concurrencyId = useId();
   const act = useAction();
   const [env, setEnv] = useState(detail.environment);
   const [concurrency, setConcurrency] = useState(String(detail.concurrency));
@@ -346,12 +310,12 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   };
   return (
     <form className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
-      <section id="ag-sec-settings" tabIndex={-1} className="dsec" aria-label="設定">
+      <section className="dsec" aria-label="設定">
         <h2 className="ag-h">設定</h2>
         <div className="ag-nums3">
           <SelectField name="environment" label="Environment" value={env} options={envOptions} onChange={setEnv} />
-          <Field label="並行數 (1–4)" htmlFor={concurrencyId} error={errors.concurrency} help="Auto 同時執行的任務數。你開的 (uran agent、對話、任務的立即開始) 不計入，也不受限制。">
-            <input id={concurrencyId} name="concurrency" inputMode="numeric" value={concurrency} onChange={(e) => setConcurrency(e.target.value)} />
+          <Field label="並行數 (1–4)" error={errors.concurrency}>
+            <input name="concurrency" inputMode="numeric" value={concurrency} onChange={(e) => setConcurrency(e.target.value)} />
           </Field>
           <Field label="每個任務 (分鐘，1–120)" error={errors.minutes}>
             <input name="task_minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
@@ -375,7 +339,6 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           <div className="ag-mode">
             <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={setMode} />
             <InfoTip id="ag-mode-help" text={PERMISSION_MODE_HELP} label="Permission mode 的說明" />
-            {mode === "plan" && <Tip text="plan 只能提出計畫、不能改檔：Auto 不把任務交給這個 Agent" />}
           </div>
         </div>
       </section>
@@ -393,7 +356,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           </span>
         )}
       </section>
-      <section id="ag-sec-rules" tabIndex={-1} className="dsec" aria-label="Auto 規則">
+      <section className="dsec" aria-label="Auto 規則">
         <h2 className="ag-h">
           Auto 規則 <span className="ag-h-n">{rules.length}</span> <InfoTip id="ag-rules-help" text="符合任一條規則的 MR、Issue、任務才會交給這個 Agent；沒有規則時只處理指定給它的任務。專案與群組都空白時為所有專案。" label="Auto 規則的說明" />
         </h2>
@@ -411,9 +374,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           <Btn onClick={() => setRules((rs) => [...rs, { kinds: ["mr"], projects: "", groups: "" }])}>新增規則</Btn>
         </div>
       </section>
-      {/* 有未儲存的變更時固定在畫面底部 (設定、監督、規則都由這裡儲存) */}
-      <div className={dirty ? "ag-actions ag-save dirty" : "ag-actions ag-save"}>
-        {dirty && <span className="c-warn ag-dirty">有未儲存的變更</span>}
+      <div className="ag-actions">
         <span className="sp" />
         <Btn type="submit" primary busy={act.busy} disabled={!dirty}>
           儲存 Agent 設定
@@ -442,7 +403,7 @@ const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: st
 };
 
 /** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案) */
-function AgentFile({ name, file, text, base, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; onSaved: () => void }) {
+function AgentFile({ name, file, text, onSaved }: { name: string; file: AgentFileKind; text: string; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
   useEffect(() => setDraft(text), [text]);
   const [err, setErr] = useState<string | null>(null);
@@ -471,7 +432,7 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
           onClick={() => {
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
-            if (local === null) void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft, base } }), `已儲存 ${t.title}`).then((ok) => ok && onSaved());
+            if (local === null) void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft } }), `已儲存 ${t.title}`).then((ok) => ok && onSaved());
           }}
         >
           {t.button}
@@ -483,13 +444,15 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
 }
 
 /** 數字加上千分位 */
-const n = formatNumber;
+function n(v: number): string {
+  return v.toLocaleString("en-US");
+}
 
 /** 近 7 天的用量：tool (含失敗)、skill、各 model 的 token；hook 沒有回報時警示 */
 function HookUsageSection({ usage }: { usage: HookUsage }) {
   const empty = usage.tools.length === 0 && usage.skills.length === 0 && usage.tokens.length === 0;
   return (
-    <section id="ag-sec-usage" tabIndex={-1} className="dsec" aria-label="用量">
+    <section className="dsec" aria-label="用量">
       <h2 className="ag-h">
         用量 <span className="ag-h-n">近 7 天{usage.last_ms !== null && ` · 最後回報 ${formatMs(usage.last_ms)}`}</span>
       </h2>
@@ -586,8 +549,6 @@ export function AgentPage({ name }: { name: string }) {
   const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [starting, setStarting] = useState(false);
-  const chats = useApi<ChatList>(`/api/chats${query({ status: "open" })}`, POLL);
-  const myChats = (chats.data?.chats ?? []).filter((c) => c.agent === name);
   const d = detail.data;
   const view = list.data?.find((a) => a.name === name);
   const on = view ? autoOn(view) : false;
@@ -601,7 +562,6 @@ export function AgentPage({ name }: { name: string }) {
     sys.reload();
     auto.reload();
     todos.reload();
-    chats.reload();
     envs.reload();
     overview.reload();
   };
@@ -618,7 +578,6 @@ export function AgentPage({ name }: { name: string }) {
       <DetailTitle icon="bot" parent="Agent" parentHref={href({ page: "agents" })} title={<Txt value={name} />} />
       <CmdBar>
         {on ? <Cmd icon="stop" label="停止 Auto" onClick={stopAuto} disabled={act.busy} /> : <Cmd icon="play" label="開啟 Auto" onClick={() => setStarting(true)} disabled={!view?.configured} />}
-        <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
         <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
         <Cmd icon="x" label="刪除 Agent" danger onClick={() => setAsking(true)} disabled={!d || act.busy} />
         <CmdSep />
@@ -626,7 +585,6 @@ export function AgentPage({ name }: { name: string }) {
       </CmdBar>
       <MessageBar error={act.error ?? detail.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="detail">
-        {d && <SectionNav label="區段" items={AGENT_SECTIONS.filter((x) => x.id !== "ag-sec-procs" || agentUsage !== undefined)} />}
         {d && (
           <p className="ag-meta">
             {view && (
@@ -657,35 +615,14 @@ export function AgentPage({ name }: { name: string }) {
                 overview.reload();
               }}
             />
-            <div id="ag-sec-files" tabIndex={-1} className="ag-files">
-              <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
-              <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} onSaved={detail.reload} />
+            <div className="ag-files">
+              <AgentFile name={name} file="memory" text={d.memory} onSaved={detail.reload} />
+              <AgentFile name={name} file="settings" text={d.settings} onSaved={detail.reload} />
             </div>
             <HookUsageSection usage={d.usage} />
           </>
         )}
-        <section id="ag-sec-chats" tabIndex={-1} className="dsec" aria-label="對話">
-          <h2 className="ag-h">
-            對話 <span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>
-          </h2>
-          {chats.data && myChats.length === 0 && <div className="empty ag-todo-empty">沒有未結束的對話</div>}
-          {!chats.data && chats.loading && <span className="skel skel-line" aria-hidden="true" />}
-          {chats.error && <InlineError error={chats.error} />}
-          {myChats.length > 0 && (
-            <ul className="ag-chats">
-              {myChats.map((c) => (
-                <li key={c.id}>
-                  <a href={href({ page: "chats", id: c.id })}>
-                    <Txt value={c.title} />
-                  </a>
-                  <Dot tone={chatLabel(c.state).tone}>{chatLabel(c.state).text}</Dot>
-                  <When className="dim" ts={c.updated_ms} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section id="ag-sec-todos" tabIndex={-1} className="dsec" aria-label="待辦">
+        <section className="dsec" aria-label="待辦">
           <h2 className="ag-h">
             待辦 <span className="ag-h-n">{todos.data ? myTodos.length : "—"}</span>
           </h2>
@@ -696,8 +633,7 @@ export function AgentPage({ name }: { name: string }) {
             <a href={href({ page: "agents", todos: true })}>所有 Agent 的待辦</a>
           </p>
         </section>
-        <AgentRepos agent={name} />
-        {agentUsage && <ProcSection agent={agentUsage} environment={d?.environment ?? view?.environment ?? "default"} sys={sys.data} />}
+        {agentUsage && <ProcSection agent={agentUsage} sys={sys.data} />}
       </div>
       <RenameDialog
         open={renaming}
@@ -721,7 +657,6 @@ export function AgentPage({ name }: { name: string }) {
         ]}
         title="刪除 Agent"
         confirmLabel="刪除"
-        typeName={name}
         danger
         onCancel={() => setAsking(false)}
         onConfirm={() => {
@@ -741,18 +676,6 @@ export function AgentPage({ name }: { name: string }) {
     </div>
   );
 }
-
-/** Agent 頁的區段 (頁首的區段導覽) */
-const AGENT_SECTIONS = [
-  { id: "ag-sec-settings", label: "設定" },
-  { id: "ag-sec-rules", label: "Auto 規則" },
-  { id: "ag-sec-files", label: "CLAUDE.md 與 Tool 權限" },
-  { id: "ag-sec-usage", label: "用量" },
-  { id: "ag-sec-chats", label: "對話" },
-  { id: "ag-sec-todos", label: "待辦" },
-  { id: "ag-sec-repos", label: "Repository" },
-  { id: "ag-sec-procs", label: "程序" },
-] as const;
 
 /** 新增 Agent：名稱與 Environment (其他設定在面板) */
 /** Agent 改名的說明 */
@@ -819,8 +742,8 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
     <Dialog open={open} title={title} onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">
-        <Field label="名稱" error={errors.name ?? liveName(name)} help={NAME_RULE} htmlFor="ag-new-name">
-          <input id="ag-new-name" name="name" className="mono" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+        <Field label="名稱" error={errors.name}>
+          <input name="name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
         <SelectField name="environment" label="Environment" value={env} options={options} onChange={setEnv} />
         {supervisor && (
@@ -890,8 +813,43 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
     }
     refresh();
   };
-  /** 一個 Agent 的卡片 */
-  const card = (a: AgentView) => {
+  return (
+    <div className="no-blade">
+      <div className="page">
+        <PageTitle icon="bot" title="Agent" />
+        <CmdBar>
+          <Cmd icon="add" label="新增 Agent" onClick={() => setAdding("agent")} />
+          <Cmd icon="org" label="新增 Supervisor" onClick={() => setAdding("supervisor")} />
+          <Cmd icon="stop" label="全部停止" onClick={() => setStopAll(true)} disabled={!anyAuto || action.busy} busy={stopping === "*"} />
+          <CmdSep />
+          <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
+        </CmdBar>
+        <MessageBar error={action.error ?? error ?? auto.error ?? todos.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+        <nav className="tabs" aria-label="檢視">
+          <a href={href({ page: "agents" })} className={showTodos ? undefined : "on"} aria-current={showTodos ? undefined : "page"}>
+            Agent <span className="tabs-n">{data ? data.length : "—"}</span>
+          </a>
+          <a href={href({ page: "agents", todos: true })} className={showTodos ? "on" : undefined} aria-current={showTodos ? "page" : undefined}>
+            待辦 <span className="tabs-n">{todos.data ? todos.data.todos.length : "—"}</span>
+          </a>
+        </nav>
+        {showTodos && (
+          <div className="page-body">
+            <TodosView data={todos.data} loading={todos.initial} />
+          </div>
+        )}
+        {!showTodos && (
+          <div className="page-body">
+            {data && data.length === 0 && !loading && <div className="empty">沒有資料</div>}
+            <div className="cards" aria-busy={initial || undefined}>
+              {initial &&
+                [0, 1, 2].map((i) => (
+                  <article key={i} className="acard a-skel" aria-hidden="true">
+                    <span className="skel skel-title" />
+                    <span className="skel skel-line" />
+                  </article>
+                ))}
+              {data?.map((a) => {
                 const l = agentLabel(a.state);
                 const u = usageOf(a.name);
                 const on = autoOn(a);
@@ -958,7 +916,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                       <span className="ag-k">CPU</span>
                       {u ? <BarCell percent={cpuShare(u.cpu_x10, sys.data?.cpus)} text={formatCpu(u.cpu_x10, sys.data?.cpus)} label={`${a.name} CPU`} /> : <span className="ag-na">—</span>}
                       <span className="ag-k">RAM</span>
-                      {u ? <BarCell percent={percentOf(u.mem, agentMemLimit(sys.data, a.environment))} text={formatBytes(u.mem)} label={`${a.name} RAM`} /> : <span className="ag-na">—</span>}
+                      {u ? <BarCell percent={percentOf(u.mem, agentMemLimit(sys.data))} text={formatBytes(u.mem)} label={`${a.name} RAM`} /> : <span className="ag-na">—</span>}
                       <span className="ag-k">背景程序</span>
                       <span className="ag-bg">{u ? u.background : "—"}</span>
                       <span className="ag-k">待辦</span>
@@ -978,57 +936,8 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                     </div>
                   </article>
                 );
-  };
-  const removed = (data ?? []).filter((a) => !a.configured);
-
-  return (
-    <div className="no-blade">
-      <div className="page">
-        <PageTitle icon="bot" title="Agent" />
-        <CmdBar>
-          <Cmd icon="add" label="新增 Agent" onClick={() => setAdding("agent")} />
-          <Cmd icon="org" label="新增 Supervisor" onClick={() => setAdding("supervisor")} />
-          <Cmd icon="stop" label="全部停止" onClick={() => setStopAll(true)} disabled={!anyAuto || action.busy} busy={stopping === "*"} />
-          <CmdSep />
-          <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
-        </CmdBar>
-        <MessageBar error={action.error ?? error ?? auto.error ?? todos.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
-        <nav className="tabs" aria-label="檢視">
-          <a href={href({ page: "agents" })} className={showTodos ? undefined : "on"} aria-current={showTodos ? undefined : "page"}>
-            Agent <span className="tabs-n">{data ? data.length : "—"}</span>
-          </a>
-          <a href={href({ page: "agents", todos: true })} className={showTodos ? "on" : undefined} aria-current={showTodos ? "page" : undefined}>
-            待辦 <span className="tabs-n">{todos.data ? todos.data.todos.length : "—"}</span>
-          </a>
-        </nav>
-        {showTodos && (
-          <div className="page-body">
-            <TodosView data={todos.data} loading={todos.initial} />
-          </div>
-        )}
-        {!showTodos && (
-          <div className="page-body">
-            {data && data.length === 0 && !loading && <div className="empty">沒有資料</div>}
-            <div className="cards" aria-busy={initial || undefined}>
-              {initial &&
-                [0, 1, 2].map((i) => (
-                  <article key={i} className="acard a-skel" aria-hidden="true">
-                    <span className="skel skel-title" />
-                    <span className="skel skel-line" />
-                  </article>
-                ))}
-              {data?.filter((a) => a.configured).map(card)}
+              })}
             </div>
-            {/* 已從設定移除、仍有 session 或任務的 Agent：收在下方 */}
-            {removed.length > 0 && (
-              <details className="ag-removed-sec">
-                <summary>
-                  已移除 (有殘留的 session 或任務) {removed.length}
-                  <Tip tone="info" text="結束它的 session，並在任務面板「釋放任務」後就不再列出" />
-                </summary>
-                <div className="cards">{removed.map(card)}</div>
-              </details>
-            )}
           </div>
         )}
       </div>

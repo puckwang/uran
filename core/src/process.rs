@@ -108,50 +108,17 @@ pub fn output_bytes_within(cmd: &mut Command, timeout: Duration) -> Option<Vec<u
 /// 子程序在自己的程序群組：逾時、讀到超過 `max` 位元組、或子程序結束後 stdout 仍未關閉
 /// (孫程序持有 pipe) 時，終止整個程序群組並回傳 `None`，不會無限等待或無限累積輸出。
 pub fn capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, max: usize) -> Option<Vec<u8>> {
-    match capture_inner(cmd, input, timeout, max, false, false)? {
-        (out, false) => Some(out),
-        (_, true) => None,
-    }
-}
-
-/// 同 [`capture`] (stdin 為空)，但輸出超過 `max` 時保留前 `max` 位元組並終止程序群組：回傳 (輸出, 是否截斷)。
-/// 截斷時不看結束碼 (程序是被終止的)；失敗、逾時仍為 `None`
-pub fn capture_head(cmd: &mut Command, timeout: Duration, max: usize) -> Option<(Vec<u8>, bool)> {
-    capture_inner(cmd, None, timeout, max, true, false)
-}
-
-/// 同 [`capture`] (stdin 為空)，但擷取 stderr、丟棄 stdout (例如只讀容器 stderr 的 log)
-pub fn capture_stderr(cmd: &mut Command, timeout: Duration, max: usize) -> Option<Vec<u8>> {
-    match capture_inner(cmd, None, timeout, max, false, true)? {
-        (out, false) => Some(out),
-        (_, true) => None,
-    }
-}
-
-fn capture_inner(
-    cmd: &mut Command,
-    input: Option<&[u8]>,
-    timeout: Duration,
-    max: usize,
-    keep_head: bool,
-    from_stderr: bool,
-) -> Option<(Vec<u8>, bool)> {
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + timeout;
     let mut child = cmd
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(if from_stderr { Stdio::null() } else { Stdio::piped() })
-        .stderr(if from_stderr { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .ok()?;
-    let stream: Option<Box<dyn Read + Send>> = if from_stderr {
-        child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>)
-    } else {
-        child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>)
-    };
-    let (Some(stdout), stdin) = (stream, child.stdin.take()) else {
+    let (Some(stdout), stdin) = (child.stdout.take(), child.stdin.take()) else {
         kill_group(&mut child);
         return None;
     };
@@ -159,7 +126,7 @@ fn capture_inner(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut out = Vec::new();
-        let ok = stdout.take(max as u64 + 1).read_to_end(&mut out).is_ok();
+        let ok = stdout.take(max as u64 + 1).read_to_end(&mut out).is_ok() && out.len() <= max;
         let _ = tx.send(ok.then_some(out));
     });
     if let (Some(data), Some(mut w)) = (input, stdin) {
@@ -170,24 +137,16 @@ fn capture_inner(
         });
     }
     // 先等 stdout 關閉 (或超過上限、逾時)
-    let mut out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    let out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Some(out)) => out,
         _ => {
             kill_group(&mut child);
             return None;
         }
     };
-    if out.len() > max {
-        kill_group(&mut child);
-        if !keep_head {
-            return None;
-        }
-        out.truncate(max);
-        return Some((out, true));
-    }
     loop {
         match child.try_wait() {
-            Ok(Some(st)) => return st.success().then_some((out, false)),
+            Ok(Some(st)) => return st.success().then_some(out),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 kill_group(&mut child);
@@ -258,27 +217,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_stderr_reads_only_stderr() {
-        let t = Duration::from_secs(5);
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "echo out; echo err >&2"]);
-        assert_eq!(capture_stderr(&mut cmd, t, 1024).as_deref(), Some(&b"err\n"[..]));
-        // 失敗、逾時、超過上限為 None
-        assert_eq!(
-            capture_stderr(Command::new("sh").args(["-c", "echo x >&2; exit 1"]), t, 1024),
-            None
-        );
-        assert_eq!(
-            capture_stderr(Command::new("sleep").arg("5"), Duration::from_millis(100), 1024),
-            None
-        );
-        assert_eq!(
-            capture_stderr(Command::new("sh").args(["-c", "echo 0123456789 >&2"]), t, 4),
-            None
-        );
-    }
-
-    #[test]
     fn output_within_captures_fails_and_times_out() {
         let t = Duration::from_secs(5);
         assert_eq!(
@@ -296,27 +234,6 @@ mod tests {
             None
         );
         assert!(start.elapsed() < Duration::from_secs(5));
-    }
-
-    /// 保留開頭：剛好上限不截斷 (看結束碼)；超過時留前 max 位元組並標示；無止盡的輸出也立即停止
-    #[test]
-    fn capture_head_keeps_the_beginning() {
-        let t = Duration::from_secs(5);
-        assert_eq!(
-            capture_head(Command::new("head").args(["-c", "1000", "/dev/zero"]), t, 1000).map(|(o, c)| (o.len(), c)),
-            Some((1000, false))
-        );
-        let (out, cut) = capture_head(Command::new("seq").arg("100000"), t, 10).unwrap();
-        assert_eq!((out.as_slice(), cut), (&b"1\n2\n3\n4\n5\n"[..], true));
-        let start = Instant::now();
-        let (out, cut) = capture_head(Command::new("yes").arg("x"), Duration::from_secs(20), 4096).unwrap();
-        assert_eq!((out.len(), cut), (4096, true));
-        assert!(start.elapsed() < Duration::from_secs(10));
-        assert_eq!(capture_head(&mut Command::new("false"), t, 10), None);
-        assert_eq!(
-            capture_head(Command::new("sleep").arg("30"), Duration::from_millis(300), 10),
-            None
-        );
     }
 
     #[test]

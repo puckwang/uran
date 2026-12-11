@@ -15,7 +15,6 @@ mod agent;
 mod audit;
 pub mod auto;
 mod build;
-mod chat;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
@@ -37,11 +36,9 @@ mod task;
 pub mod web;
 mod web_admin;
 mod web_agents;
-mod web_chats;
 mod web_claude;
 mod web_dashboard;
 mod web_review;
-mod web_upkeep;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -239,21 +236,6 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_GITHUB_TOKEN", secret("github")?),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
-        ("POSTGRES_PASSWORD", db_secret("db-password")?),
-        ("AGENT_DB_PASSWORD", db_secret("db-agent-password")?),
-    ];
-    Ok(pairs
-        .into_iter()
-        .chain(settings_env(cfg)?)
-        .map(|(k, v)| (k.to_string(), v))
-        .collect())
-}
-
-/// compose 變數中來自 `agent.*` 設定的部分 (秘密與路徑以外)：值改變時 agent 容器要重建。
-/// core daemon 也以這些值重建 agent 容器 (Auto、WebUI)，所以也列入 daemon 的 [`daemon::config_stamp`]：
-/// `uran start` 以新的值重建容器時一併重啟 daemon，兩邊不會以不同的值互相重建
-pub fn settings_env(cfg: &Config) -> Result<Vec<(&'static str, String)>> {
-    Ok(vec![
         ("GIT_USER_NAME", cfg.agent.git_user_name.clone()),
         ("GIT_USER_EMAIL", cfg.agent.git_user_email.clone()),
         ("URAN_AGENT_MEMORY", cfg.agent.memory.clone()),
@@ -261,7 +243,10 @@ pub fn settings_env(cfg: &Config) -> Result<Vec<(&'static str, String)>> {
         ("URAN_APT_PACKAGES", cfg.agent.apt_packages_arg()?),
         ("URAN_LSP", cfg.agent.lsp_arg()?),
         ("URAN_NPM_MIN_AGE_DAYS", cfg.agent.npm_min_age_days.to_string()),
-    ])
+        ("POSTGRES_PASSWORD", db_secret("db-password")?),
+        ("AGENT_DB_PASSWORD", db_secret("db-agent-password")?),
+    ];
+    Ok(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 /// 引擎可用的 CPU 數 (VM 內的數量，不一定等於主機)；查不到時為 `None`。
@@ -391,7 +376,6 @@ pub fn run(command: Command) -> Result<ExitCode> {
             ))),
         },
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
-        Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

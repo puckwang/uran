@@ -4,16 +4,13 @@ import type { AutoRunView, AutoStatusView, TermsView } from "../api/types";
 import { TermsCallout } from "../components/Terms";
 import { Icon } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, Cmd, CmdBar, Empty, InfoTip, LoadBar, MessageBar, PageTitle, Spinner, Switch, Tip, Txt, When } from "../components/ui";
+import { BadText, Cmd, CmdBar, Empty, InfoTip, LoadBar, MessageBar, PageTitle, Spinner, Switch, Txt } from "../components/ui";
 import { isFailedResult, moveItem, runSeconds, taskLeftSeconds, waitingReason } from "../lib/auto";
-import { runResultText } from "../lib/coreText";
+import { formatMs, formatTime } from "../lib/format";
 import { clean } from "../lib/text";
 import { formatDuration, secondsLeft, TASK_LEFT_WARN_S } from "../lib/usage";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { AutoStartDialog } from "./Agents";
-
-/** core 回傳的執行紀錄筆數上限 (core/src/commands/web_agents.rs) */
-const HISTORY_LIMIT = 100;
 
 const VIA: Record<string, string> = { cli: "CLI", web: "WebUI" };
 const OP: Record<string, string> = { start: "開啟", stop: "停止" };
@@ -195,10 +192,7 @@ export function Auto() {
           />
         )}
         <section className="fcard" aria-label="等待中">
-          <h3>
-            等待中
-            {data && data.waiting_total > data.waiting.length && <Tip text={`共 ${data.waiting_total} 筆，只列出前 ${data.waiting.length} 筆`} />}
-          </h3>
+          <h3>等待中</h3>
           <table className="grid">
             <thead>
               <tr>
@@ -213,7 +207,7 @@ export function Auto() {
                 <tr key={w.task_id}>
                   <TaskCell id={w.task_id} title={w.title} />
                   <td>{w.agent ? <Txt value={w.agent} /> : <span className="mute">—</span>}</td>
-                  <td className="ellipsis wide dim" title={clean(w.reason)}>
+                  <td className="ellipsis wide dim" title={clean(waitingReason(w.reason))}>
                     <Txt value={waitingReason(w.reason)} />
                   </td>
                 </tr>
@@ -222,11 +216,7 @@ export function Auto() {
           </table>
         </section>
         <section className="fcard" aria-label="執行紀錄">
-          <h3>
-            執行紀錄
-            {data && <span className="dim num ato-count">{data.history.length >= HISTORY_LIMIT ? `最近 ${HISTORY_LIMIT} 筆` : `${data.history.length} 筆`}</span>}
-            {data && data.history.length >= HISTORY_LIMIT && <InfoTip id="ato-hist" text={`只列最近 ${HISTORY_LIMIT} 筆；更早的在稽核紀錄的「任務事件」`} />}
-          </h3>
+          <h3>執行紀錄</h3>
           <table className="grid">
             <thead>
               <tr>
@@ -248,11 +238,11 @@ export function Auto() {
                     <td>
                       <Txt value={r.agent} />
                     </td>
-                    <td className="dim"><When ts={r.started_ms} now={now} /></td>
-                    <td className="dim">{r.ended_ms === null ? "執行中" : <When ts={r.ended_ms} now={now} />}</td>
+                    <td className="dim">{formatMs(r.started_ms)}</td>
+                    <td className="dim">{r.ended_ms === null ? "執行中" : formatMs(r.ended_ms)}</td>
                     <td className="num">{formatDuration(runSeconds(r.started_ms, r.ended_ms, now))}</td>
                     <td className={failed ? "ellipsis wide c-bad" : "ellipsis wide dim"} title={r.result ? clean(r.result) : undefined}>
-                      {r.result === null ? <span className="mute">—</span> : failed ? <BadText>{clean(runResultText(r.result))}</BadText> : <Txt value={runResultText(r.result)} />}
+                      {r.result === null ? <span className="mute">—</span> : failed ? <BadText>{clean(r.result)}</BadText> : <Txt value={r.result} />}
                     </td>
                   </tr>
                 );
@@ -277,7 +267,7 @@ export function Auto() {
               {(data?.toggles ?? []).length === 0 && <Empty cols={6} loading={initial} />}
               {data?.toggles.map((t, i) => (
                 <tr key={i}>
-                  <td className="dim"><When ts={t.ts} now={now} /></td>
+                  <td className="dim">{formatTime(t.ts)}</td>
                   <td>
                     <Txt value={t.agent} />
                   </td>

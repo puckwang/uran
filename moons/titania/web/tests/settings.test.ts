@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 67 個鍵相同", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 66 個鍵相同", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).map((r) => r.key));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(67);
+    expect(keys.length).toBe(66);
   });
 
   it("草稿：清單以逗號連接、未設定為空字串、開關為布林", () => {
@@ -99,14 +99,5 @@ describe("設定表單", () => {
     expect(checkSecret("ghp_abc")).toBeNull();
     expect(checkSecret("a".repeat(4095))).toBeNull();
     for (const s of ["", "a".repeat(4096), "a b", "a\n", "é", "a\u202e", "a\u200b"]) expect(checkSecret(s)).not.toBeNull();
-  });
-});
-
-describe("待確認的提案", () => {
-  it("ⓘ 列出提議的值 (恢復預設時寫恢復預設) 與 uran confirm", () => {
-    expect(pendingTip("/Volumes/Work")).toBe("提議的值：/Volumes/Work。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
-    expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
-    expect(pendingTip(undefined)).toBe(pendingTip(null));
-    expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
   });
 });

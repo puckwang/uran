@@ -100,10 +100,8 @@ impl AppState {
             tracing::warn!("server.public_url is not set; rewritten URLs follow the client's Host header");
         }
 
-        // DNS 解析剔除本機與 metadata 的位址 (見 `resolve`)
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(std::sync::Arc::new(crate::resolve::Guarded))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .build()

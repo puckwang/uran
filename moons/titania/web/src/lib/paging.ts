@@ -1,8 +1,7 @@
 // 清單的篩選與分頁：純函式 (可單元測試)、每頁筆數偏好與前端分頁的 hook
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { prefStore } from "./prefs";
-import { checkAuditQuery } from "./validate";
 
 /** 每頁筆數的選項 (與稽核的伺服器分頁 `size` 相同：proto 的 AUDIT_PAGE_SIZES) */
 export const PAGE_SIZES = [20, 50, 100] as const;
@@ -60,22 +59,6 @@ export function slicePage<T>(rows: readonly T[], page: number, size: number = DE
 export function matchText(value: string, filter: string): boolean {
   const f = filter.trim().toLowerCase();
   return f === "" || value.toLowerCase().includes(f);
-}
-
-/** 送給伺服器篩選的關鍵字 (去掉前後空白)；不合規則 (同稽核的關鍵字：長度、看不見的字元) 時為空字串，只在畫面上篩選 */
-export function serverKeyword(filter: string): string {
-  const q = filter.trim();
-  return checkAuditQuery(q) === null ? q : "";
-}
-
-/** `value` 停止變動 `ms` 毫秒後才採用 (第一次立即採用) */
-export function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const id = window.setTimeout(() => setV(value), ms);
-    return () => window.clearTimeout(id);
-  }, [value, ms]);
-  return v;
 }
 
 /**

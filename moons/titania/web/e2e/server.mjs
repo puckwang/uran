@@ -6,7 +6,7 @@
 // 另在 PORT+1 起一個「localhost 的其他伺服器」(例如 agent 寫的 dev server)，記錄收到的 Cookie：
 // cookie 不分 port，瀏覽器會把 WebUI 的 cookie 也送給它；測試確認只拿到 cookie 時無法使用 API。
 
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -166,7 +166,6 @@ const CONFIG_DEFAULTS = {
   "web.hostname": "localhost",
   "web.user": "uran",
   "web.idle_minutes": 30,
-  "web.chat_minutes": 300,
   "web.max_hours": 12,
 };
 const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
@@ -186,33 +185,10 @@ const REPLY_BODY = [
   "![圖片](https://x.example/a.png)",
 ].join("\n");
 
-// task_id：建立它的任務 (core 依任務事件對應)；102 是同一個 MR 先前被取代的任務 #9 留下的
 const initialDrafts = () => [
-  { id: 101, note: "LGTM <b>x</b>", truncated: false, path: null, line: null, reply: false, task_id: 12, task_ended: false },
-  { id: 102, note: "這裡要檢查 null", truncated: false, path: "src/login.ts", line: 42, reply: false, task_id: 9, task_ended: true },
+  { id: 101, note: "LGTM <b>x</b>", truncated: false, path: null, line: null, reply: false },
+  { id: 102, note: "這裡要檢查 null", truncated: false, path: "src/login.ts", line: 42, reply: false },
 ];
-
-/** 私有 registry 的初始值 */
-function initialUpstreams() {
-  const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, default: false, ...extra });
-  return {
-    npm: [up("npm", "nexus", "https://nexus.example.internal/repository/npm/", { auth: "bearer", secret: "registry-nexus", credential_set: true, ca: true }), up("npm", "public", "https://registry.npmjs.org/")],
-    nuget: [up("nuget", "public", "https://api.nuget.org/v3/index.json", { default: true })],
-  };
-}
-
-/** Agent 登記的 repo (/api/dashboard 的 repos；/api/repos/remove 會刪除) */
-function initialRepos() {
-  return [
-    { agent: "main", path: "gitlab/group/app/1/repo", project: "group/app", created_ms: now - 3_600_000, state: "diverged", ahead: 1, dirty: false, bytes: 310 * 1024 ** 2 },
-    { agent: "reviewer", path: "gitlab/group/app/2/repo", project: "group/app", created_ms: now - 7_200_000, state: "synced", ahead: 0, dirty: true, bytes: null },
-  ];
-}
-
-/** 待確認的提案的初始值 (`/__e2e/reset` 也用) */
-function initialPending() {
-  return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
-}
 
 const state = {
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
@@ -222,8 +198,6 @@ const state = {
   /** 誘餌檔被碰到而鎖住的 Environment */
   decoys: [{ environment: "sandbox", path: "/opt/backup/.env", events: ["open", "read"], at: iso(-30) }],
   sessions: new Map(), // sid -> { csrf, last }
-  /** 對話：{ view, events }；回合由 chatScript 以計時器模擬 */
-  chats: [],
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
   streams: [], // 每次 /api/stream 訂閱的 topic
   cspReports: [],
@@ -241,19 +215,10 @@ const state = {
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },
     { id: 20, title: "MR !41 review: 新增匯出功能", body: "", status: "done", source: "gitlab", agent: "reviewer", untrusted: false, created: iso(-1200), updated: iso(-1100), result: "需要修改：\n- 匯出檔名要含日期\n- 補上測試" },
   ],
-  /** 不在清單 (最新 200 筆) 內的舊任務：關鍵字符合時才在清單出現，詳情讀得到 */
-  archived: [{ id: 3, title: "很久以前的任務", body: "", status: "done", source: "user", agent: "main", untrusted: false, created: iso(-90000), updated: iso(-89000), result: "完成" }],
   approvals: [
     { id: 3, action: "改 CI 的 push", agent: "main", task_id: 12, summary: ".gitlab-ci.yml @@ -12,6 +12,9 @@\n+  - cargo clippy\n- allow_failure: true", status: "pending", created: iso(-10), expires: iso(23 * 60 + 30) },
     { id: 2, action: "approve MR", agent: "reviewer", task_id: 15, summary: "MR !40", status: "approved", created: iso(-200), expires: iso(1000) },
   ],
-  /** 私有 registry (UpstreamView 不含 position)：npm 有一個私有，nuget 為預設 */
-  upstreams: initialUpstreams(),
-  /** 新增 registry 收到的 body (不含憑證的值，只記有沒有) 與移除 repo 收到的 body */
-  upkeep: { added: [], removedRepos: [], applied: [] },
-  repos: initialRepos(),
-  /** 等待確認的設定遷移 (/__e2e/migration?add=1 加入) */
-  migration: null,
   network: [
     { domain: "api.anthropic.com", include_subdomains: false },
     { domain: ".static.crates.io", include_subdomains: true },
@@ -279,8 +244,7 @@ const state = {
   /** 設定值 (與 core 的級別表相同：唯讀與待確認的鍵另列) */
   config: new Map(Object.entries(CONFIG_DEFAULTS)),
   /** 有提案的鍵 */
-  /** 待確認的提案：鍵 → 提議的值 (null：恢復預設) */
-  pending: initialPending(),
+  pending: new Set(["workspace"]),
   /** 收到的 Secret 寫入 (只記名稱) */
   secretWrites: [],
   nextTask: 100,
@@ -308,7 +272,7 @@ const state = {
   // 分支、marketplace 解析出的 commit (更新時換掉)
   pinned: "e".repeat(40),
   // 轉送：web 的永久轉送 (容器停止中：尚未開始)
-  forwards: [{ environment: "web", port: 8080, container_port: 8080, until_ms: null, permanent: true }],
+  forwards: [{ environment: "web", port: 8080, until_ms: null, permanent: true }],
   toggles: [
     { ts: iso(-50), agent: "auto-1", op: "start", minutes: 60, via: "cli", actor: "uran" },
     { ts: iso(-200), agent: "reviewer", op: "stop", minutes: null, via: "web", actor: "uran" },
@@ -500,7 +464,6 @@ function autoStatus() {
       { task_id: 18, title: "整理 roadmap", agent: "auto-1", reason: "auto-1 is busy (2/2 tasks)" },
       { task_id: 22, title: "Issue #9: 匯出 CSV", agent: null, reason: "no agent rule matches" },
     ],
-    waiting_total: 2,
     history: [
       ...runs(),
       { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM", origin: { kind: "manual", project: null, iid: null, url: null }, usage: { tools: 30, failures: 0, input_tokens: 1_500_000, output_tokens: 40_000, last_tool: "Edit", last_ms: now - 51 * 60_000 } },
@@ -652,8 +615,6 @@ async function readBody(req, limit = 70_000) {
   }
 }
 
-const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
-
 async function serveIndex(res) {
   const nonce = randomBytes(16).toString("base64");
   let html = await readFile(join(DIST, "index.html"), "utf8");
@@ -723,142 +684,6 @@ async function stream(req, res, sid, session) {
   res.end();
 }
 
-
-// ---- 對話 (docs/web/chats.md)：回合以計時器模擬 ----
-
-/** Agent 登記的 repo (與 /api/dashboard 相同) */
-const CHAT_REPOS = { main: ["gitlab/group/app/1/repo"], reviewer: ["gitlab/group/app/2/repo"] };
-const CHAT_DIFF = "diff --git a/src/lib/csv.ts b/src/lib/csv.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/lib/csv.ts\n@@ -0,0 +1,2 @@\n+export const toCsv = (rows) => rows.join(\"\\n\");\n+// <img src=x onerror=alert(1)>\n";
-
-function chatPush(c, events) {
-  for (const e of events) c.events.push({ seq: c.events.length + 1, ts_ms: Date.now(), turn: c.view.turn, ...e });
-  c.view.updated_ms = Date.now();
-}
-
-function chatEnd(c, text, error = false) {
-  chatPush(c, [{ kind: "turn_end", text, ...(error ? { error: true } : {}), duration_ms: 1234 }]);
-  c.view.state = error ? "failed" : "idle";
-  c.view.permit = null;
-}
-
-/** 一個回合：第一回合跑到權限詢問 (npm test)；之後的回合直接回覆 */
-function chatTurn(c, text) {
-  c.view.turn += 1;
-  c.view.state = "running";
-  chatPush(c, [{ kind: "user", text }]);
-  const turn = c.view.turn;
-  setTimeout(() => {
-    if (c.view.turn !== turn || c.view.state !== "running") return;
-    if (turn === 1) {
-      chatPush(c, [
-        { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
-        { kind: "tool_use", tool: "Read", input: JSON.stringify({ file_path: "src/pages/Report.tsx" }, null, 2) },
-        { kind: "tool_result", text: "export function Report() {\n\treturn null;\n}" },
-        { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
-      ]);
-      c.view.state = "waiting";
-      c.view.permit = { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000 };
-    } else {
-      chatPush(c, [{ kind: "text", text: `已處理：${text}` }]);
-      chatEnd(c, `已處理：${text}`);
-    }
-  }, 300);
-}
-
-function chatOf(id) {
-  return state.chats.find((c) => c.view.id === id) ?? null;
-}
-
-async function chatsApi(path, method, url, req, res) {
-  if (path === "/api/chats" && method === "GET") {
-    const all = url.searchParams.get("status") === "all";
-    const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
-    return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200 });
-  }
-  if (path === "/api/chats/events" && method === "GET") {
-    const c = chatOf(url.searchParams.get("id"));
-    if (!c) return send(res, 409, { error: "no such chat" });
-    const after = Number(url.searchParams.get("after"));
-    const rest = c.events.filter((e) => e.seq > after);
-    return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
-  }
-  if (path === "/api/chats/diff" && method === "GET") {
-    const c = chatOf(url.searchParams.get("id"));
-    if (!c) return send(res, 409, { error: "no such chat" });
-    const repos = CHAT_REPOS[c.view.agent] ?? [];
-    const repo = url.searchParams.get("repo");
-    if (!repos.includes(repo)) return send(res, 409, { error: `${repo} is not a registered repo of ${c.view.agent}` });
-    return send(res, 200, { repos, diff: CHAT_DIFF, truncated: false, running: true });
-  }
-  if (method !== "POST") return null;
-  const b = await readBody(req);
-  if (path === "/api/chats/start") {
-    const agent = state.agents[b.agent];
-    if (!agent) return send(res, 409, { error: `agent ${b.agent} does not exist` });
-    let title = typeof b.text === "string" ? b.text.split("\n")[0].slice(0, 80) : "";
-    if (b.task_id !== undefined) {
-      const t = state.tasks.find((x) => x.id === b.task_id);
-      if (!t || t.status !== "queued") return send(res, 409, { error: `task ${b.task_id} is not waiting in the queue` });
-      if (t.agent !== null && t.agent !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${t.agent}` });
-      Object.assign(t, { status: "claimed", agent: b.agent });
-      if (b.chat_id) {
-        const c = chatOf(b.chat_id);
-        if (!c || c.view.state !== "idle" || c.view.agent !== b.agent) return send(res, 409, { error: "only an idle chat of the agent can be resumed" });
-        c.view.task_id = t.id;
-        chatTurn(c, `任務 #${t.id}：${t.title}`);
-        return send(res, 200, { id: c.view.id });
-      }
-      title = t.title;
-    }
-    const id = randomUUID();
-    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permit: null }, events: [] };
-    state.chats.push(c);
-    chatTurn(c, typeof b.text === "string" ? b.text : `任務 #${b.task_id}`);
-    return send(res, 200, { id });
-  }
-  const c = chatOf(b.id);
-  if (!c) return send(res, 409, { error: "no such chat" });
-  if (path === "/api/chats/send") {
-    if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
-    chatTurn(c, b.text);
-    return send(res, 200, {});
-  }
-  if (path === "/api/chats/stop") {
-    if (c.view.state !== "running" && c.view.state !== "waiting") return send(res, 409, { error: "the chat has no running turn" });
-    if (c.view.permit) chatPush(c, [{ kind: "permit", tool: c.view.permit.tool, allow: false }]);
-    chatEnd(c, "stopped by the user");
-    c.view.state = "idle";
-    return send(res, 200, {});
-  }
-  if (path === "/api/chats/close") {
-    if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "only an idle or failed chat can be closed" });
-    c.view.state = "closed";
-    c.view.updated_ms = Date.now();
-    return send(res, 200, {});
-  }
-  if (path === "/api/chats/permit") {
-    if (!c.view.permit || c.view.permit.request_id !== b.request_id) return send(res, 409, { error: "no such permission prompt" });
-    const tool = c.view.permit.tool;
-    c.view.permit = null;
-    c.view.state = "running";
-    chatPush(c, [{ kind: "permit", tool, allow: b.allow === true }]);
-    setTimeout(() => {
-      if (b.allow === true) {
-        chatPush(c, [
-          { kind: "tool_use", tool, input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
-          { kind: "tool_result", text: "PASS src/lib/csv.test.ts" },
-          { kind: "text", text: "測試通過。" },
-        ]);
-        chatEnd(c, "測試通過。");
-      } else {
-        chatEnd(c, "the user denied this tool call", true);
-      }
-    }, 300);
-    return send(res, 200, {});
-  }
-  return null;
-}
-
 async function handleApi(req, res, url) {
   const path = url.pathname;
   const method = req.method;
@@ -884,8 +709,6 @@ async function handleApi(req, res, url) {
 
   if (path === "/api/login" && method === "POST") {
     const b = await readBody(req);
-    // 退避中的帳號 (測試用)：429 與 Retry-After
-    if (b.user === "throttled") return send(res, 429, { error: "too many failed attempts; try again later" }, { "Retry-After": "2" });
     if (b.user !== USER || b.password !== PASSWORD) return send(res, 401, { error: "invalid user or password" });
     const sid = randomBytes(32).toString("hex");
     const csrf = randomBytes(32).toString("hex");
@@ -912,11 +735,7 @@ async function handleApi(req, res, url) {
   if (path === "/api/agents") return send(res, 200, agents());
   if (path === "/api/tasks" && method === "GET") {
     const open = url.searchParams.get("status") !== "all";
-    const q = url.searchParams.get("q");
-    if (q === null) return send(res, 400, { error: "invalid query", field: "q" });
-    const kw = q.trim().toLowerCase();
-    const list = kw === "" ? state.tasks : [...state.tasks, ...state.archived].filter((t) => t.title.toLowerCase().includes(kw));
-    return send(res, 200, list.filter((t) => !open || t.status === "queued" || t.status === "claimed"));
+    return send(res, 200, state.tasks.filter((t) => !open || t.status === "queued" || t.status === "claimed"));
   }
   if (path === "/api/tasks" && method === "POST") {
     const b = await readBody(req);
@@ -1003,10 +822,9 @@ async function handleApi(req, res, url) {
   }
   m = /^\/api\/tasks\/(\d+)\/events$/.exec(path);
   if (m && method === "GET") {
-    const t = [...state.tasks, ...state.archived].find((x) => x.id === Number(m[1]));
+    const t = state.tasks.find((x) => x.id === Number(m[1]));
     if (!t) return send(res, 409, { error: `task ${m[1]} does not exist` });
     return send(res, 200, {
-      task: t,
       events: [
         { ts: t.created, actor: t.source, event: "added" },
         ...(t.agent ? [{ ts: t.updated, actor: t.agent, event: "claimed" }] : []),
@@ -1050,7 +868,7 @@ async function handleApi(req, res, url) {
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1086,9 +904,6 @@ async function handleApi(req, res, url) {
     const a = state.agents[b.name];
     if (!a) return send(res, 409, { error: `agent ${b.name} does not exist` });
     if (b.file !== "memory" && b.file !== "settings") return send(res, 400, { error: "invalid value", field: "file" });
-    if (typeof b.base !== "string" || !/^[0-9a-f]{64}$/.test(b.base)) return send(res, 400, { error: "invalid value", field: "base" });
-    // 同 core：開頁之後被改過就拒絕
-    if (b.base !== sha256(a[b.file])) return send(res, 409, { error: "the file was changed after the page was loaded (for example by the agent); reload the page and apply your edits again" });
     if (b.file === "settings") {
       let v;
       try {
@@ -1381,24 +1196,18 @@ async function handleApi(req, res, url) {
       state.forwards
         .filter((f) => f.permanent || f.until_ms > Date.now())
         .filter((f) => !f.db || state.config.get("db.enabled") === true)
-        .map((f) => ({ ...f, active: f.db ? true : running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.container_port) })),
+        .map((f) => ({ ...f, active: f.db ? true : running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.port) })),
     );
   }
   if (path === "/api/forwards/ports" && method === "GET") return send(res, 200, listening());
   if (path === "/api/forwards/start" && method === "POST") {
-    // 同 proto 與 core：容器的 port 1..65535；主機的 port (選填) 1024..65535；永久轉送的主機 port 同容器的 port
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["environment", "port", "host_port", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
-    if (!Number.isInteger(b.port) || b.port < 1 || b.port > 65535) return send(res, 400, { error: "invalid value", field: "port" });
-    if ("host_port" in b && (!Number.isInteger(b.host_port) || b.host_port < 1024 || b.host_port > 65535)) return send(res, 400, { error: "invalid value", field: "host_port" });
+    if (!Number.isInteger(b.port) || b.port < 1024 || b.port > 65535) return send(res, 400, { error: "invalid value", field: "port" });
     if (!Number.isInteger(b.minutes) || b.minutes < 1 || b.minutes > 480) return send(res, 400, { error: "invalid value", field: "minutes" });
     if (typeof b.permanent !== "boolean") return send(res, 400, { error: "invalid value", field: "permanent" });
-    const host = b.host_port ?? b.port;
-    if (b.permanent && host !== b.port) return send(res, 409, { error: "a permanent forward uses the container port on the host; omit host_port" });
-    if (host < 1024) return send(res, 409, { error: "host ports below 1024 cannot be used; give a host_port of 1024 or above" });
     if (!listening().some((p) => p.environment === b.environment && p.port === b.port)) return send(res, 409, { error: `nothing listens on ${b.port}` });
-    if (state.forwards.some((f) => f.port === host)) return send(res, 409, { error: `port ${host} is already forwarded` });
-    state.forwards.push({ environment: b.environment, port: host, container_port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent });
+    state.forwards = state.forwards.filter((f) => f.port !== b.port);
+    state.forwards.push({ environment: b.environment, port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent });
     if (b.permanent) {
       const env = state.environments.find((e) => e.name === b.environment);
       if (!env.forwards.includes(b.port)) env.forwards.push(b.port);
@@ -1417,17 +1226,14 @@ async function handleApi(req, res, url) {
     if (state.config.get("db.enabled") !== true) return send(res, 409, { error: "the database is disabled" });
     if (state.forwards.some((f) => f.port === b.port)) return send(res, 409, { error: `port ${b.port} is already forwarded` });
     if (b.permanent && state.forwards.some((f) => f.db && f.permanent)) return send(res, 409, { error: "the database is already forwarded" });
-    state.forwards.push({ environment: "", db: true, port: b.port, container_port: 5432, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: !!b.permanent });
+    state.forwards.push({ environment: "", db: true, port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: !!b.permanent });
     return send(res, 200, { until_ms: null });
   }
   if (path === "/api/forwards/stop" && method === "POST") {
-    // (對象, 主機 port) 都相符才停止：environment 省略時是 db 的轉送
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["port", "environment"].includes(k))) return send(res, 400, { error: "unknown field" });
-    if ("environment" in b && typeof b.environment !== "string") return send(res, 400, { error: "invalid value", field: "environment" });
-    const f = state.forwards.find((x) => x.port === b.port && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
-    if (!f) return send(res, 409, { error: b.environment === undefined ? `port ${b.port} is not forwarded from the database` : `port ${b.port} is not forwarded from ${b.environment}` });
-    state.forwards = state.forwards.filter((x) => x !== f);
+    const f = state.forwards.find((x) => x.port === b.port);
+    if (!f) return send(res, 409, { error: `port ${b.port} is not forwarded` });
+    state.forwards = state.forwards.filter((x) => x.port !== b.port);
     if (f.permanent) for (const e of state.environments) e.forwards = e.forwards.filter((p) => p !== b.port);
     return send(res, 200, {});
   }
@@ -1460,21 +1266,13 @@ async function handleApi(req, res, url) {
     );
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
-  if (path.startsWith("/api/chats")) {
-    const r = await chatsApi(path, method, url, req, res);
-    if (r !== null) return r;
-  }
   if (path === "/api/pending") {
-    const waiting = state.chats.filter((c) => c.view.state === "waiting").length;
     return send(res, 200, [
-      ...(waiting > 0 ? [{ kind: "chat_permit", count: waiting, at_ms: Date.now() }] : []),
       ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
-      ...(state.migration ? [{ kind: "migration", count: 1 }] : []),
       ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
       ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1, at_ms: now - 80 * 60_000 }] : []),
-      ...(state.draftsPending && state.drafts.length > 0 ? [{ kind: "drafts", count: state.drafts.length, at_ms: now - 30 * 60_000, task_id: 12 }] : []),
     ]);
   }
   if (path === "/api/quota") {
@@ -1514,7 +1312,10 @@ async function handleApi(req, res, url) {
         { ts_ms: now - 21 * 60_000, kind: "other", op: "comment", project: XSS_TITLE, agent: "main", result: "ok" },
       ],
       gitlab_polled_ms: now - 120_000,
-      repos: state.repos,
+      repos: [
+        { agent: "main", path: "gitlab/group/app/1/repo", project: "group/app", created_ms: now - 3_600_000, state: "diverged", ahead: 1, dirty: false, bytes: 310 * MiB },
+        { agent: "reviewer", path: "gitlab/group/app/2/repo", project: "group/app", created_ms: now - 7_200_000, state: "synced", ahead: 0, dirty: true, bytes: null },
+      ],
       system: Array.from({ length: n }, (_, i) => (i % 9 === 4 ? null : { cpu: 300 + ((i * 37) % 300), ram: 880 + (i % 5) * 4, swap: 250, disk: 730 })),
     });
   }
@@ -1583,56 +1384,6 @@ async function handleApi(req, res, url) {
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
-  if (path === "/api/settings/upstreams" && method === "GET")
-    return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
-  if (path.startsWith("/api/settings/upstreams") && method === "POST") {
-    const b = await readBody(req);
-    const list = state.upstreams[b.ecosystem];
-    if (!list) return send(res, 400, { error: "invalid value", field: "ecosystem" });
-    if (state.migration) return send(res, 409, { error: "a settings migration is waiting for confirmation; run uran config migrate" });
-    if (path === "/api/settings/upstreams") {
-      if (typeof b.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(b.name)) return send(res, 400, { error: "invalid upstream name", field: "name" });
-      if (b.name === "limited") return send(res, 409, { error: "too many upstream changes; try again in a minute" });
-      if (b.name === "public" || list.some((u) => u.name === b.name)) return send(res, 409, { error: `${b.name} already exists` });
-      if (typeof b.url !== "string" || !/^https?:\/\/[!-~]{1,248}$/.test(b.url) || (b.url.startsWith("http:") && b.allow_http !== true)) return send(res, 409, { error: "invalid upstream url" });
-      if ((b.auth === "none") !== (b.credential === undefined)) return send(res, 409, { error: "credential does not match auth" });
-      state.upkeep.added.push({ ...b, credential: b.credential === undefined ? undefined : "[set]" });
-      const url = b.ecosystem === "npm" && !b.url.endsWith("/") ? `${b.url}/` : b.url;
-      const item = { ecosystem: b.ecosystem, name: b.name, url, auth: b.auth, secret: b.auth === "none" ? null : `registry-${b.name}`, credential_set: b.auth !== "none", ca: typeof b.ca === "string", allow_http: b.allow_http === true, default: false };
-      const rest = list.map((u) => ({ ...u, default: false }));
-      state.upstreams[b.ecosystem] = [item, ...rest];
-      return send(res, 200, {});
-    }
-    if (path === "/api/settings/upstreams/remove") {
-      if (!list.some((u) => u.name === b.name && !u.default)) return send(res, 409, { error: `${b.name} is not an upstream` });
-      const out = list.filter((u) => u.name !== b.name);
-      state.upstreams[b.ecosystem] = out.length === 0 || out.every((u) => u.name === "public") ? initialUpstreams()[b.ecosystem].map((u) => (u.name === "public" ? { ...u, default: true, auth: "none", secret: null, credential_set: false, ca: false } : u)).filter((u) => u.name === "public") : out;
-      return send(res, 200, {});
-    }
-    if (path === "/api/settings/upstreams/order") {
-      const names = Array.isArray(b.names) ? b.names : [];
-      if (names.length !== list.length || new Set(names).size !== names.length || !names.every((n) => list.some((u) => u.name === n))) return send(res, 400, { error: "list each upstream once", field: "names" });
-      state.upstreams[b.ecosystem] = names.map((n) => list.find((u) => u.name === n));
-      return send(res, 200, {});
-    }
-  }
-  if (path === "/api/repos/remove" && method === "POST") {
-    const b = await readBody(req);
-    state.upkeep.removedRepos.push(b);
-    const before = state.repos.length;
-    state.repos = state.repos.filter((r) => !(r.agent === b.agent && r.path === b.path));
-    return state.repos.length === before ? send(res, 409, { error: `not a registered repository of ${b.agent}` }) : send(res, 200, {});
-  }
-  if (path === "/api/settings/migrations" && method === "GET") return send(res, 200, state.migration ? [state.migration] : []);
-  if (path === "/api/settings/migrations/apply" && method === "POST") {
-    const b = await readBody(req);
-    if (!state.migration) return send(res, 409, { error: "no migration is waiting for confirmation" });
-    if (b.name !== state.migration.name) return send(res, 409, { error: "the pending migration has changed; reload the page" });
-    state.upkeep.applied.push(b.name);
-    state.migration = null;
-    state.startNeeded = true;
-    return send(res, 200, {});
-  }
   if (path === "/api/settings/network" && method === "GET") return send(res, 200, state.network);
   if (path === "/api/settings/network" && method === "POST") {
     const b = await readBody(req);
@@ -1653,13 +1404,8 @@ async function handleApi(req, res, url) {
     return send(res, 200, {});
   }
   if (path === "/api/settings/packages/remove" && method === "POST") {
-    // 批次：全部都在清單上才移除 (同 core)
     const b = await readBody(req);
-    if (!Array.isArray(b.packages) || b.packages.length === 0 || b.packages.length > 500) return send(res, 400, { error: "invalid value", field: "packages" });
-    const has = (x) => state.packages.some((p) => p.ecosystem === x.ecosystem && p.name === x.name);
-    if (!b.packages.every(has)) return send(res, 400, { error: "not in the allowlist (nothing was removed)" });
-    state.removeBatches = (state.removeBatches ?? 0) + 1;
-    state.packages = state.packages.filter((p) => !b.packages.some((x) => p.ecosystem === x.ecosystem && p.name === x.name));
+    state.packages = state.packages.filter((p) => !(p.ecosystem === b.ecosystem && p.name === b.name));
     return send(res, 200, {});
   }
   if (path === "/api/settings/secrets" && method === "GET") return send(res, 200, state.secrets);
@@ -1684,7 +1430,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, {});
   }
   if (path === "/api/settings/config" && method === "GET") {
-    const entries = [...state.config].map(([key, value]) => ({ key, value, writable: !READ_ONLY.has(key), pending: state.pending.has(key), proposed: state.pending.get(key) ?? null }));
+    const entries = [...state.config].map(([key, value]) => ({ key, value, writable: !READ_ONLY.has(key), pending: state.pending.has(key) }));
     return send(res, 200, { entries });
   }
   if (path === "/api/settings/config" && method === "POST") {
@@ -1701,7 +1447,7 @@ async function handleApi(req, res, url) {
     let proposed = 0;
     for (const c of changes) {
       if (CONFIRM.has(c.key)) {
-        state.pending.set(c.key, c.value === null ? null : String(c.value));
+        state.pending.add(c.key);
         proposed++;
       } else {
         state.config.set(c.key, c.value === null ? CONFIG_DEFAULTS[c.key] : c.value);
@@ -1746,35 +1492,14 @@ const server = createServer(async (req, res) => {
       state.drafts = initialDrafts();
       state.publishedDrafts = [];
       state.failDraft = false;
-      state.draftsPending = false;
       state.decided = [];
-      // 設定值與待確認的提案：前一個測試存的值 (例如 Image 過舊提醒 14) 不留給下一個測試
-      state.config = new Map(Object.entries(CONFIG_DEFAULTS));
-      state.pending = initialPending();
       state.network = structuredClone(INITIAL.network);
       state.packages = structuredClone(INITIAL.packages);
       state.learn = structuredClone(INITIAL.learn);
       for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
-      state.chats = [];
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };
-      state.upstreams = initialUpstreams();
-      state.repos = initialRepos();
-      state.migration = null;
-      state.upkeep = { added: [], removedRepos: [], applied: [] };
-      return send(res, 200, {});
-    }
-    // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
-    if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
-    // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)
-    if (url.pathname === "/__e2e/agent-file") {
-      state.agents[url.searchParams.get("name")][url.searchParams.get("file")] = url.searchParams.get("text");
-      return send(res, 200, {});
-    }
-    // 測試用：加入等待確認的設定遷移 (reason 含 bidi 控制字元，確認畫面換成可見字元)
-    if (url.pathname === "/__e2e/migration") {
-      state.migration = { id: 2026120101, name: "2026120101_gitlab_scope", reason: "gitlab.trusted_users: 空白改為所有成員\u202e\npackage.learn: 開放 PyPI" };
       return send(res, 200, {});
     }
     // 測試用：多種風險的待核准 (?add=1)；?reset=1 回到初始的核准
@@ -1789,13 +1514,6 @@ const server = createServer(async (req, res) => {
           { id: 11, action: "claim", agent: "reviewer", task_id: 18, summary: "claim task 18 (not in the auto rules)", status: "pending", created: isoNow(-1), expires: isoNow(40) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
-      // ?many=N：N 筆待核准 (分頁列的位置)
-      const many = Number(url.searchParams.get("many") ?? 0);
-      if (Number.isInteger(many) && many > 0 && many <= 200)
-        state.approvals = [
-          ...state.approvals,
-          ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `npm pkg-${i} 1.0.0`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
-        ];
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       // ?forward=1：agent 以 request_forward 要求的永久轉送
@@ -1807,12 +1525,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/drafts") {
       const n = Number(url.searchParams.get("add") ?? 0);
       if (url.searchParams.get("fail") === "1") state.failDraft = true;
-      // ?pending=1：鈴鐺列出待送出的 draft (core 依任務事件追蹤；預設不列，不影響其他測試的鈴鐺數量)
-      if (url.searchParams.get("pending") === "1") state.draftsPending = true;
       for (let i = 0; i < n; i++) {
         state.nextDraft = (state.nextDraft ?? 200) + 1;
         const id = state.nextDraft;
-        state.drafts.push({ id, note: `新增的 ${id}`, truncated: false, path: null, line: null, reply: false, task_id: 12, task_ended: false });
+        state.drafts.push({ id, note: `新增的 ${id}`, truncated: false, path: null, line: null, reply: false });
       }
       return send(res, 200, state.publishedDrafts);
     }

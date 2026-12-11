@@ -44,16 +44,16 @@ pub fn auth(home: &Home) -> Auth {
     }
 }
 
-/// 可觸發 GitLab 任務的人：處理中的類型 (`allow.review_mr`、`process_issue`) 實際使用的信任名單
-/// ([`GitlabConfig::trusted_list`]：類型自己的名單有設定時取代全域的) 合併，去掉 bot。
+/// 可觸發 GitLab 任務的人：全域、MR、Issue 實際使用的信任名單合併，去掉 bot。
 /// 只有 ASCII 大小寫不同的視為同一人 (保留第一次出現的寫法)；其他字元 (含外觀相近的) 視為不同的人。
 pub fn triggerers(g: &GitlabConfig) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let lists = ["mr", "issue"]
-        .into_iter()
-        .filter(|k| g.handles(k))
-        .map(|k| g.trusted_list(k));
-    for name in lists.flatten() {
+    let lists = [
+        g.trusted_users.as_slice(),
+        g.trusted_list("mr"),
+        g.trusted_list("issue"),
+    ];
+    for name in lists.into_iter().flatten() {
         let bot = !g.bot_username.is_empty() && name.eq_ignore_ascii_case(&g.bot_username);
         if !bot && !out.iter().any(|x| x.eq_ignore_ascii_case(name)) {
             out.push(name.clone());
@@ -321,26 +321,6 @@ mod tests {
         assert!(!Terms::new(Auth::Oauth, &gl(&[], None, None)).blocked());
     }
 
-    /// 只算實際使用的名單：MR、Issue 都有自己的名單時全域的不算；關閉的類型不算
-    #[test]
-    fn only_lists_in_effect_count() {
-        let both = gl(&["alice", "bob"], Some(&["alice"]), Some(&["ALICE"]));
-        assert_eq!(triggerers(&both), vec!["alice"]);
-        assert!(!Terms::new(Auth::Oauth, &both).blocked());
-        // Issue 關閉：只算 MR 的名單 (這裡是全域的)
-        let mut g = gl(&["alice"], None, Some(&["bob"]));
-        assert!(Terms::new(Auth::Oauth, &g).blocked());
-        g.allow.process_issue = false;
-        assert_eq!(triggerers(&g), vec!["alice"]);
-        // 兩種都關閉：沒有人可觸發
-        g.allow.review_mr = false;
-        assert!(triggerers(&g).is_empty());
-        // MR 關閉、Issue 用全域的兩人：仍阻擋
-        let mut g = gl(&["alice", "bob"], Some(&["alice"]), None);
-        g.allow.review_mr = false;
-        assert!(Terms::new(Auth::Oauth, &g).blocked());
-    }
-
     #[test]
     fn oauth_refuses_two_people_in_any_list() {
         for g in [
@@ -348,7 +328,7 @@ mod tests {
             // 全域一人，MR 與 Issue 各自是不同的人
             gl(&["alice"], Some(&["bob"]), Some(&["carol"])),
             gl(&["alice"], Some(&["alice"]), Some(&["bob"])),
-            // 全域一人，MR 的名單取代全域 (Issue 仍用全域的)
+            // 全域一人，MR 的名單取代全域 (全域的人仍算)
             gl(&["alice"], Some(&["bob"]), None),
             // 外觀相近的字元是不同的人 (Cyrillic а)
             gl(&["alice", "\u{0430}lice"], None, None),

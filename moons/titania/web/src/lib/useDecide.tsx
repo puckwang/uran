@@ -3,24 +3,16 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import type { ApprovalView, ApproveResult } from "../api/types";
-import { Txt, type Fact, type ToastLink } from "../components/ui";
+import { Txt, type Fact } from "../components/ui";
 import { actionLabel, approvalRisk, firstLines } from "./approvals";
-import { href } from "./router";
 import { clean } from "./text";
 import type { useAction } from "./useApi";
 
 export type Verb = "approve" | "deny";
 
-/** 處理過的核准在稽核的任務事件 (`approval_approved <id>`、`approval_denied <id>`)：toast 的連結 */
-export function decidedLink(d: { id: number; verb: Verb }): ToastLink {
-  return { href: href({ page: "audit", tab: "tasks", q: `approval_${d.verb === "approve" ? "approved" : "denied"} ${d.id}` }), label: "在稽核查看" };
-}
-
 /** 送出核准或拒絕；完成後 (不論成敗) 呼叫 refresh */
 export function useDecide(action: ReturnType<typeof useAction>, refresh: () => void) {
   const [deciding, setDeciding] = useState<{ id: number; verb: Verb } | null>(null);
-  /** 最後一次成功處理的 (toast 的稽核連結) */
-  const [decided, setDecided] = useState<{ id: number; verb: Verb } | null>(null);
   /** text：回覆 (propose_reply) 的核准時，使用者編輯後的內容 */
   const decide = async (a: ApprovalView, verb: Verb, text?: string) => {
     // 送出中再按會被 action.run 忽略 (不重複送出)
@@ -34,14 +26,12 @@ export function useDecide(action: ReturnType<typeof useAction>, refresh: () => v
         setDeciding(null);
       }
     });
-    // 哪一張：編號、動作、Agent (誤按時可以到稽核查)
-    const name = `#${a.id} ${clean(actionLabel(a.action))} (${clean(a.agent)})`;
-    if (ok) setDecided({ id: a.id, verb });
-    if (ok) action.setNotice(verb === "deny" ? `已拒絕 ${name}` : applied ? `已核准 ${name}：${clean(applied)}` : `已核准 ${name}`);
+    const name = clean(actionLabel(a.action));
+    if (ok) action.setNotice(verb === "deny" ? `已拒絕 ${name}` : applied ? `已核准：${clean(applied)}` : `已核准 ${name}`);
     refresh();
     return ok;
   };
-  return { deciding, decide, link: decided && action.notice ? decidedLink(decided) : null };
+  return { deciding, decide };
 }
 
 /** 高風險核准的確認：訊息與事實 */

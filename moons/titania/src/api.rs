@@ -21,21 +21,19 @@ use uran_web_proto::admin::{
     WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
-use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{DraftDelete, DraftIds, DraftList, DraftPublish, Published, ReplyText, ReplyView};
 use uran_web_proto::settings::{
-    Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
-    SecretValue, SettingKey, SettingValue,
+    Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, SecretName, SecretSet, SecretValue,
+    SettingKey, SettingValue,
 };
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
     ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
-    PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    PackageEntry, Query, SecretView, StatusView, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
 use uran_web_proto::agents as ag;
-use uran_web_proto::chats;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -465,9 +463,7 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
     if parts.method != route.method() {
         let mut res = error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         let allow = match base {
-            Route::Tasks | Route::Network | Route::Packages | Route::Config | Route::Secrets | Route::Upstreams => {
-                "GET, POST"
-            }
+            Route::Tasks | Route::Network | Route::Packages | Route::Config | Route::Secrets => "GET, POST",
             r if r.method() == Method::POST => "POST",
             _ => "GET",
         };
@@ -734,8 +730,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::Agents => list!(AgentView, Op::AgentsList(Empty {})),
         Route::Tasks => {
             let all = try_parse!(status_all(param(q, "status"), "open"));
-            let q = try_parse!(Query::parse(param(q, "q")));
-            list!(TaskView, Op::TasksList(TaskListArgs { all, q }))
+            list!(TaskView, Op::TasksList(ListArgs { all }))
         }
         Route::Approvals => {
             let all = try_parse!(status_all(param(q, "status"), "pending"));
@@ -822,20 +817,18 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::NetworkRemove(args))
         }
         Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
-        Route::PackagesAllow => {
+        Route::PackagesAllow | Route::PackagesRemove => {
             let raw: RawPackage = try_parse!(structure(body));
             try_parse!(typed::<Ecosystem>(json!(raw.ecosystem), "ecosystem"));
             let args: Package = try_parse!(typed(json!({"ecosystem": raw.ecosystem, "name": raw.name}), "name"));
             if let Err(reason) = domain::parse_package(args.ecosystem, &args.name) {
                 return invalid(Invalid { field: "name", reason });
             }
-            write_op!(Op::PackagesAllow(args))
-        }
-        Route::PackagesRemove => {
-            // 批次 (只重建一次 portia)：數量、名稱、重複都由 proto 的嚴格解析檢查 (重複的 key 也拒絕)
-            let _: RawPackages = try_parse!(structure(body));
-            let args: PackagesRemove = try_parse!(structure(body));
-            write_op!(Op::PackagesRemove(args))
+            if route == Route::PackagesAllow {
+                write_op!(Op::PackagesAllow(args))
+            } else {
+                write_op!(Op::PackagesRemove(args))
+            }
         }
         Route::Secrets => list!(SecretView, Op::SecretsStatus(Empty {})),
         Route::SecretsSet => {
@@ -1067,56 +1060,6 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::Pending => list!(PendingItem, Op::PendingList(Empty {})),
-        Route::Chats => {
-            let all = try_parse!(status_all(param(q, "status"), "open"));
-            view!(chats::ChatList, Op::ChatsList(ListArgs { all }))
-        }
-        Route::ChatsEvents => {
-            let args: chats::ChatEvents = try_parse!(query_args(
-                json!({"id": "00000000-0000-4000-8000-000000000000", "after": 0}),
-                // `0` 是合法的起點 (decimal 不收前導 0)
-                &[
-                    ("id", json!(param(q, "id"))),
-                    (
-                        "after",
-                        if param(q, "after") == "0" {
-                            json!(0)
-                        } else {
-                            num(q, "after")
-                        }
-                    )
-                ]
-            ));
-            view!(chats::ChatEventsPage, Op::ChatsEvents(args))
-        }
-        Route::ChatsDiff => {
-            let args: chats::ChatDiff = try_parse!(query_args(
-                json!({"id": "00000000-0000-4000-8000-000000000000", "repo": "x"}),
-                &[("id", json!(param(q, "id"))), ("repo", json!(param(q, "repo")))]
-            ));
-            view!(chats::DiffView, Op::ChatsDiff(args))
-        }
-        Route::ChatsStart => {
-            let args: chats::ChatStart = try_parse!(structure(body));
-            let r = core.call::<chats::ChatStarted>(user, Op::ChatsStart(args)).await;
-            *app.overview.lock().await = None;
-            match r {
-                Ok(v) => json_response(StatusCode::OK, &v),
-                Err(e) => core_error(e),
-            }
-        }
-        Route::ChatsSend => write_op!(Op::ChatsSend(try_parse!(structure(body)))),
-        Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
-        Route::ChatsClose => write_op!(Op::ChatsClose(try_parse!(structure(body)))),
-        Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
-        Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
-        // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
-        Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),
-        Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
-        Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
-        Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
-        Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),
-        Route::MigrationsApply => write_op!(Op::MigrationsApply(try_parse!(structure(body)))),
         Route::Quota => view!(QuotaView, Op::QuotaGet(Empty {})),
         Route::Dashboard => {
             let args: DashboardArgs = try_parse!(typed(json!({"range": param(q, "range")}), "range"));

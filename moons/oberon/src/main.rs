@@ -159,12 +159,6 @@ async fn poller(link: Arc<Link>) {
                         link.after_delivery(&r, t, &a).await;
                     }
                 }
-                // 確定不會成為任務的 To-Do 標為 done (失敗時下一輪再標)
-                for id in &out.dismiss {
-                    if let Err(e) = r.gl.mark_done(*id).await {
-                        eprintln!("oberon: {e}");
-                    }
-                }
                 // label 觸發 (設定了 gitlab.<kind>.label 時)
                 let now = oberon::time::now_ms();
                 match poll::poll_labels(&r.gl, &r.cfg, &mut mem, now).await {

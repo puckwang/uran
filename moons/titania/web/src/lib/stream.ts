@@ -2,8 +2,7 @@
 // 各元件以 subscribe(topic) 登記想自動更新的 GET API；訂閱的集合改變時 (換頁) 重新連線。
 // 分頁隱藏時關閉，回到前景時重新連線；斷線後依 1、2、4、8、16、30 秒重試，之後每 30 秒。
 
-import { useSyncExternalStore } from "react";
-import { ApiError, hasCsrf, openStream, type StreamEvent } from "../api/client";
+import { hasCsrf, openStream, type StreamEvent } from "../api/client";
 
 export type StreamListener = (e: StreamEvent) => void;
 
@@ -29,24 +28,12 @@ export function topicSet(topics: Iterable<string>): string[] {
   return [...new Set(topics)].sort();
 }
 
-/** 與 uran 的連線：`retryAt` 為下次重試的時間 (Date.now)；null 為連線正常 */
-export interface ConnState {
-  offline: boolean;
-  retryAt: number | null;
-}
-
-/** 斷線：連不上 (status 0) 或伺服器錯誤 (5xx)；4xx 與正常結束不算 */
-export function isOffline(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 0 || e.status >= 500);
-}
-
 interface Deps {
   open: typeof openStream;
   hidden: () => boolean;
   loggedIn: () => boolean;
   setTimeout: (fn: () => void, ms: number) => number;
   clearTimeout: (id: number) => void;
-  now: () => number;
 }
 
 /** 一個分頁的串流 (測試可以換掉連線與計時器) */
@@ -57,8 +44,6 @@ export class StreamHub {
   private timer: number | null = null;
   private failures = 0;
   private deps: Deps;
-  private conn: ConnState = { offline: false, retryAt: null };
-  private connListeners = new Set<() => void>();
 
   constructor(deps: Deps) {
     this.deps = deps;
@@ -79,24 +64,6 @@ export class StreamHub {
       if (s.size === 0) this.listeners.delete(topic);
       this.schedule(SETTLE_MS);
     };
-  }
-
-  /** 連線狀態 (同一個物件直到改變：useSyncExternalStore 用) */
-  connection(): ConnState {
-    return this.conn;
-  }
-
-  onConnection(fn: () => void): () => void {
-    this.connListeners.add(fn);
-    return () => {
-      this.connListeners.delete(fn);
-    };
-  }
-
-  private setConn(c: ConnState): void {
-    if (c.offline === this.conn.offline && c.retryAt === this.conn.retryAt) return;
-    this.conn = c;
-    for (const l of this.connListeners) l();
   }
 
   /** 分頁顯示狀態改變 */
@@ -141,22 +108,19 @@ export class StreamHub {
     this.deps
       .open(want, (e) => {
         this.failures = 0;
-        this.setConn({ offline: false, retryAt: null });
         for (const fn of this.listeners.get(e.topic) ?? []) fn(e);
       }, ctl.signal)
       .then(
-        () => this.ended(ctl, false, false),
-        (e: unknown) => this.ended(ctl, e instanceof DOMException && e.name === "AbortError", isOffline(e)),
+        () => this.ended(ctl, false),
+        (e: unknown) => this.ended(ctl, e instanceof DOMException && e.name === "AbortError"),
       );
   }
 
-  private ended(ctl: AbortController, aborted: boolean, offline: boolean): void {
+  private ended(ctl: AbortController, aborted: boolean): void {
     if (aborted || this.ctl !== ctl) return;
     this.ctl = null;
     this.current = [];
-    const wait = backoffMs(this.failures);
-    this.setConn(offline ? { offline: true, retryAt: this.deps.now() + wait } : { offline: false, retryAt: null });
-    this.schedule(wait);
+    this.schedule(backoffMs(this.failures));
     this.failures += 1;
   }
 }
@@ -167,7 +131,6 @@ const hub = new StreamHub({
   loggedIn: hasCsrf,
   setTimeout: (fn, ms) => window.setTimeout(fn, ms),
   clearTimeout: (id) => window.clearTimeout(id),
-  now: () => Date.now(),
 });
 
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => hub.visibilityChanged());
@@ -175,13 +138,4 @@ if (typeof document !== "undefined") document.addEventListener("visibilitychange
 /** 訂閱一個 GET API 的即時更新；回傳取消訂閱 */
 export function subscribe(topic: string, fn: StreamListener): () => void {
   return hub.subscribe(topic, fn);
-}
-
-/** 與 uran 的連線狀態 (頁首的離線提示) */
-export function useConnection(): ConnState {
-  return useSyncExternalStore(
-    (fn) => hub.onConnection(fn),
-    () => hub.connection(),
-    () => hub.connection(),
-  );
 }

@@ -1,6 +1,5 @@
-// 待處理 (頂列的鈴鐺)：誘餌檔、Environment 容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問與權限詢問、
-// MR 上待送出的 bot draft note。
-// 略過的項目存在這個瀏覽器 (localStorage)，24 小時後再出現；誘餌檔 (紅) 與設定遷移不能略過。
+// 待處理 (頂列的鈴鐺)：誘餌檔、Environment 容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問。
+// 略過的項目存在這個瀏覽器 (localStorage)，24 小時後再出現；誘餌檔 (紅) 不能略過。
 
 import type { DecoyLock, PendingItem, QuotaView, TermsView } from "../api/types";
 import { liveQuota, quotaLabel } from "./dashboard";
@@ -19,10 +18,6 @@ export interface Alert {
   ack?: string;
   /** 外部的說明頁 (使用者點了才開) */
   link?: { label: string; href: string };
-  /** 設定遷移：在待處理直接套用 (先確認) */
-  migrate?: true;
-  /** 不能略過 (處理後才消失) */
-  sticky?: true;
 }
 
 /** 計算待處理需要的資料；`decoys` 為總覽資料 (打開鈴鐺時才讀)，沒有時以 `pending` 的誘餌檔數量顯示 */
@@ -51,23 +46,15 @@ const MAX_DISMISSED = 100;
 const taskId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 
 const PENDING: Record<string, (n: number, task: number | null) => { text: string; label: string | null; to: string }> = {
-  // WebUI 沒有重建 image 的操作：到版本頁看建議與指令
-  image_stale: (n) => ({ text: `Agent image 已建置 ${n} 天`, label: "查看", to: "#/settings/version" }),
+  image_stale: (n) => ({ text: `Agent image 已建置 ${n} 天`, label: "重建", to: "#/settings/version" }),
   network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
-  migration: () => ({ text: "設定遷移待確認", label: null, to: "#/settings/general" }),
+  migration: () => ({ text: "設定遷移待確認", label: "確認", to: "#/settings/general" }),
   start_needed: () => ({ text: "設定已變更：需要在終端機執行 uran start 才會生效", label: null, to: "#/settings/general" }),
   secret_missing: () => ({ text: "GitLab bot token 未設定", label: "設定", to: "#/settings/secrets" }),
-  // 自備憑證只能在終端機以 uran web cert 更換
-  web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),
-  web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
   proposals: (n) => ({ text: `${n} 個設定變更待確認`, label: "確認", to: "#/settings/general" }),
   learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),
   // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
-  // 對話頁沒有指定對話時開最早到期的那段
-  chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
-  // bot 在 MR 上的 draft note 等待送出 (任務取消或失敗也保留)：連到最早的 draft 所屬的任務 (面板可檢視、送出或刪除)
-  drafts: (n, task) => ({ text: `MR 上有 ${n} 則 bot 的 draft note 待送出`, label: "查看", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
 };
 
 const DECOY_TO = "#/audit/host?q=decoy";
@@ -128,34 +115,14 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
   for (const p of s.pending ?? []) {
     if (p.kind === "decoy" || p.count <= 0) continue;
     const x = PENDING[p.kind]?.(p.count, taskId(p.task_id));
-    const key = alertKey(p);
-    const at = p.at_ms ? new Date(p.at_ms) : null;
-    // 設定遷移：放寬的設定等待確認，在待處理直接套用；不能略過
-    if (p.kind === "migration") {
-      out.push({ key, tone: "warn", at, text: x!.text, go: null, migrate: true, sticky: true });
-      continue;
-    }
-    // 權限詢問 10 分鐘就逾時被拒絕：不能略過
-    const sticky = p.kind === "chat_permit" ? ({ sticky: true } as const) : {};
-    out.push({ key, tone: "warn", at, text: x?.text ?? clean(p.kind), go: x?.label ? { label: x.label, to: x.to } : null, ...sticky });
+    // image 過舊：數量是天數 (每天變)，略過的 key 只用種類
+    const key = p.kind === "image_stale" ? p.kind : `${p.kind}:${p.count}`;
+    out.push({ key, tone: "warn", at: p.at_ms ? new Date(p.at_ms) : null, text: x?.text ?? clean(p.kind), go: x?.label ? { label: x.label, to: x.to } : null });
   }
   return out;
 }
 
-/**
- * 略過用的 key：種類、數量、最早一項的時間與任務 (新的一項出現時 key 不同，不會被舊的略過蓋掉)。
- * image 過舊：數量是天數 (每天變)，只用種類
- */
-export function alertKey(p: PendingItem): string {
-  if (p.kind === "image_stale") return p.kind;
-  const id = [p.task_id, p.at_ms].filter((v) => v !== undefined && v !== null).join(":");
-  return id === "" ? `${p.kind}:${p.count}` : `${p.kind}:${p.count}:${id}`;
-}
-
 // ---------------------------------------------------------------- 略過
-
-/** 可略過：誘餌檔與條款風險 (紅)、設定遷移不能略過 */
-export const canSkip = (a: Pick<Alert, "tone" | "sticky">): boolean => a.tone !== "bad" && !a.sticky;
 
 export type Dismissed = Record<string, number>;
 

@@ -23,7 +23,6 @@ use crate::agents::{
     ClaudeSet, DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart,
     ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskMr, TaskTransfer,
 };
-use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
 use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
@@ -206,15 +205,6 @@ pub struct ListArgs {
     pub all: bool,
 }
 
-/// `tasks.list`：最新的 200 筆 (沒有關鍵字時 core 以 SQL 限制筆數；有關鍵字時在 core 篩選後取 200 筆)
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct TaskListArgs {
-    pub all: bool,
-    /// 標題含有的文字：core 去掉前後空白後，不分大小寫比對遮蔽後的標題；空字串為不篩選
-    pub q: Query,
-}
-
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AddTask {
@@ -279,39 +269,6 @@ pub struct Package {
     pub name: String,
 }
 
-/// `packages.remove`：一次移除的套件 (WebUI 的批次移除只重建一次 portia)。1..=[`PACKAGES_REMOVE_MAX`] 筆、不重複；
-/// 名稱照 [`crate::domain::parse_package`] 檢查 (含 `*` 的也能移除)
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PackagesRemove {
-    pub packages: Vec<Package>,
-}
-
-pub const PACKAGES_REMOVE_MAX: usize = 500;
-
-impl<'de> Deserialize<'de> for PackagesRemove {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Raw {
-            packages: Vec<Package>,
-        }
-        let r = Raw::deserialize(d)?;
-        if r.packages.is_empty() || r.packages.len() > PACKAGES_REMOVE_MAX {
-            return Err(serde::de::Error::custom("packages must have 1 to 500 items"));
-        }
-        for (i, p) in r.packages.iter().enumerate() {
-            if crate::domain::parse_package(p.ecosystem, &p.name).is_err() {
-                return Err(serde::de::Error::custom("invalid package name"));
-            }
-            if r.packages[..i].contains(p) {
-                return Err(serde::de::Error::custom("duplicate package"));
-            }
-        }
-        Ok(Self { packages: r.packages })
-    }
-}
-
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CspReport {
@@ -334,7 +291,7 @@ pub struct LoginFailed {
 pub enum Op {
     Status(Empty),
     AgentsList(Empty),
-    TasksList(TaskListArgs),
+    TasksList(ListArgs),
     TasksAdd(AddTask),
     TasksCancel(ById),
     TasksRequeue(ById),
@@ -346,8 +303,7 @@ pub enum Op {
     NetworkRemove(NetworkRemove),
     PackagesList(Empty),
     PackagesAllow(Package),
-    /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
-    PackagesRemove(PackagesRemove),
+    PackagesRemove(Package),
     SecretsStatus(Empty),
     /// 版本：uran 與 agent image 內的 Claude Code、Playwright、Chromium，agent image 的建置時間
     Version(Empty),
@@ -458,27 +414,6 @@ pub enum Op {
     TasksDraftDelete(crate::review::DraftDelete),
     /// agent 提出、等待核准的回覆 (`propose_reply`) 的內容
     ApprovalsReply(ById),
-    /// 對話 (`docs/web/chats.md`)：清單、事件、repo 的變更
-    ChatsList(ListArgs),
-    ChatsEvents(ChatEvents),
-    ChatsDiff(ChatDiff),
-    /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
-    ChatsStart(ChatStart),
-    ChatsSend(ChatSend),
-    ChatsStop(ChatById),
-    ChatsClose(ChatById),
-    /// 回答 Agent 的權限詢問 (允許是放寬)
-    ChatsPermit(ChatPermit),
-    /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
-    UpstreamsList(Empty),
-    UpstreamsAdd(crate::registry::UpstreamAdd),
-    UpstreamsRemove(crate::registry::UpstreamRemove),
-    UpstreamsOrder(crate::registry::UpstreamOrder),
-    /// 刪除 Agent 登記的 repo (不刪檔案)
-    ReposRemove(crate::agents::RepoRemove),
-    /// 等待確認的設定遷移、套用 (放寬)
-    MigrationsList(Empty),
-    MigrationsApply(crate::settings::MigrationApply),
 }
 
 impl Op {
@@ -570,21 +505,6 @@ impl Op {
             Op::TasksDraftPublish(_) => "tasks.draft_publish",
             Op::TasksDraftDelete(_) => "tasks.draft_delete",
             Op::ApprovalsReply(_) => "approvals.reply",
-            Op::ChatsList(_) => "chats.list",
-            Op::ChatsEvents(_) => "chats.events",
-            Op::ChatsDiff(_) => "chats.diff",
-            Op::ChatsStart(_) => "chats.start",
-            Op::ChatsSend(_) => "chats.send",
-            Op::ChatsStop(_) => "chats.stop",
-            Op::ChatsClose(_) => "chats.close",
-            Op::ChatsPermit(_) => "chats.permit",
-            Op::UpstreamsList(_) => "upstreams.list",
-            Op::UpstreamsAdd(_) => "upstreams.add",
-            Op::UpstreamsRemove(_) => "upstreams.remove",
-            Op::UpstreamsOrder(_) => "upstreams.order",
-            Op::ReposRemove(_) => "repos.remove",
-            Op::MigrationsList(_) => "migrations.list",
-            Op::MigrationsApply(_) => "migrations.apply",
         }
     }
 
@@ -637,22 +557,7 @@ impl Op {
                 | Op::DecoyAck(_)
                 | Op::TasksDraftPublish(_)
                 | Op::TasksDraftDelete(_)
-                | Op::ChatsStart(_)
-                | Op::ChatsSend(_)
-                | Op::ChatsStop(_)
-                | Op::ChatsClose(_)
-                | Op::ChatsPermit(_)
-                | Op::UpstreamsAdd(_)
-                | Op::UpstreamsRemove(_)
-                | Op::UpstreamsOrder(_)
-                | Op::ReposRemove(_)
-                | Op::MigrationsApply(_)
         )
-    }
-
-    /// 開始對話、送出下一句：每一次都啟動 claude (core 另以較低的上限限流)
-    pub fn starts_turn(&self) -> bool {
-        matches!(self, Op::ChatsStart(_) | Op::ChatsSend(_))
     }
 
     /// WebUI 本身的事件 (登入、登出、查看、未送出的數量)：titania 自動送出，core 寫主機稽核
@@ -667,12 +572,7 @@ impl Op {
     pub fn heavy_read(&self) -> bool {
         matches!(
             self,
-            Op::AuditSummary(_)
-                | Op::AuditRecords(_)
-                | Op::LearnReview(_)
-                | Op::MarketBrowse(_)
-                | Op::TasksDrafts(_)
-                | Op::ChatsDiff(_)
+            Op::AuditSummary(_) | Op::AuditRecords(_) | Op::LearnReview(_) | Op::MarketBrowse(_) | Op::TasksDrafts(_)
         )
     }
 
@@ -705,9 +605,7 @@ impl Op {
             | Op::LearnStop(a)
             | Op::LearnReview(a)
             | Op::SessionLogin(a)
-            | Op::QuotaGet(a)
-            | Op::UpstreamsList(a)
-            | Op::MigrationsList(a) => serde_json::to_value(a),
+            | Op::QuotaGet(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::DecoyAck(a) => serde_json::to_value(a),
             Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
@@ -747,33 +645,19 @@ impl Op {
             Op::SessionLogout(a) => serde_json::to_value(a),
             Op::WebView(a) => serde_json::to_value(a),
             Op::WebSuppressed(a) => serde_json::to_value(a),
-            Op::TasksList(a) => serde_json::to_value(a),
-            Op::ApprovalsList(a) => serde_json::to_value(a),
+            Op::TasksList(a) | Op::ApprovalsList(a) => serde_json::to_value(a),
             Op::TasksAdd(a) => serde_json::to_value(a),
             Op::TasksCancel(a) | Op::TasksRequeue(a) => serde_json::to_value(a),
             Op::ApprovalsDecide(a) => serde_json::to_value(a),
             Op::AuditQuery(a) => serde_json::to_value(a),
             Op::NetworkAllow(a) => serde_json::to_value(a),
             Op::NetworkRemove(a) => serde_json::to_value(a),
-            Op::PackagesAllow(a) => serde_json::to_value(a),
-            Op::PackagesRemove(a) => serde_json::to_value(a),
+            Op::PackagesAllow(a) | Op::PackagesRemove(a) => serde_json::to_value(a),
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
             Op::SecretsSet(a) => serde_json::to_value(a),
             Op::CspReport(a) => serde_json::to_value(a),
             Op::LoginFailed(a) => serde_json::to_value(a),
-            Op::ChatsList(a) => serde_json::to_value(a),
-            Op::ChatsEvents(a) => serde_json::to_value(a),
-            Op::ChatsDiff(a) => serde_json::to_value(a),
-            Op::ChatsStart(a) => serde_json::to_value(a),
-            Op::ChatsSend(a) => serde_json::to_value(a),
-            Op::ChatsStop(a) | Op::ChatsClose(a) => serde_json::to_value(a),
-            Op::ChatsPermit(a) => serde_json::to_value(a),
-            Op::UpstreamsAdd(a) => serde_json::to_value(a),
-            Op::UpstreamsRemove(a) => serde_json::to_value(a),
-            Op::UpstreamsOrder(a) => serde_json::to_value(a),
-            Op::ReposRemove(a) => serde_json::to_value(a),
-            Op::MigrationsApply(a) => serde_json::to_value(a),
         };
         v.unwrap_or(serde_json::Value::Null)
     }
@@ -924,21 +808,6 @@ impl Request {
             "tasks.draft_publish" => Op::TasksDraftPublish(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.draft_delete" => Op::TasksDraftDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.reply" => Op::ApprovalsReply(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.list" => Op::ChatsList(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.stop" => Op::ChatsStop(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
-            "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
-            "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
-            "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
-            "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
-            "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
-            "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
-            "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
-            "migrations.apply" => Op::MigrationsApply(args(raw.args).map_err(|e| (Some(id), e))?),
             _ => {
                 return Err((
                     Some(id),
@@ -1192,66 +1061,18 @@ mod tests {
         assert!(Request::parse(line.as_bytes()).is_err(), "{line}");
     }
 
-    /// 批次移除套件：1..=500 筆；舊格式 (單筆)、空的、重複、名稱不合規則、型別混淆、未知欄位、重複 key 都拒絕
-    #[test]
-    fn packages_remove_is_a_strict_batch() {
-        let line = |args: &str| format!(r#"{{"id":1,"op":"packages.remove","actor":"uran","args":{args}}}"#);
-        match ok(&line(
-            r#"{"packages":[{"ecosystem":"npm","name":"@scope/*"},{"ecosystem":"npm","name":"react"}]}"#,
-        ))
-        .op
-        {
-            Op::PackagesRemove(a) => assert_eq!(a.packages.len(), 2),
-            other => panic!("{other:?}"),
-        }
-        let many = |n: usize| {
-            let items: Vec<String> = (0..n)
-                .map(|i| format!(r#"{{"ecosystem":"npm","name":"p{i}"}}"#))
-                .collect();
-            format!(r#"{{"packages":[{}]}}"#, items.join(","))
-        };
-        ok(&line(&many(PACKAGES_REMOVE_MAX)));
-        for bad in [
-            many(PACKAGES_REMOVE_MAX + 1),
-            r#"{"ecosystem":"npm","name":"react"}"#.into(),
-            r#"{"packages":[]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"npm","name":"react"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"a b"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"cargo","name":"serde"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":1}]}"#.into(),
-            r#"{"packages":{"ecosystem":"npm","name":"react"}}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"react","environment":"web"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"react"}],"all":true}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"react"}],"packages":[{"ecosystem":"npm","name":"vue"}]}"#.into(),
-        ] {
-            rejected(&line(&bad));
-        }
-    }
-
-    #[test]
-    fn task_list_query_is_at_most_100_characters() {
-        let line = |q: &str| format!(r#"{{"id":1,"op":"tasks.list","actor":"uran","args":{{"all":true,"q":"{q}"}}}}"#);
-        match Request::parse(line(&"字".repeat(100)).as_bytes()).unwrap().op {
-            Op::TasksList(a) => assert_eq!(a.q.as_str().chars().count(), 100),
-            other => panic!("{other:?}"),
-        }
-        rejected(&line(&"字".repeat(101)));
-    }
-
     #[test]
     fn requests_round_trip() {
         let lines = [
             r#"{"id":1,"op":"status","actor":"uran","args":{}}"#,
-            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
-            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":false,"q":"MR !34"}}"#,
+            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true}}"#,
             r#"{"id":3,"op":"tasks.add","actor":"uran","args":{"title":"修 bug","body":"a\nb"}}"#,
             r#"{"id":4,"op":"tasks.cancel","actor":"uran","args":{"id":12}}"#,
             r#"{"id":4,"op":"tasks.requeue","actor":"uran","args":{"id":12}}"#,
             r#"{"id":5,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":false}}"#,
             r#"{"id":6,"op":"audit.query","actor":"uran","args":{"source":"host","days":7,"q":"","page":1,"size":20}}"#,
             r#"{"id":7,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":false}}"#,
-            r#"{"id":8,"op":"packages.remove","actor":"uran","args":{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"pypi","name":"requests"}]}}"#,
+            r#"{"id":8,"op":"packages.remove","actor":"uran","args":{"ecosystem":"npm","name":"react"}}"#,
             r#"{"id":9,"op":"csp.report","actor":"uran","args":{"directive":"script-src-elem"}}"#,
             r#"{"id":10,"op":"config.get","actor":"uran","args":{}}"#,
             r#"{"id":11,"op":"config.set","actor":"uran","args":{"changes":[{"key":"agent.memory","value":"16g"},{"key":"workspace","value":null},{"key":"gitlab.groups","value":["a/b"]},{"key":"auto.duration_minutes","value":60},{"key":"agent.telemetry","value":false}]}}"#,
@@ -1402,15 +1223,7 @@ mod tests {
             r#"{"id":1,"op":"status","actor":"uran","args":{"x":1}}"#,
             r#"{"id":1,"op":"status","actor":"uran"}"#,
             r#"{"id":1,"op":"status","op":"status","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"all":false,"q":""}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","q":"a"}}"#,
-            // tasks.list 的 q 必填、規則同稽核的關鍵字 (長度、看不見的字元、換行)
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":null}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":1}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\u202eb"}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\nb"}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","x":1}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"all":false}}"#,
             // 型別
             r#"{"id":"1","op":"status","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":"true"}}"#,

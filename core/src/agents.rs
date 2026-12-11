@@ -313,7 +313,7 @@ pub struct AgentEntry {
     /// 不可為 `bypassPermissions` ([`valid_permission_mode`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// 監督的 Agent (只觀察與給建議，見 docs/tasks.md)；被監督的 Agent 不能再監督別人 (兩層)
+    /// 監督的 Agent (只觀察與給建議，見 docs/architecture.md)；被監督的 Agent 不能再監督別人 (兩層)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supervises: Vec<String>,
 }

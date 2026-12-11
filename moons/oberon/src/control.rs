@@ -85,7 +85,7 @@ struct CheckoutArgs {
 struct ResolveArgs {
     /// 數字 id 或 `group/project`
     project: String,
-    /// `link` (link_repo：需要 allow.push)、`read_mr` (範圍外也可，需要 allow.review_mr)；省略為 clone (需要 allow.clone)
+    /// `link` (link_repo：需要 allow.push)；省略為 clone (需要 allow.clone)
     #[serde(default)]
     purpose: Option<String>,
 }
@@ -150,63 +150,6 @@ struct ItemArgs {
     /// 分頁的起點 (從 0 起算；上一頁的 `next_offset`)
     #[serde(default)]
     offset: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThreadsArgs {
-    kind: String,
-    project_id: u64,
-    iid: u64,
-    /// 分頁的起點 (thread 的位置，從 0 起算；上一頁的 `next_offset`)
-    #[serde(default)]
-    offset: usize,
-    /// 只讀第 `offset` 個 thread、從這則留言起 (上一頁該 thread 的 `next_note_offset`)
-    #[serde(default)]
-    note_offset: Option<usize>,
-}
-
-/// read_threads 的一個 thread：從第 `skip` 則留言起加到一頁 (至少一則)。放不下時 `omitted_notes` 為略過的則數、
-/// `next_note_offset` 為下一次要帶的 `note_offset` (同一個 thread 的其餘留言；最新的回覆通常在最後)
-fn thread_json(
-    i: usize,
-    d: &crate::gitlab::Discussion,
-    notes: &[&crate::gitlab::Note],
-    skip: usize,
-    bot: &str,
-) -> (Value, bool) {
-    let first = notes[0];
-    let resolvable = notes.iter().any(|n| n.resolvable);
-    let (mut out, mut size, mut cut) = (Vec::new(), 0, false);
-    for n in &notes[skip..] {
-        let (v, c) = note_json(n);
-        let len = v.to_string().len();
-        if !out.is_empty() && size + len > READ_MR_PAGE {
-            cut = true;
-            break;
-        }
-        cut |= c;
-        size += len;
-        out.push(v);
-    }
-    let end = skip + out.len();
-    let pos = first.position.as_ref();
-    let v = json!({
-        "index": i,
-        "discussion_id": crate::gitlab::valid_discussion_id(&d.id).then(|| d.id.clone()),
-        // 第一則留言是 bot 的：resolve_thread 只能處理這種
-        "by_bot": first.author.username.eq_ignore_ascii_case(bot),
-        "resolvable": resolvable,
-        "resolved": resolvable && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved),
-        "file": pos.and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
-        "line": pos.and_then(|p| p.new_line.or(p.old_line)),
-        "replies": notes.len() - 1,
-        "note_offset": skip,
-        "omitted_notes": notes.len() - out.len(),
-        "next_note_offset": (end < notes.len()).then_some(end),
-        "notes": out,
-    });
-    (v, cut)
 }
 
 #[derive(Deserialize)]
@@ -527,9 +470,6 @@ struct CommentArgs {
     /// 建立 bot 的 draft note，不發出 (只限 MR；`gitlab.mr.comment_draft`)
     #[serde(default)]
     draft: bool,
-    /// 一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶)。只能收緊：只接受 `true`
-    #[serde(default)]
-    internal: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -539,9 +479,6 @@ struct PositionArgs {
     line: u64,
     /// `new` (預設) 或 `old`
     side: String,
-    /// agent 審查的 commit (MR 的某個版本的 HEAD)：行號依那個版本對應；MR 之後有新的 push 也不會留到別的行
-    #[serde(default)]
-    sha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -766,38 +703,13 @@ pub async fn set_state(r: &Ready, kind: &str, project: u64, iid: u64, state: &st
     r.gl.set_labels(kind, project, iid, &add, &remove).await
 }
 
-/// 留言可見度的依據：觸發任務的留言 (它的 thread 是 internal 時一律 internal) 與 core 要求的 internal
-#[derive(Clone, Copy)]
-struct Visibility {
-    context_note: Option<u64>,
-    force_internal: bool,
-}
-
-impl Visibility {
-    fn context(context_note: Option<u64>) -> Self {
-        Self {
-            context_note,
-            force_internal: false,
-        }
-    }
-}
-
-impl CommentArgs {
-    fn visibility(&self) -> Visibility {
-        Visibility {
-            context_note: self.context_note,
-            force_internal: self.internal == Some(true),
-        }
-    }
-}
-
 /// 新留言的可見度：設定為 internal，或觸發的留言所在的 thread 是 internal (內容可能來自 internal 的對話，
 /// 不可因為改發新的 thread 而公開)。查不到觸發的 thread 時視為 internal (fail closed)。
-async fn new_note_internal(r: &Ready, kind: Kind, project: u64, iid: u64, vis: Visibility) -> bool {
-    if vis.force_internal || r.cfg.internal_notes {
+async fn new_note_internal(r: &Ready, kind: Kind, project: u64, iid: u64, context_note: Option<u64>) -> bool {
+    if r.cfg.internal_notes {
         return true;
     }
-    match vis.context_note {
+    match context_note {
         None => false,
         Some(note) => match checkout::discussion_of(&r.gl, kind, project, iid, note).await {
             Ok(d) => d.notes.first().is_none_or(|n| n.is_internal()),
@@ -816,39 +728,8 @@ async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result
         "old" => true,
         _ => return Err("side must be new or old".into()),
     };
-    if p.sha.as_deref().is_some_and(|s| !git::valid_sha(s)) {
-        return Err("sha must be a full 40-character commit SHA".into());
-    }
     let mr = r.gl.merge_request(project, iid).await?;
-    let mut refs = mr.diff_refs.ok_or("merge request has no diff refs")?;
-    // 審查的 commit 不是目前的 HEAD：改用那個版本的 diff refs 與差異；找不到時拒絕 (不留到新版本的別的行)
-    let diffs = match p.sha.as_deref().filter(|s| *s != refs.head_sha) {
-        None => None,
-        Some(sha) => {
-            let v = r
-                .gl
-                .mr_versions(project, iid)
-                .await?
-                .into_iter()
-                .find(|v| v.head_commit_sha == sha)
-                .ok_or_else(|| {
-                    format!(
-                        "{sha} is not a version of this merge request (it is now at {}); check the line against the new version and pass its sha",
-                        clean(&refs.head_sha, 40, true)
-                    )
-                })?;
-            let d = r.gl.mr_version(project, iid, v.id).await?;
-            if d.head_commit_sha != sha {
-                return Err("the merge request version does not match the sha".into());
-            }
-            refs = DiffRefs {
-                base_sha: d.base_commit_sha,
-                head_sha: d.head_commit_sha,
-                start_sha: d.start_commit_sha,
-            };
-            Some(d.diffs)
-        }
-    };
+    let refs = mr.diff_refs.ok_or("merge request has no diff refs")?;
     if ![&refs.base_sha, &refs.head_sha, &refs.start_sha]
         .iter()
         .all(|s| git::valid_sha(s))
@@ -856,10 +737,7 @@ async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result
         return Err("merge request has invalid diff refs".into());
     }
     // 改名的檔案的舊路徑、未變更的行的另一側行號 (查不到 diff 時只給指定的一側)
-    let diffs = match diffs {
-        Some(d) => d,
-        None => r.gl.mr_diffs(project, iid).await.unwrap_or_default(),
-    };
+    let diffs = r.gl.mr_diffs(project, iid).await.unwrap_or_default();
     let at = LineRef::resolve(&diffs, &p.path, p.line, old_side);
     Ok((refs, at))
 }
@@ -873,36 +751,23 @@ async fn post(
     iid: u64,
     body: &str,
     reply_to: Option<u64>,
-    vis: Visibility,
+    context_note: Option<u64>,
 ) -> Result<u64, String> {
     match reply_to {
         Some(note) => {
             let d = checkout::discussion_of(&r.gl, kind, project, iid, note).await?;
             let public_thread = d.notes.first().is_some_and(|n| !n.is_internal());
-            if (vis.force_internal || r.cfg.internal_notes) && public_thread {
+            if r.cfg.internal_notes && public_thread {
                 r.gl.post_note(kind, project, iid, body, true).await
             } else {
                 r.gl.reply_note(kind, project, iid, &d.id, body).await
             }
         }
         None => {
-            let internal = new_note_internal(r, kind, project, iid, vis).await;
+            let internal = new_note_internal(r, kind, project, iid, context_note).await;
             r.gl.post_note(kind, project, iid, body, internal).await
         }
     }
-}
-
-/// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
-pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
-
-/// 這則通知是不是重送 (上次其實已發出)：最新的留言 (含系統留言) 就是 bot 在 [`RESEND_WINDOW_MS`] 內發的同樣內容。
-/// 之後有任何新的留言或事件 (例如再次觸發、被拒絕後重新指定)，或已超過時間，同樣的內容也要再發
-pub fn resent(notes: &[crate::gitlab::Note], bot: &str, body: &str, now_ms: i64) -> bool {
-    notes.last().is_some_and(|n| {
-        n.author.username.eq_ignore_ascii_case(bot)
-            && n.body.trim() == body.trim()
-            && crate::time::parse_rfc3339(&n.created_at).is_some_and(|t| (now_ms - t).abs() <= RESEND_WINDOW_MS)
-    })
 }
 
 /// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，找不到時另發一則)。
@@ -920,19 +785,16 @@ pub async fn notify(
         let k = Kind::parse(kind).ok_or("kind must be mr or issue")?;
         check_comment(body)?;
         checkout::scoped_project(&r.gl, &r.cfg, project).await?;
-        // 重送 (core 沒收到上次的回覆時) 不重複留言：見 [`resent`]
-        let already =
-            r.gl.notes(k, project, iid)
-                .await
-                .is_ok_and(|ns| resent(&ns, &r.cfg.bot_username, body, crate::time::now_ms()));
+        // 重送 (core 沒收到上次的回覆時) 不重複留言：bot 已發過同樣的內容就略過
+        let already = r.gl.notes(k, project, iid).await.is_ok_and(|ns| {
+            ns.iter()
+                .any(|n| n.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) && n.body.trim() == body.trim())
+        });
         if already {
             return label;
         }
-        if post(r, k, project, iid, body, reply_to, Visibility::context(reply_to))
-            .await
-            .is_err()
-        {
-            post(r, k, project, iid, body, None, Visibility::context(reply_to)).await?;
+        if post(r, k, project, iid, body, reply_to, reply_to).await.is_err() {
+            post(r, k, project, iid, body, None, reply_to).await?;
         }
     }
     label
@@ -1191,23 +1053,12 @@ impl Link {
             "resolve_project" => {
                 let a: ResolveArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
-                let p = match a.purpose.as_deref() {
-                    None => {
-                        r.cfg.require(r.cfg.allow.clone, "clone")?;
-                        checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?
-                    }
-                    Some("link") => {
-                        r.cfg.require(r.cfg.allow.push, "push")?;
-                        checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?
-                    }
-                    // read_mr 的範圍外核准：只查 bot 看得到的專案的 id 與路徑 (同 read_mr 的 out_of_scope；不讀 MR)，
-                    // core 以 id 綁定核准 (同一個專案用 id 或路徑都是同一個核准)
-                    Some("read_mr") => {
-                        r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
-                        checkout::visible_project(&r.gl, &r.cfg, &a.project).await?
-                    }
+                match a.purpose.as_deref() {
+                    None => r.cfg.require(r.cfg.allow.clone, "clone")?,
+                    Some("link") => r.cfg.require(r.cfg.allow.push, "push")?,
                     Some(_) => return Err("invalid purpose".into()),
-                };
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
                 Ok(json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true)}))
             }
             "clone" => {
@@ -1370,7 +1221,7 @@ impl Link {
                 Ok(out)
             }
             "read_threads" => {
-                let a: ThreadsArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(
@@ -1392,20 +1243,38 @@ impl Link {
                     .map(|d| (d, d.notes.iter().filter(|n| !n.system).collect::<Vec<_>>()))
                     .filter(|(_, notes)| !notes.is_empty())
                     .collect();
-                let bot = r.cfg.bot_username.as_str();
-                // 一個 thread 的其餘留言：offset 是 thread 的位置、note_offset 是留言的位置
-                if let Some(skip) = a.note_offset {
-                    let (d, notes) = threads.get(a.offset).ok_or("no such thread (offset)")?;
-                    if skip >= notes.len() {
-                        return Err(format!("note_offset must be below {}", notes.len()));
-                    }
-                    let (v, cut) = thread_json(a.offset, d, notes, skip, bot);
-                    let more = a.offset + 1 < threads.len();
-                    return Ok(json!({"total": threads.len(), "threads": [v],
-                        "next_offset": more.then_some(a.offset + 1), "truncated": cut || !complete}));
-                }
                 let (page, cut, next) = page_of(&threads, a.offset, READ_MR_PAGE, |i, (d, notes)| {
-                    thread_json(i, d, notes, 0, bot)
+                    let first = notes[0];
+                    let resolvable = notes.iter().any(|n| n.resolvable);
+                    // 一個 thread 也不超過一頁：太長時只留前面的留言，`omitted_notes` 為略過的則數
+                    // (MR 以 read_mr 的 discussions、Issue 以 read_issue 讀全部的留言)
+                    let (mut out, mut size, mut cut) = (Vec::new(), 0, false);
+                    for n in notes {
+                        let (v, c) = note_json(n);
+                        let len = v.to_string().len();
+                        if !out.is_empty() && size + len > READ_MR_PAGE {
+                            cut = true;
+                            break;
+                        }
+                        cut |= c;
+                        size += len;
+                        out.push(v);
+                    }
+                    let pos = first.position.as_ref();
+                    let v = json!({
+                        "index": i,
+                        "discussion_id": crate::gitlab::valid_discussion_id(&d.id).then(|| d.id.clone()),
+                        // 第一則留言是 bot 的：resolve_thread 只能處理這種
+                        "by_bot": first.author.username.eq_ignore_ascii_case(&r.cfg.bot_username),
+                        "resolvable": resolvable,
+                        "resolved": resolvable && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved),
+                        "file": pos.and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
+                        "line": pos.and_then(|p| p.new_line.or(p.old_line)),
+                        "replies": notes.len() - 1,
+                        "omitted_notes": notes.len() - out.len(),
+                        "notes": out,
+                    });
+                    (v, cut)
                 });
                 Ok(json!({"total": threads.len(), "threads": page, "next_offset": next, "truncated": cut || !complete}))
             }
@@ -1631,16 +1500,6 @@ impl Link {
                         );
                     }
                 }
-                // 網址中的短 SHA：GitLab 的 commits API 接受唯一的前綴；回傳的 commit 要以它開頭
-                if let Some((prefix, path)) = crate::github::short_sha(&a.rest) {
-                    return match r.gl.ref_commit_opt(p.id, &prefix).await? {
-                        Some(sha) if git::valid_sha(&sha) && sha.starts_with(&prefix) => Ok(
-                            json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true),
-                                         "sha": sha, "file_path": path}),
-                        ),
-                        _ => Err(crate::github::short_sha_error(&prefix)),
-                    };
-                }
                 Err("no such branch or tag (or use a full commit SHA)".into())
             }
             "repo_tree" => {
@@ -1780,9 +1639,6 @@ impl Link {
             }
             "comment" => {
                 let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                if a.internal == Some(false) {
-                    return Err("internal can only be true (it only makes a note internal)".into());
-                }
                 let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.comment, "comment")?;
@@ -1819,15 +1675,14 @@ impl Link {
                     let id = r.gl.draft_note_at(a.project_id, a.iid, &a.body, at).await?;
                     return Ok(json!({"draft_id": id, "draft": true}));
                 }
-                let vis = a.visibility();
                 let id = match a.position {
-                    None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, vis).await?,
+                    None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, a.context_note).await?,
                     Some(p) => {
                         if kind != Kind::Mr {
                             return Err("line comments are only for merge requests".into());
                         }
                         let (refs, at) = line_ref(&r, a.project_id, a.iid, &p).await?;
-                        let internal = new_note_internal(&r, kind, a.project_id, a.iid, vis).await;
+                        let internal = new_note_internal(&r, kind, a.project_id, a.iid, a.context_note).await;
                         r.gl.post_diff_note(a.project_id, a.iid, &a.body, &refs, &at, internal)
                             .await?
                     }

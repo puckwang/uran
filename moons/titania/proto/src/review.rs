@@ -99,13 +99,6 @@ pub struct DraftView {
     pub line: Option<u64>,
     /// 回在既有的 thread
     pub reply: bool,
-    /// 建立這則 draft 的任務 (core 依任務事件對應；`None`：不知道，例如舊版、`comment_on` 或在 GitLab 上建立的)。
-    /// oberon 不給，由 core 填入
-    #[serde(default)]
-    pub task_id: Option<u64>,
-    /// 建立它的任務已結束而沒有完成 (失敗、取消、被新的 commit 取代)：可能是過時的審查意見
-    #[serde(default)]
-    pub task_ended: bool,
 }
 
 /// `tasks.draft_publish` 的結果：確定送出的數量 (`published` 不大於 `total`)。中途失敗時 oberon 停止，

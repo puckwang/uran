@@ -143,8 +143,6 @@ export interface ConfigEntry {
   writable: boolean;
   /** 有等待 `uran confirm` 的提案 */
   pending: boolean;
-  /** 提案的值 (原始值)；沒有提案或提案為恢復預設時為 null (舊版 core 沒有) */
-  proposed?: string | null;
 }
 
 export interface ConfigView {
@@ -203,15 +201,10 @@ export interface NetworkRemoveRequest {
   domain: string;
 }
 
-/** POST /api/settings/packages 的套件 (也是批次移除的一筆) */
+/** POST /api/settings/packages 與 /api/settings/packages/remove */
 export interface PackageRequest {
   ecosystem: Ecosystem;
   name: string;
-}
-
-/** POST /api/settings/packages/remove：一次移除 1 到 500 筆 (有一筆不在清單就整批拒絕) */
-export interface PackagesRemoveRequest {
-  packages: PackageRequest[];
 }
 
 /** POST /api/settings/config 的一筆變更；value 為 null 時恢復預設值 */
@@ -332,14 +325,6 @@ export interface Responses {
   "POST /api/learn/apply": Record<string, never>;
   "GET /api/sessions": SessionItem[];
   "POST /api/sessions/revoke-others": { revoked: number };
-  "GET /api/chats": ChatList;
-  "GET /api/chats/events": ChatEventsPage;
-  "GET /api/chats/diff": DiffView;
-  "POST /api/chats/start": ChatStarted;
-  "POST /api/chats/send": Record<string, never>;
-  "POST /api/chats/stop": Record<string, never>;
-  "POST /api/chats/close": Record<string, never>;
-  "POST /api/chats/permit": Record<string, never>;
 }
 
 // ---- 系統、Agent 資源、稽核頁、log、學習模式、session (proto 的 admin 模組) ----
@@ -458,9 +443,6 @@ export interface AgentDetail {
   memory: string;
   /** Tool 權限 (settings.json) */
   settings: string;
-  /** `memory`、`settings` 的 SHA-256：儲存時當作 `base` (之後被改過時伺服器拒絕) */
-  memory_sha256: string;
-  settings_sha256: string;
   auto_until_ms: number | null;
   /** 近 7 天的用量 (Claude Code 的 hook 回報) */
   usage: HookUsage;
@@ -614,10 +596,7 @@ export interface AutoStatusView {
   order: string[];
   duration_minutes: number;
   gitlab_ready: boolean;
-  /** 最多 100 筆 */
   waiting: AutoWaiting[];
-  /** 等待中的總數 (大於 waiting 的筆數時為截斷) */
-  waiting_total: number;
   /** 新的在前 */
   history: AutoRunView[];
   toggles: AutoToggle[];
@@ -713,10 +692,7 @@ export interface ClaudeSaved {
 
 export interface ForwardView {
   environment: string;
-  /** 主機的 port (網址用這個) */
   port: number;
-  /** 容器內的 port (db 為 5432) */
-  container_port: number;
   /** 暫時轉送的結束時間；永久轉送為 null */
   until_ms: number | null;
   /** 永久轉送 (寫在設定，重啟後仍會轉送) */
@@ -730,18 +706,9 @@ export interface ForwardView {
 /** POST /api/forwards/start */
 export interface ForwardStart {
   environment: string;
-  /** 容器內的 port */
   port: number;
-  /** 主機的 port (1024 以上；省略時同容器的 port；永久轉送不可指定) */
-  host_port?: number;
   minutes: number;
   permanent: boolean;
-}
-
-/** POST /api/forwards/stop：主機的 port 與對象 (Environment；省略時為內建 PostgreSQL) */
-export interface ForwardStop {
-  port: number;
-  environment?: string;
 }
 
 export interface ListeningPort {
@@ -769,10 +736,6 @@ export interface DraftView {
   path: string | null;
   line: number | null;
   reply: boolean;
-  /** 建立這則 draft 的任務 (null：不知道，例如舊版、comment_on 或在 GitLab 上建立的) */
-  task_id: number | null;
-  /** 建立它的任務已結束而沒有完成 (失敗、取消、被新的 commit 取代) */
-  task_ended: boolean;
 }
 
 /** 確定送出的數量 (中途失敗時 `failed` 為原因，其餘未送出) */
@@ -906,8 +869,6 @@ export interface TaskDetail {
   iid?: number | null;
   /** 專案的 GitLab 網址 (只在 gitlab.url 之下時提供) */
   repo_url?: string | null;
-  /** 任務本身 (清單外的舊任務也能顯示；舊版 core 沒有) */
-  task?: TaskView | null;
 }
 
 /** GET /api/sessions：不含 session id 與 token */
@@ -1048,118 +1009,3 @@ export interface GitlabEvent {
   /** 任務的來源：mr、issue、repo */
   source?: string;
 }
-
-// ---- 對話 (proto 的 chats 模組；docs/web/chats.md) ----
-
-/** 等待回答的權限詢問 */
-export interface PermitView {
-  request_id: string;
-  tool: string;
-  /** tool 的輸入 (JSON 文字；遮蔽秘密、截到 16 KiB) */
-  input: string;
-  truncated: boolean;
-  /** 完整輸入的 SHA-256 (小寫 hex) */
-  sha256: string;
-  /** 自動拒絕的時間 (epoch 毫秒) */
-  expires_ms: number;
-}
-
-/** `running`、`waiting`、`idle`、`failed`、`closed` */
-export type ChatState = "running" | "waiting" | "idle" | "failed" | "closed";
-
-export interface ChatView {
-  id: string;
-  agent: string;
-  environment: string;
-  /** `web`、`auto` */
-  origin: string;
-  state: ChatState | string;
-  task_id: number | null;
-  title: string;
-  turn: number;
-  created_ms: number;
-  updated_ms: number;
-  /** 等待回答的權限詢問 (`waiting` 時) */
-  permit: PermitView | null;
-}
-
-/** kind：`user`、`text`、`tool_use`、`tool_result`、`permit` (allow 為 null：詢問；true/false：回答)、`turn_end` */
-export interface ChatEvent {
-  seq: number;
-  ts_ms: number;
-  turn: number;
-  kind: string;
-  text?: string;
-  tool?: string;
-  /** tool 的輸入 (JSON 文字) */
-  input?: string;
-  /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
-  error?: boolean;
-  allow?: boolean | null;
-  duration_ms?: number | null;
-  /** 回合的用量 (claude 回報的 token 數) */
-  input_tokens?: number | null;
-  output_tokens?: number | null;
-  /** 內容超過上限被截斷 */
-  truncated?: boolean;
-}
-
-export interface ChatEventsPage {
-  chat: ChatView;
-  events: ChatEvent[];
-  /** 還有更多事件 (以最後一筆的 seq 再讀) */
-  more: boolean;
-}
-
-export interface DiffView {
-  /** Agent 登記的 repo */
-  repos: string[];
-  diff: string;
-  /** 超過 2 MiB，diff 只有前面的完整行 */
-  truncated: boolean;
-  /** Environment 的容器在執行；沒在執行時不讀取，diff 為空字串 */
-  running: boolean;
-}
-
-/** `GET /api/chats`：最近有活動的在前，最多 200 段 */
-export interface ChatList {
-  chats: ChatView[];
-  /** 還有更舊的對話沒有列出 */
-  truncated: boolean;
-}
-
-export interface ChatStarted {
-  id: string;
-}
-
-/** 支援私有 registry 的生態系 (PyPI 不支援) */
-export type UpstreamEcosystem = "npm" | "nuget";
-export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
-export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
-
-/** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */
-export interface UpstreamView {
-  ecosystem: UpstreamEcosystem;
-  /** 1 起算的順序 */
-  position: number;
-  name: string;
-  url: string;
-  auth: UpstreamAuth;
-  /** 憑證的秘密名稱 (auth 不是 none 時) */
-  secret: string | null;
-  credential_set: boolean;
-  ca: boolean;
-  allow_http: boolean;
-  default: boolean;
-}
-
-/** GET /api/settings/migrations：等待確認的設定遷移 (最多一個) */
-export interface MigrationView {
-  id: number;
-  name: string;
-  /** core 產生的文字 (放寬的項目) */
-  reason: string;
-}
-
-/** Agent 登記的 repo (DashboardView 的 repos) */
-export type RepoEntry = DashboardView["repos"][number];

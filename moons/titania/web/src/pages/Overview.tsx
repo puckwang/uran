@@ -11,10 +11,8 @@ import { Blade, BladeTools, Btn, InfoTip, LoadBar, MessageBar, Tip, Txt } from "
 import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setItem, TALL, type Layout, type WidgetId, type WidgetItem, type WidgetSize } from "../lib/dashboard";
 import { formatClock, formatHm } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
-import { go, href } from "../lib/router";
+import { go } from "../lib/router";
 import { useAction, useApi } from "../lib/useApi";
-import { stampOf, useArrival, useTick } from "../lib/stamp";
-import { useConnection } from "../lib/stream";
 import { StateBar, STATES, useBoard } from "./BoardWidgets";
 import { CARD_DEFAULT, DONE_DEFAULT, useCardMin, useDoneMin } from "../lib/cardWidth";
 import {
@@ -33,7 +31,6 @@ import {
   NetworkBody,
   PortiaBody,
   RowBlade,
-  ROW_HINT_ID,
   QuotaBody,
   QuotaRow,
   RANGE_LABEL,
@@ -57,13 +54,8 @@ const SIZE_LABEL: Record<WidgetSize, string> = { 1: "小", 2: "中", 4: "大" };
 /** 側邊欄是否放大到視窗的 50% (存在這個瀏覽器) */
 const BLADE_HALF_KEY = "uran.dashBladeHalf";
 
-/** widget 的資料來源 (標題旁的「上次更新」)：總覽 (處理序列等)、總覽資料、系統、配額 */
-type Src = "overview" | "dash" | "sys" | "quota";
-
 interface WidgetDef {
   name: string;
-  /** 主要的資料來源；沒有時 (widget 自己讀取的) 不顯示上次更新 */
-  src?: Src;
   icon: IconName;
   /** 完整頁面 (側邊欄的「開啟頁面」) */
   to?: string;
@@ -80,7 +72,7 @@ interface WidgetDef {
 }
 
 const WIDGETS: Record<WidgetId, WidgetDef> = {
-  queue: { src: "overview",
+  queue: {
     name: "處理序列",
     icon: "grid",
     to: "#/tasks",
@@ -94,8 +86,8 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
       ) : null,
     body: (s, full) => s.board.queue(full),
   },
-  recent: { src: "overview", name: "完成序列", icon: "check", to: "#/tasks", info: "最近 12 筆結束的執行，新的在前：第一列為卡片，其餘一行一筆 (齒輪可改縮小版或卡片)；點 # 在側邊欄開啟。", settings: (s) => <RecentSettings s={s} />, body: (s, full) => s.board.recent(full) },
-  system: { src: "sys",
+  recent: { name: "完成序列", icon: "check", to: "#/tasks", info: "最近 12 筆結束的執行，新的在前：第一列為卡片，其餘一行一筆 (齒輪可改縮小版或卡片)；點 # 在側邊欄開啟。", settings: (s) => <RecentSettings s={s} />, body: (s, full) => s.board.recent(full) },
+  system: {
     name: "系統",
     icon: "server",
     to: "#/system",
@@ -104,7 +96,7 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
     settings: (s) => <SystemSettings s={s} />,
     body: (s) => <SystemBody s={s} />,
   },
-  trend: { src: "dash",
+  trend: {
     name: "任務",
     icon: "chart",
     to: "#/tasks",
@@ -112,8 +104,8 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
     settings: (s) => <TrendSettings s={s} />,
     body: (s, full) => <TrendBody s={s} full={full} />,
   },
-  security: { src: "dash", name: "安全事件", icon: "shield", to: "#/audit/host", info: "最近 7 天的誘餌檔、秘密掃描擋下的 GitLab 操作、WebUI 登入失敗 (主機稽核)；被拒的連線在「網路」。", body: (s, full) => <SecurityBody s={s} full={full} /> },
-  agents: { src: "dash",
+  security: { name: "安全事件", icon: "shield", to: "#/audit/host", info: "最近 7 天的誘餌檔、秘密掃描擋下的 GitLab 操作、WebUI 登入失敗 (主機稽核)；被拒的連線在「網路」。", body: (s, full) => <SecurityBody s={s} full={full} /> },
+  agents: {
     name: "Agent",
     icon: "bot",
     to: "#/agents",
@@ -121,10 +113,10 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
     settings: (s) => <AgentsSettings s={s} />,
     body: (s, full) => <AgentsBody s={s} full={full} />,
   },
-  repos: { src: "dash", name: "Repo", icon: "branch", to: "#/agents", info: "GitLab 專案的 bare mirror 與 agent 登記的 repo。", body: (s, full) => <ReposBody s={s} full={full} /> },
-  review: { src: "dash", name: "Review 進度", icon: "checklist", to: "#/tasks", info: "agent 的 review checklist：已標記 tag 的項目 / 全部 (agent 回報，僅供參考)。", body: (s, full) => <ReviewBody s={s} full={full} /> },
-  supervisor: { src: "dash", name: "Supervisor", icon: "org", to: "#/agents", info: "supervisor agent 給被監督 Agent 的建議：agent 寫的文字，只是建議，不改權限。", body: (s, full) => <SupervisorBody s={s} full={full} /> },
-  gitlab: { src: "dash", name: "GitLab", icon: "gitlab", to: "#/audit/host", info: "agent 經 oberon 的 GitLab 操作 (主機稽核)：Pull 為 clone、checkout、取得討論。", body: (s, full) => <GitlabBody s={s} full={full} /> },
+  repos: { name: "Repo", icon: "branch", to: "#/agents", info: "GitLab 專案的 bare mirror 與 agent 登記的 repo。", body: (s, full) => <ReposBody s={s} full={full} /> },
+  review: { name: "Review 進度", icon: "checklist", to: "#/tasks", info: "agent 的 review checklist：已標記 tag 的項目 / 全部 (agent 回報，僅供參考)。", body: (s, full) => <ReviewBody s={s} full={full} /> },
+  supervisor: { name: "Supervisor", icon: "org", to: "#/agents", info: "supervisor agent 給被監督 Agent 的建議：agent 寫的文字，只是建議，不改權限。", body: (s, full) => <SupervisorBody s={s} full={full} /> },
+  gitlab: { name: "GitLab", icon: "gitlab", to: "#/audit/host", info: "agent 經 oberon 的 GitLab 操作 (主機稽核)：Pull 為 clone、checkout、取得討論。", body: (s, full) => <GitlabBody s={s} full={full} /> },
   network: {
     name: "網路",
     icon: "globe",
@@ -133,8 +125,8 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
     body: (s, full) => <NetworkBody s={s} full={full} />,
   },
   logs: { name: "Logs", icon: "log", to: "#/system", info: "等級依訊息中的字樣分類 (error、warn、info)；點列在側邊欄看完整訊息。", body: (s, full) => <LogsBody s={s} full={full} /> },
-  quota: { src: "quota", name: "訂閱配額", icon: "clock", to: "#/settings", info: "Claude 訂閱的用量 (agent 的 statusLine 回報，僅供參考)；頂端列也有。", body: (s) => <QuotaBody s={s} /> },
-  envs: { src: "sys", name: "Environment", icon: "box", to: "#/environments", info: "各 Environment 的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
+  quota: { name: "訂閱配額", icon: "clock", to: "#/settings", info: "Claude 訂閱的用量 (agent 的 statusLine 回報，僅供參考)；頂端列也有。", body: (s) => <QuotaBody s={s} /> },
+  envs: { name: "Environment", icon: "box", to: "#/environments", info: "各 Environment 的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
   portia: { name: "Portia 套件", icon: "box", to: "#/audit/packages", info: "最近 24 小時的套件請求與拒絕 (要啟動報表容器，不自動更新)；學習模式結束後待勾選時標示。", body: () => <PortiaBody /> },
   forward: { name: "轉送", icon: "external", to: "#/environments", info: "Environment 的 port 轉送到主機的 127.0.0.1。", body: (s) => <ForwardBody s={s} /> },
   audit: { name: "主機稽核", icon: "doc", to: "#/audit/host", info: "主機稽核的最近事件 (側邊欄為最近 1 天 50 筆)；點列看全部欄位。", body: (s, full) => <AuditBody s={s} full={full} /> },
@@ -159,22 +151,10 @@ function OverviewSkeleton() {
   );
 }
 
-/** widget 標題旁的上次更新 (相對時間；停止更新時變灰) */
-function Updated({ at, live }: { at: number; live: boolean }) {
-  const now = useTick(10_000);
-  const st = stampOf(at, Math.max(now, at), live);
-  return (
-    <span className={st.off ? "w-upd off" : "w-upd"} title={st.label} aria-label={st.label}>
-      {st.text}
-    </span>
-  );
-}
-
 function Frame({
   item,
   def,
   s,
-  stamp,
   editing,
   first,
   last,
@@ -183,8 +163,6 @@ function Frame({
 }: {
   item: WidgetItem;
   def: WidgetDef;
-  /** 資料到達的時間與是否還在自動更新 (沒有來源時省略) */
-  stamp?: { at: number | null; live: boolean };
   s: Shared;
   editing: boolean;
   first: boolean;
@@ -254,7 +232,6 @@ function Frame({
           </button>
         </h2>
         {def.info && <InfoTip id={`w-info-${item.id}`} text={def.info} />}
-        {!editing && stamp && stamp.at !== null && <Updated at={stamp.at} live={stamp.live} />}
         <span className="sp" />
         {!editing && def.aside?.(s)}
         {def.settings && (
@@ -365,7 +342,7 @@ export function Overview({ task = null }: { task?: number | null }) {
   // 頂端列的配額：一律讀取
   const quota = useApi<QuotaView>("/api/quota", POLL);
   // 頂端列的狀態計數也用得到
-  const board = useBoard(true, (name, from) => open({ kind: "agent", name }, from), { wait: layout.opts.waitMode, recent: layout.opts.recentMode, agent: layout.opts.boardAgent });
+  const board = useBoard(true, (name, from) => open({ kind: "agent", name }, from), { wait: layout.opts.waitMode, recent: layout.opts.recentMode });
   const action = useAction();
   // 最後一次成功取得資料的時間 (含背景輪詢)
   const [updated, setUpdated] = useState<Date | null>(null);
@@ -374,11 +351,6 @@ export function Overview({ task = null }: { task?: number | null }) {
   useEffect(() => {
     if (data || dash.data || sys.data || usage.data || quota.data) setUpdated(new Date());
   }, [data, dash.data, sys.data, usage.data, quota.data]);
-  // 各來源的資料到達時間 (widget 的上次更新)；即時更新斷線或讀取失敗時停止更新
-  const conn = useConnection();
-  const arrived: Record<Src, number | null> = { overview: useArrival(data), dash: useArrival(dash.data), sys: useArrival(sys.data), quota: useArrival(quota.data) };
-  const srcError: Record<Src, boolean> = { overview: error !== null, dash: dash.error !== null, sys: sys.error !== null, quota: quota.error !== null };
-  const stampFor = (src: Src | undefined) => (src === undefined ? undefined : { at: arrived[src], live: !conn.offline && !srcError[src] });
   const failed = [error && "總覽", dash.error && "總覽資料", sys.error && "系統", usage.error && "用量", quota.error && "配額"].filter(Boolean) as string[];
   const refreshAll = () => {
     overview.reload();
@@ -441,10 +413,6 @@ export function Overview({ task = null }: { task?: number | null }) {
       <div className="page page-body">
         {/* 總覽不放標題列；標題只給螢幕閱讀器 */}
         <h1 className="sr-only">總覽</h1>
-        {/* 清單的列 (tabIndex) 以 aria-describedby 指向這段：念出按 Enter 可開啟 */}
-        <span id={ROW_HINT_ID} hidden>
-          按 Enter 在側邊欄看詳細
-        </span>
         <div className="ovtop">
           {board.counts && (
             <StateBar
@@ -488,21 +456,6 @@ export function Overview({ task = null }: { task?: number | null }) {
             <Icon name="edit" size={14} /> 自訂
           </Btn>
         </div>
-        {/* 第一次使用 (還沒有 Agent)：下一步的捷徑 */}
-        {board.counts && board.agentNames.length === 0 && (
-          <section className="ov-start" aria-label="開始使用">
-            <h2>開始使用</h2>
-            <a className="btn primary" href={href({ page: "agents" })}>
-              <Icon name="bot" size={14} /> 新增 Agent
-            </a>
-            <a className="btn" href={href({ page: "settings", section: "gitlab" })}>
-              <Icon name="gear" size={14} /> 設定 GitLab
-            </a>
-            <a className="btn" href={href({ page: "environments" })}>
-              <Icon name="box" size={14} /> Environment
-            </a>
-          </section>
-        )}
         {editing && (
           <div className="ov-editbar" role="region" aria-label="自訂總覽">
             <b>自訂中</b>
@@ -540,7 +493,6 @@ export function Overview({ task = null }: { task?: number | null }) {
                 item={x}
                 def={WIDGETS[x.id]}
                 s={s}
-                stamp={stampFor(WIDGETS[x.id].src)}
                 editing={editing}
                 first={i === 0}
                 last={i === shown.length - 1}

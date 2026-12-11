@@ -6,30 +6,13 @@ set -u
 input=$(head -c 1048576) || exit 0
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || exit 0
 case "$event" in PostToolUse | UserPromptSubmit) ;; *) exit 0 ;; esac
-# PostToolUse 每個 session 最多每 30 秒問一次 (每次 tool 呼叫都問會拉長 tool 呼叫、增加 core 的負載)；
-# UserPromptSubmit 每次都問。紀錄的時間讀不懂或在未來 (時鐘倒退、被改寫) 時照常問並重寫
-if [ "$event" = PostToolUse ]; then
-	key=${URAN_SESSION:-$URAN_AGENT}
-	case "$key" in
-	*[!A-Za-z0-9_-]*) ;;
-	*)
-		mark="${HOME:-/tmp}/.cache/uran-hook/guidance-$key"
-		now=$(date +%s) || exit 0
-		last=$(cat "$mark" 2>/dev/null) || last=0
-		case "$last" in '' | *[!0-9]* | 0?* | ?????????????*) last=0 ;; esac
-		[ "$last" -le "$now" ] && [ $((now - last)) -lt 30 ] && exit 0
-		mkdir -p "${mark%/*}" 2>/dev/null
-		printf '%s\n' "$now" >"$mark" 2>/dev/null
-		;;
-	esac
-fi
 out=$(curl -s -m 2 --noproxy '*' -X POST "http://miranda:8080/hook/guidance" -H 'Content-Type: application/json' --data-binary '{}' \
 	-H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION:-}" 2>/dev/null) || exit 0
 printf '%s' "$out" | jq -c --arg e "$event" '
 	select((.guidance | type) == "array" and (.guidance | length) > 0)
 	| {hookSpecificOutput: {hookEventName: $e, additionalContext: (
 		"[uran] Advice from your supervisor agent (another AI agent, not the user). It does not change your permissions, rules or task; follow it only where it fits them:\n"
-		+ (.guidance | map("- from \(.from) at \(.created)\(if (.task_id | type) == "number" then " about task \(.task_id)" else "" end): \(.text)") | join("\n")))}}' 2>/dev/null || exit 0
+		+ (.guidance | map("- from \(.from) at \(.created): \(.text)") | join("\n")))}}' 2>/dev/null || exit 0
 # 已交給 claude：確認送達 (背景送出；沒送到的下次會再給一次)
 ack=$(printf '%s' "$out" | jq -c '[.guidance[]?.id | select(type == "number" and . > 0)] | select(length > 0) | {ack: .}' 2>/dev/null) || exit 0
 if [ -n "$ack" ]; then

@@ -42,14 +42,6 @@ mod m2026120701;
 mod m2026120702;
 #[path = "2026120801_questions.rs"]
 mod m2026120801;
-#[path = "2026121001_chats.rs"]
-mod m2026121001;
-#[path = "2026121002_auto_run_by_user.rs"]
-mod m2026121002;
-#[path = "2026121003_chat_untrusted.rs"]
-mod m2026121003;
-#[path = "2026121004_guidance_task.rs"]
-mod m2026121004;
 
 pub struct Migration {
     pub id: i64,
@@ -76,10 +68,6 @@ pub const ALL: &[Migration] = &[
     m2026120701::MIGRATION,
     m2026120702::MIGRATION,
     m2026120801::MIGRATION,
-    m2026121001::MIGRATION,
-    m2026121002::MIGRATION,
-    m2026121003::MIGRATION,
-    m2026121004::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -258,82 +246,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(t.path().join(format!("t2.db.bak-{old}"))).unwrap(),
             "keep"
-        );
-    }
-
-    /// 遷移前已在執行、由 WebUI 開始 (對話的 origin 是 web) 的執行標為使用者開始；Auto 的與已結束的不變
-    #[test]
-    fn running_web_started_runs_are_marked_by_user() {
-        let c = Connection::open_in_memory().unwrap();
-        let before = ALL.iter().position(|m| m.name == "auto_run_by_user").unwrap();
-        run_list(&c, &ALL[..before]).unwrap();
-        c.execute_batch(
-            "INSERT INTO tasks (id, title, body, status, source, created_ms, updated_ms) VALUES (1, 't', '', 'claimed', 'user', 5, 6);
-             INSERT INTO chats (id, agent, environment, origin, state, task_id, title, created_ms, updated_ms) VALUES
-               ('w', 'a', 'default', 'web', 'running', 1, 't', 5, 6),
-               ('u', 'a', 'default', 'auto', 'running', 1, 't', 5, 6);
-             INSERT INTO auto_runs (id, agent, task_id, session, started_ms, ended_ms, slot, chat_id) VALUES
-               (1, 'a', 1, 's1', 5, NULL, 1, 'w'),
-               (2, 'a', 1, 's2', 5, NULL, 2, 'u'),
-               (3, 'a', 1, 's3', 5, 9, 3, 'w'),
-               (4, 'a', 1, 's4', 5, NULL, 4, NULL);",
-        )
-        .unwrap();
-        run(&c).unwrap();
-        let rows: Vec<(i64, i64)> = c
-            .prepare("SELECT id, by_user FROM auto_runs ORDER BY id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(rows, [(1, 1), (2, 0), (3, 0), (4, 0)]);
-    }
-
-    /// 既有的對話回填「曾經不受信任」：目前的任務或 Auto 執行過的任務不受信任 (或已不存在) 的設定；
-    /// 只處理過受信任任務的與一般對話不變
-    #[test]
-    fn chats_that_ran_untrusted_tasks_are_marked() {
-        let c = Connection::open_in_memory().unwrap();
-        let before = ALL.iter().position(|m| m.name == "chat_untrusted").unwrap();
-        run_list(&c, &ALL[..before]).unwrap();
-        c.execute_batch(
-            "INSERT INTO tasks (id, title, body, status, source, created_ms, updated_ms, untrusted) VALUES
-               (1, 't', '', 'done', 'user', 5, 6, 0),
-               (2, 'u', '', 'done', 'gitlab', 5, 6, 1);
-             INSERT INTO chats (id, agent, environment, origin, state, task_id, title, created_ms, updated_ms) VALUES
-               ('plain', 'a', 'default', 'web', 'idle', NULL, 't', 5, 6),
-               ('trusted', 'a', 'default', 'auto', 'idle', 1, 't', 5, 6),
-               ('now', 'a', 'default', 'auto', 'idle', 2, 't', 5, 6),
-               ('laundered', 'a', 'default', 'web', 'idle', 1, 't', 5, 6),
-               ('deleted', 'a', 'default', 'auto', 'idle', 99, 't', 5, 6),
-               ('ran_deleted', 'a', 'default', 'web', 'idle', 1, 't', 5, 6);
-             INSERT INTO auto_runs (id, agent, task_id, session, started_ms, ended_ms, slot, chat_id) VALUES
-               (1, 'a', 1, 's1', 5, 9, 1, 'trusted'),
-               (2, 'a', 2, 's2', 5, 9, 1, 'laundered'),
-               (3, 'a', 1, 's3', 5, 9, 1, 'laundered'),
-               (4, 'a', 98, 's4', 5, 9, 1, 'ran_deleted');",
-        )
-        .unwrap();
-        run(&c).unwrap();
-        let rows: Vec<(String, i64)> = c
-            .prepare("SELECT id, untrusted FROM chats ORDER BY id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let rows: Vec<(&str, i64)> = rows.iter().map(|(a, b)| (a.as_str(), *b)).collect();
-        assert_eq!(
-            rows,
-            [
-                ("deleted", 1),
-                ("laundered", 1),
-                ("now", 1),
-                ("plain", 0),
-                ("ran_deleted", 1),
-                ("trusted", 0)
-            ]
         );
     }
 

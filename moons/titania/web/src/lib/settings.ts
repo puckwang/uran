@@ -6,7 +6,7 @@ import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui";
 
-export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
+export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
   | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] };
 
@@ -26,23 +26,6 @@ const INT: Kind = { t: "int" };
 const TEXT: Kind = { t: "text" };
 const MONO: Kind = { t: "text", mono: true };
 const LIST: Kind = { t: "list" };
-
-/** `agent.memory` 的下限 (512m，與 core 的 MIN_AGENT_MEMORY 相同) */
-const MIN_MEMORY = 512n << 20n;
-const SHIFT: Record<string, bigint> = { k: 10n, m: 20n, g: 30n };
-
-/** `agent.memory`：數字＋單位 (k、m、g，必填，小寫)、至少 512m (同 core 的 size_bytes；以 BigInt 換算，不會溢位) */
-export function checkMemory(s: string): Check {
-  const m = /^([0-9]+)([kmg])$/.exec(s);
-  const ok = m !== null && BigInt(m[1]!) << SHIFT[m[2]!]! >= MIN_MEMORY && BigInt(m[1]!) << SHIFT[m[2]!]! < 1n << 64n;
-  return ok ? null : "數字加單位 (k、m、g)，至少 512m，例如 8g";
-}
-
-/** `agent.cpus`：大於 0、最多 1024 的數字 (只能有數字與小數點，同 core) */
-export function checkCpus(s: string): Check {
-  const n = Number(s);
-  return /^[0-9.]+$/.test(s) && /[0-9]/.test(s) && Number.isFinite(n) && n > 0 && n <= 1024 ? null : "大於 0、最多 1024 的數字，例如 4 或 1.5";
-}
 /** 未設定時沿用 `gitlab.trusted_users` 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
@@ -81,8 +64,8 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "資源",
       rows: [
-        { key: "agent.memory", label: "記憶體", kind: { t: "text", mono: true, check: checkMemory } },
-        { key: "agent.cpus", label: "CPU", kind: { t: "text", mono: true, check: checkCpus } },
+        { key: "agent.memory", label: "記憶體", kind: MONO },
+        { key: "agent.cpus", label: "CPU", kind: MONO },
       ],
     },
     {
@@ -224,7 +207,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.user", label: "帳號", kind: MONO },
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
-        { key: "web.chat_minutes", label: "對話每回合時限 (分鐘)", kind: INT },
       ],
     },
   ],
@@ -234,10 +216,10 @@ export const FORMS: Record<FormSection, Group[]> = {
 export const HELP: Record<string, string> = {
   engine: "容器引擎。auto 時自動偵測 Podman 或 Docker。預設 auto。",
   workspace: "agent 的工作區 (主機上的絕對路徑)，掛在容器的 /workspace。預設在家目錄下。儲存後為待確認；舊資料不搬移，下次啟動時重建 agent 與 oberon 容器。",
-  "agent.memory": "agent 容器的記憶體上限，需單位 (k、m、g)，至少 512m。預設 8g。下次啟動時重建 agent 容器。",
+  "agent.memory": "agent 容器的記憶體上限。預設 8g。下次啟動時重建 agent 容器。",
   "agent.cpus": "agent 容器的 CPU 上限。預設 4；超過容器引擎可用的數量時自動調降。",
-  "agent.git_user_name": "agent commit 的作者名稱。預設 Claude Agent。uran start 重建容器後生效。",
-  "agent.git_user_email": "agent commit 的作者 email。預設 claude-agent@localhost。uran start 重建容器後生效。",
+  "agent.git_user_name": "agent commit 的作者名稱。預設 Claude Agent。",
+  "agent.git_user_email": "agent commit 的作者 email。預設 claude-agent@localhost。",
   "agent.image_max_age_days": "agent image 建置超過這麼多天時提醒重建。預設 7，0 為不提醒。",
   "agent.npm_min_age_days": "建置 agent image 時，Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本。預設 3；縮短或 0 會放寬。改變後下次啟動重建 image。",
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
@@ -286,7 +268,7 @@ export const HELP: Record<string, string> = {
   "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
   "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
-  "gitlab.comment_prefix": "加在 agent 的留言與回覆、送出審查的總結、MR 描述之前 (一行，最多 255 字；{agent} 換成 Agent 名稱；可用 sub、sup、b、i、em、strong、small、br 標籤，例：<sub>此內容由 {agent} 產生。</sub>)。不能以 / 開頭 (quick action)，不能有 @mention 與圖片。空白為不加。下次啟動生效。",
+  "gitlab.comment_prefix": "加在 agent 的留言與回覆、送出審查的總結、MR 描述之前 (一行，最多 255 字；{agent} 換成 Agent 名稱；可用 HTML，例：<sub>此內容由 {agent} 產生。</sub>)。不能以 / 開頭 (quick action)。空白為不加。下次啟動生效。",
   "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_dir、mcp。預設 claude_md；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",
@@ -298,7 +280,6 @@ export const HELP: Record<string, string> = {
   "web.user": "WebUI 的帳號。預設 uran。網頁上唯讀。",
   "web.idle_minutes": "閒置多久自動登出 (5 到 480 分鐘)。預設 30。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
-  "web.chat_minutes": "對話每個回合最多跑多久 (1 到 1440 分鐘)，到了停止，下一句接續。預設 300。等你回答權限詢問的時間不計入 (最多不計入同樣的長度)；沒回答而逾時的不扣除。延長屬於放寬。下一個回合生效。",
 };
 
 /**
@@ -309,8 +290,6 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "workspace",
   "agent.memory",
   "agent.cpus",
-  "agent.git_user_name",
-  "agent.git_user_email",
   "agent.npm_min_age_days",
   "agent.apt_packages",
   "agent.lsp",
@@ -357,8 +336,7 @@ export function splitList(s: string): string[] {
 }
 
 const MAX_INT = 1_000_000_000;
-/** 文字欄位的上限 (字元；同 proto) */
-export const MAX_TEXT = 255;
+const MAX_TEXT = 255;
 const MAX_ITEMS = 100;
 
 /** 子集合的草稿切換一個選項 (結果依選項順序) */
@@ -402,7 +380,7 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
     case "text": {
       // 清空 = 恢復預設值
       if (s === "") return { value: null };
-      const e = checkLength(s) ?? checkText(s, false) ?? kind.check?.(s) ?? null;
+      const e = checkLength(s) ?? checkText(s, false);
       return e ? { error: e } : { value: s };
     }
   }
@@ -444,10 +422,4 @@ export type SecretName = (typeof SECRET_NAMES)[number];
 export function checkSecret(s: string): Check {
   if (s.length < 1 || s.length > 4095) return "1 到 4095 個字元";
   return /^[\x21-\x7e]+$/.test(s) ? null : "只能用可見的 ASCII 字元 (不含空白)";
-}
-
-/** 待確認的提案的說明 (ⓘ)：提議的值 (恢復預設時為「恢復預設」) 與套用方式；輸入框仍是目前的值 */
-export function pendingTip(proposed: string | null | undefined): string {
-  const v = proposed == null ? "恢復預設" : proposed === "" ? "(空白)" : proposed;
-  return `提議的值：${v}。在終端機執行 uran confirm 才套用 (輸入框是目前的值)`;
 }

@@ -5,11 +5,9 @@
 
 pub mod admin;
 pub mod agents;
-pub mod chats;
 pub mod dashboard;
 pub mod domain;
 pub mod json;
-pub mod registry;
 pub mod review;
 pub mod settings;
 pub mod text;

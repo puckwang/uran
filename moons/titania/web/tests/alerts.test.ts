@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource } from "../src/lib/alerts";
+import { allAlerts, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource } from "../src/lib/alerts";
 
 const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
 const now = Date.parse("2026-12-08T03:00:00Z");
@@ -37,28 +37,12 @@ describe("待處理 (鈴鐺)", () => {
 
   it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "questions", count: 2, at_ms: 7, task_id: 41 }] }), now);
-    expect(a).toEqual({ key: "questions:2:41:7", tone: "warn", at: new Date(7), text: "Agent 有 2 個提問等待回答", go: { label: "回答", to: "#/tasks?id=41" } });
+    expect(a).toEqual({ key: "questions:2", tone: "warn", at: new Date(7), text: "Agent 有 2 個提問等待回答", go: { label: "回答", to: "#/tasks?id=41" } });
     expect(pendingText({ kind: "questions", count: 1, task_id: 3 })).toEqual({ text: "Agent 有 1 個提問等待回答", to: "#/tasks?id=3" });
     for (const bad of [undefined, 0, -1, 1.5, Number.NaN, 2 ** 60, "5" as unknown as number]) {
       expect(pendingText({ kind: "questions", count: 1, task_id: bad }).to).toBe("#/tasks");
     }
     expect(allAlerts(base({ pending: [{ kind: "questions", count: 0, task_id: 1 }] }), now)).toEqual([]);
-  });
-
-  it("MR 上待送出的 draft note：連到最早的 draft 所屬的任務 (可略過)；沒有任務 id 時到任務清單", () => {
-    const [a] = allAlerts(base({ pending: [{ kind: "drafts", count: 3, at_ms: 5, task_id: 12 }] }), now);
-    expect(a).toEqual({ key: "drafts:3:12:5", tone: "warn", at: new Date(5), text: "MR 上有 3 則 bot 的 draft note 待送出", go: { label: "查看", to: "#/tasks?id=12" } });
-    expect(pendingText({ kind: "drafts", count: 1 }).to).toBe("#/tasks");
-    expect(pendingText({ kind: "drafts", count: 1, task_id: -3 }).to).toBe("#/tasks");
-    expect(allAlerts(base({ pending: [{ kind: "drafts", count: 0, task_id: 1 }] }), now)).toEqual([]);
-  });
-
-  it("等待回答的權限詢問：「回答」到對話頁", () => {
-    const [a] = allAlerts(base({ pending: [{ kind: "chat_permit", count: 2, at_ms: 9 }] }), now);
-    expect(a).toEqual({ key: "chat_permit:2:9", tone: "warn", at: new Date(9), text: "2 個權限詢問等待回答", go: { label: "回答", to: "#/chats" }, sticky: true });
-    // 權限詢問不能略過 (10 分鐘就逾時)
-    expect(canSkip(a!)).toBe(false);
-    expect(allAlerts(base({ pending: [{ kind: "chat_permit", count: 0 }] }), now)).toEqual([]);
   });
 
   it("配額的重置時間已過 (agent 沒有再回報)：視為未知，不列", () => {
@@ -101,31 +85,5 @@ describe("條款風險 (鈴鐺)", () => {
     expect(allAlerts(base({ terms: view("single", "使用 Claude 訂閱 (OAuth)") }), now)).toEqual([]);
     expect(allAlerts(base({ terms: view("none", null) }), now)).toEqual([]);
     expect(allAlerts(base({ terms: view("blocked", null) }), now)).toEqual([]);
-  });
-});
-
-describe("設定遷移 (鈴鐺)", () => {
-  it("在待處理直接套用 (沒有連結)，不能略過；其他提醒照常可略過", () => {
-    const a = allAlerts({ pending: [{ kind: "migration", count: 1 }, { kind: "proposals", count: 1 }], outdated: 0, quota: null });
-    const m = a.find((x) => x.text === "設定遷移待確認")!;
-    expect(m).toMatchObject({ tone: "warn", go: null, migrate: true, sticky: true });
-    expect(canSkip(m)).toBe(false);
-    expect(canSkip(a.find((x) => x.key.startsWith("proposals"))!)).toBe(true);
-    // 數量為 0：沒有這一項
-    expect(allAlerts({ pending: [{ kind: "migration", count: 0 }], outdated: 0, quota: null })).toEqual([]);
-  });
-});
-
-describe("略過的 key 含項目", () => {
-  it("同樣的數量、不同的最早一項：key 不同 (略過舊的不會蓋掉新的)", () => {
-    expect(alertKey({ kind: "questions", count: 1, at_ms: 100, task_id: 3 })).toBe("questions:1:3:100");
-    expect(alertKey({ kind: "questions", count: 1, at_ms: 200, task_id: 4 })).toBe("questions:1:4:200");
-    expect(alertKey({ kind: "proposals", count: 2 })).toBe("proposals:2");
-    expect(alertKey({ kind: "proposals", count: 2, at_ms: null })).toBe("proposals:2");
-    expect(alertKey({ kind: "image_stale", count: 9, at_ms: 5 })).toBe("image_stale");
-  });
-
-  it("image 過舊的按鈕是「查看」(WebUI 不能重建)", () => {
-    expect(pendingText({ kind: "image_stale", count: 9 }).to).toBe("#/settings/version");
   });
 });

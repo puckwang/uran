@@ -117,7 +117,7 @@ fn data_directory_is_created_private() {
     let mode = std::fs::metadata(&e.uran).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
     assert!(e.uran.join("build/compose.yml").is_file());
-    assert!(e.uran.join("build/config/egress/_global.txt").is_file());
+    assert!(e.uran.join("build/config/allowlist.txt").is_file());
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         stdout(&ok(&["network", "list"])),
         "api.anthropic.com\nplatform.claude.com\nexample.com\ngithub.com\n"
     );
-    let allowlist = std::fs::read_to_string(e.uran.join("build/config/egress/_global.txt")).unwrap();
+    let allowlist = std::fs::read_to_string(e.uran.join("build/config/allowlist.txt")).unwrap();
     assert!(allowlist.lines().any(|l| l == "github.com"), "{allowlist}");
     ok(&["network", "remove", "github.com"]);
     assert_eq!(
@@ -150,7 +150,7 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         stdout(&ok(&["network", "list"])),
         "api.anthropic.com\nplatform.claude.com\nexample.com\n"
     );
-    let allowlist = std::fs::read_to_string(e.uran.join("build/config/egress/_global.txt")).unwrap();
+    let allowlist = std::fs::read_to_string(e.uran.join("build/config/allowlist.txt")).unwrap();
     assert!(
         allowlist.ends_with("api.anthropic.com\nplatform.claude.com\nexample.com\n"),
         "{allowlist}"
@@ -174,39 +174,6 @@ fn network_and_package_allowlists_are_edited_through_commands() {
     assert!(portia.contains("\"react\""), "{portia}");
     let audit = std::fs::read_dir(e.uran.join("state/audit")).unwrap().count();
     assert_eq!(audit, 1, "changes are audited");
-}
-
-/// 繞過：網域的移除不分大小寫 (清單已正規化為小寫)；尾點等變形視為不同的項目，移除失敗 (不回報成功)，
-/// 清單與 egress 讀取的白名單都不變
-#[test]
-fn network_remove_variants_never_fake_success() {
-    let e = env();
-    let ok = |args: &[&str]| {
-        let out = run(&e, &e.home, args, None);
-        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-    };
-    let global = || std::fs::read_to_string(e.uran.join("build/config/egress/_global.txt")).unwrap();
-    ok(&["network", "allow", "example.com"]);
-    for bad in [
-        "example.com.",
-        "www.example.com",
-        ".example.com",
-        "example.com%2e",
-        "example.co",
-    ] {
-        let out = run(&e, &e.home, &["network", "remove", bad], None);
-        assert_eq!(out.status.code(), Some(2), "{bad}");
-        assert!(global().lines().any(|l| l == "example.com"), "{bad}: unchanged");
-    }
-    ok(&["network", "remove", "EXAMPLE.Com"]);
-    assert!(!global().to_ascii_lowercase().contains("example.com"), "{}", global());
-    // 放行規則只引用目錄掛載的白名單；舊的單檔白名單不再寫出
-    let access = std::fs::read_to_string(e.uran.join("build/config/access.conf")).unwrap();
-    assert!(
-        access.contains("dstdomain -n \"/etc/squid/env/_global.txt\""),
-        "{access}"
-    );
-    assert!(!e.uran.join("build/config/allowlist.txt").exists());
 }
 
 /// `uran package upstream`：私有 registry 的新增、順序、移除；憑證只從 stdin 進到秘密與 portia 的掛載目錄，
@@ -401,7 +368,7 @@ fn package_upstreams_are_managed_through_commands() {
         assert!(text.contains("package.upstream"), "{text}");
     }
     // agent 的 egress 白名單不因此放寬
-    assert!(!read("build/config/egress/_global.txt").contains("nexus"));
+    assert!(!read("build/config/allowlist.txt").contains("nexus"));
     assert!(ok(&["secret", "list"], None).contains("registry-nexus"));
 
     // 更換憑證；上游還在時不可刪除；沒有這個上游的名稱不接受
@@ -1487,61 +1454,4 @@ fn confirm_refuses_without_a_terminal() {
     assert!(stderr(&out).contains("terminal"), "{}", stderr(&out));
     let out = run(&e, &e.home.clone(), &["confirm", "--yes"], None);
     assert_eq!(out.status.code(), Some(2), "no --yes flag");
-}
-
-/// `uran chat list|show|stop`：開始與送出只在 WebUI；agent 寫的文字中的控制、bidi、零寬字元換成 `?`；
-/// 沒有執行中的回合、不合格的 id 拒絕
-#[test]
-fn chats_are_listed_shown_and_refused_from_the_cli() {
-    use uran::tasks::chats;
-    let e = env();
-    let ok = |args: &[&str]| {
-        let out = run(&e, &e.home, args, None);
-        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-        stdout(&out)
-    };
-    ok(&["task", "list"]);
-    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    {
-        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
-        s.chat_create(ID, "main", "default", "web", None, "fix \u{1b}[2J it")
-            .unwrap();
-        let home = uran::home::Home::open_at(&e.uran).unwrap();
-        let path = chats::event_path(&home, ID).unwrap();
-        let ev = |seq, kind: &str, text: &str| uran_web_proto::chats::ChatEvent {
-            seq,
-            turn: 1,
-            ..chats::event(kind, Some(text.into()))
-        };
-        chats::append(
-            &path,
-            &[
-                ev(1, "user", "hello"),
-                ev(2, "text", "line one\nline \u{202e}two\u{200b}"),
-                ev(3, "turn_end", "done"),
-            ],
-        )
-        .unwrap();
-    }
-    let list = ok(&["chat", "list"]);
-    assert!(list.contains(ID) && list.contains("main"), "{list}");
-    assert!(!list.contains('\u{1b}'), "{list}");
-    let show = ok(&["chat", "show", ID]);
-    assert!(
-        show.contains("hello") && show.contains("line one\n    line ?two?"),
-        "{show}"
-    );
-    assert!(!show.contains('\u{202e}') && !show.contains('\u{200b}'), "{show}");
-    for args in [
-        &["chat", "show", "0F8FAD5B-D9CB-469F-A165-70867728950E"][..],
-        &["chat", "show", "../../tasks"],
-        &["chat", "show", "0f8fad5b-d9cb-469f-a165-000000000000"],
-        &["chat", "stop", ID],
-        &["chat", "start", "main"],
-        &["chat", "send", ID, "hi"],
-    ] {
-        assert_ne!(run(&e, &e.home, args, None).status.code(), Some(0), "{args:?}");
-    }
-    let out = run(&e, &e.home, &["chat", "stop", ID], None);
-    assert!(stderr(&out).contains("no running turn"), "{}", stderr(&out));
 }

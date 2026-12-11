@@ -1,24 +1,23 @@
 // MR 任務上 bot 的 draft note (gitlab.mr.comment_draft)：純文字列出，全部送出與逐則刪除 (都先確認)
 
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { api } from "../api/client";
 import type { DraftList, DraftView, Published } from "../api/types";
-import { currentIds, MAX_DRAFTS_SHOWN, originLabel, publishMessage, publishableIds, staleDraft, staleFactLabel } from "../lib/drafts";
+import { MAX_DRAFTS_SHOWN, publishMessage, publishableIds } from "../lib/drafts";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Btn, Confirm, InfoTip, MessageBar, Tip, Txt } from "./ui";
 
 const HELP =
-  "gitlab.mr.comment_draft 開啟時，Agent 在 MR 上的留言先存成 bot 的 draft note (GitLab 上只有 bot 看得到)。送出後才公開；只送出這裡列出的，之後才新增的不會一起送出。任務取消、失敗或被新的 commit 取代時 draft 會保留：標示「其他任務」「已結束」「來源不明」的可能是過時的審查意見，可以只送出本任務的或逐則刪除。";
+  "gitlab.mr.comment_draft 開啟時，Agent 在 MR 上的留言先存成 bot 的 draft note (GitLab 上只有 bot 看得到)。送出後才公開；只送出這裡列出的，之後才新增的不會一起送出。";
 
-/** 送出：`all` 為清單上的全部 (含過時的可能)，否則只有本任務的 */
-type Pending = { kind: "publish"; ids: number[]; stale: DraftView[]; all: boolean } | { kind: "delete"; d: DraftView };
+type Pending = { kind: "publish"; ids: number[] } | { kind: "delete"; d: DraftView };
 
 const where = (d: DraftView) => (d.path ? `${d.path}${d.line ? `:${d.line}` : ""}` : d.reply ? "回覆討論串" : "MR 留言");
 
 export function DraftNotes({ taskId }: { taskId: number }) {
   const [open, setOpen] = useState(false);
-  const { data, error, initial, refreshing, reload } = useApi<DraftList>(open ? `/api/tasks/${taskId}/drafts` : null);
+  const { data, error, initial, reload } = useApi<DraftList>(open ? `/api/tasks/${taskId}/drafts` : null);
   const action = useAction();
   const [confirming, setConfirming] = useState<Pending | null>(null);
 
@@ -38,10 +37,6 @@ export function DraftNotes({ taskId }: { taskId: number }) {
     }
     reload();
   };
-
-  // 過時的可能：別的任務、已結束的任務、來源不明的 draft
-  const stale = data ? data.drafts.filter((d) => staleDraft(d, taskId)) : [];
-  const current = data ? currentIds(data, taskId) : null;
 
   return (
     <section className="tk-drafts" aria-label="Bot 的 draft note">
@@ -64,9 +59,6 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                       <span className="dim">
                         <Txt value={where(d)} />
                       </span>
-                      {originLabel(d, taskId) && (
-                        <span className="tag warn tk-draft-origin">{originLabel(d, taskId)}</span>
-                      )}
                       <span className="sp" />
                       <Btn className="danger sm" disabled={action.busy} onClick={() => setConfirming({ kind: "delete", d })}>
                         刪除
@@ -81,23 +73,13 @@ export function DraftNotes({ taskId }: { taskId: number }) {
               </ol>
               {data.total > data.drafts.length && <div className="dim">只列出前 {data.drafts.length} 則 (共 {data.total} 則)</div>}
               <div className="tk-actions">
-                {stale.length > 0 && current !== null && (
-                  <Btn
-                    primary
-                    busy={action.busy}
-                    disabled={action.busy}
-                    onClick={() => setConfirming({ kind: "publish", ids: current, stale: [], all: false })}
-                  >
-                    只送出本任務的 {current.length} 則
-                  </Btn>
-                )}
                 <Btn
-                  primary={stale.length === 0}
+                  primary
                   busy={action.busy}
                   disabled={action.busy || publishableIds(data) === null}
                   onClick={() => {
                     const ids = publishableIds(data);
-                    if (ids) setConfirming({ kind: "publish", ids, stale, all: true });
+                    if (ids) setConfirming({ kind: "publish", ids });
                   }}
                 >
                   全部送出
@@ -105,7 +87,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                 {publishableIds(data) === null && (
                   <Tip text={`超過 ${MAX_DRAFTS_SHOWN} 則時無法一次送出 (只能送出看過的)：先刪除不要的，或在 GitLab 上分批送出`} />
                 )}
-                <Btn disabled={action.busy} busy={refreshing} onClick={reload}>
+                <Btn disabled={action.busy} onClick={reload}>
                   重新整理
                 </Btn>
               </div>
@@ -114,26 +96,14 @@ export function DraftNotes({ taskId }: { taskId: number }) {
         </>
       )}
       <Confirm
-        message={
-          confirming === null
-            ? null
-            : confirming.kind === "publish"
-              ? confirming.stale.length > 0
-                ? `送出 ${confirming.ids.length} 則 draft note？其中 ${confirming.stale.length} 則不屬於這個任務或任務已結束，可能是過時的審查意見。`
-                : `送出 ${confirming.ids.length} 則 draft note？`
-              : "刪除這則 draft note？"
-        }
+        message={confirming === null ? null : confirming.kind === "publish" ? `送出 ${confirming.ids.length} 則 draft note？` : "刪除這則 draft note？"}
         title={confirming?.kind === "publish" ? "送出 draft note" : "刪除 draft note"}
-        confirmLabel={confirming?.kind === "publish" ? (confirming.all ? "全部送出" : "送出") : "刪除"}
+        confirmLabel={confirming?.kind === "publish" ? "全部送出" : "刪除"}
         danger
         facts={
           confirming?.kind === "publish"
             ? [
                 ["數量", `${confirming.ids.length} 則 (上面列出的；之後才新增的不會送出)`],
-                ...confirming.stale.map((d): [string, ReactNode] => [
-                  staleFactLabel(d, taskId),
-                  <Txt value={`${where(d)}：${clean(d.note).slice(0, 120)}`} />,
-                ]),
                 ["公開", "送出後成為 MR 上的一般留言，所有看得到 MR 的人都看得到，無法改回 draft"],
               ]
             : confirming?.kind === "delete"

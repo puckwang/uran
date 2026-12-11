@@ -40,12 +40,7 @@ describe("parseLayout", () => {
 
   it("widget 的設定：整數且在範圍內才採用；門檻必須 warn < bad，否則兩個都用預設值", () => {
     expect(parseLayout("{}").opts).toEqual(DEFAULT_OPTIONS);
-    expect(parseLayout(JSON.stringify({ opts: { warn: 60, bad: 90, overdueMin: 10, agentRows: 3, agentSort: "tools", agentDir: 1 } })).opts).toEqual({ warn: 60, bad: 90, overdueMin: 10, agentRows: 3, agentSort: "tools", agentDir: 1, waitMode: "mini", recentMode: "list", boardAgent: "" });
-    // 處理序列與完成序列的 Agent：只收合格的名稱
-    expect(parseLayout(JSON.stringify({ opts: { boardAgent: "main" } })).opts.boardAgent).toBe("main");
-    for (const bad of ["Main", "1a", "a".repeat(33), "a b", "../x", 1, null]) {
-      expect(parseLayout(JSON.stringify({ opts: { boardAgent: bad } })).opts.boardAgent, String(bad)).toBe("");
-    }
+    expect(parseLayout(JSON.stringify({ opts: { warn: 60, bad: 90, overdueMin: 10, agentRows: 3, agentSort: "tools", agentDir: 1 } })).opts).toEqual({ warn: 60, bad: 90, overdueMin: 10, agentRows: 3, agentSort: "tools", agentDir: 1, waitMode: "mini", recentMode: "list" });
     // 警示門檻可到 100；Agent 列數 3–30；排序欄只收認得的
     expect(parseLayout(JSON.stringify({ opts: { warn: 99, bad: 100 } })).opts).toMatchObject({ warn: 99, bad: 100 });
     expect(parseLayout(JSON.stringify({ opts: { agentSort: "evil", agentDir: 2 } })).opts).toMatchObject({ agentSort: "run", agentDir: -1 });

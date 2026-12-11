@@ -9,7 +9,7 @@ async function login(page: Page) {
   await page.getByLabel("帳號").fill("uran");
   await page.getByLabel("密碼").fill("correct horse battery");
   await page.getByRole("button", { name: "登入" }).click();
-  await expect(page.locator("#main")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主要" })).toBeVisible();
 }
 
 /** CSP 違規、頁面錯誤、alert、style 屬性 (整份文件)；測試刻意觸發的 4xx 以外不可有 console 錯誤 */
@@ -47,9 +47,9 @@ test("導覽：順序與名稱 (Environment 獨立、稽核紀錄、分隔線後
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
   // 核准後面可能有待核准數 (前面的測試留下的)
-  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", /^對話(\d+|99\+)?$/, "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "系統", "設定"]);
+  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "系統", "設定"]);
   // 分隔線在「稽核紀錄」與「系統」之間；設定是最後一個 (貼齊導覽的最下方)
-  expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "Agent", "對話", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "系統", "設定"]);
+  expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "Agent", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "系統", "設定"]);
   await expect(nav.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");
   // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗，系統與設定貼齊最下方；絕對定位的內容 (.sr-only 等) 不撐高整頁
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
@@ -215,44 +215,6 @@ test("窄螢幕 (< 960px)：面板在清單下方，沒有拖曳把手", async (
   await done();
 });
 
-test("任務頁：標題欄在各寬度 (含面板開啟) 至少 200px，比其他欄寬；次要欄位先隱藏", async ({ page }) => {
-  const done = await guard(page);
-  await login(page);
-  for (const [w, blade] of [[900, true], [900, false], [1000, false], [1200, false], [1300, true], [1440, true]] as const) {
-    await page.setViewportSize({ width: w, height: 800 });
-    await page.goto(blade ? "/#/tasks?id=12" : "/#/tasks");
-    await expect(page.locator("td.tk-title").first()).toBeVisible();
-    const cols = await page.evaluate(() => [...document.querySelectorAll("table.grid thead th")].map((th) => [th.textContent ?? "", th.getBoundingClientRect().width] as const));
-    const title = cols.find(([t]) => t === "標題")![1];
-    expect(title, `${w} ${blade}`).toBeGreaterThanOrEqual(200);
-    for (const [t, width] of cols) if (t !== "標題") expect(width, `${w} ${blade} ${t}`).toBeLessThan(title);
-  }
-  await done();
-});
-
-test("任務：不在清單 (最新 200 筆) 內的舊任務，以網址開啟或以關鍵字 (伺服器篩選) 找得到", async ({ page }) => {
-  const done = await guard(page);
-  await login(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/tasks?id=3");
-  const blade = page.getByRole("complementary", { name: "詳細" });
-  await expect(blade.getByRole("heading", { level: 2 })).toHaveText("很久以前的任務");
-  await expect(blade).toContainText("完成");
-  // 不存在的任務
-  await page.goto("/#/tasks?id=999");
-  await expect(blade).toContainText("找不到任務 #999");
-  // 關鍵字送到伺服器 (停止輸入後)，清單出現舊任務
-  await page.goto("/#/tasks");
-  await page.getByRole("combobox", { name: "狀態" }).click();
-  await page.getByRole("option", { name: "全部" }).click();
-  const req = page.waitForRequest((r) => /\/api\/tasks\?status=all&q=%E5%BE%88%E4%B9%85$/.test(r.url()));
-  await page.getByPlaceholder("依標題篩選").fill(" 很久 ");
-  await req;
-  await expect(page.locator("tbody tr")).toHaveCount(1);
-  await expect(page.locator("td.tk-title")).toHaveText("很久以前的任務");
-  await done();
-});
-
 test("對話框：內容比視窗高時，標題與按鈕固定在視窗內，只有內容捲動", async ({ page }) => {
   const done = await guard(page);
   await page.setViewportSize({ width: 1280, height: 600 });
@@ -291,8 +253,7 @@ test("對話框：內容比視窗高時，標題與按鈕固定在視窗內，�
   // 確認對話框 (事實表) 也一樣：短視窗時按鈕仍看得到
   await page.setViewportSize({ width: 1280, height: 300 });
   await page.goto("/#/environments");
-  await page.getByRole("button", { name: "轉送 default 的 5173", exact: true }).click();
-  await page.getByRole("menuitem", { name: "永久轉送 default 的 5173" }).click();
+  await page.getByRole("button", { name: "永久轉送 default 的 5173" }).click();
   const confirm = page.getByRole("dialog", { name: "永久轉送" });
   const cb = (await confirm.getByRole("button", { name: "確認永久轉送" }).boundingBox())!;
   expect(cb.y + cb.height).toBeLessThanOrEqual(300);
@@ -399,45 +360,8 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await expect(preview.locator("strong")).toHaveText("回覆");
   await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
   await expect(dlg).toBeHidden();
-  await expect(page.getByText(/^已核准 #\d+ .+：the reply will be posted by the GitLab bot$/)).toBeVisible();
+  await expect(page.getByText("已核准：the reply will be posted by the GitLab bot")).toBeVisible();
   expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "改過的 **回覆**" }]);
-  await done();
-});
-
-test("draft note 的來源：別的或已結束任務的標示、只送出本任務的、全部送出時列出可能過時的；鈴鐺提醒待送出", async ({ page }) => {
-  const done = await guard(page);
-  await login(page);
-  await page.request.get("/__e2e/drafts?pending=1");
-  await page.goto("/#/");
-  const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
-  await bell.click();
-  const row = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "MR 上有 2 則 bot 的 draft note 待送出" });
-  await row.getByRole("link", { name: "查看" }).click();
-  await expect(page).toHaveURL(/#\/tasks\?id=12$/);
-  const section = page.getByRole("region", { name: "Bot 的 draft note" });
-  await section.getByRole("button", { name: "檢視 draft note" }).click();
-  const items = section.locator(".tk-draft-list > li");
-  await expect(items).toHaveCount(2);
-  await expect(items.first().locator(".tk-draft-origin")).toHaveCount(0);
-  await expect(items.nth(1).locator(".tk-draft-origin")).toHaveText("任務 #9 (已結束)");
-  // 全部送出：確認對話框列出可能過時的 draft；取消不送出
-  await section.getByRole("button", { name: "全部送出" }).click();
-  let dlg = page.getByRole("dialog", { name: "送出 draft note" });
-  await expect(dlg).toContainText("其中 1 則不屬於這個任務或任務已結束");
-  await expect(dlg.locator(".risk-facts")).toContainText("任務 #9 (已結束)");
-  await expect(dlg.locator(".risk-facts")).toContainText("src/login.ts:42：這裡要檢查 null");
-  await dlg.getByRole("button", { name: "取消" }).click();
-  expect(await page.request.get("/__e2e/drafts").then((r) => r.json())).toEqual([]);
-  // 只送出本任務的：不含別的任務留下的
-  await section.getByRole("button", { name: "只送出本任務的 1 則" }).click();
-  dlg = page.getByRole("dialog", { name: "送出 draft note" });
-  await expect(dlg).not.toContainText("不屬於這個任務");
-  await dlg.getByRole("button", { name: "送出", exact: true }).click();
-  await expect(page.getByText("已送出 1 則 draft note")).toBeVisible();
-  expect(await page.request.get("/__e2e/drafts").then((r) => r.json())).toEqual([[101]]);
-  await expect(items).toHaveCount(1);
-  await expect(section.getByRole("button", { name: /只送出本任務的/ })).toHaveCount(0);
-  await page.request.get("/__e2e/reset");
   await done();
 });
 

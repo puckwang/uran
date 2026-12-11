@@ -4,14 +4,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
-import { Icon } from "../components/Icon";
-import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SectionNav, SelectField, Tip, Txt } from "../components/ui";
-import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/auto";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SelectField, Tip, Txt } from "../components/ui";
+import { checkName, checkRange, LIST_MODES, modeText } from "../lib/auto";
 import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
-import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
+import { FORWARD_MAX, forwardable, forwardPeriod, forwardUrl } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
@@ -128,11 +126,11 @@ const ENV_RENAME_FACTS = [
 
 /** 轉送的說明 (「轉送」標題旁的 ⓘ) */
 const FORWARD_HELP =
-  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1。暫時轉送可以指定主機的 port (1024 以上；兩個 Environment 用同一個 port 時改用不同的主機 port)，到期後自動停止；永久轉送的主機 port 與容器相同 (1024 以上)，寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
+  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1，只能轉送 1024 以上的 port。暫時轉送到期後自動停止；永久轉送寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
 
-/** 轉送的事實 (暫時與永久共用)；主機的 port 未定時 (暫時轉送的對話框) 只寫容器的 port */
-const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null = p.port): Fact[] => [
-  ["轉送", hostPort === null ? `${clean(p.environment)} 的 port ${p.port} → 主機的 127.0.0.1` : `${clean(p.environment)} 的 port ${p.port} → ${forwardUrl(hostPort)}`],
+/** 轉送的事實 (暫時與永久共用) */
+const forwardFacts = (p: ListeningPort, period: string): Fact[] => [
+  ["轉送", `${clean(p.environment)} 的 port ${p.port} → ${forwardUrl(p.port)}`],
   ["網頁可以", "連到任何網站、讀取本機 localhost 的其他服務"],
   ["期間", period],
   ["建議", "只開啟你信任的內容，用完就停止"],
@@ -159,36 +157,24 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
           </tr>
         )}
         {ports.map((p) => {
-          // 永久轉送的主機 port 同容器的 port：1024 以上才能永久轉送；暫時轉送可以另外指定主機的 port
-          const permanentOk = forwardable(p.port);
+          const ok = forwardable(p.port);
+          const why = ok ? undefined : "只能轉送 1024 以上的 port";
           return (
             <tr key={p.port}>
               <td className="num mono">{p.port}</td>
               <td className="mono dim">{p.process ? <Txt value={p.process} /> : "—"}</td>
               <td className="env-act">
-                {forwardedFrom(forwards, p.port) ? (
+                {forwards.some((f) => f.port === p.port) ? (
                   <span className="dim">轉送中</span>
                 ) : (
-                  <Menu label={`轉送 ${p.environment} 的 ${p.port}`} title="轉送" buttonClass="btn env-fwd-btn" button={<>轉送 <Icon name="down" size={14} /></>}>
-                    {({ close }) => (
-                      <>
-                        <button type="button" role="menuitem" className="menu-item" aria-label={`暫時轉送 ${p.environment} 的 ${p.port}`} onClick={() => {
-                            close(false);
-                            onAsk({ kind: "temporary", port: p });
-                          }}
-                        >
-                          暫時轉送…
-                        </button>
-                        <button type="button" role="menuitem" className="menu-item" aria-label={`永久轉送 ${p.environment} 的 ${p.port}`} disabled={!permanentOk} title={permanentOk ? undefined : "永久轉送的主機 port 同容器的 port，要 1024 以上"} onClick={() => {
-                            close(false);
-                            onAsk({ kind: "permanent", port: p });
-                          }}
-                        >
-                          永久轉送…
-                        </button>
-                      </>
-                    )}
-                  </Menu>
+                  <>
+                    <Btn disabled={!ok} title={why} onClick={() => onAsk({ kind: "temporary", port: p })} aria-label={`暫時轉送 ${p.environment} 的 ${p.port}`}>
+                      暫時轉送
+                    </Btn>
+                    <Btn disabled={!ok} title={why} onClick={() => onAsk({ kind: "permanent", port: p })} aria-label={`永久轉送 ${p.environment} 的 ${p.port}`}>
+                      永久轉送
+                    </Btn>
+                  </>
                 )}
               </td>
             </tr>
@@ -199,13 +185,12 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
   );
 }
 
-function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
+function ForwardsTable({ env, forwards, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
   return (
     <table className="grid env-fwds" aria-label={`${env} 的轉送`}>
       <thead>
         <tr>
           <th>網址</th>
-          <th className="num">容器 port</th>
           <th>期間</th>
           <th>狀態</th>
           <th />
@@ -214,7 +199,7 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
       <tbody>
         {forwards.length === 0 && (
           <tr>
-            <td colSpan={5} className="empty">
+            <td colSpan={4} className="empty">
               沒有轉送
             </td>
           </tr>
@@ -226,15 +211,14 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
                 {forwardUrl(f.port)}
               </a>
             </td>
-            <td className="num mono">{f.container_port}</td>
             <td className={f.permanent ? "env-period" : "env-period dim"}>{forwardPeriod(f)}</td>
             <td>
               {f.active ? (
                 <Dot tone="ok">轉送中</Dot>
               ) : (
                 <span className="env-wait">
-                  <span className="chip warn">{forwardWait(running).label}</span>
-                  <Tip tone="info" text={forwardWait(running).why} />
+                  <Dot tone="warn">尚未開始</Dot>
+                  <span className="env-hint">容器沒在執行或 port 被占用；每 30 秒重試</span>
                 </span>
               )}
             </td>
@@ -257,20 +241,7 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
     ["套件", <>{modeText(e.packages_mode)} <span className="dim">· {e.effective_packages} 個</span></>],
     ["套件請求", optionText(REQUESTS, e.package_requests)],
     ["生命週期", e.lifecycle === "idle" ? `閒置 ${e.idle_minutes} 分鐘停止` : optionText(LIFECYCLE, e.lifecycle)],
-    [
-      "Agent",
-      e.agents.length > 0 ? (
-        <span className="env-agents">
-          {e.agents.map((a) => (
-            <a key={a} className="chip env-agent" href={href({ page: "agent", name: a })}>
-              {clean(a)}
-            </a>
-          ))}
-        </span>
-      ) : (
-        <span className="mute">—</span>
-      ),
-    ],
+    ["Agent", e.agents.length > 0 ? <Txt value={e.agents.join("、")} /> : <span className="mute">—</span>],
   ];
   return (
     <section className="dsec env-card" aria-label={`Environment ${clean(e.name)}`}>
@@ -299,7 +270,7 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
           <h3 className="ag-h">
             轉送 <InfoTip id={`env-fwd-${clean(e.name)}`} text={FORWARD_HELP} label="轉送的說明" />
           </h3>
-          <ForwardsTable env={e.name} forwards={forwards} running={e.container === "running"} stopping={stopping} busy={busy} onStop={onStop} />
+          <ForwardsTable env={e.name} forwards={forwards} stopping={stopping} busy={busy} onStop={onStop} />
         </div>
       </div>
     </section>
@@ -327,7 +298,7 @@ export function Environments() {
   const stop = async (f: ForwardView) => {
     setStopping(f.port);
     try {
-      await act.run(() => api("/api/forwards/stop", { method: "POST", body: stopBody(f) }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`);
+      await act.run(() => api("/api/forwards/stop", { method: "POST", body: { port: f.port } }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`);
     } finally {
       setStopping(null);
     }
@@ -366,13 +337,11 @@ export function Environments() {
           max={FORWARD_MAX}
           initial={30}
           confirmLabel="確認轉送"
-          risk={{ headline: "Agent 的網頁會在你的瀏覽器執行，不受 egress 白名單限制。", facts: forwardFacts(ask.port, "到期後自動停止", null) }}
-          hostPort={defaultHostPort(ask.port.port, (fwd.data ?? []).map((f) => f.port))}
+          risk={{ headline: "Agent 的網頁會在你的瀏覽器執行，不受 egress 白名單限制。", facts: forwardFacts(ask.port, "到期後自動停止") }}
           onClose={() => setAsk(null)}
-          onSubmit={async (minutes, hostPort) => {
-            const host = hostPort ?? ask.port.port;
-            await start({ environment: ask.port.environment, port: ask.port.port, ...(host === ask.port.port ? {} : { host_port: host }), minutes, permanent: false });
-            act.setNotice(`已轉送到 ${forwardUrl(host)}`);
+          onSubmit={async (minutes) => {
+            await start({ environment: ask.port.environment, port: ask.port.port, minutes, permanent: false });
+            act.setNotice(`已轉送到 ${forwardUrl(ask.port.port)}`);
           }}
         />
       )}
@@ -418,9 +387,9 @@ function ListField({ label, name, value, error, onChange, rows = 3, disabled = f
   );
 }
 
-function Group({ title, help, id, children }: { title: string; help?: string; id?: string; children: ReactNode }) {
+function Group({ title, help, children }: { title: string; help?: string; children: ReactNode }) {
   return (
-    <section id={id} tabIndex={id ? -1 : undefined} className="dsec" aria-label={title}>
+    <section className="dsec" aria-label={title}>
       <h2 className="ag-h">
         {title}
         {help && (
@@ -434,14 +403,6 @@ function Group({ title, help, id, children }: { title: string; help?: string; id
     </section>
   );
 }
-
-/** Environment 頁的區段 (頁首的區段導覽) */
-const ENV_SECTIONS = [
-  { id: "env-sec-domains", label: "網域" },
-  { id: "env-sec-packages", label: "套件" },
-  { id: "env-sec-container", label: "容器" },
-  { id: "env-sec-claude", label: "Claude 設定" },
-] as const;
 
 /** 新增 (name 為 null) 或編輯；預設的 default 不可刪除 */
 export function EnvironmentPage({ name }: { name: string | null }) {
@@ -547,31 +508,25 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       )}
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
-        {!isNew && <SectionNav label="區段" items={ENV_SECTIONS} />}
         <form aria-label="Environment 設定" onSubmit={(e) => void submit(e)} noValidate>
-          {!isNew && agents.length > 0 && (
-            <p className="env-note env-top env-agents">
-              使用中的 Agent
-              {agents.map((a) => (
-                <a key={a} className="chip env-agent" href={href({ page: "agent", name: a })}>
-                  {clean(a)}
-                </a>
-              ))}
-              {canDelete && <Tip tone="info" text="有 Agent 使用時無法刪除" />}
+          {canDelete && agents.length > 0 && (
+            <p className="env-note env-top">
+              使用中的 Agent：{agents.map(clean).join("、")} <Tip tone="info" text="有 Agent 使用時無法刪除" />
             </p>
           )}
+          {!canDelete && !isNew && agents.length > 0 && <p className="env-note env-top">使用中的 Agent：{agents.map(clean).join("、")}</p>}
           {isNew && (
             <Group title="基本">
-              <Field label="名稱" error={errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
-                <input id="env-new-name" name="name" className="mono" value={d.name} maxLength={NAME_MAX} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+              <Field label="名稱" error={errors.name}>
+                <input name="name" className="mono" value={d.name} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
               </Field>
             </Group>
           )}
-          <Group id="env-sec-domains" title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。繼承全域時不使用這裡的清單。">
+          <Group title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。繼承全域時不使用這裡的清單。">
             <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
             <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} disabled={d.domains_mode === "inherit"} />
           </Group>
-          <Group id="env-sec-packages" title="套件" help="繼承全域時不使用這裡的清單。">
+          <Group title="套件" help="繼承全域時不使用這裡的清單。">
             <SelectField name="packages_mode" label="套件與全域白名單" value={d.packages_mode} options={LIST_MODES} onChange={set("packages_mode")} />
             <div className="env-cols">
               <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} disabled={d.packages_mode === "inherit"} />
@@ -580,7 +535,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
             </div>
             <SelectField name="package_requests" label="清單外的套件請求" value={d.package_requests} options={REQUESTS} onChange={set("package_requests")} />
           </Group>
-          <Group id="env-sec-container" title="容器">
+          <Group title="容器">
             <div className="env-cols">
               <SelectField name="lifecycle" label="生命週期" value={d.lifecycle} options={LIFECYCLE} onChange={set("lifecycle")} />
               <Field label="閒置多久停止 (分鐘，5–1440)" error={errors.idle_minutes}>
@@ -588,8 +543,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </div>
           </Group>
-          <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
-            {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
+          <div className="ag-actions">
             {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
             <span className="sp" />
             <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
@@ -622,7 +576,6 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         ]}
         title="刪除 Environment"
         confirmLabel="刪除"
-        typeName={d.name}
         danger
         onCancel={() => setAsking(false)}
         onConfirm={() => {

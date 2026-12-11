@@ -24,9 +24,6 @@ const WRITE_FACTOR: u32 = 6;
 /// 從 GitHub 或 GitLab 取得 Skill 等 (`claude.add`、`claude.update`、marketplace 的登錄與瀏覽，啟動容器或逐檔讀取
 /// 1024 個檔案)：15 秒 → 10 分鐘
 const FETCH_FACTOR: u32 = 40;
-/// 慢的 op (寫入、啟動容器或讀 GitLab 的讀取、從 GitHub 取得) 同時佔用 core 名額的上限：
-/// 其餘名額 ([`MAX_INFLIGHT`] − 這個數) 一定留給一般讀取 (總覽、任務、核准、即時更新)
-const MAX_SLOW: usize = 4;
 /// init 前的連線上限與等待時間
 const MAX_PENDING: usize = 4;
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,11 +57,7 @@ pub enum CallError {
 }
 
 /// 等待回覆的請求：回覆的去處與 core 端的名額 (收到回覆或通道中斷時才釋放；HTTP 端逾時不釋放)
-type Waiter = (
-    oneshot::Sender<Result<serde_json::Value, String>>,
-    OwnedSemaphorePermit,
-    Option<OwnedSemaphorePermit>,
-);
+type Waiter = (oneshot::Sender<Result<serde_json::Value, String>>, OwnedSemaphorePermit);
 
 #[derive(Default)]
 struct Inner {
@@ -80,8 +73,6 @@ pub struct Core {
     pending_conns: AtomicUsize,
     /// 送往 core、還沒收到回覆的請求 (core 的上限 [`MAX_INFLIGHT`])：滿了就排隊，不讓 core 回 busy
     slots: Arc<Semaphore>,
-    /// 慢的 op 另外要拿的名額 ([`MAX_SLOW`])：先拿這個再拿 `slots`，慢的 op 再多也不會佔滿 `slots`
-    slow_slots: Arc<Semaphore>,
     timeout: Duration,
     config: watch::Sender<Option<Arc<Config>>>,
 }
@@ -179,7 +170,6 @@ impl Core {
             next_id: AtomicU64::new(1),
             pending_conns: AtomicUsize::new(0),
             slots: Arc::new(Semaphore::new(MAX_INFLIGHT)),
-            slow_slots: Arc::new(Semaphore::new(MAX_SLOW)),
             timeout,
             config: watch::channel(None).0,
         })
@@ -207,14 +197,12 @@ impl Core {
     pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
-        let fetch = matches!(
+        let wait = if matches!(
             op,
             Op::ClaudeAdd(_) | Op::ClaudeUpdate(_) | Op::MarketAdd(_) | Op::MarketBrowse(_)
-        );
-        let slow = fetch || op.slow();
-        let wait = if fetch {
+        ) {
             self.timeout * FETCH_FACTOR
-        } else if slow {
+        } else if op.slow() {
             self.timeout * WRITE_FACTOR
         } else {
             self.timeout
@@ -230,14 +218,6 @@ impl Core {
         }
         // 排隊的時間算在等待時間內
         let deadline = tokio::time::Instant::now() + wait;
-        let slow_permit = if slow {
-            let Ok(Ok(p)) = tokio::time::timeout_at(deadline, self.slow_slots.clone().acquire_owned()).await else {
-                return Err(CallError::Timeout);
-            };
-            Some(p)
-        } else {
-            None
-        };
         let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned()).await else {
             return Err(CallError::Timeout);
         };
@@ -248,7 +228,7 @@ impl Core {
                 return Err(CallError::NotConnected);
             };
             let tx = tx.clone();
-            g.pending.insert(id, (otx, permit, slow_permit));
+            g.pending.insert(id, (otx, permit));
             tx
         };
         if tx.send(line).await.is_err() {
@@ -337,7 +317,7 @@ impl Core {
             };
             // 名額 (permit) 在這個區塊結束時釋放
             let waiter = self.inner.lock().await.pending.remove(&reply.id);
-            if let Some((waiter, _permit, _slow)) = waiter {
+            if let Some((waiter, _permit)) = waiter {
                 let _ = waiter.send(value);
             }
         }

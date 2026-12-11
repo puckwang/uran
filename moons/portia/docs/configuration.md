@@ -10,16 +10,15 @@
 
 ## `[server]`
 
-- `listen` (預設 `0.0.0.0:8080`)：監聽位址
-- `public_url` (預設 無)：客戶端實際連線的網址
-    - 任一啟用的生態系為 `enforce` 時必填
-    - 未設定時依 Host header 推算，可被偽造
-    - 對外 port 或網域改變時要跟著改
-- `trust_forwarded` (預設 `false`)：信任 `X-Forwarded-*` header
-    - 前面有 reverse proxy 時才開
-    - 來源 IP 取 `X-Forwarded-For` 最後一個值
-- `tls_cert`、`tls_key` (預設 未設定)：PEM 格式的 HTTPS 憑證鏈與私鑰
-    - 見下方
+| 欄位 | 預設 | 說明 | 備註 |
+|---|---|---|---|
+| `listen` | `0.0.0.0:8080` | 監聽位址 | |
+| `public_url` | 無 | 客戶端實際連線的網址 | 任一啟用的生態系為 `enforce` 時必填 |
+| | | | 未設定時依 Host header 推算，可被偽造 |
+| | | | 對外 port 或網域改變時要跟著改 |
+| `trust_forwarded` | `false` | 信任 `X-Forwarded-*` header | 前面有 reverse proxy 時才開 |
+| | | | 來源 IP 取 `X-Forwarded-For` 最後一個值 |
+| `tls_cert`、`tls_key` | 未設定 | PEM 格式的 HTTPS 憑證鏈與私鑰 | 見下方 |
 
 HTTPS：
 
@@ -31,16 +30,16 @@ HTTPS：
 
 ## `[audit]`
 
-- `stdout` (預設 `true`)：輸出到 stdout
-- `dir` (預設 無)：同時寫入這個目錄
-    - 每日一檔 `audit-YYYY-MM-DD.jsonl`，以 UTC 分日
-    - append 寫入
-- `retention_days` (預設 `0`)：檔案保留天數，含今天
-    - 日期前進換檔時刪除更早的檔案
-    - `0` 為全部保留
-    - 只刪符合檔名格式的一般檔案
-
-<!-- -->
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `stdout` | `true` | 輸出到 stdout |
+| `dir` | 無 | 同時寫入這個目錄 |
+| | | 每日一檔 `audit-YYYY-MM-DD.jsonl`，以 UTC 分日 |
+| | | append 寫入 |
+| `retention_days` | `0` | 檔案保留天數，含今天 |
+| | | 日期前進換檔時刪除更早的檔案 |
+| | | `0` 為全部保留 |
+| | | 只刪符合檔名格式的一般檔案 |
 
 - 刪除的基準日取「今天」與「既有檔案最新日期的隔天」中較早的一天。
 - 所以主機時鐘跳到未來時，不會一次刪光歷史。
@@ -50,9 +49,9 @@ HTTPS：
 
 ## `[learn]`
 
-- `until_unix` (預設 無)：學習模式的到期時間，單位 unix 秒
-
-<!-- -->
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `until_unix` | 無 | 學習模式的到期時間，單位 unix 秒 |
 
 - 到期前，`enforce` 的生態系對不在白名單的套件只記錄、不阻擋，reason 為 `learn-mode`。
 - 無法辨識的請求仍然拒絕。
@@ -62,19 +61,17 @@ HTTPS：
 
 ## `[npm]`、`[nuget]`、`[pypi]`
 
-- `enabled` (預設 `true`)：是否啟用
-- `upstream` (預設 見下表)：上游網址
-    - 多個上游見 [`upstreams`](#npmupstreamsnugetupstreams)
-- `hosts` (預設 見下表)：允許經 `~/{host}/` 轉發的位置
-    - 可寫 `host`、origin 或帶路徑前綴的網址
-    - 只寫 host 時預設 https
-- `mode` (預設 `record`)：`record` 只記錄，`enforce` 不在白名單回 403
-- `allow` (預設 `[]`)：白名單
-    - 支援 `*`，版本全放行
-- `restore_tarball_urls` (預設 `false`)：metadata 內的網址不改寫成 Portia
-    - 只限 npm、單一上游
-    - 不可與 `hosts`、`upstreams` 併用
-    - 見下方
+| 欄位 | 預設 | 說明 | 備註 |
+|---|---|---|---|
+| `enabled` | `true` | 是否啟用 | |
+| `upstream` | 見下表 | 上游網址 | 多個上游見 [`upstreams`](#npmupstreamsnugetupstreams) |
+| `hosts` | 見下表 | 允許經 `~/{host}/` 轉發的位置 | 可寫 `host`、origin 或帶路徑前綴的網址 |
+| | | | 只寫 host 時預設 https |
+| `mode` | `record` | `record` 只記錄，`enforce` 不在白名單回 403 | |
+| `allow` | `[]` | 白名單 | 支援 `*`，版本全放行 |
+| `restore_tarball_urls` | `false` | metadata 內的網址不改寫成 Portia | 只限 npm、單一上游 |
+| | | | 不可與 `hosts`、`upstreams` 併用 |
+| | | | 見下方 |
 
 | 生態系 | `upstream` 預設 | `hosts` 預設 |
 |---|---|---|
@@ -85,17 +82,19 @@ HTTPS：
 
 `restore_tarball_urls = true`：
 
-- **npm metadata (packument)**：原樣轉送
-    - `dist.tarball` 保留上游網址
-    - `package-lock.json` 的 `resolved` 因此是 `registry.npmjs.org`
-- **下載**：客戶端要設定 npm 的 `replace-registry-host`
-    - npm 的預設值 `npmjs` 把 `registry.npmjs.org` 換成設定的 registry
-    - 替換時保留路徑前綴
-    - 仍經 Portia 下載
-- **redirect、白名單、稽核**：不變
-    - redirect 仍改寫回 Portia，改寫不了的回 502
-- **不支援的客戶端，例如依 lock 網址下載的 yarn v1**：直連上游
-    - 上游不在 egress 白名單時被擋
+| 項目 | 行為 |
+|---|---|
+| npm metadata (packument) | 原樣轉送 |
+| | `dist.tarball` 保留上游網址 |
+| | `package-lock.json` 的 `resolved` 因此是 `registry.npmjs.org` |
+| 下載 | 客戶端要設定 npm 的 `replace-registry-host` |
+| | npm 的預設值 `npmjs` 把 `registry.npmjs.org` 換成設定的 registry |
+| | 替換時保留路徑前綴 |
+| | 仍經 Portia 下載 |
+| redirect、白名單、稽核 | 不變 |
+| | redirect 仍改寫回 Portia，改寫不了的回 502 |
+| 不支援的客戶端，例如依 lock 網址下載的 yarn v1 | 直連上游 |
+| | 上游不在 egress 白名單時被擋 |
 
 其他生態系的 lock 檔：
 
@@ -118,63 +117,65 @@ HTTPS：
 
 設定多個上游，依設定檔中的順序查詢。以套件為單位，第一個有該套件的上游為準。PyPI 不支援。設定後，同一生態系再設 `upstream`、`hosts` 時拒絕啟動。
 
-- `name` (必填)：小寫英數字與 `-`，最長 32 字元
-    - 開頭不可為 `-`
-    - 同一生態系內不重複
-    - 寫入稽核的 `upstream_name`
-- `url` (必填)：npm：registry 根網址
-    - NuGet：結尾為 `.json` 的 service index 網址
-    - 只接受 `https`
-    - 不含帳密、query、fragment
-- `auth` (預設 `none`)：`basic`：`Authorization: Basic`
-    - `bearer`：`Authorization: Bearer`
-    - `apikey`：`X-NuGet-ApiKey`，只限 NuGet
-- `credential_file` (預設 無)：憑證檔：單行可見 ASCII，4096 bytes 以內
-    - `basic` 為 `帳號:密碼`，密碼可含 `:`
-    - 其餘為 token
-    - `auth` 不是 `none` 時必填，是 `none` 時不可設
-- `ca_file` (預設 無)：PEM 憑證，可放多張
-    - 設定後這個上游只信任其中的 CA，不用系統的 CA
-- `allow_http` (預設 `false`)：接受 `http://`
-    - 請求與憑證以明文傳送
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `name` | 必填 | 小寫英數字與 `-`，最長 32 字元 |
+| | | 開頭不可為 `-` |
+| | | 同一生態系內不重複 |
+| | | 寫入稽核的 `upstream_name` |
+| `url` | 必填 | npm：registry 根網址 |
+| | | NuGet：結尾為 `.json` 的 service index 網址 |
+| | | 只接受 `https` |
+| | | 不含帳密、query、fragment |
+| `auth` | `none` | `basic`：`Authorization: Basic` |
+| | | `bearer`：`Authorization: Bearer` |
+| | | `apikey`：`X-NuGet-ApiKey`，只限 NuGet |
+| `credential_file` | 無 | 憑證檔：單行可見 ASCII，4096 bytes 以內 |
+| | | `basic` 為 `帳號:密碼`，密碼可含 `:` |
+| | | 其餘為 token |
+| | | `auth` 不是 `none` 時必填，是 `none` 時不可設 |
+| `ca_file` | 無 | PEM 憑證，可放多張 |
+| | | 設定後這個上游只信任其中的 CA，不用系統的 CA |
+| `allow_http` | `false` | 接受 `http://` |
+| | | 請求與憑證以明文傳送 |
 
-<!-- -->
-
-- **啟動檢查**：網址不合規則、`credential_file` 或 `ca_file` 讀不到或格式不符時拒絕啟動
-    - 錯誤訊息只含檔案路徑
-- **往下一個上游**：只在上游對套件的 metadata 回 404 時
-    - 這裡的 metadata 是 npm 的 packument、NuGet 的 `{id}/index.json`
-    - 401、403、5xx、redirect、逾時、連線失敗不往下，回 502
-    - 直接請求 metadata 時的 redirect 見下方「redirect」
-- **上游回 5xx**：一律回 502，reason 為 `upstream-error`
-    - 不轉送上游的 body
-- **redirect**：不跟隨
-    - `Location` 在該上游的資源根之下時，改寫回 Portia 轉給客戶端
-    - 否則回 502，reason 為 `redirect-outside-proxy`
-- **套件檔與其他 metadata**：只向擁有該套件的上游請求
-    - 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者
-- **索引：npm 的根路徑與 `-/` API**：只允許 `-/ping`
-    - `-/ping` 逐字元比對原始路徑，編碼與大小寫變形都拒絕
-    - `-/ping` 只問第一個上游，不附憑證
-    - 其餘不分 `mode` 回 403，reason 為 `index-not-allowed`
-    - 其餘包括 `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search` 等
-    - npm、pnpm、yarn 安裝只用 packument 與套件檔
-    - audit 是 POST，本來就拒絕
-- **客戶端的 query**：不轉送
-- **無法辨識的請求**：不分 `mode` 一律回 403
-- **請求範圍**：npm：`url` 之下
-    - NuGet：service index 所在目錄之下
-    - `api.nuget.org` 為整個主機
-    - 憑證只附在這個範圍內的請求
-- **客戶端的 header**：只轉送 `Accept`、`User-Agent`、`If-None-Match`、`If-Modified-Since`
-    - `Authorization` 等不轉送
-- **`~/{host}/` 轉發**：不提供，回 403 或 404
-- **NuGet 的 service index**：由 Portia 產生
-    - 只含 `PackageBaseAddress` 與 `RegistrationsBaseUrl`
-    - 兩者分別是 `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/`
-    - 各上游的 service index 快取 5 分鐘
-- **上游回 401、403**：回 502，reason 為 `upstream-auth-failed`
-    - 不轉送上游的 body
+| 行為 | 說明 |
+|---|---|
+| 啟動檢查 | 網址不合規則、`credential_file` 或 `ca_file` 讀不到或格式不符時拒絕啟動 |
+| | 錯誤訊息只含檔案路徑 |
+| 往下一個上游 | 只在上游對套件的 metadata 回 404 時 |
+| | 這裡的 metadata 是 npm 的 packument、NuGet 的 `{id}/index.json` |
+| | 401、403、5xx、redirect、逾時、連線失敗不往下，回 502 |
+| | 直接請求 metadata 時的 redirect 見下方「redirect」 |
+| 上游回 5xx | 一律回 502，reason 為 `upstream-error` |
+| | 不轉送上游的 body |
+| redirect | 不跟隨 |
+| | `Location` 在該上游的資源根之下時，改寫回 Portia 轉給客戶端 |
+| | 否則回 502，reason 為 `redirect-outside-proxy` |
+| 套件檔與其他 metadata | 只向擁有該套件的上游請求 |
+| | 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者 |
+| 索引：npm 的根路徑與 `-/` API | 只允許 `-/ping` |
+| | `-/ping` 逐字元比對原始路徑，編碼與大小寫變形都拒絕 |
+| | `-/ping` 只問第一個上游，不附憑證 |
+| | 其餘不分 `mode` 回 403，reason 為 `index-not-allowed` |
+| | 其餘包括 `-/whoami`、`-/npm/v1/user`、`-/npm/v1/tokens`、`-/v1/search` 等 |
+| | npm、pnpm、yarn 安裝只用 packument 與套件檔 |
+| | audit 是 POST，本來就拒絕 |
+| 客戶端的 query | 不轉送 |
+| 無法辨識的請求 | 不分 `mode` 一律回 403 |
+| 請求範圍 | npm：`url` 之下 |
+| | NuGet：service index 所在目錄之下 |
+| | `api.nuget.org` 為整個主機 |
+| | 憑證只附在這個範圍內的請求 |
+| 客戶端的 header | 只轉送 `Accept`、`User-Agent`、`If-None-Match`、`If-Modified-Since` |
+| | `Authorization` 等不轉送 |
+| `~/{host}/` 轉發 | 不提供，回 403 或 404 |
+| NuGet 的 service index | 由 Portia 產生 |
+| | 只含 `PackageBaseAddress` 與 `RegistrationsBaseUrl` |
+| | 兩者分別是 `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/` |
+| | 各上游的 service index 快取 5 分鐘 |
+| 上游回 401、403 | 回 502，reason 為 `upstream-auth-failed` |
+| | 不轉送上游的 body |
 
 順序與 dependency confusion 的風險：
 
@@ -200,14 +201,16 @@ url = "https://registry.npmjs.org/"
 
 依 TCP 連線的來源 IP 套用另一份白名單。uran 的每個 Environment 一筆。
 
-- `name` (必填)：稽核紀錄的 `client_name`
-    - 規則同上游名稱
-- `ips` (必填)：來源 IP，要完全相等
-    - 不支援網段
-    - 同一個 IP 只能屬於一個 client
-- `npm`、`nuget`、`pypi` (預設 `[]`)：該 client 的白名單
-    - **取代**生態系的 `allow`，不是附加
-    - `mode` 與學習模式沿用生態系的設定
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `name` | 必填 | 稽核紀錄的 `client_name` |
+| | | 規則同上游名稱 |
+| `ips` | 必填 | 來源 IP，要完全相等 |
+| | | 不支援網段 |
+| | | 同一個 IP 只能屬於一個 client |
+| `npm`、`nuget`、`pypi` | `[]` | 該 client 的白名單 |
+| | | **取代**生態系的 `allow`，不是附加 |
+| | | `mode` 與學習模式沿用生態系的設定 |
 
 | 情況 | 行為 |
 |---|---|

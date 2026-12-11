@@ -1,27 +1,24 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api } from "../api/client";
-import { AddDialog, type Errors } from "../components/AddDialog";
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { api, ApiError } from "../api/client";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SectionNav, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, LoadBar, InlineError, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, StartHint, StatusBar, Switch, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
-import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
+import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_ECO_OPTIONS, learnKey, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { clean } from "../lib/text";
 import { formatDuration, secondsLeft } from "../lib/usage";
-import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
+import { FORWARD_MAX, forwardable, forwardPeriod } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
-import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
-import { useSort } from "../lib/sort";
 import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
@@ -33,13 +30,13 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "webui", label: "WebUI" },
   { id: "network", label: "網路白名單" },
   { id: "packages", label: "套件白名單" },
-  { id: "registries", label: "私有 registry" },
   { id: "secrets", label: "Secret" },
   { id: "claude", label: "Claude" },
   { id: "mirror", label: "Mirror" },
   { id: "version", label: "版本" },
 ];
 
+type Errors = Record<string, string | null | undefined>;
 
 type EcoFilter = Ecosystem | "all";
 const ECO_OPTIONS: readonly { value: EcoFilter; label: string }[] = [{ value: "all", label: "全部" }, ...ECOSYSTEMS.map((e) => ({ value: e, label: e }))];
@@ -47,6 +44,91 @@ const ECO_OPTIONS: readonly { value: EcoFilter; label: string }[] = [{ value: "a
 const byDomain = (r: NetworkEntry, f: { q: string }) => matchText(r.domain, f.q);
 const byPackage = (p: PackageEntry, f: { q: string; eco: EcoFilter }) => (f.eco === "all" || p.ecosystem === f.eco) && matchText(p.name, f.q);
 const NAME_FILTER = "篩選名稱";
+
+/**
+ * 新增對話框的共用外框：送出、伺服器錯誤對應到欄位。
+ * `wide` 回傳說明時 (含子網域、萬用字元等大範圍的項目)，先跳出確認對話框，確認後才送出 (與 CLI 的 `--yes` 一致)。
+ */
+function AddDialog({
+  open,
+  title,
+  onClose,
+  validate,
+  wide,
+  send,
+  children,
+  errors,
+  setErrors,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  validate: () => Errors;
+  wide?: () => string | null;
+  send: () => Promise<unknown>;
+  children: ReactNode;
+  errors: Errors;
+  setErrors: (e: Errors) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState<string | null>(null);
+  const close = () => {
+    setAsk(null);
+    onClose();
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const local = validate();
+    setErrors(local);
+    if (Object.values(local).some(Boolean)) return;
+    const scope = wide?.() ?? null;
+    if (scope !== null) setAsk(scope);
+    else void commit(local);
+  };
+  const commit = async (local: Errors) => {
+    setBusy(true);
+    try {
+      await send();
+      close();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "請求失敗";
+      const field = err instanceof ApiError ? err.field : undefined;
+      setErrors(field && field in local ? { [field]: msg } : { form: msg });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Dialog open={open} title={title} onClose={close}>
+        <form onSubmit={submit} noValidate>
+          <div className="dialog-b">
+          {children}
+          <InlineError error={errors.form ?? null} />
+          </div>
+          <div className="dialog-f">
+            <button type="submit" className="btn pri" disabled={busy}>
+              新增
+            </button>
+            <button type="button" className="btn" onClick={close}>
+              取消
+            </button>
+          </div>
+        </form>
+      </Dialog>
+      <Confirm
+        message={open ? ask : null}
+        title="確認範圍"
+        confirmLabel="確認新增"
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          setAsk(null);
+          void commit(validate());
+        }}
+      />
+    </>
+  );
+}
 
 function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, extra }: { onAdd: () => void; onRemove: () => void; canRemove: boolean; onRefresh: () => void; refreshing: boolean; extra?: ReactNode }) {
   return (
@@ -65,29 +147,10 @@ function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, extra
   );
 }
 
-type NetSort = "domain" | "scope";
-const netValue = (r: NetworkEntry, k: NetSort) => (k === "domain" ? r.domain : r.include_subdomains ? 1 : 0);
-type PkgSort = "eco" | "name" | "scope";
-const pkgValue = (p: PackageEntry, k: PkgSort) => (k === "eco" ? p.ecosystem : k === "name" ? p.name : p.name.includes("*") ? 1 : 0);
-
-/** 新增網域時的符合範例 (說明 icon)：含子網域時本身與子網域都符合 */
-export function domainMatchText(domain: string, sub: boolean): string {
-  const d = domain.trim() === "" ? "example.com" : domain.trim();
-  return sub ? `符合 ${d} 本身與所有子網域 (例如 api.${d}、a.b.${d})` : `只符合 ${d}，不含子網域 (api.${d} 不符合)`;
-}
-
-/** 網域的檢查：以 `*.` 開頭時說明改用「含子網域」(白名單沒有萬用字元；含子網域也包含網域本身) */
-export function checkAllowDomain(domain: string): string | null {
-  const m = /^\*\.(.+)$/.exec(domain);
-  if (m) return `不用 *：輸入 ${m[1]} 並勾選「含子網域」(也包含 ${m[1]} 本身)`;
-  return checkDomain(domain);
-}
-
 function Network() {
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
   const [q, setQ] = useState("");
-  const { sort, sorted, onSort } = useSort<NetworkEntry, NetSort>(data, null, netValue);
-  const view = useFilteredPage(sorted, { q }, byDomain);
+  const view = useFilteredPage(data, { q }, byDomain);
   const rows = view.rows;
   const keys = useMemo(() => rows.map((r) => r.domain), [rows]);
   const sel = useSelection(keys);
@@ -127,8 +190,8 @@ function Network() {
               <th className="cb">
                 <input type="checkbox" aria-label="全選" checked={sel.all} onChange={sel.toggleAll} />
               </th>
-              <SortTh k="domain" label="網域" sort={sort} onSort={onSort} />
-              <SortTh k="scope" label="範圍" sort={sort} onSort={onSort} />
+              <th>網域</th>
+              <th>範圍</th>
             </tr>
           </thead>
           <tbody>
@@ -154,7 +217,7 @@ function Network() {
         onClose={close}
         errors={errors}
         setErrors={setErrors}
-        validate={() => ({ domain: checkAllowDomain(domain) })}
+        validate={() => ({ domain: checkDomain(domain) })}
         wide={() => (sub ? `允許 ${domain} 的所有子網域` : null)}
         send={async () => {
           await api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: sub } });
@@ -162,16 +225,13 @@ function Network() {
           reload();
         }}
       >
-        <Field label="網域" error={errors.domain ?? (domain.startsWith("*.") ? checkAllowDomain(domain) : null)}>
-          <input name="domain" className="mono" value={domain} maxLength={255} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" spellCheck={false} autoCapitalize="none" autoFocus />
+        <Field label="網域" error={errors.domain}>
+          <input name="domain" className="mono" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
-        <span className="check-row">
-          <label className="check">
-            <input type="checkbox" checked={sub} onChange={(e) => setSub(e.target.checked)} />
-            含子網域
-          </label>
-          <InfoTip id="net-sub-help" text={domainMatchText(domain, sub)} label="符合的網域" />
-        </span>
+        <label className="check">
+          <input type="checkbox" checked={sub} onChange={(e) => setSub(e.target.checked)} />
+          含子網域
+        </label>
       </AddDialog>
     </>
   );
@@ -181,8 +241,7 @@ function Packages() {
   const { data, error, loading, refreshing, reload } = useApi<PackageEntry[]>("/api/settings/packages");
   const [q, setQ] = useState("");
   const [ecoFilter, setEcoFilter] = useState<EcoFilter>("all");
-  const { sort, sorted, onSort } = useSort<PackageEntry, PkgSort>(data, null, pkgValue);
-  const view = useFilteredPage(sorted, { q, eco: ecoFilter }, byPackage);
+  const view = useFilteredPage(data, { q, eco: ecoFilter }, byPackage);
   const rows = view.rows;
   const keyOf = (p: PackageEntry) => `${p.ecosystem}\u0000${p.name}`;
   const keys = useMemo(() => rows.map(keyOf), [rows]);
@@ -202,11 +261,9 @@ function Packages() {
 
   const remove = async () => {
     const picked = rows.filter((p) => sel.selected.has(keyOf(p)));
-    // 一次送出 (portia 只重建一次)；有一筆已不在清單時整批不移除
-    const ok = await action.run(
-      () => api("/api/settings/packages/remove", { method: "POST", body: { packages: picked.map((p) => ({ ecosystem: p.ecosystem, name: p.name })) } }),
-      `已移除 ${picked.length} 個套件`,
-    );
+    const ok = await action.run(async () => {
+      for (const p of picked) await api("/api/settings/packages/remove", { method: "POST", body: { ecosystem: p.ecosystem, name: p.name } });
+    }, `已移除 ${picked.length} 個套件`);
     if (ok) sel.clear();
     reload();
   };
@@ -228,9 +285,9 @@ function Packages() {
               <th className="cb">
                 <input type="checkbox" aria-label="全選" checked={sel.all} onChange={sel.toggleAll} />
               </th>
-              <SortTh k="eco" label="生態系" className="col-eco" sort={sort} onSort={onSort} />
-              <SortTh k="name" label="名稱" sort={sort} onSort={onSort} />
-              <SortTh k="scope" label="範圍" sort={sort} onSort={onSort} />
+              <th className="col-eco">生態系</th>
+              <th>名稱</th>
+              <th>範圍</th>
             </tr>
           </thead>
           <tbody>
@@ -274,7 +331,7 @@ function Packages() {
           <Select name="ecosystem" label="生態系" value={eco} options={ECOSYSTEMS.map((x) => ({ value: x, label: x }))} onChange={setEco} />
         </Field>
         <Field label="名稱" error={errors.name}>
-          <input name="name" className="mono" value={name} maxLength={214} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+          <input name="name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
       </AddDialog>
     </>
@@ -302,13 +359,10 @@ function FormRow({ label, labelId, children, error, help }: { label: string; lab
   );
 }
 
-/** 底部固定列：有修改才可按；送出中轉圈。`count`：修改的項目數 (沒有修改時顯示「沒有變更」) */
-function SaveBar({ dirty, count, busy, onSave, onReset }: { dirty: boolean; count: number; busy: boolean; onSave: () => void; onReset: () => void }) {
+/** 底部固定列：有修改才可按；送出中轉圈 */
+function SaveBar({ dirty, busy, onSave, onReset }: { dirty: boolean; busy: boolean; onSave: () => void; onReset: () => void }) {
   return (
-    <div className={dirty ? "savebar dirty" : "savebar"}>
-      <span className={dirty ? "savebar-n c-warn" : "savebar-n dim"} aria-live="polite">
-        {dirty ? `${count} 項變更` : "沒有變更"}
-      </span>
+    <div className="savebar">
       <Btn primary busy={busy} disabled={!dirty} onClick={onSave}>
         儲存
       </Btn>
@@ -322,11 +376,6 @@ function SaveBar({ dirty, count, busy, onSave, onReset }: { dirty: boolean; coun
 const isForm = (s: SettingsSection): s is FormSection => Object.prototype.hasOwnProperty.call(FORMS, s);
 
 const rowId = (key: string) => `set-${key.replace(/[^a-z0-9]/g, "-")}`;
-/** 設定分組的 id (區段導覽) */
-/** 區段的 id：以順序編號 (同一分頁可能有同名的群組) */
-const groupId = (section: string, i: number) => `set-g-${section}-${i}`;
-/** 群組多到要捲動找時 (GitLab) 才顯示區段導覽 */
-const SECTION_NAV_MIN = 7;
 
 function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry | undefined; value: string | boolean; onChange: (v: string | boolean) => void }) {
   const disabled = entry?.writable !== true;
@@ -357,11 +406,6 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
       </div>
     );
   }
-  // 唯讀的文字、數字、清單：純文字 (不用停用的輸入框)；說明在名稱旁的 ⓘ
-  if (disabled && entry !== undefined && (k.t === "text" || k.t === "int" || k.t === "list")) {
-    const text = k.t === "list" ? splitList(String(value)).join("、") : String(value);
-    return <span className={k.t === "int" ? "frow-t" : "frow-t mono"}>{text === "" ? "—" : text}</span>;
-  }
   if (k.t === "list") {
     // 清單：多行輸入框 (一行一項，也接受逗號或空白分隔)；行數隨項目增加
     const lines = String(value).split("\n").length;
@@ -388,7 +432,6 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
       name={row.key}
       value={String(value)}
       disabled={disabled}
-      maxLength={k.t === "int" ? 10 : MAX_TEXT}
       inputMode={k.t === "int" ? "numeric" : undefined}
       spellCheck={false}
       autoCapitalize="none"
@@ -528,7 +571,6 @@ function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: Learn
   const picked = pickedPackages(list, selected);
   const hidden = hiddenPicked(list, visible, selected);
   const risky = list.some(isRisky);
-  const over = overApplyLimit(picked.length);
   const toggle = (k: string) =>
     setSelected((p) => {
       const n = new Set(p);
@@ -542,11 +584,10 @@ function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: Learn
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} label="篩選套件名稱" />
         <Dropdown label="生態系" value={eco} options={LEARN_ECO_OPTIONS} onChange={setEco} />
         <span className="pk-review-sp" />
-        <span className={over ? "pk-review-count c-bad" : "pk-review-count"} aria-live="polite">
-          已選 {picked.length} / 共 {list.length} (上限 {LEARN_APPLY_MAX})
+        <span className="pk-review-count" aria-live="polite">
+          已選 {picked.length} / 共 {list.length}
           {hidden > 0 && ` (${hidden} 個不在篩選結果中)`}
         </span>
-        {over && <Tip tone="bad" text={`一次最多加入 ${LEARN_APPLY_MAX} 個，沒勾的會捨棄，不能分批。請減少勾選，或在終端機以 uran package learn review 加入`} />}
       </div>
       <div className="pk-review-tw">
         <table className="grid pk-review-t">
@@ -616,11 +657,14 @@ function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: Learn
           </tbody>
         </table>
       </div>
+      <div className="pk-review-notes dim">
+        {risky && <p>「全選」不會勾選疑似 typosquat 的套件；確認名稱無誤後請逐一勾選。</p>}
+        <p>依賴關係分組尚未提供：Portia 只看得到請求，無法得知套件之間的依賴。</p>
+      </div>
       <div className="pk-learn-f">
-        <Btn primary busy={busy} disabled={picked.length === 0 || over} onClick={() => onApply(picked)}>
+        <Btn primary busy={busy} disabled={picked.length === 0} onClick={() => onApply(picked)}>
           加入白名單 ({picked.length})
         </Btn>
-        <InfoTip id="pk-learn-help" text={`${risky ? "「全選」不會勾選疑似 typosquat 的套件；確認名稱無誤後請逐一勾選。" : ""}沒勾的套件會捨棄。依賴關係分組尚未提供：Portia 只看得到請求，無法得知套件之間的依賴。`} />
         <Btn disabled={busy} onClick={onDiscard}>
           全部捨棄
         </Btn>
@@ -717,7 +761,7 @@ function WebPassword() {
 }
 
 /** 一般、Agent、GitLab、Auto、資料庫、WebUI：分組卡片的表單 */
-function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: number) => void }) {
+function ConfigForm({ section }: { section: FormSection }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -731,21 +775,15 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
   // 條款風險 (GitLab 分頁)：信任的使用者下方的警告；儲存前的檢查 (B)
   const terms = useApi<TermsView>(section === "gitlab" ? "/api/terms" : null, POLL);
   const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
-  // 讀取 (含儲存後重新讀取) 時以伺服器的值為準：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)
-  const [lastBase, setLastBase] = useState(base);
-  if (base !== lastBase) {
-    setLastBase(base);
+  // 讀取 (含儲存後重新讀取) 時以伺服器的值為準
+  useEffect(() => {
     setDraft(base);
     setErrors({});
-  }
+  }, [base]);
 
   const writable = (key: string) => entries.get(key)?.writable === true;
   const changed = changedRows(groups, writable, base, draft);
   const dirty = changed.length > 0;
-  useEffect(() => onDirty(changed.length), [changed.length, onDirty]);
-  // 輸入中就檢查 (修改過的欄位)：格式錯誤不必等到儲存
-  const built = buildChanges(changed, draft);
-  const live = "errors" in built ? built.errors : {};
 
   const onSave = async () => {
     const built = buildChanges(changed, draft);
@@ -799,23 +837,19 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {startItems.length > 0 && <StartHint items={startItems} />}
-        {groups.length >= SECTION_NAV_MIN && <SectionNav label="區段" items={groups.map((g, i) => ({ id: groupId(section, i), label: g.title }))} />}
-        {groups.map((g, i) => (
-          <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
+        {groups.map((g) => (
+          <section key={g.title} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
-            {/* 第一次載入：骨架 (不顯示空白的值) */}
-            {!data && loading && <FormSkeleton rows={g.rows.length} />}
-            {(data || !loading) && g.rows.map((r) => {
+            {g.rows.map((r) => {
               const e = entries.get(r.key);
               const row = (
-                <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
+                <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
                   {e?.pending && (
                     <>
                       <span className="pend">
                         <Icon name="refresh" />
                         待確認
-                        <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
                       <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r.key)}>
                         取消
@@ -864,7 +898,6 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
       {groups.some((g) => g.rows.some((r) => writable(r.key))) && (
         <SaveBar
           dirty={dirty}
-          count={changed.length}
           busy={save.busy}
           onSave={() => void onSave()}
           onReset={() => {
@@ -886,9 +919,6 @@ export const DB_FORWARD_PORT = 15432;
 const DB_FORWARD_HELP =
   "把內建 PostgreSQL 轉送到主機的 127.0.0.1 (給 TablePlus、DBeaver、psql 等工具)，預設關閉。帳號 agent_db_user、資料庫 agent_db；密碼不在網頁顯示，用終端機的 uran db url 取得。暫時轉送到期後自動停止，永久轉送寫進設定 (db.forward)，重啟後仍會轉送；停用資料庫時一併停止並移除。";
 
-/** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "資料庫未啟用：在上方開啟「啟用」並儲存，執行 uran start 之後才能轉送。";
-
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward({ enabled }: { enabled: boolean }) {
   const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
@@ -896,8 +926,6 @@ function DbForward({ enabled }: { enabled: boolean }) {
   const [port, setPort] = useState(String(DB_FORWARD_PORT));
   const [portErr, setPortErr] = useState<string | null>(null);
   const [ask, setAsk] = useState<"temporary" | "permanent" | "stop" | null>(null);
-  /** 按下的那顆 (只有它轉圈)：永久轉送或停止某個 port */
-  const [doing, setDoing] = useState<"permanent" | number | null>(null);
   const current = (fwd.data ?? []).filter((f) => f.db);
   const n = Number(port);
   const facts: [string, ReactNode][] = [
@@ -914,18 +942,15 @@ function DbForward({ enabled }: { enabled: boolean }) {
     await api("/api/forwards/db", { method: "POST", body: { port: n, minutes, permanent } });
     fwd.reload();
   };
-  const stop = (f: ForwardView) => {
-    setDoing(f.port);
+  const stop = (f: ForwardView) =>
     void act
-      .run(() => api("/api/forwards/stop", { method: "POST", body: stopBody(f) }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`)
+      .run(() => api("/api/forwards/stop", { method: "POST", body: { port: f.port } }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`)
       .then(() => fwd.reload());
-  };
   return (
-    <section className={enabled ? "fcard" : "fcard db-off"} aria-label="轉送到主機" aria-disabled={enabled ? undefined : true}>
+    <section className="fcard" aria-label="轉送到主機">
       <h3>
         轉送到主機
         <InfoTip id="db-forward-help" text={DB_FORWARD_HELP} />
-        {!enabled && <Tip text={DB_OFF_HELP} />}
       </h3>
       <MessageBar error={act.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {current.map((f) => (
@@ -933,7 +958,7 @@ function DbForward({ enabled }: { enabled: boolean }) {
           <span className="mono">127.0.0.1:{f.port}</span>
           <span className={f.permanent ? "env-period" : "env-period dim"}>{forwardPeriod(f)}</span>
           {f.active ? <Dot tone="ok">轉送中</Dot> : <Dot tone="warn">尚未開始</Dot>}
-          <Btn disabled={act.busy} busy={act.busy && doing === f.port} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
+          <Btn disabled={act.busy} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
             停止
           </Btn>
         </FormRow>
@@ -944,9 +969,10 @@ function DbForward({ enabled }: { enabled: boolean }) {
           <Btn disabled={!enabled || act.busy} onClick={() => pick("temporary")}>
             暫時轉送
           </Btn>
-          <Btn disabled={!enabled || act.busy} busy={act.busy && doing === "permanent"} onClick={() => pick("permanent")}>
+          <Btn disabled={!enabled || act.busy} onClick={() => pick("permanent")}>
             永久轉送
           </Btn>
+          {!enabled && <span className="frow-t">資料庫未啟用</span>}
         </FormRow>
       )}
       {ask === "temporary" && (
@@ -973,7 +999,6 @@ function DbForward({ enabled }: { enabled: boolean }) {
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           setAsk(null);
-          setDoing("permanent");
           void act.run(() => start(FORWARD_MAX, true), `已永久轉送到 127.0.0.1:${n}`);
         }}
       />
@@ -994,27 +1019,17 @@ function DbForward({ enabled }: { enabled: boolean }) {
   );
 }
 
-/** 每個 Secret 的用途 (說明 icon) */
-const SECRET_HELP: Record<string, string> = {
-  "anthropic-api-key": "agent 的認證：有值時以 API key 執行，否則為 Claude 訂閱。刪除用終端機的 uran secret unset。",
-  "claude-oauth-token": "agent 的認證 (Claude 訂閱的 OAuth)，也可在容器內 /login。刪除用終端機的 uran secret unset。",
-  github: "agent 的 GitHub fine-grained PAT，只對 https://github.com 提供。刪除用終端機的 uran secret unset。",
-  "gitlab-bot-token": "GitLab bot 的 token：只交給 oberon，agent 拿不到。刪除用終端機的 uran secret unset。",
-};
-
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
-function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
+function Secrets() {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const empty = useMemo(() => Object.fromEntries(SECRET_NAMES.map((n) => [n, ""])) as Record<string, string>, []);
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
-  const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
-  const dirty = count > 0;
-  useEffect(() => onDirty(count), [count, onDirty]);
+  const dirty = SECRET_NAMES.some((n) => draft[n] !== "");
   // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
   const [startItems, setStartItems] = useState<string[]>([]);
 
@@ -1053,25 +1068,22 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
         {startItems.length > 0 && <StartHint items={startItems} />}
         <section className="fcard" aria-label="Secret">
           <h3>Secret</h3>
-          {!data && !error && <FormSkeleton rows={SECRET_NAMES.length} />}
-          {(data || error) && SECRET_NAMES.map((n) => {
+          {SECRET_NAMES.map((n) => {
             const st = data?.find((s) => s.name === n);
             return (
-              <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]} help={SECRET_HELP[n]}>
+              <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]}>
                 <input
                   className="inp mono"
                   type="password"
                   aria-labelledby={rowId(n)}
                   name={n}
                   value={draft[n]}
-                  maxLength={4095}
-                  placeholder={st?.set ? "輸入新值以更換" : "輸入新值"}
+                  placeholder={st?.set ? `••••••••  ${dateOf(st.updated)}` : "輸入新值"}
                   autoComplete="new-password"
                   spellCheck={false}
                   autoCapitalize="none"
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                 />
-                <span className="frow-t dim sec-at">{st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}</span>
               </FormRow>
             );
           })}
@@ -1079,7 +1091,6 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
       </div>
       <SaveBar
         dirty={dirty}
-        count={count}
         busy={save.busy}
         onSave={() => void onSave()}
         onReset={() => {
@@ -1092,9 +1103,6 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
 }
 
 /** 版本：唯讀；agent image 超過 agent.image_max_age_days 時以警示色顯示天數 */
-/** 重建 agent image 的指令 (docs/cli/README.md) */
-const REBUILD_CMD = "uran start --rebuild";
-
 function Version() {
   const { data, error, loading } = useApi<VersionView>("/api/settings/version");
   const text = (v: string | null | undefined) => <span className="frow-t mono">{v ?? "—"}</span>;
@@ -1106,36 +1114,22 @@ function Version() {
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         <section className="fcard" aria-label="版本">
           <h3>版本</h3>
-          {loading && !data && <FormSkeleton rows={5} />}
-          {(data || !loading) && (
-            <>
-            <FormRow label="uran" labelId="ver-uran">
-              {text(data?.uran)}
-            </FormRow>
-            <FormRow label="Claude Code" labelId="ver-claude-code">
-              {text(data?.claude_code)}
-            </FormRow>
-            <FormRow label="Playwright" labelId="ver-playwright">
-              {text(data?.playwright)}
-            </FormRow>
-            <FormRow label="Chromium" labelId="ver-chromium">
-              {text(data?.chromium)}
-            </FormRow>
-            <FormRow label="Agent image" labelId="ver-image">
-              <span className="frow-t">{built == null ? "—" : formatTime(new Date(built).toISOString(), false)}</span>
-              {stale != null && (
-                <>
-                  <span className="tag warn" title={`已建置 ${stale} 天`}>
-                    建議重建
-                  </span>
-                  <InfoTip id="ver-image-tip" text={`agent image 已建置 ${stale} 天，超過 agent.image_max_age_days。在終端機執行 ${REBUILD_CMD} 重建 (一併更新 agent 內的 CLI 與工具)，WebUI 不能重建`} />
-                  <span className="mono dim">{REBUILD_CMD}</span>
-                  <CopyButton text={REBUILD_CMD} label="重建的指令" />
-                </>
-              )}
-            </FormRow>
-            </>
-          )}
+          <FormRow label="uran" labelId="ver-uran">
+            {text(data?.uran)}
+          </FormRow>
+          <FormRow label="Claude Code" labelId="ver-claude-code">
+            {text(data?.claude_code)}
+          </FormRow>
+          <FormRow label="Playwright" labelId="ver-playwright">
+            {text(data?.playwright)}
+          </FormRow>
+          <FormRow label="Chromium" labelId="ver-chromium">
+            {text(data?.chromium)}
+          </FormRow>
+          <FormRow label="Agent image" labelId="ver-image">
+            <span className="frow-t">{built == null ? "—" : formatTime(new Date(built).toISOString(), false)}</span>
+            {stale != null && <span className="pend">{stale} 天前</span>}
+          </FormRow>
         </section>
       </div>
     </>
@@ -1143,54 +1137,27 @@ function Version() {
 }
 
 export function Settings({ section }: { section: SettingsSection }) {
-  // 未儲存的變更數 (表單與 Secret 回報)：換分頁前確認、關閉分頁前由瀏覽器提醒
-  const [dirty, setDirty] = useState(0);
-  const [leaving, setLeaving] = useState<string | null>(null);
-  useEffect(() => setDirty(0), [section]);
-  useEffect(() => {
-    if (dirty === 0) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
       <div className="side">
-        <SubNav
-          label="設定"
-          current={section}
-          items={SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) }))}
-          onLeave={(to) => {
-            if (dirty === 0) return true;
-            setLeaving(to);
-            return false;
-          }}
-        />
+        <nav className="subnav" aria-label="設定">
+          {SECTIONS.map((s) => (
+            <a key={s.id} href={href({ page: "settings", section: s.id })} className={s.id === section ? "on" : undefined} aria-current={s.id === section ? "page" : undefined}>
+              {s.label}
+            </a>
+          ))}
+        </nav>
         <div className="side-main">
-          {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} />}
+          {isForm(section) && <ConfigForm key={section} section={section} />}
           {section === "network" && <Network />}
           {section === "packages" && <Packages />}
-          {section === "secrets" && <Secrets onDirty={setDirty} />}
+          {section === "secrets" && <Secrets />}
           {section === "claude" && <ClaudeSettings />}
-          {section === "registries" && <Registries />}
           {section === "mirror" && <Mirrors />}
           {section === "version" && <Version />}
         </div>
       </div>
-      <Confirm
-        message={leaving === null ? null : `放棄 ${dirty} 項未儲存的變更？`}
-        title="離開這個分頁"
-        confirmLabel="放棄變更"
-        danger
-        onCancel={() => setLeaving(null)}
-        onConfirm={() => {
-          const to = leaving;
-          setLeaving(null);
-          setDirty(0);
-          if (to) window.location.hash = to.replace(/^#/, "");
-        }}
-      />
     </div>
   );
 }

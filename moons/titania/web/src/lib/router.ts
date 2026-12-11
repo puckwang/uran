@@ -1,11 +1,10 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats[/<對話 id>|/new[?agent=<名稱>]]、#/auto、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
-// #/approvals[?status=&kind=&agent=&q=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/auto、#/tasks[?id=<id> (右側面板)]、#/approvals、#/environments[/<名稱>|/_new]、
+// #/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
-import { CHAT_ID_RE } from "./chat";
 
-export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui" | "network" | "packages" | "secrets" | "claude" | "mirror" | "version";
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "auto" | "daemon";
 
@@ -16,15 +15,10 @@ export type Route =
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
   | { page: "agent"; name: string }
-  /** id：開啟的對話 (小寫的 UUID)；null：清單 */
-  | { page: "chats"; id: string | null }
-  /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
-  | { page: "newChat"; agent: string | null }
   | { page: "auto" }
-  /** id：右側面板顯示的任務；filter：篩選 (`?status=&q=`，省略為預設) */
-  | { page: "tasks"; id: number | null; filter?: TaskQuery }
-  /** filter：篩選 (`?status=&kind=&agent=&q=`，省略的為預設) */
-  | { page: "approvals"; filter?: ApprovalQuery }
+  /** id：右側面板顯示的任務 */
+  | { page: "tasks"; id: number | null }
+  | { page: "approvals" }
   | { page: "environments" }
   /** name 為 null：新增 */
   | { page: "environment"; name: string | null }
@@ -35,103 +29,15 @@ export type Route =
 
 export type ClaudeFile = ClaudeUserFile;
 
-/** 核准頁的篩選 (寫進網址，重新整理或分享連結後還在) */
-export interface ApprovalQuery {
-  status: "pending" | "done";
-  /** 動作名稱 (空字串為全部) */
-  kind: string;
-  /** Agent (空字串為全部) */
-  agent: string;
-  q: string;
-}
-export const APPROVAL_QUERY: ApprovalQuery = { status: "pending", kind: "", agent: "", q: "" };
-/** 動作名稱：可見的 ASCII 與空白 (core 的固定名稱，例如 `push ci`) */
-const KIND_RE = /^[\x20-\x7e]{1,64}$/;
-
-/** `?status=&kind=&agent=&q=`：只認這四個鍵、各一次；任何一個不合格就整個忽略 (用預設值) */
-export function approvalQuery(search: string): ApprovalQuery {
-  const out = { ...APPROVAL_QUERY };
-  if (search === "") return out;
-  const seen = new Set<string>();
-  for (const part of search.split("&")) {
-    const m = /^(status|kind|agent|q)=([^&=]*)$/.exec(part);
-    if (!m || seen.has(m[1]!)) return { ...APPROVAL_QUERY };
-    seen.add(m[1]!);
-    let v: string;
-    try {
-      v = decodeURIComponent(m[2]!);
-    } catch {
-      return { ...APPROVAL_QUERY };
-    }
-    const ok =
-      m[1] === "status" ? v === "pending" || v === "done" : m[1] === "kind" ? KIND_RE.test(v) : m[1] === "agent" ? NAME_RE.test(v) : v !== "" && Array.from(v).length <= MAX_Q;
-    if (!ok) return { ...APPROVAL_QUERY };
-    (out as Record<string, string>)[m[1]!] = v;
-  }
-  return out;
-}
-
-function approvalSearch(f: ApprovalQuery | undefined): string {
-  if (!f) return "";
-  const parts: string[] = [];
-  if (f.status !== "pending") parts.push(`status=${f.status}`);
-  if (f.kind !== "") parts.push(`kind=${encodeURIComponent(f.kind)}`);
-  if (f.agent !== "") parts.push(`agent=${encodeURIComponent(f.agent)}`);
-  if (f.q !== "") parts.push(`q=${encodeURIComponent(f.q)}`);
-  return parts.length === 0 ? "" : `?${parts.join("&")}`;
-}
-
-/** 任務頁的篩選 (寫進網址，重新整理或分享連結後還在) */
-export interface TaskQuery {
-  status: "open" | "all";
-  q: string;
-}
-export const TASK_QUERY: TaskQuery = { status: "open", q: "" };
-
-/**
- * 任務頁的 `?id=&status=&q=`：只認這三個鍵、各一次；任何一個不合格就整個忽略 (清單、預設的篩選)。
- * filter 每次都是新的物件 (沒有 status、q 時也是：預設的篩選)：頁面以物件是否換了判斷網址是否換了
- */
-export function taskQuery(search: string): { id: number | null; filter: TaskQuery } {
-  const none = () => ({ id: null, filter: { ...TASK_QUERY } });
-  if (search === "") return none();
-  const seen = new Map<string, string>();
-  for (const part of search.split("&")) {
-    const m = /^(id|status|q)=([^&=]*)$/.exec(part);
-    if (!m || seen.has(m[1]!)) return none();
-    let v: string;
-    try {
-      v = decodeURIComponent(m[2]!);
-    } catch {
-      return none();
-    }
-    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? v === "open" || v === "all" : v !== "" && Array.from(v).length <= MAX_Q;
-    if (!ok) return none();
-    seen.set(m[1]!, v);
-  }
-  const id = seen.has("id") ? Number(seen.get("id")) : null;
-  return { id, filter: { status: seen.get("status") === "all" ? "all" : "open", q: seen.get("q") ?? "" } };
-}
-
-function taskSearch(id: number | null, f: TaskQuery | undefined): string {
-  const parts: string[] = [];
-  if (id !== null) parts.push(`id=${id}`);
-  if (f && f.status !== "open") parts.push(`status=${f.status}`);
-  if (f && f.q.trim() !== "") parts.push(`q=${encodeURIComponent(f.q)}`);
-  return parts.length === 0 ? "" : `?${parts.join("&")}`;
-}
-
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab", "auto", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab", "auto", "db", "webui", "network", "packages", "secrets", "claude", "mirror", "version"];
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "auto", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;
 /** Agent 與 Environment 的名稱 (與 core 相同)；新增 Environment 的路徑 `_new` 不會和名稱衝突 */
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const NEW_ENV = "_new";
-/** 新對話的路徑 (不是 UUID，不會與對話 id 重複) */
-const NEW_CHAT = "new";
 /** 任務 id：正整數 (不收前導 0) */
 const ID_RE = /^[1-9][0-9]{0,9}$/;
 
@@ -160,13 +66,8 @@ export function parseRoute(hash: string): Route {
     return file === "memory" || file === "settings" || file === "statusline" ? { page: "claudeFile", file } : { page: "overview" };
   }
   if (rest.length > 0) return { page: "overview" };
-  if (page === "chats" && sub === NEW_CHAT) {
-    if (search === "") return { page: "newChat", agent: null };
-    const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
-    return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
-  }
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "board" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -177,23 +78,17 @@ export function parseRoute(hash: string): Route {
     }
     case "system":
     case "auto":
+    case "approvals":
       return sub === "" ? { page } : { page: "overview" };
-    case "approvals": {
-      if (sub !== "") return { page: "overview" };
-      // 每次都是新的物件：頁面以物件是否換了判斷網址是否換了
-      return { page, filter: approvalQuery(search) };
-    }
     case "agents":
       if (sub === "") return { page };
       return NAME_RE.test(sub) ? { page: "agent", name: sub } : { page: "overview" };
-    case "chats":
-      if (sub === "") return { page, id: null };
-      return CHAT_ID_RE.test(sub) ? { page, id: sub } : { page: "overview" };
     case "tasks": {
-      // 選取的任務：?id=<id> (舊的 #/tasks/<id> 也接受) 與篩選；格式不對時只開清單
+      // 選取的任務：?id=<id> (舊的 #/tasks/<id> 也接受)；格式不對時只開清單
       if (sub !== "" && search !== "") return { page: "overview" };
-      if (sub !== "") return ID_RE.test(sub) ? { page, id: Number(sub), filter: { ...TASK_QUERY } } : { page: "overview" };
-      return { page, ...taskQuery(search) };
+      const id = sub !== "" ? sub : (/^id=([^&=]*)$/.exec(search)?.[1] ?? "");
+      if (sub !== "" && !ID_RE.test(sub)) return { page: "overview" };
+      return { page, id: ID_RE.test(id) ? Number(id) : null };
     }
     case "environments":
       if (sub === "") return { page };
@@ -229,14 +124,8 @@ export function href(route: Route): string {
       return `#/audit/${route.tab}${route.q === "" ? "" : `?q=${encodeURIComponent(route.q)}`}`;
     case "agent":
       return `#/agents/${encodeURIComponent(route.name)}`;
-    case "approvals":
-      return `#/approvals${approvalSearch(route.filter)}`;
     case "tasks":
-      return `#/tasks${taskSearch(route.id, route.filter)}`;
-    case "chats":
-      return route.id === null ? "#/chats" : `#/chats/${route.id}`;
-    case "newChat":
-      return route.agent === null ? `#/chats/${NEW_CHAT}` : `#/chats/${NEW_CHAT}?agent=${encodeURIComponent(route.agent)}`;
+      return route.id === null ? "#/tasks" : `#/tasks?id=${route.id}`;
     case "environment":
       return `#/environments/${route.name === null ? NEW_ENV : encodeURIComponent(route.name)}`;
     default:
@@ -253,8 +142,6 @@ export function navPage(route: Route): Page {
       return "environments";
     case "claudeFile":
       return "settings";
-    case "newChat":
-      return "chats";
     default:
       return route.page;
   }

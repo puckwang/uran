@@ -15,7 +15,7 @@ use uran_web_proto::wire::{self, PackageEntry};
 
 use super::web::{
     Masker, OpResult, apply_settings, audit_first, fresh, host_entry, host_lines, id_i64, internal, load_cfg, paginate,
-    task_view, to_value, write_lock,
+    to_value, write_lock,
 };
 use super::{Context, learn, policy, services};
 use crate::cli::Service;
@@ -242,25 +242,12 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         None,
     );
     push("migration", u64::from(cfg.pending_migration.is_some()), None);
-    // WebUI 對話的權限詢問 (daemon 的記憶體)
-    push("chat_permit", super::chat::pending_permits() as u64, None);
     // WebUI 或 CLI 改了 GitLab、WebUI 設定或秘密，daemon 還用舊的
     push(
         "start_needed",
         u64::from(super::daemon::start_needed(&ctx.home, &cfg)),
         None,
     );
-    // 自備的 WebUI 憑證 (uran web cert)：快到期或已過期 (本機 CA 的憑證由 daemon 自動重新簽發)
-    if let Some(until) = crate::tls::custom_web_not_after(&ctx.home) {
-        const DAY_MS: i64 = 86_400_000;
-        let left = until - now;
-        if left <= 0 {
-            push("web_cert_expired", 1, Some(until));
-        } else if left < crate::tls::CUSTOM_WARN_DAYS * DAY_MS {
-            // 剩下的天數 (不足一天算一天)
-            push("web_cert_expiring", ((left + DAY_MS - 1) / DAY_MS) as u64, None);
-        }
-    }
     let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
     push("secret_missing", u64::from(cfg.gitlab.enabled && !token), None);
     let proposed = proposals::valid(&ctx.home, now).map_err(internal)?;
@@ -289,21 +276,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         .and_then(|s| s.open_questions())
         .map_err(internal)?;
     out.extend(questions_item(&questions));
-    // bot 在 MR 上的 draft note 等使用者送出 (`gitlab.mr.comment_draft`)：任務取消或失敗也保留，不會自動送出或刪除
-    let drafts = Store::open(&ctx.home).and_then(|s| s.open_drafts()).map_err(internal)?;
-    out.extend(drafts_item(&drafts));
     to_value(out)
-}
-
-/// 等待送出的 draft note：數量、最早的建立時間與它的任務 (面板可檢視、送出或刪除)
-fn drafts_item(open: &[crate::tasks::TrackedDraft]) -> Option<PendingItem> {
-    let first = open.iter().min_by_key(|d| (d.created_ms, d.draft_id))?;
-    Some(PendingItem {
-        kind: "drafts".into(),
-        count: open.len() as u64,
-        at_ms: u64::try_from(first.created_ms).ok().filter(|t| *t > 0),
-        task_id: u64::try_from(first.task_id).ok(),
-    })
 }
 
 /// 等待回答的提問：數量、最早的提問時間與它的任務 (沒有提問時為 `None`)
@@ -380,15 +353,12 @@ pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire:
         _ => "manual".to_string(),
     });
     let iid = ext.filter(|e| e.kind != "repo" && e.iid > 0).map(|e| e.iid);
-    let open = store.open_questions().map_err(internal)?;
-    let question = open.iter().rev().find(|q| q.task_id == t.id);
     to_value(TaskDetail {
         events,
         url,
         kind,
         iid,
         repo_url,
-        task: Some(task_view(&t, question, mask)),
     })
 }
 
@@ -670,77 +640,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(raw, json!({"kind": "migration", "count": 1, "at_ms": null}));
-    }
-
-    /// 有 bot 的 draft note 待送出：任務取消後也列出 (不自動刪除)；處理後 (刪除、GitLab 上已不存在) 消失
-    #[test]
-    fn pending_lists_drafts_waiting_to_be_published() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
-        let ctx = Context::for_test(home, crate::config::Config::default());
-        let drafts = |ctx: &Context| -> Option<Value> {
-            pending(ctx)
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["kind"] == "drafts")
-                .cloned()
-        };
-        assert!(drafts(&ctx).is_none());
-        let s = Store::open(&ctx.home).unwrap();
-        let a = s.add("a", "", "user").unwrap();
-        let b = s.add("b", "", "user").unwrap();
-        s.event(a, "main", &crate::tasks::draft_created("comment", 31)).unwrap();
-        s.event(b, "main", &crate::tasks::draft_created("comment", 32)).unwrap();
-        s.cancel(a).unwrap();
-        let d = drafts(&ctx).unwrap();
-        assert_eq!((d["count"].clone(), d["task_id"].clone()), (json!(2), json!(a)));
-        assert!(d["at_ms"].as_u64().unwrap() > 0);
-        s.event(a, "web:admin", "draft deleted 31").unwrap();
-        let d = drafts(&ctx).unwrap();
-        assert_eq!((d["count"].clone(), d["task_id"].clone()), (json!(1), json!(b)));
-        s.event(b, "uran", "draft gone 32").unwrap();
-        assert!(drafts(&ctx).is_none());
-    }
-
-    /// 自備的 WebUI 憑證：30 天內到期列出剩下的天數 (不足一天算一天)，過期另列；本機 CA 的不列
-    #[cfg(unix)]
-    #[test]
-    fn pending_warns_before_the_custom_certificate_expires() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
-        let ctx = Context::for_test(home, crate::config::Config::default());
-        let cert_kinds = |ctx: &Context| -> Vec<(String, Value)> {
-            pending(ctx)
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|p| p["kind"].as_str().is_some_and(|k| k.starts_with("web_cert")))
-                .map(|p| (p["kind"].as_str().unwrap().to_string(), p["count"].clone()))
-                .collect()
-        };
-        assert!(cert_kinds(&ctx).is_empty());
-        let dir = ctx.home.path(crate::tls::DIR);
-        crate::home::ensure_private_dir(&dir).unwrap();
-        let key = dir.join(crate::tls::CUSTOM_KEY);
-        std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\nMIGH\n-----END PRIVATE KEY-----\n").unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let today = time::now_ms().div_euclid(86_400_000);
-        let until = |days: i64| {
-            let (y, m, d) = time::civil_from_days(today + days);
-            crate::tls::test_cert_until(y as i32, m as u8, d as u8)
-        };
-        let crt = dir.join(crate::tls::CUSTOM_CRT);
-        // 10 天後的午夜：剩 9 天多，算 10 天
-        std::fs::write(&crt, until(10)).unwrap();
-        assert_eq!(cert_kinds(&ctx), [("web_cert_expiring".to_string(), json!(10))]);
-        std::fs::write(&crt, until(40)).unwrap();
-        assert!(cert_kinds(&ctx).is_empty());
-        std::fs::write(&crt, until(0)).unwrap();
-        assert_eq!(cert_kinds(&ctx), [("web_cert_expired".to_string(), json!(1))]);
     }
 
     #[test]

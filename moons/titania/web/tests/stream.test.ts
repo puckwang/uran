@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, openStream, parseStreamBlock, setCsrf, setUnauthorizedHandler, type StreamEvent } from "../src/api/client";
-import { BACKOFF, backoffMs, isOffline, olderThan, SETTLE_MS, StreamHub, topicSet } from "../src/lib/stream";
+import { BACKOFF, backoffMs, olderThan, SETTLE_MS, StreamHub, topicSet } from "../src/lib/stream";
 
 describe("SSE 事件的解析", () => {
   it("只取 event: data 的一行 JSON", () => {
@@ -81,7 +81,6 @@ function harness() {
     clearTimeout: (id) => {
       timers.delete(id);
     },
-    now: () => now,
   });
   const advance = async (ms: number) => {
     now += ms;
@@ -257,33 +256,5 @@ describe("openStream", () => {
     sse(["<html>"], 200, "text/html");
     await expect(openStream(["/api/agents"], () => {}, new AbortController().signal)).rejects.toBeInstanceOf(ApiError);
     setUnauthorizedHandler(() => {});
-  });
-});
-
-describe("連線狀態 (頁首的離線提示)", () => {
-  it("連不上或 5xx 時離線並記下次重試的時間；收到事件後恢復；4xx 與正常結束不算離線", async () => {
-    const h = harness();
-    h.hub.subscribe("/api/agents", () => {});
-    await h.advance(SETTLE_MS);
-    expect(h.hub.connection()).toEqual({ offline: false, retryAt: null });
-    h.opened[0]!.end(new ApiError(0, "無法連線"));
-    await h.advance(0);
-    // now = 50，第一次失敗等 1 秒
-    expect(h.hub.connection()).toEqual({ offline: true, retryAt: SETTLE_MS + 1000 });
-    await h.advance(1000);
-    h.opened[1]!.end(new ApiError(503, "伺服器錯誤"));
-    await h.advance(0);
-    expect(h.hub.connection()).toEqual({ offline: true, retryAt: SETTLE_MS + 1000 + 2000 });
-    await h.advance(2000);
-    h.opened[2]!.emit({ topic: "/api/agents", status: 200, age: 0, body: 1 });
-    expect(h.hub.connection()).toEqual({ offline: false, retryAt: null });
-    h.opened[2]!.end(new ApiError(400, "bad"));
-    await h.advance(0);
-    expect(h.hub.connection().offline).toBe(false);
-  });
-
-  it("isOffline：status 0 與 5xx", () => {
-    expect([0, 500, 503, 400, 401, 404].map((s) => isOffline(new ApiError(s, "x")))).toEqual([true, true, true, false, false, false]);
-    expect(isOffline(new Error("x"))).toBe(false);
   });
 });

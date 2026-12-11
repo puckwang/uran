@@ -332,10 +332,6 @@ describe("Auto 的等待原因", () => {
     expect(waitingReason("auto-1: auto is off")).toBe("auto-1 的 Auto 未開啟");
     expect(waitingReason("untrusted: waiting for the user's approval")).toBe("不可信的任務：等待使用者核准");
     expect(waitingReason("auto-1 is busy (2/2)")).toBe("auto-1 忙碌中 (2/2)");
-    expect(waitingReason("dev: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")).toBe("dev 的 permission mode 是 plan，Auto 不交給它");
-    expect(waitingReason("the GitLab connector (oberon) is not connected")).toBe("GitLab connector (oberon) 未連線");
-    expect(waitingReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toBe("Environment web 被誘餌檔鎖住");
-    expect(waitingReason("cannot read the decoy locks")).toBe("讀不到誘餌檔的鎖");
   });
   it("不認得的照原樣 (部分符合、大小寫不同、前後多字)", () => {
     for (const r of ["", "something new", "No agent's rules match", "no agent's rules match ", "x no agent's rules match", "Auto-1 is busy (2/2)", "a is busy (2/2) now", "a is busy (x/2)", "a: auto is off!"]) expect(waitingReason(r), r).toBe(r);

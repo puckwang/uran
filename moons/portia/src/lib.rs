@@ -5,7 +5,6 @@ pub mod audit;
 pub mod config;
 pub mod policy;
 pub mod proxy;
-pub mod resolve;
 pub mod tls;
 pub mod upstream;
 

@@ -4,28 +4,16 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
 import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
-import { errorText } from "../lib/coreText";
-import { endAt, relTime } from "../lib/format";
+import { endAt } from "../lib/format";
 import { PAGE_SIZES, pageItems, rangeText, usePageSize } from "../lib/paging";
 import { clean } from "../lib/text";
-import { checkHostPort, checkMinutes } from "../lib/validate";
-import { useNarrow } from "../lib/viewport";
+import { checkMinutes } from "../lib/validate";
 import { Icon, type IconName } from "./Icon";
 import { Select } from "./Select";
 
 /** 伺服器來的文字一律經這裡顯示 */
 export function Txt({ value, className }: { value: unknown; className?: string }) {
   return <span className={className}>{clean(value)}</span>;
-}
-
-/** 清單的時間：24 小時內為相對時間，其他為日期；完整時間在 title (hover) */
-export function When({ ts, now, className }: { ts: string | number | null | undefined; now?: number; className?: string }) {
-  const t = relTime(ts, now);
-  return (
-    <span className={className} title={t.full || undefined}>
-      {t.text}
-    </span>
-  );
 }
 
 export type Tone = "ok" | "bad" | "warn" | "run" | "off";
@@ -64,45 +52,6 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
       </nav>
       <h1>{title}</h1>
     </div>
-  );
-}
-
-/** 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕為頂部的下拉 */
-export function SubNav<K extends string>({ label, items, current, tabs = false, onLeave }: { label: string; items: readonly { key: K; label: string; href: string }[]; current: K; tabs?: boolean; onLeave?: (href: string) => boolean }) {
-  const narrow = useNarrow();
-  /** 換分頁前的確認 (例如有未儲存的變更)：回傳 false 時不換 */
-  const leave = (h: string) => onLeave === undefined || onLeave(h);
-  if (narrow) {
-    return (
-      <nav className="subnav subnav-drop" aria-label={label}>
-        <Select
-          label={label}
-          value={current}
-          options={items.map((i) => ({ value: i.key, label: i.label }))}
-          onChange={(k) => {
-            const to = items.find((i) => i.key === k);
-            if (to && leave(to.href)) window.location.hash = to.href.replace(/^#/, "");
-          }}
-        />
-      </nav>
-    );
-  }
-  return (
-    <nav className={tabs ? "tabs subtabs" : "subnav"} aria-label={label}>
-      {items.map((i) => (
-        <a
-          key={i.key}
-          href={i.href}
-          className={i.key === current ? "on" : undefined}
-          aria-current={i.key === current ? "page" : undefined}
-          onClick={(e) => {
-            if (i.key !== current && !leave(i.href)) e.preventDefault();
-          }}
-        >
-          {i.label}
-        </a>
-      ))}
-    </nav>
   );
 }
 
@@ -155,8 +104,6 @@ function toastRoot(): HTMLElement {
     el = document.createElement("div");
     el.id = "toasts";
     el.className = "toasts";
-    // 成功的訊息 (role=status) 也要被念出：容器本身是 live region
-    el.setAttribute("aria-live", "polite");
     document.body.appendChild(el);
   }
   return el;
@@ -170,13 +117,7 @@ function placeToasts(leaving?: HTMLDialogElement) {
   if (el.parentElement !== host) host.appendChild(el);
 }
 
-/** 成功訊息的連結 (例如核准後到稽核查這一筆) */
-export interface ToastLink {
-  href: string;
-  label: string;
-}
-
-function Toast({ tone, text, detail, onClose, link }: { tone: "ok" | "bad"; text: string; detail?: string; onClose?: () => void; link?: ToastLink }) {
+function Toast({ tone, text, onClose }: { tone: "ok" | "bad"; text: string; onClose?: () => void }) {
   const [hidden, setHidden] = useState(false);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -205,15 +146,9 @@ function Toast({ tone, text, detail, onClose, link }: { tone: "ok" | "bad"; text
         <span ref={body} className={open ? "toast-t" : "toast-t clamp"}>
           {text}
         </span>
-        {open && detail && <span className="toast-d">原文：{detail}</span>}
-        {link && (
-          <a className="toast-link" href={link.href}>
-            {link.label}
-          </a>
-        )}
-        {(long || open || detail) && (
+        {(long || open) && (
           <button type="button" className="toast-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? "收合" : detail ? "詳細" : "展開"}
+            {open ? "收合" : "展開"}
           </button>
         )}
       </span>
@@ -229,14 +164,12 @@ function Toast({ tone, text, detail, onClose, link }: { tone: "ok" | "bad"; text
  * 成功幾秒後由 useAction 清除；錯誤留到下次操作或關閉 (`onClose` 清掉來源的錯誤，沒有時只隱藏這一則)。
  * 對話框內的表單錯誤、面板內容的錯誤 (例如找不到) 用 InlineError (留在原位)。
  */
-export function MessageBar({ error, notice, onClose, link }: { error: string | null; notice?: string | null; onClose?: () => void; link?: ToastLink | null }) {
+export function MessageBar({ error, notice, onClose }: { error: string | null; notice?: string | null; onClose?: () => void }) {
   const text = error ?? notice ?? null;
   if (!text) return null;
   const tone = error ? "bad" : "ok";
-  // core 的英文錯誤：認得的轉成中文，原文在「詳細」
-  const zh = error ? errorText(error) : null;
   // key：文字或種類變了就是新的一則 (重新顯示、收合)
-  return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(zh ?? text)} detail={zh === null ? undefined : clean(text)} onClose={error ? onClose : undefined} link={error ? undefined : (link ?? undefined)} />, toastRoot());
+  return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(text)} onClose={error ? onClose : undefined} />, toastRoot());
 }
 
 /** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 */
@@ -249,35 +182,9 @@ export function InlineError({ error }: { error: string | null }) {
   );
 }
 
-/** 篩選列：寬螢幕直接顯示 (放不下時換行)；窄螢幕收進「篩選 (N)」按鈕，按了才展開。`active`：已套用的篩選數 */
-export function Filters({ children, active = 0 }: { children: ReactNode; active?: number }) {
-  const narrow = useNarrow();
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  // 地標 (search)：螢幕閱讀器可以直接跳到篩選
-  if (!narrow)
-    return (
-      <div className="filters" role="search" aria-label="篩選">
-        {children}
-      </div>
-    );
-  return (
-    <div className="filters filters-narrow" role="search" aria-label="篩選">
-      <button type="button" className="btn filt-tog" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
-        <Icon name="filter" />
-        {active > 0 ? `篩選 (${active})` : "篩選"}
-        <Icon name={open ? "up" : "down"} size={14} />
-      </button>
-      <div id={id} className="filters-body" hidden={!open}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-/** 已套用的篩選數：與預設值不同的個數 */
-export function activeCount(pairs: readonly (readonly [unknown, unknown])[]): number {
-  return pairs.filter(([v, d]) => v !== d).length;
+/** 篩選列 (窄螢幕換行) */
+export function Filters({ children }: { children: ReactNode }) {
+  return <div className="filters">{children}</div>;
 }
 
 /** 篩選下拉：框內左側為標籤的自製下拉 */
@@ -362,40 +269,6 @@ export function InfoTip({ id, text, label = "說明" }: { id: string; text: stri
         {text}
       </span>
     </span>
-  );
-}
-
-/** 複製到剪貼簿的小按鈕 (id、網址、指令)；複製後短暫顯示勾號，螢幕閱讀器讀出「已複製」 */
-export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [state, setState] = useState<"idle" | "ok" | "bad">("idle");
-  useEffect(() => {
-    if (state === "idle") return;
-    const id = window.setTimeout(() => setState("idle"), 1500);
-    return () => window.clearTimeout(id);
-  }, [state]);
-  return (
-    <button
-      type="button"
-      className="icon-btn copy-btn"
-      aria-label={`複製${label}`}
-      title={state === "ok" ? "已複製" : state === "bad" ? "無法複製" : `複製${label}`}
-      onClick={() => {
-        const cb = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-        if (!cb) {
-          setState("bad");
-          return;
-        }
-        cb.writeText(text).then(
-          () => setState("ok"),
-          () => setState("bad"),
-        );
-      }}
-    >
-      <Icon name={state === "ok" ? "check" : "copy"} size={14} />
-      <span className="sr-only" aria-live="polite">
-        {state === "ok" ? "已複製" : state === "bad" ? "無法複製" : ""}
-      </span>
-    </button>
   );
 }
 
@@ -521,7 +394,6 @@ export function MinutesDialog({
   max,
   initial,
   confirmLabel,
-  hostPort,
   onClose,
   onSubmit,
 }: {
@@ -531,15 +403,11 @@ export function MinutesDialog({
   max: number;
   initial: number;
   confirmLabel: string;
-  /** 轉送：另外輸入主機的 port (初始值；空字串時要使用者輸入) */
-  hostPort?: string;
   onClose: () => void;
-  onSubmit: (minutes: number, hostPort?: number) => Promise<void>;
+  onSubmit: (minutes: number) => Promise<void>;
 }) {
   const [minutes, setMinutes] = useState(String(initial));
-  const [host, setHost] = useState(hostPort ?? "");
   const [err, setErr] = useState<string | null>(null);
-  const [hostErr, setHostErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const endId = useId();
   const check = (s: string) => checkMinutes(s, max);
@@ -547,13 +415,11 @@ export function MinutesDialog({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const local = check(minutes);
-    const localHost = hostPort === undefined ? null : checkHostPort(host);
     setErr(local);
-    setHostErr(localHost);
-    if (local || localHost || busy) return;
+    if (local || busy) return;
     setBusy(true);
     try {
-      await onSubmit(Number(minutes), hostPort === undefined ? undefined : Number(host));
+      await onSubmit(Number(minutes));
       onClose();
     } catch (x) {
       setErr(x instanceof ApiError ? x.message : "請求失敗");
@@ -583,19 +449,6 @@ export function MinutesDialog({
             </span>
           )}
         </div>
-        {hostPort !== undefined && (
-          <div className="field">
-            <label className="field-c">
-              <span className="field-l">主機 port</span>
-              <input name="host_port" inputMode="numeric" value={host} onChange={(e) => setHost(e.target.value)} />
-            </label>
-            {hostErr && (
-              <span className="field-e" role="alert">
-                {hostErr}
-              </span>
-            )}
-          </div>
-        )}
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -612,10 +465,8 @@ export function MinutesDialog({
  * 底部固定列。左側：每頁筆數、目前範圍與總筆數 (`1 - 50 / 73`)、已選筆數；右側：上一頁、頁碼 (最多 7 個位置)、下一頁。
  * 每頁筆數是所有清單共用的偏好 (usePageSize)；換筆數時各清單自行回到第 1 頁。
  */
-export function Pager({ page, pages, total, onPage, selected = 0, hideSingle = false }: { page: number; pages: number; total: number; onPage: (p: number) => void; selected?: number; hideSingle?: boolean }) {
+export function Pager({ page, pages, total, onPage, selected = 0 }: { page: number; pages: number; total: number; onPage: (p: number) => void; selected?: number }) {
   const [size, setSize] = usePageSize();
-  // 卡片清單：筆數不到最小的每頁筆數時不顯示 (沒有可換的頁，也不用換每頁筆數)
-  if (hideSingle && pages <= 1 && total <= PAGE_SIZES[0]) return null;
   return (
     <div className="foot">
       <PageNav page={page} pages={pages} onPage={onPage} />
@@ -686,27 +537,12 @@ export function SkeletonRows({ cols, rows = 8 }: { cols: number; rows?: number }
 }
 
 /** 沒有資料的列；loading (還沒有資料) 時改顯示骨架 */
-/** 表單卡片的骨架列 (設定第一次載入：與「沒有值」分得出來) */
-export function FormSkeleton({ rows }: { rows: number }) {
-  return (
-    <>
-      {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="frow-skel" aria-hidden="true">
-          <span className="skel skel-line" />
-        </div>
-      ))}
-    </>
-  );
-}
-
-/** 表格沒有列：第一次載入時為骨架列，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
-export function Empty({ cols, loading, children }: { cols: number; loading: boolean; children?: ReactNode }) {
+export function Empty({ cols, loading }: { cols: number; loading: boolean }) {
   if (loading) return <SkeletonRows cols={cols} />;
   return (
     <tr>
       <td colSpan={cols} className="empty">
         沒有資料
-        {children && <span className="empty-act">{children}</span>}
       </td>
     </tr>
   );
@@ -720,19 +556,10 @@ export function Empty({ cols, loading, children }: { cols: number; loading: bool
 /** `closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
 export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉" }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
-  // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
-  const opener = useRef<HTMLElement | null>(null);
-  const restore = () => {
-    const el = opener.current;
-    opener.current = null;
-    const active = document.activeElement;
-    if (el && el.isConnected && (active === null || active === document.body || ref.current?.contains(active))) el.focus({ preventScroll: true });
-  };
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) {
-      opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
       d.showModal();
       placeToasts();
       // showModal 會把焦點移到第一個可聚焦的元素 (關閉鈕)：改到第一個輸入欄位 (React 的 autoFocus 在 showModal 前就執行了)
@@ -741,7 +568,6 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
     if (!open && d.open) {
       d.close();
       placeToasts(d);
-      restore();
     }
   }, [open]);
   // 卸載 (例如換頁) 時不會呼叫 close：浮動訊息的容器在這個對話框內時先移出 (其他對話框不動，避免移進正要移除的對話框)
@@ -759,7 +585,6 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       onClose={() => {
         if (ref.current) placeToasts(ref.current);
         onClose();
-        restore();
       }}
     >
       {open && (
@@ -790,7 +615,6 @@ export function Confirm({
   danger = false,
   facts,
   notes,
-  typeName,
 }: {
   message: string | null;
   title: string;
@@ -800,27 +624,14 @@ export function Confirm({
   danger?: boolean;
   facts?: readonly Fact[];
   notes?: Risk["notes"];
-  /** 移除類：要輸入這個名稱 (位元組完全相等) 才能確認 */
-  typeName?: string;
 }) {
-  const [typed, setTyped] = useState("");
-  const open = message !== null;
-  useEffect(() => {
-    if (!open) setTyped("");
-  }, [open]);
-  const blocked = typeName !== undefined && typed !== typeName;
   return (
-    <Dialog open={open} title={title} onClose={onCancel}>
+    <Dialog open={message !== null} title={title} onClose={onCancel}>
       <div className="dialog-b">
         <RiskNote headline={<Txt value={message} />} facts={facts} notes={notes} tone={danger ? "warn" : "plain"} />
-        {typeName !== undefined && (
-          <Field label={`輸入 ${clean(typeName)} 確認`}>
-            <input name="confirm_name" className="mono" value={typed} maxLength={typeName.length + 16} onChange={(e) => setTyped(e.target.value)} spellCheck={false} autoCapitalize="none" autoComplete="off" />
-          </Field>
-        )}
       </div>
       <div className="dialog-f">
-        <Btn primary={!danger} className={danger ? "danger" : undefined} disabled={blocked} onClick={onConfirm}>
+        <Btn primary={!danger} className={danger ? "danger" : undefined} onClick={onConfirm}>
           {confirmLabel}
         </Btn>
         <button type="button" className="btn" onClick={onCancel} autoFocus>
@@ -831,69 +642,13 @@ export function Confirm({
   );
 }
 
-/**
- * 頁內的區段導覽 (長頁面)：按了捲到該區段並移動焦點。
- * 路由用 hash，所以不用 `<a href="#id">`；區段需有 `id` 與 `tabIndex={-1}`。
- */
-export function SectionNav({ label, items }: { label: string; items: readonly { id: string; label: string }[] }) {
-  return (
-    <nav className="secnav" aria-label={label}>
-      {items.map((i) => (
-        <button
-          key={i.id}
-          type="button"
-          className="secnav-b"
-          onClick={() => {
-            const el = document.getElementById(i.id);
-            if (!el) return;
-            el.scrollIntoView({ block: "start" });
-            el.focus({ preventScroll: true });
-          }}
-        >
-          {i.label}
-        </button>
-      ))}
-    </nav>
-  );
-}
-
-/** 可排序的欄位標題：按一下排序，再按反向 */
-export function SortTh<K extends string>({ k, label, sort, onSort, className }: { k: K; label: string; sort: { key: K; dir: 1 | -1 } | null; onSort: (k: K) => void; className?: string }) {
-  const on = sort !== null && sort.key === k;
-  return (
-    <th className={className} aria-sort={on ? (sort!.dir < 0 ? "descending" : "ascending") : undefined}>
-      <button type="button" className="th-sort" onClick={() => onSort(k)}>
-        {label}
-        <span className="th-sort-i" aria-hidden="true">
-          {on ? (sort!.dir < 0 ? "↓" : "↑") : ""}
-        </span>
-      </button>
-    </th>
-  );
-}
-
-/**
- * 表單欄位。`help` 有值時名稱旁加 ⓘ：外框改用 <div> (說明鈕在 <label> 內會變成它標示的控制項)，
- * 名稱以 <label htmlFor={htmlFor}> 指向控制項 (下拉沒有 htmlFor，名稱由 Select 的 label 提供)
- */
-export function Field({ label, error, children, help, htmlFor }: { label: string; error?: string | null; children: ReactNode; help?: string; htmlFor?: string }) {
-  const helpId = useId();
+export function Field({ label, error, children }: { label: string; error?: string | null; children: ReactNode }) {
   return (
     <div className="field">
-      {help ? (
-        <div className="field-c">
-          <span className="field-l">
-            {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : label}
-            <InfoTip id={helpId} text={help} label={`${label}的說明`} />
-          </span>
-          {children}
-        </div>
-      ) : (
-        <label className="field-c">
-          <span className="field-l">{label}</span>
-          {children}
-        </label>
-      )}
+      <label className="field-c">
+        <span className="field-l">{label}</span>
+        {children}
+      </label>
       {error && (
         <span className="field-e" role="alert">
           <Txt value={error} />

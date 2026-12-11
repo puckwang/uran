@@ -1,12 +1,9 @@
 // 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
 
-import { reasonText } from "./coreText";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
 import { runSeconds, taskLeftSeconds } from "./auto";
 import { parseIso } from "./format";
-
-export { ago } from "./format";
 import { TASK_LEFT_WARN_S } from "./usage";
 
 /** 核准的期限剩餘不到這麼多秒時轉為琥珀 (要留時間讀內容，比執行的時限早) */
@@ -103,14 +100,11 @@ export function startOfDay(now: number): number {
   return d.getTime();
 }
 
-/** `done: …`、`failed: …` → 第一行的說明 (core 的停止原因轉成中文) */
+/** `done: …`、`failed: …` → 第一行的說明 */
 export function resultText(result: string | null): string {
   if (!result) return "";
   const line = result.split("\n", 1)[0]!;
-  if (/^(done|failed)\s*$/.test(line)) return "";
-  const c = /^cancelled\s*(?::\s*(.*))?$/.exec(line);
-  if (c) return c[1] ? `已取消：${reasonText(c[1])}` : "已取消";
-  return reasonText(line.replace(/^(done|failed)\s*:\s*/, ""));
+  return /^(done|failed)\s*$/.test(line) ? "" : line.replace(/^(done|failed)\s*:\s*/, "");
 }
 
 /** 來源的類型 → 畫面的文字 */
@@ -141,6 +135,14 @@ export function compactCount(n: number): string {
   return unit(n / 1_000_000, "M");
 }
 
+/** 多久以前：`剛剛` (< 60 秒)、`n 分前`、`n 小時前`、`n 天前` */
+export function ago(s: number): string {
+  if (s < 60) return "剛剛";
+  if (s < 3600) return `${Math.floor(s / 60)} 分前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
 /** `auto.status` 的等待原因 (core 的 `waiting_reason`)；認不得的照原樣顯示 */
 export function waitReason(reason: string): WaitReason {
   const busy = /\bis busy \(\d+\/\d+/.exec(reason);
@@ -150,10 +152,6 @@ export function waitReason(reason: string): WaitReason {
   if (reason.startsWith("held (")) return { text: "保留中，等你確認", attention: true };
   if (reason.startsWith("untrusted: ")) return { text: "不受信任，等你核准", attention: true };
   if (/rules? match/.test(reason)) return { text: "沒有 Agent 的規則符合", attention: true };
-  if (reason.endsWith("; Auto does not start it")) return { text: "permission mode 是 plan，Auto 不執行", attention: true };
-  if (reason === "the GitLab connector (oberon) is not connected") return { text: "GitLab connector 未連線", attention: true };
-  if (reason === "cannot read the decoy locks") return { text: "讀不到誘餌檔的鎖", attention: true };
-  if (reason.includes("decoy")) return { text: "Environment 被誘餌檔鎖住", attention: true };
   return { text: reason, attention: false };
 }
 
@@ -200,7 +198,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
   const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
   const todays = ended.filter((r) => r.ended_ms! >= today);
   const counts: Counts = {
-    waiting: Math.max(auto.waiting.length, auto.waiting_total),
+    waiting: auto.waiting.length,
     running: running.length,
     approvals: pending.length,
     done: todays.filter((r) => isDone(r.result)).length,
@@ -237,10 +235,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
   // 沒有對應執行的待核准 (互動 session、沒有任務)：各自一張
   for (const p of pending) {
     if (used.has(p.id)) continue;
-    const taskId = approvalTask(p.task_id);
-    // 標題：Agent 目前的任務就是這個時由 Agent 清單取得 (核准本身沒有任務標題)
-    const owner = taskId === null ? undefined : agents.find((a) => a.name === p.agent && a.task_id === taskId);
-    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId, title: owner?.task_title ?? null, timer: null, approvals: [p], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
+    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId: approvalTask(p.task_id), title: null, timer: null, approvals: [p], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
   }
   // 卡住的任務 (兩個 API 分開輪詢：已有執行的任務不算卡住)
   for (const a of agents) {
@@ -269,9 +264,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
       ago: Math.max(0, Math.floor((now - run.ended_ms!) / 1000)),
     }));
 
-  // core 只列前 100 筆：其餘也算在「另有 n 筆」
-  const unlisted = Math.max(0, auto.waiting_total - auto.waiting.length);
-  return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT) + unlisted, done };
+  return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT), done };
 }
 
 /**

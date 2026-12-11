@@ -53,7 +53,6 @@ function status(): AutoStatusView {
     order: ["rev", "dev"],
     duration_minutes: 60,
     gitlab_ready: true,
-    waiting_total: 5,
     waiting: [
       { task_id: 201, title: "W1", agent: "dev", reason: "忙碌 4/4" },
       { task_id: 202, title: "W2", agent: null, reason: "沒有 Agent 的規則符合" },
@@ -148,7 +147,7 @@ describe("buildBoard", () => {
   });
 
   it("沒有資料", () => {
-    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], toggles: [] }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
+    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], history: [], toggles: [] }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
   });
 });
 
@@ -177,9 +176,6 @@ describe("等待中", () => {
     // Agent 名稱以 held、untrusted 開頭時仍判斷為 Auto 沒開
     expect(waitReason("held-bot: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
     expect(waitReason("untrusted-x: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
-    expect(waitReason("dev: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")).toEqual({ text: "permission mode 是 plan，Auto 不執行", attention: true });
-    expect(waitReason("the GitLab connector (oberon) is not connected")).toEqual({ text: "GitLab connector 未連線", attention: true });
-    expect(waitReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toEqual({ text: "Environment 被誘餌檔鎖住", attention: true });
     expect(waitReason("something new")).toEqual({ text: "something new", attention: false });
   });
 
@@ -194,16 +190,6 @@ describe("等待中", () => {
     expect(x.waitingMore).toBe(15 - WAIT_LIMIT);
     expect(x.counts.waiting).toBe(16);
   });
-
-  it("core 只列前 100 筆：沒列出的也算在 waitingMore 與等待數", () => {
-    const s = status();
-    s.waiting = Array.from({ length: 100 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "dev is busy (4/4)" }));
-    s.waiting_total = 135;
-    const x = buildBoard(s, [], [], NOW);
-    // 100 筆中 12 張卡、88 筆沒顯示，另有 35 筆 core 沒列出
-    expect(x.waitingMore).toBe(88 + 35);
-    expect(x.counts.waiting).toBe(135);
-  });
 });
 
 describe("結果", () => {
@@ -217,8 +203,8 @@ describe("結果", () => {
     s.history = [run(21, "dev", 1, 10, 1, "auto: the core daemon restarted"), run(22, "dev", 2, 10, 2, "cancelled: auto: stopped"), run(23, "dev", 3, 10, 3, "done")];
     const x = buildBoard(s, [], [], NOW);
     expect(x.done.map((d) => [d.run.run_id, d.failed, d.text, d.slot])).toEqual([
-      [21, true, "core daemon 重新啟動", 1],
-      [22, true, "已取消：Auto 已停止", 2],
+      [21, true, "auto: the core daemon restarted", 1],
+      [22, true, "cancelled: auto: stopped", 2],
       [23, false, "", 3],
     ]);
     expect([x.counts.done, x.counts.failed]).toEqual([1, 2]);

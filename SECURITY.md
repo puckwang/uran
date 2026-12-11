@@ -14,8 +14,9 @@ Please include:
 
 ## Scope
 
-- **In scope**: Crossing a trust boundary in [docs/security.md](docs/security.md#信任邊界), for example escaping the agent container, bypassing the egress or package allowlist, reading secrets the agent should not get, bypassing an approval gate, or changing the managed settings or the audit log
-- **Out of scope**: Risks already listed under [known risks](docs/security.md#已知風險), unless the issue goes beyond the limits described there
+| In scope | Out of scope |
+|---|---|
+| Crossing a trust boundary in [docs/security.md](docs/security.md#信任邊界), for example escaping the agent container, bypassing the egress or package allowlist, reading secrets the agent should not get, bypassing an approval gate, or changing the managed settings or the audit log | Risks already listed under [known risks](docs/security.md#已知風險), unless the issue goes beyond the limits described there |
 
 ---
 
@@ -33,5 +34,6 @@ Please include:
 
 ## 範圍
 
-- **範圍內**：越過 [docs/security.md](docs/security.md#信任邊界) 的信任邊界，例如逃出 agent 容器、繞過 egress 或套件白名單、讀到不該給 agent 的秘密、繞過核准關卡、改動 managed 設定或稽核紀錄
-- **範圍外**：[已知風險](docs/security.md#已知風險)已列出的項目，除非問題超出其中寫明的限制
+| 範圍內 | 範圍外 |
+|---|---|
+| 越過 [docs/security.md](docs/security.md#信任邊界) 的信任邊界，例如逃出 agent 容器、繞過 egress 或套件白名單、讀到不該給 agent 的秘密、繞過核准關卡、改動 managed 設定或稽核紀錄 | [已知風險](docs/security.md#已知風險)已列出的項目，除非問題超出其中寫明的限制 |

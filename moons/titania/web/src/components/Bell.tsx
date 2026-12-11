@@ -3,16 +3,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { DashboardView, MigrationView, PendingItem, QuotaView, SystemView, TermsView } from "../api/types";
-import { allAlerts, canSkip, isDismissed, setDismissed, useDismissed, type Alert } from "../lib/alerts";
+import type { DashboardView, PendingItem, QuotaView, SystemView, TermsView } from "../api/types";
+import { allAlerts, isDismissed, setDismissed, useDismissed, type Alert } from "../lib/alerts";
 import { formatMs, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Icon } from "./Icon";
 import { POLL } from "./OverviewContext";
-import { Confirm, InlineError, MessageBar, Txt } from "./ui";
+import { Confirm, InlineError, Txt } from "./ui";
 
-function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; busy: boolean; onSkip: () => void; onAck: () => void; onApply: (() => void) | null }) {
+function Row({ a, now, busy, onSkip, onAck }: { a: Alert; now: number; busy: boolean; onSkip: () => void; onAck: () => void }) {
   return (
     <li>
       <span className={`sev ${a.tone}`} role="img" aria-label={a.tone === "bad" ? "嚴重" : "注意"}>
@@ -37,18 +37,13 @@ function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; 
             {a.go.label}
           </a>
         )}
-        {a.migrate && (
-          <button type="button" className="apb" disabled={busy || onApply === null} onClick={onApply ?? undefined}>
-            套用
-          </button>
-        )}
         {a.ack && (
           <button type="button" className="apb no" disabled={busy} onClick={onAck}>
             解除
           </button>
         )}
-        {/* 誘餌檔 (紅)、設定遷移不能略過 */}
-        {canSkip(a) && (
+        {/* 誘餌檔 (紅) 不能略過 */}
+        {a.tone !== "bad" && (
           <button type="button" className="ax" aria-label={`略過：${clean(a.text)}`} title="略過 24 小時" onClick={onSkip}>
             ×
           </button>
@@ -71,7 +66,6 @@ export function Bell() {
   // 誘餌檔的細節 (哪個 Environment、解除)：只在打開時讀
   const dash = useApi<DashboardView>(open ? "/api/dashboard?range=1h" : null, POLL);
   const action = useAction();
-  const [applying, setApplying] = useState<MigrationView | null>(null);
   const [dismissed, saveDismissed] = useDismissed();
   const now = Date.now();
   const all = allAlerts(
@@ -85,12 +79,8 @@ export function Bell() {
     now,
   );
   // 紅色 (誘餌檔、條款風險) 不能略過：存的略過紀錄也不採用
-  const skippable = (a: Alert) => canSkip(a) && isDismissed(dismissed, a.key, now);
+  const skippable = (a: Alert) => a.tone !== "bad" && isDismissed(dismissed, a.key, now);
   const items = all.filter((a) => !skippable(a));
-  // 等待確認的設定遷移：有這一項且打開時才讀內容 (名稱與放寬的項目)
-  const migrations = useApi<MigrationView[]>(open && all.some((a) => a.migrate) ? "/api/settings/migrations" : null, POLL);
-  const migration = migrations.data?.[0] ?? null;
-  const shown = items.map((a) => (a.migrate && migration ? { ...a, text: `設定遷移待確認：${migration.name}` } : a));
   const skipped = all.filter(skippable);
   const bad = items.some((a) => a.tone === "bad");
   const errors = [pending.error && "待處理", sys.error && "系統", quota.error && "配額", terms.error && "條款風險"].filter(Boolean) as string[];
@@ -103,11 +93,11 @@ export function Bell() {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
-      if (acking === null && applying === null && wrap.current && e.target instanceof Node && !wrap.current.contains(e.target)) setOpen(false);
+      if (acking === null && wrap.current && e.target instanceof Node && !wrap.current.contains(e.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
-  }, [open, acking, applying]);
+  }, [open, acking]);
   // 打開時焦點移到清單 (可用 Tab 走過各個按鈕)
   useEffect(() => {
     if (open) panel.current?.focus({ preventScroll: true });
@@ -119,7 +109,7 @@ export function Bell() {
       className="menu-wrap"
       ref={wrap}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && open && acking === null && applying === null) {
+        if (e.key === "Escape" && open && acking === null) {
           e.preventDefault();
           close(true);
         }
@@ -133,10 +123,6 @@ export function Bell() {
           </span>
         )}
       </button>
-      {/* 數量改變時讀出 (按鈕的名稱改變不會被讀出) */}
-      <span className="sr-only" aria-live="polite">
-        {items.length > 0 ? label : ""}
-      </span>
       {open && (
         <div ref={panel} id="bell-panel" className="menu bell-panel" role="region" aria-label="待處理" tabIndex={-1}>
           <h2 className="bell-h">待處理</h2>
@@ -145,16 +131,8 @@ export function Bell() {
           {errors.length === 0 && items.length === 0 && <p className="bell-empty dim">沒有待處理的事</p>}
           {items.length > 0 && (
             <ul className="bell-list">
-              {shown.map((a) => (
-                <Row
-                  key={a.key}
-                  a={a}
-                  now={now}
-                  busy={action.busy}
-                  onSkip={() => saveDismissed(setDismissed(dismissed, a.key, now))}
-                  onAck={() => setAcking(a.ack!)}
-                  onApply={migration ? () => setApplying(migration) : null}
-                />
+              {items.map((a) => (
+                <Row key={a.key} a={a} now={now} busy={action.busy} onSkip={() => saveDismissed(setDismissed(dismissed, a.key, now))} onAck={() => setAcking(a.ack!)} />
               ))}
             </ul>
           )}
@@ -182,23 +160,6 @@ export function Bell() {
           )}
         </div>
       )}
-      <MessageBar error={null} notice={action.notice} />
-      <Confirm
-        message={applying ? `套用設定遷移 ${applying.name}？` : null}
-        facts={applying ? [["放寬", <Txt key="r" className="mig-r" value={applying.reason} />], ["生效", "下次 uran start"]] : []}
-        title="套用設定遷移"
-        confirmLabel="套用"
-        danger
-        onCancel={() => setApplying(null)}
-        onConfirm={() => {
-          const target = applying!;
-          setApplying(null);
-          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已套用；需要在終端機執行 uran start 才會生效").then(() => {
-            migrations.reload();
-            pending.reload();
-          });
-        }}
-      />
       <Confirm
         message={acking === null ? null : `解除 ${acking} 的鎖？下一個 session 會再啟動這個 Environment。請先在稽核紀錄確認是誰碰了誘餌檔。`}
         title="解除誘餌檔的鎖"

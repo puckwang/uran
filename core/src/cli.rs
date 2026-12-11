@@ -86,11 +86,6 @@ pub enum Command {
         #[command(subcommand)]
         cmd: DecoyCmd,
     },
-    /// WebUI 的對話：列出、查看、停止執行中的回合 (開始與送出只在 WebUI)
-    Chat {
-        #[command(subcommand)]
-        cmd: ChatCmd,
-    },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
         #[command(subcommand)]
@@ -251,19 +246,6 @@ pub enum TodoCmd {
         #[arg(long)]
         all: bool,
     },
-}
-
-#[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum ChatCmd {
-    /// 列出未結束的對話 (--all 含 closed)
-    List {
-        #[arg(long)]
-        all: bool,
-    },
-    /// 對話的事件
-    Show { id: String },
-    /// 停止執行中的回合
-    Stop { id: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -1129,25 +1111,6 @@ mod tests {
                 }
             }
         );
-        assert_eq!(
-            parse(&["chat", "list", "--all"]).unwrap(),
-            Command::Chat {
-                cmd: ChatCmd::List { all: true }
-            }
-        );
-        assert_eq!(
-            parse(&["chat", "stop", "0f8fad5b-d9cb-469f-a165-70867728950e"]).unwrap(),
-            Command::Chat {
-                cmd: ChatCmd::Stop {
-                    id: "0f8fad5b-d9cb-469f-a165-70867728950e".into()
-                }
-            }
-        );
-        assert!(
-            parse(&["chat", "start", "main"]).is_err(),
-            "only the WebUI starts chats"
-        );
-        assert!(parse(&["chat", "send", "x", "hi"]).is_err());
         assert_eq!(
             parse(&["repo", "list", "--agent", "main"]).unwrap(),
             Command::Repo {

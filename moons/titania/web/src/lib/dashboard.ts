@@ -49,14 +49,12 @@ export interface Options {
   waitMode: "mini" | "card" | "hide";
   /** 完成序列：第一列以外 (一行一筆的清單、縮小版、卡片) */
   recentMode: "list" | "mini" | "card";
-  /** 處理序列與完成序列只顯示這個 Agent (空字串為全部) */
-  boardAgent: string;
 }
 
 export const AGENT_SORTS = ["name", "environment", "model", "auto", "run", "tasks", "tools", "tokens", "usage", "repos"] as const;
 export type AgentSort = (typeof AGENT_SORTS)[number];
 
-export const DEFAULT_OPTIONS: Options = { warn: 70, bad: 85, overdueMin: 30, agentRows: 8, agentSort: "run", agentDir: -1, waitMode: "mini", recentMode: "list", boardAgent: "" };
+export const DEFAULT_OPTIONS: Options = { warn: 70, bad: 85, overdueMin: 30, agentRows: 8, agentSort: "run", agentDir: -1, waitMode: "mini", recentMode: "list" };
 
 export interface Layout {
   items: WidgetItem[];
@@ -144,7 +142,6 @@ export function parseLayout(raw: string | null): Layout {
       agentDir: p.agentDir === 1 ? 1 : -1,
       waitMode: p.waitMode === "card" || p.waitMode === "hide" ? p.waitMode : "mini",
       recentMode: p.recentMode === "mini" || p.recentMode === "card" ? p.recentMode : "list",
-      boardAgent: typeof p.boardAgent === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(p.boardAgent) ? p.boardAgent : "",
     };
   }
   return out;

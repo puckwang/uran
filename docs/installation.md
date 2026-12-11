@@ -4,13 +4,15 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 
 ## 需求
 
-- **主機**：macOS，Apple Silicon
-- **容器引擎**：Podman 或 Docker，服務要在執行
-- **compose**：Docker Compose
-    - Podman 不支援 podman-compose，設定見下方
-- **資源**：agent 容器預設 8 GB 記憶體、4 個 CPU
-    - 調整見 [`agent.memory`、`agent.cpus`](configuration.md#agent-容器)
-- **Claude**：Anthropic API key 或 claude.ai 帳號
+| 項目 | 需求 |
+|---|---|
+| 主機 | macOS，Apple Silicon |
+| 容器引擎 | Podman 或 Docker，服務要在執行 |
+| compose | Docker Compose |
+| | Podman 不支援 podman-compose，設定見下方 |
+| 資源 | agent 容器預設 8 GB 記憶體、4 個 CPU |
+| | 調整見 [`agent.memory`、`agent.cpus`](configuration.md#agent-容器) |
+| Claude | Anthropic API key 或 claude.ai 帳號 |
 
 建置 image 時會連線下列網站。之後執行時，agent 只連得到白名單內的網站，見 [security.md](security.md#信任邊界)。
 
@@ -42,9 +44,9 @@ compose_providers = ["/opt/homebrew/bin/docker-compose"]
 podman compose version   # 應顯示 Docker Compose version …
 ```
 
-- 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [CLI](cli/README.md#podman)。
+- 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [cli.md](cli.md#podman)。
 - 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`。
-- 偵測規則見 [CLI](cli/README.md#共通行為)。
+- 偵測規則見 [cli.md](cli.md#共通行為)。
 
 ## 安裝 binary
 
@@ -85,13 +87,15 @@ uran status
 
 換掉 binary，再執行 `uran start`。
 
-- **image**：內嵌內容有變的 image 自動重建
-- **core daemon**：自動重啟
-    - Auto 的 session 仍在執行時不重啟，只警告
-- **設定**：`settings.toml` 自動遷移，原檔先備份
-    - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
+| 項目 | 行為 |
+|---|---|
+| image | 內嵌內容有變的 image 自動重建 |
+| core daemon | 自動重啟 |
+| | Auto 的 session 仍在執行時不重啟，只警告 |
+| 設定 | `settings.toml` 自動遷移，原檔先備份 |
+| | 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移) |
 
-Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)。
+Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [cli.md](cli.md#uran-start---rebuild-與-claude-code-版本)。
 
 ## 移除
 

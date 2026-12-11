@@ -93,23 +93,6 @@ pub enum Reason {
     TooManyEvents,
 }
 
-impl Reason {
-    /// 依目前設定確定不會成為任務的原因：To-Do 標為 done (否則永遠留在待處理清單，累積超過讀取上限後
-    /// 較新的 To-Do 讀不到)。設定改變不追溯舊的 To-Do。
-    /// 角色、機密 (GitLab 上的狀態可能改變、token 可能暫時讀不到) 與早於啟用時間 (啟用前的 To-Do 不動) 不標
-    pub fn dismissed(self) -> bool {
-        matches!(
-            self,
-            Reason::Action
-                | Reason::Disabled
-                | Reason::TriggerOff
-                | Reason::Scope
-                | Reason::UntrustedTrigger
-                | Reason::UntrustedCreator
-        )
-    }
-}
-
 pub fn candidate(todo: &Todo, cfg: &Init) -> Result<Kind, Reason> {
     let kind = match (todo.target_type.as_str(), todo.action_name.as_str()) {
         ("MergeRequest", "review_requested" | "mentioned" | "directly_addressed") => Kind::Mr,
@@ -222,8 +205,6 @@ pub struct Outcome {
     pub tasks: Vec<NewTask>,
     pub skipped: Vec<Skipped>,
     pub todos: usize,
-    /// 確定不會成為任務的 To-Do (見 [`Reason::dismissed`])：標為 done，不再佔待處理清單的頁數
-    pub dismiss: Vec<u64>,
 }
 
 /// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時整個重設。
@@ -295,9 +276,6 @@ pub async fn poll_once(gl: &GitLab, cfg: &Init, mem: &mut Memory) -> Result<Outc
             Ok(k) => k,
             Err(r) => {
                 report(&mut mem.reported, &mut out, todo, r);
-                if r.dismissed() {
-                    out.dismiss.push(todo.id);
-                }
                 continue;
             }
         };
@@ -322,9 +300,6 @@ pub async fn poll_once(gl: &GitLab, cfg: &Init, mem: &mut Memory) -> Result<Outc
             Ok(Err(r)) => {
                 mem.rejected.insert(todo.id);
                 report(&mut mem.reported, &mut out, todo, r);
-                if r.dismissed() {
-                    out.dismiss.push(todo.id);
-                }
             }
             Err(e) => eprintln!("oberon: To-Do {}: {e}", todo.id),
         }
@@ -673,26 +648,6 @@ mod tests {
         }
         cfg.mr.triggers = vec!["mention".into(); 4];
         assert!(cfg.validate().is_err());
-    }
-
-    /// 依設定確定不處理的 To-Do 標為 done；GitLab 上可能改變的 (角色、機密)、啟用前的、暫時的 (限流) 不標
-    #[test]
-    fn only_definitive_reasons_dismiss_the_todo() {
-        use Reason::*;
-        for r in [Action, Disabled, TriggerOff, Scope, UntrustedTrigger, UntrustedCreator] {
-            assert!(r.dismissed(), "{r:?}");
-        }
-        for r in [
-            BeforeSince,
-            Role,
-            Draft,
-            Excluded,
-            Confidential,
-            RateLimited,
-            TooManyEvents,
-        ] {
-            assert!(!r.dismissed(), "{r:?}");
-        }
     }
 
     #[test]
