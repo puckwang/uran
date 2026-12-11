@@ -185,7 +185,7 @@ export function gitlabBase(webUrl: string, path: string): string | null {
 }
 
 /** GitLab 內容中的連結 → 可開啟的網址：`https:`，或在 `gitlab.url` 之下 (含 `http:` 的 gitlab.url)；
- * 相對路徑補成專案之下 (`/` 開頭為 gitlab.url 之下)。其他 (javascript:、data:、帳密等) 為 null */
+ * 相對路徑：`/` 開頭為 gitlab.url 之下，`uploads/` 為專案之下，其他為 repo 預設分支的檔案 (`-/blob/HEAD/`)。其他 (javascript:、data:、帳密等) 為 null */
 export function gitlabHref(href: string | null | undefined, base: string | null, projectPath: string | null): string | null {
   if (!href) return null;
   let u: URL;
@@ -194,7 +194,9 @@ export function gitlabHref(href: string | null | undefined, base: string | null,
     else if (base === null) return null;
     else if (href.startsWith("//")) return null;
     else if (href.startsWith("/")) u = new URL(base + href);
-    else u = new URL(href, `${base}/${projectPath ?? ""}/`);
+    else if (projectPath === null || href.startsWith("#") || href.startsWith("?")) return null;
+    // 附件在專案之下；其他相對路徑是 repo 的檔案 (預設分支)
+    else u = new URL(href, isUpload(href) ? `${base}/${projectPath}/` : `${base}/${projectPath}/-/blob/HEAD/`);
   } catch {
     return null;
   }

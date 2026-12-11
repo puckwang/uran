@@ -78,7 +78,7 @@ sequenceDiagram
 | 項目 | 處理 |
 |---|---|
 | 圖片、影片、附件 (`/uploads/…`) | 不在 uran 載入，改成「在 GitLab 看 ↗」的連結 |
-| 相對路徑 | 補成 `gitlab.url` 之下的網址 |
+| 相對路徑 | `/` 開頭補成 `gitlab.url` 之下；`uploads/` 補成專案之下；其他視為 repo 預設分支的檔案 (`<專案>/-/blob/HEAD/…`)；只有 `#`、`?` 的不成為連結 |
 | `!123`、`#45`、`group/project!12`、`@user` | 連到 GitLab 上對應的頁面 |
 | 連結 | `https:` 網址，或在 `gitlab.url` 之下 (`gitlab.url` 是 `http:` 時也可)；另開分頁 |
 | GitLab 專有語法 (Mermaid、數學式、`[[_TOC_]]` 等) | 顯示原文 |
@@ -169,7 +169,7 @@ sequenceDiagram
 | `GET /api/gitlab/watch` | 追蹤的項目與新動態 |
 | `POST /api/gitlab/update` | 更新：`{kind, project, iid, action, …}`，見下表 |
 | `POST /api/gitlab/watch` | 追蹤、取消：`{kind, project, iid, watch}` |
-| `POST /api/gitlab/seen` | 記下已開啟：`{kind, project, iid}`，詳細開啟時自動送出 |
+| `POST /api/gitlab/seen` | 記下已開啟：`{kind, project, iid}`，詳細的概要載入後自動送出 |
 
 `/api/gitlab/mine`、`/api/gitlab/watch` 可以訂閱，抓取間隔 60 秒。
 
@@ -230,7 +230,7 @@ sequenceDiagram
 |---|---|
 | 更新 (`gitlab.update`) 每個 WebUI 使用者每分鐘 30 次 | 429 |
 | 清單與詳細的讀取每個 WebUI 使用者每分鐘 120 次 | 429 |
-| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限：不查 GitLab，狀態取自詳細的快取；同一個項目 10 秒內只記一次 |
+| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限：不查 GitLab，狀態取自詳細的快取 (快取沒有概要時不記，也不清除新動態)；同一個項目 10 秒內只記一次 |
 | 同一個清單、詳細 | core 快取 15 秒，寫入後清除 |
 
 ## 限制

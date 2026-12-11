@@ -368,16 +368,18 @@ fn watch_fields(it: &Item, watch: bool) -> Value {
     json!({"action": "watch", "kind": it.kind, "project_id": it.project_id, "iid": it.iid, "watch": watch})
 }
 
-/// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態
+/// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
 pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let user = actor.as_str();
     if store.seen_recent(user, &it).map_err(internal)? {
         return Ok(json!({"recorded": false}));
     }
-    // 當時的狀態：取自詳細的快取 (不另外查 GitLab；沒有時只記時間)
-    let state = cached_state(&it);
-    let recorded = store.seen_mark(user, &it, state.as_ref()).map_err(internal)?;
+    // 當時的狀態：取自詳細的快取 (不另外查 GitLab)。沒有時不記：清掉新動態卻沒有新基準，下次比對會再算一次
+    let Some(state) = cached_state(&it) else {
+        return Ok(json!({"recorded": false}));
+    };
+    let recorded = store.seen_mark(user, &it, Some(&state)).map_err(internal)?;
     Ok(json!({"recorded": recorded}))
 }
 
@@ -802,6 +804,41 @@ mod tests {
         .unwrap();
         // 下一次輪詢是同樣的狀態：沒有新動態
         s.watch_update(&it, &row).unwrap();
+        assert_eq!(s.watch_list("admin").unwrap()[0].news, None);
+    }
+
+    #[test]
+    fn opening_before_the_overview_arrives_keeps_the_news() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        // 其他測試不用的項目 (快取是全域的)
+        let it = Item {
+            kind: "issue".into(),
+            project_id: 77,
+            iid: 7,
+        };
+        let a: GitLabRef = serde_json::from_value(json!({"kind": "issue", "project": 77, "iid": 7})).unwrap();
+        s.watch_add("admin", &it, &json!({"user_notes_count": 1, "state": "opened"}))
+            .unwrap();
+        s.watch_update(&it, &json!({"user_notes_count": 2, "state": "opened"}))
+            .unwrap();
+        // 快取沒有概要：不記、不清新動態
+        assert_eq!(seen(&s, &actor(), &a).unwrap(), json!({"recorded": false}));
+        assert_eq!(s.watch_list("admin").unwrap()[0].news, Some(json!({"notes": 1})));
+        assert!(s.seen_states("admin", std::slice::from_ref(&it)).unwrap().is_empty());
+        // 概要回來後：記下並清除
+        cache().lock().unwrap().insert(
+            "web_item {\"test\":77}".into(),
+            (
+                Instant::now(),
+                json!({"kind": "issue", "project_id": 77, "iid": 7, "path": "team/api", "user_notes_count": 2, "state": "opened"}),
+            ),
+        );
+        assert_eq!(seen(&s, &actor(), &a).unwrap(), json!({"recorded": true}));
+        assert_eq!(s.watch_list("admin").unwrap()[0].news, None);
+        // 下一次輪詢同樣的狀態：沒有新動態
+        s.watch_update(&it, &json!({"user_notes_count": 2, "state": "opened"}))
+            .unwrap();
         assert_eq!(s.watch_list("admin").unwrap()[0].news, None);
     }
 

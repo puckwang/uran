@@ -46,6 +46,7 @@ import { taskLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy } from "../lib/useApi";
+import { useDebounced } from "../lib/paging";
 import { MrDialog, type MrDraft } from "./Tasks";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
@@ -269,7 +270,7 @@ const SECTIONS: Record<GitLabKind, { key: Section; label: string }[]> = {
 
 type Pending = { title: string; message: string; label: string; danger?: boolean; facts?: readonly Fact[]; body: Record<string, unknown>; done: string };
 
-/** 一個 MR 或 Issue 的詳細：分頁、屬性、操作。開啟時記下已開啟 (`gitlab.seen`) */
+/** 一個 MR 或 Issue 的詳細：分頁、屬性、操作。概要回來後記下已開啟 (`gitlab.seen`) */
 export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => void }) {
   const [section, setSection] = useState<Section>("overview");
   const [page, setPage] = useState(1);
@@ -280,11 +281,13 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
   const [squash, setSquash] = useState(false);
   const config = useApi<ConfigView>("/api/settings/config");
   const prefix = config.data?.entries.find((x) => x.key === "gitlab.branch_prefix")?.value;
-  // 開啟時記下 (之後的新動態以這次為準)
-  useEffect(() => {
-    void api("/api/gitlab/seen", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid } }).catch(() => undefined);
-  }, [r.kind, r.project, r.iid]);
   const o = ov.data;
+  // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
+  const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
+  useEffect(() => {
+    if (!loaded) return;
+    void api("/api/gitlab/seen", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid } }).catch(() => undefined);
+  }, [loaded, r.kind, r.project, r.iid]);
   useEffect(() => {
     if (o?.squash_on_merge !== undefined) setSquash(o.squash_on_merge);
   }, [o?.squash_on_merge]);
@@ -805,7 +808,8 @@ function UranSection({ r }: { r: ItemRef }) {
 function LabelsDialog({ r, current, onClose, onSave }: { r: ItemRef; current: string[]; onClose: () => void; onSave: (add: string[], remove: string[]) => Promise<boolean> }) {
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set(current));
-  const t = q.trim();
+  // 打字停 300 ms 才查 (與其他讀取共用每分鐘的上限)
+  const t = useDebounced(q.trim(), 300);
   const v = useApi<{ items: GitLabLabel[]; more: boolean }>(itemPath(r, "labels", 1, Array.from(t).length <= MAX_SEARCH ? t : ""), { keep: true });
   const add = [...picked].filter((l) => !current.includes(l));
   const remove = current.filter((l) => !picked.has(l));

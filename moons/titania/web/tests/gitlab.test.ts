@@ -83,8 +83,12 @@ describe("links", () => {
   it("resolves only safe links", () => {
     expect(gitlabHref("https://example.com/a", base, "team/api")).toBe("https://example.com/a");
     expect(gitlabHref("/team/api/-/issues/1", base, "team/api")).toBe(`${base}/team/api/-/issues/1`);
-    expect(gitlabHref("docs/a.md", base, "team/api")).toBe(`${base}/team/api/docs/a.md`);
-    expect(gitlabHref("../../../x", base, "team/api")).toBe(`${base}/x`);
+    expect(gitlabHref("docs/a.md", base, "team/api")).toBe(`${base}/team/api/-/blob/HEAD/docs/a.md`);
+    expect(gitlabHref("./docs/a.md#L3", base, "team/api")).toBe(`${base}/team/api/-/blob/HEAD/docs/a.md#L3`);
+    expect(gitlabHref("uploads/abc/x.png", base, "team/api")).toBe(`${base}/team/api/uploads/abc/x.png`);
+    expect(gitlabHref("../../../../../x", base, "team/api")).toBe(`${base}/x`);
+    expect(gitlabHref("#section", base, "team/api")).toBeNull();
+    expect(gitlabHref("docs/a.md", base, null)).toBeNull();
     for (const bad of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "//evil.example.com/x", "http://example.com", "https://u:p@example.com", "vbscript:x", ""]) {
       expect(gitlabHref(bad, base, "team/api"), bad).toBeNull();
     }
