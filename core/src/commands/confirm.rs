@@ -1,4 +1,4 @@
-//! `uran confirm`：逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 (docs/cli.md「uran confirm」)。
+//! `uran confirm`：逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 (docs/cli/README.md「uran confirm」)。
 //!
 //! 只在終端機執行 (沒有 `--yes`)；摘要由 core 產生並清洗；套用當下取全域鎖、重讀設定、再確認提案仍有效，
 //! 先刪除提案 (只能用一次) 再以 `uran config set` 的規則重新驗證並存檔。

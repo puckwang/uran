@@ -1,6 +1,6 @@
 //! uran：Uran System 的 CLI，在主機上控制沙箱環境。
 //!
-//! 子指令見 `docs/cli.md`；架構見 `docs/architecture.md`。
+//! 子指令見 `docs/cli/`；架構見 `docs/architecture.md`。
 //! binary (`main.rs`) 只負責解析參數與輸出錯誤，邏輯都在這裡，整合測試也可直接呼叫。
 
 pub mod agents;

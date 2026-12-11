@@ -1,6 +1,6 @@
 //! Claude 訂閱的用量配額 (statusLine 的 `rate_limits`)：agent 容器的 `/opt/uran/hooks/statusline` 經 miranda
 //! (`POST /hook/quota`) 回報，core 檢查後存最新一筆到 `state/quota.json`，WebUI 的狀態列顯示 (op `quota.get`)。
-//! agent 可以偽造或不送：只用於顯示，不作為任何決定的依據 (docs/architecture.md)。
+//! agent 可以偽造或不送：只用於顯示，不作為任何決定的依據 (docs/tasks.md)。
 
 use serde::{Deserialize, Serialize};
 

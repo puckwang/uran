@@ -44,9 +44,9 @@ compose_providers = ["/opt/homebrew/bin/docker-compose"]
 podman compose version   # 應顯示 Docker Compose version …
 ```
 
-- 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [cli.md](cli.md#podman)。
+- 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [CLI](cli/README.md#podman)。
 - 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`。
-- 偵測規則見 [cli.md](cli.md#共通行為)。
+- 偵測規則見 [CLI](cli/README.md#共通行為)。
 
 ## 安裝 binary
 
@@ -95,7 +95,7 @@ uran status
 | 設定 | `settings.toml` 自動遷移，原檔先備份 |
 | | 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移) |
 
-Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [cli.md](cli.md#uran-start---rebuild-與-claude-code-版本)。
+Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)。
 
 ## 移除
 

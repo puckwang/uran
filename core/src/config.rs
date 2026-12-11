@@ -96,7 +96,7 @@ pub struct AgentConfig {
     /// 稽核 (Prospero 的 Tool、Prompt、拒絕的操作) 的來源：`otel` (預設，Claude Code 的 OpenTelemetry) 或 `hook`
     /// (`/opt/uran/hooks/audit` 送出同樣格式的紀錄)。組織的 server-managed settings 以自己的 OTel 變數蓋掉 uran 的時候用 `hook`
     pub audit_source: String,
-    /// 誘餌檔 (docs/architecture.md)：執行中的 agent 容器內建立看起來像秘密的檔案並監看，被碰到時停止並鎖住
+    /// 誘餌檔 (docs/tasks.md)：執行中的 agent 容器內建立看起來像秘密的檔案並監看，被碰到時停止並鎖住
     /// 整個 Environment。預設開啟
     pub decoys: bool,
     /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)

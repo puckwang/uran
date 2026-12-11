@@ -1092,7 +1092,7 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
 }
 
 /** 版本：唯讀；agent image 超過 agent.image_max_age_days 時以警示色顯示天數 */
-/** 重建 agent image 的指令 (docs/cli.md) */
+/** 重建 agent image 的指令 (docs/cli/README.md) */
 const REBUILD_CMD = "uran start --rebuild";
 
 function Version() {

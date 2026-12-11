@@ -48,7 +48,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 | 立即開始：任務沒有指定 | 要選 Agent，任務改為指定給它 |
 | 立即開始：不受信任的任務還沒核准 | 409，先核准 `auto untrusted` |
 | 立即開始：GitLab 任務而 oberon 沒連線 | 409 |
-| 立即開始：[觸發者限制](../architecture.md#claude-訂閱的觸發者限制)使 Auto 不啟動這個任務 | 409，規則與 Auto 相同 |
+| 立即開始：[觸發者限制](../tasks.md#claude-訂閱的觸發者限制)使 Auto 不啟動這個任務 | 409，規則與 Auto 相同 |
 | 立即開始：選「接續」這個 Agent 的一段 `idle` 對話 | 任務在那段對話的下一回合處理 |
 | 接續：Agent 已改到別的 Environment | 409，要開新對話 (對話固定在建立時的 Environment) |
 | 接續：Environment 改名後 | 可以：改名時對話跟著改成新名稱 |
@@ -120,7 +120,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 事件 | 顯示 |
 |---|---|
 | 你的文字 | 原文 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](README.md#資料驗證) |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md) |
 | tool 呼叫 | 名稱與輸入，預設收合 |
 | tool 結果 | 純文字，預設收合 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
@@ -139,7 +139,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 項目 | 行為 |
 |---|---|
 | 執行位置 | core 在 Environment 的容器內以 agent 身分執行 `git diff`，不在主機執行 |
-| | 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../architecture.md#task-list) 相同 |
+| | 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../tasks.md) 相同 |
 | repo | 只能選這個 Agent 登記的 repo |
 | 容器沒在執行 | 不啟動容器，顯示說明 |
 | 上限 | 輸出 2 MiB：超過時只顯示前面的完整行，以 `!` 標示 (檔案數與行數只算顯示的部分) |
@@ -177,7 +177,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 
 ### CLI
 
-`uran chat list|show <id>|stop <id>`，見 [cli.md](../cli.md#uran-chat)。
+`uran chat list|show <id>|stop <id>`，見 [CLI](../cli/tasks.md#uran-chat)。
 
 ### 稽核
 

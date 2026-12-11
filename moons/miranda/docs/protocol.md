@@ -35,7 +35,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `approval_id`：選用 | 只能 claim 等待中的任務 | |
 | | | 不是指定給自己、也不符合自己的 Auto 規則時，第一次回傳 `pending_approval` | |
 | `complete_task` | `id` | 只能完成自己 claim 的任務 | |
-| | `status`：`done`、`failed` | agent 名稱可偽造，見[架構](../../../docs/architecture.md#task-list) | |
+| | `status`：`done`、`failed` | agent 名稱可偽造，見 [Task List](../../../docs/tasks.md) | |
 | | `result`：UTF-8 ≤ 64 KiB | | |
 | `checkout` | `id` | GitLab 任務：寫 `CONTEXT.md` | 600 秒 |
 | | `path`：選用，1..=512 bytes，只限 MR | MR 另把 repo 放到 `path` 並登記 | |
@@ -172,7 +172,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 ## hook (agent → miranda)
 
-`POST /hook`：Claude Code 的 hook `/opt/uran/hooks/report` 回報的用量 ([uran 架構](../../../docs/architecture.md#用量回報-hook))。入口檢查同 `/mcp`：Origin、Content-Type、`X-Uran-Agent`、`X-Uran-Session`、body 上限。
+`POST /hook`：Claude Code 的 hook `/opt/uran/hooks/report` 回報的用量 ([uran Task List](../../../docs/tasks.md#用量回報-hook))。入口檢查同 `/mcp`：Origin、Content-Type、`X-Uran-Agent`、`X-Uran-Session`、body 上限。
 
 | 欄位 | 規則 |
 |---|---|
@@ -189,7 +189,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | core 收下，含超過每分鐘上限而丟棄的 | 204 |
 | core 沒有連線或拒絕 | 503 |
 
-`POST /hook/guidance`：hook `/opt/uran/hooks/guidance` 取得 supervisor 給自己的建議 ([uran 架構](../../../docs/architecture.md#supervisor))，交給 claude 後確認送達。入口檢查同 `/mcp`。body 為 `{}` (取得還沒確認的建議，每則有 `id`) 或 `{"ack": [id, …]}` (確認送達：1 到 5 個正整數；重複的 key、其他欄位拒絕)；其他 body 回 400。
+`POST /hook/guidance`：hook `/opt/uran/hooks/guidance` 取得 supervisor 給自己的建議 ([uran Task List](../../../docs/tasks.md#supervisor))，交給 claude 後確認送達。入口檢查同 `/mcp`。body 為 `{}` (取得還沒確認的建議，每則有 `id`) 或 `{"ack": [id, …]}` (確認送達：1 到 5 個正整數；重複的 key、其他欄位拒絕)；其他 body 回 400。
 
 | 結果 | 回應 |
 |---|---|
@@ -197,7 +197,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | 成功 | 200，`{"guidance": [{id, from, text, created, task_id?}]}`，最多 5 則，確認送達後不再回傳；指定任務的只給處理那個任務的 session (`X-Uran-Session`) |
 | core 沒有連線或拒絕 | 503 |
 
-`POST /hook/quota`：statusLine `/opt/uran/hooks/statusline` 回報的訂閱配額 ([uran 架構](../../../docs/architecture.md#訂閱配額))。入口檢查同 `/mcp`。
+`POST /hook/quota`：statusLine `/opt/uran/hooks/statusline` 回報的訂閱配額 ([uran Task List](../../../docs/tasks.md#訂閱配額))。入口檢查同 `/mcp`。
 
 | 欄位 | 規則 |
 |---|---|

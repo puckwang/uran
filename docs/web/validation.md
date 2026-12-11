@@ -1,0 +1,126 @@
+# 資料驗證
+
+WebUI 的其他行為見 [README.md](README.md)。
+
+titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。
+
+| 欄位 | 規則 |
+|---|---|
+| 所有 JSON | 無未知欄位、重複的 key |
+| | 型別相符，`"1"` 不等於 `1` |
+| | 深度 ≤ 8 |
+| 帳號 | `[a-z][a-z0-9-]{2,31}` |
+| 密碼 | 12 到 128 個字元，無控制字元 |
+| 任務標題 | 1 到 200 個字元，不全是空白 |
+| | NFC |
+| | 無換行與看不見的字元：控制、bidi、零寬、tag 字元等 |
+| 任務內文 | 0 到 65536 bytes |
+| | 同標題，但允許 `\n` |
+| 加入的網域 | 規則同 `uran network allow` |
+| | 已是小寫，前後無空白 |
+| | 不以 `.` 開頭，子網域用勾選指定 |
+| 移除的網域 | 清單上的原樣，1 到 254 個可見 ASCII 字元 |
+| | 現在被禁止的舊項目也能移除 |
+| 套件 | 生態系：`npm`、`nuget`、`pypi` |
+| | 名稱規則同 `uran package allow` |
+| ID | 1 到 2^53−1 |
+| 設定鍵 | [級別表](README.md#設定)內的鍵，位元組完全相等 |
+| | 大小寫、空白、多的 `.`、全形字元都拒絕 |
+| | 一次 1 到 64 個，不可重複 |
+| 設定值 | 開關：`true`、`false` |
+| | 數字：0 到 10^9 的整數 |
+| | 文字：0 到 255 個字元，規則同標題，可為空 |
+| | 選項：只能是列出的值 |
+| | 清單：0 到 100 項，每項 1 到 255 個字元 |
+| | 每項不含 `,` 與空白 |
+| | `null`：恢復預設 |
+| | core 再以 `uran config set` 的規則檢查範圍與格式 |
+| Secret 名稱 | `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token` |
+| Secret 值 | 1 到 4095 個可見 ASCII 字元，不含空白 |
+| | 錯誤訊息不含值 |
+| 稽核查詢 | `source`：`host`、`tasks` |
+| | `days`：1 到 90 |
+| | `q`：≤ 100 個字元，規則同標題 |
+| | `page`：1 到 1000 |
+| | `size`：每頁筆數，20、50、100 |
+| 任務清單 | `status`：`open`、`all` |
+| | `q`：同稽核查詢，可為空；core 去掉前後空白，不分大小寫比對遮蔽後的標題 |
+| Agent 的 CLAUDE.md 與 Tool 權限的基準 | `base`：64 個小寫 hex (開頁時內容的 SHA-256) |
+| | core 以目前檔案遮蔽後的內容重算，不相符就拒絕 (不寫檔、不寫稽核) |
+| 主機稽核篩選 | 同稽核查詢，另加 |
+| | `category`：`main`、`changes`、`logins`、`views`、`gitlab`、`all` |
+| | `origin`：`all`、`cli`、`web`、`daemon` |
+| | `event`：空白，或 1 到 64 個 `[a-z_]`，完全相等 |
+| Prospero 紀錄 | `kind`：`tools`、`rejected`、`hosts`、`packages`，沒有 prompt |
+| | `agent`：空白或 agent 名稱規則 |
+| | `hosts`、`packages` 的 `agent` 只能空白 |
+| | 其他同稽核查詢 |
+| log | `service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`auto`、`daemon` |
+| | `lines`：100、500、1000 |
+| 分鐘數，整數 | Auto：1 到 1440 |
+| | 學習模式：1 到 60 |
+| | 讓 Agent 修改：1 到 480 |
+| Agent、Environment 名稱 | `[a-z][a-z0-9-]{0,31}` |
+| | Environment 不可為 `edit` |
+| 改名 | `{name, to}`，兩者都是上面的名稱規則 |
+| Agent 的設定 | `concurrency`：1 到 4 |
+| | `task_minutes`：1 到 120 |
+| | 規則的 `kinds`：1 到 3 項，`mr`、`issue`、`task` |
+| | 規則的 `projects`、`groups`：各 0 到 100 項，每項 1 到 255 bytes、單行、無空白 |
+| | core 再以 `settings.toml` 的規則檢查，最多 20 條規則 |
+| Environment | `domains_mode`、`packages_mode`：`inherit`、`append`、`ignore` |
+| | `domains`：0 到 500 項，每項 ≤ 254 bytes，網域規則同上 |
+| | `npm`、`nuget`、`pypi`：各 0 到 500 項，每項 ≤ 214 bytes，套件規則同上 |
+| | `package_requests`：`approve`、`deny` |
+| | `lifecycle`：`idle`、`always` |
+| | `idle_minutes`：5 到 1440 |
+| Agent、Environment 的 CLAUDE.md 與 Tool 權限 | 0 到 64 KiB |
+| | 可換行與 tab，無其他看不見的字元 |
+| | Tool 權限另依 [Agent 的 Tool 權限](../claude-settings.md) 檢查 |
+| 使用者層級、Environment 的 CLAUDE.md、settings.json | 0 到 256 KiB，同上 |
+| | settings.json 依 `uran config edit` 的規則檢查 |
+| | core 再把 Environment 的 CLAUDE.md 限制為 64 KiB |
+| MR 指定 | `project`：1 到 255 bytes，id 或 `group/project`，core 再檢查 |
+| | `iid`：同 ID |
+| | `body`：0 到 64 KiB |
+| 回覆的編輯 | 1 到 64 KiB，不全是空白，NFC |
+| | 前端把原文同樣 NFC、CRLF 換成 LF 後比較，相同就不送內容 (發出原文) |
+| | 可換行與 tab，無其他看不見的字元 |
+| | 只能在核准回覆時送出，拒絕或其他核准帶內容都拒絕 |
+| | core 再拒絕含 uran 秘密與遮蔽記號 `[secret]`、`�` 的內容 |
+| draft note 的刪除 | `draft_id`：同 ID |
+| | core 只用任務的 MR，oberon 以 GitLab 上 bot 的 draft note 清單確認屬於這個 MR |
+| 套件的移除 | 1 到 500 個不重複的套件，名稱規則同加入 |
+| draft note 的送出 | `draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複 |
+| | oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id |
+| 私有 registry | 生態系：`npm`、`nuget` |
+| | 名稱、網址、`auth`、`allow_http` 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry) |
+| | 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:` |
+| | `ca`：0 到 64 KiB 的 PEM，只含憑證 |
+| | 順序：該生態系所有名稱，不重複 |
+| repo 的刪除 | Agent 名稱與登記的路徑，路徑 1 到 1024 bytes |
+| 設定遷移的套用 | 遷移的名稱，要是等待確認的那一個 |
+| 轉送 | Environment 名稱 |
+| | 容器 port：1 到 65535 |
+| | 主機 port：1024 到 65535，省略時同容器 port；`null`、字串、重複或不認得的欄位拒絕 |
+| | core 再拒絕小於 1024 的主機 port，永久轉送的主機 port 要等於容器 port |
+| 停止轉送 | 主機 port：1 到 65535；Environment 名稱，省略時是 db 的 (`null` 拒絕) |
+| | 分鐘數：1 到 480 |
+| 學習模式的勾選 | 0 到 500 個不重複的套件 |
+| | 名稱規則同上，不可含 `*` |
+
+- `category` 的 `main` 是變更與登入。
+- `category` 的 `gitlab` 是 agent 的 GitLab 操作與 oberon 的 GitLab API 呼叫。
+
+顯示 agent 或 GitLab 產生的文字時，core 遮蔽 8 bytes 以上的秘密。前端只以純文字顯示，看不見的字元換成 `�`。
+
+例外是 Agent 提出的回覆的預覽：以 markdown-it 解析成 token，再組成 React 元素，不產生 HTML 字串，CSP 不變。
+
+| 項目 | 處理 |
+|---|---|
+| HTML | 不解析，原樣顯示為文字 |
+| 圖片 | 不載入 (`image` 規則關閉)：`![替代文字](網址)` 剩下 `!` 與一般的連結，同樣只有 `https:` 才是連結 |
+| 網址 | 不自動連結 |
+| 連結 | 只有絕對的 `https:`，帶帳密的不算；其他只顯示文字 |
+| | 另開分頁，`rel="noopener noreferrer"` |
+| 其他 token | 只認得段落、標題、清單、引用、強調、刪除線、表格、程式碼、分隔線；其他的顯示內容 |

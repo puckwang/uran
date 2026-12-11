@@ -53,12 +53,12 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | Agent | 顯示 | 每個 Agent 的狀態、模型、Auto、任務、用量、活動 |
 | Repo | 顯示 | GitLab mirror 與 agent 登記的 repo 的大小、最後更新 |
 | | | agent repo 有沒有未提交、未推送的變更 |
-| | | core 只在主機上讀 `.git`，不執行 git，見[架構](../architecture.md#repo-的狀態與大小) |
+| | | core 只在主機上讀 `.git`，不執行 git，見 [Task List](../tasks.md#repo-的狀態與大小) |
 | Review 進度 | 顯示 | 最近 20 份 review checklist 的標記進度 |
 | Supervisor | 顯示 | 時間範圍內最近 20 筆指導 |
 | GitLab | 顯示 | agent 經 oberon 的操作，最新 200 筆 |
 | 網路 | 顯示 | 最近 24 小時 egress 的允許與拒絕 |
-| | | 被封鎖的網域可[一鍵允許](#顯示與操作)，加入後所有 Environment 都能連線 |
+| | | 被封鎖的網域可[一鍵允許](components.md#顯示與操作)，加入後所有 Environment 都能連線 |
 | | | 要啟動報表容器，只在開啟時讀一次 |
 | Logs | 顯示 | 各服務 log 的最後 100 行，可依等級篩選 |
 | 訂閱配額 | 隱藏 | 5 小時與每週的已用百分比、重置時刻 |
@@ -98,7 +98,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 設定：Environment、並行數、每個任務的分鐘數、模型、permission mode。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示 Auto 不把任務交給它。
-- 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../architecture.md#supervisor)。
+- 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
 - 新增監督關係先確認，稽核記 `loosening`。supervisor 可以看被監督 Agent 的任務、todo、tool 使用，並送建議給它。
 - Auto 規則：類型、專案、群組。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
@@ -108,7 +108,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 新對話：開一段[對話](#對話)。
 - 這個 Agent 未結束的對話。
 - 負責的 Repository：它以 `checkout`、`clone`、`link_repo` 登記的 repo (push 只能推這些)。刪除登記先確認，不刪檔案。
-- 改名：規則同 [`uran agent --rename`](../cli.md#uran-agent)。
+- 改名：規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)。
 - 刪除：輸入 Agent 名稱確認後，刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`。
 
 ### 對話
@@ -129,8 +129,8 @@ claim 中卻沒有 session 的任務標為卡住。
 
 ### Auto
 
-- [條款風險](#顯示與操作)使 GitLab 任務停止處理時，頂端顯示警告。
-- 每個 Agent 各自開關，見[開啟 Auto](#顯示與操作)。
+- [條款風險](components.md#顯示與操作)使 GitLab 任務停止處理時，頂端顯示警告。
+- 每個 Agent 各自開關，見[開啟 Auto](components.md#顯示與操作)。
 - 分派順序：上移、下移立即儲存。
 - 等待中的任務與原因：保留中、沒有 Agent 的規則符合、Auto 沒開、permission mode 為 `plan`、GitLab connector (oberon) 沒連線、Environment 被誘餌檔鎖住、不受信任等待核准、忙碌。core 的原因以中文顯示，不認得的照原文。
 - 等待中最多列 100 筆；超過時標題旁以 `!` 標示總數，總覽的「另有 n 筆」也算進沒列出的。
@@ -155,7 +155,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 專案欄貼上 MR、Issue 的網址時自動填入類型、專案與 iid。只接受 `gitlab.url` 之下的網址 (前綴位元組完全相等)；其他主機、未設定 `gitlab.url`、`.`、`..`、編碼過的路徑一律拒絕。
 - 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。
 - 「需要人接手」：agent 以 `request_human_takeover` 交給人。任務為 `failed`，結果以 `needs a human: ` 開頭。
-- 點任務開[任務面板](#共用元件)：內容、結果、事件時間軸、GitLab 連結、跳到稽核。
+- 點任務開[任務面板](components.md#共用元件)：內容、結果、事件時間軸、GitLab 連結、跳到稽核。
 - 任務面板可重新排入，claim 中的任務可轉移給其他 Agent。
 - 失敗或取消的任務在面板列出下一步，依失敗原因排序，第一個為主要按鈕：
 
@@ -201,7 +201,7 @@ claim 中卻沒有 session 的任務標為卡住。
 
 | 回覆的審查 | 行為 |
 |---|---|
-| 預覽 | markdown 的安全預覽，規則見[資料驗證](README.md#資料驗證) |
+| 預覽 | markdown 的安全預覽，規則見[資料驗證](validation.md) |
 | 編輯 | textarea，預覽跟著更新；送出前檢查空白、64 KiB、看不見的字元 |
 | 核准 | 有改才送編輯後的內容，按鈕為「核准編輯後的回覆」；沒改為「核准並發出」 |
 | 拒絕 | 直接送出 |
@@ -232,10 +232,10 @@ claim 中卻沒有 session 的任務標為卡住。
 - 頂端的區段導覽：網域、套件、容器、Claude 設定 (新增時沒有)。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定。有未儲存的變更時，儲存列固定在底部。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
-- 改名：規則同 [`uran env rename`](../cli.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
-- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
+- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
 - Claude 設定：建立後才有。編輯 Environment 層的 `CLAUDE.md`、`settings.json`，高風險欄位要確認。
-- [讓 Agent 修改](#共用元件)期間停用 Claude 設定的編輯。
+- [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。
 
 ### 稽核紀錄
 
@@ -244,7 +244,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 主機：內容的 `key=value` 拆成欄位，認得的欄位名稱以中文顯示 (原名在 title)；來源欄已有的 `via`、`source` 不重複。「原文」在下一列展開 `key=value` 原文。
 - 主機：依時間、類別、來源、事件、關鍵字篩選。類別預設為變更與登入，來源分 CLI、WebUI、daemon。
 - Tool、拒絕的操作：依時間、Agent、關鍵字篩選。
-- 網站、套件：被封鎖的列可[一鍵允許](#顯示與操作)。
+- 網站、套件：被封鎖的列可[一鍵允許](components.md#顯示與操作)。
 - 列依日期分組：每天一列日期，時間欄只寫時分秒。
 - 主機事件與 uran 的 Tool 以中文顯示，原本的名稱在 title；不認得的照原文。
 
@@ -258,15 +258,15 @@ claim 中卻沒有 session 的任務標為卡住。
 - 儲存列顯示「N 項變更」或「沒有變更」。有未儲存的變更時，換分頁先確認「放棄 N 項未儲存的變更？」，關閉或重新整理頁面時由瀏覽器提醒。
 - 邊輸入邊檢查：記憶體 (數字加 k、m、g，至少 512m)、CPU (大於 0、最多 1024)、名稱、JSON (錯誤時標行號)。輸入框有長度上限。
 - GitLab 分頁上方有區段導覽。
-- GitLab 的三個信任的使用者下方顯示[條款提示](#顯示與操作)。儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
+- GitLab 的三個信任的使用者下方顯示[條款提示](components.md#顯示與操作)。儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
 - 資料庫：「轉送到主機」，主機 port 預設 15432，暫時 (選分鐘) 或永久 (確認)；轉送中的可停止，永久的先確認。資料庫未啟用時轉送區停用 (變淡)，標題旁的 `!` 說明要先啟用並 `uran start`；不顯示密碼。
 - `agent.lsp` 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true`。
 - 白名單：加入含子網域或 `*` 時先確認範圍。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
 - 網路白名單、套件白名單、Mirror 的欄位標題可排序 (再按反向)；預設照伺服器的順序。
-- 套件白名單：[學習模式](#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。
+- 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
-- 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
+- 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
 - WebUI：登出其他 session，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
 - Mirror：唯讀，每個 mirror 的專案、大小、最後 fetch 時間。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
@@ -290,7 +290,7 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
 | | 以固定 commit 加入的可「換 commit」 |
 | | 預覽與確認同新增 |
 | 移除 | 先確認 |
-| 主機上的路徑 | 只能在終端機以 [`uran claude add`](../cli.md#uran-claude) 加入 |
+| 主機上的路徑 | 只能在終端機以 [`uran claude add`](../cli/claude.md#uran-claude) 加入 |
 | Marketplace | 登錄、瀏覽、移除，移除先確認 |
 | | 移除後已加入的 plugin 保留 |
 | | 瀏覽列出 plugin 的狀態，可加入或更新，流程同新增 |
@@ -309,102 +309,6 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
 - 點服務名稱看 log，100、500、1000 行。
 - 有設定已變更的 Environment 容器時列在上方，按「套用」重建。有 session 的等 session 結束後重建。
 
-## 共用元件
+## 共用元件、顯示與操作
 
-| 項目 | 行為 |
-|---|---|
-| 頁首 | logo 右側顯示目前頁名 (詳細頁為上一層的名稱)；窄螢幕只留 logo 與頁名 |
-| 左側導覽 | 總覽、Agent、Auto、任務、核准、Environment、稽核紀錄、系統、設定 |
-| | 核准旁顯示待核准數 |
-| 待處理 | 頂列的鈴鐺 (使用者選單左邊)：項目數，有嚴重的為紅；點開為清單，見[待處理](#顯示與操作) |
-| | 一列一項：`!` (紅為嚴重、黃為注意)、說明與時間、到處理頁面的按鈕、× 略過 24 小時 |
-| | 略過的收在清單下方，可「還原」；存在這個瀏覽器 (`uran.alerts.dismissed`) |
-| | 誘餌檔的鎖、條款風險與等待回答的權限詢問不能略過；誘餌檔的鎖「解除」先確認 |
-| | 略過的項目數字改變 (例如多了一筆) 時再出現 |
-| 使用者選單 | 核准通知、登出 |
-| 主題 | 系統、淺色、深色 |
-| 任務面板 | 在任務頁與總覽的右側開啟 |
-| | 任務頁的面板左緣可拖曳調整寬度 (鍵盤 ←→、Home、End；雙擊回到預設)，寬度存在這個瀏覽器 |
-| 清單的時間 | 24 小時內為相對時間 (`3 分前`)，其他為日期；完整時間在 title |
-| | 稽核紀錄依日期分組，列內只寫時分秒；詳細 (任務面板) 寫完整時間 |
-| 確認對話框 | 放寬、刪除類的操作：一句警示，加上一列一項的事實 |
-| | 關閉後焦點回到開啟它的按鈕 |
-| 篩選列 | 窄螢幕收成「篩選」鈕，括號內為已套用的篩選數 |
-| | `search` 地標 (「篩選」)，螢幕閱讀器可直接跳到 |
-| 分頁器 | 只有一頁且筆數不多時不顯示 |
-| 通知 | 操作結果的通知由螢幕閱讀器讀出 (`aria-live`) |
-| | 頁首的待核准數與等待回答的權限詢問數改變時也讀出 |
-| 送出中 | 按鈕停用並轉圈；同一處有多個按鈕 (允許與拒絕、停止與結束對話等) 時只在按下的那顆轉圈 |
-| 空狀態 | 表格第一次載入為骨架列，之後為「沒有資料」；有下一步時附按鈕 (例如任務的「新增任務」) |
-| 圖表 | 文字替代寫時間範圍與合計，例如「過去 24 小時 44 個任務：完成 42、失敗 2、核准請求 3」；Agent 的活動條、網路的直方圖也有 |
-| 錯誤訊息 | core 常見的英文錯誤以中文顯示，「詳細」展開原文；不認得的照原文 |
-| 狀態圓點 | 除了顏色另以形狀區分：失敗為方形、注意為三角形、執行中為圓環、停止為空心圓 |
-| 斷線 | 即時更新連不上 titania 時，頂端顯示「與 uran 失去連線，N 秒後重試」 |
-| 跳到主要內容 | 每頁第一個 Tab 停在「跳到主要內容」 |
-| 窄螢幕 (≤ 720px) | 左側導覽收成抽屜：頂列左側的鈕開啟，換頁、Esc、點背景關閉 |
-| | 稽核紀錄的表格改為卡片；設定與稽核紀錄的分頁改為下拉 |
-| 區段導覽 | Agent 頁、Environment 頁、設定 → GitLab 的頂端，捲動時固定 |
-| | 按鈕與輸入框至少 44px 高；核准、權限詢問的按鈕平分一列 |
-| | 高度跟著可見區域 (螢幕鍵盤開啟時不被遮住) |
-| Callout | 同 GitHub 的 alert (說明、注意、警告)，一直顯示在頁面上；只用於條款提示 (其他說明放在 ⓘ) |
-| 檔案編輯區 | `CLAUDE.md`、`settings.json` (含 Tool 權限) 與 status line 的上方有 Toolbar |
-| | 「格式整理」：`settings.json` 以 2 個空白縮排，不是 JSON、有重複的 key 或數字會失真 (含 `-0`) 時顯示錯誤、內容不變；`CLAUDE.md` 統一換行、去行尾空白、壓連續空行、標題與清單前後補空行，code block 內不動 (含清單內縮排的 fence，前面不補空行) |
-| | 「放大」：全畫面編輯，右上角「縮小」或 Esc 關閉 |
-| 生效時機 | 全域與 Environment 的 `CLAUDE.md`、`settings.json`：新的 session 立即生效，不必重建容器 |
-| 設定的層級 | 每個 `CLAUDE.md`、`settings.json` 的編輯處可展開層級表 |
-| | 層級見 [configuration.md](../configuration.md#claude-設定的層級) |
-| 讓 Agent 修改 | 在 Environment 頁的 Claude 設定，開始前確認分鐘數 1–480 |
-| | 等待開始或修改中可「結束」 |
-| | 待檢視時並排前後差異，另外標示高風險欄位 |
-| | 可捨棄或套用，有高風險欄位時先確認 |
-| | 階段見 [configuration.md](../configuration.md#讓-agent-修改-environment-的-claude-設定) |
-
-## 顯示與操作
-
-| 項目 | 行為 |
-|---|---|
-| 待處理：`pending.list` | agent image 過舊 |
-| | 網路白名單有現在不允許的網域 |
-| | 設定遷移待確認：顯示名稱，「套用」開確認對話框 (列出放寬的項目)；不能略過 |
-| | GitLab 啟用但 bot token 未設定 |
-| | 待確認的設定提案 |
-| | 學習模式待勾選 |
-| | 需要 `uran start` (`start_needed`)：執行中的 core daemon 讀入的設定與現在的不同 |
-| | 自備的 WebUI 憑證 30 天內到期 (`web_cert_expiring`，剩下的天數) 或已過期 (`web_cert_expired`) |
-| | 誘餌檔被碰到而停止的 Environment 數 |
-| | Agent 等待回答的提問數 (`questions`)，「回答」開最早的提問所屬的任務面板 |
-| | 等待回答的權限詢問數，「回答」開最早的那段對話 |
-| | MR 上 bot 的 draft note 待送出 (`drafts`)：任務事件記錄建立、還沒送出或刪除的數量，「查看」開最早那則所屬的任務面板 |
-| 待處理：鈴鐺另列 | 訂閱配額的 5 小時或每週用到 80% 以上；重置時間已過的區間視為未知，不列 |
-| | 條款風險：[Claude 訂閱的觸發者限制](../architecture.md#claude-訂閱的觸發者限制)使 GitLab 任務停止處理 (警告 A、D)，附「前往設定」與條款連結；條件消失後不再列出 |
-| | 設定已變更、待重建的 Environment 容器 |
-| | review checklist 還有未標記的項目 |
-| 條款提示 | `terms.get` 的結果，名單為純文字 |
-| | 設定 → GitLab 的信任的使用者下方：停止時為警告 (紅)，Claude 訂閱且只有一人時為說明 (灰) |
-| | Auto 頁頂端：停止時為警告 |
-| 待核准提醒 | 分頁標題 `(N) 頁名 · uran` |
-| | 開啟使用者選單的「核准通知」後，筆數增加時發瀏覽器通知，只寫筆數；分頁隱藏時也會通知 (見[即時更新](README.md#即時更新)) |
-| 開啟 Auto | 每個 Agent 各自開啟 |
-| | 確認對話框：一句風險 |
-| | 事實：處理的任務、同時執行、ask 視為拒絕、核准仍需要 |
-| | 分鐘數 1–1440，預填 `auto.duration_minutes` |
-| | GitLab 未就緒時另提醒 |
-| | 條件同 `uran auto start <agent> --yes`：Agent 已設定 |
-| | 沒有規則時只處理指定給它的任務 |
-| | 稽核記 `loosening: true` |
-| 學習模式 | 開始前確認：一句風險，期間內不阻擋任何套件 |
-| | 分鐘數 1–60 |
-| | 稽核記 `loosening: true` |
-| | 勾選的套件必須是這次學到的，core 重讀報表確認 |
-| | 「全選」略過疑似 typosquat 的列 |
-| | 「全部捨棄」確認後才送出 |
-| | 到期後第一次以 `learn.review` 讀學到的套件時恢復阻擋 |
-| | 恢復前先寫一筆 `settings_changed`：`op: end`、`reason: expired` |
-| 一鍵允許：網站 | 只有因不在白名單而被封鎖的列 |
-| | port 80、443，CONNECT 為 443 |
-| | 其他 port 的封鎖加白名單也無效 |
-| | 去掉 port 後以網域規則檢查 |
-| 一鍵允許：套件 | 只有 `deny:not-allowlisted`，以套件規則檢查 |
-| 一鍵允許：確認 | 對話框提醒「名稱來自 agent 的請求，請確認確實需要」 |
-| | 網域含 `xn--` 或非 ASCII 字元時，另外標示可能仿冒 |
-| | 確認後經網路與套件白名單的 API 加入，同設定頁 |
+見 [components.md](components.md)。

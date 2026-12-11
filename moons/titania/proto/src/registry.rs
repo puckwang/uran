@@ -1,4 +1,4 @@
-//! 私有套件 registry (`docs/web/README.md`「私有 registry」)：參數的型別與長度。
+//! 私有套件 registry (`docs/web/validation.md`「私有 registry」)：參數的型別與長度。
 //! 名稱以外的完整規則 (網址的正規化、禁止的位址、CA 的內容) 由 core 以 `uran package upstream` 的規則再檢查。
 
 use serde::{Deserialize, Deserializer, Serialize, de};

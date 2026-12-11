@@ -1,0 +1,279 @@
+# CLI
+
+`uran` 在主機上建置、啟動與管理整個系統。
+
+各命令的說明：
+
+| 文件 | 命令 |
+|---|---|
+| [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran auto`、`uran env` |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran todo`、agent 之間的協作、核准 |
+| [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry) |
+| [claude.md](claude.md) | `uran claude` |
+| 本文件 | 其餘命令 |
+
+## 共通行為
+
+| 項目 | 行為 |
+|---|---|
+| 執行位置 | 只在主機 |
+| 資料目錄 | `~/.uran`，`URAN_HOME` 可改 |
+| 容器引擎 | 自動偵測，Podman 優先 |
+| | 只選 `<engine> info` 成功、`<engine> compose version` 為 Docker Compose 的 |
+| | 都不能用時說明原因 |
+| | `uran config set engine podman\|docker` 指定後不改用另一個 |
+| 錯誤 | exit code 2 |
+| 寫設定 | 不蓋掉 WebUI 或另一個 uran 同時存的變更 |
+| | 等待超過 30 秒時失敗 |
+| 時間 | 顯示為主機時區加相對時間，例：`2026-12-02 11:14 (3 min ago)` |
+| | 主機時區每小時重讀 (常駐的 daemon 跨過夏令時間切換後跟著改)；所有時間用現在的位移換算 |
+| | 任何指令加 `--utc` 改用 UTC |
+| | 檔案一律記 UTC，例如 daemon.log、稽核檔 |
+
+### Podman
+
+**compose provider**：只支援 Docker Compose 的 `docker-compose`，偵測到 podman-compose 時拒絕。設定方式見 [installation.md](../installation.md#準備容器引擎)，或以環境變數 `PODMAN_COMPOSE_PROVIDER=docker-compose` 暫時指定。
+
+**Podman machine**：執行中刪除再重建 `~/.uran` 或 workspace 時，會出現 `making volume mountpoint … no such file or directory`。要 `podman machine stop` 再 `start`。
+
+## 命令一覽
+
+| 指令 | 用途 | 說明 |
+|---|---|---|
+| `uran start [--rebuild]` | 啟動 egress、portia、稽核、miranda、agent 容器與背景的 core daemon | [`--rebuild`](#uran-start---rebuild-與-claude-code-版本) |
+| | db 依設定啟動 | |
+| | GitLab 啟用且設了 token 時另啟動 oberon、egress-oberon | |
+| | WebUI 啟用且設了密碼時另啟動 titania | |
+| | image 缺少或過期時先建置 | |
+| `uran stop` | 停止 core daemon 與所有容器，容器保留 | |
+| | 下次 `uran start` 沿用 | |
+| | 停止期間設定改變時重建 | |
+| | 有 session 時拒絕 | |
+| `uran down` | 停止並移除 core daemon、所有容器與網路 | |
+| | 保留 image、volume、workspace、Task List 與設定 | |
+| | 下次 `uran start` 重建 | |
+| | 有 session 時拒絕 | |
+| `uran agent [名稱] [--shell] [-- 參數]` | 在 Agent 所屬 Environment 的容器內開 session | [說明](agents.md#uran-agent) |
+| | 系統沒啟動時自動 `start` | |
+| `uran agent <名稱> --remove` | 刪除設定 `[agents.<名稱>]`、`auto.order` | |
+| | 刪除 Tool 權限 `~/.uran/agents/<名稱>/` | |
+| | 保留 workspace 的資料夾，含 CLAUDE.md | |
+| | 有 session、Auto 開啟、持有或被指定 queued 任務時拒絕 | |
+| | 稽核 `agents` `remove` | |
+| `uran agent <名稱> --model <模型>` | 設定 Agent 的 [`model`](../configuration.md#agents名稱) | |
+| | `default` 清除 | |
+| | 沒有設定的名稱自動建立 Agent | |
+| | 稽核 `agents` `set` | |
+| `uran agent <名稱> --supervise <Agent,…>` | 設定 Agent 的 [`supervises`](../configuration.md#agents名稱)，空字串清除 | |
+| | 不符合兩層的規則時拒絕 | |
+| | 可與 `--model` 一起用 | |
+| `uran agent <名稱> --permission-mode <mode>` | 設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除 | |
+| | 不接受 `bypassPermissions`；可與 `--model`、`--supervise` 一起；下一個 session 生效 | |
+| | 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening` | |
+| `uran agent <名稱> --rename <新名稱>` | Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定 | [說明](agents.md#改名) |
+| `uran agent --edit-claude [--no-ask]` | 在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/` | [說明](../claude-settings.md#uran-agent---edit-claude) |
+| | 確認差異後套用 | |
+| `uran forward <容器 port> [主機 port]` | 把 default Environment 的 agent 容器內的服務轉送到主機 `127.0.0.1` | [說明](agents.md#uran-forward) |
+| `uran auto start <agent> [--minutes N] --yes`、`stop <agent>\|--all`、`status`、`rule list\|add\|remove\|limits`、`order` | 一段時間內由 core daemon 以 Agent 的名義處理 | [說明](agents.md#uran-auto) |
+| | 指定給它或符合它的規則的 queued 任務 | |
+| `uran env list\|add\|remove\|rename\|set\|assign`、`claude <名稱> show\|edit\|stop\|review` | Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定 | [說明](agents.md#uran-env) |
+| `uran status` | 容器狀態、開著的 session 數 | |
+| | Auto 開啟中的 Agent | |
+| | agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號 | |
+| | 有設定時：`agent.apt_packages`、`agent.lsp` | |
+| | npm 冷卻期 | |
+| | 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …` | |
+| | core daemon 是否執行 | |
+| | 啟用時：GitLab 輪詢狀態 | |
+| `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>\|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>` | Task List | [說明](tasks.md#uran-task) |
+| `uran chat list [--all]`、`show <id>`、`stop <id>` | WebUI 的對話，不能開始或送出 | [說明](tasks.md#uran-chat) |
+| `uran todo list [--agent 名稱] [--all]` | agent 的 todo，唯讀 | [說明](tasks.md#uran-todo) |
+| `uran decoy list`、`ack <Environment>` | [誘餌檔](../tasks.md#誘餌檔)被碰到而鎖住的 Environment | |
+| | `list`：Environment、時間、誘餌檔、事件 | |
+| | `ack`：解除鎖住，下一個 session 或 Auto 再啟動 | |
+| | `ack` 稽核 `decoy` `ack` | |
+| | 沒有被鎖住時 `ack` 錯誤 | |
+| `uran repo list [--agent 名稱]`、`remove <agent> <路徑>` | 列出 agent 登記的 repo、刪除登記 | [說明](agents.md#uran-repo) |
+| `uran audit [--since today\|week\|all\|日期] [--section …] [--json]` | 稽核報表 | |
+| `uran logs [-f] [服務]` | 服務 log | [說明](#uran-logs) |
+| `uran network list\|allow <網域>\|remove <網域>` | 網站白名單 | [說明](policy.md#uran-networkuran-package) |
+| `uran package list\|allow <npm\|nuget\|pypi> <名稱>\|remove …` | 套件白名單 | |
+| `uran package learn start\|stop\|review` | 學習模式：暫時允許所有套件，結束後確認加入白名單 | [說明](policy.md#學習模式) |
+| `uran package upstream list\|add <npm\|nuget> <名稱> <網址> …\|remove <npm\|nuget> <名稱>\|order <npm\|nuget> <名稱>…` | 私有套件 registry 與查詢順序 | [說明](policy.md#私有套件-registry) |
+| `uran secret list\|set <名稱>\|unset <名稱>` | 秘密 | [說明](#uran-secret) |
+| `uran config get [key]\|set <key> <value> [--yes]\|unset <key> [--yes]` | 其他設定 | [說明](#uran-config) |
+| `uran config migrate [--yes]` | 顯示會放寬權限、等待確認的設定遷移，`--yes` 套用 | [說明](../configuration.md#設定遷移) |
+| `uran confirm` | 逐筆確認 WebUI 提出的 `workspace`、`gitlab.url` 變更 | [說明](#uran-confirm) |
+| `uran config edit claude\|claude-settings` | 編輯所有 agent 共用的 `~/.uran/claude/CLAUDE.md`、`settings.json` | [說明](../claude-settings.md) |
+| `uran claude add <路徑>\|<網址>\|github:…\|gitlab:…\|<plugin>@<marketplace> [--as 種類] [--name 名稱] [--yes]`、`update <種類>/<名稱>`、`list`、`remove <種類>/<名稱>`、`marketplace list\|add\|remove\|browse` | 把 skill、plugin 等 Claude 設定加入 `~/.uran/claude/` | [說明](claude.md#uran-claude) |
+| `uran approval list [--all]\|approve <id>\|deny <id>` | 核准 agent 的高風險操作 | [說明](tasks.md#核准) |
+| `uran db enable\|disable`、`forward [主機 port]`、`url [主機 port]` | 內建 PostgreSQL | [說明](#uran-db) |
+| `uran web passwd\|trust\|open\|cert` | WebUI | [說明](#uran-web) |
+
+## `uran start --rebuild` 與 Claude Code 版本
+
+| 項目 | 說明 |
+|---|---|
+| 版本 | Claude Code 與 Playwright 為 `latest`，建置時從 npm 取得 |
+| | Chromium 隨 Playwright |
+| | base image 以 digest 固定 |
+| | 實際版本見 `uran status` |
+| `--rebuild` | agent image 不用快取重建，並重建 agent 容器 |
+| | 其他 image 缺少或過期才建置 |
+| | 有 session 時拒絕 |
+| | 建置失敗時沿用舊 image 與容器 |
+| 舊 image | 成功後清除 uran 自己被取代的 image |
+| | base image、build cache 與其他 image 不動 |
+| 過舊提醒 | agent image 建置超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒 |
+
+## GitLab (oberon)
+
+設定與觸發見 [gitlab/README.md](../gitlab/README.md)，agent 可用的 tool 見 [mcp-tools.md](../mcp-tools.md)。
+
+## `uran web`
+
+畫面、權限與安全設計見 [WebUI](../web/README.md)。
+
+| 指令 | 行為 |
+|---|---|
+| `passwd` | 設定 `web.user` 的密碼 |
+| | 從終端機不回顯讀兩次 |
+| | 非 TTY、兩次不同時拒絕 |
+| | 規則見 [WebUI](../web/validation.md) |
+| | 以 argon2id 雜湊儲存 |
+| | 寫入主機稽核，不含密碼 |
+| | 下次 `uran start` 套用 |
+| `trust` | 本機 CA 不存在時先產生 |
+| | 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令 |
+| | uran 不自己修改鑰匙圈 |
+| | 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，只說明不使用本機 CA |
+| `cert <cert.pem> <key.pem>` | 使用自備的憑證與未加密的私鑰 |
+| | 憑證可含中繼憑證，SAN 要涵蓋 [`web.hostname`](../configuration.md#web) |
+| | 來源要是一般檔案，各 64 KiB 以內 |
+| | 可經 symlink，例如 certbot 的 `live/` |
+| | 憑證檔含私鑰、私鑰加密、不是 PEM、已過期時拒絕 |
+| | 30 天內到期或讀不出到期日時警告 |
+| | 複製到 `~/.uran/tls/`，權限 0600 |
+| | 下次 `uran start` 生效 |
+| | SAN 不符或私鑰不配對時 WebUI 不啟動，原因在 `uran logs daemon` |
+| | 稽核 `settings_changed`：`key: web.cert` |
+| `cert --remove` | 刪除自備憑證，改回本機 CA 簽發的憑證 |
+| | `web.hostname` 是 `localhost` 時建議改用 `uran.localhost` |
+| | `web.hostname` 不是 `localhost`、`*.localhost` 時提醒 WebUI 不會啟動 |
+| `open` | 確認 `127.0.0.1:<web.port>` 有在監聽後，以預設瀏覽器開啟 `https://<web.hostname>:<web.port>/` || | WebUI 沒有啟用、daemon 沒有監聽時說明原因並結束，exit 2 |
+
+## `uran secret`
+
+```
+uran secret set anthropic-api-key          # 從 stdin 讀入 (終端機不回顯)
+uran secret set github
+uran secret list
+```
+
+| 名稱 | 用途 |
+|---|---|
+| `anthropic-api-key`、`claude-oauth-token` | agent 的認證，也可在容器內 `/login` |
+| | `anthropic-api-key` 有值時以 API key 執行；其他為 Claude 訂閱 (OAuth)，可觸發 GitLab 任務的人只能有一位 ([規則](../tasks.md#claude-訂閱的觸發者限制)) |
+| | `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除) |
+| `github` | agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供 |
+| | `github.com` 需另加入白名單 |
+| `gitlab-bot-token` | GitLab bot 的 token：只交給 oberon，agent 拿不到 |
+| `db-password`、`db-agent-password` | 自動產生 |
+| `registry-<名稱>` | [私有套件 registry](policy.md#私有套件-registry) 的憑證：只交給 portia，agent 拿不到 |
+| | 只接受已設定且需要憑證的上游 |
+| | `set` 後重建執行中的 portia |
+| | 上游還在時 `unset` 拒絕 |
+| `web-password` | WebUI 的密碼雜湊 |
+| | 只能以 `uran web passwd` 設定，`uran secret set web-password` 拒絕 |
+| | `unset` 後的行為見 [WebUI](../web/README.md#前置條件) |
+
+值不能讀出，不接受放在參數。有設定卻因權限、格式不對而讀不到的秘密，會讓 GitLab 的留言、push 與開 MR 一律被拒，直到修好為止。
+
+## `uran config`
+
+```
+uran config get                                        # 所有設定的實際值
+uran config set agent.memory 16g
+uran config set gitlab.trusted_users alice,bob --yes   # 清單以 `,` 分隔 (agent.apt_packages 也可用空白)
+uran config unset agent.memory                         # 恢復預設值
+```
+
+| 項目 | 行為 |
+|---|---|
+| 設定鍵與預設 | 見 [configuration.md](../configuration.md) |
+| `--yes` | 放寬安全設定時要，各鍵的條件見 configuration.md |
+| | 少了時拒絕並說明 |
+| 條款風險 | 儲存後會停止處理 GitLab 任務 (Claude 訂閱且多人可觸發) 時，在 stderr 警告並列出名單；仍會儲存 |
+
+## `uran confirm`
+
+WebUI 對 `workspace`、`gitlab.url` 的變更只存成[提案](../web/README.md#設定)，在這裡確認後才套用。
+
+```
+$ uran confirm
+gitlab.url (proposed 2026-12-03 10:02 (5 min ago) via WebUI by uran)
+  https://gitlab.example.com → https://gitlab.corp.example
+  host: gitlab.corp.example
+  applying stops oberon and deletes gitlab-bot-token; set the token again afterwards
+apply? [yes/no/skip]: yes
+```
+
+| 項目 | 行為 |
+|---|---|
+| 終端機 | stdin 與 stdout 都要是終端機，否則拒絕，exit 2 |
+| | 沒有 `--yes` |
+| 回答 | `yes` 套用 |
+| | `no` 拒絕並刪除提案 |
+| | 其他或空白：略過，提案保留 |
+| 摘要 | 由 core 產生，控制、bidi、零寬字元換成 `?` |
+| | `gitlab.url` 只接受 ASCII 小寫的 host 並顯示 |
+| | `workspace` 顯示展開後的絕對路徑 |
+| 作廢 | 超過 1 小時、或提出後該鍵的有效值 (套用預設值後) 改變的提案：顯示後刪除，不能套用 |
+| | 其他設定的變更 (核准套件、白名單等) 不影響 |
+| 套用 | 每個提案只能用一次，套用前重新驗證 |
+| | 有等待確認的遷移時拒絕 |
+| | `workspace` 同 `uran config set workspace`：有 session 時拒絕、重跑 workspace 檢查、停止 core daemon |
+| | `gitlab.url` 刪除 `gitlab-bot-token`、停止 oberon 與 core daemon |
+| | 驗證失敗時設定不變、提案刪除，繼續下一筆 |
+| | 新值與目前值相同時不存檔、不刪 token，顯示 `unchanged` |
+| 稽核 | `settings_changed`，含提案 id 與結果 |
+
+## `uran logs`
+
+| 指令 | 內容 |
+|---|---|
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`agent`、`db` |
+| `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
+| `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
+| `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |
+| | 超過 10 MB 輪替，只保留一份；`-f` 會先讀完輪替前寫入的部分 |
+| `uran logs auto` | Auto 每次執行的開始與結束，每行前綴 `[<agent> #<任務 id>]` |
+| | agent 的輸出在[對話](../web/chats.md)，以 `uran chat show <id>` 或 WebUI 查看 |
+
+- 輸出前把控制字元、bidi 與零寬字元換成 `?`，保留換行與 tab。
+- 時間以主機時區顯示，`--utc` 時為 UTC。
+
+## `uran db`
+
+| 指令 | 行為 |
+|---|---|
+| `enable`、`disable` | 啟用、停用內建 PostgreSQL |
+| | 停用時一併移除 WebUI 設的永久轉送 [`db.forward`](../configuration.md#db) |
+| `forward [主機 port]` | 把 db 轉送到主機 `127.0.0.1:<port>`，預設 port 15432 |
+| | 給 TablePlus、DBeaver、psql 等工具，Ctrl-C 結束 |
+| | 帳號 `agent_db_user`、資料庫 `agent_db` |
+| `url [主機 port]` | 印出上面的連線網址 |
+| | 含 agent 帳號的密碼，只印到終端機 |
+
+## 安全設計
+
+| 項目 | 做法 |
+|---|---|
+| 衛星與 image | 衛星原始碼內嵌在 binary，寫出時移除殘留檔案 |
+| | `FROM` 與 `--from=` 要以 digest 鎖定 |
+| 參數 | claude 的參數接在 `exec <Environment 的容器> claude --settings <Tool 權限>` 之後，不經 shell |
+| 資料目錄 | 擁有者為目前使用者、0700、非 symlink |
+| | agent 可寫的目錄不跟隨 symlink |
+| 稽核 | 設定變更寫入 `~/.uran/state/audit/`，不記錄秘密的值，見[稽核](../configuration.md#稽核) |
+
+compose 的執行方式見 [architecture.md](../architecture.md#安裝與資料)。

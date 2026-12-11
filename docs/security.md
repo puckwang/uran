@@ -318,7 +318,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 | | 請用 `*.localhost`，或 `/etc/hosts` 對應的 `.test` |
 | 加入的 plugin、hook | `uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行 |
 | | 寫入前列出內容，含這些時要完整輸入來源的 repo，本機路徑則輸入 `yes` |
-| | `uran agent --edit-claude` 與 WebUI 的修改以字面比對引用的路徑，見[設定](configuration.md#uran-agent---edit-claude)：以變數、指令替換或編碼組出的路徑偵測不到，被執行的 `.md` 改了也只要輸入 `y` |
+| | `uran agent --edit-claude` 與 WebUI 的修改以字面比對引用的路徑，見[設定](claude-settings.md#uran-agent---edit-claude)：以變數、指令替換或編碼組出的路徑偵測不到，被執行的 `.md` 改了也只要輸入 `y` |
 | | uran 不審查程式內容 |
 | | GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變 |
 | | commit SHA 不保證出處 |

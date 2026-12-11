@@ -1,6 +1,6 @@
 # 設定
 
-設定存在 `~/.uran/settings.toml`，只經子指令修改 ([cli.md](cli.md))，不手寫檔案。容器的網路見 [architecture.md](architecture.md#網路)。
+設定存在 `~/.uran/settings.toml`，只經子指令修改 ([CLI](cli/README.md))，不手寫檔案。容器的網路見 [architecture.md](architecture.md#網路)。
 
 ## 資料目錄
 
@@ -28,130 +28,13 @@
 
 ## Claude 設定的層級
 
-| 層級 | 主機上 | 容器內 | 誰修改 | agent |
-|---|---|---|---|---|
-| managed：全域、安全 | 內嵌在 `build/` | `/etc/claude-code/` | uran | 唯讀 |
-| Agent 的 Tool 權限 | `~/.uran/agents/<agent>/settings.json` | `/etc/uran/agents/<agent>/` | 使用者，在 WebUI 的 Agent 頁 | 唯讀 |
-| 全域：所有 Environment 共用 | `~/.uran/claude/` | CLAUDE.md：`/etc/uran/claude/CLAUDE.md` | 使用者，在 WebUI「設定 → Claude」或 `--edit-claude` | 唯讀 |
-| | | settings.json：合併進 Environment 的 | | |
-| | | `rules/`、`skills/`、`hooks/` 等：`~/.claude/` 底下 | | |
-| | | `plugins/`：`/etc/uran/plugins` | | |
-| Environment | `~/.uran/environments/<名稱>/` | `~/.claude/CLAUDE.md`、`settings.json` | 使用者，在 WebUI 的 Environment 頁或 `uran env claude` | 唯讀 |
-| | | | 開啟[讓 Agent 修改](#讓-agent-修改-environment-的-claude-設定)時：agent | 可寫複本 |
-| 專案：單一 agent | workspace 的 `<agent>/` | `/workspace/<agent>/CLAUDE.md`、`CLAUDE.local.md`、`.claude/` | 使用者與 agent | 可寫 |
-| agent 狀態 | `~/.uran/agent/` | `~/.claude/` 的其他內容、`~/.claude.json` | agent | 可寫，所有 session 共用 |
-
-- session 以 `claude --settings` 帶入 `~/.uran/agents/<名稱>/session.json`：Agent 的 Tool 權限，加上 managed 設定的 deny、ask、hooks、statusLine。
-- 組織的 server-managed settings 使 Claude Code 略過 uran 的 managed 設定檔時，這些規則與 hook 仍由 `--settings` 生效。env (OTel) 與 autoMode 除外，見 [security.md](security.md#已知風險)。
-- `~/.uran/agent/claude/` 下的 `settings.json`、`CLAUDE.md` 等是掛載點，不是設定，不要編輯。
-
-| 項目 | 說明 |
-|---|---|
-| 加入項目 | [`uran claude add`](cli.md#uran-claude)：skill、rule、command、agent、output style、hook、plugin |
-| 在主機上編輯 | `uran config edit claude` 編輯 CLAUDE.md，`claude-settings` 編輯 settings.json |
-| | 用 `$VISUAL`、`$EDITOR`，都沒設定時用 `vi` |
-| | 檢查通過才取代原檔 |
-| | 有錯時原檔不變，編輯內容留在 `<檔名>.rejected` |
-| | 其他項目直接編輯 `~/.uran/claude/` 下的檔案 |
-| 在編輯容器內修改 | [`uran agent --edit-claude`](#uran-agent---edit-claude) |
-| 生效 | WebUI 的修改：新的 session 立即生效 |
-| | `uran config edit`、`--edit-claude`：下次 `uran start` |
-| | 其他項目：重建 agent 容器後，由 WebUI 系統頁的「套用」、`uran start` 或 `uran agent` 重建 |
-| | 重建時仍有 session：WebUI 等它們結束，CLI 只警告 |
-| 載入順序 | CLAUDE.md 全部載入：managed → 全域 → Environment → Agent 的 → repo 內的 |
-| | settings.json：managed > Agent 的 Tool 權限 > 全域與 Environment 合併的 |
-| | 權限不分層級：deny > ask > allow |
-| 合併全域與 Environment | 物件逐鍵合併，Environment 覆蓋全域 |
-| | `permissions.allow`、`ask`、`deny`、`additionalDirectories` 取聯集 |
-| | 其他值與陣列以 Environment 的為準 |
-| | 任一份不是 JSON object 或是 symlink 時拒絕，fail closed |
-| 預設 | 第一次使用時由內建預設值建立，之後不覆蓋 |
-| 檢查 | 目錄與檔案不可是 symlink 或硬連結 |
-| | 擁有者為目前使用者，group、other 不可寫 |
-| | UTF-8，每檔最多 256 KiB |
-| | `settings.json`、`CLAUDE.md` 以外合計最多 1024 個檔案 |
-| | 目錄最多 8 層，`rules/`、`plugins/` 等本身算第 1 層 |
-| | `settings.json` 要是 JSON object |
-| | 不符合時拒絕啟動，不改用預設值 |
-| 優先 | managed 設定一律優先，deny 規則、hook、telemetry 改不掉 |
-| | 使用者設定可以加 hook、權限規則 |
-| | hook 腳本放在 `hooks/`，agent 改不到 |
-| 狀態列 | 由 managed 設定提供 ([訂閱配額](architecture.md#訂閱配額)) |
-| | 使用者設定有 `statusLine` 時由它輸出 |
-| | 沒有時由 `hooks/statusline.sh` 輸出，在 WebUI「設定 → Claude → Status line」編輯 |
-| | `statusline.sh` 是 symlink 時不執行 |
-| 掛載檢查 | 建立容器前，掛載點被換成 symlink 或型別不符時換回並警告 |
-| | 建立後與每次開 session 前，驗證掛載與 managed 設定和主機相同 |
-| | 建立後不符時移除容器並失敗 |
-| | 執行中不符且仍有 session 時，`uran start`、`uran agent` 拒絕，結束 session 後再 `uran start` |
-| Agent 的 Tool 權限 | 只能有 `permissions.allow`、`ask`、`deny`，其他欄位拒絕 |
-| | 每個清單最多 200 條，每條 1..=512 bytes，無控制字元 |
-| | 新 Agent 的 `allow`：`mcp__uran`、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP` |
-| | `ask`、`deny` 為空，`WebFetch` 不預設允許 |
-| | headless 的 Auto 遇到 `ask` 等於拒絕 |
-| Environment 的 CLAUDE.md | 最多 64 KiB，第一次使用時建立空檔 |
-| symlink | 兩者是 symlink 或非一般檔案時拒絕讀寫 |
-
-### 讓 Agent 修改 Environment 的 Claude 設定
-
-開啟後，這個 Environment 的 agent 可以修改容器內的 `~/.claude/CLAUDE.md`、`settings.json`。在 WebUI 的 Environment 頁或 `uran env claude <名稱> edit --minutes N --yes` 開啟。開啟是放寬，稽核記 `loosening`。
-
-```mermaid
-stateDiagram-v2
-  [*] --> pending_on: 開啟 1–480 分鐘
-  pending_on --> on: 沒有 session，daemon 每 30 秒檢查
-  on --> pending_off: 到期或關閉
-  pending_off --> review: 沒有 session
-  review --> [*]: 套用或捨棄
-  pending_on --> [*]: 關閉
-```
-
-| 階段 | 行為 |
-|---|---|
-| `on`、`pending_off` | 重建容器，兩個檔案改掛可寫的複本 |
-| | 複本開始時為 Environment 的 CLAUDE.md 與合併後的 settings.json |
-| | managed 設定拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則 |
-| | 修改立即生效，但停用 bypassPermissions，不能略過 ask 規則 |
-| `review` | 重建回唯讀 |
-| | 讀回複本：不跟隨 symlink、有大小上限、要是 JSON object |
-| | 讀不到時保留原本的內容並列出原因 |
-| | 算出 Environment 層的新內容成為提案，與全域相同的部分不寫入 |
-| | 刪除全域的鍵或清單項目無法表達，列為「無法套用的變更」 |
-| 套用、捨棄 | 套用才寫回 Environment 的正本 |
-| | 檢視期間不能直接編輯 Environment 的 Claude 設定 |
-
-### `uran agent --edit-claude`
-
-| 項目 | 說明 |
-|---|---|
-| 容器 | `uran-agent-edit`，與 agent 相同的 image、網路、身分、限制、agent home 與狀態 |
-| | 用完就移除，同時只能有一個 |
-| | 期間算一個 session：不重建 agent 容器，`uran stop`、`uran down` 拒絕 |
-| 可寫 | 全域設定的複本，不是正本 |
-| workspace | 空的專用目錄，看不到 agent 的 repo |
-| managed 設定 | 以 agent 的為基礎，移除保護使用者設定的規則 |
-| | 沒有 MCP server |
-| | `Edit`、`Write`、`NotebookEdit`、`Bash` 前都先詢問 |
-| | 預設模式固定為 `default`，停用 bypass 模式 |
-| | `--no-ask` 不加上面兩項 |
-| 結束後 | 複本經同樣的檢查 |
-| | 列出新增、刪除、修改的檔案與 diff，清除控制字元，輸入 `y` 套用 |
-| | 改到會執行程式或放寬權限的部分另外列出，要輸入 `yes` |
-| | 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`statusLine`、`env`、`apiKeyHelper` |
-| | 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`、`mcpServers`，skill、subagent、command frontmatter 的 `hooks`、`mcpServers` |
-| | 新舊任一方有這些宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫 |
-| | `settings.json`、`hooks/` 與上面的內容引用的路徑也要輸入 `yes`：`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`、`/etc/uran/plugins/…`，含 `..` 與引號變形；`..` 超出掛載點或含變數、萬用字元時取較寬的範圍 |
-| | `.md` 以外的檔案一律要輸入 `yes` (可能被執行) |
-| | 編輯期間正本被改過時不套用 |
-| | 套用時整個取代 `~/.uran/claude/`，並寫入主機稽核 |
-| 限制 | 需要終端機 |
-| | 以 `/login` 登入的憑證共用，編輯容器可直接使用 |
+見 [claude-settings.md](claude-settings.md)。
 
 ## engine
 
 | key | 預設 | 說明 |
 |---|---|---|
-| `engine` | `auto` | `auto`、`podman`、`docker`，偵測規則見 [cli.md](cli.md#共通行為) |
+| `engine` | `auto` | `auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為) |
 
 ## workspace
 
@@ -178,7 +61,7 @@ stateDiagram-v2
 
 | key | 預設 | 說明 |
 |---|---|---|
-| `db.enabled` | `false` | 內建 PostgreSQL，以 [`uran db enable`、`disable`](cli.md#uran-db) 修改 |
+| `db.enabled` | `false` | 內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改 |
 | | | 啟用後下次 `uran start` 啟動 |
 | | | 停用時移除 db 容器，保留 volume `uran_db-data` |
 | `db.forward` | 未設定 | 永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改) |
@@ -204,7 +87,7 @@ stateDiagram-v2
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
-- 「讓 Agent 修改」生效中的掛載見[上方](#讓-agent-修改-environment-的-claude-設定)。
+- 「讓 Agent 修改」生效中的掛載見[上方](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
 - agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors` 要恰好一筆且唯讀，編輯容器不可有 `/mirrors`。
 
 | volume | 掛給 |
@@ -218,7 +101,7 @@ stateDiagram-v2
 
 ## 私有套件 registry
 
-`[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]` 是 Portia 的上游，依順序查詢。以 [`uran package upstream`](cli.md#私有套件-registry) 修改，網址與名稱的規則也在那裡。沒有設定時只用公有 registry。
+`[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]` 是 Portia 的上游，依順序查詢。以 [`uran package upstream`](cli/policy.md#私有套件-registry) 修改，網址與名稱的規則也在那裡。沒有設定時只用公有 registry。
 
 | 欄位 | 預設 | 說明 |
 |---|---|---|
@@ -247,7 +130,7 @@ stateDiagram-v2
 | | | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
 | `agent.git_user_name`、`agent.git_user_email` | `Claude Agent`、`claude-agent@localhost` | 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效 |
 | `agent.image_max_age_days` | `7` | 0..365，`0` 不提醒 |
-| | | image 超過這個天數時提醒 `uran start --rebuild` ([cli.md](cli.md#uran-start---rebuild-與-claude-code-版本)) |
+| | | image 超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)) |
 | `agent.apt_packages` | 空 | agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages) |
 | `agent.telemetry` | `false` | 使用統計關閉 |
 | | | 依 feature gate 開放的功能無法使用，例如 Advisor，設為 `true` 也一樣 ([待查](roadmap.md#待查)) |
@@ -255,14 +138,14 @@ stateDiagram-v2
 | | | `true` 時錯誤回報與自動更新仍關閉 |
 | | | 下一個 session 生效，`uran status` 顯示 |
 | `agent.audit_source` | `otel` | Tool、Prompt、拒絕操作的稽核來源：`otel` 或 `hook` |
-| | | 組織的 server-managed settings 蓋掉 uran 的 OTel 變數時用 `hook` ([稽核的 hook](architecture.md#稽核的-hook)) |
+| | | 組織的 server-managed settings 蓋掉 uran 的 OTel 變數時用 `hook` ([稽核的 hook](tasks.md#稽核的-hook)) |
 | | | `hook` 的使用者拒絕紀錄在下一個 prompt 才送出 |
 | | | 改為 `hook` 要 `--yes`，下次 `uran start` 生效 |
 | `agent.git_discard` | `ask` | 丟棄未提交變更的 `git reset --hard`、`git clean -fd` |
 | | | `deny`、`ask`、`allow` |
 | | | 放寬要 `--yes`，下次 `uran start` 生效 |
 | | | headless 的 Auto 遇到 `ask` 等於拒絕 |
-| `agent.decoys` | `true` | [誘餌檔](architecture.md#誘餌檔)：碰到時停止並鎖住整個 Environment |
+| `agent.decoys` | `true` | [誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment |
 | | | 關閉是放寬，要 `--yes`，daemon 20 秒內套用 |
 | `agent.decoy_locations` | `system home root` | 三者的子集合 |
 | | | `system`：`/opt/backup`、`/srv/deploy`、`/var/backups` |
@@ -296,7 +179,7 @@ stateDiagram-v2
 | | managed ask：修改 Claude 設定 |
 | | force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除 |
 | | managed 設定改變時重建 agent 容器 |
-| 用量回報 | managed 設定的 hook 回報，agent 改不掉 ([用量回報](architecture.md#用量回報-hook)) |
+| 用量回報 | managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook)) |
 | 稽核 | OTel 設定在 managed 設定，agent 無法關閉 |
 
 ### `agent.apt_packages`
@@ -373,7 +256,7 @@ flowchart LR
 | | | 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 |
 | | | session 與 Auto 都帶，`uran agent -- --model …` 優先 |
 | | | 下一個 session 生效 |
-| `supervises` | 空 | 監督的 Agent，最多 16 個，見 [Supervisor](architecture.md#supervisor) |
+| `supervises` | 空 | 監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor) |
 | | | 要已存在，不能是自己或重複 |
 | | | 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督 |
 | `permission_mode` | 無 | session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk` |
@@ -391,11 +274,11 @@ flowchart LR
 | | | `projects`、`groups` 都空時為 GitLab 範圍內的全部 |
 | | | `task` 是 `uran task add` 的任務，不看專案 |
 
-規則用於 [Auto 分派](cli.md#uran-auto)，也用於直接 claim：任務指定給這個 Agent 或符合它的規則時，`claim_task`、`request_related_mrs`、`transfer_task` 不需核准 ([cli.md](cli.md#uran-task))。
+規則用於 [Auto 分派](cli/agents.md#uran-auto)，也用於直接 claim：任務指定給這個 Agent 或符合它的規則時，`claim_task`、`request_related_mrs`、`transfer_task` 不需核准 ([CLI](cli/tasks.md#uran-task))。
 
 ### `[environments.<名稱>]`
 
-以 `uran env` 或 WebUI 的 Environment 設定修改 ([cli.md](cli.md#uran-env))。`default` 沒有設定時用預設值。最多 32 個。
+以 `uran env` 或 WebUI 的 Environment 設定修改 ([CLI](cli/agents.md#uran-env))。`default` 沒有設定時用預設值。最多 32 個。
 
 | key | 預設 | 說明 |
 |---|---|---|
@@ -444,7 +327,7 @@ flowchart LR
 
 ## `[auto]`
 
-Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#agents名稱)、[cli.md](cli.md#uran-auto))。
+Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#agents名稱)、[CLI](cli/agents.md#uran-auto))。
 
 | key | 預設 | 說明 |
 |---|---|---|
@@ -470,7 +353,7 @@ Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#age
 | | | 不接受 IP、尾點、萬用字元、埠號 |
 | | | 仍只監聽 `127.0.0.1` 與 `[::1]` |
 | | | `localhost`、`*.localhost` 由瀏覽器解析到 loopback，用本機 CA 的憑證 |
-| | | 其他名稱要自己解析到 `127.0.0.1`，並要有 [`uran web cert`](cli.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
+| | | 其他名稱要自己解析到 `127.0.0.1`，並要有 [`uran web cert`](cli/README.md#uran-web) 的自備憑證，否則 WebUI 不啟動 |
 | | | WebUI 啟用時改變要 `--yes`，WebUI 上唯讀 |
 | `web.user` | `uran` | 登入帳號：`[a-z][a-z0-9-]{2,31}` |
 | `web.idle_minutes` | `30` | 閒置多久登出：5..=480，延長要 `--yes` |

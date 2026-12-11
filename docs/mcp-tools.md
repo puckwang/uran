@@ -5,10 +5,10 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 | 項目 | 說明 |
 |---|---|
 | 來源 | 只有 uran 的 MCP server (miranda)，agent 不能新增 |
-| 權限 | Agent 的 Tool 權限預設允許 `mcp__uran`，見[預設值](configuration.md#claude-設定的層級) |
+| 權限 | Agent 的 Tool 權限預設允許 `mcp__uran`，見[預設值](claude-settings.md) |
 | | 每個 tool 另有 core 的檢查與核准關卡 |
 | 核准 | agent 得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 重試 |
-| | 綁定請求內容，見[核准](cli.md#核准) |
+| | 綁定請求內容，見[核准](cli/tasks.md#核准) |
 | 身分 | agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險) |
 | 不可信 | 讀 GitLab 的結果都標示為不可信 |
 | 分頁 | 大的結果一頁約 24 KiB |
@@ -40,7 +40,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 | | 任務標為 `failed`：`needs a human: <reason>` | | |
 | | 以 `uran task requeue` 送回 | | |
 
-你管理任務的方式見 [`uran task`](cli.md#uran-task)。
+你管理任務的方式見 [`uran task`](cli/tasks.md#uran-task)。
 
 ## todo
 
@@ -51,7 +51,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 | | 單行 ≤ 500 字元，每個 agent 未完成的 ≤ 200 筆 | | |
 | | done 的只保留最近的 200 筆 | | |
 
-你以 [`uran todo list`](cli.md#uran-todo) 查看。
+你以 [`uran todo list`](cli/tasks.md#uran-todo) 查看。
 
 ## 協作
 
@@ -63,7 +63,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## supervisor
 
-只限 [`supervises`](configuration.md#agents名稱) 列出的 Agent，設計見 [Supervisor](architecture.md#supervisor)。
+只限 [`supervises`](configuration.md#agents名稱) 列出的 Agent，設計見 [Supervisor](tasks.md#supervisor)。
 
 | tool | 用途 | 開關 | 核准 |
 |---|---|---|---|

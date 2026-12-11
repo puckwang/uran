@@ -30,7 +30,7 @@
 | | | `unset` 後回到全域名單 |
 | | | 空字串表示這一類沒有人可信 |
 | | | 實際名單多了人需 `--yes`，unset 後變大也算 |
-| | | 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../architecture.md#claude-訂閱的觸發者限制) |
+| | | 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../tasks.md#claude-訂閱的觸發者限制) |
 | `gitlab.projects`、`gitlab.groups` | 無 | bot 管的範圍，各最多 100 |
 | | | 專案為路徑或 id，群組含子群組 |
 | | | MR、Issue、clone、push、開 MR 都只限範圍內 |
@@ -191,7 +191,7 @@
 | 登記 | `checkout`、`clone`、`link_repo` 成功後登記給 agent，不隨任務結束刪除 |
 | | 登記到別的專案時拒絕 |
 | | `push` 只能推登記的 repo |
-| | 上限與管理見 [`uran repo`](../cli.md#uran-repo) |
+| | 上限與管理見 [`uran repo`](../cli/agents.md#uran-repo) |
 
 oberon 執行 git 的方式與 push 的防護見 [oberon 架構](../../moons/oberon/docs/architecture.md#checkout)。
 

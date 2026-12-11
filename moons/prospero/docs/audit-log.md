@@ -57,7 +57,7 @@
 
 ## 常用查詢
 
-`uran audit` 的用法見 [cli.md](../../../docs/cli.md)。以下指令在 uran 根目錄執行。
+`uran audit` 的用法見 [CLI](../../../docs/cli/README.md)。以下指令在 uran 根目錄執行。
 
 | 目的 | 指令 |
 |---|---|

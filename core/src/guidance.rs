@@ -1,5 +1,5 @@
 //! supervisor 的建議 (`guide`)：被監督 Agent 的 session 下一次 hook (`/opt/uran/hooks/guidance`) 取得，
-//! 以 `additionalContext` 交給 claude 後確認送達 (沒確認的下次再給)。只是建議：不改權限、不改任務 (docs/architecture.md)。
+//! 以 `additionalContext` 交給 claude 後確認送達 (沒確認的下次再給)。只是建議：不改權限、不改任務 (docs/tasks.md)。
 //! 指定任務的建議只給處理那個任務的 session (Auto 的 session 記下它的任務)；沒指定的給這個 Agent 的任一 session。
 //!
 //! 是 [`Store`] 的子模組 (共用連線與交易)。

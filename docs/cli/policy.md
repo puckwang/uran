@@ -1,0 +1,107 @@
+# 網路與套件白名單的命令
+
+`uran network`、`uran package`。共通行為與命令一覽見 [CLI](README.md)。
+
+## `uran network`、`uran package`
+
+```
+uran network allow example.com
+uran network allow .example.com --yes      # 含所有子網域
+uran network allow github.com              # agent 要用 GitHub 時 (另需 uran secret set github)
+uran package allow npm @types/* --yes      # 含 * 需 --yes
+```
+
+| 項目 | 行為 |
+|---|---|
+| 預設 | 只有 `api.anthropic.com` 與 `platform.claude.com` |
+| | `platform.claude.com`：claude.ai 帳號 `/login` 的 OAuth |
+| | 其他網域都要自行加入，含 GitHub |
+| | 執行過 `allow` 或 `remove` 後，之後新增的預設網域不自動加入 |
+| | Environment 的 agent 容器另外一律允許上面兩個網域 |
+| 拒絕的網域 | IP、頂級網域 |
+| | 公共後綴，例如 `com.tw` |
+| | 萬用 DNS，例如 `nip.io` |
+| | 指向主機或區域網路的名稱，例如 `host.docker.internal` |
+| | 這類名稱的頂級網域：`internal`、`localhost`、`local`、`arpa`、`lan`、`home`、`corp` |
+| | WebUI 用同一套規則 |
+| 套用 | 網域：執行中的 egress 重新載入，不中斷其他連線；套件：重建執行中的 portia |
+| | 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](../architecture.md#白名單的套用) |
+| 舊項目 | 白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>` |
+| | 移除前仍然生效 |
+
+### 學習模式
+
+相依樹太大、逐一允許不實際時使用。
+
+```
+uran package learn start --yes             # 預設 15 分鐘 (--minutes 1..60)
+uran agent                                 # 讓 agent 安裝套件
+uran package learn stop                    # 提早結束並審查；到期則用 review
+```
+
+| 步驟 | 說明 |
+|---|---|
+| start | 要 `--yes` |
+| | Portia 對不在白名單的套件只記錄不阻擋，稽核 reason `learn-mode` |
+| | 待審查時不能再 start |
+| | 其他指令會提示學習中或待審查 |
+| 結束 | 到期由 Portia 自行恢復阻擋，不依賴 uran |
+| | `stop` 提早結束 |
+| | 容器時鐘落後時，主機時鐘到期後的下一個 uran 指令也會結束 |
+| review | 確認 Portia 已恢復阻擋 |
+| | 列出期間下載、不在白名單的套件 |
+| | 確認後加入白名單，拒絕則全部捨棄 |
+| | 可能含開始當天稍早的下載 |
+
+期間 agent 可下載任何套件，含惡意套件。只在信任當下工作時使用。
+
+### 私有套件 registry
+
+Portia 依序查詢各上游，以第一個有該套件的為準。只限 npm 與 NuGet。設定欄位見 [configuration.md](../configuration.md#私有套件-registry)，Portia 的行為見 [moons/portia/docs/configuration.md](../../moons/portia/docs/configuration.md#npmupstreamsnugetupstreams)。
+
+```
+uran package upstream add npm nexus https://nexus.example.internal/repository/npm-group/ --auth bearer --yes   # 接著從 stdin 讀 token
+uran package upstream add nuget feed https://nexus.example.internal/repository/nuget-group/index.json --auth basic --yes   # 帳號:密碼
+uran package upstream list                 # 生態系、順序、名稱、網址
+uran package upstream order npm nexus public
+uran package upstream remove npm nexus --yes
+uran secret set registry-nexus             # 更換憑證
+```
+
+| 指令 | 行為 |
+|---|---|
+| `list` | 每行 `<生態系> <順序> <名稱> <網址>`，另標示認證、`ca`、`http` |
+| `add` | 一律要 `--yes` |
+| | 新的上游排在最前面 |
+| | 清單原本是空的時候，公有 registry `public` 補在它後面 |
+| | `--auth` 不是 `none` 時從 stdin 讀憑證，終端機不回顯 |
+| | 憑證存成秘密 `registry-<名稱>` |
+| `add` 的選項 | `--auth none\|basic\|bearer\|apikey`，預設 `none` |
+| | `basic` 的值為 `帳號:密碼` |
+| | `apikey` 為 `X-NuGet-ApiKey`，只限 nuget |
+| | `--ca <PEM 檔>`：私有 CA，這個上游只信任它 |
+| | `--allow-http`：接受 `http://`，憑證以明文傳送 |
+| `remove` | `public` 為公有 registry |
+| | 移除私有 registry 後，公有 registry 仍在清單或清單變空時要 `--yes` |
+| | 它的套件名稱改由公有 registry 解析 |
+| | 憑證一併刪除 |
+| | 只剩 `public` 時清單清空，等同預設 |
+| `order` | 依新的順序列出該生態系所有名稱 |
+| | `public` 排到任何私有 registry 之前時要 `--yes` |
+| 名稱 | 小寫英數字與 `-`，最長 32 字元 |
+| | npm 與 nuget 之間也不重複 |
+| | `public` 保留 |
+| 網址 | 只接受 `https://<小寫主機或 IPv4>[:port]/<路徑>` |
+| | `http` 要 `--allow-http` |
+| | 不含帳密、query、fragment、編碼字元、`.` 與 `..` |
+| | nuget 要是 service index，結尾 `.json` |
+| | 拒絕主機本身：`localhost`、`127.*`、`0.*`、`host.docker.internal` 等 |
+| | 拒絕 `169.254.*`、雲端 metadata 位址與 uran 的服務名稱，如 `portia`、`egress`、`db` |
+| | 只檢查網址字面 |
+| | 以 DNS 名稱設定時，名稱解析到本機或 metadata 位址不會被擋 |
+| | IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕 |
+| 套用 | 立即重建執行中的 portia |
+| | agent 的 egress 白名單不變 |
+| 缺少憑證 | `uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>` |
+
+順序的風險見 [security.md](../security.md#已知風險)。
