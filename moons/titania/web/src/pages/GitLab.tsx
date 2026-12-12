@@ -137,20 +137,28 @@ function TaskChip({ task }: { task: { id: number; status: string } | null }) {
 
 // ---------------------------------------------------------------- 清單
 
+/** label 篩選的上限 (同 proto 的 1..=10) */
+const MAX_FILTER_LABELS = 10;
+
 export function GitLab({ query }: { query: GitLabQuery }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState(query.q);
+  // label 與作者的篩選 (點列上的 label、作者加入；不寫進網址)
+  const [labels, setLabels] = useState<string[]>([]);
+  const [author, setAuthor] = useState("");
   const action = useAction();
   const set = (patch: Partial<GitLabQuery>, replace = false) => go({ page: "gitlab", query: { ...query, ...patch } }, replace);
   // 換篩選時回到第一頁
-  const key = `${query.kind} ${query.state} ${query.project ?? ""} ${query.q}`;
+  const key = `${query.kind} ${query.state} ${query.project ?? ""} ${query.q} ${labels.join(",")} ${author}`;
   const keyRef = useRef(key);
   if (keyRef.current !== key) {
     keyRef.current = key;
     if (page !== 1) setPage(1);
   }
   useEffect(() => setSearch(query.q), [query.q]);
-  const list = useApi<GitLabListView>(listPath(query, page), { keep: true, keepKey: key });
+  const list = useApi<GitLabListView>(listPath(query, page, labels, author), { keep: true, keepKey: key });
+  // 含逗號的 label 無法以清單的 labels 參數篩選 (以逗號分隔)
+  const addLabel = (l: string) => setLabels((x) => (l.includes(",") || x.includes(l) || x.length >= MAX_FILTER_LABELS ? x : [...x, l]));
   const rows = list.data?.items ?? [];
   const select = (r: ItemRef | null) => set({ item: r });
 
@@ -162,8 +170,16 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           <Cmd icon="refresh" label="重新整理" onClick={list.reload} busy={list.refreshing} />
         </CmdBar>
         <MessageBar error={action.error ?? list.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
-        <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0)}>
-          <Dropdown label="類型" value={query.kind} options={KINDS} onChange={(v) => set({ kind: v, state: "opened", item: null })} />
+        <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0) + labels.length + (author !== "" ? 1 : 0)}>
+          <Dropdown
+            label="類型"
+            value={query.kind}
+            options={KINDS}
+            onChange={(v) => {
+              setLabels([]);
+              set({ kind: v, state: "opened", item: null });
+            }}
+          />
           <Dropdown label="狀態" value={query.state} options={STATES[query.kind]} onChange={(v) => set({ state: v })} />
           <SearchBox
             value={search}
@@ -177,6 +193,16 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           {query.project !== null && (
             <Btn className="sm" onClick={() => set({ project: null })}>
               專案 {query.project} <Icon name="x" size={12} />
+            </Btn>
+          )}
+          {labels.map((l) => (
+            <Btn key={l} className="sm" title="移除這個 label 篩選" onClick={() => setLabels((x) => x.filter((y) => y !== l))}>
+              <LabelChip name={l} /> <Icon name="x" size={12} />
+            </Btn>
+          ))}
+          {author !== "" && (
+            <Btn className="sm" title="移除作者篩選" onClick={() => setAuthor("")}>
+              作者 @{clean(author)} <Icon name="x" size={12} />
             </Btn>
           )}
         </Filters>
@@ -215,11 +241,19 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                         {r.draft && <span className="tag">Draft</span>} {clean(r.title)}
                       </a>
                       {r.labels.map((l) => (
-                        <LabelChip key={l} name={l} />
+                        <button key={l} type="button" className="gl-chipbtn" title="只看這個 label" onClick={() => addLabel(l)}>
+                          <LabelChip name={l} />
+                        </button>
                       ))}
                     </td>
                     <td className="tk-opt">
-                      <Author name={r.author} untrusted={r.untrusted} />
+                      {r.author === "" ? (
+                        <Author name="" untrusted={false} />
+                      ) : (
+                        <button type="button" className="gl-chipbtn" title="只看這個作者" onClick={() => setAuthor(r.author)}>
+                          <Author name={r.author} untrusted={r.untrusted} />
+                        </button>
+                      )}
                     </td>
                     <td>
                       <TaskChip task={r.task} />

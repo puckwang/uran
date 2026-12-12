@@ -5415,6 +5415,15 @@ button.ov-quota:hover {
   font-size: 12px;
 }
 
+.gl-chipbtn {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
 .gl-del,
 .gl-retry {
   margin-left: 8px;

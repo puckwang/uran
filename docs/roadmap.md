@@ -18,6 +18,7 @@
     - 固定回覆的語言可設定
     - 跨任務延續 agent 的對話
 - **GitLab 頁區分 bot 與使用者本人**：「我的 GitLab」的「我」目前就是 bot；之後可設定使用者本人的帳號，以本人身分列出待辦
+- **GitLab 頁的更多功能**：清單顯示各類型 Open 的數量；詳細的 uran 分頁列出 bot 的 draft note；在討論串上「交給 Agent 回覆」(`propose_reply` 指定回覆的討論串)；「我的 GitLab」貼上 MR、Issue 網址直接指派
     - 以本人身分發出更新需要另一個權限較大的 token，要另外決定
 - **CI 回饋**：pipeline 失敗時建立任務，交給推送的 Agent
     - agent 以唯讀 tool `read_pipeline` 讀狀態與 log

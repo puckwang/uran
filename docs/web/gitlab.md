@@ -44,10 +44,10 @@ sequenceDiagram
 
 | 項目 | 規則 |
 |---|---|
-| 類型 | `Merge requests`、`Issues`，各顯示 Open 的數量 |
+| 類型 | `Merge requests`、`Issues` |
 | 狀態 | MR：Open、Merged、Closed、All；Issue：Open、Closed、All |
-| 篩選 | 專案 (範圍內)、搜尋 (標題與描述)、label、作者 |
-| 每列 | 編號、標題、專案、作者頭像、建立與更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
+| 篩選 | 專案 (點列上的專案)、搜尋 (標題與描述)、label (點列上的 label，最多 10 個；含逗號的不能篩選)、作者 (點列上的作者)；label 與作者不寫進網址，換類型時清除 label |
+| 每列 | 編號、標題、專案、作者、更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
 | | MR 另有 Draft 標示；有 uran 任務時顯示任務狀態 (pipeline 在詳細與追蹤顯示：GitLab 的清單不含 pipeline) |
 | 排序 | 更新時間，新的在前 |
 | 分頁 | 每頁 50 筆；範圍有多個專案或群組且沒有選專案時，以 bot 看得到的全部查詢再去掉範圍外的，一頁可能少於 50 筆 |
@@ -64,7 +64,7 @@ sequenceDiagram
 | Commits | commit 清單：sha、標題、作者、時間 | — |
 | Pipelines | 最近的 pipeline 與每個 job 的狀態 | — |
 | 變更 | 每個檔案的 diff，大檔案收合 | — |
-| uran | 相關的任務、待核准、bot 的 draft note | 相關的任務、待核准 |
+| uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
 - **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
 - **merge 區塊**：pipeline 結果、核准數 (已核准 n/m 與誰)、Approve、Merge…，見 [Merge](#merge)
@@ -103,11 +103,11 @@ sequenceDiagram
 | 刪除 bot 的留言 (只在 `gitlab.bot_username` 的留言顯示) | ✓ | ✓ | 先確認 |
 | 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出 |
 | 由 Issue 建立分支與 MR | — | ✓ | |
-| 指派給 Agent、交給 Agent 回覆 | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
+| 指派給 Agent | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
 
 - **不提供**：push、刪除分支、刪除 MR 或 Issue、改其他人的留言
 - **留言**：照 agent 的規則清洗 (不加 agent 的前綴)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
-    - 預覽與送出的是清洗後的內容
+    - 預覽為 markdown 的原文；送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
 - **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
 - **結果**：成功後重新讀取這個項目；失敗時顯示 GitLab 的錯誤 (遮蔽秘密、截到 500 字元)
@@ -130,8 +130,6 @@ sequenceDiagram
     - 勾「建立後立即開始」時接著以[立即開始](chats.md#開始)開對話，規則相同
     - 不受信任的作者：照現有的規則，交給 Agent 前要核准 `auto untrusted`
     - 已有進行中的任務時不另開，顯示那個任務
-- **交給 Agent 回覆**：在討論串上按，指示預填討論串的位置，Agent 以 `propose_reply` 提出回覆，你審查後才發出
-- **貼網址**：「我的 GitLab」的標題列貼上 MR、Issue 網址也能直接指派；網址要在 `gitlab.url` 之下且在範圍內
 
 ### 我的 GitLab (總覽 widget)
 
@@ -142,9 +140,9 @@ sequenceDiagram
 | 指派給我 | assignee 包含 bot、Open 的 MR 與 Issue |
 | 提到我 | bot 最近 30 天被 @ 的 MR 與 Issue (GitLab 的 To-Do，含 oberon 已標為 done 的) |
 
-- **每列**：標題、新動態 (例如「2 則新留言」「新的 push」)、專案與編號、作者、label、uran 任務的狀態、留言數、更新時間
+- **每列**：標題、新動態 (例如「2 則新留言」「新的 push」)、專案與編號、作者、label (側邊欄的完整清單)、uran 任務的狀態、留言數、更新時間
 - **新動態**：你 (目前登入的 WebUI 使用者) 上次在 WebUI 開啟這個項目之後的變化；沒開過的不標
-- **滑過一列**：「⇢ Agent」指派、「☆」追蹤、「↗」在 GitLab 開啟
+- **操作**：「⇢ Agent」指派、「☆」追蹤、「↗」在 GitLab 開啟
 - **點一列**：在總覽的側邊欄看完整內容，分頁與操作同 GitLab 頁 (概要、討論、變更、uran)；可放大到畫面寬度的 50%
 - **資料**：每 60 秒更新一次，各分頁最多 50 筆
 
