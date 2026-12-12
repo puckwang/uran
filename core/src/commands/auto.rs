@@ -1103,6 +1103,8 @@ pub(super) fn start_turn_in(
             task: Some(task.id),
             // 接續的對話曾經處理過不受信任的任務時，受信任的任務也當不受信任 (上下文已被污染)
             untrusted: task.untrusted || chat.untrusted,
+            from: None,
+            notice: None,
         },
     )?;
     Ok(Run {
@@ -1667,6 +1669,9 @@ mod tests {
             created_ms: 0,
             updated_ms: 0,
             untrusted: false,
+            parent: None,
+            report: None,
+            review_pending: false,
         }
     }
 

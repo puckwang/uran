@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
   clampListWidth,
+  nestThreads,
   LIST_WIDTH,
   parseListWidth,
   stepListWidth,
@@ -61,6 +62,13 @@ describe("看不見的字元", () => {
     const items = groupEvents([ev(1, "user", { text: `hi${ch(0x2066)}` }), ev(2, "tool_use", { tool: `Ba${ch(0x200d)}sh`, input: `{"command":"ls${ch(0x202e)}"}` })]);
     expect(items[0]).toMatchObject({ kind: "user", text: `hi${R}` });
     expect(items[1]).toMatchObject({ kind: "tool", tool: `Ba${R}sh`, summary: `ls${R}` });
+  });
+
+  it("主對話的指示標出來源，notice 單獨顯示，來源經過清洗", () => {
+    const items = groupEvents([ev(1, "notice", { text: "由主對話開啟" }), ev(2, "user", { text: "做 A", from: `lead${ch(0x202e)}` }), ev(3, "user", { text: "我的", from: "" })]);
+    expect(items[0]).toEqual({ kind: "notice", seq: 1, text: "由主對話開啟" });
+    expect(items[1]).toMatchObject({ kind: "user", from: `lead${R}` });
+    expect(items[2]).toMatchObject({ kind: "user", from: null });
   });
 });
 
@@ -294,5 +302,21 @@ describe("visibleFrom (長對話只顯示最後幾項)", () => {
     expect(visibleFrom(1000, 5000)).toBe(0);
     expect(visibleFrom(0, WINDOW)).toBe(0);
     expect(visibleFrom(5, -3)).toBe(5);
+  });
+});
+
+describe("nestThreads", () => {
+  const r = (id: string, parent: string | null = null) => ({ id, parent });
+  it("Thread 移到主對話底下，保留相對順序", () => {
+    const g = nestThreads([r("t1", "m"), r("a"), r("m"), r("t2", "m")]);
+    expect(g.map((x) => [x.chat.id, x.threads.map((t) => t.id)])).toEqual([
+      ["a", []],
+      ["m", ["t1", "t2"]],
+    ]);
+  });
+  it("主對話不在清單上的 Thread 留在原位；parent 是自己的不當 Thread", () => {
+    const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);
+    expect(g.map((x) => x.chat.id)).toEqual(["t1", "x", "b"]);
+    expect(g.every((x) => x.threads.length === 0)).toBe(true);
   });
 });

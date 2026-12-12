@@ -157,8 +157,9 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     permission_mode: "plan",
     supervises: ["a", "b"],
     supervisors: [],
+    coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[] };
+  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -183,6 +184,8 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     // 監督：順序不同不算修改
     expect(agentDirty(detail, { ...same, supervises: ["a"] })).toBe(true);
     expect(agentDirty(detail, { ...same, supervisors: ["lead"] })).toBe(true);
+    // 指揮：順序不同不算修改
+    expect(agentDirty(detail, { ...same, coordinates: ["x"] })).toBe(true);
   });
   it("Environment 設定：CLAUDE.md 不算修改，其他欄位都算", () => {
     const env = { ...NEW_ENV, name: "web", domains: "a.example.com" };

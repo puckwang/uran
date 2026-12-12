@@ -60,7 +60,8 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
     return link(key, href, f.children);
   }
   if (tag === "ol") {
-    const start = Number(attr(t, "start"));
+    const raw = attr(t, "start");
+    const start = raw === null || raw === "" ? NaN : Number(raw);
     const props = Number.isInteger(start) && start >= 0 && start <= 1_000_000_000 ? { key, start } : { key };
     return createElement("ol", props, ...f.children);
   }

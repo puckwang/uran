@@ -34,14 +34,15 @@ export function Composer({
   disabled?: boolean;
   busy?: boolean;
   error?: string | null;
-  autoFocus?: boolean;
+  /** 字串：值改變時再 focus 一次 (同一個輸入框換了用途，例：沒有對話時的新對話 → 按「新對話」) */
+  autoFocus?: boolean | string;
   /** 下方左側 (Agent、permission mode 等) */
   tools?: ReactNode;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
   // autoFocus：變成可輸入時才 focus (例：Agent 清單讀到之前是停用的)
   useEffect(() => {
-    if (autoFocus && !disabled) area.current?.focus();
+    if (autoFocus !== undefined && autoFocus !== false && !disabled) area.current?.focus();
   }, [autoFocus, disabled]);
   const submit = (e: FormEvent) => {
     e.preventDefault();

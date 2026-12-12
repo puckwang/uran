@@ -77,7 +77,7 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
-  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
+  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
     main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
@@ -769,11 +769,88 @@ function chatOf(id) {
   return state.chats.find((c) => c.view.id === id) ?? null;
 }
 
+/** prototype：指揮頁的假資料 */
+function seedCoordinator() {
+  const now = Date.now();
+  const min = 60_000;
+  let n = 0;
+  const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
+  const chat = (agent, title, st, ago, extra = {}) => ({
+    view: { id: id(), agent, environment: agent === "reviewer" ? "web" : "default", origin: "web", state: st, task_id: null, title, turn: 1, created_ms: now - 120 * min, updated_ms: now - ago * min, permit: null, parent: null, report: null, ...extra },
+    events: [],
+  });
+  const ev = (c, list) => {
+    let seq = 0;
+    c.events = list.map((e) => ({ seq: ++seq, ts_ms: c.view.updated_ms - (list.length - seq) * 20_000, turn: e.turn ?? 1, ...e }));
+  };
+  const main = chat("main", "v0.3 衝刺：匯出 CSV、修登入逾時、審 MR !42", "idle", 1, { turn: 4 });
+  const spawn = (agent, text) => ({ kind: "tool_use", tool: "mcp__uran__spawn_thread", input: JSON.stringify({ agent, text }, null, 2) });
+  ev(main, [
+    { kind: "user", text: "這週要把 v0.3 做完：報表加匯出 CSV、修登入逾時的 bug、審 MR !42。分給大家，做完跟我說。" },
+    { kind: "text", text: "我拆成四件事，分給三個 Agent：\n\n1. **匯出 CSV** → `main`\n2. **登入逾時** → `auto-1`\n3. **審 MR !42** → `reviewer`\n4. **更新 CHANGELOG** → `auto-1` (等 1、2 完成)" },
+    spawn("main", "在報表頁加上匯出 CSV，檔名含日期，補測試"),
+    { kind: "tool_result", text: JSON.stringify({ thread_id: `00000000-0000-4000-8000-000000000002`, agent: "main", state: "running" }) },
+    spawn("auto-1", "修登入 30 分鐘就逾時的 bug，應為 8 小時"),
+    { kind: "tool_result", text: JSON.stringify({ thread_id: `00000000-0000-4000-8000-000000000003`, agent: "auto-1", state: "running" }) },
+    spawn("reviewer", "審 MR !42，重點看權限檢查"),
+    { kind: "tool_result", text: JSON.stringify({ thread_id: `00000000-0000-4000-8000-000000000004`, agent: "reviewer", state: "running" }) },
+    { kind: "turn_end", text: "已開 3 段 Thread", duration_ms: 18_000 },
+    { kind: "notice", turn: 2, text: "Thread「審 MR !42」待審查：發現 2 個問題，已留言草稿，等你確認後送出。" },
+    { kind: "tool_use", turn: 2, tool: "mcp__uran__read_thread", input: JSON.stringify({ thread_id: "…0004" }, null, 2) },
+    { kind: "tool_result", turn: 2, text: "(Thread 的文字與 report，不含 tool 結果)" },
+    { kind: "text", turn: 2, text: "`reviewer` 審完 MR !42：\n\n- `DELETE /api/items` 少了擁有者檢查 (高)\n- 分頁參數沒有上限 (中)\n\n留言草稿在它的 Thread，**請你看過再送出**。" },
+    { kind: "turn_end", turn: 2, text: "已整理 MR !42 的結果", duration_ms: 9_000 },
+    { kind: "notice", turn: 3, text: "Thread「登入逾時」失敗：測試 auth.session 逾時 (15 分鐘)。" },
+    { kind: "text", turn: 3, text: "`auto-1` 的回合逾時了。我請它只跑 `auth` 的測試再試一次。" },
+    { kind: "tool_use", turn: 3, tool: "mcp__uran__message_thread", input: JSON.stringify({ thread_id: "…0003", text: "只跑 npm test -- auth，失敗就回報錯誤訊息" }, null, 2) },
+    { kind: "tool_result", turn: 3, text: '{"status":"running"}' },
+    { kind: "turn_end", turn: 3, text: "已重試登入逾時", duration_ms: 6_000 },
+    { kind: "notice", turn: 4, text: "Thread「匯出 CSV」等你回答：要執行 npm test -- csv。" },
+    { kind: "text", turn: 4, text: "`main` 要跑測試，在等你允許 (右側「等你回答」)。其他兩件：MR !42 待你審查，登入逾時正在重試。" },
+    { kind: "turn_end", turn: 4, text: "目前進度已整理", duration_ms: 4_000 },
+  ]);
+  const p = main.view.id;
+  const t1 = chat("main", "在報表頁加上匯出 CSV", "waiting", 2, { parent: p, turn: 1, permit: { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: now + 8 * min } });
+  ev(t1, [
+    { kind: "user", from: "main", text: "在報表頁加上匯出 CSV，檔名含日期，補測試" },
+    { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
+    { kind: "tool_use", tool: "Edit", input: JSON.stringify({ file_path: "src/pages/Report.tsx" }, null, 2) },
+    { kind: "tool_result", text: "ok" },
+    { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
+  ]);
+  const t2 = chat("auto-1", "修登入 30 分鐘就逾時", "running", 0, { parent: p, turn: 2, report: { status: "note", summary: "找到原因：session TTL 用了分鐘當秒", ts_ms: now - 20 * min } });
+  ev(t2, [{ kind: "user", from: "main", text: "修登入 30 分鐘就逾時的 bug，應為 8 小時" }, { kind: "text", text: "TTL 單位寫錯，已修正。" }, { kind: "turn_end", text: "failed: timeout", error: true, duration_ms: 900_000 }, { kind: "user", turn: 2, from: "main", text: "只跑 npm test -- auth，失敗就回報錯誤訊息" }, { kind: "tool_use", turn: 2, tool: "Bash", input: JSON.stringify({ command: "npm test -- auth" }, null, 2) }]);
+  const t3 = chat("reviewer", "審 MR !42，重點看權限檢查", "review", 12, { parent: p, report: { status: "review_ready", summary: "發現 2 個問題 (DELETE 少擁有者檢查、分頁無上限)，留言草稿已備妥，等你確認後送出", ts_ms: now - 12 * min } });
+  ev(t3, [{ kind: "user", from: "main", text: "審 MR !42，重點看權限檢查" }, { kind: "text", text: "## 審查結果\n\n1. `DELETE /api/items` 沒檢查擁有者 (高)\n2. `limit` 沒有上限 (中)" }, { kind: "tool_use", tool: "mcp__uran__report", input: JSON.stringify({ status: "review_ready", summary: "發現 2 個問題…" }, null, 2) },
+    { kind: "tool_result", text: '{"ok":true}' }, { kind: "turn_end", text: "待審查", duration_ms: 240_000 }]);
+  const t4 = chat("auto-1", "更新 v0.3 的 CHANGELOG", "idle", 40, { parent: p, report: { status: "blocked", summary: "等匯出 CSV 與登入逾時完成後再寫", ts_ms: now - 40 * min } });
+  ev(t4, [{ kind: "user", from: "main", text: "先列出 v0.3 已合併的變更" }, { kind: "text", text: "已列出 6 項，等另外兩件完成再補。" }, { kind: "turn_end", text: "閒置", duration_ms: 60_000 }]);
+  const t5 = chat("reviewer", "盤點過期的 feature flag", "failed", 55, { parent: p, report: null });
+  ev(t5, [{ kind: "user", from: "main", text: "盤點過期的 feature flag" }, { kind: "turn_end", text: "claude exited with 1", error: true, duration_ms: 30_000 }]);
+  const t6 = chat("main", "調查 CI 變慢的原因", "closed", 300, { parent: p, report: { status: "review_ready", summary: "快取鍵含時間戳，已修正，CI 從 14 分降到 6 分", ts_ms: now - 300 * min } });
+  ev(t6, [{ kind: "turn_end", text: "done", duration_ms: 1000 }]);
+  const other = chat("reviewer", "一般對話：看一下 lint 設定", "idle", 90);
+  ev(other, [{ kind: "user", text: "看一下 lint 設定" }, { kind: "turn_end", text: "ok", duration_ms: 1000 }]);
+  const solo = chat("reviewer", "整理 API 文件", "idle", 70, { turn: 2 });
+  ev(solo, [{ kind: "user", text: "整理 API 文件，分一個人去補範例" }, { kind: "turn_end", text: "已開 1 段 Thread", duration_ms: 5000 }]);
+  const s1 = chat("main", "補 API 文件的範例", "review", 65, { parent: solo.view.id, report: { status: "review_ready", summary: "補了 12 個範例", ts_ms: now - 65 * min } });
+  ev(s1, [{ kind: "turn_end", text: "待審查", duration_ms: 1000 }]);
+  const all = [main, t1, t2, t3, t4, t5, t6, other, solo, s1];
+  for (const c of all) c.view.threads = all.filter((t) => t.view.parent === c.view.id).length;
+  return all;
+}
+
 async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats" && method === "GET") {
     const all = url.searchParams.get("status") === "all";
     const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
     return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200 });
+  }
+  if (path === "/api/chats/threads" && method === "GET") {
+    const c = chatOf(url.searchParams.get("id"));
+    if (!c) return send(res, 409, { error: "no such chat" });
+    const threads = state.chats.map((t) => t.view).filter((v) => v.parent === c.view.id).sort((a, b) => b.updated_ms - a.updated_ms);
+    return send(res, 200, { threads, truncated: false });
   }
   if (path === "/api/chats/events" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -831,8 +908,14 @@ async function chatsApi(path, method, url, req, res) {
     return send(res, 200, {});
   }
   if (path === "/api/chats/close") {
-    if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "only an idle or failed chat can be closed" });
+    if (!["idle", "review", "failed"].includes(c.view.state)) return send(res, 409, { error: "only an idle, review or failed chat can be archived" });
     c.view.state = "closed";
+    c.view.updated_ms = Date.now();
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/reopen") {
+    if (c.view.state !== "closed") return send(res, 409, { error: `chat ${c.view.id} is ${c.view.state}; it is not archived` });
+    c.view.state = "idle";
     c.view.updated_ms = Date.now();
     return send(res, 200, {});
   }
@@ -1050,7 +1133,7 @@ async function handleApi(req, res, url) {
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1062,22 +1145,25 @@ async function handleApi(req, res, url) {
     if (!rulesOk) return send(res, 400, { error: "invalid value", field: "rules" });
     // 同 proto：model 必填 (可為 null)、名稱的清單
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "concurrency,environment,model,name,permission_mode,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "concurrency,coordinates,environment,model,name,permission_mode,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
     if (!names(b.supervises, 16) || !names(b.supervisors, 64)) return send(res, 400, { error: "invalid value", field: "supervises" });
+    if (!names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
     // 同 core 的 check：存在、自己、兩層
     const exists = (n) => n in state.agents || n === b.name;
     if (![...b.supervises, ...b.supervisors].every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.supervises.includes(b.name) || b.supervisors.includes(b.name)) return send(res, 409, { error: "itself" });
+    if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
+    if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
     const next = Object.fromEntries(Object.entries(state.agents).map(([n, x]) => [n, { ...x, supervises: n === b.name ? x.supervises : x.supervises.filter((t) => t !== b.name).concat(b.supervisors.includes(n) ? [b.name] : []) }]));
     next[b.name] = { ...(next[b.name] ?? {}), supervises: b.supervises };
     const supervisedAll = new Set(Object.values(next).flatMap((x) => x.supervises));
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1464,6 +1550,8 @@ async function handleApi(req, res, url) {
     const r = await chatsApi(path, method, url, req, res);
     if (r !== null) return r;
   }
+  // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
+  if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
   if (path === "/api/pending") {
     const waiting = state.chats.filter((c) => c.view.state === "waiting").length;
     return send(res, 200, [
@@ -1764,6 +1852,11 @@ const server = createServer(async (req, res) => {
       state.migration = null;
       state.upkeep = { added: [], removedRepos: [], applied: [] };
       return send(res, 200, {});
+    }
+    // prototype：指揮頁的假資料 (一段主對話與各狀態的 Thread)
+    if (url.pathname === "/__e2e/coordinator") {
+      state.chats = seedCoordinator();
+      return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);

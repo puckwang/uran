@@ -194,6 +194,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
     - `lifecycle = always`：由 `uran start` 啟動
 - **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
+    - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
     - 工作目錄是 `/workspace/<名稱>`
     - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，Auto 也一樣
     - plugin 名稱只接受英數與 `._-`

@@ -34,6 +34,7 @@ mod policy;
 mod services;
 mod settings;
 mod task;
+mod threads;
 pub mod web;
 mod web_admin;
 mod web_agents;
@@ -365,14 +366,20 @@ pub fn run(command: Command) -> Result<ExitCode> {
             model,
             permission_mode,
             supervise,
+            coordinate,
             ..
-        } if model.is_some() || permission_mode.is_some() || supervise.is_some() => agent::set_cli(
-            &mut ctx,
-            &name,
-            model.as_deref(),
-            permission_mode.as_deref(),
-            supervise.as_deref(),
-        ),
+        } if model.is_some() || permission_mode.is_some() || supervise.is_some() || coordinate.is_some() => {
+            agent::set_cli(
+                &mut ctx,
+                &name,
+                agent::AgentSet {
+                    model: model.as_deref(),
+                    permission_mode: permission_mode.as_deref(),
+                    supervise: supervise.as_deref(),
+                    coordinate: coordinate.as_deref(),
+                },
+            )
+        }
         Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
         Command::Forward {
             container_port,

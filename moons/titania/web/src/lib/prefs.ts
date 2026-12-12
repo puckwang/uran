@@ -59,3 +59,5 @@ export function saveNavCollapsed(collapsed: boolean): void {
 /** 對話清單的寬度與收合 (src/pages/Chats.tsx) */
 export const chatListWidth = prefStore<number>("uran.chats.width", (raw) => parseListWidth(raw));
 export const chatListFolded = prefStore<string>("uran.chats.list", (raw) => (raw === "folded" ? "folded" : "open"));
+/** 對話頁右側的 Thread 面板：你收起 (`hidden`)、打開 (`shown`)；沒選過為 `auto` (有 Thread 等你處理時才打開) (docs/web/threads.md#對話頁) */
+export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) => (raw === "hidden" || raw === "shown" ? raw : "auto"));

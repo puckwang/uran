@@ -1287,10 +1287,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
+        Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
+        Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
@@ -3801,7 +3803,7 @@ mod tests {
         let save_mode = |name: &str, model: Value, mode: Value, sup: Value, sors: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": name, "environment": "default", "concurrency": 1, "task_minutes": 15, "rules": [],
-                "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors}});
+                "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors, "coordinates": []}});
             call(&c, &line.to_string())
         };
         let save = |name: &str, model: Value, sup: Value, sors: Value| save_mode(name, model, Value::Null, sup, sors);

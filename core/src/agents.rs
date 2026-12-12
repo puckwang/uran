@@ -316,6 +316,9 @@ pub struct AgentEntry {
     /// 監督的 Agent (只觀察與給建議，見 docs/tasks.md)；被監督的 Agent 不能再監督別人 (兩層)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supervises: Vec<String>,
+    /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coordinates: Vec<String>,
 }
 
 impl Default for AgentEntry {
@@ -326,6 +329,7 @@ impl Default for AgentEntry {
             model: None,
             permission_mode: None,
             supervises: Vec::new(),
+            coordinates: Vec::new(),
         }
     }
 }
@@ -339,6 +343,8 @@ impl AgentEntry {
 
 /// 一個 supervisor 最多監督幾個 Agent
 pub const MAX_SUPERVISES: usize = 16;
+/// `coordinates` 的上限
+pub const MAX_COORDINATES: usize = 16;
 
 /// claude 的模型名稱或別名 (例：`opus`、`sonnet`、`claude-opus-5-5`、`opus[1m]`)：
 /// 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 bytes (當成 `--model` 的值，不會被當成選項)
@@ -464,6 +470,21 @@ pub fn check(
                 )));
             }
         }
+        if a.coordinates.len() > MAX_COORDINATES {
+            return Err(Error::new(format!(
+                "agents.{name}.coordinates: at most {MAX_COORDINATES} agents"
+            )));
+        }
+        for (i, c) in a.coordinates.iter().enumerate() {
+            if !agents.contains_key(c) {
+                return Err(Error::new(format!("agents.{name}.coordinates: no agent {c:?}")));
+            }
+            if c == name || a.coordinates[..i].contains(c) {
+                return Err(Error::new(format!(
+                    "agents.{name}.coordinates: {c} is itself or listed twice"
+                )));
+            }
+        }
         if !a.supervises.is_empty()
             && let Some((other, _)) = agents.iter().find(|(_, o)| o.supervises.contains(name))
         {
@@ -564,6 +585,38 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    /// coordinates：自己、重複、不存在、超過 16 個都拒絕；互相指揮可以 (只有兩層由執行時擋)
+    #[test]
+    fn coordinates_are_checked() {
+        let envs = BTreeMap::new();
+        let with = |list: &[(&str, Vec<String>)]| {
+            let agents: BTreeMap<String, AgentEntry> = list
+                .iter()
+                .map(|(n, c)| {
+                    let a = AgentEntry {
+                        coordinates: c.clone(),
+                        ..Default::default()
+                    };
+                    (n.to_string(), a)
+                })
+                .collect();
+            check(&envs, &agents, &[])
+        };
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(with(&[("lead", v(&["a", "b"])), ("a", v(&[])), ("b", v(&[]))]).is_ok());
+        assert!(with(&[("lead", v(&["a"])), ("a", v(&["lead"]))]).is_ok());
+        assert!(with(&[("lead", v(&["lead"]))]).is_err(), "itself");
+        assert!(with(&[("lead", v(&["a", "a"])), ("a", v(&[]))]).is_err(), "twice");
+        assert!(with(&[("lead", v(&["ghost"]))]).is_err(), "no such agent");
+        assert!(with(&[("lead", v(&["A"])), ("a", v(&[]))]).is_err(), "case");
+        let many: Vec<(String, Vec<String>)> = (0..17).map(|i| (format!("a{i}"), Vec::new())).collect();
+        let mut list: Vec<(&str, Vec<String>)> = many.iter().map(|(n, c)| (n.as_str(), c.clone())).collect();
+        list.push(("lead", many.iter().map(|(n, _)| n.clone()).collect()));
+        assert!(with(&list).is_err(), "17 agents");
+        list.last_mut().unwrap().1.pop();
+        assert!(with(&list).is_ok(), "16 agents");
     }
 
     /// 模型名稱與兩層的監督：自己、重複、不存在、被監督者再監督、supervisor 被監督都拒絕

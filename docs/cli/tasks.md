@@ -58,10 +58,10 @@ agent 以 [MCP tool](../mcp-tools.md#任務) 處理任務，例如對 agent 說�
 
 WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 WebUI。
 
-- `list`：未結束的對話：id、Agent、任務、來源、狀態、最後活動
-    - `--all` 含 `closed`
+- `list`：未封存的對話：id、Agent、任務、來源、狀態、主對話 (Thread 的 `PARENT`，id 的前 8 字)、最後活動
+    - `--all` 含已封存 (`closed`)
     - 最多 1,000 段，超過時在 stderr 說明只列出最近有活動的
-- `show <id>`：對話的事件，控制字元、bidi、零寬字元換成 `?`
+- `show <id>`：對話的事件，控制字元、bidi、零寬字元換成 `?`；主對話給 Thread 的一句標 `(from <Agent>)`
 - `stop <id>`：停止執行中的回合，稽核 `chat` `stop`
     - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
     - 沒有執行中的回合時錯誤

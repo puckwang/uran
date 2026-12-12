@@ -239,6 +239,9 @@ flowchart LR
 - `supervises` (預設 空)：監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor)
     - 要已存在，不能是自己或重複
     - 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督
+- `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
+    - 要已存在，不能是自己或重複
+    - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
 - `permission_mode` (預設 無)：session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準

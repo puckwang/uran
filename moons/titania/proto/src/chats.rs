@@ -216,7 +216,7 @@ pub struct ChatView {
     pub environment: String,
     /// `web`、`auto`
     pub origin: String,
-    /// `running`、`waiting`、`idle`、`failed`、`closed`
+    /// `running`、`waiting`、`review`、`idle`、`failed`、`closed`
     pub state: String,
     pub task_id: Option<u64>,
     pub title: String,
@@ -225,6 +225,34 @@ pub struct ChatView {
     pub updated_ms: i64,
     /// 等待回答的權限詢問 (`waiting` 時)
     pub permit: Option<PermitView>,
+    /// Thread 的主對話 (`docs/web/threads.md`)
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Thread 最後一次 `report`
+    #[serde(default)]
+    pub report: Option<ReportView>,
+    /// 這段對話開過的 Thread 數 (含已結束的)
+    #[serde(default)]
+    pub threads: u32,
+}
+
+/// Thread 以 `report` 回報的內容
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReportView {
+    /// `review_ready`、`blocked`、`note`
+    pub status: String,
+    pub summary: String,
+    pub ts_ms: i64,
+}
+
+/// `chats.threads` 的結果：主對話的所有 Thread (含已結束的)，最近有活動的在前
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadList {
+    pub threads: Vec<ChatView>,
+    /// 超過回應大小，沒有全部列出
+    pub truncated: bool,
 }
 
 /// `chats.list` 的結果
@@ -244,8 +272,12 @@ pub struct ChatEvent {
     pub seq: u64,
     pub ts_ms: i64,
     pub turn: u64,
-    /// `user`、`text`、`tool_use`、`tool_result`、`permit` (詢問與回答，`allow` 為 `null`、`true`、`false`)、`turn_end`
+    /// `user`、`text`、`tool_use`、`tool_result`、`permit` (詢問與回答，`allow` 為 `null`、`true`、`false`)、`turn_end`、
+    /// `notice` (uran 的系統通知：給主對話的 Thread 通知)
     pub kind: String,
+    /// `user` 的文字來自主對話 (主對話的 Agent 名稱)，不是使用者
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// 文字、tool 的結果、回合的結果
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

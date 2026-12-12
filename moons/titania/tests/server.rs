@@ -1324,8 +1324,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 108 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 108, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 110 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 110, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2022,7 +2022,7 @@ fn admin_answer() -> Answer {
                 "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
                 "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0}),
             "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
-                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "memory": "", "settings": "{}",
+                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "settings_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
                 "auto_until_ms": null, "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
@@ -2446,11 +2446,11 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/auto/order", r#"{"agents":["a",1]}"#),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"x":1}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[],"x":1}"#,
         ),
         // 模型、監督：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
         (
@@ -2459,44 +2459,73 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"--help","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"--help","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"Opus","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"Opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"opus\u202e","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"opus\u202e","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":["../b"],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":["../b"],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":["b","b"]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":["b","b"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"model":"opus","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"model":"opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":"b","supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":"b","supervisors":[],"coordinates":[]}"#,
         ),
         // permission mode：bypassPermissions (含大小寫變形) 與未知值
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+        ),
+        // 指揮：路徑穿越、大小寫、重複、型別混淆、bidi、重複的 key、省略
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["../b"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["B"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["b","b"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":"b"}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["b\u202e"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["a"],"coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[]}"#,
         ),
         (
             "/api/agents/file",
@@ -2732,11 +2761,11 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[]}"#,
+            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web", "concurrency": 2, "task_minutes": 30,
                    "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}],
-                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": []}),
+                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"]}),
         ),
         (
             "/api/agents/file",
@@ -3823,8 +3852,15 @@ async fn chats_are_strict() {
             "chats.events" => json!({"chat": view, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
                 "text": "hi", "error": false, "truncated": false}], "more": false}),
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
+            "chats.threads" if req["args"]["id"] == ID => {
+                let mut t = view.clone();
+                t["parent"] = json!(ID);
+                t["report"] = json!({"status": "review_ready", "summary": "done", "ts_ms": 3});
+                json!({"threads": [t], "truncated": false})
+            }
+            "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
-            "chats.send" | "chats.stop" | "chats.close" | "chats.permit" => json!({}),
+            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
         reply_ok(req, r)
@@ -3858,6 +3894,16 @@ async fn chats_are_strict() {
     )
     .await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    // Thread 清單：parent 與 report 原樣轉送；core 多給的欄位 502
+    let r = send(h.addr, "GET", &format!("/api/chats/threads?id={ID}"), &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "chats.threads");
+    assert_eq!(h.core.last()["args"], json!({"id": ID}));
+    assert_eq!(r.json()["threads"][0]["parent"], ID);
+    assert_eq!(r.json()["threads"][0]["report"]["status"], "review_ready");
+    let other = "0f8fad5b-d9cb-469f-a165-70867728950f";
+    let r = send(h.addr, "GET", &format!("/api/chats/threads?id={other}"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     let r = send(
         h.addr,
         "GET",
@@ -3885,6 +3931,11 @@ async fn chats_are_strict() {
         format!("/api/chats/events?id={ID}&after=9007199254740992"),
         format!("/api/chats/events?id={ID}"),
         format!("/api/chats/events?id={ID}&after=0&x=1"),
+        "/api/chats/threads".to_string(),
+        format!("/api/chats/threads?id={upper}"),
+        format!("/api/chats/threads?id=..%2F{ID}"),
+        format!("/api/chats/threads?id={ID}&id={ID}"),
+        format!("/api/chats/threads?id={ID}&x=1"),
         format!("/api/chats/diff?id={ID}&repo="),
         format!("/api/chats/diff?id={ID}&repo=a%0Ab"),
         format!("/api/chats/diff?id={ID}&repo=a%E2%80%8Bb"),
@@ -3914,6 +3965,10 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
         ("/api/chats/close", format!(r#"{{"id":["{ID}"]}}"#)),
+        ("/api/chats/reopen", format!(r#"{{"id":"{}"}}"#, ID.to_uppercase())),
+        ("/api/chats/reopen", format!(r#"{{"id":"{ID}","x":1}}"#)),
+        ("/api/chats/reopen", format!(r#"{{"id":"{ID}","id":"{ID}"}}"#)),
+        ("/api/chats/reopen", r#"{}"#.into()),
         (
             "/api/chats/permit",
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":"true"}}"#),
@@ -3963,6 +4018,7 @@ async fn chats_are_strict() {
         ),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
         ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
+        ("/api/chats/reopen", format!(r#"{{"id":"{ID}"}}"#), "chats.reopen"),
         (
             "/api/chats/permit",
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":false}}"#),

@@ -60,6 +60,9 @@ pub enum Command {
         /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         supervise: Option<String>,
+        /// 設定這個 Agent 的對話能開 Thread 指揮的 Agent (以逗號分隔；空字串清除)，見 docs/web/threads.md
+        #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        coordinate: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -1189,6 +1192,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 supervise: None,
+                coordinate: None,
                 args: vec![]
             }
         );
@@ -1204,6 +1208,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 supervise: None,
+                coordinate: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1219,6 +1224,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 supervise: None,
+                coordinate: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
@@ -1235,6 +1241,12 @@ mod tests {
         assert!(parse(&["agent", "lead", "--model", "opus", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--", "-p", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--supervise", "a", "--remove"]).is_err());
+        assert!(matches!(
+            parse(&["agent", "lead", "--coordinate", "dev,reviewer"]).unwrap(),
+            Command::Agent { coordinate: Some(c), .. } if c == "dev,reviewer"
+        ));
+        assert!(parse(&["agent", "--coordinate", "dev"]).is_err(), "needs a name");
+        assert!(parse(&["agent", "lead", "--coordinate", "dev", "--remove"]).is_err());
         // `--` 之前的未知選項不會被當成 claude 參數
         assert!(parse(&["agent", "-p", "x"]).is_err());
         // --remove 要有名稱，不能與 --shell、參數一起

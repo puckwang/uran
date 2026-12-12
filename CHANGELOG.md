@@ -11,6 +11,8 @@
 - 新增 WebUI「GitLab」頁：以 bot 身分讀寫範圍內的 MR、Issue 與留言 (留言、討論串、label、reviewer、assignee、milestone、標題描述、Draft、approve、merge、重新執行 pipeline、關閉與重新開啟、Issue 的到期日與機密、由 Issue 建立 MR)，描述與留言以 markdown 顯示 (圖片與附件連回 GitLab)，可直接指派給 Agent；merge 只開放給 WebUI，綁定確認時的 HEAD
 - 總覽新增「我的 GitLab」(待我 Review、我的 MR、指派給我、提到我) 與「追蹤」widget，點開在側邊欄看完整內容；追蹤的項目由 daemon 每 2 分鐘查新動態
 - 新增 MCP tool `wait_approval`：等一個核准有結果，最多 10 分鐘
+- 新增 WebUI 對話的 Thread：Agent 設定 `coordinates` (`uran agent <名稱> --coordinate`、Agent 頁「指揮」) 列出的 Agent 可由它的對話以 MCP tool `spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread` 指揮，Thread 以 `report` 回報；Thread 回合結束時主對話自動被喚醒 (每小時最多 12 次)；新狀態「待審查」；對話頁的 Thread 縮排在主對話底下，右側 Thread 面板依狀態分組 (可收起，有 Thread 等你處理時以點提示)，主對話中有開出的 Thread 連結，開過多段 Thread 的主對話頭像不同；`uran chat list` 多 `PARENT` 欄
+- WebUI 的「結束對話」改為「封存」，已封存的對話可以取消封存再接續 (`POST /api/chats/reopen`；Agent 被刪除或改名過的不行)
 - 新增 WebUI「對話」：對 Agent 下指令、即時看輸出、接續下一句、回答權限詢問 (10 分鐘沒回答視為拒絕；Auto 與不受信任的任務不詢問)、每個回合的時限 `web.chat_minutes` (預設 300 分鐘，等回答權限詢問的時間不計入)、看 repo 的 diff；新對話與 Claude 網頁版相同 (直接輸入第一句、Enter 送出)，以頭像顏色區分 Agent；任務面板可「立即開始」，不必先開 Auto；`uran chat list|show|stop`
 - Auto 的每次執行成為可接續的對話，結束後可在 WebUI 追問
 - WebUI 新增私有套件 registry 的管理、刪除 agent 登記的 repo (Agent 頁)、在待處理套用等待確認的設定遷移
@@ -89,6 +91,7 @@
 
 ### Fixed
 - WebUI 停止暫時轉送時，若同一個主機 port 有等待中的永久轉送，會誤刪永久設定而暫時轉送繼續執行；現在兩者分開停止
+- 修正 WebUI 沒有對話時先輸入第一句再按「新對話」，已輸入的文字被清空
 - WebUI 的訂閱配額在只用對話或 Auto (沒有開 `uran agent`) 時也會更新：改讀回合輸出的 `rate_limit_event` (headless 的 Claude Code 不執行 statusLine)
 - 修正 GitLab 留言的清洗把清單或引用內的程式碼區塊 (縮排的圍欄) 當成最上層，之後的行原樣保留 (GitLab 可能當成一般文字，漏掉 mention 與圖片的清洗)：清單、引用 (含 `>>>`)、footnote 定義或 description list 出現後的圍欄一律不追蹤，每個圍欄字元前加 `\` 跳脫，內容照一般文字清洗；tab 縮排的圍欄同樣處理
 - 修正 WebUI 回覆審查在原文不是 NFC 或含 CRLF 時，沒有修改也被當成編輯
