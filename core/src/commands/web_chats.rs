@@ -140,8 +140,12 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         };
         if let Err(e) = send_auto(ctx, &s, &c, &approvals_prompt(&decided)) {
             dlog!("chat {}: could not continue after the approval: {e}", c.id);
-            let text = format!("[uran] 核准 #{last} 已決定，但無法自動接續：{e}。請自己送出下一句。");
-            let _ = chat::push(&ctx.home, &c.id, c.turn, vec![chat::failure_event(&text)]);
+            // 已開始新的回合 (開始後的失敗已由 begin 記在那個回合，或使用者先送出了下一句)：不再另寫
+            let started = s.chat(&c.id).ok().flatten().is_some_and(|now| now.turn > c.turn);
+            if !started {
+                let text = format!("[uran] 核准 #{last} 已決定，但無法自動接續：{e}。請自己送出下一句。");
+                let _ = chat::push(&ctx.home, &c.id, c.turn, vec![chat::failure_event(&text)]);
+            }
         }
         if let Err(e) = s.chat_notified(&c.id, last) {
             dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
@@ -149,7 +153,8 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
     }
 }
 
-/// 要接續的核准：還有 pending 時不接續；只取上次接續之後、回合結束 (`ended_ms`) 之後才決定、沒有過期的
+/// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
+/// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)
 fn to_continue(
     list: Vec<(i64, String, String, Option<i64>)>,
     notified: i64,
@@ -159,7 +164,9 @@ fn to_continue(
         return Vec::new();
     }
     list.into_iter()
-        .filter(|(id, _, status, at)| *id > notified && status != "expired" && at.is_some_and(|ms| ms >= ended_ms))
+        .filter(|(id, _, status, at)| {
+            *id > notified && status != "expired" && (status == "approved" || at.is_some_and(|ms| ms >= ended_ms))
+        })
         .map(|(id, action, status, _)| (id, action, status))
         .collect()
 }
@@ -619,18 +626,21 @@ mod tests {
         let ap = |id: i64, status: &str, at: Option<i64>| (id, "push ci".to_string(), status.to_string(), at);
         // 還有 pending：不接續
         assert!(to_continue(vec![ap(1, "approved", Some(200)), ap(2, "pending", None)], 0, 100).is_empty());
-        // 回合中就決定的 (miranda 已重試)、過期的、接續過的：不算
+        // 回合中就決定且已用掉的 (miranda 已重試)、回合中拒絕的、過期的、接續過的：不算；
+        // 回合中核准但沒有用掉的 (miranda 的等待已結束)：接續
         let got = to_continue(
             vec![
-                ap(1, "approved", Some(50)),
+                ap(1, "used", Some(50)),
                 ap(2, "expired", Some(150)),
                 ap(3, "used", Some(150)),
                 ap(4, "denied", Some(160)),
+                ap(5, "denied", Some(60)),
+                ap(6, "approved", Some(70)),
             ],
             0,
             100,
         );
-        assert_eq!(got.iter().map(|d| d.0).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(got.iter().map(|d| d.0).collect::<Vec<_>>(), [3, 4, 6]);
         assert!(to_continue(vec![ap(3, "approved", Some(150))], 3, 100).is_empty());
         assert_eq!(
             approvals_prompt(&[

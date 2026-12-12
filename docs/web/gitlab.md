@@ -50,7 +50,7 @@ sequenceDiagram
 | 每列 | 編號、標題、專案、作者頭像、建立與更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
 | | MR 另有 Draft 標示；有 uran 任務時顯示任務狀態 (pipeline 在詳細與追蹤顯示：GitLab 的清單不含 pipeline) |
 | 排序 | 更新時間，新的在前 |
-| 分頁 | 每頁 50 筆 |
+| 分頁 | 每頁 50 筆；範圍有多個專案或群組且沒有選專案時，以 bot 看得到的全部查詢再去掉範圍外的，一頁可能少於 50 筆 |
 
 網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>` (Issue 為 `#`)，重新整理後保留。不合格的參數整個忽略。
 

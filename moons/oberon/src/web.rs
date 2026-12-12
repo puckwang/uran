@@ -174,15 +174,17 @@ pub struct WebListArgs {
     pub page: Option<u32>,
 }
 
-/// 清單的 API 路徑 (含 `?`)：指定專案時那個專案；範圍只有一個群組時那個群組；否則 bot 看得到的全部 (再以範圍過濾)
+/// 清單的 API 路徑 (含 `?`)：指定專案時那個專案；範圍只有一個專案或一個群組時那個專案或群組；
+/// 否則 bot 看得到的全部 (再以範圍過濾，一頁可能少於 [`PAGE_SIZE`] 筆)
 fn list_path(k: Kind, project: Option<u64>, cfg: &Init) -> String {
     let what = k.api();
     let sc = &cfg.scope;
+    let (ids, paths, groups) = (sc.project_ids.len(), sc.project_paths.len(), sc.groups.len());
     match project {
         Some(id) => format!("/projects/{id}/{what}?"),
-        None if sc.groups.len() == 1 && sc.project_ids.is_empty() && sc.project_paths.is_empty() => {
-            format!("/groups/{}/{what}?", encode(&sc.groups[0]))
-        }
+        None if (ids, paths, groups) == (1, 0, 0) => format!("/projects/{}/{what}?", sc.project_ids[0]),
+        None if (ids, paths, groups) == (0, 1, 0) => format!("/projects/{}/{what}?", encode(&sc.project_paths[0])),
+        None if (ids, paths, groups) == (0, 0, 1) => format!("/groups/{}/{what}?", encode(&sc.groups[0])),
         None => format!("/{what}?scope=all&"),
     }
 }
@@ -1369,9 +1371,11 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
                 None,
             )
             .await?;
+            // 分支已建立：失敗時不刪 (逾時時 MR 可能其實已建立)，告訴使用者分支還在
             let created = gl
                 .create_mr(project, &branch, &default, &t, &format!("Closes #{iid}"), &[])
-                .await?;
+                .await
+                .map_err(|e| format!("branch {branch} was created, but the merge request was not: {e}; create it on GitLab or use another branch name"))?;
             Ok(json!({"ok": true, "iid": created.iid, "web_url": crate::poll::safe_url(&created.web_url, cfg)}))
         }
     }
@@ -1460,18 +1464,29 @@ mod tests {
         assert!(row(Kind::Issue, &issue(json!("false")), &c).is_none());
     }
 
-    /// 清單的路徑：專案、唯一的群組 (編碼)、其他時 bot 看得到的全部
+    /// 清單的路徑：專案、唯一的專案或群組 (編碼)、其他時 bot 看得到的全部
     #[test]
     fn list_paths() {
         let mut c = cfg();
+        c.scope.project_ids = vec![7, 8];
+        c.scope.project_paths.clear();
+        c.scope.groups.clear();
         assert_eq!(list_path(Kind::Mr, Some(7), &c), "/projects/7/merge_requests?");
         assert_eq!(list_path(Kind::Issue, None, &c), "/issues?scope=all&");
+        c.scope.project_ids = vec![7];
+        assert_eq!(list_path(Kind::Issue, None, &c), "/projects/7/issues?");
         c.scope.project_ids.clear();
+        c.scope.project_paths = vec!["team/a b".into()];
+        assert_eq!(list_path(Kind::Mr, None, &c), "/projects/team%2Fa%20b/merge_requests?");
+        c.scope.project_paths.clear();
         c.scope.groups = vec!["team/sub group".into()];
         assert_eq!(
             list_path(Kind::Mr, None, &c),
             "/groups/team%2Fsub%20group/merge_requests?"
         );
+        // 群組與專案都有：全部再過濾
+        c.scope.project_ids = vec![7];
+        assert_eq!(list_path(Kind::Mr, None, &c), "/merge_requests?scope=all&");
     }
 
     /// web_update 的參數：未知欄位、型別不符、不屬於這種類型的操作、0 或超過 2^53−1 的 id 一律拒絕

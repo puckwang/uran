@@ -251,7 +251,10 @@ pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a
         args["search"] = json!(q.as_str());
     }
     let mut v = cached_call(link, "web_item", args).map_err(|e| mask.field(&e))?;
-    if !in_scope(cfg, &v) || v.get("project_id").and_then(Value::as_u64) != Some(it.project_id) {
+    // 範圍以要求的 id 與 oberon 回報的路徑確認；只有概要帶 project_id (要與要求的相同)
+    let path = v.get("path").and_then(Value::as_str).unwrap_or_default();
+    let same = a.section != Section::Overview || v.get("project_id").and_then(Value::as_u64) == Some(it.project_id);
+    if !same || !cfg.contains(it.project_id, path) {
         return Err("the project is not in the gitlab scope".into());
     }
     clean(&mut v, mask, cfg, &it.kind);
@@ -805,6 +808,45 @@ mod tests {
         // 下一次輪詢是同樣的狀態：沒有新動態
         s.watch_update(&it, &row).unwrap();
         assert_eq!(s.watch_list("admin").unwrap()[0].news, None);
+    }
+
+    #[test]
+    fn sections_are_checked_by_the_requested_id_and_the_reported_path() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        // oberon 的 commits 等只回 path，不帶 project_id (專案 id 不與其他測試重複：快取是全域的)
+        let l = fake(Default::default(), |_, a| {
+            let path = match a["project_id"].as_u64() {
+                Some(501) => "team/api",
+                Some(502) => "other/api",
+                Some(503) => "team/../other",
+                _ => "TEAM/api",
+            };
+            match a["section"].as_str() {
+                Some("overview") => json!({"kind": "mr", "project_id": 999, "iid": 1, "path": path}),
+                _ => {
+                    json!({"items": [{"sha": "a", "title": "t", "author": "alice", "created_at": "x"}], "page": 1, "next_page": null, "path": path})
+                }
+            }
+        });
+        let get = |pid: u64, section: &str| {
+            let a: GitLabItem =
+                serde_json::from_value(json!({"kind": "mr", "project": pid, "iid": 1, "section": section})).unwrap();
+            item(&c, &l, &s, &m, &a)
+        };
+        let v = get(501, "commits").unwrap();
+        assert_eq!(v["items"][0]["untrusted"], json!(false));
+        assert!(get(504, "pipelines").is_ok(), "大小寫不同的路徑");
+        // 範圍外、路徑穿越、排除的 id
+        for (pid, section) in [(502, "commits"), (503, "changes"), (99, "labels")] {
+            assert!(
+                get(pid, section).unwrap_err().contains("not in the gitlab scope"),
+                "{pid} {section}"
+            );
+        }
+        // 概要：回報的 project_id 與要求的不同
+        assert!(get(501, "overview").unwrap_err().contains("not in the gitlab scope"));
     }
 
     #[test]
