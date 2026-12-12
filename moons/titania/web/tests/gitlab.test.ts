@@ -10,6 +10,7 @@ import {
   gitlabSearch,
   itemPath,
   isUpload,
+  isBot,
   linkRefs,
   listPath,
   mergeBlock,
@@ -121,6 +122,22 @@ describe("links", () => {
     ]);
     expect(linkRefs("a#3 x@y.com #0 #abc", base, "team/api")).toEqual(["a#3 x@y.com #0 #abc"]);
     expect(linkRefs("#3", null, "team/api")).toEqual(["#3"]);
+    // 全形標點之後
+    expect(linkRefs("相關：!41、@bob", base, "team/api")).toEqual([
+      "相關：",
+      { text: "!41", href: `${base}/team/api/-/merge_requests/41` },
+      "、",
+      { text: "@bob", href: `${base}/bob` },
+    ]);
+    // 中文字之後不換 (與英數字相同)
+    expect(linkRefs("問題#3", base, "team/api")).toEqual(["問題#3"]);
+  });
+
+  it("recognizes the bot by name, case-insensitively", () => {
+    expect(isBot("Uran-Bot", "uran-bot")).toBe(true);
+    expect(isBot("bob", "uran-bot")).toBe(false);
+    expect(isBot("uran-bot", "")).toBe(false);
+    expect(isBot("uran-bot", null)).toBe(false);
   });
 });
 

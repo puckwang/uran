@@ -4241,6 +4241,10 @@ button.ov-quota:hover {
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
+.md .md-task {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
 .md > :first-child {
   margin-top: 0;
 }
@@ -5411,7 +5415,8 @@ button.ov-quota:hover {
   font-size: 12px;
 }
 
-.gl-del {
+.gl-del,
+.gl-retry {
   margin-left: 8px;
   font-size: 12px;
 }
@@ -5473,17 +5478,30 @@ button.ov-quota:hover {
   margin-bottom: 6px;
 }
 
+/* 一項兩行：標題與新動態；編號、作者、任務、留言、時間與操作 */
 .gl-wrow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  align-items: baseline;
   padding: 4px 0;
   border-bottom: 1px solid var(--line2);
 }
 
+.gl-wtop,
+.gl-wmeta {
+  display: flex;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+
+.gl-wmeta {
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.gl-wact {
+  margin-left: auto;
+}
+
 .gl-wrow .gl-wtitle {
-  flex: 1 1 200px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

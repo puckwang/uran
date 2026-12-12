@@ -49,27 +49,31 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
       {rows.length === 0 && !v.initial && !v.error && <p className="mute">沒有項目</p>}
       {rows.map((r) => (
         <div key={`${r.kind}${r.project_id}-${r.iid}`} className="gl-wrow">
-          <button type="button" className="linkish gl-wtitle" onClick={(e) => s.open({ kind: "gitlab", name: r.title, ref: refOf(r) }, e.currentTarget)}>
-            {r.draft && <span className="tag">Draft</span>} {clean(r.title)}
-          </button>
-          <NewsTag news={r.news} />
-          <span className="mono dim">{refText(r.kind, r.path, r.iid)}</span>
-          <Author name={r.mentioned_by ?? r.author} untrusted={r.mentioned_by === undefined && r.untrusted} />
-          {full && r.labels.map((l) => <LabelChip key={l} name={l} />)}
-          <TaskTag task={r.task} />
-          <span className="dim">
-            <Icon name="chat" size={12} /> {r.user_notes_count}
-          </span>
-          <span className="dim">
-            <When ts={r.mentioned_at ?? r.updated_at} />
-          </span>
-          <button type="button" className="lnk" title="指派給 Agent" onClick={() => setAssign({ kind: r.kind, project: r.path, iid: String(r.iid), agent: "", body: "" })}>
-            ⇢ Agent
-          </button>
-          <WatchButton r={refOf(r)} watched={r.watched} onDone={(_, e) => (e ? setErr(e) : (setErr(null), v.reload()))} />
-          <a className="lnk" href={r.web_url} target="_blank" rel="noopener noreferrer" title="在 GitLab 開啟">
-            ↗
-          </a>
+          <div className="gl-wtop">
+            <button type="button" className="linkish gl-wtitle" onClick={(e) => s.open({ kind: "gitlab", name: r.title, ref: refOf(r) }, e.currentTarget)}>
+              {r.draft && <span className="tag">Draft</span>} {clean(r.title)}
+            </button>
+            <NewsTag news={r.news} />
+          </div>
+          <div className="gl-wmeta">
+            <span className="mono dim">{refText(r.kind, r.path, r.iid)}</span>
+            <Author name={r.mentioned_by ?? r.author} untrusted={r.mentioned_by === undefined && r.untrusted} />
+            {full && r.labels.map((l) => <LabelChip key={l} name={l} />)}
+            <TaskTag task={r.task} />
+            <span className="dim">
+              <Icon name="chat" size={12} /> {r.user_notes_count}
+            </span>
+            <span className="dim">
+              <When ts={r.mentioned_at ?? r.updated_at} />
+            </span>
+            <button type="button" className="lnk gl-wact" title="指派給 Agent" onClick={() => setAssign({ kind: r.kind, project: r.path, iid: String(r.iid), agent: "", body: "" })}>
+              ⇢ Agent
+            </button>
+            <WatchButton r={refOf(r)} watched={r.watched} onDone={(_, e) => (e ? setErr(e) : (setErr(null), v.reload()))} />
+            <a className="lnk" href={r.web_url} target="_blank" rel="noopener noreferrer" title="在 GitLab 開啟">
+              ↗
+            </a>
+          </div>
         </div>
       ))}
       {!full && (v.data?.items.length ?? 0) > ROWS && (
@@ -100,17 +104,23 @@ export function GitLabWatchBody({ s, full }: { s: Shared; full: boolean }) {
         const title = w.state.title ?? refText(w.kind, w.state.path ?? String(w.project_id), w.iid);
         return (
           <div key={`${w.kind}${w.project_id}-${w.iid}`} className="gl-wrow">
-            <button type="button" className="linkish gl-wtitle" onClick={(e) => s.open({ kind: "gitlab", name: title, ref }, e.currentTarget)}>
-              {clean(title)}
-            </button>
-            <NewsTag news={w.news} />
-            <span className="mono dim">{refText(w.kind, w.state.path ?? String(w.project_id), w.iid)}</span>
-            {w.state.state && w.state.state !== "opened" && <span className="tag">{clean(w.state.state)}</span>}
-            <TaskTag task={w.task} />
-            <span className="dim">
-              <When ts={w.news_ms ?? w.state.updated_at ?? w.added_ms} />
-            </span>
-            <WatchButton r={ref} watched onDone={(_, e) => (e ? setErr(e) : (setErr(null), v.reload()))} />
+            <div className="gl-wtop">
+              <button type="button" className="linkish gl-wtitle" onClick={(e) => s.open({ kind: "gitlab", name: title, ref }, e.currentTarget)}>
+                {clean(title)}
+              </button>
+              <NewsTag news={w.news} />
+            </div>
+            <div className="gl-wmeta">
+              <span className="mono dim">{refText(w.kind, w.state.path ?? String(w.project_id), w.iid)}</span>
+              {w.state.state && w.state.state !== "opened" && <span className="tag">{clean(w.state.state)}</span>}
+              <TaskTag task={w.task} />
+              <span className="dim">
+                <When ts={w.news_ms ?? w.state.updated_at ?? w.added_ms} />
+              </span>
+              <span className="gl-wact">
+                <WatchButton r={ref} watched onDone={(_, e) => (e ? setErr(e) : (setErr(null), v.reload()))} />
+              </span>
+            </div>
           </div>
         );
       })}

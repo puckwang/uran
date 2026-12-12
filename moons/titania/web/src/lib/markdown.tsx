@@ -67,6 +67,11 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
   return createElement(tag, { key }, ...f.children);
 }
 
+const TASK_RE = /^\[([ xX])\] /;
+
+/** 目前在清單項目的段落中 (li > p) */
+const inListItem = (stack: Frame[]) => stack.length >= 2 && stack[stack.length - 1]!.token.tag === "p" && stack[stack.length - 2]!.token.tag === "li";
+
 function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
   const root: ReactNode[] = [];
   const stack: Frame[] = [];
@@ -74,9 +79,18 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
   const out = () => (stack.length > 0 ? stack[stack.length - 1]!.children : root);
   for (const t of tokens) {
     switch (t.type) {
-      case "inline":
-        out().push(createElement(Fragment, { key: key++ }, ...build(t.children ?? [], gl)));
+      case "inline": {
+        let children = t.children ?? [];
+        // 待辦清單 (`- [ ]`、`- [x]`)：清單項目的開頭換成不能勾的核取方塊
+        const task = inListItem(stack) ? TASK_RE.exec(children[0]?.type === "text" ? children[0].content : "") : null;
+        if (task) {
+          const first = Object.assign(Object.create(Object.getPrototypeOf(children[0]!)), children[0], { content: children[0]!.content.slice(task[0].length) }) as Token;
+          children = [first, ...children.slice(1)];
+          out().push(createElement("input", { key: key++, type: "checkbox", disabled: true, readOnly: true, checked: task[1] !== " ", className: "md-task" }));
+        }
+        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl)));
         break;
+      }
       case "text":
         // 連結內不再換參照 (不產生巢狀的連結)
         if (gl === null || stack.some((f) => f.token.tag === "a")) out().push(t.content);

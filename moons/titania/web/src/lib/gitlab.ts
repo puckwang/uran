@@ -213,8 +213,8 @@ export function isUpload(href: string): boolean {
 
 export type Segment = string | { text: string; href: string };
 
-/** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭或空白、括號) */
-const REF_RE = /(^|[\s(（])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
+/** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
+const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
 
 /** 文字中的參照換成連結 (沒有 gitlab.url 時不換) */
 export function linkRefs(text: string, base: string | null, projectPath: string | null): Segment[] {
@@ -288,3 +288,6 @@ export function defaultBranch(prefix: string, iid: number, title: string): strin
     .replace(/-+$/g, "");
   return `${prefix}${iid}${slug === "" ? "" : `-${slug}`}`;
 }
+
+/** 是 bot 的帳號 (GitLab 的使用者名稱不分大小寫；沒有設定 bot 時都不是) */
+export const isBot = (author: string, bot: string | null | undefined): boolean => !!bot && author.toLowerCase() === bot.toLowerCase();

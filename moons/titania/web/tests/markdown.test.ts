@@ -106,6 +106,13 @@ describe("回覆的 markdown 預覽", () => {
 describe("GitLab 的內容", () => {
   const gl = { base: "https://gitlab.example.com", path: "team/api" };
   const out = (source: string) => renderToStaticMarkup(createElement(GitLabMarkdown, { source, gl }));
+  it("待辦清單只在清單項目的開頭", () => {
+    expect(out("- [x] 單元測試\n- [ ] 文件")).toBe(
+      '<div class="md"><ul><li><input type="checkbox" disabled="" readOnly="" class="md-task" checked=""/>單元測試</li><li><input type="checkbox" disabled="" readOnly="" class="md-task"/>文件</li></ul></div>',
+    );
+    expect(out("[x] 不在清單")).toBe('<div class="md"><p>[x] 不在清單</p></div>');
+  });
+
   it("相對路徑、參照與附件", () => {
     expect(out("[doc](docs/a.md) see !12 @bob")).toBe(
       '<div class="md"><p><a href="https://gitlab.example.com/team/api/-/blob/HEAD/docs/a.md" rel="noopener noreferrer" target="_blank">doc</a> see <a href="https://gitlab.example.com/team/api/-/merge_requests/12" rel="noopener noreferrer" target="_blank">!12</a> <a href="https://gitlab.example.com/bob" rel="noopener noreferrer" target="_blank">@bob</a></p></div>',

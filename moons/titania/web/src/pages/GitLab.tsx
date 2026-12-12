@@ -25,6 +25,7 @@ import {
   branchOk,
   defaultBranch,
   gitlabBase,
+  isBot,
   itemPath,
   listPath,
   MAX_SEARCH,
@@ -281,6 +282,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
   const [squash, setSquash] = useState(false);
   const config = useApi<ConfigView>("/api/settings/config");
   const prefix = config.data?.entries.find((x) => x.key === "gitlab.branch_prefix")?.value;
+  const bot = config.data?.entries.find((x) => x.key === "gitlab.bot_username")?.value;
   const o = ov.data;
   // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
   const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
@@ -403,7 +405,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
                   )}
                 </section>
               )}
-              <Activity o={o} gl={gl} isMr={isMr} send={send} askDelete={(id) => setConfirm({ title: "刪除留言", message: "刪除 bot 的這則留言？", label: "刪除", danger: true, body: { action: "delete_note", note_id: id }, done: "已刪除" })} />
+              <Activity o={o} gl={gl} isMr={isMr} bot={typeof bot === "string" ? bot : null} send={send} askDelete={(id) => setConfirm({ title: "刪除留言", message: "刪除 bot 的這則留言？", label: "刪除", danger: true, body: { action: "delete_note", note_id: id }, done: "已刪除" })} />
               {o.next_page !== null && (
                 <Btn className="sm" onClick={() => setPage(o.next_page ?? 1)}>
                   下一頁的討論
@@ -542,7 +544,7 @@ function Attr({ label, onEdit, children }: { label: string; onEdit: () => void; 
 }
 
 /** 活動：討論串依時間排序；已解決的收合 */
-function Activity({ o, gl, isMr, send, askDelete }: { o: GitLabOverview; gl: GitLabContext; isMr: boolean; send: (b: Record<string, unknown>, done: string) => Promise<boolean>; askDelete: (id: number) => void }) {
+function Activity({ o, gl, isMr, bot, send, askDelete }: { o: GitLabOverview; gl: GitLabContext; isMr: boolean; bot: string | null; send: (b: Record<string, unknown>, done: string) => Promise<boolean>; askDelete: (id: number) => void }) {
   const [shown, setShown] = useState<Set<string>>(new Set());
   const [reply, setReply] = useState<string | null>(null);
   const items: GitLabDiscussion[] = o.discussions;
@@ -574,7 +576,7 @@ function Activity({ o, gl, isMr, send, askDelete }: { o: GitLabOverview; gl: Git
                         {n.line != null ? `:${n.line}` : ""}
                       </span>
                     )}
-                    {!n.system && (
+                    {!n.system && isBot(n.author, bot) && (
                       <button type="button" className="lnk gl-del" onClick={() => askDelete(n.note_id)} title="只能刪除 bot 的留言">
                         刪除
                       </button>
@@ -703,7 +705,7 @@ function Pipelines({ r, onRetry }: { r: ItemRef; onRetry: (id: number) => void }
             </a>{" "}
             <span className="mono dim">{(p.sha ?? "").slice(0, 8)}</span> <When ts={p.created_at} />
             {i === 0 && (
-              <button type="button" className="lnk" onClick={() => onRetry(p.id)}>
+              <button type="button" className="lnk gl-retry" onClick={() => onRetry(p.id)}>
                 重新執行
               </button>
             )}
