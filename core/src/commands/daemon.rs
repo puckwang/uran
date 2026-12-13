@@ -3825,7 +3825,15 @@ pub fn handle_line(store: &Store, env: &Env, line: &[u8]) -> Option<String> {
             let audit = GITLAB_OPS
                 .contains(&req.op.as_str())
                 .then(|| gitlab_audit_fields(store, &req));
+            let (agent, session) = (req.agent.clone(), req.session.clone());
             let reply = dispatch(store, env, req);
+            // 建立了核准：記下請求的 session (對話的回合結束後，核准時自動接續那段對話)
+            if let Ok(v) = &reply
+                && let Some(ap) = v.get("pending_approval").and_then(Value::as_i64)
+                && !session.is_empty()
+            {
+                let _ = store.approval_set_session(ap, &agent, &session);
+            }
             if let Some(fields) = audit {
                 record_gitlab(env, fields, &reply);
             }
@@ -4360,6 +4368,20 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                     if let Ok(s) = Store::open(&ctx.home) {
                         send_replies(&s, env_ref, link);
+                    }
+                }
+            });
+            // WebUI 的 GitLab 頁：追蹤的項目每 2 分鐘查一次新動態
+            scope.spawn(move || {
+                loop {
+                    std::thread::sleep(super::web_gitlab::POLL_EVERY);
+                    if !link.connected_now() {
+                        continue;
+                    }
+                    if let Err(e) =
+                        Store::open(&ctx.home).and_then(|s| super::web_gitlab::poll(&s, &env_ref.gitlab(), link))
+                    {
+                        dlog!("gitlab watch: {}", sanitize::terminal_safe(&e.0));
                     }
                 }
             });
@@ -8232,6 +8254,37 @@ mod tests {
         assert_eq!(t["questions"][0]["answer"], "yes, after the backup", "{t}");
         let other = call("b", "list_tasks", json!({}));
         assert!(!other.to_string().contains("after the backup"), "{other}");
+    }
+
+    /// 建立核准時記下請求的 session (只記第一次)；沒有 session 時不記
+    #[test]
+    fn approvals_remember_the_requesting_session() {
+        let (_t, s) = store();
+        let env = Env::default();
+        let call = |session: &str, q: &str| -> i64 {
+            let line = json!({"id": 1, "op": "request_approval", "agent": "a", "session": session,
+                              "args": {"question": q}})
+            .to_string();
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            r["result"]["pending_approval"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{r}"))
+        };
+        let one = call("3f9a2c71d04be58e", "first?");
+        assert_eq!(call("0123456789abcdef", "first?"), one, "same question, same approval");
+        let two = call("", "second?");
+        let ids = |sess: &str| {
+            s.approvals_of_session("a", sess)
+                .unwrap()
+                .iter()
+                .map(|x| x.0)
+                .collect::<Vec<_>>()
+        };
+        // 對話的下一回合 (新的 session) 再提出同一個請求：改記最後一次的 session，核准後接續的是新的回合
+        assert_eq!(ids("0123456789abcdef"), [one]);
+        assert!(ids("3f9a2c71d04be58e").is_empty());
+        assert!(!ids("").contains(&two));
+        assert!(s.approvals_of_session("b", "3f9a2c71d04be58e").unwrap().is_empty());
     }
 
     /// request_approval：建立 `ask` 核准 (綁定自己 claim 中的任務)；同一個問題沿用同一個 id；等待中最多 3 個；

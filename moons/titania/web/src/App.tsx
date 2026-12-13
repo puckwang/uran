@@ -11,6 +11,7 @@ import { Audit } from "./pages/Audit";
 import { Auto } from "./pages/Auto";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
+import { GitLab } from "./pages/GitLab";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
@@ -49,6 +50,8 @@ function PageFor({ route }: { route: Route }) {
       return <Settings section={route.section} />;
     case "claudeFile":
       return <ClaudeFilePage key={route.file} file={route.file} />;
+    case "gitlab":
+      return <GitLab query={route.query} />;
   }
 }
 

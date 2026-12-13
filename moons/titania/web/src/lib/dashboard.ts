@@ -22,7 +22,9 @@ export type WidgetId =
   | "envs"
   | "portia"
   | "forward"
-  | "audit";
+  | "audit"
+  | "glmine"
+  | "glwatch";
 
 /** 寬度：4 欄格線中的 1、2、4 欄 */
 export type WidgetSize = 1 | 2 | 4;
@@ -74,6 +76,8 @@ export const DEFAULTS: readonly WidgetItem[] = [
   { id: "system", size: 2, hide: false },
   { id: "trend", size: 2, hide: false },
   { id: "security", size: 2, hide: false },
+  { id: "glmine", size: 2, hide: false },
+  { id: "glwatch", size: 2, hide: false },
   { id: "agents", size: 4, hide: false },
   { id: "repos", size: 2, hide: false },
   { id: "review", size: 2, hide: false },

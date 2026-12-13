@@ -98,7 +98,7 @@ const PIPELINE_STATUS: [&str; 11] = [
     "scheduled",
 ];
 
-fn text_ok(s: &str, max: usize) -> bool {
+pub fn text_ok(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.chars().count()) && !s.chars().any(|c| c.is_control() || crate::is_unsafe(c))
 }
 
@@ -113,6 +113,18 @@ fn ref_ok(s: &str) -> bool {
 
 /// 參數檢查並組成 query (不含 `per_page`、`page`)。每個值都以 [`encode`] 編碼
 pub fn query(kind: List, a: &ListArgs) -> Result<String, String> {
+    if (kind == List::Projects) == a.project.is_some() {
+        return Err(if kind == List::Projects {
+            "list_projects takes no project".into()
+        } else {
+            "give a project (numeric id or group/project)".into()
+        });
+    }
+    filters(kind, a)
+}
+
+/// [`query`] 的篩選部分 (不檢查 `project`；WebUI 的清單可以不指定專案)
+pub fn filters(kind: List, a: &ListArgs) -> Result<String, String> {
     let given = [
         ("search", a.search.is_some()),
         ("state", a.state.is_some()),
@@ -125,13 +137,6 @@ pub fn query(kind: List, a: &ListArgs) -> Result<String, String> {
     ];
     if let Some((k, _)) = given.iter().find(|(k, on)| *on && !kind.allowed().contains(k)) {
         return Err(format!("{k} is not a filter of this list"));
-    }
-    if (kind == List::Projects) == a.project.is_some() {
-        return Err(if kind == List::Projects {
-            "list_projects takes no project".into()
-        } else {
-            "give a project (numeric id or group/project)".into()
-        });
     }
     let mut q: Vec<String> = Vec::new();
     match kind {

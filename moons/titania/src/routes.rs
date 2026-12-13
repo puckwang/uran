@@ -116,6 +116,14 @@ pub enum Route {
     /// 這個帳號的 session (titania 自己處理，不經 core)
     Sessions,
     SessionsRevoke,
+    /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (GET) 與追蹤、取消 (同一路徑的 POST)、更新、記下開啟
+    GitLabList,
+    GitLabItem,
+    GitLabMine,
+    GitLabWatchList,
+    GitLabWatch,
+    GitLabUpdate,
+    GitLabSeen,
     /// 即時更新 (SSE)：訂閱 [`Route::streamable`] 的 GET API
     Stream,
     /// `/assets/*`、`/uran-logo.svg`
@@ -161,9 +169,8 @@ impl Route {
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
             | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
             | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
-            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MigrationsApply => {
-                Method::POST
-            }
+            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MigrationsApply
+            | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -189,6 +196,8 @@ impl Route {
             Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
             Route::Decide(_, true) => DOCUMENT_BODY,
+            // GitLab 的留言與描述 64 KiB (跳脫後最多約兩倍)
+            Route::GitLabUpdate => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
             Route::AgentSave => AGENT_BODY,
@@ -243,6 +252,8 @@ impl Route {
                 | AuditHost
                 | Chats
                 | ChatsEvents
+                | GitLabMine
+                | GitLabWatchList
         )
     }
 
@@ -261,6 +272,9 @@ impl Route {
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
+            Route::GitLabList => Some(&["kind", "state", "project", "q", "labels", "author", "page"]),
+            Route::GitLabItem => Some(&["kind", "project", "iid", "section", "page", "q"]),
+            Route::GitLabMine => Some(&["tab"]),
             Route::Asset | Route::Index => None,
             _ => Some(&[]),
         }
@@ -272,7 +286,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 88] = [
+pub const FIXED: [(&str, Route); 94] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -361,6 +375,12 @@ pub const FIXED: [(&str, Route); 88] = [
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/settings/migrations", Route::Migrations),
     ("/api/settings/migrations/apply", Route::MigrationsApply),
+    ("/api/gitlab/list", Route::GitLabList),
+    ("/api/gitlab/item", Route::GitLabItem),
+    ("/api/gitlab/mine", Route::GitLabMine),
+    ("/api/gitlab/watch", Route::GitLabWatchList),
+    ("/api/gitlab/update", Route::GitLabUpdate),
+    ("/api/gitlab/seen", Route::GitLabSeen),
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
@@ -413,6 +433,7 @@ pub fn for_method(route: Route, method: &Method) -> Route {
         (Route::Config, true) => Route::ConfigSave,
         (Route::Secrets, true) => Route::SecretsSet,
         (Route::Upstreams, true) => Route::UpstreamsAdd,
+        (Route::GitLabWatchList, true) => Route::GitLabWatch,
         (r, _) => r,
     }
 }

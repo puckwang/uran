@@ -13,6 +13,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 對話 | `#/chats`、`#/chats/<id>`、`#/chats/new` | 與 Agent 對話、看 Auto 的執行、回答權限詢問 |
 | Auto | `#/auto` | 開關 Auto、分派順序、等待中的任務 |
 | 任務 | `#/tasks[?id=<id>&status=&q=]` | 任務清單與詳情 |
+| GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | Environment | `#/environments` | Environment 清單、listen 的 port、轉送 |
 | Environment 頁 | `#/environments/<名稱>` | 一個 Environment 的網域、套件、容器、Claude 設定 |
@@ -26,7 +27,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 
 ### 總覽
 
-- 頂端列：各狀態的任務數、訂閱配額、最後更新時間 (按 ↻ 立即更新)、時間範圍。時間範圍有 1 小時、24 小時、7 天。
+- 頂端列：各狀態的任務數 (已完成、已失敗為今天以 `done`、`failed` 結束的任務數，不論由誰完成；取消、重新排入不算失敗)、訂閱配額、最後更新時間 (按 ↻ 立即更新)、時間範圍。時間範圍有 1 小時、24 小時、7 天。
 - 處理序列與完成序列的卡片：狀態在卡片頭右側 (完成序列含多久以前)，來源與時間併成一列，用量貼齊卡片底。執行中為「處理中」；只有要你處理的卡片 (待核准、卡住) 加框。
 - 卡片第一行固定為任務編號與標題 (只有待核准的卡片由 Agent 目前的任務取得標題)；待核准另起一行，以類型 icon 與中文名稱標示。
 - 版面由 widget 組成，可排序、調大小、隱藏、重設。版面存在這個瀏覽器。
@@ -43,7 +44,9 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | | | 待核准可直接核准或拒絕，高風險的先確認，到期後停用 |
 | | | 卡住的任務可取消，先確認 |
 | | | 等待中的任務列出原因，要你處理才會動的以 `!` 標示 |
-| 完成序列 | 顯示 | 最近 12 筆結束的執行與結果 |
+| 完成序列 | 顯示 | 最近 12 個結束的任務與結果，不論由 Auto、對話或 `uran agent` 的 session 完成；完成為綠、失敗為紅，取消、重新排入、停止為灰 |
+| | | 來源標為 Auto、對話或 session；由 Auto 或對話執行的另附執行時間與用量 |
+| | | 任務結束指 `done`、`failed`、`cancelled`；Auto 的執行沒有結束任務 (重新排入、daemon 停止) 也列出 |
 | 系統 | 顯示 | CPU、RAM、HDD、Swap 的用量，依 Environment 與 Agent 分段 |
 | | | 超過門檻時標示，預設提醒 70%、警示 85% |
 | 任務 | 顯示 | 完成、失敗、待核准的數量與趨勢 |
@@ -57,6 +60,8 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | Review 進度 | 顯示 | 最近 20 份 review checklist 的標記進度 |
 | Supervisor | 顯示 | 時間範圍內最近 20 筆指導 |
 | GitLab | 顯示 | agent 經 oberon 的操作，最新 200 筆 |
+| 我的 GitLab | 顯示 | 待我 Review、我的 MR、指派給我、提到我，見 [GitLab 頁](gitlab.md#我的-gitlab-總覽-widget) |
+| 追蹤 | 顯示 | 按 ☆ 追蹤的 MR、Issue 與新動態，見 [GitLab 頁](gitlab.md#追蹤-總覽-widget) |
 | 網路 | 顯示 | 最近 24 小時 egress 的允許與拒絕 |
 | | | 被封鎖的網域可[一鍵允許](components.md#顯示與操作)，加入後所有 Environment 都能連線 |
 | | | 要啟動報表容器，只在開啟時讀一次 |

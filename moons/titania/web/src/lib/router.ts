@@ -1,9 +1,10 @@
 // hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats[/<對話 id>|/new[?agent=<名稱>]]、#/auto、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
-// #/approvals[?status=&kind=&agent=&q=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+// #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
+import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
 export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
 
@@ -31,7 +32,9 @@ export type Route =
   | { page: "audit"; tab: AuditTab; q: string }
   | { page: "settings"; section: SettingsSection }
   /** 設定 → Claude 的 CLAUDE.md 或 settings.json (整頁編輯) */
-  | { page: "claudeFile"; file: ClaudeFile };
+  | { page: "claudeFile"; file: ClaudeFile }
+  /** GitLab 頁 (`?kind=&state=&project=&q=&item=`) */
+  | { page: "gitlab"; query: GitLabQuery };
 
 export type ClaudeFile = ClaudeUserFile;
 
@@ -166,7 +169,7 @@ export function parseRoute(hash: string): Route {
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -183,6 +186,8 @@ export function parseRoute(hash: string): Route {
       // 每次都是新的物件：頁面以物件是否換了判斷網址是否換了
       return { page, filter: approvalQuery(search) };
     }
+    case "gitlab":
+      return sub === "" ? { page, query: gitlabQuery(search) } : { page: "overview" };
     case "agents":
       if (sub === "") return { page };
       return NAME_RE.test(sub) ? { page: "agent", name: sub } : { page: "overview" };
@@ -239,6 +244,10 @@ export function href(route: Route): string {
       return route.agent === null ? `#/chats/${NEW_CHAT}` : `#/chats/${NEW_CHAT}?agent=${encodeURIComponent(route.agent)}`;
     case "environment":
       return `#/environments/${route.name === null ? NEW_ENV : encodeURIComponent(route.name)}`;
+    case "gitlab": {
+      const q = gitlabSearch(route.query);
+      return q === "" ? "#/gitlab" : `#/gitlab?${q}`;
+    }
     default:
       return `#/${route.page}`;
   }

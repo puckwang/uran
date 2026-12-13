@@ -509,7 +509,8 @@ pub struct DbForwardStart {
 }
 
 /// `forward.stop`：主機的 port 與它轉送的對象 (Environment；省略時為內建 PostgreSQL)。
-/// 對象與 port 都要相符才停止 (不會停掉別的 Environment 的轉送)
+/// 對象與 port 都要相符才停止 (不會停掉別的 Environment 的轉送)；`permanent` 分開永久與暫時的轉送
+/// (同一個主機 port 可能有等待中的永久轉送與執行中的暫時轉送)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardStop {
@@ -517,6 +518,9 @@ pub struct ForwardStop {
     pub port: u16,
     #[serde(default, deserialize_with = "some_name", skip_serializing_if = "Option::is_none")]
     pub environment: Option<Name>,
+    /// 停止永久轉送 (從設定移除)；省略時只停止暫時轉送
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permanent: bool,
 }
 
 /// 有給就要是名稱 (`null` 不等於省略：拒絕)
@@ -801,6 +805,48 @@ pub struct AutoStatusView {
     /// 最近的執行 (新的在前)
     pub history: Vec<AutoRunView>,
     pub toggles: Vec<AutoToggle>,
+    /// 最近結束的任務 (完成序列；新的在前，最多 [`MAX_FINISHED`] 筆)：不論由 Auto、對話或 session 完成
+    pub finished: Vec<FinishedView>,
+    /// 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數
+    pub today_done: u64,
+    pub today_failed: u64,
+}
+
+/// 完成序列最多的筆數
+pub const MAX_FINISHED: usize = 100;
+
+/// 完成序列的一項：結束的任務，或沒有結束任務的 Auto 執行 (重新排入、daemon 停止)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FinishedView {
+    pub task_id: u64,
+    pub title: Option<String>,
+    /// 處理的 Agent (不知道時為 null)
+    pub agent: Option<String>,
+    /// 任務的狀態：`done`、`failed`、`cancelled`；執行沒有結束任務時為任務當時的狀態 (例如 `queued`)
+    pub status: String,
+    /// 任務的結果或失敗原因
+    pub result: Option<String>,
+    pub ended_ms: i64,
+    /// `auto`、`chat`、`session`
+    #[serde(deserialize_with = "finish_source")]
+    pub source: String,
+    #[serde(default)]
+    pub origin: Option<TaskOrigin>,
+    /// Auto 執行的時間與用量 (只有 `auto`)
+    #[serde(default)]
+    pub run: Option<AutoRunView>,
+}
+
+pub const FINISH_SOURCES: [&str; 3] = ["auto", "chat", "session"];
+
+fn finish_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if FINISH_SOURCES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("unknown finish source"))
+    }
 }
 
 /// `mirrors.list` 的一項
@@ -1153,6 +1199,21 @@ mod tests {
     }
 
     #[test]
+    fn finished_view_is_strict() {
+        let ok =
+            r#"{"task_id":3,"title":"t","agent":"dev","status":"done","result":null,"ended_ms":5,"source":"chat"}"#;
+        assert_eq!(de::<FinishedView>(ok).unwrap().source, "chat");
+        for bad in [
+            ok.replace("\"chat\"", "\"Chat\""),
+            ok.replace("\"chat\"", "\"web\""),
+            ok.replace("\"ended_ms\":5", "\"ended_ms\":\"5\""),
+            ok.replace("}", ",\"extra\":1}"),
+        ] {
+            assert!(de::<FinishedView>(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn repo_paths_reject_hidden_characters() {
         let r: RepoRemove = de(r#"{"agent":"main","path":"gitlab/g/p/1/repo"}"#).unwrap();
         assert_eq!(r.path.as_str(), "gitlab/g/p/1/repo");
@@ -1459,7 +1520,16 @@ mod tests {
         let s = de::<ForwardStop>(r#"{"port":15173,"environment":"web"}"#).unwrap();
         assert_eq!((s.port, s.environment.as_ref().map(Name::as_str)), (15173, Some("web")));
         assert!(de::<ForwardStop>(r#"{"port":15432}"#).unwrap().environment.is_none());
+        assert!(!de::<ForwardStop>(r#"{"port":15432}"#).unwrap().permanent);
+        assert!(
+            de::<ForwardStop>(r#"{"port":15432,"permanent":true}"#)
+                .unwrap()
+                .permanent
+        );
         for bad in [
+            r#"{"port":15173,"permanent":"true"}"#,
+            r#"{"port":15173,"permanent":1}"#,
+            r#"{"port":15173,"permanent":null}"#,
             r#"{"port":0,"environment":"web"}"#,
             r#"{"port":"15173","environment":"web"}"#,
             r#"{"port":15173,"environment":"../web"}"#,

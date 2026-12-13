@@ -68,6 +68,7 @@ import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { useApi, type useAction } from "../lib/useApi";
 import { allowFor, IDN_WARNING } from "./Audit";
+import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
 
 /** 側邊欄的對象：widget 的完整內容、Agent、Environment，或清單的一列 (欄位與值) */
@@ -76,7 +77,9 @@ export type BladeTarget =
   | { kind: "agent"; name: string }
   | { kind: "env"; name: string }
   | { kind: "row"; title: string; fields: readonly (readonly [string, string])[]; to?: string }
-  | { kind: "status"; key: "waiting" | "running" | "approvals" | "done" | "failed" };
+  | { kind: "status"; key: "waiting" | "running" | "approvals" | "done" | "failed" }
+  /** GitLab 的 MR 或 Issue (我的 GitLab、追蹤)；name 為標題 */
+  | { kind: "gitlab"; name: string; ref: ItemRef };
 
 /** 各 widget 共用的資料 */
 export interface Shared {
@@ -2041,7 +2044,7 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
   const tickets = s.board.tickets.filter((t) =>
     k === "waiting" ? t.wait && t.approvals.length === 0 && !t.stuck : k === "approvals" ? t.approvals.length > 0 : k === "running" ? !t.wait && t.approvals.length === 0 && !t.stuck : false,
   );
-  const done = s.board.done.filter((d) => (k === "done" ? !d.failed : k === "failed" ? d.failed : false));
+  const done = s.board.done.filter((d) => (k === "done" ? d.outcome === "done" : k === "failed" ? d.outcome === "failed" : false));
   const empty = tickets.length === 0 && done.length === 0;
   const task = (id: number | null, title: string | null) =>
     id === null ? (
@@ -2067,8 +2070,8 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
           </li>
         ))}
         {done.map((d) => (
-          <li key={`${d.run.task_id}-${d.run.started_ms}`}>
-            {task(d.run.task_id, d.run.task_title)} <span className="dim">{clean(d.run.agent)} · {ago(d.ago)}</span>
+          <li key={d.key}>
+            {task(d.taskId, d.title)} <span className="dim">{d.agent === null ? "—" : clean(d.agent)} · {ago(d.ago)}</span>
           </li>
         ))}
       </ul>

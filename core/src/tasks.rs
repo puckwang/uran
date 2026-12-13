@@ -44,6 +44,8 @@ pub mod chats;
 pub mod checklists;
 #[path = "dashboard.rs"]
 pub mod dashboard;
+#[path = "gitlab_watch.rs"]
+pub mod gitlab_watch;
 #[path = "guidance.rs"]
 pub mod guidance;
 
@@ -168,6 +170,20 @@ pub struct Approval {
     pub status: String,
     pub created: String,
     pub expires: String,
+}
+
+/// 一個 session 請求的核准：(id, action, status, decided_ms)
+pub type SessionApproval = (i64, String, String, Option<i64>);
+
+/// 結束的任務 ([`Store::ended_tasks`])
+pub struct Ended {
+    pub task: Task,
+    /// 結束時間 (`updated_ms`，epoch 毫秒)
+    pub ended_ms: i64,
+    /// 最後一次的 Auto 執行
+    pub last_run: Option<AutoRun>,
+    /// 有對話處理過這個任務
+    pub has_chat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -586,29 +602,50 @@ impl Store {
     }
 
     fn query(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
+        Ok(self
+            .query_extra(sql, args, |_| Ok(()))?
+            .into_iter()
+            .map(|(t, ())| t)
+            .collect())
+    }
+
+    /// [`Store::query`]，另以 `extra` 讀 [`Store::COLUMNS`] 之後的欄位
+    fn query_extra<X>(
+        &self,
+        sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+        extra: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<X>,
+    ) -> Result<Vec<(Task, X)>> {
         let mut stmt = self.conn.prepare(sql).map_err(|e| self.db(e))?;
-        let rows = stmt.query_map(args, Self::row).map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(args, |r| Ok((Self::row(r)?, extra(r)?)))
+            .map_err(|e| self.db(e))?;
         let mut out = Vec::new();
         for r in rows {
-            let r = r.map_err(|e| self.db(e))?;
-            out.push(Task {
-                id: r.id,
-                title: r.title,
-                body: r.body,
-                source: r.source,
-                status: Status::parse(&r.status)?,
-                claimed_by: r.claimed_by,
-                created: time::rfc3339(r.created_ms),
-                updated: time::rfc3339(r.updated_ms),
-                result: r.result,
-                untrusted: r.untrusted,
-                held: r.held,
-                assignee: r.assignee,
-                ext: match r.ext {
-                    None => None,
-                    Some(j) => Some(serde_json::from_str(&j).map_err(|e| Error::new(format!("tasks.db: ext: {e}")))?),
+            let (r, x) = r.map_err(|e| self.db(e))?;
+            out.push((
+                Task {
+                    id: r.id,
+                    title: r.title,
+                    body: r.body,
+                    source: r.source,
+                    status: Status::parse(&r.status)?,
+                    claimed_by: r.claimed_by,
+                    created: time::rfc3339(r.created_ms),
+                    updated: time::rfc3339(r.updated_ms),
+                    result: r.result,
+                    untrusted: r.untrusted,
+                    held: r.held,
+                    assignee: r.assignee,
+                    ext: match r.ext {
+                        None => None,
+                        Some(j) => {
+                            Some(serde_json::from_str(&j).map_err(|e| Error::new(format!("tasks.db: ext: {e}")))?)
+                        }
+                    },
                 },
-            });
+                x,
+            ));
         }
         Ok(out)
     }
@@ -1974,6 +2011,33 @@ impl Store {
         }
     }
 
+    /// 記下請求這個核准的 session (miranda 的 `X-Uran-Session`)：記最後一次提出的 (相同請求沿用同一個核准)，只限同一個 agent
+    pub fn approval_set_session(&self, id: i64, agent: &str, session: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE approvals SET session = ?3 WHERE id = ?1 AND agent = ?2",
+                params![id, agent, session],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id
+    pub fn approvals_of_session(&self, agent: &str, session: &str) -> Result<Vec<SessionApproval>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, action, status, decided_ms FROM approvals WHERE agent = ?1 AND session = ?2 ORDER BY id",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(params![agent, session], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
     pub fn approval(&self, id: i64) -> Result<Option<Approval>> {
         Ok(self.approval_rows("WHERE id = ?1", &[&id])?.into_iter().next())
     }
@@ -2278,6 +2342,62 @@ impl Store {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n as usize)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 最近結束 (`done`、`failed`、`cancelled`) 的任務與結束時間 (`updated_ms`，epoch 毫秒)，新的在前
+    pub fn ended_tasks(&self, limit: usize) -> Result<Vec<Ended>> {
+        let limit = i64::try_from(limit.min(1000)).unwrap_or(1000);
+        let cols: Vec<String> = Self::COLUMNS.split(", ").map(|c| format!("tasks.{c}")).collect();
+        // 一次查詢：任務、最後一次的 Auto 執行、有沒有對話
+        self.query_extra(
+            &format!(
+                "SELECT {}, r.id, r.agent, r.task_id, r.session, r.slot, r.started_ms, r.ended_ms, r.result, r.by_user,
+                        EXISTS (SELECT 1 FROM chats c WHERE c.task_id = tasks.id)
+                 FROM tasks LEFT JOIN auto_runs r ON r.id = (SELECT MAX(id) FROM auto_runs WHERE task_id = tasks.id)
+                 WHERE tasks.status IN ('done','failed','cancelled') ORDER BY tasks.updated_ms DESC, tasks.id DESC LIMIT ?1",
+                cols.join(", ")
+            ),
+            &[&limit],
+            |r| {
+                let run = match r.get::<_, Option<i64>>(13)? {
+                    None => None,
+                    Some(run_id) => Some(AutoRun {
+                        run_id,
+                        agent: r.get(14)?,
+                        task_id: r.get(15)?,
+                        session: r.get(16)?,
+                        slot: r.get(17)?,
+                        started_ms: r.get(18)?,
+                        ended_ms: r.get(19)?,
+                        result: r.get(20)?,
+                        by_user: r.get::<_, i64>(21)? != 0,
+                    }),
+                };
+                Ok((r.get::<_, i64>(7)?, run, r.get::<_, bool>(22)?))
+            },
+        )
+        .map(|v| {
+            v.into_iter()
+                .map(|(task, (ended_ms, last_run, has_chat))| Ended {
+                    task,
+                    ended_ms,
+                    last_run,
+                    has_chat,
+                })
+                .collect()
+        })
+    }
+
+    /// `since_ms` 之後以 `done`、`failed` 結束的任務數
+    pub fn ended_counts(&self, since_ms: i64) -> Result<(u64, u64)> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FILTER (WHERE status = 'done'), COUNT(*) FILTER (WHERE status = 'failed')
+                 FROM tasks WHERE status IN ('done','failed') AND updated_ms >= ?1",
+                [since_ms],
+                |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)),
+            )
             .map_err(|e| self.db(e))
     }
 

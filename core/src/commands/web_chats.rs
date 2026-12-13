@@ -107,6 +107,102 @@ fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
     Ok(())
 }
 
+/// 核准後自動接續的提示：每個核准一項 (`approved`、`used` 為已核准，`denied` 為已拒絕)
+pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
+    let items: Vec<String> = decided
+        .iter()
+        .map(|(id, action, status)| {
+            let verdict = if status == "denied" { "已拒絕" } else { "已核准" };
+            format!("#{id} ({action}) {verdict}")
+        })
+        .collect();
+    format!(
+        "[uran] 核准 {}。請繼續 (approved: call the tool again with approval_id; denied: do not retry).",
+        items.join("；")
+    )
+}
+
+/// 回合結束後才決定的核准：依 `approvals.session` 找出請求它的回合 (對話最後一個回合)，
+/// 這個回合的核准都決定了 (沒有 pending) 時自動送出下一句。過期的不算決定；回合中就決定的 (miranda 已重試) 不送。
+/// 對話已關閉、回合進行中、已送出下一句 (最後一個回合不是請求的那個)、使用者停止的回合 (`last_session` 已清除) 時不送。
+/// 送出成功後才記下已接續；送不出去時在對話寫一則失敗的結果並記下 (不重試，使用者可自己送出下一句)。
+/// 由 chat 的收尾 thread 另開 thread 呼叫 (可能要啟動容器)，同時只有一個
+pub(super) fn continue_after_approvals(ctx: &Context) {
+    let Ok(s) = Store::open(&ctx.home) else { return };
+    let Ok(chats) = s.chats_after_turn() else { return };
+    for (c, session, notified) in chats {
+        let Ok(list) = s.approvals_of_session(&c.agent, &session) else {
+            continue;
+        };
+        let decided = to_continue(list, notified, c.updated_ms);
+        let Some(last) = decided.last().map(|d| d.0) else {
+            continue;
+        };
+        if let Err(e) = send_auto(ctx, &s, &c, &approvals_prompt(&decided)) {
+            dlog!("chat {}: could not continue after the approval: {e}", c.id);
+            // 已開始新的回合 (開始後的失敗已由 begin 記在那個回合，或使用者先送出了下一句)：不再另寫
+            let started = s.chat(&c.id).ok().flatten().is_some_and(|now| now.turn > c.turn);
+            if !started {
+                let text = format!("[uran] 核准 #{last} 已決定，但無法自動接續：{e}。請自己送出下一句。");
+                let _ = chat::push(&ctx.home, &c.id, c.turn, vec![chat::failure_event(&text)]);
+            }
+        }
+        if let Err(e) = s.chat_notified(&c.id, last) {
+            dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+        }
+    }
+}
+
+/// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
+/// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)
+fn to_continue(
+    list: Vec<(i64, String, String, Option<i64>)>,
+    notified: i64,
+    ended_ms: i64,
+) -> Vec<(i64, String, String)> {
+    if list.iter().any(|(_, _, status, _)| status == "pending") {
+        return Vec::new();
+    }
+    list.into_iter()
+        .filter(|(id, _, status, at)| {
+            *id > notified && status != "expired" && (status == "approved" || at.is_some_and(|ms| ms >= ended_ms))
+        })
+        .map(|(id, action, status, _)| (id, action, status))
+        .collect()
+}
+
+/// 核准後的自動接續：同使用者送出下一句的檢查與稽核 (actor 為 daemon)
+fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), String> {
+    let cfg = load_cfg(ctx)?;
+    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
+        return Err("this chat has reached its size limit".into());
+    }
+    same_environment(&cfg, c)?;
+    check_agent(ctx, &cfg, &c.agent)?;
+    let untrusted = continues_untrusted(s, c).map_err(internal)?;
+    audit_first(
+        ctx,
+        "chat",
+        None,
+        json!({"action": "auto_continue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
+    )?;
+    chat::begin(
+        ctx,
+        &cfg,
+        Spec {
+            chat: c,
+            session: agent::new_session_id(),
+            kind: "chat",
+            web: true,
+            user_text: Some(text),
+            prompt: chat_prompt(text),
+            task: None,
+            untrusted,
+        },
+    )
+    .map_err(|e| crate::sanitize::terminal_safe(&e.0))
+}
+
 pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStart) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let name = a.agent.as_str();
@@ -523,6 +619,97 @@ mod tests {
         assert!(err(&v).contains("too many requests"));
         let v = call_with(&c, &limiter, "chats.close", json!({"id": chat_in(&c, "idle")}));
         assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn continues_only_after_every_approval_of_the_turn_is_decided() {
+        let ap = |id: i64, status: &str, at: Option<i64>| (id, "push ci".to_string(), status.to_string(), at);
+        // 還有 pending：不接續
+        assert!(to_continue(vec![ap(1, "approved", Some(200)), ap(2, "pending", None)], 0, 100).is_empty());
+        // 回合中就決定且已用掉的 (miranda 已重試)、回合中拒絕的、過期的、接續過的：不算；
+        // 回合中核准但沒有用掉的 (miranda 的等待已結束)：接續
+        let got = to_continue(
+            vec![
+                ap(1, "used", Some(50)),
+                ap(2, "expired", Some(150)),
+                ap(3, "used", Some(150)),
+                ap(4, "denied", Some(160)),
+                ap(5, "denied", Some(60)),
+                ap(6, "approved", Some(70)),
+            ],
+            0,
+            100,
+        );
+        assert_eq!(got.iter().map(|d| d.0).collect::<Vec<_>>(), [3, 4, 6]);
+        assert!(to_continue(vec![ap(3, "approved", Some(150))], 3, 100).is_empty());
+        assert_eq!(
+            approvals_prompt(&[
+                (3, "push ci".into(), "used".into()),
+                (4, "claim".into(), "denied".into())
+            ]),
+            "[uran] 核准 #3 (push ci) 已核准；#4 (claim) 已拒絕。請繼續 (approved: call the tool again with approval_id; denied: do not retry)."
+        );
+    }
+
+    #[test]
+    fn notified_approval_only_moves_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        let c = s
+            .chat_create(
+                "0b5c2f7e-4a1d-4c3e-9f80-1a2b3c4d5e6f",
+                "dev",
+                "default",
+                "web",
+                None,
+                "t",
+            )
+            .unwrap();
+        s.chat_set_session(&c.id, "3f9a2c71d04be58e").unwrap();
+        assert_eq!(s.chats_after_turn().unwrap()[0].1, "3f9a2c71d04be58e");
+        assert!(s.chat_notified(&c.id, 5).unwrap());
+        assert!(!s.chat_notified(&c.id, 5).unwrap());
+        assert!(!s.chat_notified(&c.id, 4).unwrap());
+        assert_eq!(s.chats_after_turn().unwrap()[0].2, 5);
+    }
+
+    /// 核准後送不出去 (Agent 已刪除)：對話寫一則失敗的結果、記下已接續，下一次不再重試；
+    /// 使用者停止的回合 (session 已清除) 不接續
+    #[test]
+    fn failed_continuation_is_shown_once() {
+        let (_t, c) = ctx();
+        let id = chat_in(&c, "failed");
+        let s = Store::open(&c.home).unwrap();
+        s.chat_set_session(&id, "3f9a2c71d04be58e").unwrap();
+        let ap = s.request_approval(0, "main", "package", "h", "package", "d").unwrap();
+        s.approval_set_session(ap, "main", "3f9a2c71d04be58e").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.decide(ap, true).unwrap();
+        let mut cfg = c.cfg.clone();
+        cfg.agents.clear();
+        cfg.save(&c.home).unwrap();
+        let events = || {
+            let path = store_chats::event_path(&c.home, &id).unwrap();
+            store_chats::read_after(&path, 0, 100).unwrap().0
+        };
+        continue_after_approvals(&c);
+        let ev = events();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert!(ev[0].kind == "turn_end" && ev[0].error, "{ev:?}");
+        assert!(
+            ev[0]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains(&format!("核准 #{ap} 已決定，但無法自動接續")),
+            "{ev:?}"
+        );
+        assert_eq!(s.chats_after_turn().unwrap()[0].2, ap);
+        continue_after_approvals(&c);
+        assert_eq!(events().len(), 1, "not retried");
+        // 使用者停止：不再列為可接續
+        s.chat_clear_session(&id).unwrap();
+        assert!(s.chats_after_turn().unwrap().is_empty());
     }
 
     #[test]

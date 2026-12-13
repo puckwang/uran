@@ -187,6 +187,49 @@ impl Store {
         self.chat(id)?.ok_or_else(|| Error::new("chat was not created"))
     }
 
+    /// 這個回合的 session (`URAN_SESSION`)：核准後自動接續時以它找出請求核准的回合
+    pub fn chat_set_session(&self, id: &str, session: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET last_session = ?2 WHERE id = ?1", params![id, session])
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 使用者停止了回合：清除 session，之後才決定的核准不自動接續
+    pub fn chat_clear_session(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET last_session = NULL WHERE id = ?1", params![id])
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 回合已結束 (`idle`、`failed`)、記有最後一個回合 session 的對話：(對話, session, 已接續過的最大核准編號)
+    pub fn chats_after_turn(&self) -> Result<Vec<(Chat, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLS}, last_session, notified_approval FROM chats
+                 WHERE state IN ('idle','failed') AND last_session IS NOT NULL"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([], |r| Ok((row(r)?, r.get(14)?, r.get(15)?)))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 記下已接續到哪個核准 (只往上，`notified_approval` 不會變小)：回傳是否由這次更新 (同時只有一個接續)
+    pub fn chat_notified(&self, id: &str, approval: i64) -> Result<bool> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE chats SET notified_approval = ?2 WHERE id = ?1 AND notified_approval < ?2",
+                params![id, approval],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(n == 1)
+    }
+
     /// 來源為 `web` 的未結束對話數 ([`MAX_OPEN`] 的對象)
     pub fn chats_open_web(&self) -> Result<usize> {
         self.conn

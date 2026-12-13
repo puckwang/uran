@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
 import type { PendingItem } from "../api/types";
+import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
 import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
@@ -27,6 +28,7 @@ const NAV: NavItem[] = [
   { page: "auto", to: { page: "auto" }, icon: "play", label: "Auto" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "approvals", to: { page: "approvals" }, icon: "shield", label: "核准" },
+  { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
   { page: "environments", to: { page: "environments" }, icon: "box", label: "Environment" },
   { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
 ];

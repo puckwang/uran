@@ -40,6 +40,10 @@ const WEB_WALL_FACTOR: u32 = 2;
 const TICK: Duration = Duration::from_secs(1);
 /// 停止後等程序結束的時間；超過再從容器內停止
 const STOP_WAIT: Duration = Duration::from_secs(5);
+/// 檢查核准結果、自動接續對話的間隔
+const APPROVAL_CHECK: Duration = Duration::from_secs(3);
+/// miranda 等核准的上限 (同 miranda 的 `APPROVAL_WAIT`)：web 回合等核准的時間最多不計入這麼久
+const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 /// 清理舊對話的間隔
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// stream-json 一行的上限：超過的行丟棄 (tool 的結果可能很大)
@@ -128,6 +132,10 @@ struct Clock {
     paused: Duration,
     /// 權限詢問開始等待的時間 (尚未回答)
     waiting: Option<Instant>,
+    /// 等核准：(核准 id, 開始的時間)；miranda 最多等 [`APPROVAL_WAIT`]，超過的部分計入
+    approval: Option<(i64, Instant)>,
+    /// 已處理過的核准 id (同一個核准只扣一次)
+    approval_seen: i64,
 }
 
 impl Clock {
@@ -143,12 +151,17 @@ impl Clock {
             },
             paused: Duration::ZERO,
             waiting: None,
+            approval: None,
+            approval_seen: 0,
         }
     }
 
     /// 計入時限的時間：扣掉已回答的等待與正在等的權限詢問 (逾時沒回答的等待計入)
     fn used(&self) -> Duration {
-        let waiting = self.waiting.map_or(Duration::ZERO, |t| t.elapsed());
+        let waiting = self.waiting.map_or(Duration::ZERO, |t| t.elapsed())
+            + self
+                .approval
+                .map_or(Duration::ZERO, |(_, t)| t.elapsed().min(APPROVAL_WAIT));
         self.started
             .elapsed()
             .saturating_sub((self.paused + waiting).min(self.pause_cap))
@@ -166,6 +179,20 @@ impl Clock {
     /// 權限詢問逾時沒回答：這段等待計入
     fn expired(&mut self) {
         self.waiting = None;
+    }
+
+    /// 回合的 session 等待中的核准 (最新的 id；沒有為 None)：開始等的不計入，最多 [`APPROVAL_WAIT`]
+    fn approval_pending(&mut self, pending: Option<i64>) {
+        match (self.approval, pending) {
+            (None, Some(id)) if id > self.approval_seen => self.approval = Some((id, Instant::now())),
+            (Some((id, t)), p) if p != Some(id) => {
+                self.paused = (self.paused + t.elapsed().min(APPROVAL_WAIT)).min(self.pause_cap);
+                self.approval_seen = id;
+                self.approval = None;
+                self.approval_pending(p);
+            }
+            _ => {}
+        }
     }
 
     /// 使用者回答了權限詢問：這段等待不計入
@@ -271,6 +298,11 @@ fn push_sized(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Res
     let size = chats::append(&chats::event_path(home, chat)?, &events)?;
     store.chat_appended(chat, seq as i64, size as i64)?;
     Ok(size)
+}
+
+/// 回合以外的失敗 (例如核准後無法自動接續)：顯示同失敗的回合結果
+pub fn failure_event(text: &str) -> ChatEvent {
+    turn_end(text, true)
 }
 
 fn turn_end(text: &str, error: bool) -> ChatEvent {
@@ -471,6 +503,7 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     // 之前的回合留下的停止要求不套用到這個回合
     let _ = stop_requested(&ctx.home, &spec.chat.id);
     let chat = store.chat_transition(&spec.chat.id, Transition::StartTurn)?;
+    let _ = store.chat_set_session(&chat.id, &spec.session);
     // 開始之後的錯誤一律把回合記為失敗 (不留下沒有程序的 `running`)
     let started = match spec.user_text {
         Some(t) => push(
@@ -672,6 +705,19 @@ pub fn serve(ctx: &Context, secrets: &[String]) -> ! {
     for s in secrets {
         add_secret(s);
     }
+    std::thread::scope(|sc| {
+        // 核准後的自動接續在另一個 thread (可能要啟動容器、建置 image)，不阻塞回合的收尾
+        sc.spawn(|| {
+            loop {
+                super::web_chats::continue_after_approvals(ctx);
+                std::thread::sleep(APPROVAL_CHECK);
+            }
+        });
+        finish_loop(ctx)
+    })
+}
+
+fn finish_loop(ctx: &Context) -> ! {
     let mut pruned: Option<Instant> = None;
     loop {
         tick(ctx);
@@ -721,10 +767,36 @@ fn tick(ctx: &Context) {
     let mut expired = Vec::new();
     // 容器內的 pkill 在放開鎖之後才執行 (要等容器引擎)
     let mut kills = Vec::new();
+    // web 回合的 session 等待中的核准 (時限不計入)；資料庫在鎖外讀
+    let watched: Vec<(String, String)> = rt()
+        .live
+        .iter()
+        .filter(|l| l.clock.pause_cap > Duration::ZERO)
+        .map(|l| (l.agent.clone(), l.session.clone()))
+        .collect();
+    let pending: BTreeMap<String, Option<i64>> = if watched.is_empty() {
+        BTreeMap::new()
+    } else {
+        Store::open(&ctx.home)
+            .map(|s| {
+                watched
+                    .into_iter()
+                    .filter_map(|(agent, session)| {
+                        let list = s.approvals_of_session(&agent, &session).ok()?;
+                        let id = list.iter().filter(|a| a.2 == "pending").map(|a| a.0).max();
+                        Some((session, id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     {
         let mut rt = rt();
         let mut keep = Vec::new();
         for mut l in std::mem::take(&mut rt.live) {
+            if let Some(p) = pending.get(&l.session) {
+                l.clock.approval_pending(*p);
+            }
             if let Some(ask) = &mut l.ask
                 && ask.answer.is_none()
                 && now >= ask.expires_ms
@@ -830,6 +902,12 @@ fn finish(ctx: &Context, mut l: Live) {
     };
     let mut events = Vec::new();
     if user_stop {
+        // 使用者停止的回合：之後才決定的核准不自動接續
+        if let Ok(store) = Store::open(&ctx.home)
+            && let Err(e) = store.chat_clear_session(&l.chat)
+        {
+            dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
+        }
         events.push(turn_end(STOPPED_BY_USER, false));
     } else if let Some(e) = &error
         && ended.is_none_or(|failed| !failed || stopped.is_some())
@@ -1735,6 +1813,44 @@ exit 1"#,
         c.answered();
         assert_eq!(c.paused, Duration::ZERO);
         assert!(c.over());
+    }
+
+    /// web 回合等核准：開始等的時間不計入，每個核准最多 10 分鐘；同一個核准只扣一次；Auto 不扣
+    #[test]
+    fn clock_excludes_approval_waits_up_to_ten_minutes() {
+        let ago = |secs: u64| Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+        let min = |m: u64| Duration::from_secs(m * 60);
+        let near = |d: Duration, m: u64| d >= min(m) && d < min(m) + Duration::from_secs(5);
+        // 跑了 305 分鐘，正在等核准 #7 已 8 分鐘 → 計入 297
+        let mut c = Clock::new(300, true);
+        c.started = ago(305 * 60);
+        c.approval_pending(Some(7));
+        c.approval = Some((7, ago(8 * 60)));
+        assert!(near(c.used(), 297), "{:?}", c.used());
+        // 等了 25 分鐘：只扣 10 分鐘 → 計入 295
+        c.approval = Some((7, ago(25 * 60)));
+        assert!(near(c.used(), 295), "{:?}", c.used());
+        // 決定了 (沒有等待中的)：扣的 10 分鐘留下
+        c.approval_pending(None);
+        assert!(c.approval.is_none() && near(c.paused, 10));
+        // 同一個核准又出現 (例如讀到舊的狀態)：不再扣
+        c.approval_pending(Some(7));
+        assert!(c.approval.is_none());
+        // 下一個核准 #8：換成新的等待
+        c.approval_pending(Some(8));
+        assert_eq!(c.approval.map(|a| a.0), Some(8));
+        c.approval = Some((8, ago(3 * 60)));
+        c.approval_pending(Some(9));
+        assert_eq!(c.approval.map(|a| a.0), Some(9));
+        assert!(near(c.paused, 13));
+        // Auto：不扣
+        let mut c = Clock::new(15, false);
+        c.started = ago(16 * 60);
+        c.approval_pending(Some(1));
+        c.approval = Some((1, ago(5 * 60)));
+        assert!(c.over());
+        c.approval_pending(None);
+        assert_eq!(c.paused, Duration::ZERO);
     }
 
     #[test]

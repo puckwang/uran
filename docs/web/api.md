@@ -65,6 +65,7 @@
 | `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
+| `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
@@ -95,7 +96,7 @@
 | `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent, host_port?}` |
 | | `port` 為容器內的 port；`host_port` 為主機的 port，省略時同 `port`；永久轉送不能指定不同的 `host_port` |
 | `POST /api/forwards/db` | 轉送 db：`{port, minutes, permanent}` |
-| `POST /api/forwards/stop` | 停止：`{port, environment?}`，`port` 為主機 port；Environment 的轉送要帶 `environment`，省略時是 db 的 |
+| `POST /api/forwards/stop` | 停止：`{port, environment?, permanent?}`，`port` 為主機 port；Environment 的轉送要帶 `environment`，省略時是 db 的；`permanent: true` 從設定移除永久轉送，省略時只停止暫時轉送 |
 | | 不屬於該 Environment 的轉送回錯誤；永久轉送一併從設定移除 (Environment 的 `forwards` 或 `db.forward`) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
@@ -171,6 +172,11 @@
     - agent 換成 symlink 也只落在容器看得到的範圍
     - 讀取最多 64 KiB、15 秒
     - 稽核只記內容的 SHA-256
+- **GitLab 頁：`gitlab.*`**：經 daemon 的 oberon 連線；GitLab 沒有啟用時回錯誤
+    - 專案要在範圍內，core 與 oberon 各檢查一次；`action` 與參數只接受[列出的](gitlab.md#前端-api)
+    - 留言與描述照 agent 的規則清洗後才送出
+    - oberon 的結果嚴格解析，多的欄位視為錯誤；內容遮蔽秘密
+    - 寫入先寫稽核，寫不進去就不送出
 - **對話：`chats.*`**：只有 daemon 啟動與停止 claude，titania 不提供指令與參數
     - Agent、任務、對話 id 都重新查主機的紀錄，不採用 titania 的說法
     - 文字只作為 claude 的一個參數，不經 shell

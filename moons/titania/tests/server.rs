@@ -138,6 +138,13 @@ fn default_answer() -> Answer {
                 "untrusted": false, "created": "2026-12-02T00:00:00Z", "updated": "2026-12-02T00:00:00Z"
             }]),
             "tasks.add" => json!({"id": 8}),
+            "gitlab.list" => json!({"items": [], "page": 1, "next_page": null}),
+            "gitlab.item" if req["args"]["section"] == "labels" => {
+                json!({"items": [], "more": false, "path": "team/api"})
+            }
+            "gitlab.item" => json!({"items": [], "page": 1, "next_page": null, "path": "team/api", "html": "<b>x</b>"}),
+            "gitlab.mine" | "gitlab.watch_list" => json!({"items": []}),
+            "gitlab.update" => json!({"ok": true}),
             "network.allow" | "network.remove" | "packages.allow" | "packages.remove" => json!({"applied": true}),
             // 錯誤訊息含控制字元與 bidi：titania 換成可見的 �
             "tasks.cancel" => {
@@ -1294,6 +1301,9 @@ async fn cookie_alone_is_useless_on_every_api() {
                 }
                 "/api/logs" => "/api/logs?service=auto&lines=100".to_string(),
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
+                "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=".to_string(),
+                "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
+                "/api/gitlab/mine" => "/api/gitlab/mine?tab=review".to_string(),
                 p => p.to_string(),
             };
             let forged = |site: &str| {
@@ -1314,8 +1324,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 101 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 101, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 108 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 108, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2010,7 +2020,7 @@ fn admin_answer() -> Answer {
             }
             "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null,
                 "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
-                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": []}),
+                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0}),
             "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
                 "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -2243,7 +2253,7 @@ async fn auto_run_session_is_strict() {
     let status = |run: Value| {
         json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null, "concurrency": 1,
             "task_minutes": 15, "rules": 1, "running": [run.clone()]}], "order": [], "duration_minutes": 30,
-            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": []})
+            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0})
     };
     let with = |f: &dyn Fn(&mut Value)| {
         let mut v = run.clone();
@@ -4145,4 +4155,120 @@ async fn settings_upkeep_is_strict() {
         assert!(!r.body.contains(CRED));
         assert_eq!(h.core.last()["op"], op);
     }
+}
+
+/// GitLab 頁：選填的查詢參數空著時不送、不合格的在 titania 拒絕 (不送到 core)；更新的 body 以 proto 嚴格解析
+#[tokio::test]
+async fn gitlab_routes_check_queries_and_bodies() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/list?kind=issue&state=closed&project=&q=fix%20login&labels=bug,workflow%3A%3Areview&author=&page=2",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let last = h.core.last();
+    assert_eq!(
+        (last["op"].as_str(), &last["args"]),
+        (
+            Some("gitlab.list"),
+            &json!({"kind": "issue", "state": "closed", "q": "fix login", "labels": ["bug", "workflow::review"], "page": 2})
+        )
+    );
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=labels&page=&q=ui",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"kind": "mr", "project": 7, "iid": 3, "section": "labels", "q": "ui"})
+    );
+    // core 的結果有多的欄位：502 (不原樣轉送)
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=commits&page=&q=",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 502, "{}", r.body);
+    assert!(!r.body.contains("<b>"));
+    let n = h.core.ops().len();
+    for bad in [
+        // Issue 沒有 merged、commits；搜尋字只給 labels
+        "/api/gitlab/list?kind=issue&state=merged&project=&q=&labels=&author=&page=",
+        "/api/gitlab/list?kind=MR&state=&project=&q=&labels=&author=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=01&q=&labels=&author=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=51",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=a%20b&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=%E2%80%AEx&labels=&author=&page=",
+        "/api/gitlab/list?kind=mr",
+        "/api/gitlab/item?kind=issue&project=7&iid=3&section=commits&page=&q=",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=overview&page=&q=x",
+        "/api/gitlab/item?kind=mr&project=7&iid=&section=overview&page=&q=",
+        "/api/gitlab/item?kind=mr&project=9007199254740992&iid=3&section=overview&page=&q=",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=../overview&page=&q=",
+        "/api/gitlab/mine?tab=all",
+        "/api/gitlab/watch?x=1",
+    ] {
+        let r = send(h.addr, "GET", bad, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    for bad in [
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "merge", "sha": sha.to_uppercase()}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "merge", "sha": sha, "should_remove_source_branch": true}),
+        json!({"kind": "issue", "project": 7, "iid": 3, "action": "merge", "sha": sha}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "confidential", "confidential": true}),
+        json!({"kind": "issue", "project": 7, "iid": 3, "action": "confidential", "confidential": false}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "comment", "body": " \n"}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "comment", "body": "x\u{202e}"}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "delete_branch"}),
+        json!({"kind": "mr", "project": 7, "iid": 3, "action": "labels", "add": [], "remove": []}),
+    ] {
+        let r = send(h.addr, "POST", "/api/gitlab/update", &l.post(), &bad.to_string()).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let body = json!({"kind": "mr", "project": 7, "iid": 3, "action": "merge", "sha": sha, "squash": true});
+    let r = send(h.addr, "POST", "/api/gitlab/update", &l.post(), &body.to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+        (Some("gitlab.update"), &body)
+    );
+    for (path, op, body) in [
+        (
+            "/api/gitlab/watch",
+            "gitlab.watch",
+            json!({"kind": "issue", "project": 7, "iid": 3, "watch": true}),
+        ),
+        (
+            "/api/gitlab/seen",
+            "gitlab.seen",
+            json!({"kind": "issue", "project": 7, "iid": 3}),
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body.to_string()).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(
+            (h.core.last()["op"].as_str(), &h.core.last()["args"]),
+            (Some(op), &body)
+        );
+    }
+    let r = send(h.addr, "GET", "/api/gitlab/watch", &l.get(), "").await;
+    assert_eq!(
+        (r.status, h.core.last()["op"].as_str()),
+        (200, Some("gitlab.watch_list"))
+    );
 }

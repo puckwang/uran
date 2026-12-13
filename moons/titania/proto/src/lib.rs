@@ -8,6 +8,8 @@ pub mod agents;
 pub mod chats;
 pub mod dashboard;
 pub mod domain;
+pub mod gitlab;
+pub mod gitlab_view;
 pub mod json;
 pub mod registry;
 pub mod review;

@@ -706,6 +706,10 @@ pub enum OpClass {
     Session,
     /// 查看：每筆一筆稽核
     View,
+    /// GitLab 頁的寫入 (`gitlab.update`、`gitlab.watch`)：以 bot 的身分寫 GitLab
+    GitLabWrite,
+    /// GitLab 頁的讀取 (清單、詳細、我的 GitLab、追蹤)：要等 GitLab
+    GitLabRead,
 }
 
 impl OpClass {
@@ -723,6 +727,10 @@ impl OpClass {
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
             Op::WebView(_) => OpClass::View,
+            Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
+            Op::GitLabList(_) | Op::GitLabItem(_) | Op::GitLabMine(_) | Op::GitLabWatchList(_) => OpClass::GitLabRead,
+            // 開啟紀錄：不計入 GitLab 的上限 (同一個項目 10 秒內只記一次)
+            Op::GitLabSeen(_) => OpClass::Read,
             _ if op.starts_turn() => OpClass::Turn,
             _ if op.web_event() => OpClass::Session,
             _ if op.writes() => OpClass::Write,
@@ -746,6 +754,8 @@ impl OpClass {
             OpClass::Session => 120,
             // titania 另以每分鐘 60 筆限制；同頁同條件 1 分鐘只送一次
             OpClass::View => 120,
+            OpClass::GitLabWrite => 30,
+            OpClass::GitLabRead => 120,
         }
     }
 
@@ -888,6 +898,12 @@ impl Masker {
     pub(super) fn field(&self, s: &str) -> String {
         self.text(s, MAX_FIELD_CHARS)
     }
+
+    /// 含已設定的秘密 (原文、base64、hex) 或 key 樣式 ([`crate::sanitize::leaks_secret`])
+    pub(super) fn leaks(&self, s: &str) -> bool {
+        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        crate::sanitize::leaks_secret(s, &secrets)
+    }
 }
 
 // ---------------------------------------------------------------- op 分派
@@ -1020,6 +1036,15 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             s.requeue(id_i64(a.id), "web").map_err(|e| mask.field(&e.0))?;
             Ok(json!({}))
         }
+        Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
+        Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
+        Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
+        Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
+        Op::GitLabUpdate(a) => {
+            super::web_gitlab::update(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a)
+        }
+        Op::GitLabWatch(a) => super::web_gitlab::watch(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
+        Op::GitLabSeen(a) => super::web_gitlab::seen(&store()?, actor, a),
         Op::TasksDrafts(a) => super::web_review::drafts(&store()?, &*super::web_review::link()?, mask, a.id),
         Op::TasksDraftPublish(a) => {
             super::web_review::draft_publish(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
@@ -1766,7 +1791,7 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
     }
 }
 
-fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
+pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
     ApprovalView {
         id: a.id as u64,
         action: mask.field(&a.action),

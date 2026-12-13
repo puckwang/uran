@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentView, ApprovalView, AutoRunView, AutoStatusView } from "../src/api/types";
+import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
 import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
@@ -18,6 +18,13 @@ const run = (run_id: number, agent: string, task_id: number, startedAgo: number,
   ended_ms: endedAgo === null ? null : NOW - endedAgo * MIN,
   result,
 });
+
+/** core 的 finished：Auto 執行結束的任務 (結果去掉前綴，任務沒有結束的照執行的結果) */
+const fin = (r: AutoRunView): FinishedView => {
+  const m = /^(done|failed|cancelled)\s*(?::\s*([\s\S]*))?$/.exec(r.result ?? "");
+  return { task_id: r.task_id, title: r.task_title, agent: r.agent, status: m ? m[1]! : "stopped", result: m ? (m[2] ?? null) : r.result, ended_ms: r.ended_ms!, source: "auto", origin: null, run: r };
+};
+const finished = (runs: AutoRunView[]) => runs.filter((r) => r.ended_ms !== null).map(fin);
 
 const agentView = (name: string, sessions: number, stuck: number | null = null): AgentView => ({
   name,
@@ -44,6 +51,12 @@ const approval = (id: number, agent: string, task_id: number, expiresInMin: numb
 });
 
 function status(): AutoStatusView {
+  const s = base();
+  s.finished = finished(s.history);
+  return s;
+}
+
+function base(): AutoStatusView {
   return {
     agents: [
       { name: "dev", environment: "default", until_ms: NOW + 30 * MIN, concurrency: 4, task_minutes: 15, rules: 1, running: [run(10, "dev", 101, 5, null), run(11, "dev", 102, 14, null)] },
@@ -70,13 +83,16 @@ function status(): AutoStatusView {
       run(6, "dev", 60, 24 * 60, 16 * 60, "done: 昨天"),
     ],
     toggles: [],
+    finished: [],
+    today_done: 2,
+    today_failed: 1,
   };
 }
 
 describe("buildBoard", () => {
   const b = buildBoard(status(), [agentView("dev", 3), agentView("rev", 1, 150), agentView("iss", 0)], [approval(1, "dev", 102, 5), approval(2, "rev", 0, 2), approval(3, "dev", 101, 1, "approved")], NOW);
 
-  it("狀態列：等待中、處理中、待核准 (只算 pending)、今天已完成與已失敗", () => {
+  it("狀態列：等待中、處理中、待核准 (只算 pending)、今天已完成與已失敗 (core 計算)", () => {
     expect(b.counts).toEqual({ waiting: 5, running: 4, approvals: 2, done: 2, failed: 1 });
   });
 
@@ -130,25 +146,26 @@ describe("buildBoard", () => {
   });
 
   it("最近完成：只取已結束的，新的在前，結果去掉前綴只留第一行", () => {
-    expect(b.done.map((d) => [d.run.run_id, d.failed, d.text, d.seconds, d.ago])).toEqual([
-      [7, false, "approve", 48 * 60, 120],
-      [9, false, "開 MR !7", 600, 1200],
-      [8, true, "測試失敗", 900, 1500],
-      [6, false, "昨天", 8 * 3600, 16 * 3600],
+    expect(b.done.map((d) => [d.run!.run_id, d.outcome, d.text, d.seconds, d.ago])).toEqual([
+      [7, "done", "approve", 48 * 60, 120],
+      [9, "done", "開 MR !7", 600, 1200],
+      [8, "failed", "測試失敗", 900, 1500],
+      [6, "done", "昨天", 8 * 3600, 16 * 3600],
     ]);
   });
 
   it(`最近完成最多 ${DONE_LIMIT} 筆`, () => {
     const s = status();
     s.history = Array.from({ length: 15 }, (_, i) => run(100 + i, "dev", 300 + i, 60, 59 - i, "done: ok"));
+    s.finished = finished(s.history);
     const d = buildBoard(s, [], [], NOW).done;
     expect(d.length).toBe(12);
-    expect(d[0]!.run.run_id).toBe(114);
-    expect(d[11]!.run.run_id).toBe(103);
+    expect(d[0]!.run!.run_id).toBe(114);
+    expect(d[11]!.run!.run_id).toBe(103);
   });
 
   it("沒有資料", () => {
-    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], toggles: [] }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
+    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], toggles: [], finished: [], today_done: 0, today_failed: 0 }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
   });
 });
 
@@ -212,17 +229,34 @@ describe("結果", () => {
     expect([isDone(null), isDone("failed: x"), isDone("cancelled: auto: stopped"), isDone("queued: auto: retry"), isDone("auto: the core daemon restarted"), isDone("doneness"), isDone("Done: x")]).toEqual([false, false, false, false, false, false, false]);
   });
 
-  it("最近完成與狀態列：沒有成功的結果算失敗，編號由 core 給 (0 為沒有編號)", () => {
+  it("最近完成：只有 failed 算失敗，daemon 停止、取消為其他 (灰色)；編號由 core 給 (0 為沒有編號)", () => {
     const s = status();
     s.history = [run(21, "dev", 1, 10, 1, "auto: the core daemon restarted"), run(22, "dev", 2, 10, 2, "cancelled: auto: stopped"), run(23, "dev", 3, 10, 3, "done")];
+    s.finished = finished(s.history);
     const x = buildBoard(s, [], [], NOW);
-    expect(x.done.map((d) => [d.run.run_id, d.failed, d.text, d.slot])).toEqual([
-      [21, true, "core daemon 重新啟動", 1],
-      [22, true, "已取消：Auto 已停止", 2],
-      [23, false, "", 3],
+    expect(x.done.map((d) => [d.run!.run_id, d.outcome, d.label, d.text, d.slot])).toEqual([
+      [21, "other", "已停止", "core daemon 重新啟動", 1],
+      [22, "other", "已取消", "已取消：Auto 已停止", 2],
+      [23, "done", "完成", "", 3],
     ]);
-    expect([x.counts.done, x.counts.failed]).toEqual([1, 2]);
     expect(buildBoard(status(), [], [], NOW).done.map((d) => d.slot)).toEqual([3, 1, null, 2]);
+  });
+});
+
+describe("完成序列以任務結束為準", () => {
+  it("對話、session 完成的任務也列出；沒有執行就沒有用時", () => {
+    const s = base();
+    s.finished = [
+      { task_id: 31, title: "對話完成", agent: "dev", status: "done", result: "開 MR !9", ended_ms: NOW - 2 * MIN, source: "chat" },
+      { task_id: 32, title: "session 失敗", agent: "rev", status: "failed", result: "測試失敗\n細節", ended_ms: NOW - 3 * MIN, source: "session" },
+      { task_id: 33, title: "取消", agent: null, status: "cancelled", result: null, ended_ms: NOW - 4 * MIN, source: "session" },
+    ];
+    const x = buildBoard(s, [], [], NOW);
+    expect(x.done.map((d) => [d.taskId, d.source, d.outcome, d.text, d.seconds, d.key])).toEqual([
+      [31, "chat", "done", "開 MR !9", null, "t31"],
+      [32, "session", "failed", "測試失敗", null, "t32"],
+      [33, "session", "other", "已取消", null, "t33"],
+    ]);
   });
 });
 

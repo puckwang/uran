@@ -1,7 +1,7 @@
 // 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
 
 import { reasonText } from "./coreText";
-import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
+import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
 import { runSeconds, taskLeftSeconds } from "./auto";
 import { parseIso } from "./format";
@@ -26,9 +26,9 @@ export interface Counts {
   running: number;
   /** 待核准 */
   approvals: number;
-  /** 今天成功 (`done`) 結束的執行 (最近 100 筆執行紀錄內) */
+  /** 今天成功 (`done`) 結束的任務 (core 計算) */
   done: number;
-  /** 今天沒有成功結束的執行 (失敗、取消、重新排入、daemon 停止；同上) */
+  /** 今天失敗 (`failed`) 結束的任務 (core 計算；取消、重新排入、停止不算) */
   failed: number;
 }
 
@@ -76,15 +76,62 @@ export interface Ticket {
   startedMs: number | null;
 }
 
+/** 完成序列的一項 (core 的 `finished`)：結束的任務，或沒有結束任務的 Auto 執行 */
 export interface DoneItem {
-  run: AutoRunView;
+  key: string;
+  taskId: number;
+  title: string | null;
+  agent: string | null;
+  /** 誰完成的：`auto`、`chat`、`session` */
+  source: FinishedView["source"];
+  /** Auto 執行 (只有 `auto`) */
+  run: AutoRunView | null;
   slot: number | null;
-  failed: boolean;
+  /** `done`、`failed`，其他 (取消、重新排入、停止) 為 `other` */
+  outcome: "done" | "failed" | "other";
+  /** 狀態的文字 (完成、失敗、已取消、重新排入、已停止) */
+  label: string;
   /** 結果的第一行 (去掉 `done: `、`failed: `) */
   text: string;
-  seconds: number;
+  /** 結果的原文第一行 (title) */
+  raw: string;
+  /** 執行的秒數 (只有 Auto 執行有) */
+  seconds: number | null;
+  endedMs: number;
   /** 結束到現在的秒數 */
   ago: number;
+  origin: TaskOrigin | null;
+  usage: RunUsage | null;
+}
+
+/** 完成序列的來源 → 畫面的文字 */
+export const SOURCE_TEXT: Record<string, string> = { auto: "Auto", chat: "對話", session: "session" };
+
+const END_LABEL: Record<string, string> = { done: "完成", failed: "失敗", cancelled: "已取消", queued: "重新排入", stopped: "已停止" };
+
+/** core 的一項 → 卡片：任務的結果沒有前綴 (取消的補上 `cancelled`)；執行的結果照 core 的 */
+export function doneItem(f: FinishedView, now: number): DoneItem {
+  const run = f.run ?? null;
+  const ended = ["done", "failed", "cancelled"].includes(f.status);
+  const raw = !ended ? (f.result ?? "") : f.status === "cancelled" ? `cancelled${f.result ? `: ${f.result}` : ""}` : `${f.status}${f.result ? `: ${f.result}` : ""}`;
+  return {
+    key: run ? `r${run.run_id}` : `t${f.task_id}`,
+    taskId: f.task_id,
+    title: f.title,
+    agent: f.agent,
+    source: f.source,
+    run,
+    slot: run && run.slot > 0 ? run.slot : null,
+    outcome: f.status === "done" || f.status === "failed" ? f.status : "other",
+    label: END_LABEL[f.status] ?? "未完成",
+    text: resultText(raw),
+    raw: raw.split("\n", 1)[0]!,
+    seconds: run ? runSeconds(run.started_ms, run.ended_ms ?? f.ended_ms, now) : null,
+    endedMs: f.ended_ms,
+    ago: Math.max(0, Math.floor((now - f.ended_ms) / 1000)),
+    origin: f.origin ?? run?.origin ?? null,
+    usage: run?.usage ?? null,
+  };
 }
 
 export interface Board {
@@ -193,18 +240,16 @@ function byUrgency(x: Ticket, y: Ticket): number {
 
 export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
   const pending = approvals.filter((a) => a.status === "pending");
-  const today = startOfDay(now);
-  const ended = auto.history.filter((r) => r.ended_ms !== null);
+  const finished = auto.finished ?? [];
 
   const running = auto.agents.flatMap((a) => a.running);
   const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
-  const todays = ended.filter((r) => r.ended_ms! >= today);
   const counts: Counts = {
     waiting: Math.max(auto.waiting.length, auto.waiting_total),
     running: running.length,
     approvals: pending.length,
-    done: todays.filter((r) => isDone(r.result)).length,
-    failed: todays.filter((r) => !isDone(r.result)).length,
+    done: auto.today_done,
+    failed: auto.today_failed,
   };
 
   // 任務卡：每個 Auto 執行一張
@@ -257,17 +302,10 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
   tickets.push(...waits);
 
   // 最近完成：新的在前
-  const done: DoneItem[] = [...ended]
-    .sort((x, y) => y.ended_ms! - x.ended_ms! || y.run_id - x.run_id)
+  const done: DoneItem[] = [...finished]
+    .sort((x, y) => y.ended_ms - x.ended_ms || y.task_id - x.task_id)
     .slice(0, DONE_LIMIT)
-    .map((run) => ({
-      run,
-      slot: slotOf(run),
-      failed: !isDone(run.result),
-      text: resultText(run.result),
-      seconds: runSeconds(run.started_ms, run.ended_ms, now),
-      ago: Math.max(0, Math.floor((now - run.ended_ms!) / 1000)),
-    }));
+    .map((f) => doneItem(f, now));
 
   // core 只列前 100 筆：其餘也算在「另有 n 筆」
   const unlisted = Math.max(0, auto.waiting_total - auto.waiting.length);

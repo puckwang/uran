@@ -106,7 +106,9 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的核准頁 |
 | | 摘要只有第一行，整則在 WebUI 看 |
 
-- **流程**：agent 第一次呼叫得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 再呼叫
+- **流程**：agent 呼叫 → 等你執行 `uran approval approve <id>` (或 WebUI) → miranda 自動帶 `approval_id` 重試，agent 拿到結果
+    - 10 分鐘還沒決定時 agent 得到 `pending_approval: <id>`，之後由 agent 再等或重試，見 [MCP tool](../mcp-tools.md)
+    - 不必通知 agent 已核准
 - **綁定**：核准綁定請求內容，push 綁定當時的 commit
     - 內容不同、別的 agent 都不適用
     - 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算

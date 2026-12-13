@@ -36,6 +36,8 @@ use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username
 
 use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
+use uran_web_proto::gitlab as gl;
+use uran_web_proto::gitlab_view as gv;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -1089,6 +1091,72 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ChatEventsPage, Op::ChatsEvents(args))
         }
+        Route::GitLabList => {
+            let mut good = json!({"kind": "mr"});
+            if param(q, "kind") == "issue" {
+                good["kind"] = json!("issue");
+            }
+            let labels: Vec<&str> = param(q, "labels").split(',').filter(|l| !l.is_empty()).collect();
+            let args: gl::GitLabList = try_parse!(optional_args(
+                good,
+                &[
+                    ("kind", json!(param(q, "kind"))),
+                    ("state", json!(param(q, "state"))),
+                    ("project", num(q, "project")),
+                    ("q", json!(param(q, "q"))),
+                    ("labels", if labels.is_empty() { json!("") } else { json!(labels) }),
+                    ("author", json!(param(q, "author"))),
+                    ("page", num(q, "page")),
+                ]
+            ));
+            try_parse!(args.check());
+            view!(gv::ListView, Op::GitLabList(args))
+        }
+        Route::GitLabItem => {
+            let args: gl::GitLabItem = try_parse!(optional_args(
+                json!({"kind": "mr", "project": 1, "iid": 1, "section": "overview"}),
+                &[
+                    ("kind", json!(param(q, "kind"))),
+                    ("project", num(q, "project")),
+                    ("iid", num(q, "iid")),
+                    ("section", json!(param(q, "section"))),
+                    ("page", num(q, "page")),
+                    ("q", json!(param(q, "q"))),
+                ]
+            ));
+            try_parse!(args.check());
+            match args.section {
+                gl::Section::Overview => view!(gv::Overview, Op::GitLabItem(args)),
+                gl::Section::Commits => view!(gv::CommitsView, Op::GitLabItem(args)),
+                gl::Section::Pipelines => view!(gv::PipelinesView, Op::GitLabItem(args)),
+                gl::Section::Changes => view!(gv::ChangesView, Op::GitLabItem(args)),
+                gl::Section::Uran => view!(gv::UranView, Op::GitLabItem(args)),
+                gl::Section::Labels => view!(gv::LabelsView, Op::GitLabItem(args)),
+            }
+        }
+        Route::GitLabMine => {
+            let args: gl::GitLabMine =
+                try_parse!(query_args(json!({"tab": "review"}), &[("tab", json!(param(q, "tab")))]));
+            view!(gv::MineView, Op::GitLabMine(args))
+        }
+        Route::GitLabWatchList => view!(gv::WatchView, Op::GitLabWatchList(Empty {})),
+        Route::GitLabWatch => write_op!(Op::GitLabWatch(try_parse!(structure(body)))),
+        Route::GitLabSeen => {
+            // 開啟紀錄不影響總覽：不清快取
+            match core.call_raw(user, Op::GitLabSeen(try_parse!(structure(body)))).await {
+                Ok(_) => ok(),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::GitLabUpdate => {
+            let args: gl::GitLabUpdate = try_parse!(structure(body));
+            let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::ChatsDiff => {
             let args: chats::ChatDiff = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "repo": "x"}),
@@ -1222,6 +1290,23 @@ fn query_args<T: serde::de::DeserializeOwned>(
         field: "query",
         reason: "invalid combination",
     })
+}
+
+/// 選填的查詢參數 → proto 的型別：空的不放；其餘同 [`query_args`]
+fn optional_args<T: serde::de::DeserializeOwned>(
+    good: serde_json::Value,
+    actual: &[(&'static str, serde_json::Value)],
+) -> Result<T, Invalid> {
+    let given: Vec<(&'static str, serde_json::Value)> =
+        actual.iter().filter(|(_, v)| *v != json!("")).cloned().collect();
+    // 必填的欄位 (基準值有的) 空著時算缺少
+    if let Some((k, _)) = actual.iter().find(|(k, v)| *v == json!("") && good.get(*k).is_some()) {
+        return Err(Invalid {
+            field: k,
+            reason: "missing value",
+        });
+    }
+    query_args(good, &given)
 }
 
 /// `status=<open|pending>` 或 `all`

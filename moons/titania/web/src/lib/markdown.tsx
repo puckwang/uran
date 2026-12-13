@@ -6,6 +6,7 @@
 
 import MarkdownIt, { type Token } from "markdown-it";
 import { createElement, Fragment, type ReactNode } from "react";
+import { gitlabHref, isUpload, linkRefs } from "./gitlab";
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
 md.disable(["image", "linkify", "html_block", "html_inline"], true);
@@ -35,15 +36,28 @@ const attr = (t: Token, name: string): string | null => {
   return v === null ? null : String(v);
 };
 
-function element(f: Frame, key: number): ReactNode {
+/** GitLab 的內容 (docs/web/gitlab.md「內容的顯示」)：相對路徑補成 gitlab.url 之下、參照換成連結、附件連回 GitLab */
+export interface GitLabContext {
+  /** `gitlab.url` (null：不補相對路徑、不換參照) */
+  base: string | null;
+  /** 專案的路徑 (`!12`、`#3` 與相對路徑的專案) */
+  path: string | null;
+}
+
+const link = (key: number, href: string, children: ReactNode[]) => createElement("a", { key, href, rel: "noopener noreferrer", target: "_blank" }, ...children);
+
+function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
   const t = f.token;
   const tag = t.tag;
   // tight list 的段落 (hidden) 與不認得的標籤：只保留內容
   if (t.hidden || !TAGS.has(tag)) return createElement(Fragment, { key }, ...f.children);
   if (tag === "a") {
-    const href = safeHref(attr(t, "href"));
+    const raw = attr(t, "href");
+    const href = gl === null ? safeHref(raw) : gitlabHref(raw, gl.base, gl.path);
     if (href === null) return createElement(Fragment, { key }, ...f.children);
-    return createElement("a", { key, href, rel: "noopener noreferrer", target: "_blank" }, ...f.children);
+    // 圖片、影片、附件：不在 uran 載入
+    if (gl !== null && raw !== null && isUpload(raw)) return link(key, href, ["在 GitLab 看 ↗"]);
+    return link(key, href, f.children);
   }
   if (tag === "ol") {
     const start = Number(attr(t, "start"));
@@ -53,18 +67,34 @@ function element(f: Frame, key: number): ReactNode {
   return createElement(tag, { key }, ...f.children);
 }
 
-function build(tokens: Token[]): ReactNode[] {
+const TASK_RE = /^\[([ xX])\] /;
+
+/** 目前在清單項目的段落中 (li > p) */
+const inListItem = (stack: Frame[]) => stack.length >= 2 && stack[stack.length - 1]!.token.tag === "p" && stack[stack.length - 2]!.token.tag === "li";
+
+function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
   const root: ReactNode[] = [];
   const stack: Frame[] = [];
   let key = 0;
   const out = () => (stack.length > 0 ? stack[stack.length - 1]!.children : root);
   for (const t of tokens) {
     switch (t.type) {
-      case "inline":
-        out().push(createElement(Fragment, { key: key++ }, ...build(t.children ?? [])));
+      case "inline": {
+        let children = t.children ?? [];
+        // 待辦清單 (`- [ ]`、`- [x]`)：清單項目的開頭換成不能勾的核取方塊
+        const task = inListItem(stack) ? TASK_RE.exec(children[0]?.type === "text" ? children[0].content : "") : null;
+        if (task) {
+          const first = Object.assign(Object.create(Object.getPrototypeOf(children[0]!)), children[0], { content: children[0]!.content.slice(task[0].length) }) as Token;
+          children = [first, ...children.slice(1)];
+          out().push(createElement("input", { key: key++, type: "checkbox", disabled: true, readOnly: true, checked: task[1] !== " ", className: "md-task" }));
+        }
+        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl)));
         break;
+      }
       case "text":
-        out().push(t.content);
+        // 連結內不再換參照 (不產生巢狀的連結)
+        if (gl === null || stack.some((f) => f.token.tag === "a")) out().push(t.content);
+        else for (const seg of linkRefs(t.content, gl.base, gl.path)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
         break;
       case "softbreak":
         out().push("\n");
@@ -87,7 +117,7 @@ function build(tokens: Token[]): ReactNode[] {
           stack.push({ token: t, children: [] });
         } else if (t.nesting === -1) {
           const f = stack.pop();
-          if (f) out().push(element(f, key++));
+          if (f) out().push(element(f, key++, gl));
         } else {
           // 不認得的 (例如規則關閉後仍出現的 html、image)：原文當純文字
           out().push(t.content);
@@ -102,9 +132,14 @@ function build(tokens: Token[]): ReactNode[] {
   return root;
 }
 
-/** markdown 原文 → React 元素 */
-export function renderMarkdown(source: string): ReactNode {
-  return createElement(Fragment, null, ...build(md.parse(source, {})));
+/** markdown 原文 → React 元素 (`gl`：GitLab 的內容) */
+export function renderMarkdown(source: string, gl: GitLabContext | null = null): ReactNode {
+  return createElement(Fragment, null, ...build(md.parse(source, {}), gl));
+}
+
+/** GitLab 的描述與留言 */
+export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabContext }) {
+  return <div className="md">{renderMarkdown(source, gl)}</div>;
 }
 
 export function Markdown({ source, className }: { source: string; className?: string }) {

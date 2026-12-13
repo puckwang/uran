@@ -536,11 +536,22 @@ fn paragraph_spans(lines: &[&str]) -> Vec<Vec<(usize, usize)>> {
 
 /// 清洗 agent 的留言，回傳加上前綴的安全內容。
 pub fn sanitize_comment(input: &str, policy: &Policy) -> String {
+    sanitize_body(input, policy, Some(AGENT_PREFIX))
+}
+
+/// 清洗使用者在 WebUI 寫的留言與描述 (規則同 [`sanitize_comment`]，不加 agent 的前綴)。
+pub fn sanitize_user(input: &str, policy: &Policy) -> String {
+    sanitize_body(input, policy, None)
+}
+
+fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
     let cleaned: String = input.chars().filter(|c| !is_unsafe(*c)).collect();
     let cleaned = truncate(&cleaned, MAX_BYTES);
     let mut out = String::with_capacity(cleaned.len() + 64);
-    out.push_str(AGENT_PREFIX);
-    out.push_str("\n\n");
+    if let Some(p) = prefix {
+        out.push_str(p);
+        out.push_str("\n\n");
+    }
     let lines: Vec<&str> = cleaned.lines().collect();
     let spans = paragraph_spans(&lines);
     let mut mentions = 0;

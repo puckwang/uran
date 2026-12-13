@@ -50,6 +50,11 @@ import {
   type Shared,
 } from "./OverviewWidgets";
 import { TaskPanel } from "./Tasks";
+import { GitLabDetail } from "./GitLab";
+import { GitLabMineBody, GitLabWatchBody } from "./GitLabWidgets";
+import { GITLAB_QUERY, type ItemRef } from "../lib/gitlab";
+
+const refLabel = (r: ItemRef) => `${r.kind === "mr" ? "MR !" : "Issue #"}${r.iid}`;
 
 export { systemHealth } from "../lib/dashboard";
 
@@ -137,6 +142,20 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
   envs: { src: "sys", name: "Environment", icon: "box", to: "#/environments", info: "各 Environment 的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
   portia: { name: "Portia 套件", icon: "box", to: "#/audit/packages", info: "最近 24 小時的套件請求與拒絕 (要啟動報表容器，不自動更新)；學習模式結束後待勾選時標示。", body: () => <PortiaBody /> },
   forward: { name: "轉送", icon: "external", to: "#/environments", info: "Environment 的 port 轉送到主機的 127.0.0.1。", body: (s) => <ForwardBody s={s} /> },
+  glmine: {
+    name: "我的 GitLab",
+    icon: "gitlab",
+    to: "#/gitlab",
+    info: "bot 待 Review、建立、被指派與最近 30 天被提到的 MR 與 Issue；新動態為你上次在 WebUI 開啟之後的變化。每 60 秒更新，點列在側邊欄開啟。",
+    body: (s, full) => <GitLabMineBody s={s} full={full} />,
+  },
+  glwatch: {
+    name: "追蹤",
+    icon: "gitlab",
+    to: "#/gitlab",
+    info: "按 ☆ 追蹤的 MR 與 Issue (每人最多 200 項)：daemon 每 2 分鐘查一次新留言、push、pipeline 與狀態，看過後清除；有新動態的在前。",
+    body: (s, full) => <GitLabWatchBody s={s} full={full} />,
+  },
   audit: { name: "主機稽核", icon: "doc", to: "#/audit/host", info: "主機稽核的最近事件 (側邊欄為最近 1 天 50 筆)；點列看全部欄位。", body: (s, full) => <AuditBody s={s} full={full} /> },
 };
 
@@ -320,7 +339,7 @@ function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () =>
 /** 連結的頁名 (側邊欄的「開啟 X 頁」) */
 function pageName(href: string): string {
   const p = href.replace(/^#\//, "").split(/[/?]/)[0] ?? "";
-  const names: Record<string, string> = { tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: " Environment ", auto: " Auto ", approvals: "核准", settings: "設定" };
+  const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: " Environment ", auto: " Auto ", approvals: "核准", settings: "設定" };
   return names[p] ?? "";
 }
 
@@ -424,6 +443,8 @@ export function Overview({ task = null }: { task?: number | null }) {
       ? undefined
       : target.kind === "agent"
         ? "Agent"
+        : target.kind === "gitlab"
+          ? refLabel(target.ref)
         : target.kind === "env"
           ? "Environment"
           : target.kind === "widget"
@@ -434,7 +455,17 @@ export function Overview({ task = null }: { task?: number | null }) {
               ? WIDGETS[from.id].name
               : (source ?? "詳細");
   const page =
-    target?.kind === "widget" ? WIDGETS[target.id].to : target?.kind === "row" ? target.to : target?.kind === "status" ? (target.key === "approvals" ? "#/approvals" : "#/tasks") : undefined;
+    target?.kind === "widget"
+      ? WIDGETS[target.id].to
+      : target?.kind === "row"
+        ? target.to
+        : target?.kind === "status"
+          ? target.key === "approvals"
+            ? "#/approvals"
+            : "#/tasks"
+          : target?.kind === "gitlab"
+            ? href({ page: "gitlab", query: { ...GITLAB_QUERY, kind: target.ref.kind, item: target.ref } })
+            : undefined;
 
   return (
     <div className={["ov-split", blade ? "has-blade" : "no-blade", half ? "half" : ""].filter(Boolean).join(" ")}>
@@ -579,6 +610,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             {target.kind === "env" && <EnvBlade s={s} name={target.name} />}
             {target.kind === "row" && <RowBlade fields={target.fields} />}
             {target.kind === "status" && <StatusBlade s={s} k={target.key} />}
+            {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} />}
           </Blade>
         )}
       </BladeTools.Provider>

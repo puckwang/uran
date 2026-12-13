@@ -113,6 +113,8 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - core 只接受 op 白名單，並再驗證每個請求，見 [WebUI](web/README.md#權限)
         - 可改日常設定與寫入 Secret
         - `workspace`、`gitlab.url` 只能提出，要在終端機以 `uran confirm` 套用
+        - [GitLab 頁](web/gitlab.md)以 bot 身分讀寫範圍內的 MR、Issue，經 core 檢查範圍、清洗與稽核後由 oberon 送出；titania 拿不到 bot token
+        - merge 只有 WebUI 能做 (agent 不能)：只在 GitLab 回報可以 merge 時，綁定確認時看到的 HEAD
         - 系統頁、Agent 的程序與 log 由 core 以固定參數的容器指令讀取，輸出視為不可信
         - 來源是 agent 容器內的 `/proc`、`compose logs`、唯讀無網路的 `audit-report`
         - agent 容器內固定 `PATH=/usr/bin:/bin`
@@ -128,6 +130,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 內側：agent 的高風險操作
     - 外側：GitLab、白名單、其他 agent 的任務
     - 隔開的方式：只有使用者能核准：主機上的 `uran approval approve`，或登入 WebUI 後的「核准」
+        - miranda 等核准時只查詢狀態，核准後以原本的參數重試，仍經 core 的全部檢查；miranda 被攻破也不能自己核准
 - **權限詢問**
     - 內側：[對話](web/chats.md#權限詢問)中 Agent 的 tool 呼叫
     - 外側：Tool 權限 `ask` 之後的操作
@@ -343,6 +346,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 也可改寫 Agent 的 Tool 權限、`CLAUDE.md` 與使用者層級的 `CLAUDE.md`、`settings.json`
     - 高風險欄位的確認也在網頁
     - 可開始[對話](web/chats.md)、在 Tool 權限內指揮 Agent、替你回答權限詢問
+    - 可以 bot 身分讀寫範圍內的 GitLab MR、Issue 與留言，含 approve、merge、關閉 (留言仍經清洗與秘密比對)
     - 可讀取所有對話的內容，含 Agent 讀到的程式碼與 GitLab 內容
     - 可新增私有套件 registry、套用放寬的設定遷移
     - 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑

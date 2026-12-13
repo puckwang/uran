@@ -5,7 +5,12 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **來源**：只有 uran 的 MCP server (miranda)，agent 不能新增
 - **權限**：Agent 的 Tool 權限預設允許 `mcp__uran`，見[預設值](claude-settings.md)
     - 每個 tool 另有 core 的檢查與核准關卡
-- **核准**：agent 得到 `pending_approval: <id>` → 你執行 `uran approval approve <id>` → agent 帶 `approval_id` 重試
+- **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
+    - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
+    - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
+    - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`
+    - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試
+    - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
@@ -203,6 +208,9 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 核准：每次
 - `approval_status`：查核准的結果：`approved`、`denied`、`expired` 等
     - `request_approval` 24 小時內沒有回覆為 `expired`
+- `wait_approval`：等一個核准有結果，最多 10 分鐘，回傳同 `approval_status`
+    - 只能等自己的核准
+    - 不會自動重試，`approved` 後自己帶 `approval_id` 重試
 - `request_package`：申請 Environment 白名單外的套件，一次一個，不可含 `*`
     - Environment 的 `package_requests = deny` 時拒絕
     - Environment 依送出請求的容器 (來源 IP) 決定：設定的，或 agent 執行中的 session 開始時的

@@ -14,7 +14,7 @@ import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
 import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
-import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket } from "../lib/board";
+import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
 import { safeLink } from "./Tasks";
@@ -193,19 +193,28 @@ function WaitChip({ t }: { t: Ticket }) {
   );
 }
 
+const TONE: Record<DoneItem["outcome"], string> = { done: "ok", failed: "bad", other: "wait" };
+
+/** 結束的結果：完成 ✓、失敗 ✗ (紅)、取消、重新排入、停止 ■ (灰) */
+function EndIcon({ d, size }: { d: DoneItem; size: number }) {
+  return (
+    <span className={d.outcome === "failed" ? "c-bad" : "dim"} role="img" aria-label={d.label}>
+      <Icon name={d.outcome === "done" ? "check" : d.outcome === "failed" ? "x" : "stop"} size={size} />
+    </span>
+  );
+}
+
 /** 結束的執行 (縮小版)：結果、編號、標題、Agent、多久以前 */
 function DoneChip({ d }: { d: DoneItem }) {
   return (
-    <li className={d.failed ? "bd-chip bad" : "bd-chip"} title={d.text ? clean(d.text) : undefined}>
-      <span className={d.failed ? "c-bad" : "dim"} role="img" aria-label={d.failed ? "失敗" : "完成"}>
-        <Icon name={d.failed ? "x" : "check"} size={14} />
-      </span>
-      <a href={href({ page: "overview", task: d.run.task_id })}>
-        <b>#{d.run.task_id}</b>
+    <li className={d.outcome === "failed" ? "bd-chip bad" : "bd-chip"} title={d.text ? clean(d.text) : undefined}>
+      <EndIcon d={d} size={14} />
+      <a href={href({ page: "overview", task: d.taskId })}>
+        <b>#{d.taskId}</b>
       </a>
-      <Txt value={d.run.task_title ?? ""} />
+      <Txt value={d.title ?? ""} />
       <span className="dim">
-        <Txt value={d.run.agent} /> · {ago(d.ago)}
+        <Txt value={d.agent ?? "—"} /> · {SOURCE_TEXT[d.source] ?? d.source} · {ago(d.ago)}
       </span>
     </li>
   );
@@ -336,39 +345,48 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
 }
 
 function DoneCard({ d, known, onAgent }: { d: DoneItem; known: boolean; onAgent: (name: string, from?: EventTarget | null) => void }) {
-  const name = workerName(d.run.agent, d.slot);
-  const title = d.run.session ? `${clean(d.run.agent)} · session ${d.run.session}` : clean(d.run.agent);
+  const agent = d.agent ?? "";
+  const name = d.agent === null ? "—" : workerName(agent, d.slot);
+  const title = d.run?.session ? `${clean(agent)} · session ${d.run.session}` : clean(agent);
+  const source = SOURCE_TEXT[d.source] ?? d.source;
   return (
-    <article className="bd-tk bd-done" aria-label={`${name} 任務 #${d.run.task_id}`}>
+    <article className="bd-tk bd-done" aria-label={`${name} 任務 #${d.taskId}`}>
       <header>
         {/* 已改名或移除的 Agent (歷史紀錄不改) 沒有資料：不給連結 */}
-        <AgentName agent={d.run.agent} label={name} title={title} known={known} onAgent={onAgent} />
-        <CardState tone={d.failed ? "bad" : "ok"} label={d.failed ? "失敗" : "完成"}>
-          <span className="bd-ago" title={d.run.ended_ms !== null ? `結束：${formatTime(new Date(d.run.ended_ms).toISOString())}` : undefined}>
+        {d.agent === null ? <span className="dim">—</span> : <AgentName agent={agent} label={name} title={title} known={known} onAgent={onAgent} />}
+        <CardState tone={TONE[d.outcome]} label={d.label}>
+          <span className="bd-ago" title={`結束：${formatTime(new Date(d.endedMs).toISOString())}`}>
             {" · "}
             {ago(d.ago)}
           </span>
         </CardState>
       </header>
       <h3 className="bd-tk-b">
-        <TaskRef id={d.run.task_id} title={d.run.task_title} />
+        <TaskRef id={d.taskId} title={d.title} />
       </h3>
       <div className="bd-meta dim">
-        <Origin o={d.run.origin ?? null} />
-        <span title={formatTime(new Date(d.run.started_ms).toISOString())}>
-          <Ii name="clock" label="開始" /> {formatHm(new Date(d.run.started_ms))}
+        <Origin o={d.origin} />
+        <span title="由誰完成">
+          <Ii name="bot" label="完成於" /> {source}
         </span>
-        <span>
-          <Ii name="hour" label="用時" /> {formatDuration(d.seconds)}
-        </span>
+        {d.run && (
+          <span title={formatTime(new Date(d.run.started_ms).toISOString())}>
+            <Ii name="clock" label="開始" /> {formatHm(new Date(d.run.started_ms))}
+          </span>
+        )}
+        {d.seconds !== null && (
+          <span>
+            <Ii name="hour" label="用時" /> {formatDuration(d.seconds)}
+          </span>
+        )}
       </div>
       {d.text && (
-        <span className={d.failed ? "bd-d-t bad" : "bd-d-t"} title={clean((d.run.result ?? "").split("\n", 1)[0])}>
-          {d.failed && <Icon name="alert" size={14} />}
+        <span className={d.outcome === "failed" ? "bd-d-t bad" : "bd-d-t"} title={clean(d.raw)}>
+          {d.outcome === "failed" && <Icon name="alert" size={14} />}
           {clean(d.text)}
         </span>
       )}
-      <UsageLine u={d.run.usage ?? null} />
+      <UsageLine u={d.usage} />
     </article>
   );
 }
@@ -399,22 +417,20 @@ function DoneWidth() {
 
 /** 完成序列的一行 (清單模式)：結果、任務、Agent、來源、用時、結束、tool、token */
 function DoneRow({ d }: { d: DoneItem }) {
-  const u = d.run.usage ?? null;
+  const u = d.usage;
   return (
     <tr title={d.text ? clean(d.text) : undefined}>
       <td>
-        <span className={d.failed ? "c-bad" : "dim"} role="img" aria-label={d.failed ? "失敗" : "完成"}>
-          <Icon name={d.failed ? "x" : "check"} size={12} />
-        </span>
+        <EndIcon d={d} size={12} />
       </td>
       <td className="ellipsis ov-grow">
-        <a href={href({ page: "overview", task: d.run.task_id })}>#{d.run.task_id}</a> <Txt value={d.run.task_title ?? ""} />
+        <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <Txt value={d.title ?? ""} />
       </td>
       <td>
-        <Txt value={d.run.agent} />
+        <Txt value={d.agent ?? "—"} /> <span className="dim">· {SOURCE_TEXT[d.source] ?? d.source}</span>
       </td>
-      <td className="dim">{d.run.origin ? <Txt value={originLabel(d.run.origin)} /> : "—"}</td>
-      <td className="num dim">{formatDuration(d.seconds)}</td>
+      <td className="dim">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
+      <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
       <td className="num dim">{ago(d.ago)}</td>
       <td className="num">{u ? compactCount(u.tools) : "—"}</td>
       <td className="num">{u ? `${compactCount(u.input_tokens)} / ${compactCount(u.output_tokens)}` : "—"}</td>
@@ -495,7 +511,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const pick = mode.agent ?? "";
   const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
   const doneAll = board?.done ?? [];
-  const doneShown = pick === "" ? doneAll : doneAll.filter((d) => d.run.agent === pick);
+  const doneShown = pick === "" ? doneAll : doneAll.filter((d) => d.agent === pick);
   const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
   const waiting = mode.wait === "mini" ? mine.filter(isWaiting) : [];
   // widget 中最多兩列
@@ -549,13 +565,13 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
         {doneShown.length === 0 && <p className="bd-empty">還沒有完成的任務</p>}
         <div ref={full ? undefined : recentRef} className={full ? "bd-tks done one" : "bd-tks done"}>
           {doneShown.slice(0, first).map((d) => (
-            <DoneCard key={d.run.run_id} d={d} known={known.has(d.run.agent)} onAgent={onAgent} />
+            <DoneCard key={d.key} d={d} known={d.agent !== null && known.has(d.agent)} onAgent={onAgent} />
           ))}
         </div>
         {rest.length > 0 && mode.recent === "mini" && (
           <ul className="bd-chips" aria-label="更早完成的任務">
             {rest.map((d) => (
-              <DoneChip key={d.run.run_id} d={d} />
+              <DoneChip key={d.key} d={d} />
             ))}
           </ul>
         )}
@@ -575,7 +591,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
             </thead>
             <tbody>
               {rest.map((d) => (
-                <DoneRow key={d.run.run_id} d={d} />
+                <DoneRow key={d.key} d={d} />
               ))}
             </tbody>
           </table>

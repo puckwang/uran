@@ -684,7 +684,8 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 9] = [
+const SHARED_DEADLINE_OPS: [&str; 10] = [
+    "web_update",
     "comment",
     "review",
     "resolve_thread",
@@ -1235,6 +1236,11 @@ impl Link {
                 .map(|c| json!(c));
                 self.release(&keys).await;
                 out
+            }
+            // WebUI 的 GitLab 頁 (使用者本人的操作；不檢查 gitlab.allow.*)
+            "web_list" | "web_item" | "web_mine" | "web_watch" | "web_update" => {
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                crate::web::dispatch(&r.gl, &r.cfg, &req.op, req.args).await
             }
             "mr_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;

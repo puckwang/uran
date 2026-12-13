@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { AgentView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
+import type { AgentView, ChatList, ChatStarted, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
@@ -151,8 +151,10 @@ export function checkIid(s: string): string | null {
 }
 
 /** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或交給 Auto 的規則；例如依 review 的結論 amend) */
-function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void }) {
+export function MrDialog({ initial, agents, onClose, onCreated, startable = false }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void; startable?: boolean }) {
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
+  /** 建立後立即開始 (選了 Agent 時；docs/web/gitlab.md「指派給 Agent」) */
+  const [startNow, setStartNow] = useState(false);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const { busy, run } = useBusy();
   const kind = d.kind ?? "mr";
@@ -184,6 +186,16 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
       try {
         const r = await api<Created>("/api/tasks/mr", { method: "POST", body: mrRequest({ ...d, agent }) });
         onCreated(r.id);
+        if (startable && startNow && agent !== BY_RULES) {
+          try {
+            const c = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, task_id: r.id } });
+            onClose();
+            go({ page: "chats", id: c.id });
+          } catch (x) {
+            setErrors({ form: `已建立任務 #${r.id}，但無法開始：${x instanceof ApiError ? x.message : "請求失敗"}` });
+          }
+          return;
+        }
         onClose();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
@@ -214,6 +226,12 @@ function MrDialog({ initial, agents, onClose, onCreated }: { initial: MrDraft | 
         <Field label="內容 (要做什麼，例如 review 的結論)" error={errors.body}>
           <textarea name="body" rows={8} value={d.body} onChange={(e) => set("body")(e.target.value)} />
         </Field>
+        {startable && agent !== BY_RULES && (
+          <label className="check">
+            <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} />
+            建立後立即開始
+          </label>
+        )}
         <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
