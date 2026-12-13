@@ -21,6 +21,7 @@
     - 都不能用時說明原因
     - `uran config set engine podman|docker` 指定後不改用另一個
 - **錯誤**：exit code 2
+- **輸出被關閉** (例：`uran status | grep -q`)：不顯示錯誤，exit code 141
 - **寫設定**：不蓋掉 WebUI 或另一個 uran 同時存的變更
     - 等待超過 30 秒時失敗
 - **時間**：顯示為主機時區加相對時間，例：`2026-12-02 11:14 (3 min ago)`

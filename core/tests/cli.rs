@@ -1545,3 +1545,25 @@ fn chats_are_listed_shown_and_refused_from_the_cli() {
     let out = run(&e, &e.home, &["chat", "stop", ID], None);
     assert!(stderr(&out).contains("no running turn"), "{}", stderr(&out));
 }
+
+/// 讀取端已關閉的 stdout (例：`uran network list | grep -q`)：不 panic，安靜結束 (exit 141)
+#[test]
+fn closed_stdout_exits_quietly() {
+    let e = env();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_uran"))
+        .args(["network", "list"])
+        .current_dir(&e.home)
+        .env("HOME", &e.home)
+        .env_remove("URAN_HOME")
+        .env("PATH", "/nonexistent-uran-test")
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(141), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

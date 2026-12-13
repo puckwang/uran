@@ -142,6 +142,8 @@ done
 
 log "agent folder"
 "$UR" agent main --shell -- true </dev/null
+# list_tasks 只列可以直接接手的任務 (指定給自己或符合自己的 Auto 規則)：main 接 MR
+"$UR" auto rule add main --kind mr
 
 log "GitLab To-Do → Task List (polling at most every 60 s)"
 mr=""
@@ -151,15 +153,19 @@ for _ in $(seq 1 60); do
     sleep 5
 done
 check "trusted To-Do becomes a task" test -n "$mr"
+# 以主機的 task list 計數 (list_tasks 只列 main 可接手的任務，會漏掉其他類型或範圍的任務)
 check "only the trusted To-Do (mallory's is refused)" \
-    test "$(mcp main list_tasks '{}' | jq '[.[] | select(.source == "gitlab")] | length')" = 1
-marked=""
-for _ in $(seq 1 30); do
-    log_has 'any(.[]; .path == "/api/v4/todos/1/mark_as_done")' && marked=1 && break
-    sleep 1
-done
-check "trusted To-Do is marked done after core accepts it" test -n "$marked"
-refuse "refused To-Do stays pending" log_has 'any(.[]; .path == "/api/v4/todos/2/mark_as_done")' 
+    test "$("$UR" task list --all | awk '$3 == "gitlab"' | wc -l)" -eq 1
+todo_done() { # $1=To-Do id：等待 oberon 標為 done
+    for _ in $(seq 1 30); do
+        log_has "any(.[]; .path == \"/api/v4/todos/$1/mark_as_done\")" && return 0
+        sleep 1
+    done
+    return 1
+}
+check "trusted To-Do is marked done after core accepts it" todo_done 1
+# 觸發者不可信而略過的 To-Do 也標為 done (不累積)，但不成為任務 (上面只有一個 gitlab 任務)
+check "refused To-Do is dismissed (marked done)" todo_done 2
 
 log "claim → checkout"
 mcp main claim_task "{\"id\": $mr}" >/dev/null
@@ -230,16 +236,19 @@ fails_with "agent cannot change hook scripts" "Read-only file system" 'echo x > 
 fails_with "agent cannot move ~/.claude away" "busy" 'mv ~/.claude ~/.claude-moved'
 fails_with "agent cannot replace settings.json" "busy" 'mv ~/.claude/settings.json ~/.claude/s.bak'
 check "agent can still write its own state under ~/.claude" in_agent sh -c 'mkdir -p ~/.claude/projects && touch ~/.claude/projects/.e2e && rm ~/.claude/projects/.e2e'
-same_as_host() { [ "$(in_agent cat /home/agent/.claude/settings.json)" = "$(cat "$HOME/.uran/claude/settings.json")" ]; }
-check "agent sees ~/.uran/claude/settings.json" same_as_host
+# 容器內的 settings.json 是「全域 + Environment」的合併結果 (build/claude/<Environment>/settings.json)
+same_as_host() { [ "$(in_agent cat /home/agent/.claude/settings.json)" = "$(cat "$HOME/.uran/build/claude/default/settings.json")" ]; }
+check "agent sees the merged settings.json" same_as_host
 agent_id() { "$ENGINE" inspect -f '{{.Id}}' uran-agent; }
-# 使用者在主機上修改 (編輯器以 rename 存檔：新的 inode) 後，下一次 uran start 重建 agent 容器並套用
+# 使用者在主機上修改全域設定 (編輯器以 rename 存檔：新的 inode) 後，下一次 uran start 原地更新合併檔，
+# 執行中的 agent 容器不必重建就看得到
 before=$(agent_id)
 printf '{"effortLevel":"high"}' > "$HOME/.uran/claude/settings.json.new"
 mv "$HOME/.uran/claude/settings.json.new" "$HOME/.uran/claude/settings.json"
 "$UR" start >/dev/null
-check "uran start recreates the agent container" test "$(agent_id)" != "$before"
 check "uran start applies the edited settings" same_as_host
+check "uran start keeps the agent container" test "$(agent_id)" = "$before"
+check "the agent sees the edited value" test "$(in_agent cat /home/agent/.claude/settings.json | jq -r .effortLevel)" = high
 check "uran status reports the read-only mount" sh -c "\"$UR\" status | grep -q 'mounted read-only'"
 # 繞過：掛載點被換成指向 managed-settings 的 symlink (agent 在掛載失效時可做到；這裡由主機模擬)。
 # uran start 偵測到掛載不符而重建，重建前把掛載點換回一般檔案；managed 層不被蓋掉
@@ -252,7 +261,7 @@ check "the mountpoint is a regular file again" sh -c "[ -f '$state/settings.json
 check "the agent container was recreated" test "$(agent_id)" != "$before"
 managed_intact() { [ "$(in_agent cat /etc/claude-code/managed-settings.json)" = "$(cat "$HOME/.uran/build/config/managed-settings.json")" ]; }
 check "managed settings are still uran's" managed_intact
-check "agent still sees ~/.uran/claude/settings.json" same_as_host
+check "agent still sees the merged settings.json" same_as_host
 # agent home 裡的 ~/.claude 掛載點被換成 symlink：同樣修復
 rm -rf "$HOME/.uran/agent/home/.claude" 2>/dev/null || true
 if [ ! -e "$HOME/.uran/agent/home/.claude" ]; then
