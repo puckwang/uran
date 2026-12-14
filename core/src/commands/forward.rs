@@ -347,12 +347,14 @@ mod tests {
         echo(v4);
         assert_eq!(run(port), (true, "pong:hello".to_string()));
         // 備援的邏輯 (沒有 IPv6 的主機也驗證)：備援位址換成另一個 loopback 位址
-        let alt = TcpListener::bind(("127.0.0.2", 0)).unwrap();
-        let port = alt.local_addr().unwrap().port();
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            echo(alt);
-            let pipe = PIPE.replace("'::1'", "'127.0.0.2'");
-            assert_eq!(run_with(&pipe, port), (true, "pong:hello".to_string()));
+        // (macOS 預設只有 127.0.0.1，不能綁 127.0.0.2 時略過這一段)
+        if let Ok(alt) = TcpListener::bind(("127.0.0.2", 0)) {
+            let port = alt.local_addr().unwrap().port();
+            if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                echo(alt);
+                let pipe = PIPE.replace("'::1'", "'127.0.0.2'");
+                assert_eq!(run_with(&pipe, port), (true, "pong:hello".to_string()));
+            }
         }
         if let Ok(v6) = TcpListener::bind(("::1", 0)) {
             let port = v6.local_addr().unwrap().port();
