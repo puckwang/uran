@@ -1962,6 +1962,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(draft_note(out, draft))
         }
         "review" => {
+            let raw = req.args.clone();
             let a: ReviewArgs = args(req.args)?;
             let ext = own_item(store, env, positive(a.id)?, agent)?;
             if ext.kind != "mr" {
@@ -1974,6 +1975,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     let text = a.body.unwrap_or_else(|| "需要修改，詳見其他留言。".into());
                     let body = clean_comment(env, "mr", &format!("**要求修改**\n\n{text}"))?;
                     let body = decorated(env, agent, &body, "")?;
+                    // 留言的權限為詢問時同 comment：核准綁定 agent、任務與參數
+                    let summary = format!(
+                        "{agent} wants to request changes on {}: {}",
+                        item_ref(&ext),
+                        one_line(&body, MAX_ASK_COMMENT)
+                    );
+                    if let Some(p) = ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
+                        return Ok(p);
+                    }
                     let mut call = json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "body": body});
                     let draft = as_draft(env, "mr", &mut call);
                     let out = link.call("comment", call, oberon::COMMENT_TIMEOUT)?;
@@ -1992,15 +2002,31 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
                 "reviewed" => {
                     env.gitlab().require(env.gitlab().allow.comment, "comment")?;
-                    if a.approval_id.is_some() {
-                        return Err(Error::new("approval_id is only for approve and unapprove"));
-                    }
                     // 送出審查的 draft note 不能是 internal：internal 設定時只送固定文字 (agent 的內容不送)。
                     // gitlab.mr.comment_draft：agent 的內容也不送 (留言要經使用者送出)，等待中的 draft 不刪除
                     let public = env.gitlab().comment_visibility == "public";
                     let drafts = env.gitlab().mr.comment_draft;
                     let body = match a.body.as_deref() {
-                        Some(b) if public && !drafts => decorated(env, agent, &clean_comment(env, "mr", b)?, "")?,
+                        Some(b) if public && !drafts => {
+                            let body = decorated(env, agent, &clean_comment(env, "mr", b)?, "")?;
+                            // agent 的內容會發出：留言的權限為詢問時同 comment
+                            let summary = format!(
+                                "{agent} wants to mark {} as reviewed: {}",
+                                item_ref(&ext),
+                                one_line(&body, MAX_ASK_COMMENT)
+                            );
+                            if let Some(p) =
+                                ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)?
+                            {
+                                return Ok(p);
+                            }
+                            body
+                        }
+                        _ if a.approval_id.is_some() => {
+                            return Err(Error::new(
+                                "approval_id is only for approve, unapprove and reviews with a body",
+                            ));
+                        }
                         _ => crate::notices::REVIEW_DONE.to_string(),
                     };
                     let mut call =
@@ -9619,6 +9645,61 @@ mod tests {
                 .contains("resolve a thread on g/p!3")
         );
         assert_eq!(sent("resolve_thread"), 0);
+        // review 的要求修改、帶內容的 Reviewed (公開留言) 也跟著 comment 的權限；核准綁定內容
+        let r = call(
+            &env,
+            "main",
+            "review",
+            json!({"id": id, "action": "request_changes", "body": "fix"}),
+        );
+        let ap = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert!(
+            s.approval(ap)
+                .unwrap()
+                .unwrap()
+                .summary
+                .contains("request changes on g/p!3")
+        );
+        assert_eq!(sent("comment"), 1, "nothing posted before approval");
+        s.decide(ap, true).unwrap();
+        let other = call(
+            &env,
+            "main",
+            "review",
+            json!({"id": id, "action": "request_changes", "body": "other", "approval_id": ap}),
+        );
+        assert!(other["error"].is_string(), "{other}");
+        let ok = call(
+            &env,
+            "main",
+            "review",
+            json!({"id": id, "action": "request_changes", "body": "fix", "approval_id": ap}),
+        );
+        assert!(ok["error"].is_null(), "{ok}");
+        assert_eq!(sent("comment"), 2);
+        env.gitlab.comment_visibility = "public".into();
+        let reviews = sent("review");
+        let r = call(
+            &env,
+            "main",
+            "review",
+            json!({"id": id, "action": "reviewed", "body": "LGTM"}),
+        );
+        assert!(r["result"]["pending_approval"].is_i64(), "{r}");
+        assert_eq!(sent("review"), reviews, "nothing posted before approval");
+        // 不帶內容：固定文字，不需核准；帶 approval_id 拒絕
+        let plain = call(&env, "main", "review", json!({"id": id, "action": "reviewed"}));
+        assert!(plain["error"].is_null(), "{plain}");
+        let stray = call(
+            &env,
+            "main",
+            "review",
+            json!({"id": id, "action": "reviewed", "approval_id": 1}),
+        );
+        assert!(stray["error"].is_string(), "{stray}");
+        env.gitlab.comment_visibility = "internal".into();
         // 允許：直接送出；拒絕：錯誤
         env.gitlab.approval.comment = "auto".into();
         assert!(call(&env, "main", "comment", json!({"id": id, "body": "ok"}))["error"].is_null());

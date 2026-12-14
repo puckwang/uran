@@ -755,7 +755,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "review",
-            "description": "For a merge request task you claimed: approve, unapprove (both need gitlab.allow.approve and usually the user's approval: the call waits up to 10 minutes for it and then completes; if nobody decides in time it returns pending_approval: call wait_approval, then again with approval_id), request_changes (posts body as a comment) or reviewed (when you have finished: submits your review and sets the bot's reviewer state to Reviewed; body is sent only when comments are public).",
+            "description": "For a merge request task you claimed: approve, unapprove (both need gitlab.allow.approve and usually the user's approval: the call waits up to 10 minutes for it and then completes; if nobody decides in time it returns pending_approval: call wait_approval, then again with approval_id), request_changes (posts body as a comment) or reviewed (when you have finished: submits your review and sets the bot's reviewer state to Reviewed; body is sent only when comments are public). When the user asks before comments, request_changes and reviewed with a body wait for approval like comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
