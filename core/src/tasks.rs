@@ -1585,15 +1585,22 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 這個分支是 uran 建立的 (push 時新建，記為 `branch_created <分支> @<專案>`；任何任務、任何 agent)。
-    pub fn branch_created(&self, project_id: u64, branch: &str) -> Result<bool> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE event = ?1)",
-                [format!("branch_created {branch} @{project_id}")],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(|e| self.db(e))
+    /// uran 建立的分支最後一次由 uran 推上的 commit (`branch_head <分支> @<專案> <commit>`；任何任務、任何 agent)。
+    /// 分支名稱大小寫須相同；沒有紀錄時為 `None`。oberon 只在 GitLab 上的分支現在就是這個 commit 時當成 uran 的分支
+    /// (之後有人推過、或刪掉後別人建立同名分支，都算別人的)
+    pub fn branch_head(&self, project_id: u64, branch: &str) -> Result<Option<String>> {
+        let prefix = format!("branch_head {branch} @{project_id} ");
+        let mut stmt = self
+            .conn
+            .prepare("SELECT event FROM events WHERE substr(event, 1, ?1) = ?2 ORDER BY id DESC LIMIT 1")
+            .map_err(|e| self.db(e))?;
+        let ev: Option<String> = stmt
+            .query_row(params![prefix.len() as i64, prefix], |r| r.get(0))
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(ev
+            .and_then(|e| e.strip_prefix(&prefix).map(str::to_string))
+            .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())))
     }
 
     /// push 過的分支與推到的專案 (`push <branch> @<project>`；舊版的 `push <branch>` 沒有專案)。

@@ -113,7 +113,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 
 - **可以直接推**：預設分支以外、沒有保護的分支
     - 新分支 (GitLab 上還沒有；GitLab 再依 bot 的權限判斷)
-    - uran 建立的分支：這個 uran 推過而建立的 (記在任務)，或以 `gitlab.branch_prefix` (預設 `uran/`)、`gitlab.extra_branch_prefixes` 開頭的 (大小寫要相同)
+    - uran 建立的分支：這個 uran 推過而建立、GitLab 上仍是 uran 最後推上的 commit (之後有人推過或同名重建的算別人的)，或以 `gitlab.branch_prefix` (預設 `uran/`)、`gitlab.extra_branch_prefixes` 開頭的 (大小寫要相同)
 - **別人的分支**：已存在、不是 uran 建立的分支，或別人開的 MR 的來源分支
     - 依 [`gitlab.push_foreign`](configuration.md)：`ask` (預設) 每次都要核准，核准綁定 commit；`allow` 直接推；`deny` 拒絕
     - 只能 fast-forward，不可 force push

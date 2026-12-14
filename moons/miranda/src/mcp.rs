@@ -1904,7 +1904,7 @@ pub async fn handle(
             let started = tokio::time::Instant::now();
             let reply = if op == "wait_approval" {
                 let ap = args.get("approval_id").and_then(Value::as_u64).unwrap_or(0);
-                wait_decision(ap, APPROVAL_WAIT, agent, session, relay, source)
+                wait_decision(ap, approval_wait(), agent, session, relay, source)
                     .await
                     .map(status_view)
             } else {
@@ -1965,6 +1965,20 @@ const APPROVAL_POLL: Duration = Duration::from_millis(5);
 const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 #[cfg(test)]
 const APPROVAL_WAIT: Duration = Duration::from_millis(300);
+
+/// 等核准的上限：[`APPROVAL_WAIT`]；環境變數 `MIRANDA_APPROVAL_WAIT_SECS` (跨程序的整合測試用) 只能縮短，
+/// 不是整數或超過上限時忽略
+fn approval_wait() -> Duration {
+    static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| shorter_wait(std::env::var("MIRANDA_APPROVAL_WAIT_SECS").ok().as_deref()))
+}
+
+fn shorter_wait(v: Option<&str>) -> Duration {
+    v.and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .filter(|d| *d < APPROVAL_WAIT)
+        .unwrap_or(APPROVAL_WAIT)
+}
 /// 每個 agent 同時等待核准的呼叫上限：超過時直接回 `pending_approval`
 const MAX_WAITING: usize = 8;
 /// 一次 tool 呼叫 (第一次呼叫、等核准、重試) 的總時間上限：Claude Code 的 `MCP_TOOL_TIMEOUT`
@@ -1973,7 +1987,7 @@ pub const TOOL_BUDGET: Duration = Duration::from_secs(1290);
 
 /// 還能等核准多久：[`APPROVAL_WAIT`] 與總時間剩下的較短者
 fn wait_limit(elapsed: Duration, budget: Duration) -> Duration {
-    APPROVAL_WAIT.min(budget.saturating_sub(elapsed))
+    approval_wait().min(budget.saturating_sub(elapsed))
 }
 
 /// 核准後能不能自動重試：重試的上限 (`timeout`) 要在總時間之內，否則回傳核准的結果，由 agent 自己帶 `approval_id` 再呼叫
@@ -3255,6 +3269,12 @@ mod tests {
         );
         let s = Duration::from_secs;
         assert_eq!(wait_limit(Duration::ZERO, TOOL_BUDGET), APPROVAL_WAIT);
+        // 環境變數只能縮短 (負數、小數、超過上限、空白都忽略)
+        assert_eq!(shorter_wait(None), APPROVAL_WAIT);
+        assert_eq!(shorter_wait(Some("0")), Duration::ZERO);
+        for v in ["-1", "0.1", "", " 0", "999999", "1e3"] {
+            assert_eq!(shorter_wait(Some(v)), APPROVAL_WAIT, "{v}");
+        }
         assert_eq!(wait_limit(s(1290), TOOL_BUDGET), Duration::ZERO);
         assert_eq!(wait_limit(s(2000), TOOL_BUDGET), Duration::ZERO);
         assert_eq!(wait_limit(s(1), s(1)), Duration::ZERO);

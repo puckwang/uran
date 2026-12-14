@@ -344,7 +344,7 @@ impl Git {
     }
 
     /// `rev` 的 tree 中的 submodule (gitlink，mode 160000)：`(commit, 路徑)`，最多 `max` 個 (超過時錯誤)
-    pub async fn gitlinks(&self, dir: &Path, rev: &str, max: usize) -> Result<Vec<(String, String)>, String> {
+    pub async fn gitlinks(&self, dir: &Path, rev: &str, max: usize) -> Result<(Vec<(String, String)>, bool), String> {
         if !valid_sha(rev) {
             return Err("invalid revision".into());
         }
@@ -359,13 +359,13 @@ impl Git {
                 if !valid_sha(sha) {
                     return Err("ls-tree: invalid object name".into());
                 }
-                links.push((sha.to_string(), path.to_string()));
-                if links.len() > max {
-                    return Err(format!("more than {max} submodules"));
+                if links.len() == max {
+                    return Ok((links, true));
                 }
+                links.push((sha.to_string(), path.to_string()));
             }
         }
-        Ok(links)
+        Ok((links, false))
     }
 
     /// `rev` 的 `.gitmodules` 中每個 submodule 的 `(path, url)` (以 `git config --blob` 解析，不執行任何設定)；

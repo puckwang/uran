@@ -1094,6 +1094,8 @@ impl GitlabConfig {
             .allow
             .entries()
             .iter()
+            // claim 只在 core 判斷 (接手任務)，oberon 的 Allow 不收
+            .filter(|(k, _)| *k != "claim")
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect();
         let ex_ids: Vec<u64> = self
@@ -1648,6 +1650,28 @@ mod tests {
     }
 
     use super::*;
+
+    /// oberon 的 `Allow` 不收未知欄位：init 的 allow 只送 oberon 認得的 (claim 只在 core)
+    #[test]
+    fn oberon_init_allow_keys() {
+        let init = GitlabConfig::default().to_init();
+        let mut keys: Vec<&str> = init["allow"].as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "approve",
+                "clone",
+                "comment",
+                "create_mr",
+                "issue_update",
+                "mr_update",
+                "process_issue",
+                "push",
+                "review_mr"
+            ]
+        );
+    }
 
     #[test]
     fn defaults_and_engine_values() {

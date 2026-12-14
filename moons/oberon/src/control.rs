@@ -638,9 +638,9 @@ struct PushArgs {
     /// 推到別人的分支 (使用者已核准或設定為允許)
     #[serde(default)]
     allow_foreign: bool,
-    /// uran 建立的分支 (core 的紀錄)
+    /// uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄；格式不對時忽略)
     #[serde(default)]
-    own_branch: bool,
+    own_head: Option<String>,
     /// 每次 push 都要核准 (`gitlab.approval.push = "ask"`)
     #[serde(default)]
     confirm: bool,
@@ -2125,7 +2125,7 @@ impl Link {
                         allow_force: a.allow_force,
                         expect_replaces: a.expect_replaces.as_deref(),
                         allow_foreign: a.allow_foreign,
-                        own_branch: a.own_branch,
+                        own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
                         confirm: a.confirm,
                     },
                 )

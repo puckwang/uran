@@ -166,6 +166,8 @@ fn start_miranda(bin: &Path, dir: &Path, home: &Path, env: Env) -> Miranda {
             .arg("serve")
             .env("MIRANDA_LISTEN", &addr)
             .env("MIRANDA_SOCKET", &socket)
+            // 要核准的呼叫立即回 pending_approval (不等使用者)，測試再以 CLI 核准
+            .env("MIRANDA_APPROVAL_WAIT_SECS", "0")
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -910,16 +912,43 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         sh(&bare, &["rev-parse", "refs/heads/uran/locked"]),
         sh(&bare, &["rev-parse", "refs/heads/main"])
     );
-    // 不是 bot 前綴、也不是別人 MR 的分支：拒絕
+    // 不在 bot 前綴的新分支：直接推；之後 uran 自己的分支 (GitLab 上仍是 uran 推上的 commit) 也直接推
     sh(&repo, &["checkout", "-q", "-b", "random-branch"]);
-    assert!(
-        mcp.tool(
+    let first = mcp
+        .tool(
             "main",
             "push",
-            json!({"id": mr, "repo": rel, "branch": "random-branch"})
+            json!({"id": mr, "repo": rel, "branch": "random-branch"}),
         )
-        .is_err()
-    );
+        .unwrap();
+    assert_eq!(first["new_branch"], true, "{first}");
+    std::fs::write(repo.join("more.rs"), "fn more() {}\n").unwrap();
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "more"]);
+    let second = mcp
+        .tool(
+            "main",
+            "push",
+            json!({"id": mr, "repo": rel, "branch": "random-branch"}),
+        )
+        .unwrap();
+    assert_eq!(second["head"], sh(&repo, &["rev-parse", "HEAD"]), "{second}");
+    // 別人在 uran 之後推過 (或刪掉後同名重建)：算別人的分支，要核准 (gitlab.push_foreign = ask)，推之前不動
+    let theirs = sh(&bare, &["rev-parse", "refs/heads/main"]);
+    sh(&bare, &["update-ref", "refs/heads/random-branch", &theirs]);
+    sh(&repo, &["reset", "-q", "--hard", &theirs]);
+    std::fs::write(repo.join("again.rs"), "fn again() {}\n").unwrap();
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "again"]);
+    let pending = mcp
+        .tool(
+            "main",
+            "push",
+            json!({"id": mr, "repo": rel, "branch": "random-branch"}),
+        )
+        .unwrap();
+    assert!(pending["pending_approval"].as_i64().is_some(), "{pending}");
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/random-branch"]), theirs);
     // 審查完成：draft note 送出時帶 reviewer_state，GitLab 才會把 bot 的 reviewer 狀態設為 Reviewed (#13)
     mcp.tool(
         "main",

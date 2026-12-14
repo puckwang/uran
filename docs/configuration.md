@@ -344,6 +344,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - `2026120501_agents`：移除 `auto.max_agents`、`auto.task_minutes`、`auto.daily_limit`，自動套用
     - 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移
 - `2026121401_remove_auto`：移除 `[auto]` 與各 Agent 的 `auto` (規則、並行數、分鐘數)，自動套用
+    - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。

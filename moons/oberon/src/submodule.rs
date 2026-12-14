@@ -119,6 +119,26 @@ pub fn project_path(url: &str, base: &str, parent: &str) -> Result<String, &'sta
     Ok(path.to_string())
 }
 
+/// [`deliver_all`] 的錯誤 (讀不到上層 repo 的 gitlink 等) 不讓上層的交付失敗：記成略過
+#[allow(clippy::too_many_arguments)]
+pub async fn deliver_or_skip(
+    gl: &GitLab,
+    cfg: &Init,
+    env: &Env<'_>,
+    project: &Project,
+    agent: &str,
+    rel: &str,
+    head: &str,
+    out: &mut Subs,
+) {
+    if let Err(e) = deliver_all(gl, cfg, env, project, agent, rel, head, 1, out).await {
+        out.skipped.push(Skipped {
+            path: crate::clean(rel, 512, true),
+            reason: crate::clean(&format!("submodules: {e}"), 200, true),
+        });
+    }
+}
+
 /// `rel` (剛交付的 `project` repo，`head` 為交付的 commit) 底下的 submodule 逐一交付 (同一個 GitLab、範圍內)。
 /// 遞迴到 [`MAX_DEPTH`] 層；略過的寫進 `out.skipped`。只有讀不到上層 repo 時錯誤
 #[allow(clippy::too_many_arguments)]
@@ -135,7 +155,13 @@ pub fn deliver_all<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         let mirror = env.mirrors.path(project.id);
-        let links = env.git.gitlinks(&mirror, head, MAX_TOTAL).await?;
+        let (links, more) = env.git.gitlinks(&mirror, head, MAX_TOTAL).await?;
+        if more {
+            out.skipped.push(Skipped {
+                path: crate::clean(rel, 512, true),
+                reason: format!("more than {MAX_TOTAL} submodules: only the first {MAX_TOTAL} are considered"),
+            });
+        }
         if links.is_empty() {
             return Ok(());
         }
@@ -213,8 +239,13 @@ pub fn deliver_all<'a>(
                         project: crate::clean(&sub.path_with_namespace, 255, true),
                         head: d.head.clone(),
                     });
-                    if d.created {
-                        deliver_all(gl, cfg, env, &sub, agent, &sub_rel, &d.head, depth + 1, out).await?;
+                    if d.created
+                        && let Err(e) = deliver_all(gl, cfg, env, &sub, agent, &sub_rel, &d.head, depth + 1, out).await
+                    {
+                        out.skipped.push(Skipped {
+                            path: crate::clean(&shown, 512, true),
+                            reason: crate::clean(&format!("its submodules: {e}"), 200, true),
+                        });
                     }
                 }
                 Err(e) => out.skipped.push(Skipped {

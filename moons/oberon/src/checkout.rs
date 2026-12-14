@@ -812,7 +812,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     if let (Some(d), Some(rel)) = (&delivered, req.repo)
         && d.created
     {
-        crate::submodule::deliver_all(gl, cfg, env, &project, req.agent, rel, &d.head, 1, &mut subs).await?;
+        crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, &d.head, &mut subs).await;
     }
     let dest = context_dir(env.root, req.agent, &project.path_with_namespace, req.kind, req.iid)?;
     let (head, stat) = delivered
@@ -1321,7 +1321,7 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
     let mut subs = crate::submodule::Subs::default();
     if d.created {
-        crate::submodule::deliver_all(gl, cfg, env, &project, t.agent, t.repo, &d.head, 1, &mut subs).await?;
+        crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d.head, &mut subs).await;
     }
     Ok(Cloned {
         project_id: t.project,

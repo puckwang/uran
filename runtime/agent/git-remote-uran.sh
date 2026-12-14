@@ -49,7 +49,10 @@ push_one() {
   is_error="$(jq -r '(.error != null) or (.result.isError == true)' <<<"$resp" 2>/dev/null)" || is_error=true
   text="$(jq -r '.error.message // .result.content[0].text // "invalid response"' <<<"$resp" 2>/dev/null)" || text="invalid response"
   printf 'uran: %s\n' "$text" >&2
-  if [[ "$is_error" == false ]] && ! jq -e '.pending_approval? != null' <<<"$text" >/dev/null 2>&1; then
+  # 推送成功才回 ok：結果要有 head (或 up_to_date)；等核准 (pending_approval) 與核准後要重送 (approval_status) 都不是推送成功
+  if [[ "$is_error" == false ]] \
+    && jq -e 'type == "object" and (.head != null or .up_to_date == true) and .pending_approval == null and .approval_status == null' \
+      <<<"$text" >/dev/null 2>&1; then
     echo ok
   else
     local first="${text%%$'\n'*}"

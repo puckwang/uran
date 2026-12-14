@@ -36,6 +36,14 @@ impl Auth {
     }
 }
 
+/// 容器有載入 API key 的檢查 (在容器內以 root 執行；值不離開容器)：daemon 的 MCP 與 WebUI 的開始共用
+pub const KEY_PROBE: [&str; 3] = ["/bin/sh", "-c", "test -n \"$ANTHROPIC_API_KEY\" && echo y"];
+
+/// [`KEY_PROBE`] 的輸出：只有 `y` 算載入 (沒有輸出、執行失敗都算沒有，fail closed)
+pub fn key_probe_ok(out: Option<&[u8]>) -> bool {
+    out.is_some_and(|o| o.trim_ascii() == b"y")
+}
+
 /// 目前的認證方式：讀不到 Secret 時視為 OAuth (fail closed)
 pub fn auth(home: &Home) -> Auth {
     match crate::secrets::get(home, API_KEY_SECRET) {

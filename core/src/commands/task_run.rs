@@ -224,10 +224,11 @@ pub(super) fn key_loaded(ctx: &Context, cfg: &Config, agent: &str) -> bool {
         return false;
     };
     let mut cmd = e.cli();
-    cmd.args(["exec", &crate::agents::container(&a.environment), "/bin/sh", "-c"])
-        .arg("test -n \"$ANTHROPIC_API_KEY\" && echo y");
-    crate::process::capture(&mut cmd, None, std::time::Duration::from_secs(10), 16)
-        .is_some_and(|o| o.trim_ascii() == b"y")
+    cmd.args(["exec", &crate::agents::container(&a.environment)])
+        .args(crate::terms::KEY_PROBE);
+    crate::terms::key_probe_ok(
+        crate::process::capture(&mut cmd, None, std::time::Duration::from_secs(10), 16).as_deref(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

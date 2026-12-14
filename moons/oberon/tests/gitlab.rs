@@ -4616,3 +4616,57 @@ async fn submodules_in_scope_are_delivered_and_others_skipped() {
             .is_none()
     );
 }
+
+/// submodule 超過上限：上層的 repo 照常交付，多的只列為略過 (不讓 clone 失敗)
+#[cfg(unix)]
+#[tokio::test]
+async fn too_many_submodules_do_not_fail_the_clone() {
+    use oberon::checkout::{CloneRequest, clone_project};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    let base = commit_files(&up, &["README.md"], "base");
+    for i in 0..25 {
+        sh(
+            &up,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{base},libs/l{i:02}"),
+            ],
+        );
+    }
+    sh(&up, &["commit", "-q", "-m", "many submodules"]);
+    let bare = tmp.path().join("bare.git");
+    serve_upstream(&s, &up, &bare, vec![]).await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let d = Delivery::new(tmp.path());
+    let cl = clone_project(
+        &gl,
+        &c,
+        &d.env(),
+        &CloneRequest {
+            agent: "main",
+            project: 7,
+            repo: "app",
+        },
+    )
+    .await
+    .unwrap();
+    assert!(d.ws.join("main/app/README.md").exists());
+    assert!(cl.submodules.is_empty(), "{cl:?}");
+    assert!(
+        cl.skipped_submodules.len() <= oberon::submodule::MAX_TOTAL + 1,
+        "{cl:?}"
+    );
+    assert!(
+        cl.skipped_submodules
+            .iter()
+            .any(|k| k.path == "app" && k.reason.contains("more than 20")),
+        "{cl:?}"
+    );
+}

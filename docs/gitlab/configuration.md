@@ -147,7 +147,7 @@
     - 執行寫進 events 與主機稽核：`auto-approved …`
     - `uran status` 會顯示設為 `auto` 的關卡
 - `gitlab.push_foreign` (預設 `ask`)：push 到不是 uran 建立的既有分支 (別人的分支或別人開的 MR)
-    - uran 建立的分支：bot 以 `push` 建立過的 (記在任務事件 `branch_created`) 或這次新建的
+    - uran 建立的分支：bot 以 `push` 建立、而且 GitLab 上的分支仍是 uran 最後推上的 commit (記在任務事件 `branch_head`)；之後有人推過、或刪掉後別人建立同名分支，都算別人的
     - `deny`：拒絕；`ask`：每次核准；`allow`：直接推
     - 一律只能 fast-forward；force push 依 `force_push`
     - 放寬需 `--yes`
@@ -193,7 +193,7 @@
 
 - **mirror**：`/mirrors/<project_id>.git`，見[架構](architecture.md)
     - `checkout`、`clone` 時更新，上游刪除的分支跟著刪除
-    - 沒有 repo 使用的 mirror 可在 WebUI 的「設定 → 維護」刪除：有登記的 repo 使用、10 分鐘內 fetch 過或不是 oberon 建立的不刪；刪除時持有 mirror 的鎖並重新檢查
+    - 沒有 repo 使用的 mirror 可在 WebUI 的「設定 → 維護」刪除 (取消登記的 repo 資料夾若還在，要一併刪除：它以 alternates 讀 mirror 的物件，mirror 刪了會壞)：有登記的 repo 使用、10 分鐘內 fetch 過或不是 oberon 建立的不刪；刪除時持有 mirror 的鎖並重新檢查
 - **submodule**：`clone` 與 `checkout` 新建 repo 時一併取得 `.gitmodules` 列出的 submodule
     - 只取同一個 GitLab、在範圍內的專案 (相對路徑、`https://`、`git@`、`ssh://git@` 且 host 相同)，以各自的 mirror 取得，固定在父 repo 記錄的 commit
     - 範圍外、其他 host、`file:`、`ext::`、帶帳號密碼、`-` 開頭、含 `%`、`?`、`#`、`\` 的網址略過，結果的 `skipped_submodules` 列出路徑與原因

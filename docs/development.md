@@ -44,7 +44,7 @@
 | A 跨程序協定 | `core/tests/protocol.rs` | 四個 binary，以環境變數指定，不需容器 |
 | B 端到端 | `core/tests/e2e/run.sh` | Docker 或 `ENGINE=podman`、openssl、jq、curl |
 
-A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve` 與假 GitLab，驗證：
+A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve` 與假 GitLab (miranda 以 `MIRANDA_APPROVAL_WAIT_SECS=0` 啟動：要核准的呼叫立即回 `pending_approval`；這個變數只能縮短等待)，驗證：
 
 | 項目 | 內容 |
 |---|---|

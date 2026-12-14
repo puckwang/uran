@@ -193,6 +193,12 @@ fn errors_and_pending_approvals_fail_the_push() {
     for reply in [
         r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"branch theirs belongs to someone else"}],"isError":true}}"#,
         r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"pending_approval\":3}"}],"isError":false}}"#,
+        // 核准太晚、miranda 沒有重送：已核准但還沒推 (agent 要帶 approval_id 再推一次)
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"approval_id\":3,\"approval_status\":\"approved\",\"note\":\"call push again\"}"}],"isError":false}}"#,
+        // 沒有 head、head 與 approval_status 並存、不是物件：都不算推送成功
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"head\":\"x\",\"approval_status\":\"approved\"}"}],"isError":false}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"\"head\""}],"isError":false}}"#,
         r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid arguments"}}"#,
         "not json",
         "",

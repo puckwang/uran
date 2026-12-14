@@ -438,7 +438,7 @@ type MirrorSort = "id" | "project" | "bytes" | "fetched" | "repos";
 const mirrorValue = (m: MirrorView, k: MirrorSort) => (k === "id" ? m.project_id : k === "project" ? (m.project === "" ? null : m.project) : k === "bytes" ? m.bytes : k === "fetched" ? (m.fetched_ms ?? null) : m.repos);
 
 const MIRROR_HELP =
-  "oberon 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 以它讀取物件。沒有 repo 登記使用的 mirror 可以刪除以釋放空間 (下次 clone 會重新下載)；有登記的 repo 時先到 Agent 頁刪除登記。最近 10 分鐘內使用過的 mirror 不能刪除。";
+  "oberon 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 以它讀取物件。沒有 repo 登記使用的 mirror 可以刪除以釋放空間 (下次 clone 會重新下載)；有登記的 repo 時先到 Agent 頁刪除登記，並刪除那個 repo 的資料夾 (它仍以這份 mirror 讀取物件)。最近 10 分鐘內使用過的 mirror 不能刪除。";
 
 export function Mirrors() {
   const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");

@@ -633,11 +633,8 @@ impl Env {
         let (Some(a), Some(exec)) = (cfg.agents.get(agent), self.exec.as_ref()) else {
             return false;
         };
-        let argv: Vec<String> = ["/bin/sh", "-c", "test -n \"$ANTHROPIC_API_KEY\" && echo y"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        exec(&crate::agents::container(&a.environment), &argv).is_some_and(|o| o.trim_ascii() == b"y")
+        let argv: Vec<String> = crate::terms::KEY_PROBE.iter().map(|s| s.to_string()).collect();
+        crate::terms::key_probe_ok(exec(&crate::agents::container(&a.environment), &argv).as_deref())
     }
 
     /// 請求所屬的 Environment：來源 IP 是某個 Environment 的固定 IP 時，必須是這個 agent 設定的 Environment，
@@ -1523,10 +1520,16 @@ fn push_task(store: &Store, env: &Env, agent: &str, project_id: u64, path: &str)
     new_repo_task(store, agent, project_id, path, &format!("push {path}"), "push")
 }
 
-/// push 成功：記下 push 的分支與專案 (`create_mr` 用)；新建的分支另記為 uran 建立的 (之後不算別人的分支)。
+/// push 成功：記下 push 的分支與專案 (`create_mr` 用)；新建的分支與 uran 自己的分支另記下推上的 commit
+/// (`branch_head`：GitLab 上還是這個 commit 時，之後的 push 不算推到別人的分支)。
+/// 自己的分支：oberon 回報不是推到別人的分支 (`foreign: false`；核准後推到別人的分支、舊版 oberon 都不算)。
 fn pushed(store: &Store, task: i64, agent: &str, project_id: u64, branch: &str, out: &Value) -> Result<()> {
-    if out.get("new_branch").and_then(Value::as_bool) == Some(true) {
-        store.event(task, agent, &format!("branch_created {branch} @{project_id}"))?;
+    let created = out.get("new_branch").and_then(Value::as_bool) == Some(true);
+    let own = out.get("foreign").and_then(Value::as_bool) == Some(false);
+    if (created || own)
+        && let Some(head) = out.get("head").and_then(Value::as_str).filter(|h| valid_sha(h))
+    {
+        store.event(task, agent, &format!("branch_head {branch} @{project_id} {head}"))?;
     }
     store.event(task, agent, &format!("push {branch} @{project_id}"))
 }
@@ -2245,9 +2248,24 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     own_external(store, env, t, agent)?;
                     t
                 }
-                (None, None) => push_task(store, env, agent, project_id, &project_name)?,
+                (None, None) => {
+                    // 登記的專案要仍在範圍內 (排除的不建立任務)
+                    if !g.contains(project_id, &reg.project_path) {
+                        return Err(Error::new(format!(
+                            "{project_name} is no longer in the gitlab scope (or is excluded)"
+                        )));
+                    }
+                    push_task(store, env, agent, project_id, &project_name)?
+                }
             };
-            let own_branch = store.branch_created(project_id, &a.branch)?;
+            // 條款風險：沒有帶 id 時 session_gate 沒有檢查到，這裡以實際的任務再檢查一次
+            if a.id.is_none()
+                && let Some(t) = store.get(task)?
+                && t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue")
+            {
+                env.terms().check_session(&t, env.key_ok(&t, agent))?;
+            }
+            let own_head = store.branch_head(project_id, &a.branch)?;
             let foreign_policy = g.push_foreign.clone();
             let link = oberon_link(env)?;
             // force push：`gitlab.force_push = "allow"` 時不需核准 (分支仍限 force_push_branches，oberon 檢查)
@@ -2261,7 +2279,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     "allow_ci": approved, "allow_large": approved,
                     "allow_force": (approved && expect.is_some_and(|(_, r)| r.is_some())) || force_allowed,
                     "allow_foreign": (approved && foreign) || foreign_policy == "allow",
-                    "own_branch": own_branch, "confirm": !approved && perm == Permission::Ask});
+                    "own_head": own_head, "confirm": !approved && perm == Permission::Ask});
                 if let Some((h, replaces)) = expect {
                     v["expect_head"] = json!(h);
                     if let Some(r) = replaces {
@@ -6354,6 +6372,71 @@ mod tests {
     /// uran 建立的 (之後的 push 帶 own_branch)；別人的分支依 push_foreign (deny 拒絕、ask 核准、allow 直接推)；
     /// approval.push = ask 時第一次呼叫帶 confirm，核准後重送 (不帶任務) 沿用核准的任務；
     /// 繞過：別的 agent 的核准、別人的任務、別的 agent 登記的 repo 都拒絕
+    /// push 不帶任務也走條款風險 (API key 多人時容器要載入 key) 與範圍的檢查：沿用的 MR 任務在沒有 key 的容器拒絕；
+    /// 排除的專案不建立 repo 任務
+    #[test]
+    fn push_without_a_task_checks_terms_and_scope() {
+        use crate::terms::{Auth, Terms};
+        let (_t, s) = store();
+        let mut env = gitlab_env(Oberon::fake(|op, args| match op {
+            "resolve_project" => Ok(json!({"project_id": 7, "path": "g/p"})),
+            "clone" => Ok(
+                json!({"repo": format!("/workspace/main/{}", args["repo"].as_str().unwrap()),
+                "head": "b".repeat(40), "created": true}),
+            ),
+            "push" => Ok(json!({"head": "a".repeat(40), "branch": args["branch"], "new_branch": true})),
+            _ => Ok(json!({"ok": true})),
+        }));
+        env.gitlab.groups = vec!["g".into()];
+        let run = |env: &Env, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "push", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let line = json!({"id": 1, "op": "clone", "agent": "main", "args": {"project": "g/p"}}).to_string();
+        let cloned: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(cloned["error"].is_null(), "{cloned}");
+        let repo = "gitlab/g/p/-/repo";
+        // agent 手上同一個專案的 MR 任務 (比 clone 的 repo 任務新)：不帶 id 時沿用它
+        let mut ext = mr_ext(7, 3);
+        ext.author = "alice".into();
+        let (mr, _) = s.add_external("MR", "", "gitlab", "k-push-terms", &ext, false).unwrap();
+        s.claim(mr, "main").unwrap();
+        let two = GitlabConfig {
+            trusted_users: vec!["alice".into(), "bob".into()],
+            bot_username: "uran-bot".into(),
+            ..Default::default()
+        };
+        env.terms_override = Some(Terms::new(Auth::ApiKey, &two));
+        let out = run(&env, json!({"repo": repo, "branch": "feat"}));
+        assert!(
+            out["error"].as_str().unwrap_or_default().contains("ANTHROPIC_API_KEY"),
+            "{out}"
+        );
+        // 帶 id 的同一個呼叫也一樣 (session_gate)
+        let out = run(&env, json!({"id": mr, "repo": repo, "branch": "feat"}));
+        assert!(
+            out["error"].as_str().unwrap_or_default().contains("ANTHROPIC_API_KEY"),
+            "{out}"
+        );
+        // 條款允許時照常沿用 MR 任務
+        env.terms_override = None;
+        let out = run(&env, json!({"repo": repo, "branch": "feat"}));
+        assert_eq!(out["result"]["id"], mr, "{out}");
+        // 排除的專案：不帶 id 時拒絕，不建立任務 (大小寫、路徑變形同 contains 的規則)
+        s.complete(mr, "main", Status::Done, "").unwrap();
+        let before = s.list(true).unwrap().len();
+        env.gitlab.exclude.projects = vec![crate::config::ProjectRef::Path("G/P".into())];
+        let out = run(&env, json!({"repo": repo, "branch": "feat"}));
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("no longer in the gitlab scope"),
+            "{out}"
+        );
+        assert_eq!(s.list(true).unwrap().len(), before, "no task was created");
+    }
+
     #[test]
     fn push_without_a_task_and_branch_owners() {
         let (_t, s) = store();
@@ -6374,8 +6457,10 @@ mod tests {
                 "push" if args["branch"] == "theirs" && args["allow_foreign"] != true => Ok(json!({
                     "needs_approval": true, "reasons": ["foreign"], "head": head, "commits": 1,
                     "foreign_mr": null, "foreign_author": null})),
+                // GitLab 上的 feat：第一次不存在 (新分支)；之後是 uran 推上的 head (own_head 相同時不是別人的)
                 "push" => Ok(json!({"head": head, "branch": args["branch"],
-                    "new_branch": args["branch"] == "feat" && args["own_branch"] != true})),
+                    "new_branch": args["branch"] == "feat" && args["own_head"].is_null(),
+                    "foreign": args["branch"] == "theirs"})),
                 _ => Ok(json!({"ok": true})),
             }
         }));
@@ -6405,18 +6490,20 @@ mod tests {
         let cloned = call!("main", "clone", json!({"project": "g/p"}));
         let task = cloned["result"]["id"].as_i64().unwrap();
 
-        // 不帶任務：沿用 clone 的任務；新分支記下，第二次 push 帶 own_branch
+        // 不帶任務：沿用 clone 的任務；新分支記下推上的 commit，第二次 push 帶 own_head
         let out = call!("main", "push", json!({"repo": repo, "branch": "feat"}));
         assert_eq!(out["result"]["id"], task, "{out}");
         assert_eq!(
-            (last_push()["own_branch"].clone(), last_push()["confirm"].clone()),
-            (json!(false), json!(false))
+            (last_push()["own_head"].clone(), last_push()["confirm"].clone()),
+            (Value::Null, json!(false))
         );
-        assert!(s.branch_created(7, "feat").unwrap());
-        assert!(!s.branch_created(8, "feat").unwrap(), "another project");
-        assert!(!s.branch_created(7, "Feat").unwrap(), "case differs");
+        let head = "a".repeat(40);
+        assert_eq!(s.branch_head(7, "feat").unwrap().as_deref(), Some(head.as_str()));
+        assert_eq!(s.branch_head(8, "feat").unwrap(), None, "another project");
+        assert_eq!(s.branch_head(7, "Feat").unwrap(), None, "case differs");
+        assert_eq!(s.branch_head(7, "fea").unwrap(), None, "prefix of the name");
         call!("main", "push", json!({"repo": repo, "branch": "feat"}));
-        assert_eq!(last_push()["own_branch"], true);
+        assert_eq!(last_push()["own_head"], json!(head));
 
         // 別人的分支：ask (預設) 要核准，摘要說明不是 uran 建立的
         let out = call!("main", "push", json!({"repo": repo, "branch": "theirs"}));
@@ -6448,6 +6535,8 @@ mod tests {
         env.gitlab.push_foreign = "allow".into();
         assert!(call!("main", "push", json!({"repo": repo, "branch": "theirs"}))["error"].is_null());
         assert_eq!(last_push()["allow_foreign"], true);
+        // 推到別人的分支 (核准或 allow) 不會變成 uran 的分支
+        assert_eq!(s.branch_head(7, "theirs").unwrap(), None);
 
         // approval.push = ask：第一次帶 confirm 並請求核准；核准後重送不帶 confirm
         env.gitlab.approval.push = "ask".into();

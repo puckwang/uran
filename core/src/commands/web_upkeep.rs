@@ -272,7 +272,7 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
         .collect();
     if !users.is_empty() {
         return Err(format!(
-            "mirror {id} is used by {} registered repositories; remove their registrations first",
+            "mirror {id} is used by {} registered repositories; remove their registrations and delete those repository folders first",
             users.len()
         ));
     }
