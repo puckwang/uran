@@ -34,6 +34,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/install-claude-native.sh", exec),
     asset!("agent/entrypoint.sh", exec),
     asset!("agent/git-credential-env.sh", exec),
+    asset!("agent/git-remote-uran.sh", exec),
     asset!("agent/nuget.config"),
     asset!("agent/check-lsp.sh", exec),
     asset!("agent/install-code-tools.sh", exec),

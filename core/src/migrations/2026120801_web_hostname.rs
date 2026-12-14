@@ -112,6 +112,9 @@ mod tests {
         let m = super::super::migrate_settings(table, &Env::new(false)).unwrap();
         assert!(m.changed && m.pending.is_none());
         assert_eq!(m.table["web"]["hostname"].as_str(), Some(NEW));
-        assert_eq!(m.table[super::super::VERSION_KEY].as_integer(), Some(2026120801));
+        assert_eq!(
+            m.table[super::super::VERSION_KEY].as_integer(),
+            Some(super::super::latest() as i64)
+        );
     }
 }

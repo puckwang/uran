@@ -19,9 +19,9 @@ use crate::admin::{
     WebView,
 };
 use crate::agents::{
-    AgentAutoStart, AgentAutoStop, AgentFile, AgentSave, AutoOrder, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove,
-    ClaudeSet, DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart,
-    ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskMr, TaskTransfer,
+    AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, DbForwardStart, EnvClaudeEdit,
+    EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
+    TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
@@ -372,14 +372,9 @@ pub enum Op {
     AgentsTodos(Empty),
     /// 任務的事件時間軸與 GitLab 連結
     TasksDetail(ById),
+    /// 執行中與最近的任務回合、等待中的任務、完成序列 (總覽的看板)
     AutoStatus(Empty),
-    /// 開啟一個 Agent 的 Auto (放寬：無人值守的 agent)；與 `uran auto start <agent> --yes` 相同的條件
-    AutoStart(AgentAutoStart),
-    /// 關閉一個 Agent 的 Auto (沒有指定時全部)
-    AutoStop(AgentAutoStop),
-    /// 分派順序
-    AutoOrder(AutoOrder),
-    /// Agent 的設定 (Environment、Auto 規則與上限、CLAUDE.md、Tool 權限)
+    /// Agent 的設定 (Environment、CLAUDE.md、Tool 權限)
     AgentsGet(ByName),
     AgentsSave(AgentSave),
     AgentsFile(AgentFile),
@@ -392,6 +387,8 @@ pub enum Op {
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
     TasksMr(TaskMr),
+    /// 一次把多個 MR、Issue 分派給一個 Agent
+    TasksDispatch(TaskDispatch),
     TasksTransfer(TaskTransfer),
     /// 回答 agent 的提問 (`ask_human`)
     TasksAnswer(TaskAnswer),
@@ -473,6 +470,7 @@ pub enum Op {
     ChatsReopen(ChatById),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
+    ChatsUnqueue(crate::chats::ChatUnqueue),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
@@ -480,6 +478,8 @@ pub enum Op {
     UpstreamsOrder(crate::registry::UpstreamOrder),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
+    /// 刪除沒有 repo 使用的 mirror
+    MirrorsDelete(crate::agents::MirrorDelete),
     /// 等待確認的設定遷移、套用 (放寬)
     MigrationsList(Empty),
     MigrationsApply(crate::settings::MigrationApply),
@@ -528,9 +528,6 @@ impl Op {
             Op::AgentsTodos(_) => "agents.todos",
             Op::TasksDetail(_) => "tasks.detail",
             Op::AutoStatus(_) => "auto.status",
-            Op::AutoStart(_) => "auto.start",
-            Op::AutoStop(_) => "auto.stop",
-            Op::AutoOrder(_) => "auto.order",
             Op::AgentsGet(_) => "agents.get",
             Op::AgentsSave(_) => "agents.save",
             Op::AgentsFile(_) => "agents.file",
@@ -541,6 +538,7 @@ impl Op {
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
+            Op::TasksDispatch(_) => "tasks.dispatch",
             Op::TasksTransfer(_) => "tasks.transfer",
             Op::TasksAnswer(_) => "tasks.answer",
             Op::MirrorsList(_) => "mirrors.list",
@@ -594,11 +592,13 @@ impl Op {
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsPermit(_) => "chats.permit",
+            Op::ChatsUnqueue(_) => "chats.unqueue",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
             Op::UpstreamsOrder(_) => "upstreams.order",
             Op::ReposRemove(_) => "repos.remove",
+            Op::MirrorsDelete(_) => "mirrors.delete",
             Op::MigrationsList(_) => "migrations.list",
             Op::MigrationsApply(_) => "migrations.apply",
             Op::GitLabList(_) => "gitlab.list",
@@ -626,9 +626,6 @@ impl Op {
                 | Op::ConfigSet(_)
                 | Op::ConfigCancel(_)
                 | Op::SecretsSet(_)
-                | Op::AutoStart(_)
-                | Op::AutoStop(_)
-                | Op::AutoOrder(_)
                 | Op::AgentsSave(_)
                 | Op::AgentsFile(_)
                 | Op::EnvironmentsSave(_)
@@ -637,6 +634,7 @@ impl Op {
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
+                | Op::TasksDispatch(_)
                 | Op::TasksTransfer(_)
                 | Op::TasksAnswer(_)
                 | Op::ClaudeSet(_)
@@ -666,10 +664,12 @@ impl Op {
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsPermit(_)
+                | Op::ChatsUnqueue(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
                 | Op::ReposRemove(_)
+                | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
                 | Op::GitLabUpdate(_)
                 | Op::GitLabWatch(_)
@@ -744,15 +744,13 @@ impl Op {
             Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
-            Op::AutoStart(a) => serde_json::to_value(a),
-            Op::AutoStop(a) => serde_json::to_value(a),
-            Op::AutoOrder(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
             Op::EnvironmentsRename(a) | Op::AgentsRename(a) => serde_json::to_value(a),
             Op::AgentsSave(a) => serde_json::to_value(a),
             Op::AgentsFile(a) => serde_json::to_value(a),
             Op::EnvironmentsSave(a) => serde_json::to_value(a),
             Op::TasksMr(a) => serde_json::to_value(a),
+            Op::TasksDispatch(a) => serde_json::to_value(a),
             Op::TasksTransfer(a) => serde_json::to_value(a),
             Op::TasksAnswer(a) => serde_json::to_value(a),
             Op::ClaudeSet(a) => serde_json::to_value(a),
@@ -800,10 +798,12 @@ impl Op {
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
+            Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
+            Op::MirrorsDelete(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
             Op::GitLabList(a) => serde_json::to_value(a),
             Op::GitLabItem(a) => serde_json::to_value(a),
@@ -906,9 +906,6 @@ impl Request {
             "agents.todos" => Op::AgentsTodos(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
             "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
-            "auto.start" => Op::AutoStart(args(raw.args).map_err(|e| (Some(id), e))?),
-            "auto.stop" => Op::AutoStop(args(raw.args).map_err(|e| (Some(id), e))?),
-            "auto.order" => Op::AutoOrder(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.get" => Op::AgentsGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.save" => Op::AgentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.file" => Op::AgentsFile(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -919,6 +916,7 @@ impl Request {
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.dispatch" => Op::TasksDispatch(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.transfer" => Op::TasksTransfer(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.answer" => Op::TasksAnswer(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.list" => Op::MirrorsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -972,11 +970,13 @@ impl Request {
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.apply" => Op::MigrationsApply(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.list" => {
@@ -1110,15 +1110,12 @@ pub struct ApprovalView {
 pub struct AgentView {
     pub name: String,
     /// `waiting` (有待核准)、`working` (有 claim 的任務且有執行中的 session)、`session` (開著 `uran agent` session)、
-    /// `idle` (Auto 開啟中、沒有任務)、`off` (沒有 session、Auto 關閉；claim 中的任務沒有執行中的 session 時
-    /// `stuck_task` 為那個任務)
+    /// `off` (沒有 session；claim 中的任務沒有執行中的 session 時 `stuck_task` 為那個任務)
     pub state: String,
     pub task_id: Option<u64>,
     pub task_title: Option<String>,
     #[serde(default)]
     pub environment: String,
-    #[serde(default)]
-    pub auto_until_ms: Option<i64>,
     #[serde(default)]
     pub sessions: u32,
     #[serde(default)]
@@ -1129,6 +1126,9 @@ pub struct AgentView {
     /// 這個 Agent 監督的 Agent (不是 supervisor 時為空)
     #[serde(default)]
     pub supervises: Vec<String>,
+    /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
@@ -1309,17 +1309,13 @@ mod tests {
             r#"{"id":8,"op":"packages.remove","actor":"uran","args":{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"pypi","name":"requests"}]}}"#,
             r#"{"id":9,"op":"csp.report","actor":"uran","args":{"directive":"script-src-elem"}}"#,
             r#"{"id":10,"op":"config.get","actor":"uran","args":{}}"#,
-            r#"{"id":11,"op":"config.set","actor":"uran","args":{"changes":[{"key":"agent.memory","value":"16g"},{"key":"workspace","value":null},{"key":"gitlab.groups","value":["a/b"]},{"key":"auto.duration_minutes","value":60},{"key":"agent.telemetry","value":false}]}}"#,
+            r#"{"id":11,"op":"config.set","actor":"uran","args":{"changes":[{"key":"agent.memory","value":"16g"},{"key":"workspace","value":null},{"key":"gitlab.groups","value":["a/b"]},{"key":"agent.telemetry","value":false}]}}"#,
             r#"{"id":12,"op":"config.cancel","actor":"uran","args":{"key":"gitlab.url"}}"#,
             r#"{"id":13,"op":"secrets.set","actor":"uran","args":{"name":"gitlab-bot-token","value":"glpat-x"}}"#,
             r#"{"id":14,"op":"version","actor":"uran","args":{}}"#,
             r#"{"id":15,"op":"system.stats","actor":"uran","args":{}}"#,
             r#"{"id":16,"op":"agents.usage","actor":"uran","args":{}}"#,
             r#"{"id":17,"op":"tasks.detail","actor":"uran","args":{"id":3}}"#,
-            r#"{"id":18,"op":"auto.start","actor":"uran","args":{"agent":"reviewer","minutes":30}}"#,
-            r#"{"id":19,"op":"auto.stop","actor":"uran","args":{}}"#,
-            r#"{"id":19,"op":"auto.stop","actor":"uran","args":{"agent":"reviewer"}}"#,
-            r#"{"id":20,"op":"auto.order","actor":"uran","args":{"agents":["a","b"]}}"#,
             r#"{"id":21,"op":"agents.get","actor":"uran","args":{"name":"main"}}"#,
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
@@ -1336,11 +1332,13 @@ mod tests {
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
             r#"{"id":26,"op":"claude.get","actor":"uran","args":{}}"#,
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
+            r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
+            r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
             r#"{"id":23,"op":"pending.list","actor":"uran","args":{}}"#,
-            r#"{"id":24,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+            r#"{"id":24,"op":"logs.get","actor":"uran","args":{"service":"tasks","lines":100}}"#,
             r#"{"id":25,"op":"learn.start","actor":"uran","args":{"minutes":10}}"#,
             r#"{"id":26,"op":"learn.apply","actor":"uran","args":{"packages":[{"ecosystem":"pypi","name":"requests"}]}}"#,
             r#"{"id":27,"op":"session.logout","actor":"uran","args":{"reason":"idle","count":1}}"#,
@@ -1421,11 +1419,10 @@ mod tests {
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":1}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"x","sha256":"y"}}"#,
             // auto、學習模式：期間有上限；沒有「指定任務」「類型」的參數
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"a","minutes":1441}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"a","minutes":30,"task":1}}"#,
-            r#"{"id":1,"op":"auto.stop","actor":"uran","args":{"agent":"Auto-1"}}"#,
-            r#"{"id":1,"op":"auto.stop","actor":"uran","args":{"all":true}}"#,
+            // Auto 已移除
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"a","minutes":30}}"#,
+            r#"{"id":1,"op":"auto.stop","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"auto.order","actor":"uran","args":{"agents":["a"]}}"#,
             r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"../x"}}"#,
             r#"{"id":1,"op":"tasks.transfer","actor":"uran","args":{"id":0,"to":"main"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":0,"text":"x"}}"#,
@@ -1434,6 +1431,14 @@ mod tests {
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"x","agent":"a"}}"#,
             r#"{"id":1,"op":"forward.stop","actor":"uran","args":{"port":0}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":0}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":0}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":-1}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7.5}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7,"force":true}}"#,
             r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
             r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"agent-edit","lines":100}}"#,
@@ -1619,6 +1624,7 @@ mod tests {
         );
         assert!(!ok(r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#).op.writes());
         for w in [
+            r#"{"id":1,"op":"tasks.dispatch","actor":"uran","args":{"agent":"dev","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}}"#,
             r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
             r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":5}}"#,
         ] {

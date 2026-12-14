@@ -5,7 +5,7 @@ import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
-import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/auto";
+import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
 import { go, href, TASK_QUERY, type TaskQuery } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -118,7 +118,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   );
 }
 
-/** 由 MR 或 Issue 建立任務的對話框的初始值 (amend 任務：專案、iid、review 的結果)；`agent` 空字串為依 Auto 的規則 */
+/** 由 MR 或 Issue 建立任務的對話框的初始值 (amend 任務：專案、iid、review 的結果)；`agent` 空字串為不指定 */
 export interface MrDraft {
   kind?: "mr" | "issue";
   project: string;
@@ -135,7 +135,7 @@ const KINDS = [
 /** Agent 選單的「不指定」 */
 const BY_RULES = "";
 
-/** 送出的內容：`agent` 不指定時省略 (由 Auto 的規則挑選) */
+/** 送出的內容：`agent` 不指定時省略 (由 Agent 在對話中接手) */
 export function mrRequest(d: MrDraft) {
   return { kind: d.kind ?? "mr", project: d.project, iid: Number(d.iid), ...(d.agent === BY_RULES ? {} : { agent: d.agent }), body: d.body };
 }
@@ -150,7 +150,7 @@ export function checkIid(s: string): string | null {
   return /^[1-9][0-9]{0,9}$/.test(s) ? null : "需為正整數";
 }
 
-/** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或交給 Auto 的規則；例如依 review 的結論 amend) */
+/** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或不指定；例如依 review 的結論 amend) */
 export function MrDialog({ initial, agents, onClose, onCreated, startable = false }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void; startable?: boolean }) {
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
   /** 建立後立即開始 (選了 Agent 時；docs/web/gitlab.md「指派給 Agent」) */
@@ -217,7 +217,7 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
             <input name="iid" inputMode="numeric" value={d.iid} placeholder="34" onChange={(e) => set("iid")(e.target.value)} />
           </Field>
         </div>
-        <SelectField name="agent" label="Agent" value={agent} options={[{ value: BY_RULES, label: "不指定 (依 Auto 的規則)" }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={set("agent")} />
+        <SelectField name="agent" label="Agent" value={agent} options={[{ value: BY_RULES, label: "不指定 (由 Agent 在對話中接手)" }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={set("agent")} />
         {errors.agent && (
           <span className="field-e" role="alert">
             <Txt value={errors.agent} />
@@ -473,7 +473,7 @@ function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue,
             </Btn>
           )}
           {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>繼續對話</a>}
-          {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務，不必開啟 Auto；回合的權限詢問在對話頁回答" />}
+          {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
         </div>
       )}
       {canRequeue(shown.status) && <NextSteps steps={nextSteps(shown, agents.filter((a) => a !== shown.agent).length)} task={shown} chat={chat} busy={busy} requeueing={busy && doing === "requeue"} onRequeue={onRequeue} onHandoff={onHandoff} />}

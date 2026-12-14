@@ -2,7 +2,7 @@
 // 偏好以小型 store 保存：同一分頁內的元件 (例如所有清單的每頁筆數) 一起更新。
 
 import { useSyncExternalStore } from "react";
-import { parseListWidth } from "./chat";
+import { parseSideWidth } from "./chat";
 
 /** localStorage 讀取；例外時回 null */
 export function loadPref(key: string): string | null {
@@ -55,9 +55,27 @@ export function saveNavCollapsed(collapsed: boolean): void {
   savePref(NAV_KEY, collapsed ? "collapsed" : "open");
 }
 
-
-/** 對話清單的寬度與收合 (src/pages/Chats.tsx) */
-export const chatListWidth = prefStore<number>("uran.chats.width", (raw) => parseListWidth(raw));
-export const chatListFolded = prefStore<string>("uran.chats.list", (raw) => (raw === "folded" ? "folded" : "open"));
+/** 對話頁右分割 (Thread) 的寬度 */
+export const chatSideWidth = prefStore<number>("uran.chats.side", (raw) => parseSideWidth(raw));
 /** 對話頁右側的 Thread 面板：你收起 (`hidden`)、打開 (`shown`)；沒選過為 `auto` (有 Thread 等你處理時才打開) (docs/web/threads.md#對話頁) */
 export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) => (raw === "hidden" || raw === "shown" ? raw : "auto"));
+
+/** 左側導覽的對話清單：是否列出 Thread (子 Session) */
+export const navThreadsShown = prefStore<string>("uran.nav.threads", (raw) => (raw === "shown" ? "shown" : "hidden"));
+
+/** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
+export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
+
+/** 對話清單的已封存群組：預設收起 */
+export const archivedOpen = prefStore<string>("uran.chats.archived", (raw) => (raw === "open" ? "open" : "closed"));
+
+/** GitLab 頁的檢視：列表或卡片 */
+export const gitlabView = prefStore<string>("uran.gitlab.view", (raw) => (raw === "cards" ? "cards" : "list"));
+
+/** 對話內容的寬度 (窄、標準、寬、全寬) */
+export const CHAT_WIDTHS = ["narrow", "normal", "wide", "full"] as const;
+export type ChatWidth = (typeof CHAT_WIDTHS)[number];
+export const chatWidth = prefStore<ChatWidth>("uran.chats.contentWidth", (raw) => (CHAT_WIDTHS as readonly string[]).includes(raw ?? "") ? (raw as ChatWidth) : "normal");
+
+/** 對話中顯示所有 tool 呼叫 (預設只顯示正在執行的) */
+export const chatToolsShown = prefStore<string>("uran.chats.tools", (raw) => (raw === "shown" ? "shown" : "hidden"));

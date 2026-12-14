@@ -146,6 +146,7 @@ const KEYS: &[&str] = &[
     "gitlab.allow.create_mr",
     "gitlab.allow.approve",
     "gitlab.allow.mr_update",
+    "gitlab.allow.claim",
     "gitlab.mr.label",
     "gitlab.mr.triggers",
     "gitlab.mr.allow_untrusted_creators",
@@ -160,6 +161,14 @@ const KEYS: &[&str] = &[
     "gitlab.issue.trusted_users",
     "gitlab.approval.push_ci",
     "gitlab.approval.approve",
+    "gitlab.approval.clone",
+    "gitlab.approval.push",
+    "gitlab.approval.create_mr",
+    "gitlab.approval.comment",
+    "gitlab.approval.issue_update",
+    "gitlab.approval.mr_update",
+    "gitlab.approval.claim",
+    "gitlab.push_foreign",
     "gitlab.force_push",
     "gitlab.force_push_branches",
     "gitlab.exclude.projects",
@@ -168,7 +177,6 @@ const KEYS: &[&str] = &[
     "gitlab.comment_any",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
-    "auto.duration_minutes",
     "web.enabled",
     "web.port",
     "web.hostname",
@@ -234,6 +242,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.allow.create_mr", Level::Direct),
     ("gitlab.allow.approve", Level::Direct),
     ("gitlab.allow.mr_update", Level::Direct),
+    ("gitlab.allow.claim", Level::Direct),
     ("gitlab.mr.label", Level::Direct),
     ("gitlab.mr.triggers", Level::Direct),
     ("gitlab.mr.allow_untrusted_creators", Level::Direct),
@@ -248,6 +257,14 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.issue.trusted_users", Level::Direct),
     ("gitlab.approval.push_ci", Level::Direct),
     ("gitlab.approval.approve", Level::Direct),
+    ("gitlab.approval.clone", Level::Direct),
+    ("gitlab.approval.push", Level::Direct),
+    ("gitlab.approval.create_mr", Level::Direct),
+    ("gitlab.approval.comment", Level::Direct),
+    ("gitlab.approval.issue_update", Level::Direct),
+    ("gitlab.approval.mr_update", Level::Direct),
+    ("gitlab.approval.claim", Level::Direct),
+    ("gitlab.push_foreign", Level::Direct),
     ("gitlab.force_push", Level::Direct),
     ("gitlab.force_push_branches", Level::Direct),
     ("gitlab.exclude.projects", Level::Direct),
@@ -256,7 +273,6 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.comment_any", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
-    ("auto.duration_minutes", Level::Direct),
     ("db.enabled", Level::Direct),
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
@@ -365,12 +381,6 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "duration_minutes" => toml::Value::Integer(
-            Some(raw)
-                .filter(|r| !r.is_empty() && r.len() <= 6 && r.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
-        ),
         "idle_minutes" | "max_hours" | "chat_minutes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
@@ -435,6 +445,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || (n.read_mr_out_of_scope == "ask" && o.read_mr_out_of_scope != "ask")
         // 對任一 MR、Issue 留言：deny → ask、ask → allow
         || policy_rank(&n.comment_any) > policy_rank(&o.comment_any)
+        // push 到別人的分支：deny → ask、ask → allow
+        || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
 }
 
 /// 改變 agent 可寫的範圍：workspace 移到預設以外的位置。
@@ -461,18 +473,9 @@ fn npm_cooldown_shortened(old: &Config, new: &Config) -> bool {
     new.agent.npm_min_age_days < old.agent.npm_min_age_days
 }
 
-/// Auto 的放寬：預設期間變長；Agent 的並行數、分鐘數提高或多了規則 (無人看管的 agent 處理更多)；
 /// Environment 實際的網域或套件變多。
-fn auto_raised(old: &Config, new: &Config) -> bool {
-    let agents = new.agents.iter().any(|(n, a)| match old.agents.get(n) {
-        None => !a.auto.rules.is_empty(),
-        Some(o) => {
-            a.auto.concurrency > o.auto.concurrency
-                || a.auto.task_minutes > o.auto.task_minutes
-                || a.auto.rules.iter().any(|r| !o.auto.rules.contains(r))
-        }
-    });
-    let envs = crate::agents::environment_names(&new.environments).iter().any(|n| {
+fn environments_widened(old: &Config, new: &Config) -> bool {
+    crate::agents::environment_names(&new.environments).iter().any(|n| {
         let (Some(a), b) = (
             crate::agents::environment(&new.environments, n),
             crate::agents::environment(&old.environments, n),
@@ -480,8 +483,7 @@ fn auto_raised(old: &Config, new: &Config) -> bool {
             return false;
         };
         super::envs::loosened(old, &b.cloned().unwrap_or_default(), a)
-    });
-    new.auto.duration_minutes > old.auto.duration_minutes || agents || envs
+    })
 }
 
 /// WebUI 啟用或改 port、網域 (在本機開放管理介面；網域改變時 Origin 比對的對象也跟著變)。
@@ -537,7 +539,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .decoy_location_list()
             .iter()
             .any(|l| !new.agent.decoy_location_list().contains(l))
-        || auto_raised(old, new)
+        || environments_widened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
@@ -892,28 +894,41 @@ mod tests {
     }
 
     #[test]
-    fn auto_limits_need_yes_only_when_raised() {
+    fn auto_keys_were_removed() {
         let cfg = Config::default();
-        for key in ["auto.duration_minutes"] {
-            let low = apply_set(&cfg, key, Some("1")).unwrap();
-            assert!(!loosening(&cfg, &low), "{key} lowered");
-            assert!(loosening(&low, &cfg), "{key} raised back");
-            // unset 回到預設 (比 1 大)：也是提高
-            assert!(loosening(&low, &apply_set(&low, key, None).unwrap()), "{key} unset");
-            // 格式與範圍
-            for bad in ["0", "-1", "+2", " 2", "2m", "1e2", "", "9999999"] {
+        for key in ["auto.duration_minutes", "auto.max_agents"] {
+            assert!(apply_set(&cfg, key, Some("4")).is_err(), "{key}");
+        }
+    }
+
+    /// 三態權限：詢問 → 允許、push_foreign 放寬都要確認；收緊不用。大小寫、空白、未知值拒絕
+    #[test]
+    fn permission_keys_need_yes_only_when_widened() {
+        let cfg = Config::default();
+        for key in [
+            "gitlab.approval.clone",
+            "gitlab.approval.push",
+            "gitlab.approval.create_mr",
+            "gitlab.approval.comment",
+            "gitlab.approval.issue_update",
+            "gitlab.approval.claim",
+        ] {
+            let ask = apply_set(&cfg, key, Some("ask")).unwrap();
+            assert!(!loosening(&cfg, &ask), "{key} tightened");
+            assert!(loosening(&ask, &cfg), "{key} widened back");
+            for bad in ["Ask", " ask", "AUTO", "allow", "", "deny"] {
                 assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
             }
         }
-        assert!(apply_set(&cfg, "auto.max_agents", Some("4")).is_err(), "removed");
-        assert_eq!(
-            apply_set(&cfg, "auto.duration_minutes", Some("1440"))
-                .unwrap()
-                .auto
-                .duration_minutes,
-            1440
-        );
-        assert!(apply_set(&cfg, "auto.duration_minutes", Some("1441")).is_err());
+        let auto = apply_set(&cfg, "gitlab.approval.mr_update", Some("auto")).unwrap();
+        assert!(loosening(&cfg, &auto), "mr_update defaults to ask");
+        let deny = apply_set(&cfg, "gitlab.push_foreign", Some("deny")).unwrap();
+        assert!(!loosening(&cfg, &deny) && loosening(&deny, &cfg));
+        let allow = apply_set(&cfg, "gitlab.push_foreign", Some("allow")).unwrap();
+        assert!(loosening(&cfg, &allow));
+        assert!(apply_set(&cfg, "gitlab.push_foreign", Some("Allow")).is_err());
+        let off = apply_set(&cfg, "gitlab.allow.claim", Some("false")).unwrap();
+        assert!(!loosening(&cfg, &off) && loosening(&off, &cfg));
     }
 
     #[test]

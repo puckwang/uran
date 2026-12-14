@@ -35,7 +35,7 @@ sequenceDiagram
 
 - Agent 設定 [`coordinates`](../configuration.md#agentsname) 列出的 Agent 才能被它的對話指揮
 - 主對話：這個 Agent 在 WebUI 開始的對話 (來源 `web`)
-    - Auto 的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
+    - 任務回合的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
     - Thread 不能再開 Thread (只有兩層)
 - 指揮與回報的 tool 見 [MCP tool](../mcp-tools.md#thread)
 
@@ -81,7 +81,7 @@ Thread 進入下列狀態時，主對話收到一則通知：
 - **上限**：每段主對話每小時 12 個喚醒回合，超過的通知累積到下一個小時
 - **不送達**：主對話已封存時丟棄
     - 主對話 Agent 已改到別的 Environment、已達 16 MiB、Environment 被誘餌檔鎖住時保留，下一次再試
-- **顯示**：喚醒回合在主對話中以系統通知顯示，不是你說的
+- **顯示**：喚醒回合在主對話中以系統通知顯示，不是你說的；每段 Thread 一列頭像、標題與狀態 (`chat_wakes.shown` 記 `thread:<id>:<狀態>`，給 Agent 的原文另存)
 - **權限**：喚醒回合是 WebUI 的回合，權限詢問由你回答
 
 ### 封存
@@ -108,7 +108,7 @@ Thread 進入下列狀態時，主對話收到一則通知：
 |---|---|
 | `GET /api/chats/threads?id=` | 主對話的所有 Thread，含已封存的，最近有活動的在前 |
 
-- `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`) 與 `threads` (開過的 Thread 數，含已封存的)
+- `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`)、`threads` (開過的 Thread 數，含已封存的) 與 `plan` ([計畫](chats.md#計畫))
 - 對話的事件：主對話給 Thread 的一句為 `user`，多 `from` (主對話的 Agent)；喚醒回合的通知為 `notice`
 - `/api/chats/threads` 可以訂閱
 - op：`chats.threads`
@@ -117,10 +117,13 @@ Thread 進入下列狀態時，主對話收到一則通知：
 
 - 清單：Thread 縮排收在主對話底下，預設收合；開啟的是 Thread 或有 Thread 等你回答時展開
 - 開過 2 段以上 Thread 的主對話，頭像為方形並標出 Thread 數
-- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，依狀態分組：等你處理 (等你回答、失敗)、待審查、執行中、閒置、已封存 (預設收合)；卡片為標題、最後活動、等你處理的狀態與 `report`
-- Thread 面板預設收起，有 Thread 等你處理時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
-- 主對話中每個 `spawn_thread` 的結果下方有「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 與正常的「回合結束」，連續的合成一列折疊
+- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，分處理中與已封存 (預設收合) 兩組；卡片為頭像 (外框顏色為狀態，有[計畫](chats.md#計畫)時為進度環)、標題 (最多兩行)、最後活動與 `report`
+- 卡片的「⋯」：開成整頁、封存 (回合已結束的 Thread，先確認)
+- 主對話的通知只有狀態；失敗的原因與 `report` 在 Thread 的卡片與頁面
+- Thread 面板預設收起，有 Thread 等你處理 (等你回答、失敗) 時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列右側 (「⋯」之前) 有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
+- 主對話中每個 `spawn_thread` 的結果下方有「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連續的合成一列折疊；正常的回合結束不顯示
 - Thread 的對話：主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
+- Thread 的提示要它動手前先以 Task 工具列出計畫、做完一項就更新；主對話的提示與 `spawn_thread` 的說明要它盡量把工作交給 Thread
 
 畫面見[畫面](screens.md#對話)。
 

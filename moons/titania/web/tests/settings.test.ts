@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -15,10 +15,40 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 67 個鍵相同", () => {
-    const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).map((r) => r.key));
+  it("每個分頁的鍵不重複，且與 proto 的 75 個鍵相同 (三態權限一列兩個鍵)", () => {
+    const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(67);
+    expect(keys.length).toBe(75);
+  });
+
+  it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
+    const row = (op: string) => rowsOf(FORMS.permissions).find((r) => r.key === `gitlab.perm.${op}`)!;
+    const kind = row("push").kind as Extract<Kind, { t: "perm" }>;
+    const at = (allow: unknown, approval: unknown) => permState(kind, (k) => (k === "gitlab.allow.push" ? allow : approval) as never);
+    expect(at(true, "auto")).toBe("allow");
+    expect(at(true, "ask")).toBe("ask");
+    expect(at(false, "auto")).toBe("deny");
+    // 讀不到或不認得的值：開關當關閉、核准當詢問 (fail closed)
+    expect(at(undefined, "auto")).toBe("deny");
+    expect(at("true", "auto")).toBe("deny");
+    expect(at(true, "AUTO")).toBe("ask");
+    expect(at(true, null)).toBe("ask");
+    expect(permChanges(kind, "allow")).toEqual([{ key: "gitlab.allow.push", value: true }, { key: "gitlab.approval.push", value: "auto" }]);
+    expect(permChanges(kind, "ask")).toEqual([{ key: "gitlab.allow.push", value: true }, { key: "gitlab.approval.push", value: "ask" }]);
+    expect(permChanges(kind, "deny")).toEqual([{ key: "gitlab.allow.push", value: false }]);
+    for (const bad of ["", "Allow", "auto", "deny "]) expect(permChanges(kind, bad), bad).toBeNull();
+    // 沒有開關的 (push_ci)：沒有拒絕
+    const ci = row("push_ci").kind as Extract<Kind, { t: "perm" }>;
+    expect(permChanges(ci, "deny")).toBeNull();
+    expect(permChanges(ci, "allow")).toEqual([{ key: "gitlab.approval.push_ci", value: "auto" }]);
+    // 送出：兩個鍵；不合格的回錯誤
+    const base = { "gitlab.perm.push": "ask" };
+    const rows = [row("push")];
+    expect(buildChanges(rows, { ...base, "gitlab.perm.push": "deny" })).toEqual({ changes: [{ key: "gitlab.allow.push", value: false }] });
+    expect(buildChanges(rows, { "gitlab.perm.push": "x" })).toEqual({ errors: { "gitlab.perm.push": "不在選項中" } });
+    // 任一個鍵唯讀時整列不能改
+    const w = (k: string) => k !== "gitlab.approval.push";
+    expect(changedRows(FORMS.permissions, w, { ...base }, { ...base, "gitlab.perm.push": "allow" })).toEqual([]);
   });
 
   it("草稿：清單以逗號連接、未設定為空字串、開關為布林", () => {

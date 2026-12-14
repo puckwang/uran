@@ -82,8 +82,14 @@ pub struct Request<'a> {
     pub allow_force: bool,
     /// 核准 force push 時 GitLab 上的分支：現在不同即拒絕 (之後有人 push，核准時沒看到要覆蓋的 commit)
     pub expect_replaces: Option<&'a str>,
-    /// 推到別人開的 MR 的來源分支 (使用者已核准；仍須 fast-forward，force 依 `force_push_branches`)
+    /// 推到別人的分支 (別人開的 MR 的來源分支、或不是 uran 建立的既有分支；使用者已核准或設定為允許；
+    /// 仍須 fast-forward)
     pub allow_foreign: bool,
+    /// uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)：GitLab 上的分支現在就是這個 commit 時，
+    /// 不在分支前綴內也算 bot 的分支 (之後有人推過、或刪掉後別人建立同名分支，都算別人的)
+    pub own_head: Option<&'a str>,
+    /// 每次 push 都要使用者核准 (`gitlab.approval.push = "ask"`)；核准後的呼叫為 false
+    pub confirm: bool,
 }
 
 /// 相對路徑：每段為英數與 `._-`，不可為空、`.`、`..`，不以 `.` 開頭 (避免 `.git` 等)。
@@ -427,20 +433,35 @@ impl git::Scan for LeakScanner {
     }
 }
 
-/// 分支名稱：bot 前綴、合法的 ref、不是預設分支。受保護分支不查 (需要 Maintainer 權限讀取設定；GitLab 本身會拒絕
-/// 沒有權限的 push)。
-pub fn branch_allowed(cfg: &Init, branch: &str, default: &str) -> Result<(), String> {
-    let prefixes = || std::iter::once(&cfg.branch_prefix).chain(&cfg.extra_branch_prefixes);
-    // 前綴之後至少一個字元 (前綴本身不是分支)
-    let prefixed = prefixes().any(|p| branch.starts_with(p.as_str()) && branch.len() > p.len());
-    if !prefixed || !git::valid_branch(branch) {
-        let list: Vec<&String> = prefixes().collect();
-        return Err(format!("branch must start with one of {list:?} and be a valid name"));
+/// 分支名稱：合法的 ref、不是預設分支 (預設分支一律拒絕)。受保護分支另外查 (既有的受保護分支不推)。
+pub fn branch_allowed(branch: &str, default: &str) -> Result<(), String> {
+    if !git::valid_branch(branch) {
+        return Err("invalid branch name".into());
     }
     if branch == default {
         return Err("cannot push to the default branch".into());
     }
     Ok(())
+}
+
+/// 分支在 bot 的前綴內 (前綴之後至少一個字元；大小寫須相同)
+pub fn prefixed(cfg: &Init, branch: &str) -> bool {
+    std::iter::once(&cfg.branch_prefix)
+        .chain(&cfg.extra_branch_prefixes)
+        .any(|p| branch.starts_with(p.as_str()) && branch.len() > p.len())
+}
+
+/// 是不是別人的分支 (要核准或依設定)：別人開的 MR 的來源分支；或已存在、不在 bot 前綴內、GitLab 上的 commit 也不是
+/// uran 最後推上的 (`own_head`)。新分支與 bot 的分支不是。`existing`：GitLab 上分支現在的 commit (不存在為 `None`)
+pub fn foreign_branch(
+    cfg: &Init,
+    branch: &str,
+    existing: Option<&str>,
+    own_head: Option<&str>,
+    other_mr: bool,
+) -> bool {
+    let own = existing.is_some_and(|e| own_head.is_some_and(|o| o.eq_ignore_ascii_case(e)));
+    other_mr || (existing.is_some() && !own && !prefixed(cfg, branch))
 }
 
 /// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支在別的專案 (fork) 時拒絕：
@@ -470,21 +491,23 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         .clone()
         .filter(|b| git::valid_branch(b))
         .ok_or("project has no valid default branch")?;
-    // 別人開的 MR 的來源分支 (foreign)：每次 push 都要使用者核准；只限同一個專案的分支 (不推 fork)
-    let foreign = foreign_mr(cfg, &gl.open_mrs_from(req.project, req.branch).await?, req.project)?;
-    match foreign {
-        Some(_) if req.branch == default || !git::valid_branch(req.branch) => {
-            return Err("cannot push to the default branch or an invalid branch".into());
-        }
-        Some(_) => {}
-        None => branch_allowed(cfg, req.branch, &default)?,
-    }
+    // 預設分支一律不推；新分支與 bot 的分支直接推；別人的分支 (別人開的 MR 的來源分支、不是 uran 建立的既有分支)
+    // 要核准或依 `gitlab.push_foreign` (core 決定 allow_foreign)；只限同一個專案的分支 (不推 fork)
+    branch_allowed(req.branch, &default)?;
+    let other_mr = foreign_mr(cfg, &gl.open_mrs_from(req.project, req.branch).await?, req.project)?;
     // 已存在且受保護的分支一律不推 (bot 有 Maintainer 權限時 GitLab 可能放行，包含 force push)；
     // 新分支符合受保護的 pattern 時由 GitLab 依權限判斷
     let state = gl.branch_state_opt(req.project, req.branch).await?;
     if state.as_ref().is_some_and(|(_, protected)| *protected) {
         return Err(format!("branch {} is protected", req.branch));
     }
+    let foreign = foreign_branch(
+        cfg,
+        req.branch,
+        state.as_ref().map(|(h, _)| h.as_str()),
+        req.own_head,
+        other_mr.is_some(),
+    );
     // 空專案 (預設分支還不存在)：第一次 push 的分支會成為預設分支，需要使用者核准
     let empty = gl.branch_head_opt(req.project, &default).await?.is_none();
     let src = agent_repo(root, mirrors, req.project, req.agent, req.repo)?;
@@ -529,10 +552,10 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         // GitLab 上的分支已是這個 commit (例如上次的 push 在 agent 收到結果前已完成)：不推送，回報已是最新。
         // 別人開的 MR 的分支要先有核准 (否則 agent 可把本地分支設成遠端的 commit，不經核准就留下 push 紀錄)
-        if existing.as_deref() == Some(head.as_str()) && (foreign.is_none() || req.allow_foreign) {
+        if existing.as_deref() == Some(head.as_str()) && (!foreign || req.allow_foreign) && !req.confirm {
             sync_after_push(env, &project.http_url_to_repo, &header, req, &head).await;
             return Ok(json!({"branch": req.branch, "head": head, "commits": 0, "new_branch": false,
-                "ci_files": [], "forced": false, "up_to_date": true}));
+                "ci_files": [], "forced": false, "up_to_date": true, "foreign": foreign}));
         }
         // force push：既有分支不是祖先。只限 force_push_branches；比對與掃描的基準改為預設分支
         let mut forced: Option<String> = None;
@@ -540,9 +563,9 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
             if git.is_ancestor(&work, "refs/remotes/origin/branch", &head).await? {
                 "refs/remotes/origin/branch"
             } else {
-                // 別人開的 MR 的分支只能 fast-forward (不覆蓋別人的 commit)
-                if foreign.is_some() {
-                    return Err("not a fast-forward of someone else's merge request branch (force push is not allowed there)".into());
+                // 別人的分支只能 fast-forward (不覆蓋別人的 commit)
+                if foreign {
+                    return Err("not a fast-forward of someone else's branch (force push is not allowed there)".into());
                 }
                 if !cfg.force_push_branches.iter().any(|p| glob(p, req.branch)) {
                     return Err(
@@ -616,14 +639,18 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         if forced.is_some() && !req.allow_force {
             reasons.push("force");
         }
-        if foreign.is_some() && !req.allow_foreign {
+        if foreign && !req.allow_foreign {
             reasons.push("foreign");
+        }
+        if req.confirm {
+            reasons.push("ask");
         }
         if !reasons.is_empty() {
             return Ok(
                 json!({"needs_approval": true, "reasons": reasons, "head": head, "commits": commits,
                 "bytes": bytes, "ci_files": ci_files, "ci_primary": ci_primary, "replaces": forced,
-                "foreign_mr": foreign.as_ref().map(|(iid, _)| iid), "foreign_author": foreign.as_ref().map(|(_, a)| a)}),
+                "new_branch": existing.is_none(),
+                "foreign_mr": other_mr.as_ref().map(|(iid, _)| iid), "foreign_author": other_mr.as_ref().map(|(_, a)| a)}),
             );
         }
         // force：只覆蓋剛才 fetch 到的那個 commit (--force-with-lease；期間有人 push 時 GitLab 拒絕)
@@ -638,7 +665,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         sync_after_push(env, &project.http_url_to_repo, &header, req, &head).await;
         Ok(
             json!({"branch": req.branch, "head": head, "commits": commits, "new_branch": existing.is_none(),
-            "ci_files": ci_files, "forced": forced.is_some()}),
+            "ci_files": ci_files, "forced": forced.is_some(), "foreign": foreign}),
         )
     }
     .await;
@@ -802,33 +829,78 @@ mod tests {
     #[test]
     fn branches() {
         let cfg = sample();
-        assert!(branch_allowed(&cfg, "uran/fix-1", "main").is_ok());
-        // 受保護分支不再查詢：bot 前綴下的分支都可以 (GitLab 會拒絕沒有權限的 push)
-        assert!(branch_allowed(&cfg, "uran/locked-a", "main").is_ok());
-        for bad in ["main", "uran/", "fix", "uran/../x", "uran/-x", "release/1", "Uran/x"] {
-            assert!(branch_allowed(&cfg, bad, "main").is_err(), "{bad}");
-        }
-        assert!(branch_allowed(&cfg, "uran/x", "uran/x").is_err(), "default branch");
-        // 多組前綴：符合任一組即可；前綴本身、相似的前綴、大小寫、穿越都拒絕；預設分支仍拒絕
-        let mut cfg = sample();
-        cfg.extra_branch_prefixes = vec!["fix/".into(), "bot-".into()];
-        for ok in ["uran/a", "fix/a", "bot-1"] {
-            assert!(branch_allowed(&cfg, ok, "main").is_ok(), "{ok}");
+        // 合法的新分支都可以 (不限前綴)；預設分支、不合法的 ref 拒絕
+        for ok in ["uran/fix-1", "fix", "release/1", "Uran/x", "feature/a-b"] {
+            assert!(branch_allowed(ok, "main").is_ok(), "{ok}");
         }
         for bad in [
-            "fix/",
-            "bot-",
-            "fixx/a",
-            "Fix/a",
-            "fix/../main",
-            "fix//a",
-            "fix/.a",
-            "bot/1",
-            "fi/x",
+            "main",
+            "uran/../x",
+            "uran/-x",
+            "-x",
+            "a..b",
+            "a b",
+            "a~1",
+            "a^",
+            "a:b",
+            "refs/heads/x/../main",
+            "x.lock",
+            "@",
+            "",
         ] {
-            assert!(branch_allowed(&cfg, bad, "main").is_err(), "{bad}");
+            assert!(branch_allowed(bad, "main").is_err(), "{bad}");
         }
-        assert!(branch_allowed(&cfg, "fix/a", "fix/a").is_err(), "default branch");
+        assert!(branch_allowed("uran/x", "uran/x").is_err(), "default branch");
+        assert!(
+            branch_allowed("Main", "main").is_ok(),
+            "a different branch (case-sensitive)"
+        );
+        // 前綴：符合任一組；前綴本身、相似的前綴、大小寫不同都不算
+        let mut cfg2 = sample();
+        cfg2.extra_branch_prefixes = vec!["fix/".into(), "bot-".into()];
+        for ok in ["uran/a", "fix/a", "bot-1"] {
+            assert!(prefixed(&cfg2, ok), "{ok}");
+        }
+        for bad in ["fix/", "bot-", "fixx/a", "Fix/a", "bot/1", "fi/x", "uran/", "Uran/a"] {
+            assert!(!prefixed(&cfg2, bad), "{bad}");
+        }
+        // 別人的分支：別人開的 MR；或已存在、不在前綴、GitLab 上的 commit 不是 uran 最後推上的
+        let (h1, h2) = ("a".repeat(40), "b".repeat(40));
+        let (h1, h2) = (h1.as_str(), h2.as_str());
+        assert!(!foreign_branch(&cfg, "feature/a", None, None, false), "new branch");
+        assert!(
+            !foreign_branch(&cfg, "feature/a", None, Some(h1), false),
+            "new branch (old record)"
+        );
+        assert!(!foreign_branch(&cfg, "uran/a", Some(h1), None, false), "bot prefix");
+        assert!(
+            !foreign_branch(&cfg, "feature/a", Some(h1), Some(h1), false),
+            "created by uran, unchanged"
+        );
+        assert!(
+            !foreign_branch(&cfg, "feature/a", Some(h1), Some(&h1.to_uppercase()), false),
+            "same commit in another case"
+        );
+        assert!(
+            foreign_branch(&cfg, "feature/a", Some(h2), Some(h1), false),
+            "someone pushed after uran, or recreated the branch with the same name"
+        );
+        assert!(
+            foreign_branch(&cfg, "feature/a", Some(h1), None, false),
+            "someone else's branch"
+        );
+        assert!(
+            foreign_branch(&cfg, "Uran/a", Some(h1), None, false),
+            "prefix case differs"
+        );
+        assert!(
+            foreign_branch(&cfg, "uran/a", Some(h1), Some(h1), true),
+            "someone else's MR, even on a bot branch"
+        );
+        assert!(
+            foreign_branch(&cfg, "feature/a", None, None, true),
+            "an open MR of someone else"
+        );
         assert!(glob("*", "x") && glob("a*c", "abbc") && !glob("a*c", "abd"));
     }
 
@@ -1346,6 +1418,8 @@ mod tests {
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            own_head: None,
+            confirm: false,
         };
         let url = format!("file://{}", upstream.display());
         // mirror 不存在：不建立；agent repo 仍更新

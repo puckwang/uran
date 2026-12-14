@@ -55,7 +55,7 @@ export interface Options {
   boardAgent: string;
 }
 
-export const AGENT_SORTS = ["name", "environment", "model", "auto", "run", "tasks", "tools", "tokens", "usage", "repos"] as const;
+export const AGENT_SORTS = ["name", "environment", "model", "run", "tasks", "tools", "tokens", "usage", "repos"] as const;
 export type AgentSort = (typeof AGENT_SORTS)[number];
 
 export const DEFAULT_OPTIONS: Options = { warn: 70, bad: 85, overdueMin: 30, agentRows: 8, agentSort: "run", agentDir: -1, waitMode: "mini", recentMode: "list", boardAgent: "" };

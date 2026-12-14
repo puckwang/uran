@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { approvalRisk, firstLines } from "../src/lib/approvals";
-import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isFailedResult, isMrTask, modeText, moveItem, mrRef, ruleDraft, rulesFromDrafts, ruleText, runSeconds, taskLeftSeconds, waitingReason } from "../src/lib/auto";
+import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isFailedResult, isMrTask, modeText, moveItem, mrRef, runSeconds, waitingReason } from "../src/lib/fields";
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
 import { approvalOrder, byExpiry } from "../src/pages/Approvals";
@@ -11,7 +11,7 @@ import { agentDirty } from "../src/pages/Agents";
 import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
 
-describe("Agent 與 Auto", () => {
+describe("Agent 與任務", () => {
   it("名稱與範圍", () => {
     for (const ok of ["a", "main", "auto-1", "a".repeat(32)]) expect(checkName(ok), ok).toBeNull();
     for (const bad of ["", "Main", "1a", "-a", "a_b", "a b", "a".repeat(33), "ａ", "main\n"]) expect(checkName(bad), bad).not.toBeNull();
@@ -20,25 +20,8 @@ describe("Agent 與 Auto", () => {
     for (const bad of ["0", "5", "", "2.5", " 2", "-1", "２"]) expect(checkRange(bad, 1, 4), bad).not.toBeNull();
   });
 
-  it("規則：草稿 ↔ 送出的值、檢查、摘要", () => {
-    const r = { kinds: ["mr", "bogus", "issue"], projects: ["g/p", "7"], groups: ["team"] };
-    const d = ruleDraft(r);
-    expect(d).toEqual({ kinds: ["mr", "issue"], projects: "g/p\n7", groups: "team" });
-    expect(rulesFromDrafts([{ ...d, projects: "g/p, 7\n\n 8 " }])).toEqual({ rules: [{ kinds: ["mr", "issue"], projects: ["g/p", "7", "8"], groups: ["team"] }] });
-    expect(rulesFromDrafts([d, { kinds: [], projects: "", groups: "" }])).toEqual({ error: "規則 2：至少選一種任務類型" });
-    expect(rulesFromDrafts([{ kinds: ["mr"], projects: Array.from({ length: 101 }, (_, i) => `p${i}`).join("\n"), groups: "" }])).toEqual({ error: "規則 1：最多 100 項" });
-    expect(rulesFromDrafts([{ kinds: ["task"], projects: "x".repeat(256), groups: "" }])).toEqual({ error: "規則 1：每項最多 255 bytes" });
-    expect(rulesFromDrafts([])).toEqual({ rules: [] });
-    expect(ruleText({ kinds: ["mr", "task"], projects: [], groups: [] })).toBe("MR、任務 · 所有專案");
-    expect(ruleText({ kinds: ["issue"], projects: ["g/p"], groups: ["team"] })).toBe("Issue · 專案 g/p · 群組 team");
-  });
-
-  it("任務剩餘時間與執行時間 (秒)", () => {
+  it("執行時間 (秒)", () => {
     const start = 1_000_000;
-    // 15 分鐘的任務、已執行 8 分 30 秒 → 剩 390 秒
-    expect(taskLeftSeconds(start, 15, start + 510_000)).toBe(390);
-    expect(taskLeftSeconds(start, 15, start + 900_000)).toBe(0);
-    expect(taskLeftSeconds(start, 15, start + 2_000_000)).toBe(0);
     expect(runSeconds(start, start + 61_999, 0)).toBe(61);
     expect(runSeconds(start, null, start + 5_000)).toBe(5);
     expect(runSeconds(start, start - 1, 0)).toBe(0);
@@ -101,9 +84,10 @@ describe("Agent 與 Auto", () => {
     expect(modeText("ignore")).toBe("只用自己的");
   });
 
-  it("路由：Auto 頁與新的設定分頁", () => {
-    expect(parseRoute("#/auto")).toEqual({ page: "auto" });
+  it("路由：舊的 Auto 頁導到任務、新的設定分頁", () => {
+    expect(parseRoute("#/auto")).toEqual({ page: "tasks", id: null, filter: { status: "open", q: "" } });
     expect(parseRoute("#/auto/x")).toEqual({ page: "overview" });
+    expect(parseRoute("#/audit/auto")).toEqual({ page: "audit", tab: "runs", q: "" });
     for (const s of ["claude", "mirror"] as const) expect(parseRoute(`#/settings/${s}`)).toEqual({ page: "settings", section: s });
     expect(parseRoute("#/settings/environment")).toEqual({ page: "environments" });
   });
@@ -150,29 +134,22 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
   const detail = {
     name: "main",
     environment: "web",
-    concurrency: 2,
-    task_minutes: 30,
-    rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: [] }],
     model: "opus",
     permission_mode: "plan",
     supervises: ["a", "b"],
     supervisors: [],
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", concurrency: "2", task_minutes: "30", rules: [{ kinds: ["mr", "issue"] as ("mr" | "issue")[], projects: "group/app\n42", groups: "" }], model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1" };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
-  it("Agent 設定：任一欄位或規則不同就是修改", () => {
+  it("Agent 設定：任一欄位不同就是修改", () => {
     expect(agentDirty(detail, { ...same, environment: "default" })).toBe(true);
-    expect(agentDirty(detail, { ...same, concurrency: "3" })).toBe(true);
-    // 數字比對文字：「02」不等於 2
-    expect(agentDirty(detail, { ...same, concurrency: "02" })).toBe(true);
-    expect(agentDirty(detail, { ...same, task_minutes: "" })).toBe(true);
-    expect(agentDirty(detail, { ...same, rules: [] })).toBe(true);
-    expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, kinds: ["mr"] }] })).toBe(true);
-    expect(agentDirty(detail, { ...same, rules: [{ ...same.rules[0]!, groups: "team" }] })).toBe(true);
-    expect(agentDirty(detail, { ...same, rules: [...same.rules, { kinds: ["mr"], projects: "", groups: "" }] })).toBe(true);
+    expect(agentDirty(detail, { ...same, icon: "rocket" })).toBe(true);
+    expect(agentDirty(detail, { ...same, parallel: "2" })).toBe(true);
+    expect(agentDirty({ ...detail, parallel: 2 }, { ...same, parallel: "2" })).toBe(false);
+    expect(agentDirty({ ...detail, icon: "rocket" }, { ...same, icon: "rocket" })).toBe(false);
     // 模型：前後空白不算修改，清空 (預設) 算
     expect(agentDirty(detail, { ...same, model: " opus " })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "" })).toBe(true);
@@ -328,20 +305,19 @@ describe("貼上 MR 或 Issue 的網址", () => {
   });
 });
 
-describe("Auto 的等待原因", () => {
+describe("任務的等待原因", () => {
   it("core 的固定句子 → 中文", () => {
     expect(waitingReason("held (waiting for the user's approval)")).toBe("保留中 (等待使用者回應)");
-    expect(waitingReason("no agent's rules match")).toBe("沒有符合規則的 Agent");
-    expect(waitingReason("auto-1: auto is off")).toBe("auto-1 的 Auto 未開啟");
-    expect(waitingReason("untrusted: waiting for the user's approval")).toBe("不可信的任務：等待使用者核准");
-    expect(waitingReason("auto-1 is busy (2/2)")).toBe("auto-1 忙碌中 (2/2)");
-    expect(waitingReason("dev: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")).toBe("dev 的 permission mode 是 plan，Auto 不交給它");
+    expect(waitingReason("held (waiting for the user's answer: uran task questions)")).toBe("保留中 (等待使用者回答)");
+    expect(waitingReason("assigned to dev: start it, or tell dev to take it in a chat")).toBe("已指派給 dev：開始，或在對話中請它接手");
+    expect(waitingReason("untrusted; assigned to dev: start it, or tell dev to take it in a chat")).toBe("不受信任；已指派給 dev：開始，或在對話中請它接手");
+    expect(waitingReason("not assigned: assign it to an agent, or tell an agent to take it in a chat")).toBe("未指派：指派給 Agent，或在對話中請 Agent 接手");
     expect(waitingReason("the GitLab connector (oberon) is not connected")).toBe("GitLab connector (oberon) 未連線");
     expect(waitingReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toBe("Environment web 被誘餌檔鎖住");
     expect(waitingReason("cannot read the decoy locks")).toBe("讀不到誘餌檔的鎖");
   });
-  it("不認得的照原樣 (部分符合、大小寫不同、前後多字)", () => {
-    for (const r of ["", "something new", "No agent's rules match", "no agent's rules match ", "x no agent's rules match", "Auto-1 is busy (2/2)", "a is busy (2/2) now", "a is busy (x/2)", "a: auto is off!"]) expect(waitingReason(r), r).toBe(r);
+  it("不認得的照原樣 (部分符合、大小寫不同、前後多字、名稱不一致)", () => {
+    for (const r of ["", "something new", "Not assigned: assign it to an agent, or tell an agent to take it in a chat", "not assigned: assign it to an agent, or tell an agent to take it in a chat ", "assigned to Dev: start it, or tell Dev to take it in a chat", "x held (waiting for the user's approval)"]) expect(waitingReason(r), r).toBe(r);
   });
 });
 

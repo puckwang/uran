@@ -291,3 +291,36 @@ export function defaultBranch(prefix: string, iid: number, title: string): strin
 
 /** 是 bot 的帳號 (GitLab 的使用者名稱不分大小寫；沒有設定 bot 時都不是) */
 export const isBot = (author: string, bot: string | null | undefined): boolean => !!bot && author.toLowerCase() === bot.toLowerCase();
+
+// ---------------------------------------------------------------- 批次分派
+
+/** 清單一列的 key (選取用) */
+export const rowKey = (r: { kind: string; project_id: number; iid: number }) => `${r.kind}${r.project_id}-${r.iid}`;
+
+/** 可以分派：沒有開啟中 (等待、處理中) 的 uran 任務 */
+export const canDispatch = (r: { task: { status: string } | null }) => r.task === null || !(r.task.status === "queued" || r.task.status === "claimed");
+
+/** 一次最多分派的項目數 (proto 的 MAX_DISPATCH) */
+export const MAX_DISPATCH = 50;
+
+/** 分派的請求：類型、專案路徑、iid */
+type DispatchRow = { kind: GitLabKind; project_id: number; path: string; iid: number };
+
+/** 分派送出的專案：有專案 id 時用 id (core 以 id 確認同一個項目已有進行中的任務)，否則用路徑 */
+const dispatchProject = (r: DispatchRow): string => (r.project_id > 0 ? String(r.project_id) : r.path);
+
+export function dispatchItems(rows: readonly DispatchRow[]): { kind: GitLabKind; project: string; iid: number }[] {
+  return rows.map((r) => ({ kind: r.kind, project: dispatchProject(r), iid: r.iid }));
+}
+
+/** 分派成功 (排隊或已指定) 的列：失敗的留著讓你重試，成功的不再送出 */
+export function dispatchedRows<T extends DispatchRow>(rows: readonly T[], results: readonly { kind: string; project: string; iid: number; state: string }[]): T[] {
+  const ok = new Set(results.filter((x) => x.state !== "failed").map((x) => `${x.kind}:${x.project}:${x.iid}`));
+  return rows.filter((r) => ok.has(`${r.kind}:${dispatchProject(r)}:${r.iid}`));
+}
+
+/** 分派結果的摘要：排隊、只指定、失敗的數量 */
+export function dispatchSummary(results: readonly { state: string }[]): string {
+  const n = (s: string) => results.filter((r) => r.state === s).length;
+  return [n("queued") > 0 ? `${n("queued")} 個排隊開始` : "", n("assigned") > 0 ? `${n("assigned")} 個已指定` : "", n("failed") > 0 ? `${n("failed")} 個失敗` : ""].filter(Boolean).join("，");
+}

@@ -556,11 +556,6 @@ pub fn check_removable(
     if sessions > 0 {
         return Err(Error::new(format!("{name} has {sessions} session(s); exit them first")));
     }
-    if super::auto::active(home).contains_key(name) {
-        return Err(Error::new(format!(
-            "auto is on for {name}; stop it first (uran auto stop {name})"
-        )));
-    }
     if let Some(id) = store.claimed_by(name)?.first() {
         return Err(Error::new(format!(
             "{name} holds task {id}; finish or transfer it first"
@@ -594,7 +589,6 @@ pub fn remove_agent(
     // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
     store.chats_close_agent(name)?;
     cfg.agents.remove(name);
-    cfg.auto.order.retain(|n| n != name);
     // 監督它的 supervisor 不再監督它
     for a in cfg.agents.values_mut() {
         a.supervises.retain(|n| n != name);
@@ -680,9 +674,6 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         list(&s),
         list(&c)
     );
-    if p.as_deref() == Some("plan") {
-        eprintln!("[uran] warning: {}", super::auto::plan_only_reason(&name));
-    }
     Ok(())
 }
 
@@ -724,11 +715,6 @@ pub fn check_renamable(
         .count();
     if sessions > 0 {
         return Err(Error::new(format!("{old} has {sessions} session(s); exit them first")));
-    }
-    if super::auto::active(home).contains_key(old) {
-        return Err(Error::new(format!(
-            "auto is on for {old}; stop it first (uran auto stop {old})"
-        )));
     }
     if let Some(id) = store.claimed_by(old)?.first() {
         return Err(Error::new(format!(
@@ -813,14 +799,9 @@ pub fn rename_agent(
     };
     next.agents.insert(new.to_string(), entry);
     for n in next
-        .auto
-        .order
-        .iter_mut()
-        .chain(
-            next.agents
-                .values_mut()
-                .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut())),
-        )
+        .agents
+        .values_mut()
+        .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut()))
         .filter(|n| *n == old)
     {
         *n = new.to_string();
@@ -986,19 +967,10 @@ pub struct LiveSession {
     pub id: String,
     pub agent: String,
     pub environment: String,
-    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (Auto 與立即開始)
+    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (任務回合)
     pub kind: &'static str,
-    /// Auto 處理的任務
+    /// 任務回合處理的任務
     pub task: Option<i64>,
-}
-
-impl LiveSession {
-    /// 同一個 Environment 有這個 session 時，core 不把 Auto 的請求當成 Auto (觸發者限制的容器邊界)。
-    /// 只有 `uran agent` 的互動 session (人在終端機操作，可以 `/login` 換成訂閱)；WebUI 對話的回合是 uran 以
-    /// `claude -p` 啟動、與 Auto 相同的容器環境，不影響同 Environment 的 Auto (對話本身仍不算 Auto)
-    pub fn demotes_auto(&self) -> bool {
-        self.kind == "agent"
-    }
 }
 
 /// session id 的格式：16 個小寫 hex

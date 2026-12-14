@@ -83,11 +83,11 @@ fn help_lists_subcommands() {
     let text = stdout(&out);
     for sub in [
         "start", "stop", "down", "agent", "status", "audit", "logs", "network", "package", "secret", "config", "db",
-        "claude", "auto",
+        "claude",
     ] {
         assert!(text.contains(&format!("  {sub} ")), "{sub}");
     }
-    for gone in ["shell", "update", "project", "worker", "build"] {
+    for gone in ["shell", "update", "project", "worker", "build", "auto"] {
         assert!(!text.contains(&format!("  {gone} ")), "{gone}");
     }
 }
@@ -1370,95 +1370,21 @@ fn claude_add_list_remove() {
     assert!(!e.uran.join("claude/skills/evil").exists());
 }
 
-/// `uran auto`：Agent 不存在或沒有規則時拒絕、範圍檢查、手動寫入的狀態檔 (超過 24 小時、symlink) 視為關閉、
-/// stop 後關閉；不需要容器引擎 (status、stop、rule、logs auto)
+/// `uran auto` 已移除 (任務由使用者指派或開始)：子指令與 `logs auto` 拒絕；任務執行的 log 在 `logs tasks`
 #[test]
-fn auto_mode_cli() {
-    use std::os::unix::fs::PermissionsExt;
+fn auto_was_removed() {
     let e = env();
-    let out = run(&e, &e.home, &["auto", "start", "reviewer", "--yes"], None);
-    assert_ne!(out.status.code(), Some(0));
-    assert!(stderr(&out).contains("no agent reviewer"), "{}", stderr(&out));
-    for bad in ["0", "1441", "-1", "x"] {
-        let out = run(
-            &e,
-            &e.home,
-            &["auto", "start", "reviewer", "--minutes", bad, "--yes"],
-            None,
-        );
-        assert_ne!(out.status.code(), Some(0), "{bad}");
-    }
-    let ok = |args: &[&str]| {
+    for args in [
+        &["auto", "status"][..],
+        &["auto", "start", "main", "--yes"],
+        &["logs", "auto"],
+    ] {
         let out = run(&e, &e.home, args, None);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-        String::from_utf8_lossy(&out.stdout).to_string()
-    };
-    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
-    assert!(ok(&["auto", "stop", "--all"]).contains("auto is already off"));
-    assert!(ok(&["logs", "auto"]).contains("no log yet"));
-    // Agent 的規則 (settings.toml)；沒有規則時也可以開啟 (只處理指定給它的任務)，仍要 --yes
-    std::fs::create_dir_all(&e.uran).unwrap();
-    std::fs::set_permissions(&e.uran, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let settings = e.uran.join("settings.toml");
-    std::fs::write(&settings, "[agents.reviewer]\n").unwrap();
-    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let out = run(&e, &e.home, &["auto", "start", "reviewer"], None);
-    assert!(
-        stderr(&out).contains("assigned to it or matching its rules"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(ok(&["auto", "rule", "add", "reviewer", "--kind", "mr", "--group", "team"]).contains("saved"));
-    let out = run(
-        &e,
-        &e.home,
-        &["auto", "rule", "add", "reviewer", "--kind", "push"],
-        None,
-    );
-    assert_ne!(out.status.code(), Some(0), "unknown kind");
-    let out = run(
-        &e,
-        &e.home,
-        &["auto", "rule", "limits", "reviewer", "--concurrency", "5"],
-        None,
-    );
-    assert_ne!(out.status.code(), Some(0), "over the limit");
-    let listed = ok(&["auto", "rule", "list"]);
-    assert!(listed.contains("1: mr in team/*"), "{listed}");
-    // 確認 (--yes) 之前不開啟
-    let out = run(&e, &e.home, &["auto", "start", "reviewer"], None);
-    assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
-    let state = e.uran.join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let file = state.join("auto.toml");
-    std::fs::write(
-        &file,
-        format!("[agents.reviewer]\nstarted_unix = {now}\nuntil_unix = {}\n", now + 600),
-    )
-    .unwrap();
-    assert!(ok(&["auto", "status"]).contains("reviewer: on until"));
-    // 期間被改成超過 24 小時：關閉
-    std::fs::write(
-        &file,
-        format!(
-            "[agents.reviewer]\nstarted_unix = {now}\nuntil_unix = {}\n",
-            now + 86_401
-        ),
-    )
-    .unwrap();
-    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
-    std::fs::write(
-        &file,
-        format!("[agents.reviewer]\nstarted_unix = {now}\nuntil_unix = {}\n", now + 600),
-    )
-    .unwrap();
-    assert!(ok(&["auto", "stop", "reviewer"]).contains("auto stopped for reviewer"));
-    assert!(!file.exists());
-    assert!(ok(&["auto", "status"]).starts_with("auto: off"));
+        assert_ne!(out.status.code(), Some(0), "{args:?}");
+    }
+    let out = run(&e, &e.home, &["logs", "tasks"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no log yet"));
 }
 
 /// 不合規則的 agent 名稱：大小寫變形、`--shell`、帶參數都在碰容器引擎之前拒絕

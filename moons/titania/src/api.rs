@@ -910,16 +910,6 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
-        Route::AutoStart => write_op!(Op::AutoStart(try_parse!(structure(body)))),
-        Route::AutoStop => {
-            let args: ag::AgentAutoStop = if body.is_empty() {
-                ag::AgentAutoStop { agent: None }
-            } else {
-                try_parse!(structure(body))
-            };
-            write_op!(Op::AutoStop(args))
-        }
-        Route::AutoOrder => write_op!(Op::AutoOrder(try_parse!(structure(body)))),
         Route::AgentDetail => {
             let name = try_parse!(ag::Name::parse(param(q, "name")));
             view!(ag::AgentDetail, Op::AgentsGet(ag::ByName { name }))
@@ -938,6 +928,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             *app.overview.lock().await = None;
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::TaskDispatch => {
+            let args: ag::TaskDispatch = try_parse!(structure(body));
+            let r = core.call::<ag::Dispatched>(user, Op::TasksDispatch(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(d) => json_response(StatusCode::OK, &d),
                 Err(e) => core_error(e),
             }
         }
@@ -1184,6 +1183,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
         Route::ChatsClose => write_op!(Op::ChatsClose(try_parse!(structure(body)))),
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
+        Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
@@ -1191,6 +1191,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
+        Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),
         Route::MigrationsApply => write_op!(Op::MigrationsApply(try_parse!(structure(body)))),
         Route::Quota => view!(QuotaView, Op::QuotaGet(Empty {})),

@@ -14,11 +14,11 @@
     - `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除
     - `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕
     - 寫入後清除快取
-- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, auto_until_ms, sessions, stuck_task, configured, supervises}`
+- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, supervises, icon}`
     - `supervises` 為這個 Agent 監督的 Agent (不是 supervisor 時為空)
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
-- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, concurrency, task_minutes, rules: [{kinds, projects, groups}], model, permission_mode, supervises, supervisors, coordinates, memory, settings, memory_sha256, settings_sha256, auto_until_ms, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
+- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, supervises, supervisors, coordinates, icon, parallel, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json；`supervisors` 為監督這個 Agent 的 Agent
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}`
     - `container` 為 `running`、`stopped`、`unknown`
@@ -41,6 +41,7 @@
     - `system` 與 `trend` 同格數：每格為 `{cpu, ram, swap, disk}` (取樣的平均，千分比 0..=1000 或 `null`)，沒有取樣的格為 `null`
     - agent 寫的文字：名稱類最多 100 字元、`text` 最多 300 字元，隱藏字元已換掉
 - `GET /api/mirrors`：`MirrorView[]`：`{project_id, project, bytes, fetched_ms, repos}`
+- `POST /api/mirrors/delete` `{project_id}`：`{}`；有登記的 repo 使用、10 分鐘內 fetch 過、不是 oberon 建立的時拒絕
 - `GET /api/settings/claude`：`{memory, settings, items: [{key, files, bytes, source?, track?}], marketplaces: [{name, source}]}`
     - `items` 為加入的項目，`key` 為 `<種類>/<名稱>` (例 `skills/pdf`、`plugins/review-kit`)，名稱中的秘密遮蔽
     - `source`：`github:`、`gitlab:` 加入時固定的來源 (秘密遮蔽)，前端「換 commit」的預設值；本機路徑加入的沒有
@@ -70,6 +71,7 @@
 - `GET /api/forwards/ports`：`[{environment, port, process}]`
     - `process` 為空字串
 - `POST /api/tasks/mr`：`{id}`
+- `POST /api/tasks/dispatch`：`{results: [{kind, project, iid, task_id, state, note}]}`；`state` 為 `queued` (排入分派佇列)、`assigned` (只建立並指定；排入失敗時 `note` 為原因)、`failed` (`note` 為原因，`task_id` 為 `null`)；WebUI 以專案 id 送出，已有進行中任務的項目為 `failed` (op `tasks.dispatch`)
 - `GET /api/tasks?status=open|all&q=`：`TaskView[]`，含 `result`；最新的 200 筆，新的在前 (op `tasks.list`，args `{all, q}`：`q` 規則同稽核的關鍵字，core 去掉前後空白後以不分大小寫比對遮蔽後的標題，空字串不篩選)
 - `POST /api/tasks` `{title, body}`：`{id}`
 - `GET /api/approvals?status=pending|all`：`ApprovalView[]`
@@ -111,7 +113,7 @@
     - `task_id` 沒有連到任務時為 `null`
 - `GET /api/tasks/{id}/events`：`{events: [{ts, actor, event}] (舊到新), url, kind, iid, repo_url, task}` (`kind`：`mr`、`issue`、`repo`、`manual`；`task` 同 `TaskView`)
     - `url` 只在 `gitlab.url` 之下時有值
-- `GET /api/auto`：`{agents: [{name, environment, until_ms, concurrency, task_minutes, rules, running: AutoRun[]}], order, duration_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason, origin}] (最多 100 筆), waiting_total (等待中的總數), history: AutoRun[] (新的在前), toggles: [{ts, agent, op, minutes, via, actor}]}`
+- `GET /api/auto`：任務回合的狀態：`{agents: [{name, environment, running: AutoRun[]}], turn_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason, origin}] (最多 100 筆), waiting_total (等待中的總數), history: AutoRun[] (新的在前), finished: [...] (完成序列，最多 100 筆), today_done, today_failed}`
     - `AutoRun` 為 `{run_id, agent, session, slot, task_id, task_title, started_ms, ended_ms, result, origin, usage}`；`session` 為 16 個小寫 hex 或空字串，`slot` 為 0..=999 的整數 (0 為沒有編號)，其他值整個回覆拒絕
     - `origin` 為 `{kind, project, iid, url}` 或 `null`：`kind` 為 `mr`、`issue`、`repo`、`manual`；`url` 只在 `gitlab.url` 之下時有值
     - `usage` 為 `{tools, failures, input_tokens, output_tokens, last_tool, last_ms}` 或 `null`：這個 session 自開始起 hook 回報的用量，沒有 session id 或沒有回報時為 `null`
@@ -141,7 +143,7 @@
 - `GET /api/sessions`：`[{current, created_ms, last_ms}]`
     - 新登入的在前，不含 id 與 token
 - `POST /api/sessions/revoke-others`：`{revoked}`
-- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads}`，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
+- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads, plan}`；`plan` 為 `{done, total, current, steps: [{text, status}]}` 或 `null` (清單的 `steps` 為空，事件頁帶完整項目)；未封存的在前，見[計畫](../../../docs/web/chats.md#計畫)，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
     - `state`：`running`、`waiting`、`idle`、`review`、`failed`、`closed` (已封存)；`origin`：`web`、`auto`
     - `parent` 為主對話的 id (不是 Thread 時為 `null`)；`report` 為 Thread 最後一次回報 `{status, summary, ts_ms}` (摘要遮蔽秘密)，沒有時為 `null`；`threads` 為開過的 Thread 數
     - `permit` 為等待中的權限詢問 `{request_id, tool, input, truncated, sha256, expires_ms}` (`input` 遮蔽秘密、截到 16 KiB)，沒有時為 `null`
@@ -151,7 +153,7 @@
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`
-- `POST /api/chats/send` `{id, text}`、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow}`：`{}`
+- `POST /api/chats/send` `{id, text}` (回合進行中時排入，回合結束後合併送出)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow}`：`{}`
 - `GET /api/settings/upstreams`：`UpstreamView[]`：`{ecosystem, position, name, url, auth, secret, credential_set, ca, allow_http, default}`；不含憑證與 CA 的內容
     - 沒有設定時只有 `default: true` 的公有 registry
 - `POST /api/settings/upstreams` `{ecosystem, name, url, auth, credential?, ca?, allow_http?}`：`{}`，不回傳憑證
@@ -168,7 +170,7 @@
 - `POST /api/stream` `{topics: string[]}`：`text/event-stream`；事件見下表
 - **其他 POST**：`{}`，不轉送 core 的結果
 
-其他 POST 是：取消、送回佇列、轉移、解除誘餌檔的鎖 (`{name}`)、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、Auto 的關閉與順序、轉送、學習模式的停止、CSP 報告。
+其他 POST 是：取消、送回佇列、轉移、解除誘餌檔的鎖 (`{name}`)、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、轉送、學習模式的停止、CSP 報告。
 
 `audit.records` 的欄位：
 

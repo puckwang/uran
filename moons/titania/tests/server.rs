@@ -1299,7 +1299,7 @@ async fn cookie_alone_is_useless_on_every_api() {
                 "/api/audit/host" => {
                     "/api/audit/host?days=1&q=&category=main&origin=all&event=&page=1&size=20".to_string()
                 }
-                "/api/logs" => "/api/logs?service=auto&lines=100".to_string(),
+                "/api/logs" => "/api/logs?service=tasks&lines=100".to_string(),
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
                 "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
@@ -1332,8 +1332,6 @@ async fn cookie_alone_is_useless_on_every_api() {
         "GET /api/agents/todos",
         "GET /api/pending",
         "GET /api/tasks/4/events",
-        "POST /api/auto/start",
-        "POST /api/auto/stop",
         "GET /api/audit/records",
         "GET /api/audit/host",
         "GET /api/logs",
@@ -1735,7 +1733,7 @@ async fn settings_config_round_trip() {
     let changes = json!({"changes": [
         {"key": "engine", "value": "docker"},
         {"key": "agent.telemetry", "value": false},
-        {"key": "auto.duration_minutes", "value": 3},
+        {"key": "web.chat_minutes", "value": 3},
         {"key": "gitlab.trusted_users", "value": ["alice", "bob"]},
         {"key": "agent.memory", "value": null},
         {"key": "workspace", "value": "/Volumes/Work"}
@@ -1821,9 +1819,9 @@ async fn settings_config_rejects_bypass_attempts() {
         // 型別混淆與選項
         (one("agent.telemetry", json!("true")), Some("value")),
         (one("agent.telemetry", json!(1)), Some("value")),
-        (one("auto.duration_minutes", json!("3")), Some("value")),
-        (one("auto.duration_minutes", json!(3.0)), Some("value")),
-        (one("auto.duration_minutes", json!(-1)), Some("value")),
+        (one("web.chat_minutes", json!("3")), Some("value")),
+        (one("web.chat_minutes", json!(3.0)), Some("value")),
+        (one("web.chat_minutes", json!(-1)), Some("value")),
         (one("agent.memory", json!(["16g"])), Some("value")),
         (one("agent.memory", json!({"a": 1})), Some("value")),
         (one("engine", json!("Docker")), Some("value")),
@@ -2018,16 +2016,18 @@ fn admin_answer() -> Answer {
             "tasks.detail" => {
                 json!({"events": [{"ts": "2026-12-02T00:00:00Z", "actor": "user", "event": "added"}], "url": null})
             }
-            "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null,
-                "concurrency": 1, "task_minutes": 15, "rules": 1, "running": []}], "order": [], "duration_minutes": 30,
-                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0}),
-            "agents.get" => json!({"name": "reviewer", "environment": "default", "concurrency": 1, "task_minutes": 15,
-                "rules": [{"kinds": ["mr"], "projects": [], "groups": ["team"]}], "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
+            "auto.status" => {
+                json!({"agents": [{"name": "reviewer", "environment": "default", "running": []}], "turn_minutes": 300,
+                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "finished": [], "today_done": 0, "today_failed": 0})
+            }
+            "agents.get" => {
+                json!({"name": "reviewer", "environment": "default", "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "settings_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-                "auto_until_ms": null, "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
+                "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
                 "skills": [{"name": "pdf", "count": 1}], "tokens": [{"model": "m", "input": 1, "output": 2,
-                "cache_read": 3, "cache_creation": 4, "turns": 1}], "last_ms": 1, "hook_warning": false}}),
+                "cache_read": 3, "cache_creation": 4, "turns": 1}], "last_ms": 1, "hook_warning": false}})
+            }
             "environments.list" => json!([{"name": "default", "domains_mode": "inherit", "domains": [],
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
@@ -2040,6 +2040,8 @@ fn admin_answer() -> Answer {
             "forward.list" => json!([]),
             "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
             "tasks.mr" => json!({"id": 9}),
+            "tasks.dispatch" => json!({"results": [{"kind": "mr", "project": "g/p", "iid": 5, "task_id": 9,
+                "state": "queued", "note": null}]}),
             "audit.summary" => json!({"tool_calls": 1, "tool_failures": 0, "rejected_tools": 0, "egress": 0,
                 "egress_blocked": 0, "package_requests": 0, "package_denied": 0, "unparsed": 0, "missing": []}),
             "audit.records" => json!({"entries": [{"ts": "2026-12-02T00:00:00Z", "agent": "main", "name": "Bash",
@@ -2059,7 +2061,7 @@ fn admin_answer() -> Answer {
                 "guidance": [{"from": "lead", "to": "main", "text": "run tests", "created_ms": 1, "delivered": true}],
                 "decoys": [{"environment": "default", "path": "/opt/backup/.env", "events": ["open"],
                 "at": "2026-12-07T00:00:00Z"}],
-                "agent_meta": [{"name": "main", "environment": "default", "model": "opus", "concurrency": 2,
+                "agent_meta": [{"name": "main", "environment": "default", "model": "opus",
                 "repos": 1}], "env_ips": [{"environment": "default", "ip": "10.231.0.10"}],
                 "security": [{"ts_ms": 1, "kind": "decoy", "target": "default: /opt/backup/.env",
                 "action": "stopped"}], "gitlab": [{"ts_ms": 1, "kind": "push", "op": "push", "project": "g/p",
@@ -2251,9 +2253,8 @@ async fn auto_run_session_is_strict() {
     let run = json!({"run_id": 1, "agent": "reviewer", "session": "3f9a2c71d04be58e", "slot": 1, "task_id": 2, "task_title": null,
         "started_ms": 1, "ended_ms": null, "result": null});
     let status = |run: Value| {
-        json!({"agents": [{"name": "reviewer", "environment": "default", "until_ms": null, "concurrency": 1,
-            "task_minutes": 15, "rules": 1, "running": [run.clone()]}], "order": [], "duration_minutes": 30,
-            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "toggles": [], "finished": [], "today_done": 0, "today_failed": 0})
+        json!({"agents": [{"name": "reviewer", "environment": "default", "running": [run.clone()]}], "turn_minutes": 300,
+            "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [run], "finished": [], "today_done": 0, "today_failed": 0})
     };
     let with = |f: &dyn Fn(&mut Value)| {
         let mut v = run.clone();
@@ -2432,100 +2433,85 @@ async fn auto_and_learn_writes_are_strict() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
     for (path, body) in [
-        ("/api/auto/start", r#"{"agent":"rev","minutes":0}"#),
-        ("/api/auto/start", r#"{"agent":"rev","minutes":1441}"#),
-        ("/api/auto/start", r#"{"agent":"rev","minutes":"30"}"#),
-        ("/api/auto/start", r#"{"agent":"rev","minutes":30.0}"#),
-        ("/api/auto/start", r#"{"agent":"rev","minutes":30,"task":1}"#),
-        ("/api/auto/start", r#"{"agent":"rev","minutes":30,"minutes":10}"#),
-        ("/api/auto/start", r#"{"minutes":30}"#),
-        ("/api/auto/start", r#"{"agent":"Rev","minutes":30}"#),
-        ("/api/auto/start", r#"[30]"#),
-        ("/api/auto/stop", r#"{"agent":"Auto-1"}"#),
-        ("/api/auto/stop", r#"{"agent":"a","agent":"b"}"#),
-        ("/api/auto/order", r#"{"agents":["a",1]}"#),
         (
             "/api/agents/save",
             r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[],"x":1}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":[],"x":1}"#,
         ),
         // 模型、監督：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
+        ("/api/agents/save", r#"{"name":"a","environment":"default"}"#),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[]}"#,
+            r#"{"name":"a","environment":"default","model":"--help","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"--help","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"Opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"Opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"opus\u202e","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":"opus\u202e","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":["../b"],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":["../b"],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":["b","b"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":["b","b"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"model":"opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"model":"opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
-        ),
-        (
-            "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":"b","supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":"b","supervisors":[],"coordinates":[]}"#,
         ),
         // permission mode：bypassPermissions (含大小寫變形) 與未知值
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
         ),
         // 指揮：路徑穿越、大小寫、重複、型別混淆、bidi、重複的 key、省略
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["../b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["../b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["B"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["B"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["b","b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b","b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":"b"}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":"b"}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["b\u202e"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b\u202e"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":["a"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["a"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":1,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[]}"#,
         ),
         (
             "/api/agents/file",
@@ -2565,6 +2551,39 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
         ("/api/tasks/mr", r#"{"kind":"Issue","project":"g/p","iid":1,"body":""}"#),
         ("/api/tasks/mr", r#"{"kind":"repo","project":"g/p","iid":1,"body":""}"#),
+        // 批次分派：空的、重複、kind 大小寫、iid 0、未知欄位、缺 start、Agent 名稱穿越、重複的 key
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1},{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"MR","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":0}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true,"x":1}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":""}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"../a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","agent":"b","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
         ("/api/tasks/answer", r#"{"question_id":0,"text":"x"}"#),
         ("/api/tasks/answer", r#"{"question_id":1,"text":"  "}"#),
         ("/api/tasks/answer", r#"{"question_id":1,"text":"a\u202eb"}"#),
@@ -2740,32 +2759,20 @@ async fn auto_and_learn_writes_are_strict() {
     assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
     for (path, body, op, args) in [
         (
-            "/api/auto/start",
-            r#"{"agent":"reviewer","minutes":30}"#,
-            "auto.start",
-            json!({"agent": "reviewer", "minutes": 30}),
-        ),
-        ("/api/auto/stop", "{}", "auto.stop", json!({"agent": null})),
-        ("/api/auto/stop", "", "auto.stop", json!({"agent": null})),
-        (
-            "/api/auto/stop",
-            r#"{"agent":"reviewer"}"#,
-            "auto.stop",
-            json!({"agent": "reviewer"}),
-        ),
-        (
-            "/api/auto/order",
-            r#"{"agents":["b","a"]}"#,
-            "auto.order",
-            json!({"agents": ["b", "a"]}),
+            "/api/agents/save",
+            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
+            "agents.save",
+            json!({"name": "rev", "environment": "web",
+                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
+                   "icon": null, "parallel": 1}),
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","concurrency":2,"task_minutes":30,"rules":[{"kinds":["mr"],"projects":["7"],"groups":[]}],"model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3}"#,
             "agents.save",
-            json!({"name": "rev", "environment": "web", "concurrency": 2, "task_minutes": 30,
-                   "rules": [{"kinds": ["mr"], "projects": ["7"], "groups": []}],
-                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"]}),
+            json!({"name": "rev", "environment": "web",
+                   "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
+                   "icon": "rocket", "parallel": 3}),
         ),
         (
             "/api/agents/file",
@@ -2814,6 +2821,12 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"kind":"issue","project":"g/p","iid":5,"body":""}"#,
             "tasks.mr",
             json!({"kind": "issue", "project": "g/p", "iid": 5, "body": ""}),
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"rev","items":[{"kind":"mr","project":"g/p","iid":5}],"body":"look","start":true}"#,
+            "tasks.dispatch",
+            json!({"agent": "rev", "items": [{"kind": "mr", "project": "g/p", "iid": 5}], "body": "look", "start": true}),
         ),
         (
             "/api/forwards/start",
@@ -2866,9 +2879,11 @@ async fn auto_and_learn_writes_are_strict() {
             (Some(op), &args)
         );
     }
-    // GET 不能啟動
-    let r = send(h.addr, "GET", "/api/auto/start", &l.get(), "").await;
-    assert_eq!(r.status, 405);
+    // Auto 的開始、停止、順序已移除
+    for path in ["/api/auto/start", "/api/auto/stop", "/api/auto/order"] {
+        let r = send(h.addr, "POST", path, &l.post(), r#"{"agent":"reviewer","minutes":30}"#).await;
+        assert_eq!(r.status, 404, "{path}");
+    }
 }
 
 /// WebUI 自身的稽核：登入、登出、查看 (同頁同條件 1 分鐘一次；背景輪詢與確認 session 不記)
@@ -3795,7 +3810,7 @@ async fn stream_and_topic_limits() {
     let l = login(h.addr).await;
     let set = |from: usize| -> String {
         let t: Vec<String> = (from..from + 32)
-            .map(|i| format!("/api/logs?service=auto&lines={}", i + 1))
+            .map(|i| format!("/api/logs?service=tasks&lines={}", i + 1))
             .collect();
         let t: Vec<&str> = t.iter().map(String::as_str).collect();
         topics(&t)
@@ -3808,7 +3823,7 @@ async fn stream_and_topic_limits() {
     let r = send(h.addr, "POST", "/api/stream", &l.post(), &topics(&["/api/agents"])).await;
     assert_eq!(r.status, 503, "{}", r.body);
     // 已在抓的 topic 不算新的
-    let mut c = open_sse(h.addr, &l.post(), &topics(&["/api/logs?service=auto&lines=1"])).await;
+    let mut c = open_sse(h.addr, &l.post(), &topics(&["/api/logs?service=tasks&lines=1"])).await;
     assert_eq!(c.status, 200, "{}", c.head);
     let _ = c.event(Duration::from_secs(2)).await;
     drop((a, b, c));
@@ -4048,7 +4063,7 @@ async fn settings_upkeep_is_strict() {
         let r = match req["op"].as_str()? {
             "upstreams.list" => json!([row]),
             "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
-            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" => json!({}),
+            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" | "mirrors.delete" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
         };
@@ -4144,6 +4159,11 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/order",
             r#"{"ecosystem":"npm","names":"a"}"#.into(),
         ),
+        ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":7,"force":true}"#.into()),
+        ("/api/mirrors/delete", r#"{}"#.into()),
         ("/api/repos/remove", r#"{"agent":"main","path":""}"#.into()),
         ("/api/repos/remove", r#"{"agent":"Main","path":"a"}"#.into()),
         ("/api/repos/remove", "{\"agent\":\"main\",\"path\":\"a\\u0000\"}".into()),

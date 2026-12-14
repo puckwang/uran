@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
-  clampListWidth,
+  noticeLines,
+  clampSideWidth,
   nestThreads,
-  LIST_WIDTH,
-  parseListWidth,
-  stepListWidth,
+  SIDE_WIDTH,
+  parseSideWidth,
+  stepSideWidth,
   activeAsk,
   canClose,
   canSend,
@@ -14,8 +15,6 @@ import {
   checkChatText,
   cleanBlock,
   countdown,
-  diffKind,
-  diffStat,
   firstWaiting,
   groupEvents,
   mergeEvents,
@@ -236,46 +235,33 @@ describe("操作與輸入", () => {
   });
 });
 
-describe("diff", () => {
-  const diff = ["diff --git a/x b/x", "index 1..2 100644", "--- a/x", "+++ b/x", "@@ -1,2 +1,3 @@", " keep", "-old", "+new", "+more", "diff --git a/y b/y", "new file mode 100644", "@@ -0,0 +1 @@", "+y"].join("\n");
-
-  it("檔案數與增減行數 (不含 ---、+++ 標頭)", () => {
-    expect(diffStat(diff)).toEqual({ files: 2, add: 3, del: 1 });
-    expect(diffStat("")).toEqual({ files: 0, add: 0, del: 0 });
-  });
-
-  it("每一行的種類", () => {
-    expect(diff.split("\n").map(diffKind)).toEqual(["file", "file", "file", "file", "hunk", "ctx", "del", "add", "add", "file", "file", "hunk", "add"]);
-  });
-});
-
-describe("清單寬度", () => {
-  it("限制在 180–560 並取整數", () => {
-    expect(clampListWidth(100)).toBe(180);
-    expect(clampListWidth(180)).toBe(180);
-    expect(clampListWidth(300.4)).toBe(300);
-    expect(clampListWidth(300.5)).toBe(301);
-    expect(clampListWidth(560)).toBe(560);
-    expect(clampListWidth(561)).toBe(560);
-    expect(clampListWidth(Number.NaN)).toBe(300);
-    expect(clampListWidth(Number.POSITIVE_INFINITY)).toBe(300);
+describe("右分割的寬度", () => {
+  it("限制在 320–960 並取整數", () => {
+    expect(clampSideWidth(100)).toBe(320);
+    expect(clampSideWidth(320)).toBe(320);
+    expect(clampSideWidth(480.4)).toBe(480);
+    expect(clampSideWidth(480.5)).toBe(481);
+    expect(clampSideWidth(960)).toBe(960);
+    expect(clampSideWidth(961)).toBe(960);
+    expect(clampSideWidth(Number.NaN)).toBe(480);
+    expect(clampSideWidth(Number.POSITIVE_INFINITY)).toBe(480);
   });
   it("存的值只認十進位整數", () => {
-    expect(parseListWidth(null)).toBe(LIST_WIDTH.initial);
-    expect(parseListWidth("420")).toBe(420);
-    expect(parseListWidth("9999")).toBe(560);
-    expect(parseListWidth("12")).toBe(180);
-    for (const bad of ["", "-1", "1e3", "0x200", " 300", "300px", "300.5", "12345", "３００"]) expect(parseListWidth(bad)).toBe(300);
+    expect(parseSideWidth(null)).toBe(SIDE_WIDTH.initial);
+    expect(parseSideWidth("600")).toBe(600);
+    expect(parseSideWidth("9999")).toBe(960);
+    expect(parseSideWidth("12")).toBe(320);
+    for (const bad of ["", "-1", "1e3", "0x200", " 300", "300px", "300.5", "12345", "３００"]) expect(parseSideWidth(bad)).toBe(480);
   });
   it("鍵盤：←→ 16px、Home、End，其他鍵不處理", () => {
-    expect(stepListWidth(300, "ArrowLeft")).toBe(284);
-    expect(stepListWidth(300, "ArrowRight")).toBe(316);
-    expect(stepListWidth(190, "ArrowLeft")).toBe(180);
-    expect(stepListWidth(550, "ArrowRight")).toBe(560);
-    expect(stepListWidth(300, "Home")).toBe(180);
-    expect(stepListWidth(300, "End")).toBe(560);
-    expect(stepListWidth(300, "ArrowUp")).toBeNull();
-    expect(stepListWidth(300, "Enter")).toBeNull();
+    expect(stepSideWidth(480, "ArrowLeft")).toBe(464);
+    expect(stepSideWidth(480, "ArrowRight")).toBe(496);
+    expect(stepSideWidth(330, "ArrowLeft")).toBe(320);
+    expect(stepSideWidth(950, "ArrowRight")).toBe(960);
+    expect(stepSideWidth(480, "Home")).toBe(320);
+    expect(stepSideWidth(480, "End")).toBe(960);
+    expect(stepSideWidth(480, "ArrowUp")).toBeNull();
+    expect(stepSideWidth(480, "Enter")).toBeNull();
   });
 });
 
@@ -318,5 +304,20 @@ describe("nestThreads", () => {
     const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);
     expect(g.map((x) => x.chat.id)).toEqual(["t1", "x", "b"]);
     expect(g.every((x) => x.threads.length === 0)).toBe(true);
+  });
+});
+
+describe("noticeLines", () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  it("Thread 通知只取 id 與狀態；其他行照原文 (相鄰的合併)", () => {
+    expect(noticeLines(`thread:${id}:review\nthread:${id}:failed\nold note\nsecond line\n\nthread:${id}:waiting`)).toEqual([
+      { kind: "thread", id, state: "review" },
+      { kind: "thread", id, state: "failed" },
+      { kind: "text", text: "old note\nsecond line" },
+      { kind: "thread", id, state: "waiting" },
+    ]);
+  });
+  it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
+    expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
   });
 });

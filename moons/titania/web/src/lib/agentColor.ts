@@ -19,3 +19,7 @@ export function agentInitial(name: string): string {
   const first = Array.from(name.trim())[0];
   return first === undefined ? "?" : first.toUpperCase();
 }
+
+/** 頭像可選的圖示 (與 proto 的 agents::AGENT_ICONS 相同) */
+export const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"] as const;
+export type AgentIconName = (typeof AGENT_ICONS)[number];

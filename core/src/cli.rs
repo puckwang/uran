@@ -44,17 +44,17 @@ pub enum Command {
         /// 編輯容器內 agent 改檔或執行指令前不先詢問 (結束後仍需確認差異)
         #[arg(long, requires = "edit_claude")]
         no_ask: bool,
-        /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session、Auto 開啟或持有任務時拒絕
+        /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session 或持有任務時拒絕
         #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude"])]
         remove: bool,
-        /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、Auto 開啟、持有任務或待核准時拒絕
+        /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、持有任務或待核准時拒絕
         #[arg(long, value_name = "NEW", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove"])]
         rename: Option<String>,
         /// 設定 Agent 的模型 (claude 的 `--model`，例：opus、sonnet)；`default` 清除。下一個 session 生效
         #[arg(long, value_name = "MODEL", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         model: Option<String>,
         /// 設定 Agent 的 permission mode (default、acceptEdits、plan、auto、dontAsk；不含 bypassPermissions)；
-        /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與 Auto 都適用，下一個 session 生效
+        /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與任務回合都適用，下一個 session 生效
         #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         permission_mode: Option<String>,
         /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
@@ -153,11 +153,6 @@ pub enum Command {
     },
     /// 逐筆確認 WebUI 提出的 workspace、gitlab.url 變更 (只在終端機；輸入 yes 才套用)
     Confirm,
-    /// 一段時間內由 core daemon 自動啟動 agent 處理 GitLab 任務
-    Auto {
-        #[command(subcommand)]
-        cmd: AutoCmd,
-    },
     /// 所有 agent 共用的 skill、rule、command、agent、output style、hook (~/.uran/claude/)
     Claude {
         #[command(subcommand)]
@@ -210,7 +205,7 @@ pub enum TaskCmd {
         /// 指定 Issue (`<專案>#<iid>`)：建立這個 Issue 的任務 (同 --mr)
         #[arg(long)]
         issue: Option<String>,
-        /// 指定給 Agent (只有它能 claim，Auto 只交給它)；--mr、--issue 省略時由 Auto 的規則挑選
+        /// 指定給 Agent (只有它能 claim)；省略時不指定，任何 Agent 依 claim 權限接手
         #[arg(long)]
         agent: Option<String>,
     },
@@ -273,7 +268,7 @@ pub enum ChatCmd {
 pub enum DecoyCmd {
     /// 列出被鎖住的 Environment (時間、誘餌檔、事件)
     List,
-    /// 確認後解除鎖住：下一個 session 或 Auto 再啟動這個 Environment
+    /// 確認後解除鎖住：下一個 session 或任務回合再啟動這個 Environment
     Ack { environment: String },
 }
 
@@ -514,61 +509,6 @@ pub enum ConfigCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum AutoCmd {
-    /// 開啟一個 Agent 的 Auto (無人看管：claim 並處理符合它的規則的 queued 任務)
-    Start {
-        agent: String,
-        /// 分鐘 (1..=1440；預設 auto.duration_minutes)
-        #[arg(long)]
-        minutes: Option<u64>,
-        #[arg(long)]
-        yes: bool,
-    },
-    /// 關閉 (執行中的 session 一併停止)
-    Stop {
-        agent: Option<String>,
-        /// 全部的 Agent
-        #[arg(long)]
-        all: bool,
-    },
-    /// 開啟中的 Agent 與執行中的任務
-    Status,
-    /// Agent 的 Auto 規則與上限
-    Rule {
-        #[command(subcommand)]
-        cmd: AutoRuleCmd,
-    },
-    /// 分派順序 (同一個任務符合多個 Agent 時交給前面的；沒列出的依名稱排在後面)
-    Order { agents: Vec<String> },
-}
-
-#[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum AutoRuleCmd {
-    /// 列出 (指定 Agent 時只列它的)
-    List { agent: Option<String> },
-    /// 新增規則：任務類型 (mr、issue、task，可重複)、專案 (id 或 group/project) 與群組 (都沒有時為 GitLab 範圍內的全部)
-    Add {
-        agent: String,
-        #[arg(long, required = true)]
-        kind: Vec<String>,
-        #[arg(long)]
-        project: Vec<String>,
-        #[arg(long)]
-        group: Vec<String>,
-    },
-    /// 刪除第 n 條 (從 1 開始)
-    Remove { agent: String, index: usize },
-    /// 並行數 (1..=4，互動 session 也佔一個) 與每個任務的分鐘數 (1..=120)
-    Limits {
-        agent: String,
-        #[arg(long)]
-        concurrency: Option<u32>,
-        #[arg(long)]
-        task_minutes: Option<u32>,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum ClaudeCmd {
     /// 列出已加入的項目
     List,
@@ -667,8 +607,8 @@ pub enum DbCmd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogSource {
     Daemon,
-    /// `uran auto` 的 agent 輸出
-    Auto,
+    /// 使用者開始的任務回合的開始與結束
+    Tasks,
     Service(Service),
     /// default 以外的 Environment 的 agent 容器 (compose 的服務 `agent-env-<名稱>`)
     Environment(String),
@@ -689,7 +629,7 @@ impl LogSource {
                 Ok(Self::Environment(env.to_string()))
             }
             _ => Err(format!(
-                "unknown log source {s:?}: daemon, auto, a service (egress, portia, audit, telemetry, miranda, oberon, \
+                "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
                  egress-oberon, titania, agent, db) or agent-env-<environment>"
             )),
         }
@@ -700,7 +640,7 @@ impl ValueEnum for LogSource {
     fn value_variants<'a>() -> &'a [Self] {
         &[
             LogSource::Daemon,
-            LogSource::Auto,
+            LogSource::Tasks,
             LogSource::Service(Service::Egress),
             LogSource::Service(Service::Portia),
             LogSource::Service(Service::Db),
@@ -717,7 +657,7 @@ impl ValueEnum for LogSource {
     fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
         Some(clap::builder::PossibleValue::new(match self {
             LogSource::Daemon => "daemon",
-            LogSource::Auto => "auto",
+            LogSource::Tasks => "tasks",
             LogSource::Service(s) => s.name(),
             LogSource::Environment(_) => return None,
         }))
@@ -834,51 +774,6 @@ mod tests {
         assert_eq!(parse(&["down"]).unwrap(), Command::Down);
         assert_eq!(parse(&["stop"]).unwrap(), Command::Stop);
         assert_eq!(
-            parse(&["auto", "start", "reviewer", "--minutes", "45", "--yes"]).unwrap(),
-            Command::Auto {
-                cmd: AutoCmd::Start {
-                    agent: "reviewer".into(),
-                    minutes: Some(45),
-                    yes: true
-                }
-            }
-        );
-        assert!(parse(&["auto", "start"]).is_err(), "the agent is required");
-        assert_eq!(
-            parse(&["auto", "stop", "reviewer"]).unwrap(),
-            Command::Auto {
-                cmd: AutoCmd::Stop {
-                    agent: Some("reviewer".into()),
-                    all: false
-                }
-            }
-        );
-        assert_eq!(
-            parse(&["auto", "stop", "--all"]).unwrap(),
-            Command::Auto {
-                cmd: AutoCmd::Stop { agent: None, all: true }
-            }
-        );
-        assert!(parse(&["auto", "stop", "--yes"]).is_err());
-        assert!(parse(&["auto", "start", "x", "--minutes", "-5"]).is_err());
-        assert_eq!(
-            parse(&["auto", "rule", "add", "reviewer", "--kind", "mr", "--group", "team"]).unwrap(),
-            Command::Auto {
-                cmd: AutoCmd::Rule {
-                    cmd: AutoRuleCmd::Add {
-                        agent: "reviewer".into(),
-                        kind: vec!["mr".into()],
-                        project: vec![],
-                        group: vec!["team".into()]
-                    }
-                }
-            }
-        );
-        assert!(
-            parse(&["auto", "rule", "add", "reviewer"]).is_err(),
-            "a kind is required"
-        );
-        assert_eq!(
             parse(&["env", "set", "web", "domains", "github.com", "--yes"]).unwrap(),
             Command::Env {
                 cmd: EnvCmd::Set {
@@ -902,10 +797,10 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["logs", "auto"]).unwrap(),
+            parse(&["logs", "tasks"]).unwrap(),
             Command::Logs {
                 follow: false,
-                service: Some(LogSource::Auto)
+                service: Some(LogSource::Tasks)
             }
         );
         assert_eq!(

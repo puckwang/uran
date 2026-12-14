@@ -45,9 +45,6 @@ pub enum Route {
     /// agent 提出的回覆 (`propose_reply`) 的內容
     ApprovalReply(Id),
     Auto,
-    AutoStart,
-    AutoStop,
-    AutoOrder,
     AgentDetail,
     AgentSave,
     AgentFile,
@@ -58,6 +55,7 @@ pub enum Route {
     EnvironmentRename,
     AgentRename,
     TaskMr,
+    TaskDispatch,
     TaskTransfer,
     TaskAnswer,
     Mirrors,
@@ -104,6 +102,7 @@ pub enum Route {
     ChatsStop,
     ChatsClose,
     ChatsReopen,
+    ChatsUnqueue,
     ChatsPermit,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
@@ -112,6 +111,7 @@ pub enum Route {
     UpstreamsOrder,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
+    MirrorsDelete,
     /// 等待確認的設定遷移、套用
     Migrations,
     MigrationsApply,
@@ -152,6 +152,8 @@ pub const CONFIG_BODY: usize = 64 * 1024;
 pub const LEARN_BODY: usize = 160 * 1024;
 /// Agent 的 CLAUDE.md、Tool 權限 (64 KB，跳脫後最多約兩倍)、MR 指定的內文
 pub const DOCUMENT_BODY: usize = 192 * 1024;
+/// 批次分派：50 項 (專案最長 255 bytes) 與內文 16 KiB (跳脫後最多約兩倍)
+pub const DISPATCH_BODY: usize = 64 * 1024;
 /// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
 pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
 /// 使用者層級的 CLAUDE.md、settings.json (256 KB)
@@ -165,14 +167,14 @@ impl Route {
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel
-            | AutoStart | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
-            | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave
-            | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete | EnvironmentRename
+            | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
+            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
             | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
             | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
-            | ChatsReopen | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
+            | ChatsReopen | ChatsUnqueue | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder
+            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -192,6 +194,8 @@ impl Route {
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply | Route::PackagesRemove => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
+            // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
+            Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
@@ -314,9 +318,6 @@ pub const FIXED: [(&str, Route); 96] = [
     ("/api/agents/usage", Route::AgentsUsage),
     ("/api/agents/todos", Route::AgentsTodos),
     ("/api/auto", Route::Auto),
-    ("/api/auto/start", Route::AutoStart),
-    ("/api/auto/stop", Route::AutoStop),
-    ("/api/auto/order", Route::AutoOrder),
     ("/api/agents/detail", Route::AgentDetail),
     ("/api/agents/save", Route::AgentSave),
     ("/api/agents/file", Route::AgentFile),
@@ -327,6 +328,7 @@ pub const FIXED: [(&str, Route); 96] = [
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
+    ("/api/tasks/dispatch", Route::TaskDispatch),
     ("/api/tasks/transfer", Route::TaskTransfer),
     ("/api/tasks/answer", Route::TaskAnswer),
     ("/api/mirrors", Route::Mirrors),
@@ -374,11 +376,13 @@ pub const FIXED: [(&str, Route); 96] = [
     ("/api/chats/stop", Route::ChatsStop),
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
+    ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/permit", Route::ChatsPermit),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
     ("/api/repos/remove", Route::ReposRemove),
+    ("/api/mirrors/delete", Route::MirrorsDelete),
     ("/api/settings/migrations", Route::Migrations),
     ("/api/settings/migrations/apply", Route::MigrationsApply),
     ("/api/gitlab/list", Route::GitLabList),
@@ -504,6 +508,9 @@ mod tests {
             "/api/SYSTEM",
             "/api/auto/apply",
             "/api/auto/start/",
+            "/api/auto/start",
+            "/api/auto/stop",
+            "/api/auto/order",
             "/api/audit/prompts",
             "/api/audit/records/",
             "/api/logs/egress",
@@ -622,7 +629,6 @@ mod tests {
         assert_eq!(Route::ConfigCancel.body_limit(), 4096);
         assert_eq!(Route::Config.body_limit(), 0);
         assert_eq!(Route::LearnApply.body_limit(), 163_840);
-        assert_eq!(Route::AutoStart.body_limit(), 4096);
         assert_eq!(Route::System.body_limit(), 0);
         let one = id("1").unwrap();
         assert_eq!(Route::Decide(one, true).body_limit(), DOCUMENT_BODY);
@@ -636,8 +642,6 @@ mod tests {
             assert!(r.needs_session() && r.changes_data(), "{r:?}");
         }
         for r in [
-            Route::AutoStart,
-            Route::AutoStop,
             Route::LearnStart,
             Route::LearnStop,
             Route::LearnApply,

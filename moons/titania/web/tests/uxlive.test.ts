@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupByTask } from "../src/lib/approvals";
-import { liveName, NAME_RULE } from "../src/lib/auto";
+import { liveName, NAME_RULE } from "../src/lib/fields";
 import { groupEvents, runningTool } from "../src/lib/chat";
 import { kvPairs } from "../src/lib/labels";
 import { APPROVAL_QUERY, approvalQuery, href, parseRoute } from "../src/lib/router";

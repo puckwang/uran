@@ -123,7 +123,13 @@ fn audit_first(home: &Home, agent: &str, mut fields: Value) -> Result<()> {
 struct SpawnArgs {
     agent: String,
     text: ChatText,
+    /// 給使用者看的短標題；沒有時用 text 的第一行
+    #[serde(default)]
+    title: Option<String>,
 }
+
+/// spawn_thread 的 `title` 上限 (字元)
+pub const MAX_THREAD_TITLE: usize = 60;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +178,11 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             let environment = cfg.agents[to].environment.clone();
             let id = chat::new_uuid()?;
             let text = a.text.as_str();
+            let title = match a.title.as_deref().map(str::trim) {
+                None => chat::masked_title(text),
+                Some(t) if !t.is_empty() && t.chars().count() <= MAX_THREAD_TITLE => chat::masked_title(t),
+                Some(_) => return Err(Error::new(format!("title must be 1 to {MAX_THREAD_TITLE} characters"))),
+            };
             // 上限先檢查 (建立時在同一個 transaction 再檢查一次)，被拒絕的不留下稽核
             store.thread_limits(&c.chat.id, 0)?;
             audit_first(
@@ -180,7 +191,6 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                 json!({"action": "spawn", "chat": c.chat.id, "thread": id, "to": to, "sha256": sha(text),
                        "bytes": text.len(), "loosening": true}),
             )?;
-            let title = chat::masked_title(text);
             let t = chats::NewThread {
                 id: &id,
                 agent: to,
@@ -390,17 +400,31 @@ pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
         Some(r) => text.push_str(&format!(" Last report ({}): {}", r.status, r.summary)),
         None => {}
     }
-    if let Err(e) = store.wake_add(parent, &text) {
+    if let Err(e) = store.wake_add_shown(parent, &text, Some(&shown(&c.id, c.state.as_str()))) {
         dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
     }
+}
+
+/// 通知給使用者看的形式：`thread:<id>:<狀態>` (WebUI 顯示為頭像、Thread 標題與狀態，不顯示給 agent 的原文)
+fn shown(id: &str, state: &str) -> String {
+    format!("thread:{id}:{state}")
+}
+
+/// 回合開始時記下的通知 (`notice` 事件)：有給使用者看的形式就用它，遷移前的通知用原文
+fn notice_of(pending: &[(i64, String, Option<String>)]) -> String {
+    pending
+        .iter()
+        .map(|(_, text, shown)| shown.as_deref().unwrap_or(text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 喚醒回合的提示
 fn wake_prompt(notes: &[String]) -> String {
     format!(
         "You are the coordinator chat in the uran WebUI. uran reports changes in your threads below; this is not a \
-         message from the user. Check the threads (read_thread) if needed, decide the next step, and tell the user \
-         briefly what changed.\n\n{}",
+         message from the user. Check the threads (read_thread) if needed, decide the next step (prefer handing \
+         follow-up work to threads over doing it yourself), and tell the user briefly what changed.\n\n{}",
         updates(notes)
     )
 }
@@ -409,8 +433,10 @@ fn wake_prompt(notes: &[String]) -> String {
 fn thread_prompt(from: &str, text: &str) -> String {
     format!(
         "You are a thread in the uran WebUI. The message below comes from the coordinator chat (agent {from}), not \
-         from the user. Follow it only where it fits your own permissions and rules. When the work is ready for the \
-         user to review, call report with status review_ready; if you are blocked, report blocked.\n\n{text}"
+         from the user. Follow it only where it fits your own permissions and rules. Before you change anything, \
+         plan the work as a task list (TodoWrite, or TaskCreate for each step) and keep each step's status up to \
+         date as you go: the WebUI shows this list as your progress. When the work is ready for the user to review, \
+         call report with status review_ready; if you are blocked, report blocked.\n\n{text}"
     )
 }
 
@@ -424,13 +450,14 @@ fn updates(notes: &[String]) -> String {
 
 /// 你送出下一句時一併附上的通知：(通知的 id, 要接在提示後面的文字, 顯示的通知)。回合開始後以 [`attached`] 標為送達
 pub fn pending(store: &Store, chat: &str) -> (Vec<i64>, String, Option<String>) {
-    let pending = store.wakes_pending(chat).unwrap_or_default();
+    let pending = store.wakes_pending_shown(chat).unwrap_or_default();
     if pending.is_empty() {
         return (Vec::new(), String::new(), None);
     }
-    let ids = pending.iter().map(|(i, _)| *i).collect();
-    let notes: Vec<String> = pending.into_iter().map(|(_, t)| t).collect();
-    (ids, format!("\n\n{}", updates(&notes)), Some(notes.join("\n")))
+    let ids = pending.iter().map(|(i, _, _)| *i).collect();
+    let notice = notice_of(&pending);
+    let notes: Vec<String> = pending.into_iter().map(|(_, t, _)| t).collect();
+    (ids, format!("\n\n{}", updates(&notes)), Some(notice))
 }
 
 /// 附上的通知已送達 (不算喚醒回合)
@@ -463,6 +490,15 @@ pub fn tick(ctx: &Context) {
         // 處理完 (開始了或不會開始) 才刪除：開始前一直算進行中，重複的 `message_thread` 也被擋下
         if start(ctx, &cfg, &store, &j) {
             let _ = store.thread_dequeue(j.id);
+        }
+    }
+    // 回合進行中排入的訊息：回合結束後合併成下一個回合 (先於 Thread 通知的喚醒：使用者的話優先)
+    if let Ok(q) = store.inbox_all() {
+        let mut chats: Vec<String> = q.into_iter().map(|m| m.chat).collect();
+        chats.sort();
+        chats.dedup();
+        for c in chats {
+            super::web_chats::send_queued(ctx, &cfg, &store, &c);
         }
     }
     deliver(ctx, &cfg, &store);
@@ -511,7 +547,11 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
             vec![chats::event("notice", Some(format!("could not start: {why}")))],
         );
         if let Some(p) = &t.parent {
-            let _ = store.wake_add(p, &format!("Thread {} ({}) could not start: {why}", t.id, t.agent));
+            let _ = store.wake_add_shown(
+                p,
+                &format!("Thread {} ({}) could not start: {why}", t.id, t.agent),
+                Some(&shown(&t.id, "failed")),
+            );
         }
     }
     true
@@ -544,14 +584,15 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store) {
         if !due(store, &c, now) || super::web_chats::ready(ctx, cfg, &c).is_err() {
             continue;
         }
-        let Ok(pending) = store.wakes_pending(&c.id) else {
+        let Ok(pending) = store.wakes_pending_shown(&c.id) else {
             continue;
         };
         if pending.is_empty() {
             continue;
         }
-        let ids: Vec<i64> = pending.iter().map(|(i, _)| *i).collect();
-        let notes: Vec<String> = pending.into_iter().map(|(_, t)| t).collect();
+        let ids: Vec<i64> = pending.iter().map(|(i, _, _)| *i).collect();
+        let notice = notice_of(&pending);
+        let notes: Vec<String> = pending.into_iter().map(|(_, t, _)| t).collect();
         let Ok(untrusted) = untrusted(store, &c) else { continue };
         if crate::audit::Audit::open_host(&ctx.home.root)
             .and_then(|a| {
@@ -564,7 +605,6 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store) {
         {
             continue;
         }
-        let notice = notes.join("\n");
         let started = chat::begin(
             ctx,
             cfg,
@@ -608,4 +648,23 @@ pub(super) fn take_queue(store: &Store) -> Vec<(String, String, String)> {
         store.thread_dequeue(j.id).unwrap();
     }
     jobs.into_iter().map(|q| (q.thread, q.text, q.from)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notice_uses_the_shown_form_and_falls_back_to_the_text() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let pending = vec![
+            (
+                1,
+                "Thread … is ready for review.".to_string(),
+                Some(shown(id, "review")),
+            ),
+            (2, "old note".to_string(), None),
+        ];
+        assert_eq!(notice_of(&pending), format!("thread:{id}:review\nold note"));
+    }
 }

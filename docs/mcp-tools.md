@@ -12,6 +12,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
+    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
 - **分頁**：大的結果一頁約 24 KiB
@@ -22,17 +23,17 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 成功過的回傳上次的結果並標 `replayed`；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
     - core 沒有及時回答時，agent 以同樣的參數重試即可取得結果，不會重複留言
 
-沒有列出「開關」表示不需要開關，沒有列出「核准」表示不需要核准。
+沒有列出「開關」或「權限」表示不需要，沒有列出「核准」表示不需要核准。開關、權限見 [GitLab 設定](gitlab/configuration.md)。
 
 另有一個只給 claude 本身使用的 tool `permission_prompt`：WebUI [對話](web/chats.md#權限詢問)的回合要詢問權限時由 claude 呼叫。agent 自己呼叫它不會讓任何 tool 被允許。
 
 ## 任務
 
-- `list_tasks`：自己 claim 的任務，與可以直接 claim 的等待中任務
+- `list_tasks`：自己 claim 的任務，與指定給自己或未指派的等待中任務 (要核准的標出)
     - 不列指定給別的 agent 的
     - `new_triggers`：自己上次 `checkout` 或 `fetch_discussion` 之後併入的觸發 (再次 @bot 等) 數
 - `claim_task`：claim 任務
-    - 核准：不是指定給自己、也不符合自己的 Auto 規則時
+    - 未指派的依 `claim` 權限：允許直接 claim，詢問時核准，拒絕時錯誤；不受信任的一律核准
 - `complete_task`：完成自己 claim 的任務：`done`、`failed`
     - 有沒看過的 `new_triggers` 時拒絕 `done` (先 `checkout` 或 `fetch_discussion`)；`failed` 不擋
 - `ask_human`：缺少只有你知道的資訊時提問，≤ 4000 字元
@@ -58,7 +59,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - `list_agents`：所有 Agent、claim 中的任務、執行中的 session
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
-    - 核准：對方沒有執行中的 session，且任務不符合它的 Auto 規則時
+    - 核准：對方沒有執行中的 session，且不能直接接手時
 
 ## supervisor
 
@@ -75,11 +76,12 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## Thread
 
-WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，Auto 與 `uran agent` 的 session 拒絕。
+WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，任務回合與 `uran agent` 的 session 拒絕。
 
-- `spawn_thread`：`{agent, text}` 開一段 Thread，Agent 要在 [`coordinates`](configuration.md#agents名稱) 內
+- `spawn_thread`：`{agent, text, title?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 要在 [`coordinates`](configuration.md#agents名稱) 內
     - `text` 1 到 64 KiB；回 `thread_id`
     - 開關：`coordinates`
+    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示要它先以 Task 工具列出計畫再實作 (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
 - `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
 - `list_threads`：這段主對話的 Thread
@@ -143,26 +145,31 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 ### repo 與 push
 
 - `clone`：把範圍內專案的預設分支放到 agent 資料夾
+    - 同一個專案已有 repo 時不重 clone，回傳既有的路徑 (`git fetch origin` 更新)
     - 不帶任務時建立 agent 持有的任務，只能 push、開 MR
-    - 開關：`clone`
+    - 一併取得同一個 GitLab、範圍內的 submodule；範圍外與不合規則的列在 `skipped_submodules`，見 [agent 的 repo](gitlab/configuration.md#agent-的-repo)
+    - 權限：`clone`
 - `link_repo`：把自己建立的 repo 登記到範圍內的專案
     - 開關：`push`
 - `push`：推登記的 repo 的分支，分支規則見 [push 的分支](gitlab/README.md#push-的分支)
+    - 不帶 `id` 時用自己 claim 中同一個專案的任務，沒有時建立 repo 任務 (結果回傳 id)
+    - 容器內的 `git push` 經 `git-remote-uran` 轉成這個 tool，規則相同
+    - 新分支與 uran 建立的分支直接推；別人建立的既有分支依 `gitlab.push_foreign` (預設核准，只限 fast-forward)；預設分支一律拒絕
     - 含秘密或 key 形狀的內容拒絕
     - 核准後的絕對上限：5000 個 commit、500 MB
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
-    - 開關：`push`
-    - 核准：改到 CI 設定，`gitlab.approval.push_ci = auto` 時免
+    - 權限：`push`
+    - 核准：改到 CI 設定，`push_ci` 為允許時免
         - 空專案的第一次 push，`auto` 也要
         - 超過 50 個 commit 或 50 MB
         - force push，依 `gitlab.force_push`
-        - 別人開的 MR 的來源分支：每次
+        - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR
     - agent 不能 merge
-    - 開關：`create_mr`、`push`
+    - 權限：`create_mr`、`push`
 
 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
 
@@ -212,7 +219,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 一次最多 `gitlab.mr.max_related` 個，預設 5
     - 別的 agent 持有的 MR 回報持有者
     - 開關：`review_mr`
-    - 核准：有 MR 不符合自己的 Auto 規則時
+    - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要
 
 ## 請求與核准

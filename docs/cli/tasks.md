@@ -9,7 +9,7 @@ uran task add "review MR !3" < note.md     # 內文從 stdin (上限 64 KB)
 uran task list                             # 未結束的任務 (含最後更新時間)；--all 含已結束
 uran task add "改 README" --agent docs < note.md   # 指定給 Agent
 uran task add --mr team/app!12 --agent amend < review.md   # 把 MR 指定給 Agent (例如依 review 修改)
-uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，交給 Auto 的規則
+uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，不指定 Agent
 uran task questions                        # agent 的提問 (ask_human)；--all 含已回答
 uran task answer 4 "用 PostgreSQL"          # 回答：任務重新排隊給提問的 agent
 uran task cancel 3
@@ -21,15 +21,15 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
 - **claim**：一個任務只會被一個 agent claim
     - 只有 claim 的 agent 能完成它
     - agent 名稱沒有認證，見[已知風險](../security.md#已知風險)
-- **直接 claim 或核准**：任務指定給這個 agent，或符合它的 [Auto 規則](../configuration.md#agents名稱)：直接 claim
-    - 其他的第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent
+- **直接 claim 或核准**：任務指定給這個 agent 時直接 claim
+    - 未指派的依 `claim` 權限 ([GitLab 設定](../gitlab/configuration.md))：允許直接 claim (不受信任的任務除外)，詢問時第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent，拒絕時錯誤
     - 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出
     - 設定讀不到時一律要核准
 - `--agent`：指定給 Agent，要已設定
-    - 只有它能 claim，Auto 只交給它
+    - 只有它能 claim
 - `--mr <專案>!<iid>`、`--issue <專案>#<iid>`：由既有的 MR 或 Issue 建立任務
     - 觸發關閉時用這個補建
-    - `--agent` 省略時不指定，由 Auto 的規則挑選
+    - `--agent` 省略時不指定
     - 專案為 id 或 `group/project`
     - 內文為 stdin 或 `--body-file`，例如 review 的結論
     - core daemon 確認範圍、開啟中與建立者信任後才放行
@@ -92,8 +92,8 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `related mrs` | `request_related_mrs` |
 | `review large MR`、`continue agent chain` | oberon 的任務：大 MR、任務鏈超過 3 層 |
 | | 拒絕時標 `agent::declined` |
-| `claim` | `claim_task`：不是指定給自己、也不符合自己的 Auto 規則 |
-| `transfer` | `transfer_task`：對方沒有執行中的 session 且規則不符 |
+| `claim` | `claim_task`：不是指定給自己，`claim` 權限為詢問或任務不受信任 |
+| `transfer` | `transfer_task`：對方沒有執行中的 session 且不能直接接手 |
 | `read mr` | `read_mr`：範圍外的 MR |
 | `package` | `request_package` |
 | `forward` | `request_forward` |
@@ -101,7 +101,8 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
 | | 摘要是整則留言，清洗後超過 1500 字元時拒絕 |
-| `auto untrusted` | [Auto](agents.md#uran-auto) 交給 Agent 不受信任的 MR、Issue 之前 |
+| `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
+| `auto untrusted` | 舊版 Auto 留下的不受信任任務核准 (已核准的仍可用來開始) |
 | `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |
 | | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的核准頁 |
 | | 摘要只有第一行，整則在 WebUI 看 |

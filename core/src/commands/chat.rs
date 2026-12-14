@@ -378,8 +378,19 @@ fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Chil
             let mut seen = false;
             let mut full = false;
             let mut quota = None;
+            // agent 的計畫：接著上一個回合的 (TaskCreate 的編號跨回合)
+            let mut plan = Store::open(&home)
+                .and_then(|s| s.chat(&chat))
+                .map(|c| chats::Plan::parse(c.and_then(|c| c.plan).as_deref()))
+                .unwrap_or_default();
             while let Some((line, cut)) = next_line(&mut r) {
                 let text = String::from_utf8_lossy(&line);
+                if !cut && plan.feed(&text, &mask_fn) {
+                    let json = serde_json::to_string(&plan).unwrap_or_default();
+                    if let Err(e) = Store::open(&home).and_then(|s| s.chat_set_plan(&chat, &json)) {
+                        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    }
+                }
                 // claude 的 init：session 已建立，之後的回合用 --resume (在 init 之前就失敗的回合，下一回合仍建立新的)
                 if !seen && !cut && chats::is_init(&text) {
                     seen = true;
@@ -549,15 +560,6 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     }
 }
 
-/// 回合的時限 (分鐘)：WebUI 開始的回合 (對話、立即開始) 用 `web.chat_minutes`；Auto 用 Agent 的 `auto.task_minutes`
-pub fn turn_minutes(cfg: &Config, agent: &crate::agents::AgentEntry, web: bool) -> u64 {
-    u64::from(if web {
-        cfg.web.chat_minutes
-    } else {
-        agent.auto.task_minutes
-    })
-}
-
 /// 回合能不能在 WebUI 回答權限詢問：WebUI 開始的回合才可以；不受信任的任務 (含接續它留下的對話) 與 Auto 一樣，
 /// `ask` 一律拒絕 (被注入的 agent 不能藉權限詢問要使用者放行)
 fn asks_permits(web: bool, untrusted: bool) -> bool {
@@ -569,7 +571,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         .agents
         .get(&chat.agent)
         .ok_or_else(|| Error::new(format!("no agent {}", chat.agent)))?;
-    let minutes = turn_minutes(cfg, a, spec.web);
+    let minutes = u64::from(cfg.web.chat_minutes);
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
@@ -1210,6 +1212,8 @@ pub fn view(c: &Chat) -> ChatView {
         permit,
         parent: c.parent.clone(),
         threads: 0,
+        queued: Vec::new(),
+        plan: chats::Plan::parse(c.plan.as_deref()).view(true),
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -1387,6 +1391,7 @@ mod tests {
             parent: None,
             report: None,
             review_pending: false,
+            plan: None,
         }
     }
 
@@ -1814,17 +1819,6 @@ exit 1"#,
         let out = show_event(&e, &clock);
         assert!(out.contains("a?b\n    next\tline?"), "{out:?}");
         assert_eq!(out.matches('\n').count(), 2);
-    }
-
-    /// 時限的來源：WebUI 開始的回合 (對話、立即開始) 用 web.chat_minutes，Auto 用 Agent 的 task_minutes
-    #[test]
-    fn turn_minutes_by_origin() {
-        let mut cfg = Config::default();
-        cfg.web.chat_minutes = 300;
-        let mut a = crate::agents::AgentEntry::default();
-        a.auto.task_minutes = 15;
-        assert_eq!(turn_minutes(&cfg, &a, true), 300);
-        assert_eq!(turn_minutes(&cfg, &a, false), 15);
     }
 
     /// 時限：web 回合扣掉已回答與正在等的權限詢問 (最多扣時限本身)，逾時沒回答的計入；Auto 不扣
@@ -2283,6 +2277,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             json!({"agent": "dev", "text": "  \n"}),
             json!({"agent": "dev", "text": "x", "parent": "y"}),
             json!({"agent": "dev"}),
+            // title：空白、超過 60 字元、型別錯誤
+            json!({"agent": "dev", "text": "x", "title": ""}),
+            json!({"agent": "dev", "text": "x", "title": " \n "}),
+            json!({"agent": "dev", "text": "x", "title": "字".repeat(61)}),
+            json!({"agent": "dev", "text": "x", "title": 1}),
         ] {
             assert!(
                 op("main", &session, Some(&ip), "spawn_thread", bad.clone()).is_err(),
@@ -2390,6 +2389,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let notes = s.wakes_pending(&main.id).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].1.contains("ready for review") && notes[0].1.contains("2 issues"));
+        // 給使用者看的只有 Thread 與狀態 (WebUI 以頭像、標題顯示)，不含給 agent 的原文
+        let shown = s.wakes_pending_shown(&main.id).unwrap();
+        assert_eq!(shown[0].2.as_deref(), Some(format!("thread:{tid}:review").as_str()));
+        let (_, _, notice) = super::super::threads::pending(&s, &main.id);
+        assert_eq!(notice.as_deref(), Some(format!("thread:{tid}:review").as_str()));
         let read = op("main", &session, Some(&ip), "read_thread", json!({"thread_id": tid})).unwrap();
         assert_eq!(read["state"], "review");
         assert_eq!(read["texts"][0]["text"], "done: 2 issues");
@@ -2437,9 +2441,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         };
         let mut ids = Vec::new();
         for i in 0..crate::tasks::chats::MAX_ACTIVE_THREADS {
-            let r = op("spawn_thread", json!({"agent": "dev", "text": format!("job {i}")})).unwrap();
+            let r = op(
+                "spawn_thread",
+                json!({"agent": "dev", "text": format!("job {i}\nwith details"), "title": format!(" 工作 {i} ")}),
+            )
+            .unwrap();
             ids.push(r["thread_id"].as_str().unwrap().to_string());
         }
+        // 標題用 title (去掉前後空白)，不用整段 text
+        assert_eq!(s.chat(&ids[1]).unwrap().unwrap().title, "工作 1");
         let audits = |f: &Fake| {
             let dir = f.ctx.home.root.join(crate::audit::HOST_DIR);
             let mut all = String::new();

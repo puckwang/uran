@@ -1585,6 +1585,24 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// uran 建立的分支最後一次由 uran 推上的 commit (`branch_head <分支> @<專案> <commit>`；任何任務、任何 agent)。
+    /// 分支名稱大小寫須相同；沒有紀錄時為 `None`。oberon 只在 GitLab 上的分支現在就是這個 commit 時當成 uran 的分支
+    /// (之後有人推過、或刪掉後別人建立同名分支，都算別人的)
+    pub fn branch_head(&self, project_id: u64, branch: &str) -> Result<Option<String>> {
+        let prefix = format!("branch_head {branch} @{project_id} ");
+        let mut stmt = self
+            .conn
+            .prepare("SELECT event FROM events WHERE substr(event, 1, ?1) = ?2 ORDER BY id DESC LIMIT 1")
+            .map_err(|e| self.db(e))?;
+        let ev: Option<String> = stmt
+            .query_row(params![prefix.len() as i64, prefix], |r| r.get(0))
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(ev
+            .and_then(|e| e.strip_prefix(&prefix).map(str::to_string))
+            .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())))
+    }
+
     /// push 過的分支與推到的專案 (`push <branch> @<project>`；舊版的 `push <branch>` 沒有專案)。
     pub fn pushed_project(&self, id: i64, branch: &str) -> Result<Option<Option<u64>>> {
         let mut stmt = self
@@ -1901,7 +1919,7 @@ impl Store {
                     now_ms,
                     crate::commands::oberon::LARGE_MR_ACTION,
                     crate::commands::daemon::ASK_ACTION,
-                    crate::commands::auto::UNTRUSTED_ACTION
+                    crate::commands::task_run::UNTRUSTED_ACTION
                 ],
             )
             .map_err(|e| self.db(e))?;
@@ -2333,15 +2351,46 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// Agent 執行中、由 Auto 自己開始的執行數 (`auto.concurrency` 的名額；使用者開始的不算)
-    pub fn auto_busy(&self, agent: &str) -> Result<usize> {
+    /// Agent 執行中的任務回合數 (`agents.<名稱>.parallel` 的名額；使用者開始的與批次分派開始的都算)
+    pub fn runs_open(&self, agent: &str) -> Result<usize> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM auto_runs WHERE agent = ?1 AND ended_ms IS NULL AND by_user = 0",
+                "SELECT COUNT(*) FROM auto_runs WHERE agent = ?1 AND ended_ms IS NULL",
                 [agent],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n as usize)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 批次分派：任務排進 Agent 的佇列 (同一個任務只排一次)
+    pub fn dispatch_add(&self, task: i64, agent: &str, actor: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO task_dispatch (task_id, agent, actor, created_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![task, agent, actor, time::now_ms()],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 批次分派的佇列：(任務, Agent, 分派的使用者)，先排的在前
+    pub fn dispatch_list(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT task_id, agent, actor FROM task_dispatch ORDER BY id LIMIT 1000")
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 批次分派：離開佇列 (開始或放棄)
+    pub fn dispatch_remove(&self, task: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM task_dispatch WHERE task_id = ?1", [task])
+            .map(drop)
             .map_err(|e| self.db(e))
     }
 
@@ -2765,20 +2814,36 @@ mod tests {
         assert_eq!(Some(got), s.get(1).unwrap());
     }
 
-    /// Auto 執行的編號：同一個 Agent 執行中沒用到的最小正整數，結束後釋出；各 Agent 分開；
-    /// 執行中的編號不因別的執行結束而改變；舊紀錄 (slot 0) 不佔編號
-    /// Auto 的名額只算 Auto 自己開始、還在執行的；使用者開始的 (立即開始) 與結束的不算，其他 Agent 的不算
+    /// 平行數的名額：還在執行的任務回合都算 (使用者開始的也算)；結束的與其他 Agent 的不算
     #[test]
-    fn auto_busy_counts_only_runs_auto_started() {
+    fn runs_open_counts_unfinished_runs_of_the_agent() {
         let (_t, s) = store();
         let id = s.add("t", "", "user").unwrap();
         let a = s.auto_run_start("dev", id, "a").unwrap();
         s.auto_run_start_by("dev", id, "u", true).unwrap();
         s.auto_run_start("rev", id, "r").unwrap();
-        assert_eq!(s.auto_busy("dev").unwrap(), 1);
+        assert_eq!(s.runs_open("dev").unwrap(), 2);
         s.auto_run_end(a, "done").unwrap();
-        assert_eq!(s.auto_busy("dev").unwrap(), 0);
-        assert_eq!(s.auto_busy("rev").unwrap(), 1);
+        assert_eq!(s.runs_open("dev").unwrap(), 1);
+        assert_eq!(s.runs_open("rev").unwrap(), 1);
+        assert_eq!(s.runs_open("none").unwrap(), 0);
+    }
+
+    /// 批次分派的佇列：先排的在前，同一個任務只排一次，移除後不再列出
+    #[test]
+    fn dispatch_queue_keeps_order_and_dedups() {
+        let (_t, s) = store();
+        s.dispatch_add(3, "dev", "web:u").unwrap();
+        s.dispatch_add(1, "dev", "web:u").unwrap();
+        s.dispatch_add(3, "rev", "web:x").unwrap();
+        let ids: Vec<i64> = s.dispatch_list().unwrap().iter().map(|r| r.0).collect();
+        assert_eq!(ids, [3, 1]);
+        assert_eq!(s.dispatch_list().unwrap()[0].1, "dev", "the first entry stays");
+        s.dispatch_remove(3).unwrap();
+        assert_eq!(
+            s.dispatch_list().unwrap(),
+            [(1, "dev".to_string(), "web:u".to_string())]
+        );
     }
 
     #[test]
@@ -3373,7 +3438,7 @@ mod tests {
             ("approved".into(), "expired".into(), "denied".into())
         );
         // 已核准的不受信任任務 (排隊中超過一天) 也不過期；待核准的照常過期
-        let untrusted = crate::commands::auto::UNTRUSTED_ACTION;
+        let untrusted = crate::commands::task_run::UNTRUSTED_ACTION;
         let (queued, unanswered) = (
             s.request_approval(id, "main", untrusted, "u1", "x", "").unwrap(),
             s.request_approval(id, "main", untrusted, "u2", "x", "").unwrap(),

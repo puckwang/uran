@@ -612,6 +612,12 @@ pub const MAX_REVIEWERS: usize = 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MirrorRemoveArgs {
+    project_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PushArgs {
     agent: String,
     project_id: u64,
@@ -629,9 +635,15 @@ struct PushArgs {
     allow_force: bool,
     #[serde(default)]
     expect_replaces: Option<String>,
-    /// 推到別人開的 MR 的來源分支 (使用者已核准)
+    /// 推到別人的分支 (使用者已核准或設定為允許)
     #[serde(default)]
     allow_foreign: bool,
+    /// uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄；格式不對時忽略)
+    #[serde(default)]
+    own_head: Option<String>,
+    /// 每次 push 都要核准 (`gitlab.approval.push = "ask"`)
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize)]
@@ -1188,6 +1200,12 @@ impl Link {
                 };
                 self.release(&keys).await;
                 out
+            }
+            "mirror_remove" => {
+                let a: MirrorRemoveArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let removed = self.mirrors.remove(a.project_id, std::time::SystemTime::now()).await?;
+                Ok(json!({"removed": removed}))
             }
             "resolve_project" => {
                 let a: ResolveArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -2107,6 +2125,8 @@ impl Link {
                         allow_force: a.allow_force,
                         expect_replaces: a.expect_replaces.as_deref(),
                         allow_foreign: a.allow_foreign,
+                        own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
+                        confirm: a.confirm,
                     },
                 )
                 .await;
@@ -2127,7 +2147,7 @@ impl Link {
                     return Err("invalid target branch".into());
                 }
                 let default = project.default_branch.clone().unwrap_or_default();
-                push::branch_allowed(&r.cfg, &a.branch, &default)?;
+                push::branch_allowed(&a.branch, &default)?;
                 let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
                 for mr in &open {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {

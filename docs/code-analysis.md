@@ -19,8 +19,8 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 | session | 載入的語言 |
 |---|---|
 | `uran agent` | `agent.lsp` 的全部 |
-| Auto 處理的任務 | `agent.lsp` 的全部 |
-| Auto 處理標示 `untrusted` 的任務 | `agent.lsp` 中 `csharp` 以外的 |
+| 任務回合處理的任務 | `agent.lsp` 的全部 |
+| 任務回合處理標示 `untrusted` 的任務 | `agent.lsp` 中 `csharp` 以外的 |
 | `uran agent --edit-claude` 的編輯容器 | 無 |
 
 - 每種語言是一個 Claude Code plugin，放在 image 內，由 core 在開 session 時帶入。agent 改不到 plugin，也加不了其他語言。

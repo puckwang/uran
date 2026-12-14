@@ -229,7 +229,6 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
             name: name(n),
             environment: name(&a.environment),
             model: a.model.as_deref().map(name),
-            concurrency: a.auto.concurrency,
             repos: registered.iter().filter(|r| &r.agent == n).count() as u32,
         })
         .collect();

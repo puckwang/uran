@@ -80,6 +80,69 @@ impl<'de> Deserialize<'de> for PermissionMode {
     }
 }
 
+/// `agents.<名稱>.parallel` (同時執行的任務回合) 的上限
+pub const MAX_PARALLEL: u8 = 8;
+
+/// 同時執行的任務回合數 (1 到 [`MAX_PARALLEL`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Parallel(u8);
+
+impl Parallel {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for Parallel {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl<'de> Deserialize<'de> for Parallel {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if (1..=MAX_PARALLEL).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("parallel must be between 1 and 8"))
+        }
+    }
+}
+
+fn one() -> u8 {
+    1
+}
+
+/// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
+pub const AGENT_ICONS: &[&str] = &[
+    "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
+    "rocket", "book", "eye",
+];
+
+/// Agent 頭像的圖示 ([`AGENT_ICONS`] 之一；大小寫、空白不同都拒絕)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AgentIcon(String);
+
+impl AgentIcon {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentIcon {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if AGENT_ICONS.contains(&s.as_str()) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid icon"))
+        }
+    }
+}
+
 /// 必填、可為 `null` 的 permission mode (省略時拒絕，不當成 `null`)
 fn required_permission_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PermissionMode>, D::Error> {
     Option::<PermissionMode>::deserialize(d)
@@ -220,32 +283,16 @@ pub struct Rename {
     pub to: Name,
 }
 
-/// Auto 規則
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuleInput {
-    /// `mr`、`issue`、`task`
-    pub kinds: Words<3, 5>,
-    /// 專案 id 或 `group/project`
-    pub projects: Words<100, 255>,
-    pub groups: Words<100, 255>,
-}
-
-/// `agents.save`：新增或更新 Agent (Environment、Auto 的並行數、分鐘數與規則)
+/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、監督與指揮)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSave {
     pub name: Name,
     pub environment: Name,
-    #[serde(deserialize_with = "bounded::<_, 1, 4>")]
-    pub concurrency: u16,
-    #[serde(deserialize_with = "bounded::<_, 1, 120>")]
-    pub task_minutes: u16,
-    pub rules: Vec<RuleInput>,
     /// claude 的 `--model`；`null` 為 Claude Code 的預設
     #[serde(deserialize_with = "required_model")]
     pub model: Option<Model>,
-    /// `permissions.defaultMode` (session 與 Auto)；`null` 為 settings.json 的值
+    /// `permissions.defaultMode`；`null` 為 settings.json 的值
     #[serde(deserialize_with = "required_permission_mode")]
     pub permission_mode: Option<PermissionMode>,
     /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
@@ -254,6 +301,12 @@ pub struct AgentSave {
     pub supervisors: Names<64>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
     pub coordinates: Names<16>,
+    /// 頭像的圖示；`null` 或省略為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<AgentIcon>,
+    /// 同時執行的任務回合上限；省略為 1
+    #[serde(default)]
+    pub parallel: Parallel,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -324,30 +377,6 @@ pub struct EnvironmentSave {
     pub memory: Document<MAX_DOCUMENT>,
 }
 
-/// `auto.start`：一個 Agent，期間 1 到 1440 分鐘
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentAutoStart {
-    pub agent: Name,
-    #[serde(deserialize_with = "bounded::<_, 1, 1440>")]
-    pub minutes: u16,
-}
-
-/// `auto.stop`：一個 Agent，沒有時為全部
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentAutoStop {
-    #[serde(default)]
-    pub agent: Option<Name>,
-}
-
-/// `auto.order`：分派順序
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoOrder {
-    pub agents: Vec<Name>,
-}
-
 /// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -358,10 +387,79 @@ pub struct TaskMr {
     /// 專案 id 或 `group/project`
     pub project: String,
     pub iid: Id,
-    /// 省略時由 Auto 的規則挑選
+    /// 省略時不指定 (由 Agent 在 session 中 claim)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
+}
+
+/// `tasks.dispatch` 一次最多的項目數
+pub const MAX_DISPATCH: usize = 50;
+
+/// `tasks.dispatch` 的一項：MR 或 Issue (專案 id 或 `group/project` 由 core 檢查，同 `tasks.mr`)
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchItem {
+    pub kind: ItemKind,
+    pub project: String,
+    pub iid: Id,
+}
+
+/// `tasks.dispatch` 的項目：1 到 [`MAX_DISPATCH`] 項、不重複
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DispatchItems(Vec<DispatchItem>);
+
+impl DispatchItems {
+    pub fn items(&self) -> &[DispatchItem] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for DispatchItems {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<DispatchItem>::deserialize(d)?;
+        if v.is_empty() || v.len() > MAX_DISPATCH {
+            return Err(serde::de::Error::custom("items must have 1 to 50 entries"));
+        }
+        if v.iter().enumerate().any(|(i, x)| v[..i].contains(x)) {
+            return Err(serde::de::Error::custom("items are listed twice"));
+        }
+        Ok(Self(v))
+    }
+}
+
+/// `tasks.dispatch`：一次把多個 MR、Issue 分派給一個 Agent (各建立一個指定給它的任務)。
+/// `start` 時依 `agents.<名稱>.parallel` 開始，超過的排隊 (不受信任的不排隊，要個別確認後開始)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDispatch {
+    pub agent: Name,
+    pub items: DispatchItems,
+    /// 每個任務共用的內文 (給 Agent 的說明)
+    pub body: Document<{ 16 * 1024 }>,
+    pub start: bool,
+}
+
+/// `tasks.dispatch` 的結果：建立的任務 (失敗的附原因)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Dispatched {
+    pub results: Vec<DispatchResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchResult {
+    pub kind: String,
+    pub project: String,
+    pub iid: u64,
+    /// 建立的任務；失敗時為 `None`
+    pub task_id: Option<u64>,
+    /// `queued` (排隊等開始)、`assigned` (只指定，不開始)、`failed`
+    pub state: String,
+    /// 失敗或不排隊的原因
+    pub note: Option<String>,
 }
 
 /// `tasks.answer`：回答 agent 的提問 (core 另檢查 4000 字元)
@@ -568,23 +666,12 @@ fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 // ---------------------------------------------------------------- 結果
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuleView {
-    pub kinds: Vec<String>,
-    pub projects: Vec<String>,
-    pub groups: Vec<String>,
-}
-
 /// `agents.get`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDetail {
     pub name: String,
     pub environment: String,
-    pub concurrency: u32,
-    pub task_minutes: u32,
-    pub rules: Vec<RuleView>,
     /// claude 的 `--model`；`None` 為 Claude Code 的預設
     pub model: Option<String>,
     /// `permissions.defaultMode`；`None` 為 settings.json 的值
@@ -595,6 +682,12 @@ pub struct AgentDetail {
     pub supervisors: Vec<String>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent
     pub coordinates: Vec<String>,
+    /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// 同時執行的任務回合上限
+    #[serde(default = "one")]
+    pub parallel: u8,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -602,8 +695,6 @@ pub struct AgentDetail {
     /// `memory`、`settings` (上面顯示的文字) 的 SHA-256：儲存時當作 `agents.file` 的 `base`
     pub memory_sha256: String,
     pub settings_sha256: String,
-    /// Auto 開啟時的到期時間 (epoch 毫秒)
-    pub auto_until_ms: Option<i64>,
     /// 近 7 天的用量 (Claude Code 的 hook 回報)
     pub usage: UsageView,
 }
@@ -698,21 +789,17 @@ pub struct EnvironmentView {
     pub container: String,
 }
 
-/// `auto.status` 的一個 Agent
+/// `auto.status` 的一個 Agent (有執行中的任務回合的)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoAgentView {
     pub name: String,
     pub environment: String,
-    pub until_ms: Option<i64>,
-    pub concurrency: u32,
-    pub task_minutes: u32,
-    pub rules: u32,
     /// 執行中的任務
     pub running: Vec<AutoRunView>,
 }
 
-/// Auto 的一次執行
+/// 任務回合的一次執行 (使用者開始的；舊版 Auto 的紀錄也在)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRunView {
@@ -763,7 +850,7 @@ pub struct RunUsage {
     pub last_ms: Option<i64>,
 }
 
-/// queued 的任務沒有交給 Auto 的原因
+/// 等待中 (queued) 的任務與它在等什麼
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoWaiting {
@@ -775,20 +862,6 @@ pub struct AutoWaiting {
     pub origin: Option<TaskOrigin>,
 }
 
-/// Auto 的開關紀錄 (主機稽核)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoToggle {
-    pub ts: String,
-    pub agent: String,
-    /// `start`、`stop`
-    pub op: String,
-    pub minutes: Option<u64>,
-    /// `cli`、`web`
-    pub via: String,
-    pub actor: String,
-}
-
 /// `auto.status` 列出的等待中任務的上限
 pub const MAX_AUTO_WAITING: usize = 100;
 
@@ -797,9 +870,8 @@ pub const MAX_AUTO_WAITING: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct AutoStatusView {
     pub agents: Vec<AutoAgentView>,
-    pub order: Vec<String>,
-    /// 預設期間 (`auto.duration_minutes`)
-    pub duration_minutes: u64,
+    /// 任務回合的時限 (`web.chat_minutes`)
+    pub turn_minutes: u32,
     /// GitLab 已啟用且 bot token 已設定 (MR、Issue 才會交給 Auto)
     pub gitlab_ready: bool,
     /// 等待中的任務 (最多 [`MAX_AUTO_WAITING`] 筆)
@@ -808,7 +880,6 @@ pub struct AutoStatusView {
     pub waiting_total: u64,
     /// 最近的執行 (新的在前)
     pub history: Vec<AutoRunView>,
-    pub toggles: Vec<AutoToggle>,
     /// 最近結束的任務 (完成序列；新的在前，最多 [`MAX_FINISHED`] 筆)：不論由 Auto、對話或 session 完成
     pub finished: Vec<FinishedView>,
     /// 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數
@@ -851,6 +922,14 @@ fn finish_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Er
     } else {
         Err(serde::de::Error::custom("unknown finish source"))
     }
+}
+
+/// `mirrors.delete`：刪除沒有登記 repo 使用的 mirror (「設定 → 維護」)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorDelete {
+    /// 專案 id (0 拒絕)
+    pub project_id: std::num::NonZeroU64,
 }
 
 /// `mirrors.list` 的一項
@@ -1341,18 +1420,17 @@ mod tests {
         ] {
             assert!(de::<ByName>(bad).is_err(), "{bad}");
         }
-        let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
-            "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}],
+        let ok = r#"{"name":"rev","environment":"default",
             "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[],"coordinates":["c"]}"#;
         let a = de::<AgentSave>(ok).unwrap();
         assert_eq!(
             a.permission_mode.as_ref().map(PermissionMode::as_str),
             Some("acceptEdits")
         );
-        assert_eq!(a.rules[0].projects.items(), ["g/p", "7"]);
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
         assert_eq!(a.supervises.items().len(), 2);
         assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
+        assert_eq!(a.parallel.get(), 1, "omitted parallel is 1");
         for good in [
             ok.replace("\"opus\"", "null"),
             ok.replace("\"opus\"", "\"claude-opus-5-5\""),
@@ -1366,6 +1444,10 @@ mod tests {
                 "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
                 "\"supervises\":[],\"supervisors\":[\"lead\"]",
             ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -1373,13 +1455,15 @@ mod tests {
         let seventeen = format!("{},\"a16\"", sixteen.join(","));
         assert!(de::<AgentSave>(&ok.replace("\"a\",\"b\"", &sixteen.join(","))).is_ok());
         for bad in [
-            ok.replace("\"concurrency\":2", "\"concurrency\":5"),
-            ok.replace("\"task_minutes\":30", "\"task_minutes\":0"),
-            ok.replace("[\"mr\"]", "[\"mr\",\"issue\",\"task\",\"mr\"]"),
-            ok.replace("\"g/p\"", "\"g p\""),
-            ok.replace("\"g/p\"", "\"\""),
-            ok.replace("\"team\"", "\"t\\u202eam\""),
-            ok.replace("\"rules\"", "\"rule\""),
+            // Auto 已移除：舊的欄位拒絕
+            ok.replace(
+                "\"environment\":\"default\",",
+                "\"environment\":\"default\",\"concurrency\":2,",
+            ),
+            ok.replace(
+                "\"environment\":\"default\",",
+                "\"environment\":\"default\",\"rules\":[],",
+            ),
             // 模型：選項、大小寫、空白、控制與 bidi 字元、全形、過長、型別混淆、省略
             ok.replace("\"opus\"", "\"--dangerously-skip-permissions\""),
             ok.replace("\"opus\"", "\"-p\""),
@@ -1428,8 +1512,68 @@ mod tests {
             ok.replace("[\"c\"]", "\"c\""),
             ok.replace(",\"coordinates\":[\"c\"]", ""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[],\"coordinates\":[\"c\"]"),
+            // 圖示：清單外、大小寫、空白、bidi、路徑、HTML、型別混淆
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"Rocket\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"rocket \"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"rocket\\u202e\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"../bot\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"<svg onload=x>\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"gear\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":[\"bot\"]"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":1"),
+            // 平行數：0、超過上限、負數、小數、字串、null
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":9"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":-1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":2.5"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
         ] {
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// 批次分派：1 到 50 項、不重複；未知欄位、型別混淆、kind 大小寫、iid 0、缺 start 都拒絕
+    #[test]
+    fn dispatch_is_bounded() {
+        let ok = r#"{"agent":"dev","items":[{"kind":"mr","project":"g/p","iid":1},{"kind":"issue","project":"7","iid":1}],"body":"","start":true}"#;
+        let d = de::<TaskDispatch>(ok).unwrap();
+        assert_eq!(d.items.items().len(), 2);
+        assert!(d.start);
+        let item = |i: usize| format!(r#"{{"kind":"mr","project":"g/p","iid":{}}}"#, i + 1);
+        let many = |n: usize| (0..n).map(item).collect::<Vec<_>>().join(",");
+        let with = |items: &str| format!(r#"{{"agent":"dev","items":[{items}],"body":"","start":false}}"#);
+        assert!(de::<TaskDispatch>(&with(&many(MAX_DISPATCH))).is_ok());
+        for bad in [
+            with(""),
+            with(&many(MAX_DISPATCH + 1)),
+            with(&format!("{},{}", item(0), item(0))),
+            with(r#"{"kind":"MR","project":"g/p","iid":1}"#),
+            with(r#"{"kind":"repo","project":"g/p","iid":1}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":0}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":"1"}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":1,"x":1}"#),
+            with(r#"{"project":"g/p","iid":1}"#),
+            ok.replace(r#""agent":"dev""#, r#""agent":"../dev""#),
+            ok.replace(r#""agent":"dev""#, r#""agent":"Dev""#),
+            ok.replace(r#","start":true"#, ""),
+            ok.replace(r#""start":true"#, r#""start":"true""#),
+            ok.replace(r#""body":"""#, r#""body":"\u202e""#),
+            ok.replace(r#""start":true"#, r#""start":true,"untrusted_ok":true"#),
+            ok.replace(r#""start":true"#, r#""start":true,"start":false"#),
+        ] {
+            assert!(de::<TaskDispatch>(&bad).is_err(), "{bad}");
         }
     }
 
@@ -1497,11 +1641,6 @@ mod tests {
 
     #[test]
     fn auto_and_forward_bounds() {
-        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1440}"#).is_ok());
-        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1441}"#).is_err());
-        assert!(de::<AgentAutoStart>(r#"{"minutes":10}"#).is_err());
-        assert_eq!(de::<AgentAutoStop>(r#"{}"#).unwrap().agent, None);
-        assert!(de::<AgentAutoStop>(r#"{"agent":"Main"}"#).is_err());
         assert!(de::<ForwardStart>(r#"{"environment":"default","port":3000,"minutes":30}"#).is_ok());
         // 主機的 port：省略時同容器的 port；1024 以上
         let a = de::<ForwardStart>(r#"{"environment":"web","port":5173,"host_port":15173,"minutes":30}"#).unwrap();

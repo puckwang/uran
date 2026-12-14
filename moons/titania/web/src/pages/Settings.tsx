@@ -16,7 +16,8 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { GITHUB_TOKEN_URL, gitlabTokenUrl } from "../lib/tokens";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { Registries } from "./SettingsUpkeep";
@@ -28,7 +29,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "一般" },
   { id: "agent", label: "Agent" },
   { id: "gitlab", label: "GitLab" },
-  { id: "auto", label: "Auto" },
+  { id: "permissions", label: "權限" },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
   { id: "network", label: "網路白名單" },
@@ -36,7 +37,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "registries", label: "私有 registry" },
   { id: "secrets", label: "Secret" },
   { id: "claude", label: "Claude" },
-  { id: "mirror", label: "Mirror" },
+  { id: "mirror", label: "維護" },
   { id: "version", label: "版本" },
 ];
 
@@ -332,6 +333,10 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   const disabled = entry?.writable !== true;
   const labelId = rowId(row.key);
   const k = row.kind;
+  if (k.t === "perm") {
+    const opts = k.allow === null ? PERM_OPTIONS.filter((o) => o.value !== "deny") : PERM_OPTIONS;
+    return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
+  }
   if (k.t === "bool") return <Switch label={row.label} checked={value === true} disabled={disabled} onChange={onChange} />;
   if (k.t === "choice") {
     // 伺服器的值不在選項中時照原樣顯示 (停用)
@@ -717,6 +722,14 @@ function WebPassword() {
 }
 
 /** 一般、Agent、GitLab、Auto、資料庫、WebUI：分組卡片的表單 */
+/** 列的設定值 (三態權限：兩個鍵都可寫才可寫，任一個待確認就是待確認) */
+function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry | undefined {
+  if (r.kind.t !== "perm") return entries.get(r.key);
+  const parts = rowKeys(r).map((k) => entries.get(k));
+  if (parts.some((p) => p === undefined)) return undefined;
+  return { key: r.key, value: null, writable: parts.every((p) => p!.writable), pending: parts.some((p) => p!.pending), proposed: parts.find((p) => p!.pending)?.proposed ?? null };
+}
+
 function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: number) => void }) {
   const groups = FORMS[section];
   const webui = section === "webui";
@@ -778,8 +791,11 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
     }
     await commit();
   };
-  const onCancel = async (key: string) => {
-    if (await cancel.run(() => api("/api/settings/config/cancel", { method: "POST", body: { key } }))) reload();
+  const onCancel = async (r: Row) => {
+    const keys = rowKeys(r).filter((k) => entries.get(k)?.pending);
+    if (await cancel.run(async () => {
+      for (const key of keys) await api("/api/settings/config/cancel", { method: "POST", body: { key } });
+    })) reload();
   };
   const msg = save.error ?? cancel.error ?? error;
 
@@ -806,10 +822,15 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
             {/* 第一次載入：骨架 (不顯示空白的值) */}
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {
-              const e = entries.get(r.key);
+              const e = entryOf(r, entries);
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
+                  {r.key === "gitlab.bot_username" && (
+                    <span className="frow-t">
+                      <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
+                    </span>
+                  )}
                   {e?.pending && (
                     <>
                       <span className="pend">
@@ -817,7 +838,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
                         待確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
-                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r.key)}>
+                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r)}>
                         取消
                       </button>
                     </>
@@ -1002,12 +1023,33 @@ const SECRET_HELP: Record<string, string> = {
   "gitlab-bot-token": "GitLab bot 的 token：只交給 oberon，agent 拿不到。刪除用終端機的 uran secret unset。",
 };
 
+/** 建立 token 的外部連結 (新分頁) */
+function TokenLink({ href, tip }: { href: string; tip: string }) {
+  return (
+    <span className="tok-link">
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        建立 token
+      </a>
+      <Tip tone="info" text={tip} />
+    </span>
+  );
+}
+
+/** GitLab bot token：依 `gitlab.url` 產生；網址未設定或不是 https 時不給連結 */
+function GitLabTokenLink({ base }: { base: string | null }) {
+  const href = gitlabTokenUrl(base);
+  if (!href) return <span className="tok-link dim">設定 GitLab 網址後可建立 token</span>;
+  return <TokenLink href={href} tip="以 bot 帳號登入 GitLab 後開啟：已帶入名稱與 api scope。用 fine-grained token 時，在頁面上改選類型與權限 (見文件)。" />;
+}
+
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
 function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
+  const config = useApi<ConfigView>("/api/settings/config");
+  const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
   const empty = useMemo(() => Object.fromEntries(SECRET_NAMES.map((n) => [n, ""])) as Record<string, string>, []);
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -1071,7 +1113,11 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
                   autoCapitalize="none"
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                 />
-                <span className="frow-t dim sec-at">{st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}</span>
+                <span className="frow-t dim sec-at">
+                  {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
+                  {n === "github" && <TokenLink href={GITHUB_TOKEN_URL} tip="開啟 GitHub 的 fine-grained token 頁，已帶入名稱與 Contents 讀寫；repository 要自己選。" />}
+                  {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
+                </span>
               </FormRow>
             );
           })}
@@ -1160,7 +1206,12 @@ export function Settings({ section }: { section: SettingsSection }) {
         <SubNav
           label="設定"
           current={section}
-          items={SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) }))}
+          items={[
+            // Agent 與 Environment 是自己的頁面 (從左側導覽移到設定)
+            { key: "agents", label: "管理 Agent", href: href({ page: "agents" }) },
+            { key: "environments", label: "管理 Environment", href: href({ page: "environments" }) },
+            ...SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) })),
+          ]}
           onLeave={(to) => {
             if (dirty === 0) return true;
             setLeaving(to);

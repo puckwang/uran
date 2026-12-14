@@ -42,48 +42,59 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("導覽：順序與名稱 (Environment 獨立、稽核紀錄、分隔線後系統與設定在最下方)；詳細頁標示所屬項目", async ({ page }) => {
+test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對話清單；新增對話、配額、核准在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  // 核准後面可能有待核准數 (前面的測試留下的)
-  await expect(nav.getByRole("link")).toHaveText(["總覽", "Agent", /^對話(\d+|99\+)?$/, "Auto", "任務", /^核准(\d+|99\+)?$/, "Environment", "稽核紀錄", "系統", "設定"]);
-  // 分隔線在「稽核紀錄」與「系統」之間；設定是最後一個 (貼齊導覽的最下方)
-  expect(await nav.evaluate((n) => [...n.children].map((c) => (c.tagName === "HR" ? "—" : (c.querySelector(".nav-label")?.textContent ?? "").trim())))).toEqual(["總覽", "Agent", "對話", "Auto", "任務", "核准", "Environment", "稽核紀錄", "—", "系統", "設定"]);
-  await expect(nav.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");
-  // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗，系統與設定貼齊最下方；絕對定位的內容 (.sr-only 等) 不撐高整頁
+  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "全部對話", "任務", "GitLab"]);
+  await expect(nav.locator(".navc-t")).toHaveText("對話");
+  // 左側不顯示等待的提示 (改在對話列以點標示)
+  await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Agent" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "設定" })).toHaveCount(0);
+  // 頁首：新增對話 (＋)、配額 (兩個圓餅)、核准 (待核准數)、通知、主題、使用者選單
+  const banner = page.getByRole("banner");
+  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
+  await expect(banner.locator(".hdr-quota .donut")).toHaveCount(2);
+  await expect(banner.getByRole("link", { name: /^核准/ })).toHaveAttribute("href", "#/approvals");
+  await page.getByRole("button", { name: "使用者選單" }).click();
+  await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
+  await page.keyboard.press("Escape");
+  // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗；絕對定位的內容 (.sr-only 等) 不撐高整頁
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
   const doc = await page.evaluate(() => ({ sh: document.scrollingElement!.scrollHeight, ch: innerHeight, nav: document.querySelector(".nav")!.getBoundingClientRect().bottom }));
   expect(doc.sh).toBe(doc.ch);
   expect(doc.nav).toBe(doc.ch);
-  // 詳細頁 (整頁)：所屬的導覽項目為目前頁
+  // 詳細頁 (整頁)：所屬的導覽項目為目前頁；Agent 與 Environment 在設定裡 (導覽沒有目前頁)
   await page.goto("/#/agents/main");
-  await expect(nav.getByRole("link", { name: "Agent" })).toHaveAttribute("aria-current", "page");
-  await page.goto("/#/environments/web");
-  await expect(nav.getByRole("link", { name: "Environment" })).toHaveAttribute("aria-current", "page");
+  await expect(nav.locator("[aria-current=page]")).toHaveCount(0);
   await page.goto("/#/tasks?id=12");
   await expect(nav.getByRole("link", { name: "任務" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/#/chats/new");
+  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/#/chats");
+  await expect(nav.getByRole("link", { name: "全部對話" })).toHaveAttribute("aria-current", "page");
   await done();
 });
 
-test("稽核紀錄：Auto log、Daemon log 分頁 (行數、重新整理、新的在上)", async ({ page }) => {
+test("稽核紀錄：任務執行 log、Daemon log 分頁 (行數、重新整理、新的在上)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/audit");
   const sub = page.getByRole("navigation", { name: "稽核" });
-  const first = page.waitForRequest((r) => /\/api\/logs\?service=auto&lines=100$/.test(r.url()));
-  await sub.getByRole("link", { name: "Auto log" }).click();
+  const first = page.waitForRequest((r) => /\/api\/logs\?service=tasks&lines=100$/.test(r.url()));
+  await sub.getByRole("link", { name: "任務執行 log" }).click();
   await first;
-  await expect(page).toHaveURL(/#\/audit\/auto$/);
-  const region = page.getByRole("region", { name: "Auto log" });
+  await expect(page).toHaveURL(/#\/audit\/runs$/);
+  const region = page.getByRole("region", { name: "任務執行 log" });
   const rows = region.locator("table.sys-log tbody tr");
-  await expect(rows.first()).toContainText("auto line 40");
-  await expect(rows.first().locator("td").nth(1)).toHaveText("auto-1");
-  const more = page.waitForRequest((r) => /\/api\/logs\?service=auto&lines=500$/.test(r.url()));
+  await expect(rows.first()).toContainText("tasks line 40");
+  await expect(rows.first().locator("td").nth(1)).toHaveText("tasks-1");
+  const more = page.waitForRequest((r) => /\/api\/logs\?service=tasks&lines=500$/.test(r.url()));
   await region.getByRole("combobox", { name: "行數" }).click();
   await page.getByRole("option", { name: "500 行" }).click();
   await more;
-  const again = page.waitForRequest((r) => /\/api\/logs\?service=auto&lines=500$/.test(r.url()));
+  const again = page.waitForRequest((r) => /\/api\/logs\?service=tasks&lines=500$/.test(r.url()));
   await region.getByRole("button", { name: "重新整理" }).click();
   await again;
   // 表格在自己的區域內捲動 (頁面不捲動)
@@ -126,14 +137,14 @@ test("右側面板：預設 55%、拖曳與鍵盤調整 (限制在 420px 與 75%
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade).toBeVisible();
   let w = await widths(page);
-  // 1440 - 208 (導覽) = 1232；55% = 677.6
-  expect(w.total).toBe(1232);
-  expect(Math.abs(w.blade - 678)).toBeLessThanOrEqual(1);
+  // 1440 - 248 (導覽) = 1192；55% = 655.6
+  expect(w.total).toBe(1192);
+  expect(Math.abs(w.blade - 656)).toBeLessThanOrEqual(1);
   const grip = blade.getByRole("separator", { name: "調整面板寬度" });
   await expect(grip).toHaveAttribute("aria-orientation", "vertical");
   await expect(grip).toHaveAttribute("aria-valuemin", "420");
-  // 最大：min(75% = 924, 1232 - 360 = 872) = 872
-  await expect(grip).toHaveAttribute("aria-valuemax", "872");
+  // 最大：min(75% = 894, 1192 - 360 = 832) = 832
+  await expect(grip).toHaveAttribute("aria-valuemax", "832");
   await expect(grip).toHaveAttribute("aria-valuenow", String(w.blade));
 
   // 鍵盤：左鍵加寬 32px、右鍵縮窄、End 最大、Home 最小
@@ -145,7 +156,7 @@ test("右側面板：預設 55%、拖曳與鍵盤調整 (限制在 420px 與 75%
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await widths(page)).blade).toBe(w.blade - 32);
   await page.keyboard.press("End");
-  await expect.poll(async () => (await widths(page)).blade).toBe(872);
+  await expect.poll(async () => (await widths(page)).blade).toBe(832);
   await page.keyboard.press("Home");
   await expect.poll(async () => (await widths(page)).blade).toBe(420);
   expect(await page.evaluate(() => localStorage.getItem("uran.bladeWidth"))).toBe("420");
@@ -165,32 +176,32 @@ test("右側面板：預設 55%、拖曳與鍵盤調整 (限制在 420px 與 75%
   await page.mouse.down();
   await page.mouse.move(250, box.y + 200, { steps: 4 });
   await page.mouse.up();
-  await expect.poll(async () => (await widths(page)).blade).toBe(872);
+  await expect.poll(async () => (await widths(page)).blade).toBe(832);
   w = await widths(page);
-  expect(w.left - 208).toBeGreaterThanOrEqual(360);
+  expect(w.left - 248).toBeGreaterThanOrEqual(360);
 
   // 重新整理後保留 (網址直接開面板)
   await page.reload();
   await expect(blade).toBeVisible();
-  await expect.poll(async () => (await widths(page)).blade).toBe(872);
+  await expect.poll(async () => (await widths(page)).blade).toBe(832);
   // 存的值被竄改：不合格時用預設值
   await page.evaluate(() => localStorage.setItem("uran.bladeWidth", "99999px"));
   await page.reload();
   await expect(blade).toBeVisible();
-  await expect.poll(async () => (await widths(page)).blade).toBe(678);
+  await expect.poll(async () => (await widths(page)).blade).toBe(656);
   // 雙擊回到預設
   await grip.focus();
   await page.keyboard.press("Home");
   await expect.poll(async () => (await widths(page)).blade).toBe(420);
   await grip.dblclick();
-  await expect.poll(async () => (await widths(page)).blade).toBe(678);
+  await expect.poll(async () => (await widths(page)).blade).toBe(656);
   expect(await page.evaluate(() => localStorage.getItem("uran.bladeWidth"))).toBe("");
 
   // 系統的 log 面板共用同一個寬度
   await page.goto("/#/system");
   await page.locator("table.sys-grid").getByRole("button", { name: "egress", exact: true }).click();
   await expect(blade).toContainText("Log · egress");
-  await expect.poll(async () => (await widths(page)).blade).toBe(678);
+  await expect.poll(async () => (await widths(page)).blade).toBe(656);
 
   // 上一頁、下一頁：網址的選取
   await page.goto("/#/tasks?id=12");
@@ -347,20 +358,17 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   await settle(page);
   const overflowX = () => page.evaluate(() => [...document.querySelectorAll(".ov-scroll, .page-body")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
   expect(await overflowX()).toEqual([]);
-  // 頂端列最右邊的配額提示：在視窗內，不撐出整頁的水平卷軸
-  const q = page.locator(".ov-q.tip").last();
-  await q.hover();
+  // 長條的每格提示 (最右邊的一格)：在視窗內，不撐大 widget
   const tip = page.locator(".tip-layer");
+  const cell = page.locator(".ov-bartips .tip").last();
+  await cell.scrollIntoViewIfNeeded();
+  await cell.hover();
+  await expect(tip).toHaveText((await cell.getAttribute("data-tip"))!);
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText((await q.getAttribute("data-tip"))!);
   const t = (await tip.boundingBox())!;
   const vw = await page.evaluate(() => document.documentElement.clientWidth);
   expect(t.x).toBeGreaterThanOrEqual(8);
   expect(t.x + t.width).toBeLessThanOrEqual(vw - 8 + 0.5);
-  expect(await overflowX()).toEqual([]);
-  // 長條的每格提示也不撐大 widget
-  const cell = page.locator(".ov-bartips .tip").last();
-  await cell.hover();
   await expect(tip).toHaveText((await cell.getAttribute("data-tip"))!);
   expect(await overflowX()).toEqual([]);
   // 移開收起

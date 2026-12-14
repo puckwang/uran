@@ -7,8 +7,8 @@ import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, Liste
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, PageTitle, SectionNav, SelectField, Tip, Txt } from "../components/ui";
-import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/auto";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
+import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
@@ -336,7 +336,7 @@ export function Environments() {
   const rows = envs.data ?? [];
   return (
     <div className="page">
-      <PageTitle icon="box" title="Environment" />
+      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Environment" />
       <CmdBar>
         <Cmd icon="add" label="新增 Environment" onClick={() => go({ page: "environment", name: null })} />
         <CmdSep />
@@ -452,7 +452,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   const title = name === null ? "新增 Environment" : clean(name);
   return (
     <div className="page">
-      <DetailTitle icon="box" parent="Environment" parentHref={LIST} title={title} />
+      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Environment", href: LIST }]} title={title} />
       {name !== null && list.initial && (
         <div className="detail">
           <span className="skel skel-line" aria-hidden="true" />

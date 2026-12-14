@@ -28,7 +28,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "package") return info("medium", "新增套件 (供應鏈風險)");
   if (a === "related mrs") return info("medium", "讀取其他相關 MR");
   if (a === "read mr") return info("medium", "讀取規則範圍外的 MR");
-  if (a === "claim") return info("medium", "接手不符合 Auto 規則的任務");
+  if (a === "claim") return info("medium", "接手未指派的任務");
   if (a === "transfer") return info("medium", "把任務轉給另一個 Agent");
   if (a.includes("large mr")) return info("medium", "審查變更檔案很多的 MR");
   if (a === "reply") return info("medium", "以 GitLab bot 的身分發出 Agent 寫的回覆");

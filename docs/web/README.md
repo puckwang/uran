@@ -1,6 +1,6 @@
 # WebUI
 
-在瀏覽器查看狀態、與 Agent [對話](chats.md) (主對話可指揮 [Thread](threads.md))、讀寫 [GitLab](gitlab.md) 的 MR 與 Issue、管理 Agent、Environment 與 Auto、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
+在瀏覽器查看狀態、與 Agent [對話](chats.md) (主對話可指揮 [Thread](threads.md))、讀寫 [GitLab](gitlab.md) 的 MR 與 Issue、管理 Agent 與 Environment、處理任務與核准、調整設定與白名單、寫入 Secret、查詢稽核。只在本機以 HTTPS 提供，預設 `https://uran.localhost:1781`。網域可改為 [`web.hostname`](../configuration.md#web)，仍只監聽 loopback。
 
 ## 概觀
 
@@ -219,7 +219,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 - `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。
 
-`[agents]`、`[environments]`、`auto.order` 不在級別表，由 Agent、Environment、Auto 的 op 修改，規則相同。
+`[agents]`、`[environments]` 不在級別表，由 Agent、Environment 的 op 修改，規則相同。
 
 - **寫入**：在全域鎖內重讀 `settings.toml`，有等待確認的遷移就拒絕
     - 一個變更不合格就全部不寫
@@ -258,7 +258,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 操作 | op |
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
-| 新增、取消任務、送回佇列、指定 MR、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.transfer` |
+| 新增、取消任務、送回佇列、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
@@ -267,15 +267,16 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
 | 查看系統、Agent 的資源與程序、Agent 的 todo | `system.stats`、`agents.usage`、`agents.todos` |
-| 查看任務詳情、Auto 狀態 | `tasks.detail`、`auto.status` |
+| 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
 | 查看稽核摘要與紀錄、主機稽核篩選 | `audit.summary`、`audit.records`、`audit.host` |
 | 查看待處理、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror | `agents.get`、`environments.list`、`mirrors.list` |
+| 刪除沒有使用的 mirror | `mirrors.delete` |
 | 查看使用者層級的 Claude 設定、轉送與 listen 的 port | `claude.get`、`forward.list`、`forward.ports` |
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
 | 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff` |
-| 開始對話、送出下一句、停止、封存、取消封存 | `chats.start`、`chats.send`、`chats.stop`、`chats.close`、`chats.reopen` |
+| 開始對話、送出下一句 (回合中排入)、取消排入、停止、封存、取消封存 | `chats.start`、`chats.send`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
@@ -283,7 +284,6 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看、新增、移除私有套件 registry，調整順序 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
-| 開啟、關閉 Auto，分派順序 | `auto.start`、`auto.stop`、`auto.order` |
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
@@ -298,7 +298,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：開啟 Auto、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。
@@ -308,7 +308,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 所有操作都寫主機稽核，帶 `via: web`、`actor`。
 
-- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、Auto、轉送、學習模式的變更，以及系統的套用
+- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、學習模式的變更，以及系統的套用
 - `web`：任務與核准
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
     - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容

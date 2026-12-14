@@ -24,7 +24,7 @@
     - 衛星原始碼內嵌白名單、Containerfile 鎖定、留言清洗、Task List
     - 控制通道的惡意請求
     - 使用者層級 Claude 設定、掛載點與容器內 managed 設定的檢查
-    - Environment 的白名單與 Tool 權限、Auto 的分派與核准
+    - Environment 的白名單與 Tool 權限、任務回合與核准
 - `core/tests/sandbox.rs`：compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試
     - 安裝與檢查腳本的繞過案例
     - 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過
@@ -44,7 +44,7 @@
 | A 跨程序協定 | `core/tests/protocol.rs` | 四個 binary，以環境變數指定，不需容器 |
 | B 端到端 | `core/tests/e2e/run.sh` | Docker 或 `ENGINE=podman`、openssl、jq、curl |
 
-A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve` 與假 GitLab，驗證：
+A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve` 與假 GitLab (miranda 以 `MIRANDA_APPROVAL_WAIT_SECS=0` 啟動：要核准的呼叫立即回 `pending_approval`；這個變數只能縮短等待)，驗證：
 
 | 項目 | 內容 |
 |---|---|

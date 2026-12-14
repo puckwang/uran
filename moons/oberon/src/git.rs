@@ -343,6 +343,55 @@ impl Git {
         Ok(tips)
     }
 
+    /// `rev` 的 tree 中的 submodule (gitlink，mode 160000)：`(commit, 路徑)`，最多 `max` 個 (超過時錯誤)
+    pub async fn gitlinks(&self, dir: &Path, rev: &str, max: usize) -> Result<(Vec<(String, String)>, bool), String> {
+        if !valid_sha(rev) {
+            return Err("invalid revision".into());
+        }
+        let mut c = self.command(dir);
+        c.args(["ls-tree", "-r", "-z", "--full-tree", rev]);
+        let out = Self::run(c, SHORT_TIMEOUT, "ls-tree").await?;
+        let mut links = Vec::new();
+        for entry in out.split('\0').filter(|e| !e.is_empty()) {
+            let (meta, path) = entry.split_once('\t').ok_or("ls-tree: invalid output")?;
+            let mut f = meta.split(' ');
+            if let (Some("160000"), Some("commit"), Some(sha)) = (f.next(), f.next(), f.next()) {
+                if !valid_sha(sha) {
+                    return Err("ls-tree: invalid object name".into());
+                }
+                if links.len() == max {
+                    return Ok((links, true));
+                }
+                links.push((sha.to_string(), path.to_string()));
+            }
+        }
+        Ok((links, false))
+    }
+
+    /// `rev` 的 `.gitmodules` 中每個 submodule 的 `(path, url)` (以 `git config --blob` 解析，不執行任何設定)；
+    /// 沒有 `.gitmodules` 時為空
+    pub async fn gitmodules(&self, dir: &Path, rev: &str) -> Result<Vec<(String, String)>, String> {
+        if !valid_sha(rev) {
+            return Err("invalid revision".into());
+        }
+        let mut c = self.command(dir);
+        c.args(["cat-file", "-e", &format!("{rev}:.gitmodules")]);
+        if Self::run(c, SHORT_TIMEOUT, "cat-file").await.is_err() {
+            return Ok(Vec::new());
+        }
+        let mut c = self.command(dir);
+        c.args([
+            "config",
+            "-z",
+            "--blob",
+            &format!("{rev}:.gitmodules"),
+            "--get-regexp",
+            r"^submodule\..*\.(path|url)$",
+        ]);
+        let out = Self::run(c, SHORT_TIMEOUT, "config").await.unwrap_or_default();
+        Ok(parse_gitmodules(&out))
+    }
+
     /// `roots` (commit) 的 tree 中，名稱符合 `hit` 的路徑 (`(路徑, 是目錄)`；符合的目錄不再往下)。
     /// 以一個 `git cat-file --batch` 讀取 tree 物件，同一個 tree 只讀一次 (分支之間共用的子目錄不重複)；
     /// tree 數、項目數、結果數有上限，超過時錯誤 (fail closed)。
@@ -1155,6 +1204,37 @@ pub fn short_hash(s: &str) -> String {
 
 pub fn valid_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `git config -z --get-regexp` 的輸出 (`submodule.<名稱>.<key>\n<值>\0`) 轉成 `(path, url)`：
+/// 同一個名稱的 path 與 url 都有才算；名稱以最後一個 `.` 之前為準 (名稱本身可以有 `.`)
+pub fn parse_gitmodules(out: &str) -> Vec<(String, String)> {
+    let mut paths: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut urls: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for e in out.split('\0').filter(|e| !e.is_empty()) {
+        let Some((key, value)) = e.split_once('\n') else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("submodule.") else {
+            continue;
+        };
+        let Some((name, k)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        match k {
+            "path" => {
+                paths.insert(name, value);
+            }
+            "url" => {
+                urls.insert(name, value);
+            }
+            _ => {}
+        }
+    }
+    paths
+        .into_iter()
+        .filter_map(|(n, p)| urls.get(n).map(|u| (p.to_string(), u.to_string())))
+        .collect()
 }
 
 #[cfg(test)]

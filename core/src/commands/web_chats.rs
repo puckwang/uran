@@ -5,13 +5,13 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, DiffView,
-    ThreadList,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted,
+    ChatUnqueue, ChatView, DiffView, QueuedView, ThreadList,
 };
 
 use super::chat::{self, Spec};
 use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, auto, services};
+use super::{Context, agent, services, task_run};
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
 use crate::tasks::{Status, Store, Task};
@@ -52,12 +52,20 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     let chats = fit(list.iter().map(|c| {
         let mut v = chat::view(c);
         v.threads = totals.get(&c.id).copied().unwrap_or(0);
+        brief_plan(&mut v);
         v
     }));
     to_value(ChatList {
         truncated: more || chats.len() < list.len(),
         chats,
     })
+}
+
+/// 清單只帶計畫的進度 (完整的項目在事件頁)，避免計畫長的對話擠掉清單的其他對話
+fn brief_plan(v: &mut ChatView) {
+    if let Some(p) = v.plan.as_mut() {
+        p.steps.clear();
+    }
 }
 
 pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
@@ -68,6 +76,16 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
     let mut view = chat::view(&c);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
+    view.queued = s
+        .inbox(&c.id)
+        .map_err(internal)?
+        .into_iter()
+        .map(|m| QueuedView {
+            id: m.id.max(0) as u64,
+            text: crate::commands::chat::mask().field(&m.text),
+            created_ms: m.created_ms,
+        })
+        .collect();
     to_value(ChatEventsPage {
         chat: view,
         events,
@@ -224,7 +242,11 @@ pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let list = s.threads(&c.id).map_err(internal)?;
-    let threads = fit(list.iter().map(chat::view));
+    let threads = fit(list.iter().map(|c| {
+        let mut v = chat::view(c);
+        brief_plan(&mut v);
+        v
+    }));
     to_value(ThreadList {
         truncated: threads.len() < list.len(),
         threads,
@@ -284,6 +306,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
             name,
             id_i64(task_id),
             a.chat_id.as_ref().map(|c| c.as_str()),
+            a.untrusted_ok,
         ),
         // proto 已擋下 (text 與 task_id 恰好一個)
         _ => Err("give either text or task_id".into()),
@@ -291,6 +314,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
 }
 
 /// 立即開始：daemon 以 Agent 的名義 claim 任務並開始 (`chat` 有值時接續那段 `idle` 對話)
+#[allow(clippy::too_many_arguments)]
 fn start_task(
     ctx: &Context,
     mask: &Masker,
@@ -299,13 +323,14 @@ fn start_task(
     name: &str,
     task_id: i64,
     chat_id: Option<&str>,
+    untrusted_ok: bool,
 ) -> OpResult {
     let s = store(ctx)?;
     let t = s
         .get(task_id)
         .map_err(internal)?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    check_task(ctx, &s, &t, name)?;
+    check_task(ctx, cfg, &s, &t, name, untrusted_ok)?;
     if let Some(id) = chat_id {
         let c = get(&s, id)?;
         if c.agent != name {
@@ -319,95 +344,242 @@ fn start_task(
         }
         same_environment(cfg, &c)?;
     }
+    check_parallel(cfg, &s, name)?;
     check_agent(ctx, cfg, name)?;
+    let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
+    check_parallel(cfg, &s, name)?;
     audit_first(
         ctx,
         "chat",
         Some(actor),
-        json!({"action": "start", "agent": name, "task_id": task_id, "chat": chat_id, "loosening": true}),
+        json!({"action": "start", "agent": name, "task_id": task_id, "chat": chat_id, "untrusted": t.untrusted, "loosening": true}),
     )?;
+    let id = launch(ctx, cfg, &s, actor, name, &t, chat_id, untrusted_ok).map_err(|e| mask.field(&e))?;
+    to_value(ChatStarted { id })
+}
+
+/// 同時執行的任務回合已達 `agents.<名稱>.parallel` 時拒絕
+fn check_parallel(cfg: &Config, s: &Store, name: &str) -> Result<(), String> {
+    let max = cfg.agents.get(name).map_or(1, |a| a.parallel);
+    let open = s.runs_open(name).map_err(internal)?;
+    if open >= usize::from(max) {
+        return Err(format!(
+            "{name} is already running {open} task(s) (agents.{name}.parallel = {max}); wait for one to finish"
+        ));
+    }
+    Ok(())
+}
+
+/// 開始任務回合 (檢查與稽核之後)：指定、claim、記錄執行並開始；回傳對話 id。開始失敗時任務標為 failed
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    ctx: &Context,
+    cfg: &Config,
+    s: &Store,
+    actor: &Username,
+    name: &str,
+    t: &Task,
+    chat_id: Option<&str>,
+    untrusted_ok: bool,
+) -> Result<String, String> {
+    let task_id = t.id;
     let actor_tag = format!("web:{}", actor.as_str());
     if t.assignee.is_none() {
-        s.assign(task_id, Some(name), &actor_tag)
-            .map_err(|e| mask.field(&e.0))?;
+        s.assign(task_id, Some(name), &actor_tag).map_err(|e| e.0)?;
     }
-    s.claim(task_id, name).map_err(|e| mask.field(&e.0))?;
-    if let Some(ap) = auto::untrusted_approval(&s, &t).filter(|_| t.untrusted) {
+    s.claim(task_id, name).map_err(|e| e.0)?;
+    if let Some(ap) = task_run::untrusted_approval(s, t).filter(|_| t.untrusted && !untrusted_ok) {
         let _ = s.use_approval(ap);
     }
     let sid = agent::new_session_id();
-    let fail = |why: String| {
-        if s.complete(task_id, name, Status::Failed, &why).is_err() {
+    let fail = |why: &str| {
+        if s.complete(task_id, name, Status::Failed, why).is_err() {
             dlog!("chat: task {task_id}: could not mark it failed");
         }
     };
     let run_id = match s.auto_run_start_by(name, task_id, &sid, true) {
         Ok(id) => id,
         Err(e) => {
-            fail("could not record the start".into());
+            fail("could not record the start");
             return Err(internal(e));
         }
     };
-    let kind = auto::task_kind(&t).unwrap_or("task").to_string();
-    match auto::start_turn_in(ctx, cfg, &s, name, &t, &kind, &sid, run_id, "web", true, chat_id) {
+    let kind = task_run::task_kind(t).unwrap_or("task").to_string();
+    match task_run::start_turn_in(ctx, cfg, s, name, t, &kind, &sid, run_id, chat_id) {
         Ok(run) => {
             let id = run.chat.clone();
-            auto::adopt(run);
-            to_value(ChatStarted { id })
+            task_run::adopt(run);
+            Ok(id)
         }
         Err(e) => {
             let why = format!("could not start the agent: {}", e.0);
-            fail(why.clone());
+            fail(&why);
             let _ = s.auto_run_end(run_id, &format!("failed: {why}"));
-            Err(mask.field(&why))
+            Err(why)
         }
     }
 }
 
-/// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：與 Auto 相同的條件
-fn check_task(ctx: &Context, s: &Store, t: &Task, name: &str) -> Result<(), String> {
+/// 批次分派佇列的 thread：每 [`DISPATCH_TICK`] 檢查一次
+pub(super) fn dispatch_serve(ctx: &Context) -> ! {
+    let mut retry = DispatchRetry::new();
+    loop {
+        match Store::open(&ctx.home) {
+            Ok(s) => dispatch_tick(ctx, &s, &mut retry),
+            Err(e) => dlog!("dispatch: {}", crate::sanitize::terminal_safe(&e.0)),
+        }
+        std::thread::sleep(DISPATCH_TICK);
+    }
+}
+
+const DISPATCH_TICK: Duration = Duration::from_secs(5);
+/// 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入) 後多久再試
+const DISPATCH_RETRY: Duration = Duration::from_secs(60);
+/// 暫時的失敗連續幾次後放棄 (約 30 分鐘)
+const DISPATCH_TRIES: u32 = 30;
+
+/// 任務 → (連續失敗次數, 下次再試的時間)
+type DispatchRetry = std::collections::HashMap<i64, (u32, std::time::Instant)>;
+
+/// 開始任務回合時檢查同時執行數到記錄執行之間持有 (WebUI 的開始與批次分派不會同時看到同一個空位)
+static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 批次分派的佇列 (`docs/tasks.md`「批次分派」)：依加入的順序，Agent 有空位時開始。
+/// 不再成立的 (Agent、使用者、任務不存在，任務不再等這個 Agent、不受信任、不能從 WebUI 開始) 移出佇列並記在任務事件；
+/// 暫時的失敗留在佇列，[`DISPATCH_RETRY`] 後再試，連續 [`DISPATCH_TRIES`] 次才移出
+pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry) {
+    let Ok(queue) = s.dispatch_list() else { return };
+    retry.retain(|id, _| queue.iter().any(|q| q.0 == *id));
+    if queue.is_empty() {
+        return;
+    }
+    let Ok(cfg) = load_cfg(ctx) else { return };
+    let now = std::time::Instant::now();
+    for (task_id, name, actor) in queue {
+        let drop_with = |why: &str| {
+            let _ = s.dispatch_remove(task_id);
+            let _ = s.event(task_id, "uran", &format!("dispatch: not started: {why}"));
+            dlog!(
+                "dispatch: task {task_id} for {name}: {}",
+                crate::sanitize::terminal_safe(why)
+            );
+        };
+        if retry.get(&task_id).is_some_and(|r| r.1 > now) {
+            continue;
+        }
+        let (Some(a), Ok(user)) = (cfg.agents.get(&name), Username::parse(&actor)) else {
+            drop_with("the agent or the user no longer exists");
+            continue;
+        };
+        if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
+            continue;
+        }
+        let t = match s.get(task_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                drop_with("the task no longer exists");
+                continue;
+            }
+            Err(_) => continue,
+        };
+        // 還在確認範圍與信任 (held)：留在佇列
+        if t.status == Status::Queued && t.held && t.assignee.as_deref() == Some(name.as_str()) {
+            continue;
+        }
+        if t.status != Status::Queued || t.assignee.as_deref() != Some(name.as_str()) {
+            drop_with("the task is no longer waiting for this agent");
+            continue;
+        }
+        if t.untrusted {
+            drop_with("untrusted: start it from the Task List after confirming");
+            continue;
+        }
+        if task_run::task_kind(&t).is_none() {
+            drop_with("this task cannot be started from the WebUI");
+            continue;
+        }
+        // 暫時的失敗：容器啟動 (之後才能確認 API key)、oberon 未連線、條款
+        let ready = check_agent(ctx, &cfg, &name).and_then(|()| check_task(ctx, &cfg, s, &t, &name, false));
+        if let Err(e) = ready {
+            let tries = retry.get(&task_id).map_or(0, |r| r.0) + 1;
+            if tries >= DISPATCH_TRIES {
+                retry.remove(&task_id);
+                drop_with(&e);
+            } else {
+                if tries == 1 {
+                    let _ = s.event(task_id, "uran", &format!("dispatch: waiting: {e}"));
+                }
+                retry.insert(task_id, (tries, now + DISPATCH_RETRY));
+            }
+            continue;
+        }
+        retry.remove(&task_id);
+        let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
+        if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
+            continue;
+        }
+        let _ = s.dispatch_remove(task_id);
+        if audit_first(
+            ctx,
+            "chat",
+            Some(&user),
+            json!({"action": "start", "via": "dispatch", "agent": name, "task_id": task_id, "untrusted": false, "loosening": true}),
+        )
+        .is_err()
+        {
+            drop_with("could not write the audit log");
+            continue;
+        }
+        if let Err(e) = launch(ctx, &cfg, s, &user, &name, &t, None, false) {
+            let _ = s.event(task_id, "uran", &format!("dispatch: {e}"));
+        }
+    }
+}
+
+/// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：不受信任的任務要使用者在確認對話框同意 (`untrusted_ok`)
+/// 或有已核准的舊核准；有多人可觸發而只能以 API key 執行時，Environment 的容器要載入 API key
+fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untrusted_ok: bool) -> Result<(), String> {
     if t.status != Status::Queued || t.held {
         return Err(format!("task {} is not waiting in the queue", t.id));
     }
-    if auto::task_kind(t).is_none() {
+    if task_run::task_kind(t).is_none() {
         return Err(format!("task {} cannot be started from the WebUI", t.id));
     }
     if let Some(other) = t.assignee.as_deref().filter(|a| *a != name) {
         return Err(format!("task {} is assigned to {other}", t.id));
     }
-    if t.untrusted && auto::untrusted_approval(s, t).is_none() {
-        return Err(format!(
-            "task {} is untrusted: approve `{}` first",
-            t.id,
-            auto::UNTRUSTED_ACTION
-        ));
+    if t.untrusted && !untrusted_ok && task_run::untrusted_approval(s, t).is_none() {
+        return Err(format!("task {} is untrusted: confirm that you want to start it", t.id));
     }
     if t.ext.is_some() && !super::web_review::link().is_ok_and(|l| l.connected_now()) {
         return Err("the GitLab connector (oberon) is not connected".into());
     }
-    crate::terms::Terms::load(&ctx.home).check_run(t, true).map_err(|e| e.0)
+    let terms = crate::terms::Terms::load(&ctx.home);
+    let key = !terms.needs_key(t) || task_run::key_loaded(ctx, cfg, name);
+    terms.check_run(t, key).map_err(|e| e.0)
 }
 
+/// `chats.send`：回合已結束時開始下一個回合；回合進行中時排入 (最多 [`store_chats::MAX_INBOX`] 則)，
+/// 回合結束後由 [`super::threads::tick`] 合併成下一個回合自動開始 ([`send_queued`])
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
-    if !c.state.resting() {
-        return Err(format!(
-            "chat {} is {}; wait for the turn to end or stop it",
-            c.id,
-            c.state.as_str()
-        ));
-    }
-    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
-        return Err("this chat has reached its size limit; start a new chat".into());
-    }
-    same_environment(&cfg, &c)?;
-    check_agent(ctx, &cfg, &c.agent)?;
-    let untrusted = continues_untrusted(&s, &c).map_err(internal)?;
     let text = a.text.as_str();
-    // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
-    let (ids, updates, notice) = super::threads::pending(&s, &c.id);
+    if c.state.active() {
+        audit_first(
+            ctx,
+            "chat",
+            Some(actor),
+            json!({"action": "queue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
+        )?;
+        let id = s.inbox_add(&c.id, text).map_err(|e| e.0)?;
+        return Ok(json!({"queued": id}));
+    }
+    if !c.state.resting() {
+        return Err(format!("chat {} is {}", c.id, c.state.as_str()));
+    }
+    let untrusted = prepare_send(ctx, &cfg, &s, &c)?;
     audit_first(
         ctx,
         "chat",
@@ -415,11 +587,29 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
                "loosening": true}),
     )?;
+    begin_send(ctx, &cfg, &s, &c, text, untrusted).map_err(|e| mask.field(&e))?;
+    Ok(json!({}))
+}
+
+/// 送出下一句之前的檢查 (大小、Environment、Agent)；回傳接續的回合是否不受信任
+fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
+    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
+        return Err("this chat has reached its size limit; start a new chat".into());
+    }
+    same_environment(cfg, c)?;
+    check_agent(ctx, cfg, &c.agent)?;
+    continues_untrusted(s, c).map_err(internal)
+}
+
+/// 送出下一句 (回合已結束、[`prepare_send`] 檢查過的對話)
+fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untrusted: bool) -> Result<(), String> {
+    // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
+    let (ids, updates, notice) = super::threads::pending(s, &c.id);
     let started = chat::begin(
         ctx,
-        &cfg,
+        cfg,
         Spec {
-            chat: &c,
+            chat: c,
             session: agent::new_session_id(),
             kind: "chat",
             web: true,
@@ -432,10 +622,84 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         },
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
-        super::threads::attached(&s, &c.id, &ids);
+        super::threads::attached(s, &c.id, &ids);
     }
-    started.map_err(|e| mask.field(&e.0))?;
-    Ok(json!({}))
+    started.map_err(|e| e.0)
+}
+
+/// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
+/// 開始前就失敗時丟棄並在對話中記一則通知 (不重試，避免每秒失敗一次)。回傳是否已處理
+pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
+    let Ok(q) = s.inbox(chat_id) else { return false };
+    if q.is_empty() {
+        return true;
+    }
+    let c = match s.chat(chat_id) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
+            return true;
+        }
+        Err(_) => return false,
+    };
+    if c.state.active() || chat::running(&c.id) {
+        return false;
+    }
+    let ids: Vec<i64> = q.iter().map(|m| m.id).collect();
+    let drop_all = || ids.iter().for_each(|id| drop(s.inbox_remove(chat_id, *id)));
+    if !c.state.resting() {
+        drop_all();
+        return true;
+    }
+    let text = q.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+    // 開始前先刪除：開始後 daemon 重啟也不會再送一次
+    drop_all();
+    let result = prepare_send(ctx, cfg, s, &c).and_then(|untrusted| {
+        audit_first(
+            ctx,
+            "chat",
+            None,
+            json!({"action": "send_queued", "chat": c.id, "agent": c.agent, "sha256": sha(&text),
+                   "bytes": text.len(), "messages": ids.len(), "loosening": true}),
+        )?;
+        begin_send(ctx, cfg, s, &c, &text, untrusted)
+    });
+    if let Err(why) = result
+        && !chat::started(&why)
+    {
+        let why = crate::sanitize::terminal_safe(&why);
+        let _ = chat::push(
+            &ctx.home,
+            &c.id,
+            c.turn,
+            vec![store_chats::event(
+                "notice",
+                Some(format!("queued messages were not sent: {why}")),
+            )],
+        );
+    }
+    true
+}
+
+/// `chats.unqueue`：取消排入、還沒開始的訊息
+pub(super) fn unqueue(ctx: &Context, actor: &Username, a: &ChatUnqueue) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let id = i64::try_from(a.queue_id.get()).map_err(|_| "invalid queue_id".to_string())?;
+    if !s.inbox(&c.id).map_err(internal)?.iter().any(|m| m.id == id) {
+        return Err("the message has already been sent or canceled".into());
+    }
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "unqueue", "chat": c.id, "queue_id": id}),
+    )?;
+    if s.inbox_remove(&c.id, id).map_err(internal)? {
+        Ok(json!({}))
+    } else {
+        Err("the message has already been sent or canceled".into())
+    }
 }
 
 pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
@@ -771,11 +1035,34 @@ mod tests {
     fn send_close_and_stop_follow_the_state() {
         let (_t, c) = ctx();
         let running = chat_in(&c, "running");
-        assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("is running"));
+        // 回合進行中：排入 (最多 5 則)，事件頁帶上；取消只限這段對話的、還在排入的
+        let s = Store::open(&c.home).unwrap();
+        let q = call(&c, "chats.send", json!({"id": running, "text": "first"}));
+        let qid = q["result"]["queued"].as_i64().unwrap_or_else(|| panic!("{q}"));
+        for i in 1..store_chats::MAX_INBOX {
+            assert_eq!(
+                call(&c, "chats.send", json!({"id": running, "text": format!("m{i}")}))["ok"],
+                true
+            );
+        }
+        assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("already waiting"));
+        let page = call(&c, "chats.events", json!({"id": running, "after": 0}));
+        assert_eq!(page["result"]["chat"]["queued"][0]["text"], "first", "{page}");
+        assert!(audits(&c).contains("\"action\":\"queue\""));
+        let other = chat_in(&c, "idle");
+        assert!(err(&call(&c, "chats.unqueue", json!({"id": other, "queue_id": qid}))).contains("already been sent"));
+        assert_eq!(
+            call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))["ok"],
+            true
+        );
+        assert!(err(&call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))).contains("already been sent"));
+        assert_eq!(s.inbox(&running).unwrap().len(), store_chats::MAX_INBOX - 1);
+        // 回合還在進行：不送出
+        assert!(!send_queued(&c, &load_cfg(&c).unwrap(), &s, &running));
+        assert_eq!(s.inbox(&running).unwrap().len(), store_chats::MAX_INBOX - 1);
         assert!(err(&call(&c, "chats.close", json!({"id": running}))).contains("stop it first"));
         // 程序不在這個 daemon：沒有可停止的回合
         assert!(err(&call(&c, "chats.stop", json!({"id": running}))).contains("no running turn"));
-        let s = Store::open(&c.home).unwrap();
         let big = chat_in(&c, "idle");
         s.chat_appended(&big, 1, store_chats::MAX_CHAT_BYTES as i64).unwrap();
         assert!(err(&call(&c, "chats.send", json!({"id": big, "text": "x"}))).contains("size limit"));
@@ -807,6 +1094,18 @@ mod tests {
             json!({"id": running, "request_id": chat::new_uuid().unwrap(), "allow": true}),
         );
         assert!(err(&v).contains("no permission prompt"));
+        // 回合結束後：封存的對話丟棄排入的；開始前就失敗 (這裡沒有容器) 時丟棄並記一則通知
+        let cfg = load_cfg(&c).unwrap();
+        s.inbox_add(&ghost, "x").unwrap();
+        assert!(send_queued(&c, &cfg, &s, &ghost));
+        assert!(s.inbox(&ghost).unwrap().is_empty());
+        let idle = chat_in(&c, "idle");
+        s.inbox_add(&idle, "a").unwrap();
+        s.inbox_add(&idle, "b").unwrap();
+        assert!(send_queued(&c, &cfg, &s, &idle));
+        assert!(s.inbox(&idle).unwrap().is_empty());
+        let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
+        assert!(page.to_string().contains("queued messages were not sent"), "{page}");
     }
 
     /// Agent 移到別的 Environment 後，舊的對話不能接續 (檢查的與執行的 Environment 要相同)；拒絕時不寫稽核
@@ -1024,5 +1323,182 @@ mod tests {
         );
         assert!(err(&v).contains("only an idle chat"));
         assert!(!audits(&c).contains("\"chat\""));
+    }
+
+    /// 平行數已滿時拒絕開始 (檢查任務之後、開始容器之前；不寫稽核)
+    #[test]
+    fn start_task_respects_parallel() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let busy = s.add("busy", "body", "user").unwrap();
+        s.auto_run_start_by("main", busy, "sid", true).unwrap();
+        let t = s.add("t", "body", "user").unwrap();
+        let v = call(&c, "chats.start", json!({"agent": "main", "task_id": t}));
+        assert!(err(&v).contains("already running 1 task"), "{v}");
+        assert_eq!(s.get(t).unwrap().unwrap().status, Status::Queued);
+        assert!(!audits(&c).contains("\"chat\""));
+    }
+
+    /// 批次分派的佇列：平行數滿時留著；任務取消、改指定、不受信任、Agent 不在時離開佇列且記在任務的事件；
+    /// 資料還沒補齊的留著。這些情況都不開始回合、不寫稽核
+    #[test]
+    fn dispatch_queue_drops_what_it_cannot_start() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let queued = |id: i64| s.dispatch_list().unwrap().iter().any(|r| r.0 == id);
+        // 資料還沒補齊 (held)：留著
+        let held = s.add_item_request("mr", "g/p", 1, Some("main"), "").unwrap();
+        s.dispatch_add(held, "main", "uran").unwrap();
+        // 取消的、改指定給別人的、不受信任的、Agent 不存在的、使用者名稱不合格的
+        let cancelled = s.add("c", "", "user").unwrap();
+        s.assign(cancelled, Some("main"), "test").unwrap();
+        s.cancel(cancelled).unwrap();
+        let other = s.add("o", "", "user").unwrap();
+        s.assign(other, Some("dev"), "test").unwrap();
+        let ext = crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 5,
+            note_id: None,
+            author: "x".into(),
+            web_url: "https://gitlab.example.com/g/p/-/merge_requests/5".into(),
+            path: "g/p".into(),
+            creator: "x".into(),
+        };
+        let (untrusted, _) = s.add_external("u", "", "gitlab", "k", &ext, true).unwrap();
+        s.assign(untrusted, Some("main"), "test").unwrap();
+        let ghost = s.add("g", "", "user").unwrap();
+        let bad_user = s.add("b", "", "user").unwrap();
+        s.assign(bad_user, Some("main"), "test").unwrap();
+        for (id, agent, actor) in [
+            (cancelled, "main", "uran"),
+            (other, "main", "uran"),
+            (untrusted, "main", "uran"),
+            (ghost, "ghost", "uran"),
+            (bad_user, "main", "Bad User"),
+        ] {
+            s.dispatch_add(id, agent, actor).unwrap();
+        }
+        let mut retry = DispatchRetry::new();
+        dispatch_tick(&c, &s, &mut retry);
+        assert!(queued(held), "held tasks wait");
+        for id in [cancelled, other, untrusted, ghost, bad_user] {
+            assert!(!queued(id), "task {id} leaves the queue");
+            let events = s.task_events(id, 50).unwrap();
+            assert!(
+                events.iter().any(|e| e.2.contains("dispatch: not started")),
+                "{id}: {events:?}"
+            );
+        }
+        // 平行數已滿：留著 (不檢查任務)
+        let busy = s.add("busy", "", "user").unwrap();
+        s.auto_run_start_by("main", busy, "sid", true).unwrap();
+        let waits = s.add("w", "", "user").unwrap();
+        s.assign(waits, Some("dev"), "test").unwrap();
+        s.dispatch_add(waits, "main", "uran").unwrap();
+        dispatch_tick(&c, &s, &mut retry);
+        assert!(queued(waits), "a full agent keeps its queue");
+        assert!(!audits(&c).contains("\"chat\""));
+    }
+
+    /// 暫時的失敗 (這裡是容器無法啟動、oberon 未連線)：留在佇列、記一次事件、隔一段時間再試；連續失敗到上限才移出
+    #[test]
+    fn dispatch_queue_retries_transient_failures() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let queued = |id: i64| s.dispatch_list().unwrap().iter().any(|r| r.0 == id);
+        let ext = crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 5,
+            note_id: None,
+            author: "x".into(),
+            web_url: "https://gitlab.example.com/g/p/-/merge_requests/5".into(),
+            path: "g/p".into(),
+            creator: "x".into(),
+        };
+        let (id, _) = s.add_external("t", "", "gitlab", "k", &ext, false).unwrap();
+        s.assign(id, Some("main"), "test").unwrap();
+        s.dispatch_add(id, "main", "uran").unwrap();
+        let mut retry = DispatchRetry::new();
+        dispatch_tick(&c, &s, &mut retry);
+        assert!(queued(id), "a transient failure keeps the task queued");
+        assert_eq!(retry.get(&id).map(|r| r.0), Some(1));
+        let waiting = |s: &Store| {
+            s.task_events(id, 50)
+                .unwrap()
+                .iter()
+                .filter(|e| e.2.contains("dispatch: waiting"))
+                .count()
+        };
+        assert_eq!(waiting(&s), 1);
+        // 還沒到再試的時間：不檢查
+        dispatch_tick(&c, &s, &mut retry);
+        assert_eq!(retry.get(&id).map(|r| r.0), Some(1));
+        // 到了再試的時間：再失敗一次，事件不重複記
+        retry.insert(id, (1, std::time::Instant::now()));
+        dispatch_tick(&c, &s, &mut retry);
+        assert_eq!(retry.get(&id).map(|r| r.0), Some(2));
+        assert_eq!(waiting(&s), 1);
+        // 最後一次：移出佇列
+        retry.insert(id, (DISPATCH_TRIES - 1, std::time::Instant::now()));
+        dispatch_tick(&c, &s, &mut retry);
+        assert!(!queued(id));
+        assert!(retry.is_empty());
+        assert!(
+            s.task_events(id, 50)
+                .unwrap()
+                .iter()
+                .any(|e| e.2.contains("dispatch: not started"))
+        );
+        assert!(!audits(&c).contains("\"chat\""));
+    }
+
+    /// `tasks.dispatch`：每項建立一個指定給 Agent 的任務；start 時排進佇列；不合格的專案只該項失敗；
+    /// 重複的項目與 Agent 不存在時整批拒絕
+    #[test]
+    fn dispatch_creates_assigned_tasks() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let items = json!([{"kind": "mr", "project": "7", "iid": 1}, {"kind": "issue", "project": "g/p", "iid": 2}, {"kind": "mr", "project": "7", "iid": 1}]);
+        let v = call(
+            &c,
+            "tasks.dispatch",
+            json!({"agent": "main", "items": items, "body": "", "start": true}),
+        );
+        assert!(!err(&v).is_empty(), "proto rejects duplicates: {v}");
+        let items = json!([{"kind": "mr", "project": "7", "iid": 1}, {"kind": "issue", "project": "g/p", "iid": 2}, {"kind": "mr", "project": "../x", "iid": 3}]);
+        let v = call(
+            &c,
+            "tasks.dispatch",
+            json!({"agent": "main", "items": items, "body": "please", "start": true}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        let r = v["result"]["results"].as_array().unwrap();
+        assert_eq!(r[0]["state"], "queued");
+        assert_eq!(r[1]["state"], "queued");
+        assert_eq!(r[2]["state"], "failed");
+        assert!(r[2]["task_id"].is_null());
+        let id = r[0]["task_id"].as_i64().unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(t.assignee.as_deref(), Some("main"));
+        assert_eq!(t.body, "please");
+        assert_eq!(s.dispatch_list().unwrap().len(), 2);
+        // start = false：只指定，不排隊
+        let again = json!([{"kind": "mr", "project": "7", "iid": 9}]);
+        let v = call(
+            &c,
+            "tasks.dispatch",
+            json!({"agent": "main", "items": again, "body": "", "start": false}),
+        );
+        assert_eq!(v["result"]["results"][0]["state"], "assigned");
+        assert_eq!(s.dispatch_list().unwrap().len(), 2, "start = false does not queue");
+        let v = call(
+            &c,
+            "tasks.dispatch",
+            json!({"agent": "ghost", "items": again, "body": "", "start": true}),
+        );
+        assert!(err(&v).contains("no agent"));
+        assert!(audits(&c).contains("tasks.dispatch"));
     }
 }

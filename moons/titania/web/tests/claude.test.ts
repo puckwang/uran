@@ -125,9 +125,9 @@ describe("需要 uran start 的設定", () => {
     const pick = (keys: string[]) => rows.filter((r) => keys.includes(r.key));
     // commit 作者也是 agent 容器的 compose 變數 (core daemon 也以它建立容器)
     expect(startNeeded(pick(["agent.memory", "agent.cpus", "agent.git_user_name"]))).toEqual(["記憶體", "CPU", "名稱"]);
-    expect(startNeeded(pick(["agent.telemetry", "auto.duration_minutes"]))).toEqual([]);
+    expect(startNeeded(pick(["agent.telemetry", "web.chat_minutes"]))).toEqual([]);
     // GitLab 的設定都由 core daemon 啟動時讀入
-    expect(startNeeded(pick(["gitlab.enabled", "gitlab.comment_prefix", "gitlab.allow.comment"])).length).toBe(3);
+    expect(startNeeded(pick(["gitlab.enabled", "gitlab.comment_prefix", "gitlab.perm.comment"])).length).toBe(3);
     expect(startNeeded(pick(["gitlab.enabled"]))[0]).toMatch(/^GitLab /);
     expect(startNeeded(pick(["agent.apt_packages"]))).toEqual(["額外 Ubuntu 套件"]);
   });

@@ -34,3 +34,15 @@ export async function settle(page: Page): Promise<void> {
   if (!t) throw new Error("track(page) was not called");
   await expect.poll(() => t.pending.size === 0 && Date.now() - t.last >= 500, { timeout: 15_000, intervals: [100] }).toBe(true);
 }
+
+/** 使用者選單裡的頁面 (設定、系統、稽核紀錄) */
+export async function openUserPage(page: Page, name: "設定" | "系統" | "稽核紀錄"): Promise<void> {
+  await page.getByRole("button", { name: "使用者選單" }).click();
+  await page.getByRole("menuitem", { name }).click();
+}
+
+/** Agent 與 Environment：由設定的子選單進入 */
+export async function openSettingsLink(page: Page, name: "管理 Agent" | "管理 Environment"): Promise<void> {
+  await openUserPage(page, "設定");
+  await page.getByRole("navigation", { name: "設定" }).getByRole("link", { name }).click();
+}

@@ -1,0 +1,149 @@
+// 左側導覽下方的對話清單 (像 Claude 網頁版的「最近」)：最近有活動的在前，捲到底時再多顯示 STEP 段 (無限捲動)。
+// 只分未封存與已封存 (預設收起) 兩群；狀態以 Agent 頭像的外框顏色表示 (文字在 title 與 aria-label)。
+// 篩選 (Thread、Agent) 收在漏斗按鈕的選單。
+
+import { useEffect, useRef, useState } from "react";
+import type { ChatList, ChatView } from "../api/types";
+import { chatLabel } from "../lib/labels";
+import { planFraction, planText } from "../lib/plan";
+import { archivedOpen, navAgentFilter, navThreadsShown } from "../lib/prefs";
+import { href } from "../lib/router";
+import { clean } from "../lib/text";
+import { useApi } from "../lib/useApi";
+import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
+import { Icon } from "./Icon";
+import { Menu } from "./Menu";
+import { POLL } from "./OverviewContext";
+import { Txt } from "./ui";
+
+/** 一次多顯示的段數 */
+export const STEP = 40;
+
+/** 對話狀態 → 頭像外框：完成 (待審查) 綠、執行中與等你回答橘、閒置黑、封存灰、失敗紅 */
+export function chatRing(state: string): AvatarRing {
+  switch (state) {
+    case "review":
+      return "done";
+    case "running":
+    case "waiting":
+      return "run";
+    case "failed":
+      return "bad";
+    case "closed":
+      return "off";
+    default:
+      return "idle";
+  }
+}
+
+/** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的 */
+export function navChats<T extends { parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = ""): { open: T[]; archived: T[] } {
+  const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
+  return { open: shown.filter((c) => c.state !== "closed"), archived: shown.filter((c) => c.state === "closed") };
+}
+
+function Row({ c, current, onPick }: { c: ChatView; current: string | null; onPick: () => void }) {
+  const on = c.id === current;
+  const l = chatLabel(c.state);
+  return (
+    <li>
+      <a href={href({ page: "chats", id: c.id })} className={on ? "navc-row on" : "navc-row"} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), l.text, planText(c.plan)].filter(Boolean).join("，")} title={`${clean(c.title)} (${[l.text, planText(c.plan)].filter(Boolean).join("，")})`} onClick={onPick}>
+        <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
+        <span className="navc-row-t">
+          {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
+          <Txt value={c.title} />
+        </span>
+        {c.state === "waiting" && <span className="navc-dot warn" aria-hidden="true" />}
+      </a>
+    </li>
+  );
+}
+
+/** 篩選的選單：Thread 的顯示與 Agent */
+function Filters({ agents }: { agents: string[] }) {
+  const [threads, setThreads] = navThreadsShown.use();
+  const [agent, setAgent] = navAgentFilter.use();
+  const active = threads === "shown" || agent !== "";
+  return (
+    <Menu label="篩選對話" title="篩選" buttonClass={active ? "navc-f on" : "navc-f"} button={<Icon name="filter" size={14} />}>
+      {({ close }) => (
+        <>
+          <button type="button" role="menuitemcheckbox" aria-checked={threads === "shown"} className="menu-item" onClick={() => setThreads(threads === "shown" ? "hidden" : "shown")}>
+            <Icon name={threads === "shown" ? "check" : "branch"} />
+            顯示 Thread
+          </button>
+          <div className="menu-sep" role="separator" />
+          {["", ...agents].map((a) => (
+            <button
+              key={a || "*"}
+              type="button"
+              role="menuitemradio"
+              aria-checked={a === agent}
+              className="menu-item"
+              onClick={() => {
+                setAgent(a);
+                close();
+              }}
+            >
+              {a === "" ? <Icon name={agent === "" ? "check" : "bot"} /> : <AgentAvatar name={a} size="sm" />}
+              {a === "" ? "所有 Agent" : clean(a)}
+            </button>
+          ))}
+        </>
+      )}
+    </Menu>
+  );
+}
+
+export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const [threads] = navThreadsShown.use();
+  const [agent] = navAgentFilter.use();
+  const [arch, setArch] = archivedOpen.use();
+  const all = list.data?.chats ?? [];
+  const { open, archived } = navChats(all, threads === "shown", agent);
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const [count, setCount] = useState(STEP);
+  const end = useRef<HTMLLIElement>(null);
+  // 捲到清單底部：再多顯示 STEP 段
+  useEffect(() => {
+    const el = end.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) setCount((n) => n + STEP);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [open.length > count]);
+  return (
+    <div className="navc" aria-label="對話">
+      <div className="navc-h">
+        <span className="navc-t">對話</span>
+        <span className="sp" />
+        <Filters agents={agents} />
+      </div>
+      <ul className="navc-rows">
+        {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
+        {open.slice(0, count).map((c) => (
+          <Row key={c.id} c={c} current={current} onPick={onPick} />
+        ))}
+        {open.length > count && <li ref={end} className="navc-more" aria-hidden="true" />}
+      </ul>
+      {archived.length > 0 && (
+        <div className="navc-arch">
+          <button type="button" className="navc-ah" aria-expanded={arch === "open"} onClick={() => setArch(arch === "open" ? "closed" : "open")}>
+            <Icon name={arch === "open" ? "down" : "next"} size={12} />
+            已封存 <span className="num">{archived.length}</span>
+          </button>
+          {arch === "open" && (
+            <ul className="navc-rows">
+              {archived.slice(0, STEP).map((c) => (
+                <Row key={c.id} c={c} current={current} onPick={onPick} />
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -253,13 +253,15 @@ pub fn comments_status(visibility: &str) -> String {
     }
 }
 
-/// `uran status`：不經核准的關卡 (`gitlab.approval.* = auto`)；沒有時不顯示
+/// `uran status`：預設要詢問、卻改成不經核准的關卡 (`gitlab.approval.* = auto`)；沒有時不顯示
 pub fn auto_approval_status(a: &crate::config::ApprovalConfig) -> Option<String> {
+    let defaults = crate::config::ApprovalConfig::default();
     let auto: Vec<&str> = a
         .entries()
         .iter()
-        .filter(|(_, v)| *v == "auto")
-        .map(|(k, _)| *k)
+        .zip(defaults.entries())
+        .filter(|((_, v), (_, d))| *v == "auto" && *d != "auto")
+        .map(|((k, _), _)| *k)
         .collect();
     (!auto.is_empty()).then(|| {
         format!(
@@ -1431,7 +1433,6 @@ pub fn down(ctx: &Context) -> Result<()> {
 pub fn status(ctx: &Context) -> Result<()> {
     process::run(ctx.compose_all()?.args(["ps", "-a"]))?;
     println!("\nagent sessions: {}", agent::live_sessions(&ctx.path(home::STATE)));
-    println!("{}", super::auto::status_line(ctx));
     let created = agent_image_created(ctx);
     let version = created.and_then(|_| installed_claude_code(ctx));
     println!("{}", image_status(created, &time::Clock::now(), version.as_deref()));
@@ -1589,7 +1590,7 @@ pub fn log_services(ctx: &Context, source: Option<&crate::cli::LogSource>) -> Re
             }
             Ok(vec![crate::agents::service(env)])
         }
-        Some(LogSource::Daemon | LogSource::Auto) => Err(Error::new("not a container log")),
+        Some(LogSource::Daemon | LogSource::Tasks) => Err(Error::new("not a container log")),
         None => {
             let mut out: Vec<String> = ctx.services().into_iter().map(|s| s.name().to_string()).collect();
             for env in crate::agents::environment_names(&ctx.cfg.environments) {

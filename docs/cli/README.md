@@ -6,7 +6,7 @@
 
 | 文件 | 命令 |
 |---|---|
-| [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran auto`、`uran env` |
+| [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
 | [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran todo`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry) |
 | [claude.md](claude.md) | `uran claude` |
@@ -54,10 +54,10 @@
 - `uran agent [名稱] [--shell] [-- 參數]`：在 Agent 所屬 Environment 的容器內開 session
     - 系統沒啟動時自動 `start`
     - [說明](agents.md#uran-agent)
-- `uran agent <名稱> --remove`：刪除設定 `[agents.<名稱>]`、`auto.order`
+- `uran agent <名稱> --remove`：刪除設定 `[agents.<名稱>]`
     - 刪除 Tool 權限 `~/.uran/agents/<名稱>/`
     - 保留 workspace 的資料夾，含 CLAUDE.md
-    - 有 session、Auto 開啟、持有或被指定 queued 任務時拒絕
+    - 有 session、持有或被指定 queued 任務時拒絕
     - 稽核 `agents` `remove`
 - `uran agent <名稱> --model <模型>`：設定 Agent 的 [`model`](../configuration.md#agents名稱)
     - `default` 清除
@@ -79,12 +79,9 @@
     - [說明](../claude-settings.md#uran-agent---edit-claude)
 - `uran forward <容器 port> [主機 port]`：把 default Environment 的 agent 容器內的服務轉送到主機 `127.0.0.1`
     - [說明](agents.md#uran-forward)
-- `uran auto start <agent> [--minutes N] --yes`、`stop <agent>|--all`、`status`、`rule list|add|remove|limits`、`order`：一段時間內由 core daemon 以 Agent 的名義處理指定給它或符合它的規則的 queued 任務
-    - [說明](agents.md#uran-auto)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定
     - [說明](agents.md#uran-env)
 - `uran status`：容器狀態、開著的 session 數
-    - Auto 開啟中的 Agent
     - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
@@ -99,7 +96,7 @@
     - [說明](tasks.md#uran-todo)
 - `uran decoy list`、`ack <Environment>`：[誘餌檔](../tasks.md#誘餌檔)被碰到而鎖住的 Environment
     - `list`：Environment、時間、誘餌檔、事件
-    - `ack`：解除鎖住，下一個 session 或 Auto 再啟動
+    - `ack`：解除鎖住，下一個 session 或任務回合再啟動
     - `ack` 稽核 `decoy` `ack`
     - 沒有被鎖住時 `ack` 錯誤
 - `uran repo list [--agent 名稱]`、`remove <agent> <路徑>`：列出 agent 登記的 repo、刪除登記
@@ -261,7 +258,7 @@ apply? [yes/no/skip]: yes
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |
 | | 超過 10 MB 輪替，只保留一份；`-f` 會先讀完輪替前寫入的部分 |
-| `uran logs auto` | Auto 每次執行的開始與結束，每行前綴 `[<agent> #<任務 id>]` |
+| `uran logs tasks` | 任務回合每次執行的開始與結束，每行前綴 `[<agent> #<任務 id>]` |
 | | agent 的輸出在[對話](../web/chats.md)，以 `uran chat show <id>` 或 WebUI 查看 |
 
 - 輸出前把控制字元、bidi 與零寬字元換成 `?`，保留換行與 tab。

@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除信任的人、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push、Auto 啟動) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除信任的人、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -70,10 +70,28 @@
 - `gitlab.state_labels` (預設 `true`)：以 `agent::queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped` 顯示狀態
     - MR 用 `reviewing`，Issue 用 `working`
     - 換狀態時移除其他 `agent::` label
-- `gitlab.allow.review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr` (預設 `true`)：能力開關：處理 MR、處理 Issue、留言、更新 Issue、clone、push、開 MR
-    - `push` 也用於 `link_repo`
-    - `create_mr` 需要 `push`
-- `gitlab.allow.approve`、`mr_update` (預設 `false`)：approve MR、設定 MR 的 reviewer
+- `gitlab.allow.review_mr`、`process_issue` (預設 `true`)：處理 MR、處理 Issue 的任務
+- **操作的權限**：每個操作為「允許、詢問、拒絕」三態，WebUI 的「設定 → 權限」直接切換；設定檔以兩個鍵表示
+    - `gitlab.allow.<操作>` (預設 `true`)：`false` 為拒絕
+    - `gitlab.approval.<操作>`：`auto` 為允許，`ask` 為詢問 (每次 `uran approval approve` 或 WebUI 核准)
+    - 詢問的核准綁定 agent、任務與參數；agent 帶 `approval_id` 重試同一個呼叫，參數不同時拒絕
+    - 同時等待核准的詢問最多 20 個
+
+| 操作 | 內容 | 預設 |
+|---|---|---|
+| `clone` | clone 範圍內的 repo (含 submodule) | 允許 |
+| `push` | push 到登記的 repo；也用於 `link_repo` | 允許 |
+| `create_mr` | 開 MR (需要 `push`) | 允許 |
+| `comment` | 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread) | 允許 |
+| `issue_update` | Issue 的 label、關閉與重新開啟 | 允許 |
+| `claim` | 接手不是指定給自己的任務 (`claim_task`) | 允許 |
+| `mr_update` | 設定 MR 的 reviewer (只限信任的使用者與 bot) | 詢問 |
+| `approve` | approve、unapprove MR | 詢問 |
+| `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
+
+- 推到專案的預設分支一律拒絕，不受權限影響
+- 放寬 (拒絕 → 詢問 → 允許) 需 `--yes`；WebUI 直接改，稽核記 `loosening: true`
+- 從舊版升級時，舊值比新預設嚴的保留 (例如原本 `allow.approve = false` 仍為拒絕)
 - `gitlab.comment_any` (預設 `ask`)：`comment_on`：對範圍內任一 MR、Issue 留言，不需 claim
     - `deny` 拒絕，`allow` 直接發出
     - `ask`：每則都要 `uran approval approve`
@@ -86,7 +104,7 @@
     - 以空白或 `,` 分隔，空字串為全部關閉：只剩觸發 label、`uran task add --mr`、`--issue` 與 WebUI 建立的任務
     - 開啟需 `--yes`，unset 恢復預設也算，關閉不需
     - 關閉的 To-Do 不建任務，log 記 `trigger_off`
-    - 觸發只負責建立任務，要不要自動處理由各 Agent 的 [Auto](../configuration.md#agents名稱) 決定
+    - 觸發只負責建立任務：由你指派、立即開始，或在對話中請 Agent 接手 (`list_tasks`、`claim_task`)
 - `gitlab.mr.label`、`gitlab.issue.label` (預設 `ai-review`、`ai-task`)：觸發 label：範圍內開啟中、帶這個 label 的 MR 或 Issue 成為任務，不需 @bot
     - 空字串關閉，改名需 `--yes`
     - 最後一次加上 label 的人視為觸發者
@@ -124,12 +142,15 @@
     - `ask` 的核准綁定當時的 commit，有新 commit 時重新確認
     - `ask` 被拒絕標 `agent::declined`、逾期標 `agent::expired`，都會回覆
     - `review`：照常處理，需 `--yes`
-- `gitlab.approval.push_ci`、`gitlab.approval.approve` (預設 `ask`)：`ask`：push 改到 CI 設定、bot approve 或 unapprove MR 都要 `uran approval approve`
-    - `auto`：不經核准直接執行，需 `--yes`
-    - `auto` 的 push 只推剛檢查過的 commit，approve 綁定當下的 HEAD
-    - `auto` 的執行寫進 events 與主機稽核：`auto-approved …`
+- `gitlab.approval.push_ci`、`gitlab.approval.approve` 設為 `auto` (允許) 時
+    - push 只推剛檢查過的 commit，approve 綁定當下的 HEAD
+    - 執行寫進 events 與主機稽核：`auto-approved …`
     - `uran status` 會顯示設為 `auto` 的關卡
-    - approve 仍需 `allow.approve`
+- `gitlab.push_foreign` (預設 `ask`)：push 到不是 uran 建立的既有分支 (別人的分支或別人開的 MR)
+    - uran 建立的分支：bot 以 `push` 建立、而且 GitLab 上的分支仍是 uran 最後推上的 commit (記在任務事件 `branch_head`)；之後有人推過、或刪掉後別人建立同名分支，都算別人的
+    - `deny`：拒絕；`ask`：每次核准；`allow`：直接推
+    - 一律只能 fast-forward；force push 依 `force_push`
+    - 放寬需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕
     - `ask`：每次 `uran approval approve`，核准綁定新的 commit 與被覆蓋的 commit
@@ -172,6 +193,16 @@
 
 - **mirror**：`/mirrors/<project_id>.git`，見[架構](architecture.md)
     - `checkout`、`clone` 時更新，上游刪除的分支跟著刪除
+    - 沒有 repo 使用的 mirror 可在 WebUI 的「設定 → 維護」刪除 (取消登記的 repo 資料夾若還在，要一併刪除：它以 alternates 讀 mirror 的物件，mirror 刪了會壞)：有登記的 repo 使用、10 分鐘內 fetch 過或不是 oberon 建立的不刪；刪除時持有 mirror 的鎖並重新檢查
+- **submodule**：`clone` 與 `checkout` 新建 repo 時一併取得 `.gitmodules` 列出的 submodule
+    - 只取同一個 GitLab、在範圍內的專案 (相對路徑、`https://`、`git@`、`ssh://git@` 且 host 相同)，以各自的 mirror 取得，固定在父 repo 記錄的 commit
+    - 範圍外、其他 host、`file:`、`ext::`、帶帳號密碼、`-` 開頭、含 `%`、`?`、`#`、`\` 的網址略過，結果的 `skipped_submodules` 列出路徑與原因
+    - 路徑要在 repo 內 (不可穿越、不可是 `.git`)；最多 2 層、共 20 個
+    - 取得的 submodule 也登記給 agent
+- **push**：agent 以 `push` tool 或容器內的 `git push origin <分支>` 推送
+    - 容器內的 `origin` 以 `url.uran::.pushInsteadOf` 改走 `git-remote-uran`，轉成 MCP 的 `push` (不經網路、不帶 token)
+    - 不必帶任務：沒有時用同一個專案最近 claim 的任務，沒有則建立一個 `push` 任務
+    - 刪除分支、tag 與非 `refs/heads/` 的 refspec 拒絕
 - **預設路徑**：MR 的 `checkout`：`/workspace/<agent>/gitlab/<group>/<project>/-/mr-<iid>/repo`，與 `CONTEXT.md` 同層
     - `clone`：`/workspace/<agent>/gitlab/<group>/<project>/-/repo`
 - **指定路徑**：`path`：agent 資料夾內的相對路徑，或 `/workspace/<agent>/` 開頭

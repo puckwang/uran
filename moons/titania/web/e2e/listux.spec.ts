@@ -21,13 +21,14 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("頁首顯示目前頁名 (詳細頁為上一層)；分頁標題也帶頁名", async ({ page }) => {
+test("分頁標題帶頁名；頁首的頁名只在窄螢幕顯示 (詳細頁為上一層)", async ({ page }) => {
   await login(page);
   const name = page.locator("header .hdr-page");
-  await expect(name).toHaveText("總覽");
-  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "Environment" }).click();
-  await expect(name).toHaveText("Environment");
+  await expect(name).toBeHidden();
+  await page.goto("/#/environments");
   await expect(page).toHaveTitle(/^(\(\d+\) )?Environment · uran$/);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(name).toHaveText("Environment");
   await page.goto("/#/agents/main");
   await expect(name).toHaveText("Agent");
   // 頁名只是視覺提示：螢幕閱讀器讀頁面的 h1

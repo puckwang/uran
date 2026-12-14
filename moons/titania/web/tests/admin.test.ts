@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
-import { autoOn, checkAutoMinutes, todosOf } from "../src/pages/Agents";
+import { todosOf } from "../src/pages/Agents";
 import { todoLabel } from "../src/lib/labels";
 import { pendingText } from "../src/lib/alerts";
 import { checkLearnMinutes } from "../src/pages/Settings";
@@ -38,8 +38,6 @@ describe("待核准提醒", () => {
 
 describe("輸入檢查", () => {
   it("分鐘數", () => {
-    for (const ok of ["1", "30", "1440"]) expect(checkAutoMinutes(ok)).toBeNull();
-    for (const bad of ["0", "1441", "", "3.5", "-1", " 30", "1e3", "０"]) expect(checkAutoMinutes(bad)).not.toBeNull();
     expect(checkLearnMinutes("60")).toBeNull();
     for (const bad of ["0", "61", "", "100"]) expect(checkLearnMinutes(bad)).not.toBeNull();
   });
@@ -96,9 +94,6 @@ describe("輸入檢查", () => {
     expect(todosOf(data, "main").map((x) => x.todo_id)).toEqual([7, 9, 2, 5]);
     expect(todosOf(data, "nobody")).toEqual([]);
     expect(todosOf(null, "main")).toEqual([]);
-    expect(autoOn({ auto_until_ms: null }, 1000)).toBe(false);
-    expect(autoOn({ auto_until_ms: 1000 }, 1000)).toBe(false);
-    expect(autoOn({ auto_until_ms: 1001 }, 1000)).toBe(true);
     expect(todoLabel("doing").text).toBe("進行中");
     expect(todoLabel("open").text).toBe("待辦");
     expect(todoLabel("done‮").text).toBe("done�");

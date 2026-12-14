@@ -3,7 +3,7 @@
 import { reasonText } from "./coreText";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
-import { runSeconds, taskLeftSeconds } from "./auto";
+import { runSeconds } from "./fields";
 import { parseIso } from "./format";
 
 export { ago } from "./format";
@@ -105,7 +105,7 @@ export interface DoneItem {
 }
 
 /** 完成序列的來源 → 畫面的文字 */
-export const SOURCE_TEXT: Record<string, string> = { auto: "Auto", chat: "對話", session: "session" };
+export const SOURCE_TEXT: Record<string, string> = { auto: "任務執行", chat: "對話", session: "session" };
 
 const END_LABEL: Record<string, string> = { done: "完成", failed: "失敗", cancelled: "已取消", queued: "重新排入", stopped: "已停止" };
 
@@ -257,9 +257,9 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
   const tickets: Ticket[] = auto.agents.flatMap((a) =>
     a.running.map((run) => {
       const elapsed = runSeconds(run.started_ms, null, now);
-      const limit = a.task_minutes * 60;
-      const left = taskLeftSeconds(run.started_ms, a.task_minutes, now);
-      const overtime = now >= run.started_ms + a.task_minutes * 60_000;
+      const limit = auto.turn_minutes * 60;
+      const left = Math.max(0, Math.floor((run.started_ms + limit * 1000 - now) / 1000));
+      const overtime = now >= run.started_ms + limit * 1000;
       const mine = pending.filter((p) => p.agent === run.agent && approvalTask(p.task_id) === run.task_id);
       for (const p of mine) used.add(p.id);
       return {

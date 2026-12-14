@@ -4,9 +4,9 @@
 //!
 //! | 認證 | 可觸發的人 | 結果 |
 //! |---|---|---|
-//! | OAuth | 0、1 | 照常；觸發者每次 claim、Auto 啟動前重查 |
-//! | OAuth | 2 以上 | 不收新的 GitLab 任務、不併入、不 claim、Auto 不啟動 (執行中的不中斷) |
-//! | API key | 2 以上 | GitLab 任務只由 Auto 的 `claude -p` 執行，容器內要有 `ANTHROPIC_API_KEY` |
+//! | OAuth | 0、1 | 照常；觸發者每次 claim 前重查 |
+//! | OAuth | 2 以上 | 不收新的 GitLab 任務、不併入、不 claim (執行中的不中斷) |
+//! | API key | 2 以上 | GitLab 任務只在容器載入 `ANTHROPIC_API_KEY` 的 Environment 執行 |
 
 use crate::config::GitlabConfig;
 use crate::error::{Error, Result};
@@ -34,6 +34,14 @@ impl Auth {
             Auth::Oauth => "oauth",
         }
     }
+}
+
+/// 容器有載入 API key 的檢查 (在容器內以 root 執行；值不離開容器)：daemon 的 MCP 與 WebUI 的開始共用
+pub const KEY_PROBE: [&str; 3] = ["/bin/sh", "-c", "test -n \"$ANTHROPIC_API_KEY\" && echo y"];
+
+/// [`KEY_PROBE`] 的輸出：只有 `y` 算載入 (沒有輸出、執行失敗都算沒有，fail closed)
+pub fn key_probe_ok(out: Option<&[u8]>) -> bool {
+    out.is_some_and(|o| o.trim_ascii() == b"y")
 }
 
 /// 目前的認證方式：讀不到 Secret 時視為 OAuth (fail closed)
@@ -136,15 +144,21 @@ impl Terms {
         Ok(())
     }
 
-    /// claim 或 Auto 啟動一筆任務之前。`auto`：由 Auto 的 `claude -p` 執行 (容器的 API key 由呼叫端確認)。
+    /// API key 且多人可觸發：GitLab 任務要在載入 API key 的容器執行 (呼叫端以 `key_loaded` 告知，只在這時才查容器)
+    pub fn needs_key(&self, task: &Task) -> bool {
+        let gitlab = task.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue");
+        gitlab && self.auth == Auth::ApiKey && self.many()
+    }
+
+    /// claim 或開始一筆任務之前。`key_loaded`：執行的 Environment 容器載入了 API key ([`Terms::needs_key`] 時才有意義)。
     /// GitLab 以外的任務 (含 agent `clone` 的 repo) 不受限制。
-    pub fn check_run(&self, task: &Task, auto: bool) -> Result<()> {
+    pub fn check_run(&self, task: &Task, key_loaded: bool) -> Result<()> {
         let Some(ext) = task.ext.as_ref().filter(|e| e.kind == "mr" || e.kind == "issue") else {
             return Ok(());
         };
         self.check_new()?;
-        if self.many() && !auto {
-            return Err(Error::new(INTERACTIVE_MESSAGE));
+        if self.needs_key(task) && !key_loaded {
+            return Err(Error::new(KEY_MESSAGE));
         }
         // OAuth：觸發者仍在信任名單 (主機上 `uran task add` 與 WebUI 建立的沒有觸發者，視為本人)
         if self.auth == Auth::Oauth
@@ -160,12 +174,11 @@ impl Terms {
         Ok(())
     }
 
-    /// claim 之後的每個操作 (留言、push 等)：API key 且多人可觸發時，GitLab 任務只由 Auto 的 session 操作
-    /// (同一個 agent 的互動 session 不可接手 Auto claim 的任務)。OAuth 多人時執行中的任務不中斷。
-    pub fn check_session(&self, task: &Task, auto: bool) -> Result<()> {
-        let gitlab = task.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue");
-        if gitlab && self.auth == Auth::ApiKey && self.many() && !auto {
-            return Err(Error::new(INTERACTIVE_MESSAGE));
+    /// claim 之後的每個操作 (留言、push 等)：API key 且多人可觸發時，GitLab 任務只在載入 API key 的容器操作。
+    /// OAuth 多人時執行中的任務不中斷。
+    pub fn check_session(&self, task: &Task, key_loaded: bool) -> Result<()> {
+        if self.needs_key(task) && !key_loaded {
+            return Err(Error::new(KEY_MESSAGE));
         }
         Ok(())
     }
@@ -248,8 +261,8 @@ pub fn would_block(before: &Terms, after: &Terms) -> bool {
     after.blocked() && !before.blocked()
 }
 
-/// API key 多人時，互動 session 接手 GitLab 任務的拒絕訊息
-const INTERACTIVE_MESSAGE: &str = "有多人可觸發時，GitLab 任務只由 Auto 以 API key 執行，互動 session 不可接手";
+/// API key 多人時，容器沒有載入 API key 的拒絕訊息
+const KEY_MESSAGE: &str = "有多人可觸發時，GitLab 任務只以 API key 執行：這個 Environment 的容器沒有載入 ANTHROPIC_API_KEY (設定 anthropic-api-key 後重新啟動容器)";
 
 /// 警告 B 的文字
 pub const WOULD_BLOCK_MESSAGE: &str = "變更後將停止處理 GitLab 任務：使用 Claude 訂閱 (OAuth) 時，只能有一人可觸發。";

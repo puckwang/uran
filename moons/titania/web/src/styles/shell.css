@@ -67,8 +67,9 @@
   text-decoration: none;
 }
 
-/* 頁首的目前頁名 (brand 右側，以分隔線隔開) */
+/* 頁首的目前頁名：只在窄螢幕 (導覽收成抽屜時) 顯示，brand 右側以分隔線隔開 */
 .hdr-page {
+  display: none;
   min-width: 0;
   overflow: hidden;
   padding-left: 12px;
@@ -148,6 +149,13 @@
   white-space: nowrap;
 }
 
+/* 選單內的小標 */
+.menu-label {
+  padding: 4px 10px 2px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
 .menu-sep {
   height: 1px;
   margin: 4px 0;
@@ -168,6 +176,11 @@
   text-align: left;
   cursor: pointer;
   transition: background-color var(--ease);
+}
+
+a.menu-item {
+  font-size: 14px;
+  text-decoration: none;
 }
 
 .menu-item:hover:not(:disabled),
@@ -234,12 +247,12 @@
   justify-content: center;
 }
 
-/* 左側導覽：208px；收合 52px 只留圖示，hover 顯示名稱 */
+/* 左側導覽：248px (上面為頁面，下面為對話清單)；收合 52px 只留圖示，hover 顯示名稱 */
 .wrap {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr);
 }
 
 .wrap.col {
@@ -308,9 +321,181 @@
   margin: 8px 0;
 }
 
-/* 系統、設定貼齊導覽的最下方 */
-.nav hr.push {
-  margin-top: auto;
+/* 導覽下方的對話清單 (無限捲動) */
+.navc {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.navc-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 16px;
+}
+.navc-h .sp {
+  flex: 1;
+}
+.navc-t {
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+.navc-f {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.navc-f.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+  color: var(--fg);
+}
+.navc-rows {
+  margin: 0;
+  padding: 0 0 8px;
+  list-style: none;
+}
+.nav a.navc-row {
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px 0 16px;
+  font-size: 13px;
+}
+.navc-row-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.navc-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.navc-dot.warn {
+  background: var(--warn-dot);
+}
+.navc-dot.run {
+  background: var(--pri);
+}
+.navc-empty {
+  padding: 6px 16px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.navc-more {
+  height: 1px;
+}
+.navc-arch {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.navc-ah {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 16px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.navc-ah:hover {
+  color: var(--fg);
+}
+.nav .navc-row .navc-row-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖，中間為百分比 */
+.hdr-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+  padding: 0 4px;
+  border-radius: var(--radius);
+  color: var(--bar-dim);
+}
+.hdr-quota:hover {
+  background: var(--bar-hover);
+  text-decoration: none;
+}
+/* 顏色為級數，門檻同總覽 (頂列一律深色：用深色主題的色) */
+.donut {
+  display: inline-flex;
+  align-items: center;
+  --donut: #4c9aff;
+}
+.donut.warn {
+  --donut: #f5b941;
+}
+.donut.bad {
+  --donut: #ff6b6b;
+}
+.donut circle {
+  fill: none;
+  stroke-width: 3.5;
+}
+.donut-bg {
+  stroke: var(--bar-hover);
+}
+.donut-fg {
+  stroke: var(--donut);
+  stroke-linecap: round;
+}
+.donut text {
+  fill: var(--bar-fg);
+  font-size: 10px;
+  font-weight: 700;
+}
+.donut-pc {
+  font-size: 7px;
+  font-weight: 600;
+}
+
+/* 頂列右邊的核准：待核准數 */
+.hdr-appr {
+  position: relative;
+}
+.hdr-appr.on {
+  color: var(--bar-fg);
+  background: var(--bar-hover);
+}
+.hdr-cnt {
+  position: absolute;
+  top: 3px;
+  right: 1px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
+  text-align: center;
+  background: var(--warn-dot);
+  color: #1b2130;
 }
 
 .wrap.col .nav {
@@ -605,17 +790,31 @@
     height: 44px;
   }
 
+  /* 窄螢幕：不顯示 logo，讓出位置給頁名、新增對話與配額 */
   .brand {
-    margin-left: 0;
+    display: none;
   }
 
-  /* 窄螢幕：只留 logo，讓出位置給頁名 */
-  .brand-t {
-    display: none;
+  .hdr-page {
+    display: block;
+  }
+
+  /* 配額只留圓餅 (窗口在 title 與 aria-label) */
+  .hdr-quota {
+    gap: 2px;
+    padding: 2px;
+  }
+
+  .donut svg {
+    width: 28px;
+    height: 28px;
   }
 
   .hdr-page {
     padding-left: 8px;
     margin-left: 0;
+    border-left: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

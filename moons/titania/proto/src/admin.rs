@@ -266,7 +266,7 @@ pub struct HostQuery {
     pub size: u16,
 }
 
-/// log 的來源：服務 (compose logs)、auto 的 agent 輸出、core daemon
+/// log 的來源：服務 (compose logs)、任務執行的開始與結束、core daemon
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LogSource {
@@ -280,7 +280,7 @@ pub enum LogSource {
     EgressOberon,
     Agent,
     Titania,
-    Auto,
+    Tasks,
     Daemon,
 }
 
@@ -297,7 +297,7 @@ impl LogSource {
             LogSource::EgressOberon => "egress-oberon",
             LogSource::Agent => "agent",
             LogSource::Titania => "titania",
-            LogSource::Auto => "auto",
+            LogSource::Tasks => "tasks",
             LogSource::Daemon => "daemon",
         }
     }
@@ -791,9 +791,10 @@ mod tests {
             r#"{"service":"agent-edit","lines":100}"#,
             r#"{"service":"../daemon","lines":100}"#,
             r#"{"service":"-f","lines":100}"#,
-            r#"{"service":"auto","lines":99}"#,
-            r#"{"service":"auto","lines":100000}"#,
-            r#"{"service":"auto","lines":"100"}"#,
+            r#"{"service":"auto","lines":100}"#,
+            r#"{"service":"tasks","lines":99}"#,
+            r#"{"service":"tasks","lines":100000}"#,
+            r#"{"service":"tasks","lines":"100"}"#,
         ] {
             assert!(de::<LogQuery>(bad).is_err(), "{bad}");
         }

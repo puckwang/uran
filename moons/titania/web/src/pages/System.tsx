@@ -46,7 +46,7 @@ function OutdatedBanner({ list, busy, onApply }: { list: OutdatedEnv[]; busy: bo
   );
 }
 
-const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "db", "audit", "telemetry", "miranda", "oberon", "egress-oberon", "agent", "titania", "auto", "daemon"];
+const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "db", "audit", "telemetry", "miranda", "oberon", "egress-oberon", "agent", "titania", "tasks", "daemon"];
 const LINES = [
   { value: 100, label: "100 行" },
   { value: 500, label: "500 行" },

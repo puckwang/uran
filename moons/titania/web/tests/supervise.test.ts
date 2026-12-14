@@ -8,7 +8,6 @@ const view = (name: string, supervises: string[] = [], configured = true): Agent
   task_id: null,
   task_title: null,
   environment: "default",
-  auto_until_ms: null,
   sessions: 0,
   stuck_task: null,
   configured,

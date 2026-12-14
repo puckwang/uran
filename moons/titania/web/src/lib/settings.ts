@@ -4,11 +4,16 @@
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui";
+export type FormSection = "general" | "agent" | "gitlab" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
-  | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] };
+  | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] }
+  /**
+   * 三態權限 (允許、詢問、拒絕)：由兩個鍵組成，列的 key 只是名稱 (`gitlab.perm.<操作>`)。
+   * 拒絕 = `allow` 關閉；詢問 = 開啟且 `approval` 為 ask；允許 = 開啟且 `approval` 為 auto。沒有 `allow` 時只有允許與詢問
+   */
+  | { t: "perm"; allow: string | null; approval: string };
 
 export interface Row {
   key: string;
@@ -46,8 +51,16 @@ export function checkCpus(s: string): Check {
 /** 未設定時沿用 `gitlab.trusted_users` 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
-const ASK_AUTO = choice(["ask", "詢問"], ["auto", "自動"]);
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
+/** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
+const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"]);
+const perm = (op: string, withSwitch = true): Kind => ({ t: "perm", allow: withSwitch ? `gitlab.allow.${op}` : null, approval: `gitlab.approval.${op}` });
+/** 三態權限的選項 */
+export const PERM_OPTIONS = [
+  { value: "allow", label: "允許" },
+  { value: "ask", label: "詢問" },
+  { value: "deny", label: "拒絕" },
+] as const;
 const AUDIT_SOURCE = choice(["otel", "OpenTelemetry"], ["hook", "Hook"]);
 const LSP: Kind = {
   t: "subset",
@@ -137,23 +150,14 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.groups", label: "群組", kind: LIST },
         { key: "gitlab.exclude.projects", label: "排除的專案", kind: LIST },
         { key: "gitlab.exclude.groups", label: "排除的群組", kind: LIST },
-        { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "禁止"]) },
-        { key: "gitlab.comment_any", label: "對任一 MR、Issue 留言", kind: POLICY },
         { key: "gitlab.trusted_users", label: "信任的使用者", kind: LIST },
       ],
     },
     {
-      title: "允許的動作",
+      title: "建立任務",
       rows: [
-        { key: "gitlab.allow.review_mr", label: "審查 MR", kind: BOOL },
-        { key: "gitlab.allow.process_issue", label: "處理 Issue", kind: BOOL },
-        { key: "gitlab.allow.comment", label: "留言", kind: BOOL },
-        { key: "gitlab.allow.issue_update", label: "更新 Issue", kind: BOOL },
-        { key: "gitlab.allow.clone", label: "Clone", kind: BOOL },
-        { key: "gitlab.allow.push", label: "Push", kind: BOOL },
-        { key: "gitlab.allow.create_mr", label: "建立 MR", kind: BOOL },
-        { key: "gitlab.allow.approve", label: "Approve", kind: BOOL },
-        { key: "gitlab.allow.mr_update", label: "更新 MR", kind: BOOL },
+        { key: "gitlab.allow.review_mr", label: "MR 建立任務", kind: BOOL },
+        { key: "gitlab.allow.process_issue", label: "Issue 建立任務", kind: BOOL },
       ],
     },
     {
@@ -179,18 +183,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "核准",
-      rows: [
-        { key: "gitlab.approval.push_ci", label: "Push 與 CI", kind: ASK_AUTO },
-        { key: "gitlab.approval.approve", label: "Approve", kind: ASK_AUTO },
-      ],
-    },
-    {
       title: "Push 的分支",
       rows: [
         { key: "gitlab.branch_prefix", label: "分支前綴", kind: MONO },
         { key: "gitlab.extra_branch_prefixes", label: "其他分支前綴", kind: LIST },
-        { key: "gitlab.force_push", label: "Force push", kind: POLICY },
         { key: "gitlab.force_push_branches", label: "可 force push 的分支", kind: LIST },
       ],
     },
@@ -205,11 +201,28 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
-  auto: [
+  permissions: [
     {
-      title: "Auto",
+      title: "GitLab 的操作",
       rows: [
-        { key: "auto.duration_minutes", label: "期間 (分鐘)", kind: INT },
+        { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
+        { key: "gitlab.perm.clone", label: "Clone、Pull", kind: perm("clone") },
+        { key: "gitlab.perm.push", label: "Push", kind: perm("push") },
+        { key: "gitlab.perm.push_ci", label: "Push 改到 CI 設定", kind: perm("push_ci", false) },
+        { key: "gitlab.perm.create_mr", label: "建立 MR", kind: perm("create_mr") },
+        { key: "gitlab.perm.comment", label: "留言 (含 inline、回覆、resolve)", kind: perm("comment") },
+        { key: "gitlab.perm.issue_update", label: "更新 Issue", kind: perm("issue_update") },
+        { key: "gitlab.perm.mr_update", label: "更新 MR", kind: perm("mr_update") },
+        { key: "gitlab.perm.approve", label: "Approve MR", kind: perm("approve") },
+      ],
+    },
+    {
+      title: "例外",
+      rows: [
+        { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
+        { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
+        { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
+        { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
       ],
     },
   ],
@@ -253,18 +266,21 @@ export const HELP: Record<string, string> = {
   "gitlab.groups": "bot 管的群組 (含子群組，最多 100)。",
   "gitlab.exclude.projects": "排除的專案 (路徑或 id，最多 100)：即使在範圍內的群組中也不處理。移除排除項目會放寬。",
   "gitlab.exclude.groups": "排除的群組 (含子群組，最多 100)：即使在範圍內也不處理。移除排除項目會放寬。",
-  "gitlab.comment_any": "agent 不必 claim 任務，就能對範圍內任一 MR 或 Issue 留言 (comment_on)。預設詢問：每則留言經 uran 核准；允許時直接送出。留言照常清洗並比對秘密，需要「留言」能力。往允許改會放寬。",
-  "gitlab.read_mr_out_of_scope": "agent 讀取範圍外的 MR：詢問 (每次經 uran 核准) 或禁止。從禁止改為詢問會放寬。",
+  "gitlab.comment_any": "agent 不必接手任務，就能對範圍內任一 MR 或 Issue 留言 (comment_on)。預設詢問：每則留言經 uran 核准；允許時直接送出。留言照常清洗並比對秘密，需要「留言」不是拒絕。往允許改會放寬。",
+  "gitlab.read_mr_out_of_scope": "agent 讀取範圍外的 MR：詢問 (每次經 uran 核准) 或拒絕。從拒絕改為詢問會放寬。",
   "gitlab.trusted_users": "可觸發任務的使用者 (最多 100)；只有他們 @bot 的留言是對 agent 說的話。",
-  "gitlab.allow.review_mr": "處理 MR。預設開啟。開啟需確認範圍。",
-  "gitlab.allow.process_issue": "處理 Issue。預設開啟。",
-  "gitlab.allow.comment": "在 GitLab 留言。預設開啟。",
-  "gitlab.allow.issue_update": "更新 Issue。預設關閉。",
-  "gitlab.allow.clone": "clone 範圍內的 repo。預設開啟。",
-  "gitlab.allow.push": "push 到分支前綴開頭的分支。預設開啟。",
-  "gitlab.allow.create_mr": "開 MR (需要 push)。預設開啟。",
-  "gitlab.allow.approve": "approve MR。預設關閉。",
-  "gitlab.allow.mr_update": "設定 MR 的 reviewer。預設關閉。",
+  "gitlab.allow.review_mr": "GitLab 的 MR (To-Do、label) 建立任務。預設開啟。開啟需確認範圍。",
+  "gitlab.allow.process_issue": "GitLab 的 Issue (To-Do、label) 建立任務。預設開啟。",
+  "gitlab.perm.claim": "Agent 接手沒有指派給它的任務 (claim_task)。指派給它的不受影響。拒絕時只做指派的任務；詢問時每次經你核准。不受信任的任務一律要核准。預設允許。",
+  "gitlab.perm.clone": "clone 與 fetch 範圍內的 repo (含範圍內的 submodule)。預設允許。",
+  "gitlab.perm.push": "push 到 bot 的分支或新分支 (容器內的 git push 也一樣)。推到預設分支一律拒絕；推到別人既有的分支見「例外」。預設允許。",
+  "gitlab.perm.push_ci": "push 改到 CI 設定檔 (.gitlab-ci.yml 等) 時。預設詢問；仍需 Push 不是拒絕。",
+  "gitlab.perm.create_mr": "開 MR (需要 Push 不是拒絕)。預設允許。",
+  "gitlab.perm.comment": "在接手的 MR、Issue 留言：一般留言、inline 留言、回覆與 resolve 討論串、送出審查。留言照常清洗並比對秘密。預設允許。",
+  "gitlab.perm.issue_update": "更新接手的 Issue (label、狀態)。預設允許。",
+  "gitlab.perm.mr_update": "更新接手的 MR (reviewer 等)。預設詢問。",
+  "gitlab.perm.approve": "approve 或 unapprove 接手的 MR。預設詢問。",
+  "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.mr.label": "帶這個 label 的 MR 成為任務 (不需 @bot)。預設 ai-review；空白為關閉。",
@@ -277,9 +293,7 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.label": "帶這個 label 的 Issue 成為任務。預設 ai-task；空白為關閉。",
   "gitlab.issue.allow_untrusted_creators": "建立者不在信任名單也處理 (任務標為 untrusted)。預設關閉。",
   "gitlab.issue.trusted_users": "Issue 的信任名單；有設定時取代 GitLab 信任的使用者。清空為沿用。",
-  "gitlab.approval.push_ci": "push 改到 CI 設定時：詢問 (需要核准) 或自動。預設詢問。",
-  "gitlab.approval.approve": "bot approve 或 unapprove MR 時：詢問或自動。預設詢問。",
-  "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定 (詢問時 Claude Code 會詢問；auto 為 headless，等於禁止)。預設詢問；放寬需確認。",
+  "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定。預設詢問；放寬需確認。",
   "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
   "agent.audit_source": "稽核紀錄 (Tool、Prompt、拒絕的操作) 的來源。預設 OpenTelemetry；組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候改用 Hook。Hook 的拒絕由事件推得，使用者拒絕的在下一個 prompt 才送出；改為 Hook 屬於放寬。重建 agent 容器後生效 (系統 → 套用)。",
   "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
@@ -290,7 +304,6 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_dir、mcp。預設 claude_md；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",
-  "auto.duration_minutes": "開啟 Agent 的 Auto 時預設的期間 (1 到 1440 分鐘)。預設 30。並行數、每個任務的分鐘數與規則在各 Agent 設定。",
   "db.enabled": "啟動 PostgreSQL (agent 可用)。預設關閉。下次啟動生效。",
   "web.enabled": "啟用 WebUI。網頁上唯讀。",
   "web.port": "WebUI 的 port。預設 1781。網頁上唯讀。",
@@ -343,8 +356,28 @@ export function toDraft(kind: Kind, v: SettingValue | null | undefined): string 
 
 export function draftOf(groups: Group[], entries: readonly ConfigEntry[]): Draft {
   const d: Draft = {};
-  for (const r of rowsOf(groups)) d[r.key] = toDraft(r.kind, entries.find((e) => e.key === r.key)?.value);
+  const value = (key: string) => entries.find((e) => e.key === key)?.value;
+  for (const r of rowsOf(groups)) d[r.key] = r.kind.t === "perm" ? permState(r.kind, value) : toDraft(r.kind, value(r.key));
   return d;
+}
+
+/** 三態權限的目前值：開關關閉為拒絕；核准為 auto 為允許，其他 (ask、未知、讀不到) 為詢問 */
+export function permState(kind: Extract<Kind, { t: "perm" }>, value: (key: string) => SettingValue | null | undefined): "allow" | "ask" | "deny" {
+  if (kind.allow !== null && value(kind.allow) !== true) return "deny";
+  return value(kind.approval) === "auto" ? "allow" : "ask";
+}
+
+/** 三態權限 → 兩個鍵的變更 (拒絕只關開關，核准的設定保留) */
+export function permChanges(kind: Extract<Kind, { t: "perm" }>, state: string): ConfigChange[] | null {
+  if (state === "deny") return kind.allow === null ? null : [{ key: kind.allow, value: false }];
+  if (state !== "allow" && state !== "ask") return null;
+  const on: ConfigChange[] = kind.allow === null ? [] : [{ key: kind.allow, value: true }];
+  return [...on, { key: kind.approval, value: state === "allow" ? "auto" : "ask" }];
+}
+
+/** 列實際對應的設定鍵 (三態權限為兩個) */
+export function rowKeys(r: Row): string[] {
+  return r.kind.t === "perm" ? [r.kind.allow, r.kind.approval].filter((k): k is string => k !== null) : [r.key];
 }
 
 export function rowsOf(groups: Group[]): Row[] {
@@ -377,6 +410,9 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
   if (kind.t === "bool") return { value: d === true };
   const s = String(d);
   switch (kind.t) {
+    // 由 buildChanges 展開成兩個鍵 (permChanges)
+    case "perm":
+      return { error: "不在選項中" };
     case "int": {
       if (!/^[0-9]{1,10}$/.test(s) || Number(s) > MAX_INT) return { error: "需為 0 以上的整數" };
       return { value: Number(s) };
@@ -421,7 +457,7 @@ function same(kind: Kind, a: string | boolean, b: string | boolean): boolean {
 
 /** 有修改的列 (只看可寫的鍵) */
 export function changedRows(groups: Group[], writable: (key: string) => boolean, base: Draft, draft: Draft): Row[] {
-  return rowsOf(groups).filter((r) => writable(r.key) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
+  return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
 }
 
 /** 要送出的變更；有欄位不合格時回各欄位的錯誤 */
@@ -429,6 +465,12 @@ export function buildChanges(rows: Row[], draft: Draft): { changes: ConfigChange
   const changes: ConfigChange[] = [];
   const errors: Record<string, string> = {};
   for (const r of rows) {
+    if (r.kind.t === "perm") {
+      const c = permChanges(r.kind, String(draft[r.key] ?? ""));
+      if (c === null) errors[r.key] = "不在選項中";
+      else changes.push(...c);
+      continue;
+    }
     const v = toValue(r.kind, draft[r.key] ?? "");
     if ("error" in v) errors[r.key] = v.error;
     else changes.push({ key: r.key, value: v.value });

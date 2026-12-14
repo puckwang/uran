@@ -18,12 +18,22 @@ import type {
   GitLabPipeline,
   GitLabRow,
   GitLabUranView,
+  Dispatched,
+  TermsView,
 } from "../api/types";
 import { Icon } from "../components/Icon";
-import { Blade, Btn, Cmd, CmdBar, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, MessageBar, PageTitle, SearchBox, When, type Fact } from "../components/ui";
+import { POLL } from "../components/OverviewContext";
+import { TermsCallout } from "../components/Terms";
+import { Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, MessageBar, InfoTip, PageTitle, SearchBox, SelectField, Tip, Txt, When, type Fact } from "../components/ui";
 import {
   branchOk,
+  canDispatch,
   defaultBranch,
+  dispatchedRows,
+  dispatchItems,
+  dispatchSummary,
+  MAX_DISPATCH,
+  rowKey,
   gitlabBase,
   isBot,
   itemPath,
@@ -49,6 +59,9 @@ import { clean } from "../lib/text";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { useDebounced } from "../lib/paging";
 import { MrDialog, type MrDraft } from "./Tasks";
+import { gitlabView } from "../lib/prefs";
+import { checkTaskBody } from "../lib/validate";
+import { AgentAvatar } from "../components/AgentAvatar";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
   { value: "mr", label: "Merge requests" },
@@ -157,17 +170,45 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   }
   useEffect(() => setSearch(query.q), [query.q]);
   const list = useApi<GitLabListView>(listPath(query, page, labels, author), { keep: true, keepKey: key });
+  // 條款風險：停止處理 GitLab 任務時一直顯示在頁面上 (titania/CLAUDE.md)
+  const terms = useApi<TermsView>("/api/terms", POLL);
   // 含逗號的 label 無法以清單的 labels 參數篩選 (以逗號分隔)
   const addLabel = (l: string) => setLabels((x) => (l.includes(",") || x.includes(l) || x.length >= MAX_FILTER_LABELS ? x : [...x, l]));
   const rows = list.data?.items ?? [];
   const select = (r: ItemRef | null) => set({ item: r });
+  const [view, setView] = gitlabView.use();
+  // 批次分派的選取 (換頁保留；分派後清空)
+  const [picked, setPicked] = useState<ReadonlyMap<string, GitLabRow>>(new Map());
+  const [dispatching, setDispatching] = useState(false);
+  const toggle = (r: GitLabRow, on: boolean) =>
+    setPicked((m) => {
+      const next = new Map(m);
+      if (on && next.size < MAX_DISPATCH) next.set(rowKey(r), r);
+      else next.delete(rowKey(r));
+      return next;
+    });
+  const pickable = rows.filter(canDispatch);
+  const allOnPage = pickable.length > 0 && pickable.every((r) => picked.has(rowKey(r)));
+  const pickPage = (on: boolean) => {
+    for (const r of pickable) toggle(r, on);
+  };
 
   return (
     <div className={query.item !== null ? "has-blade" : "no-blade"}>
       <div className="page">
         <PageTitle icon="gitlab" title="GitLab" />
+        <TermsCallout view={terms.data} />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" onClick={list.reload} busy={list.refreshing} />
+          <CmdSep />
+          <Cmd icon={view === "cards" ? "list" : "grid"} label={view === "cards" ? "列表" : "卡片"} onClick={() => setView(view === "cards" ? "list" : "cards")} />
+          {picked.size > 0 && (
+            <>
+              <CmdSep />
+              <Cmd icon="bot" label={`分派給 Agent (${picked.size})`} onClick={() => setDispatching(true)} />
+              <Cmd icon="x" label="清除選取" onClick={() => setPicked(new Map())} />
+            </>
+          )}
         </CmdBar>
         <MessageBar error={action.error ?? list.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
         <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0) + labels.length + (author !== "" ? 1 : 0)}>
@@ -207,10 +248,16 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           )}
         </Filters>
         <LoadBar on={list.refreshing && !list.initial} />
+        {view === "cards" ? (
+          <GitLabCards rows={rows} loading={list.initial} current={query.item} picked={picked} onPick={toggle} hrefOf={(r) => href({ page: "gitlab", query: { ...query, item: refOf(r) } })} />
+        ) : (
         <div className="tablewrap">
           <table className="grid gl-list">
             <thead>
               <tr>
+                <th className="gl-pick">
+                  <input type="checkbox" aria-label="選取這頁可分派的項目" checked={allOnPage} disabled={pickable.length === 0} onChange={(e) => pickPage(e.target.checked)} />
+                </th>
                 <th className="gl-star-h" aria-label="追蹤" />
                 <th>編號</th>
                 <th className="gl-title">標題</th>
@@ -221,11 +268,14 @@ export function GitLab({ query }: { query: GitLabQuery }) {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={7} loading={list.initial} />}
+              {rows.length === 0 && <Empty cols={8} loading={list.initial} />}
               {rows.map((r) => {
                 const ref = refOf(r);
                 return (
                   <tr key={`${r.kind}${r.project_id}-${r.iid}`} className={sameItem(ref, query.item) ? "picked" : undefined}>
+                    <td className="gl-pick">
+                      <PickBox r={r} on={picked.has(rowKey(r))} onChange={(on) => toggle(r, on)} />
+                    </td>
                     <td>
                       <WatchButton r={ref} watched={r.watched} onDone={(m, e) => (e ? action.setError(e) : (action.setNotice(m), list.reload()))} />
                     </td>
@@ -268,6 +318,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
             </tbody>
           </table>
         </div>
+        )}
         <div className="gl-pager">
           <Btn className="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
             <Icon name="prev" size={12} /> 上一頁
@@ -278,12 +329,175 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           </Btn>
         </div>
       </div>
+      {dispatching && (
+        <DispatchDialog
+          rows={[...picked.values()]}
+          onClose={() => setDispatching(false)}
+          onDispatched={(done) => {
+            // 成功的不再選取 (失敗的留著重試)；清單重新讀取以顯示新任務
+            setPicked((prev) => {
+              const next = new Map(prev);
+              for (const r of done) next.delete(rowKey(r));
+              return next;
+            });
+            list.reload();
+          }}
+          onDone={(msg) => {
+            setDispatching(false);
+            setPicked(new Map());
+            action.setNotice(msg);
+          }}
+        />
+      )}
       {query.item !== null && (
         <Blade title={<span className="mono">{query.item.kind === "mr" ? "!" : "#"}{query.item.iid}</span>} onClose={() => select(null)}>
           <GitLabDetail key={`${query.item.kind}${query.item.project}-${query.item.iid}`} r={query.item} onChanged={list.reload} />
         </Blade>
       )}
     </div>
+  );
+}
+
+/** 選取一項 (已有開啟中的 uran 任務時不能選) */
+function PickBox({ r, on, onChange }: { r: GitLabRow; on: boolean; onChange: (on: boolean) => void }) {
+  const ok = canDispatch(r);
+  return (
+    <input
+      type="checkbox"
+      checked={on}
+      disabled={!ok && !on}
+      aria-label={`選取 ${refText(r.kind, r.path, r.iid)}`}
+      title={ok ? "選取後可批次分派給 Agent" : "已有開啟中的 uran 任務"}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** 卡片檢視 (同總覽的處理序列)：專案與編號、狀態、標題、作者與 label、uran 任務、留言數與更新時間 */
+function GitLabCards({ rows, loading, current, picked, onPick, hrefOf }: { rows: GitLabRow[]; loading: boolean; current: ItemRef | null; picked: ReadonlyMap<string, GitLabRow>; onPick: (r: GitLabRow, on: boolean) => void; hrefOf: (r: GitLabRow) => string }) {
+  if (rows.length === 0) return loading ? <span className="skel skel-line" aria-hidden="true" /> : <div className="empty">沒有符合的項目</div>;
+  return (
+    <div className="bd-tks gl-cards">
+      {rows.map((r) => {
+        const on = picked.has(rowKey(r));
+        const cls = ["bd-tk", "gl-card", on ? "on" : "", sameItem(refOf(r), current) ? "cur" : "", r.task && !canDispatch(r) ? "busy" : ""].filter(Boolean).join(" ");
+        return (
+          <article key={rowKey(r)} className={cls} aria-label={refText(r.kind, r.path, r.iid)}>
+            <header>
+              <PickBox r={r} on={on} onChange={(v) => onPick(r, v)} />
+              <span className="mono gl-card-ref">
+                <Txt value={refText(r.kind, r.path, r.iid)} />
+              </span>
+              <span className="sp" />
+              {r.draft && <span className="tag">Draft</span>}
+              <span className="dim">{stateText(r.state)}</span>
+            </header>
+            <h3 className="bd-tk-b gl-card-t">
+              <a className="lnk" href={hrefOf(r)}>
+                <Txt value={r.title} />
+              </a>
+            </h3>
+            {r.labels.length > 0 && (
+              <div className="bd-meta gl-card-l">
+                {r.labels.slice(0, 6).map((l) => (
+                  <LabelChip key={l} name={l} />
+                ))}
+                {r.labels.length > 6 && <span className="dim">+{r.labels.length - 6}</span>}
+              </div>
+            )}
+            <div className="bd-meta dim">
+              <Author name={r.author} untrusted={r.untrusted} />
+              <span>
+                <Icon name="chat" size={12} /> {r.user_notes_count}
+              </span>
+              <span>
+                <When ts={r.updated_at} />
+              </span>
+            </div>
+            {r.task && (
+              <footer className="gl-card-f">
+                <TaskChip task={r.task} />
+                {r.task.agent && <AgentAvatar name={r.task.agent} size="sm" />}
+                <span className="dim">{taskLabel(r.task.status).text}</span>
+              </footer>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 批次分派：選取的 MR、Issue 各建立一個指定給 Agent 的任務；可選立即開始 (依 Agent 的同時執行數，超過的排隊) */
+function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabRow[]; onClose: () => void; onDispatched: (done: GitLabRow[]) => void; onDone: (msg: string) => void }) {
+  const agentList = useApi<AgentView[]>("/api/agents");
+  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const [agent, setAgent] = useState("");
+  const [body, setBody] = useState("");
+  const [start, setStart] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const { busy, run } = useBusy();
+  const pick = agents.includes(agent) ? agent : (agents[0] ?? "");
+  const untrusted = rows.filter((r) => r.untrusted).length;
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const bad = checkTaskBody(body);
+    if (bad) {
+      setError(bad);
+      return;
+    }
+    if (pick === "") {
+      setError("沒有可分派的 Agent");
+      return;
+    }
+    await run(async () => {
+      try {
+        const r = await api<Dispatched>("/api/tasks/dispatch", { method: "POST", body: { agent: pick, items: dispatchItems(rows), body, start } });
+        const failed = r.results.filter((x) => x.state === "failed");
+        const summary = dispatchSummary(r.results);
+        onDispatched(dispatchedRows(rows, r.results));
+        if (failed.length > 0) setError(`${summary}：${failed.map((x) => `${refText(x.kind === "issue" ? "issue" : "mr", x.project, x.iid)} ${x.note ?? ""}`).join("；")}`);
+        else onDone(`已分派給 ${pick}：${summary}`);
+      } catch (x) {
+        setError(x instanceof ApiError ? x.message : "請求失敗");
+      }
+    });
+  };
+  return (
+    <Dialog open title={`分派 ${rows.length} 個項目給 Agent`} onClose={onClose}>
+      <form onSubmit={(e) => void submit(e)} noValidate>
+        <div className="dialog-b">
+          <ul className="gl-dispatch">
+            {rows.map((r) => (
+              <li key={rowKey(r)}>
+                <span className="mono">
+                  <Txt value={refText(r.kind, r.path, r.iid)} />
+                </span>{" "}
+                <Txt value={r.title} />
+                {r.untrusted && <span className="tag warn">不受信任</span>}
+              </li>
+            ))}
+          </ul>
+          <SelectField name="agent" label="Agent" value={pick} options={agents.map((a) => ({ value: a, label: a }))} onChange={setAgent} />
+          <Field label="給 Agent 的說明 (每個任務共用，可留空)" error={null}>
+            <textarea name="body" rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} />
+            立即開始 (超過 Agent 同時執行數的排隊)
+            <InfoTip id="gl-dispatch-help" text="依「設定 → 管理 Agent」的「同時執行的任務」開始，前面的結束後依序開始下一個。不受信任的項目只建立任務，要在任務清單個別確認後開始" label="立即開始的說明" />
+          </label>
+          {start && untrusted > 0 && <Tip tone="warn" text={`${untrusted} 個不受信任的項目不會自動開始`} />}
+          <InlineError error={error} />
+        </div>
+        <div className="dialog-f">
+          <Btn type="submit" primary busy={busy} disabled={agents.length === 0}>
+            分派
+          </Btn>
+          <Btn onClick={onClose}>取消</Btn>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

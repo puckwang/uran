@@ -1234,9 +1234,6 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::LogsGet(q) => to_value(super::monitor::logs(ctx, mask, q.service, q.lines)?),
         Op::TasksDetail(a) => super::web_admin::task_detail(ctx, &store()?, mask, a.id),
         Op::AutoStatus(_) => super::web_agents::auto_status(ctx, &store()?, mask),
-        Op::AutoStart(a) => super::web_agents::auto_start(ctx, actor, a),
-        Op::AutoStop(a) => super::web_agents::auto_stop(ctx, actor, a),
-        Op::AutoOrder(a) => super::web_agents::auto_order(ctx, actor, a),
         Op::AgentsGet(a) => super::web_agents::agent_get(ctx, mask, a.name.as_str()),
         Op::AgentsSave(a) => super::web_agents::agent_save(ctx, actor, a),
         Op::AgentsFile(a) => super::web_agents::agent_file(ctx, mask, actor, a),
@@ -1247,6 +1244,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
         Op::TasksMr(a) => super::web_agents::tasks_mr(ctx, &store()?, actor, a),
+        Op::TasksDispatch(a) => super::web_agents::tasks_dispatch(ctx, &store()?, actor, a),
         Op::TasksTransfer(a) => super::web_agents::tasks_transfer(ctx, &store()?, actor, a),
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
         Op::ClaudeGet(_) => super::web_agents::claude_get(ctx, mask),
@@ -1293,12 +1291,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
+        Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
+        Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),
         Op::MigrationsList(_) => super::web_upkeep::migrations_list(ctx, mask),
         Op::MigrationsApply(a) => super::web_upkeep::migrations_apply(ctx, actor, a),
     }
@@ -3395,7 +3395,7 @@ mod tests {
         assert_eq!(
             r["result"],
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "auto_until_ms":null,"sessions":1,"stuck_task":null,"configured":false,"supervises":[]}]),
+                    "sessions":1,"stuck_task":null,"configured":false,"supervises":[],"icon":null}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
@@ -3802,7 +3802,7 @@ mod tests {
         cfg.save(&c.home).unwrap();
         let save_mode = |name: &str, model: Value, mode: Value, sup: Value, sors: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
-                "name": name, "environment": "default", "concurrency": 1, "task_minutes": 15, "rules": [],
+                "name": name, "environment": "default",
                 "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors, "coordinates": []}});
             call(&c, &line.to_string())
         };
@@ -3950,7 +3950,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        cfg.auto.order = vec!["x".into(), "y".into()];
         cfg.save(&c.home).unwrap();
         crate::claude::ensure_agent_settings(&c.home, "x").unwrap();
         let del = r#"{"id":1,"op":"agents.delete","actor":"uran","args":{"name":"x"}}"#;
@@ -4002,7 +4001,6 @@ mod tests {
         );
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("y"));
-        assert_eq!(cfg.auto.order, ["y"]);
         assert!(
             cfg.agents["y"].supervises.is_empty(),
             "the supervisor no longer lists it"
@@ -4037,7 +4035,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        cfg.auto.order = vec!["x".into(), "y".into()];
         cfg.save(&c.home).unwrap();
         crate::claude::ensure_agent_settings(&c.home, "x").unwrap();
         let rename = |to: &str| {
@@ -4108,7 +4105,6 @@ mod tests {
         );
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("z"));
-        assert_eq!(cfg.auto.order, ["z", "y"]);
         assert_eq!(cfg.agents["y"].supervises, ["z"], "the supervisor follows the rename");
         assert_eq!(s.guidance_pending("z").unwrap(), 1);
         assert_eq!(s.guidance_pending("x").unwrap(), 0);
@@ -4203,50 +4199,17 @@ mod tests {
     }
 
     #[test]
-    fn auto_start_is_per_agent_and_audited_first() {
-        let (_t, mut c) = ctx();
-        let start = r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"reviewer","minutes":30}}"#;
-        // Agent 不存在：拒絕，不寫狀態也不寫稽核 (沒有規則的 Agent 可以開啟：只處理指定給它的任務)
-        let r = call(&c, start);
-        assert_eq!(r["ok"], false, "{r}");
-        assert!(super::super::auto::active(&c.home).is_empty());
-        assert!(!audit_lines_or_empty(&c).contains(r#""key":"auto""#));
-        enable_gitlab(&mut c);
-        let mut cfg = Config::load(&c.home).unwrap();
-        cfg.agents
-            .insert("reviewer".into(), crate::agents::AgentEntry::default());
-        cfg.save(&c.home).unwrap();
-        cfg.agents.get_mut("reviewer").unwrap().auto.rules = vec![crate::agents::AutoRule {
-            kinds: vec!["mr".into()],
-            ..Default::default()
-        }];
-        cfg.save(&c.home).unwrap();
-        for bad in [
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"reviewer","minutes":0}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"reviewer","minutes":1441}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"reviewer","minutes":30,"task_id":3}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"minutes":30}}"#,
-            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"Reviewer","minutes":30}}"#,
+    fn auto_ops_are_gone_and_status_lists_waiting() {
+        let (_t, c) = ctx();
+        for gone in [
+            r#"{"id":1,"op":"auto.start","actor":"uran","args":{"agent":"main","minutes":30}}"#,
+            r#"{"id":1,"op":"auto.stop","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"auto.order","actor":"uran","args":{"order":["main"]}}"#,
         ] {
-            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+            assert_eq!(call(&c, gone)["ok"], false, "{gone}");
         }
-        let r = call(&c, start);
-        assert_eq!(r["ok"], true, "{r}");
-        let s = super::super::auto::load(&c.home);
-        let w = s.agents["reviewer"];
-        assert_eq!(w.until_unix - w.started_unix, 1800);
-        let log = audit_lines(&c);
-        assert!(
-            log.contains(r#""key":"auto""#) && log.contains(r#""agent":"reviewer""#) && log.contains(r#""via":"web""#),
-            "{log}"
-        );
         let r = call(&c, r#"{"id":2,"op":"auto.status","actor":"uran","args":{}}"#);
-        assert!(r["result"]["agents"][0]["until_ms"].is_i64(), "{r}");
-        assert_eq!(r["result"]["agents"][0]["running"], json!([]));
-        // 開關紀錄 (主機稽核)
-        assert_eq!(r["result"]["toggles"][0]["op"], "start", "{r}");
-        assert_eq!(r["result"]["toggles"][0]["via"], "web");
-        assert_eq!(r["result"]["waiting_total"], 0);
+        assert_eq!(r["result"]["waiting_total"], 0, "{r}");
         // 等待中的任務超過上限：列出前 100 筆，總數另給
         let store = crate::tasks::Store::open(&c.home).unwrap();
         for i in 0..101 {
@@ -4255,20 +4218,6 @@ mod tests {
         let r = call(&c, r#"{"id":2,"op":"auto.status","actor":"uran","args":{}}"#);
         assert_eq!(r["result"]["waiting"].as_array().unwrap().len(), 100, "{r}");
         assert_eq!(r["result"]["waiting_total"], 101);
-        assert_eq!(
-            call(
-                &c,
-                r#"{"id":3,"op":"auto.stop","actor":"uran","args":{"agent":"reviewer"}}"#
-            )["ok"],
-            true
-        );
-        assert!(super::super::auto::active(&c.home).is_empty());
-        // 已關閉時再停止：拒絕
-        assert_eq!(
-            call(&c, r#"{"id":4,"op":"auto.stop","actor":"uran","args":{}}"#)["ok"],
-            false
-        );
-        assert_eq!(audit_lines(&c).matches(r#""key":"auto""#).count(), 2);
     }
 
     #[test]
@@ -4624,7 +4573,7 @@ mod tests {
         let lead = meta.iter().find(|m| m["name"] == "lead").unwrap();
         assert_eq!(
             lead,
-            &json!({"name": "lead", "environment": "default", "model": "opus", "concurrency": 1, "repos": 1})
+            &json!({"name": "lead", "environment": "default", "model": "opus", "repos": 1})
         );
         assert_eq!(
             r["result"]["env_ips"][0],
@@ -4745,12 +4694,12 @@ mod tests {
     #[test]
     fn logs_read_fixed_files_masked_and_without_following_symlinks() {
         let (t, c) = ctx();
-        let path = c.path(super::super::auto::LOG_FILE);
+        let path = c.path(super::super::task_run::LOG_FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "one\ntwo topsecretvalue\u{1b}[2J\n").unwrap();
         let r = call(
             &c,
-            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+            r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"tasks","lines":100}}"#,
         );
         let msgs: Vec<&str> = r["result"]["entries"]
             .as_array()
@@ -4766,7 +4715,7 @@ mod tests {
         std::os::unix::fs::symlink(&other, &path).unwrap();
         let r = call(
             &c,
-            r#"{"id":2,"op":"logs.get","actor":"uran","args":{"service":"auto","lines":100}}"#,
+            r#"{"id":2,"op":"logs.get","actor":"uran","args":{"service":"tasks","lines":100}}"#,
         );
         assert_eq!(r["result"]["entries"], json!([]), "{r}");
         // 容器的 log：引擎尚未偵測時拒絕 (不重新偵測)
