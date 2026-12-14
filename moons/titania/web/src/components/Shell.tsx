@@ -295,6 +295,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           <img src="/uran-logo.svg" width={32} height={32} alt="" />
           <span className="brand-t">uran</span>
         </a>
+        {/* 目前頁的名稱 (窄螢幕才顯示；頁面的 h1 才是標題，螢幕閱讀器不重複讀) */}
+        {pageName && (
+          <span className="hdr-page" aria-hidden="true">
+            {pageName}
+          </span>
+        )}
         <Quota />
         <span className="hdr-sp" />
         <ApprovalsButton pending={pending} on={current === "approvals"} />

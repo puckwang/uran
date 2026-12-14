@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { settle, track } from "./settle";
+import { openUserPage, settle, track } from "./settle";
 
 const USER = "uran";
 const PASSWORD = "correct horse battery";
@@ -10,7 +10,7 @@ const TOKEN_KEY = "uran.csrf";
 const ROUTES = [
   "#/",
   "#/agents",
-  "#/auto",
+  "#/chats",
   "#/tasks",
   "#/approvals",
   "#/environments",
@@ -22,12 +22,12 @@ const ROUTES = [
   "#/audit/rejected",
   "#/audit/hosts",
   "#/audit/packages",
-  "#/audit/auto",
+  "#/audit/runs",
   "#/audit/daemon",
   "#/settings/general",
   "#/settings/agent",
   "#/settings/gitlab",
-  "#/settings/auto",
+  "#/settings/permissions",
   "#/settings/db",
   "#/settings/webui",
   "#/settings/network",
@@ -332,8 +332,8 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
 test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await expect(page.locator(".nav-cnt")).toHaveText("1");
-  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: /核准/ }).click();
+  await expect(page.locator(".hdr-cnt")).toHaveText("1");
+  await page.getByRole("banner").getByRole("link", { name: /^核准/ }).click();
   const card = page.getByRole("article", { name: "改 CI 的 push" });
   await expect(card).toContainText("main · 任務 #12");
   await expect(card).toHaveClass(/ap-high/);
@@ -622,6 +622,11 @@ test("版型：沒有麵包屑；標題 → 操作列 → 篩選列 → 表格 (
   for (const r of ROUTES) {
     await page.goto(`/${r}`);
     await expect(page.locator("main h1")).toHaveCount(1);
+    // Agent 與 Environment 在設定裡：位置為「設定 › …」
+    if (/^#\/(agents|environments)$/.test(r)) {
+      await expect(page.locator(".crumb a")).toHaveText(["設定"]);
+      continue;
+    }
     await expect(page.locator(".crumb")).toHaveCount(0);
     await expect(page.locator("main")).not.toContainText("›");
   }
@@ -778,11 +783,11 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
   expect(await pills()).toEqual([]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "收合導覽" }).click();
-  await expect(page.locator(".nav-cnt")).toBeVisible();
+  await expect(page.locator(".hdr-cnt")).toBeVisible();
   expect(await pills()).toEqual([]);
   // 共用的圓角變數
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--radius").trim())).toBe("6px");
-  expect(await page.locator(".nav-cnt").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
+  expect(await page.locator(".hdr-cnt").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   expect(await page.locator(".avatar").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   // 偵測器自我檢查：不排除狀態圓點時會抓到它 (排除的只有圓點與 ! / i 圖示)
   await page.goto("/#/");
@@ -814,7 +819,7 @@ test("導覽收合：寬度、hover 顯示名稱、重新整理後保留", async
   const w = await watch(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  expect((await nav.boundingBox())?.width).toBe(208);
+  expect((await nav.boundingBox())?.width).toBe(248);
   await page.getByRole("button", { name: "收合導覽" }).click();
   expect((await nav.boundingBox())?.width).toBe(52);
   await expect(nav.locator(".nav-label").first()).toBeHidden();
@@ -825,7 +830,7 @@ test("導覽收合：寬度、hover 顯示名稱、重新整理後保留", async
   await expect(page.getByRole("button", { name: "展開導覽" })).toBeVisible();
   expect((await nav.boundingBox())?.width).toBe(52);
   await page.getByRole("button", { name: "展開導覽" }).click();
-  expect((await nav.boundingBox())?.width).toBe(208);
+  expect((await nav.boundingBox())?.width).toBe(248);
   expect(await page.evaluate(() => localStorage.getItem("uran.nav"))).toBe("open");
   await expectClean(page, w);
 });
@@ -1093,7 +1098,8 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   await expect(menu).toBeVisible();
   await expect(btn).toHaveAttribute("aria-expanded", "true");
   await expect(menu.locator(".menu-user")).toHaveText(USER);
-  await expect(menu.getByRole("menuitemcheckbox", { name: "核准通知" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "設定" })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
   // Esc：關閉並回到按鈕
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -1112,7 +1118,8 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   // 鍵盤開啟 (Enter)，Tab 離開時關閉
   await btn.focus();
   await page.keyboard.press("Enter");
-  await expect(menu.getByRole("menuitemcheckbox", { name: "核准通知" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "設定" })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   // 登出 (送出中顯示轉圈並停用)
@@ -1307,17 +1314,17 @@ test("hover 與 active 有視覺回饋 (按鈕、分頁、操作列、頂列)", 
 test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、儲存後重新讀取、復原、錯誤", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await page.getByRole("link", { name: "設定", exact: true }).click();
+  await openUserPage(page, "設定");
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "Agent", "GitLab", "Auto", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "Secret", "Claude", "Mirror", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["管理 Agent", "管理 Environment", "一般", "Agent", "GitLab", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText("uran ");
   await expect(page.locator("main")).not.toContainText("agent.memory");
 
-  await sub.getByRole("link", { name: "Agent" }).click();
+  await sub.getByRole("link", { name: "Agent", exact: true }).click();
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   const reset = page.locator(".savebar").getByRole("button", { name: "復原" });
   const memory = page.getByLabel("記憶體", { exact: true });
@@ -1383,7 +1390,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   w.console = w.console.filter((m) => !m.includes("status of 409"));
   // 離開不詢問
   await sub.getByRole("link", { name: "GitLab" }).click();
-  await expect(page.getByRole("switch", { name: "Push" })).toBeVisible();
+  await expect(page.locator(".fcard", { hasText: "範圍" })).toBeVisible();
   // 清單
   const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
   // 清單：多行輸入框 (一行一項；也接受空白或逗號分隔)
@@ -1534,7 +1541,7 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
       }
     }
   };
-  for (const s of ["general", "agent", "gitlab", "auto", "db", "webui", "secrets"]) {
+  for (const s of ["general", "agent", "gitlab", "permissions", "db", "webui", "secrets"]) {
     await page.goto(`/#/settings/${s}`);
     await expect(page.locator(".frow").first()).toBeVisible();
     await settle(page);

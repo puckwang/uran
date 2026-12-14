@@ -18,8 +18,11 @@ import type {
   GitLabPipeline,
   GitLabRow,
   GitLabUranView,
+  TermsView,
 } from "../api/types";
 import { Icon } from "../components/Icon";
+import { POLL } from "../components/OverviewContext";
+import { TermsCallout } from "../components/Terms";
 import { Blade, Btn, Cmd, CmdBar, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, MessageBar, PageTitle, SearchBox, When, type Fact } from "../components/ui";
 import {
   branchOk,
@@ -157,6 +160,8 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   }
   useEffect(() => setSearch(query.q), [query.q]);
   const list = useApi<GitLabListView>(listPath(query, page, labels, author), { keep: true, keepKey: key });
+  // 條款風險：停止處理 GitLab 任務時一直顯示在頁面上 (titania/CLAUDE.md)
+  const terms = useApi<TermsView>("/api/terms", POLL);
   // 含逗號的 label 無法以清單的 labels 參數篩選 (以逗號分隔)
   const addLabel = (l: string) => setLabels((x) => (l.includes(",") || x.includes(l) || x.length >= MAX_FILTER_LABELS ? x : [...x, l]));
   const rows = list.data?.items ?? [];
@@ -166,6 +171,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
     <div className={query.item !== null ? "has-blade" : "no-blade"}>
       <div className="page">
         <PageTitle icon="gitlab" title="GitLab" />
+        <TermsCallout view={terms.data} />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" onClick={list.reload} busy={list.refreshing} />
         </CmdBar>

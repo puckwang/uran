@@ -105,7 +105,7 @@ export interface DoneItem {
 }
 
 /** 完成序列的來源 → 畫面的文字 */
-export const SOURCE_TEXT: Record<string, string> = { auto: "Auto", chat: "對話", session: "session" };
+export const SOURCE_TEXT: Record<string, string> = { auto: "任務執行", chat: "對話", session: "session" };
 
 const END_LABEL: Record<string, string> = { done: "完成", failed: "失敗", cancelled: "已取消", queued: "重新排入", stopped: "已停止" };
 

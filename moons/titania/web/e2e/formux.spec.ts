@@ -138,7 +138,9 @@ test("對話：依 Agent 篩選清單", async ({ page }) => {
     await first.press("Enter");
     await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
   }
-  const list = page.getByRole("complementary", { name: "對話清單" });
+  // 全部對話頁
+  await page.goto("/#/chats");
+  const list = page.locator("main");
   await expect(list.locator(".ch-row")).toHaveCount(2);
   await choose(list, "Agent", "auto-1");
   await expect(list.locator(".ch-row")).toHaveCount(1);

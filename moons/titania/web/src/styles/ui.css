@@ -1801,3 +1801,8 @@ div.empty {
   align-items: center;
   gap: 6px;
 }
+
+/* 頁面頂端的提示 (例如 GitLab 頁的條款風險) */
+.page > .callout {
+  margin: 8px 20px 4px;
+}

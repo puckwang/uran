@@ -2,6 +2,7 @@
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
+import { openSettingsLink } from "./settle";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -48,7 +49,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   const done = await guard(page);
   await page.request.get("/__e2e/approvals?reset=1&add=1");
   await login(page);
-  await expect(page.locator(".nav-cnt")).toHaveText("4");
+  await expect(page.locator(".hdr-cnt")).toHaveText("4");
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
   // 依到期時間：auto untrusted (20 分)、package (50 分)、push (2 小時)、改 CI 的 push (23 小時)；動作名稱為中文 (不認得的照原樣)
@@ -99,7 +100,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await pkg.getByRole("button", { name: "核准" }).click();
   await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ .+：added npm is-odd to the web environment$/);
   await expect(cards).toHaveCount(2);
-  await expect(page.locator(".nav-cnt")).toHaveText("2");
+  await expect(page.locator(".hdr-cnt")).toHaveText("2");
   // 已處理：一行，沒有核准按鈕
   await choose(page, "狀態", "已處理");
   const lines = page.locator("article.ap-line");
@@ -111,10 +112,10 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await done();
 });
 
-test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編輯 (整頁：模式、清單、生命週期)、新增、伺服器拒絕、刪除要確認、default 不可刪除", async ({ page }) => {
+test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；編輯 (整頁：模式、清單、生命週期)、新增、伺服器拒絕、刪除要確認、default 不可刪除", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "Environment" }).click();
+  await openSettingsLink(page, "管理 Environment");
   await expect(page).toHaveURL(/#\/environments$/);
   await expect(page.locator("main h1")).toHaveText("Environment");
   await expect(page.locator("main")).toContainText("request_forward");
@@ -242,7 +243,7 @@ test("Environment：導覽的獨立頁面、每個 Environment 的卡片；編�
   await page.goto("/#/settings/environment");
   await expect(page.locator("main h1")).toHaveText("Environment");
   await page.goto("/#/settings/general");
-  await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "Environment" })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "Environment", exact: true })).toHaveCount(0);
   await done();
 });
 
@@ -323,8 +324,6 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
   await expect(crumb.getByRole("link")).toHaveText(["設定", "Claude"]);
   await expect(crumb.getByRole("link", { name: "Claude" })).toHaveAttribute("href", "#/settings/claude");
   await expect(page.locator("main h1")).toHaveText("CLAUDE.md");
-  // 導覽標示所屬的「設定」
-  await expect(page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "設定" })).toHaveAttribute("aria-current", "page");
   const bar = page.getByRole("toolbar", { name: "操作" });
   await expect(bar.getByRole("button", { name: "儲存" })).toBeDisabled();
   const memory = page.getByRole("textbox", { name: "CLAUDE.md" });
@@ -365,18 +364,30 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
   await done();
 });
 
-test("Mirror：唯讀表格 (專案 id、專案、大小、最後 fetch 的本地時間、repo 數)", async ({ page }) => {
+test("Mirror：表格 (專案 id、專案、大小、最後 fetch 的本地時間、repo 數)；使用中的不能刪除，刪除要確認", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/settings/mirror");
   const rows = page.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(2);
-  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^(剛剛|\d+ (分|小時)前|\d{4}-\d{2}-\d{2})$/, "3"]);
+  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^(剛剛|\d+ (分|小時)前|\d{4}-\d{2}-\d{2})$/, "3", "刪除"]);
   await expect(rows.first().locator("td").nth(3).locator("[title]")).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0"]);
-  await expect(page.getByRole("button", { name: /刪除|移除/ })).toHaveCount(0);
-  await page.getByRole("button", { name: "重新整理" }).click();
+  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0", "刪除"]);
+  // 有 repo 使用中：停用
+  await expect(page.getByRole("button", { name: "刪除 group/app 的 mirror" })).toBeDisabled();
+  // 取消不送出；確認後刪除
+  await page.getByRole("button", { name: "刪除 #12 的 mirror" }).click();
+  const dlg = page.getByRole("dialog", { name: "刪除 mirror" });
+  await expect(dlg.locator(".risk-facts dd")).toHaveText(["900 KiB", "下次 clone 或 checkout 這個專案時重新下載"]);
+  await dlg.getByRole("button", { name: "取消" }).click();
   await expect(rows).toHaveCount(2);
+  await page.getByRole("button", { name: "刪除 #12 的 mirror" }).click();
+  const del = page.waitForRequest((r) => r.url().endsWith("/api/mirrors/delete"));
+  await dlg.getByRole("button", { name: "刪除" }).click();
+  expect((await del).postDataJSON()).toEqual({ project_id: 12 });
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已刪除 #12 的 mirror" })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await page.request.get("/__e2e/reset");
   await done();
 });
 
@@ -489,7 +500,7 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   await active.getByRole("button", { name: "停止轉送 5173" }).click();
   stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
   await stopDlg.getByRole("button", { name: "停止並從設定移除" }).click();
-  expect((await stop).postDataJSON()).toEqual({ port: 5173, environment: "default" });
+  expect((await stop).postDataJSON()).toEqual({ port: 5173, environment: "default", permanent: true });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已停止轉送 5173 並從設定移除" })).toBeVisible();
   await expect(active).toHaveText(["沒有轉送"]);
   expect(await forwardsOf("default")).toEqual([]);
@@ -978,10 +989,10 @@ test("Claude 設定：貼網址或分支 (預覽顯示解析出的 commit)、可
 test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器；時間範圍；誘餌檔的鎖可解除；頂端列的配額與配額提醒；網路的一鍵允許", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  // 頂列的配額 (5 小時、每週)
-  const quota = page.getByRole("button", { name: "訂閱配額 (在側邊欄開啟)" });
-  await expect(quota).toContainText("42%");
-  await expect(quota).toContainText("87%");
+  // 頁首左邊的配額 (5 小時、每週)
+  const quota = page.getByRole("banner").locator(".hdr-quota");
+  await expect(quota).toHaveText("5h 42% · 7d 87%");
+  await expect(quota).toHaveClass(/warn/);
   // 待處理 (頂列的鈴鐺)：誘餌檔停止的 Environment，解除前先確認
   const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
   await bell.click();
@@ -1039,7 +1050,7 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await done();
 });
 
-test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (鈴鐺、設定、Auto)、條件解除後消失、帳號只顯示成文字", async ({ page }) => {
+test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (鈴鐺、設定、GitLab 頁)、條件解除後消失、帳號只顯示成文字", async ({ page }) => {
   const done = await guard(page);
   await page.request.get("/__e2e/terms?live=1&key=0&missing=&trusted=alice");
   await login(page);
@@ -1075,7 +1086,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await expect(page.getByRole("status")).toContainText("已儲存");
   expect(saves).toHaveLength(1);
 
-  // A：紅色 (信任的使用者下方、鈴鐺、Auto)，沒有略過
+  // A：紅色 (信任的使用者下方、鈴鐺、GitLab 頁)，沒有略過
   const caution = page.locator(".callout-caution");
   await expect(caution).toHaveCount(3);
   await expect(caution.first()).toContainText("已停止處理 GitLab 任務：目前使用 Claude 訂閱 (OAuth)，但有 2 人可觸發：alice、bob。");
@@ -1091,7 +1102,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await page.keyboard.press("Escape");
   // 存的略過紀錄也不採用
   await page.evaluate(() => localStorage.setItem("uran.alerts.dismissed", JSON.stringify({ "terms:blocked": Date.now() })));
-  await page.goto("/#/auto");
+  await page.goto("/#/gitlab");
   const auto = page.locator(".callout-caution");
   await expect(auto).toContainText("有 2 人可觸發");
   await expect(auto.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/gitlab");
@@ -1100,7 +1111,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   // 設定 API key：A 消失；容器沒有載入 key：D (紅、不可略過)
   await page.request.get("/__e2e/terms?key=1");
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Auto" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "GitLab", level: 1 })).toBeVisible();
   await expect(page.locator(".callout")).toHaveCount(0);
   await page.request.get("/__e2e/terms?missing=default");
   await page.reload();
@@ -1111,7 +1122,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await page.keyboard.press("Escape");
   await page.request.get("/__e2e/terms?missing=");
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Auto" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "GitLab", level: 1 })).toBeVisible();
   await expect(page.locator(".callout")).toHaveCount(0);
 
   // 含 HTML 的帳號 (core 送來的訊息)：只顯示成文字，不執行

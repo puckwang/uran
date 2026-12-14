@@ -215,6 +215,8 @@ function initialPending() {
 }
 
 const state = {
+  /** 已刪除的 mirror (專案 id) */
+  mirrorsGone: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
@@ -494,6 +496,7 @@ function autoStatus() {
       running: runs().filter((r) => r.agent === name),
     })),
     order: state.auto.order.filter((n) => n in state.agents),
+    turn_minutes: 15,
     duration_minutes: 30,
     gitlab_ready: state.auto.ready,
     waiting: [
@@ -506,6 +509,12 @@ function autoStatus() {
       { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM", origin: { kind: "manual", project: null, iid: null, url: null }, usage: { tools: 30, failures: 0, input_tokens: 1_500_000, output_tokens: 40_000, last_tool: "Edit", last_ms: now - 51 * 60_000 } },
       { run_id: 39, agent: "reviewer", session: "", slot: 0, task_id: 7, task_title: "失敗的任務", started_ms: now - 120 * 60_000, ended_ms: now - 105 * 60_000, result: "failed: timeout after 15 minutes" },
     ],
+    finished: [
+      { task_id: 9, title: "已完成的任務", agent: "auto-1", status: "done", result: "done: LGTM", ended_ms: now - 50 * 60_000, source: "auto", origin: { kind: "manual", project: null, iid: null, url: null }, run: { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM", origin: { kind: "manual", project: null, iid: null, url: null }, usage: { tools: 30, failures: 0, input_tokens: 1_500_000, output_tokens: 40_000, last_tool: "Edit", last_ms: now - 51 * 60_000 } } },
+      { task_id: 7, title: "失敗的任務", agent: "reviewer", status: "failed", result: "failed: timeout after 15 minutes", ended_ms: now - 105 * 60_000, source: "chat", origin: null },
+    ],
+    today_done: 1,
+    today_failed: 1,
     toggles: state.toggles,
   };
 }
@@ -1139,13 +1148,9 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return send(res, 400, { error: "invalid value", field: "name" });
     if (!state.environments.some((e) => e.name === b.environment)) return send(res, 409, { error: `environment ${b.environment} does not exist` });
-    if (!Number.isInteger(b.concurrency) || b.concurrency < 1 || b.concurrency > 4) return send(res, 400, { error: "invalid value", field: "concurrency" });
-    if (!Number.isInteger(b.task_minutes) || b.task_minutes < 1 || b.task_minutes > 120) return send(res, 400, { error: "invalid value", field: "task_minutes" });
-    const rulesOk = Array.isArray(b.rules) && b.rules.every((r) => isList(r.kinds, 3, 5) && r.kinds.every((k) => ["mr", "issue", "task"].includes(k)) && isList(r.projects, 100, 255) && isList(r.groups, 100, 255));
-    if (!rulesOk) return send(res, 400, { error: "invalid value", field: "rules" });
     // 同 proto：model 必填 (可為 null)、名稱的清單
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "concurrency,coordinates,environment,model,name,permission_mode,rules,supervises,supervisors,task_minutes") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "coordinates,environment,model,name,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
@@ -1163,7 +1168,7 @@ async function handleApi(req, res, url) {
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, concurrency: b.concurrency, task_minutes: b.task_minutes, rules: b.rules, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1194,7 +1199,6 @@ async function handleApi(req, res, url) {
     if (!a) return send(res, 409, { error: `no agent ${b.name}` });
     if (b.to in state.agents) return send(res, 409, { error: `agent ${b.to} already exists` });
     if ((a.sessions ?? 0) > 0) return send(res, 409, { error: `${b.name} has ${a.sessions} session(s); exit them first` });
-    if (autoActive(a)) return send(res, 409, { error: `auto is on for ${b.name}; stop it first` });
     const claimed = state.tasks.find((t) => t.agent === b.name && t.status === "claimed");
     if (claimed) return send(res, 409, { error: `${b.name} holds task ${claimed.id}; finish or transfer it first` });
     state.agents[b.to] = a;
@@ -1208,7 +1212,6 @@ async function handleApi(req, res, url) {
     const a = state.agents[b.name];
     if (!a) return send(res, 409, { error: `agent ${b.name} does not exist` });
     if ((a.sessions ?? 0) > 0) return send(res, 409, { error: `agent ${b.name} has ${a.sessions} session(s); end them first` });
-    if (autoActive(a)) return send(res, 409, { error: `auto is on for agent ${b.name}; stop it first` });
     const claimed = state.tasks.find((t) => t.agent === b.name && t.status === "claimed");
     if (claimed) return send(res, 409, { error: `agent ${b.name} holds task ${claimed.id}` });
     const assigned = state.tasks.find((t) => t.agent === b.name && t.status === "queued");
@@ -1349,7 +1352,16 @@ async function handleApi(req, res, url) {
     t.agent = b.to;
     return send(res, 200, {});
   }
-  if (path === "/api/mirrors" && method === "GET") return send(res, 200, mirrors());
+  if (path === "/api/mirrors" && method === "GET") return send(res, 200, mirrors().filter((m) => !state.mirrorsGone.includes(m.project_id)));
+  if (path === "/api/mirrors/delete" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).join(",") !== "project_id" || !Number.isInteger(b.project_id) || b.project_id < 1) return send(res, 400, { error: "invalid value", field: "project_id" });
+    const m = mirrors().find((x) => x.project_id === b.project_id && !state.mirrorsGone.includes(x.project_id));
+    if (!m) return send(res, 409, { error: `no mirror for project ${b.project_id}` });
+    if (m.repos > 0) return send(res, 409, { error: `mirror ${b.project_id} is used by ${m.repos} repo(s)` });
+    state.mirrorsGone.push(b.project_id);
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/claude" && method === "GET") return send(res, 200, state.claude);
   if (path === "/api/settings/claude/save" && method === "POST") {
     const b = await readBody(req, 300_000);
@@ -1509,7 +1521,7 @@ async function handleApi(req, res, url) {
   if (path === "/api/forwards/stop" && method === "POST") {
     // (對象, 主機 port) 都相符才停止：environment 省略時是 db 的轉送
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["port", "environment"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (Object.keys(b).some((k) => !["port", "environment", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
     if ("environment" in b && typeof b.environment !== "string") return send(res, 400, { error: "invalid value", field: "environment" });
     const f = state.forwards.find((x) => x.port === b.port && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
     if (!f) return send(res, 409, { error: b.environment === undefined ? `port ${b.port} is not forwarded from the database` : `port ${b.port} is not forwarded from ${b.environment}` });
@@ -1552,6 +1564,7 @@ async function handleApi(req, res, url) {
   }
   // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
   if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
+  if (path === "/api/gitlab/list" && method === "GET") return send(res, 200, { items: [], page: 1, next_page: null });
   if (path === "/api/pending") {
     const waiting = state.chats.filter((c) => c.view.state === "waiting").length;
     return send(res, 200, [
@@ -1844,6 +1857,7 @@ const server = createServer(async (req, res) => {
       state.learn = structuredClone(INITIAL.learn);
       for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
+      state.mirrorsGone = [];
       state.chats = [];
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };

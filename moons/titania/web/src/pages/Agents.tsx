@@ -651,7 +651,7 @@ const AGENT_RENAME_FACTS = [
 ] as const;
 
 /** 新增時的預設值 (說明 icon) */
-const NEW_AGENT_HELP = "並行數 1、每個任務 15 分鐘、沒有規則、預設模型；建立後在 Agent 的頁面修改。";
+const NEW_AGENT_HELP = "預設模型、沿用 settings.json 的 permission mode；建立後在 Agent 的頁面修改。";
 /** 監督的規則 (說明 icon) */
 const SUPERVISE_HELP = "supervisor 只能觀察與給建議。只有兩層：監督別人的 Agent 不能被監督；選項只列出設定中、符合兩層的 Agent。";
 
@@ -680,7 +680,7 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
     const supervises = supervisor ? picked.filter((n) => n !== name) : [];
     await run(async () => {
       try {
-        await api("/api/agents/save", { method: "POST", body: { name, environment: env, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises, supervisors: [], coordinates: [] } });
+        await api("/api/agents/save", { method: "POST", body: { name, environment: env, model: null, permission_mode: null, supervises, supervisors: [], coordinates: [] } });
         onCreated(name);
         close();
       } catch (err) {

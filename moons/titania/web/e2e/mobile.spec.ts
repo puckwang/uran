@@ -143,20 +143,18 @@ test("手機：核准的按鈕一列平分且至少 44px 高", async ({ page, re
   await done();
 });
 
-test("手機：對話的清單與內容分開顯示，內容頁有回清單的鈕；權限詢問的按鈕平分一列", async ({ page }) => {
+test("手機：全部對話與單一對話分開；對話在導覽的抽屜；權限詢問的按鈕平分一列", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/chats");
-  // 只有清單 (不自動打開第一個對話)
+  // 全部對話 (不自動打開第一個對話)
   await expect(page).toHaveURL(/#\/chats$/);
-  await page.getByRole("button", { name: "新對話" }).click();
+  await page.getByRole("button", { name: "新增對話" }).click();
   const pane = page.getByRole("region", { name: "新對話" });
   const first = pane.getByRole("textbox", { name: "第一句" });
   await first.fill("在 team/app 加上匯出 CSV");
   await first.press("Enter");
   await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
-  await expect(page.locator(".ch-wrap")).toHaveClass(/ch-only-pane/);
-  await expect(page.locator(".ch-row")).toBeHidden();
   const card = page.getByRole("region", { name: "權限詢問" });
   const allow = (await card.getByRole("button", { name: "允許" }).boundingBox())!;
   const deny = (await card.getByRole("button", { name: "拒絕" }).boundingBox())!;
@@ -169,10 +167,13 @@ test("手機：對話的清單與內容分開顯示，內容頁有回清單的�
   await expect(bell).toContainText("權限詢問");
   await expect(bell.getByRole("button", { name: /^略過：.*權限詢問/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  // 回清單
-  await page.getByRole("link", { name: "對話清單" }).click();
+  // 導覽的抽屜：對話清單，點了關閉抽屜
+  await page.getByRole("button", { name: "開啟導覽" }).click();
+  const nav = page.getByRole("navigation", { name: "主要" });
+  await expect(nav.locator(".navc-row")).toHaveCount(1);
+  await nav.getByRole("link", { name: "對話", exact: true }).click();
   await expect(page).toHaveURL(/#\/chats$/);
-  await expect(page.locator(".ch-wrap")).toHaveClass(/ch-only-list/);
+  await expect(nav).toBeHidden();
   await expect(page.locator(".ch-row")).toHaveCount(1);
   await done();
 });

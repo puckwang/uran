@@ -108,6 +108,13 @@ export function Bell() {
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [open, acking, applying]);
+  // 換頁 (例如點「查看」) 時關閉
+  useEffect(() => {
+    if (!open) return;
+    const onHash = () => setOpen(false);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [open]);
   // 打開時焦點移到清單 (可用 Tab 走過各個按鈕)
   useEffect(() => {
     if (open) panel.current?.focus({ preventScroll: true });
