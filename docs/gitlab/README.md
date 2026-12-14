@@ -65,6 +65,7 @@ uran start
 
 1. 建立獨立的使用者帳號，例如 `uran-bot`，以 Developer 加入範圍內的群組或專案。
 2. 以 bot 帳號登入，建立 personal access token：
+    - WebUI「設定 → Secret」或「設定 → GitLab」的「建立 token」連結會開啟建立頁並帶入名稱與 `api` scope。
     - 頭像 → **Edit profile** → **Access** → **Personal access tokens** → **Generate token**。
     - 較舊的版本 (17.x)：**Access tokens** → **Add new token**。
 3. 選類型與權限：

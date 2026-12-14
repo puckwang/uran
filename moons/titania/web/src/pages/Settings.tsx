@@ -16,6 +16,7 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
+import { GITHUB_TOKEN_URL, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
@@ -825,6 +826,11 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
+                  {r.key === "gitlab.bot_username" && (
+                    <span className="frow-t">
+                      <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
+                    </span>
+                  )}
                   {e?.pending && (
                     <>
                       <span className="pend">
@@ -1017,12 +1023,33 @@ const SECRET_HELP: Record<string, string> = {
   "gitlab-bot-token": "GitLab bot 的 token：只交給 oberon，agent 拿不到。刪除用終端機的 uran secret unset。",
 };
 
+/** 建立 token 的外部連結 (新分頁) */
+function TokenLink({ href, tip }: { href: string; tip: string }) {
+  return (
+    <span className="tok-link">
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        建立 token
+      </a>
+      <Tip tone="info" text={tip} />
+    </span>
+  );
+}
+
+/** GitLab bot token：依 `gitlab.url` 產生；網址未設定或不是 https 時不給連結 */
+function GitLabTokenLink({ base }: { base: string | null }) {
+  const href = gitlabTokenUrl(base);
+  if (!href) return <span className="tok-link dim">設定 GitLab 網址後可建立 token</span>;
+  return <TokenLink href={href} tip="以 bot 帳號登入 GitLab 後開啟：已帶入名稱與 api scope。用 fine-grained token 時，在頁面上改選類型與權限 (見文件)。" />;
+}
+
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
 function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
+  const config = useApi<ConfigView>("/api/settings/config");
+  const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
   const empty = useMemo(() => Object.fromEntries(SECRET_NAMES.map((n) => [n, ""])) as Record<string, string>, []);
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -1086,7 +1113,11 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
                   autoCapitalize="none"
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                 />
-                <span className="frow-t dim sec-at">{st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}</span>
+                <span className="frow-t dim sec-at">
+                  {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
+                  {n === "github" && <TokenLink href={GITHUB_TOKEN_URL} tip="開啟 GitHub 的 fine-grained token 頁，已帶入名稱與 Contents 讀寫；repository 要自己選。" />}
+                  {n === "gitlab-bot-token" && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
+                </span>
               </FormRow>
             );
           })}

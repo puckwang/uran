@@ -1573,7 +1573,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值");
   await expect(gh).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定", /^設定於 \d{4}-\d{2}-\d{2}$/]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
@@ -1587,7 +1587,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   // 寫入後清空，placeholder 換成設定日期；值不在畫面上
   await expect(gh).toHaveValue("");
   await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}$/);
+  await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
   await expect(save).toBeDisabled();
   // agent 容器與 core daemon 在 uran start 後才拿到新值：提示並列出名稱
   await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");

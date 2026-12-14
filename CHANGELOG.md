@@ -13,7 +13,8 @@
 - Agent 頭像可選圖示 (`agents.<名稱>.icon`，16 個圖示)，與同時執行的任務數 (`agents.<名稱>.parallel`，1–8，預設 1)
 - WebUI「GitLab」頁可切換卡片檢視 (同處理序列)，並可勾選多個 MR、Issue 批次分派給 Agent (`POST /api/tasks/dispatch`，最多 50 個)：立即開始時排隊，daemon 依 Agent 的同時執行數依序開始；不受信任的項目不自動開始
 - WebUI 對話顯示 Agent 的計畫進度：以 Task 工具 (`TodoWrite`、`TaskCreate`、`TaskUpdate`) 列出的步驟顯示在對話頂端 (完成數、進行中的項目，可展開)，Thread 卡片與對話清單顯示完成數；Thread 的提示詞要求先列計畫再實作
-- WebUI 對話頁：tool 呼叫預設隱藏，只顯示執行中的一個 (「⋯ → 顯示所有 tool 呼叫」)；正常的回合結束不顯示；移除「變更」分頁；內容寬度可選窄、標準、寬、全寬；點 Thread 以左右分割在右側開啟 (寬度可拖曳)
+- WebUI 對話頁：tool 呼叫預設隱藏，只顯示執行中的一個 (「⋯ → 顯示所有 tool 呼叫」)；「執行中」在所有訊息的最下面、與訊息同一欄；正常的回合結束不顯示；移除「變更」分頁；內容寬度可選窄、標準、寬、全寬；點 Thread 以左右分割在右側開啟 (寬度可拖曳)
+- WebUI 的 Secret 與「設定 → GitLab」有「建立 token」連結：GitHub 帶入 fine-grained PAT 的名稱與 Contents 讀寫；GitLab 依 `gitlab.url` 帶入名稱與 `api` scope (只限 https 網址)
 - WebUI 對話的回合進行中仍可輸入：送出的訊息排入 (最多 5 則，可取消)，回合結束後合併成下一個回合自動送出 (`POST /api/chats/unqueue`)
 - agent 可直接 push：`push` 不必帶任務 (用 claim 中的同專案任務或建立 repo 任務)，容器內的 `git push` 經 `git-remote-uran` 轉成 `push`；新分支與 uran 建立的分支直接推，別人的既有分支依新設定 `gitlab.push_foreign` (預設詢問，只限 fast-forward)，預設分支一律拒絕
 - `clone`、`checkout` 一併取得同一個 GitLab、範圍內的 submodule (深度 2、最多 20 個)，範圍外的列在 `skipped_submodules`

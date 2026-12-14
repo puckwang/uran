@@ -275,6 +275,10 @@ claim 中卻沒有 session 的任務標為卡住。
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
+- 建立 token 的連結 (新分頁)：
+    - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。
+    - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱、說明與 `api` scope (GitLab 14.1 起可預填)。GitLab 設定頁依輸入中的網址產生。
+    - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的 fine-grained token 沒有預填的網址，要在頁面上改選類型與權限。
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。

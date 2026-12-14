@@ -4589,12 +4589,14 @@ button.ov-quota:hover {
 .ch-end summary {
   cursor: pointer;
 }
+/* 執行中：在所有訊息的最下面，與訊息同一欄 */
 .ch-run {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  font-size: 12px;
+  gap: 8px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 16px auto 0;
+  font-size: 13px;
 }
 .ch-permit {
   display: flex;
@@ -5982,4 +5984,15 @@ button.ov-quota:hover {
 
 .navc-row .plan-bar {
   width: 24px;
+}
+
+/* 建立 token 的連結 (Secret、GitLab 設定)：與前面的文字同一行 */
+.tok-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sec-at .tok-link {
+  margin-left: 8px;
 }

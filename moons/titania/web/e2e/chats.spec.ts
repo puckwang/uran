@@ -82,6 +82,13 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(first).toHaveValue("在 team/app\n加上匯出 CSV");
   await first.fill("在 team/app 加上匯出 CSV");
   await first.press("Enter");
+  // 執行中：在所有訊息的最下面，與訊息同一欄 (回合很快就到權限詢問，一次取位置)
+  const geo = await page.waitForFunction(() => {
+    const run = document.querySelector(".ch-run")?.getBoundingClientRect();
+    const list = document.querySelector(".ch-items")?.getBoundingClientRect();
+    return run && list ? { dx: Math.abs(run.left - list.left), below: run.top >= list.bottom } : null;
+  });
+  expect(await geo.jsonValue()).toEqual({ dx: 0, below: true });
   await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
 
   const main = page.getByRole("region", { name: "對話", exact: true }).last();
