@@ -30,7 +30,7 @@ Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 
 ## 3. 建立 Agent
 
-在「Agent」按「新增 Agent」，名稱填 `main`，Environment 選 `default`。
+在「設定 → 管理 Agent」按「新增 Agent」，名稱填 `main`，Environment 選 `default`。
 
 第 2 步執行過 `uran agent` 時，`main` 已經自動建立，可以直接到第 4 步。
 
@@ -38,7 +38,7 @@ Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 |---|---|
 | 容器內的工作目錄 | `/workspace/main` |
 | 主機上的位置 | `~/uran-workspace/main` |
-| 預設 | 並行數 1、每個任務 15 分鐘、沒有 Auto 規則 |
+| 預設 | Default Environment |
 
 ## 4. 交一個任務
 
@@ -50,13 +50,13 @@ Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 | 內容 | 在 README.md 寫一段自我介紹 |
 | Agent | `main` |
 
-再到 `main` 的 Agent 頁按「開啟 Auto」。Auto 在背景開 session 處理指定給它的任務，不用開終端機。
+建立後在任務面板按「開始」。uran 在背景開 session 處理，不用開終端機；也可以在對話中請 Agent 接手 (「把任務 3 做完」)。
 
 | 想看 | 在哪裡 |
 |---|---|
 | 進度與結果 | 總覽的處理序列、完成序列；點任務開啟任務面板 |
 | agent 的提問 | 任務標「等待回答」，在任務面板回答，任務重新排隊 |
-| agent 的輸出 | 「稽核紀錄 → Auto log」、「稽核紀錄 → Tool」 |
+| agent 的輸出 | 任務面板的對話、「稽核紀錄 → 任務執行」、「稽核紀錄 → Tool」 |
 
 想在旁邊看著 agent 做事，改在終端機執行 `uran agent`，對它說「查 Task List，有任務就 claim 並處理」，見 [CLI](cli/agents.md#uran-agent)。
 
@@ -100,9 +100,9 @@ workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主
 | 想做 | WebUI | 文件 |
 |---|---|---|
 | 讓 agent 用 GitHub | 「設定 → 網路白名單」加入 `github.com`，「設定 → Secret」填入 `github` | [CLI](cli/README.md#uran-secret) |
-| 多個 agent 各自分工 | 「Agent」新增，「Auto」調整分派順序 | [CLI](cli/agents.md#uran-agent) |
-| 不同 agent 用不同白名單 | 「Environment」新增，在 Agent 頁選用 | [Environment](cli/agents.md#uran-env) |
-| 依規則自動接任務 | Agent 頁的 Auto 規則 | [Auto](cli/agents.md#uran-auto) |
+| 多個 agent 各自分工 | 「設定 → 管理 Agent」新增，任務指定給它 | [CLI](cli/agents.md#uran-agent) |
+| 不同 agent 用不同白名單 | 「設定 → 管理 Environment」新增，在 Agent 頁選用 | [Environment](cli/agents.md#uran-env) |
+| 調整 agent 的 GitLab 權限 | 「設定 → 權限」 (允許、詢問、拒絕) | [GitLab 設定](gitlab/configuration.md) |
 | 讓 agent review GitLab 的 MR | 「設定 → GitLab」 | [GitLab](gitlab/README.md) |
 | 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](claude-settings.md) |
 | WebUI 各頁的操作 | | [WebUI 畫面](web/screens.md) |

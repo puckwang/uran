@@ -35,7 +35,7 @@ sequenceDiagram
 
 - Agent 設定 [`coordinates`](../configuration.md#agentsname) 列出的 Agent 才能被它的對話指揮
 - 主對話：這個 Agent 在 WebUI 開始的對話 (來源 `web`)
-    - Auto 的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
+    - 任務回合的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
     - Thread 不能再開 Thread (只有兩層)
 - 指揮與回報的 tool 見 [MCP tool](../mcp-tools.md#thread)
 

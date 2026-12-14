@@ -1,8 +1,8 @@
 # 對話
 
-在 WebUI 對 Agent 下指令、即時看它的輸出、回答它的權限詢問、接著講下一句。Auto 的每次執行也是一段對話，結束後可以接續。整體的連線與權限見 [WebUI](README.md)。
+在 WebUI 對 Agent 下指令、即時看它的輸出、回答它的權限詢問、接著講下一句。任務回合 (任務面板的「開始」) 也是一段對話，結束後可以接續。整體的連線與權限見 [WebUI](README.md)。
 
-範例：在「對話」選 Agent `main`，輸入「在 team/app 加上匯出 CSV」。畫面即時顯示 Agent 的文字、tool 呼叫與結果。它要執行 `npm test` 時出現權限詢問，按「允許」。回合結束後輸入「檔名加上日期」，Agent 接著同一段對話繼續。
+範例：在「新增對話」選 Agent `main`，輸入「在 team/app 加上匯出 CSV」。畫面即時顯示 Agent 的文字、tool 呼叫與結果。它要執行 `npm test` 時出現權限詢問，按「允許」。回合結束後輸入「檔名加上日期」，Agent 接著同一段對話繼續。
 
 ## 運作原理
 
@@ -34,10 +34,9 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 
 | 方式 | 入口 | 結果 |
 |---|---|---|
-| 新對話 | 對話頁、Agent 頁的「新對話」 (新對話的畫面，不是對話框) | 以輸入的第一句開始第一回合 |
-| 立即開始 | 任務面板，`queued` 的任務 | daemon 以 Agent 的名義 claim 任務並開始，不必開 Auto |
+| 新對話 | 左側導覽的「新增對話」、全部對話與 Agent 頁的「新對話」 (新對話的畫面，不是對話框) | 以輸入的第一句開始第一回合 |
+| 立即開始 | 任務面板，`queued` 的任務 | daemon 以 Agent 的名義 claim 任務並開始 (任務回合) |
 | 繼續對話 | 任務面板，這個任務有對話時 | 開啟那段對話 |
-| Auto | daemon 交付任務時 | 建立一段來源為 `auto` 的對話 |
 
 | 情況 | 結果 |
 |---|---|
@@ -46,43 +45,43 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 | 稽核寫不進去 | 拒絕，不啟動 |
 | 立即開始：任務指定給別的 Agent | 只能用那個 Agent |
 | 立即開始：任務沒有指定 | 要選 Agent，任務改為指定給它 |
-| 立即開始：不受信任的任務還沒核准 | 409，先核准 `auto untrusted` |
+| 立即開始：不受信任的任務 | 要在確認對話框同意；沒有同意時 409 (舊版已核准的 `auto untrusted` 也可以) |
 | 立即開始：GitLab 任務而 oberon 沒連線 | 409 |
-| 立即開始：[觸發者限制](../tasks.md#claude-訂閱的觸發者限制)使 Auto 不啟動這個任務 | 409，規則與 Auto 相同 |
+| 立即開始：[觸發者限制](../tasks.md#claude-訂閱的觸發者限制)不允許開始這個任務 | 409 |
 | 立即開始：選「接續」這個 Agent 的一段 `idle` 對話 | 任務在那段對話的下一回合處理 |
 | 接續：Agent 已改到別的 Environment | 409，要開新對話 (對話固定在建立時的 Environment) |
 | 接續：Environment 改名後 | 可以：改名時對話跟著改成新名稱 |
 
-- 新對話是互動 session：觸發者限制下能做的事與 `uran agent` 相同；但不會讓同一個 Environment 執行中的 Auto 失去 Auto 身分 (`uran agent` 會)。
-- 立即開始的回合在觸發者限制下視為 Auto 的 session。
-- 提示不含 GitLab 上的文字，與 Auto 相同。
+- 新對話與立即開始的回合在觸發者限制下都以 Environment 的容器判斷，與 `uran agent` 相同。
+- 立即開始的提示不含 GitLab 上的文字。
 
 ### 回合
 
 - **時限**：[`web.chat_minutes`](../configuration.md#web) (預設 300 分鐘)，含立即開始的回合；到了由 daemon 停止，下一句接續同一個 session
     - 等使用者回答權限詢問的時間不計入，最多不計入時限本身 (牆上時間最多兩倍)；10 分鐘沒回答而逾時的計入
-    - Auto 執行的回合用 Agent 的 `task_minutes`，等待都計入
-- **權限**：Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 Auto 相同
+- **權限**：Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 `uran agent` 相同
     - 不受信任的任務留下的對話，接續的回合也不載入會執行 repo 程式的 LSP
     - 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣
 - **模型**：Agent 的 `model`
 - **claude 的 session**：claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的
 - **事件檔到 16 MiB**：停止回合，之後的輸出不記錄；回合結束的事件寫明原因，對話為 `failed`
-    - Auto 的回合同樣停止，任務標為 failed
-- **下一句**：只有 `idle`、`review`、`failed` 的對話可以送出
-    - 回合進行中送出時回 409，要先停止
+    - 任務回合同樣停止，任務標為 failed
+- **下一句**：`idle`、`review`、`failed` 的對話直接開始下一個回合
+    - 回合進行中 (`running`、`waiting`) 送出時排入，最多 5 則；回合結束後合併成一句 (以空行分隔) 自動開始下一個回合
+    - 排入的訊息顯示在輸入框上方，可逐則取消；停止回合、封存時一併清除
+    - 排入的訊息存在 `tasks.db`，daemon 重啟後仍在
 - **停止**：10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle`
-    - 回合 claim 的任務標為 `failed`，規則同 Auto 的 session 被停止
+    - 回合 claim 的任務標為 `failed`
 - **任務結束**：Agent 以 `complete_task` 結束任務後，對話留著，可以再送下一句
     - 之後的回合沒有 claim 中的任務
-- **來源為 `auto` 的對話**：在 WebUI 送出下一句後，那些回合的權限詢問由你回答
+- **來源為 `auto` 的對話** (任務回合與舊版 Auto)：在 WebUI 送出下一句後，那些回合的權限詢問由你回答
 - **等核准**：回合中的 tool 呼叫要核准時，回合不結束，等你決定最多 10 分鐘，見 [MCP tool](../mcp-tools.md)
     - 來源為 `web` 的回合：等待的時間不計入時限，同權限詢問
-    - Auto 的回合：計入 `task_minutes`
+    - 任務回合：計入時限
 - **核准後自動接續**：回合在等核准時已經結束 (10 分鐘還沒決定、逾時)，之後你核准或拒絕了這個回合的核准；或回合中核准、但 miranda 已不再等待而沒有用掉的，回合結束後也接續
     - 對話是 `idle`、`review`、`failed` 時，daemon 自動送出下一句：`[uran] 核准 #<id> (<類型>) 已核准，請繼續。` 或 `…已拒絕。`
     - 同一個回合有多個核准時，最後一個決定後送一次，列出每一個的結果
-    - 對話是 `closed`、正在回合中、已經送出下一句、回合是你按「停止」結束的時不送；Auto 的對話與立即開始的回合也一樣送，規則同送出下一句
+    - 對話是 `closed`、正在回合中、已經送出下一句、回合是你按「停止」結束的時不送；任務回合也一樣送，規則同送出下一句
     - 送不出去時 (Agent 已刪除、對話到達大小上限、Environment 無法啟動等) 對話顯示一則失敗的結果，不再重試，要你自己送出下一句
     - 同一個請求在之後的回合再提出時沿用同一個核准，接續的是最後提出的那個回合
     - 在終端機以 `uran agent` 開的 session 不會自動接續，要你告訴 Agent
@@ -91,7 +90,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 
 | 狀態 | 何時進入 | 可以做 |
 |---|---|---|
-| `running` | 開始、送出下一句、Auto 交付任務、權限詢問回答後 | 停止 |
+| `running` | 開始、送出下一句、排入的訊息自動送出、權限詢問回答後 | 停止、排入下一句 |
 | `waiting` | 有權限詢問還沒回答 | 允許、拒絕、停止 |
 | `idle` | 回合正常結束，或被使用者停止；取消封存 | 送出下一句、封存 |
 | `review` | Thread 回報待審查後回合正常結束，見 [Thread](threads.md#狀態) | 同 `idle` |
@@ -117,7 +116,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 回合被停止、daemon 重啟 | 視為拒絕 |
 | 同一個詢問回答第二次 | 409 |
 | 來源為 `auto` 的回合遇到詢問 | 一律拒絕，不詢問 |
-| 不受信任的任務 (立即開始，或接續它留下的對話) 遇到詢問 | 一律拒絕，不詢問，與 Auto 相同 |
+| 不受信任的任務 (立即開始，或接續它留下的對話) 遇到詢問 | 一律拒絕，不詢問 |
 | managed-settings 與 Tool 權限的 `deny` | 不詢問，直接拒絕 |
 | 同一段對話已有一個詢問還沒回答 | 新的詢問拒絕 |
 
@@ -132,7 +131,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中的小字 |
 | Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md) |
-| tool 呼叫 | 名稱與輸入，預設收合 |
+| tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |
 | tool 結果 | 純文字，預設收合 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
 | 回合結束 | 結果、耗時、用量 |
@@ -164,7 +163,8 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟) |
 | `GET /api/chats/events?id=&after=` | `after` 之後的事件，一次最多 200 筆 |
 | `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
-| `POST /api/chats/send` | 下一句：`{id, text}` |
+| `POST /api/chats/send` | 下一句：`{id, text}`；回合進行中時排入 (最多 5 則)，回合結束後合併成下一個回合 |
+| `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |
 | `POST /api/chats/reopen` | 取消封存：`{id}`；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段時 409 |
@@ -184,7 +184,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -214,8 +214,8 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 每段對話 16 MiB | 回合進行中到達時停止回合；之後不能再送出下一句，要開新對話 |
 | 合計 2 GiB | 依最後活動刪除最舊的 `closed` 對話；仍超過時刪除最舊的 `idle`、`review`、`failed` 對話 (回合進行中的不刪) |
 | 封存後 30 天 | 刪除 (30 天沒有活動而封存的，從封存時起算：最後活動後 60 天) |
-| 刪除的對話 | Auto 執行紀錄的對話一併清除 |
-| 在 WebUI 開始的未封存對話 200 段 | 開始新對話、取消封存時 409 (Auto 的對話不算) |
+| 刪除的對話 | 任務回合紀錄的對話一併清除 |
+| 在 WebUI 開始的未封存對話 200 段 | 開始新對話、取消封存時 409 (任務回合的對話不算) |
 
 ## 限制
 

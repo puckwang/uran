@@ -134,7 +134,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **權限詢問**
     - 內側：[對話](web/chats.md#權限詢問)中 Agent 的 tool 呼叫
     - 外側：Tool 權限 `ask` 之後的操作
-    - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；Auto 與不受信任的任務不詢問，一律拒絕
+    - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；任務回合與不受信任的任務不詢問，一律拒絕
         - `deny` 規則不經過詢問；逾時、停止、daemon 重啟都視為拒絕
         - 詢問只接受來自對話所屬 Environment 的固定 IP 與主機紀錄中的 session
 - **對話紀錄**
@@ -220,8 +220,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
     - session id 由 `list_agents` 列出，可冒用別的 session 回報用量
-    - WebUI 對話的回合與 Auto 在同一個 Environment 時，可冒用 Auto 的 session id 操作 Auto claim 的 GitLab 任務 (API key 多人時)；兩者都是 `claude -p`、相同的容器環境
-    - 「只有 claim 的 agent 能完成」、「直接 claim 只限符合自己規則的任務」只防誤操作，不防惡意 agent
+    - 「只有 claim 的 agent 能完成」、「`claim` 權限為詢問時要核准」只防誤操作，不防惡意 agent
 - **supervisor 可被冒用**：同上，任何 agent 可用 supervisor 的名稱呼叫 `guide`，對被監督 Agent 送建議
     - 也可用被監督 Agent 的名稱先取得建議再確認送達，讓建議不送給它
     - 這時總覽仍顯示為已送達
@@ -239,7 +238,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆
-    - WebUI 在 Auto 執行超過 2 分鐘卻沒有任何回報時警示
+    - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作
@@ -259,20 +258,24 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 未啟用 `allowManagedHooksOnly`，因為它也會停用使用者自訂的 hooks
 - **C# LSP 執行 repo 的程式**：`agent.lsp` 有 `csharp` 時，打開 C# 專案就會執行 MSBuild 與專案內的 target
     - `uran agent` 的 session 處理不受信任的 MR 時也一樣
-    - 只有 Auto 處理 `untrusted` 任務的 session 不載入 C# LSP
+    - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
 - **bot 觸發自己**：`bot_username` 加入信任名單時，agent 的輸出會成為下一個 agent 的可信指示
     - 這些輸出包括留言、MR 描述、觸發 label
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
     - GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時，只有 label 觸發有效
-- **Auto 無人看管**：Auto 開啟期間，agent 不經人確認就處理符合規則的 MR、Issue 與任務
-    - 留言、push、開 MR 依 `allow`
-    - 被 prompt injection 時沒有人即時發現
-    - 不受信任的任務先經核准
-    - 核准關卡不變
-    - 有期間、並行數與每個任務的時間上限
-- **核准關卡**：`gitlab.approval.push_ci = auto` 時，agent 改 CI 設定不經人確認就推送並觸發 CI
+- **GitLab 操作預設允許**：`clone`、`push`、`create_mr`、`comment`、`issue_update`、`claim` 預設允許，agent 不經人確認就 clone、推新分支、開 MR、在任務內留言
+    - 被 prompt injection 時沒有人即時發現；可在「設定 → 權限」改成詢問或拒絕
+    - 預設分支一律拒絕，別人的既有分支預設詢問 (`gitlab.push_foreign`)，force push 依 `gitlab.force_push`
+    - 留言照常清洗；不受信任的任務接手前一律核准
+- **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
+    - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
+    - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
+- **submodule**：`clone`、`checkout` 一併取得同一個 GitLab、範圍內的 submodule
+    - `.gitmodules` 是 repo 作者寫的：URL 換算後要在範圍內，路徑不可穿越、不可以 `-` 開頭，`update = !指令` 不執行；深度 2、總數 20
+    - 範圍外的 submodule 不取得，只列出
+- **核准關卡**：`push_ci` 為允許時，agent 改 CI 設定不經人確認就推送並觸發 CI
     - `approve = auto` 時，bot 的 approve 直接計入合併規則
     - `gitlab.allow.approve` 預設關閉
     - 開啟且 `approve = ask` 時，每次都要使用者核准，核准後 bot 的 approve 計入合併規則
@@ -319,7 +322,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 所有 agent 知道 SHA 就讀得到
     - agent 的 repo 在下次 `git fetch origin` 之前仍有舊的 `origin/<branch>`
     - 磁碟用量只增加
-    - 要清除或回收空間時，停止服務後刪除整個 mirror
+    - 要清除或回收空間時，在 WebUI「設定 → 維護」刪除沒有使用的 mirror (有 repo 使用、10 分鐘內 fetch 過的不刪)，或停止服務後刪除
     - 以它為 alternates 的 repo 會因此失效
 - **checkout、clone 排隊時 core 逾時**：同一個專案的 mirror 一次只有一個 fetch
     - 排隊等 lock 的時間加上 fetch 可能超過 core 的 600 秒
@@ -346,7 +349,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 核准後交付的是當下的 HEAD
     - 進行中的任務收到新的觸發直接併入，不重新確認
 - **WebUI 被攻破**：titania 或前端被攻破時，可做所有網頁的日常操作
-    - 例如核准、放寬白名單與 Environment、放寬 GitLab 與 Auto 設定、開啟 Auto、開始套件學習模式、開啟轉送
+    - 例如核准、放寬白名單與 Environment、放寬 GitLab 設定與權限、開始套件學習模式、開啟轉送
     - 也可改寫 Agent 的 Tool 權限、`CLAUDE.md` 與使用者層級的 `CLAUDE.md`、`settings.json`
     - 高風險欄位的確認也在網頁
     - 可開始[對話](web/chats.md)、在 Tool 權限內指揮 Agent、替你回答權限詢問

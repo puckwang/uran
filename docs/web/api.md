@@ -18,10 +18,10 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`) |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
-| | 有 session、Auto 開啟、持有或被指定任務時拒絕 |
+| | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
 | `GET /api/environments` | Environment，含 `settings`、`claude_edit` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
@@ -37,7 +37,7 @@
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |
 | `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body}` |
-| | `kind` 省略為 `mr`，`agent` 省略時由 Auto 的規則挑選 |
+| | `kind` 省略為 `mr`，`agent` 省略時不指定 |
 | `POST /api/tasks/transfer` | 轉移：`{id, to}` |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
@@ -70,12 +70,9 @@
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
 | `GET /api/settings/migrations`、`POST …/migrations/apply` | 等待確認的設定遷移、套用 `{name}` |
-| `GET /api/auto` | Auto 的狀態 |
-| `POST /api/auto/start` | 開啟：`{agent, minutes}` |
-| `POST /api/auto/stop` | 關閉：`{agent}` |
-| | 空 body 或沒有 `agent` 時關閉全部 |
-| `POST /api/auto/order` | 分派順序：`{agents}` |
+| `GET /api/auto` | 任務回合的狀態：執行中、等待中、執行紀錄、完成序列 |
 | `GET /api/mirrors` | mirror 清單 |
+| `POST /api/mirrors/delete` | 刪除沒有使用的 mirror：`{project_id}` |
 | `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json` |
 | | `statusline`：status line 腳本 |
 | | `items`：加入的 Skill、Rule、Plugin 等 |

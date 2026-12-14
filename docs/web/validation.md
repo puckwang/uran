@@ -53,10 +53,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `agent`：空白或 agent 名稱規則
     - `hosts`、`packages` 的 `agent` 只能空白
     - 其他同稽核查詢
-- **log**：`service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`auto`、`daemon`
+- **log**：`service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`tasks`、`daemon`
     - `lines`：100、500、1000
-- **分鐘數，整數**：Auto：1 到 1440
-    - 學習模式：1 到 60
+- **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`

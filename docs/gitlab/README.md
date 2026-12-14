@@ -105,24 +105,21 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
 | 開 MR | `create_mr`、`push` | |
 | merge | 不能 | |
-| 一併處理其他 MR | `review_mr` | 有 MR 不符合 Auto 規則時 |
+| 一併處理其他 MR | `review_mr` | 有 MR 不能直接接手時 |
 
-開關預設開啟，`approve`、`mr_update` 除外。
+權限 (允許、詢問、拒絕) 與預設值見 [GitLab 設定](configuration.md)。
 
 ## push 的分支
 
-- **bot 的分支**：`gitlab.branch_prefix` 或 `gitlab.extra_branch_prefixes` 任一個開頭
-    - `branch_prefix` 預設 `uran/`
-    - 不是預設分支
-    - 已存在的分支沒有保護：GitLab 分支的 `protected`
-    - 新分支由 GitLab 依權限判斷
-    - 已有的開啟中 MR 由 bot 建立
-- **別人開的 MR 的來源分支**：不受 `branch_prefix` 限制
-    - 只限同一個專案的分支，fork 的 MR 拒絕
-    - 不是預設分支、沒有保護
+- **可以直接推**：預設分支以外、沒有保護的分支
+    - 新分支 (GitLab 上還沒有；GitLab 再依 bot 的權限判斷)
+    - uran 建立的分支：這個 uran 推過而建立的 (記在任務)，或以 `gitlab.branch_prefix` (預設 `uran/`)、`gitlab.extra_branch_prefixes` 開頭的 (大小寫要相同)
+- **別人的分支**：已存在、不是 uran 建立的分支，或別人開的 MR 的來源分支
+    - 依 [`gitlab.push_foreign`](configuration.md)：`ask` (預設) 每次都要核准，核准綁定 commit；`allow` 直接推；`deny` 拒絕
     - 只能 fast-forward，不可 force push
-    - **每次 push 都要核准** `push ci`，核准綁定 commit
-    - 摘要 `OTHER'S MR: pushes to the source branch of !<iid> opened by @<作者>`
+    - 只限同一個專案的分支，fork 的 MR 拒絕
+    - 別人的 MR 的核准摘要 `OTHER'S MR: pushes to the source branch of !<iid> opened by @<作者>`
+- **預設分支**：一律拒絕，不受權限影響
 - **空專案**：第一次 push 的分支成為預設分支，之後不能再 push 到它
     - 修改推到新的分支再開 MR
 - **force push**：不是 fast-forward 的 push 依 [`gitlab.force_push`](configuration.md)：`deny`、`ask` 或 `allow`

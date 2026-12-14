@@ -44,17 +44,17 @@ pub enum Command {
         /// 編輯容器內 agent 改檔或執行指令前不先詢問 (結束後仍需確認差異)
         #[arg(long, requires = "edit_claude")]
         no_ask: bool,
-        /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session、Auto 開啟或持有任務時拒絕
+        /// 刪除這個 Agent (設定與 Tool 權限；workspace 的資料夾保留)。有 session 或持有任務時拒絕
         #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude"])]
         remove: bool,
-        /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、Auto 開啟、持有任務或待核准時拒絕
+        /// 改名：搬移 workspace 的資料夾與 Tool 權限；有 session、持有任務或待核准時拒絕
         #[arg(long, value_name = "NEW", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove"])]
         rename: Option<String>,
         /// 設定 Agent 的模型 (claude 的 `--model`，例：opus、sonnet)；`default` 清除。下一個 session 生效
         #[arg(long, value_name = "MODEL", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         model: Option<String>,
         /// 設定 Agent 的 permission mode (default、acceptEdits、plan、auto、dontAsk；不含 bypassPermissions)；
-        /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與 Auto 都適用，下一個 session 生效
+        /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與任務回合都適用，下一個 session 生效
         #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         permission_mode: Option<String>,
         /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
@@ -205,7 +205,7 @@ pub enum TaskCmd {
         /// 指定 Issue (`<專案>#<iid>`)：建立這個 Issue 的任務 (同 --mr)
         #[arg(long)]
         issue: Option<String>,
-        /// 指定給 Agent (只有它能 claim，Auto 只交給它)；--mr、--issue 省略時由 Auto 的規則挑選
+        /// 指定給 Agent (只有它能 claim)；省略時不指定，任何 Agent 依 claim 權限接手
         #[arg(long)]
         agent: Option<String>,
     },
@@ -268,7 +268,7 @@ pub enum ChatCmd {
 pub enum DecoyCmd {
     /// 列出被鎖住的 Environment (時間、誘餌檔、事件)
     List,
-    /// 確認後解除鎖住：下一個 session 或 Auto 再啟動這個 Environment
+    /// 確認後解除鎖住：下一個 session 或任務回合再啟動這個 Environment
     Ack { environment: String },
 }
 

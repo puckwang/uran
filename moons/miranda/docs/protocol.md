@@ -28,12 +28,12 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 | tool | 參數 | 結果 | 等 core |
 |---|---|---|---|
-| `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務；自己 claim 中的任務有 `ask_human` 的問答時帶 `questions` (Auto 由 daemon 直接 claim，從這裡拿到回答) | |
+| `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務；自己 claim 中的任務有 `ask_human` 的問答時帶 `questions` (任務回合由 daemon 直接 claim，從這裡拿到回答) | |
 | | | 前者不含指定給別的 agent 的 | |
 | | | `new_triggers`：處理中又被 @ 或再次觸發的次數 | |
 | `claim_task` | `id` | 完整任務，含內文 | |
 | | `approval_id`：選用 | 只能 claim 等待中的任務 | |
-| | | 不是指定給自己、也不符合自己的 Auto 規則時，第一次回傳 `pending_approval` | |
+| | | 未指派的依 `claim` 權限：詢問或不受信任時第一次回傳 `pending_approval`，拒絕時錯誤 | |
 | `complete_task` | `id` | 只能完成自己 claim 的任務 | |
 | | `status`：`done`、`failed` | agent 名稱可偽造，見 [Task List](../../../docs/tasks.md) | |
 | | `result`：UTF-8 ≤ 64 KiB | | |
@@ -57,7 +57,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `body`：1..=64 KiB，不可只有空白 | 含秘密、清洗後太長、等待中的回覆超過 3 則時為錯誤 | |
 | | | `approval_status`：`used` 已發出、`denied` 拒絕或不能發出、`expired` | |
 | `review` | `id`、`action` | `approve`、`unapprove` 第一次回傳 `pending_approval` | 60 秒 |
-| | `action`：`approve`、`unapprove`、`request_changes`、`reviewed` | `gitlab.approval.approve = auto` 時直接送出 | |
+| | `action`：`approve`、`unapprove`、`request_changes`、`reviewed` | `approve` 權限為允許時直接送出 | |
 | | `body`：選用，≤ 64 KiB。留言設為 internal 時 `reviewed` 不送 `body`，也不檢查長度 | `request_changes` 以「要求修改」留言發出，需要 `allow.comment` | |
 | | `approval_id`：選用，只對 `approve`、`unapprove` 有作用，`reviewed` 帶了會拒絕 | `allow.approve` 開啟時，`request_changes` 另撤回 bot 的 approve | |
 | | | 撤回不需核准，失敗時忽略 | |
@@ -71,12 +71,12 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `link_repo` | `path`：1..=1024 bytes | 登記 repo，回傳 `id`、`repo` | 60 秒 |
 | | core 再檢查去掉 `/workspace/<agent>/` 後 1..=512 bytes | | |
 | | `project`：1..=255 | | |
-| `push` | `id`、`branch` | 需要核准時回傳 `pending_approval` | 1300 秒 |
-| | `repo`：自己登記的 repo | 改到 CI 設定，`gitlab.approval.push_ci = auto` 時不需要 | |
+| `push` | `id`：選用 (省略時用自己 claim 中同專案的任務，或建立 repo 任務)、`branch` | 需要核准時回傳 `pending_approval` | 1300 秒 |
+| | `repo`：自己登記的 repo | 改到 CI 設定，`push_ci` 權限為允許時不需要 | |
 | | `approval_id`：選用 | 空專案的第一次 push | |
 | | | 超過 50 個 commit 或 50 MB | |
 | | | force push，`gitlab.force_push = ask` 時 | |
-| | | 別人 MR 的來源分支 | |
+| | | 別人的既有分支 (含別人 MR 的來源分支)，`gitlab.push_foreign = ask` 時 | |
 | `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 60 秒 |
 | | `target_branch`：選用 | | |
 | `todo_list` | `all`：選用，含 done | 自己的 todo：`todo_id`、`text`、`status`、`task_id`、`created`、`updated` | |
@@ -111,7 +111,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 有 `checklist_id` 時分頁：`total`、`items`、`next_offset` | |
 | | | 有 `checklist_id`：項目的 `item_id`、`file`、`start`、`end` (新版的行號)、`tags`，依檔案與行號排序 | |
 | | | 其他 agent 的 checklist 回報不存在 | |
-| `request_related_mrs` | `id` | 每個 MR 都符合自己的 Auto 規則時直接處理 | 1300 秒 |
+| `request_related_mrs` | `id` | 每個 MR 都能直接接手時直接處理 | 1300 秒 |
 | | `mrs`：1..=20 個 `{project, iid}` | 否則第一次回傳 `pending_approval` | |
 | | `reason`：1..=1000 字元 | 每個 MR 的 `status` 與 `task_id` | |
 | | `approval_id`：選用 | `status`：`claimed`、`held_by`、`held`、`failed` | |
@@ -145,7 +145,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
-| `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`；Auto 不再挑選 | |
+| `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
 | | `reason`：1..=1000 字元 | | |
 | `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]` | |
 | `transfer_task` | `id` | `{id, claimed_by}` | 60 秒 |

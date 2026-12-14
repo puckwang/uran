@@ -24,7 +24,7 @@
     - 衛星原始碼內嵌白名單、Containerfile 鎖定、留言清洗、Task List
     - 控制通道的惡意請求
     - 使用者層級 Claude 設定、掛載點與容器內 managed 設定的檢查
-    - Environment 的白名單與 Tool 權限、Auto 的分派與核准
+    - Environment 的白名單與 Tool 權限、任務回合與核准
 - `core/tests/sandbox.rs`：compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試
     - 安裝與檢查腳本的繞過案例
     - 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過

@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, ChatUnqueue,
-    DiffView, QueuedView, ThreadList,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted,
+    ChatUnqueue, DiffView, QueuedView, ThreadList,
 };
 
 use super::chat::{self, Spec};
@@ -513,7 +513,10 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
             &ctx.home,
             &c.id,
             c.turn,
-            vec![store_chats::event("notice", Some(format!("queued messages were not sent: {why}")))],
+            vec![store_chats::event(
+                "notice",
+                Some(format!("queued messages were not sent: {why}")),
+            )],
         );
     }
     true
@@ -527,7 +530,12 @@ pub(super) fn unqueue(ctx: &Context, actor: &Username, a: &ChatUnqueue) -> OpRes
     if !s.inbox(&c.id).map_err(internal)?.iter().any(|m| m.id == id) {
         return Err("the message has already been sent or canceled".into());
     }
-    audit_first(ctx, "chat", Some(actor), json!({"action": "unqueue", "chat": c.id, "queue_id": id}))?;
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "unqueue", "chat": c.id, "queue_id": id}),
+    )?;
     if s.inbox_remove(&c.id, id).map_err(internal)? {
         Ok(json!({}))
     } else {
@@ -873,7 +881,10 @@ mod tests {
         let q = call(&c, "chats.send", json!({"id": running, "text": "first"}));
         let qid = q["result"]["queued"].as_i64().unwrap_or_else(|| panic!("{q}"));
         for i in 1..store_chats::MAX_INBOX {
-            assert_eq!(call(&c, "chats.send", json!({"id": running, "text": format!("m{i}")}))["ok"], true);
+            assert_eq!(
+                call(&c, "chats.send", json!({"id": running, "text": format!("m{i}")}))["ok"],
+                true
+            );
         }
         assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("already waiting"));
         let page = call(&c, "chats.events", json!({"id": running, "after": 0}));
@@ -881,7 +892,10 @@ mod tests {
         assert!(audits(&c).contains("\"action\":\"queue\""));
         let other = chat_in(&c, "idle");
         assert!(err(&call(&c, "chats.unqueue", json!({"id": other, "queue_id": qid}))).contains("already been sent"));
-        assert_eq!(call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))["ok"], true);
+        assert_eq!(
+            call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))["ok"],
+            true
+        );
         assert!(err(&call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))).contains("already been sent"));
         assert_eq!(s.inbox(&running).unwrap().len(), store_chats::MAX_INBOX - 1);
         // 回合還在進行：不送出

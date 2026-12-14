@@ -169,9 +169,9 @@ impl Route {
             | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
             | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop
             | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
-            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsUnqueue | ChatsPermit
-            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsUnqueue
+            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }

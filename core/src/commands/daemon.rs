@@ -623,10 +623,6 @@ impl Env {
         g
     }
 
-    /// 請求來自這個 agent 執行中的 Auto session (session 紀錄由主機寫入)，且同一個 Environment 沒有互動 session。
-    /// session id 與 agent 名稱都是容器內的 client 帶的 header，同一個容器的程序讀得到 (`list_agents`、`/proc`)，
-    /// 所以信任的邊界是 Environment 的容器：有互動 session 時一律不算 Auto (WebUI 對話的回合不算互動 session，
-    /// 見 [`agent::LiveSession::demotes_auto`])。
     /// 條款風險的容器檢查 ([`crate::terms::Terms::needs_key`])：不需要時為 `true`；需要時為這個 agent 的 Environment 容器
     /// 載入了 API key (在容器內以 `test -n` 檢查，值不離開容器)。查不到 (沒有 Agent、容器引擎、容器沒有執行) 為 `false` (fail closed)
     fn key_ok(&self, task: &Task, agent: &str) -> bool {
@@ -2690,7 +2686,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             // 條款風險：轉移後由對方處理 (對方的 Environment 容器)
             env.terms().check_run(&t, env.key_ok(&t, to))?;
-            // 對方有執行中的 session 或任務符合它的規則：直接轉移；否則要使用者核准
+            // 對方有執行中的 session 或可以直接接手：直接轉移；否則要使用者核准
             let running = env.sessions().iter().any(|s| s.agent == to);
             let hash = payload_hash(&json!({"op": "transfer_task", "task": id, "from": agent, "to": to}));
             if !running && !may_take(&env.gitlab(), to, &t) {
@@ -2891,7 +2887,7 @@ const MAX_ASK_COMMENT: usize = 1500;
 
 /// `request_related_mrs` 的核准動作
 pub const RELATED_ACTION: &str = "related mrs";
-/// 接手不符合自己 Auto 規則的任務、轉給沒有 session 且規則不符的 agent、讀範圍外的 MR、請求套件的核准動作
+/// 接手不是指定給自己的任務 (claim 權限為詢問或不受信任)、轉給沒有 session 且不能直接接手的 agent、讀範圍外的 MR、請求套件的核准動作
 pub const CLAIM_ACTION: &str = "claim";
 pub const TRANSFER_ACTION: &str = "transfer";
 pub const READ_MR_ACTION: &str = "read mr";

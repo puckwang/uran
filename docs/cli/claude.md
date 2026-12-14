@@ -91,7 +91,7 @@ uran claude marketplace remove acme
     - 狀態：未加入、已加入、有新版本、不支援
 - `marketplace remove <名稱>`：只移除登錄
     - 已加入的 plugin 保留，但不能再以 `update` 從 marketplace 更新
-- **plugin**：唯讀掛進 agent 容器，`uran agent` 與 Auto 都載入
+- **plugin**：唯讀掛進 agent 容器，`uran agent`、對話與任務回合都載入
 - `remove <種類>/<名稱>`：種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins`
 
 WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏覽 marketplace，見 [WebUI](../web/README.md)。主機上的路徑只能用 CLI。

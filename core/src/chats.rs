@@ -1907,7 +1907,9 @@ impl Store {
     fn inbox_rows(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Queued>> {
         let mut stmt = self
             .conn
-            .prepare(&format!("SELECT id, chat, text, created_ms FROM chat_inbox {sql} ORDER BY id"))
+            .prepare(&format!(
+                "SELECT id, chat, text, created_ms FROM chat_inbox {sql} ORDER BY id"
+            ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map(p, |r| {
@@ -1940,4 +1942,3 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 }
-

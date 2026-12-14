@@ -967,19 +967,10 @@ pub struct LiveSession {
     pub id: String,
     pub agent: String,
     pub environment: String,
-    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (Auto 與立即開始)
+    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (任務回合)
     pub kind: &'static str,
-    /// Auto 處理的任務
+    /// 任務回合處理的任務
     pub task: Option<i64>,
-}
-
-impl LiveSession {
-    /// 同一個 Environment 有這個 session 時，core 不把 Auto 的請求當成 Auto (觸發者限制的容器邊界)。
-    /// 只有 `uran agent` 的互動 session (人在終端機操作，可以 `/login` 換成訂閱)；WebUI 對話的回合是 uran 以
-    /// `claude -p` 啟動、與 Auto 相同的容器環境，不影響同 Environment 的 Auto (對話本身仍不算 Auto)
-    pub fn demotes_auto(&self) -> bool {
-        self.kind == "agent"
-    }
 }
 
 /// session id 的格式：16 個小寫 hex

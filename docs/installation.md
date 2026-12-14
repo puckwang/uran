@@ -87,7 +87,7 @@ uran status
 
 - **image**：內嵌內容有變的 image 自動重建
 - **core daemon**：自動重啟
-    - Auto 的 session 仍在執行時不重啟，只警告
+    - 任務回合仍在執行時不重啟，只警告
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
 

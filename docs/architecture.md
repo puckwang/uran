@@ -120,7 +120,7 @@ flowchart LR
 | uran CLI | [`core/`](../core) | 建置、啟動與停止整個系統 |
 | | | 只在主機執行，不放進任何 image |
 | core daemon | [`core/`](../core)：`uran daemon` | 管控 Task List、驗證 agent 的請求、稽核 |
-| | | 執行 Auto 的 headless agent，停止閒置的 Environment 容器 |
+| | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
 | | | 接收 hook 的用量回報，轉給 core |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
@@ -136,12 +136,12 @@ flowchart LR
 
 | 名詞 | 意思 |
 |---|---|
-| Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>`、Tool 權限與 Auto 規則 |
+| Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>`、Tool 權限 |
 | Environment | 一個 agent 容器與它的網域、套件白名單 |
 | | 多個 Agent 可以共用，預設是 `default` |
-| Session | `uran agent` 或 Auto 的一次執行 |
+| Session | `uran agent`、對話或任務回合的一次執行 |
 | Task List | 交給 agent 的任務，存在主機的 core |
-| Auto | 一段時間內由 core daemon 以 Agent 的名義處理任務，無人看管 |
+| 任務回合 | 使用者開始的任務：core daemon 以 Agent 的名義以 `claude -p` 處理一個任務 |
 | 核准 | agent 的高風險操作停下，等使用者放行 |
 | workspace | 主機上掛給 agent 的工作區，預設 `~/uran-workspace` |
 | 衛星 | `moons/` 下的周邊服務 |
@@ -179,16 +179,16 @@ flowchart LR
 ## agent 容器
 
 ```
-Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
+Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
   └─ 屬於一個 Environment ── 一個容器：default 為 uran-agent，其他為 uran-agent-<名稱>
-       └─ Session：uran agent 或 Auto 的一次執行
+       └─ Session：uran agent、對話或任務回合的一次執行
 ```
 
 - **容器**：每個 Environment 一個，各有固定 IP，見[網路](#網路)
     - `default` 的容器 `uran-agent` 由 `uran start` 啟動
     - 其他 Environment 沿用 `default` 的設定，只換容器名稱、固定 IP 與 Claude 設定
     - 設定見 [configuration.md](configuration.md#agent-與-environment)
-- **生命週期**：`uran agent`、Auto 使用前啟動
+- **生命週期**：`uran agent`、對話、任務回合使用前啟動
     - `lifecycle = idle`：沒有 session 超過 `idle_minutes` 後由 daemon 停止
     - 有永久轉送或 WebUI 暫時轉送的 Environment 不算閒置
     - `lifecycle = always`：由 `uran start` 啟動
@@ -196,7 +196,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Auto 規則、Tool 權限)
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
     - 工作目錄是 `/workspace/<名稱>`
-    - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，Auto 也一樣
+    - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，對話與任務回合也一樣
     - plugin 名稱只接受英數與 `._-`
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
     - 各層的規則見[層級](claude-settings.md)

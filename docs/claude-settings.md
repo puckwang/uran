@@ -62,7 +62,7 @@
     - 每個清單最多 200 條，每條 1..=512 bytes，無控制字元
     - 新 Agent 的 `allow`：`mcp__uran`、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP`
     - `ask`、`deny` 為空，`WebFetch` 不預設允許
-    - headless 的 Auto 遇到 `ask` 等於拒絕
+    - headless 的任務回合遇到 `ask` 等於拒絕
 - **Environment 的 CLAUDE.md**：最多 64 KiB，第一次使用時建立空檔
 - **symlink**：兩者是 symlink 或非一般檔案時拒絕讀寫
 

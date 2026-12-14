@@ -9,7 +9,7 @@
 ├── settings.toml            設定
 ├── secrets/                 秘密 (0600)
 ├── tls/                     Portia 與 WebUI 的憑證
-├── state/                   Task List tasks.db (0600)、session、daemon 的 log、Auto 的開關、主機稽核 audit/ 等狀態
+├── state/                   Task List tasks.db (0600)、session、daemon 的 log、主機稽核 audit/ 等狀態
 ├── agent/home/              agent 的 home (agent 可寫)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
 ├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
@@ -134,7 +134,7 @@
 - `agent.git_discard` (預設 `ask`)：丟棄未提交變更的 `git reset --hard`、`git clean -fd`
     - `deny`、`ask`、`allow`
     - 放寬要 `--yes`，下次 `uran start` 生效
-    - headless 的 Auto 遇到 `ask` 等於拒絕
+    - 任務回合 (headless) 遇到 `ask` 等於拒絕
 - `agent.decoys` (預設 `true`)：[誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment
     - 關閉是放寬，要 `--yes`，daemon 20 秒內套用
 - `agent.decoy_locations` (預設 `system home root`)：三者的子集合
@@ -208,33 +208,30 @@
 
 ```mermaid
 flowchart LR
-  A1["Agent reviewer<br/>Auto 規則、並行數"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
+  A1["Agent reviewer<br/>模型、監督"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
   A2["Agent main"] --> E1
   A3["Agent web"] --> E2["Environment frontend<br/>uran-agent-frontend、10.231.0.11"]
-  S1["Session：16 hex<br/>uran agent 或 Auto 的一次執行"] -.-> A1
+  S1["Session：16 hex<br/>uran agent、對話或任務回合"] -.-> A1
   E1 --> P["egress、portia<br/>依來源 IP 套用該 Environment 的白名單"]
   E2 --> P
 ```
 
-- **Agent**：名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Auto 規則、Tool 權限
+- **Agent**：名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Tool 權限
     - `uran agent <名稱>` 遇到沒有設定的名稱時以預設值加入，稽核 `agents` `create`
 - **Environment**：一個 agent 容器與它的網域、套件白名單，同一個 Environment 的 Agent 共用容器
     - `default` 一律存在，容器為 `uran-agent`，其他為 `uran-agent-<名稱>`
-- **Session**：Agent 的一次執行：`uran agent` 的互動 session 或 Auto 的一個任務
+- **Session**：Agent 的一次執行：`uran agent` 的互動 session、WebUI 的對話或任務回合 (任務面板的「開始」)
     - id 為 16 個小寫 hex，容器內為 `URAN_SESSION`
     - 同一個 Agent 可同時有多個
 
 ### `[agents.<名稱>]`
 
-以 `uran auto rule`、`uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode 與監督) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode 與監督) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
-- `auto.concurrency` (預設 `1`)：1..=4：Auto 同時執行的任務數；使用者開的 (`uran agent`、WebUI 的對話與立即開始) 不計入，也不受限制
-    - 這個 Agent 的互動 session 也各佔一個
-- `auto.task_minutes` (預設 `15`)：1..=120：Auto 每個任務的時間上限
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
     - 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
-    - session 與 Auto 都帶，`uran agent -- --model …` 優先
+    - session 與任務回合都帶，`uran agent -- --model …` 優先
     - 下一個 session 生效
 - `supervises` (預設 空)：監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor)
     - 要已存在，不能是自己或重複
@@ -242,22 +239,17 @@ flowchart LR
 - `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
     - 要已存在，不能是自己或重複
     - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
-- `permission_mode` (預設 無)：session 與 Auto 的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
+- `permission_mode` (預設 無)：session 與任務回合的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
     - 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"`
-    - Auto 為 headless：需要詢問的操作一律拒絕
-    - `plan`：Auto 不把任務交給這個 Agent；`uran agent --permission-mode plan`、`uran auto start` 警告，WebUI 以 `!` 提示
+    - 任務回合為 headless：需要詢問的操作一律拒絕
+    - `plan`：`uran agent --permission-mode plan` 警告，WebUI 以 `!` 提示
     - 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計)
     - 下一個 session 生效
-- `auto.rules` (預設 空)：最多 20 條 `{kinds, projects, groups}`
-    - `kinds`：`mr`、`issue`、`task`，至少一個
-    - `projects`：id 或 `group/project`，最多 100
-    - `groups`：含子群組，最多 100
-    - `projects`、`groups` 都空時為 GitLab 範圍內的全部
-    - `task` 是 `uran task add` 的任務，不看專案
+<!-- -->
 
-規則用於 [Auto 分派](cli/agents.md#uran-auto)，也用於直接 claim：任務指定給這個 Agent 或符合它的規則時，`claim_task`、`request_related_mrs`、`transfer_task` 不需核准 ([CLI](cli/tasks.md#uran-task))。
+指定給這個 Agent 的任務，`claim_task`、`request_related_mrs`、`transfer_task` 不需核准；未指派的任務依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md)) ([CLI](cli/tasks.md#uran-task))。
 
 ### `[environments.<名稱>]`
 
@@ -306,23 +298,6 @@ flowchart LR
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
     - 沿用時掛載或 managed 設定不符就拒絕開新 session
 
-## `[auto]`
-
-Auto 的開關、並行數與每個任務的分鐘數在各 Agent ([上方](#agents名稱)、[CLI](cli/agents.md#uran-auto))。
-
-- `auto.duration_minutes` (預設 `30`)：`uran auto start` 沒給 `--minutes` 時的期間，1..=1440
-    - 延長要 `--yes`
-- `auto.order` (預設 空)：同一個任務符合多個 Agent 的規則時交給最前面的
-    - 沒列出的 Agent 依名稱排在後面
-    - 每個名稱要是已設定的 Agent，不可重複
-    - 以 `uran auto order` 設定
-
-<!-- -->
-
-- 改 Agent 的規則、並行數與分鐘數不需 `--yes`，開啟 Auto 要。
-- core daemon 每 10 秒重讀。讀不到或格式錯誤時，這一輪不啟動新的任務。
-- 開關存在 `~/.uran/state/auto.toml`，只有主機可寫。格式錯誤、不是一般檔案、名稱不合規則、期間超過 1440 分鐘時視為關閉。讀改寫時以 `state/auto.lock` (flock) 互斥，CLI 與 WebUI 同時開關不會互相蓋掉。
-
 ## web
 
 - `web.enabled` (預設 `false`)：啟用要 `--yes`
@@ -368,6 +343,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - 兩類的範圍不同時要 `uran config migrate --yes`，因為合併後只在其中一類的專案也能做另一類的事
 - `2026120501_agents`：移除 `auto.max_agents`、`auto.task_minutes`、`auto.daily_limit`，自動套用
     - 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移
+- `2026121401_remove_auto`：移除 `[auto]` 與各 Agent 的 `auto` (規則、並行數、分鐘數)，自動套用
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
