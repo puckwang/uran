@@ -142,8 +142,6 @@ done
 
 log "agent folder"
 "$UR" agent main --shell -- true </dev/null
-# list_tasks 只列可以直接接手的任務 (指定給自己或符合自己的 Auto 規則)：main 接 MR
-"$UR" auto rule add main --kind mr
 
 log "GitLab To-Do → Task List (polling at most every 60 s)"
 mr=""
