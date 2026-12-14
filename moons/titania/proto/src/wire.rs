@@ -475,6 +475,8 @@ pub enum Op {
     UpstreamsOrder(crate::registry::UpstreamOrder),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
+    /// 刪除沒有 repo 使用的 mirror
+    MirrorsDelete(crate::agents::MirrorDelete),
     /// 等待確認的設定遷移、套用 (放寬)
     MigrationsList(Empty),
     MigrationsApply(crate::settings::MigrationApply),
@@ -591,6 +593,7 @@ impl Op {
             Op::UpstreamsRemove(_) => "upstreams.remove",
             Op::UpstreamsOrder(_) => "upstreams.order",
             Op::ReposRemove(_) => "repos.remove",
+            Op::MirrorsDelete(_) => "mirrors.delete",
             Op::MigrationsList(_) => "migrations.list",
             Op::MigrationsApply(_) => "migrations.apply",
             Op::GitLabList(_) => "gitlab.list",
@@ -659,6 +662,7 @@ impl Op {
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
                 | Op::ReposRemove(_)
+                | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
                 | Op::GitLabUpdate(_)
                 | Op::GitLabWatch(_)
@@ -790,6 +794,7 @@ impl Op {
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
+            Op::MirrorsDelete(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
             Op::GitLabList(a) => serde_json::to_value(a),
             Op::GitLabItem(a) => serde_json::to_value(a),
@@ -960,6 +965,7 @@ impl Request {
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.apply" => Op::MigrationsApply(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.list" => {
@@ -1312,6 +1318,7 @@ mod tests {
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
             r#"{"id":26,"op":"claude.get","actor":"uran","args":{}}"#,
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
+            r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
@@ -1409,6 +1416,11 @@ mod tests {
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"x","agent":"a"}}"#,
             r#"{"id":1,"op":"forward.stop","actor":"uran","args":{"port":0}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":0}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":-1}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7.5}}"#,
+            r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7,"force":true}}"#,
             r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
             r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"agent-edit","lines":100}}"#,

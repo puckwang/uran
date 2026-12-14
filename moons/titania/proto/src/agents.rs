@@ -780,6 +780,14 @@ fn finish_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Er
     }
 }
 
+/// `mirrors.delete`：刪除沒有登記 repo 使用的 mirror (「設定 → 維護」)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorDelete {
+    /// 專案 id (0 拒絕)
+    pub project_id: std::num::NonZeroU64,
+}
+
 /// `mirrors.list` 的一項
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

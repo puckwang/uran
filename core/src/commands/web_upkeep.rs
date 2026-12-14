@@ -4,7 +4,7 @@
 
 use serde_json::json;
 use uran_web_proto::Username;
-use uran_web_proto::agents::RepoRemove;
+use uran_web_proto::agents::{MirrorDelete, RepoRemove};
 use uran_web_proto::registry::{
     UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRemove, UpstreamView,
 };
@@ -254,6 +254,41 @@ pub(super) fn repos_remove(ctx: &Context, actor: &Username, a: &RepoRemove) -> O
     match store.remove_repo(agent, &r.path).map_err(internal)? {
         Some(_) => Ok(json!({})),
         None => Err(format!("not a registered repository of {agent}")),
+    }
+}
+
+/// `mirrors.delete`：刪除沒有登記的 repo 使用的 mirror (「設定 → 維護」)。有 repo 登記這個專案時拒絕 (repo 以
+/// alternates 讀 mirror 的物件，刪了會壞)；oberon 持有 mirror 的 lock 後再檢查一次 (最近 10 分鐘內有交付的拒絕)。
+/// 稽核先寫 (`via: web`)，寫不進去就拒絕
+pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) -> OpResult {
+    let id = a.project_id.get();
+    let store = Store::open_at(&ctx.home.path(crate::tasks::FILE), None).map_err(internal)?;
+    let users: Vec<String> = store
+        .repos(None)
+        .map_err(internal)?
+        .into_iter()
+        .filter(|r| r.project_id == id)
+        .map(|r| format!("{}:{}", r.agent, r.path))
+        .collect();
+    if !users.is_empty() {
+        return Err(format!(
+            "mirror {id} is used by {} registered repositories; remove their registrations first",
+            users.len()
+        ));
+    }
+    let link = super::web_gitlab::link(ctx)?;
+    audit_first(ctx, "mirror", Some(actor), json!({"op": "delete", "project_id": id}))?;
+    let out = link
+        .call(
+            "mirror_remove",
+            json!({"project_id": id}),
+            std::time::Duration::from_secs(120),
+        )
+        .map_err(|e| e.0)?;
+    match out.get("removed").and_then(serde_json::Value::as_bool) {
+        Some(true) => Ok(json!({})),
+        Some(false) => Err(format!("mirror {id} does not exist")),
+        None => Err("oberon: invalid result".into()),
     }
 }
 
@@ -566,6 +601,26 @@ mod tests {
             add("corp", "https://npm.corp.example/", "none", None),
         );
         assert!(err(&r).contains("too many"), "{r}");
+    }
+
+    /// mirror 的刪除：有任何 agent 登記這個專案的 repo 時拒絕 (不呼叫 oberon、不寫稽核)；GitLab 未啟用時拒絕
+    #[test]
+    fn mirrors_in_use_are_never_deleted() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        s.register_repo("other", "gitlab/g/p/-/repo", 7, "g/p").unwrap();
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 7})));
+        assert!(e.contains("used by 1 registered"), "{e}");
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 8})));
+        assert!(e.contains("not enabled"), "{e}");
+        let audit = std::fs::read_dir(c.home.root.join("audit"))
+            .map(|d| {
+                d.flatten()
+                    .map(|f| std::fs::read_to_string(f.path()).unwrap_or_default())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        assert!(!audit.contains("\"mirror\""), "{audit}");
     }
 
     #[test]

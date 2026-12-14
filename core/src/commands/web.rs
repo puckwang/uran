@@ -1296,6 +1296,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
+        Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),
         Op::MigrationsList(_) => super::web_upkeep::migrations_list(ctx, mask),
         Op::MigrationsApply(a) => super::web_upkeep::migrations_apply(ctx, actor, a),
     }

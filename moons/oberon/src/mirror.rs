@@ -102,6 +102,18 @@ fn config_values(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// 刪除前 mirror 至少要閒置的時間 (最後一次 fetch 之後)
+pub const REMOVE_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// 最後一次 fetch 的時間 (`FETCH_HEAD`；沒有時 `packed-refs`、`HEAD` 的修改時間)
+fn last_fetch(mirror: &Path) -> Option<std::time::SystemTime> {
+    ["FETCH_HEAD", "packed-refs", "HEAD"].iter().find_map(|f| {
+        std::fs::symlink_metadata(mirror.join(f))
+            .and_then(|m| m.modified())
+            .ok()
+    })
+}
+
 impl Mirrors {
     /// `root`：絕對路徑 (容器內 `/mirrors`)
     pub fn new(root: PathBuf) -> Self {
@@ -139,6 +151,37 @@ impl Mirrors {
             .or_default()
             .clone();
         m.lock_owned().await
+    }
+
+    /// 刪除 mirror (WebUI 的「設定 → 維護」；core 已確認沒有登記的 repo 用它)。持有 lock 後再檢查：
+    /// 不是 oberon 建立的拒絕；[`REMOVE_IDLE`] 內有 fetch (交付) 的拒絕 (core 確認後才開始的 clone 也擋下)。
+    /// 先改名再刪 (中途失敗不留下半個 mirror 被當成可用)。回傳是否存在
+    pub async fn remove(&self, id: u64, now: std::time::SystemTime) -> Result<bool, String> {
+        if id == 0 {
+            return Err("invalid project".into());
+        }
+        let _guard = self.lock(id).await;
+        let path = self.path(id);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_dir() => {}
+            Ok(_) => return Err(format!("mirror {id} is not a directory")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(format!("mirror {id}: {e}")),
+        }
+        made_by_oberon(&path)?;
+        if let Some(t) = last_fetch(&path)
+            && now.duration_since(t).map_or(true, |d| d < REMOVE_IDLE)
+        {
+            return Err(format!(
+                "mirror {id} was used in the last {} minutes; try again later",
+                REMOVE_IDLE.as_secs() / 60
+            ));
+        }
+        let gone = self.root.join(format!(".gone-{id}"));
+        let _ = std::fs::remove_dir_all(&gone);
+        std::fs::rename(&path, &gone).map_err(|e| format!("mirror {id}: {e}"))?;
+        std::fs::remove_dir_all(&gone).map_err(|e| format!("mirror {id}: {e}"))?;
+        Ok(true)
     }
 
     /// mirror 的路徑；不存在時建立 (先在 `.new-<id>` 初始化，完成後才改名，避免留下半成品)。
@@ -181,6 +224,41 @@ impl Mirrors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 刪除：閒置 10 分鐘以上才刪；不存在回 false；不是 oberon 建立的、symlink、檔案拒絕 (不跟隨、不刪)；id 0 拒絕
+    #[tokio::test]
+    async fn mirrors_are_removed_only_when_idle_and_ours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("m");
+        std::fs::create_dir(&root).unwrap();
+        let m = Mirrors::new(root.clone());
+        let git = Git::FILE_FOR_TESTS;
+        let p = m.ensure(&git, 7).await.unwrap();
+        let now = std::time::SystemTime::now();
+        let later = now + REMOVE_IDLE + std::time::Duration::from_secs(1);
+        let e = m.remove(7, now).await.unwrap_err();
+        assert!(e.contains("last 10 minutes"), "{e}");
+        assert!(p.exists());
+        assert!(m.remove(7, later).await.unwrap());
+        assert!(!p.exists() && !root.join(".gone-7").exists());
+        assert!(!m.remove(7, later).await.unwrap(), "already gone");
+        assert!(m.remove(0, later).await.is_err());
+        // 不是 oberon 建立的 (一般資料夾)：拒絕、不刪
+        let other = root.join("8.git");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("keep"), "x").unwrap();
+        assert!(m.remove(8, later).await.unwrap_err().contains("not created by oberon"));
+        assert!(other.join("keep").exists());
+        // symlink 指向別處：拒絕、不跟隨
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("9.git")).unwrap();
+        assert!(m.remove(9, later).await.is_err());
+        assert!(outside.join("keep").exists());
+        std::fs::write(root.join("10.git"), "x").unwrap();
+        assert!(m.remove(10, later).await.is_err());
+    }
 
     #[tokio::test]
     async fn mirrors_are_created_once_without_gc() {

@@ -15,6 +15,7 @@ import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, 
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
+import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
   memory: "所有 Environment 共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
@@ -436,16 +437,23 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
 type MirrorSort = "id" | "project" | "bytes" | "fetched" | "repos";
 const mirrorValue = (m: MirrorView, k: MirrorSort) => (k === "id" ? m.project_id : k === "project" ? (m.project === "" ? null : m.project) : k === "bytes" ? m.bytes : k === "fetched" ? (m.fetched_ms ?? null) : m.repos);
 
+const MIRROR_HELP =
+  "oberon 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 以它讀取物件。沒有 repo 登記使用的 mirror 可以刪除以釋放空間 (下次 clone 會重新下載)；有登記的 repo 時先到 Agent 頁刪除登記。最近 10 分鐘內使用過的 mirror 不能刪除。";
+
 export function Mirrors() {
   const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");
   const { sort, sorted, onSort } = useSort<MirrorView, MirrorSort>(data, null, mirrorValue);
   const rows = sorted ?? [];
+  const act = useAction();
+  const [ask, setAsk] = useState<MirrorView | null>(null);
+  const name = (m: MirrorView) => (m.project ? clean(m.project) : `#${m.project_id}`);
   return (
     <>
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+        <InfoTip id="mirror-help" text={MIRROR_HELP} label="Mirror 的說明" />
       </CmdBar>
-      <MessageBar error={error} />
+      <MessageBar error={error ?? act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !initial} />
       <div className="tablewrap">
         <table className="grid">
@@ -456,10 +464,11 @@ export function Mirrors() {
               <SortTh k="bytes" label="大小" className="num" sort={sort} onSort={onSort} />
               <SortTh k="fetched" label="最後 fetch" sort={sort} onSort={onSort} />
               <SortTh k="repos" label="Repo" className="num" sort={sort} onSort={onSort} />
+              <th className="up-acts-h">操作</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={5} loading={initial} />}
+            {rows.length === 0 && <Empty cols={6} loading={initial} />}
             {rows.map((m) => (
               <tr key={m.project_id}>
                 <td className="num">{m.project_id}</td>
@@ -467,11 +476,39 @@ export function Mirrors() {
                 <td className="num">{formatBytes(m.bytes)}</td>
                 <td className="dim"><When ts={m.fetched_ms} /></td>
                 <td className="num">{m.repos}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    aria-label={`刪除 ${name(m)} 的 mirror`}
+                    title={m.repos > 0 ? "有 repo 使用中：先刪除登記" : undefined}
+                    disabled={act.busy || m.repos > 0}
+                    onClick={() => setAsk(m)}
+                  >
+                    刪除
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <Confirm
+        message={ask ? `刪除 ${name(ask)} 的 mirror？` : null}
+        facts={[
+          ["大小", ask ? formatBytes(ask.bytes) : ""],
+          ["之後", "下次 clone 或 checkout 這個專案時重新下載"],
+        ]}
+        title="刪除 mirror"
+        confirmLabel="刪除"
+        danger
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          const m = ask;
+          setAsk(null);
+          if (m) void act.run(() => api("/api/mirrors/delete", { method: "POST", body: { project_id: m.project_id } }), `已刪除 ${name(m)} 的 mirror`).then(reload);
+        }}
+      />
     </>
   );
 }

@@ -36,7 +36,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "registries", label: "私有 registry" },
   { id: "secrets", label: "Secret" },
   { id: "claude", label: "Claude" },
-  { id: "mirror", label: "Mirror" },
+  { id: "mirror", label: "維護" },
   { id: "version", label: "版本" },
 ];
 

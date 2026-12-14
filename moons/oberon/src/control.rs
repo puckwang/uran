@@ -612,6 +612,12 @@ pub const MAX_REVIEWERS: usize = 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MirrorRemoveArgs {
+    project_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PushArgs {
     agent: String,
     project_id: u64,
@@ -1194,6 +1200,12 @@ impl Link {
                 };
                 self.release(&keys).await;
                 out
+            }
+            "mirror_remove" => {
+                let a: MirrorRemoveArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let removed = self.mirrors.remove(a.project_id, std::time::SystemTime::now()).await?;
+                Ok(json!({"removed": removed}))
             }
             "resolve_project" => {
                 let a: ResolveArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;

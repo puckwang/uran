@@ -1324,8 +1324,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 107 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 107, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 108 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 108, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2016,8 +2016,10 @@ fn admin_answer() -> Answer {
             "tasks.detail" => {
                 json!({"events": [{"ts": "2026-12-02T00:00:00Z", "actor": "user", "event": "added"}], "url": null})
             }
-            "auto.status" => json!({"agents": [{"name": "reviewer", "environment": "default", "running": []}], "turn_minutes": 300,
-                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "finished": [], "today_done": 0, "today_failed": 0}),
+            "auto.status" => {
+                json!({"agents": [{"name": "reviewer", "environment": "default", "running": []}], "turn_minutes": 300,
+                "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "finished": [], "today_done": 0, "today_failed": 0})
+            }
             "agents.get" => {
                 json!({"name": "reviewer", "environment": "default", "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -4011,7 +4013,7 @@ async fn settings_upkeep_is_strict() {
         let r = match req["op"].as_str()? {
             "upstreams.list" => json!([row]),
             "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
-            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" => json!({}),
+            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" | "mirrors.delete" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
         };
@@ -4107,6 +4109,11 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/order",
             r#"{"ecosystem":"npm","names":"a"}"#.into(),
         ),
+        ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),
+        ("/api/mirrors/delete", r#"{"project_id":7,"force":true}"#.into()),
+        ("/api/mirrors/delete", r#"{}"#.into()),
         ("/api/repos/remove", r#"{"agent":"main","path":""}"#.into()),
         ("/api/repos/remove", r#"{"agent":"Main","path":"a"}"#.into()),
         ("/api/repos/remove", "{\"agent\":\"main\",\"path\":\"a\\u0000\"}".into()),

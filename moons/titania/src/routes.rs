@@ -109,6 +109,7 @@ pub enum Route {
     UpstreamsOrder,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
+    MirrorsDelete,
     /// 等待確認的設定遷移、套用
     Migrations,
     MigrationsApply,
@@ -168,8 +169,8 @@ impl Route {
             | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop
             | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
             | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsPermit
-            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MigrationsApply | GitLabWatch
-            | GitLabUpdate | GitLabSeen => Method::POST,
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply
+            | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -287,7 +288,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 93] = [
+pub const FIXED: [(&str, Route); 94] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -373,6 +374,7 @@ pub const FIXED: [(&str, Route); 93] = [
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
     ("/api/repos/remove", Route::ReposRemove),
+    ("/api/mirrors/delete", Route::MirrorsDelete),
     ("/api/settings/migrations", Route::Migrations),
     ("/api/settings/migrations/apply", Route::MigrationsApply),
     ("/api/gitlab/list", Route::GitLabList),
