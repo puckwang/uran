@@ -65,7 +65,10 @@ push_one() {
   branch="${dst#refs/heads/}"
   git check-ref-format --branch "$branch" >/dev/null 2>&1 && [[ "$branch" != -* ]] \
     || { echo "invalid branch name"; return; }
-  # uran 推的是本機同名分支的 commit：來源必須就是它 (不能把別的 commit 推到這個分支)
+  # uran 推的是本機同名分支的 commit：來源必須就是它 (不能把別的 commit 推到這個分支)。
+  # 分支名稱要完全相同：不分大小寫的檔案系統上 refs/heads/FEAT 也會讀到 refs/heads/feat
+  git for-each-ref --format='%(refname)' "refs/heads/$branch" | grep -qxF "refs/heads/$branch" \
+    || { echo "push a local branch to the branch of the same name (git push origin $branch)"; return; }
   want="$(git rev-parse --verify --quiet "refs/heads/$branch^{commit}")" \
     || { echo "push a local branch to the branch of the same name (git push origin $branch)"; return; }
   have="$(git rev-parse --verify --quiet "$src^{commit}")" || { echo "unknown source $src"; return; }
