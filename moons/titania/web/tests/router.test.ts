@@ -72,7 +72,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/environments/web")).toEqual({ page: "environment", name: "web" });
     expect(parseRoute("#/environments/_new")).toEqual({ page: "environment", name: null });
     expect(parseRoute("#/settings/environment")).toEqual({ page: "environments" });
-    expect(parseRoute("#/audit/auto")).toEqual({ page: "audit", tab: "auto", q: "" });
+    expect(parseRoute("#/audit/auto")).toEqual({ page: "audit", tab: "runs", q: "" });
     expect(parseRoute("#/audit/daemon")).toEqual({ page: "audit", tab: "daemon", q: "" });
   });
 
@@ -106,7 +106,6 @@ describe("parseRoute", () => {
       { page: "settings", section: "general" },
       { page: "settings", section: "agent" },
       { page: "settings", section: "gitlab" },
-      { page: "settings", section: "auto" },
       { page: "settings", section: "db" },
       { page: "settings", section: "webui" },
       { page: "settings", section: "network" },

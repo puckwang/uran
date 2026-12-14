@@ -45,9 +45,6 @@ pub enum Route {
     /// agent 提出的回覆 (`propose_reply`) 的內容
     ApprovalReply(Id),
     Auto,
-    AutoStart,
-    AutoStop,
-    AutoOrder,
     AgentDetail,
     AgentSave,
     AgentFile,
@@ -165,14 +162,14 @@ impl Route {
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel
-            | AutoStart | AutoStop | AutoOrder | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
-            | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave
-            | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
-            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
-            | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
-            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
-            | ChatsReopen | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
+            | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete | EnvironmentRename
+            | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm
+            | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
+            | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop
+            | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsPermit
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MigrationsApply | GitLabWatch
+            | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -290,7 +287,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 96] = [
+pub const FIXED: [(&str, Route); 93] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -314,9 +311,6 @@ pub const FIXED: [(&str, Route); 96] = [
     ("/api/agents/usage", Route::AgentsUsage),
     ("/api/agents/todos", Route::AgentsTodos),
     ("/api/auto", Route::Auto),
-    ("/api/auto/start", Route::AutoStart),
-    ("/api/auto/stop", Route::AutoStop),
-    ("/api/auto/order", Route::AutoOrder),
     ("/api/agents/detail", Route::AgentDetail),
     ("/api/agents/save", Route::AgentSave),
     ("/api/agents/file", Route::AgentFile),
@@ -504,6 +498,9 @@ mod tests {
             "/api/SYSTEM",
             "/api/auto/apply",
             "/api/auto/start/",
+            "/api/auto/start",
+            "/api/auto/stop",
+            "/api/auto/order",
             "/api/audit/prompts",
             "/api/audit/records/",
             "/api/logs/egress",
@@ -622,7 +619,6 @@ mod tests {
         assert_eq!(Route::ConfigCancel.body_limit(), 4096);
         assert_eq!(Route::Config.body_limit(), 0);
         assert_eq!(Route::LearnApply.body_limit(), 163_840);
-        assert_eq!(Route::AutoStart.body_limit(), 4096);
         assert_eq!(Route::System.body_limit(), 0);
         let one = id("1").unwrap();
         assert_eq!(Route::Decide(one, true).body_limit(), DOCUMENT_BODY);
@@ -636,8 +632,6 @@ mod tests {
             assert!(r.needs_session() && r.changes_data(), "{r:?}");
         }
         for r in [
-            Route::AutoStart,
-            Route::AutoStop,
             Route::LearnStart,
             Route::LearnStop,
             Route::LearnApply,

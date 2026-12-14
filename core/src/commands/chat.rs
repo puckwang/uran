@@ -549,15 +549,6 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     }
 }
 
-/// 回合的時限 (分鐘)：WebUI 開始的回合 (對話、立即開始) 用 `web.chat_minutes`；Auto 用 Agent 的 `auto.task_minutes`
-pub fn turn_minutes(cfg: &Config, agent: &crate::agents::AgentEntry, web: bool) -> u64 {
-    u64::from(if web {
-        cfg.web.chat_minutes
-    } else {
-        agent.auto.task_minutes
-    })
-}
-
 /// 回合能不能在 WebUI 回答權限詢問：WebUI 開始的回合才可以；不受信任的任務 (含接續它留下的對話) 與 Auto 一樣，
 /// `ask` 一律拒絕 (被注入的 agent 不能藉權限詢問要使用者放行)
 fn asks_permits(web: bool, untrusted: bool) -> bool {
@@ -569,7 +560,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         .agents
         .get(&chat.agent)
         .ok_or_else(|| Error::new(format!("no agent {}", chat.agent)))?;
-    let minutes = turn_minutes(cfg, a, spec.web);
+    let minutes = u64::from(cfg.web.chat_minutes);
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
@@ -1814,17 +1805,6 @@ exit 1"#,
         let out = show_event(&e, &clock);
         assert!(out.contains("a?b\n    next\tline?"), "{out:?}");
         assert_eq!(out.matches('\n').count(), 2);
-    }
-
-    /// 時限的來源：WebUI 開始的回合 (對話、立即開始) 用 web.chat_minutes，Auto 用 Agent 的 task_minutes
-    #[test]
-    fn turn_minutes_by_origin() {
-        let mut cfg = Config::default();
-        cfg.web.chat_minutes = 300;
-        let mut a = crate::agents::AgentEntry::default();
-        a.auto.task_minutes = 15;
-        assert_eq!(turn_minutes(&cfg, &a, true), 300);
-        assert_eq!(turn_minutes(&cfg, &a, false), 15);
     }
 
     /// 時限：web 回合扣掉已回答與正在等的權限詢問 (最多扣時限本身)，逾時沒回答的計入；Auto 不扣

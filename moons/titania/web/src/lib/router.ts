@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats[/<對話 id>|/new[?agent=<名稱>]]、#/auto、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats[/<對話 id>|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -6,9 +6,9 @@ import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
-export type SettingsSection = "general" | "agent" | "gitlab" | "auto" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "agent" | "gitlab" | "permissions" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
 
-export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "auto" | "daemon";
+export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
 export type Route =
   /** task：右側面板顯示的任務 (省略或 null：不開) */
@@ -21,7 +21,6 @@ export type Route =
   | { page: "chats"; id: string | null }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
   | { page: "newChat"; agent: string | null }
-  | { page: "auto" }
   /** id：右側面板顯示的任務；filter：篩選 (`?status=&q=`，省略為預設) */
   | { page: "tasks"; id: number | null; filter?: TaskQuery }
   /** filter：篩選 (`?status=&kind=&agent=&q=`，省略的為預設) */
@@ -126,8 +125,8 @@ function taskSearch(id: number | null, f: TaskQuery | undefined): string {
 
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab", "auto", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
-export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "auto", "daemon"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab", "permissions", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;
 /** Agent 與 Environment 的名稱 (與 core 相同)；新增 Environment 的路徑 `_new` 不會和名稱衝突 */
@@ -179,8 +178,10 @@ export function parseRoute(hash: string): Route {
       return ID_RE.test(id) ? { page: "overview", task: Number(id) } : { page: "overview" };
     }
     case "system":
-    case "auto":
       return sub === "" ? { page } : { page: "overview" };
+    // 舊的 Auto 頁 (已移除)：任務頁
+    case "auto":
+      return sub === "" ? { page: "tasks", id: null, filter: { ...TASK_QUERY } } : { page: "overview" };
     case "approvals": {
       if (sub !== "") return { page: "overview" };
       // 每次都是新的物件：頁面以物件是否換了判斷網址是否換了
@@ -205,7 +206,8 @@ export function parseRoute(hash: string): Route {
       if (sub === NEW_ENV) return { page: "environment", name: null };
       return NAME_RE.test(sub) ? { page: "environment", name: sub } : { page: "overview" };
     case "audit": {
-      const tab = sub === "" ? "summary" : AUDIT_TABS.find((t) => t === sub);
+      // 舊的 Auto log 分頁：任務執行
+      const tab = sub === "" ? "summary" : sub === "auto" ? "runs" : AUDIT_TABS.find((t) => t === sub);
       return tab ? { page: "audit", tab, q: auditQuery(search) } : { page: "overview" };
     }
     case "settings": {

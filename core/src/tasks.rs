@@ -1901,7 +1901,7 @@ impl Store {
                     now_ms,
                     crate::commands::oberon::LARGE_MR_ACTION,
                     crate::commands::daemon::ASK_ACTION,
-                    crate::commands::auto::UNTRUSTED_ACTION
+                    crate::commands::task_run::UNTRUSTED_ACTION
                 ],
             )
             .map_err(|e| self.db(e))?;
@@ -3373,7 +3373,7 @@ mod tests {
             ("approved".into(), "expired".into(), "denied".into())
         );
         // 已核准的不受信任任務 (排隊中超過一天) 也不過期；待核准的照常過期
-        let untrusted = crate::commands::auto::UNTRUSTED_ACTION;
+        let untrusted = crate::commands::task_run::UNTRUSTED_ACTION;
         let (queued, unanswered) = (
             s.request_approval(id, "main", untrusted, "u1", "x", "").unwrap(),
             s.request_approval(id, "main", untrusted, "u2", "x", "").unwrap(),

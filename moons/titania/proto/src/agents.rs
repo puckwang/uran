@@ -220,32 +220,16 @@ pub struct Rename {
     pub to: Name,
 }
 
-/// Auto 規則
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuleInput {
-    /// `mr`、`issue`、`task`
-    pub kinds: Words<3, 5>,
-    /// 專案 id 或 `group/project`
-    pub projects: Words<100, 255>,
-    pub groups: Words<100, 255>,
-}
-
-/// `agents.save`：新增或更新 Agent (Environment、Auto 的並行數、分鐘數與規則)
+/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、監督與指揮)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSave {
     pub name: Name,
     pub environment: Name,
-    #[serde(deserialize_with = "bounded::<_, 1, 4>")]
-    pub concurrency: u16,
-    #[serde(deserialize_with = "bounded::<_, 1, 120>")]
-    pub task_minutes: u16,
-    pub rules: Vec<RuleInput>,
     /// claude 的 `--model`；`null` 為 Claude Code 的預設
     #[serde(deserialize_with = "required_model")]
     pub model: Option<Model>,
-    /// `permissions.defaultMode` (session 與 Auto)；`null` 為 settings.json 的值
+    /// `permissions.defaultMode`；`null` 為 settings.json 的值
     #[serde(deserialize_with = "required_permission_mode")]
     pub permission_mode: Option<PermissionMode>,
     /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
@@ -324,30 +308,6 @@ pub struct EnvironmentSave {
     pub memory: Document<MAX_DOCUMENT>,
 }
 
-/// `auto.start`：一個 Agent，期間 1 到 1440 分鐘
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentAutoStart {
-    pub agent: Name,
-    #[serde(deserialize_with = "bounded::<_, 1, 1440>")]
-    pub minutes: u16,
-}
-
-/// `auto.stop`：一個 Agent，沒有時為全部
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentAutoStop {
-    #[serde(default)]
-    pub agent: Option<Name>,
-}
-
-/// `auto.order`：分派順序
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoOrder {
-    pub agents: Vec<Name>,
-}
-
 /// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -358,7 +318,7 @@ pub struct TaskMr {
     /// 專案 id 或 `group/project`
     pub project: String,
     pub iid: Id,
-    /// 省略時由 Auto 的規則挑選
+    /// 省略時不指定 (由 Agent 在 session 中 claim)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
@@ -568,23 +528,12 @@ fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 // ---------------------------------------------------------------- 結果
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuleView {
-    pub kinds: Vec<String>,
-    pub projects: Vec<String>,
-    pub groups: Vec<String>,
-}
-
 /// `agents.get`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDetail {
     pub name: String,
     pub environment: String,
-    pub concurrency: u32,
-    pub task_minutes: u32,
-    pub rules: Vec<RuleView>,
     /// claude 的 `--model`；`None` 為 Claude Code 的預設
     pub model: Option<String>,
     /// `permissions.defaultMode`；`None` 為 settings.json 的值
@@ -602,8 +551,6 @@ pub struct AgentDetail {
     /// `memory`、`settings` (上面顯示的文字) 的 SHA-256：儲存時當作 `agents.file` 的 `base`
     pub memory_sha256: String,
     pub settings_sha256: String,
-    /// Auto 開啟時的到期時間 (epoch 毫秒)
-    pub auto_until_ms: Option<i64>,
     /// 近 7 天的用量 (Claude Code 的 hook 回報)
     pub usage: UsageView,
 }
@@ -698,21 +645,17 @@ pub struct EnvironmentView {
     pub container: String,
 }
 
-/// `auto.status` 的一個 Agent
+/// `auto.status` 的一個 Agent (有執行中的任務回合的)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoAgentView {
     pub name: String,
     pub environment: String,
-    pub until_ms: Option<i64>,
-    pub concurrency: u32,
-    pub task_minutes: u32,
-    pub rules: u32,
     /// 執行中的任務
     pub running: Vec<AutoRunView>,
 }
 
-/// Auto 的一次執行
+/// 任務回合的一次執行 (使用者開始的；舊版 Auto 的紀錄也在)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoRunView {
@@ -763,7 +706,7 @@ pub struct RunUsage {
     pub last_ms: Option<i64>,
 }
 
-/// queued 的任務沒有交給 Auto 的原因
+/// 等待中 (queued) 的任務與它在等什麼
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoWaiting {
@@ -775,20 +718,6 @@ pub struct AutoWaiting {
     pub origin: Option<TaskOrigin>,
 }
 
-/// Auto 的開關紀錄 (主機稽核)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AutoToggle {
-    pub ts: String,
-    pub agent: String,
-    /// `start`、`stop`
-    pub op: String,
-    pub minutes: Option<u64>,
-    /// `cli`、`web`
-    pub via: String,
-    pub actor: String,
-}
-
 /// `auto.status` 列出的等待中任務的上限
 pub const MAX_AUTO_WAITING: usize = 100;
 
@@ -797,9 +726,8 @@ pub const MAX_AUTO_WAITING: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct AutoStatusView {
     pub agents: Vec<AutoAgentView>,
-    pub order: Vec<String>,
-    /// 預設期間 (`auto.duration_minutes`)
-    pub duration_minutes: u64,
+    /// 任務回合的時限 (`web.chat_minutes`)
+    pub turn_minutes: u32,
     /// GitLab 已啟用且 bot token 已設定 (MR、Issue 才會交給 Auto)
     pub gitlab_ready: bool,
     /// 等待中的任務 (最多 [`MAX_AUTO_WAITING`] 筆)
@@ -808,7 +736,6 @@ pub struct AutoStatusView {
     pub waiting_total: u64,
     /// 最近的執行 (新的在前)
     pub history: Vec<AutoRunView>,
-    pub toggles: Vec<AutoToggle>,
     /// 最近結束的任務 (完成序列；新的在前，最多 [`MAX_FINISHED`] 筆)：不論由 Auto、對話或 session 完成
     pub finished: Vec<FinishedView>,
     /// 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數
@@ -1341,15 +1268,13 @@ mod tests {
         ] {
             assert!(de::<ByName>(bad).is_err(), "{bad}");
         }
-        let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
-            "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}],
+        let ok = r#"{"name":"rev","environment":"default",
             "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[],"coordinates":["c"]}"#;
         let a = de::<AgentSave>(ok).unwrap();
         assert_eq!(
             a.permission_mode.as_ref().map(PermissionMode::as_str),
             Some("acceptEdits")
         );
-        assert_eq!(a.rules[0].projects.items(), ["g/p", "7"]);
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
         assert_eq!(a.supervises.items().len(), 2);
         assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
@@ -1373,13 +1298,15 @@ mod tests {
         let seventeen = format!("{},\"a16\"", sixteen.join(","));
         assert!(de::<AgentSave>(&ok.replace("\"a\",\"b\"", &sixteen.join(","))).is_ok());
         for bad in [
-            ok.replace("\"concurrency\":2", "\"concurrency\":5"),
-            ok.replace("\"task_minutes\":30", "\"task_minutes\":0"),
-            ok.replace("[\"mr\"]", "[\"mr\",\"issue\",\"task\",\"mr\"]"),
-            ok.replace("\"g/p\"", "\"g p\""),
-            ok.replace("\"g/p\"", "\"\""),
-            ok.replace("\"team\"", "\"t\\u202eam\""),
-            ok.replace("\"rules\"", "\"rule\""),
+            // Auto 已移除：舊的欄位拒絕
+            ok.replace(
+                "\"environment\":\"default\",",
+                "\"environment\":\"default\",\"concurrency\":2,",
+            ),
+            ok.replace(
+                "\"environment\":\"default\",",
+                "\"environment\":\"default\",\"rules\":[],",
+            ),
             // 模型：選項、大小寫、空白、控制與 bidi 字元、全形、過長、型別混淆、省略
             ok.replace("\"opus\"", "\"--dangerously-skip-permissions\""),
             ok.replace("\"opus\"", "\"-p\""),
@@ -1497,11 +1424,6 @@ mod tests {
 
     #[test]
     fn auto_and_forward_bounds() {
-        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1440}"#).is_ok());
-        assert!(de::<AgentAutoStart>(r#"{"agent":"main","minutes":1441}"#).is_err());
-        assert!(de::<AgentAutoStart>(r#"{"minutes":10}"#).is_err());
-        assert_eq!(de::<AgentAutoStop>(r#"{}"#).unwrap().agent, None);
-        assert!(de::<AgentAutoStop>(r#"{"agent":"Main"}"#).is_err());
         assert!(de::<ForwardStart>(r#"{"environment":"default","port":3000,"minutes":30}"#).is_ok());
         // 主機的 port：省略時同容器的 port；1024 以上
         let a = de::<ForwardStart>(r#"{"environment":"web","port":5173,"host_port":15173,"minutes":30}"#).unwrap();

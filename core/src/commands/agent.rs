@@ -556,11 +556,6 @@ pub fn check_removable(
     if sessions > 0 {
         return Err(Error::new(format!("{name} has {sessions} session(s); exit them first")));
     }
-    if super::auto::active(home).contains_key(name) {
-        return Err(Error::new(format!(
-            "auto is on for {name}; stop it first (uran auto stop {name})"
-        )));
-    }
     if let Some(id) = store.claimed_by(name)?.first() {
         return Err(Error::new(format!(
             "{name} holds task {id}; finish or transfer it first"
@@ -594,7 +589,6 @@ pub fn remove_agent(
     // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
     store.chats_close_agent(name)?;
     cfg.agents.remove(name);
-    cfg.auto.order.retain(|n| n != name);
     // 監督它的 supervisor 不再監督它
     for a in cfg.agents.values_mut() {
         a.supervises.retain(|n| n != name);
@@ -680,9 +674,6 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         list(&s),
         list(&c)
     );
-    if p.as_deref() == Some("plan") {
-        eprintln!("[uran] warning: {}", super::auto::plan_only_reason(&name));
-    }
     Ok(())
 }
 
@@ -724,11 +715,6 @@ pub fn check_renamable(
         .count();
     if sessions > 0 {
         return Err(Error::new(format!("{old} has {sessions} session(s); exit them first")));
-    }
-    if super::auto::active(home).contains_key(old) {
-        return Err(Error::new(format!(
-            "auto is on for {old}; stop it first (uran auto stop {old})"
-        )));
     }
     if let Some(id) = store.claimed_by(old)?.first() {
         return Err(Error::new(format!(
@@ -813,14 +799,9 @@ pub fn rename_agent(
     };
     next.agents.insert(new.to_string(), entry);
     for n in next
-        .auto
-        .order
-        .iter_mut()
-        .chain(
-            next.agents
-                .values_mut()
-                .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut())),
-        )
+        .agents
+        .values_mut()
+        .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut()))
         .filter(|n| *n == old)
     {
         *n = new.to_string();

@@ -32,7 +32,6 @@ const agentView = (name: string, sessions: number, stuck: number | null = null):
   task_id: stuck,
   task_title: stuck === null ? null : `T${stuck}`,
   environment: "default",
-  auto_until_ms: null,
   sessions,
   stuck_task: stuck,
   configured: true,
@@ -59,12 +58,11 @@ function status(): AutoStatusView {
 function base(): AutoStatusView {
   return {
     agents: [
-      { name: "dev", environment: "default", until_ms: NOW + 30 * MIN, concurrency: 4, task_minutes: 15, rules: 1, running: [run(10, "dev", 101, 5, null), run(11, "dev", 102, 14, null)] },
-      { name: "rev", environment: "default", until_ms: null, concurrency: 2, task_minutes: 10, rules: 1, running: [run(12, "rev", 103, 11, null)] },
-      { name: "iss", environment: "default", until_ms: NOW - MIN, concurrency: 3, task_minutes: 0, rules: 0, running: [run(13, "iss", 104, 1, null)] },
+      { name: "dev", environment: "default", running: [run(10, "dev", 101, 5, null), run(11, "dev", 102, 14, null)] },
+      { name: "rev", environment: "default", running: [run(12, "rev", 103, 11, null)] },
+      { name: "iss", environment: "default", running: [run(13, "iss", 104, 1, null)] },
     ],
-    order: ["rev", "dev"],
-    duration_minutes: 60,
+    turn_minutes: 15,
     gitlab_ready: true,
     waiting_total: 5,
     waiting: [
@@ -82,7 +80,6 @@ function base(): AutoStatusView {
       // 昨天結束：不算今日
       run(6, "dev", 60, 24 * 60, 16 * 60, "done: 昨天"),
     ],
-    toggles: [],
     finished: [],
     today_done: 2,
     today_failed: 1,
@@ -120,13 +117,15 @@ describe("buildBoard", () => {
     expect(b.tickets.find((t) => t.key === "srev")!.title).toBe("T150");
   });
 
-  it("計時：已執行、比例、剩餘、琥珀與超時；每個任務 0 分鐘時比例 1、超時", () => {
+  it("計時：已執行、比例、剩餘、琥珀與超時 (回合時限 turn_minutes)；0 分鐘時比例 1、超時", () => {
     const timer = (k: string) => b.tickets.find((t) => t.key === k)!.timer;
     expect(timer("r11")).toEqual({ elapsed: 840, ratio: 840 / 900, left: 60, warn: true, overtime: false });
-    expect(timer("r12")).toEqual({ elapsed: 660, ratio: 1, left: 0, warn: true, overtime: true });
+    expect(timer("r12")).toEqual({ elapsed: 660, ratio: 660 / 900, left: 240, warn: false, overtime: false });
     expect(timer("r10")).toEqual({ elapsed: 300, ratio: 300 / 900, left: 600, warn: false, overtime: false });
-    expect(timer("r13")).toEqual({ elapsed: 60, ratio: 1, left: 0, warn: true, overtime: true });
+    expect(timer("r13")).toEqual({ elapsed: 60, ratio: 60 / 900, left: 840, warn: false, overtime: false });
     expect(timer("a2")).toBeNull();
+    const zero = buildBoard({ ...status(), turn_minutes: 0 }, [], [], NOW).tickets.find((t) => t.key === "r13")!.timer;
+    expect(zero).toEqual({ elapsed: 60, ratio: 1, left: 0, warn: true, overtime: true });
   });
 
   it("卡住：同一個 Agent 已有這個任務的執行時不算卡住 (兩個 API 分開輪詢)", () => {
@@ -137,7 +136,7 @@ describe("buildBoard", () => {
 
   it("琥珀：剩餘少於 120 秒；超時：到達上限的那一刻", () => {
     const s = status();
-    s.agents = [{ name: "dev", environment: "default", until_ms: null, concurrency: 1, task_minutes: 15, rules: 1, running: [run(1, "dev", 1, 13, null)] }];
+    s.agents = [{ name: "dev", environment: "default", running: [run(1, "dev", 1, 13, null)] }];
     const at = (ms: number) => buildBoard(s, [], [], NOW + ms).tickets[0]!.timer!;
     expect(at(0)).toMatchObject({ left: 120, warn: false, overtime: false });
     expect(at(1)).toMatchObject({ left: 119, warn: true, overtime: false });
@@ -165,7 +164,7 @@ describe("buildBoard", () => {
   });
 
   it("沒有資料", () => {
-    expect(buildBoard({ agents: [], order: [], duration_minutes: 60, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], toggles: [], finished: [], today_done: 0, today_failed: 0 }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
+    expect(buildBoard({ agents: [], turn_minutes: 300, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], finished: [], today_done: 0, today_failed: 0 }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
   });
 });
 

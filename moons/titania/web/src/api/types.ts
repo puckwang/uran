@@ -76,8 +76,6 @@ export interface AgentView {
   task_id: number | null;
   task_title: string | null;
   environment: string;
-  /** Auto 開啟時的到期時間 (epoch 毫秒) */
-  auto_until_ms: number | null;
   sessions: number;
   /** claim 中但沒有執行中的 session 的任務 */
   stuck_task: number | null;
@@ -284,9 +282,6 @@ export interface Responses {
   "POST /api/tasks/{id}/drafts/delete": Record<string, never>;
   "GET /api/approvals/{id}/reply": ReplyView;
   "GET /api/auto": AutoStatusView;
-  "POST /api/auto/start": Record<string, never>;
-  "POST /api/auto/stop": Record<string, never>;
-  "POST /api/auto/order": Record<string, never>;
   "GET /api/agents/detail": AgentDetail;
   "POST /api/agents/save": Record<string, never>;
   "POST /api/agents/file": Record<string, never>;
@@ -428,24 +423,13 @@ export interface AgentTodos {
 
 // ---- Agent、Environment、Auto、mirror、使用者層級的 Claude 設定、轉送 (proto 的 agents 模組) ----
 
-/** Auto 規則的任務類型 */
+/** 任務類型 */
 export type TaskKind = "mr" | "issue" | "task";
-export const TASK_KINDS: readonly TaskKind[] = ["mr", "issue", "task"];
-
-export interface RuleView {
-  kinds: string[];
-  /** 專案 id 或 `group/project` */
-  projects: string[];
-  groups: string[];
-}
 
 /** GET /api/agents/detail?name= */
 export interface AgentDetail {
   name: string;
   environment: string;
-  concurrency: number;
-  task_minutes: number;
-  rules: RuleView[];
   /** claude 的 `--model`；null 為 Claude Code 的預設 */
   model: string | null;
   /** permissions.defaultMode；null 為沿用 settings.json */
@@ -463,7 +447,6 @@ export interface AgentDetail {
   /** `memory`、`settings` 的 SHA-256：儲存時當作 `base` (之後被改過時伺服器拒絕) */
   memory_sha256: string;
   settings_sha256: string;
-  auto_until_ms: number | null;
   /** 近 7 天的用量 (Claude Code 的 hook 回報) */
   usage: HookUsage;
 }
@@ -474,7 +457,7 @@ export interface HookUsage {
   skills: { name: string; count: number }[];
   tokens: { model: string; input: number; output: number; cache_read: number; cache_creation: number; turns: number }[];
   last_ms: number | null;
-  /** 近 24 小時有超過 2 分鐘的 Auto 執行，卻沒有任何回報 */
+  /** 近 24 小時有超過 2 分鐘的任務執行，卻沒有任何回報 */
   hook_warning: boolean;
 }
 
@@ -482,9 +465,6 @@ export interface HookUsage {
 export interface AgentSave {
   name: string;
   environment: string;
-  concurrency: number;
-  task_minutes: number;
-  rules: RuleView[];
 }
 
 export type AgentFileKind = "memory" | "settings";
@@ -585,11 +565,6 @@ export interface RunUsage {
 export interface AutoAgentView {
   name: string;
   environment: string;
-  until_ms: number | null;
-  concurrency: number;
-  task_minutes: number;
-  /** 規則數 */
-  rules: number;
   running: AutoRunView[];
 }
 
@@ -601,20 +576,11 @@ export interface AutoWaiting {
   origin?: TaskOrigin | null;
 }
 
-export interface AutoToggle {
-  ts: string;
-  agent: string;
-  op: "start" | "stop" | string;
-  minutes: number | null;
-  via: "cli" | "web" | string;
-  actor: string;
-}
-
 /** GET /api/auto */
 export interface AutoStatusView {
   agents: AutoAgentView[];
-  order: string[];
-  duration_minutes: number;
+  /** 任務回合的時限 (分鐘，web.chat_minutes) */
+  turn_minutes: number;
   gitlab_ready: boolean;
   /** 最多 100 筆 */
   waiting: AutoWaiting[];
@@ -622,7 +588,6 @@ export interface AutoStatusView {
   waiting_total: number;
   /** 新的在前 */
   history: AutoRunView[];
-  toggles: AutoToggle[];
   /** 最近結束的任務 (完成序列，新的在前，最多 100 筆)：不論由 Auto、對話或 session 完成 */
   finished: FinishedView[];
   /** 今天 (core 的顯示時區) 以 `done`、`failed` 結束的任務數 */
@@ -878,7 +843,7 @@ export interface PendingItem {
   task_id?: number;
 }
 
-export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "auto" | "daemon";
+export type LogSource = "egress" | "portia" | "db" | "audit" | "telemetry" | "miranda" | "oberon" | "egress-oberon" | "agent" | "titania" | "tasks" | "daemon";
 
 export interface LogEntry {
   /** epoch 毫秒；讀不出時間的行為 null */

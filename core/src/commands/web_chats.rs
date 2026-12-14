@@ -11,7 +11,7 @@ use uran_web_proto::chats::{
 
 use super::chat::{self, Spec};
 use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, auto, services};
+use super::{Context, agent, services, task_run};
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
 use crate::tasks::{Status, Store, Task};
@@ -284,6 +284,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
             name,
             id_i64(task_id),
             a.chat_id.as_ref().map(|c| c.as_str()),
+            a.untrusted_ok,
         ),
         // proto 已擋下 (text 與 task_id 恰好一個)
         _ => Err("give either text or task_id".into()),
@@ -291,6 +292,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
 }
 
 /// 立即開始：daemon 以 Agent 的名義 claim 任務並開始 (`chat` 有值時接續那段 `idle` 對話)
+#[allow(clippy::too_many_arguments)]
 fn start_task(
     ctx: &Context,
     mask: &Masker,
@@ -299,13 +301,14 @@ fn start_task(
     name: &str,
     task_id: i64,
     chat_id: Option<&str>,
+    untrusted_ok: bool,
 ) -> OpResult {
     let s = store(ctx)?;
     let t = s
         .get(task_id)
         .map_err(internal)?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    check_task(ctx, &s, &t, name)?;
+    check_task(ctx, cfg, &s, &t, name, untrusted_ok)?;
     if let Some(id) = chat_id {
         let c = get(&s, id)?;
         if c.agent != name {
@@ -324,7 +327,7 @@ fn start_task(
         ctx,
         "chat",
         Some(actor),
-        json!({"action": "start", "agent": name, "task_id": task_id, "chat": chat_id, "loosening": true}),
+        json!({"action": "start", "agent": name, "task_id": task_id, "chat": chat_id, "untrusted": t.untrusted, "loosening": true}),
     )?;
     let actor_tag = format!("web:{}", actor.as_str());
     if t.assignee.is_none() {
@@ -332,7 +335,7 @@ fn start_task(
             .map_err(|e| mask.field(&e.0))?;
     }
     s.claim(task_id, name).map_err(|e| mask.field(&e.0))?;
-    if let Some(ap) = auto::untrusted_approval(&s, &t).filter(|_| t.untrusted) {
+    if let Some(ap) = task_run::untrusted_approval(&s, &t).filter(|_| t.untrusted && !untrusted_ok) {
         let _ = s.use_approval(ap);
     }
     let sid = agent::new_session_id();
@@ -348,11 +351,11 @@ fn start_task(
             return Err(internal(e));
         }
     };
-    let kind = auto::task_kind(&t).unwrap_or("task").to_string();
-    match auto::start_turn_in(ctx, cfg, &s, name, &t, &kind, &sid, run_id, "web", true, chat_id) {
+    let kind = task_run::task_kind(&t).unwrap_or("task").to_string();
+    match task_run::start_turn_in(ctx, cfg, &s, name, &t, &kind, &sid, run_id, chat_id) {
         Ok(run) => {
             let id = run.chat.clone();
-            auto::adopt(run);
+            task_run::adopt(run);
             to_value(ChatStarted { id })
         }
         Err(e) => {
@@ -364,28 +367,27 @@ fn start_task(
     }
 }
 
-/// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：與 Auto 相同的條件
-fn check_task(ctx: &Context, s: &Store, t: &Task, name: &str) -> Result<(), String> {
+/// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：不受信任的任務要使用者在確認對話框同意 (`untrusted_ok`)
+/// 或有已核准的舊核准；有多人可觸發而只能以 API key 執行時，Environment 的容器要載入 API key
+fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untrusted_ok: bool) -> Result<(), String> {
     if t.status != Status::Queued || t.held {
         return Err(format!("task {} is not waiting in the queue", t.id));
     }
-    if auto::task_kind(t).is_none() {
+    if task_run::task_kind(t).is_none() {
         return Err(format!("task {} cannot be started from the WebUI", t.id));
     }
     if let Some(other) = t.assignee.as_deref().filter(|a| *a != name) {
         return Err(format!("task {} is assigned to {other}", t.id));
     }
-    if t.untrusted && auto::untrusted_approval(s, t).is_none() {
-        return Err(format!(
-            "task {} is untrusted: approve `{}` first",
-            t.id,
-            auto::UNTRUSTED_ACTION
-        ));
+    if t.untrusted && !untrusted_ok && task_run::untrusted_approval(s, t).is_none() {
+        return Err(format!("task {} is untrusted: confirm that you want to start it", t.id));
     }
     if t.ext.is_some() && !super::web_review::link().is_ok_and(|l| l.connected_now()) {
         return Err("the GitLab connector (oberon) is not connected".into());
     }
-    crate::terms::Terms::load(&ctx.home).check_run(t, true).map_err(|e| e.0)
+    let terms = crate::terms::Terms::load(&ctx.home);
+    let key = !terms.needs_key(t) || task_run::key_loaded(ctx, cfg, name);
+    terms.check_run(t, key).map_err(|e| e.0)
 }
 
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {

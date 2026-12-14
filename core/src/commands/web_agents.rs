@@ -11,21 +11,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
-    AgentAutoStart, AgentAutoStop, AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoOrder,
-    AutoRunView, AutoStatusView, AutoToggle, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile,
-    ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView,
-    ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RuleView, RunUsage, TaskMr, TaskOrigin,
-    TaskTransfer,
+    AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoRunView, AutoStatusView, AutoWaiting,
+    ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView,
+    FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView,
+    Rename, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
-use super::web::{Masker, OpResult, audit_first, fresh, host_lines, id_i64, internal, load_cfg, to_value, write_lock};
-use super::{Context, agent, auto, envs, services};
+use super::web::{Masker, OpResult, audit_first, fresh, id_i64, internal, load_cfg, to_value, write_lock};
+use super::{Context, agent, envs, services, task_run};
 use crate::agents::{self, EnvironmentConfig, Inherit};
-use crate::config::{Config, ProjectRef};
+use crate::config::Config;
 use crate::error::Error;
 use crate::tasks::{Status, Store, Task};
 use crate::{process, time};
@@ -68,7 +67,6 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
             .filter_map(|t| t.claimed_by.clone())
             .chain(pending.iter().map(|a| a.agent.clone())),
     );
-    let on = auto::active(&ctx.home);
     let views: Vec<AgentView> = names
         .iter()
         .take(super::web::LIST_MAX)
@@ -77,7 +75,6 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .iter()
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
-            let until = on.get(name).map(|u| *u as i64 * 1000);
             // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
@@ -85,11 +82,6 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 ("working", None)
             } else if mine > 0 {
                 ("session", None)
-            } else if until.is_some() && task.is_none() {
-                ("idle", None)
-            } else if until.is_some() {
-                // Auto 開啟中、任務已 claim 但 session 還沒起來 (或剛結束)：視為處理中
-                ("working", None)
             } else {
                 ("off", task.map(|t| t.id as u64))
             };
@@ -102,7 +94,6 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     .agents
                     .get(name)
                     .map_or(agents::DEFAULT_ENV.to_string(), |a| a.environment.clone()),
-                auto_until_ms: until,
                 sessions: mine as u32,
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
@@ -130,21 +121,6 @@ fn agent_names(
     names
 }
 
-fn rule_view(r: &agents::AutoRule) -> RuleView {
-    RuleView {
-        kinds: r.kinds.clone(),
-        projects: r
-            .projects
-            .iter()
-            .map(|p| match p {
-                ProjectRef::Id(n) => n.to_string(),
-                ProjectRef::Path(s) => s.clone(),
-            })
-            .collect(),
-        groups: r.groups.clone(),
-    }
-}
-
 pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let a = cfg
@@ -160,9 +136,6 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
     to_value(AgentDetail {
         name: name.to_string(),
         environment: a.environment.clone(),
-        concurrency: a.auto.concurrency,
-        task_minutes: a.auto.task_minutes,
-        rules: a.auto.rules.iter().map(rule_view).collect(),
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
         supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
@@ -172,7 +145,6 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
         settings,
-        auto_until_ms: auto::active(&ctx.home).get(name).map(|u| *u as i64 * 1000),
         usage: usage_view(ctx, mask, name).unwrap_or_default(),
     })
 }
@@ -275,22 +247,6 @@ fn usage_view(ctx: &Context, mask: &Masker, name: &str) -> crate::error::Result<
 pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     let name = a.name.as_str().to_string();
-    let mut rules = Vec::new();
-    for r in &a.rules {
-        rules.push(agents::AutoRule {
-            kinds: r.kinds.items().to_vec(),
-            projects: r
-                .projects
-                .items()
-                .iter()
-                .map(|p| match p.parse::<u64>() {
-                    Ok(n) => ProjectRef::Id(n),
-                    Err(_) => ProjectRef::Path(p.clone()),
-                })
-                .collect(),
-            groups: r.groups.items().to_vec(),
-        });
-    }
     let from = cfg
         .agents
         .get(&name)
@@ -310,9 +266,6 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     let pairs_before = supervision_pairs(&cfg, &name);
     let entry = cfg.agents.entry(name.clone()).or_default();
     entry.environment = a.environment.as_str().to_string();
-    entry.auto.concurrency = u32::from(a.concurrency);
-    entry.auto.task_minutes = u32::from(a.task_minutes);
-    entry.auto.rules = rules;
     entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
     entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
     entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
@@ -1017,88 +970,55 @@ fn finished(
     Ok(out)
 }
 
+/// 總覽的看板 (`auto.status`)：執行中與最近的任務回合、等待中的任務、完成序列
 pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
-    let on = auto::active(&ctx.home);
     let open = store.auto_runs(true, 200).map_err(internal)?;
-    let agents_view = agents::dispatch_order(&cfg.agents, &cfg.auto.order)
-        .into_iter()
-        .filter_map(|n| {
-            let a = cfg.agents.get(&n)?;
-            Some(AutoAgentView {
-                name: n.clone(),
-                environment: a.environment.clone(),
-                until_ms: on.get(&n).map(|u| *u as i64 * 1000),
-                concurrency: a.auto.concurrency,
-                task_minutes: a.auto.task_minutes,
-                rules: a.auto.rules.len() as u32,
-                running: open
-                    .iter()
-                    .filter(|r| r.agent == n)
-                    .map(|r| run_view(store, r, mask, &cfg.gitlab.url))
-                    .collect(),
-            })
+    let agents_view = cfg
+        .agents
+        .iter()
+        .map(|(n, a)| AutoAgentView {
+            name: n.clone(),
+            environment: a.environment.clone(),
+            running: open
+                .iter()
+                .filter(|r| &r.agent == n)
+                .map(|r| run_view(store, r, mask, &cfg.gitlab.url))
+                .collect(),
         })
         .collect();
     let gitlab = super::web_review::link().is_ok_and(|l| l.connected_now());
-    let all_waiting: Vec<(Task, String)> = store
+    let all_waiting: Vec<Task> = store
         .list(false)
         .map_err(internal)?
         .into_iter()
-        .filter(|t| t.status == Status::Queued && auto::task_kind(t).is_some())
-        .filter_map(|t| {
-            let reason = auto::waiting_reason(&cfg, &ctx.home, store, &t, gitlab)?;
-            Some((t, reason))
-        })
+        .filter(|t| t.status == Status::Queued && task_run::task_kind(t).is_some())
         .collect();
     let waiting_total = all_waiting.len() as u64;
     let waiting = all_waiting
         .into_iter()
         .take(uran_web_proto::agents::MAX_AUTO_WAITING)
-        .map(|(t, reason)| AutoWaiting {
+        .map(|t| AutoWaiting {
             task_id: t.id.max(0) as u64,
             title: mask.field(&t.title),
-            agent: auto::target_agent(&cfg, &t),
-            reason: mask.field(&reason),
+            agent: t.assignee.clone(),
+            reason: mask.field(&task_run::waiting_reason(store, &t, gitlab)),
             origin: Some(task_origin(&t, &cfg.gitlab.url, mask)),
         })
         .collect();
     let runs = store.auto_runs(false, 100).map_err(internal)?;
     let finished = finished(store, &runs, mask, &cfg.gitlab.url)?;
     let history = runs.iter().map(|r| run_view(store, r, mask, &cfg.gitlab.url)).collect();
-    // 開關紀錄：主機稽核的 `key = "auto"` (CLI 與 WebUI)，最近 7 天、新的在前
-    let mut toggles: Vec<AutoToggle> = host_lines(ctx, 7)?
-        .iter()
-        .filter_map(|l| {
-            let v: Value = serde_json::from_str(l).ok()?;
-            if v.get("key").and_then(Value::as_str) != Some("auto") {
-                return None;
-            }
-            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-            Some(AutoToggle {
-                ts: s("ts"),
-                agent: mask.field(&s("agent")),
-                op: mask.field(&s("op")),
-                minutes: v.get("minutes").and_then(Value::as_u64),
-                via: if s("via") == "web" { "web".into() } else { "cli".into() },
-                actor: mask.field(&s("actor")),
-            })
-        })
-        .collect();
-    toggles.reverse();
-    toggles.truncate(100);
     let (today_done, today_failed) = store
         .ended_counts(day_start(crate::time::now_ms(), crate::time::display_offset()))
         .map_err(internal)?;
     to_value(AutoStatusView {
         agents: agents_view,
-        order: cfg.auto.order.clone(),
-        duration_minutes: cfg.auto.duration_minutes,
+        turn_minutes: cfg.web.chat_minutes,
         gitlab_ready: cfg.gitlab.enabled && crate::secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?,
         waiting,
         waiting_total,
         history,
-        toggles,
         finished,
         today_done,
         today_failed,
@@ -1109,52 +1029,6 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
 fn day_start(now_ms: i64, offset_s: i64) -> i64 {
     let day = 86_400_000;
     (now_ms + offset_s * 1000).div_euclid(day) * day - offset_s * 1000
-}
-
-pub(super) fn auto_start(ctx: &Context, actor: &Username, a: &AgentAutoStart) -> OpResult {
-    let (_g, _lock, cfg) = write_lock(ctx)?;
-    let name = a.agent.as_str();
-    // 沒有規則的 Agent 也可以開啟：只處理指定給它的任務
-    cfg.agents.get(name).ok_or_else(|| format!("no agent {name}"))?;
-    let m = u64::from(a.minutes);
-    audit_first(
-        ctx,
-        "settings_changed",
-        Some(actor),
-        json!({"key": "auto", "op": "start", "agent": name, "minutes": m, "loosening": true}),
-    )?;
-    let until = auto::switch_on(&cfg, &ctx.home, name, m).map_err(safe)?;
-    Ok(json!({"until_ms": until as i64 * 1000}))
-}
-
-pub(super) fn auto_stop(ctx: &Context, actor: &Username, a: &AgentAutoStop) -> OpResult {
-    let (_g, _lock, _cfg) = write_lock(ctx)?;
-    let agent = a.agent.as_ref().map(|n| n.as_str());
-    if auto::active(&ctx.home).is_empty() && auto::load(&ctx.home).agents.is_empty() {
-        return Err("auto is off".into());
-    }
-    audit_first(
-        ctx,
-        "settings_changed",
-        Some(actor),
-        json!({"key": "auto", "op": "stop", "agent": agent.unwrap_or("*")}),
-    )?;
-    let off = auto::switch_off(&ctx.home, agent).map_err(internal)?;
-    Ok(json!({"stopped": off}))
-}
-
-pub(super) fn auto_order(ctx: &Context, actor: &Username, a: &AutoOrder) -> OpResult {
-    let (_g, _lock, mut cfg) = write_lock(ctx)?;
-    cfg.auto.order = a.agents.iter().map(|n| n.as_str().to_string()).collect();
-    cfg.check().map_err(safe)?;
-    audit_first(
-        ctx,
-        "settings_changed",
-        Some(actor),
-        json!({"key": "auto.order", "op": "set", "value": cfg.auto.order}),
-    )?;
-    save_config(ctx, cfg, false)?;
-    Ok(json!({}))
 }
 
 // ---------------------------------------------------------------- 任務

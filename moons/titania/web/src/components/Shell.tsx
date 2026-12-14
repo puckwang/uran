@@ -25,7 +25,6 @@ const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
   { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
   { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "對話" },
-  { page: "auto", to: { page: "auto" }, icon: "play", label: "Auto" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "approvals", to: { page: "approvals" }, icon: "shield", label: "核准" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },

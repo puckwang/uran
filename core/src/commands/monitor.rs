@@ -827,7 +827,7 @@ pub fn split_log_line<'a>(line: &'a str, default_source: &'a str) -> (Option<i64
 pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std::result::Result<LogView, String> {
     let n = usize::from(lines);
     let file = match source {
-        LogSource::Auto => Some(super::auto::LOG_FILE),
+        LogSource::Tasks => Some(super::task_run::LOG_FILE),
         LogSource::Daemon => Some(super::daemon::LOG_FILE),
         _ => None,
     };

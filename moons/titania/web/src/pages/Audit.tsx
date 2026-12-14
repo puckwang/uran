@@ -20,7 +20,7 @@ const TAB_LABEL: Record<AuditTab, string> = {
   rejected: "拒絕的操作",
   hosts: "網站",
   packages: "套件",
-  auto: "Auto log",
+  runs: "任務執行 log",
   daemon: "Daemon log",
 };
 const DAYS = [
@@ -647,11 +647,11 @@ export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
     case "tasks":
       body = <TaskEvents initialQ={q} />;
       break;
-    case "auto":
+    case "runs":
     case "daemon":
       body = (
         <div className="au-log" role="region" aria-label={TAB_LABEL[tab]}>
-          <LogViewer source={tab} scroll />
+          <LogViewer source={tab === "runs" ? "tasks" : "daemon"} scroll />
         </div>
       );
       break;

@@ -5,7 +5,7 @@ import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
-import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/auto";
+import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
 import { go, href, TASK_QUERY, type TaskQuery } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";

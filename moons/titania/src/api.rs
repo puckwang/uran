@@ -910,16 +910,6 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
-        Route::AutoStart => write_op!(Op::AutoStart(try_parse!(structure(body)))),
-        Route::AutoStop => {
-            let args: ag::AgentAutoStop = if body.is_empty() {
-                ag::AgentAutoStop { agent: None }
-            } else {
-                try_parse!(structure(body))
-            };
-            write_op!(Op::AutoStop(args))
-        }
-        Route::AutoOrder => write_op!(Op::AutoOrder(try_parse!(structure(body)))),
         Route::AgentDetail => {
             let name = try_parse!(ag::Name::parse(param(q, "name")));
             view!(ag::AgentDetail, Op::AgentsGet(ag::ByName { name }))

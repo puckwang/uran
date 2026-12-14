@@ -16,7 +16,7 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { Registries } from "./SettingsUpkeep";
@@ -28,7 +28,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "一般" },
   { id: "agent", label: "Agent" },
   { id: "gitlab", label: "GitLab" },
-  { id: "auto", label: "Auto" },
+  { id: "permissions", label: "權限" },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
   { id: "network", label: "網路白名單" },
@@ -332,6 +332,10 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   const disabled = entry?.writable !== true;
   const labelId = rowId(row.key);
   const k = row.kind;
+  if (k.t === "perm") {
+    const opts = k.allow === null ? PERM_OPTIONS.filter((o) => o.value !== "deny") : PERM_OPTIONS;
+    return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
+  }
   if (k.t === "bool") return <Switch label={row.label} checked={value === true} disabled={disabled} onChange={onChange} />;
   if (k.t === "choice") {
     // 伺服器的值不在選項中時照原樣顯示 (停用)
@@ -717,6 +721,14 @@ function WebPassword() {
 }
 
 /** 一般、Agent、GitLab、Auto、資料庫、WebUI：分組卡片的表單 */
+/** 列的設定值 (三態權限：兩個鍵都可寫才可寫，任一個待確認就是待確認) */
+function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry | undefined {
+  if (r.kind.t !== "perm") return entries.get(r.key);
+  const parts = rowKeys(r).map((k) => entries.get(k));
+  if (parts.some((p) => p === undefined)) return undefined;
+  return { key: r.key, value: null, writable: parts.every((p) => p!.writable), pending: parts.some((p) => p!.pending), proposed: parts.find((p) => p!.pending)?.proposed ?? null };
+}
+
 function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: number) => void }) {
   const groups = FORMS[section];
   const webui = section === "webui";
@@ -778,8 +790,11 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
     }
     await commit();
   };
-  const onCancel = async (key: string) => {
-    if (await cancel.run(() => api("/api/settings/config/cancel", { method: "POST", body: { key } }))) reload();
+  const onCancel = async (r: Row) => {
+    const keys = rowKeys(r).filter((k) => entries.get(k)?.pending);
+    if (await cancel.run(async () => {
+      for (const key of keys) await api("/api/settings/config/cancel", { method: "POST", body: { key } });
+    })) reload();
   };
   const msg = save.error ?? cancel.error ?? error;
 
@@ -806,7 +821,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
             {/* 第一次載入：骨架 (不顯示空白的值) */}
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {
-              const e = entries.get(r.key);
+              const e = entryOf(r, entries);
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
@@ -817,7 +832,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
                         待確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
-                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r.key)}>
+                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r)}>
                         取消
                       </button>
                     </>

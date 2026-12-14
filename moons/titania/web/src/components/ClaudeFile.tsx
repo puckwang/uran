@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
-import { checkSettingsJson } from "../lib/auto";
+import { checkSettingsJson } from "../lib/fields";
 import { useAction } from "../lib/useApi";
 import { Confirm } from "./ui";
 

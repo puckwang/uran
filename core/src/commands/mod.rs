@@ -13,7 +13,6 @@ macro_rules! dlog {
 
 mod agent;
 mod audit;
-pub mod auto;
 mod build;
 mod chat;
 pub(crate) mod claude_cmd;
@@ -34,6 +33,7 @@ mod policy;
 mod services;
 mod settings;
 mod task;
+pub mod task_run;
 mod threads;
 pub mod web;
 mod web_admin;
@@ -409,15 +409,14 @@ pub fn run(command: Command) -> Result<ExitCode> {
         } => daemon::show_log(&ctx.path(daemon::LOG_FILE), follow),
         Command::Logs {
             follow,
-            service: Some(crate::cli::LogSource::Auto),
-        } => daemon::show_log(&ctx.path(auto::LOG_FILE), follow),
+            service: Some(crate::cli::LogSource::Tasks),
+        } => daemon::show_log(&ctx.path(task_run::LOG_FILE), follow),
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
         Command::Confirm => confirm::run(&mut ctx),
-        Command::Auto { cmd } => auto::run(&mut ctx, cmd),
         Command::Claude { cmd } => claude_cmd::run(&ctx, cmd),
         Command::Db { cmd } => settings::db(&mut ctx, cmd),
         Command::Web { cmd } => return web::run(&ctx, cmd),

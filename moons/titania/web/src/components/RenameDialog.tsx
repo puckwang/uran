@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/auto";
+import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { useBusy } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, RiskNote, type Fact } from "./ui";
 

@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ProjectRef, valid_gitlab_path};
 use crate::error::{Error, Result};
 
 pub const DEFAULT_ENV: &str = "default";
@@ -19,20 +18,12 @@ pub const DEFAULT_ENV: &str = "default";
 pub const MAX_ENVIRONMENTS: usize = 32;
 /// Agent 的上限
 pub const MAX_AGENTS: usize = 64;
-/// 每個 Agent 的 Auto 規則上限
-pub const MAX_RULES: usize = 20;
 /// 每個 Environment 的網域、每個生態系的套件上限
 pub const MAX_ENV_LIST: usize = 500;
-/// Agent 同時執行的 Session 上限 (Auto 的並行數)
-pub const MAX_CONCURRENCY: u32 = 4;
-/// 每個任務的分鐘數上限
-pub const MAX_TASK_MINUTES: u32 = 120;
 /// Environment 閒置停止的分鐘數範圍
 pub const IDLE_MINUTES: std::ops::RangeInclusive<u32> = 5..=1440;
 /// 一律保留的網域 (Claude Code 本身)
 pub const REQUIRED_DOMAINS: [&str; 2] = ["api.anthropic.com", "platform.claude.com"];
-/// Auto 可以觸發的任務類型：GitLab 的 MR、Issue，與手動新增的任務 (`uran task add`、WebUI)
-pub const TASK_KINDS: [&str; 3] = ["mr", "issue", "task"];
 
 /// `*` 萬用字元比對 (套件白名單，與 portia 相同)
 pub fn glob(pattern: &str, text: &str) -> bool {
@@ -229,83 +220,11 @@ impl EnvironmentConfig {
     }
 }
 
-/// 一條 Auto 規則：任務類型，以及 MR、Issue 所在的專案或群組 (都空白時為 GitLab 範圍內的全部)
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(deny_unknown_fields, default)]
-pub struct AutoRule {
-    pub kinds: Vec<String>,
-    pub projects: Vec<ProjectRef>,
-    pub groups: Vec<String>,
-}
-
-impl AutoRule {
-    fn check(&self, at: &str) -> Result<()> {
-        let bad = |why: &str| Err(Error::new(format!("{at}: {why}")));
-        if self.kinds.is_empty() || !self.kinds.iter().all(|k| TASK_KINDS.contains(&k.as_str())) {
-            return bad("kinds must be mr, issue or task");
-        }
-        if self.projects.len() > 100 || self.groups.len() > 100 {
-            return bad("at most 100 projects and 100 groups");
-        }
-        let project_ok = |p: &ProjectRef| match p {
-            ProjectRef::Id(n) => *n > 0,
-            ProjectRef::Path(s) => valid_gitlab_path(s, 2),
-        };
-        if !self.projects.iter().all(project_ok) || !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
-            return bad("projects must be ids or group/project paths; groups must be group paths");
-        }
-        Ok(())
-    }
-
-    /// 任務符合這條規則：類型相同；GitLab 任務另需專案符合 (沒有設定專案與群組時為全部)。
-    /// `path` 為 oberon 回報的 `group/project`
-    pub fn matches(&self, kind: &str, project_id: u64, path: &str) -> bool {
-        if !self.kinds.iter().any(|k| k == kind) {
-            return false;
-        }
-        if kind == "task" || (self.projects.is_empty() && self.groups.is_empty()) {
-            return true;
-        }
-        self.projects.iter().any(|p| match p {
-            ProjectRef::Id(n) => *n == project_id,
-            ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
-        }) || self.groups.iter().any(|g| {
-            path.len() > g.len()
-                && path.is_char_boundary(g.len())
-                && path[..g.len()].eq_ignore_ascii_case(g)
-                && path.as_bytes()[g.len()] == b'/'
-        })
-    }
-}
-
-/// `[agents.<名稱>.auto]`
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct AgentAuto {
-    /// 同時執行的 Session 數 (互動 session 也佔一個名額)
-    pub concurrency: u32,
-    /// 每個任務的分鐘數上限：到了就停止，任務標為 failed
-    pub task_minutes: u32,
-    /// 依序比對 (任一條符合即可)
-    pub rules: Vec<AutoRule>,
-}
-
-impl Default for AgentAuto {
-    fn default() -> Self {
-        Self {
-            concurrency: 1,
-            task_minutes: 15,
-            rules: Vec::new(),
-        }
-    }
-}
-
 /// `[agents.<名稱>]`
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AgentEntry {
     pub environment: String,
-    pub auto: AgentAuto,
     /// claude 的 `--model` (session 與 Auto)；省略時用 Claude Code 的預設
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -325,19 +244,11 @@ impl Default for AgentEntry {
     fn default() -> Self {
         Self {
             environment: DEFAULT_ENV.into(),
-            auto: AgentAuto::default(),
             model: None,
             permission_mode: None,
             supervises: Vec::new(),
             coordinates: Vec::new(),
         }
-    }
-}
-
-impl AgentEntry {
-    /// 任務符合這個 Agent 的 Auto 規則
-    pub fn accepts(&self, kind: &str, project_id: u64, path: &str) -> bool {
-        self.auto.rules.iter().any(|r| r.matches(kind, project_id, path))
     }
 }
 
@@ -370,11 +281,7 @@ pub fn permission_mode_rank(m: Option<&str>) -> u8 {
 }
 
 /// 全部的 Environment 與 Agent 設定的檢查 (由 [`crate::config::Config::check`] 呼叫)。
-pub fn check(
-    environments: &BTreeMap<String, EnvironmentConfig>,
-    agents: &BTreeMap<String, AgentEntry>,
-    order: &[String],
-) -> Result<()> {
+pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeMap<String, AgentEntry>) -> Result<()> {
     if environments.len() > MAX_ENVIRONMENTS {
         return Err(Error::new(format!("at most {MAX_ENVIRONMENTS} environments")));
     }
@@ -422,22 +329,6 @@ pub fn check(
                 "agents.{name}.environment: no environment {:?}",
                 a.environment
             )));
-        }
-        if !(1..=MAX_CONCURRENCY).contains(&a.auto.concurrency) {
-            return Err(Error::new(format!(
-                "agents.{name}.auto.concurrency must be 1..={MAX_CONCURRENCY}"
-            )));
-        }
-        if !(1..=MAX_TASK_MINUTES).contains(&a.auto.task_minutes) {
-            return Err(Error::new(format!(
-                "agents.{name}.auto.task_minutes must be 1..={MAX_TASK_MINUTES}"
-            )));
-        }
-        if a.auto.rules.len() > MAX_RULES {
-            return Err(Error::new(format!("agents.{name}.auto: at most {MAX_RULES} rules")));
-        }
-        for (i, r) in a.auto.rules.iter().enumerate() {
-            r.check(&format!("agents.{name}.auto.rules[{i}]"))?;
         }
         if a.model.as_deref().is_some_and(|m| !valid_model(m)) {
             return Err(Error::new(format!(
@@ -493,16 +384,6 @@ pub fn check(
             )));
         }
     }
-    let mut seen = Vec::new();
-    for n in order {
-        if !agents.contains_key(n) {
-            return Err(Error::new(format!("auto.order: no agent {n:?}")));
-        }
-        if seen.contains(&n) {
-            return Err(Error::new(format!("auto.order: {n} is listed twice")));
-        }
-        seen.push(n);
-    }
     Ok(())
 }
 
@@ -521,13 +402,6 @@ pub fn environment<'a>(
 pub fn environment_names(environments: &BTreeMap<String, EnvironmentConfig>) -> Vec<String> {
     let mut out = vec![DEFAULT_ENV.to_string()];
     out.extend(environments.keys().filter(|k| *k != DEFAULT_ENV).cloned());
-    out
-}
-
-/// Auto 的分派順序：`auto.order` 列出的在前，其餘依名稱
-pub fn dispatch_order(agents: &BTreeMap<String, AgentEntry>, order: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = order.iter().filter(|n| agents.contains_key(*n)).cloned().collect();
-    out.extend(agents.keys().filter(|k| !order.contains(k)).cloned());
     out
 }
 
@@ -576,13 +450,9 @@ pub fn service(env: &str) -> String {
 mod tests {
     use super::*;
 
-    fn agent(env: &str, rules: Vec<AutoRule>) -> AgentEntry {
+    fn agent(env: &str) -> AgentEntry {
         AgentEntry {
             environment: env.into(),
-            auto: AgentAuto {
-                rules,
-                ..Default::default()
-            },
             ..Default::default()
         }
     }
@@ -602,7 +472,7 @@ mod tests {
                     (n.to_string(), a)
                 })
                 .collect();
-            check(&envs, &agents, &[])
+            check(&envs, &agents)
         };
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(with(&[("lead", v(&["a", "b"])), ("a", v(&[])), ("b", v(&[]))]).is_ok());
@@ -649,7 +519,7 @@ mod tests {
                     (n.to_string(), a)
                 })
                 .collect();
-            check(&envs, &agents, &[])
+            check(&envs, &agents)
         };
         assert!(with(&[("lead", &["a", "b"]), ("a", &[]), ("b", &[])]).is_ok());
         assert!(
@@ -672,7 +542,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(check(&envs, &bad_model, &[]).is_err());
+        assert!(check(&envs, &bad_model).is_err());
     }
 
     #[test]
@@ -696,7 +566,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            check(&envs, &agents, &[])
+            check(&envs, &agents)
         };
         for ok in ["default", "acceptEdits", "plan", "auto", "dontAsk"] {
             assert!(with(ok).is_ok(), "{ok}");
@@ -719,7 +589,7 @@ mod tests {
         let entry: AgentEntry = toml::from_str(toml).unwrap();
         let mut agents = BTreeMap::new();
         agents.insert("a".to_string(), entry);
-        assert!(check(&envs, &agents, &[]).is_err());
+        assert!(check(&envs, &agents).is_err());
     }
 
     /// runtime/compose.yml 的 agents 網路與這裡的常數一致 (default 的固定 IP 為 slot 0)
@@ -809,48 +679,20 @@ mod tests {
     }
 
     #[test]
-    fn rules_match_kinds_and_scope() {
-        let r = AutoRule {
-            kinds: vec!["mr".into()],
-            projects: vec![ProjectRef::Id(7), ProjectRef::Path("g/app".into())],
-            groups: vec!["team".into()],
-        };
-        assert!(r.matches("mr", 7, "x/y"));
-        assert!(r.matches("mr", 1, "G/App"));
-        assert!(r.matches("mr", 1, "team/sub/p"));
-        assert!(!r.matches("mr", 1, "teams/p"), "group prefix only at /");
-        assert!(!r.matches("mr", 1, "team"), "the group itself is not a project");
-        assert!(!r.matches("issue", 7, "x/y"), "other kinds");
-        let any = AutoRule {
-            kinds: vec!["issue".into(), "task".into()],
-            ..Default::default()
-        };
-        assert!(any.matches("issue", 99, "a/b") && any.matches("task", 0, ""));
-        assert!(!any.matches("mr", 99, "a/b"));
-        // 手動任務沒有專案：只看類型
-        let tasks = AutoRule {
-            kinds: vec!["task".into()],
-            projects: vec![ProjectRef::Id(1)],
-            ..Default::default()
-        };
-        assert!(tasks.matches("task", 0, ""));
-    }
-
-    #[test]
     fn everything_is_checked_together() {
         let mut envs = BTreeMap::new();
         let mut agents = BTreeMap::new();
-        agents.insert("main".to_string(), agent(DEFAULT_ENV, vec![]));
-        assert!(check(&envs, &agents, &[]).is_ok(), "default exists without a section");
-        agents.insert("web".to_string(), agent("dev", vec![]));
-        assert!(check(&envs, &agents, &[]).unwrap_err().0.contains("no environment"));
+        agents.insert("main".to_string(), agent(DEFAULT_ENV));
+        assert!(check(&envs, &agents).is_ok(), "default exists without a section");
+        agents.insert("web".to_string(), agent("dev"));
+        assert!(check(&envs, &agents).unwrap_err().0.contains("no environment"));
         envs.insert("dev".to_string(), EnvironmentConfig::default());
         assert!(
-            check(&envs, &agents, &[]).unwrap_err().0.contains("slot"),
+            check(&envs, &agents).unwrap_err().0.contains("slot"),
             "slot 0 is default's"
         );
         envs.get_mut("dev").unwrap().slot = 1;
-        assert!(check(&envs, &agents, &["web".into(), "main".into()]).is_ok());
+        assert!(check(&envs, &agents).is_ok());
         // `edit` 的容器名稱會與編輯容器相撞
         let mut reserved = envs.clone();
         reserved.insert(
@@ -860,7 +702,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(check(&reserved, &agents, &[]).unwrap_err().0.contains("reserved"));
+        assert!(check(&reserved, &agents).unwrap_err().0.contains("reserved"));
         // slot：default 固定 0、其他 1..=MAX 且不重複
         let mut more = envs.clone();
         more.insert(
@@ -870,9 +712,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(check(&more, &agents, &[]).unwrap_err().0.contains("also used by"));
+        assert!(check(&more, &agents).unwrap_err().0.contains("also used by"));
         more.get_mut("ops").unwrap().slot = MAX_ENVIRONMENTS as u32 + 1;
-        assert!(check(&more, &agents, &[]).is_err());
+        assert!(check(&more, &agents).is_err());
         assert_eq!(next_slot(&envs).unwrap(), 2);
         more.remove("ops");
         more.insert(
@@ -882,11 +724,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(check(&more, &agents, &[]).is_err(), "default must stay on slot 0");
+        assert!(check(&more, &agents).is_err(), "default must stay on slot 0");
         // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 8 個
         let mut fw = envs.clone();
         fw.get_mut("dev").unwrap().forwards = vec![5173, 3000];
-        assert!(check(&fw, &agents, &[]).is_ok());
+        assert!(check(&fw, &agents).is_ok());
         for bad in [
             vec![80],
             vec![1023],
@@ -894,7 +736,7 @@ mod tests {
             (2000..2009).collect::<Vec<u16>>(),
         ] {
             fw.get_mut("dev").unwrap().forwards = bad.clone();
-            assert!(check(&fw, &agents, &[]).is_err(), "{bad:?}");
+            assert!(check(&fw, &agents).is_err(), "{bad:?}");
         }
         fw.get_mut("dev").unwrap().forwards = vec![5173];
         fw.insert(
@@ -904,51 +746,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(check(&fw, &agents, &[]).unwrap_err().0.contains("another environment"));
-        assert!(
-            check(&envs, &agents, &["web".into(), "web".into()]).is_err(),
-            "duplicated"
-        );
-        assert!(check(&envs, &agents, &["nobody".into()]).is_err(), "unknown agent");
+        assert!(check(&fw, &agents).unwrap_err().0.contains("another environment"));
         agents.insert("Bad".to_string(), AgentEntry::default());
-        assert!(check(&envs, &agents, &[]).is_err());
+        assert!(check(&envs, &agents).is_err());
         agents.remove("Bad");
-        let mut a = agent(DEFAULT_ENV, vec![AutoRule::default()]);
-        assert!(
-            check(&envs, &BTreeMap::from([("x".into(), a.clone())]), &[]).is_err(),
-            "rule without kinds"
-        );
-        a.auto.rules = vec![AutoRule {
-            kinds: vec!["push".into()],
-            ..Default::default()
-        }];
-        assert!(check(&envs, &BTreeMap::from([("x".into(), a.clone())]), &[]).is_err());
-        for (c, m, ok) in [
-            (0, 15, false),
-            (5, 15, false),
-            (4, 120, true),
-            (1, 0, false),
-            (1, 121, false),
-        ] {
-            let mut a = AgentEntry::default();
-            a.auto.concurrency = c;
-            a.auto.task_minutes = m;
-            assert_eq!(
-                check(&envs, &BTreeMap::from([("x".into(), a)]), &[]).is_ok(),
-                ok,
-                "{c} {m}"
-            );
-        }
     }
 
     #[test]
-    fn dispatch_order_and_addresses() {
-        let agents: BTreeMap<String, AgentEntry> = ["a", "b", "c"]
-            .iter()
-            .map(|n| (n.to_string(), AgentEntry::default()))
-            .collect();
-        assert_eq!(dispatch_order(&agents, &["c".into()]), ["c", "a", "b"]);
-        assert_eq!(dispatch_order(&agents, &["x".into(), "b".into()]), ["b", "a", "c"]);
+    fn environment_addresses() {
         let envs: BTreeMap<String, EnvironmentConfig> = [
             ("web", EnvironmentConfig::default()),
             ("api", EnvironmentConfig::default()),

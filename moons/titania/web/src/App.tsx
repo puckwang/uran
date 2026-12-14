@@ -8,7 +8,6 @@ import { AgentPage, Agents } from "./pages/Agents";
 import { Approvals } from "./pages/Approvals";
 import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
-import { Auto } from "./pages/Auto";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { GitLab } from "./pages/GitLab";
@@ -36,8 +35,6 @@ function PageFor({ route }: { route: Route }) {
       return <Environments />;
     case "environment":
       return <EnvironmentPage key={route.name ?? "_new"} name={route.name} />;
-    case "auto":
-      return <Auto />;
     case "tasks":
       return <Tasks id={route.id} filter={route.filter} />;
     case "approvals":

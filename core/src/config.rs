@@ -37,9 +37,6 @@ pub struct Config {
     /// GitLab connector (oberon)
     #[serde(default)]
     pub gitlab: GitlabConfig,
-    /// `uran auto`：core daemon 自動啟動 headless agent 處理 GitLab 任務
-    #[serde(default)]
-    pub auto: AutoConfig,
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
@@ -199,41 +196,6 @@ impl WebConfig {
         Ok(())
     }
 }
-
-/// `[auto]`：Auto 的分派順序與預設期間 (開關、並行數、每個任務的分鐘數在各 Agent，見 [`crate::agents`])。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct AutoConfig {
-    /// `uran auto start` 沒給 `--minutes` 時的期間 (分鐘)
-    pub duration_minutes: u64,
-    /// 分派順序：同一個任務符合多個 Agent 的規則時，交給順序最前面的 (忙碌時等它，不交給下一個)。
-    /// 沒列出的 Agent 依名稱排在後面
-    pub order: Vec<String>,
-}
-
-impl Default for AutoConfig {
-    fn default() -> Self {
-        Self {
-            duration_minutes: 30,
-            order: Vec::new(),
-        }
-    }
-}
-
-impl AutoConfig {
-    fn check(&self) -> Result<()> {
-        if !(1..=MAX_AUTO_MINUTES).contains(&self.duration_minutes) {
-            return Err(Error::new(format!(
-                "auto.duration_minutes: expected 1..={MAX_AUTO_MINUTES}: {}",
-                self.duration_minutes
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// `uran auto start` 的最長期間 (分鐘，24 小時)
-pub const MAX_AUTO_MINUTES: u64 = 1440;
 
 /// `agent.apt_packages` 的上限 (個數、名稱長度)
 pub const MAX_APT_PACKAGES: usize = 32;
@@ -420,6 +382,8 @@ pub struct GitlabConfig {
     pub read_mr_out_of_scope: String,
     /// `comment_on`：agent 對範圍內任一 MR、Issue 留言 (不需要 claim 任務)：`deny`、`ask` (預設，每則經 uran 核准)、`allow`
     pub comment_any: String,
+    /// push 到已存在、不是 bot 前綴的分支 (別人開的 MR 的來源分支、別人的分支)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
+    pub push_foreign: String,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -460,6 +424,8 @@ pub struct AllowConfig {
     pub approve: bool,
     /// 設定或移除 MR 的 reviewer (只限信任名單內的人與 bot 自己)
     pub mr_update: bool,
+    /// 接手不是指定給自己的任務 (`claim_task`)
+    pub claim: bool,
 }
 
 impl Default for AllowConfig {
@@ -472,15 +438,16 @@ impl Default for AllowConfig {
             clone: true,
             push: true,
             create_mr: true,
-            approve: false,
-            mr_update: false,
+            approve: true,
+            mr_update: true,
+            claim: true,
         }
     }
 }
 
 impl AllowConfig {
     /// (名稱, 值)：設定鍵 `gitlab.allow.<名稱>`
-    pub fn entries(&self) -> [(&'static str, bool); 9] {
+    pub fn entries(&self) -> [(&'static str, bool); 10] {
         [
             ("review_mr", self.review_mr),
             ("process_issue", self.process_issue),
@@ -491,6 +458,7 @@ impl AllowConfig {
             ("create_mr", self.create_mr),
             ("approve", self.approve),
             ("mr_update", self.mr_update),
+            ("claim", self.claim),
         ]
     }
 }
@@ -611,7 +579,9 @@ impl Default for IssueConfig {
     }
 }
 
-/// `[gitlab.approval]`：需要使用者核准的操作。`ask` (預設) 以 `uran approval` 核准；`auto` 不經核准 (仍寫進稽核)。
+/// `[gitlab.approval]`：操作是否每次經使用者核准。`ask` 以 `uran approval` 核准；`auto` 不經核准 (仍寫進稽核)。
+/// 與 `gitlab.allow.<名稱>` 合起來是 WebUI「設定 → 權限」的三態：關閉為拒絕、`ask` 為詢問、`auto` 為允許
+/// ([`GitlabConfig::permission`])
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ApprovalConfig {
@@ -619,6 +589,20 @@ pub struct ApprovalConfig {
     pub push_ci: String,
     /// bot approve／unapprove MR (另需 `allow.approve`)
     pub approve: String,
+    /// clone 範圍內的專案
+    pub clone: String,
+    /// push (CI 設定、別人的 MR、force push 另有關卡)
+    pub push: String,
+    /// 開 MR
+    pub create_mr: String,
+    /// 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread)
+    pub comment: String,
+    /// Issue 的 label、關閉與重新開啟
+    pub issue_update: String,
+    /// 設定 MR 的 reviewer
+    pub mr_update: String,
+    /// 接手不是指定給自己的任務
+    pub claim: String,
 }
 
 impl Default for ApprovalConfig {
@@ -626,15 +610,57 @@ impl Default for ApprovalConfig {
         Self {
             push_ci: "ask".into(),
             approve: "ask".into(),
+            clone: "auto".into(),
+            push: "auto".into(),
+            create_mr: "auto".into(),
+            comment: "auto".into(),
+            issue_update: "auto".into(),
+            mr_update: "ask".into(),
+            claim: "auto".into(),
         }
     }
 }
 
 impl ApprovalConfig {
     /// (名稱, 值)：設定鍵 `gitlab.approval.<名稱>`
-    pub fn entries(&self) -> [(&'static str, &str); 2] {
-        [("push_ci", &self.push_ci), ("approve", &self.approve)]
+    pub fn entries(&self) -> [(&'static str, &str); 9] {
+        [
+            ("push_ci", &self.push_ci),
+            ("approve", &self.approve),
+            ("clone", &self.clone),
+            ("push", &self.push),
+            ("create_mr", &self.create_mr),
+            ("comment", &self.comment),
+            ("issue_update", &self.issue_update),
+            ("mr_update", &self.mr_update),
+            ("claim", &self.claim),
+        ]
     }
+
+    fn entries_mut(&mut self) -> [&mut String; 9] {
+        [
+            &mut self.push_ci,
+            &mut self.approve,
+            &mut self.clone,
+            &mut self.push,
+            &mut self.create_mr,
+            &mut self.comment,
+            &mut self.issue_update,
+            &mut self.mr_update,
+            &mut self.claim,
+        ]
+    }
+}
+
+/// 操作的權限 (WebUI「設定 → 權限」的三態)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// 直接執行
+    Allow,
+    /// 每次經使用者核准
+    Ask,
+    /// 拒絕
+    Deny,
 }
 
 /// 專案：數字 id 或路徑
@@ -672,6 +698,7 @@ impl Default for GitlabConfig {
             force_push_branches: Vec::new(),
             read_mr_out_of_scope: "ask".into(),
             comment_any: "ask".into(),
+            push_foreign: "ask".into(),
         }
     }
 }
@@ -936,6 +963,7 @@ impl GitlabConfig {
             create_mr: a.create_mr && b.create_mr,
             approve: a.approve && b.approve,
             mr_update: a.mr_update && b.mr_update,
+            claim: a.claim && b.claim,
         };
         g.mr.allow_untrusted_creators = self.mr.allow_untrusted_creators && now.mr.allow_untrusted_creators;
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
@@ -947,8 +975,11 @@ impl GitlabConfig {
             &now.comment_visibility,
             &["internal", "public"],
         );
-        g.approval.push_ci = stricter_of(&self.approval.push_ci, &now.approval.push_ci, &["ask", "auto"]);
-        g.approval.approve = stricter_of(&self.approval.approve, &now.approval.approve, &["ask", "auto"]);
+        let theirs = now.approval.entries();
+        for (mine, (_, other)) in g.approval.entries_mut().into_iter().zip(theirs) {
+            *mine = stricter_of(mine, other, &["ask", "auto"]);
+        }
+        g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.read_mr_out_of_scope = stricter_of(&self.read_mr_out_of_scope, &now.read_mr_out_of_scope, &["deny", "ask"]);
         g.comment_any = stricter_of(&self.comment_any, &now.comment_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
@@ -967,6 +998,21 @@ impl GitlabConfig {
 
     pub fn trusted_for(&self, kind: &str, user: &str) -> bool {
         self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(user))
+    }
+
+    /// 操作的權限：`gitlab.allow.<名稱>` 關閉為拒絕，否則依 `gitlab.approval.<名稱>` (`auto` 允許、其他詢問)。
+    /// `create_mr` 另需 `allow.push`；不認得的名稱為拒絕 (fail closed)
+    pub fn permission(&self, name: &str) -> Permission {
+        // push_ci 是 push 的一種 (改 CI 設定檔)：跟著 push 的開關
+        let switch = if name == "push_ci" { "push" } else { name };
+        let on =
+            self.allow.entries().iter().any(|(k, v)| *k == switch && *v) && (name != "create_mr" || self.allow.push);
+        let asked = self.approval.entries().iter().any(|(k, _)| *k == name);
+        match (on, asked) {
+            (true, true) if self.auto_approves(name) => Permission::Allow,
+            (true, true) => Permission::Ask,
+            _ => Permission::Deny,
+        }
     }
 
     /// 操作不經核准 (`gitlab.approval.<名稱> = "auto"`)
@@ -1104,6 +1150,9 @@ impl GitlabConfig {
         }
         if !matches!(self.comment_any.as_str(), "deny" | "ask" | "allow") {
             return bad("comment_any must be deny, ask or allow");
+        }
+        if !valid_policy(&self.push_foreign) {
+            return bad("push_foreign must be deny, ask or allow");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
@@ -1356,8 +1405,7 @@ impl Config {
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
             return Err(Error::new("agent.audit_source must be otel or hook"));
         }
-        self.auto.check()?;
-        crate::agents::check(&self.environments, &self.agents, &self.auto.order)?;
+        crate::agents::check(&self.environments, &self.agents)?;
         self.web.check()?;
         // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
         if let Some(env) = self
@@ -1432,6 +1480,10 @@ mod tests {
             projects: vec![ProjectRef::Id(7), ProjectRef::Path("g/p".into())],
             groups: vec!["team".into()],
             force_push: "ask".into(),
+            allow: AllowConfig {
+                approve: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert_eq!(start.stricter(&start), start, "unchanged");
@@ -1504,9 +1556,14 @@ mod tests {
         wide.mr.allow_untrusted_creators = true;
         wide.comment_visibility = "public".into();
         wide.read_mr_out_of_scope = "ask".into();
+        wide.push_foreign = "allow".into();
+        wide.approval.claim = "auto".into();
+        let mut start = start;
+        start.approval.claim = "ask".into();
         let g = start.stricter(&wide);
         assert!(!g.allow.approve && !g.trusted_for("mr", "mallory") && !g.contains(1, "other/p"));
         assert_eq!(g.approval.push_ci, "ask");
+        assert_eq!((g.approval.claim.as_str(), g.push_foreign.as_str()), ("ask", "ask"));
         assert_eq!(g.comment_any, start.comment_any);
         assert_eq!(g.force_push, "ask");
         assert_eq!(g.force_push_patterns(), start.force_push_patterns());
@@ -1674,18 +1731,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_defaults_and_bounds() {
-        let cfg = Config::parse("").unwrap();
-        assert_eq!(cfg.auto, AutoConfig::default());
-        assert_eq!((cfg.auto.duration_minutes, cfg.auto.order.len()), (30, 0));
-        for (key, max) in [("duration_minutes", 1440)] {
-            for (v, ok) in [(0i64, false), (1, true), (max, true), (max + 1, false), (-1, false)] {
-                let r = Config::parse(&format!("[auto]\n{key} = {v}"));
-                assert_eq!(r.is_ok(), ok, "{key} = {v}");
-            }
-        }
-        assert!(Config::parse("[auto]\nduration_minutes = \"2\"").is_err());
-        assert!(Config::parse("[auto]\nunknown = 1").is_err());
+    fn auto_was_removed() {
+        // Auto 的設定由遷移 (2026121401_remove_auto) 刪除；目前格式的設定仍留著的視為錯誤
+        let current = |t: &str| Config::from_current(t.parse().unwrap());
+        assert!(current("[auto]\nduration_minutes = 30").is_err());
+        assert!(current("[agents.main.auto]\nconcurrency = 1").is_err());
+        assert!(Config::parse("[auto]\nduration_minutes = 30\n[agents.main.auto]\nconcurrency = 1").is_ok());
     }
 
     #[test]
@@ -1992,17 +2043,25 @@ mod tests {
         for (id, path) in [(1, "grpx/p"), (1, "grp"), (1, "team/app/x"), (7, "bad")] {
             assert!(!g.contains(id, path), "{id} {path}");
         }
-        // 新設定的預設：label 開啟、能力除了 approve 與 mr_update 都開
+        // 新設定的預設：label 開啟、能力都開；三態為 clone 等允許，approve、mr_update、push_ci 詢問
         let d = GitlabConfig::default();
         assert_eq!((d.mr.label.as_str(), d.issue.label.as_str()), ("ai-review", "ai-task"));
+        assert!(d.allow.entries().iter().all(|(_, on)| *on));
+        let perm = |n: &str| d.permission(n);
+        for allow in ["clone", "push", "create_mr", "comment", "issue_update", "claim"] {
+            assert_eq!(perm(allow), Permission::Allow, "{allow}");
+        }
+        for ask in ["approve", "mr_update", "push_ci"] {
+            assert_eq!(perm(ask), Permission::Ask, "{ask}");
+        }
+        for deny in ["", "Clone", "push ", "unknown"] {
+            assert_eq!(perm(deny), Permission::Deny, "{deny:?}");
+        }
+        let mut off = d.clone();
+        off.allow.push = false;
         assert_eq!(
-            d.allow
-                .entries()
-                .iter()
-                .filter(|(_, on)| !on)
-                .map(|(k, _)| *k)
-                .collect::<Vec<_>>(),
-            ["approve", "mr_update"]
+            (off.permission("push"), off.permission("create_mr")),
+            (Permission::Deny, Permission::Deny)
         );
         // create_mr 需要 push
         let mut g = GitlabConfig::default();

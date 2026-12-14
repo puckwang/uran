@@ -831,7 +831,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
     const n = f(sort);
     setOpt(s, { agentSort: n.key, agentDir: n.dir });
   };
-  const nowMs = Date.now();
   const activity = new Map((s.dash?.agents ?? []).map((a) => [a.name, a]));
   const meta = new Map((s.dash?.agent_meta ?? []).map((m) => [m.name, m]));
   const empty = (name: string): DashboardAgent => ({ name, run_ms: 0, done: 0, failed: 0, tools: 0, tool_failures: 0, input_tokens: 0, output_tokens: 0, strip: [] });
@@ -841,7 +840,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
       name: r.view.name,
       environment: r.view.environment,
       model: r.meta?.model ?? "",
-      auto: r.view.auto_until_ms !== null && r.view.auto_until_ms > nowMs ? 1 : 0,
       run: r.act.run_ms,
       tasks: r.act.done + r.act.failed,
       tools: r.act.tools,
@@ -865,7 +863,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
       </button>
     </th>
   );
-  const now = Date.now();
   return (
     <>
       <div className="ov-scroll wide">
@@ -875,7 +872,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
               {head("name", "Agent")}
               {head("environment", "Environment")}
               {head("model", "模型")}
-              {head("auto", "auto")}
               {head("run", "執行時間")}
               {head("tasks", "任務")}
               {head("tools", "tool")}
@@ -902,8 +898,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
           </thead>
           <tbody>
             {rows.slice(0, limit).map(({ view: a, act, meta: m, use }) => {
-              const auto = a.auto_until_ms !== null && a.auto_until_ms > now;
-              const autoTip = auto ? `Auto 開啟中，並行 ${a.sessions}/${m?.concurrency ?? 1}，到 ${shortTime(a.auto_until_ms!)}` : `Auto 未開啟 (並行上限 ${m?.concurrency ?? 1})`;
               return (
                 <tr key={a.name} {...rowProps(s, { kind: "agent", name: a.name })} className={a.configured ? "ov-row" : "ov-row dim"}>
                   <td>
@@ -923,11 +917,6 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
                     </Open>
                   </td>
                   <td>{m?.model ? <span className="ov-model">{clean(m.model)}</span> : <span className="dim">預設</span>}</td>
-                  <td>
-                    <span className={auto ? "tip ov-auto c-run" : "tip ov-auto off"} tabIndex={0} role="img" aria-label={autoTip} data-tip={autoTip}>
-                      <Icon name="play" size={12} />
-                    </span>
-                  </td>
                   <td className="ov-barcell">
                     <MiniBar value={act.run_ms} max={maxRun} />
                     <span className="num">{formatDuration(act.run_ms / 1000)}</span>
@@ -1594,7 +1583,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
 
 // ---------------------------------------------------------------- Logs
 
-const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "miranda", "oberon", "titania", "agent", "auto", "daemon"];
+const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "miranda", "oberon", "titania", "agent", "tasks", "daemon"];
 
 /** 各服務的 log：選「全部」時每個服務各取一次 (服務數固定，hook 的數量不變)；讀不到的服務另外回傳 */
 function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSource; e: LogEntry }[]; failed: string[] } {
@@ -1606,7 +1595,7 @@ function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSourc
     useApi<LogView>(url("oberon"), POLL),
     useApi<LogView>(url("titania"), POLL),
     useApi<LogView>(url("agent"), POLL),
-    useApi<LogView>(url("auto"), POLL),
+    useApi<LogView>(url("tasks"), POLL),
     useApi<LogView>(url("daemon"), POLL),
   ];
   return {
@@ -1916,7 +1905,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
   const act = s.dash?.agents.find((x) => x.name === name);
   const use = s.usage?.agents.find((x) => x.name === name);
   if (!a) return <p className="dim">沒有這個 Agent 的資料</p>;
-  const auto = a.auto_until_ms !== null && a.auto_until_ms > Date.now();
   const tasks = s.board.tickets.filter((t) => t.agent === name);
   const ticketState = (t: (typeof tasks)[number]) => (t.stuck ? "卡住" : t.approvals.length > 0 ? "待核准" : t.wait ? "等待中" : "處理中");
   const guide = (s.dash?.guidance ?? []).find((g) => g.to === name);
@@ -1962,8 +1950,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
         </dd>
         <dt>模型</dt>
         <dd>{m?.model ? clean(m.model) : "預設"}</dd>
-        <dt>Auto</dt>
-        <dd>{auto ? `開啟中，到 ${shortTime(a.auto_until_ms!)}，並行 ${a.sessions}/${m?.concurrency ?? 1}` : `未開啟 (並行上限 ${m?.concurrency ?? 1})`}</dd>
         <dt>session</dt>
         <dd className="num">{a.sessions}</dd>
         <dt>目前的任務</dt>

@@ -607,17 +607,21 @@ impl Env {
     /// session id 與 agent 名稱都是容器內的 client 帶的 header，同一個容器的程序讀得到 (`list_agents`、`/proc`)，
     /// 所以信任的邊界是 Environment 的容器：有互動 session 時一律不算 Auto (WebUI 對話的回合不算互動 session，
     /// 見 [`agent::LiveSession::demotes_auto`])。
-    fn is_auto_session(&self, session: &str, agent: &str) -> bool {
-        let sessions = self.sessions();
-        let Some(me) = sessions
-            .iter()
-            .find(|s| !session.is_empty() && s.id == session && s.agent == agent && s.kind == "auto")
-        else {
+    /// 條款風險的容器檢查 ([`crate::terms::Terms::needs_key`])：不需要時為 `true`；需要時為這個 agent 的 Environment 容器
+    /// 載入了 API key (在容器內以 `test -n` 檢查，值不離開容器)。查不到 (沒有 Agent、容器引擎、容器沒有執行) 為 `false` (fail closed)
+    fn key_ok(&self, task: &Task, agent: &str) -> bool {
+        if !self.terms().needs_key(task) {
+            return true;
+        }
+        let cfg = self.config();
+        let (Some(a), Some(exec)) = (cfg.agents.get(agent), self.exec.as_ref()) else {
             return false;
         };
-        !sessions
+        let argv: Vec<String> = ["/bin/sh", "-c", "test -n \"$ANTHROPIC_API_KEY\" && echo y"]
             .iter()
-            .any(|s| s.environment == me.environment && s.demotes_auto())
+            .map(|s| s.to_string())
+            .collect();
+        exec(&crate::agents::container(&a.environment), &argv).is_some_and(|o| o.trim_ascii() == b"y")
     }
 
     /// 請求所屬的 Environment：來源 IP 是某個 Environment 的固定 IP 時，必須是這個 agent 設定的 Environment，
@@ -1494,8 +1498,9 @@ fn secret_digests(secrets: &[String]) -> Vec<Value> {
     out
 }
 
-/// 條款風險：API key 且多人可觸發時，claim 中的 GitLab 任務只由 Auto 的 session 操作。
-/// 帶任務 `id` 的 op 一律檢查 (新的 op 預設也受限)；claim 有自己的檢查，完成與列出不限。
+/// 條款風險：API key 且多人可觸發時，claim 中的 GitLab 任務只在容器載入 API key 時操作
+/// (容器沒有 key 時 Claude Code 以 OAuth 執行)。帶任務 `id` 的 op 一律檢查 (新的 op 預設也受限)；
+/// claim 有自己的檢查，完成與列出不限。
 fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<()> {
     if matches!(
         req.op.as_str(),
@@ -1512,7 +1517,7 @@ fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<
     if t.claimed_by.as_deref() != Some(agent) || !t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
         return Ok(());
     }
-    env.terms().check_session(&t, env.is_auto_session(&req.session, agent))
+    env.terms().check_session(&t, env.key_ok(&t, agent))
 }
 
 fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
@@ -1539,13 +1544,20 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 return Err(Error::new("kind must be mr, issue, repo or user"));
             }
             let mut out = Vec::new();
-            // 等待中的任務只列可以直接接手的 (與 claim_task 相同的 may_take：指定給自己或符合自己的 Auto 規則)
-            let cfg = env.config();
-            for t in store.list_for(agent, |t| may_take(&cfg, agent, t))? {
+            // 等待中的任務：指定給自己的，與沒有指定、可以接手的 (接手的權限不是拒絕)；
+            // 要核准才能接手的 (claim_task 的 may_take 為否) 標 needs_approval
+            let g = env.gitlab();
+            let known = env.config().agents.contains_key(agent);
+            let open = g.permission("claim") != crate::config::Permission::Deny;
+            let direct = |t: &Task| may_take(&g, agent, t) && (known || t.assignee.as_deref() == Some(agent));
+            for t in store.list_for(agent, |t| direct(t) || (open && t.assignee.is_none()))? {
                 if a.kind.as_deref().is_some_and(|k| k != task_kind(&t)) {
                     continue;
                 }
                 let mut v = summary(&t);
+                if t.claimed_by.is_none() && !direct(&t) {
+                    v["needs_approval"] = json!(true);
+                }
                 // 自己上次 checkout 之後又有新的留言或觸發：重新 checkout 看最新的 CONTEXT.md
                 let unseen = store.unseen_triggers(t.id, agent)?;
                 if unseen > 0 {
@@ -1574,21 +1586,30 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if let Some(ext) = &t.ext {
                 still_allowed(&env.gitlab(), &t.source, ext)?;
             }
-            // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時只有 Auto 的 session 可以
-            env.terms().check_run(&t, env.is_auto_session(&req.session, agent))?;
-            // 指定給自己、或符合自己的 Auto 規則：直接接手；其他的要使用者核准 (核准綁定任務與 agent)
+            // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時容器要載入 API key
+            env.terms().check_run(&t, env.key_ok(&t, agent))?;
+            // 指定給自己、或接手的權限為允許：直接接手；其他的 (含設定裡沒有的 Agent) 要使用者核准 (核准綁定任務與 agent)
             let hash = payload_hash(&json!({"op": "claim_task", "task": id, "agent": agent}));
-            let needs_approval = !may_take(&env.config(), agent, &t);
+            let known = env.config().agents.contains_key(agent);
+            let needs_approval =
+                !may_take(&env.gitlab(), agent, &t) || (!known && t.assignee.as_deref() != Some(agent));
+            if needs_approval && env.gitlab().permission("claim") == crate::config::Permission::Deny {
+                return Err(Error::new(format!(
+                    "task {id} is not assigned to you and taking other tasks is off (gitlab.allow.claim); ask the user to assign it"
+                )));
+            }
             if needs_approval {
                 match a.approval_id {
                     None => {
                         if t.status != Status::Queued {
                             return Err(Error::new(format!("task {id} is {}, not queued", t.status.as_str())));
                         }
-                        let summary = format!(
-                            "{agent} wants to take task {id} ({}): it does not match {agent}'s Auto rules",
-                            one_line(&t.title, 200)
-                        );
+                        let why = if t.untrusted {
+                            "the task is untrusted"
+                        } else {
+                            "it is not assigned to it"
+                        };
+                        let summary = format!("{agent} wants to take task {id} ({}): {why}", one_line(&t.title, 200));
                         let ap = store.request_approval(id, agent, CLAIM_ACTION, &hash, &summary, "")?;
                         return Ok(pending(ap));
                     }
@@ -2424,10 +2445,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
             }
         }
-        "request_related_mrs" => {
-            let auto = env.is_auto_session(&req.session, agent);
-            related_mrs(store, env, agent, auto, args(req.args)?)
-        }
+        "request_related_mrs" => related_mrs(store, env, agent, args(req.args)?),
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
             list_agents(store, env)
@@ -2444,12 +2462,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if !cfg.agents.contains_key(to) {
                 return Err(Error::new(format!("no agent {to}")));
             }
-            // 條款風險：轉移後由對方的任何 session 處理，視同互動 session 接手
-            env.terms().check_run(&t, false)?;
+            // 條款風險：轉移後由對方處理 (對方的 Environment 容器)
+            env.terms().check_run(&t, env.key_ok(&t, to))?;
             // 對方有執行中的 session 或任務符合它的規則：直接轉移；否則要使用者核准
             let running = env.sessions().iter().any(|s| s.agent == to);
             let hash = payload_hash(&json!({"op": "transfer_task", "task": id, "from": agent, "to": to}));
-            if !running && !may_take(&cfg, to, &t) {
+            if !running && !may_take(&env.gitlab(), to, &t) {
                 let summary = format!(
                     "{agent} wants to hand task {id} ({}) to {to}, which has no running session and whose Auto rules do not match",
                     one_line(&t.title, 200)
@@ -2655,22 +2673,13 @@ const MAX_PENDING_ASKS: i64 = 3;
 /// 相關 MR、套件請求的原因、提問的字元數上限
 const MAX_REASON: usize = 1000;
 
-/// agent 可以直接接手 (不經核准)：任務指定給它，或任務符合它的 Auto 規則 (任務類型與專案)
-pub(super) fn may_take(cfg: &crate::config::Config, agent: &str, t: &Task) -> bool {
+/// agent 可以直接接手 (不經核准)：任務指定給它；或沒有指定給別人、接手的權限 (`gitlab.allow.claim`、`gitlab.approval.claim`)
+/// 為允許、而且任務不是不受信任的 (不受信任的任務一律經使用者核准)
+pub(super) fn may_take(g: &GitlabConfig, agent: &str, t: &Task) -> bool {
     if t.assignee.as_deref() == Some(agent) {
         return true;
     }
-    if t.assignee.is_some() {
-        return false;
-    }
-    let Some(a) = cfg.agents.get(agent) else {
-        return false;
-    };
-    match t.ext.as_ref() {
-        Some(e) if matches!(e.kind.as_str(), "mr" | "issue") => a.accepts(&e.kind, e.project_id, &e.path),
-        Some(_) => false,
-        None => a.accepts("task", 0, ""),
-    }
+    t.assignee.is_none() && !t.untrusted && g.permission("claim") == crate::config::Permission::Allow
 }
 
 /// `read_mr`：範圍內 (扣掉排除的) 的 MR 直接讀；範圍外但 bot 看得到的，每個 MR 每個任務核准一次
@@ -3483,14 +3492,14 @@ fn quoted_title(title: &str, max: usize) -> String {
 }
 
 /// `request_related_mrs`：發起的 MR 任務的 agent 請求一併處理其他 MR。一律需要使用者核准 (不受 `gitlab.approval` 影響)。
-fn related_mrs(store: &Store, env: &Env, agent: &str, auto: bool, a: RelatedArgs) -> Result<Value> {
+fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<Value> {
     let id = positive(a.id)?;
     let own = own_item(store, env, id, agent)?;
     // 相關 MR 是新的 GitLab 任務：與 claim 相同的條款風險判斷 (以發起任務的觸發者)
     let from = store
         .get(id)?
         .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
-    env.terms().check_run(&from, auto)?;
+    env.terms().check_run(&from, env.key_ok(&from, agent))?;
     if own.kind != "mr" {
         return Err(Error::new("request_related_mrs is only for merge request tasks"));
     }
@@ -3526,19 +3535,16 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, auto: bool, a: RelatedArgs
         if mrs.iter().any(|m| m.project_id == own.project_id && m.iid == own.iid) {
             return Err(Error::new("do not list this task's own merge request"));
         }
-        // 每個 MR 都符合這個 agent 的 Auto 規則 (且不是不受信任、超過檔案數上限的)：不經核准直接接手
-        let cfg = env.config();
-        let direct = cfg.agents.get(agent).is_some_and(|a| {
-            mrs.iter()
-                .all(|m| !m.untrusted && !m.large && a.accepts("mr", m.project_id, &m.path))
-        });
+        // 接手任務的權限為允許，且每個 MR 都不是不受信任、超過檔案數上限的：不經核准直接接手
+        let direct = env.gitlab().permission("claim") == crate::config::Permission::Allow
+            && mrs.iter().all(|m| !m.untrusted && !m.large);
         if direct {
             notify_claimed(store, env, id);
             let chain = store.chain(id)?;
             let mut out = Vec::new();
             for m in &mrs {
                 let mut v = json!({"project_id": m.project_id, "path": m.path, "iid": m.iid});
-                match take_over(store, env, link, (agent, auto), (id, &own, 0, chain), m, &reason) {
+                match take_over(store, env, link, agent, (id, &own, 0, chain), m, &reason) {
                     Ok(Value::Object(r)) => {
                         if let Some(o) = v.as_object_mut() {
                             o.extend(r);
@@ -3591,7 +3597,7 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, auto: bool, a: RelatedArgs
             .and_then(|r| serde_json::from_str::<Value>(&r).ok());
         let res = match done {
             Some(r) => Ok(r),
-            None => take_over(store, env, link, (agent, auto), (id, &own, ap, chain), m, &reason).and_then(|r| {
+            None => take_over(store, env, link, agent, (id, &own, ap, chain), m, &reason).and_then(|r| {
                 store.record_approval_item(ap, &item, &r.to_string())?;
                 Ok(r)
             }),
@@ -3623,7 +3629,7 @@ fn take_over(
     store: &Store,
     env: &Env,
     link: &Oberon,
-    (agent, auto): (&str, bool),
+    agent: &str,
     (from, own, ap, chain): (i64, &crate::tasks::External, i64, i64),
     m: &RelatedMr,
     reason: &str,
@@ -3704,7 +3710,7 @@ fn take_over(
             _ if t.held => return Ok(json!({"task_id": tid, "status": "held"})),
             (Status::Queued, _) => {
                 // 既有的任務：它自己的觸發者也要重查 (不能藉相關 MR 接手已不在名單的人的任務)
-                env.terms().check_run(&t, auto)?;
+                env.terms().check_run(&t, env.key_ok(&t, agent))?;
                 if store.claim(tid, agent).is_ok() {
                     // 沿用發起任務的任務鏈 (取較深的：不能藉相關 MR 把深度歸零)
                     store.set_chain(tid, chain.max(store.chain(tid)?))?;
@@ -4093,7 +4099,7 @@ pub(super) fn spawn_control(ctx: &Context, container: &str, program: &str) -> Re
             // 衛星的 stderr 寫進 daemon.log：每行加上時間與 `[容器名稱]`、清除控制字元 (內容可能來自 agent 或 GitLab)
             if let Some(err) = child.stderr.take() {
                 let tag = format!("[{container}]");
-                std::thread::spawn(move || super::auto::copy_lines(err, &tag, LogWriter::daemon()));
+                std::thread::spawn(move || super::task_run::copy_lines(err, &tag, LogWriter::daemon()));
             }
             child
         })
@@ -4325,7 +4331,7 @@ pub fn run(ctx: &Context) -> Result<()> {
     if let Err(e) = super::chat::recover(ctx) {
         dlog!("chat: {}", sanitize::terminal_safe(&e.0));
     }
-    if let Err(e) = super::auto::recover(&store, &env) {
+    if let Err(e) = super::task_run::recover(&store, &env) {
         dlog!("auto: {}", sanitize::terminal_safe(&e.0));
     }
     let env_ref = &env;
@@ -4421,7 +4427,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         }
         // `uran auto`：期間內自動啟動 headless agent (沒有 GitLab 連線時不啟動)
         let env = &env;
-        scope.spawn(move || super::auto::Runner::serve(ctx, env));
+        scope.spawn(move || super::task_run::Runner::serve(ctx, env));
         // WebUI 的對話：回合的收尾、權限詢問的逾時、舊對話的清理
         scope.spawn(move || super::chat::serve(ctx, &env.secrets));
         // Thread：開始排入的回合、送達主對話的通知 (開始回合可能等容器啟動，不和收尾共用 thread)
@@ -4478,7 +4484,7 @@ pub const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// daemon 寫 log 的檔案 (daemon 執行時設定；其他時候寫到 stderr)。一把鎖內寫入與輪替，不會掉行。
 static LOG: LogSlot = std::sync::Mutex::new(None);
-/// `uran auto` 的 agent 輸出 ([`super::auto::LOG_FILE`])
+/// `uran auto` 的 agent 輸出 ([`super::task_run::LOG_FILE`])
 static AUTO_LOG: LogSlot = std::sync::Mutex::new(None);
 
 /// daemon 開始寫 [`LOG_FILE`] (之後的 [`log_line`]、[`LogWriter`] 都經過這裡)。
@@ -5015,10 +5021,10 @@ mod tests {
         (tmp, s)
     }
 
-    /// 測試用：`main` 的 Auto 規則接手使用者的任務 (claim 不需核准)
+    /// 測試用：設定裡有 `main` (未指定的任務預設可直接接手)
     fn main_env() -> Env {
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("main".into(), agent_cfg(&[("task", &[])]));
+        cfg.agents.insert("main".into(), agent_cfg());
         Env {
             cfg_override: Some(Arc::new(cfg)),
             ..Default::default()
@@ -5136,6 +5142,7 @@ mod tests {
         cfg.gitlab.trusted_users = vec!["alice".into()];
         cfg.gitlab.bot_username = "uran-bot".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        cfg.gitlab.allow.approve = false;
         cfg.save(&home).unwrap();
         let env = Env {
             gitlab: cfg.gitlab.clone(),
@@ -5242,7 +5249,10 @@ mod tests {
         for (source, author) in [("gitlab", ""), ("gitlab", "  "), ("User", ""), ("user ", "")] {
             let mut e = mine.clone();
             e.author = author.into();
-            assert!(still_allowed(&env.gitlab(), source, &e).is_err(), "{source:?} {author:?}");
+            assert!(
+                still_allowed(&env.gitlab(), source, &e).is_err(),
+                "{source:?} {author:?}"
+            );
         }
         c.gitlab.allow.review_mr = false;
         c.save(&home).unwrap();
@@ -5456,6 +5466,7 @@ mod tests {
             ..Default::default()
         };
         gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        gitlab.allow.approve = false;
         let enabled = Env {
             gitlab,
             oberon: Some(Arc::new(Oberon::default())),
@@ -5625,7 +5636,7 @@ mod tests {
                 ),
                 "you pushed",
             ),
-            // review：approve 預設關閉；issue_update 只限 issue
+            // review：approve 關閉時拒絕；issue_update 只限 issue
             (
                 &enabled,
                 op(gl, "main", "review", json!({"action": "approve"})),
@@ -6204,6 +6215,8 @@ mod tests {
         let states = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let calls = Arc::new(Mutex::new(vec![]));
         let mut env = gitlab_env(related_oberon(states.clone(), calls.clone()));
+        // 接手別的任務要核准 (預設允許時直接接手：見 related_mrs_follow_the_claim_permission)
+        env.gitlab.approval.claim = "ask".into();
         env.gitlab.groups = vec!["g".into()];
         env.gitlab.approval.push_ci = "auto".into();
         env.gitlab.approval.approve = "auto".into();
@@ -6497,6 +6510,8 @@ mod tests {
         let states = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let calls = Arc::new(Mutex::new(vec![]));
         let mut env = gitlab_env(related_oberon(states.clone(), calls.clone()));
+        // 接手別的任務要核准 (預設允許時直接接手：見 related_mrs_follow_the_claim_permission)
+        env.gitlab.approval.claim = "ask".into();
         env.gitlab.groups = vec!["g".into()];
         let call = |agent: &str, args: Value| -> Value {
             let line = json!({"id": 1, "op": "request_related_mrs", "agent": agent, "args": args}).to_string();
@@ -6590,6 +6605,8 @@ mod tests {
         let states = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let calls = Arc::new(Mutex::new(vec![]));
         let mut env = gitlab_env(related_oberon(states, calls));
+        // 接手別的任務要核准 (預設允許時直接接手：見 related_mrs_follow_the_claim_permission)
+        env.gitlab.approval.claim = "ask".into();
         env.gitlab.groups = vec!["g".into()];
         let mut ext = mr_ext(8, 40);
         ext.author = "bob".into();
@@ -6619,6 +6636,8 @@ mod tests {
         let states = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let calls = Arc::new(Mutex::new(vec![]));
         let mut env = gitlab_env(related_oberon(states.clone(), calls.clone()));
+        // 接手別的任務要核准 (預設允許時直接接手：見 related_mrs_follow_the_claim_permission)
+        env.gitlab.approval.claim = "ask".into();
         env.gitlab.groups = vec!["g".into()];
         env.gitlab.mr.max_changed_files = 200;
         let call = |env: &Env, args: Value| -> Value {
@@ -7393,11 +7412,11 @@ mod tests {
     fn supervisors_only_see_and_guide_their_agents() {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        let mut lead = agent_cfg(&[]);
+        let mut lead = agent_cfg();
         lead.supervises = vec!["dev".into()];
         cfg.agents.insert("lead".into(), lead);
-        cfg.agents.insert("dev".into(), agent_cfg(&[]));
-        cfg.agents.insert("other".into(), agent_cfg(&[]));
+        cfg.agents.insert("dev".into(), agent_cfg());
+        cfg.agents.insert("other".into(), agent_cfg());
         let env = Env {
             cfg_override: Some(Arc::new(cfg)),
             sessions_override: Some(vec![live("dev", "0123456789abcdef")]),
@@ -7491,11 +7510,11 @@ mod tests {
     fn task_guidance_reaches_only_the_tasks_session() {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        let mut lead = agent_cfg(&[]);
+        let mut lead = agent_cfg();
         lead.supervises = vec!["dev".into()];
         cfg.agents.insert("lead".into(), lead);
-        cfg.agents.insert("dev".into(), agent_cfg(&[]));
-        cfg.agents.insert("other".into(), agent_cfg(&[]));
+        cfg.agents.insert("dev".into(), agent_cfg());
+        cfg.agents.insert("other".into(), agent_cfg());
         let a = s.add("task a", "", "user").unwrap();
         let b = s.add("task b", "", "user").unwrap();
         let not_dev = s.add("other's", "", "user").unwrap();
@@ -7617,7 +7636,7 @@ mod tests {
         let go = Arc::new((Mutex::new(false), Condvar::new()));
         let waited = go.clone();
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("main".into(), agent_cfg(&[]));
+        cfg.agents.insert("main".into(), agent_cfg());
         let env = Env {
             cfg_override: Some(Arc::new(cfg)),
             exec: Some(Arc::new(move |_: &str, _: &[String]| {
@@ -7663,7 +7682,7 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<String>)>::new()));
         let log = seen.clone();
         let mut cfg = crate::config::Config::default();
-        let mut web = agent_cfg(&[]);
+        let mut web = agent_cfg();
         web.environment = "web".into();
         cfg.agents.insert("main".into(), web);
         cfg.environments.insert(
@@ -7827,17 +7846,8 @@ mod tests {
         }
     }
 
-    fn agent_cfg(rules: &[(&str, &[&str])]) -> crate::agents::AgentEntry {
-        let mut a = crate::agents::AgentEntry::default();
-        a.auto.rules = rules
-            .iter()
-            .map(|(k, groups)| crate::agents::AutoRule {
-                kinds: vec![k.to_string()],
-                groups: groups.iter().map(|g| g.to_string()).collect(),
-                ..Default::default()
-            })
-            .collect();
-        a
+    fn agent_cfg() -> crate::agents::AgentEntry {
+        crate::agents::AgentEntry::default()
     }
 
     fn live(agent: &str, id: &str) -> agent::LiveSession {
@@ -7851,115 +7861,84 @@ mod tests {
         }
     }
 
-    /// 條款風險 (繞過)：OAuth 多人時不 claim；API key 多人時只有這個 agent 執行中的 Auto session 可以
-    /// (別的 agent 的、互動的、編造的 session id 都不行)；OAuth 一人時觸發者已不在名單的不 claim
+    /// 條款風險 (繞過)：OAuth 多人時不 claim；API key 多人時只有容器載入 API key 才 claim 與操作
+    /// (無法確認、輸出不是 `y` 都當沒有)；OAuth 一人時觸發者已不在名單的不 claim
     #[test]
     fn claims_follow_the_terms_gate() {
         use crate::terms::{Auth, Terms};
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("worker".into(), agent_cfg(&[("mr", &[])]));
+        cfg.agents.insert("worker".into(), agent_cfg());
         let mut two = GitlabConfig {
             trusted_users: vec!["alice".into(), "bob".into()],
             ..Default::default()
         };
         two.bot_username = "uran-bot".into();
-        let mut auto = live("worker", "00112233445566ff");
-        auto.kind = "auto";
-        // 互動 session 在別的 Environment (同一個 Environment 有互動 session 的情況見最後)
-        let mut elsewhere = live("worker", "aaaaaaaaaaaaaaaa");
-        elsewhere.environment = "other-env".into();
         let mut scoped = two.clone();
         (scoped.enabled, scoped.projects) = (true, vec![crate::config::ProjectRef::Id(7)]);
-        let env_of = |t: Terms| Env {
+        let key_out = Arc::new(Mutex::new(Some(b"y\n".to_vec())));
+        let env_of = |t: Terms, exec: bool| Env {
             gitlab: scoped.clone(),
             cfg_override: Some(Arc::new(cfg.clone())),
-            sessions_override: Some(vec![auto.clone(), elsewhere.clone(), {
-                let mut o = auto.clone();
-                (o.agent, o.id) = ("other".into(), "bbbbbbbbbbbbbbbb".into());
-                o
-            }]),
             terms_override: Some(t),
+            exec: exec.then(|| {
+                let out = key_out.clone();
+                Arc::new(move |c: &str, _: &[String]| {
+                    assert_eq!(c, "uran-agent");
+                    out.lock().unwrap().clone()
+                }) as Arc<ContainerExec>
+            }),
             ..Default::default()
         };
-        let claim = |env: &Env, id: i64, session: &str| -> Value {
-            let line = json!({"id": 1, "op": "claim_task", "agent": "worker", "session": session, "args": {"id": id}})
-                .to_string();
+        let claim = |env: &Env, id: i64| -> Value {
+            let line = json!({"id": 1, "op": "claim_task", "agent": "worker", "args": {"id": id}}).to_string();
             serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
         };
         let mut ext = mr_ext(7, 3);
         ext.author = "bob".into();
         let (mr, _) = s.add_external("MR", "", "gitlab", "k-terms", &ext, false).unwrap();
-        // OAuth 兩人：Auto 的 session 也不行
-        let r = claim(&env_of(Terms::new(Auth::Oauth, &two)), mr, "00112233445566ff");
+        // OAuth 兩人：不 claim
+        let r = claim(&env_of(Terms::new(Auth::Oauth, &two), true), mr);
         assert!(r["error"].as_str().unwrap().contains("有 2 人可觸發"), "{r}");
-        // API key 兩人：互動、別的 agent 的 Auto、編造或空的 session id 都不行
-        let key = env_of(Terms::new(Auth::ApiKey, &two));
-        for sid in [
-            "aaaaaaaaaaaaaaaa",
-            "bbbbbbbbbbbbbbbb",
-            "0011223344556600",
-            "00112233445566FF",
-            "",
+        // API key 兩人：無法確認 (沒有引擎)、沒有 key、輸出不是 y 都不行
+        let no_exec = env_of(Terms::new(Auth::ApiKey, &two), false);
+        assert!(
+            claim(&no_exec, mr)["error"]
+                .as_str()
+                .unwrap()
+                .contains("ANTHROPIC_API_KEY")
+        );
+        let key = env_of(Terms::new(Auth::ApiKey, &two), true);
+        for out in [
+            None,
+            Some(b"".to_vec()),
+            Some(b"n\n".to_vec()),
+            Some(b"yy".to_vec()),
+            Some(b"Y".to_vec()),
         ] {
-            assert!(claim(&key, mr, sid)["error"].is_string(), "{sid}");
+            *key_out.lock().unwrap() = out.clone();
+            assert!(claim(&key, mr)["error"].is_string(), "{out:?}");
         }
         assert_eq!(s.get(mr).unwrap().unwrap().status, Status::Queued);
-        assert_eq!(claim(&key, mr, "00112233445566ff")["ok"], true);
-        // Auto claim 之後：同一個 agent 的互動 session 不能操作 (未知的 op 也先擋)，Auto 的 session 不受此限；不能轉移
-        let op = |env: &Env, session: &str, op: &str, args: Value| -> String {
-            let line = json!({"id": 1, "op": op, "agent": "worker", "session": session, "args": args}).to_string();
+        *key_out.lock().unwrap() = Some(b"y\n".to_vec());
+        assert_eq!(claim(&key, mr)["ok"], true);
+        // claim 之後：key 不見了 (容器重建) 就不能再操作；完成與列出不限
+        let op = |env: &Env, op: &str, args: Value| -> String {
+            let line = json!({"id": 1, "op": op, "agent": "worker", "args": args}).to_string();
             let r: Value = serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap();
             r["error"].as_str().unwrap_or_default().to_string()
         };
+        assert!(!op(&key, "read_threads", json!({"id": mr})).contains("ANTHROPIC_API_KEY"));
+        *key_out.lock().unwrap() = None;
         for name in ["read_threads", "comment", "push", "transfer_task", "no_such_op"] {
-            let e = op(
-                &key,
-                "aaaaaaaaaaaaaaaa",
-                name,
-                json!({"id": mr, "body": "x", "to": "worker"}),
-            );
-            assert!(e.contains("互動 session 不可接手"), "{name}: {e}");
+            let e = op(&key, name, json!({"id": mr, "body": "x", "to": "worker"}));
+            assert!(e.contains("ANTHROPIC_API_KEY"), "{name}: {e}");
         }
-        assert!(!op(&key, "00112233445566ff", "read_threads", json!({"id": mr})).contains("互動 session"));
-        let e = op(
-            &key,
-            "00112233445566ff",
-            "transfer_task",
-            json!({"id": mr, "to": "worker"}),
-        );
-        assert!(e.contains("互動 session 不可接手"), "{e}");
-        assert_eq!(s.get(mr).unwrap().unwrap().claimed_by.as_deref(), Some("worker"));
-        // 同一個 Environment 有互動 session：它讀得到 Auto 的 session id (`list_agents`、`/proc`)，冒用也不行
-        let shared = Env {
-            sessions_override: Some(vec![auto.clone(), live("helper", "cccccccccccccccc")]),
-            ..env_of(Terms::new(Auth::ApiKey, &two))
-        };
-        let e = op(&shared, "00112233445566ff", "read_threads", json!({"id": mr}));
-        assert!(e.contains("互動 session 不可接手"), "{e}");
-        // 同一個 Environment 有 WebUI 對話的回合 (`claude -p`)：Auto 仍是 Auto；對話的回合本身不算 Auto
-        let mut chat_turn = live("helper", "dddddddddddddddd");
-        chat_turn.kind = "chat";
-        let with_chat = Env {
-            sessions_override: Some(vec![auto.clone(), chat_turn]),
-            ..env_of(Terms::new(Auth::ApiKey, &two))
-        };
-        assert!(!op(&with_chat, "00112233445566ff", "read_threads", json!({"id": mr})).contains("互動 session"));
-        let e = op(&with_chat, "dddddddddddddddd", "read_threads", json!({"id": mr}));
-        assert!(e.contains("互動 session 不可接手"), "{e}");
-        // 互動 session 與對話同時存在：仍以互動 session 為準
-        let mut chat_turn = live("helper", "dddddddddddddddd");
-        chat_turn.kind = "chat";
-        let both = Env {
-            sessions_override: Some(vec![auto.clone(), chat_turn, live("helper", "cccccccccccccccc")]),
-            ..env_of(Terms::new(Auth::ApiKey, &two))
-        };
-        let e = op(&both, "00112233445566ff", "read_threads", json!({"id": mr}));
-        assert!(e.contains("互動 session 不可接手"), "{e}");
+        assert!(!op(&key, "list_tasks", json!({})).contains("ANTHROPIC_API_KEY"));
         // 一般任務不受影響
         let plain = s.add("x", "", "user").unwrap();
         s.assign(plain, Some("worker"), "user").unwrap();
-        assert_eq!(claim(&env_of(Terms::new(Auth::Oauth, &two)), plain, "")["ok"], true);
+        assert_eq!(claim(&env_of(Terms::new(Auth::Oauth, &two), false), plain)["ok"], true);
         // OAuth 一人 (名單縮減前 bob 觸發的任務)：不 claim
         let one = GitlabConfig {
             trusted_users: vec!["alice".into()],
@@ -7979,60 +7958,70 @@ mod tests {
                 false,
             )
             .unwrap();
-        let r = claim(&env_of(Terms::new(Auth::Oauth, &one)), old, "aaaaaaaaaaaaaaaa");
+        let r = claim(&env_of(Terms::new(Auth::Oauth, &one), false), old);
         assert!(r["error"].as_str().unwrap().contains("觸發者 bob"), "{r}");
         let (mine, _) = s
             .add_external("MR", "", "gitlab", "k-terms-3", &mr_ext(7, 5), false)
             .unwrap();
-        assert_eq!(
-            claim(&env_of(Terms::new(Auth::Oauth, &one)), mine, "aaaaaaaaaaaaaaaa")["ok"],
-            true
-        );
+        assert_eq!(claim(&env_of(Terms::new(Auth::Oauth, &one), false), mine)["ok"], true);
     }
 
-    /// claim：指定給自己、或符合自己的 Auto 規則才直接接手；其他的要核准 (核准綁定任務與 agent)
+    /// claim：指定給自己、或接手的權限為允許 (預設) 才直接接手；詢問時要核准 (核准綁定任務與 agent)；拒絕時不能接手。
+    /// 不受信任的任務、設定裡沒有的 Agent 一律要核准
     #[test]
-    fn claims_follow_the_agents_rules_or_need_approval() {
+    fn claims_follow_the_permission_or_need_approval() {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("worker".into(), agent_cfg(&[("task", &[])]));
-        cfg.agents.insert("other".into(), agent_cfg(&[]));
-        cfg.agents.insert("third".into(), agent_cfg(&[]));
-        let env = Env {
-            cfg_override: Some(Arc::new(cfg)),
-            ..Default::default()
+        cfg.agents.insert("worker".into(), agent_cfg());
+        cfg.agents.insert("other".into(), agent_cfg());
+        cfg.agents.insert("third".into(), agent_cfg());
+        let env_with = |claim: &str, on: bool| {
+            let mut g = GitlabConfig::default();
+            g.approval.claim = claim.into();
+            g.allow.claim = on;
+            Env {
+                gitlab: g,
+                cfg_override: Some(Arc::new(cfg.clone())),
+                ..Default::default()
+            }
         };
-        let call = |agent: &str, op: &str, args: Value| -> Value {
-            let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
-            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        let (allow, ask, deny) = (env_with("auto", true), env_with("ask", true), env_with("auto", false));
+        let call = |env: &Env, agent: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "claim_task", "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
         };
+        // 允許：未指定的任務直接接手
+        let t0 = s.add("z", "", "user").unwrap();
+        assert_eq!(call(&allow, "worker", json!({"id": t0}))["ok"], true);
+        // 拒絕：未指定的任務不能接手 (也不建立核准)；指定給自己的仍可以
         let t1 = s.add("a", "", "user").unwrap();
-        assert_eq!(call("worker", "claim_task", json!({"id": t1}))["ok"], true);
+        let r = call(&deny, "worker", json!({"id": t1}));
+        assert!(r["error"].as_str().unwrap().contains("gitlab.allow.claim"), "{r}");
+        assert!(s.approvals(true).unwrap().is_empty());
+        s.assign(t1, Some("worker"), "user").unwrap();
+        assert_eq!(call(&deny, "worker", json!({"id": t1}))["ok"], true);
+        // 詢問：要核准
         let t2 = s.add("b", "", "user").unwrap();
-        let r = call("other", "claim_task", json!({"id": t2}));
+        let r = call(&ask, "other", json!({"id": t2}));
         let ap = r["result"]["pending_approval"]
             .as_i64()
             .unwrap_or_else(|| panic!("{r}"));
         assert_eq!(s.get(t2).unwrap().unwrap().status, Status::Queued, "not claimed yet");
         // 未核准、別的 agent 拿同一個核准：拒絕
-        assert!(call("other", "claim_task", json!({"id": t2, "approval_id": ap}))["error"].is_string());
+        assert!(call(&ask, "other", json!({"id": t2, "approval_id": ap}))["error"].is_string());
         s.decide(ap, true).unwrap();
-        assert!(call("third", "claim_task", json!({"id": t2, "approval_id": ap}))["error"].is_string());
-        assert_eq!(
-            call("other", "claim_task", json!({"id": t2, "approval_id": ap}))["ok"],
-            true
-        );
-        // 指定給別人的：不能 claim；指定給自己的：不看規則
+        assert!(call(&ask, "third", json!({"id": t2, "approval_id": ap}))["error"].is_string());
+        assert_eq!(call(&ask, "other", json!({"id": t2, "approval_id": ap}))["ok"], true);
+        // 指定給別人的：不能 claim；指定給自己的：不看權限
         let t3 = s.add("c", "", "user").unwrap();
         s.assign(t3, Some("other"), "user").unwrap();
-        assert!(call("worker", "claim_task", json!({"id": t3}))["error"].is_string());
-        assert_eq!(call("other", "claim_task", json!({"id": t3}))["ok"], true);
-        // 設定讀不到 (沒有 Agent)：一律要核准
-        let none = Env::default();
+        assert!(call(&allow, "worker", json!({"id": t3}))["error"].is_string());
+        assert_eq!(call(&ask, "other", json!({"id": t3}))["ok"], true);
+        // 設定裡沒有的 Agent：允許時也要核准
         let t4 = s.add("d", "", "user").unwrap();
-        let line = json!({"id": 1, "op": "claim_task", "agent": "worker", "args": {"id": t4}}).to_string();
-        let r: Value = serde_json::from_str(&handle_line(&s, &none, line.as_bytes()).unwrap()).unwrap();
-        assert!(r["result"]["pending_approval"].is_i64(), "{r}");
+        assert!(call(&allow, "ghost", json!({"id": t4}))["result"]["pending_approval"].is_i64());
+        // 大小寫不同的 Agent 名稱不是同一個
+        assert!(call(&allow, "Worker", json!({"id": t4}))["ok"] != true);
     }
 
     /// request_package：Environment 的設定決定建立核准或拒絕；inherit 的 Environment 的摘要寫明加入全域白名單
@@ -8041,11 +8030,11 @@ mod tests {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
         cfg.package.npm = vec!["react".into()];
-        cfg.agents.insert("a".into(), agent_cfg(&[]));
-        let mut web = agent_cfg(&[]);
+        cfg.agents.insert("a".into(), agent_cfg());
+        let mut web = agent_cfg();
         web.environment = "web".into();
         cfg.agents.insert("w".into(), web);
-        let mut off = agent_cfg(&[]);
+        let mut off = agent_cfg();
         off.environment = "off".into();
         cfg.agents.insert("o".into(), off);
         cfg.environments.insert(
@@ -8095,10 +8084,10 @@ mod tests {
     fn moved_agents_keep_their_running_sessions_environment() {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        let mut main = agent_cfg(&[]);
+        let mut main = agent_cfg();
         main.environment = "web".into();
         cfg.agents.insert("main".into(), main);
-        cfg.agents.insert("other".into(), agent_cfg(&[]));
+        cfg.agents.insert("other".into(), agent_cfg());
         for (name, slot) in [("web", 1), ("db", 2)] {
             cfg.environments.insert(
                 name.into(),
@@ -8214,7 +8203,7 @@ mod tests {
     fn forward_requests_need_approval() {
         let (t, s) = store();
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("a".into(), agent_cfg(&[]));
+        cfg.agents.insert("a".into(), agent_cfg());
         cfg.environments.insert(
             "other".into(),
             crate::agents::EnvironmentConfig {
@@ -8408,9 +8397,9 @@ mod tests {
     fn agents_and_transfers_between_agents() {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
-        cfg.agents.insert("a".into(), agent_cfg(&[]));
-        cfg.agents.insert("b".into(), agent_cfg(&[("task", &[])]));
-        cfg.agents.insert("c".into(), agent_cfg(&[]));
+        cfg.agents.insert("a".into(), agent_cfg());
+        cfg.agents.insert("b".into(), agent_cfg());
+        cfg.agents.insert("c".into(), agent_cfg());
         let (sa, sb) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
         let env = Env {
             cfg_override: Some(Arc::new(cfg)),
@@ -8701,10 +8690,10 @@ mod tests {
         call("fetch_discussion", json!({"id": mr, "include_untrusted": true}));
         assert_eq!(last().1["include_untrusted"], true);
         assert!(call("checkout", json!({"id": mr, "include_untrusted": true}))["error"].is_string());
-        // list_tasks：類型篩選與新的觸發數；等待中的只列可以直接接手的 (指定給自己或符合規則，同 claim_task)
+        // list_tasks：類型篩選與新的觸發數；等待中的不列指定給別人的
         let user = s.add_for("mine", "", "user", Some("main")).unwrap();
-        let not_mine = s.add("main's rules do not take manual tasks", "", "user").unwrap();
-        assert!(call("claim_task", json!({"id": not_mine}))["result"]["pending_approval"].is_i64());
+        let not_mine = s.add_for("someone else's", "", "user", Some("other")).unwrap();
+        assert!(call("claim_task", json!({"id": not_mine}))["error"].is_string());
         let ids = |kind: Value| -> Vec<i64> {
             call("list_tasks", kind)["result"]
                 .as_array()
@@ -8799,6 +8788,7 @@ mod tests {
             create_mr: false,
             approve: false,
             mr_update: false,
+            claim: false,
         };
         // 類型開關 (review_mr、process_issue) 開著時，其他開關各自擋下 (類型開關關閉時任務綁定的 op 一律先被它擋下)
         let mut kinds_on = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));
@@ -9563,6 +9553,7 @@ mod tests {
         let id = mr_task(&s);
         let calls = Arc::new(Mutex::new(vec![]));
         let mut env = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));
+        env.gitlab.allow.mr_update = false;
         let call = |env: &Env, args: Value| -> Value {
             let line = json!({"id": 1, "op": "mr_update", "agent": "main", "args": args});
             serde_json::from_str(&handle_line(&s, env, line.to_string().as_bytes()).unwrap()).unwrap()

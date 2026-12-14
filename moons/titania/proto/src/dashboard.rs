@@ -87,14 +87,13 @@ pub struct DecoyLockView {
     pub at: String,
 }
 
-/// 設定中的 Agent：Environment、模型、Auto 的並行數、登記的 repo 數
+/// 設定中的 Agent：Environment、模型、登記的 repo 數
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentMeta {
     pub name: String,
     pub environment: String,
     pub model: Option<String>,
-    pub concurrency: u32,
     pub repos: u32,
 }
 

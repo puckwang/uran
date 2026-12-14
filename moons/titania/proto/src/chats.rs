@@ -126,6 +126,9 @@ pub struct ChatStart {
     pub task_id: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<ChatId>,
+    /// 使用者確認要開始不受信任的任務 (WebUI 的確認對話框)；只能與任務一起
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted_ok: bool,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +141,8 @@ struct RawStart {
     task_id: Option<Id>,
     #[serde(default)]
     chat_id: Option<ChatId>,
+    #[serde(default)]
+    untrusted_ok: bool,
 }
 
 impl<'de> Deserialize<'de> for ChatStart {
@@ -145,11 +150,19 @@ impl<'de> Deserialize<'de> for ChatStart {
         let r = RawStart::deserialize(d)?;
         // 文字與任務恰好一個；接續的對話只能與任務一起
         match (&r.text, &r.task_id, &r.chat_id) {
-            (Some(_), None, None) | (None, Some(_), _) => Ok(ChatStart {
+            (Some(_), None, None) if !r.untrusted_ok => Ok(ChatStart {
+                agent: r.agent,
+                text: r.text,
+                task_id: None,
+                chat_id: None,
+                untrusted_ok: false,
+            }),
+            (None, Some(_), _) => Ok(ChatStart {
                 agent: r.agent,
                 text: r.text,
                 task_id: r.task_id,
                 chat_id: r.chat_id,
+                untrusted_ok: r.untrusted_ok,
             }),
             _ => Err(serde::de::Error::custom(
                 "give either text, or task_id with an optional chat_id",
@@ -377,6 +390,16 @@ mod tests {
         assert!(!ok(r#"{"agent":"Main","text":"hi"}"#), "bad agent");
         assert!(!ok(r#"{"agent":"main","task_id":"3"}"#), "string id");
         assert!(!ok(r#"{"agent":"main","task_id":0}"#), "zero id");
+        assert!(ok(r#"{"agent":"main","task_id":3,"untrusted_ok":true}"#));
+        assert!(
+            !ok(r#"{"agent":"main","text":"hi","untrusted_ok":true}"#),
+            "untrusted_ok without task"
+        );
+        assert!(
+            !ok(r#"{"agent":"main","task_id":3,"untrusted_ok":"true"}"#),
+            "string flag"
+        );
+        assert!(!ok(r#"{"agent":"main","task_id":3,"untrusted_ok":1}"#), "number flag");
     }
 
     #[test]
