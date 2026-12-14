@@ -19,6 +19,7 @@ pub mod listing;
 pub mod mirror;
 pub mod poll;
 pub mod push;
+pub mod submodule;
 pub mod time;
 pub mod web;
 

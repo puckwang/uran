@@ -4481,3 +4481,138 @@ async fn resolve_project_for_read_mr_returns_the_canonical_id() {
     let reqs = s.received_requests().await.unwrap();
     assert!(reqs.iter().all(|r| !r.url.path().contains("merge_requests")));
 }
+
+/// submodule：同一個 GitLab、範圍內的專案以 mirror 交付到 gitlink 的路徑 (checkout 到 gitlink 的 commit，
+/// Claude 設定同樣排除)；別的主機、範圍外、`.gitmodules` 沒列出、`ext::`、`-` 開頭的 url 略過並列出原因，不連線
+#[cfg(unix)]
+#[tokio::test]
+async fn submodules_in_scope_are_delivered_and_others_skipped() {
+    use oberon::checkout::{CloneRequest, clone_project};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    // lib (專案 8，g/lib)
+    let lib = tmp.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    sh(&lib, &["init", "-q", "-b", "main"]);
+    let lib_sha = commit_files(&lib, &["lib.rs", ".claude/settings.json"], "lib");
+    commit_files(&lib, &["later.rs"], "later");
+    // app (專案 7，g/p)：gitlink 指向 lib 的第一個 commit
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        up.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = libs/lib\n\turl = ../lib.git\n\tupdate = !touch /tmp/pwned\n\
+         [submodule \"evil\"]\n\tpath = libs/evil\n\turl = https://evil.example.com/x/y.git\n\
+         [submodule \"secret\"]\n\tpath = libs/secret\n\turl = ../secret.git\n\
+         [submodule \"ext\"]\n\tpath = libs/ext\n\turl = ext::sh -c touch% /tmp/pwned\n\
+         [submodule \"opt\"]\n\tpath = libs/opt\n\turl = --upload-pack=touch /tmp/pwned\n",
+    )
+    .unwrap();
+    std::fs::write(up.join("README.md"), "r").unwrap();
+    sh(&up, &["add", "-A"]);
+    for p in [
+        "libs/lib",
+        "libs/evil",
+        "libs/secret",
+        "libs/ext",
+        "libs/opt",
+        "libs/unlisted",
+    ] {
+        sh(
+            &up,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{lib_sha},{p}")],
+        );
+    }
+    sh(&up, &["commit", "-q", "-m", "app"]);
+    let bare = tmp.path().join("bare.git");
+    serve_upstream(&s, &up, &bare, vec![]).await;
+    let lib_bare = tmp.path().join("lib.git");
+    let out = std::process::Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .arg(&lib)
+        .arg(&lib_bare)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    sh(&lib_bare, &["update-server-info"]);
+    let mut all = Vec::new();
+    files(&lib_bare, &lib_bare, &mut all);
+    for f in all {
+        Mock::given(method("GET"))
+            .and(path(format!("/g/lib.git/{}", f.display())))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(std::fs::read(lib_bare.join(&f)).unwrap()))
+            .mount(&s)
+            .await;
+    }
+    let lib_project = json!({"id": 8, "http_url_to_repo": format!("{}/g/lib.git", s.uri()),
+        "default_branch": "main", "path_with_namespace": "g/lib"});
+    for p in ["/api/v4/projects/8", "/api/v4/projects/g%2Flib"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_json(lib_project.clone()))
+            .mount(&s)
+            .await;
+    }
+    // 範圍外 (專案 9)
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/g%2Fsecret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 9,
+            "http_url_to_repo": format!("{}/g/secret.git", s.uri()), "default_branch": "main",
+            "path_with_namespace": "g/secret"})))
+        .mount(&s)
+        .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let mut c = cfg(&s.uri());
+    c.scope.project_ids = vec![7, 8];
+    let d = Delivery::new(tmp.path());
+    let cl = clone_project(
+        &gl,
+        &c,
+        &d.env(),
+        &CloneRequest {
+            agent: "main",
+            project: 7,
+            repo: "app",
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cl.submodules.len(), 1, "{cl:?}");
+    let sub = &cl.submodules[0];
+    assert_eq!(
+        (sub.rel.as_str(), sub.project_id, sub.project.as_str()),
+        ("app/libs/lib", 8, "g/lib")
+    );
+    assert_eq!(sub.head, lib_sha);
+    let sub_dir = d.ws.join("main/app/libs/lib");
+    assert_eq!(sh(&sub_dir, &["rev-parse", "HEAD"]), lib_sha);
+    assert!(sub_dir.join("lib.rs").exists());
+    assert!(
+        !sub_dir.join(".claude").exists(),
+        "Claude settings are excluded in submodules too"
+    );
+    assert_eq!(
+        sh(&sub_dir, &["config", "remote.origin.url"]),
+        tmp.path().join("mirrors/8.git").display().to_string()
+    );
+    let skipped: std::collections::BTreeMap<&str, &str> = cl
+        .skipped_submodules
+        .iter()
+        .map(|k| (k.path.as_str(), k.reason.as_str()))
+        .collect();
+    assert_eq!(skipped.len(), 5, "{skipped:?}");
+    assert_eq!(skipped["app/libs/evil"], "not on the configured GitLab");
+    assert!(skipped["app/libs/secret"].contains("scope"), "{skipped:?}");
+    assert_eq!(skipped["app/libs/ext"], "invalid url");
+    assert_eq!(skipped["app/libs/opt"], "invalid url");
+    assert_eq!(skipped["app/libs/unlisted"], "not listed in .gitmodules");
+    assert!(!std::path::Path::new("/tmp/pwned").exists());
+    // 略過的 gitlink 留著空目錄 (不建立 repo)
+    assert!(
+        std::fs::read_dir(d.ws.join("main/app/libs/evil"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}

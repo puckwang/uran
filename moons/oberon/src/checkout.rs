@@ -181,6 +181,11 @@ pub struct Checkout {
     /// repo 是這次建立的 (`false`：已存在的同一個專案的 repo，沒有改動)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<bool>,
+    /// 一併交付的 submodule 與略過的 (新建的 repo 才有)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<crate::submodule::Sub>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_submodules: Vec<crate::submodule::Skipped>,
 }
 
 /// oberon 的檔案系統與 git：workspace (`/workspace`)、私有暫存目錄、mirror。
@@ -803,6 +808,12 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         (Some(_), None) => return Err("a merge request checkout needs a repo path".into()),
         (None, Some(_)) => return Err("an issue checkout has no repository".into()),
     };
+    let mut subs = crate::submodule::Subs::default();
+    if let (Some(d), Some(rel)) = (&delivered, req.repo)
+        && d.created
+    {
+        crate::submodule::deliver_all(gl, cfg, env, &project, req.agent, rel, &d.head, 1, &mut subs).await?;
+    }
     let dest = context_dir(env.root, req.agent, &project.path_with_namespace, req.kind, req.iid)?;
     let (head, stat) = delivered
         .as_ref()
@@ -823,22 +834,24 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         repo: delivered.as_ref().map(|d| d.repo.clone()),
         head: delivered.as_ref().map(|d| d.head.clone()),
         created: delivered.as_ref().map(|d| d.created),
+        submodules: subs.submodules,
+        skipped_submodules: subs.skipped,
     })
 }
 
 /// mirror 取得所有分支 (`--prune`：上游刪除的分支 ref 也刪除；物件保留)
-const HEADS: &str = "+refs/heads/*:refs/heads/*";
+pub(crate) const HEADS: &str = "+refs/heads/*:refs/heads/*";
 
 /// 要交付的內容：`refspecs` 更新 mirror，`tip` (mirror 內的 ref) 必須等於 GitLab 回報的 `expected`；
 /// `branch` 為目標分支 (MR) 或預設分支 (clone)，agent repo 的 `origin/HEAD` 指向它。
-struct Target {
-    refspecs: Vec<String>,
-    tip: String,
-    expected: String,
-    branch: String,
-    diff_stat: bool,
+pub(crate) struct Target {
+    pub(crate) refspecs: Vec<String>,
+    pub(crate) tip: String,
+    pub(crate) expected: String,
+    pub(crate) branch: String,
+    pub(crate) diff_stat: bool,
     /// MR 的 checkout：開啟中的 MR (完整清單時)；mirror 中其他 MR 的 head ref 刪除
-    open_mrs: Option<Vec<u64>>,
+    pub(crate) open_mrs: Option<Vec<u64>>,
 }
 
 /// mirror 的 loose 物件或 pack 超過這個數量時，交付後在背景重新打包 (不刪物件)
@@ -864,13 +877,13 @@ fn repack_later(protocol: &'static str, mirror: std::path::PathBuf, guard: tokio
 }
 
 /// 交付結果 (路徑為 agent 容器內的路徑)。
-struct Delivered {
-    repo: String,
-    head: String,
-    stat: String,
-    created: bool,
+pub(crate) struct Delivered {
+    pub(crate) repo: String,
+    pub(crate) head: String,
+    pub(crate) stat: String,
+    pub(crate) created: bool,
     /// `.gitattributes` 有 `filter=lfs`
-    lfs: bool,
+    pub(crate) lfs: bool,
 }
 
 /// 已存在的路徑是同一個專案的 uran repo：`.git` 是目錄、`.git/config` 的 origin url 等於 mirror、
@@ -940,7 +953,7 @@ fn origin_url(text: &str) -> Option<String> {
 /// 更新 mirror 並驗證 HEAD；路徑不存在時在私有暫存目錄建立 repo (alternates 指向 mirror、sparse-checkout 排除
 /// 不保留的 Claude 設定、checkout 目標 commit) 再複製過去。已存在的同一個專案的 repo 不改動工作目錄與 ref，
 /// 只更新 `.git/info/sparse-checkout` (新的 commit 可能有新的 Claude 設定路徑)。
-async fn deliver(
+pub(crate) async fn deliver(
     cfg: &Init,
     env: &Env<'_>,
     project: &Project,
@@ -1268,6 +1281,10 @@ pub struct Cloned {
     pub repo: String,
     pub head: String,
     pub created: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<crate::submodule::Sub>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_submodules: Vec<crate::submodule::Skipped>,
 }
 
 /// `clone` 的對象。
@@ -1302,6 +1319,10 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         open_mrs: None,
     };
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
+    let mut subs = crate::submodule::Subs::default();
+    if d.created {
+        crate::submodule::deliver_all(gl, cfg, env, &project, t.agent, t.repo, &d.head, 1, &mut subs).await?;
+    }
     Ok(Cloned {
         project_id: t.project,
         project: clean(&project.path_with_namespace, 255, true),
@@ -1309,6 +1330,8 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         repo: d.repo,
         head: d.head,
         created: d.created,
+        submodules: subs.submodules,
+        skipped_submodules: subs.skipped,
     })
 }
 

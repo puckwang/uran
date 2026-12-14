@@ -1476,6 +1476,29 @@ fn ask_gate(
     }
 }
 
+/// oberon 一併交付的 submodule 登記為這個 agent 的 repo (之後可以 push)：路徑在 agent 資料夾內、專案在範圍內才登記
+/// (oberon 已檢查，core 再檢查一次)；登記失敗 (例如數量上限) 只是不能 push，不影響 clone 本身
+fn register_submodules(store: &Store, env: &Env, agent: &str, out: &Value) {
+    let Some(subs) = out.get("submodules").and_then(Value::as_array) else {
+        return;
+    };
+    for s in subs {
+        let (Some(rel), Some(id), Some(path)) = (
+            s.get("rel").and_then(Value::as_str),
+            s.get("project_id").and_then(Value::as_u64),
+            s.get("project").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if let Ok(rel) = agent_repo_rel(agent, rel)
+            && id > 0
+            && env.gitlab().contains(id, path)
+        {
+            let _ = store.register_repo(agent, &rel, id, path);
+        }
+    }
+}
+
 /// 摘要用的 MR、Issue 參照 (`group/project!3`、`group/project#4`)
 fn item_ref(ext: &crate::tasks::External) -> String {
     let sep = if ext.kind == "mr" { "!" } else { "#" };
@@ -1813,6 +1836,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let out = link.call(&req.op, call, oberon::CHECKOUT_TIMEOUT)?;
             if let Some(rel) = &repo {
                 store.register_repo(agent, rel, ext.project_id, &ext.path)?;
+                register_submodules(store, env, agent, &out);
             }
             store.event(id, agent, &req.op)?;
             Ok(out)
@@ -1875,6 +1899,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 })
                 .map_err(fail)?;
             store.register_repo(agent, &rel, project_id, &path).map_err(fail)?;
+            register_submodules(store, env, agent, &out);
             if let Some(o) = out.as_object_mut() {
                 o.insert("id".into(), json!(task));
             }
@@ -9525,6 +9550,31 @@ mod tests {
         env.gitlab.approval.comment = "AUTO".into();
         let odd = call(&env, "main", "comment", json!({"id": id, "body": "odd"}));
         assert!(odd["result"]["pending_approval"].is_i64(), "{odd}");
+    }
+
+    /// oberon 交付的 submodule：agent 資料夾內、範圍內的才登記 (穿越、別的 agent、範圍外、格式不對的略過)
+    #[test]
+    fn submodules_are_registered_only_inside_scope() {
+        let (_t, s) = store();
+        let mut env = gitlab_env(Oberon::fake(|_, _| Ok(json!({}))));
+        env.gitlab.projects = vec![crate::config::ProjectRef::Id(7), crate::config::ProjectRef::Id(8)];
+        let out = json!({"submodules": [
+            {"rel": "app/libs/lib", "project_id": 8, "project": "g/lib"},
+            {"rel": "../other/x", "project_id": 8, "project": "g/lib"},
+            {"rel": "/workspace/other/x", "project_id": 8, "project": "g/lib"},
+            {"rel": "app/libs/out", "project_id": 9, "project": "g/secret"},
+            {"rel": "app/libs/zero", "project_id": 0, "project": "g/lib"},
+            {"rel": "app/libs/bad", "project_id": "8", "project": "g/lib"},
+        ]});
+        register_submodules(&s, &env, "main", &out);
+        let repos: Vec<(String, u64)> = s
+            .repos(Some("main"))
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.path, r.project_id))
+            .collect();
+        assert_eq!(repos, [("app/libs/lib".to_string(), 8)]);
+        assert!(s.repos(Some("other")).unwrap().is_empty());
     }
 
     #[test]
