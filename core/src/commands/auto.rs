@@ -811,7 +811,7 @@ impl Runner {
             }
             // 存檔後收緊的 GitLab 設定 (範圍、排除、信任的人、類型開關)：不再符合的任務不啟動 (留在佇列，放寬並重啟後再跑)
             if let Some(e) = &task.ext
-                && super::daemon::still_allowed(&env.gitlab(), e).is_err()
+                && super::daemon::still_allowed(&env.gitlab(), &task.source, e).is_err()
             {
                 continue;
             }

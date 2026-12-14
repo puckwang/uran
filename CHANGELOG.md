@@ -91,6 +91,7 @@
 
 ### Fixed
 - 修正 uran 的輸出被提早關閉 (例：`uran status | grep -q`) 時 panic：改為安靜結束 (exit code 141)
+- 修正 WebUI 與 `uran task add --mr|--issue` 指定的 MR、Issue 任務沒有觸發者，claim、checkout、留言、push 一律被拒絕 (觸發者「不在信任的使用者」)
 - WebUI 停止暫時轉送時，若同一個主機 port 有等待中的永久轉送，會誤刪永久設定而暫時轉送繼續執行；現在兩者分開停止
 - 修正 WebUI 沒有對話時先輸入第一句再按「新對話」，已輸入的文字被清空
 - WebUI 的訂閱配額在只用對話或 Auto (沒有開 `uran agent`) 時也會更新：改讀回合輸出的 `rate_limit_event` (headless 的 Claude Code 不執行 statusLine)

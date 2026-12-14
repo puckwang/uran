@@ -183,7 +183,7 @@ core daemon (Auto、WebUI 的對話) ─exec─▶ Environment 的容器：claud
 | API key，2 人以上 | 照常 | claim 只有這個 agent 執行中的 Auto session 可以；轉移 (`transfer_task`、WebUI) 拒絕 | 只有 Auto session (同一個 agent 的互動 session 也不行；完成任務除外) | 容器內 `ANTHROPIC_API_KEY` 有值才啟動 |
 
 - 只限 GitLab 的 MR、Issue 任務；一般任務與 agent `clone` 的 repo 任務不受影響；執行中的任務不中斷。
-- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的沒有觸發者，視為本人。
+- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的 (`source = user`) 沒有觸發者，視為本人：claim、checkout、留言、push 不檢查觸發者與建立者 (建立者不受信任時任務標為 untrusted)，範圍與類型開關照常檢查；其他來源的觸發者為空時拒絕。
 - 核准、`--yes`、`gitlab.approval = auto` 都不能繞過：判斷在核准之前。
 - 容器的 API key：以容器內的 root 執行 `test -n "$ANTHROPIC_API_KEY"`，值不離開容器；容器在 key 設定前建立 (session 未結束而沿用) 時不執行；結果保留 30 秒。
 - Auto 的 session：請求的 session id 要是 session 紀錄 (主機寫入) 中這個 agent 的 `auto` session，且同一個 Environment 沒有互動 session。session id 與 agent 名稱是容器內的 client 帶的 header，同一個容器的程序讀得到，所以以容器為邊界；有互動 session 時 Auto 也不啟動 GitLab 任務。互動 session 只指 `uran agent`；WebUI 對話的回合 (uran 以 `claude -p` 啟動，與 Auto 相同的容器環境) 本身不算 Auto，但不影響同一個 Environment 的 Auto。

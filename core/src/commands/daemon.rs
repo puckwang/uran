@@ -983,14 +983,16 @@ fn own_external(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate:
     let ext = t
         .ext
         .ok_or_else(|| Error::new(format!("task {id} is not from GitLab")))?;
-    still_allowed(&env.gitlab(), &ext)?;
+    still_allowed(&env.gitlab(), &t.source, &ext)?;
     Ok(ext)
 }
 
 /// GitLab 任務仍符合目前的設定 (存檔後收緊的設定立即生效，[`Env::gitlab`])：GitLab 啟用、專案在範圍內且未排除；
 /// MR、Issue 另需處理這個類型、觸發者仍受信任、建立者仍受信任或允許不受信任的建立者。
 /// `repo` 任務 (clone、link_repo 建立，觸發者是 agent) 只檢查範圍。
-pub(super) fn still_allowed(g: &GitlabConfig, ext: &crate::tasks::External) -> Result<()> {
+/// 使用者指定的 MR、Issue (`source = user`：`uran task add --mr|--issue`、WebUI) 是本人的請求，沒有觸發者：
+/// 不檢查觸發者與建立者 (內容是否可信已在解析時標記 `untrusted`)。其他來源的觸發者為空時拒絕 (fail closed)。
+pub(super) fn still_allowed(g: &GitlabConfig, source: &str, ext: &crate::tasks::External) -> Result<()> {
     if !g.enabled {
         return Err(Error::new("GitLab is not enabled"));
     }
@@ -1005,7 +1007,10 @@ pub(super) fn still_allowed(g: &GitlabConfig, ext: &crate::tasks::External) -> R
     }
     let (_, allow_untrusted_creators) = g.kind(&ext.kind).ok_or_else(|| Error::new("unknown task kind"))?;
     g.require(g.handles(&ext.kind), kind_switch(&ext.kind))?;
-    if !g.trusted_for(&ext.kind, &ext.author) {
+    if source == "user" {
+        return Ok(());
+    }
+    if ext.author.trim().is_empty() || !g.trusted_for(&ext.kind, &ext.author) {
         return Err(Error::new(format!(
             "{} is no longer in the {} trusted users",
             one_line(&ext.author, 64),
@@ -1567,7 +1572,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 return Err(Error::new(format!("task {id} is assigned to another agent")));
             }
             if let Some(ext) = &t.ext {
-                still_allowed(&env.gitlab(), ext)?;
+                still_allowed(&env.gitlab(), &t.source, ext)?;
             }
             // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時只有 Auto 的 session 可以
             env.terms().check_run(&t, env.is_auto_session(&req.session, agent))?;
@@ -5193,13 +5198,13 @@ mod tests {
         (ext.author, ext.creator) = ("ALICE".into(), "carol".into());
         let mut repo = ext.clone();
         (repo.kind, repo.author) = ("repo".into(), "main".into());
-        assert!(still_allowed(&env.gitlab(), &ext).is_ok());
-        assert!(still_allowed(&env.gitlab(), &repo).is_ok());
+        assert!(still_allowed(&env.gitlab(), "gitlab", &ext).is_ok());
+        assert!(still_allowed(&env.gitlab(), "gitlab", &repo).is_ok());
         let tightened = |f: &dyn Fn(&mut crate::config::GitlabConfig)| {
             let mut c = cfg.clone();
             f(&mut c.gitlab);
             c.save(&home).unwrap();
-            still_allowed(&env.gitlab(), &ext).is_err()
+            still_allowed(&env.gitlab(), "gitlab", &ext).is_err()
         };
         assert!(tightened(&|g| g.trusted_users = vec!["bob".into()]), "trigger removed");
         assert!(
@@ -5224,7 +5229,28 @@ mod tests {
         let mut c = cfg.clone();
         c.gitlab.exclude.projects = vec![crate::config::ProjectRef::Path("g/P".into())];
         c.save(&home).unwrap();
-        assert!(still_allowed(&env.gitlab(), &repo).is_err());
+        assert!(still_allowed(&env.gitlab(), "gitlab", &repo).is_err());
+
+        // 使用者指定的 MR (source = user) 沒有觸發者：不檢查觸發者與建立者，範圍與開關照常檢查
+        let mut c = cfg.clone();
+        c.gitlab.mr.allow_untrusted_creators = false;
+        c.save(&home).unwrap();
+        let mut mine = ext.clone();
+        (mine.author, mine.creator) = (String::new(), "carol".into());
+        assert!(still_allowed(&env.gitlab(), "user", &mine).is_ok());
+        // 同樣的空觸發者不是使用者指定的 (oberon 的觸發)：拒絕；空白、大小寫的 source 變形也不算使用者
+        for (source, author) in [("gitlab", ""), ("gitlab", "  "), ("User", ""), ("user ", "")] {
+            let mut e = mine.clone();
+            e.author = author.into();
+            assert!(still_allowed(&env.gitlab(), source, &e).is_err(), "{source:?} {author:?}");
+        }
+        c.gitlab.allow.review_mr = false;
+        c.save(&home).unwrap();
+        assert!(still_allowed(&env.gitlab(), "user", &mine).is_err(), "switch off");
+        c.gitlab.allow.review_mr = true;
+        c.gitlab.exclude.groups = vec!["G".into()];
+        c.save(&home).unwrap();
+        assert!(still_allowed(&env.gitlab(), "user", &mine).is_err(), "excluded");
 
         // claim 與 checkout：送到 oberon 之前拒絕
         let mut c = cfg.clone();
