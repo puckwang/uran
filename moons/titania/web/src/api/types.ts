@@ -1076,6 +1076,14 @@ export interface ChatView {
   report?: ChatReport | null;
   /** 這段對話開過的 Thread 數 (含已封存的) */
   threads?: number;
+  /** 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上) */
+  queued?: QueuedView[];
+}
+
+export interface QueuedView {
+  id: number;
+  text: string;
+  created_ms: number;
 }
 
 /** `/api/chats/threads` */

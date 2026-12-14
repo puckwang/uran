@@ -101,6 +101,7 @@ pub enum Route {
     ChatsStop,
     ChatsClose,
     ChatsReopen,
+    ChatsUnqueue,
     ChatsPermit,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
@@ -168,7 +169,7 @@ impl Route {
             | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
             | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop
             | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
-            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsPermit
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsUnqueue | ChatsPermit
             | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply
             | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
@@ -288,7 +289,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 94] = [
+pub const FIXED: [(&str, Route); 95] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -369,6 +370,7 @@ pub const FIXED: [(&str, Route); 94] = [
     ("/api/chats/stop", Route::ChatsStop),
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
+    ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/permit", Route::ChatsPermit),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),

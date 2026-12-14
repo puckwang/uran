@@ -238,6 +238,8 @@ export function permitInput(p: PermitView): string {
 
 /** 可以送出下一句 */
 export const canSend = (state: string) => state === "idle" || state === "review" || state === "failed";
+/** 可以輸入 (回合進行中送出的排入，回合結束後自動送出) */
+export const canType = (state: string) => canSend(state) || state === "running" || state === "waiting";
 /** 可以停止這個回合 */
 export const canStop = (state: string) => state === "running" || state === "waiting";
 /** 可以封存 */

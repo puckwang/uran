@@ -186,6 +186,14 @@ pub struct ChatById {
     pub id: ChatId,
 }
 
+/// `chats.unqueue`：取消回合進行中排入的訊息 (還沒開始的)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUnqueue {
+    pub id: ChatId,
+    pub queue_id: Id,
+}
+
 /// `chats.permit`：回答權限詢問
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -247,6 +255,18 @@ pub struct ChatView {
     /// 這段對話開過的 Thread 數 (含已結束的)
     #[serde(default)]
     pub threads: u32,
+    /// 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上)
+    #[serde(default)]
+    pub queued: Vec<QueuedView>,
+}
+
+/// 排入的訊息
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QueuedView {
+    pub id: u64,
+    pub text: String,
+    pub created_ms: i64,
 }
 
 /// Thread 以 `report` 回報的內容

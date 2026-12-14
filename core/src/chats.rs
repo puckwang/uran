@@ -573,6 +573,9 @@ impl Store {
                 self.conn
                     .execute("DELETE FROM chat_queue WHERE thread = ?1 OR parent = ?1", [id])
                     .map_err(|e| self.db(e))?;
+                self.conn
+                    .execute("DELETE FROM chat_inbox WHERE chat = ?1", [id])
+                    .map_err(|e| self.db(e))?;
             }
             // 送達過的通知只用來算每小時的喚醒數：保留一天
             self.conn
@@ -1869,3 +1872,72 @@ mod tests {
         assert!(s.len() <= MAX_FIELD);
     }
 }
+
+/// 回合進行中排入的訊息，每段對話最多幾則
+pub const MAX_INBOX: usize = 5;
+
+/// 回合進行中排入的訊息 (`chat_inbox`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    pub id: i64,
+    pub chat: String,
+    pub text: String,
+    pub created_ms: i64,
+}
+
+impl Store {
+    /// 排入一則訊息 (回合結束後自動開始)；最多 [`MAX_INBOX`] 則
+    pub fn inbox_add(&self, chat: &str, text: &str) -> Result<i64> {
+        self.immediate(|| {
+            if self.inbox(chat)?.len() >= MAX_INBOX {
+                return Err(Error::new(format!(
+                    "{MAX_INBOX} messages are already waiting for this turn to end"
+                )));
+            }
+            self.conn
+                .execute(
+                    "INSERT INTO chat_inbox (chat, text, created_ms) VALUES (?1, ?2, ?3)",
+                    params![chat, text, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(self.conn.last_insert_rowid())
+        })
+    }
+
+    fn inbox_rows(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Queued>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id, chat, text, created_ms FROM chat_inbox {sql} ORDER BY id"))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(p, |r| {
+                Ok(Queued {
+                    id: r.get(0)?,
+                    chat: r.get(1)?,
+                    text: r.get(2)?,
+                    created_ms: r.get(3)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
+    }
+
+    /// 這段對話排入的訊息 (先到的在前)
+    pub fn inbox(&self, chat: &str) -> Result<Vec<Queued>> {
+        self.inbox_rows("WHERE chat = ?1", &[&chat])
+    }
+
+    /// 所有排入的訊息 (先到的在前)
+    pub fn inbox_all(&self) -> Result<Vec<Queued>> {
+        self.inbox_rows("", &[])
+    }
+
+    /// 刪除排入的訊息 (只限這段對話的)；回傳是否有刪除
+    pub fn inbox_remove(&self, chat: &str, id: i64) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM chat_inbox WHERE id = ?1 AND chat = ?2", params![id, chat])
+            .map(|n| n > 0)
+            .map_err(|e| self.db(e))
+    }
+}
+

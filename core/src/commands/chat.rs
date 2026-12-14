@@ -1201,6 +1201,7 @@ pub fn view(c: &Chat) -> ChatView {
         permit,
         parent: c.parent.clone(),
         threads: 0,
+        queued: Vec::new(),
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),

@@ -468,6 +468,7 @@ pub enum Op {
     ChatsReopen(ChatById),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
+    ChatsUnqueue(crate::chats::ChatUnqueue),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
@@ -588,6 +589,7 @@ impl Op {
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsPermit(_) => "chats.permit",
+            Op::ChatsUnqueue(_) => "chats.unqueue",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
@@ -658,6 +660,7 @@ impl Op {
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsPermit(_)
+                | Op::ChatsUnqueue(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -790,6 +793,7 @@ impl Op {
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
+            Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
@@ -960,6 +964,7 @@ impl Request {
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1319,6 +1324,7 @@ mod tests {
             r#"{"id":26,"op":"claude.get","actor":"uran","args":{}}"#,
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
             r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
+            r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
@@ -1417,6 +1423,9 @@ mod tests {
             r#"{"id":1,"op":"forward.stop","actor":"uran","args":{"port":0}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":0}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":0}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
+            r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":-1}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7.5}}"#,

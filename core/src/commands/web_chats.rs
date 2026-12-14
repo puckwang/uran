@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, DiffView,
-    ThreadList,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, ChatUnqueue,
+    DiffView, QueuedView, ThreadList,
 };
 
 use super::chat::{self, Spec};
@@ -68,6 +68,16 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
     let mut view = chat::view(&c);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
+    view.queued = s
+        .inbox(&c.id)
+        .map_err(internal)?
+        .into_iter()
+        .map(|m| QueuedView {
+            id: m.id.max(0) as u64,
+            text: crate::commands::chat::mask().field(&m.text),
+            created_ms: m.created_ms,
+        })
+        .collect();
     to_value(ChatEventsPage {
         chat: view,
         events,
@@ -390,26 +400,27 @@ fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untr
     terms.check_run(t, key).map_err(|e| e.0)
 }
 
+/// `chats.send`：回合已結束時開始下一個回合；回合進行中時排入 (最多 [`store_chats::MAX_INBOX`] 則)，
+/// 回合結束後由 [`super::threads::tick`] 合併成下一個回合自動開始 ([`send_queued`])
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
-    if !c.state.resting() {
-        return Err(format!(
-            "chat {} is {}; wait for the turn to end or stop it",
-            c.id,
-            c.state.as_str()
-        ));
-    }
-    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
-        return Err("this chat has reached its size limit; start a new chat".into());
-    }
-    same_environment(&cfg, &c)?;
-    check_agent(ctx, &cfg, &c.agent)?;
-    let untrusted = continues_untrusted(&s, &c).map_err(internal)?;
     let text = a.text.as_str();
-    // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
-    let (ids, updates, notice) = super::threads::pending(&s, &c.id);
+    if c.state.active() {
+        audit_first(
+            ctx,
+            "chat",
+            Some(actor),
+            json!({"action": "queue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
+        )?;
+        let id = s.inbox_add(&c.id, text).map_err(|e| e.0)?;
+        return Ok(json!({"queued": id}));
+    }
+    if !c.state.resting() {
+        return Err(format!("chat {} is {}", c.id, c.state.as_str()));
+    }
+    let untrusted = prepare_send(ctx, &cfg, &s, &c)?;
     audit_first(
         ctx,
         "chat",
@@ -417,11 +428,29 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
                "loosening": true}),
     )?;
+    begin_send(ctx, &cfg, &s, &c, text, untrusted).map_err(|e| mask.field(&e))?;
+    Ok(json!({}))
+}
+
+/// 送出下一句之前的檢查 (大小、Environment、Agent)；回傳接續的回合是否不受信任
+fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
+    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
+        return Err("this chat has reached its size limit; start a new chat".into());
+    }
+    same_environment(cfg, c)?;
+    check_agent(ctx, cfg, &c.agent)?;
+    continues_untrusted(s, c).map_err(internal)
+}
+
+/// 送出下一句 (回合已結束、[`prepare_send`] 檢查過的對話)
+fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untrusted: bool) -> Result<(), String> {
+    // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
+    let (ids, updates, notice) = super::threads::pending(s, &c.id);
     let started = chat::begin(
         ctx,
-        &cfg,
+        cfg,
         Spec {
-            chat: &c,
+            chat: c,
             session: agent::new_session_id(),
             kind: "chat",
             web: true,
@@ -434,10 +463,76 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         },
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
-        super::threads::attached(&s, &c.id, &ids);
+        super::threads::attached(s, &c.id, &ids);
     }
-    started.map_err(|e| mask.field(&e.0))?;
-    Ok(json!({}))
+    started.map_err(|e| e.0)
+}
+
+/// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
+/// 開始前就失敗時丟棄並在對話中記一則通知 (不重試，避免每秒失敗一次)。回傳是否已處理
+pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
+    let Ok(q) = s.inbox(chat_id) else { return false };
+    if q.is_empty() {
+        return true;
+    }
+    let c = match s.chat(chat_id) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
+            return true;
+        }
+        Err(_) => return false,
+    };
+    if c.state.active() || chat::running(&c.id) {
+        return false;
+    }
+    let ids: Vec<i64> = q.iter().map(|m| m.id).collect();
+    let drop_all = || ids.iter().for_each(|id| drop(s.inbox_remove(chat_id, *id)));
+    if !c.state.resting() {
+        drop_all();
+        return true;
+    }
+    let text = q.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+    // 開始前先刪除：開始後 daemon 重啟也不會再送一次
+    drop_all();
+    let result = prepare_send(ctx, cfg, s, &c).and_then(|untrusted| {
+        audit_first(
+            ctx,
+            "chat",
+            None,
+            json!({"action": "send_queued", "chat": c.id, "agent": c.agent, "sha256": sha(&text),
+                   "bytes": text.len(), "messages": ids.len(), "loosening": true}),
+        )?;
+        begin_send(ctx, cfg, s, &c, &text, untrusted)
+    });
+    if let Err(why) = result
+        && !chat::started(&why)
+    {
+        let why = crate::sanitize::terminal_safe(&why);
+        let _ = chat::push(
+            &ctx.home,
+            &c.id,
+            c.turn,
+            vec![store_chats::event("notice", Some(format!("queued messages were not sent: {why}")))],
+        );
+    }
+    true
+}
+
+/// `chats.unqueue`：取消排入、還沒開始的訊息
+pub(super) fn unqueue(ctx: &Context, actor: &Username, a: &ChatUnqueue) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let id = i64::try_from(a.queue_id.get()).map_err(|_| "invalid queue_id".to_string())?;
+    if !s.inbox(&c.id).map_err(internal)?.iter().any(|m| m.id == id) {
+        return Err("the message has already been sent or canceled".into());
+    }
+    audit_first(ctx, "chat", Some(actor), json!({"action": "unqueue", "chat": c.id, "queue_id": id}))?;
+    if s.inbox_remove(&c.id, id).map_err(internal)? {
+        Ok(json!({}))
+    } else {
+        Err("the message has already been sent or canceled".into())
+    }
 }
 
 pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
@@ -773,11 +868,28 @@ mod tests {
     fn send_close_and_stop_follow_the_state() {
         let (_t, c) = ctx();
         let running = chat_in(&c, "running");
-        assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("is running"));
+        // 回合進行中：排入 (最多 5 則)，事件頁帶上；取消只限這段對話的、還在排入的
+        let s = Store::open(&c.home).unwrap();
+        let q = call(&c, "chats.send", json!({"id": running, "text": "first"}));
+        let qid = q["result"]["queued"].as_i64().unwrap_or_else(|| panic!("{q}"));
+        for i in 1..store_chats::MAX_INBOX {
+            assert_eq!(call(&c, "chats.send", json!({"id": running, "text": format!("m{i}")}))["ok"], true);
+        }
+        assert!(err(&call(&c, "chats.send", json!({"id": running, "text": "x"}))).contains("already waiting"));
+        let page = call(&c, "chats.events", json!({"id": running, "after": 0}));
+        assert_eq!(page["result"]["chat"]["queued"][0]["text"], "first", "{page}");
+        assert!(audits(&c).contains("\"action\":\"queue\""));
+        let other = chat_in(&c, "idle");
+        assert!(err(&call(&c, "chats.unqueue", json!({"id": other, "queue_id": qid}))).contains("already been sent"));
+        assert_eq!(call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))["ok"], true);
+        assert!(err(&call(&c, "chats.unqueue", json!({"id": running, "queue_id": qid}))).contains("already been sent"));
+        assert_eq!(s.inbox(&running).unwrap().len(), store_chats::MAX_INBOX - 1);
+        // 回合還在進行：不送出
+        assert!(!send_queued(&c, &load_cfg(&c).unwrap(), &s, &running));
+        assert_eq!(s.inbox(&running).unwrap().len(), store_chats::MAX_INBOX - 1);
         assert!(err(&call(&c, "chats.close", json!({"id": running}))).contains("stop it first"));
         // 程序不在這個 daemon：沒有可停止的回合
         assert!(err(&call(&c, "chats.stop", json!({"id": running}))).contains("no running turn"));
-        let s = Store::open(&c.home).unwrap();
         let big = chat_in(&c, "idle");
         s.chat_appended(&big, 1, store_chats::MAX_CHAT_BYTES as i64).unwrap();
         assert!(err(&call(&c, "chats.send", json!({"id": big, "text": "x"}))).contains("size limit"));
@@ -809,6 +921,18 @@ mod tests {
             json!({"id": running, "request_id": chat::new_uuid().unwrap(), "allow": true}),
         );
         assert!(err(&v).contains("no permission prompt"));
+        // 回合結束後：封存的對話丟棄排入的；開始前就失敗 (這裡沒有容器) 時丟棄並記一則通知
+        let cfg = load_cfg(&c).unwrap();
+        s.inbox_add(&ghost, "x").unwrap();
+        assert!(send_queued(&c, &cfg, &s, &ghost));
+        assert!(s.inbox(&ghost).unwrap().is_empty());
+        let idle = chat_in(&c, "idle");
+        s.inbox_add(&idle, "a").unwrap();
+        s.inbox_add(&idle, "b").unwrap();
+        assert!(send_queued(&c, &cfg, &s, &idle));
+        assert!(s.inbox(&idle).unwrap().is_empty());
+        let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
+        assert!(page.to_string().contains("queued messages were not sent"), "{page}");
     }
 
     /// Agent 移到別的 Environment 後，舊的對話不能接續 (檢查的與執行的 Environment 要相同)；拒絕時不寫稽核

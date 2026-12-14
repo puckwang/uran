@@ -465,6 +465,15 @@ pub fn tick(ctx: &Context) {
             let _ = store.thread_dequeue(j.id);
         }
     }
+    // 回合進行中排入的訊息：回合結束後合併成下一個回合 (先於 Thread 通知的喚醒：使用者的話優先)
+    if let Ok(q) = store.inbox_all() {
+        let mut chats: Vec<String> = q.into_iter().map(|m| m.chat).collect();
+        chats.sort();
+        chats.dedup();
+        for c in chats {
+            super::web_chats::send_queued(ctx, &cfg, &store, &c);
+        }
+    }
     deliver(ctx, &cfg, &store);
 }
 

@@ -1174,6 +1174,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
         Route::ChatsClose => write_op!(Op::ChatsClose(try_parse!(structure(body)))),
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
+        Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)

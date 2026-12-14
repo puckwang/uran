@@ -23,6 +23,7 @@ import {
   spawnedThread,
   foldRows,
   canSend,
+  canType,
   canStop,
   clampListWidth,
   checkChatText,
@@ -496,8 +497,9 @@ function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (
           chat={chat}
           onSend={(text) => {
             setDoing(null);
-            return post("/api/chats/send", { id, text });
+            return post("/api/chats/send", { id, text }, canSend(chat.state) ? undefined : "已排入，回合結束後送出");
           }}
+          onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
         />
       )}
       <Confirm
@@ -537,12 +539,14 @@ function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (
   );
 }
 
-/** 下一句：只有 idle、failed 可以送出；Enter 送出、Shift+Enter 換行 */
-function SendBox({ chat, onSend }: { chat: ChatView; onSend: (text: string) => Promise<boolean> }) {
+/** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
+ *  Enter 送出、Shift+Enter 換行 */
+function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const ok = canSend(chat.state);
+  const ok = canType(chat.state);
+  const queued = chat.queued ?? [];
   const submit = async () => {
     if (!ok || busy) return;
     const local = checkChatText(text);
@@ -552,9 +556,25 @@ function SendBox({ chat, onSend }: { chat: ChatView; onSend: (text: string) => P
     if (await onSend(text)) setText("");
     setBusy(false);
   };
-  const placeholder = chat.state === "closed" ? "對話已封存，取消封存後可以送出" : ok ? `回覆 ${clean(chat.agent)}` : "回合進行中，停止後才能送出";
+  const placeholder =
+    chat.state === "closed" ? "對話已封存，取消封存後可以送出" : canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
   return (
     <div className="ch-send">
+      {queued.length > 0 && (
+        <ul className="ch-queue" aria-label="排入的訊息">
+          {queued.map((q) => (
+            <li key={q.id} className="ch-queued">
+              <span className="ch-queued-tag">排入</span>
+              <span className="ch-queued-text" title={clean(q.text)}>
+                <Txt value={q.text} />
+              </span>
+              <button type="button" className="icon-btn sm" aria-label={`取消排入的訊息 ${q.id}`} title="取消" onClick={() => onUnqueue(q.id)}>
+                <Icon name="x" size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <Composer
         value={text}
         onChange={setText}
