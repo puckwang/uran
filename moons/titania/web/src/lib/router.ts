@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats[/<對話 id>|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id> (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -17,8 +17,8 @@ export type Route =
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
   | { page: "agent"; name: string }
-  /** id：開啟的對話 (小寫的 UUID)；null：清單 */
-  | { page: "chats"; id: string | null }
+  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) */
+  | { page: "chats"; id: string | null; side?: string | null }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
   | { page: "newChat"; agent: string | null }
   /** id：右側面板顯示的任務；filter：篩選 (`?status=&q=`，省略為預設) */
@@ -168,7 +168,7 @@ export function parseRoute(hash: string): Route {
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
   if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -192,9 +192,15 @@ export function parseRoute(hash: string): Route {
     case "agents":
       if (sub === "") return { page };
       return NAME_RE.test(sub) ? { page: "agent", name: sub } : { page: "overview" };
-    case "chats":
-      if (sub === "") return { page, id: null };
-      return CHAT_ID_RE.test(sub) ? { page, id: sub } : { page: "overview" };
+    case "chats": {
+      if (sub === "") return search === "" ? { page, id: null } : { page: "overview" };
+      if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
+      if (search === "") return { page, id: sub };
+      // 右分割的 Thread：只認 `side=<小寫 UUID>`，與開啟的對話相同時不開
+      const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
+      if (!CHAT_ID_RE.test(side)) return { page, id: sub };
+      return side === sub ? { page, id: sub } : { page, id: sub, side };
+    }
     case "tasks": {
       // 選取的任務：?id=<id> (舊的 #/tasks/<id> 也接受) 與篩選；格式不對時只開清單
       if (sub !== "" && search !== "") return { page: "overview" };
@@ -241,7 +247,7 @@ export function href(route: Route): string {
     case "tasks":
       return `#/tasks${taskSearch(route.id, route.filter)}`;
     case "chats":
-      return route.id === null ? "#/chats" : `#/chats/${route.id}`;
+      return route.id === null ? "#/chats" : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;
     case "newChat":
       return route.agent === null ? `#/chats/${NEW_CHAT}` : `#/chats/${NEW_CHAT}?agent=${encodeURIComponent(route.agent)}`;
     case "environment":
@@ -255,17 +261,15 @@ export function href(route: Route): string {
   }
 }
 
-/** 詳細頁屬於哪個導覽項目 */
+/** 詳細頁屬於哪個導覽項目 (Agent 與 Environment 在設定裡) */
 export function navPage(route: Route): Page {
   switch (route.page) {
     case "agent":
-      return "agents";
+    case "agents":
     case "environment":
-      return "environments";
+    case "environments":
     case "claudeFile":
       return "settings";
-    case "newChat":
-      return "chats";
     default:
       return route.page;
   }

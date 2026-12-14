@@ -1,4 +1,4 @@
-// 對話頁右側的 Thread 面板 (docs/web/threads.md#對話頁)：主對話 (或它的 Thread) 開啟時，列出主對話的所有 Thread，
+// 對話頁右分割的 Thread 面板 (docs/web/threads.md#對話頁)：主對話開啟時，列出主對話的所有 Thread (點選後在右分割開啟)，
 // 依狀態分組：等你處理 (等你回答、失敗)、待審查、執行中、閒置、已封存 (收合)。預設收起，有 Thread 等你處理時自動展開；
 // 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
 
@@ -30,10 +30,10 @@ export const boardVisible = (pref: string, threads: readonly ChatView[]): boolea
 
 const REPORT: Record<string, string> = { review_ready: "待審查", blocked: "卡住", note: "回報" };
 
-function ThreadCard({ c, on, now }: { c: ChatView; on: boolean; now: number }) {
+function ThreadCard({ c, on, now, main }: { c: ChatView; on: boolean; now: number; main: string | null }) {
   return (
     <li>
-      <a href={href({ page: "chats", id: c.id })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
+      <a href={main === null ? href({ page: "chats", id: c.id }) : href({ page: "chats", id: main, side: c.id })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
         <span title={clean(c.agent)}>
           <AgentAvatar name={c.agent} size="sm" />
         </span>
@@ -63,7 +63,8 @@ function ThreadCard({ c, on, now }: { c: ChatView; on: boolean; now: number }) {
   );
 }
 
-export function ThreadBoard({ threads, open, onHide }: { threads: ChatView[]; open: string | null; onHide: () => void }) {
+/** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
+export function ThreadBoard({ threads, open, main = null, onHide }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void }) {
   const now = Date.now();
   const [showClosed, setShowClosed] = useState(false);
   const active = threads.filter((t) => t.state !== "closed").length;
@@ -92,7 +93,7 @@ export function ThreadBoard({ threads, open, onHide }: { threads: ChatView[]; op
             {!folded && (
               <ul className="co-cards">
                 {rows.map((c) => (
-                  <ThreadCard key={c.id} c={c} on={c.id === open} now={now} />
+                  <ThreadCard key={c.id} c={c} on={c.id === open} now={now} main={main} />
                 ))}
               </ul>
             )}

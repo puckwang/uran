@@ -1,9 +1,11 @@
-// 頂列 (固定深色；主題、使用者選單、請求進度條) + 可收合的左側導覽 + 主內容。
+// 頂列 (固定深色；左邊為配額用量，右邊為核准、通知、主題、使用者選單 (設定、系統、稽核紀錄)、請求進度條) + 可收合的左側導覽 + 主內容。
+// 左側導覽：上面為總覽、新增對話、任務、GitLab，下面為無限捲動的對話清單 (NavChats)。
 // 窄螢幕 (≤ 720px)：導覽預設隱藏，☰ 開成蓋在內容上的抽屜，點連結、背景或 Esc 關閉。
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { PendingItem } from "../api/types";
+import type { PendingItem, QuotaView } from "../api/types";
+import { liveQuota, quotaLabel } from "../lib/dashboard";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
 import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
@@ -16,6 +18,7 @@ import { trackVisualViewport, useNarrow } from "../lib/viewport";
 import { Bell } from "./Bell";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
+import { NavChats } from "./NavChats";
 import { POLL, useOverview } from "./OverviewContext";
 import { Spinner } from "./ui";
 
@@ -23,19 +26,67 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
-  { page: "agents", to: { page: "agents" }, icon: "bot", label: "Agent" },
-  { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "對話" },
+  { page: "newChat", to: { page: "newChat", agent: null }, icon: "edit", label: "新增對話" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
-  { page: "approvals", to: { page: "approvals" }, icon: "shield", label: "核准" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
-  { page: "environments", to: { page: "environments" }, icon: "box", label: "Environment" },
+];
+/** 使用者選單裡的頁面 */
+const USER_PAGES: NavItem[] = [
+  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
+  { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
   { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
 ];
-/** 分隔線之後 (貼齊導覽的最下方)：系統、設定 (設定在最下面) */
-const NAV_BOTTOM: NavItem[] = [
-  { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
-  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
-];
+
+/** 頁面名稱 (分頁標題、待核准通知用) */
+const PAGE_NAMES: Partial<Record<Page, string>> = {
+  overview: "總覽",
+  newChat: "新增對話",
+  chats: "對話",
+  tasks: "任務",
+  gitlab: "GitLab",
+  approvals: "核准",
+  settings: "設定",
+  claudeFile: "設定",
+  agents: "Agent",
+  agent: "Agent",
+  environments: "Environment",
+  environment: "Environment",
+  system: "系統",
+  audit: "稽核紀錄",
+};
+
+/** 頂列左邊的配額用量：5 小時與 7 天 (agent 回報；沒有回報時不顯示) */
+export function quotaText(q: QuotaView | null | undefined, nowS: number): { text: string; tip: string; tone: "ok" | "warn" | "bad" } | null {
+  const five = liveQuota(q?.five_hour, nowS);
+  const week = liveQuota(q?.seven_day, nowS);
+  if (!five && !week) return null;
+  const max = Math.max(five?.used ?? 0, week?.used ?? 0);
+  const parts = [five ? `5h ${five.used}%` : "", week ? `7d ${week.used}%` : ""].filter(Boolean);
+  const tips = [five ? `5 小時：已用 ${five.used}%，${quotaLabel(five, nowS)}` : "", week ? `7 天：已用 ${week.used}%，${quotaLabel(week, nowS)}` : ""].filter(Boolean);
+  return { text: parts.join(" · "), tip: `訂閱配額 (agent 回報，僅供參考)\n${tips.join("\n")}`, tone: max >= 90 ? "bad" : max >= 75 ? "warn" : "ok" };
+}
+
+function Quota() {
+  const q = useApi<QuotaView>("/api/quota", POLL).data;
+  const v = quotaText(q, Math.floor(Date.now() / 1000));
+  if (!v) return null;
+  return (
+    <a className={`hdr-quota ${v.tone}`} href={href({ page: "overview" })} title={v.tip} aria-label={`訂閱配額 ${v.text}`}>
+      <Icon name="hour" size={14} />
+      <span className="num">{v.text}</span>
+    </a>
+  );
+}
+
+/** 頂列右邊的核准：待核准數 */
+function ApprovalsButton({ pending, on }: { pending: number; on: boolean }) {
+  return (
+    <a className={on ? "hdr-btn hdr-appr on" : "hdr-btn hdr-appr"} href={href({ page: "approvals" })} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
+      <Icon name="shield" />
+      {pending > 0 && <span className="hdr-cnt">{pending > 99 ? "99+" : pending}</span>}
+    </a>
+  );
+}
 
 const THEME_ICON: Record<Theme, IconName> = { system: "contrast", light: "sun", dark: "moon" };
 
@@ -84,12 +135,19 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
         </>
       }
     >
-      {() => (
+      {({ close }) => (
         <>
           <div className="menu-head">
             {avatar}
             <span className="menu-user">{name}</span>
           </div>
+          <div className="menu-sep" role="separator" />
+          {USER_PAGES.map((p) => (
+            <a key={p.page} role="menuitem" className="menu-item" href={href(p.to)} onClick={() => close()}>
+              <Icon name={p.icon} />
+              {p.label}
+            </a>
+          ))}
           <div className="menu-sep" role="separator" />
           <NotifyItem />
           <button
@@ -174,7 +232,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   // 等待回答的權限詢問 (與鈴鐺同一個即時更新的 topic)
   const waiting = useApi<PendingItem[]>("/api/pending", POLL).data?.find((p) => p.kind === "chat_permit")?.count ?? 0;
   const current = navPage(route);
-  const pageName = [...NAV, ...NAV_BOTTOM].find((n) => n.page === current)?.label ?? "";
+  const pageName = PAGE_NAMES[route.page] ?? "";
   usePendingAlerts(data ? pending : null, pageName);
   const name = clean(user);
   // 換頁、變寬時關閉抽屜
@@ -202,21 +260,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   // 窄螢幕不用收合 (抽屜一律顯示名稱)
   const folded = collapsed && !narrow;
   const link = (item: NavItem) => (
-    <a key={item.page} href={href(item.to)} className={current === item.page ? "on" : undefined} aria-current={current === item.page ? "page" : undefined} aria-label={folded ? item.label : undefined} onClick={() => setDrawer(false)}>
+    <a key={item.page} href={href(item.to)} className={current === item.page ? "on" : undefined} aria-current={current === item.page ? "page" : undefined} aria-label={folded ? item.label : undefined} title={folded ? item.label : undefined} onClick={() => setDrawer(false)}>
       <Icon name={item.icon} size={folded ? 18 : 16} />
       <span className="nav-label">{item.label}</span>
-      {item.page === "approvals" && pending > 0 && (
-        <span className="nav-cnt" aria-label={`${pending} 筆待核准`}>
-          {pending > 99 ? "99+" : pending}
-        </span>
-      )}
-      {item.page === "chats" && waiting > 0 && (
-        <span className="nav-cnt" aria-label={`${waiting} 個權限詢問等待回答`}>
-          {waiting > 99 ? "99+" : waiting}
-        </span>
-      )}
     </a>
   );
+  const chatId = route.page === "chats" ? route.id : null;
 
   return (
     <div className="app">
@@ -246,15 +295,11 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           <img src="/uran-logo.svg" width={32} height={32} alt="" />
           <span className="brand-t">uran</span>
         </a>
-        {/* 目前頁的名稱 (頁面的 h1 才是標題：這裡只是視覺提示，螢幕閱讀器不重複讀) */}
-        {pageName && (
-          <span className="hdr-page" aria-hidden="true">
-            {pageName}
-          </span>
-        )}
+        <Quota />
         <span className="hdr-sp" />
-        <ThemeMenu />
+        <ApprovalsButton pending={pending} on={current === "approvals"} />
         <Bell />
+        <ThemeMenu />
         <UserMenu name={name} onLogout={onLogout} />
         <TopProgress />
         <span className="sr-only" aria-live="polite">
@@ -265,8 +310,13 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer}>
           {NAV.map(link)}
-          <hr className="push" />
-          {NAV_BOTTOM.map(link)}
+          {waiting > 0 && (
+            <a className="nav-wait" href={href({ page: "chats", id: null })} onClick={() => setDrawer(false)} aria-label={`${waiting} 個權限詢問等待回答`} title="權限詢問等待回答">
+              <Icon name="alert" size={folded ? 18 : 14} />
+              <span className="nav-label">{waiting} 個詢問等你回答</span>
+            </a>
+          )}
+          {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
         <main id="main" className="main" tabIndex={-1} aria-label={pageName || "主要內容"}>

@@ -35,7 +35,6 @@ import {
   RowBlade,
   ROW_HINT_ID,
   QuotaBody,
-  QuotaRow,
   RANGE_LABEL,
   ReposBody,
   ReviewBody,
@@ -426,7 +425,6 @@ export function Overview({ task = null }: { task?: number | null }) {
   const shown = layout.items.filter((x) => !x.hide && (editing || !WIDGETS[x.id].empty?.(s)));
   const hidden = layout.items.filter((x) => x.hide);
   const err = action.error ?? board.error ?? error ?? dash.error;
-  const nowS = Math.floor(Date.now() / 1000);
   const blade = task !== null || target !== null;
   const toggleHalf = () => {
     setHalf((h) => {
@@ -486,13 +484,6 @@ export function Overview({ task = null }: { task?: number | null }) {
             />
           )}
           <span className="sp" />
-          {quota.data && (quota.data.five_hour || quota.data.seven_day) && (
-            // 整塊是一個按鈕：在側邊欄看訂閱配額
-            <button type="button" className="ov-quota" aria-label="訂閱配額 (在側邊欄開啟)" onClick={() => open({ kind: "widget", id: "quota" })}>
-              <QuotaRow label="5 小時" w={quota.data.five_hour} nowS={nowS} o={layout.opts} />
-              <QuotaRow label="每週" w={quota.data.seven_day} nowS={nowS} o={layout.opts} />
-            </button>
-          )}
           <button
             type="button"
             className={spin ? "ov-refresh turning" : "ov-refresh"}

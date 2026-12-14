@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView } from "../src/api/types";
 import { boardVisible, needsYou, THREAD_GROUPS } from "../src/components/ThreadBoard";
-import { canClose, canReopen, foldRows, quietItem, spawnedThread, type Item } from "../src/lib/chat";
+import { canClose, canReopen, foldLabel, foldRows, quietItem, spawnedThread, type Item } from "../src/lib/chat";
 
 const t = (state: string) => ({ state }) as unknown as ChatView;
 const tool = (result: { text: string; error: boolean } | null, name = "mcp__uran__spawn_thread"): Item => ({ kind: "tool", seq: 1, tool: name, input: "", inputTruncated: false, summary: "", result: result && { ...result, truncated: false }, startedMs: null });
@@ -60,5 +60,29 @@ describe("Thread 面板", () => {
     ]);
     // 一般對話不折
     expect(foldRows(items, false).every((r) => r.kind === "item")).toBe(true);
+  });
+  it("預設隱藏 tool 呼叫：連續的 tool 折成一列，開了 Thread 的 spawn_thread、文字、權限詢問不折", () => {
+    const text = (seq: number): Item => ({ kind: "text", seq, text: "x", truncated: false });
+    const bash = (seq: number, error = false): Item => ({ ...tool({ text: "", error }, "Bash"), seq });
+    const spawn: Item = { ...tool({ text: JSON.stringify({ thread_id: ID }), error: false }), seq: 5 };
+    const permit: Item = { kind: "permit", seq: 7, tool: "Bash", input: "", truncated: false, allow: null, reason: "", answeredMs: null };
+    const running: Item = { ...tool(null, "Read"), seq: 8 };
+    const items = [text(1), bash(2), bash(3, true), text(4), spawn, bash(6), permit, running];
+    const rows = foldRows(items, false, 0, true);
+    expect(rows.map((r) => [r.kind, r.index, r.kind === "fold" ? r.items.length : 1])).toEqual([
+      ["item", 0, 1],
+      ["fold", 1, 2],
+      ["item", 3, 1],
+      ["item", 4, 1],
+      ["fold", 5, 1],
+      ["item", 6, 1],
+      ["fold", 7, 1],
+    ]);
+    expect(foldRows(items, false, 0, false).every((r) => r.kind === "item")).toBe(true);
+    expect(foldLabel([bash(2), bash(3, true)])).toBe("2 個 tool 呼叫、1 個失敗");
+    const ok = { text: "{}", error: false };
+    const end: Item = { kind: "end", seq: 9, text: "", error: false, truncated: false, durationMs: null, tokens: null };
+    expect(foldLabel([{ ...tool(ok, "mcp__uran__read_thread"), seq: 1 }, bash(2), end])).toBe("1 個 Thread 操作、1 個 tool 呼叫、回合結束");
+    expect(foldLabel([end, { ...end, seq: 10 }])).toBe("2 個回合結束");
   });
 });

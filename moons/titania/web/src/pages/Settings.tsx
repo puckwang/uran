@@ -1175,7 +1175,12 @@ export function Settings({ section }: { section: SettingsSection }) {
         <SubNav
           label="設定"
           current={section}
-          items={SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) }))}
+          items={[
+            // Agent 與 Environment 是自己的頁面 (從左側導覽移到設定)
+            { key: "agents", label: "管理 Agent", href: href({ page: "agents" }) },
+            { key: "environments", label: "管理 Environment", href: href({ page: "environments" }) },
+            ...SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) })),
+          ]}
           onLeave={(to) => {
             if (dirty === 0) return true;
             setLeaving(to);

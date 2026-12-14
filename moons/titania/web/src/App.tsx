@@ -28,7 +28,7 @@ function PageFor({ route }: { route: Route }) {
     case "agent":
       return <AgentPage key={route.name} name={route.name} />;
     case "chats":
-      return <Chats id={route.id} />;
+      return <Chats id={route.id} side={route.side ?? null} />;
     case "newChat":
       return <Chats id={null} compose={{ agent: route.agent }} />;
     case "environments":

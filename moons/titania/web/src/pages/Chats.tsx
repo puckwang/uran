@@ -7,14 +7,14 @@ import type { AgentDetail, ChatList, ChatStarted, ChatView, DashboardView, DiffV
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
 import { Composer } from "../components/Composer";
-import { Icon } from "../components/Icon";
+import { Icon, type IconName } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { chatListFolded, chatListWidth, threadBoardShown } from "../lib/prefs";
+import { CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   runningTool,
   activeAsk,
@@ -22,23 +22,23 @@ import {
   canReopen,
   spawnedThread,
   foldRows,
+  foldLabel,
   canSend,
   canType,
   canStop,
-  clampListWidth,
+  clampSideWidth,
   checkChatText,
   cleanBlock,
   countdown,
   diffKind,
-  LIST_WIDTH,
+  SIDE_WIDTH,
   diffStat,
-  firstWaiting,
   groupEvents,
   permitInput,
   permitState,
   preview,
   shown,
-  stepListWidth,
+  stepSideWidth,
   TRUNCATED_MARK,
   visibleFrom,
   WINDOW,
@@ -59,6 +59,9 @@ import { formatDuration } from "../lib/usage";
 import { useNarrow } from "../lib/viewport";
 
 type Scope = "open" | "all";
+
+const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
+const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
 /** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動 */
 function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; nested?: boolean }) {
@@ -107,27 +110,11 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   );
 }
 
-/** 收合、展開對話清單的按鈕 (放在對話的標題列，收合後仍看得到) */
-function FoldButton({ folded, onToggle }: { folded: boolean; onToggle: () => void }) {
-  // 窄螢幕：清單與對話分開顯示，這顆是「回到清單」
-  if (useNarrow())
-    return (
-      <a className="icon-btn ch-fold ch-back" href={href({ page: "chats", id: null })} aria-label="對話清單" title="對話清單">
-        <Icon name="prev" />
-      </a>
-    );
-  return (
-    <button type="button" className="icon-btn ch-fold" aria-expanded={!folded} aria-controls="ch-list" aria-label={folded ? "展開對話清單" : "收合對話清單"} title={folded ? "展開清單" : "收合清單"} onClick={onToggle}>
-      <Icon name="sidebar" />
-    </button>
-  );
-}
-
-/** 清單與對話之間的分隔線：拖拉或 ←→、Home、End 調整寬度，連點兩下回到預設 */
-function ListSplitter() {
-  const [width, setWidth] = chatListWidth.use();
+/** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
+function SideSplitter() {
+  const [width, setWidth] = chatSideWidth.use();
   const drag = useRef<{ x: number; w: number; now: number } | null>(null);
-  const show = (w: number) => setRootVar("--ch-list-w", w);
+  const show = (w: number) => setRootVar("--ch-side-w", w);
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -137,7 +124,8 @@ function ListSplitter() {
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    d.now = clampListWidth(d.w + e.clientX - d.x);
+    // 分隔線在右分割的左邊：往左拖變寬
+    d.now = clampSideWidth(d.w - (e.clientX - d.x));
     show(d.now);
   };
   const up = () => {
@@ -146,7 +134,9 @@ function ListSplitter() {
     if (d) setWidth(d.now);
   };
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
-    const next = stepListWidth(width, e.key);
+    // ← 讓右分割變寬
+    const k = e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
+    const next = stepSideWidth(width, k);
     if (next === null) return;
     e.preventDefault();
     setWidth(next);
@@ -156,142 +146,151 @@ function ListSplitter() {
       className="ch-sep"
       role="separator"
       aria-orientation="vertical"
-      aria-label="對話清單寬度"
-      aria-controls="ch-list"
-      aria-valuemin={LIST_WIDTH.min}
-      aria-valuemax={LIST_WIDTH.max}
+      aria-label="右分割的寬度"
+      aria-controls="ch-side"
+      aria-valuemin={SIDE_WIDTH.min}
+      aria-valuemax={SIDE_WIDTH.max}
       aria-valuenow={width}
       tabIndex={0}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
-      onDoubleClick={() => setWidth(LIST_WIDTH.initial)}
+      onDoubleClick={() => setWidth(SIDE_WIDTH.initial)}
       onKeyDown={key}
     />
   );
 }
 
-export function Chats({ id, compose }: { id: string | null; compose?: { agent: string | null } }) {
+export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
+  if (compose) return <NewChatPage agent={compose.agent} />;
+  if (id === null) return <AllChats />;
+  return <ChatPage key={id} id={id} side={side} />;
+}
+
+/** 新增對話 (#/chats/new)：沒有其他東西，只有第一句 */
+function NewChatPage({ agent }: { agent: string | null }) {
+  return (
+    <div className="page ch-page">
+      <div className="ch-wrap">
+        <NewChatPane key={`new:${agent ?? ""}`} want={agent} entry="new" />
+      </div>
+    </div>
+  );
+}
+
+/** 全部對話 (#/chats)：放大顯示的對話清單 (未封存、全部；依 Agent 篩選；Thread 縮排在主對話底下) */
+function AllChats() {
   const [scope, setScope] = useState<Scope>("open");
   const list = useApi<ChatList>(`/api/chats${query({ status: scope })}`, { ...POLL, keep: true, keepKey: scope });
-  // 開啟中的對話 (清單上沒有時以對話頁回報的為準，例如已封存的 Thread)
-  const [shown, setShown] = useState<ChatView | null>(null);
-  // Agent 篩選 (空字串為全部)：選項為清單上出現的 Agent
   const [agent, setAgent] = useState("");
+  const [q, setQ] = useState("");
   const all = list.data?.chats ?? [];
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const pick = agents.includes(agent) ? agent : "";
-  const current = id === null ? undefined : (all.find((c) => c.id === id) ?? (shown?.id === id ? shown : undefined));
+  const needle = q.trim().toLowerCase();
+  const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
+  const now = Date.now();
+  return (
+    <div className="page ch-all">
+      <div className="title">
+        <span className="title-ic">
+          <Icon name="chat" />
+        </span>
+        <h1>全部對話</h1>
+        <span className="sp" />
+        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
+          <Icon name="add" />
+          新增對話
+        </Btn>
+      </div>
+      <div className="ch-all-f">
+        <div className="seg" role="group" aria-label="範圍">
+          {(
+            [
+              ["open", "未封存"],
+              ["all", "全部"],
+            ] as const
+          ).map(([v, label]) => (
+            <button key={v} type="button" className={scope === v ? "on" : undefined} aria-pressed={scope === v} onClick={() => setScope(v)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {(agents.length > 1 || pick !== "") && (
+          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
+        )}
+        <SearchBox className="ch-all-q" value={q} onChange={setQ} placeholder="搜尋標題" />
+        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
+      </div>
+      {list.error && (
+        <p>
+          <BadText>
+            <Txt value={list.error} />
+          </BadText>
+        </p>
+      )}
+      {list.initial && <span className="skel skel-line" aria-hidden="true" />}
+      {list.data && rows.length === 0 && <div className="empty">{all.length > 0 ? "沒有符合的對話" : "沒有對話"}</div>}
+      <ul className="ch-rows ch-all-rows" aria-label="對話">
+        {nestThreads(rows).map((g) => (
+          <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
+function ChatPage({ id, side }: { id: string; side: string | null }) {
+  const [current, setCurrent] = useState<ChatView | null>(null);
   // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
   const boardMain = current ? (current.parent ?? ((current.threads ?? 0) > 0 ? current.id : null)) : null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
-  const boardShown = boardVisible(boardPref, board.data?.threads ?? []);
-  const rows = pick === "" ? all : all.filter((c) => c.agent === pick);
-  const now = Date.now();
-  const [width] = chatListWidth.use();
-  const [foldPref, setFold] = chatListFolded.use();
+  const threads = board.data?.threads ?? [];
   const narrow = useNarrow();
-  // 窄螢幕：清單與對話分開顯示 (#/chats 為清單，開啟對話或新對話時只有對話)
-  const paneOpen = id !== null || compose !== undefined;
-  const folded = narrow ? paneOpen : foldPref === "folded";
-  const fold = <FoldButton folded={folded} onToggle={() => setFold(folded ? "open" : "folded")} />;
-  // 寬度寫在 :root 的 CSS 變數 (lib/rootVars，不產生 style 屬性)
-  useLayoutEffect(() => setRootVar("--ch-list-w", width), [width]);
-  // 沒有指定對話：開最早到期的權限詢問，沒有時開最近的一段
+  const [width] = chatSideWidth.use();
+  useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
+  // 窄螢幕不分割：Thread 以整頁開啟
   useEffect(() => {
-    if (narrow || id !== null || compose || !list.data) return;
-    const first = firstWaiting(rows) ?? rows[0];
-    if (first) go({ page: "chats", id: first.id }, true);
-    // rows 由 list.data 與篩選算出：資料或篩選改變時重新判斷
-  }, [narrow, id, compose, list.data, pick]);
+    if (narrow && side !== null) go({ page: "chats", id: side }, true);
+  }, [narrow, side]);
+  const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
+  const split = !narrow && (side !== null || boardShown);
+  const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
   return (
     <div className="page ch-page">
-      {narrow && !paneOpen && <h1 className="sr-only">對話</h1>}
-      <div className={["ch-wrap", folded ? "folded" : "", boardMain !== null && boardShown ? "with-board" : "", narrow ? (paneOpen ? "ch-only-pane" : "ch-only-list") : ""].filter(Boolean).join(" ")}>
-        <aside className="ch-list" id="ch-list" aria-label="對話清單" hidden={folded}>
-          <div className="ch-list-h">
-            <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
-              <Icon name="add" />
-              新對話
-            </Btn>
-            <span className="sp" />
-            <div className="seg" role="group" aria-label="範圍">
-              {(
-                [
-                  ["open", "未封存"],
-                  ["all", "全部"],
-                ] as const
-              ).map(([v, label]) => (
-                <button key={v} type="button" className={scope === v ? "on" : undefined} aria-pressed={scope === v} onClick={() => setScope(v)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
-          </div>
-          {(agents.length > 1 || pick !== "") && (
-            <div className="ch-list-f">
-              <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
-            </div>
-          )}
-          {list.error && (
-            <p className="ch-list-e">
-              <BadText>
-                <Txt value={list.error} />
-              </BadText>
-            </p>
-          )}
-          {list.initial && <span className="skel skel-line" aria-hidden="true" />}
-          {list.data && rows.length === 0 && <div className="empty">{all.length > 0 ? "沒有符合的對話" : "沒有對話"}</div>}
-          <ul className="ch-rows">
-            {nestThreads(rows).map((g) => (
-              <ChatGroupRows key={g.chat.id} group={g} id={id} now={now} threads={g.chat.threads ?? 0} />
-            ))}
-          </ul>
-        </aside>
-        {!folded && !narrow && <ListSplitter />}
-        {narrow && !paneOpen ? null : id !== null ? (
+      <div className={split ? "ch-wrap split" : "ch-wrap"}>
+        <ChatPane
+          id={id}
+          onChat={setCurrent}
+          sideOf={sideOf}
+          lead={
+            boardMain !== null && boardMain !== id ? (
+              <a className="btn sm co-back" href={href({ page: "chats", id: boardMain })} title="回到主對話">
+                <Icon name="prev" />
+                主對話
+              </a>
+            ) : boardMain === id && !boardShown && side === null && !narrow ? (
+              <ThreadBoardToggle threads={threads} onShow={() => setBoardPref("shown")} />
+            ) : null
+          }
+        />
+        {split && <SideSplitter />}
+        {split && side !== null && (
           <ChatPane
-            key={id}
-            id={id}
-            onChat={setShown}
-            fold={
-              boardMain !== null && boardMain !== id ? (
-                <>
-                  {fold}
-                  <a className="btn sm co-back" href={href({ page: "chats", id: boardMain })} title="回到主對話">
-                    <Icon name="prev" />
-                    主對話
-                  </a>
-                  {!boardShown && !narrow && <ThreadBoardToggle threads={board.data?.threads ?? []} onShow={() => setBoardPref("shown")} />}
-                </>
-              ) : boardMain === id ? (
-                <>
-                  {fold}
-                  <span className="co-badge">
-                    <Icon name="org" />
-                    主對話
-                  </span>
-                  {!boardShown && !narrow && <ThreadBoardToggle threads={board.data?.threads ?? []} onShow={() => setBoardPref("shown")} />}
-                </>
-              ) : (
-                fold
-              )
+            key={side}
+            id={side}
+            side
+            lead={
+              <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
+                <Icon name="x" />
+              </a>
             }
           />
-        ) : compose || (list.data && all.length === 0) ? (
-          // 沒有對話時的新對話與按「新對話」的是同一個畫面 (key 相同)：已輸入的第一句不因切換而清空
-          <NewChatPane key={`new:${compose?.agent ?? ""}`} want={compose?.agent ?? null} entry={compose ? "new" : "empty"} fold={fold} />
-        ) : (
-          <section className="ch-main" aria-label="對話">
-            <div className="ch-head">{fold}</div>
-          </section>
         )}
-        {boardMain !== null && !narrow && boardShown && (
-          <ThreadBoard threads={board.data?.threads ?? []} open={id === boardMain ? null : id} onHide={() => setBoardPref("hidden")} />
-        )}
+        {split && side === null && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} />}
       </div>
     </div>
   );
@@ -312,7 +311,7 @@ function ModeTag({ agent }: { agent: string }) {
 }
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
-function NewChatPane({ want, entry, fold }: { want: string | null; entry: string; fold: ReactNode }) {
+function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   const loaded = useAgentList();
   const names = loaded ?? [];
   const [picked, setPicked] = useState<string | null>(want);
@@ -338,8 +337,7 @@ function NewChatPane({ want, entry, fold }: { want: string | null; entry: string
   return (
     <section className="ch-main ch-new" aria-label="新對話">
       <div className="ch-head">
-        {fold}
-        <h1 className="ch-title">新對話</h1>
+        <h1 className="ch-title">新增對話</h1>
       </div>
       <div className="ch-new-b">
         <p className="ch-hello">
@@ -386,10 +384,13 @@ function NewChatPane({ want, entry, fold }: { want: string | null; entry: string
 
 type Tab = "chat" | "diff";
 
-function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (c: ChatView | null) => void }) {
+/** 一段對話。lead：標題列最前面的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
+function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
-  useEffect(() => onChat(chat ?? null), [chat, onChat]);
+  useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
+  const [width, setWidth] = chatWidth.use();
+  const [tools, setTools] = chatToolsShown.use();
   const [tab, setTab] = useState<Tab>("chat");
   const act = useAction();
   const [closing, setClosing] = useState(false);
@@ -404,20 +405,13 @@ function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (
   const state = chat?.state ?? "";
   const taskId = chat?.task_id ?? null;
   return (
-    <section className="ch-main" aria-label="對話">
+    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
-        {fold}
-        <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h1>
+        {lead}
+        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
-            <a className="ch-agent" href={href({ page: "agent", name: chat.agent })}>
-              <AgentName name={chat.agent} />
-            </a>
-            <a className="tag" href={href({ page: "environment", name: chat.environment })}>
-              {clean(chat.environment)}
-            </a>
-            {chat.origin === "auto" && <span className="tag">Auto</span>}
             {chat.task_id !== null && (
               <a className="tag" href={href({ page: "tasks", id: chat.task_id })}>
                 任務 #{chat.task_id}
@@ -427,46 +421,84 @@ function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (
         )}
         <span className="sp" />
         {canStop(state) && (
-          <Btn className="danger" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (taskId !== null ? setStopping(true) : stop())}>
+          <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (taskId !== null ? setStopping(true) : stop())}>
             停止
           </Btn>
         )}
-        {(canClose(state) || canReopen(state)) && (
-          // 不常用、不急的操作收在「⋯」選單 (停止要即時，留在外面)
-          <Menu label="對話操作" title="對話操作" buttonClass="btn ch-more" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
-            {({ close }) => (
-              <>
-                {canClose(state) && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      close(false);
-                      setClosing(true);
-                    }}
-                  >
-                    封存…
-                  </button>
-                )}
-                {canReopen(state) && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      close(true);
-                      setDoing("reopen");
-                      void post("/api/chats/reopen", { id }, "已取消封存");
-                    }}
-                  >
-                    取消封存
-                  </button>
-                )}
-              </>
-            )}
-          </Menu>
-        )}
+        {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
+        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-more" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
+          {({ close }) => (
+            <>
+              <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
+                <Icon name={tools === "shown" ? "check" : "tool"} />
+                顯示所有 tool 呼叫
+              </button>
+              {!side && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  <div className="menu-label" id={`cw-${id}`}>
+                    內容寬度
+                  </div>
+                  <div role="group" aria-labelledby={`cw-${id}`}>
+                    {CHAT_WIDTHS.map((w) => (
+                      <button key={w} type="button" role="menuitemradio" aria-checked={w === width} className="menu-item" onClick={() => setWidth(w)}>
+                        <Icon name={w === width ? "check" : WIDTH_ICON[w]} />
+                        {WIDTH_LABEL[w]}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              {chat && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  {side && (
+                    <a role="menuitem" className="menu-item" href={href({ page: "chats", id })} onClick={() => close()}>
+                      <Icon name="expand" />
+                      開成整頁
+                    </a>
+                  )}
+                  <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
+                    <Icon name="bot" />
+                    Agent：{clean(chat.agent)}
+                  </a>
+                  <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
+                    <Icon name="box" />
+                    Environment：{clean(chat.environment)}
+                  </a>
+                </>
+              )}
+              {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
+              {canClose(state) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    close(false);
+                    setClosing(true);
+                  }}
+                >
+                  封存…
+                </button>
+              )}
+              {canReopen(state) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    close(true);
+                    setDoing("reopen");
+                    void post("/api/chats/reopen", { id }, "已取消封存");
+                  }}
+                >
+                  取消封存
+                </button>
+              )}
+            </>
+          )}
+        </Menu>
       </div>
       <div className="tabs ch-tabs" role="tablist" aria-label="檢視">
         {(
@@ -482,7 +514,7 @@ function ChatPane({ id, fold, onChat }: { id: string; fold: ReactNode; onChat: (
       </div>
       <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {tab === "chat" ? (
-        <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} onPermit={(request_id, allow) => {
+        <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow) => {
           setDoing(null);
           void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
         }} />
@@ -600,7 +632,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean) => void }) {
   const items = groupEvents(ev.events);
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
@@ -648,7 +680,7 @@ function Conversation({ ev, agent, busy, onPermit }: { ev: ReturnType<typeof use
         </button>
       )}
       <ol className="ch-items">
-        {foldRows(items.slice(from), coordinator, from).map((row) => {
+        {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
           const i = row.index;
           const first = row.kind === "item" ? row.item : row.items[0];
           return (
@@ -660,7 +692,7 @@ function Conversation({ ev, agent, busy, onPermit }: { ev: ReturnType<typeof use
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} onPermit={onPermit} />
+              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -681,13 +713,6 @@ function Conversation({ ev, agent, busy, onPermit }: { ev: ReturnType<typeof use
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
     </div>
   );
-}
-
-/** 折疊列的標題：幾個 Thread 操作、幾個回合結束 */
-function foldLabel(items: readonly Item[]): string {
-  const ops = items.filter((it) => it.kind === "tool").length;
-  const ends = items.length - ops;
-  return [ops > 0 ? `${ops} 個 Thread 操作` : "", ends > 0 ? `${ends > 1 ? `${ends} 個` : ""}回合結束` : ""].filter(Boolean).join("、");
 }
 
 /** 回合進行中：執行中的 tool 與已執行的時間 (每秒更新) */
@@ -721,7 +746,8 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
-function ItemView({ it, permit, busy, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+/** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
+function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -748,6 +774,7 @@ function ItemView({ it, permit, busy, onPermit }: { it: Item; permit: PermitView
       const spawned = spawnedThread(it);
       return (
         <>
+        {!(chipOnly && spawned) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />
@@ -759,8 +786,9 @@ function ItemView({ it, permit, busy, onPermit }: { it: Item; permit: PermitView
           {it.input !== "" && <LongPre text={shown(it.input, it.inputTruncated)} />}
           {it.result && <LongPre text={shown(it.result.text, it.result.truncated)} className={it.result.error ? "ch-err" : undefined} />}
         </details>
+        )}
         {spawned && (
-          <a className="co-chip" href={href({ page: "chats", id: spawned.id })}>
+          <a className="co-chip" href={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })}>
             <Icon name="org" size={14} />
             開了 Thread{spawned.agent !== "" && <> · <AgentName name={spawned.agent} /></>}
             <Icon name="next" size={12} />

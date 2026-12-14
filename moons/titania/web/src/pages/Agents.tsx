@@ -7,7 +7,7 @@ import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { activeCount, Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Dropdown, Field, Filters, InfoTip, InlineError, MessageBar, PageTitle, SectionNav, SelectField, Tip, Txt, When } from "../components/ui";
+import { activeCount, Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Dropdown, Field, Filters, InfoTip, InlineError, MessageBar, SectionNav, SelectField, Tip, Txt, When } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
 import { go, href } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
@@ -515,7 +515,7 @@ export function AgentPage({ name }: { name: string }) {
     });
   return (
     <div className="page">
-      <DetailTitle icon="bot" parent="Agent" parentHref={href({ page: "agents" })} title={<Txt value={name} />} />
+      <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
       <CmdBar>
         <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
         <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
@@ -844,7 +844,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
   return (
     <div className="no-blade">
       <div className="page">
-        <PageTitle icon="bot" title="Agent" />
+        <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
         <CmdBar>
           <Cmd icon="add" label="新增 Agent" onClick={() => setAdding("agent")} />
           <Cmd icon="org" label="新增 Supervisor" onClick={() => setAdding("supervisor")} />

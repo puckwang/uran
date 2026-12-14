@@ -255,18 +255,39 @@ export const quietItem = (it: Item): boolean => (it.kind === "tool" && THREAD_OP
 
 export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fold"; items: Item[]; index: number };
 
-/** 依序分成列：`fold` 為 true (主對話) 時，連續的 [`quietItem`] 合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算) */
-export function foldRows(items: readonly Item[], fold: boolean, start = 0): ItemRow[] {
+/**
+ * 依序分成列：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
+ * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
+ * (開了 Thread 的 `spawn_thread` 除外：留著連結)。執行中的 tool 另由對話底部的執行列顯示
+ */
+export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false): ItemRow[] {
   const rows: ItemRow[] = [];
   items.forEach((item, j) => {
     const index = start + j;
     const last = rows[rows.length - 1];
-    if (fold && quietItem(item)) {
+    if ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null)) {
       if (last?.kind === "fold") last.items.push(item);
       else rows.push({ kind: "fold", items: [item], index });
     } else rows.push({ kind: "item", item, index });
   });
   return rows;
+}
+
+/** 折疊列的標題：幾個 Thread 操作、幾個 tool 呼叫 (幾個失敗)、幾個回合結束 */
+export function foldLabel(items: readonly Item[]): string {
+  const tools = items.filter((it): it is Extract<Item, { kind: "tool" }> => it.kind === "tool");
+  const ops = tools.filter((it) => THREAD_OPS.has(it.tool)).length;
+  const calls = tools.length - ops;
+  const failed = tools.filter((it) => it.result?.error === true).length;
+  const ends = items.length - tools.length;
+  return [
+    ops > 0 ? `${ops} 個 Thread 操作` : "",
+    calls > 0 ? `${calls} 個 tool 呼叫` : "",
+    failed > 0 ? `${failed} 個失敗` : "",
+    ends > 0 ? `${ends > 1 ? `${ends} 個` : ""}回合結束` : "",
+  ]
+    .filter(Boolean)
+    .join("、");
 }
 
 /** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID) 與 Agent；不是或結果不合格式時為 null */
@@ -342,34 +363,34 @@ export function diffStat(diff: string): { files: number; add: number; del: numbe
   return { files, add, del };
 }
 
-// ---------------------------------------------------------------- 清單寬度
+// ---------------------------------------------------------------- 右分割的寬度
 
-/** 對話清單的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
-export const LIST_WIDTH = { min: 180, max: 560, initial: 300, step: 16 } as const;
+/** 對話頁右分割 (Thread) 的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
+export const SIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 16 } as const;
 
 /** 限制在範圍內並取整數；不是有限數字時用預設值 */
-export function clampListWidth(n: number): number {
-  if (!Number.isFinite(n)) return LIST_WIDTH.initial;
-  return Math.min(LIST_WIDTH.max, Math.max(LIST_WIDTH.min, Math.round(n)));
+export function clampSideWidth(n: number): number {
+  if (!Number.isFinite(n)) return SIDE_WIDTH.initial;
+  return Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, Math.round(n)));
 }
 
 /** localStorage 的值：只認十進位整數，其餘用預設值 */
-export function parseListWidth(raw: string | null): number {
-  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return LIST_WIDTH.initial;
-  return clampListWidth(Number(raw));
+export function parseSideWidth(raw: string | null): number {
+  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return SIDE_WIDTH.initial;
+  return clampSideWidth(Number(raw));
 }
 
 /** 分隔線的鍵盤操作：←→ 一步、Home 最窄、End 最寬；其他鍵回 null */
-export function stepListWidth(width: number, key: string): number | null {
+export function stepSideWidth(width: number, key: string): number | null {
   switch (key) {
     case "ArrowLeft":
-      return clampListWidth(width - LIST_WIDTH.step);
+      return clampSideWidth(width - SIDE_WIDTH.step);
     case "ArrowRight":
-      return clampListWidth(width + LIST_WIDTH.step);
+      return clampSideWidth(width + SIDE_WIDTH.step);
     case "Home":
-      return LIST_WIDTH.min;
+      return SIDE_WIDTH.min;
     case "End":
-      return LIST_WIDTH.max;
+      return SIDE_WIDTH.max;
     default:
       return null;
   }

@@ -41,16 +41,23 @@ describe("parseRoute", () => {
     expect(parseRoute(`#/chats/${id}`)).toEqual({ page: "chats", id });
     expect(href({ page: "chats", id })).toBe(`#/chats/${id}`);
     expect(href({ page: "chats", id: null })).toBe("#/chats");
-    for (const bad of [id.toUpperCase(), `{${id}}`, `urn:uuid:${id}`, id.replace(/-/g, ""), `${id}0`, `${id}/x`, "..", `${id}?x=1`, encodeURIComponent(id).replace("-", "%2D")]) {
+    for (const bad of [id.toUpperCase(), `{${id}}`, `urn:uuid:${id}`, id.replace(/-/g, ""), `${id}0`, `${id}/x`, "..", encodeURIComponent(id).replace("-", "%2D")]) {
       expect(parseRoute(`#/chats/${bad}`)).toEqual({ page: "overview" });
     }
     expect(parseRoute("#/chats?id=1")).toEqual({ page: "overview" });
+    // 右分割的 Thread：只認 side=<小寫 UUID>；不合格或與開啟的對話相同時只開對話
+    const t = "1e2f3a4b-0000-4000-8000-00000000000a";
+    expect(parseRoute(`#/chats/${id}?side=${t}`)).toEqual({ page: "chats", id, side: t });
+    expect(href({ page: "chats", id, side: t })).toBe(`#/chats/${id}?side=${t}`);
+    for (const bad of [`x=1`, `side=${t.toUpperCase()}`, `side=${t}&side=${t}`, `side=${encodeURIComponent(t).replace("-", "%2D")}`, `side=${id}`, `side=../${t}`]) {
+      expect(parseRoute(`#/chats/${id}?${bad}`)).toEqual({ page: "chats", id });
+    }
     // 新對話 (new 不是 UUID，不會與對話 id 重複)；agent 要是合法的名稱
     expect(parseRoute("#/chats/new")).toEqual({ page: "newChat", agent: null });
     expect(parseRoute("#/chats/new?agent=main")).toEqual({ page: "newChat", agent: "main" });
     expect(href({ page: "newChat", agent: null })).toBe("#/chats/new");
     expect(href({ page: "newChat", agent: "rev-1" })).toBe("#/chats/new?agent=rev-1");
-    expect(navPage({ page: "newChat", agent: null })).toBe("chats");
+    expect(navPage({ page: "newChat", agent: null })).toBe("newChat");
     for (const bad of ["#/chats/new?agent=", "#/chats/new?agent=Main", "#/chats/new?agent=a%2Fb", "#/chats/new?agent=main&x=1", "#/chats/new?agent=main&agent=x", "#/chats/New", "#/chats/new/x", "#/chats/new?id=1"]) {
       expect(parseRoute(bad)).toEqual({ page: "overview" });
     }
