@@ -1324,8 +1324,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 109 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 109, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 110 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 110, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2040,6 +2040,8 @@ fn admin_answer() -> Answer {
             "forward.list" => json!([]),
             "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
             "tasks.mr" => json!({"id": 9}),
+            "tasks.dispatch" => json!({"results": [{"kind": "mr", "project": "g/p", "iid": 5, "task_id": 9,
+                "state": "queued", "note": null}]}),
             "audit.summary" => json!({"tool_calls": 1, "tool_failures": 0, "rejected_tools": 0, "egress": 0,
                 "egress_blocked": 0, "package_requests": 0, "package_denied": 0, "unparsed": 0, "missing": []}),
             "audit.records" => json!({"entries": [{"ts": "2026-12-02T00:00:00Z", "agent": "main", "name": "Bash",
@@ -2549,6 +2551,39 @@ async fn auto_and_learn_writes_are_strict() {
         ("/api/tasks/mr", r#"{"project":"g/p","iid":0,"agent":"a","body":""}"#),
         ("/api/tasks/mr", r#"{"kind":"Issue","project":"g/p","iid":1,"body":""}"#),
         ("/api/tasks/mr", r#"{"kind":"repo","project":"g/p","iid":1,"body":""}"#),
+        // 批次分派：空的、重複、kind 大小寫、iid 0、未知欄位、缺 start、Agent 名稱穿越、重複的 key
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1},{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"MR","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":0}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true,"x":1}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":""}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"../a","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"a","agent":"b","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}"#,
+        ),
         ("/api/tasks/answer", r#"{"question_id":0,"text":"x"}"#),
         ("/api/tasks/answer", r#"{"question_id":1,"text":"  "}"#),
         ("/api/tasks/answer", r#"{"question_id":1,"text":"a\u202eb"}"#),
@@ -2728,7 +2763,16 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"]}),
+                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
+                   "icon": null, "parallel": 1}),
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3}"#,
+            "agents.save",
+            json!({"name": "rev", "environment": "web",
+                   "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
+                   "icon": "rocket", "parallel": 3}),
         ),
         (
             "/api/agents/file",
@@ -2777,6 +2821,12 @@ async fn auto_and_learn_writes_are_strict() {
             r#"{"kind":"issue","project":"g/p","iid":5,"body":""}"#,
             "tasks.mr",
             json!({"kind": "issue", "project": "g/p", "iid": 5, "body": ""}),
+        ),
+        (
+            "/api/tasks/dispatch",
+            r#"{"agent":"rev","items":[{"kind":"mr","project":"g/p","iid":5}],"body":"look","start":true}"#,
+            "tasks.dispatch",
+            json!({"agent": "rev", "items": [{"kind": "mr", "project": "g/p", "iid": 5}], "body": "look", "start": true}),
         ),
         (
             "/api/forwards/start",

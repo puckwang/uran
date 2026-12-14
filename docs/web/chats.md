@@ -134,7 +134,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |
 | tool 結果 | 純文字，預設收合 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
-| 回合結束 | 結果、耗時、用量 |
+| 回合結束 | 正常結束不顯示；失敗時顯示原因、耗時、用量 |
 
 - 不保存 Agent 的思考內容。
 - 每個事件截到 64 KiB。
@@ -142,17 +142,20 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 - 長的對話只顯示最後 300 項，按「顯示較早的」每次再往前 300 項。
 - core 讀事件時以序號二分搜尋檔案中的位置，不從檔頭掃描。
 
-### 變更
+### 計畫
 
-對話頁的「變更」顯示 Agent 登記的 repo 相對於 `HEAD` 的 diff，含還沒 `git add` 的新檔案。唯讀。
+Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為進度。Thread 的提示詞要求動手前先列計畫、做完一項就更新 (提示詞層級的要求，不擋其他 tool)。
 
-- **執行位置**：core 在 Environment 的容器內以 agent 身分執行 `git diff`，不在主機執行
-    - 關閉 fsmonitor、hooks、external diff、textconv，與 [review checklist](../tasks.md) 相同
-- **repo**：只能選這個 Agent 登記的 repo
-- **容器沒在執行**：不啟動容器，顯示說明
-- **上限**：輸出 2 MiB：超過時只顯示前面的完整行，以 `!` 標示 (檔案數與行數只算顯示的部分)
-    - 15 秒，超過時顯示錯誤
-- **顯示**：純文字，遮蔽秘密
+- **來源**：core 讀 claude 的輸出時追蹤 Agent 的 tool 呼叫，存在 `chats.plan`
+    - `TodoWrite`：整份清單取代
+    - `TaskCreate`：新增一項，編號取自結果的 `#N`；建立失敗或結果沒有編號時移除。改用 `TaskCreate` 時，先前 `TodoWrite` 的清單清除
+    - `TaskUpdate`：依編號改狀態 (`pending`、`in_progress`、`completed`) 或文字；`deleted` 移除
+    - 跨回合保留 (Task 的編號接續)；只看 Agent 的訊息，使用者的訊息與 tool 結果中的同名內容不算
+- **上限**：最多 50 項，每項 200 個字元；文字遮蔽秘密、換掉看不見的字元、合併空白
+- **顯示**：純文字
+    - 對話頁：標題列下方為完成數、進度條與進行中的第一項，點了列出所有項目與狀態
+    - Thread 面板的卡片、左側導覽與全部對話的列：完成數與進度條 (清單只帶進度，不帶項目)
+- 只供顯示，不影響權限、狀態與任務
 
 ## 介面
 
@@ -169,7 +172,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | `POST /api/chats/close` | 封存：`{id}` |
 | `POST /api/chats/reopen` | 取消封存：`{id}`；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow}` |
-| `GET /api/chats/diff?id=&repo=` | 變更；超過 2 MiB 時 `truncated` |
+| `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv；輸出 2 MiB、15 秒；遮蔽秘密)；超過 2 MiB 時 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -208,6 +211,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 對話紀錄 | `~/.uran/state/chats/` | 每段對話一個檔，權限 0600 |
 | | | 存入前遮蔽秘密 |
 | claude 的對話歷史 | agent home | agent 可寫，接續時由 claude 讀取 |
+| 計畫 | `state/tasks.db` 的 `chats.plan` | JSON，最多 50 項 |
 
 | 上限 | 超過時 |
 |---|---|

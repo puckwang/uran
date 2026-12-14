@@ -111,7 +111,7 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await login(page);
   await expect(page).toHaveTitle("(1) 總覽 · uran");
   await expect(page.locator("main a.more")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "全部" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "全部", exact: true })).toHaveCount(0);
   // 預設顯示的 widget，順序依定案
   await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "Supervisor", "GitLab", "網路", "Logs"]);
   // 頂端列 (不是 widget)：狀態、更新、時間範圍、自訂 (配額在頁首左邊)
@@ -124,7 +124,7 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(statusSide.getByRole("heading", { level: 2 })).toHaveText("待核准");
   await expect(statusSide.getByRole("link", { name: /^#12/ })).toHaveAttribute("href", "#/?task=12");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveText("5h 42% · 7d 87%");
+  await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveAttribute("aria-label", "訂閱配額 5h 42% · 7d 87%");
   // 立即更新：只有 icon 轉一次，結束後回到原樣 (整個按鈕不轉)
   const refresh = top.getByRole("button", { name: "立即更新" });
   await refresh.click();
@@ -357,7 +357,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [] });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1 });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();

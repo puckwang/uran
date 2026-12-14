@@ -4,8 +4,9 @@
 
 import { useState } from "react";
 import type { ChatView } from "../api/types";
-import { AgentAvatar } from "./AgentAvatar";
+import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
 import { Icon } from "./Icon";
+import { PlanMeter } from "./PlanBar";
 import { Dot, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
 import { href } from "../lib/router";
@@ -46,6 +47,7 @@ function ThreadCard({ c, on, now, main }: { c: ChatView; on: boolean; now: numbe
               <When ts={c.updated_ms} now={now} />
             </span>
           </span>
+          <PlanMeter plan={c.plan} />
           {(c.state === "waiting" || c.state === "failed") && (
             <span className="co-card-m">
               <Dot tone={chatLabel(c.state).tone}>{chatLabel(c.state).text}</Dot>
@@ -117,11 +119,11 @@ export function ThreadBoardToggle({ threads, onShow }: { threads: readonly ChatV
 }
 
 /** 對話清單的頭像：開過兩段以上 Thread 的主對話改為方形，右下角標示 Thread 數 */
-export function ChatAvatar({ agent, threads }: { agent: string; threads: number }) {
-  if (threads < 2) return <AgentAvatar name={agent} />;
+export function ChatAvatar({ agent, threads, ring }: { agent: string; threads: number; ring?: AvatarRing }) {
+  if (threads < 2) return <AgentAvatar name={agent} ring={ring} />;
   return (
     <span className="co-av" title={`主對話：${threads} 段 Thread`}>
-      <AgentAvatar name={agent} />
+      <AgentAvatar name={agent} ring={ring} />
       <span className="co-av-b" aria-hidden="true">
         {threads > 99 ? "99+" : threads}
       </span>

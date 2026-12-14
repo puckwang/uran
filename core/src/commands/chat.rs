@@ -378,8 +378,19 @@ fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Chil
             let mut seen = false;
             let mut full = false;
             let mut quota = None;
+            // agent 的計畫：接著上一個回合的 (TaskCreate 的編號跨回合)
+            let mut plan = Store::open(&home)
+                .and_then(|s| s.chat(&chat))
+                .map(|c| chats::Plan::parse(c.and_then(|c| c.plan).as_deref()))
+                .unwrap_or_default();
             while let Some((line, cut)) = next_line(&mut r) {
                 let text = String::from_utf8_lossy(&line);
+                if !cut && plan.feed(&text, &mask_fn) {
+                    let json = serde_json::to_string(&plan).unwrap_or_default();
+                    if let Err(e) = Store::open(&home).and_then(|s| s.chat_set_plan(&chat, &json)) {
+                        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    }
+                }
                 // claude 的 init：session 已建立，之後的回合用 --resume (在 init 之前就失敗的回合，下一回合仍建立新的)
                 if !seen && !cut && chats::is_init(&text) {
                     seen = true;
@@ -1202,6 +1213,7 @@ pub fn view(c: &Chat) -> ChatView {
         parent: c.parent.clone(),
         threads: 0,
         queued: Vec::new(),
+        plan: chats::Plan::parse(c.plan.as_deref()).view(true),
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -1379,6 +1391,7 @@ mod tests {
             parent: None,
             report: None,
             review_pending: false,
+            plan: None,
         }
     }
 

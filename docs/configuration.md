@@ -226,7 +226,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode 與監督) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode、監督、頭像、同時執行的任務) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
@@ -239,6 +239,10 @@ flowchart LR
 - `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
     - 要已存在，不能是自己或重複
     - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
+- `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
+    - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
+    - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `permission_mode` (預設 無)：session 與任務回合的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準

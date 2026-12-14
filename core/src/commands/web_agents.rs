@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
     AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoRunView, AutoStatusView, AutoWaiting,
-    ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, EnvironmentSave, EnvironmentView,
-    FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView,
-    Rename, RunUsage, TaskMr, TaskOrigin, TaskTransfer,
+    ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, DispatchResult, Dispatched,
+    EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort,
+    MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, TaskDispatch, TaskMr, TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -102,6 +102,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     .get(name)
                     .map(|a| a.supervises.iter().map(|n| mask.field(n)).collect())
                     .unwrap_or_default(),
+                icon: cfg.agents.get(name).and_then(|a| a.icon.clone()),
             }
         })
         .collect();
@@ -141,6 +142,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
         supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        icon: a.icon.clone(),
+        parallel: a.parallel,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -273,6 +276,8 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     let coordinates_before = cfg.agents.get(&name).map(|e| e.coordinates.clone()).unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
+        entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
+        entry.parallel = a.parallel.get();
     }
     // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
     let loosening = loosening
@@ -1057,6 +1062,59 @@ pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskM
         .add_item_request(kind, &a.project, a.iid.get(), agent, a.body.as_str())
         .map_err(safe)?;
     Ok(json!({"id": id}))
+}
+
+/// `tasks.dispatch`：多個 MR、Issue 各建立一個指定給 Agent 的任務；`start` 時排進佇列，
+/// 由 daemon 依 `agents.<名稱>.parallel` 開始 ([`super::web_chats::dispatch_tick`])
+pub(super) fn tasks_dispatch(ctx: &Context, store: &Store, actor: &Username, a: &TaskDispatch) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let agent = a.agent.as_str();
+    if !cfg.agents.contains_key(agent) {
+        return Err(format!("no agent {agent}"));
+    }
+    // 條款風險：OAuth 多人時不建立新的 GitLab 任務
+    crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
+    let items: Vec<Value> = a
+        .items
+        .items()
+        .iter()
+        .map(|i| json!({"kind": i.kind.as_str(), "project": i.project, "iid": i.iid.get()}))
+        .collect();
+    audit_first(
+        ctx,
+        "web",
+        Some(actor),
+        json!({"op": "tasks.dispatch", "agent": agent, "items": items, "start": a.start, "loosening": a.start}),
+    )?;
+    let mut results = Vec::new();
+    for i in a.items.items() {
+        let (task_id, state, note) = if i.project.len() > 255 {
+            (None, "failed", Some("invalid project".to_string()))
+        } else {
+            match store.add_item_request(i.kind.as_str(), &i.project, i.iid.get(), Some(agent), a.body.as_str()) {
+                Ok(id) if a.start => match store.dispatch_add(id, agent, actor.as_str()) {
+                    Ok(()) => (Some(id as u64), "queued", None),
+                    Err(e) => (Some(id as u64), "assigned", Some(safe(e))),
+                },
+                Ok(id) => (Some(id as u64), "assigned", None),
+                Err(e) => (None, "failed", Some(safe(e))),
+            }
+        };
+        results.push(DispatchResult {
+            kind: i.kind.as_str().to_string(),
+            project: mask_short(&i.project),
+            iid: i.iid.get(),
+            task_id,
+            state: state.to_string(),
+            note,
+        });
+    }
+    to_value(Dispatched { results })
+}
+
+/// 回傳給 WebUI 的專案字串：只回傳 proto 已允許的長度
+fn mask_short(p: &str) -> String {
+    p.chars().take(255).collect()
 }
 
 pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: &TaskTransfer) -> OpResult {

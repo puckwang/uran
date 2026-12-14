@@ -108,7 +108,7 @@ Thread 進入下列狀態時，主對話收到一則通知：
 |---|---|
 | `GET /api/chats/threads?id=` | 主對話的所有 Thread，含已封存的，最近有活動的在前 |
 
-- `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`) 與 `threads` (開過的 Thread 數，含已封存的)
+- `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`)、`threads` (開過的 Thread 數，含已封存的) 與 `plan` ([計畫](chats.md#計畫))
 - 對話的事件：主對話給 Thread 的一句為 `user`，多 `from` (主對話的 Agent)；喚醒回合的通知為 `notice`
 - `/api/chats/threads` 可以訂閱
 - op：`chats.threads`
@@ -117,10 +117,11 @@ Thread 進入下列狀態時，主對話收到一則通知：
 
 - 清單：Thread 縮排收在主對話底下，預設收合；開啟的是 Thread 或有 Thread 等你回答時展開
 - 開過 2 段以上 Thread 的主對話，頭像為方形並標出 Thread 數
-- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，依狀態分組：等你處理 (等你回答、失敗)、待審查、執行中、閒置、已封存 (預設收合)；卡片為標題、最後活動、等你處理的狀態與 `report`
+- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，依狀態分組：等你處理 (等你回答、失敗)、待審查、執行中、閒置、已封存 (預設收合)；卡片為標題、最後活動、[計畫](chats.md#計畫)的完成數、等你處理的狀態與 `report`
 - Thread 面板預設收起，有 Thread 等你處理時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
-- 主對話中每個 `spawn_thread` 的結果下方有「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 與正常的「回合結束」，連續的合成一列折疊
+- 主對話中每個 `spawn_thread` 的結果下方有「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連續的合成一列折疊；正常的回合結束不顯示
 - Thread 的對話：主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
+- Thread 的提示要它動手前先以 Task 工具列出計畫、做完一項就更新；主對話的提示與 `spawn_thread` 的說明要它盡量把工作交給 Thread
 
 畫面見[畫面](screens.md#對話)。
 

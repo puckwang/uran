@@ -21,7 +21,7 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, DbForwardStart, EnvClaudeEdit,
     EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
-    TaskAnswer, TaskMr, TaskTransfer,
+    TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
@@ -387,6 +387,8 @@ pub enum Op {
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
     TasksMr(TaskMr),
+    /// 一次把多個 MR、Issue 分派給一個 Agent
+    TasksDispatch(TaskDispatch),
     TasksTransfer(TaskTransfer),
     /// 回答 agent 的提問 (`ask_human`)
     TasksAnswer(TaskAnswer),
@@ -536,6 +538,7 @@ impl Op {
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
+            Op::TasksDispatch(_) => "tasks.dispatch",
             Op::TasksTransfer(_) => "tasks.transfer",
             Op::TasksAnswer(_) => "tasks.answer",
             Op::MirrorsList(_) => "mirrors.list",
@@ -631,6 +634,7 @@ impl Op {
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
+                | Op::TasksDispatch(_)
                 | Op::TasksTransfer(_)
                 | Op::TasksAnswer(_)
                 | Op::ClaudeSet(_)
@@ -746,6 +750,7 @@ impl Op {
             Op::AgentsFile(a) => serde_json::to_value(a),
             Op::EnvironmentsSave(a) => serde_json::to_value(a),
             Op::TasksMr(a) => serde_json::to_value(a),
+            Op::TasksDispatch(a) => serde_json::to_value(a),
             Op::TasksTransfer(a) => serde_json::to_value(a),
             Op::TasksAnswer(a) => serde_json::to_value(a),
             Op::ClaudeSet(a) => serde_json::to_value(a),
@@ -911,6 +916,7 @@ impl Request {
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.dispatch" => Op::TasksDispatch(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.transfer" => Op::TasksTransfer(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.answer" => Op::TasksAnswer(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.list" => Op::MirrorsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1120,6 +1126,9 @@ pub struct AgentView {
     /// 這個 Agent 監督的 Agent (不是 supervisor 時為空)
     #[serde(default)]
     pub supervises: Vec<String>,
+    /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
@@ -1615,6 +1624,7 @@ mod tests {
         );
         assert!(!ok(r#"{"id":1,"op":"quota.get","actor":"uran","args":{}}"#).op.writes());
         for w in [
+            r#"{"id":1,"op":"tasks.dispatch","actor":"uran","args":{"agent":"dev","items":[{"kind":"mr","project":"g/p","iid":1}],"body":"","start":true}}"#,
             r#"{"id":1,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
             r#"{"id":1,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":5}}"#,
         ] {

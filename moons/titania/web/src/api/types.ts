@@ -83,6 +83,8 @@ export interface AgentView {
   configured: boolean;
   /** 這個 Agent 監督的 Agent (不是 supervisor 時為空) */
   supervises: string[];
+  /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
+  icon?: string | null;
 }
 
 export interface AuditEntry {
@@ -328,6 +330,7 @@ export interface Responses {
   "GET /api/sessions": SessionItem[];
   "POST /api/sessions/revoke-others": { revoked: number };
   "GET /api/chats": ChatList;
+  "POST /api/tasks/dispatch": Dispatched;
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
   "POST /api/chats/start": ChatStarted;
@@ -440,6 +443,10 @@ export interface AgentDetail {
   supervisors: string[];
   /** 這個 Agent 的對話能開 Thread 指揮的 Agent */
   coordinates: string[];
+  /** 頭像的圖示；null 為名稱的第一個字 */
+  icon?: string | null;
+  /** 同時執行的任務回合上限 (1 到 8) */
+  parallel?: number;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -1078,6 +1085,23 @@ export interface ChatView {
   threads?: number;
   /** 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
+  /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
+  plan?: PlanView | null;
+}
+
+/** 清單 (`/api/chats`、`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目 */
+export interface PlanView {
+  done: number;
+  total: number;
+  /** 進行中的第一項 */
+  current: string | null;
+  steps: PlanStep[];
+}
+
+export interface PlanStep {
+  text: string;
+  /** `pending`、`in_progress`、`completed` */
+  status: "pending" | "in_progress" | "completed" | string;
 }
 
 export interface QueuedView {
@@ -1190,6 +1214,8 @@ export type GitLabKind = "mr" | "issue";
 export interface GitLabTaskRef {
   id: number;
   status: string;
+  /** 處理中或指定的 Agent */
+  agent?: string | null;
 }
 
 /** 新動態：新留言數、新的 push、pipeline 結果、狀態 (沒有的欄位為沒變) */
@@ -1356,4 +1382,17 @@ export interface GitLabWatchItem {
   news: GitLabNews | null;
   news_ms: number | null;
   task: GitLabTaskRef | null;
+}
+
+/** `POST /api/tasks/dispatch` 的結果 */
+export interface Dispatched {
+  results: {
+    kind: string;
+    project: string;
+    iid: number;
+    task_id: number | null;
+    /** `queued` 排隊等開始、`assigned` 只指定、`failed` */
+    state: string;
+    note: string | null;
+  }[];
 }

@@ -81,6 +81,7 @@ WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.m
 - `spawn_thread`：`{agent, text}` 開一段 Thread，Agent 要在 [`coordinates`](configuration.md#agents名稱) 內
     - `text` 1 到 64 KiB；回 `thread_id`
     - 開關：`coordinates`
+    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示要它先以 Task 工具列出計畫再實作 (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
 - `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
 - `list_threads`：這段主對話的 Thread

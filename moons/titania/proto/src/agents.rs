@@ -80,6 +80,69 @@ impl<'de> Deserialize<'de> for PermissionMode {
     }
 }
 
+/// `agents.<名稱>.parallel` (同時執行的任務回合) 的上限
+pub const MAX_PARALLEL: u8 = 8;
+
+/// 同時執行的任務回合數 (1 到 [`MAX_PARALLEL`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Parallel(u8);
+
+impl Parallel {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for Parallel {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl<'de> Deserialize<'de> for Parallel {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if (1..=MAX_PARALLEL).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("parallel must be between 1 and 8"))
+        }
+    }
+}
+
+fn one() -> u8 {
+    1
+}
+
+/// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
+pub const AGENT_ICONS: &[&str] = &[
+    "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
+    "rocket", "book", "eye",
+];
+
+/// Agent 頭像的圖示 ([`AGENT_ICONS`] 之一；大小寫、空白不同都拒絕)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AgentIcon(String);
+
+impl AgentIcon {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentIcon {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if AGENT_ICONS.contains(&s.as_str()) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid icon"))
+        }
+    }
+}
+
 /// 必填、可為 `null` 的 permission mode (省略時拒絕，不當成 `null`)
 fn required_permission_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PermissionMode>, D::Error> {
     Option::<PermissionMode>::deserialize(d)
@@ -238,6 +301,12 @@ pub struct AgentSave {
     pub supervisors: Names<64>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
     pub coordinates: Names<16>,
+    /// 頭像的圖示；`null` 或省略為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<AgentIcon>,
+    /// 同時執行的任務回合上限；省略為 1
+    #[serde(default)]
+    pub parallel: Parallel,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -322,6 +391,75 @@ pub struct TaskMr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
+}
+
+/// `tasks.dispatch` 一次最多的項目數
+pub const MAX_DISPATCH: usize = 50;
+
+/// `tasks.dispatch` 的一項：MR 或 Issue (專案 id 或 `group/project` 由 core 檢查，同 `tasks.mr`)
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchItem {
+    pub kind: ItemKind,
+    pub project: String,
+    pub iid: Id,
+}
+
+/// `tasks.dispatch` 的項目：1 到 [`MAX_DISPATCH`] 項、不重複
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DispatchItems(Vec<DispatchItem>);
+
+impl DispatchItems {
+    pub fn items(&self) -> &[DispatchItem] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for DispatchItems {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<DispatchItem>::deserialize(d)?;
+        if v.is_empty() || v.len() > MAX_DISPATCH {
+            return Err(serde::de::Error::custom("items must have 1 to 50 entries"));
+        }
+        if v.iter().enumerate().any(|(i, x)| v[..i].contains(x)) {
+            return Err(serde::de::Error::custom("items are listed twice"));
+        }
+        Ok(Self(v))
+    }
+}
+
+/// `tasks.dispatch`：一次把多個 MR、Issue 分派給一個 Agent (各建立一個指定給它的任務)。
+/// `start` 時依 `agents.<名稱>.parallel` 開始，超過的排隊 (不受信任的不排隊，要個別確認後開始)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDispatch {
+    pub agent: Name,
+    pub items: DispatchItems,
+    /// 每個任務共用的內文 (給 Agent 的說明)
+    pub body: Document<{ 16 * 1024 }>,
+    pub start: bool,
+}
+
+/// `tasks.dispatch` 的結果：建立的任務 (失敗的附原因)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Dispatched {
+    pub results: Vec<DispatchResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchResult {
+    pub kind: String,
+    pub project: String,
+    pub iid: u64,
+    /// 建立的任務；失敗時為 `None`
+    pub task_id: Option<u64>,
+    /// `queued` (排隊等開始)、`assigned` (只指定，不開始)、`failed`
+    pub state: String,
+    /// 失敗或不排隊的原因
+    pub note: Option<String>,
 }
 
 /// `tasks.answer`：回答 agent 的提問 (core 另檢查 4000 字元)
@@ -544,6 +682,12 @@ pub struct AgentDetail {
     pub supervisors: Vec<String>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent
     pub coordinates: Vec<String>,
+    /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// 同時執行的任務回合上限
+    #[serde(default = "one")]
+    pub parallel: u8,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1286,6 +1430,7 @@ mod tests {
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
         assert_eq!(a.supervises.items().len(), 2);
         assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
+        assert_eq!(a.parallel.get(), 1, "omitted parallel is 1");
         for good in [
             ok.replace("\"opus\"", "null"),
             ok.replace("\"opus\"", "\"claude-opus-5-5\""),
@@ -1299,6 +1444,10 @@ mod tests {
                 "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
                 "\"supervises\":[],\"supervisors\":[\"lead\"]",
             ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -1363,8 +1512,68 @@ mod tests {
             ok.replace("[\"c\"]", "\"c\""),
             ok.replace(",\"coordinates\":[\"c\"]", ""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[],\"coordinates\":[\"c\"]"),
+            // 圖示：清單外、大小寫、空白、bidi、路徑、HTML、型別混淆
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"Rocket\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"rocket \"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"rocket\\u202e\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"../bot\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon\":\"<svg onload=x>\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"gear\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":[\"bot\"]"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":1"),
+            // 平行數：0、超過上限、負數、小數、字串、null
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":9"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":-1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":2.5"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
         ] {
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// 批次分派：1 到 50 項、不重複；未知欄位、型別混淆、kind 大小寫、iid 0、缺 start 都拒絕
+    #[test]
+    fn dispatch_is_bounded() {
+        let ok = r#"{"agent":"dev","items":[{"kind":"mr","project":"g/p","iid":1},{"kind":"issue","project":"7","iid":1}],"body":"","start":true}"#;
+        let d = de::<TaskDispatch>(ok).unwrap();
+        assert_eq!(d.items.items().len(), 2);
+        assert!(d.start);
+        let item = |i: usize| format!(r#"{{"kind":"mr","project":"g/p","iid":{}}}"#, i + 1);
+        let many = |n: usize| (0..n).map(item).collect::<Vec<_>>().join(",");
+        let with = |items: &str| format!(r#"{{"agent":"dev","items":[{items}],"body":"","start":false}}"#);
+        assert!(de::<TaskDispatch>(&with(&many(MAX_DISPATCH))).is_ok());
+        for bad in [
+            with(""),
+            with(&many(MAX_DISPATCH + 1)),
+            with(&format!("{},{}", item(0), item(0))),
+            with(r#"{"kind":"MR","project":"g/p","iid":1}"#),
+            with(r#"{"kind":"repo","project":"g/p","iid":1}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":0}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":"1"}"#),
+            with(r#"{"kind":"mr","project":"g/p","iid":1,"x":1}"#),
+            with(r#"{"project":"g/p","iid":1}"#),
+            ok.replace(r#""agent":"dev""#, r#""agent":"../dev""#),
+            ok.replace(r#""agent":"dev""#, r#""agent":"Dev""#),
+            ok.replace(r#","start":true"#, ""),
+            ok.replace(r#""start":true"#, r#""start":"true""#),
+            ok.replace(r#""body":"""#, r#""body":"\u202e""#),
+            ok.replace(r#""start":true"#, r#""start":true,"untrusted_ok":true"#),
+            ok.replace(r#""start":true"#, r#""start":true,"start":false"#),
+        ] {
+            assert!(de::<TaskDispatch>(&bad).is_err(), "{bad}");
         }
     }
 

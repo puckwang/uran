@@ -3,6 +3,8 @@ import type { GitLabOverview } from "../src/api/types";
 import {
   branchOk,
   defaultBranch,
+  dispatchedRows,
+  dispatchItems,
   GITLAB_QUERY,
   gitlabBase,
   gitlabHref,
@@ -173,5 +175,29 @@ describe("#/gitlab route", async () => {
     expect(href({ page: "gitlab", query: GITLAB_QUERY })).toBe("#/gitlab");
     expect(parseRoute("#/gitlab?kind=bad")).toEqual({ page: "gitlab", query: GITLAB_QUERY });
     expect(parseRoute("#/gitlab/x")).toEqual({ page: "overview" });
+  });
+});
+
+describe("批次分派", () => {
+  const rows = [
+    { kind: "mr" as const, project_id: 7, path: "g/app", iid: 1 },
+    { kind: "issue" as const, project_id: 7, path: "g/app", iid: 1 },
+    { kind: "mr" as const, project_id: 0, path: "g/other", iid: 2 },
+  ];
+  it("有專案 id 時送 id (core 以 id 確認已有進行中的任務)，否則送路徑", () => {
+    expect(dispatchItems(rows)).toEqual([
+      { kind: "mr", project: "7", iid: 1 },
+      { kind: "issue", project: "7", iid: 1 },
+      { kind: "mr", project: "g/other", iid: 2 },
+    ]);
+  });
+  it("成功的列 (排隊、已指定) 不再送出，失敗的留著", () => {
+    const results = [
+      { kind: "mr", project: "7", iid: 1, state: "queued" },
+      { kind: "issue", project: "7", iid: 1, state: "failed" },
+      { kind: "mr", project: "g/other", iid: 2, state: "assigned" },
+    ];
+    expect(dispatchedRows(rows, results)).toEqual([rows[0], rows[2]]);
+    expect(dispatchedRows(rows, [])).toEqual([]);
   });
 });

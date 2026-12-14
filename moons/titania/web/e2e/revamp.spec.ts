@@ -1,0 +1,125 @@
+// 第二輪改版 (docs/web/screens.md)：GitLab 的卡片與批次分派、Agent 的頭像圖示與同時執行數、導覽對話的篩選選單。
+import { expect, test, type Page } from "@playwright/test";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、alert；刻意觸發的 400、409 以外不可有 console 錯誤 */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if ((m.type() === "error" || m.type() === "warning") && !/status of 40[09]/.test(m.text())) errors.push(m.text());
+  });
+  page.on("dialog", async (d) => {
+    errors.push(`dialog: ${d.message()}`);
+    await d.dismiss();
+  });
+  return async () => {
+    expect(errors).toEqual([]);
+    expect(await page.locator("main [style], aside [style], dialog [style]").count()).toBe(0);
+  };
+}
+
+test.afterEach(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
+test("GitLab：卡片檢視 (記住選擇)、批次選取 (有任務的不能選)、分派給 Agent (不受信任的不自動開始)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/gitlab");
+  const main = page.locator("main");
+  // 列表：有任務的 MR 不能選
+  await expect(main.getByRole("checkbox", { name: "選取 group/app!34" })).toBeDisabled();
+  await main.getByRole("checkbox", { name: "選取 group/app!35" }).check();
+  await expect(main.getByRole("button", { name: "分派給 Agent (1)" })).toBeVisible();
+  // 卡片：選取跨檢視保留；有任務的卡片顯示 Agent 頭像
+  await main.getByRole("button", { name: "卡片" }).click();
+  const cards = main.locator(".gl-card");
+  await expect(cards).toHaveCount(4);
+  await expect(cards.filter({ hasText: "group/app!35" }).getByRole("checkbox")).toBeChecked();
+  await expect(cards.filter({ hasText: "group/app!34" }).locator(".gl-card-f")).toContainText("#12");
+  await expect(cards.filter({ hasText: "group/app!34" }).locator(".gl-card-f .av")).toHaveCount(1);
+  await cards.filter({ hasText: "group/app!36" }).getByRole("checkbox").check();
+  await page.reload();
+  await expect(main.locator(".gl-card")).toHaveCount(4);
+  // 重新整理後選取清空
+  await expect(main.getByRole("button", { name: /^分派給 Agent/ })).toHaveCount(0);
+  await main.locator(".gl-card").filter({ hasText: "group/app!35" }).getByRole("checkbox").check();
+  await main.locator(".gl-card").filter({ hasText: "group/app!36" }).getByRole("checkbox").check();
+  await main.getByRole("button", { name: "分派給 Agent (2)" }).click();
+  const dlg = page.getByRole("dialog", { name: "分派 2 個項目給 Agent" });
+  await expect(dlg.locator(".gl-dispatch li")).toHaveCount(2);
+  await expect(dlg.locator(".gl-dispatch .tag.warn")).toHaveText("不受信任");
+  await expect(dlg.locator(".tip")).toHaveAttribute("aria-label", "1 個不受信任的項目不會自動開始");
+  await dlg.getByRole("textbox").fill("請先跑測試");
+  await dlg.getByRole("button", { name: "分派" }).click();
+  await expect(dlg).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: /^已分派給 main/ })).toBeVisible();
+  expect(await (await page.request.get("/__e2e/dispatched")).json()).toEqual([
+    { kind: "mr", project: "7", iid: 35, agent: "main", start: true },
+    { kind: "mr", project: "7", iid: 36, agent: "main", start: true },
+  ]);
+  // 分派後選取清空
+  await expect(main.getByRole("button", { name: /^分派給 Agent/ })).toHaveCount(0);
+  // 回到列表
+  await main.getByRole("button", { name: "列表" }).click();
+  await expect(main.locator(".gl-card")).toHaveCount(0);
+  await done();
+});
+
+test("Agent：頭像的圖示、同時執行的任務", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/main");
+  const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
+  const icons = page.getByRole("radiogroup", { name: "頭像的圖示" });
+  await expect(icons.getByRole("radio")).toHaveCount(17);
+  await expect(icons.getByRole("radio", { name: "名稱的第一個字" })).toHaveAttribute("aria-checked", "true");
+  await icons.getByRole("radio", { name: "rocket" }).click();
+  await form.getByRole("combobox", { name: "同時執行的任務" }).click();
+  await page.getByRole("option", { name: "3 個", exact: true }).click();
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  const body = (await save).postDataJSON();
+  expect([body.icon, body.parallel]).toEqual(["rocket", 3]);
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
+  await page.reload();
+  await expect(icons.getByRole("radio", { name: "rocket" })).toHaveAttribute("aria-checked", "true");
+  await done();
+});
+
+test("導覽的對話：篩選收在圖示按鈕的選單 (顯示 Thread、Agent)，套用時按鈕標示", async ({ page, request }) => {
+  const done = await guard(page);
+  await request.get("/__e2e/coordinator");
+  await login(page);
+  const nav = page.getByRole("navigation", { name: "主要" });
+  const rows = nav.locator(".navc-rows").first().locator(".navc-row");
+  const before = await rows.count();
+  const filter = nav.getByRole("button", { name: "篩選對話" });
+  await expect(filter).not.toHaveClass(/\bon\b/);
+  await filter.click();
+  await page.getByRole("menuitemcheckbox", { name: "顯示 Thread" }).click();
+  await page.keyboard.press("Escape");
+  await expect(filter).toHaveClass(/\bon\b/);
+  await expect.poll(() => rows.count()).toBeGreaterThan(before);
+  // Thread 的計畫進度顯示在列上
+  await expect(nav.locator(".navc-row", { hasText: "修登入 30 分鐘就逾時" }).locator(".plan-n")).toHaveText("2/4");
+  await filter.click();
+  await page.getByRole("menuitemradio", { name: "reviewer" }).click();
+  await expect(rows.filter({ hasNotText: "" })).not.toHaveCount(0);
+  for (const label of await rows.evaluateAll((es) => es.map((e) => e.getAttribute("aria-label") ?? ""))) expect(label).toContain("reviewer");
+  await filter.click();
+  await page.getByRole("menuitemradio", { name: "所有 Agent" }).click();
+  await filter.click();
+  await page.getByRole("menuitemcheckbox", { name: "顯示 Thread" }).click();
+  await page.keyboard.press("Escape");
+  await expect(filter).not.toHaveClass(/\bon\b/);
+  await done();
+});

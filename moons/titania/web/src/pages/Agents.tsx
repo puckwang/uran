@@ -1,5 +1,7 @@
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
+import { AgentAvatar } from "../components/AgentAvatar";
+import { AGENT_ICONS } from "../lib/agentColor";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { type AgentDetail, type ChatList, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
@@ -191,6 +193,22 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   );
 }
 
+/** 同時執行的任務回合：1 到 8 */
+const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 個` }));
+
+/** 頭像的圖示：名稱的第一個字或 AGENT_ICONS 之一 (radio group) */
+function IconPicker({ name, value, onChange }: { name: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="ag-icons" role="radiogroup" aria-label="頭像的圖示">
+      {["", ...AGENT_ICONS].map((i) => (
+        <button key={i || "initial"} type="button" role="radio" aria-checked={value === i} aria-label={i === "" ? "名稱的第一個字" : i} title={i === "" ? "名稱的第一個字" : i} className={value === i ? "ag-icon on" : "ag-icon"} onClick={() => onChange(i)}>
+          <AgentAvatar name={name} icon={i || null} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Agent 設定表單的編輯中的值 */
 export interface AgentDraft {
   environment: string;
@@ -199,6 +217,10 @@ export interface AgentDraft {
   supervises: string[];
   supervisors: string[];
   coordinates: string[];
+  /** 頭像的圖示；空字串為名稱的第一個字 */
+  icon: string;
+  /** 同時執行的任務回合上限 (字串：選單的值) */
+  parallel: string;
 }
 
 /** 表單是否與伺服器的值不同 (沒有修改時停用「儲存 Agent 設定」) */
@@ -210,7 +232,9 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     parsePermissionMode(x.permission_mode) !== detail.permission_mode ||
     set(x.supervises) !== set(detail.supervises) ||
     set(x.supervisors) !== set(detail.supervisors) ||
-    set(x.coordinates) !== set(detail.coordinates)
+    set(x.coordinates) !== set(detail.coordinates) ||
+    x.icon !== (detail.icon ?? "") ||
+    x.parallel !== String(detail.parallel ?? 1)
   );
 }
 
@@ -225,10 +249,12 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [supervises, setSupervises] = useState<string[]>(detail.supervises);
   const [supervisors, setSupervisors] = useState<string[]>(detail.supervisors);
   const [coordinates, setCoordinates] = useState<string[]>(detail.coordinates);
+  const [icon, setIcon] = useState(detail.icon ?? "");
+  const [parallel, setParallel] = useState(String(detail.parallel ?? 1));
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [confirm, setConfirm] = useState<{ pairs: string[]; directs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates]);
+  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel]);
   useEffect(() => {
     setEnv(detail.environment);
     setModel(detail.model ?? "");
@@ -237,8 +263,10 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     setSupervises(detail.supervises);
     setSupervisors(detail.supervisors);
     setCoordinates(detail.coordinates);
+    setIcon(detail.icon ?? "");
+    setParallel(String(detail.parallel ?? 1));
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates });
+  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -254,7 +282,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in m) return;
-    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates };
+    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel) };
     const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
     const directs = addedCoordinates(detail.coordinates, coordinates);
     if (pairs.length > 0 || directs.length > 0) setConfirm({ pairs, directs, body });
@@ -283,11 +311,19 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
             </Field>
           )}
           <div className="ag-mode">
+            <SelectField name="parallel" label="同時執行的任務" value={parallel} options={PARALLEL_OPTIONS} onChange={setParallel} />
+            <InfoTip id="ag-par-help" text="同一時間最多幾個任務回合 (開始任務、GitLab 批次分派)。批次分派超過的會排隊，前面的結束後依序開始；互動的對話不算" label="同時執行的任務的說明" />
+          </div>
+          <div className="ag-mode">
             <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={setMode} />
             <InfoTip id="ag-mode-help" text={PERMISSION_MODE_HELP} label="Permission mode 的說明" />
             {mode === "plan" && <Tip text="plan 只能提出計畫、不能改檔：開始任務前請改成其他模式" />}
           </div>
         </div>
+      </section>
+      <section className="dsec" aria-label="頭像">
+        <h2 className="ag-h">頭像</h2>
+        <IconPicker name={detail.name} value={icon} onChange={setIcon} />
       </section>
       <section className="dsec" aria-label="監督">
         <h2 className="ag-h">

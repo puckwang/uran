@@ -258,6 +258,38 @@ pub struct ChatView {
     /// 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上)
     #[serde(default)]
     pub queued: Vec<QueuedView>,
+    /// agent 以 Task 工具 (TodoWrite、TaskCreate、TaskUpdate) 列出的計畫與進度
+    #[serde(default)]
+    pub plan: Option<PlanView>,
+}
+
+/// 計畫最多顯示的項目數 (多的不記錄)
+pub const MAX_PLAN_STEPS: usize = 50;
+/// 計畫每一項的字元數上限
+pub const MAX_PLAN_TEXT: usize = 200;
+
+/// 對話的計畫：agent 寫的文字 (core 已遮蔽、換掉看不見的字元、截斷)，只以純文字顯示。
+/// 清單 (`chats.list`、`chats.threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlanView {
+    /// 已完成的項目數
+    pub done: u32,
+    /// 項目數
+    pub total: u32,
+    /// 進行中的第一項
+    pub current: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<PlanStep>,
+}
+
+/// 計畫的一項
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStep {
+    pub text: String,
+    /// `pending`、`in_progress`、`completed`
+    pub status: String,
 }
 
 /// 排入的訊息

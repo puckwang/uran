@@ -238,7 +238,20 @@ pub struct AgentEntry {
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
+    #[serde(skip_serializing_if = "is_one")]
+    pub parallel: u8,
 }
+
+fn is_one(n: &u8) -> bool {
+    *n == 1
+}
+
+/// `parallel` 的上限
+pub const MAX_PARALLEL: u8 = uran_web_proto::agents::MAX_PARALLEL;
 
 impl Default for AgentEntry {
     fn default() -> Self {
@@ -248,6 +261,8 @@ impl Default for AgentEntry {
             permission_mode: None,
             supervises: Vec::new(),
             coordinates: Vec::new(),
+            icon: None,
+            parallel: 1,
         }
     }
 }
@@ -360,6 +375,19 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     "agents.{name}.supervises: {s} supervises other agents (only two levels)"
                 )));
             }
+        }
+        if let Some(i) = &a.icon
+            && !uran_web_proto::agents::AGENT_ICONS.contains(&i.as_str())
+        {
+            return Err(Error::new(format!(
+                "agents.{name}.icon must be one of {}",
+                uran_web_proto::agents::AGENT_ICONS.join(", ")
+            )));
+        }
+        if !(1..=MAX_PARALLEL).contains(&a.parallel) {
+            return Err(Error::new(format!(
+                "agents.{name}.parallel must be between 1 and {MAX_PARALLEL}"
+            )));
         }
         if a.coordinates.len() > MAX_COORDINATES {
             return Err(Error::new(format!(
@@ -487,6 +515,49 @@ mod tests {
         assert!(with(&list).is_err(), "17 agents");
         list.last_mut().unwrap().1.pop();
         assert!(with(&list).is_ok(), "16 agents");
+    }
+
+    /// 頭像的圖示：只接受清單內的名稱 (大小寫、空白、路徑、HTML 都拒絕)
+    #[test]
+    fn icons_are_checked() {
+        let envs = BTreeMap::new();
+        let with = |icon: Option<&str>| {
+            let a = AgentEntry {
+                icon: icon.map(str::to_string),
+                ..Default::default()
+            };
+            check(&envs, &BTreeMap::from([("main".to_string(), a)]))
+        };
+        assert!(with(None).is_ok());
+        assert!(with(Some("rocket")).is_ok());
+        for bad in ["Rocket", "rocket ", "../bot", "<svg>", "", "gear"] {
+            assert!(with(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// 平行數：1 到 8；0 與超過上限拒絕；預設 1 不寫進設定檔
+    #[test]
+    fn parallel_is_checked() {
+        let envs = BTreeMap::new();
+        let with = |n: u8| {
+            let a = AgentEntry {
+                parallel: n,
+                ..Default::default()
+            };
+            check(&envs, &BTreeMap::from([("main".to_string(), a)]))
+        };
+        assert!(with(1).is_ok() && with(MAX_PARALLEL).is_ok());
+        assert!(with(0).is_err() && with(MAX_PARALLEL + 1).is_err());
+        let toml = toml::to_string(&AgentEntry::default()).unwrap();
+        assert!(!toml.contains("parallel"), "{toml}");
+        let parsed: AgentEntry = toml::from_str("environment = \"default\"\nparallel = 3").unwrap();
+        assert_eq!(parsed.parallel, 3);
+        assert_eq!(
+            toml::from_str::<AgentEntry>("environment = \"default\"")
+                .unwrap()
+                .parallel,
+            1
+        );
     }
 
     /// 模型名稱與兩層的監督：自己、重複、不存在、被監督者再監督、supervisor 被監督都拒絕

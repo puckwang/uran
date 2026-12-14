@@ -250,13 +250,16 @@ export const canReopen = (state: string) => state === "closed";
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
 const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread"]);
 
-/** 主對話中預設折疊的項目：成功的 Thread 操作 tool 與正常的「回合結束」 */
-export const quietItem = (it: Item): boolean => (it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error) || (it.kind === "end" && !it.error);
+/** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
+export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
+
+/** 不顯示的項目：正常的「回合結束」(失敗的回合照常顯示) */
+export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error;
 
 export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fold"; items: Item[]; index: number };
 
 /**
- * 依序分成列：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
+ * 依序分成列 (不顯示 [`hiddenItem`])：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
  * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
  * (開了 Thread 的 `spawn_thread` 除外：留著連結)。執行中的 tool 另由對話底部的執行列顯示
  */
@@ -264,6 +267,7 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
   const rows: ItemRow[] = [];
   items.forEach((item, j) => {
     const index = start + j;
+    if (hiddenItem(item)) return;
     const last = rows[rows.length - 1];
     if ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null)) {
       if (last?.kind === "fold") last.items.push(item);
@@ -273,18 +277,16 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
   return rows;
 }
 
-/** 折疊列的標題：幾個 Thread 操作、幾個 tool 呼叫 (幾個失敗)、幾個回合結束 */
+/** 折疊列的標題：幾個 Thread 操作、幾個 tool 呼叫 (幾個失敗) */
 export function foldLabel(items: readonly Item[]): string {
   const tools = items.filter((it): it is Extract<Item, { kind: "tool" }> => it.kind === "tool");
   const ops = tools.filter((it) => THREAD_OPS.has(it.tool)).length;
   const calls = tools.length - ops;
   const failed = tools.filter((it) => it.result?.error === true).length;
-  const ends = items.length - tools.length;
   return [
     ops > 0 ? `${ops} 個 Thread 操作` : "",
     calls > 0 ? `${calls} 個 tool 呼叫` : "",
     failed > 0 ? `${failed} 個失敗` : "",
-    ends > 0 ? `${ends > 1 ? `${ends} 個` : ""}回合結束` : "",
   ]
     .filter(Boolean)
     .join("、");
@@ -335,32 +337,6 @@ export function resumable(chats: readonly ChatView[], agent: string): ChatView[]
 /** 任務的對話 (最近有活動的)；沒有時為 null */
 export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView | null {
   return chats.filter((c) => c.task_id === taskId).sort((a, b) => b.updated_ms - a.updated_ms)[0] ?? null;
-}
-
-// ---------------------------------------------------------------- diff
-
-export type DiffKind = "file" | "hunk" | "add" | "del" | "ctx";
-
-/** diff 一行的種類 (只看行首；顯示仍是純文字) */
-export function diffKind(line: string): DiffKind {
-  if (line.startsWith("diff --git ") || line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("new file mode") || line.startsWith("deleted file mode") || line.startsWith("index ")) return "file";
-  if (line.startsWith("@@")) return "hunk";
-  if (line.startsWith("+")) return "add";
-  if (line.startsWith("-")) return "del";
-  return "ctx";
-}
-
-/** diff 的檔案數與增減行數 */
-export function diffStat(diff: string): { files: number; add: number; del: number } {
-  let files = 0;
-  let add = 0;
-  let del = 0;
-  for (const l of diff.split("\n")) {
-    if (l.startsWith("diff --git ")) files++;
-    else if (l.startsWith("+") && !l.startsWith("+++ ")) add++;
-    else if (l.startsWith("-") && !l.startsWith("--- ")) del++;
-  }
-  return { files, add, del };
 }
 
 // ---------------------------------------------------------------- 右分割的寬度

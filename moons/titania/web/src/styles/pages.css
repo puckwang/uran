@@ -4483,27 +4483,6 @@ button.ov-quota:hover {
 .ch-tags .tag {
   text-decoration: none;
 }
-.ch-tabs {
-  flex: none;
-}
-.ch-tabs button {
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--dim);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.ch-tabs button:hover {
-  color: var(--fg);
-}
-.ch-tabs button.on {
-  border-bottom-color: var(--pri);
-  color: var(--fg);
-}
 .ch-body {
   flex: 1;
   min-height: 0;
@@ -4744,6 +4723,29 @@ button.ov-quota:hover {
 .av-7 {
   background: #0f766e;
 }
+/* 狀態外框 (對話清單)：完成綠、執行中橘、閒置黑 (深色主題為淺灰)、封存灰、失敗紅 */
+.av-ring {
+  box-shadow: 0 0 0 1.5px var(--nav), 0 0 0 3px var(--av-ring);
+}
+.av-ring-done {
+  --av-ring: #16a34a;
+}
+.av-ring-run {
+  --av-ring: #ea580c;
+}
+.av-ring-idle {
+  --av-ring: var(--fg);
+}
+.av-ring-off {
+  --av-ring: #9ca3af;
+}
+.av-ring-off.av {
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+.av-ring-bad {
+  --av-ring: #dc2626;
+}
 .av-name {
   display: inline-flex;
   align-items: center;
@@ -4848,47 +4850,6 @@ button.ov-quota:hover {
   font-size: 22px;
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-.ch-diff {
-  padding: 0;
-}
-.ch-diff-h {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-.ch-diff > .empty,
-.ch-diff > p {
-  margin: 16px 20px;
-}
-.ch-diff-t {
-  margin: 0;
-  padding: 12px 20px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  line-height: 20px;
-  tab-size: 4;
-  white-space: pre;
-}
-.dl {
-  display: block;
-}
-.dl-file {
-  font-weight: 700;
-}
-.dl-hunk {
-  color: var(--run);
-}
-.dl-add {
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-}
-.dl-del {
-  background: var(--bad-bg);
 }
 .radios {
   display: flex;
@@ -5801,4 +5762,224 @@ button.ov-quota:hover {
 }
 .ch-quiet > div {
   margin-top: 8px;
+}
+
+/* Agent 頭像的圖示選擇 */
+.ag-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ag-icon {
+  display: inline-flex;
+  padding: 4px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.ag-icon:hover {
+  border-color: var(--line);
+}
+.ag-icon.on {
+  border-color: var(--pri);
+}
+
+/* 全部對話的已封存群組 (預設收合) */
+.ch-arch {
+  margin-top: 16px;
+}
+.ch-arch-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ch-arch-h:hover {
+  color: var(--fg);
+}
+
+/* GitLab 頁：批次分派的選取與卡片檢視 */
+.gl-pick {
+  width: 32px;
+  text-align: center;
+}
+.gl-cards {
+  margin-top: 8px;
+}
+.gl-card header {
+  justify-content: flex-start;
+}
+.gl-card header .sp {
+  flex: 1;
+}
+.gl-card-ref {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gl-card-t {
+  margin: 8px 10px 6px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.gl-card-l {
+  gap: 4px;
+}
+.gl-card.on {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 1px var(--pri);
+}
+.gl-card.cur header {
+  background: var(--sel);
+}
+.bd-tk.gl-card footer.gl-card-f {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line2);
+  font-size: 12px;
+}
+.gl-dispatch {
+  max-height: 180px;
+  margin: 0 0 12px;
+  padding: 0 0 0 18px;
+  overflow: auto;
+  font-size: 13px;
+}
+.gl-dispatch li {
+  margin: 2px 0;
+}
+
+/* 對話的計畫 (Task 工具)：進度條、完成數、進行中的項目；點開列出所有項目 */
+.plan-m {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.plan-bar {
+  width: 36px;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  appearance: none;
+  overflow: clip;
+  background: var(--line);
+}
+
+.plan-bar::-webkit-progress-bar {
+  background: var(--line);
+}
+
+.plan-bar::-webkit-progress-value {
+  background: var(--ok);
+  transition: inline-size 0.3s;
+}
+
+.plan-bar::-moz-progress-bar {
+  background: var(--ok);
+}
+
+.plan {
+  border-bottom: 1px solid var(--line);
+}
+
+.plan-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-h:hover {
+  background: var(--hover);
+}
+
+.plan-h .plan-bar {
+  width: 72px;
+}
+
+.plan-t {
+  font-weight: 600;
+}
+
+.plan-cur {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mute);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-list {
+  max-height: 40vh;
+  margin: 0;
+  padding: 0 16px 8px;
+  overflow: auto;
+  list-style: none;
+  font-size: 13px;
+}
+
+.plan-s {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.plan-i {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--mute);
+  border-radius: 50%;
+  transform: translateY(2px);
+}
+
+.plan-s.completed {
+  color: var(--mute);
+}
+
+.plan-s.completed .plan-i {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--ok-fg);
+}
+
+.plan-s.in_progress .plan-i {
+  border-color: var(--run);
+  border-right-color: transparent;
+}
+
+.plan-s.in_progress {
+  font-weight: 600;
+}
+
+.navc-row .plan-bar {
+  width: 24px;
 }

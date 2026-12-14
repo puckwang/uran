@@ -321,12 +321,6 @@ a.menu-item {
   margin: 8px 0;
 }
 
-/* 權限詢問等你回答 */
-.nav a.nav-wait {
-  color: var(--ask-fg, var(--warn));
-  font-size: 13px;
-}
-
 /* 導覽下方的對話清單 (無限捲動) */
 .navc {
   display: flex;
@@ -344,20 +338,15 @@ a.menu-item {
 .navc-h .sp {
   flex: 1;
 }
-.nav a.navc-t {
-  height: auto;
-  padding: 0;
+.navc-t {
   color: var(--dim);
   font-size: 12px;
   font-weight: 600;
 }
-.nav a.navc-t:hover {
-  background: none;
-  color: var(--fg);
-  text-decoration: underline;
-}
 .navc-f {
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: none;
@@ -410,31 +399,83 @@ a.menu-item {
 .navc-more {
   height: 1px;
 }
+.navc-arch {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.navc-ah {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 16px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.navc-ah:hover {
+  color: var(--fg);
+}
+.nav .navc-row .navc-row-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
-/* 頂列左邊的配額用量 */
+/* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖，中間為百分比 */
 .hdr-quota {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: 8px;
-  padding: 3px 10px;
-  border: 1px solid var(--bar-hover);
+  margin: 0 4px;
+  padding: 0 4px;
   border-radius: var(--radius);
   color: var(--bar-dim);
-  font-size: 12px;
-  white-space: nowrap;
 }
 .hdr-quota:hover {
-  color: var(--bar-fg);
+  background: var(--bar-hover);
   text-decoration: none;
 }
-.hdr-quota.warn {
-  border-color: var(--warn-dot);
-  color: var(--warn-dot);
+.donut {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  --donut: var(--bar-fg);
 }
-.hdr-quota.bad {
-  border-color: var(--bad);
-  color: var(--bad);
+.donut.warn {
+  --donut: var(--warn-dot);
+}
+.donut.bad {
+  --donut: #f87171;
+}
+.donut circle {
+  fill: none;
+  stroke-width: 3.5;
+}
+.donut-bg {
+  stroke: var(--bar-hover);
+}
+.donut-fg {
+  stroke: var(--donut);
+  stroke-linecap: round;
+}
+.donut text {
+  fill: var(--bar-fg);
+  font-size: 10px;
+  font-weight: 700;
+}
+.donut-pc {
+  font-size: 7px;
+  font-weight: 600;
+}
+.donut-l {
+  font-size: 11px;
+  color: var(--bar-dim);
 }
 
 /* 頂列右邊的核准：待核准數 */
@@ -753,12 +794,8 @@ a.menu-item {
     height: 44px;
   }
 
+  /* 窄螢幕：不顯示 logo，讓出位置給頁名、新增對話與配額 */
   .brand {
-    margin-left: 0;
-  }
-
-  /* 窄螢幕：只留 logo，讓出位置給頁名；配額只留圖示 (數字在 title 與總覽) */
-  .brand-t {
     display: none;
   }
 
@@ -766,16 +803,26 @@ a.menu-item {
     display: block;
   }
 
+  /* 配額只留圓餅 (窗口在 title 與 aria-label) */
   .hdr-quota {
-    padding: 3px 6px;
+    gap: 2px;
+    padding: 2px;
   }
 
-  .hdr-quota .num {
+  .donut svg {
+    width: 28px;
+    height: 28px;
+  }
+
+  .donut-l {
     display: none;
   }
 
   .hdr-page {
     padding-left: 8px;
     margin-left: 0;
+    border-left: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

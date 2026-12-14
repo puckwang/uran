@@ -53,6 +53,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 對話被清理刪除時清除它的對話
         - 在開始任何新的執行之前處理；容器內留下的回合以 `pkill -f` 比對回合的提示開頭 (`-p [uran chat <16 hex 的 session>`) 停止，agent 自己的指令不受影響
         - 任務被取消、轉移或交給別人時，daemon 在下一輪停止它的 session
+- `task_dispatch`
+    - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
+    - 規則：同一個任務只排一次；開始或放棄後刪除
 - **Agent 改名**
     - 內容：repo 登記、todo、checklist、guidance、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
     - 規則：已結束任務的 `claimed_by` 與稽核維持舊名
@@ -152,6 +155,14 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
     - daemon 不在時，由容器內的 `timeout` 保證停止
+- **同時執行數**：一個 Agent 同時執行的任務回合不超過 [`agents.<名稱>.parallel`](configuration.md#agents名稱) (預設 1)；開始時已達上限則拒絕
+- <a id="批次分派"></a>**批次分派**：WebUI 的 [GitLab 頁](web/gitlab.md#批次分派)一次把多個 MR、Issue 指派給一個 Agent (最多 50 個)
+    - 每個項目照「由既有的 MR 或 Issue 建立任務」的規則建立並指定給 Agent
+    - 立即開始時排入 `task_dispatch`；daemon 的獨立 thread 每 5 秒依加入的順序，在 Agent 有空位時開始，規則同 WebUI 的開始 (稽核記 `start`，來源 `dispatch`)
+    - WebUI 的開始與分派以同一把鎖確認空位到記錄執行，不會同時佔用同一個空位
+    - 不受信任的任務不自動開始：開始前檢查，移出佇列
+    - 任務被保留 (`held`，例如還在確認範圍與信任) 時留在佇列；Agent 或使用者不存在、任務已不是等待這個 Agent、不能從 WebUI 開始時移出佇列，任務事件記原因
+    - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器

@@ -11,6 +11,9 @@ use crate::wire::{ApprovalView, TaskView};
 pub struct TaskRef {
     pub id: u64,
     pub status: String,
+    /// 處理中 (claim) 或指定的 Agent
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// 新動態 (沒有的欄位為沒變)

@@ -1,20 +1,22 @@
-// 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：左側清單 (未結束、全部)，右側為對話 (即時更新、權限詢問、下一句) 與「變更」(diff)；
+// 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ChatList, ChatStarted, ChatView, DashboardView, DiffView, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
 import { Composer } from "../components/Composer";
+import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { Menu } from "../components/Menu";
+import { PlanBar, PlanMeter } from "../components/PlanBar";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   runningTool,
   activeAsk,
@@ -28,11 +30,8 @@ import {
   canStop,
   clampSideWidth,
   checkChatText,
-  cleanBlock,
   countdown,
-  diffKind,
   SIDE_WIDTH,
-  diffStat,
   groupEvents,
   permitInput,
   permitState,
@@ -58,7 +57,6 @@ import { useChatEvents } from "../lib/useChat";
 import { formatDuration } from "../lib/usage";
 import { useNarrow } from "../lib/viewport";
 
-type Scope = "open" | "all";
 
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
@@ -70,7 +68,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
     <li className={nested ? "ch-nested" : undefined}>
       {fold}
       <a href={href({ page: "chats", id: c.id })} className={on ? "ch-row on" : "ch-row"} aria-current={on ? "page" : undefined}>
-        <ChatAvatar agent={c.agent} threads={threads} />
+        <ChatAvatar agent={c.agent} threads={threads} ring={chatRing(c.state)} />
         <span className="ch-row-c">
         <span className="ch-row-t" title={clean(c.title)}>
           <Txt value={c.title} />
@@ -83,6 +81,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
           {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
           <span>· <When ts={c.updated_ms} now={now} /></span>
+          <PlanMeter plan={c.plan} />
         </span>
         </span>
       </a>
@@ -179,17 +178,20 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單 (未封存、全部；依 Agent 篩選；Thread 縮排在主對話底下) */
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 縮排在主對話底下 */
 function AllChats() {
-  const [scope, setScope] = useState<Scope>("open");
-  const list = useApi<ChatList>(`/api/chats${query({ status: scope })}`, { ...POLL, keep: true, keepKey: scope });
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [agent, setAgent] = useState("");
   const [q, setQ] = useState("");
+  const [arch, setArch] = archivedOpen.use();
   const all = list.data?.chats ?? [];
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
   const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
+  const groups = nestThreads(rows);
+  const open = groups.filter((g) => g.chat.state !== "closed");
+  const archived = groups.filter((g) => g.chat.state === "closed");
   const now = Date.now();
   return (
     <div className="page ch-all">
@@ -205,22 +207,10 @@ function AllChats() {
         </Btn>
       </div>
       <div className="ch-all-f">
-        <div className="seg" role="group" aria-label="範圍">
-          {(
-            [
-              ["open", "未封存"],
-              ["all", "全部"],
-            ] as const
-          ).map(([v, label]) => (
-            <button key={v} type="button" className={scope === v ? "on" : undefined} aria-pressed={scope === v} onClick={() => setScope(v)}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <SearchBox className="ch-all-q" value={q} onChange={setQ} placeholder="搜尋標題" />
         {(agents.length > 1 || pick !== "") && (
           <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
         )}
-        <SearchBox className="ch-all-q" value={q} onChange={setQ} placeholder="搜尋標題" />
         {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
       </div>
       {list.error && (
@@ -231,12 +221,27 @@ function AllChats() {
         </p>
       )}
       {list.initial && <span className="skel skel-line" aria-hidden="true" />}
-      {list.data && rows.length === 0 && <div className="empty">{all.length > 0 ? "沒有符合的對話" : "沒有對話"}</div>}
+      {list.data && open.length === 0 && <div className="empty">{all.length === 0 ? "沒有對話" : rows.length === 0 ? "沒有符合的對話" : "沒有未封存的對話"}</div>}
       <ul className="ch-rows ch-all-rows" aria-label="對話">
-        {nestThreads(rows).map((g) => (
+        {open.map((g) => (
           <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
         ))}
       </ul>
+      {archived.length > 0 && (
+        <section className="ch-arch" aria-label="已封存">
+          <button type="button" className="ch-arch-h" aria-expanded={arch === "open"} onClick={() => setArch(arch === "open" ? "closed" : "open")}>
+            <Icon name={arch === "open" ? "down" : "next"} size={14} />
+            已封存 <span className="num">{archived.length}</span>
+          </button>
+          {arch === "open" && (
+            <ul className="ch-rows ch-all-rows" aria-label="已封存的對話">
+              {archived.map((g) => (
+                <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -382,8 +387,6 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
 
 // ---------------------------------------------------------------- 一段對話
 
-type Tab = "chat" | "diff";
-
 /** 一段對話。lead：標題列最前面的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
 function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; side?: boolean }) {
   const ev = useChatEvents(id);
@@ -391,7 +394,6 @@ function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
   const [width, setWidth] = chatWidth.use();
   const [tools, setTools] = chatToolsShown.use();
-  const [tab, setTab] = useState<Tab>("chat");
   const act = useAction();
   const [closing, setClosing] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -500,29 +502,12 @@ function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead
           )}
         </Menu>
       </div>
-      <div className="tabs ch-tabs" role="tablist" aria-label="檢視">
-        {(
-          [
-            ["chat", "對話"],
-            ["diff", "變更"],
-          ] as const
-        ).map(([t, label]) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? "on" : undefined} onClick={() => setTab(t)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {chat && <PlanBar plan={chat.plan} id={id} />}
       <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      {tab === "chat" ? (
-        <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow) => {
-          setDoing(null);
-          void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
-        }} />
-      ) : chat ? (
-        <DiffPane chat={chat} />
-      ) : (
-        <div className="ch-body" />
-      )}
+      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow) => {
+        setDoing(null);
+        void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
+      }} />
       {chat && (
         <SendBox
           key={id}
@@ -884,70 +869,5 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
         )
       )}
     </section>
-  );
-}
-
-// ---------------------------------------------------------------- 變更
-
-/** diff 上色的行數上限：超過時整段以純文字顯示 */
-const COLOR_LINES = 20000;
-
-function DiffPane({ chat }: { chat: ChatView }) {
-  // 選單：先用總覽的 Agent 登記的 repo，讀到 diff 後以它回傳的清單為準
-  const dash = useApi<DashboardView>("/api/dashboard?range=1h");
-  const known = (dash.data?.repos ?? []).filter((r) => r.agent === chat.agent).map((r) => r.path);
-  const [repo, setRepo] = useState<string | null>(null);
-  const first = repo ?? known[0] ?? null;
-  const diff = useApi<DiffView>(first === null ? null : `/api/chats/diff${query({ id: chat.id, repo: first })}`, { keep: true, keepKey: chat.id });
-  const repos = diff.data?.repos ?? known;
-  const text = diff.data ? cleanBlock(diff.data.diff) : "";
-  const stat = diffStat(text);
-  const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
-  return (
-    <div className="ch-body ch-diff">
-      <div className="ch-diff-h">
-        {repos.length > 0 && first !== null && <Select name="repo" label="Repo" value={first} options={repos.map((r) => ({ value: r, label: clean(r) }))} onChange={setRepo} />}
-        {diff.data && (
-          <span className="chip">
-            {stat.files} 個檔案 · +{stat.add} −{stat.del}
-          </span>
-        )}
-        {diff.data?.running === false && <Tip tone="warn" text="Environment 的容器沒在執行，無法讀取變更" />}
-        {diff.data?.truncated && <Tip tone="warn" text="變更超過 2 MiB，只顯示前面的部分 (檔案數與行數也只算這部分)" />}
-        <span className="sp" />
-        <button type="button" className="icon-btn" aria-label="重新整理" title="重新整理" disabled={first === null} onClick={diff.reload}>
-          {diff.refreshing ? <Spinner /> : <Icon name="refresh" />}
-        </button>
-      </div>
-      {diff.error && (
-        <p>
-          <BadText>
-            <Txt value={diff.error} />
-          </BadText>
-        </p>
-      )}
-      {dash.data && first === null && <div className="empty">沒有登記的 repo</div>}
-      {dash.error && first === null && (
-        <p>
-          <BadText>
-            <Txt value={dash.error} />
-          </BadText>
-        </p>
-      )}
-      {diff.data && lines.length === 0 && <div className="empty">沒有變更</div>}
-      {lines.length > 0 &&
-        (lines.length > COLOR_LINES ? (
-          <pre className="ch-diff-t">{text}</pre>
-        ) : (
-          <pre className="ch-diff-t">
-            {lines.map((l, i) => (
-              <span key={i} className={`dl dl-${diffKind(l)}`}>
-                {l}
-                {"\n"}
-              </span>
-            ))}
-          </pre>
-        ))}
-    </div>
   );
 }

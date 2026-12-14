@@ -1,10 +1,11 @@
 // 頂列 (固定深色；左邊為配額用量，右邊為核准、通知、主題、使用者選單 (設定、系統、稽核紀錄)、請求進度條) + 可收合的左側導覽 + 主內容。
-// 左側導覽：上面為總覽、新增對話、任務、GitLab，下面為無限捲動的對話清單 (NavChats)。
+// 左側導覽：上面為總覽、全部對話、任務、GitLab，下面為無限捲動的對話清單 (NavChats)。
+// 頂列右側：新增對話 (＋)、配額 (兩個圓餅圖)、核准、通知、主題、使用者選單。
 // 窄螢幕 (≤ 720px)：導覽預設隱藏，☰ 開成蓋在內容上的抽屜，點連結、背景或 Esc 關閉。
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { PendingItem, QuotaView } from "../api/types";
+import type { AgentView, PendingItem, QuotaView } from "../api/types";
 import { liveQuota, quotaLabel } from "../lib/dashboard";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
@@ -15,6 +16,7 @@ import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
 import { useApi } from "../lib/useApi";
 import { trackVisualViewport, useNarrow } from "../lib/viewport";
+import { AgentIcons } from "./AgentAvatar";
 import { Bell } from "./Bell";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
@@ -26,7 +28,7 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
-  { page: "newChat", to: { page: "newChat", agent: null }, icon: "edit", label: "新增對話" },
+  { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "全部對話" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
 ];
@@ -55,7 +57,7 @@ const PAGE_NAMES: Partial<Record<Page, string>> = {
   audit: "稽核紀錄",
 };
 
-/** 頂列左邊的配額用量：5 小時與 7 天 (agent 回報；沒有回報時不顯示) */
+/** 頂列的配額用量：5 小時與 7 天 (agent 回報；沒有回報時不顯示)。tone 依較高的一個 (75% 注意、90% 警告) */
 export function quotaText(q: QuotaView | null | undefined, nowS: number): { text: string; tip: string; tone: "ok" | "warn" | "bad" } | null {
   const five = liveQuota(q?.five_hour, nowS);
   const week = liveQuota(q?.seven_day, nowS);
@@ -63,17 +65,42 @@ export function quotaText(q: QuotaView | null | undefined, nowS: number): { text
   const max = Math.max(five?.used ?? 0, week?.used ?? 0);
   const parts = [five ? `5h ${five.used}%` : "", week ? `7d ${week.used}%` : ""].filter(Boolean);
   const tips = [five ? `5 小時：已用 ${five.used}%，${quotaLabel(five, nowS)}` : "", week ? `7 天：已用 ${week.used}%，${quotaLabel(week, nowS)}` : ""].filter(Boolean);
-  return { text: parts.join(" · "), tip: `訂閱配額 (agent 回報，僅供參考)\n${tips.join("\n")}`, tone: max >= 90 ? "bad" : max >= 75 ? "warn" : "ok" };
+  return { text: parts.join(" · "), tip: `訂閱配額 (agent 回報，僅供參考)\n${tips.join("\n")}`, tone: toneOf(max) };
+}
+
+const toneOf = (used: number): "ok" | "warn" | "bad" => (used >= 90 ? "bad" : used >= 75 ? "warn" : "ok");
+
+/** 一個配額窗口的圓餅圖：中間為百分比，下方小字為窗口 */
+function Donut({ used, label }: { used: number; label: string }) {
+  const pct = Math.max(0, Math.min(100, Math.round(used)));
+  const r = 13;
+  const c = 2 * Math.PI * r;
+  return (
+    <span className={`donut ${toneOf(pct)}`}>
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <circle className="donut-bg" cx="16" cy="16" r={r} />
+        <circle className="donut-fg" cx="16" cy="16" r={r} strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 16 16)" />
+        <text x="16" y="16" textAnchor="middle" dominantBaseline="central">
+          {pct}
+          <tspan className="donut-pc">%</tspan>
+        </text>
+      </svg>
+      <span className="donut-l">{label}</span>
+    </span>
+  );
 }
 
 function Quota() {
   const q = useApi<QuotaView>("/api/quota", POLL).data;
-  const v = quotaText(q, Math.floor(Date.now() / 1000));
+  const nowS = Math.floor(Date.now() / 1000);
+  const v = quotaText(q, nowS);
   if (!v) return null;
+  const five = liveQuota(q?.five_hour, nowS);
+  const week = liveQuota(q?.seven_day, nowS);
   return (
-    <a className={`hdr-quota ${v.tone}`} href={href({ page: "overview" })} title={v.tip} aria-label={`訂閱配額 ${v.text}`}>
-      <Icon name="hour" size={14} />
-      <span className="num">{v.text}</span>
+    <a className="hdr-quota" href={href({ page: "overview" })} title={v.tip} aria-label={`訂閱配額 ${v.text}`}>
+      {five && <Donut used={five.used} label="5h" />}
+      {week && <Donut used={week.used} label="7d" />}
     </a>
   );
 }
@@ -231,7 +258,10 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const pending = data?.status.approvals_pending ?? 0;
   // 等待回答的權限詢問 (與鈴鐺同一個即時更新的 topic)
   const waiting = useApi<PendingItem[]>("/api/pending", POLL).data?.find((p) => p.kind === "chat_permit")?.count ?? 0;
-  const current = navPage(route);
+  const page = navPage(route);
+  // 「全部對話」只在清單頁亮起 (單一對話由下方的對話清單標出)
+  const current = route.page === "chats" && route.id !== null ? null : page;
+  const icons = useAgentIcons();
   const pageName = PAGE_NAMES[route.page] ?? "";
   usePendingAlerts(data ? pending : null, pageName);
   const name = clean(user);
@@ -268,6 +298,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const chatId = route.page === "chats" ? route.id : null;
 
   return (
+    <AgentIcons.Provider value={icons}>
     <div className="app">
       <a
         className="skip"
@@ -301,8 +332,11 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
             {pageName}
           </span>
         )}
-        <Quota />
         <span className="hdr-sp" />
+        <a className={route.page === "newChat" ? "hdr-btn on" : "hdr-btn"} href={href({ page: "newChat", agent: null })} aria-label="新增對話" title="新增對話" aria-current={route.page === "newChat" ? "page" : undefined}>
+          <Icon name="add" />
+        </a>
+        <Quota />
         <ApprovalsButton pending={pending} on={current === "approvals"} />
         <Bell />
         <ThemeMenu />
@@ -316,12 +350,6 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer}>
           {NAV.map(link)}
-          {waiting > 0 && (
-            <a className="nav-wait" href={href({ page: "chats", id: null })} onClick={() => setDrawer(false)} aria-label={`${waiting} 個權限詢問等待回答`} title="權限詢問等待回答">
-              <Icon name="alert" size={folded ? 18 : 14} />
-              <span className="nav-label">{waiting} 個詢問等你回答</span>
-            </a>
-          )}
           {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
@@ -330,5 +358,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         </main>
       </div>
     </div>
+    </AgentIcons.Provider>
   );
+}
+
+/** Agent 頭像的圖示 (/api/agents；名稱 → 圖示) */
+function useAgentIcons(): ReadonlyMap<string, string> {
+  const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true }).data;
+  return useMemo(() => new Map((list ?? []).flatMap((a) => (a.icon ? [[a.name, a.icon] as const] : []))), [list]);
 }

@@ -42,16 +42,20 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("導覽：上面為總覽、新增對話、任務、GitLab，下面為對話清單；核准在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
+test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對話清單；新增對話、配額、核准在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  await expect(nav.locator(":scope > a:not(.nav-wait)")).toHaveText(["總覽", "新增對話", "任務", "GitLab"]);
+  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "全部對話", "任務", "GitLab"]);
   await expect(nav.locator(".navc-t")).toHaveText("對話");
+  // 左側不顯示等待的提示 (改在對話列以點標示)
+  await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Agent" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "設定" })).toHaveCount(0);
-  // 頁首：核准 (待核准數)、通知、主題、使用者選單
+  // 頁首：新增對話 (＋)、配額 (兩個圓餅)、核准 (待核准數)、通知、主題、使用者選單
   const banner = page.getByRole("banner");
+  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
+  await expect(banner.locator(".hdr-quota .donut")).toHaveCount(2);
   await expect(banner.getByRole("link", { name: /^核准/ })).toHaveAttribute("href", "#/approvals");
   await page.getByRole("button", { name: "使用者選單" }).click();
   await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
@@ -67,7 +71,9 @@ test("導覽：上面為總覽、新增對話、任務、GitLab，下面為對�
   await page.goto("/#/tasks?id=12");
   await expect(nav.getByRole("link", { name: "任務" })).toHaveAttribute("aria-current", "page");
   await page.goto("/#/chats/new");
-  await expect(nav.getByRole("link", { name: "新增對話" })).toHaveAttribute("aria-current", "page");
+  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/#/chats");
+  await expect(nav.getByRole("link", { name: "全部對話" })).toHaveAttribute("aria-current", "page");
   await done();
 });
 

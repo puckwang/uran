@@ -1,4 +1,4 @@
-// 對話頁 (docs/web/chats.md) 的 E2E：新對話 → 即時看到輸出 → 回答權限詢問 → 送出下一句、變更分頁、任務的立即開始。
+// 對話頁 (docs/web/chats.md) 的 E2E：新對話 → 即時看到輸出 → 回答權限詢問 → 送出下一句、封存的分群、任務的立即開始。
 // 假伺服器 (e2e/server.mjs) 以計時器模擬回合，只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
@@ -43,11 +43,12 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await login(page);
   // 沒有對話：導覽的清單與全部對話頁都顯示「沒有對話」
   const nav = page.getByRole("navigation", { name: "主要" });
+  const banner = page.getByRole("banner");
   await expect(nav.locator(".navc-empty")).toHaveText("沒有對話");
-  await nav.getByRole("link", { name: "對話", exact: true }).click();
+  await nav.getByRole("link", { name: "全部對話" }).click();
   await expect(page.locator("main h1")).toHaveText("全部對話");
   await expect(page.locator("main .empty")).toHaveText("沒有對話");
-  await nav.getByRole("link", { name: "新增對話" }).click();
+  await banner.getByRole("link", { name: "新增對話" }).click();
   // 新對話不是對話框：右側直接輸入第一句 (同 Claude 網頁版)；不再列出 Agent 在哪裡執行的說明
   await expect(page).toHaveURL(/#\/chats\/new$/);
   const pane = page.getByRole("region", { name: "新對話" });
@@ -72,7 +73,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(ghost.getByRole("textbox", { name: "第一句" })).toBeDisabled();
   await expect(ghost.getByRole("combobox", { name: "Agent" })).toContainText("選擇 Agent");
   await expect(page).toHaveURL(/agent=ghost$/);
-  await nav.getByRole("link", { name: "新增對話" }).click();
+  await banner.getByRole("link", { name: "新增對話" }).click();
   await expect(page).toHaveURL(/#\/chats\/new$/);
   // Shift+Enter 換行，Enter 送出
   await first.fill("在 team/app");
@@ -115,14 +116,16 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");
   await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
   // 導覽：等你回答的數字與清單上的點
-  const navChats = nav.locator(".nav-wait");
-  await expect(navChats).toHaveText("1 個詢問等你回答");
+  // 左側不顯示「N 個詢問等你回答」，只在對話列以點標示；頭像外框為執行中
+  await expect(nav.getByText(/詢問等你/)).toHaveCount(0);
   await expect(nav.locator(".navc-row .navc-dot")).toHaveCount(1);
+  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/run/);
   await card.getByRole("button", { name: "允許" }).click();
   await expect(card.locator(".ch-permit-r")).toContainText("已允許");
   await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
-  await expect(main.locator(".ch-end")).toContainText("回合結束");
-  await expect(navChats).toHaveCount(0);
+  // 正常的回合結束不顯示
+  await expect(main.locator(".ch-end")).toHaveCount(0);
+  await expect(nav.locator(".navc-row .navc-dot")).toHaveCount(0);
 
   // 下一句
   const box = page.getByRole("textbox", { name: "下一句" });
@@ -142,13 +145,20 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await page.getByRole("dialog", { name: "封存對話" }).getByRole("button", { name: "封存" }).click();
   await expect(box).toBeDisabled();
   await expect(box).toHaveAttribute("placeholder", "對話已封存，取消封存後可以送出");
-  // 封存的對話不在導覽的清單；全部對話頁的「全部」看得到
+  // 封存的對話在「已封存」群組 (預設收起)：導覽與全部對話頁都一樣
   await expect(nav.locator(".navc-row")).toHaveCount(0);
+  const navArch = nav.getByRole("button", { name: /已封存/ });
+  await expect(navArch).toHaveAttribute("aria-expanded", "false");
+  await expect(navArch).toContainText("1");
   const url = page.url();
-  await nav.getByRole("link", { name: "對話", exact: true }).click();
+  await nav.getByRole("link", { name: "全部對話" }).click();
   await expect(page.locator(".ch-row")).toHaveCount(0);
-  await page.getByRole("button", { name: "全部" }).click();
+  await page.locator("main").getByRole("button", { name: /已封存/ }).click();
   await expect(page.locator(".ch-row")).toHaveCount(1);
+  await expect(page.locator(".ch-row .av-ring")).toHaveClass(/off/);
+  // 展開的狀態存在這個瀏覽器 (導覽與全部對話共用)
+  await expect(navArch).toHaveAttribute("aria-expanded", "true");
+  await expect(nav.locator(".navc-row")).toHaveCount(1);
   await page.goto(url);
   await main.getByRole("button", { name: "對話操作" }).click();
   await expect(page.getByRole("menuitem", { name: "封存…" })).toHaveCount(0);
@@ -160,7 +170,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await done();
 });
 
-test("對話：拒絕權限詢問；變更分頁以純文字顯示 diff，只列登記的 repo", async ({ page }) => {
+test("對話：拒絕權限詢問 (失敗的回合結束仍顯示)；沒有變更分頁", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/agents/main");
@@ -179,17 +189,10 @@ test("對話：拒絕權限詢問；變更分頁以純文字顯示 diff，只列
   await expect(main.locator(".ch-end")).toContainText("回合失敗");
   await expect(main.locator(".ch-end pre")).toHaveText("the user denied this tool call");
 
-  // 變更：repo 選單與 diff (HTML 只當文字)
-  await main.getByRole("tab", { name: "變更" }).click();
-  await expect(main.getByRole("combobox", { name: "Repo" })).toContainText("gitlab/group/app/1/repo");
-  await expect(main.locator(".chip")).toHaveText("1 個檔案 · +2 −0");
-  await expect(main.locator(".ch-diff-t")).toContainText("+// <img src=x onerror=alert(1)>");
-  await expect(main.locator(".ch-diff-t img")).toHaveCount(0);
-  await expect(main.locator(".dl-add")).toHaveCount(2);
-  await expect(main.locator(".dl-file").first()).toHaveText("diff --git a/src/lib/csv.ts b/src/lib/csv.ts");
+  // 對話頁不再有「變更」分頁
+  await expect(page.getByRole("tab", { name: "變更" })).toHaveCount(0);
 
   // 失敗後仍可送出下一句
-  await main.getByRole("tab", { name: "對話" }).click();
   await page.getByRole("textbox", { name: "下一句" }).fill("再試一次");
   await page.getByRole("button", { name: "送出" }).click();
   await expect(main.locator(".ch-text").last()).toHaveText("已處理：再試一次");
@@ -207,7 +210,8 @@ test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話
   await expect(main.getByRole("region", { name: "權限詢問" }).getByRole("button", { name: "允許" })).toBeVisible();
   await main.getByRole("button", { name: "停止" }).click();
   await expect(main.getByRole("region", { name: "權限詢問" }).locator(".ch-permit-r")).toContainText("已拒絕");
-  await expect(main.locator(".ch-end")).toContainText("回合結束");
+  await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", /^回覆 /);
+  await expect(main.locator(".ch-end")).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
 
   await page.goto("/#/tasks?id=18");
@@ -317,6 +321,20 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(board.getByText("審 MR !42，重點看權限檢查")).toBeVisible();
   // 主對話的喚醒回合顯示為系統說明
   await expect(page.locator(".ch-notice").first()).toBeVisible();
+  // Thread 的計畫 (Task 工具)：卡片顯示完成數，開啟後頂端有進度與進行中的項目，點開列出所有項目 (文字只當純文字)
+  const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
+  await expect(login30.locator(".plan-n")).toHaveText("2/4");
+  await expect(login30.getByRole("progressbar", { name: "計畫完成 2/4" })).toBeVisible();
+  await login30.click();
+  const planned = page.getByRole("region", { name: "Thread" }).getByRole("region", { name: "計畫" });
+  const planHead = planned.getByRole("button", { name: /計畫/ });
+  await expect(planHead).toHaveAttribute("aria-expanded", "false");
+  await expect(planned.locator(".plan-cur")).toHaveText("修正並補測試 <img src=x onerror=alert(1)>");
+  await planHead.click();
+  await expect(planned.locator(".plan-s")).toHaveText(["已完成：重現逾時", "已完成：找出 TTL 的單位錯誤", "進行中：修正並補測試 <img src=x onerror=alert(1)>", "未開始：開 MR"]);
+  await expect(planned.locator("img")).toHaveCount(0);
+  await expect(planned.locator(".plan-s.in_progress")).toHaveCount(1);
+  await page.goto(`/#/chats/${main}`);
   // 點 Thread：在右分割開啟，標出主對話的指示
   await board.getByText("審 MR !42，重點看權限檢查").click();
   await expect(page).toHaveURL(new RegExp(`${main}\\?side=00000000-0000-4000-8000-000000000004$`));

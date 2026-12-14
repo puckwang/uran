@@ -1,18 +1,27 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
-import { navChats } from "../src/components/NavChats";
+import { chatRing, navChats } from "../src/components/NavChats";
 import { quotaText } from "../src/components/Shell";
 
 describe("左側導覽的對話清單", () => {
   const rows = [
-    { id: "a", parent: null, state: "idle" },
-    { id: "b", parent: "a", state: "waiting" },
-    { id: "c", state: "running" },
-    { id: "d", parent: null, state: "closed" },
+    { id: "a", parent: null, state: "idle", agent: "main" },
+    { id: "b", parent: "a", state: "waiting", agent: "dev" },
+    { id: "c", state: "running", agent: "dev" },
+    { id: "d", parent: null, state: "closed", agent: "main" },
+    { id: "e", parent: "a", state: "closed", agent: "dev" },
   ];
-  it("預設不列 Thread 與封存的對話；篩選打開時列出 Thread", () => {
-    expect(navChats(rows, false).map((c) => c.id)).toEqual(["a", "c"]);
-    expect(navChats(rows, true).map((c) => c.id)).toEqual(["a", "b", "c"]);
+  const ids = (x: { open: { id: string }[]; archived: { id: string }[] }) => [x.open.map((c) => c.id), x.archived.map((c) => c.id)];
+  it("分成未封存與已封存；預設不列 Thread，篩選打開時列出", () => {
+    expect(ids(navChats(rows, false))).toEqual([["a", "c"], ["d"]]);
+    expect(ids(navChats(rows, true))).toEqual([["a", "b", "c"], ["d", "e"]]);
+  });
+  it("依 Agent 篩選", () => {
+    expect(ids(navChats(rows, true, "dev"))).toEqual([["b", "c"], ["e"]]);
+    expect(ids(navChats(rows, false, "nobody"))).toEqual([[], []]);
+  });
+  it("頭像外框：完成綠、執行中與等你回答橘、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
+    expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "run", "run", "idle", "off", "bad", "idle"]);
   });
 });
 

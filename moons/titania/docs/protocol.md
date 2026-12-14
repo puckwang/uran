@@ -14,11 +14,11 @@
     - `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除
     - `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕
     - 寫入後清除快取
-- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, supervises}`
+- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, supervises, icon}`
     - `supervises` 為這個 Agent 監督的 Agent (不是 supervisor 時為空)
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
-- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, supervises, supervisors, coordinates, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
+- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, supervises, supervisors, coordinates, icon, parallel, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json；`supervisors` 為監督這個 Agent 的 Agent
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}`
     - `container` 為 `running`、`stopped`、`unknown`
@@ -71,6 +71,7 @@
 - `GET /api/forwards/ports`：`[{environment, port, process}]`
     - `process` 為空字串
 - `POST /api/tasks/mr`：`{id}`
+- `POST /api/tasks/dispatch`：`{results: [{kind, project, iid, task_id, state, note}]}`；`state` 為 `queued` (排入分派佇列)、`assigned` (只建立並指定；排入失敗時 `note` 為原因)、`failed` (`note` 為原因，`task_id` 為 `null`)；WebUI 以專案 id 送出，已有進行中任務的項目為 `failed` (op `tasks.dispatch`)
 - `GET /api/tasks?status=open|all&q=`：`TaskView[]`，含 `result`；最新的 200 筆，新的在前 (op `tasks.list`，args `{all, q}`：`q` 規則同稽核的關鍵字，core 去掉前後空白後以不分大小寫比對遮蔽後的標題，空字串不篩選)
 - `POST /api/tasks` `{title, body}`：`{id}`
 - `GET /api/approvals?status=pending|all`：`ApprovalView[]`
@@ -142,7 +143,7 @@
 - `GET /api/sessions`：`[{current, created_ms, last_ms}]`
     - 新登入的在前，不含 id 與 token
 - `POST /api/sessions/revoke-others`：`{revoked}`
-- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads}`，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
+- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads, plan}`；`plan` 為 `{done, total, current, steps: [{text, status}]}` 或 `null` (清單的 `steps` 為空，事件頁帶完整項目)；未封存的在前，見[計畫](../../../docs/web/chats.md#計畫)，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
     - `state`：`running`、`waiting`、`idle`、`review`、`failed`、`closed` (已封存)；`origin`：`web`、`auto`
     - `parent` 為主對話的 id (不是 Thread 時為 `null`)；`report` 為 Thread 最後一次回報 `{status, summary, ts_ms}` (摘要遮蔽秘密)，沒有時為 `null`；`threads` 為開過的 Thread 數
     - `permit` 為等待中的權限詢問 `{request_id, tool, input, truncated, sha256, expires_ms}` (`input` 遮蔽秘密、截到 16 KiB)，沒有時為 `null`

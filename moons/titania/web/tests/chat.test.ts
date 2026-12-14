@@ -14,8 +14,6 @@ import {
   checkChatText,
   cleanBlock,
   countdown,
-  diffKind,
-  diffStat,
   firstWaiting,
   groupEvents,
   mergeEvents,
@@ -233,19 +231,6 @@ describe("操作與輸入", () => {
     const tasks = [chat({ id: "x", task_id: 7, updated_ms: 1 }), chat({ id: "y", task_id: 7, updated_ms: 2 }), chat({ id: "z", task_id: 8 })];
     expect(chatOfTask(tasks, 7)?.id).toBe("y");
     expect(chatOfTask(tasks, 9)).toBeNull();
-  });
-});
-
-describe("diff", () => {
-  const diff = ["diff --git a/x b/x", "index 1..2 100644", "--- a/x", "+++ b/x", "@@ -1,2 +1,3 @@", " keep", "-old", "+new", "+more", "diff --git a/y b/y", "new file mode 100644", "@@ -0,0 +1 @@", "+y"].join("\n");
-
-  it("檔案數與增減行數 (不含 ---、+++ 標頭)", () => {
-    expect(diffStat(diff)).toEqual({ files: 2, add: 3, del: 1 });
-    expect(diffStat("")).toEqual({ files: 0, add: 0, del: 0 });
-  });
-
-  it("每一行的種類", () => {
-    expect(diff.split("\n").map(diffKind)).toEqual(["file", "file", "file", "file", "hunk", "ctx", "del", "add", "add", "file", "file", "hunk", "add"]);
   });
 });
 

@@ -38,6 +38,12 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 type Cache = Mutex<HashMap<String, (Instant, Value)>>;
 
+/// 清單一列的 uran 任務：編號、狀態、處理中或指定的 Agent
+fn task_ref(mask: &Masker, t: &crate::tasks::Task) -> Value {
+    let agent = t.claimed_by.as_deref().or(t.assignee.as_deref()).map(|a| mask.field(a));
+    json!({"id": t.id, "status": t.status.as_str(), "agent": agent})
+}
+
 fn cache() -> &'static Cache {
     static C: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
@@ -163,9 +169,7 @@ fn decorate(
         .into_iter()
         .map(|(it, mut r)| {
             clean(&mut r, mask, cfg, &it.kind);
-            r["task"] = tasks
-                .get(&it)
-                .map_or(Value::Null, |t| json!({"id": t.id, "status": t.status.as_str()}));
+            r["task"] = tasks.get(&it).map_or(Value::Null, |t| task_ref(mask, t));
             r["watched"] = json!(watched.contains(&it));
             if with_news {
                 r["news"] = seen
@@ -304,7 +308,7 @@ pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Us
                 "state": state,
                 "news": w.news,
                 "news_ms": w.news_ms,
-                "task": tasks.get(&w.item).map_or(Value::Null, |t| json!({"id": t.id, "status": t.status.as_str()})),
+                "task": tasks.get(&w.item).map_or(Value::Null, |t| task_ref(mask, t)),
             })
         })
         .collect();

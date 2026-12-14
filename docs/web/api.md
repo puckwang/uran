@@ -18,7 +18,8 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`) |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`) |
+| | `icon`、`parallel` 省略時為無、`1` |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
@@ -38,6 +39,8 @@
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |
 | `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body}` |
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |
+| `POST /api/tasks/dispatch` | [批次分派](gitlab.md#批次分派)：`{agent, items: [{kind, project, iid}], body, start}`，`items` 1 到 50 個、不重複；結果逐項列出 |
+| | `start` 為 `true` 時放寬 (排入分派佇列) |
 | `POST /api/tasks/transfer` | 轉移：`{id, to}` |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |

@@ -81,7 +81,7 @@ function initialAgents() {
   return {
     main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
-    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15 }),
+    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye" }),
   };
 }
 
@@ -178,6 +178,7 @@ const CONFIG_DEFAULTS = {
   "web.chat_minutes": 300,
   "web.max_hours": 12,
 };
+const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"];
 const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
 const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
@@ -226,6 +227,7 @@ function initialPending() {
 const state = {
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
+  dispatched: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
@@ -485,7 +487,7 @@ const removedAgents = () => [{ name: "old-bot", environment: "default", auto_unt
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, supervises: a.supervises };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, supervises: a.supervises, icon: a.icon ?? null };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -582,6 +584,23 @@ function termsView() {
     return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：Environment ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
   if (auth === "oauth" && people.length === 1) return { auth, level: "single", people, environments: [], message: "使用 Claude 訂閱 (OAuth)：只能由你本人觸發，請勿用自動化代替他人觸發。" };
   return { auth, level: "none", people, environments: [], message: null };
+}
+
+/** GitLab 頁的清單 (假資料)：MR 4 個 (一個已有處理中的任務)、Issue 2 個 */
+function gitlabRows() {
+  const row = (kind, iid, title, extra = {}) => ({
+    kind, project_id: 7, path: "group/app", iid, title, state: "opened", author: "alice", untrusted: false,
+    created_at: iso(-48), updated_at: iso(-iid / 10), labels: [], user_notes_count: iid % 5, web_url: `https://gitlab.example.com/group/app/-/${kind === "mr" ? "merge_requests" : "issues"}/${iid}`,
+    draft: false, task: null, watched: false, ...extra,
+  });
+  return [
+    row("mr", 34, "修正登入流程", { labels: ["agent::review", "bug"], task: { id: 12, status: "claimed", agent: "main" } }),
+    row("mr", 35, "匯出 CSV", { labels: ["feature"] }),
+    row("mr", 36, "升級相依套件", { draft: true, author: "mallory", untrusted: true }),
+    row("mr", 37, "改善錯誤訊息", { labels: ["ux"] }),
+    row("issue", 9, "匯出 CSV 時欄位亂碼", { labels: ["bug"] }),
+    row("issue", 10, "支援深色主題的圖表"),
+  ];
 }
 
 /** 測試用：多種風險的待核准 (/__e2e/approvals?add=1) */
@@ -836,7 +855,7 @@ function seedCoordinator() {
     { kind: "tool_result", text: "ok" },
     { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
   ]);
-  const t2 = chat("auto-1", "修登入 30 分鐘就逾時", "running", 0, { parent: p, turn: 2, report: { status: "note", summary: "找到原因：session TTL 用了分鐘當秒", ts_ms: now - 20 * min } });
+  const t2 = chat("auto-1", "修登入 30 分鐘就逾時", "running", 0, { parent: p, turn: 2, report: { status: "note", summary: "找到原因：session TTL 用了分鐘當秒", ts_ms: now - 20 * min }, plan: { done: 2, total: 4, current: "修正並補測試 <img src=x onerror=alert(1)>", steps: [{ text: "重現逾時", status: "completed" }, { text: "找出 TTL 的單位錯誤", status: "completed" }, { text: "修正並補測試 <img src=x onerror=alert(1)>", status: "in_progress" }, { text: "開 MR", status: "pending" }] } });
   ev(t2, [{ kind: "user", from: "main", text: "修登入 30 分鐘就逾時的 bug，應為 8 小時" }, { kind: "text", text: "TTL 單位寫錯，已修正。" }, { kind: "turn_end", text: "failed: timeout", error: true, duration_ms: 900_000 }, { kind: "user", turn: 2, from: "main", text: "只跑 npm test -- auth，失敗就回報錯誤訊息" }, { kind: "tool_use", turn: 2, tool: "Bash", input: JSON.stringify({ command: "npm test -- auth" }, null, 2) }]);
   const t3 = chat("reviewer", "審 MR !42，重點看權限檢查", "review", 12, { parent: p, report: { status: "review_ready", summary: "發現 2 個問題 (DELETE 少擁有者檢查、分頁無上限)，留言草稿已備妥，等你確認後送出", ts_ms: now - 12 * min } });
   ev(t3, [{ kind: "user", from: "main", text: "審 MR !42，重點看權限檢查" }, { kind: "text", text: "## 審查結果\n\n1. `DELETE /api/items` 沒檢查擁有者 (高)\n2. `limit` 沒有上限 (中)" }, { kind: "tool_use", tool: "mcp__uran__report", input: JSON.stringify({ status: "review_ready", summary: "發現 2 個問題…" }, null, 2) },
@@ -1151,15 +1170,19 @@ async function handleApi(req, res, url) {
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
     if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return send(res, 400, { error: "invalid value", field: "name" });
     if (!state.environments.some((e) => e.name === b.environment)) return send(res, 409, { error: `environment ${b.environment} does not exist` });
-    // 同 proto：model 必填 (可為 null)、名稱的清單
+    // 同 proto：model 必填 (可為 null)、名稱的清單；icon、parallel 可省略 (null、1)
+    b.icon ??= null;
+    b.parallel ??= 1;
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "coordinates,environment,model,name,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "coordinates,environment,icon,model,name,parallel,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
+    if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
@@ -1177,7 +1200,7 @@ async function handleApi(req, res, url) {
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1343,6 +1366,22 @@ async function handleApi(req, res, url) {
     const id = state.nextTask++;
     state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: b.agent ?? null, untrusted: false, created: iso(0), updated: iso(0) });
     return send(res, 200, { id });
+  }
+  if (path === "/api/tasks/dispatch" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join(",") !== "agent,body,items,start" || typeof b.start !== "boolean" || typeof b.body !== "string") return send(res, 400, { error: "invalid arguments" });
+    if (!(b.agent in state.agents)) return send(res, 409, { error: `no agent ${b.agent}` });
+    if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 50) return send(res, 400, { error: "invalid value", field: "items" });
+    const keys = b.items.map((i) => `${i.kind}:${i.project}:${i.iid}`);
+    if (new Set(keys).size !== keys.length || !b.items.every((i) => (i.kind === "mr" || i.kind === "issue") && typeof i.project === "string" && Number.isInteger(i.iid) && i.iid > 0)) return send(res, 400, { error: "invalid value", field: "items" });
+    state.dispatched.push(...b.items.map((i) => ({ ...i, agent: b.agent, start: b.start })));
+    const results = b.items.map((i) => {
+      if (i.project === "missing/project") return { kind: i.kind, project: i.project, iid: i.iid, task_id: null, state: "failed", note: "not found" };
+      const id = state.nextTask++;
+      state.tasks.unshift({ id, title: i.kind === "issue" ? `Issue #${i.iid} (${i.project})` : `MR !${i.iid} (${i.project})`, body: b.body, status: "queued", source: "user", agent: b.agent, untrusted: false, created: iso(0), updated: iso(0) });
+      return { kind: i.kind, project: i.project, iid: i.iid, task_id: id, state: b.start ? "queued" : "assigned", note: null };
+    });
+    return send(res, 200, { results });
   }
   if (path === "/api/tasks/answer" && method === "POST") {
     const b = await readBody(req);
@@ -1573,7 +1612,10 @@ async function handleApi(req, res, url) {
   }
   // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
   if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
-  if (path === "/api/gitlab/list" && method === "GET") return send(res, 200, { items: [], page: 1, next_page: null });
+  if (path === "/api/gitlab/list" && method === "GET") {
+    const kind = url.searchParams.get("kind") === "issue" ? "issue" : "mr";
+    return send(res, 200, { items: gitlabRows().filter((r) => r.kind === kind), page: 1, next_page: null });
+  }
   if (path === "/api/pending") {
     const waiting = state.chats.filter((c) => c.view.state === "waiting").length;
     return send(res, 200, [
@@ -1883,6 +1925,7 @@ const server = createServer(async (req, res) => {
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
+    if (url.pathname === "/__e2e/dispatched") return send(res, 200, state.dispatched);
     // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)
     if (url.pathname === "/__e2e/agent-file") {
       state.agents[url.searchParams.get("name")][url.searchParams.get("file")] = url.searchParams.get("text");

@@ -63,6 +63,15 @@ export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) =>
 /** 左側導覽的對話清單：是否列出 Thread (子 Session) */
 export const navThreadsShown = prefStore<string>("uran.nav.threads", (raw) => (raw === "shown" ? "shown" : "hidden"));
 
+/** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
+export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
+
+/** 對話清單的已封存群組：預設收起 */
+export const archivedOpen = prefStore<string>("uran.chats.archived", (raw) => (raw === "open" ? "open" : "closed"));
+
+/** GitLab 頁的檢視：列表或卡片 */
+export const gitlabView = prefStore<string>("uran.gitlab.view", (raw) => (raw === "cards" ? "cards" : "list"));
+
 /** 對話內容的寬度 (窄、標準、寬、全寬) */
 export const CHAT_WIDTHS = ["narrow", "normal", "wide", "full"] as const;
 export type ChatWidth = (typeof CHAT_WIDTHS)[number];

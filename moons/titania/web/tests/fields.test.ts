@@ -140,12 +140,16 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     supervisors: [],
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1" };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
   it("Agent 設定：任一欄位不同就是修改", () => {
     expect(agentDirty(detail, { ...same, environment: "default" })).toBe(true);
+    expect(agentDirty(detail, { ...same, icon: "rocket" })).toBe(true);
+    expect(agentDirty(detail, { ...same, parallel: "2" })).toBe(true);
+    expect(agentDirty({ ...detail, parallel: 2 }, { ...same, parallel: "2" })).toBe(false);
+    expect(agentDirty({ ...detail, icon: "rocket" }, { ...same, icon: "rocket" })).toBe(false);
     // 模型：前後空白不算修改，清空 (預設) 算
     expect(agentDirty(detail, { ...same, model: " opus " })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "" })).toBe(true);

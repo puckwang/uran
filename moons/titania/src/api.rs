@@ -931,6 +931,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::TaskDispatch => {
+            let args: ag::TaskDispatch = try_parse!(structure(body));
+            let r = core.call::<ag::Dispatched>(user, Op::TasksDispatch(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(d) => json_response(StatusCode::OK, &d),
+                Err(e) => core_error(e),
+            }
+        }
         Route::TaskTransfer => write_op!(Op::TasksTransfer(try_parse!(structure(body)))),
         Route::TaskAnswer => write_op!(Op::TasksAnswer(try_parse!(structure(body)))),
         Route::Mirrors => list!(ag::MirrorView, Op::MirrorsList(Empty {})),

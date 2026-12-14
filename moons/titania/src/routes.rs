@@ -55,6 +55,7 @@ pub enum Route {
     EnvironmentRename,
     AgentRename,
     TaskMr,
+    TaskDispatch,
     TaskTransfer,
     TaskAnswer,
     Mirrors,
@@ -151,6 +152,8 @@ pub const CONFIG_BODY: usize = 64 * 1024;
 pub const LEARN_BODY: usize = 160 * 1024;
 /// Agent 的 CLAUDE.md、Tool 權限 (64 KB，跳脫後最多約兩倍)、MR 指定的內文
 pub const DOCUMENT_BODY: usize = 192 * 1024;
+/// 批次分派：50 項 (專案最長 255 bytes) 與內文 16 KiB (跳脫後最多約兩倍)
+pub const DISPATCH_BODY: usize = 64 * 1024;
 /// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
 pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
 /// 使用者層級的 CLAUDE.md、settings.json (256 KB)
@@ -165,13 +168,13 @@ impl Route {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
             | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel
             | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete | EnvironmentRename
-            | AgentRename | TaskMr | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm
-            | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
-            | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop
-            | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
-            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsUnqueue
-            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
+            | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
+            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
+            | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
+            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
+            | ChatsReopen | ChatsUnqueue | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder
+            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -191,6 +194,8 @@ impl Route {
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply | Route::PackagesRemove => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
+            // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
+            Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
@@ -289,7 +294,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 95] = [
+pub const FIXED: [(&str, Route); 96] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -323,6 +328,7 @@ pub const FIXED: [(&str, Route); 95] = [
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
+    ("/api/tasks/dispatch", Route::TaskDispatch),
     ("/api/tasks/transfer", Route::TaskTransfer),
     ("/api/tasks/answer", Route::TaskAnswer),
     ("/api/mirrors", Route::Mirrors),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView } from "../src/api/types";
 import { boardVisible, needsYou, THREAD_GROUPS } from "../src/components/ThreadBoard";
-import { canClose, canReopen, foldLabel, foldRows, quietItem, spawnedThread, type Item } from "../src/lib/chat";
+import { canClose, canReopen, foldLabel, foldRows, hiddenItem, quietItem, spawnedThread, type Item } from "../src/lib/chat";
 
 const t = (state: string) => ({ state }) as unknown as ChatView;
 const tool = (result: { text: string; error: boolean } | null, name = "mcp__uran__spawn_thread"): Item => ({ kind: "tool", seq: 1, tool: name, input: "", inputTruncated: false, summary: "", result: result && { ...result, truncated: false }, startedMs: null });
@@ -40,7 +40,7 @@ describe("Thread 面板", () => {
     expect(boardVisible("hidden", [t("waiting")])).toBe(false);
     expect(boardVisible("shown", [])).toBe(true);
   });
-  it("主對話折疊成功的 Thread 操作與正常的回合結束；spawn_thread、失敗、文字與通知不折", () => {
+  it("主對話折疊成功的 Thread 操作；正常的回合結束不顯示，失敗的回合照常顯示", () => {
     const ok = { text: "{}", error: false };
     const end = (seq: number, error = false): Item => ({ kind: "end", seq, text: "", error, truncated: false, durationMs: 1000, tokens: null });
     const text = (seq: number): Item => ({ kind: "text", seq, text: "x", truncated: false });
@@ -50,16 +50,20 @@ describe("Thread 面板", () => {
     expect(quietItem(tool(ok))).toBe(false);
     expect(quietItem(tool(ok, "Bash"))).toBe(false);
     expect(quietItem(end(1, true))).toBe(false);
-    const items = [text(1), read, { ...tool(ok, "mcp__uran__message_thread"), seq: 3 }, end(4), text(5), end(6)];
+    expect(hiddenItem(end(1))).toBe(true);
+    expect(hiddenItem(end(1, true))).toBe(false);
+    const items = [text(1), read, { ...tool(ok, "mcp__uran__message_thread"), seq: 3 }, end(4), text(5), end(6), end(7, true)];
     const rows = foldRows(items, true, 10);
     expect(rows.map((r) => [r.kind, r.index, r.kind === "fold" ? r.items.length : 1])).toEqual([
       ["item", 10, 1],
-      ["fold", 11, 3],
+      ["fold", 11, 2],
       ["item", 14, 1],
-      ["fold", 15, 1],
+      ["item", 16, 1],
     ]);
-    // 一般對話不折
-    expect(foldRows(items, false).every((r) => r.kind === "item")).toBe(true);
+    // 一般對話不折，正常的回合結束一樣不顯示
+    const plain = foldRows(items, false);
+    expect(plain.every((r) => r.kind === "item")).toBe(true);
+    expect(plain.map((r) => r.index)).toEqual([0, 1, 2, 4, 6]);
   });
   it("預設隱藏 tool 呼叫：連續的 tool 折成一列，開了 Thread 的 spawn_thread、文字、權限詢問不折", () => {
     const text = (seq: number): Item => ({ kind: "text", seq, text: "x", truncated: false });
@@ -81,8 +85,6 @@ describe("Thread 面板", () => {
     expect(foldRows(items, false, 0, false).every((r) => r.kind === "item")).toBe(true);
     expect(foldLabel([bash(2), bash(3, true)])).toBe("2 個 tool 呼叫、1 個失敗");
     const ok = { text: "{}", error: false };
-    const end: Item = { kind: "end", seq: 9, text: "", error: false, truncated: false, durationMs: null, tokens: null };
-    expect(foldLabel([{ ...tool(ok, "mcp__uran__read_thread"), seq: 1 }, bash(2), end])).toBe("1 個 Thread 操作、1 個 tool 呼叫、回合結束");
-    expect(foldLabel([end, { ...end, seq: 10 }])).toBe("2 個回合結束");
+    expect(foldLabel([{ ...tool(ok, "mcp__uran__read_thread"), seq: 1 }, bash(2)])).toBe("1 個 Thread 操作、1 個 tool 呼叫");
   });
 });

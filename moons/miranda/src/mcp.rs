@@ -887,7 +887,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "spawn_thread",
-            "description": "For a coordinator chat in the uran WebUI (agents.<you>.coordinates in settings): hand a piece of work to another agent as a thread. The thread starts a turn with your text (marked as coming from you, not the user) and runs with its own agent's permissions. When its turn ends, or it waits for the user's permission, uran wakes you with a short update. At most 20 open threads and 4 running per chat; a thread cannot open threads.",
+            "description": "For a coordinator chat in the uran WebUI (agents.<you>.coordinates in settings): hand a piece of work to another agent as a thread. The thread starts a turn with your text (marked as coming from you, not the user) and runs with its own agent's permissions. When its turn ends, or it waits for the user's permission, uran wakes you with a short update. Prefer handing independent pieces of work to threads (in parallel where they do not depend on each other) and keep only small steps yourself; give each thread a clear goal, scope and definition of done. Threads are told to plan their work as a task list first; the user sees its progress. At most 20 open threads and 4 running per chat; a thread cannot open threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

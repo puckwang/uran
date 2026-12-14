@@ -4697,9 +4697,11 @@ pub fn run(ctx: &Context) -> Result<()> {
         } else if ctx.cfg.gitlab.enabled {
             dlog!("gitlab is enabled but gitlab-bot-token is not set (uran secret set gitlab-bot-token)");
         }
-        // `uran auto`：期間內自動啟動 headless agent (沒有 GitLab 連線時不啟動)
+        // 任務回合的收尾
         let env = &env;
         scope.spawn(move || super::task_run::Runner::serve(ctx, env));
+        // 批次分派的佇列 (開始可能等容器啟動，不和收尾共用 thread)
+        scope.spawn(move || super::web_chats::dispatch_serve(ctx));
         // WebUI 的對話：回合的收尾、權限詢問的逾時、舊對話的清理
         scope.spawn(move || super::chat::serve(ctx, &env.secrets));
         // Thread：開始排入的回合、送達主對話的通知 (開始回合可能等容器啟動，不和收尾共用 thread)

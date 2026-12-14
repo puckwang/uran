@@ -143,6 +143,8 @@ pub struct Chat {
     pub report: Option<Report>,
     /// 這個回合回報了 `review_ready`：回合正常結束時進入 `review` (開始下一個回合時清除)
     pub review_pending: bool,
+    /// agent 的計畫 ([`Plan`] 的 JSON)
+    pub plan: Option<String>,
 }
 
 /// Thread 以 `report` 回報的內容
@@ -189,7 +191,7 @@ pub const MAX_WAKES_PER_HOUR: usize = 12;
 pub const MAX_PENDING_WAKES: usize = 50;
 
 const COLS: &str = "id, agent, environment, origin, state, task_id, title, turn, seq, bytes, created_ms, updated_ms, \
-                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending";
+                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let state: String = r.get(4)?;
@@ -219,6 +221,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
             _ => None,
         },
         review_pending: r.get::<_, i64>(18)? != 0,
+        plan: r.get(19)?,
     })
 }
 
@@ -351,11 +354,12 @@ impl Store {
     /// [`Store::chats`]，第二個值是還有更多 (超過 `limit` 段)
     pub fn chats_page(&self, all: bool, limit: usize) -> Result<(Vec<Chat>, bool)> {
         let limit = limit.min(MAX_LIST);
+        // 全部：未封存的在前 (封存的多時也不會擠掉很久沒有活動的未封存對話)
         let filter = if all { "" } else { "WHERE state != 'closed'" };
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {COLS} FROM chats {filter} ORDER BY updated_ms DESC, id LIMIT {}",
+                "SELECT {COLS} FROM chats {filter} ORDER BY state = 'closed', updated_ms DESC, id LIMIT {}",
                 limit + 1
             ))
             .map_err(|e| self.db(e))?;
@@ -678,6 +682,14 @@ impl Store {
             .map_err(|e| self.db(e))?;
         let rows = stmt.query_map([parent], row).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// agent 的計畫 ([`Plan`] 的 JSON；不更新 `updated_ms`：不是對話的活動)
+    pub fn chat_set_plan(&self, id: &str, plan: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET plan = ?2 WHERE id = ?1", params![id, plan])
+            .map(drop)
+            .map_err(|e| self.db(e))
     }
 
     /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`
@@ -1143,6 +1155,213 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         None => return None,
     }
     Some(out)
+}
+
+// ---------------------------------------------------------------- 計畫 (Task 工具)
+
+/// agent 以 Claude Code 的 Task 工具列出的計畫：`TodoWrite` 整份取代；`TaskCreate` 新增一項 (編號取自結果的
+/// `#N`)，`TaskUpdate` 依編號改狀態或文字 (`deleted` 移除)。文字遮蔽秘密、換掉看不見的字元、截到
+/// [`MAX_PLAN_TEXT`] 個字元，最多 [`MAX_PLAN_STEPS`] 項；只供顯示
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Plan {
+    pub steps: Vec<PlanItem>,
+    /// 還沒有結果的 `TaskCreate` (tool_use id → 項目的位置)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlanItem {
+    /// `TaskCreate` 的編號 (`TodoWrite` 的項目沒有)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub text: String,
+    /// `pending`、`in_progress`、`completed`
+    pub status: String,
+}
+
+use uran_web_proto::chats::{MAX_PLAN_STEPS, MAX_PLAN_TEXT};
+
+fn plan_status(s: Option<&str>) -> String {
+    match s {
+        Some(s @ ("in_progress" | "completed")) => s.into(),
+        _ => "pending".into(),
+    }
+}
+
+impl Plan {
+    pub fn parse(json: Option<&str>) -> Plan {
+        json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+    }
+
+    fn text(v: Option<&Value>, mask: &dyn Fn(&str) -> String) -> Option<String> {
+        let s = v?.as_str()?;
+        let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (t, _) = clean(&one, mask);
+        let t: String = t.chars().take(MAX_PLAN_TEXT).collect();
+        (!t.is_empty()).then_some(t)
+    }
+
+    /// claude 輸出的一行：有改變計畫時回 true
+    pub fn feed(&mut self, line: &str, mask: &dyn Fn(&str) -> String) -> bool {
+        // 先以字串篩選 (每行都會呼叫)
+        let creates = !self.pending.is_empty() && line.contains("tool_result");
+        if !creates
+            && !["TodoWrite", "TaskCreate", "TaskUpdate"]
+                .iter()
+                .any(|n| line.contains(n))
+        {
+            return false;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        // subagent (Task／Agent tool) 的輸出帶 parent_tool_use_id：它自己的待辦，不是這段對話的計畫
+        if v.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
+            return false;
+        }
+        let content = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let before = self.clone();
+        for c in &content {
+            match c.get("type").and_then(Value::as_str) {
+                Some("tool_use") if v.get("type").and_then(Value::as_str) == Some("assistant") => {
+                    let input = c.get("input").cloned().unwrap_or(Value::Null);
+                    match c.get("name").and_then(Value::as_str) {
+                        Some("TodoWrite") => {
+                            let Some(todos) = input.get("todos").and_then(Value::as_array) else {
+                                continue;
+                            };
+                            self.pending.clear();
+                            self.steps = todos
+                                .iter()
+                                .filter_map(|t| {
+                                    Some(PlanItem {
+                                        id: None,
+                                        text: Self::text(t.get("content"), mask)?,
+                                        status: plan_status(t.get("status").and_then(Value::as_str)),
+                                    })
+                                })
+                                .take(MAX_PLAN_STEPS)
+                                .collect();
+                        }
+                        Some("TaskCreate") => {
+                            let Some(text) = Self::text(input.get("subject"), mask) else {
+                                continue;
+                            };
+                            // TodoWrite 的清單與 Task 不混用：改用 Task 時重新開始
+                            if self.steps.iter().any(|s| s.id.is_none()) && self.pending.is_empty() {
+                                self.steps.retain(|s| s.id.is_some());
+                            }
+                            if self.steps.len() >= MAX_PLAN_STEPS {
+                                continue;
+                            }
+                            let use_id = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            self.steps.push(PlanItem {
+                                id: None,
+                                text,
+                                status: "pending".into(),
+                            });
+                            if !use_id.is_empty() {
+                                self.pending.push((use_id, self.steps.len() - 1));
+                            }
+                        }
+                        Some("TaskUpdate") => {
+                            let id = match input.get("taskId") {
+                                Some(Value::String(s)) => s.trim_start_matches('#').to_string(),
+                                Some(Value::Number(n)) => n.to_string(),
+                                _ => continue,
+                            };
+                            let Some(i) = self.steps.iter().position(|s| s.id.as_deref() == Some(id.as_str())) else {
+                                continue;
+                            };
+                            match input.get("status").and_then(Value::as_str) {
+                                Some("deleted") => {
+                                    self.steps.remove(i);
+                                    for p in &mut self.pending {
+                                        if p.1 > i {
+                                            p.1 -= 1;
+                                        }
+                                    }
+                                    continue;
+                                }
+                                Some(s) => self.steps[i].status = plan_status(Some(s)),
+                                None => {}
+                            }
+                            if let Some(t) = Self::text(input.get("subject"), mask) {
+                                self.steps[i].text = t;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some("tool_result") => {
+                    let use_id = c.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+                    let Some(k) = self.pending.iter().position(|p| p.0 == use_id) else {
+                        continue;
+                    };
+                    let (_, i) = self.pending.remove(k);
+                    let text = match c.get("content") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(Value::Array(parts)) => parts
+                            .iter()
+                            .filter_map(|p| p.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        _ => String::new(),
+                    };
+                    let failed = c.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    // 結果的 `#N` 為編號；建立失敗或看不出編號時移除 (之後的 TaskUpdate 對不上)
+                    let id = text
+                        .split('#')
+                        .nth(1)
+                        .map(|t| t.chars().take_while(char::is_ascii_digit).collect::<String>());
+                    match id.filter(|n| !n.is_empty() && !failed) {
+                        Some(n) if i < self.steps.len() => self.steps[i].id = Some(n),
+                        _ if i < self.steps.len() => {
+                            self.steps.remove(i);
+                            for p in &mut self.pending {
+                                if p.1 > i {
+                                    p.1 -= 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        *self != before
+    }
+
+    /// WebUI 的顯示 (沒有項目時為 `None`)
+    /// `steps` 為 false 時只帶進度 (清單用)
+    pub fn view(&self, steps: bool) -> Option<uran_web_proto::chats::PlanView> {
+        (!self.steps.is_empty()).then(|| uran_web_proto::chats::PlanView {
+            done: self.steps.iter().filter(|s| s.status == "completed").count() as u32,
+            total: self.steps.len() as u32,
+            current: self
+                .steps
+                .iter()
+                .find(|s| s.status == "in_progress")
+                .map(|s| s.text.clone()),
+            steps: if steps {
+                self.steps
+                    .iter()
+                    .map(|s| uran_web_proto::chats::PlanStep {
+                        text: s.text.clone(),
+                        status: s.status.clone(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
 }
 
 /// claude 建立 session 時的第一行 (`{"type":"system","subtype":"init",…}`)：有這行之後的回合才用 `--resume`
@@ -1663,6 +1882,21 @@ mod tests {
         let (list, more) = s.chats_page(true, 3).unwrap();
         assert_eq!((list.len(), more), (3, false));
         assert_eq!(s.chats_page(true, usize::MAX).unwrap().0.len(), 3);
+        // 全部：未封存的在前 (最近封存的不會擠掉很久沒有活動的未封存對話)
+        let old = "00000000-0000-4000-8000-000000000000";
+        s.conn
+            .execute("UPDATE chats SET updated_ms = 1 WHERE id = ?1", [old])
+            .unwrap();
+        for i in 1..3 {
+            s.conn
+                .execute(
+                    "UPDATE chats SET state = 'closed', updated_ms = ?2 WHERE id = ?1",
+                    params![format!("00000000-0000-4000-8000-{i:012}"), 1_000_000 + i],
+                )
+                .unwrap();
+        }
+        let (list, more) = s.chats_page(true, 1).unwrap();
+        assert_eq!((list[0].id.as_str(), more), (old, true));
     }
 
     #[test]
@@ -1824,6 +2058,163 @@ mod tests {
 
     fn no_mask(s: &str) -> String {
         s.replace("sekrit-token-123", "[secret]")
+    }
+
+    fn use_line(name: &str, id: &str, input: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}}}}"#
+        )
+    }
+
+    fn result_line(id: &str, text: &str, error: bool) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"{text}","is_error":{error}}}]}}}}"#
+        )
+    }
+
+    fn steps(p: &Plan) -> Vec<(Option<&str>, &str, &str)> {
+        p.steps
+            .iter()
+            .map(|s| (s.id.as_deref(), s.text.as_str(), s.status.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn plan_follows_todo_write() {
+        let mut p = Plan::default();
+        assert!(!p.feed(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+            &no_mask
+        ));
+        let first = use_line(
+            "TodoWrite",
+            "t1",
+            r#"{"todos":[{"content":"read  the\ncode","status":"completed","activeForm":"x"},{"content":"fix sekrit-token-123","status":"in_progress"},{"content":"test","status":"weird"},{"status":"pending"}]}"#,
+        );
+        assert!(p.feed(&first, &no_mask));
+        // 空白合併成一個、秘密遮蔽、不認得的狀態為 pending、沒有文字的項目略過
+        assert_eq!(
+            steps(&p),
+            [
+                (None, "read the code", "completed"),
+                (None, "fix [secret]", "in_progress"),
+                (None, "test", "pending")
+            ]
+        );
+        assert!(!p.feed(&first, &no_mask), "same list is no change");
+        // 整份取代
+        assert!(p.feed(
+            &use_line(
+                "TodoWrite",
+                "t2",
+                r#"{"todos":[{"content":"only","status":"completed"}]}"#
+            ),
+            &no_mask
+        ));
+        assert_eq!(steps(&p), [(None, "only", "completed")]);
+        // 看不見的字元換掉、截斷、項目數上限
+        let long = "a".repeat(MAX_PLAN_TEXT + 50);
+        let many: Vec<String> = (0..MAX_PLAN_STEPS + 5)
+            .map(|i| format!(r#"{{"content":"s{i}\u202e{long}","status":"pending"}}"#))
+            .collect();
+        p.feed(
+            &use_line("TodoWrite", "t3", &format!(r#"{{"todos":[{}]}}"#, many.join(","))),
+            &no_mask,
+        );
+        assert_eq!(p.steps.len(), MAX_PLAN_STEPS);
+        assert_eq!(p.steps[0].text.chars().count(), MAX_PLAN_TEXT);
+        assert!(p.steps[0].text.starts_with("s0\u{FFFD}a"));
+        // 輸入不是清單時不變
+        assert!(!p.feed(&use_line("TodoWrite", "t4", r#"{"todos":"nope"}"#), &no_mask));
+    }
+
+    #[test]
+    fn plan_follows_task_create_and_update() {
+        let mut p = Plan::parse(Some(r#"{"steps":[{"text":"old todo","status":"pending"}]}"#));
+        assert!(p.feed(
+            &use_line("TaskCreate", "c1", r#"{"subject":"plan","description":"d"}"#),
+            &no_mask
+        ));
+        assert!(p.feed(&use_line("TaskCreate", "c2", r#"{"subject":"build"}"#), &no_mask));
+        // TodoWrite 的清單被 Task 取代；編號取自結果
+        assert_eq!(steps(&p), [(None, "plan", "pending"), (None, "build", "pending")]);
+        assert!(p.feed(
+            &result_line("c1", "Task #1 created successfully: plan", false),
+            &no_mask
+        ));
+        assert!(p.feed(
+            &result_line("c2", "Task #2 created successfully: build", false),
+            &no_mask
+        ));
+        assert_eq!(
+            steps(&p),
+            [(Some("1"), "plan", "pending"), (Some("2"), "build", "pending")]
+        );
+        // 建立失敗：移除
+        p.feed(&use_line("TaskCreate", "c3", r#"{"subject":"bad"}"#), &no_mask);
+        assert!(p.feed(&result_line("c3", "error", true), &no_mask));
+        assert_eq!(p.steps.len(), 2);
+        // 更新狀態與文字；編號可帶 #；對不上的不變
+        assert!(p.feed(
+            &use_line("TaskUpdate", "u1", r##"{"taskId":"#1","status":"completed"}"##),
+            &no_mask
+        ));
+        assert!(p.feed(
+            &use_line(
+                "TaskUpdate",
+                "u2",
+                r#"{"taskId":"2","status":"in_progress","subject":"build it"}"#
+            ),
+            &no_mask
+        ));
+        assert!(!p.feed(
+            &use_line("TaskUpdate", "u3", r#"{"taskId":"9","status":"completed"}"#),
+            &no_mask
+        ));
+        assert_eq!(
+            steps(&p),
+            [(Some("1"), "plan", "completed"), (Some("2"), "build it", "in_progress")]
+        );
+        // 跨回合：存成 JSON 再讀回 (還沒有結果的 TaskCreate 也保留)
+        p.feed(&use_line("TaskCreate", "c4", r#"{"subject":"ship"}"#), &no_mask);
+        let mut back = Plan::parse(Some(&serde_json::to_string(&p).unwrap()));
+        assert!(back.feed(&result_line("c4", "Task #3 created", false), &no_mask));
+        assert!(back.feed(
+            &use_line("TaskUpdate", "u4", r#"{"taskId":"1","status":"deleted"}"#),
+            &no_mask
+        ));
+        assert_eq!(
+            steps(&back),
+            [(Some("2"), "build it", "in_progress"), (Some("3"), "ship", "pending")]
+        );
+        let v = back.view(true).unwrap();
+        assert_eq!((v.done, v.total, v.current.as_deref()), (0, 2, Some("build it")));
+        assert_eq!(v.steps.len(), 2);
+        assert_eq!(v.steps[1].text, "ship");
+        // 清單只帶進度
+        let brief = back.view(false).unwrap();
+        assert_eq!((brief.done, brief.total, brief.steps.len()), (0, 2, 0));
+        // 壞掉的 JSON 當成沒有計畫
+        assert_eq!(Plan::parse(Some("{")).view(true), None);
+        // 使用者的訊息 (type user) 裡的 tool_use 不算
+        let fake = r#"{"type":"user","message":{"content":[{"type":"tool_use","id":"x","name":"TaskCreate","input":{"subject":"injected"}}]}}"#;
+        assert!(!back.feed(fake, &no_mask));
+        // subagent 的 TodoWrite 不取代這段對話的計畫
+        let sub = r#"{"type":"assistant","parent_tool_use_id":"toolu_9","message":{"content":[{"type":"tool_use","id":"s1","name":"TodoWrite","input":{"todos":[{"content":"sub","status":"pending"}]}}]}}"#;
+        assert!(!back.feed(sub, &no_mask));
+        let main = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"s2","name":"TaskUpdate","input":{"taskId":"3","status":"completed"}}]}}"#;
+        assert!(back.feed(main, &no_mask));
+        // 50 項的 TodoWrite 之後仍可改用 TaskCreate (先清掉 TodoWrite 的清單)
+        let mut full = Plan::default();
+        let many: Vec<String> = (0..MAX_PLAN_STEPS)
+            .map(|i| format!(r#"{{"content":"t{i}","status":"pending"}}"#))
+            .collect();
+        full.feed(
+            &use_line("TodoWrite", "w", &format!(r#"{{"todos":[{}]}}"#, many.join(","))),
+            &no_mask,
+        );
+        assert!(full.feed(&use_line("TaskCreate", "n1", r#"{"subject":"fresh"}"#), &no_mask));
+        assert_eq!(steps(&full), [(None, "fresh", "pending")]);
     }
 
     #[test]

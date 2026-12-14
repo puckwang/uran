@@ -149,7 +149,7 @@ test("手機：全部對話與單一對話分開；對話在導覽的抽屜；�
   await page.goto("/#/chats");
   // 全部對話 (不自動打開第一個對話)
   await expect(page).toHaveURL(/#\/chats$/);
-  await page.getByRole("button", { name: "新增對話" }).click();
+  await page.getByRole("banner").getByRole("link", { name: "新增對話" }).click();
   const pane = page.getByRole("region", { name: "新對話" });
   const first = pane.getByRole("textbox", { name: "第一句" });
   await first.fill("在 team/app 加上匯出 CSV");
@@ -171,7 +171,7 @@ test("手機：全部對話與單一對話分開；對話在導覽的抽屜；�
   await page.getByRole("button", { name: "開啟導覽" }).click();
   const nav = page.getByRole("navigation", { name: "主要" });
   await expect(nav.locator(".navc-row")).toHaveCount(1);
-  await nav.getByRole("link", { name: "對話", exact: true }).click();
+  await nav.getByRole("link", { name: "全部對話" }).click();
   await expect(page).toHaveURL(/#\/chats$/);
   await expect(nav).toBeHidden();
   await expect(page.locator(".ch-row")).toHaveCount(1);

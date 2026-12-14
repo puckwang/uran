@@ -433,6 +433,7 @@ mod tests {
             parent: None,
             report: None,
             review_pending: false,
+            plan: None,
         }
     }
 

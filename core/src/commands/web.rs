@@ -1244,6 +1244,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
         Op::TasksMr(a) => super::web_agents::tasks_mr(ctx, &store()?, actor, a),
+        Op::TasksDispatch(a) => super::web_agents::tasks_dispatch(ctx, &store()?, actor, a),
         Op::TasksTransfer(a) => super::web_agents::tasks_transfer(ctx, &store()?, actor, a),
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
         Op::ClaudeGet(_) => super::web_agents::claude_get(ctx, mask),
@@ -3394,7 +3395,7 @@ mod tests {
         assert_eq!(
             r["result"],
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "sessions":1,"stuck_task":null,"configured":false,"supervises":[]}]),
+                    "sessions":1,"stuck_task":null,"configured":false,"supervises":[],"icon":null}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
