@@ -1353,7 +1353,11 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
             if !crate::git::valid_branch(&default) {
                 return Err("invalid default branch".into());
             }
-            crate::push::branch_allowed(cfg, &branch, &default)?;
+            // WebUI 建立的分支仍須在 bot 的前綴內 (之後 agent 可以直接推)
+            crate::push::branch_allowed(&branch, &default)?;
+            if !crate::push::prefixed(cfg, &branch) {
+                return Err("branch must start with the bot's branch prefix".into());
+            }
             let t = clean(&title, 255, true);
             if t.trim().is_empty() || t != title {
                 return Err("invalid title".into());

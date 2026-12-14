@@ -157,8 +157,7 @@ async fn scope_and_confidential_are_enforced() {
 async fn lists_filter_rows() {
     let (s, gl, c) = server().await;
     Mock::given(method("GET"))
-        .and(path("/api/v4/issues"))
-        .and(query_param("scope", "all"))
+        .and(path("/api/v4/projects/7/issues"))
         .and(query_param("search", "a&b"))
         .and(query_param("confidential", "false"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([

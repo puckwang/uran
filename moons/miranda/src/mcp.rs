@@ -582,7 +582,8 @@ const MAX_REVIEWERS: usize = 10;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PushArgs {
-    id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
     repo: String,
     branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -798,7 +799,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "push",
-            "description": "For a GitLab task you claimed: push a local branch of a repository registered to you (from checkout, clone or link_repo) to its project. The branch must start with one of the configured bot prefixes (default uran/); a non-fast-forward (force) push is allowed only on configured branches and usually needs approval; at most 50 commits and 50 MB; changes containing secrets are refused. If the changes touch CI configuration (.gitlab-ci.yml, .gitlab/) or rewrite the branch history, the call waits up to 10 minutes for the user's decision and returns approval_status approved: then call push again right away with approval_id (a push is not retried automatically); if nobody decides in time it returns pending_approval: call wait_approval, then again with approval_id.",
+            "description": "Push a local branch of a repository registered to you (from checkout, clone or link_repo) to its project; `git push` inside the repository does the same. id: the GitLab task the push belongs to (omitted: your claimed task for the same project, or a new repo task; the result returns the id). Any branch except the default branch: new branches and branches uran created are pushed directly; an existing branch somebody else created (or the source branch of somebody else's MR) follows gitlab.push_foreign (usually approval, fast-forward only). The user may require approval for every push. A non-fast-forward (force) push is allowed only on configured branches and usually needs approval; at most 50 commits and 50 MB; changes containing secrets are refused. If the changes touch CI configuration (.gitlab-ci.yml, .gitlab/) or rewrite the branch history, the call waits up to 10 minutes for the user's decision and returns approval_status approved: then call push again right away with approval_id (a push is not retried automatically); if nobody decides in time it returns pending_approval: call wait_approval, then again with approval_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -807,7 +808,7 @@ pub fn tools() -> Value {
                     "branch": {"type": "string", "minLength": 1, "maxLength": 255},
                     "approval_id": {"type": "integer", "minimum": 1}
                 },
-                "required": ["id", "repo", "branch"],
+                "required": ["repo", "branch"],
                 "additionalProperties": false
             }
         },
@@ -1466,7 +1467,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "push" => {
             let a: PushArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0
+            if a.id == Some(0)
                 || a.approval_id == Some(0)
                 || a.repo.is_empty()
                 || a.repo.len() > MAX_SHORT
@@ -2629,6 +2630,11 @@ mod tests {
         assert!(v("push", json!({"id": 1, "repo": s(MAX_SHORT + 1), "branch": "b"})).is_err());
         assert!(v("push", json!({"id": 1, "repo": "r", "branch": s(256)})).is_err());
         assert!(v("push", json!({"id": 1, "repo": "r", "branch": ""})).is_err());
+        // 任務可省略 (容器內的 git push)；0 與字串拒絕
+        assert!(v("push", json!({"repo": "r", "branch": "b"})).is_ok());
+        assert!(v("push", json!({"id": 0, "repo": "r", "branch": "b"})).is_err());
+        assert!(v("push", json!({"id": "1", "repo": "r", "branch": "b"})).is_err());
+        assert!(v("push", json!({"repo": "r", "branch": "b", "approval_id": 0})).is_err());
         // create_mr：title 1..=1024 bytes、description 0..=64 KiB
         assert!(
             v(

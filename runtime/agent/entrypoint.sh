@@ -26,6 +26,10 @@ key="url.https://github.com/.insteadOf"
 git config --global --unset-all "$key" 2>/dev/null || true
 git config --global --add "$key" "git@github.com:"
 git config --global --add "$key" "ssh://git@github.com/"
+# GitLab 的 repo：origin 是唯讀的 mirror (/mirrors/)，`git push` 改由 git-remote-uran 轉給 uran 的 MCP push
+key="url.uran::.pushInsteadOf"
+git config --global --unset-all "$key" 2>/dev/null || true
+git config --global --add "$key" "/mirrors/"
 
 # NuGet 沒有指定來源的環境變數：以使用者層級設定檔指向 Portia (檔案不存在時才寫入)
 nuget_dir="$HOME/.nuget/NuGet"

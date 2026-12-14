@@ -1585,6 +1585,17 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 這個分支是 uran 建立的 (push 時新建，記為 `branch_created <分支> @<專案>`；任何任務、任何 agent)。
+    pub fn branch_created(&self, project_id: u64, branch: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE event = ?1)",
+                [format!("branch_created {branch} @{project_id}")],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     /// push 過的分支與推到的專案 (`push <branch> @<project>`；舊版的 `push <branch>` 沒有專案)。
     pub fn pushed_project(&self, id: i64, branch: &str) -> Result<Option<Option<u64>>> {
         let mut stmt = self

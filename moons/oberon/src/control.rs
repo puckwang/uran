@@ -629,9 +629,15 @@ struct PushArgs {
     allow_force: bool,
     #[serde(default)]
     expect_replaces: Option<String>,
-    /// 推到別人開的 MR 的來源分支 (使用者已核准)
+    /// 推到別人的分支 (使用者已核准或設定為允許)
     #[serde(default)]
     allow_foreign: bool,
+    /// uran 建立的分支 (core 的紀錄)
+    #[serde(default)]
+    own_branch: bool,
+    /// 每次 push 都要核准 (`gitlab.approval.push = "ask"`)
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize)]
@@ -2107,6 +2113,8 @@ impl Link {
                         allow_force: a.allow_force,
                         expect_replaces: a.expect_replaces.as_deref(),
                         allow_foreign: a.allow_foreign,
+                        own_branch: a.own_branch,
+                        confirm: a.confirm,
                     },
                 )
                 .await;
@@ -2127,7 +2135,7 @@ impl Link {
                     return Err("invalid target branch".into());
                 }
                 let default = project.default_branch.clone().unwrap_or_default();
-                push::branch_allowed(&r.cfg, &a.branch, &default)?;
+                push::branch_allowed(&a.branch, &default)?;
                 let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
                 for mr in &open {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
