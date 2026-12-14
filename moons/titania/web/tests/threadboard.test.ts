@@ -12,7 +12,8 @@ describe("Thread 面板", () => {
     for (const s of ["waiting", "failed", "review", "running", "idle", "closed"]) {
       expect(THREAD_GROUPS.filter((g) => g.states.includes(s))).toHaveLength(1);
     }
-    expect(THREAD_GROUPS[0]).toMatchObject({ title: "等你處理", states: ["waiting", "failed"] });
+    expect(THREAD_GROUPS.map((g) => g.title)).toEqual(["處理中", "已封存"]);
+    expect(THREAD_GROUPS[1]).toMatchObject({ states: ["closed"], folded: true });
   });
   it("收起時的點：有等你回答或失敗的 Thread", () => {
     expect(needsYou([t("idle"), t("review")])).toBe(false);

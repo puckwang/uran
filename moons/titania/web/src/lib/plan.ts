@@ -17,3 +17,15 @@ export function planProgress(plan: PlanView | null | undefined): PlanProgress | 
 /** 一項的狀態文字 (螢幕閱讀器與 title) */
 export const STEP_LABEL: Record<string, string> = { completed: "已完成", in_progress: "進行中", pending: "未開始" };
 export const stepLabel = (status: string): string => STEP_LABEL[status] ?? "未開始";
+
+/** 計畫的完成比例 (0–1，頭像的進度外框)；沒有計畫時為 null */
+export function planFraction(plan: PlanView | null | undefined): number | null {
+  const p = planProgress(plan);
+  return p ? p.done / p.total : null;
+}
+
+/** 計畫進度的文字 (`計畫 2/4`，給 title 與螢幕閱讀器)；沒有計畫時為空字串 */
+export function planText(plan: PlanView | null | undefined): string {
+  const p = planProgress(plan);
+  return p ? `計畫 ${p.done}/${p.total}` : "";
+}

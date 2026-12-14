@@ -1560,6 +1560,12 @@ a.ag-todo-n {
   pointer-events: none;
 }
 
+/* 分行的提示 (`tipl`)：每一行照原樣 */
+.tip-layer.lines {
+  white-space: pre;
+  text-align: left;
+}
+
 .tip-layer.wide {
   white-space: normal;
   width: max-content;
@@ -4525,12 +4531,39 @@ button.ov-quota:hover {
   white-space: normal;
 }
 .ch-notice {
-  white-space: pre-wrap;
-  text-align: center;
-  align-self: center;
-  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   color: var(--dim);
+}
+.ch-notice p {
+  margin: 0;
+  white-space: pre-wrap;
+  text-align: center;
+}
+/* Thread 通知：頭像、標題 (一行，過長截斷) 與狀態 */
+.ch-wake {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 10px 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: inherit;
+  text-decoration: none;
+}
+.ch-wake:hover {
+  background: var(--hover);
+}
+.ch-wake-t {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fg);
 }
 .ch-text {
   padding: 2px 0;
@@ -4747,6 +4780,44 @@ button.ov-quota:hover {
 }
 .av-ring-bad {
   --av-ring: #dc2626;
+}
+/* 計畫進度的外框：環的長度為完成比例，顏色為狀態 */
+.av-prog {
+  position: relative;
+  flex: none;
+  margin: -3px;
+  display: inline-grid;
+  place-items: center;
+}
+.av-prog-sm {
+  width: 26px;
+  height: 26px;
+}
+.av-prog-md {
+  width: 34px;
+  height: 34px;
+}
+.av-prog svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.av-prog circle {
+  fill: none;
+  stroke-width: 3;
+}
+.av-prog-bg {
+  stroke: var(--av-ring);
+  opacity: 0.25;
+}
+.av-prog-fg {
+  stroke: var(--av-ring);
+  stroke-linecap: round;
+}
+.av-prog.av-ring-off .av {
+  filter: grayscale(1);
+  opacity: 0.7;
 }
 .av-name {
   display: inline-flex;
@@ -5678,9 +5749,39 @@ button.ov-quota:hover {
   align-items: baseline;
   font-weight: 600;
 }
+/* 卡片右上的「⋯」 */
+.co-li {
+  position: relative;
+}
+.co-li > .co-card {
+  padding-right: 34px;
+}
+.co-li > .menu-wrap {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.co-li .co-more {
+  opacity: 0;
+}
+.co-li:hover .co-more,
+.co-li:focus-within .co-more,
+.co-li .co-more[aria-expanded="true"] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .co-li .co-more {
+    opacity: 1;
+  }
+}
+/* 標題最多兩行，過長截斷 (完整標題在 title) */
 .co-card-tt {
   flex: 1;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .co-card-w {

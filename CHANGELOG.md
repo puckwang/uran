@@ -9,11 +9,12 @@
 
 ### Added
 - WebUI 新導覽：左側只留總覽、全部對話、任務、GitLab，下方為無限捲動的對話清單 (分未封存與已封存，已封存預設收起；篩選收在漏斗按鈕的選單：顯示 Thread、Agent；狀態以 Agent 頭像外框顏色表示)；新增對話為頂列的「＋」；「全部對話」頁放大顯示清單 (搜尋、依 Agent 篩選，同樣分封存群組)；設定、系統、稽核紀錄移到右上的使用者選單，核准移到頂列 (待核准數)；Agent、Environment 收進「設定 → 管理 Agent／管理 Environment」
-- WebUI 頂列右側以兩個圓餅圖顯示訂閱配額 (5 小時與每週，中間為百分比，75%、90% 變色)
+- WebUI 頂列右側以兩個圓餅圖顯示訂閱配額 (5 小時與每週，中間為百分比，顏色的門檻同總覽；hover 顯示重置時刻)
 - Agent 頭像可選圖示 (`agents.<名稱>.icon`，16 個圖示)，與同時執行的任務數 (`agents.<名稱>.parallel`，1–8，預設 1)
 - WebUI「GitLab」頁可切換卡片檢視 (同處理序列)，並可勾選多個 MR、Issue 批次分派給 Agent (`POST /api/tasks/dispatch`，最多 50 個)：立即開始時排隊，daemon 依 Agent 的同時執行數依序開始；不受信任的項目不自動開始
-- WebUI 對話顯示 Agent 的計畫進度：以 Task 工具 (`TodoWrite`、`TaskCreate`、`TaskUpdate`) 列出的步驟顯示在對話頂端 (完成數、進行中的項目，可展開)，Thread 卡片與對話清單顯示完成數；Thread 的提示詞要求先列計畫再實作
+- WebUI 對話顯示 Agent 的計畫進度：以 Task 工具 (`TodoWrite`、`TaskCreate`、`TaskUpdate`) 列出的步驟顯示在對話頂端 (完成數、進行中的項目，可展開)，Thread 卡片與對話清單以頭像外框的進度環表示；Thread 的提示詞要求先列計畫再實作
 - WebUI 對話頁：tool 呼叫預設隱藏，只顯示執行中的一個 (「⋯ → 顯示所有 tool 呼叫」)；「執行中」在所有訊息的最下面、與訊息同一欄；正常的回合結束不顯示；移除「變更」分頁；內容寬度可選窄、標準、寬、全寬；點 Thread 以左右分割在右側開啟 (寬度可拖曳)
+- MCP tool `spawn_thread` 可帶 `title` (1–60 字元)：Thread 在清單與面板上的短標題
 - WebUI 的 Secret 與「設定 → GitLab」有「建立 token」連結：GitHub 帶入 fine-grained PAT 的名稱與 Contents 讀寫；GitLab 依 `gitlab.url` 帶入名稱與 `api` scope (只限 https 網址)
 - WebUI 對話的回合進行中仍可輸入：送出的訊息排入 (最多 5 則，可取消)，回合結束後合併成下一個回合自動送出 (`POST /api/chats/unqueue`)
 - agent 可直接 push：`push` 不必帶任務 (用 claim 中的同專案任務或建立 repo 任務)，容器內的 `git push` 經 `git-remote-uran` 轉成 `push`；新分支與 uran 建立的分支直接推，別人的既有分支依新設定 `gitlab.push_foreign` (預設詢問，只限 fast-forward)，預設分支一律拒絕
@@ -50,6 +51,7 @@
 - WebUI 的 draft note 標示不是本任務建立的 (別的任務、已結束、來源不明)，可「只送出本任務的」，全部送出前列出它們；還沒送出的 draft 列在鈴鐺的待處理
 
 ### Changed
+- WebUI 主對話的 Thread 通知改為頭像、Thread 標題與狀態，不顯示 Thread 的 id 與給 Agent 的原文；Thread 面板只分處理中與已封存，卡片標題最多兩行、「⋯」可封存，「Thread」按鈕移到標題列右側
 - 主對話的提示詞與 `spawn_thread` 說明改為盡量把工作拆給 Thread
 - **不相容**：GitLab 操作的預設放寬：clone、push、開 MR、任務內留言、Issue 更新、接手未指派的任務預設允許；`approve`、`mr_update` 的開關預設開啟 (仍預設詢問)；從舊版升級時較嚴的舊值保留
 - `uran logs auto` 改為 `uran logs tasks` (任務回合的開始與結束)；WebUI 稽核的「Auto log」改為「任務執行」

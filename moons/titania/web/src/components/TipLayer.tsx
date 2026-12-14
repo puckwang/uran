@@ -38,7 +38,7 @@ export function TipLayer() {
       if (text === "") return hide();
       host = h;
       el.textContent = text;
-      el.className = h.classList.contains("tipb") ? "tip-layer wide" : "tip-layer";
+      el.className = h.classList.contains("tipb") ? "tip-layer wide" : h.classList.contains("tipl") ? "tip-layer lines" : "tip-layer";
       // 已開啟時重新開啟：移到 top layer 最上層 (開啟的對話框之上)
       if (isOpen()) el.hidePopover();
       el.showPopover();

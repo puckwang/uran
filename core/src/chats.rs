@@ -817,11 +817,16 @@ impl Store {
 
     /// 加入給主對話的通知：累積超過 [`MAX_PENDING_WAKES`] 時丟棄最舊的
     pub fn wake_add(&self, chat: &str, text: &str) -> Result<()> {
+        self.wake_add_shown(chat, text, None)
+    }
+
+    /// 同 [`Store::wake_add`]，另存給使用者看的形式 (`thread:<id>:<狀態>`)
+    pub fn wake_add_shown(&self, chat: &str, text: &str, shown: Option<&str>) -> Result<()> {
         self.immediate(|| {
             self.conn
                 .execute(
-                    "INSERT INTO chat_wakes (chat, text, created_ms) VALUES (?1, ?2, ?3)",
-                    params![chat, text, time::now_ms()],
+                    "INSERT INTO chat_wakes (chat, text, created_ms, shown) VALUES (?1, ?2, ?3, ?4)",
+                    params![chat, text, time::now_ms(), shown],
                 )
                 .map_err(|e| self.db(e))?;
             self.conn
@@ -840,12 +845,21 @@ impl Store {
 
     /// 還沒送達的通知 (先到的在前)：(id, 文字)
     pub fn wakes_pending(&self, chat: &str) -> Result<Vec<(i64, String)>> {
+        Ok(self
+            .wakes_pending_shown(chat)?
+            .into_iter()
+            .map(|(i, t, _)| (i, t))
+            .collect())
+    }
+
+    /// 還沒送達的通知 (先到的在前)：(id, 文字, 給使用者看的形式)
+    pub fn wakes_pending_shown(&self, chat: &str) -> Result<Vec<(i64, String, Option<String>)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, text FROM chat_wakes WHERE chat = ?1 AND delivered_ms IS NULL ORDER BY id")
+            .prepare("SELECT id, text, shown FROM chat_wakes WHERE chat = ?1 AND delivered_ms IS NULL ORDER BY id")
             .map_err(|e| self.db(e))?;
         let rows = stmt
-            .query_map([chat], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([chat], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }

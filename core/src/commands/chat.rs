@@ -2277,6 +2277,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             json!({"agent": "dev", "text": "  \n"}),
             json!({"agent": "dev", "text": "x", "parent": "y"}),
             json!({"agent": "dev"}),
+            // title：空白、超過 60 字元、型別錯誤
+            json!({"agent": "dev", "text": "x", "title": ""}),
+            json!({"agent": "dev", "text": "x", "title": " \n "}),
+            json!({"agent": "dev", "text": "x", "title": "字".repeat(61)}),
+            json!({"agent": "dev", "text": "x", "title": 1}),
         ] {
             assert!(
                 op("main", &session, Some(&ip), "spawn_thread", bad.clone()).is_err(),
@@ -2384,6 +2389,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let notes = s.wakes_pending(&main.id).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].1.contains("ready for review") && notes[0].1.contains("2 issues"));
+        // 給使用者看的只有 Thread 與狀態 (WebUI 以頭像、標題顯示)，不含給 agent 的原文
+        let shown = s.wakes_pending_shown(&main.id).unwrap();
+        assert_eq!(shown[0].2.as_deref(), Some(format!("thread:{tid}:review").as_str()));
+        let (_, _, notice) = super::super::threads::pending(&s, &main.id);
+        assert_eq!(notice.as_deref(), Some(format!("thread:{tid}:review").as_str()));
         let read = op("main", &session, Some(&ip), "read_thread", json!({"thread_id": tid})).unwrap();
         assert_eq!(read["state"], "review");
         assert_eq!(read["texts"][0]["text"], "done: 2 issues");
@@ -2431,9 +2441,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         };
         let mut ids = Vec::new();
         for i in 0..crate::tasks::chats::MAX_ACTIVE_THREADS {
-            let r = op("spawn_thread", json!({"agent": "dev", "text": format!("job {i}")})).unwrap();
+            let r = op(
+                "spawn_thread",
+                json!({"agent": "dev", "text": format!("job {i}\nwith details"), "title": format!(" 工作 {i} ")}),
+            )
+            .unwrap();
             ids.push(r["thread_id"].as_str().unwrap().to_string());
         }
+        // 標題用 title (去掉前後空白)，不用整段 text
+        assert_eq!(s.chat(&ids[1]).unwrap().unwrap().title, "工作 1");
         let audits = |f: &Fake| {
             let dir = f.ctx.home.root.join(crate::audit::HOST_DIR);
             let mut all = String::new();

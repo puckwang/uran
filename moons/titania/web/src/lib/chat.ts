@@ -391,3 +391,25 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
   }
   return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
 }
+
+/** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文 */
+export type NoticeLine = { kind: "thread"; id: string; state: "waiting" | "review" | "idle" | "failed" } | { kind: "text"; text: string };
+
+const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed)$/;
+
+export function noticeLines(text: string): NoticeLine[] {
+  const out: NoticeLine[] = [];
+  for (const line of text.split("\n")) {
+    const m = WAKE_LINE.exec(line);
+    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as "waiting" | "review" | "idle" | "failed" });
+    else if (line.trim() !== "") {
+      const last = out[out.length - 1];
+      if (last?.kind === "text") last.text += `\n${line}`;
+      else out.push({ kind: "text", text: line });
+    }
+  }
+  return out;
+}
+
+/** Thread 通知的狀態文字 */
+export const WAKE_TEXT: Record<"waiting" | "review" | "idle" | "failed", string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗" };

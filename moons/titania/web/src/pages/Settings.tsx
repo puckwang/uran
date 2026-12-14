@@ -1116,7 +1116,7 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
                 <span className="frow-t dim sec-at">
                   {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
                   {n === "github" && <TokenLink href={GITHUB_TOKEN_URL} tip="開啟 GitHub 的 fine-grained token 頁，已帶入名稱與 Contents 讀寫；repository 要自己選。" />}
-                  {n === "gitlab-bot-token" && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
+                  {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
               </FormRow>
             );

@@ -6,7 +6,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
 import type { AgentView, PendingItem, QuotaView } from "../api/types";
-import { liveQuota, quotaLabel } from "../lib/dashboard";
+import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
+import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
 import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
@@ -57,26 +58,30 @@ const PAGE_NAMES: Partial<Record<Page, string>> = {
   audit: "稽核紀錄",
 };
 
-/** 頂列的配額用量：5 小時與 7 天 (agent 回報；沒有回報時不顯示)。tone 依較高的一個 (75% 注意、90% 警告) */
-export function quotaText(q: QuotaView | null | undefined, nowS: number): { text: string; tip: string; tone: "ok" | "warn" | "bad" } | null {
+/**
+ * 頂列的配額用量：5 小時與 7 天 (agent 回報；沒有回報時不顯示)。色調的門檻同總覽 (齒輪的設定)，tone 依較高的一個；
+ * tip 為 hover 顯示的 5h、7d、已用與重置時間
+ */
+export function quotaText(q: QuotaView | null | undefined, nowS: number, o: Pick<Options, "warn" | "bad"> = DEFAULT_OPTIONS): { text: string; tip: string; tone: Tone3 } | null {
   const five = liveQuota(q?.five_hour, nowS);
   const week = liveQuota(q?.seven_day, nowS);
   if (!five && !week) return null;
   const max = Math.max(five?.used ?? 0, week?.used ?? 0);
   const parts = [five ? `5h ${five.used}%` : "", week ? `7d ${week.used}%` : ""].filter(Boolean);
-  const tips = [five ? `5 小時：已用 ${five.used}%，${quotaLabel(five, nowS)}` : "", week ? `7 天：已用 ${week.used}%，${quotaLabel(week, nowS)}` : ""].filter(Boolean);
-  return { text: parts.join(" · "), tip: `訂閱配額 (agent 回報，僅供參考)\n${tips.join("\n")}`, tone: toneOf(max) };
+  const line = (label: string, w: { used: number; resets_at: number }) => `${label}：已用 ${w.used}%，${quotaLabel(w, nowS)} (${shortTime(w.resets_at * 1000, nowS * 1000)})`;
+  const tips = [five ? line("5h", five) : "", week ? line("7d", week) : ""].filter(Boolean);
+  return { text: parts.join(" · "), tip: `${tips.join("\n")}\n訂閱配額，agent 回報，僅供參考`, tone: toneAt(max, o) };
 }
 
-const toneOf = (used: number): "ok" | "warn" | "bad" => (used >= 90 ? "bad" : used >= 75 ? "warn" : "ok");
+type Tone3 = "ok" | "warn" | "bad";
 
-/** 一個配額窗口的圓餅圖：中間為百分比，下方小字為窗口 */
-function Donut({ used, label }: { used: number; label: string }) {
+/** 一個配額窗口的圓餅圖：中間為百分比，顏色為級數 (窗口與重置時間在 hover 的提示) */
+function Donut({ used, o }: { used: number; o: Pick<Options, "warn" | "bad"> }) {
   const pct = Math.max(0, Math.min(100, Math.round(used)));
   const r = 13;
   const c = 2 * Math.PI * r;
   return (
-    <span className={`donut ${toneOf(pct)}`}>
+    <span className={`donut ${toneAt(pct, o)}`}>
       <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
         <circle className="donut-bg" cx="16" cy="16" r={r} />
         <circle className="donut-fg" cx="16" cy="16" r={r} strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 16 16)" />
@@ -85,7 +90,6 @@ function Donut({ used, label }: { used: number; label: string }) {
           <tspan className="donut-pc">%</tspan>
         </text>
       </svg>
-      <span className="donut-l">{label}</span>
     </span>
   );
 }
@@ -93,14 +97,15 @@ function Donut({ used, label }: { used: number; label: string }) {
 function Quota() {
   const q = useApi<QuotaView>("/api/quota", POLL).data;
   const nowS = Math.floor(Date.now() / 1000);
-  const v = quotaText(q, nowS);
+  const o = loadLayout().opts;
+  const v = quotaText(q, nowS, o);
   if (!v) return null;
   const five = liveQuota(q?.five_hour, nowS);
   const week = liveQuota(q?.seven_day, nowS);
   return (
-    <a className="hdr-quota" href={href({ page: "overview" })} title={v.tip} aria-label={`訂閱配額 ${v.text}`}>
-      {five && <Donut used={five.used} label="5h" />}
-      {week && <Donut used={week.used} label="7d" />}
+    <a className="hdr-quota tip tipl" href={href({ page: "overview" })} data-tip={v.tip} aria-label={`訂閱配額 ${v.text}`}>
+      {five && <Donut used={five.used} o={o} />}
+      {week && <Donut used={week.used} o={o} />}
     </a>
   );
 }

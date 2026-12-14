@@ -38,11 +38,18 @@ describe("頂列的配額用量", () => {
     expect(quotaText(q(null, null), now)).toBeNull();
     expect(quotaText(q(50, null, now - 1), now)).toBeNull();
   });
-  it("5 小時與 7 天；色調依較高的一個 (75% 注意、90% 警告)", () => {
+  it("5 小時與 7 天；色調依較高的一個，門檻同總覽 (預設 70%、85%，可傳入)", () => {
     expect(quotaText(q(12, 40), now)).toMatchObject({ text: "5h 12% · 7d 40%", tone: "ok" });
-    expect(quotaText(q(74, null), now)).toMatchObject({ text: "5h 74%", tone: "ok" });
-    expect(quotaText(q(75, 10), now)?.tone).toBe("warn");
-    expect(quotaText(q(10, 90), now)?.tone).toBe("bad");
-    expect(quotaText(q(12, null), now)?.tip).toContain("5 小時：已用 12%，10 分後重置");
+    expect(quotaText(q(69, null), now)).toMatchObject({ text: "5h 69%", tone: "ok" });
+    expect(quotaText(q(70, 10), now)?.tone).toBe("warn");
+    expect(quotaText(q(10, 85), now)?.tone).toBe("bad");
+    expect(quotaText(q(70, 10), now, { warn: 75, bad: 90 })?.tone).toBe("ok");
+    expect(quotaText(q(10, 90), now, { warn: 75, bad: 90 })?.tone).toBe("bad");
+  });
+  it("hover 的提示：5h、7d 各一行，已用、剩多久與重置時間", () => {
+    const tip = quotaText(q(12, 40), now)!.tip.split("\n");
+    expect(tip[0]).toMatch(/^5h：已用 12%，10 分後重置 \(\d{2}:\d{2}\)$/);
+    expect(tip[1]).toMatch(/^7d：已用 40%，1 天 0 小時後重置 \(\d{2}\/\d{2} \d{2}:\d{2}\)$/);
+    expect(tip[2]).toBe("訂閱配額，agent 回報，僅供參考");
   });
 });

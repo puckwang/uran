@@ -989,13 +989,18 @@ test("Claude 設定：貼網址或分支 (預覽顯示解析出的 commit)、可
 test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器；時間範圍；誘餌檔的鎖可解除；頂端列的配額與配額提醒；網路的一鍵允許", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  // 頁首右邊的配額：5 小時、每週兩個圓餅，中間為百分比，75% 以上變色
+  // 頁首右邊的配額：5 小時、每週兩個圓餅，中間為百分比，顏色為級數 (門檻同總覽：70%、85%)；5h、7d 與重置時間在 hover 的提示
   const quota = page.getByRole("banner").locator(".hdr-quota");
   await expect(quota).toHaveAttribute("aria-label", "訂閱配額 5h 42% · 7d 87%");
   await expect(quota.locator(".donut text")).toHaveText(["42%", "87%"]);
-  await expect(quota.locator(".donut-l")).toHaveText(["5h", "7d"]);
+  await expect(quota).not.toContainText("5h");
   await expect(quota.locator(".donut").nth(0)).toHaveClass(/ok/);
-  await expect(quota.locator(".donut").nth(1)).toHaveClass(/warn/);
+  await expect(quota.locator(".donut").nth(1)).toHaveClass(/bad/);
+  await quota.hover();
+  const tip = page.locator(".tip-layer");
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText(/^5h：已用 42%，.+重置 \(.+\)\n7d：已用 87%，.+重置 \(.+\)\n訂閱配額，agent 回報，僅供參考$/);
+  await page.mouse.move(0, 400);
   // 待處理 (頂列的鈴鐺)：誘餌檔停止的 Environment，解除前先確認
   const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
   await bell.click();

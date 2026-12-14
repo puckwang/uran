@@ -161,6 +161,8 @@ struct GuideArgs {
 struct SpawnThreadArgs {
     agent: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -454,6 +456,8 @@ const MAX_CHECKLIST_NAME: usize = 100;
 const MAX_GUIDANCE: usize = 2000;
 /// 主對話給 Thread 的文字 (bytes，同 WebUI 對話的一句)
 const MAX_THREAD_TEXT: usize = 64 * 1024;
+/// spawn_thread 的 `title` 上限 (字元，同 core)
+const MAX_THREAD_TITLE: usize = 60;
 /// `report` 的摘要 (字元)
 const MAX_REPORT: usize = 4000;
 /// `report` 的狀態
@@ -887,12 +891,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "spawn_thread",
-            "description": "For a coordinator chat in the uran WebUI (agents.<you>.coordinates in settings): hand a piece of work to another agent as a thread. The thread starts a turn with your text (marked as coming from you, not the user) and runs with its own agent's permissions. When its turn ends, or it waits for the user's permission, uran wakes you with a short update. Prefer handing independent pieces of work to threads (in parallel where they do not depend on each other) and keep only small steps yourself; give each thread a clear goal, scope and definition of done. Threads are told to plan their work as a task list first; the user sees its progress. At most 20 open threads and 4 running per chat; a thread cannot open threads.",
+            "description": "For a coordinator chat in the uran WebUI (agents.<you>.coordinates in settings): hand a piece of work to another agent as a thread. The thread starts a turn with your text (marked as coming from you, not the user) and runs with its own agent's permissions. When its turn ends, or it waits for the user's permission, uran wakes you with a short update. Prefer handing independent pieces of work to threads (in parallel where they do not depend on each other) and keep only small steps yourself; give each thread a clear goal, scope and definition of done, and a short title. Threads are told to plan their work as a task list first; the user sees its progress. At most 20 open threads and 4 running per chat; a thread cannot open threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "minLength": 1, "maxLength": 32},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT}
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT},
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "A short title the user sees for this thread (at most 60 characters), e.g. \"Fix login timeout\". Without it the first line of text is used."}
                 },
                 "required": ["agent", "text"],
                 "additionalProperties": false
@@ -1562,7 +1567,12 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "spawn_thread" => {
             let a: SpawnThreadArgs = serde_json::from_value(args).map_err(bad)?;
-            if !crate::valid_agent(&a.agent) || a.text.trim().is_empty() || a.text.len() > MAX_THREAD_TEXT {
+            let bad_title = a
+                .title
+                .as_deref()
+                .is_some_and(|t| t.trim().is_empty() || t.trim().chars().count() > MAX_THREAD_TITLE);
+            if !crate::valid_agent(&a.agent) || a.text.trim().is_empty() || a.text.len() > MAX_THREAD_TEXT || bad_title
+            {
                 return Err("invalid arguments for spawn_thread".into());
             }
             Ok(("spawn_thread", json!(a), None))
@@ -2516,6 +2526,34 @@ mod tests {
             )
             .is_err()
         );
+        // title：1–60 字元，空白與型別錯誤拒絕；沒有 title 時不送出這個欄位
+        let ok = v(
+            "spawn_thread",
+            json!({"agent": "dev", "text": "x", "title": "字".repeat(60)}),
+        )
+        .unwrap();
+        assert_eq!(ok.1["title"], json!("字".repeat(60)));
+        assert!(
+            v("spawn_thread", json!({"agent": "dev", "text": "x"}))
+                .unwrap()
+                .1
+                .get("title")
+                .is_none()
+        );
+        // 同 core：去掉前後空白後計算
+        assert!(
+            v(
+                "spawn_thread",
+                json!({"agent": "dev", "text": "x", "title": format!(" {} ", "字".repeat(60))})
+            )
+            .is_ok()
+        );
+        for bad in [json!("字".repeat(61)), json!(""), json!(" \t"), json!(1)] {
+            assert!(
+                v("spawn_thread", json!({"agent": "dev", "text": "x", "title": bad})).is_err(),
+                "{bad}"
+            );
+        }
         assert!(
             v(
                 "message_thread",

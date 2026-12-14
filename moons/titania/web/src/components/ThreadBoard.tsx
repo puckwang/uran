@@ -1,23 +1,25 @@
 // 對話頁右分割的 Thread 面板 (docs/web/threads.md#對話頁)：主對話開啟時，列出主對話的所有 Thread (點選後在右分割開啟)，
-// 依狀態分組：等你處理 (等你回答、失敗)、待審查、執行中、閒置、已封存 (收合)。預設收起，有 Thread 等你處理時自動展開；
+// 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示。預設收起，有 Thread 等你處理時自動展開；
 // 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
 
 import { useState } from "react";
 import type { ChatView } from "../api/types";
 import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
 import { Icon } from "./Icon";
-import { PlanMeter } from "./PlanBar";
-import { Dot, Txt, When, type Tone } from "./ui";
+import { chatRing } from "./NavChats";
+import { api } from "../api/client";
+import { canClose } from "../lib/chat";
+import { useAction } from "../lib/useApi";
+import { Menu } from "./Menu";
+import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
+import { planFraction, planText } from "../lib/plan";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 
-/** 分組的順序：要你處理的在前 */
+/** 分組：處理中 (未封存) 與已封存 (預設收合)；狀態看頭像外框 */
 export const THREAD_GROUPS: { key: string; states: readonly string[]; title: string; tone: Tone; folded?: boolean }[] = [
-  { key: "you", states: ["waiting", "failed"], title: "等你處理", tone: "warn" },
-  { key: "review", states: ["review"], title: "待審查", tone: "ok" },
-  { key: "running", states: ["running"], title: "執行中", tone: "run" },
-  { key: "idle", states: ["idle"], title: "閒置", tone: "off" },
+  { key: "active", states: ["running", "waiting", "review", "idle", "failed"], title: "處理中", tone: "run" },
   { key: "closed", states: ["closed"], title: "已封存", tone: "off", folded: true },
 ];
 
@@ -29,30 +31,28 @@ export function needsYou(threads: readonly ChatView[]): boolean {
 /** 面板是否打開：你選過的依你的選擇；沒選過 (`auto`) 時有 Thread 等你處理才打開 */
 export const boardVisible = (pref: string, threads: readonly ChatView[]): boolean => pref === "shown" || (pref === "auto" && needsYou(threads));
 
+/** 頭像 title 的計畫進度 */
+const planNote = (plan: ChatView["plan"]): string => (planText(plan) === "" ? "" : `，${planText(plan)}`);
+
 const REPORT: Record<string, string> = { review_ready: "待審查", blocked: "卡住", note: "回報" };
 
-function ThreadCard({ c, on, now, main }: { c: ChatView; on: boolean; now: number; main: string | null }) {
+function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView; on: boolean; now: number; main: string | null; busy?: boolean; onArchive?: (c: ChatView) => void }) {
   return (
-    <li>
+    <li className="co-li">
       <a href={main === null ? href({ page: "chats", id: c.id }) : href({ page: "chats", id: main, side: c.id })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
-        <span title={clean(c.agent)}>
-          <AgentAvatar name={c.agent} size="sm" />
+        <span title={`${clean(c.agent)}：${chatLabel(c.state).text}${planNote(c.plan)}`}>
+          <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
         </span>
         <span className="co-card-c">
           <span className="co-card-t">
             <span className="co-card-tt" title={clean(c.title)}>
               <Txt value={c.title} />
             </span>
+            {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
             <span className="co-card-w">
               <When ts={c.updated_ms} now={now} />
             </span>
           </span>
-          <PlanMeter plan={c.plan} />
-          {(c.state === "waiting" || c.state === "failed") && (
-            <span className="co-card-m">
-              <Dot tone={chatLabel(c.state).tone}>{chatLabel(c.state).text}</Dot>
-            </span>
-          )}
           {c.report && (
             <span className="co-card-r">
               <b>{REPORT[c.report.status] ?? clean(c.report.status)}：</b>
@@ -61,14 +61,41 @@ function ThreadCard({ c, on, now, main }: { c: ChatView; on: boolean; now: numbe
           )}
         </span>
       </a>
+      {/* 「⋯」：在整頁開啟、封存 (回合結束的才能封存) */}
+      <Menu label={`Thread 操作：${clean(c.title)}`} title="Thread 操作" buttonClass="icon-btn co-more" disabled={busy} button={<Icon name="more" />}>
+        {({ close }) => (
+          <>
+            <a role="menuitem" className="menu-item" href={href({ page: "chats", id: c.id })} onClick={() => close()}>
+              <Icon name="expand" />
+              開成整頁
+            </a>
+            {onArchive && canClose(c.state) && (
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  close(false);
+                  onArchive(c);
+                }}
+              >
+                <Icon name="box" />
+                封存…
+              </button>
+            )}
+          </>
+        )}
+      </Menu>
     </li>
   );
 }
 
 /** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
-export function ThreadBoard({ threads, open, main = null, onHide }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void }) {
+export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
   const now = Date.now();
   const [showClosed, setShowClosed] = useState(false);
+  const [archiving, setArchiving] = useState<ChatView | null>(null);
+  const act = useAction();
   const active = threads.filter((t) => t.state !== "closed").length;
   return (
     <aside className="co-board" aria-label="Thread">
@@ -80,6 +107,7 @@ export function ThreadBoard({ threads, open, main = null, onHide }: { threads: C
           <Icon name="x" />
         </button>
       </div>
+      <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {threads.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
       {THREAD_GROUPS.map((g) => {
         const rows = threads.filter((t) => g.states.includes(t.state)).sort((a, b) => b.updated_ms - a.updated_ms);
@@ -95,13 +123,28 @@ export function ThreadBoard({ threads, open, main = null, onHide }: { threads: C
             {!folded && (
               <ul className="co-cards">
                 {rows.map((c) => (
-                  <ThreadCard key={c.id} c={c} on={c.id === open} now={now} main={main} />
+                  <ThreadCard key={c.id} c={c} on={c.id === open} now={now} main={main} busy={act.busy} onArchive={setArchiving} />
                 ))}
               </ul>
             )}
           </section>
         );
       })}
+      <Confirm
+        message={archiving ? `封存 Thread「${clean(archiving.title)}」？` : null}
+        title="封存 Thread"
+        confirmLabel="封存"
+        facts={[
+          ["之後", "只能看；取消封存後可以再送出"],
+          ["保留", "封存後 30 天刪除"],
+        ]}
+        onCancel={() => setArchiving(null)}
+        onConfirm={() => {
+          const id = archiving?.id;
+          setArchiving(null);
+          if (id) void act.run(() => api("/api/chats/close", { method: "POST", body: { id } }), "已封存").then((ok) => ok && onChanged?.());
+        }}
+      />
     </aside>
   );
 }
@@ -119,10 +162,11 @@ export function ThreadBoardToggle({ threads, onShow }: { threads: readonly ChatV
 }
 
 /** 對話清單的頭像：開過兩段以上 Thread 的主對話改為方形，右下角標示 Thread 數 */
-export function ChatAvatar({ agent, threads, ring }: { agent: string; threads: number; ring?: AvatarRing }) {
-  if (threads < 2) return <AgentAvatar name={agent} ring={ring} />;
+export function ChatAvatar({ agent, threads, ring, progress = null }: { agent: string; threads: number; ring?: AvatarRing; progress?: number | null }) {
+  if (threads < 2) return <AgentAvatar name={agent} ring={ring} progress={progress} />;
   return (
     <span className="co-av" title={`主對話：${threads} 段 Thread`}>
+      {/* 方形頭像不畫圓形的進度環：只用外框顏色 */}
       <AgentAvatar name={agent} ring={ring} />
       <span className="co-av-b" aria-hidden="true">
         {threads > 99 ? "99+" : threads}

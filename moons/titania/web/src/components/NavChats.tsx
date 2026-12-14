@@ -5,12 +5,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatList, ChatView } from "../api/types";
 import { chatLabel } from "../lib/labels";
+import { planFraction, planText } from "../lib/plan";
 import { archivedOpen, navAgentFilter, navThreadsShown } from "../lib/prefs";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
-import { PlanMeter } from "./PlanBar";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
 import { POLL } from "./OverviewContext";
@@ -47,13 +47,12 @@ function Row({ c, current, onPick }: { c: ChatView; current: string | null; onPi
   const l = chatLabel(c.state);
   return (
     <li>
-      <a href={href({ page: "chats", id: c.id })} className={on ? "navc-row on" : "navc-row"} aria-current={on ? "page" : undefined} aria-label={`${clean(c.title)}，${clean(c.agent)}，${l.text}`} title={`${clean(c.title)} (${l.text})`} onClick={onPick}>
-        <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} />
+      <a href={href({ page: "chats", id: c.id })} className={on ? "navc-row on" : "navc-row"} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), l.text, planText(c.plan)].filter(Boolean).join("，")} title={`${clean(c.title)} (${[l.text, planText(c.plan)].filter(Boolean).join("，")})`} onClick={onPick}>
+        <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
         <span className="navc-row-t">
           {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        <PlanMeter plan={c.plan} />
         {c.state === "waiting" && <span className="navc-dot warn" aria-hidden="true" />}
       </a>
     </li>

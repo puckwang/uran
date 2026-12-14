@@ -441,17 +441,17 @@ a.menu-item {
   background: var(--bar-hover);
   text-decoration: none;
 }
+/* 顏色為級數，門檻同總覽 (頂列一律深色：用深色主題的色) */
 .donut {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  --donut: var(--bar-fg);
+  --donut: #4c9aff;
 }
 .donut.warn {
-  --donut: var(--warn-dot);
+  --donut: #f5b941;
 }
 .donut.bad {
-  --donut: #f87171;
+  --donut: #ff6b6b;
 }
 .donut circle {
   fill: none;
@@ -472,10 +472,6 @@ a.menu-item {
 .donut-pc {
   font-size: 7px;
   font-weight: 600;
-}
-.donut-l {
-  font-size: 11px;
-  color: var(--bar-dim);
 }
 
 /* 頂列右邊的核准：待核准數 */
@@ -812,10 +808,6 @@ a.menu-item {
   .donut svg {
     width: 28px;
     height: 28px;
-  }
-
-  .donut-l {
-    display: none;
   }
 
   .hdr-page {

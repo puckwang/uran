@@ -92,7 +92,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 不在自己的 `supervises` 時拒絕 | |
 | `guide` | `agent`：Agent 名稱；`task_id`：選用，≥ 1，只給處理那個任務的 session | `guidance_id`、`agent`、`task_id`、`pending` | |
 | | `text`：1..=2000 字元，不可只有空白 | 不在自己的 `supervises`、未取走的超過 20 則時拒絕 | |
-| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白 | `thread_id`、`agent`、`state` | |
+| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白 | `thread_id`、`agent`、`state` | |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；不在自己的 `coordinates`、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |

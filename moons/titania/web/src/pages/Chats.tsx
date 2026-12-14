@@ -1,7 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
@@ -10,7 +10,8 @@ import { Composer } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { PlanBar, PlanMeter } from "../components/PlanBar";
+import { PlanBar } from "../components/PlanBar";
+import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
@@ -18,6 +19,8 @@ import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, SearchBox, S
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
+  noticeLines,
+  WAKE_TEXT,
   runningTool,
   activeAsk,
   canClose,
@@ -68,20 +71,20 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
     <li className={nested ? "ch-nested" : undefined}>
       {fold}
       <a href={href({ page: "chats", id: c.id })} className={on ? "ch-row on" : "ch-row"} aria-current={on ? "page" : undefined}>
-        <ChatAvatar agent={c.agent} threads={threads} ring={chatRing(c.state)} />
+        <ChatAvatar agent={c.agent} threads={threads} ring={chatRing(c.state)} progress={planFraction(c.plan)} />
         <span className="ch-row-c">
         <span className="ch-row-t" title={clean(c.title)}>
           <Txt value={c.title} />
         </span>
         <span className="ch-row-m">
           <Dot tone={l.tone}>{l.text}</Dot>
+          {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
           <span>· {clean(c.agent)}</span>
           {c.origin === "auto" && <span>· Auto</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
           {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
           <span>· <When ts={c.updated_ms} now={now} /></span>
-          <PlanMeter plan={c.plan} />
         </span>
         </span>
       </a>
@@ -246,6 +249,30 @@ function AllChats() {
   );
 }
 
+/** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
+const ThreadsOf = createContext<readonly ChatView[]>([]);
+
+/** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
+function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
+  const threads = useContext(ThreadsOf);
+  return (
+    <div className="ch-notice">
+      {noticeLines(text).map((l, i) => {
+        if (l.kind === "text") return <p key={i}>{l.text}</p>;
+        const t = threads.find((c) => c.id === l.id);
+        const label = WAKE_TEXT[l.state];
+        return (
+          <a key={i} className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
+            {t && <AgentAvatar name={t.agent} size="sm" />}
+            <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
+            <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
@@ -265,39 +292,40 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const split = !narrow && (side !== null || boardShown);
   const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
   return (
-    <div className="page ch-page">
-      <div className={split ? "ch-wrap split" : "ch-wrap"}>
-        <ChatPane
-          id={id}
-          onChat={setCurrent}
-          sideOf={sideOf}
-          lead={
-            boardMain !== null && boardMain !== id ? (
-              <a className="btn sm co-back" href={href({ page: "chats", id: boardMain })} title="回到主對話">
-                <Icon name="prev" />
-                主對話
-              </a>
-            ) : boardMain === id && !boardShown && side === null && !narrow ? (
-              <ThreadBoardToggle threads={threads} onShow={() => setBoardPref("shown")} />
-            ) : null
-          }
-        />
-        {split && <SideSplitter />}
-        {split && side !== null && (
+    <ThreadsOf.Provider value={threads}>
+      <div className="page ch-page">
+        <div className={split ? "ch-wrap split" : "ch-wrap"}>
           <ChatPane
-            key={side}
-            id={side}
-            side
+            id={id}
+            onChat={setCurrent}
+            sideOf={sideOf}
             lead={
-              <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
-                <Icon name="x" />
-              </a>
+              boardMain !== null && boardMain !== id ? (
+                <a className="btn sm co-back" href={href({ page: "chats", id: boardMain })} title="回到主對話">
+                  <Icon name="prev" />
+                  主對話
+                </a>
+              ) : null
             }
+            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => setBoardPref("shown")} /> : null}
           />
-        )}
-        {split && side === null && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} />}
+          {split && <SideSplitter />}
+          {split && side !== null && (
+            <ChatPane
+              key={side}
+              id={side}
+              side
+              lead={
+                <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
+                  <Icon name="x" />
+                </a>
+              }
+            />
+          )}
+          {split && side === null && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
+        </div>
       </div>
-    </div>
+    </ThreadsOf.Provider>
   );
 }
 
@@ -387,8 +415,8 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
 
 // ---------------------------------------------------------------- 一段對話
 
-/** 一段對話。lead：標題列最前面的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
-function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; side?: boolean }) {
+/** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
+function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -427,6 +455,7 @@ function ChatPane({ id, lead, onChat, sideOf, side = false }: { id: string; lead
             停止
           </Btn>
         )}
+        {tail}
         {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
         <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-more" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
           {({ close }) => (
@@ -747,7 +776,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
         </div>
       );
     case "notice":
-      return <p className="ch-notice">{it.text}</p>;
+      return <Notice text={it.text} sideOf={sideOf} />;
     case "text":
       return (
         <div className="ch-text">

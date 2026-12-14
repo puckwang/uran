@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
+  noticeLines,
   clampSideWidth,
   nestThreads,
   SIDE_WIDTH,
@@ -303,5 +304,20 @@ describe("nestThreads", () => {
     const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);
     expect(g.map((x) => x.chat.id)).toEqual(["t1", "x", "b"]);
     expect(g.every((x) => x.threads.length === 0)).toBe(true);
+  });
+});
+
+describe("noticeLines", () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  it("Thread 通知只取 id 與狀態；其他行照原文 (相鄰的合併)", () => {
+    expect(noticeLines(`thread:${id}:review\nthread:${id}:failed\nold note\nsecond line\n\nthread:${id}:waiting`)).toEqual([
+      { kind: "thread", id, state: "review" },
+      { kind: "thread", id, state: "failed" },
+      { kind: "text", text: "old note\nsecond line" },
+      { kind: "thread", id, state: "waiting" },
+    ]);
+  });
+  it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
+    expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
   });
 });

@@ -326,12 +326,16 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(board).toBeVisible();
   // 待審查的 Thread 與回報
   await expect(board.getByText("審 MR !42，重點看權限檢查")).toBeVisible();
-  // 主對話的喚醒回合顯示為系統說明
-  await expect(page.locator(".ch-notice").first()).toBeVisible();
+  // 主對話的喚醒回合：Thread 的頭像、標題與狀態 (不顯示 id 與給 agent 的原文)；點開在右分割
+  const wakes = page.locator(".ch-notice .ch-wake");
+  await expect(wakes.locator(".ch-wake-t")).toHaveText(["審 MR !42，重點看權限檢查", "修登入 30 分鐘就逾時", "在報表頁加上匯出 CSV"]);
+  await expect(wakes).toHaveText([/待審查$/, /失敗$/, /等你回答$/]);
+  expect(await page.locator(".ch-notice").allTextContents()).not.toContainEqual(expect.stringContaining("thread:"));
+  await expect(wakes.first()).toHaveAttribute("href", `#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
   // Thread 的計畫 (Task 工具)：卡片顯示完成數，開啟後頂端有進度與進行中的項目，點開列出所有項目 (文字只當純文字)
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
-  await expect(login30.locator(".plan-n")).toHaveText("2/4");
-  await expect(login30.getByRole("progressbar", { name: "計畫完成 2/4" })).toBeVisible();
+  await expect(login30.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
+  await expect(login30).toContainText("計畫 2/4");
   await login30.click();
   const planned = page.getByRole("region", { name: "Thread" }).getByRole("region", { name: "計畫" });
   const planHead = planned.getByRole("button", { name: /計畫/ });
@@ -360,13 +364,32 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeHidden();
   await quiet.locator(":scope > summary").click();
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeVisible();
-  const you = board.locator(".co-group").filter({ hasText: "等你處理" });
-  await expect(you.locator(".co-card")).toHaveCount(2);
+  // 面板只分處理中與已封存 (收合)
+  await expect(board.locator(".co-group-h")).toHaveText([/^處理中\d+$/, /^已封存\d+$/]);
+  // 卡片的「⋯」：封存回合已結束的 Thread (先確認)
+  const changelog = board.locator(".co-li", { hasText: "更新 v0.3 的 CHANGELOG" });
+  const activeN = Number((await board.locator(".co-group-h").first().locator(".co-n").textContent()) ?? "0");
+  await changelog.hover();
+  await changelog.getByRole("button", { name: /^Thread 操作/ }).click();
+  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await page.getByRole("dialog", { name: "封存 Thread" }).getByRole("button", { name: "封存" }).click();
+  await expect(board.locator(".co-group-h").first().locator(".co-n")).toHaveText(String(activeN - 1));
+  // 執行中的 Thread 不能封存
+  const running = board.locator(".co-li", { hasText: "修登入 30 分鐘就逾時" });
+  await running.hover();
+  await running.getByRole("button", { name: /^Thread 操作/ }).click();
+  await expect(page.getByRole("menuitem", { name: "封存…" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   // 收起面板：按鈕上的點表示有 Thread 等你處理；重新整理後仍收起
   await board.getByRole("button", { name: "收起 Thread 面板" }).click();
   await expect(board).toHaveCount(0);
   const toggle = page.getByRole("button", { name: "打開 Thread 面板，有 Thread 等你處理" });
   await expect(toggle).toBeVisible();
+  // 按鈕在標題列右側 (「⋯」之前)
+  const head = page.locator(".ch-head").first();
+  const tb = (await toggle.boundingBox())!;
+  expect(tb.x).toBeGreaterThan((await head.locator(".ch-title").boundingBox())!.x + 200);
+  expect(tb.x).toBeLessThan((await head.locator(".ch-more").boundingBox())!.x);
   await page.reload();
   await expect(toggle).toBeVisible();
   await toggle.click();

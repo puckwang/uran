@@ -109,8 +109,10 @@ test("導覽的對話：篩選收在圖示按鈕的選單 (顯示 Thread、Agent
   await page.keyboard.press("Escape");
   await expect(filter).toHaveClass(/\bon\b/);
   await expect.poll(() => rows.count()).toBeGreaterThan(before);
-  // Thread 的計畫進度顯示在列上
-  await expect(nav.locator(".navc-row", { hasText: "修登入 30 分鐘就逾時" }).locator(".plan-n")).toHaveText("2/4");
+  // Thread 的計畫進度：頭像外框為進度環 (完成 2/4)，文字在 aria-label
+  const planned = nav.locator(".navc-row", { hasText: "修登入 30 分鐘就逾時" });
+  await expect(planned).toHaveAttribute("aria-label", /計畫 2\/4$/);
+  await expect(planned.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
   await filter.click();
   await page.getByRole("menuitemradio", { name: "reviewer" }).click();
   await expect(rows.filter({ hasNotText: "" })).not.toHaveCount(0);
