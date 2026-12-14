@@ -598,21 +598,40 @@ pub fn remove_agent(
     // 監督它的 supervisor 不再監督它
     for a in cfg.agents.values_mut() {
         a.supervises.retain(|n| n != name);
+        a.coordinates.retain(|n| n != name);
     }
     cfg.check()?;
     cfg.save(home)?;
     crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
 }
 
-/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--supervise <Agent,…>`：沒有設定的 Agent 以預設值建立；
-/// 設定經 [`crate::config::Config::check`] (模型名稱、permission mode、兩層的監督) 後才存檔，並寫稽核
-pub fn set_cli(
-    ctx: &mut Context,
-    name: &str,
-    model: Option<&str>,
-    permission_mode: Option<&str>,
-    supervise: Option<&str>,
-) -> Result<()> {
+/// `uran agent <名稱>` 要改的設定 (`None` 為不改)
+pub struct AgentSet<'a> {
+    pub model: Option<&'a str>,
+    pub permission_mode: Option<&'a str>,
+    pub supervise: Option<&'a str>,
+    pub coordinate: Option<&'a str>,
+}
+
+/// 逗號分隔的 Agent 名稱 (空的略過；空字串為清除)
+fn name_list(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--supervise <Agent,…>`、`--coordinate <Agent,…>`：
+/// 沒有設定的 Agent 以預設值建立；設定經 [`crate::config::Config::check`] (模型名稱、permission mode、兩層的監督、
+/// 指揮的 Agent) 後才存檔，並寫稽核。多了可指揮的 Agent 記 `loosening`
+pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
+    let AgentSet {
+        model,
+        permission_mode,
+        supervise,
+        coordinate,
+    } = set;
     let name = parse_name(name)?.to_string();
     let _lock = super::policy::lock_and_reload(ctx)?;
     ensure_agent(ctx, &name)?;
@@ -631,30 +650,35 @@ pub fn set_cli(
     let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
         > crate::agents::permission_mode_rank(mode_before.as_deref());
     if let Some(s) = supervise {
-        entry.supervises = s
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_string)
-            .collect();
+        entry.supervises = name_list(s);
     }
-    let (m, p, s) = (
+    let mut loosening = loosening;
+    if let Some(c) = coordinate {
+        let next = name_list(c);
+        loosening |= next.iter().any(|n| !entry.coordinates.contains(n));
+        entry.coordinates = next;
+    }
+    let (m, p, s, c) = (
         entry.model.clone(),
         entry.permission_mode.clone(),
         entry.supervises.clone(),
+        entry.coordinates.clone(),
     );
     cfg.check()?;
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     super::policy::audit(
         ctx,
-        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p, "supervises": s, "loosening": loosening}),
+        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p, "supervises": s,
+                           "coordinates": c, "loosening": loosening}),
     );
+    let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
     println!(
-        "agent {name}: model {}, permission mode {}, supervises {} (applies to the next session)",
+        "agent {name}: model {}, permission mode {}, supervises {}, coordinates {} (applies to the next session)",
         m.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
-        if s.is_empty() { "none".to_string() } else { s.join(", ") }
+        list(&s),
+        list(&c)
     );
     if p.as_deref() == Some("plan") {
         eprintln!("[uran] warning: {}", super::auto::plan_only_reason(&name));
@@ -792,7 +816,11 @@ pub fn rename_agent(
         .auto
         .order
         .iter_mut()
-        .chain(next.agents.values_mut().flat_map(|a| a.supervises.iter_mut()))
+        .chain(
+            next.agents
+                .values_mut()
+                .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut())),
+        )
         .filter(|n| *n == old)
     {
         *n = new.to_string();

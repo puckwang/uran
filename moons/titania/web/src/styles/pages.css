@@ -4401,6 +4401,38 @@ button.ov-quota:hover {
   color: var(--fg);
   text-decoration: none;
 }
+.ch-rows > li {
+  position: relative;
+}
+/* Thread：縮排收在主對話底下 */
+.ch-nested .ch-row {
+  padding-left: 40px;
+  background: var(--bg);
+}
+.ch-nested .ch-row::before {
+  content: "";
+  position: absolute;
+  left: 26px;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--line);
+}
+.ch-tfold {
+  position: absolute;
+  right: 8px;
+  top: 10px;
+  z-index: 1;
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--dim);
+  cursor: pointer;
+}
+.ch-tfold:hover {
+  color: var(--fg);
+}
 .ch-row:hover {
   background: var(--row-hover);
 }
@@ -4505,6 +4537,27 @@ button.ov-quota:hover {
   background: var(--pri-bg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.ch-bubble.from-main {
+  background: var(--surface2);
+  border: 1px solid var(--line);
+}
+.ch-from {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 2px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: normal;
+}
+.ch-notice {
+  white-space: pre-wrap;
+  text-align: center;
+  align-self: center;
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim);
 }
 .ch-text {
   padding: 2px 0;
@@ -5515,4 +5568,250 @@ button.ov-quota:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+/* Thread 面板 (co-)：對話頁開啟主對話或 Thread 時在右側，依狀態分組 */
+.ch-wrap.with-board {
+  grid-template-columns: var(--ch-list-w, 300px) 0 minmax(0, 1fr) 360px;
+}
+.ch-wrap.with-board.folded {
+  grid-template-columns: 0 0 minmax(0, 1fr) 360px;
+}
+.ch-wrap > .co-board {
+  grid-column: 4;
+}
+.co-board .sp {
+  flex: 1;
+}
+/* 開過兩段以上 Thread 的主對話：頭像右下角加上指揮的標記 */
+.co-av {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+.co-av .av {
+  border-radius: 8px;
+  box-shadow: 3px 3px 0 -1px var(--surface), 4px 4px 0 0 var(--line);
+}
+.co-av-b {
+  position: absolute;
+  right: -8px;
+  bottom: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 2px solid var(--surface);
+  border-radius: 9px;
+  background: var(--pri);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+.co-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sel);
+  color: var(--pri);
+  font-size: 12px;
+  font-weight: 600;
+}
+.co-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+.co-board {
+  min-height: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+.co-board-h {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.co-board-h h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.co-board-h .btn {
+  text-decoration: none;
+}
+.co-board-h .btn.on {
+  background: var(--sel);
+  border-color: var(--pri);
+}
+.co-count {
+  color: var(--dim);
+  font-size: 12px;
+}
+.co-group {
+  border-bottom: 1px solid var(--line2);
+}
+.co-group-h {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+.co-group-h:not(:disabled) {
+  cursor: pointer;
+}
+.co-group-h:disabled {
+  opacity: 1;
+}
+.co-n {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--line2);
+  color: var(--dim);
+  font-size: 12px;
+  text-align: center;
+}
+.co-cards {
+  margin: 0;
+  padding: 0 8px 8px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.co-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  text-decoration: none;
+}
+.co-card:hover {
+  background: var(--row-hover);
+}
+.co-card.on {
+  border-color: var(--pri);
+  background: var(--sel);
+}
+.co-card-c {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.co-card-t {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-weight: 600;
+}
+.co-card-tt {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.co-card-w {
+  flex: none;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--dim);
+}
+.co-card-m {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.co-card-r {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg);
+}
+.ch-rows > li:has(> .ch-tfold) > .ch-row {
+  padding-right: 40px;
+}
+/* Thread 面板收起時的按鈕：有 Thread 等你處理時加一個點 */
+.co-toggle {
+  position: relative;
+}
+.co-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn-dot);
+}
+/* 主對話中 spawn_thread 的結果：連到開出的 Thread */
+.co-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--pri);
+  font-size: 13px;
+  text-decoration: none;
+}
+.co-chip:hover {
+  background: var(--row-hover);
+  text-decoration: none;
+}
+
+/* 對話標題列的「⋯」選單按鈕：與其他按鈕同高的方形 */
+.ch-more {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 主對話中折疊的 Thread 操作與回合結束 */
+.ch-quiet > summary {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+.ch-quiet > summary::-webkit-details-marker {
+  display: none;
+}
+.ch-quiet[open] > summary .icon:first-child {
+  transform: rotate(90deg);
+}
+.ch-quiet > div {
+  margin-top: 8px;
 }

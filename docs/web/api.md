@@ -18,7 +18,7 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent |
 | `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、permission mode、監督的 Agent、Supervisor |
+| `POST /api/agents/save` | 儲存設定：Environment、並行數、分鐘數、規則、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、Auto 開啟、持有或被指定任務時拒絕 |
@@ -182,6 +182,7 @@
     - 文字只作為 claude 的一個參數，不經 shell
     - 事件存檔前遮蔽秘密、清除控制字元、截斷
     - `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等
+    - `chats.threads` 只回這段對話的 Thread
 - **權限詢問：`chats.permit`**：`request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符
     - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳

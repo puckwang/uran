@@ -105,13 +105,14 @@ claim 中卻沒有 session 的任務標為卡住。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示 Auto 不把任務交給它。
 - 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
 - 新增監督關係先確認，稽核記 `loosening`。supervisor 可以看被監督 Agent 的任務、todo、tool 使用，並送建議給它。
+- 指揮：勾選它的對話可以開 Thread 的 Agent；新增先確認，稽核記 `loosening`，見 [Thread](threads.md#誰能指揮)。
 - Auto 規則：類型、專案、群組。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示說明而不是內容，這段文字不能儲存；其他設定照常顯示。
 - 用量：近 7 天各 model 的 token、各 tool 與 skill 的次數。近 24 小時有超過 2 分鐘的 Auto 執行卻沒有回報時，警示 hook 可能無效。
 - 開啟或停止 Auto。
 - 新對話：開一段[對話](#對話)。
-- 這個 Agent 未結束的對話。
+- 這個 Agent 未封存的對話。
 - 負責的 Repository：它以 `checkout`、`clone`、`link_repo` 登記的 repo (push 只能推這些)。刪除登記先確認，不刪檔案。
 - 改名：規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)。
 - 刪除：輸入 Agent 名稱確認後，刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`。
@@ -120,7 +121,7 @@ claim 中卻沒有 session 的任務標為卡住。
 
 行為見[對話](chats.md)。
 
-- 清單：Agent、任務、來源、狀態、最後活動。預設只列未結束的。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
+- 清單：Agent、任務、來源、狀態、最後活動。預設只列未封存的。封存與取消封存在對話標題列的「⋯」選單 (封存先確認)；「停止」留在標題列。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
 - 清單上有兩個以上的 Agent 時可依 Agent 篩選。對話沒有 repo 欄位，不能依 repo 篩選。
 - Agent 以頭像 (名稱的第一個字，顏色由名稱決定) 與名稱區分：清單、標題、每段回覆的開頭、輸入框。
 - 新對話 (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。右側直接輸入第一句，輸入框下方選 Agent、顯示 permission mode。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。沒有對話時直接顯示這個畫面。
@@ -131,6 +132,7 @@ claim 中卻沒有 session 的任務標為卡住。
 - 窄螢幕：清單與對話分開顯示，對話左上角回清單；不自動打開第一個對話。
 - 「變更」分頁：選 Agent 登記的 repo 看 diff。超過 2 MiB 時只顯示前面的部分，以 `!` 標示。
 - 連到任務面板、Agent 頁。
+- 主對話與 Thread：清單縮排、方形頭像、右側 Thread 面板，見 [Thread](threads.md#對話頁)。窄螢幕不顯示 Thread 面板。
 
 ### Auto
 

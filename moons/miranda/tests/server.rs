@@ -667,3 +667,37 @@ async fn merged_tool_ops_are_not_callable_by_name() {
         );
     }
 }
+
+/// Thread 的 tool：轉送 header 的 session 與連線的來源 (core 以兩者對到主對話的回合)；參數不能指定 session、主對話或來源
+#[tokio::test]
+async fn thread_tools_carry_the_header_session() {
+    let port = start(true).await;
+    let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let call = |args: String| async move {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"message_thread","arguments":{args}}}}}"#
+        );
+        let h = [JSON, ("X-Uran-Agent", "lead"), ("X-Uran-Session", "0123456789abcdef")];
+        http(port, "POST", &h, body.as_bytes()).await
+    };
+    let (status, out) = call(format!(r#"{{"thread_id":"{id}","text":"go"}}"#)).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let text: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        text,
+        json!({"op": "message_thread", "agent": "lead", "args": {"thread_id": id, "text": "go"}, "session": "0123456789abcdef"})
+    );
+    for args in [
+        format!(r#"{{"thread_id":"{id}","text":"go","session":"fedcba9876543210"}}"#),
+        format!(r#"{{"thread_id":"{id}","text":"go","parent":"{id}"}}"#),
+        format!(r#"{{"thread_id":"{id}","text":"go","source":"10.231.0.11"}}"#),
+        format!(r#"{{"thread_id":"{}","text":"go"}}"#, id.to_uppercase()),
+    ] {
+        let (_, out) = call(args.clone()).await;
+        assert!(
+            out.contains(r#""isError":true"#) || out.contains("\"error\""),
+            "{args}: {out}"
+        );
+    }
+}

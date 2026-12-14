@@ -69,7 +69,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 - **claude 的 session**：claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的
 - **事件檔到 16 MiB**：停止回合，之後的輸出不記錄；回合結束的事件寫明原因，對話為 `failed`
     - Auto 的回合同樣停止，任務標為 failed
-- **下一句**：只有 `idle`、`failed` 的對話可以送出
+- **下一句**：只有 `idle`、`review`、`failed` 的對話可以送出
     - 回合進行中送出時回 409，要先停止
 - **停止**：10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle`
     - 回合 claim 的任務標為 `failed`，規則同 Auto 的 session 被停止
@@ -80,7 +80,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
     - 來源為 `web` 的回合：等待的時間不計入時限，同權限詢問
     - Auto 的回合：計入 `task_minutes`
 - **核准後自動接續**：回合在等核准時已經結束 (10 分鐘還沒決定、逾時)，之後你核准或拒絕了這個回合的核准；或回合中核准、但 miranda 已不再等待而沒有用掉的，回合結束後也接續
-    - 對話是 `idle`、`failed` 時，daemon 自動送出下一句：`[uran] 核准 #<id> (<類型>) 已核准，請繼續。` 或 `…已拒絕。`
+    - 對話是 `idle`、`review`、`failed` 時，daemon 自動送出下一句：`[uran] 核准 #<id> (<類型>) 已核准，請繼續。` 或 `…已拒絕。`
     - 同一個回合有多個核准時，最後一個決定後送一次，列出每一個的結果
     - 對話是 `closed`、正在回合中、已經送出下一句、回合是你按「停止」結束的時不送；Auto 的對話與立即開始的回合也一樣送，規則同送出下一句
     - 送不出去時 (Agent 已刪除、對話到達大小上限、Environment 無法啟動等) 對話顯示一則失敗的結果，不再重試，要你自己送出下一句
@@ -93,11 +93,12 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 |---|---|---|
 | `running` | 開始、送出下一句、Auto 交付任務、權限詢問回答後 | 停止 |
 | `waiting` | 有權限詢問還沒回答 | 允許、拒絕、停止 |
-| `idle` | 回合正常結束，或被使用者停止 | 送出下一句、結束對話 |
-| `failed` | 回合逾時、claude 以非 0 結束 | 送出下一句、結束對話 |
+| `idle` | 回合正常結束，或被使用者停止；取消封存 | 送出下一句、封存 |
+| `review` | Thread 回報待審查後回合正常結束，見 [Thread](threads.md#狀態) | 同 `idle` |
+| `failed` | 回合逾時、claude 以非 0 結束 | 送出下一句、封存 |
 | | daemon 重啟時回合還在執行 (新的 daemon 在開始任何回合之前，停止容器內留下的回合) | |
-| `closed` | 使用者結束對話 | 只能看 |
-| | Agent 被刪除或改名 | |
+| `closed` (已封存) | 使用者封存 | 看、取消封存 (回到 `idle`，原本的 `review`、`failed` 不保留) |
+| | Agent 被刪除或改名 (之後不能取消封存，同名的新 Agent 也不接手) | |
 | | 30 天沒有活動 | |
 
 Agent 有 `running`、`waiting` 的對話時，改名、刪除、`uran stop`、`uran down` 都拒絕。
@@ -128,6 +129,8 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 事件 | 顯示 |
 |---|---|
 | 你的文字 | 原文 |
+| 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
+| 系統通知 (喚醒回合的 Thread 狀態) | 置中的小字 |
 | Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md) |
 | tool 呼叫 | 名稱與輸入，預設收合 |
 | tool 結果 | 純文字，預設收合 |
@@ -163,9 +166,11 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
 | `POST /api/chats/send` | 下一句：`{id, text}` |
 | `POST /api/chats/stop` | 停止回合：`{id}` |
-| `POST /api/chats/close` | 結束對話：`{id}` |
+| `POST /api/chats/close` | 封存：`{id}` |
+| `POST /api/chats/reopen` | 取消封存：`{id}`；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow}` |
 | `GET /api/chats/diff?id=&repo=` | 變更；超過 2 MiB 時 `truncated` |
+| `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
 
@@ -179,7 +184,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.close`、`chats.permit`、`chats.diff`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -190,7 +195,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 事件 | 內容 |
 |---|---|
 | `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256，不記文字 |
-| `chat`，`action: stop`、`close` | 對話 id |
+| `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash) |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 
@@ -207,10 +212,10 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 上限 | 超過時 |
 |---|---|
 | 每段對話 16 MiB | 回合進行中到達時停止回合；之後不能再送出下一句，要開新對話 |
-| 合計 2 GiB | 依最後活動刪除最舊的 `closed` 對話；仍超過時刪除最舊的 `idle`、`failed` 對話 (回合進行中的不刪) |
-| `closed` 後 30 天 | 刪除 (30 天沒有活動而結束的，從結束時起算：最後活動後 60 天) |
+| 合計 2 GiB | 依最後活動刪除最舊的 `closed` 對話；仍超過時刪除最舊的 `idle`、`review`、`failed` 對話 (回合進行中的不刪) |
+| 封存後 30 天 | 刪除 (30 天沒有活動而封存的，從封存時起算：最後活動後 60 天) |
 | 刪除的對話 | Auto 執行紀錄的對話一併清除 |
-| 在 WebUI 開始的未結束對話 200 段 | 開始新對話時 409 (Auto 的對話不算) |
+| 在 WebUI 開始的未封存對話 200 段 | 開始新對話、取消封存時 409 (Auto 的對話不算) |
 
 ## 限制
 

@@ -252,6 +252,8 @@ pub struct AgentSave {
     pub supervises: Names<16>,
     /// 監督這個 Agent 的 Agent (Agent 上限 64)；存檔時更新它們的 `supervises`
     pub supervisors: Names<64>,
+    /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
+    pub coordinates: Names<16>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -591,6 +593,8 @@ pub struct AgentDetail {
     pub supervises: Vec<String>,
     /// 監督這個 Agent 的 Agent
     pub supervisors: Vec<String>,
+    /// 這個 Agent 的對話能開 Thread 指揮的 Agent
+    pub coordinates: Vec<String>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1339,7 +1343,7 @@ mod tests {
         }
         let ok = r#"{"name":"rev","environment":"default","concurrency":2,"task_minutes":30,
             "rules":[{"kinds":["mr"],"projects":["g/p","7"],"groups":["team"]}],
-            "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[]}"#;
+            "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[],"coordinates":["c"]}"#;
         let a = de::<AgentSave>(ok).unwrap();
         assert_eq!(
             a.permission_mode.as_ref().map(PermissionMode::as_str),
@@ -1348,6 +1352,7 @@ mod tests {
         assert_eq!(a.rules[0].projects.items(), ["g/p", "7"]);
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
         assert_eq!(a.supervises.items().len(), 2);
+        assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
         for good in [
             ok.replace("\"opus\"", "null"),
             ok.replace("\"opus\"", "\"claude-opus-5-5\""),
@@ -1414,6 +1419,15 @@ mod tests {
             ok.replace("\"supervisors\":[]", "\"supervisors\":[\"x\",\"x\"]"),
             ok.replace(",\"supervisors\":[]", ""),
             ok.replace("\"supervisors\":[]", "\"supervisors\":[],\"supervised\":[]"),
+            // 指揮：名稱規則、路徑穿越、大小寫、bidi、重複、超過上限、型別混淆、省略、重複的 key
+            ok.replace("[\"c\"]", "[\"../c\"]"),
+            ok.replace("[\"c\"]", "[\"C\"]"),
+            ok.replace("[\"c\"]", "[\"c\\u202e\"]"),
+            ok.replace("[\"c\"]", "[\"c\",\"c\"]"),
+            ok.replace("[\"c\"]", &format!("[{seventeen}]")),
+            ok.replace("[\"c\"]", "\"c\""),
+            ok.replace(",\"coordinates\":[\"c\"]", ""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[],\"coordinates\":[\"c\"]"),
         ] {
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
         }

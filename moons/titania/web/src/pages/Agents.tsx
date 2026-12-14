@@ -17,6 +17,7 @@ import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percen
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
 import { checkMinutes } from "../lib/validate";
+import { addedCoordinates, COORDINATE_FACTS, COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
 import { addedPairs, checkSupervision, isCustomModel, MODEL_CUSTOM, MODEL_OPTIONS, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle } from "../lib/supervise";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -273,6 +274,7 @@ export interface AgentDraft {
   permission_mode: string;
   supervises: string[];
   supervisors: string[];
+  coordinates: string[];
 }
 
 /** 表單是否與伺服器的值不同 (沒有修改時停用「儲存 Agent 設定」) */
@@ -287,7 +289,8 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     x.model.trim() !== (detail.model ?? "") ||
     parsePermissionMode(x.permission_mode) !== detail.permission_mode ||
     set(x.supervises) !== set(detail.supervises) ||
-    set(x.supervisors) !== set(detail.supervisors)
+    set(x.supervisors) !== set(detail.supervisors) ||
+    set(x.coordinates) !== set(detail.coordinates)
   );
 }
 
@@ -305,10 +308,11 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [mode, setMode] = useState<string>(detail.permission_mode ?? "");
   const [supervises, setSupervises] = useState<string[]>(detail.supervises);
   const [supervisors, setSupervisors] = useState<string[]>(detail.supervisors);
+  const [coordinates, setCoordinates] = useState<string[]>(detail.coordinates);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
-  const [confirm, setConfirm] = useState<{ pairs: string[]; body: unknown } | null>(null);
+  const [confirm, setConfirm] = useState<{ pairs: string[]; directs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.concurrency, detail.task_minutes, detail.rules, detail.model, detail.permission_mode, detail.supervises, detail.supervisors]);
+  const sig = JSON.stringify([detail.environment, detail.concurrency, detail.task_minutes, detail.rules, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates]);
   useEffect(() => {
     setEnv(detail.environment);
     setConcurrency(String(detail.concurrency));
@@ -319,8 +323,9 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     setMode(detail.permission_mode ?? "");
     setSupervises(detail.supervises);
     setSupervisors(detail.supervisors);
+    setCoordinates(detail.coordinates);
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, concurrency, task_minutes: minutes, rules, model, permission_mode: mode, supervises, supervisors });
+  const dirty = agentDirty(detail, { environment: env, concurrency, task_minutes: minutes, rules, model, permission_mode: mode, supervises, supervisors, coordinates });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -335,13 +340,15 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
       minutes: checkRange(minutes, 1, 120),
       model: "error" in m ? m.error : null,
       supervise: checkSupervision(supervises, supervisors),
+      coordinate: coordinates.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
       rules: "error" in built ? built.error : null,
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in built || "error" in m) return;
-    const body = { name: detail.name, environment: env, concurrency: Number(concurrency), task_minutes: Number(minutes), rules: built.rules, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors };
+    const body = { name: detail.name, environment: env, concurrency: Number(concurrency), task_minutes: Number(minutes), rules: built.rules, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates };
     const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
-    if (pairs.length > 0) setConfirm({ pairs, body });
+    const directs = addedCoordinates(detail.coordinates, coordinates);
+    if (pairs.length > 0 || directs.length > 0) setConfirm({ pairs, directs, body });
     else await send(body);
   };
   return (
@@ -393,6 +400,19 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           </span>
         )}
       </section>
+      <section className="dsec" aria-label="指揮">
+        <h2 className="ag-h">
+          指揮 <InfoTip id="ag-co-help" text={COORDINATE_HELP} label="指揮的說明" />
+        </h2>
+        <div className="ag-nums3">
+          <AgentChecks label="可指揮的 Agent" options={coordinateOptions(agents, detail.name)} picked={coordinates} onChange={setCoordinates} empty="沒有其他 Agent" />
+        </div>
+        {errors.coordinate && (
+          <span className="field-e" role="alert">
+            <Txt value={errors.coordinate} />
+          </span>
+        )}
+      </section>
       <section id="ag-sec-rules" tabIndex={-1} className="dsec" aria-label="Auto 規則">
         <h2 className="ag-h">
           Auto 規則 <span className="ag-h-n">{rules.length}</span> <InfoTip id="ag-rules-help" text="符合任一條規則的 MR、Issue、任務才會交給這個 Agent；沒有規則時只處理指定給它的任務。專案與群組都空白時為所有專案。" label="Auto 規則的說明" />
@@ -421,9 +441,9 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
       </div>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <Confirm
-        message={confirm ? `新增監督關係：${confirm.pairs.join("、")}` : null}
-        facts={SUPERVISE_FACTS}
-        title="新增監督"
+        message={confirm ? [confirm.pairs.length > 0 ? `新增監督關係：${confirm.pairs.join("、")}` : "", confirm.directs.length > 0 ? `新增可指揮的 Agent：${confirm.directs.join("、")}` : ""].filter(Boolean).join("；") : null}
+        facts={confirm && confirm.pairs.length === 0 ? COORDINATE_FACTS : confirm && confirm.directs.length > 0 ? [...SUPERVISE_FACTS, ...COORDINATE_FACTS] : SUPERVISE_FACTS}
+        title={confirm && confirm.pairs.length === 0 ? "新增指揮" : "新增監督"}
         confirmLabel="儲存"
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
@@ -792,7 +812,7 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
     const supervises = supervisor ? picked.filter((n) => n !== name) : [];
     await run(async () => {
       try {
-        await api("/api/agents/save", { method: "POST", body: { name, environment: env, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises, supervisors: [] } });
+        await api("/api/agents/save", { method: "POST", body: { name, environment: env, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises, supervisors: [], coordinates: [] } });
         onCreated(name);
         close();
       } catch (err) {

@@ -462,11 +462,15 @@ pub enum Op {
     ChatsList(ListArgs),
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
+    /// 主對話的所有 Thread (`docs/web/threads.md`)
+    ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
     ChatsStart(ChatStart),
     ChatsSend(ChatSend),
     ChatsStop(ChatById),
     ChatsClose(ChatById),
+    /// 取消封存
+    ChatsReopen(ChatById),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
@@ -583,10 +587,12 @@ impl Op {
             Op::ChatsList(_) => "chats.list",
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
+            Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
             Op::ChatsStop(_) => "chats.stop",
             Op::ChatsClose(_) => "chats.close",
+            Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsPermit(_) => "chats.permit",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
@@ -658,6 +664,7 @@ impl Op {
                 | Op::ChatsSend(_)
                 | Op::ChatsStop(_)
                 | Op::ChatsClose(_)
+                | Op::ChatsReopen(_)
                 | Op::ChatsPermit(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
@@ -791,7 +798,7 @@ impl Op {
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
-            Op::ChatsStop(a) | Op::ChatsClose(a) => serde_json::to_value(a),
+            Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
@@ -958,10 +965,12 @@ impl Request {
             "chats.list" => Op::ChatsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.stop" => Op::ChatsStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),

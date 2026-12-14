@@ -364,7 +364,7 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   await page.getByRole("option", { name: "web", exact: true }).click();
   const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await dlg.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], supervisors: [] });
+  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], supervisors: [], coordinates: [] });
   await expect(page.getByRole("status").filter({ hasText: "已新增 docs" })).toBeVisible();
   const card = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "docs", exact: true }) });
   // 建立後直接開 Agent 的頁面 (位置：Agent › docs)
@@ -402,7 +402,7 @@ test("Agent：新增、編輯設定 (Environment、並行數、規則)、CLAUDE.
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", concurrency: 2, task_minutes: 30, rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: ["team"] }], model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [] });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", concurrency: 2, task_minutes: 30, rules: [{ kinds: ["mr", "issue"], projects: ["group/app", "42"], groups: ["team"] }], model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
@@ -488,7 +488,7 @@ test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agen
   await expect(confirm).toContainText("身分未認證");
   const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await confirm.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "lead", environment: "default", concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: ["main", "reviewer"], supervisors: [] });
+  expect((await create).postDataJSON()).toEqual({ name: "lead", environment: "default", concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: ["main", "reviewer"], supervisors: [], coordinates: [] });
   await expect(page).toHaveURL(/#\/agents\/lead$/);
   const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
   const sup = form.getByRole("region", { name: "監督" });
@@ -539,6 +539,31 @@ test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agen
   expect((await rsave).postDataJSON()).toMatchObject({ name: "reviewer", supervises: [], supervisors: ["lead"] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   await page.request.get("/__e2e/reset");
+  await done();
+});
+
+test("Agent：指揮 (新增可指揮的 Agent 先確認；取消不送出，確認後儲存)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/main");
+  const group = page.getByRole("group", { name: "可指揮的 Agent" });
+  await expect(group.getByLabel("main", { exact: true })).toHaveCount(0);
+  await group.getByLabel("reviewer").check();
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  const confirm = page.getByRole("dialog", { name: "新增指揮" });
+  await expect(confirm).toContainText("新增可指揮的 Agent：reviewer");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByText("有未儲存的變更")).toBeVisible();
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await page.getByRole("dialog", { name: "新增指揮" }).getByRole("button", { name: "儲存" }).click();
+  expect((await save).postDataJSON()).toMatchObject({ name: "main", coordinates: ["reviewer"] });
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
+  // 移除不必確認
+  await group.getByLabel("reviewer").uncheck();
+  const save2 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  expect((await save2).postDataJSON()).toMatchObject({ coordinates: [] });
   await done();
 });
 

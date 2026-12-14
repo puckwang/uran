@@ -44,9 +44,10 @@ const TODO: Record<string, Label> = {
 const CHAT: Record<string, Label> = {
   running: { text: "執行中", tone: "run" },
   waiting: { text: "等你回答", tone: "warn" },
+  review: { text: "待審查", tone: "ok" },
   idle: { text: "閒置", tone: "off" },
   failed: { text: "失敗", tone: "bad" },
-  closed: { text: "已結束", tone: "off" },
+  closed: { text: "已封存", tone: "off" },
 };
 
 const lookup = (table: Record<string, Label>, v: string): Label =>

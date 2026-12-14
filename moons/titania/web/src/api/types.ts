@@ -454,6 +454,8 @@ export interface AgentDetail {
   supervises: string[];
   /** 監督這個 Agent 的 Agent */
   supervisors: string[];
+  /** 這個 Agent 的對話能開 Thread 指揮的 Agent */
+  coordinates: string[];
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -1087,7 +1089,7 @@ export interface PermitView {
 }
 
 /** `running`、`waiting`、`idle`、`failed`、`closed` */
-export type ChatState = "running" | "waiting" | "idle" | "failed" | "closed";
+export type ChatState = "running" | "waiting" | "review" | "idle" | "failed" | "closed";
 
 export interface ChatView {
   id: string;
@@ -1103,6 +1105,25 @@ export interface ChatView {
   updated_ms: number;
   /** 等待回答的權限詢問 (`waiting` 時) */
   permit: PermitView | null;
+  /** Thread 所屬的主對話；主對話與一般對話為 null */
+  parent?: string | null;
+  /** Thread 最後一次 `report` */
+  report?: ChatReport | null;
+  /** 這段對話開過的 Thread 數 (含已封存的) */
+  threads?: number;
+}
+
+/** `/api/chats/threads` */
+export interface ThreadList {
+  threads: ChatView[];
+  truncated: boolean;
+}
+
+/** Thread 以 `report` 回報：`review_ready`、`blocked`、`note` */
+export interface ChatReport {
+  status: string;
+  summary: string;
+  ts_ms: number;
 }
 
 /** kind：`user`、`text`、`tool_use`、`tool_result`、`permit` (allow 為 null：詢問；true/false：回答)、`turn_end` */
@@ -1111,6 +1132,8 @@ export interface ChatEvent {
   ts_ms: number;
   turn: number;
   kind: string;
+  /** `user` 的文字來自主對話 (主對話的 Agent 名稱) */
+  from?: string;
   text?: string;
   tool?: string;
   /** tool 的輸入 (JSON 文字) */

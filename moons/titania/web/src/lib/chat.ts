@@ -113,7 +113,10 @@ export interface ToolResult {
 }
 
 export type Item =
-  | { kind: "user"; seq: number; text: string }
+  /** from：來自主對話時為主對話的 Agent，使用者輸入時為 null */
+  | { kind: "user"; seq: number; text: string; from: string | null }
+  /** 系統說明 (例如 Thread 的指示來源) */
+  | { kind: "notice"; seq: number; text: string }
   | { kind: "text"; seq: number; text: string; truncated: boolean }
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
@@ -133,7 +136,10 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
   for (const e of events) {
     switch (e.kind) {
       case "user":
-        out.push({ kind: "user", seq: e.seq, text: shown(e.text, e.truncated === true) });
+        out.push({ kind: "user", seq: e.seq, text: shown(e.text, e.truncated === true), from: typeof e.from === "string" && e.from !== "" ? clean(e.from) : null });
+        break;
+      case "notice":
+        out.push({ kind: "notice", seq: e.seq, text: cleanBlock(e.text) });
         break;
       case "text":
         out.push({ kind: "text", seq: e.seq, text: cleanBlock(e.text), truncated: e.truncated === true });
@@ -231,11 +237,49 @@ export function permitInput(p: PermitView): string {
 // ---------------------------------------------------------------- 狀態與操作
 
 /** 可以送出下一句 */
-export const canSend = (state: string) => state === "idle" || state === "failed";
+export const canSend = (state: string) => state === "idle" || state === "review" || state === "failed";
 /** 可以停止這個回合 */
 export const canStop = (state: string) => state === "running" || state === "waiting";
-/** 可以結束對話 */
-export const canClose = (state: string) => state === "idle" || state === "failed";
+/** 可以封存 */
+export const canClose = (state: string) => state === "idle" || state === "review" || state === "failed";
+/** 可以取消封存 */
+export const canReopen = (state: string) => state === "closed";
+
+/** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread"]);
+
+/** 主對話中預設折疊的項目：成功的 Thread 操作 tool 與正常的「回合結束」 */
+export const quietItem = (it: Item): boolean => (it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error) || (it.kind === "end" && !it.error);
+
+export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fold"; items: Item[]; index: number };
+
+/** 依序分成列：`fold` 為 true (主對話) 時，連續的 [`quietItem`] 合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算) */
+export function foldRows(items: readonly Item[], fold: boolean, start = 0): ItemRow[] {
+  const rows: ItemRow[] = [];
+  items.forEach((item, j) => {
+    const index = start + j;
+    const last = rows[rows.length - 1];
+    if (fold && quietItem(item)) {
+      if (last?.kind === "fold") last.items.push(item);
+      else rows.push({ kind: "fold", items: [item], index });
+    } else rows.push({ kind: "item", item, index });
+  });
+  return rows;
+}
+
+/** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID) 與 Agent；不是或結果不合格式時為 null */
+export function spawnedThread(it: Item): { id: string; agent: string } | null {
+  if (it.kind !== "tool" || it.tool !== "mcp__uran__spawn_thread" || it.result === null || it.result.error) return null;
+  try {
+    const v: unknown = JSON.parse(it.result.text);
+    if (typeof v !== "object" || v === null) return null;
+    const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
+    if (typeof id !== "string" || !CHAT_ID_RE.test(id)) return null;
+    return { id, agent: typeof agent === "string" ? clean(agent) : "" };
+  } catch {
+    return null;
+  }
+}
 
 /** 送出的文字的上限 (bytes，同 proto 的 MAX_TEXT) */
 export const CHAT_TEXT_MAX = 64 * 1024;
@@ -250,7 +294,7 @@ export function checkChatText(s: string): Check {
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */
 export const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 未結束的對話中，最早到期的權限詢問 (鈴鐺「回答」開這段)；沒有時為 null */
+/** 未封存的對話中，最早到期的權限詢問 (鈴鐺「回答」開這段)；沒有時為 null */
 export function firstWaiting(chats: readonly ChatView[]): ChatView | null {
   let best: ChatView | null = null;
   for (const c of chats) {
@@ -327,4 +371,24 @@ export function stepListWidth(width: number, key: string): number | null {
     default:
       return null;
   }
+}
+
+/** 清單的一組：對話與縮排收在它底下的 Thread (依清單原本的順序) */
+export interface ChatGroup<T> {
+  chat: T;
+  threads: T[];
+}
+
+/**
+ * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread 移到它底下 (保留原本的相對順序)；
+ * 主對話不在清單上 (已封存、被篩掉) 的 Thread 留在原位
+ */
+export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
+  const ids = new Set(rows.map((r) => r.id));
+  const under = new Map<string, T[]>();
+  for (const r of rows) {
+    const p = r.parent ?? null;
+    if (p !== null && p !== r.id && ids.has(p)) under.set(p, [...(under.get(p) ?? []), r]);
+  }
+  return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
 }

@@ -2321,6 +2321,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let a: PermitPollArgs = args(req.args)?;
             Ok(super::chat::permit_poll(agent, &req.session, &a.request_id))
         }
+        // Thread (docs/web/threads.md)：以 session 對到執行中的 WebUI 對話回合
+        "spawn_thread" | "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
+        }
         "supervise_status" => supervise_status(store, env, agent, args(req.args)?),
         "guide" => {
             let a: GuideArgs = args(req.args)?;
@@ -4409,6 +4419,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         scope.spawn(move || super::auto::Runner::serve(ctx, env));
         // WebUI 的對話：回合的收尾、權限詢問的逾時、舊對話的清理
         scope.spawn(move || super::chat::serve(ctx, &env.secrets));
+        // Thread：開始排入的回合、送達主對話的通知 (開始回合可能等容器啟動，不和收尾共用 thread)
+        scope.spawn(move || super::threads::serve(ctx));
         // WebUI：設定不完整時記錄原因後結束 (不監聽)
         scope.spawn(move || super::web::serve_daemon(ctx, &env.secrets));
         reconnect_forever("miranda", || session(ctx, &store, env))

@@ -54,6 +54,8 @@ mod m2026121004;
 mod m2026121101;
 #[path = "2026121102_gitlab_watch.rs"]
 mod m2026121102;
+#[path = "2026121201_chat_threads.rs"]
+mod m2026121201;
 
 pub struct Migration {
     pub id: i64,
@@ -86,6 +88,7 @@ pub const ALL: &[Migration] = &[
     m2026121004::MIGRATION,
     m2026121101::MIGRATION,
     m2026121102::MIGRATION,
+    m2026121201::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

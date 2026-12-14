@@ -73,6 +73,21 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 對方只在符合任務與規則時採用，不改權限
     - 開關：`supervises`
 
+## Thread
+
+WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，Auto 與 `uran agent` 的 session 拒絕。
+
+- `spawn_thread`：`{agent, text}` 開一段 Thread，Agent 要在 [`coordinates`](configuration.md#agents名稱) 內
+    - `text` 1 到 64 KiB；回 `thread_id`
+    - 開關：`coordinates`
+- `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
+- `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
+- `list_threads`：這段主對話的 Thread
+- `close_thread`：`{thread_id}` 封存回合已結束的 Thread
+- `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
+    - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
+- 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
+
 ## review checklist
 
 - `checklist`：`action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項

@@ -167,6 +167,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         permission_mode: a.permission_mode.clone(),
         supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
         supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
+        coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -316,6 +317,16 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
     entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
     set_supervisors(&mut cfg, &name, a.supervisors.items())?;
+    let coordinates_before = cfg.agents.get(&name).map(|e| e.coordinates.clone()).unwrap_or_default();
+    if let Some(entry) = cfg.agents.get_mut(&name) {
+        entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
+    }
+    // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
+    let loosening = loosening
+        || cfg.agents[&name]
+            .coordinates
+            .iter()
+            .any(|c| !coordinates_before.contains(c));
     let after = snapshot(&cfg);
     // 新增監督關係是放寬：supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議 (WebUI 先確認)
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬

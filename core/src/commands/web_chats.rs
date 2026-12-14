@@ -6,6 +6,7 @@ use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
     ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted, DiffView,
+    ThreadList,
 };
 
 use super::chat::{self, Spec};
@@ -47,7 +48,12 @@ fn get(s: &Store, id: &str) -> Result<Chat, String> {
 pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     let s = store(ctx)?;
     let (list, more) = s.chats_page(all, LIST_MAX).map_err(internal)?;
-    let chats = fit(list.iter().map(chat::view));
+    let totals = s.thread_totals().map_err(internal)?;
+    let chats = fit(list.iter().map(|c| {
+        let mut v = chat::view(c);
+        v.threads = totals.get(&c.id).copied().unwrap_or(0);
+        v
+    }));
     to_value(ChatList {
         truncated: more || chats.len() < list.len(),
         chats,
@@ -60,8 +66,10 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
     let path = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
     let (events, more) =
         store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
+    let mut view = chat::view(&c);
+    view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
     to_value(ChatEventsPage {
-        chat: chat::view(&c),
+        chat: view,
         events,
         more,
     })
@@ -81,7 +89,7 @@ fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
 
 /// 不受信任的任務留下的對話：接續的回合也不開啟權限詢問、不載入會執行 repo 程式的 LSP (任務找不到時視為不受信任)。
 /// 看「曾經」不受信任的旗標，不只目前的任務：之後換成受信任的任務，上下文仍有外部人寫的內容
-fn continues_untrusted(s: &Store, c: &store_chats::Chat) -> crate::error::Result<bool> {
+pub(super) fn continues_untrusted(s: &Store, c: &store_chats::Chat) -> crate::error::Result<bool> {
     if c.untrusted {
         return Ok(true);
     }
@@ -198,9 +206,29 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
             prompt: chat_prompt(text),
             task: None,
             untrusted,
+            from: None,
+            notice: None,
         },
     )
     .map_err(|e| crate::sanitize::terminal_safe(&e.0))
+}
+
+/// 接續的回合能不能開始：Agent 還在同一個 Environment、Environment 的容器可用 (Thread 與喚醒回合也用)
+pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
+    same_environment(cfg, c)?;
+    check_agent(ctx, cfg, &c.agent)
+}
+
+/// 主對話的所有 Thread (含已結束的)
+pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let list = s.threads(&c.id).map_err(internal)?;
+    let threads = fit(list.iter().map(chat::view));
+    to_value(ThreadList {
+        truncated: threads.len() < list.len(),
+        threads,
+    })
 }
 
 pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStart) -> OpResult {
@@ -241,6 +269,8 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                     prompt: chat_prompt(text.as_str()),
                     task: None,
                     untrusted: false,
+                    from: None,
+                    notice: None,
                 },
             )
             .map_err(|e| mask.field(&e.0))?;
@@ -362,7 +392,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
-    if !matches!(c.state, State::Idle | State::Failed) {
+    if !c.state.resting() {
         return Err(format!(
             "chat {} is {}; wait for the turn to end or stop it",
             c.id,
@@ -376,6 +406,8 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     check_agent(ctx, &cfg, &c.agent)?;
     let untrusted = continues_untrusted(&s, &c).map_err(internal)?;
     let text = a.text.as_str();
+    // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
+    let (ids, updates, notice) = super::threads::pending(&s, &c.id);
     audit_first(
         ctx,
         "chat",
@@ -383,7 +415,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
                "loosening": true}),
     )?;
-    chat::begin(
+    let started = chat::begin(
         ctx,
         &cfg,
         Spec {
@@ -392,12 +424,17 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
             kind: "chat",
             web: true,
             user_text: Some(text),
-            prompt: chat_prompt(text),
+            prompt: format!("{}{updates}", chat_prompt(text)),
             task: None,
             untrusted,
+            from: None,
+            notice: notice.as_deref(),
         },
-    )
-    .map_err(|e| mask.field(&e.0))?;
+    );
+    if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
+        super::threads::attached(&s, &c.id, &ids);
+    }
+    started.map_err(|e| mask.field(&e.0))?;
     Ok(json!({}))
 }
 
@@ -415,12 +452,30 @@ pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
 pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
-    if !matches!(c.state, State::Idle | State::Failed) {
+    if !c.state.resting() {
         return Err(format!("chat {} is {}; stop it first", c.id, c.state.as_str()));
     }
     audit_first(ctx, "chat", Some(actor), json!({"action": "close", "chat": c.id}))?;
     s.chat_transition(&c.id, store_chats::Transition::Close)
         .map_err(|e| e.0)?;
+    // 主對話：回合已結束的 Thread 一併結束
+    super::threads::on_close(&s, &c.id).map_err(internal)?;
+    Ok(json!({}))
+}
+
+/// 取消封存：Agent 要還在設定中 (Agent 被刪除而封存的不能取消)；主對話的 Thread 不跟著取消封存
+pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if c.state != State::Closed {
+        return Err(format!("chat {} is {}; it is not archived", c.id, c.state.as_str()));
+    }
+    if !cfg.agents.contains_key(&c.agent) {
+        return Err(format!("agent {} does not exist", c.agent));
+    }
+    audit_first(ctx, "chat", Some(actor), json!({"action": "reopen", "chat": c.id}))?;
+    s.chat_reopen(&c.id).map_err(|e| e.0)?;
     Ok(json!({}))
 }
 
@@ -729,6 +784,16 @@ mod tests {
         assert_eq!(s.chat(&failed).unwrap().unwrap().state, State::Closed);
         assert!(err(&call(&c, "chats.send", json!({"id": failed, "text": "x"}))).contains("closed"));
         assert!(audits(&c).contains("\"action\":\"close\""));
+        // 取消封存：回到 idle；不是封存的、Agent 已不在設定中的拒絕
+        assert!(err(&call(&c, "chats.reopen", json!({"id": running}))).contains("not archived"));
+        assert_eq!(call(&c, "chats.reopen", json!({"id": failed}))["ok"], true);
+        assert_eq!(s.chat(&failed).unwrap().unwrap().state, State::Idle);
+        assert!(audits(&c).contains("\"action\":\"reopen\""));
+        let ghost = chat::new_uuid().unwrap();
+        s.chat_create(&ghost, "ghost", "default", "web", None, "hi").unwrap();
+        s.chat_transition(&ghost, store_chats::Transition::Close).unwrap();
+        assert!(err(&call(&c, "chats.reopen", json!({"id": ghost}))).contains("does not exist"));
+        assert_eq!(s.chat(&ghost).unwrap().unwrap().state, State::Closed);
         // 不存在的、格式不對的 id
         assert!(err(&call(&c, "chats.close", json!({"id": chat::new_uuid().unwrap()}))).contains("does not exist"));
         assert_eq!(

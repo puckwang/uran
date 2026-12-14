@@ -228,6 +228,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 建議只進入對方的 context，不改權限、任務、managed 規則與核准關卡
     - 被監督 Agent 的 session 也可以不取走建議
     - 或改寫 hook 的時間紀錄，讓 tool 呼叫之後不取建議 (使用者送出 prompt 時仍會取)
+- **主對話可被冒用**：同上，同一個容器內的程序可帶主對話回合的 `X-Uran-Session` 呼叫 [Thread](web/threads.md) 的 tool
+    - 只能在主對話回合進行中、從那個 Environment 的 IP；對象只限主對話 Agent 的 `coordinates`
+    - Thread 用它自己 Agent 的權限，權限詢問只問使用者；被冒用時能做的事與主對話本身相同
+    - `read_thread` 回的 Thread 文字可能含 Thread 讀到的不可信內容，主對話要當成資料
 - **誘餌檔可被察覺**：agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
