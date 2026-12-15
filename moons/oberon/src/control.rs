@@ -303,6 +303,11 @@ fn clean_bytes(s: &str, max: usize) -> (String, bool) {
     (t.to_string(), cut)
 }
 
+/// 留言與描述：先去掉標記 ([`crate::markup::compact`])，再同 [`clean_bytes`]
+fn clean_text(s: &str, max: usize) -> (String, bool) {
+    clean_bytes(&crate::markup::compact(s), max)
+}
+
 /// 截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
 fn clip_bytes(s: &str, max: usize) -> (&str, bool) {
     if s.len() <= max {
@@ -355,7 +360,7 @@ fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize)
 /// 回傳 (留言, 是否有內容被截斷, 下一頁的 offset)
 fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
     page_of(notes, offset, READ_MR_PAGE, |i, n| {
-        let (body, cut) = clean_bytes(&n.body, READ_MR_NOTE);
+        let (body, cut) = clean_text(&n.body, READ_MR_NOTE);
         let v = json!({
             "index": i,
             "author": clean(&n.author.username, 255, true),
@@ -369,7 +374,7 @@ fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, b
 
 /// 一則留言 (`read_threads`、`read_issue`)
 fn note_json(n: &crate::gitlab::Note) -> (Value, bool) {
-    let (body, cut) = clean_bytes(&n.body, READ_MR_NOTE);
+    let (body, cut) = clean_text(&n.body, READ_MR_NOTE);
     let v = json!({
         "author": clean(&n.author.username, 255, true),
         "created_at": clean(&n.created_at, 40, true),
@@ -1335,7 +1340,11 @@ impl Link {
                         let mut budget = READ_MR_PAGE;
                         if a.offset == 0 {
                             let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
-                            let d = clean(mr.description.as_deref().unwrap_or_default(), usize::MAX, false);
+                            let d = clean(
+                                &crate::markup::compact(mr.description.as_deref().unwrap_or_default()),
+                                usize::MAX,
+                                false,
+                            );
                             let (d, cut) = clip_bytes(&d, READ_MR_DESCRIPTION);
                             t |= cut;
                             budget -= d.len();
@@ -1527,7 +1536,7 @@ impl Link {
                 let mut budget = READ_MR_PAGE;
                 let mut truncated = false;
                 let description = if a.offset == 0 {
-                    let (d, cut) = clean_bytes(issue.description.as_deref().unwrap_or_default(), READ_MR_DESCRIPTION);
+                    let (d, cut) = clean_text(issue.description.as_deref().unwrap_or_default(), READ_MR_DESCRIPTION);
                     truncated |= cut;
                     budget -= d.len();
                     Some(d)
