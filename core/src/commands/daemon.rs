@@ -6252,7 +6252,10 @@ mod tests {
             ("main", json!({"repo": "/workspace/other/x"})),
             ("main", json!({"repo": "gitlab/g/p/-/repo", "project": "g/q"})),
         ] {
-            assert!(!err(&call(agent, "fetch_repo", bad.clone())).is_empty(), "{agent} {bad}");
+            assert!(
+                !err(&call(agent, "fetch_repo", bad.clone())).is_empty(),
+                "{agent} {bad}"
+            );
         }
         assert_eq!(calls.lock().unwrap().len(), n, "nothing reached oberon");
         let t = s.get(id).unwrap().unwrap();

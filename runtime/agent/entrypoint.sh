@@ -40,6 +40,17 @@ for kv in 'format.pretty=format:%h|%an|%ar|%s' status.short=true status.branch=t
   git config --global "${kv%%=*}" "${kv#*=}"
 done
 
+# 全域 .gitignore：~/.gitignore_global (已設其他 core.excludesFile 時加到那個檔案)，預設排除 .DS_Store
+ignore="$(git config --global --get core.excludesFile 2>/dev/null)" || ignore=""
+if [[ -z "$ignore" ]]; then
+  ignore="$HOME/.gitignore_global"
+  git config --global core.excludesFile "$ignore"
+fi
+ignore="${ignore/#\~/$HOME}"
+if [[ "$ignore" == "$HOME"/* && ! -L "$ignore" ]] && ! grep -qxF '.DS_Store' "$ignore" 2>/dev/null; then
+  printf '.DS_Store\n' >>"$ignore"
+fi
+
 # NuGet 沒有指定來源的環境變數：以使用者層級設定檔指向 Portia (檔案不存在時才寫入)
 nuget_dir="$HOME/.nuget/NuGet"
 # 舊版的設定 (http://portia:8080) 換成新的 (HTTPS)；使用者自己改過的其他設定不動
