@@ -102,6 +102,7 @@
 - `uran repo list [--agent 名稱]`、`remove <agent> <路徑>`：列出 agent 登記的 repo、刪除登記
     - [說明](agents.md#uran-repo)
 - `uran audit [--since today|week|all|日期] [--section …] [--json]`：稽核報表
+    - `--section requests --json`：每次 API 請求的金額與 4 種 token (原始值，供分析)
 - `uran logs [-f] [服務]`：服務 log
     - [說明](#uran-logs)
 - `uran network list|allow <網域>|remove <網域>`：網站白名單

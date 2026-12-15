@@ -12,6 +12,8 @@
 - 誘餌檔新增 13 個 (`terraform.tfstate`、`backup.sql`、`dump.rdb`、TLS 私鑰、`wp-config.php`、`litellm_config.yaml`、`.pypirc`、`docker-compose.yml`、`laravel.log`、`swagger.json`、`.bash_history`、`.DS_Store`、`config.bak`)；agent 連到誘餌裡的假主機時也停止並鎖住 Environment
 - agent 容器的全域 .gitignore (`~/.gitignore_global`，`core.excludesFile`) 預設排除 `.DS_Store`
 - Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
+- `uran audit --section requests [--json]`：每次 API 請求的金額 (`cost_usd`) 與 input、output、cache read、cache write token、model、session (Claude Code OTel `api_request` 的原始值，供分析)
+- WebUI 可安裝成桌面 App (PWA 的 manifest 與圖示，`display: standalone`；沒有 service worker、不能離線)
 
 ### Changed
 - WebUI 對話與任務的回合不提供 AskUserQuestion (`claude -p` 只會變成權限詢問)：agent 改在回覆中直接提問

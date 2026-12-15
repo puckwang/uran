@@ -128,7 +128,7 @@ pub enum Route {
     GitLabSeen,
     /// 即時更新 (SSE)：訂閱 [`Route::streamable`] 的 GET API
     Stream,
-    /// `/assets/*`、`/uran-logo.svg`
+    /// `/assets/*` 與根目錄的固定檔案 (`page::ROOT_FILES`)
     Asset,
     /// 其他 GET 路徑：前端路由，回 index.html
     Index,
@@ -410,7 +410,10 @@ pub const WITH_ID: [&str; 9] = [
 pub fn route(path: &str) -> Option<Route> {
     use Route::*;
     if !is_api(path) {
-        return Some(if path.starts_with("/assets/") || path == "/uran-logo.svg" {
+        let root = path
+            .strip_prefix('/')
+            .is_some_and(|p| crate::page::ROOT_FILES.contains(&p));
+        return Some(if path.starts_with("/assets/") || root {
             Asset
         } else {
             Index
@@ -579,6 +582,17 @@ mod tests {
             "looked up verbatim, then 404"
         );
         assert_eq!(route("/uran-logo.svg"), Some(Route::Asset));
+        assert_eq!(route("/manifest.webmanifest"), Some(Route::Asset));
+        assert_eq!(route("/icon-512.png"), Some(Route::Asset));
+        // 大小寫、多一層、編碼都不是固定檔案
+        for p in [
+            "/Manifest.webmanifest",
+            "/x/manifest.webmanifest",
+            "/manifest%2ewebmanifest",
+            "//icon-192.png",
+        ] {
+            assert_eq!(route(p), Some(Route::Index), "{p}");
+        }
     }
 
     #[test]
