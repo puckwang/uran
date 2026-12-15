@@ -144,6 +144,13 @@ struct ForwardArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FetchRepoArgs {
+    /// 登記的 repo (agent 資料夾內的路徑)
+    repo: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CloneArgs {
     /// 數字 id 或 `group/project`
     project: String,
@@ -1904,6 +1911,28 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             store.event(task, agent, &format!("clone {path}"))?;
             Ok(out)
+        }
+        "fetch_repo" => {
+            // 已登記的 repo 的 mirror 從 GitLab 更新 (不動工作目錄與分支)；clone 為拒絕時不可
+            let a: FetchRepoArgs = args(req.args)?;
+            env.gitlab()
+                .require(env.gitlab().permission("clone") != Permission::Deny, "clone")?;
+            let rel = agent_repo_rel(agent, &a.repo)?;
+            let reg = store
+                .repo(agent, &rel)?
+                .ok_or_else(|| Error::new("repo must be a repository registered to you (from checkout or clone)"))?;
+            // 專案仍在範圍內 (排除或移出範圍的不更新)
+            let (project_id, _) = resolve_scoped_project(env, &reg.project_id.to_string(), None)?;
+            if project_id != reg.project_id {
+                return Err(Error::new("the registered project changed; clone again"));
+            }
+            let out = oberon_link(env)?.call(
+                "clone",
+                json!({"agent": agent, "project_id": project_id, "repo": reg.path}),
+                oberon::CHECKOUT_TIMEOUT,
+            )?;
+            register_submodules(store, env, agent, &out);
+            Ok(json!({"repo": reg.path, "fetched": true}))
         }
         "comment" => {
             let raw = req.args.clone();
@@ -4160,6 +4189,7 @@ const GITLAB_OPS: &[&str] = &[
     "checkout",
     "fetch_discussion",
     "clone",
+    "fetch_repo",
     "comment",
     "review",
     "issue_update",
@@ -4254,6 +4284,7 @@ fn is_slow(line: &[u8]) -> bool {
                     "checkout"
                         | "fetch_discussion"
                         | "clone"
+                        | "fetch_repo"
                         | "comment"
                         | "review"
                         | "issue_update"
@@ -6197,6 +6228,33 @@ mod tests {
                 json!({"agent": "main", "project_id": 7, "repo": "gitlab/g/p/-/repo"})
             )
         );
+        // fetch_repo：登記的 repo 才能更新 mirror (oberon 的 clone，不建立任務)；別人的、沒登記的、穿越的路徑拒絕
+        let tasks = s.list(true).unwrap().len();
+        let f = call("main", "fetch_repo", json!({"repo": "gitlab/g/p/-/repo"}));
+        assert_eq!(
+            f["result"],
+            json!({"repo": "gitlab/g/p/-/repo", "fetched": true}),
+            "{f}"
+        );
+        assert_eq!(
+            last(),
+            (
+                "clone".into(),
+                json!({"agent": "main", "project_id": 7, "repo": "gitlab/g/p/-/repo"})
+            )
+        );
+        assert_eq!(s.list(true).unwrap().len(), tasks);
+        let n = calls.lock().unwrap().len();
+        for (agent, bad) in [
+            ("other", json!({"repo": "gitlab/g/p/-/repo"})),
+            ("main", json!({"repo": "gitlab/g/q/-/repo"})),
+            ("main", json!({"repo": "../other/gitlab/g/p/-/repo"})),
+            ("main", json!({"repo": "/workspace/other/x"})),
+            ("main", json!({"repo": "gitlab/g/p/-/repo", "project": "g/q"})),
+        ] {
+            assert!(!err(&call(agent, "fetch_repo", bad.clone())).is_empty(), "{agent} {bad}");
+        }
+        assert_eq!(calls.lock().unwrap().len(), n, "nothing reached oberon");
         let t = s.get(id).unwrap().unwrap();
         assert_eq!(
             (t.status, t.claimed_by.as_deref(), t.source.as_str()),

@@ -71,6 +71,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `link_repo` | `path`：1..=1024 bytes | 登記 repo，回傳 `id`、`repo` | 60 秒 |
 | | core 再檢查去掉 `/workspace/<agent>/` 後 1..=512 bytes | | |
 | | `project`：1..=255 | | |
+| `fetch_repo` | `repo`：自己登記的 repo | 從 GitLab 更新 mirror，不建立任務 | 1300 秒 |
 | `push` | `id`：選用 (省略時用自己 claim 中同專案的任務，或建立 repo 任務)、`branch` | 需要核准時回傳 `pending_approval` | 1300 秒 |
 | | `repo`：自己登記的 repo | 改到 CI 設定，`push_ci` 權限為允許時不需要 | |
 | | `approval_id`：選用 | 空專案的第一次 push | |

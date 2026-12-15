@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- agent 容器內的 `git fetch`、`git pull` 會先由 uran 從 GitLab 更新 mirror (新 MCP tool `fetch_repo`)，agent 仍不持有 token
+
 ### Changed
 - agent 讀到的 GitLab 留言與描述去掉 HTML 標籤、HTML 註解、圖片與多餘空行 (code block 內不動)，review bot 的長留言佔用的量大幅減少
 - agent 容器的 git 輸出預設精簡：`git log` 一行一個 commit、`git status` 短格式、fetch 精簡、不印提示；新增 alias `lg`、`ds`、`ss`、`bl`

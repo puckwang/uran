@@ -595,6 +595,12 @@ const MAX_REVIEWERS: usize = 10;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct FetchRepoArgs {
+    repo: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct PushArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<u64>,
@@ -814,6 +820,18 @@ pub fn tools() -> Value {
                     "remove_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS}
                 },
                 "required": ["id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "fetch_repo",
+            "description": "Update the read-only mirror (origin) of a repository registered to you from GitLab, so that `git fetch origin` / `git pull` see the latest branches; `git fetch` and `git pull` inside the repository call this by themselves. Does not change your working tree or branches. Refused when the user set clone to deny.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT, "description": "registered repository folder inside your workspace folder, e.g. gitlab/group/project/repo"}
+                },
+                "required": ["repo"],
                 "additionalProperties": false
             }
         },
@@ -1494,6 +1512,14 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err("invalid arguments for mr_update".into());
             }
             Ok(("mr_update", json!(a), Some(COMMENT_TIMEOUT)))
+        }
+        "fetch_repo" => {
+            let a: FetchRepoArgs = serde_json::from_value(args).map_err(bad)?;
+            if a.repo.is_empty() || a.repo.len() > MAX_SHORT {
+                return Err("invalid arguments for fetch_repo".into());
+            }
+            // 同 clone：oberon 更新 mirror
+            Ok(("fetch_repo", json!(a), Some(PUSH_TIMEOUT)))
         }
         "push" => {
             let a: PushArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2429,6 +2455,7 @@ mod tests {
                 "issue_update",
                 "link_repo",
                 "mr_update",
+                "fetch_repo",
                 "push",
                 "create_mr",
                 "todo",
@@ -2716,6 +2743,10 @@ mod tests {
         assert!(v("push", json!({"id": 1, "repo": "r", "branch": ""})).is_err());
         // 任務可省略 (容器內的 git push)；0 與字串拒絕
         assert!(v("push", json!({"repo": "r", "branch": "b"})).is_ok());
+        assert!(v("fetch_repo", json!({"repo": "r"})).is_ok());
+        assert!(v("fetch_repo", json!({"repo": ""})).is_err());
+        assert!(v("fetch_repo", json!({"repo": s(MAX_SHORT + 1)})).is_err());
+        assert!(v("fetch_repo", json!({"repo": "r", "branch": "b"})).is_err());
         assert!(v("push", json!({"id": 0, "repo": "r", "branch": "b"})).is_err());
         assert!(v("push", json!({"id": "1", "repo": "r", "branch": "b"})).is_err());
         assert!(v("push", json!({"repo": "r", "branch": "b", "approval_id": 0})).is_err());

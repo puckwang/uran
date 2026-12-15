@@ -1,5 +1,6 @@
 //! `agent/git-remote-uran.sh` 的繞過測試：`git push` 只能把本機分支推到同名的分支，經 uran 的 MCP `push`
 //! (分支規則與核准由 uran 判斷)；刪除、tag、改名、其他 ref、不合法的分支與 agent 名稱都在送出前拒絕。
+//! `git fetch` 先經 MCP `fetch_repo` 更新 mirror，再列出 mirror 的 ref (只接受 mirror 根目錄下的 `<id>.git`)。
 //! 需要 git、jq (agent image 內都有)；沒有 jq 時略過 (`URAN_REQUIRE_HELPER_TESTS=1` 時失敗)。
 
 #![cfg(unix)]
@@ -14,6 +15,7 @@ struct Repo {
     root: PathBuf,
     bin: PathBuf,
     log: PathBuf,
+    mirrors: PathBuf,
 }
 
 fn ready() -> bool {
@@ -60,6 +62,13 @@ fn repo(reply: &str) -> Repo {
     git(&root, &["branch", "feat"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "two"]);
     git(&root, &["tag", "v1"]);
+    // 唯讀 mirror (/mirrors/7.git 的替身)
+    let mirrors = dir.path().join("mirrors");
+    std::fs::create_dir(&mirrors).unwrap();
+    git(
+        dir.path(),
+        &["clone", "-q", "--bare", root.to_str().unwrap(), "mirrors/7.git"],
+    );
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let log = dir.path().join("curl.log");
@@ -77,6 +86,7 @@ fn repo(reply: &str) -> Repo {
         root,
         bin,
         log,
+        mirrors,
     }
 }
 
@@ -86,9 +96,10 @@ fn run(r: &Repo, agent: Option<&str>, input: &str) -> (bool, String) {
     let mut cmd = Command::new("bash");
     cmd.arg(SCRIPT)
         .arg("origin")
-        .arg("uran::/mirrors/7")
+        .arg(r.mirrors.join("7.git"))
         .current_dir(&r.root)
         .env_clear()
+        .env("URAN_MIRRORS_DIR", &r.mirrors)
         .env("PATH", format!("{}:/usr/bin:/bin", r.bin.display()))
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -121,7 +132,7 @@ fn pushes_a_local_branch_through_mcp() {
     }
     let r = repo(OK);
     let (ok, out) = run(&r, Some("main"), "capabilities\n");
-    assert!(ok && out == "push\n\n", "{out}");
+    assert!(ok && out == "fetch\npush\n\n", "{out}");
     let (_, out) = run(&r, Some("main"), "list for-push\n");
     assert_eq!(out, "\n");
     let (ok, out) = run(&r, Some("main"), "push refs/heads/feat:refs/heads/feat\n\n");
@@ -211,4 +222,110 @@ fn errors_and_pending_approvals_fail_the_push() {
             "one line per ref: {out:?}"
         );
     }
+}
+
+const FETCHED: &str =
+    r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"fetched\":true}"}],"isError":false}}"#;
+
+/// `git fetch origin` 經 helper：先呼叫 `fetch_repo`，再從 mirror 取得新的 commit (物件經 alternates)
+#[test]
+fn fetch_updates_the_mirror_then_reads_it() {
+    if !ready() {
+        return;
+    }
+    let r = repo(FETCHED);
+    let mirror = r.mirrors.join("7.git");
+    // GitLab 上的新 commit：oberon 更新 mirror 後才有
+    let work = r._dir.path().join("work");
+    git(r._dir.path(), &["clone", "-q", mirror.to_str().unwrap(), "work"]);
+    for c in ["user.name=t", "user.email=t@example.com"] {
+        let (k, v) = c.split_once('=').unwrap();
+        git(&work, &["config", k, v]);
+    }
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "three"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    let new = git(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        r.root.join(".git/objects/info/alternates"),
+        format!("{}\n", mirror.join("objects").display()),
+    )
+    .unwrap();
+    git(&r.root, &["remote", "add", "origin", mirror.to_str().unwrap()]);
+    let helper = r.bin.join("git-remote-uran");
+    std::fs::write(&helper, format!("#!/bin/sh\nexec bash '{SCRIPT}' \"$@\"\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let global = r._dir.path().join("gitconfig");
+    std::fs::write(
+        &global,
+        format!("[url \"uran::\"]\n\tinsteadOf = {}/\n", r.mirrors.display()),
+    )
+    .unwrap();
+    let out = Command::new("git")
+        .args(["fetch", "origin"])
+        .current_dir(&r.root)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", r.bin.display()))
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("URAN_AGENT", "main")
+        .env("URAN_MIRRORS_DIR", &r.mirrors)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(git(&r.root, &["rev-parse", "refs/remotes/origin/main"]), new);
+    let log = sent(&r);
+    let body = log.lines().find(|l| l.starts_with('{')).unwrap();
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(v["params"]["name"], "fetch_repo");
+    let repo = std::fs::canonicalize(&r.root).unwrap();
+    assert_eq!(
+        v["params"]["arguments"],
+        serde_json::json!({"repo": repo.display().to_string()})
+    );
+}
+
+/// uran 更新失敗 (拒絕、連不上) 時仍列出目前的 mirror；origin 不是 mirror 根目錄下的 `<id>.git` 時不執行
+#[test]
+fn fetch_falls_back_to_the_mirror_and_only_reads_mirrors() {
+    if !ready() {
+        return;
+    }
+    let refused = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"gitlab clone is not allowed"}],"isError":true}}"#;
+    for reply in [refused, "not json", ""] {
+        let r = repo(reply);
+        let (ok, out) = run(&r, Some("main"), "list\n");
+        assert!(ok, "{reply}");
+        let main = git(&r.root, &["rev-parse", "main"]);
+        assert!(out.contains(&format!("{main} refs/heads/main\n")), "{reply}: {out}");
+        assert!(
+            out.starts_with("@refs/heads/main HEAD\n") && out.ends_with("\n\n"),
+            "{out:?}"
+        );
+    }
+    let r = repo(FETCHED);
+    for url in [
+        "/etc/7.git".to_string(),
+        format!("{}/../7.git", r.mirrors.display()),
+        format!("{}/7.git/../x.git", r.mirrors.display()),
+        format!("{}/x.git", r.mirrors.display()),
+        format!("{}/7", r.mirrors.display()),
+        format!("{}/-7.git", r.mirrors.display()),
+        "https://gitlab.example/g/p.git".to_string(),
+    ] {
+        let out = Command::new("bash")
+            .args([SCRIPT, "origin", &url])
+            .current_dir(&r.root)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", r.bin.display()))
+            .env("URAN_AGENT", "main")
+            .env("URAN_MIRRORS_DIR", &r.mirrors)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{url}");
+    }
+    assert_eq!(sent(&r), "", "nothing was sent");
+    // fetch 的物件必須已在本機 (經 alternates)：不存在的 sha 失敗
+    let (ok, _) = run(&r, Some("main"), &format!("fetch {} refs/heads/x\n\n", "0".repeat(40)));
+    assert!(!ok);
 }

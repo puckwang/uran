@@ -200,7 +200,7 @@
     - 路徑要在 repo 內 (不可穿越、不可是 `.git`)；最多 2 層、共 20 個
     - 取得的 submodule 也登記給 agent
 - **push**：agent 以 `push` tool 或容器內的 `git push origin <分支>` 推送
-    - 容器內的 `origin` 以 `url.uran::.pushInsteadOf` 改走 `git-remote-uran`，轉成 MCP 的 `push` (不經網路、不帶 token)
+    - 容器內的 `origin` 以 `url.uran::.insteadOf` 改走 `git-remote-uran`：push 轉成 MCP 的 `push`，fetch 與 pull 先以 `fetch_repo` 更新 mirror 再讀 mirror (不經網路、不帶 token)
     - 不必帶任務：沒有時用同一個專案最近 claim 的任務，沒有則建立一個 `push` 任務
     - 刪除分支、tag 與非 `refs/heads/` 的 refspec 拒絕
 - **預設路徑**：MR 的 `checkout`：`/workspace/<agent>/gitlab/<group>/<project>/-/mr-<iid>/repo`，與 `CONTEXT.md` 同層

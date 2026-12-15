@@ -26,8 +26,9 @@ key="url.https://github.com/.insteadOf"
 git config --global --unset-all "$key" 2>/dev/null || true
 git config --global --add "$key" "git@github.com:"
 git config --global --add "$key" "ssh://git@github.com/"
-# GitLab 的 repo：origin 是唯讀的 mirror (/mirrors/)，`git push` 改由 git-remote-uran 轉給 uran 的 MCP push
-key="url.uran::.pushInsteadOf"
+# GitLab 的 repo：origin 是唯讀的 mirror (/mirrors/)，`git push`、`git fetch`、`git pull` 經 git-remote-uran 轉給 uran
+git config --global --unset-all url.uran::.pushInsteadOf 2>/dev/null || true
+key="url.uran::.insteadOf"
 git config --global --unset-all "$key" 2>/dev/null || true
 git config --global --add "$key" "/mirrors/"
 
