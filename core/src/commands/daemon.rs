@@ -1913,10 +1913,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(out)
         }
         "fetch_repo" => {
-            // 已登記的 repo 的 mirror 從 GitLab 更新 (不動工作目錄與分支)；clone 為拒絕時不可
+            // 已登記的 repo 的 mirror 從 GitLab 更新 (不動工作目錄與分支)。只在 clone 為允許時：
+            // link_repo 登記的路徑可能還沒有內容，oberon 會整個 clone 下來，詢問時不能略過使用者的核准
             let a: FetchRepoArgs = args(req.args)?;
-            env.gitlab()
-                .require(env.gitlab().permission("clone") != Permission::Deny, "clone")?;
+            match env.gitlab().permission("clone") {
+                Permission::Allow => {}
+                Permission::Deny => env.gitlab().require(false, "clone")?,
+                Permission::Ask => {
+                    return Err(Error::new(
+                        "clone is set to ask the user: fetch_repo is not available; call clone (with approval) to update",
+                    ));
+                }
+            }
             let rel = agent_repo_rel(agent, &a.repo)?;
             let reg = store
                 .repo(agent, &rel)?
@@ -6455,6 +6463,16 @@ mod tests {
         s.set_chain(deep, 3).unwrap();
         let v = call("chain-agent", "clone", json!({"project": "g/p"}));
         assert_eq!(s.chain(v["result"]["id"].as_i64().unwrap()).unwrap(), 3, "{v}");
+        // clone 為詢問時 fetch_repo 不可用 (link_repo 的路徑可能還沒有內容，不能略過核准)；拒絕時也不可
+        for policy in ["ask", "deny"] {
+            env.gitlab.approval.clone = policy.into();
+            let n = calls.lock().unwrap().len();
+            let line = json!({"id": 1, "op": "fetch_repo", "agent": "main", "args": {"repo": "gitlab/g/p/-/repo"}})
+                .to_string();
+            let v: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            assert!(!err(&v).is_empty(), "{policy}: {v}");
+            assert_eq!(calls.lock().unwrap().len(), n, "{policy}: nothing reached oberon");
+        }
     }
 
     /// push 不帶任務 (容器內的 `git push`)：沿用 agent 手上同一個專案的任務，沒有時建立 `repo` 任務；新分支記為

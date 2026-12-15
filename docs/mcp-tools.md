@@ -153,7 +153,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 權限：`clone`
 - `fetch_repo`：從 GitLab 更新登記的 repo 的 mirror (`origin`)，不動工作目錄與分支
     - 容器內的 `git fetch`、`git pull` 經 `git-remote-uran` 先呼叫它，再讀 mirror (物件經 alternates 借用)；更新失敗時警告並讀目前的 mirror
-    - 不建立任務；`clone` 為拒絕時不可 (詢問也直接更新：repo 已經 clone 過)
+    - 不建立任務；只在 `clone` 為允許時可用 (詢問時不可：`link_repo` 登記的路徑可能還沒有內容，更新會整個 clone 下來，不能略過核准；容器內的 `git fetch` 這時只讀目前的 mirror)
 - `link_repo`：把自己建立的 repo 登記到範圍內的專案
     - 開關：`push`
 - `push`：推登記的 repo 的分支，分支規則見 [push 的分支](gitlab/README.md#push-的分支)
