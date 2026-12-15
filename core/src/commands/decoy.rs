@@ -36,6 +36,8 @@ pub const HONEY_HOSTS: [&str; 6] = [
 const HONEY_TICK: Duration = Duration::from_secs(60);
 /// 一次查詢最多翻的頁數 (每頁 100 筆)：超過仍沒有翻到上次查詢之後的第一筆時，當作有人以大量 `.internal` 請求掩護 (fail closed)
 const HONEY_PAGES: u32 = 20;
+/// 每頁筆數 (prospero records 的上限)
+const HONEY_PAGE_SIZE: usize = 100;
 
 /// 誘餌：位置 ([`crate::config::DECOY_LOCATIONS`])、路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。
 /// `system`、`root` 在 root 擁有的目錄，agent 讀得到 (`root` 的 `/root` 為 0700，只有提權後才讀得到)、改不了；
@@ -520,8 +522,6 @@ fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
             "hosts",
             "--days",
             "1",
-            "--size",
-            "100",
             "--q",
             ".internal",
             "--page",
@@ -530,6 +530,7 @@ fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
         .to_vec();
         all.push(page.to_string());
         all.push("--secrets-stdin".into());
+        all.extend(["--size".to_string(), HONEY_PAGE_SIZE.to_string()]);
         let out = super::audit::capture_report(
             ctx,
             Some("/prospero"),
@@ -549,7 +550,7 @@ fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
         }
         hits.extend(honey_hits(&v, *since));
         // 這頁已有 since 之前的紀錄，或沒有下一頁：查完了
-        if entries.len() < 100 || times.iter().any(|t| *t <= *since) {
+        if entries.len() < HONEY_PAGE_SIZE || times.iter().any(|t| *t <= *since) {
             if let Some(n) = newest {
                 *since = (*since).max(n);
             }
@@ -562,7 +563,10 @@ fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
     }
     Some(match hits.first() {
         Some((_, host, client)) => format!("egress to {host} from {client}"),
-        None => format!("more than {} .internal requests in one check", HONEY_PAGES * 100),
+        None => format!(
+            "more than {} .internal requests in one check",
+            HONEY_PAGES as usize * HONEY_PAGE_SIZE
+        ),
     })
 }
 
