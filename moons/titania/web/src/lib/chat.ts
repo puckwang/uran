@@ -292,12 +292,27 @@ export function foldLabel(items: readonly Item[]): string {
     .join("、");
 }
 
+/** tool 結果的欄位：JSON 物件，或 miranda 給 agent 的精簡文字 (一行一個 `key: value`) */
+function resultFields(text: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(text);
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const line of text.split("\n")) {
+      const m = /^([a-z_][a-z0-9_.]*): (.*)$/.exec(line);
+      if (m?.[1] !== undefined && !(m[1] in out)) out[m[1]] = m[2];
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+}
+
 /** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID) 與 Agent；不是或結果不合格式時為 null */
 export function spawnedThread(it: Item): { id: string; agent: string } | null {
   if (it.kind !== "tool" || it.tool !== "mcp__uran__spawn_thread" || it.result === null || it.result.error) return null;
   try {
-    const v: unknown = JSON.parse(it.result.text);
-    if (typeof v !== "object" || v === null) return null;
+    const v = resultFields(it.result.text);
+    if (v === null) return null;
     const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
     if (typeof id !== "string" || !CHAT_ID_RE.test(id)) return null;
     return { id, agent: typeof agent === "string" ? clean(agent) : "" };

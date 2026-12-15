@@ -248,3 +248,8 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
 `session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/guidance` 以 op `guidance_take` (args 為 `{}`) 或 `guidance_ack` (args 為 `{"ids": […]}`) 轉送；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
+
+## 結果格式
+
+- `tools/call` 的結果文字是 JSON 物件或陣列時，改成精簡文字 (`src/compact.rs`)：去掉 `null`、空字串、空陣列與空物件，物件一行一個 `key: value`，同欄位的清單為表格行
+- header `X-Uran-Format: json` (不分大小寫) 時不轉換 (`git-remote-uran`、e2e、測試)；permission prompt tool 的結果一律不轉換

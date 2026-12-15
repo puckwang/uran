@@ -67,7 +67,7 @@ mcp() { # $1=agent $2=tool $3=arguments(JSON)
     # 一律在 /workspace 執行：agent 身分只由 header 決定 (避免資料夾不存在時 exec 失敗被誤判為「拒絕」)
     out=$("$ENGINE" exec -i -w /workspace uran-agent \
         curl -sS --noproxy '*' -m 700 -X POST http://miranda:8080/mcp \
-        -H 'Content-Type: application/json' -H "X-Uran-Agent: $1" --data-binary @- <<<"$req")
+        -H 'Content-Type: application/json' -H 'X-Uran-Format: json' -H "X-Uran-Agent: $1" --data-binary @- <<<"$req")
     if [ "$(jq -r '.result.isError // false' <<<"$out")" = "true" ] || jq -e '.error' <<<"$out" >/dev/null; then
         echo "$out" >&2
         return 1
@@ -83,7 +83,7 @@ mcp_refused() { # 同 mcp
         '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $name, arguments: $args}}')
     out=$("$ENGINE" exec -i -w /workspace uran-agent \
         curl -sS --noproxy '*' -m 700 -X POST http://miranda:8080/mcp \
-        -H 'Content-Type: application/json' -H "X-Uran-Agent: $1" --data-binary @- <<<"$req") || return 1
+        -H 'Content-Type: application/json' -H 'X-Uran-Format: json' -H "X-Uran-Agent: $1" --data-binary @- <<<"$req") || return 1
     [ "$(jq -r '.result.isError // false' <<<"$out")" = "true" ] || jq -e '.error' <<<"$out" >/dev/null
 }
 in_agent() { "$ENGINE" exec -i uran-agent "$@" </dev/null; }

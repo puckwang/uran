@@ -1863,6 +1863,13 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
     }
 }
 
+/// 請求是不是 Claude Code 的 permission prompt tool (結果必須是它讀得懂的 JSON，不改格式)
+pub fn is_permission_body(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).ok().is_some_and(|v| {
+        v.get("method").and_then(Value::as_str) == Some("tools/call") && is_permission_call(v.get("params"))
+    })
+}
+
 /// 一個 HTTP 請求 (已確認 agent 名稱合法)。`source` 為連線的來源 IP，tool 呼叫時交給 core
 pub async fn handle(
     body: &[u8],
@@ -2422,6 +2429,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn permission_results_keep_their_json() {
+        let call = |name: &str| {
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#)
+        };
+        assert!(is_permission_body(call(PERMISSION_TOOL).as_bytes()));
+        assert!(!is_permission_body(call("claim_task").as_bytes()));
+        assert!(!is_permission_body(b"not json"));
+        assert!(!is_permission_body(
+            br#"{"method":"tools/list","params":{"name":"permission_prompt"}}"#
+        ));
     }
 
     #[tokio::test]

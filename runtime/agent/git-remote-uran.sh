@@ -27,7 +27,7 @@ mirror="$mirrors/$id"
 
 # 呼叫 uran 的 MCP tool：$1=tool $2=arguments (JSON)；印出回應 (JSON-RPC)，連不上時回非 0
 mcp() {
-  local body headers=(-H "Content-Type: application/json" -H "X-Uran-Agent: $URAN_AGENT")
+  local body headers=(-H "Content-Type: application/json" -H "X-Uran-Format: json" -H "X-Uran-Agent: $URAN_AGENT")
   if [[ "${URAN_SESSION:-}" =~ ^[0-9a-f]{16}$ ]]; then
     headers+=(-H "X-Uran-Session: $URAN_SESSION")
   fi

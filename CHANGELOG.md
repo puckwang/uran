@@ -13,6 +13,7 @@
 ### Changed
 - agent 讀到的 GitLab 留言與描述去掉 HTML 標籤、HTML 註解、圖片與多餘空行 (code block 內不動)，review bot 的長留言佔用的量大幅減少
 - agent 容器的 git 輸出預設精簡：`git log` 一行一個 commit、`git status` 短格式、fetch 精簡、不印提示；新增 alias `lg`、`ds`、`ss`、`bl`
+- agent 收到的 uran MCP tool 結果改為精簡文字 (`key: value` 與表格行，去掉空值)，不再是 JSON
 - agent 的 Bash 輸出上限 15000 字元、MCP tool 輸出上限 12000 token，減少用量
 
 ## [0.3.0] - 2026-12-15
