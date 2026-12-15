@@ -16,6 +16,7 @@
 
 ## 程式分析
 - WebUI 對話與任務的回合沒有 AskUserQuestion：要問使用者時直接在回覆中提問 (選項列成清單) 並結束回合，使用者會在下一則訊息回答。
+- WebUI 對話中不需要文字回覆時，最後只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)；只能用這兩個，畫面會標在使用者的訊息上。
 - git 輸出已預設精簡：`git log` 一行一個 commit (`短 sha|作者|時間|標題`)、`git status` 短格式。先用 `git lg` (最近 20 個)、`git ds` / `git ss` (diff、show 只列檔案與行數)、`git bl` 看全貌，再對單一檔案看完整內容 (`git diff -- <檔案>`)；`git log -p`、`git grep` 等加 `-n` 或路徑限制。Bash 輸出超過 15000 字元會被截斷。
 - 讀檔用 Read、搜尋內容用 Grep、找檔案用 Glob，不要用 Bash 的 `cat`、`head`、`tail`、`grep`、`find`：這些 tool 有輸出上限，可分段讀，省 context。`git diff` 太大時 Claude Code 會存成檔案，用 Read 分段讀。
 - 有 LSP tool 時 (使用者以 `agent.lsp` 開啟的語言)，查定義、引用、呼叫鏈先用它，不要用 grep 一個個找。

@@ -13,6 +13,7 @@
 - agent 容器的全域 .gitignore (`~/.gitignore_global`，`core.excludesFile`) 預設排除 `.DS_Store`
 - Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
 - `uran audit --section requests [--json]`：每次 API 請求的金額 (`cost_usd`) 與 input、output、cache read、cache write token、model、session (Claude Code OTel `api_request` 的原始值，供分析)
+- WebUI 對話中 Agent 只回 👍 或 👀 時，不顯示為回覆，改標在使用者最後一則訊息上 (沙箱 CLAUDE.md 提示不需要回覆時這樣用)
 - WebUI 可安裝成桌面 App (PWA 的 manifest 與圖示，`display: standalone`；沒有 service worker、不能離線)
 
 ### Changed

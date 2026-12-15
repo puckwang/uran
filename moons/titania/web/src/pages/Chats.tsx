@@ -760,12 +760,23 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
+function Reacted({ r }: { r: string }) {
+  return (
+    <span className="ch-reaction" role="img" aria-label={r === "👍" ? "Agent：收到" : "Agent：處理中"}>
+      {r}
+    </span>
+  );
+}
+
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
 function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
-        <div className="ch-bubble">{it.text}</div>
+        <div className="ch-bubble">
+          {it.text}
+          {it.reaction !== undefined && <Reacted r={it.reaction} />}
+        </div>
       ) : (
         <div className="ch-bubble from-main">
           <span className="ch-from">
@@ -773,6 +784,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
             主對話 <Txt value={it.from} />
           </span>
           {it.text}
+          {it.reaction !== undefined && <Reacted r={it.reaction} />}
         </div>
       );
     case "notice":

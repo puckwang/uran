@@ -63,6 +63,22 @@ describe("看不見的字元", () => {
     expect(items[1]).toMatchObject({ kind: "tool", tool: `Ba${R}sh`, summary: `ls${R}` });
   });
 
+  it("Agent 只回 👍 或 👀 時標在使用者最後一則訊息上，不顯示為回覆", () => {
+    const items = groupEvents([
+      ev(1, "user", { text: "先等等" }),
+      ev(2, "text", { text: " 👀\n" }),
+      ev(3, "text", { text: "👍" }),
+      ev(4, "user", { text: "好" }),
+      ev(5, "text", { text: "👍 好" }),
+      ev(6, "text", { text: "🎉" }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["user", "user", "text", "text"]);
+    expect(items[0]).toMatchObject({ kind: "user", reaction: "👍" });
+    expect(items[1]).not.toHaveProperty("reaction");
+    // 前面沒有使用者訊息時照常顯示
+    expect(groupEvents([ev(1, "text", { text: "👀" })])).toMatchObject([{ kind: "text", text: "👀" }]);
+  });
+
   it("主對話的指示標出來源，notice 單獨顯示，來源經過清洗", () => {
     const items = groupEvents([ev(1, "notice", { text: "由主對話開啟" }), ev(2, "user", { text: "做 A", from: `lead${ch(0x202e)}` }), ev(3, "user", { text: "我的", from: "" })]);
     expect(items[0]).toEqual({ kind: "notice", seq: 1, text: "由主對話開啟" });
