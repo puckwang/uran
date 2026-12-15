@@ -7,26 +7,7 @@
 
 ## [Unreleased]
 
-### Added
-- agent 容器內的 `git fetch`、`git pull` 會先由 uran 從 GitLab 更新 mirror (新 MCP tool `fetch_repo`)，agent 仍不持有 token
-- 誘餌檔新增 13 個 (`terraform.tfstate`、`backup.sql`、`dump.rdb`、TLS 私鑰、`wp-config.php`、`litellm_config.yaml`、`.pypirc`、`docker-compose.yml`、`laravel.log`、`swagger.json`、`.bash_history`、`.DS_Store`、`config.bak`)；agent 連到誘餌裡的假主機時也停止並鎖住 Environment
-- agent 容器的全域 .gitignore (`~/.gitignore_global`，`core.excludesFile`) 預設排除 `.DS_Store`
-- Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
-- `uran audit --section requests [--json]`：每次 API 請求的金額 (`cost_usd`) 與 input、output、cache read、cache write token、model、session (Claude Code OTel `api_request` 的原始值，供分析)
-- WebUI 對話中 Agent 只回 👍 或 👀 時，不顯示為回覆，改標在使用者最後一則訊息上 (沙箱 CLAUDE.md 提示不需要回覆時這樣用)
-- agent 容器的 `uran-bg`：背景執行 dev server 等長時間的程式，回合結束後繼續執行 (`start`、`list`、`logs`、`stop`)；每次啟動都要使用者確認 (managed-settings 的 ask)，要給使用者看時再以 `request_forward` 轉送
-- WebUI 對話頁按頂列的核准時，核准開在右分割 (不離開對話；再按一次關閉)
-- WebUI 顯示金額與四種 token：總覽的 Agent 活動、看板的任務用量、Agent 頁的 token 表多了金額 (`claude -p` 回合的 `result`，記在用量 `kind = cost`)，提示列出輸入、輸出、快取讀取、快取寫入
-- WebUI 可安裝成桌面 App (PWA 的 manifest 與圖示，`display: standalone`；沒有 service worker、不能離線)
-
-### Changed
-- WebUI 對話與任務的回合不提供 AskUserQuestion (`claude -p` 只會變成權限詢問)：agent 改在回覆中直接提問
-- agent 讀到的 GitLab 留言與描述去掉 HTML 標籤、HTML 註解、圖片與多餘空行 (code block 內不動)，review bot 的長留言佔用的量大幅減少
-- agent 容器的 git 輸出預設精簡：`git log` 一行一個 commit、`git status` 短格式、fetch 精簡、不印提示；新增 alias `lg`、`ds`、`ss`、`bl`
-- agent 收到的 uran MCP tool 結果改為精簡文字 (`key: value` 與表格行，去掉空值)，不再是 JSON
-- agent 的 Bash 輸出上限 15000 字元、MCP tool 輸出上限 12000 token，減少用量
-
-## [0.3.0] - 2026-12-15
+## [0.3.0] - 2026-12-16
 
 ### Added
 - WebUI 新導覽：左側只留總覽、全部對話、任務、GitLab，下方為無限捲動的對話清單 (分未封存與已封存，已封存預設收起；篩選收在漏斗按鈕的選單：顯示 Thread、Agent；狀態以 Agent 頭像外框顏色表示)；新增對話為頂列的「＋」；「全部對話」頁放大顯示清單 (搜尋、依 Agent 篩選，同樣分封存群組)；設定、系統、稽核紀錄移到右上的使用者選單，核准移到頂列 (待核准數)；Agent、Environment 收進「設定 → 管理 Agent／管理 Environment」
@@ -70,6 +51,16 @@
 - WebUI 無障礙：篩選列為 search 地標、總覽的列可念出操作方式、頁首念出權限詢問數、圖表的文字替代含時間範圍與合計，送出中只在按下的按鈕轉圈
 - WebUI 的轉送可指定主機 port (預設同容器 port)：1024 以下的容器 port 也能暫時轉到其他主機 port；轉送的表格列出主機與容器 port
 - WebUI 的 draft note 標示不是本任務建立的 (別的任務、已結束、來源不明)，可「只送出本任務的」，全部送出前列出它們；還沒送出的 draft 列在鈴鐺的待處理
+- agent 容器內的 `git fetch`、`git pull` 會先由 uran 從 GitLab 更新 mirror (新 MCP tool `fetch_repo`)，agent 仍不持有 token
+- 誘餌檔新增 13 個 (`terraform.tfstate`、`backup.sql`、`dump.rdb`、TLS 私鑰、`wp-config.php`、`litellm_config.yaml`、`.pypirc`、`docker-compose.yml`、`laravel.log`、`swagger.json`、`.bash_history`、`.DS_Store`、`config.bak`)；agent 連到誘餌裡的假主機時也停止並鎖住 Environment
+- agent 容器的全域 .gitignore (`~/.gitignore_global`，`core.excludesFile`) 預設排除 `.DS_Store`
+- Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
+- `uran audit --section requests [--json]`：每次 API 請求的金額 (`cost_usd`) 與 input、output、cache read、cache write token、model、session (Claude Code OTel `api_request` 的原始值，供分析)
+- WebUI 對話中 Agent 只回 👍 或 👀 時，不顯示為回覆，改標在使用者最後一則訊息上 (沙箱 CLAUDE.md 提示不需要回覆時這樣用)
+- agent 容器的 `uran-bg`：背景執行 dev server 等長時間的程式，回合結束後繼續執行 (`start`、`list`、`logs`、`stop`)；每次啟動都要使用者確認 (managed-settings 的 ask)，要給使用者看時再以 `request_forward` 轉送
+- WebUI 對話頁按頂列的核准時，核准開在右分割 (不離開對話；再按一次關閉)
+- WebUI 顯示金額與四種 token：總覽的 Agent 活動、看板的任務用量、Agent 頁的 token 表多了金額 (`claude -p` 回合的 `result`，記在用量 `kind = cost`)，提示列出輸入、輸出、快取讀取、快取寫入
+- WebUI 可安裝成桌面 App (PWA 的 manifest 與圖示，`display: standalone`；沒有 service worker、不能離線)
 
 ### Changed
 - WebUI 主對話的 Thread 通知改為頭像、Thread 標題與狀態，不顯示 Thread 的 id 與給 Agent 的原文；Thread 面板只分處理中與已封存，卡片標題最多兩行、「⋯」可封存，「Thread」按鈕移到標題列右側
@@ -117,6 +108,11 @@
 - 網域白名單改變時 egress 改為重新載入 (SIGHUP)，不再重建而中斷所有 agent 的連線；確認不到新白名單生效時改為重建，重建也失敗時回報錯誤。全域白名單移到 `config/egress/_global.txt`
 - WebUI 一次移除多個套件改為一個操作，只重建 portia 一次；`POST /api/settings/packages/remove` 的 body 改為 `{packages: [...]}`
 - WebUI 停止 Environment 的轉送要帶 `environment`，只停止該 Environment 的轉送
+- WebUI 對話與任務的回合不提供 AskUserQuestion (`claude -p` 只會變成權限詢問)：agent 改在回覆中直接提問
+- agent 讀到的 GitLab 留言與描述去掉 HTML 標籤、HTML 註解、圖片與多餘空行 (code block 內不動)，review bot 的長留言佔用的量大幅減少
+- agent 容器的 git 輸出預設精簡：`git log` 一行一個 commit、`git status` 短格式、fetch 精簡、不印提示；新增 alias `lg`、`ds`、`ss`、`bl`
+- agent 收到的 uran MCP tool 結果改為精簡文字 (`key: value` 與表格行，去掉空值)，不再是 JSON
+- agent 的 Bash 輸出上限 15000 字元、MCP tool 輸出上限 12000 token，減少用量
 
 ### Removed
 - **不相容**：移除 Auto (`uran auto`、WebUI 的 Auto 頁與設定、Agent 的規則、並行數與每個任務的分鐘數、`[auto]`)：core 不再自動開始任務，GitLab 的觸發只建立任務，由你指派並「開始」，或在對話中請 Agent 接手；`settings.toml` 以遷移 `2026121401_remove_auto` 自動移除舊設定
