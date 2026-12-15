@@ -113,6 +113,7 @@ RUN userdel -r ubuntu \
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 git-remote-uran.sh /usr/local/bin/git-remote-uran
+COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
 COPY --chmod=755 bin/claude /opt/uran/bin/claude
 COPY --chmod=644 nuget.config /opt/uran/nuget.config
 # LSP plugin 的 manifest (core 以 --plugin-dir 帶入) 與 uran-sinks 的規則：root 擁有、agent 唯讀。

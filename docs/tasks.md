@@ -220,6 +220,7 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：只用於統計
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
+- **回合的金額**：`claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0，不算回合與 tool)；WebUI 的用量顯示加總 (互動 session 沒有)
 - **每次請求的金額**：Claude Code 的 OTel `api_request` 事件 (`cost_usd`、input、output、cache read、cache write token、model、session) 存在稽核 volume，照原始值以 `uran audit --section requests --json` 匯出 (最多 90 天)；同樣可由 agent 偽造，只供分析
 
 ## 稽核的 hook

@@ -2,6 +2,7 @@ import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_ICONS } from "../lib/agentColor";
+import { formatUsd } from "../lib/board";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { type AgentDetail, type ChatList, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
@@ -465,6 +466,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
               <th className="num">快取讀取</th>
               <th className="num">快取寫入</th>
               <th className="num">回合</th>
+              <th className="num">金額</th>
             </tr>
           </thead>
           <tbody>
@@ -476,6 +478,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
                 <td className="num">{n(t.cache_read)}</td>
                 <td className="num">{n(t.cache_creation)}</td>
                 <td className="num">{n(t.turns)}</td>
+                <td className="num">{formatUsd(t.cost_micro_usd) ?? "—"}</td>
               </tr>
             ))}
           </tbody>

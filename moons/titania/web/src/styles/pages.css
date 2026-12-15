@@ -6112,3 +6112,11 @@ button.ov-quota:hover {
 .sec-at .tok-link {
   margin-left: 8px;
 }
+
+/* 對話頁右分割的核准 */
+.ap-side {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px 12px;
+}

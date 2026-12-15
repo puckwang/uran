@@ -177,6 +177,20 @@ export function originLabel(o: TaskOrigin): string {
 }
 
 /** 數量的簡寫：999、1.2k、12k、1.2M (小數一位，無條件捨去，不顯示 .0) */
+/** 金額 (百萬分之一 USD) → `$1.23`、`$0.0123`；0 或沒有時為 null */
+export function formatUsd(micro: number | null | undefined): string | null {
+  if (typeof micro !== "number" || !Number.isFinite(micro) || micro <= 0) return null;
+  const usd = micro / 1_000_000;
+  return `$${usd >= 1 ? usd.toFixed(2) : usd.toFixed(4)}`;
+}
+
+/** 用量的完整數字 (提示)：四種 token 與金額 */
+export function usageTip(u: { input_tokens: number; output_tokens: number; cache_read_tokens?: number; cache_creation_tokens?: number; cost_micro_usd?: number }): string {
+  const n = (v: number | undefined) => (v ?? 0).toLocaleString("en-US");
+  const cost = formatUsd(u.cost_micro_usd);
+  return `輸入 ${n(u.input_tokens)}、輸出 ${n(u.output_tokens)}、快取讀取 ${n(u.cache_read_tokens)}、快取寫入 ${n(u.cache_creation_tokens)}${cost ? `、金額 ${cost}` : ""} (hook 回報，僅供參考)`;
+}
+
 export function compactCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";
   const unit = (v: number, suffix: string) => {

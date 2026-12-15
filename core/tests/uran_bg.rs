@@ -1,0 +1,93 @@
+//! `agent/uran-bg.sh`：背景程式在呼叫的 shell 結束後繼續執行 (新的 process group)，stop 結束整個 group；
+//! 名稱、行數、目錄都嚴格檢查 (不能以名稱穿越到狀態目錄外)。
+
+#![cfg(target_os = "linux")]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/agent/uran-bg.sh");
+
+fn bg(home: &Path, args: &[&str]) -> Output {
+    Command::new("bash")
+        .arg(SCRIPT)
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .current_dir(home)
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn jobs_outlive_the_caller_and_stop_kills_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    // 子程序也要一起結束：sh 再開一個 sleep
+    let o = bg(
+        home,
+        &["start", "web", "--", "sh", "-c", "echo hello; sleep 300 & wait"],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let pid: i32 = std::fs::read_to_string(home.join(".cache/uran-bg/web.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // 呼叫的 bash 已結束，背景程式仍在，且是自己的 process group leader
+    let alive = |p: i32| Path::new(&format!("/proc/{p}")).exists();
+    assert!(alive(pid));
+    let list = text(&bg(home, &["list"]));
+    assert!(list.starts_with(&format!("web\trunning pid {pid}\t")), "{list}");
+    assert!(text(&bg(home, &["logs", "web", "5"])).contains("hello"));
+    // 同名不能再啟動
+    assert!(!bg(home, &["start", "web", "--", "true"]).status.success());
+    let o = bg(home, &["stop", "web"]);
+    assert_eq!(text(&o), "stopped web\n");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ps = Command::new("ps")
+        .args(["-o", "pid=", "-g", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(text(&ps).trim().is_empty(), "group still alive: {}", text(&ps));
+    assert!(text(&bg(home, &["list"])).contains("web\texited"));
+}
+
+#[test]
+fn bad_arguments_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for args in [
+        &["start", "../x", "--", "true"][..],
+        &["start", "Web", "--", "true"],
+        &["start", "-x", "--", "true"],
+        &["start", "a/b", "--", "true"],
+        &["start", "web", "true"],
+        &["start", "web", "--"],
+        &["start", "web", "--cwd", "/nonexistent", "--", "true"],
+        &["start", "a2345678901234567890123456789012x", "--", "true"],
+        &["logs", "web", "0"],
+        &["logs", "web", "501"],
+        &["logs", "web", "+5"],
+        &["logs", "nojob"],
+        &["stop", "../../etc"],
+        &["rm", "web"],
+    ] {
+        let o = bg(home, args);
+        assert!(!o.status.success(), "{args:?}");
+    }
+    assert!(!home.join("x.pid").exists());
+}
+
+#[test]
+fn a_job_that_exits_at_once_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = bg(dir.path(), &["start", "quick", "--", "sh", "-c", "echo boom; exit 3"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("boom"));
+}

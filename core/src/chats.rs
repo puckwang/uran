@@ -1082,6 +1082,43 @@ pub fn clean(s: &str, mask: &dyn Fn(&str) -> String) -> (String, bool) {
     (out, true)
 }
 
+/// `result` 事件的金額：`modelUsage` 每個 model 的 `costUSD`；沒有時為 `total_cost_usd` (model 不明)。
+/// 不是 `result`、金額不合理 (負數、非有限值、超過上限) 或 model 名稱不合規則的略過
+pub fn result_costs(line: &str) -> Vec<(Option<String>, f64)> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if v.get("type").and_then(Value::as_str) != Some("result") {
+        return Vec::new();
+    }
+    let ok = |c: f64| c.is_finite() && (0.0..=crate::tasks::MAX_TURN_COST).contains(&c);
+    let model_ok = |m: &str| {
+        (1..=128).contains(&m.len())
+            && m.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'/' | b'-' | b'[' | b']')
+            })
+    };
+    if let Some(models) = v.get("modelUsage").and_then(Value::as_object)
+        && !models.is_empty()
+    {
+        return models
+            .iter()
+            .filter(|(m, _)| model_ok(m))
+            .filter_map(|(m, u)| {
+                u.get("costUSD")
+                    .and_then(Value::as_f64)
+                    .filter(|c| ok(*c))
+                    .map(|c| (Some(m.clone()), c))
+            })
+            .collect();
+    }
+    v.get("total_cost_usd")
+        .and_then(Value::as_f64)
+        .filter(|c| ok(*c))
+        .map(|c| vec![(None, c)])
+        .unwrap_or_default()
+}
+
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
 /// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`
 pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatEvent>> {
@@ -2265,6 +2302,33 @@ mod tests {
         assert!(evs[5].error, "non-success subtype");
         assert!(parse_line("not json", &no_mask).is_none());
         assert!(parse_line(r#"{"no":"type"}"#, &no_mask).is_none());
+    }
+
+    #[test]
+    fn result_costs_are_per_model() {
+        let line = r#"{"type":"result","total_cost_usd":0.5,"modelUsage":{"claude-opus-5-5":{"inputTokens":1,"costUSD":0.375},"claude-haiku-5-5":{"costUSD":0.125},"bad model":{"costUSD":1}}}"#;
+        let mut c = result_costs(line);
+        c.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            c,
+            [
+                (Some("claude-haiku-5-5".into()), 0.125),
+                (Some("claude-opus-5-5".into()), 0.375)
+            ]
+        );
+        assert_eq!(
+            result_costs(r#"{"type":"result","total_cost_usd":0.25}"#),
+            [(None, 0.25)]
+        );
+        for bad in [
+            r#"{"type":"result","total_cost_usd":-1}"#,
+            r#"{"type":"result","total_cost_usd":1e9}"#,
+            r#"{"type":"result","total_cost_usd":"0.1"}"#,
+            r#"{"type":"assistant","total_cost_usd":0.1}"#,
+            "not json",
+        ] {
+            assert!(result_costs(bad).is_empty(), "{bad}");
+        }
     }
 
     #[test]

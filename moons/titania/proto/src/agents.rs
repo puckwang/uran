@@ -764,6 +764,9 @@ pub struct TokenView {
     pub cache_read: u64,
     pub cache_creation: u64,
     pub turns: u64,
+    /// 金額 (百萬分之一 USD)：`claude -p` 回合的 `result`，互動 session 沒有
+    #[serde(default)]
+    pub cost_micro_usd: u64,
 }
 
 /// 「讓 Agent 修改 Claude 設定」的狀態與 (檢視中時的) 提案
@@ -874,6 +877,13 @@ pub struct RunUsage {
     pub failures: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+    /// 金額 (百萬分之一 USD)
+    #[serde(default)]
+    pub cost_micro_usd: u64,
     pub last_tool: Option<String>,
     pub last_ms: Option<i64>,
 }

@@ -52,7 +52,8 @@ import {
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
-import { go, href } from "../lib/router";
+import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
+import { Approvals } from "./Approvals";
 import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
@@ -286,7 +287,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
   // 窄螢幕不分割：Thread 以整頁開啟
   useEffect(() => {
-    if (narrow && side !== null) go({ page: "chats", id: side }, true);
+    if (narrow && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
   }, [narrow, side]);
   const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown);
@@ -310,7 +311,18 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
             tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => setBoardPref("shown")} /> : null}
           />
           {split && <SideSplitter />}
-          {split && side !== null && (
+          {split && side === SIDE_APPROVALS && (
+            <section id="ch-side" className="ch-main ch-side" aria-label="核准">
+              <div className="ch-head">
+                <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
+                  <Icon name="x" />
+                </a>
+                <h2 className="ch-title">核准</h2>
+              </div>
+              <Approvals side />
+            </section>
+          )}
+          {split && side !== null && side !== SIDE_APPROVALS && (
             <ChatPane
               key={side}
               id={side}

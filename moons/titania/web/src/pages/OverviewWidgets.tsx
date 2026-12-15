@@ -59,7 +59,7 @@ import {
   type AgentSort,
   type LogLevel,
 } from "../lib/dashboard";
-import { ago, secondsUntil } from "../lib/board";
+import { ago, formatUsd, secondsUntil, usageTip } from "../lib/board";
 import { go, href } from "../lib/router";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
@@ -939,8 +939,9 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
                       </span>
                     )}
                   </td>
-                  <td className="ov-n">
+                  <td className="ov-n" title={usageTip(act)}>
                     {compact(act.input_tokens)} / {compact(act.output_tokens)}
+                    {formatUsd(act.cost_micro_usd) && <span className="dim"> · {formatUsd(act.cost_micro_usd)}</span>}
                   </td>
                   <td className="ov-n">{use ? `${pctInt(cpuShare(use.cpu_x10, s.sys?.cpus))} · ${formatBytes(use.mem)}` : <span className="dim">—</span>}</td>
                   <td className="num">{m?.repos ?? 0}</td>
@@ -1992,8 +1993,10 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
         </dd>
         <dt>token</dt>
         <dd className="num">
-          {compact(act?.input_tokens ?? 0)} / {compact(act?.output_tokens ?? 0)}
+          輸入 {compact(act?.input_tokens ?? 0)}、輸出 {compact(act?.output_tokens ?? 0)}、快取讀取 {compact(act?.cache_read_tokens ?? 0)}、快取寫入 {compact(act?.cache_creation_tokens ?? 0)}
         </dd>
+        <dt>金額</dt>
+        <dd className="num">{formatUsd(act?.cost_micro_usd) ?? "—"}</dd>
       </dl>
       {guide && (
         <>

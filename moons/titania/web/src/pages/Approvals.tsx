@@ -180,7 +180,8 @@ function DoneLine({ a }: { a: ApprovalView }) {
   );
 }
 
-export function Approvals({ filter = APPROVAL_QUERY }: { filter?: ApprovalQuery }) {
+/** side：在對話頁的右分割 (不顯示頁首，篩選不寫進網址) */
+export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: ApprovalQuery; side?: boolean }) {
   const [scope, setScope] = useState<Scope>(filter.status);
   const [type, setType] = useState(filter.kind);
   const [agent, setAgent] = useState(filter.agent);
@@ -203,7 +204,7 @@ export function Approvals({ filter = APPROVAL_QUERY }: { filter?: ApprovalQuery 
     if (patch.agent !== undefined) setAgent(patch.agent);
     if (patch.q !== undefined) setQ(patch.q);
     const h = href({ page: "approvals", filter: { ...f, q: f.q.trim() === "" ? "" : f.q } });
-    if (window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
+    if (!side && window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
   };
   // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
   const { data, error, initial, refreshing, reload } = useApi<ApprovalView[]>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
@@ -227,11 +228,13 @@ export function Approvals({ filter = APPROVAL_QUERY }: { filter?: ApprovalQuery 
   const { deciding, decide, link } = useDecide(action, refresh);
 
   return (
-    <div className="page">
-      <PageTitle icon="shield" title="核准" />
-      <CmdBar>
-        <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
-      </CmdBar>
+    <div className={side ? "ap-side" : "page"}>
+      {!side && <PageTitle icon="shield" title="核准" />}
+      {!side && (
+        <CmdBar>
+          <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
+        </CmdBar>
+      )}
       <MessageBar error={action.error ?? error} notice={action.notice} link={link} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters active={activeCount([[scope, "pending"], [type, ALL], [agent, ALL], [q, ""]])}>
         <Dropdown label="狀態" value={scope} options={SCOPES} onChange={(v) => set({ status: v })} />

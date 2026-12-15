@@ -9,7 +9,7 @@ import type { AgentView, PendingItem, QuotaView } from "../api/types";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
-import { href, navPage, type Page, type Route } from "../lib/router";
+import { href, navPage, SIDE_APPROVALS, type Page, type Route } from "../lib/router";
 import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
@@ -111,9 +111,9 @@ function Quota() {
 }
 
 /** 頂列右邊的核准：待核准數 */
-function ApprovalsButton({ pending, on }: { pending: number; on: boolean }) {
+function ApprovalsButton({ pending, on, link }: { pending: number; on: boolean; link: string }) {
   return (
-    <a className={on ? "hdr-btn hdr-appr on" : "hdr-btn hdr-appr"} href={href({ page: "approvals" })} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
+    <a className={on ? "hdr-btn hdr-appr on" : "hdr-btn hdr-appr"} href={link} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
       <Icon name="shield" />
       {pending > 0 && <span className="hdr-cnt">{pending > 99 ? "99+" : pending}</span>}
     </a>
@@ -266,6 +266,11 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const page = navPage(route);
   // 「全部對話」只在清單頁亮起 (單一對話由下方的對話清單標出)
   const current = route.page === "chats" && route.id !== null ? null : page;
+  // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
+  const sideChat = route.page === "chats" && !narrow ? route.id : null;
+  const sideApprovals = sideChat !== null && route.page === "chats" && route.side === SIDE_APPROVALS;
+  const approvalsLink =
+    sideChat === null ? href({ page: "approvals" }) : sideApprovals ? href({ page: "chats", id: sideChat }) : href({ page: "chats", id: sideChat, side: SIDE_APPROVALS });
   const icons = useAgentIcons();
   const pageName = PAGE_NAMES[route.page] ?? "";
   usePendingAlerts(data ? pending : null, pageName);
@@ -342,7 +347,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           <Icon name="add" />
         </a>
         <Quota />
-        <ApprovalsButton pending={pending} on={current === "approvals"} />
+        <ApprovalsButton pending={pending} on={current === "approvals" || sideApprovals} link={approvalsLink} />
         <Bell />
         <ThemeMenu />
         <UserMenu name={name} onLogout={onLogout} />

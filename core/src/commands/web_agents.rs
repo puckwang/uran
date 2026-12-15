@@ -241,6 +241,7 @@ fn usage_view(ctx: &Context, mask: &Masker, name: &str) -> crate::error::Result<
                 cache_read: t.cache_read,
                 cache_creation: t.cache_creation,
                 turns: t.turns,
+                cost_micro_usd: crate::tasks::micro_usd(t.cost_usd),
             })
             .collect(),
         last_ms: u.last_ms,
@@ -885,6 +886,9 @@ fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker, gitlab_url:
             failures: u.failures,
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens,
+            cache_creation_tokens: u.cache_creation_tokens,
+            cost_micro_usd: crate::tasks::micro_usd(u.cost_usd),
             last_ms: u.last_tool.as_ref().map(|(_, ts)| *ts),
             last_tool: u.last_tool.map(|(t, _)| mask.field(&t)),
         });

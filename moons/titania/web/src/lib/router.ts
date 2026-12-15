@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id> (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -10,6 +10,9 @@ export type SettingsSection = "general" | "agent" | "gitlab" | "permissions" | "
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
+/** 對話頁的右分割顯示核准 (`#/chats/<id>?side=approvals`) */
+export const SIDE_APPROVALS = "approvals";
+
 export type Route =
   /** task：右側面板顯示的任務 (省略或 null：不開) */
   | { page: "overview"; task?: number | null }
@@ -17,7 +20,7 @@ export type Route =
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
   | { page: "agent"; name: string }
-  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) */
+  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`]) */
   | { page: "chats"; id: string | null; side?: string | null }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
   | { page: "newChat"; agent: string | null }
@@ -196,8 +199,9 @@ export function parseRoute(hash: string): Route {
       if (sub === "") return search === "" ? { page, id: null } : { page: "overview" };
       if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
       if (search === "") return { page, id: sub };
-      // 右分割的 Thread：只認 `side=<小寫 UUID>`，與開啟的對話相同時不開
+      // 右分割的 Thread：只認 `side=<小寫 UUID>`，與開啟的對話相同時不開；`side=approvals` 為核准
       const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
+      if (side === SIDE_APPROVALS) return { page, id: sub, side };
       if (!CHAT_ID_RE.test(side)) return { page, id: sub };
       return side === sub ? { page, id: sub } : { page, id: sub, side };
     }

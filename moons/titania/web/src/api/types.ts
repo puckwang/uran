@@ -464,7 +464,8 @@ export interface AgentDetail {
 export interface HookUsage {
   tools: { name: string; count: number; failures: number }[];
   skills: { name: string; count: number }[];
-  tokens: { model: string; input: number; output: number; cache_read: number; cache_creation: number; turns: number }[];
+  /** cost_micro_usd：金額 (百萬分之一 USD，claude -p 回合才有) */
+  tokens: { model: string; input: number; output: number; cache_read: number; cache_creation: number; turns: number; cost_micro_usd?: number }[];
   last_ms: number | null;
   /** 近 24 小時有超過 2 分鐘的任務執行，卻沒有任何回報 */
   hook_warning: boolean;
@@ -567,6 +568,10 @@ export interface RunUsage {
   failures: number;
   input_tokens: number;
   output_tokens: number;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  /** 金額 (百萬分之一 USD，claude -p 回合才有) */
+  cost_micro_usd?: number;
   last_tool: string | null;
   last_ms: number | null;
 }
@@ -949,6 +954,10 @@ export interface DashboardAgent {
   tool_failures: number;
   input_tokens: number;
   output_tokens: number;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  /** 金額 (百萬分之一 USD，claude -p 回合才有) */
+  cost_micro_usd?: number;
   /** 每格：0 無、1 有活動、2 送出核准請求、3 tool 失敗 */
   strip: number[];
 }

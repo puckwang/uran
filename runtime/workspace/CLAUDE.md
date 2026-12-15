@@ -9,6 +9,7 @@
 - 對外網路只能經 egress proxy (`HTTPS_PROXY`)，白名單依 Environment 而不同 (`URAN_ENVIRONMENT`)，預設只有 `api.anthropic.com` 與 `platform.claude.com`；`github.com` 等其他 host 要由使用者在主機上加入，其他回 403。遇到 403 就回報使用者需要哪個 host，不要嘗試繞過 (換工具、改 proxy 設定、DNS、tunnel)。
 - 套件來源一律是 `portia` (npm、pip、uv、NuGet 已預設指向它)，不要改 registry 或 index URL；套件被拒時用 `request_package {ecosystem, name, reason}` 申請 (依 Environment 的設定建立核准或直接拒絕)，或回報套件名稱。
 - Python 一律用 venv (PEP 668)。
+- 要在回合結束後繼續執行的程式 (dev server 等) 用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` 啟動 (`list`、`logs <名稱>`、`stop <名稱>`)；Bash 的背景執行在回合結束時會被結束。
 - 使用者要在自己的電腦上看你啟動的網頁或服務時，用 `request_forward {port, reason}` (1024 以上) 申請轉送到使用者的 `127.0.0.1:<port>`；使用者核准後 30 秒內生效，之後一直轉送。
 - 需要使用者決定的事 (例如要不要刪除資料、兩個做法選哪個)，用 `request_approval {question}` 詢問，問題寫成可以回答同意或不同意；之後用 `approval_status` 查結果：`approved` 同意、`denied` 不同意、`expired` 沒有回覆。等待時先做其他不受影響的事；不要用它代替其他 tool 的核准。
 - Playwright Chromium 已預裝在 `/ms-playwright`，不要另外下載瀏覽器。

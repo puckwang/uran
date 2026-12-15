@@ -14,7 +14,7 @@ import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
 import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
-import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
+import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
 import { safeLink } from "./Tasks";
@@ -143,7 +143,8 @@ function UsageLine({ u }: { u: RunUsage | null }) {
         )}
       </span>
       <span>
-        <Ii name="token" label="token 輸入 / 輸出 (hook 回報，僅供參考)" /> {compactCount(u.input_tokens)} / {compactCount(u.output_tokens)}
+        <Ii name="token" label={usageTip(u)} /> {compactCount(u.input_tokens)} / {compactCount(u.output_tokens)}
+        {formatUsd(u.cost_micro_usd) && <span className="dim"> · {formatUsd(u.cost_micro_usd)}</span>}
       </span>
     </div>
   );
@@ -433,7 +434,9 @@ function DoneRow({ d }: { d: DoneItem }) {
       <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
       <td className="num dim">{ago(d.ago)}</td>
       <td className="num">{u ? compactCount(u.tools) : "—"}</td>
-      <td className="num">{u ? `${compactCount(u.input_tokens)} / ${compactCount(u.output_tokens)}` : "—"}</td>
+      <td className="num" title={u ? usageTip(u) : undefined}>
+        {u ? `${compactCount(u.input_tokens)} / ${compactCount(u.output_tokens)}${formatUsd(u.cost_micro_usd) ? ` · ${formatUsd(u.cost_micro_usd)}` : ""}` : "—"}
+      </td>
     </tr>
   );
 }

@@ -365,11 +365,17 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Child) -> Output {
+fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, child: &mut Child) -> Output {
     let ended = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
     let reader = {
-        let (home, chat, agent, ended) = (home.clone(), chat.to_string(), agent.to_string(), ended.clone());
+        let (home, chat, agent, session, ended) = (
+            home.clone(),
+            chat.to_string(),
+            agent.to_string(),
+            session.to_string(),
+            ended.clone(),
+        );
         let out = child.stdout.take();
         std::thread::spawn(move || {
             let Some(out) = out else { return };
@@ -401,6 +407,16 @@ fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Chil
                 // 訂閱的配額：headless 不執行 statusLine，由這裡記錄 (只用於顯示，同 statusLine 的回報)
                 if !cut && text.contains("\"rate_limit_event\"") {
                     record_quota(&home, &agent, &text, &mut quota);
+                }
+                // 金額：headless 的 result 才有 (hook 的 transcript 沒有)，記在用量 (kind cost)
+                if !cut && text.contains("\"total_cost_usd\"") {
+                    for (model, cost) in chats::result_costs(&text) {
+                        if let Err(e) =
+                            Store::open(&home).and_then(|s| s.usage_cost(&agent, &session, model.as_deref(), cost))
+                        {
+                            dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                        }
+                    }
                 }
                 let parsed = if cut { None } else { chats::parse_line(&text, &mask_fn) };
                 let events = match parsed {
@@ -606,7 +622,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
             return Err(e);
         }
     };
-    let output = read_output(&ctx.home, &chat.id, &chat.agent, chat.turn, &mut child);
+    let output = read_output(&ctx.home, &chat.id, &chat.agent, &session, chat.turn, &mut child);
     rt().live.push(Live {
         chat: chat.id.clone(),
         agent: chat.agent.clone(),

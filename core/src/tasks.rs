@@ -273,6 +273,17 @@ pub struct AutoRun {
 
 /// 每個 agent 每分鐘最多的用量紀錄 (超過的丟棄)
 pub const MAX_USAGE_PER_MINUTE: usize = 600;
+/// USD → 百萬分之一 USD (WebUI 以整數傳遞)
+pub fn micro_usd(usd: f64) -> u64 {
+    if usd.is_finite() && usd > 0.0 {
+        (usd * 1_000_000.0).round() as u64
+    } else {
+        0
+    }
+}
+
+/// 一個回合一個 model 的金額上限 (USD)：超過的當作格式錯誤
+pub const MAX_TURN_COST: f64 = 10_000.0;
 /// 用量保留的天數
 pub const USAGE_DAYS: i64 = 30;
 
@@ -328,7 +339,7 @@ impl UsageEvent {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TokenUsage {
     pub model: String,
     pub input: u64,
@@ -336,20 +347,26 @@ pub struct TokenUsage {
     pub cache_read: u64,
     pub cache_creation: u64,
     pub turns: u64,
+    /// `claude -p` 回合的金額 (USD；互動 session 沒有)
+    pub cost_usd: f64,
 }
 
 /// 一個 session 的用量 (看板的卡片)：hook 回報，agent 可以偽造或不送
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionUsage {
     pub tools: u64,
     pub failures: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    /// `claude -p` 回合 `result` 的金額 (USD；互動 session 沒有)
+    pub cost_usd: f64,
     /// 最後一次使用的 tool 與時間
     pub last_tool: Option<(String, i64)>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageSummary {
     /// (tool, 次數, 失敗次數)
     pub tools: Vec<(String, i64, i64)>,
@@ -2479,6 +2496,21 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
+    /// `claude -p` 回合結束時的金額 (`result` 的 `modelUsage`；core 自己解析，不經 hook)。kind `cost`，token 為 0
+    pub fn usage_cost(&self, agent: &str, session: &str, model: Option<&str>, cost_usd: f64) -> Result<()> {
+        if !cost_usd.is_finite() || !(0.0..=MAX_TURN_COST).contains(&cost_usd) {
+            return Err(Error::new("invalid cost"));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO usage (ts_ms, agent, session, kind, model, input_tokens, output_tokens, cache_read_tokens,
+                    cache_creation_tokens, cost_usd) VALUES (?1, ?2, ?3, 'cost', ?4, 0, 0, 0, 0, ?5)",
+                params![time::now_ms(), agent, session, model, cost_usd],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
     /// hook 回報的一筆用量 (格式已由 miranda 與 [`UsageEvent::check`] 檢查)。每個 agent 每分鐘最多
     /// [`MAX_USAGE_PER_MINUTE`] 筆，超過的丟棄 (回傳 `false`)；順便刪除超過 [`USAGE_DAYS`] 天的紀錄
     pub fn usage_add(&self, agent: &str, session: &str, ev: &UsageEvent) -> Result<bool> {
@@ -2488,7 +2520,7 @@ impl Store {
             let recent: i64 = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM usage WHERE agent = ?1 AND ts_ms > ?2",
+                    "SELECT COUNT(*) FROM usage WHERE agent = ?1 AND ts_ms > ?2 AND kind != 'cost'",
                     params![agent, now - 60_000],
                     |r| r.get(0),
                 )
@@ -2531,10 +2563,11 @@ impl Store {
             return Ok(None);
         }
         let n = |v: Option<i64>| v.unwrap_or(0).max(0) as u64;
-        let (count, tools, failures, input, output) = self
+        let (count, tools, failures, input, output, cache_read, cache_creation, cost) = self
             .conn
             .query_row(
-                "SELECT COUNT(*), SUM(kind != 'turn'), SUM(kind = 'tool_failure'), SUM(input_tokens), SUM(output_tokens)
+                "SELECT COUNT(*), SUM(kind IN ('tool', 'tool_failure')), SUM(kind = 'tool_failure'), SUM(input_tokens),
+                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_creation_tokens), SUM(cost_usd)
                  FROM usage WHERE agent = ?1 AND session = ?2 AND ts_ms >= ?3",
                 params![agent, session, since_ms],
                 |r| {
@@ -2544,6 +2577,9 @@ impl Store {
                         r.get::<_, Option<i64>>(2)?,
                         r.get::<_, Option<i64>>(3)?,
                         r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                        r.get::<_, Option<f64>>(7)?,
                     ))
                 },
             )
@@ -2566,6 +2602,9 @@ impl Store {
             failures: n(failures),
             input_tokens: n(input),
             output_tokens: n(output),
+            cache_read_tokens: n(cache_read),
+            cache_creation_tokens: n(cache_creation),
+            cost_usd: cost.unwrap_or(0.0).max(0.0),
             last_tool,
         }))
     }
@@ -2602,9 +2641,9 @@ impl Store {
             .conn
             .prepare(
                 "SELECT COALESCE(model, ''), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
-                        SUM(cache_creation_tokens), COUNT(*)
-                 FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND kind = 'turn'
-                 GROUP BY COALESCE(model, '') ORDER BY 2 DESC LIMIT 20",
+                        SUM(cache_creation_tokens), SUM(kind = 'turn'), SUM(cost_usd)
+                 FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND kind IN ('turn', 'cost')
+                 GROUP BY COALESCE(model, '') ORDER BY 2 DESC, 7 DESC LIMIT 20",
             )
             .map_err(|e| self.db(e))?;
         out.tokens = q
@@ -2616,6 +2655,7 @@ impl Store {
                     cache_read: r.get::<_, i64>(3)?.max(0) as u64,
                     cache_creation: r.get::<_, i64>(4)?.max(0) as u64,
                     turns: r.get::<_, i64>(5)?.max(0) as u64,
+                    cost_usd: r.get::<_, f64>(6)?.max(0.0),
                 })
             })
             .map_err(|e| self.db(e))?
@@ -2949,6 +2989,18 @@ mod tests {
         assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
         assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
         assert!(s.usage_add("other", "", &ev("tool", Some("Read"), None)).unwrap());
+        // 金額 (core 依 result 記錄)：併入同一個 model，不算回合與 tool
+        s.usage_cost("main", "0123456789abcdef", Some("m1"), 0.25).unwrap();
+        s.usage_cost("main", "0123456789abcdef", Some("m1"), 0.125).unwrap();
+        for bad in [-0.01, f64::NAN, f64::INFINITY, MAX_TURN_COST + 1.0] {
+            assert!(s.usage_cost("main", "0123456789abcdef", None, bad).is_err(), "{bad}");
+        }
+        let su = s.session_usage("main", "0123456789abcdef", 0).unwrap().unwrap();
+        assert_eq!(
+            (su.cache_read_tokens, su.cache_creation_tokens, su.cost_usd),
+            (10, 2, 0.375)
+        );
+        assert_eq!(micro_usd(0.375), 375_000);
         let u = s.usage_summary("main", 0).unwrap();
         assert_eq!(u.tools, [("Bash".to_string(), 3, 1), ("Skill".to_string(), 1, 0)]);
         assert_eq!(u.skills, [("pdf".to_string(), 1)]);
@@ -2960,7 +3012,8 @@ mod tests {
                 output: 40,
                 cache_read: 10,
                 cache_creation: 2,
-                turns: 2
+                turns: 2,
+                cost_usd: 0.375,
             }]
         );
         assert!(u.last_ms.is_some());
