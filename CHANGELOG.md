@@ -14,7 +14,7 @@
 - Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
 - `uran audit --section requests [--json]`：每次 API 請求的金額 (`cost_usd`) 與 input、output、cache read、cache write token、model、session (Claude Code OTel `api_request` 的原始值，供分析)
 - WebUI 對話中 Agent 只回 👍 或 👀 時，不顯示為回覆，改標在使用者最後一則訊息上 (沙箱 CLAUDE.md 提示不需要回覆時這樣用)
-- agent 容器的 `uran-bg`：背景執行 dev server 等長時間的程式，回合結束後繼續執行 (`start`、`list`、`logs`、`stop`)；經 Bash 執行，同樣受 deny 與 ask 規則限制，要給使用者看時再以 `request_forward` 轉送
+- agent 容器的 `uran-bg`：背景執行 dev server 等長時間的程式，回合結束後繼續執行 (`start`、`list`、`logs`、`stop`)；每次啟動都要使用者確認 (managed-settings 的 ask)，要給使用者看時再以 `request_forward` 轉送
 - WebUI 對話頁按頂列的核准時，核准開在右分割 (不離開對話；再按一次關閉)
 - WebUI 顯示金額與四種 token：總覽的 Agent 活動、看板的任務用量、Agent 頁的 token 表多了金額 (`claude -p` 回合的 `result`，記在用量 `kind = cost`)，提示列出輸入、輸出、快取讀取、快取寫入
 - WebUI 可安裝成桌面 App (PWA 的 manifest 與圖示，`display: standalone`；沒有 service worker、不能離線)

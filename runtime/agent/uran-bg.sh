@@ -1,6 +1,7 @@
 #!/bin/bash
 # uran-bg：在 agent 容器內以背景執行長時間的程式 (例如 dev server)，回合結束 (`claude -p` 結束) 後繼續執行。
-# 經 Bash tool 呼叫，指令同樣受 managed-settings 的 deny 與 ask 規則限制 (不是 MCP tool，不繞過)。
+# 經 Bash tool 呼叫。deny 規則比對指令開頭，`uran-bg start x -- <指令>` 的指令比對不到，所以 managed-settings 把
+# `uran-bg start` 列為 ask：每次啟動都由使用者確認要執行的指令。list、logs、stop 不需要確認。
 #
 #   uran-bg start <名稱> [--cwd 目錄] -- <指令…>   以新的 session (setsid) 執行，輸出寫到 log
 #   uran-bg list                                 名稱、PID、狀態、目錄、指令

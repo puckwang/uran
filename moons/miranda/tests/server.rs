@@ -732,3 +732,24 @@ async fn thread_tools_carry_the_header_session() {
         );
     }
 }
+
+/// fetch_repo：只轉送 repo (agent 名稱來自 session header)；未知欄位、型別錯誤、空字串、過長的路徑都不轉送
+#[tokio::test]
+async fn fetch_repo_is_forwarded_strictly() {
+    let port = start(true).await;
+    assert_eq!(
+        tool(port, "fetch_repo", r#"{"repo":"/workspace/reviewer/gitlab/app"}"#).await,
+        Some(json!({"op": "fetch_repo", "agent": "reviewer", "args": {"repo": "/workspace/reviewer/gitlab/app"}}))
+    );
+    let long = format!(r#"{{"repo":"/{}"}}"#, "a".repeat(5000));
+    for bad in [
+        r#"{}"#,
+        r#"{"repo":""}"#,
+        r#"{"repo":1}"#,
+        r#"{"repo":"/w","agent":"main"}"#,
+        r#"{"repo":"/w","extra":true}"#,
+        long.as_str(),
+    ] {
+        assert_eq!(tool(port, "fetch_repo", bad).await, None, "{bad}");
+    }
+}

@@ -62,52 +62,112 @@ const BLOCK: &[&str] = &[
     "br", "details", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "p", "pre", "summary", "table", "tr",
 ];
 
-/// 去掉 HTML 註解、已知的 HTML 標籤與 Markdown 圖片，解開常見的 entity，合併多餘的空行與行尾空白。
-pub fn compact(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut fence: Option<&str> = None;
-    for line in s.split_inclusive('\n') {
+/// fenced code block 的狀態：開頭的 ```` ``` ```` 或 `~~~` 要以同一種結束 (三個 pass 共用)
+#[derive(Default)]
+struct Fence(Option<&'static str>);
+
+impl Fence {
+    /// 這一行在 code block 內 (含開頭與結尾那一行) 時回傳 true
+    fn feed(&mut self, line: &str) -> bool {
         let t = line.trim_start();
-        if let Some(f) = fence {
-            out.push_str(line);
-            if t.trim_end().starts_with(f) {
-                fence = None;
+        match self.0 {
+            Some(f) => {
+                if t.trim_end().starts_with(f) {
+                    self.0 = None;
+                }
+                true
             }
-            continue;
+            None => match ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                Some(f) => {
+                    self.0 = Some(f);
+                    true
+                }
+                None => false,
+            },
         }
-        if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
-            fence = Some(f);
-            out.push_str(line);
-            continue;
-        }
-        out.push_str(&compact_line(line));
     }
-    tidy(&strip_comments(&out))
 }
 
-/// HTML 註解 (fenced code block 外；跨行也拿掉)
+/// 去掉 HTML 註解、已知的 HTML 標籤與 Markdown 圖片，解開常見的 entity，合併多餘的空行與行尾空白。
+/// fenced code block 與 inline code (`` `…` ``) 內不動；註解在解開 entity 之前拿掉 (`&lt;!--` 不會變成註解)
+pub fn compact(s: &str) -> String {
+    let s = strip_comments(s);
+    let mut out = String::with_capacity(s.len());
+    let mut fence = Fence::default();
+    for line in s.split_inclusive('\n') {
+        if fence.feed(line) {
+            out.push_str(line);
+        } else {
+            out.push_str(&compact_line(line));
+        }
+    }
+    tidy(&out)
+}
+
+/// inline code 的長度：`` ` `` 開頭，到同樣長度的 backtick 為止 (同一行內)；沒有結尾時為 None
+fn code_span(s: &str) -> Option<usize> {
+    let n = s.bytes().take_while(|b| *b == b'`').count();
+    if n == 0 {
+        return None;
+    }
+    let tick = &s[..n];
+    let mut k = n;
+    while let Some(p) = s[k..].find(tick) {
+        let at = k + p;
+        if s[..at].contains('\n') {
+            return None;
+        }
+        // 剛好 n 個 (後面不是更多 backtick)
+        let run = s[at..].bytes().take_while(|b| *b == b'`').count();
+        if run == n {
+            return Some(at + n);
+        }
+        k = at + run;
+    }
+    None
+}
+
+/// HTML 註解 (fenced code block 與 inline code 外；跨行也拿掉)。沒有結尾的 `<!--` 原樣保留
 fn strip_comments(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    let mut fence = Fence::default();
     let mut rest = s;
-    let mut fence = false;
     while !rest.is_empty() {
-        // 在 code block 內時照抄到 block 結束
         let line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
         let line = &rest[..line_end];
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
-        if fence || !line.contains("<!--") {
+        if fence.feed(line) || !line.contains("<!--") {
             out.push_str(line);
             rest = &rest[line_end..];
             continue;
         }
-        let start = rest.find("<!--").unwrap();
-        out.push_str(&rest[..start]);
+        // 這一行：逐段找 inline code 外的 `<!--`
+        let mut i = 0;
+        let mut cut = None;
+        while i < line.len() {
+            let r = &line[i..];
+            if let Some(n) = code_span(r) {
+                i += n;
+            } else if r.starts_with("<!--") {
+                cut = Some(i);
+                break;
+            } else {
+                i += r.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        let Some(start) = cut else {
+            out.push_str(line);
+            rest = &rest[line_end..];
+            continue;
+        };
         match rest[start + 4..].find("-->") {
-            Some(e) => rest = &rest[start + 4 + e + 3..],
-            None => rest = "",
+            Some(e) => {
+                out.push_str(&rest[..start]);
+                rest = &rest[start + 4 + e + 3..];
+            }
+            None => {
+                out.push_str(rest);
+                rest = "";
+            }
         }
     }
     out
@@ -116,10 +176,17 @@ fn strip_comments(s: &str) -> String {
 fn compact_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(i) = rest.find(['<', '!', '&']) {
+    while let Some(i) = rest.find(['<', '!', '&', '`']) {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        if let Some((n, tag)) = html_tag(rest) {
+        if let Some(n) = code_span(rest) {
+            out.push_str(&rest[..n]);
+            rest = &rest[n..];
+        } else if rest.starts_with('`') {
+            let n = rest.bytes().take_while(|b| *b == b'`').count();
+            out.push_str(&rest[..n]);
+            rest = &rest[n..];
+        } else if let Some((n, tag)) = html_tag(rest) {
             if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
             }
@@ -199,12 +266,9 @@ fn entity(s: &str) -> Option<(usize, &'static str)> {
 fn tidy(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut blank = 0;
-    let mut fence = false;
+    let mut fences = Fence::default();
     for line in s.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
+        let fence = fences.feed(line);
         let line = if fence { line } else { line.trim_end() };
         if !fence && line.is_empty() {
             blank += 1;
@@ -246,6 +310,19 @@ mod tests {
     }
 
     #[test]
+    fn inline_code_and_escaped_markup_are_kept() {
+        // inline code 內的標籤、entity、註解不動；entity 寫的註解不是註解；沒有結尾的註解保留後文
+        let s = "replace `&amp;` with `&` and drop the `<br>` and ``a `<b>` b``\nkeep &lt;!-- x --&gt; text\nsee `<!-- y -->` <!-- gone --> end\nopen <!-- not closed\nnext line";
+        assert_eq!(
+            compact(s),
+            "replace `&amp;` with `&` and drop the `<br>` and ``a `<b>` b``\nkeep <!-- x --> text\nsee `<!-- y -->`  end\nopen <!-- not closed\nnext line"
+        );
+        // ``` 的 block 內的 ~~~ 不結束 block
+        let s = "```\n~~~\n<!-- in code --> <b>x</b>\n```\n<b>y</b>";
+        assert_eq!(compact(s), "```\n~~~\n<!-- in code --> <b>x</b>\n```\ny");
+    }
+
+    #[test]
     fn odd_input_does_not_panic_or_lose_text() {
         for s in [
             "<",
@@ -262,7 +339,7 @@ mod tests {
         ] {
             let _ = compact(s);
         }
-        assert_eq!(compact("<!-- open\nrest"), "");
+        assert_eq!(compact("<!-- open\nrest"), "<!-- open\nrest");
         assert_eq!(compact("a <b"), "a <b");
         assert_eq!(compact("x<br>y"), "x\ny");
         // 一般文字的 HTML 註解外的內容與換行不受影響

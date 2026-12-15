@@ -285,6 +285,45 @@ fn fetch_updates_the_mirror_then_reads_it() {
     );
 }
 
+/// 容器內直接 clone mirror (沒有 alternates 的新 repo)：helper 加上 mirror 的 alternates 後讀得到物件
+#[test]
+fn clone_of_a_mirror_borrows_its_objects() {
+    if !ready() {
+        return;
+    }
+    let r = repo(FETCHED);
+    let mirror = r.mirrors.join("7.git");
+    let helper = r.bin.join("git-remote-uran");
+    std::fs::write(&helper, format!("#!/bin/sh\nexec bash '{SCRIPT}' \"$@\"\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let global = r._dir.path().join("gitconfig");
+    std::fs::write(
+        &global,
+        format!("[url \"uran::\"]\n\tinsteadOf = {}/\n", r.mirrors.display()),
+    )
+    .unwrap();
+    let dest = r._dir.path().join("copy");
+    let out = Command::new("git")
+        .args(["clone", "-q", mirror.to_str().unwrap(), dest.to_str().unwrap()])
+        .current_dir(r._dir.path())
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", r.bin.display()))
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("URAN_AGENT", "main")
+        .env("URAN_MIRRORS_DIR", &r.mirrors)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        git(&dest, &["rev-parse", "HEAD"]),
+        git(&mirror, &["rev-parse", "refs/heads/main"])
+    );
+    let alt = std::fs::read_to_string(dest.join(".git/objects/info/alternates")).unwrap();
+    assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
+}
+
 /// uran 更新失敗 (拒絕、連不上) 時仍列出目前的 mirror；origin 不是 mirror 根目錄下的 `<id>.git` 時不執行
 #[test]
 fn fetch_falls_back_to_the_mirror_and_only_reads_mirrors() {

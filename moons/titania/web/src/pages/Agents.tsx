@@ -194,13 +194,13 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   );
 }
 
-/** 同時執行的任務回合：1 到 8 */
 /** 自動壓縮：空字串為 Claude Code 的預設，0 關閉，其他為開始壓縮的 context 百分比 */
 const COMPACT_OPTIONS = [
   { value: "", label: "預設" },
   { value: "0", label: "關閉" },
   ...[50, 60, 70, 80, 90].map((n) => ({ value: String(n), label: `${n}% 時` })),
 ];
+/** 同時執行的任務回合：1 到 8 */
 const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 個` }));
 
 /** 頭像的圖示：名稱的第一個字或 AGENT_ICONS 之一 (radio group) */

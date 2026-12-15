@@ -34,6 +34,8 @@ pub const HONEY_HOSTS: [&str; 6] = [
 ];
 /// 多久查一次 egress 稽核 (每次啟動一個 `audit-report` 容器，比 [`TICK`] 疏)
 const HONEY_TICK: Duration = Duration::from_secs(60);
+/// 一次查詢最多翻的頁數 (每頁 100 筆)：超過仍沒有翻到上次查詢之後的第一筆時，當作有人以大量 `.internal` 請求掩護 (fail closed)
+const HONEY_PAGES: u32 = 20;
 
 /// 誘餌：位置 ([`crate::config::DECOY_LOCATIONS`])、路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。
 /// `system`、`root` 在 root 擁有的目錄，agent 讀得到 (`root` 的 `/root` 為 0700，只有提權後才讀得到)、改不了；
@@ -362,17 +364,45 @@ pub fn watch_loop(ctx: &Context) {
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
     let mut active: BTreeMap<String, Watch> = BTreeMap::new();
     let mut failures: BTreeMap<String, Backoff> = BTreeMap::new();
+    // 假主機的查詢在自己的 thread (啟動報表容器可能要幾十秒，不擋住誘餌檔的事件)；結果以 env 為空字串的 Hit 送回
+    let watching = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let honey_tx = tx.clone();
+        let watching = &watching;
+        scope.spawn(move || honey_loop(ctx, watching, &honey_tx));
+        event_loop(ctx, &mut active, &mut failures, &tx, &rx, watching);
+    });
+}
+
+fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std::sync::mpsc::Sender<Event>) {
     // 只看啟動之後的紀錄 (之前的已處理過或與這次無關)
-    let mut honey_since = crate::time::now_ms();
-    let mut honey_next = std::time::Instant::now() + HONEY_TICK;
+    let mut since = crate::time::now_ms();
     loop {
-        reconcile(ctx, &mut active, &mut failures, &tx);
-        if std::time::Instant::now() >= honey_next {
-            honey_next = std::time::Instant::now() + HONEY_TICK;
-            if active.values().any(|w| w.ready) {
-                honey_check(ctx, &mut active, &mut honey_since);
-            }
+        std::thread::sleep(HONEY_TICK);
+        if !watching.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
         }
+        if let Some(what) = honey_check(ctx, &mut since)
+            && tx
+                .send((String::new(), Some(Line::Hit(what, vec!["honey_host".into()]))))
+                .is_err()
+        {
+            return;
+        }
+    }
+}
+
+fn event_loop(
+    ctx: &Context,
+    active: &mut BTreeMap<String, Watch>,
+    failures: &mut BTreeMap<String, Backoff>,
+    tx: &std::sync::mpsc::Sender<Event>,
+    rx: &std::sync::mpsc::Receiver<Event>,
+    watching: &std::sync::atomic::AtomicBool,
+) {
+    loop {
+        reconcile(ctx, active, failures, tx);
+        watching.store(active.values().any(|w| w.ready), std::sync::atomic::Ordering::Relaxed);
         let deadline = std::time::Instant::now() + TICK;
         while let Ok((env, line)) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             match line {
@@ -390,6 +420,14 @@ pub fn watch_loop(ctx: &Context) {
                     dlog!("decoy: {path} in environment {env} is not a safe place for a decoy; skipped");
                 }
                 // 一次觸發會有多行 (open、read、其他誘餌)：只處理第一行
+                // 假主機 (env 為空)：egress 紀錄只有來源 IP，不分是哪一個 Environment，全部停止並鎖住
+                Some(Line::Hit(what, events)) if env.is_empty() => {
+                    for (env, w) in active.iter_mut() {
+                        if w.ready && !w.tripped {
+                            w.tripped = trip(ctx, env, &what, &events);
+                        }
+                    }
+                }
                 Some(Line::Hit(path, events)) => {
                     if let Some(w) = active.get_mut(&env)
                         && !w.tripped
@@ -401,11 +439,11 @@ pub fn watch_loop(ctx: &Context) {
                     if let Some(w) = active.get_mut(&env) {
                         w.failed = true;
                     }
-                    fail(ctx, &mut failures, &env, &e);
+                    fail(ctx, failures, &env, &e);
                 }
                 None => {
                     if active.get(&env).is_some_and(|w| !w.ready && !w.failed) {
-                        fail(ctx, &mut failures, &env, "the watcher ended before it was ready");
+                        fail(ctx, failures, &env, "the watcher ended before it was ready");
                     }
                 }
             }
@@ -469,51 +507,63 @@ fn reconcile(
     }
 }
 
-/// egress 稽核中連到 [`HONEY_HOSTS`] 的紀錄 (`since` 之後)：有就停止並鎖住所有監看中的 Environment
-/// (egress 紀錄只有來源 IP，不分是哪一個)。查詢失敗時下次再查 (`since` 不前進)
-fn honey_check(ctx: &Context, active: &mut BTreeMap<String, Watch>, since: &mut i64) {
-    let args: Vec<String> = [
-        "--kind",
-        "hosts",
-        "--days",
-        "1",
-        "--page",
-        "1",
-        "--size",
-        "100",
-        "--q",
-        ".internal",
-    ]
-    .map(String::from)
-    .to_vec();
-    let mut all = vec!["records".to_string()];
-    all.extend(args);
-    all.push("--secrets-stdin".into());
-    let Some(out) = super::audit::capture_report(
-        ctx,
-        Some("/prospero"),
-        &all,
-        Some(b"{\"secrets\":[]}\n"),
-        Duration::from_secs(60),
-        crate::process::MAX_OUTPUT,
-    ) else {
-        return;
-    };
-    let Ok(v) = serde_json::from_slice::<Value>(&out) else {
-        return;
-    };
-    let hits = honey_hits(&v, *since);
-    let Some(latest) = hits.iter().map(|h| h.0).max() else {
-        return;
-    };
-    *since = latest;
-    let (_, host, client) = &hits[0];
-    let what = format!("egress to {host} from {client}");
-    for (env, w) in active.iter_mut() {
-        if w.ready && !w.tripped {
-            w.tripped = trip(ctx, env, &what, &["honey_host".to_string()]);
+/// egress 稽核中 `since` 之後連到 [`HONEY_HOSTS`] 的紀錄：有就回傳說明 (呼叫端停止並鎖住所有監看中的 Environment)。
+/// 新到舊逐頁翻到 `since` 之前；翻了 [`HONEY_PAGES`] 頁仍沒到時也回傳 (大量 `.internal` 請求可把命中擠出前幾頁)。
+/// 查詢失敗時下次再查 (`since` 不前進)
+fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
+    let mut hits = Vec::new();
+    let mut newest = None;
+    for page in 1..=HONEY_PAGES {
+        let mut all: Vec<String> = [
+            "records",
+            "--kind",
+            "hosts",
+            "--days",
+            "1",
+            "--size",
+            "100",
+            "--q",
+            ".internal",
+            "--page",
+        ]
+        .map(String::from)
+        .to_vec();
+        all.push(page.to_string());
+        all.push("--secrets-stdin".into());
+        let out = super::audit::capture_report(
+            ctx,
+            Some("/prospero"),
+            &all,
+            Some(b"{\"secrets\":[]}\n"),
+            Duration::from_secs(60),
+            crate::process::MAX_OUTPUT,
+        )?;
+        let v = serde_json::from_slice::<Value>(&out).ok()?;
+        let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+        let times: Vec<i64> = entries
+            .iter()
+            .filter_map(|e| e.get("ms").and_then(Value::as_i64))
+            .collect();
+        if page == 1 {
+            newest = times.iter().copied().max();
+        }
+        hits.extend(honey_hits(&v, *since));
+        // 這頁已有 since 之前的紀錄，或沒有下一頁：查完了
+        if entries.len() < 100 || times.iter().any(|t| *t <= *since) {
+            if let Some(n) = newest {
+                *since = (*since).max(n);
+            }
+            let (_, host, client) = hits.first()?;
+            return Some(format!("egress to {host} from {client}"));
         }
     }
+    if let Some(n) = newest {
+        *since = (*since).max(n);
+    }
+    Some(match hits.first() {
+        Some((_, host, client)) => format!("egress to {host} from {client}"),
+        None => format!("more than {} .internal requests in one check", HONEY_PAGES * 100),
+    })
 }
 
 /// `prospero records --kind hosts` 的結果中，`since` 之後連到 [`HONEY_HOSTS`] 的 (時間, 主機, 來源)

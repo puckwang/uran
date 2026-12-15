@@ -9,15 +9,15 @@
 - 對外網路只能經 egress proxy (`HTTPS_PROXY`)，白名單依 Environment 而不同 (`URAN_ENVIRONMENT`)，預設只有 `api.anthropic.com` 與 `platform.claude.com`；`github.com` 等其他 host 要由使用者在主機上加入，其他回 403。遇到 403 就回報使用者需要哪個 host，不要嘗試繞過 (換工具、改 proxy 設定、DNS、tunnel)。
 - 套件來源一律是 `portia` (npm、pip、uv、NuGet 已預設指向它)，不要改 registry 或 index URL；套件被拒時用 `request_package {ecosystem, name, reason}` 申請 (依 Environment 的設定建立核准或直接拒絕)，或回報套件名稱。
 - Python 一律用 venv (PEP 668)。
-- 要在回合結束後繼續執行的程式 (dev server 等) 用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` 啟動 (`list`、`logs <名稱>`、`stop <名稱>`)；Bash 的背景執行在回合結束時會被結束。
+- 要在回合結束後繼續執行的程式 (dev server 等) 用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` 啟動 (每次啟動都要使用者確認；`list`、`logs <名稱>`、`stop <名稱>` 不用)；Bash 的背景執行在回合結束時會被結束。
 - 使用者要在自己的電腦上看你啟動的網頁或服務時，用 `request_forward {port, reason}` (1024 以上) 申請轉送到使用者的 `127.0.0.1:<port>`；使用者核准後 30 秒內生效，之後一直轉送。
 - 需要使用者決定的事 (例如要不要刪除資料、兩個做法選哪個)，用 `request_approval {question}` 詢問，問題寫成可以回答同意或不同意；之後用 `approval_status` 查結果：`approved` 同意、`denied` 不同意、`expired` 沒有回覆。等待時先做其他不受影響的事；不要用它代替其他 tool 的核准。
 - Playwright Chromium 已預裝在 `/ms-playwright`，不要另外下載瀏覽器。
 - 資料庫：相鄰容器 `db` (PostgreSQL)，連線資訊在 `PG*`、`DATABASE_URL`。帳號不是 superuser；需要 extension 或額外權限時回報使用者。
-
-## 程式分析
 - WebUI 對話與任務的回合沒有 AskUserQuestion：要問使用者時直接在回覆中提問 (選項列成清單) 並結束回合，使用者會在下一則訊息回答。
 - WebUI 對話中不需要文字回覆時，最後只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)；只能用這兩個，畫面會標在使用者的訊息上。
+
+## 程式分析
 - git 輸出已預設精簡：`git log` 一行一個 commit (`短 sha|作者|時間|標題`)、`git status` 短格式。先用 `git lg` (最近 20 個)、`git ds` / `git ss` (diff、show 只列檔案與行數)、`git bl` 看全貌，再對單一檔案看完整內容 (`git diff -- <檔案>`)；`git log -p`、`git grep` 等加 `-n` 或路徑限制。Bash 輸出超過 15000 字元會被截斷。
 - 讀檔用 Read、搜尋內容用 Grep、找檔案用 Glob，不要用 Bash 的 `cat`、`head`、`tail`、`grep`、`find`：這些 tool 有輸出上限，可分段讀，省 context。`git diff` 太大時 Claude Code 會存成檔案，用 Read 分段讀。
 - 有 LSP tool 時 (使用者以 `agent.lsp` 開啟的語言)，查定義、引用、呼叫鏈先用它，不要用 grep 一個個找。

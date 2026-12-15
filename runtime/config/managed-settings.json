@@ -223,6 +223,8 @@
       "Edit(~/.claude/keybindings.json)",
       "Edit(~/.claude.json)",
       "Bash(claude mcp *)",
+      "Bash(uran-bg start*)",
+      "Bash(*/uran-bg start*)",
       "Edit(//workspace/**/.claude/**)",
       "Edit(//workspace/**/CLAUDE.md)"
     ]

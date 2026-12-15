@@ -105,9 +105,18 @@ while IFS= read -r line; do
       list_refs
       ;;
     "fetch "*)
-      # 物件已在 mirror (alternates)：確認存在即可
+      # 物件已在 mirror (uran 交付的 repo 以 alternates 借用)：確認存在即可。
+      # 沒有借用的 repo (例如容器內 `git clone /mirrors/<id>.git`) 先加上 mirror 的 alternates (同 `git clone --shared`)
       read -r _ sha _ <<<"$line"
-      [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$sha" 2>/dev/null || die "missing object $sha"
+      [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid object name"
+      if ! git cat-file -e "$sha" 2>/dev/null; then
+        objects="$(git rev-parse --git-path objects 2>/dev/null)" || die "missing object $sha"
+        alt="$objects/info/alternates"
+        if ! grep -qxF -- "$mirror/objects" "$alt" 2>/dev/null; then
+          mkdir -p -- "$objects/info" && printf '%s\n' "$mirror/objects" >>"$alt" || die "missing object $sha"
+        fi
+        git cat-file -e "$sha" 2>/dev/null || die "missing object $sha"
+      fi
       fetching=1
       ;;
     "push "*)

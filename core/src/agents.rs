@@ -543,7 +543,7 @@ mod tests {
         }
     }
 
-    /// 平行數：1 到 8；0 與超過上限拒絕；預設 1 不寫進設定檔
+    /// 自動壓縮：0 到 100；超過範圍拒絕；沒設定時不寫進設定檔
     #[test]
     fn compact_is_checked() {
         let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 70").unwrap();
@@ -553,6 +553,7 @@ mod tests {
         assert!(toml::from_str::<AgentEntry>("compact = -1").is_err());
     }
 
+    /// 平行數：1 到 8；0 與超過上限拒絕；預設 1 不寫進設定檔
     #[test]
     fn parallel_is_checked() {
         let envs = BTreeMap::new();
