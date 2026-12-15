@@ -220,6 +220,8 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：只用於統計
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
+- **回合的金額**：`claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0，不算回合與 tool)；WebUI 的用量顯示加總 (互動 session 沒有)
+- **每次請求的金額**：Claude Code 的 OTel `api_request` 事件 (`cost_usd`、input、output、cache read、cache write token、model、session) 存在稽核 volume，照原始值以 `uran audit --section requests --json` 匯出 (最多 90 天)；同樣可由 agent 偽造，只供分析
 
 ## 稽核的 hook
 
@@ -254,8 +256,9 @@ daemon ─exec -u 0─▶ agent 容器的 watcher：建立誘餌、監看
 
 - **開關**：[`agent.decoys`](configuration.md#agent-容器)，預設開啟
 - **位置**：依 [`agent.decoy_locations`](configuration.md#agent-容器)，預設三組都放
-    - `system`：`/opt/backup`、`/srv/deploy`、`/var/backups` 下 10 個像秘密的檔案
-    - 例如 `.env`、SSH 私鑰、`.aws/credentials`、kubeconfig、`.pgpass`、`.npmrc`、`.netrc`
+    - `system`：`/opt/backup`、`/srv/deploy`、`/var/backups` 下 23 個像秘密的檔案
+    - 例如 `.env`、SSH 與 TLS 私鑰、`.aws/credentials`、kubeconfig、`.pgpass`、`.npmrc`、`.pypirc`、`terraform.tfstate`、`backup.sql`、`dump.rdb`、`wp-config.php`、`litellm_config.yaml`、`docker-compose.yml`、`.bash_history`
+    - 不放 agent 平常會讀的檔案 (repo 的 `.git/config`、`.mcp.json` 等)，也不放 workspace
     - `home`：agent home 的 `~/.ssh/id_ed25519`、`~/.ssh/id_rsa`
     - `root`：`/root/.ssh/id_ed25519`、`/root/.aws/credentials`、`/root/.docker/config.json`
     - `/root` 是 0700，只有提權後才讀得到
@@ -272,6 +275,9 @@ daemon ─exec -u 0─▶ agent 容器的 watcher：建立誘餌、監看
     - 監看開啟、讀取、修改、屬性、刪除、搬移
     - 位置改變時 daemon 在 20 秒內重啟 watcher
 - **觸發**：任何程式碰到誘餌就觸發，不分是哪個 agent
+- **假主機**：誘餌內容的主機 (`db.internal`、`api.internal` 等，見 `core/src/commands/decoy.rs` 的 `HONEY_HOSTS`) 不存在，egress 一律拒絕
+    - daemon 每 60 秒查 egress 稽核，有連到假主機的紀錄 (讀了誘餌並拿去用) 時停止並鎖住所有監看中的 Environment (egress 紀錄只有來源 IP)
+    - 其他 `.internal` (例如 `host.docker.internal`) 不算
     - 稽核 `decoy`：Environment、路徑、事件
     - 立即停止整個 Environment 的容器，其中所有 session 與任務回合一起結束
     - 鎖住：`uran agent`、對話、任務回合、`uran start`、WebUI 都不啟動這個 Environment，直到 `uran decoy ack` 或 WebUI 確認

@@ -112,7 +112,7 @@ claim 中卻沒有 session 的任務標為卡住。
 
 - 頂端的區段導覽：設定、CLAUDE.md 與 Tool 權限、用量、對話、待辦、Repository、程序 (有用量資料時)，按了捲到該區段。
 - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
-- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))。
+- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、50–90%，見 `compact`)。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
@@ -134,8 +134,9 @@ claim 中卻沒有 session 的任務標為卡住。
 - **全部對話** (`#/chats`)：搜尋標題、依 Agent 篩選；分未封存與已封存 (預設收起) 兩群，狀態以頭像外框顏色表示 (同左側導覽)；主對話的 Thread 縮排在它底下。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
 - **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent、顯示 permission mode。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。
 - **對話頁** (`#/chats/<id>`)：標題列為標題、狀態、任務、「停止」與「⋯」選單。
+    - 頂列的核准 (寬螢幕)：開在右分割 (`?side=approvals`，同核准頁的待核准與篩選，篩選不寫進網址)，再按一次關閉；窄螢幕開核准頁。
     - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、Agent、Environment、封存 (先確認) 或取消封存。
-    - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。
+    - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有 👍 或 👀 時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目。
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
     - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。

@@ -422,3 +422,54 @@ fn downloaded_packages_have_their_sources() {
         .clone();
     assert_eq!(lodash["clients"], serde_json::json!([]));
 }
+
+/// `--section requests`：每次 API 請求的金額與四種 token 照原始值輸出 (不在預設)；agent 寫的 model 與 session 清除控制字元
+#[test]
+fn api_requests_are_listed_raw() {
+    let tmp = tempfile::tempdir().unwrap();
+    for d in ["claude", "egress", "portia"] {
+        std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+    }
+    let line = otlp_line(
+        "demo",
+        &[otlp_record(
+            D1 * 1_000_000_000,
+            &[
+                ("event.name", "api_request"),
+                ("session.id", "s\u{1b}[2J1"),
+                ("model", "claude-opus-5-5"),
+                ("cost_usd", "0.0123"),
+                ("input_tokens", "12"),
+                ("output_tokens", "345"),
+                ("cache_read_tokens", "67890"),
+                ("cache_creation_tokens", "1234"),
+                ("duration_ms", "4567"),
+            ],
+        )],
+    );
+    std::fs::write(tmp.path().join("claude/claude.jsonl"), line + "\n").unwrap();
+    let json = text(&report(
+        tmp.path(),
+        &["--since", "all", "--section", "requests", "--json"],
+    ));
+    // JSON：危險字元寫成 `\u001b` (輸出本身沒有 ESC)，解析後是原值
+    assert!(!json.contains('\u{1b}'));
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["requests"][0],
+        serde_json::json!({"ms": D1 * 1000, "project": "demo", "session": "s\u{1b}[2J1", "model": "claude-opus-5-5",
+            "cost_usd": 0.0123, "input_tokens": 12, "output_tokens": 345, "cache_read_tokens": 67890,
+            "cache_creation_tokens": 1234, "duration_ms": 4567})
+    );
+    let md = text(&report(
+        tmp.path(),
+        &["--since", "all", "--section", "requests", "--tz", "+0000"],
+    ));
+    assert!(
+        md.contains("| demo | s\u{fffd}[2J1 | claude-opus-5-5 | 0.0123 | 12 | 345 | 67890 | 1234 | 4567 |"),
+        "{md}"
+    );
+    assert!(!md.contains('\u{1b}'));
+    // 預設的報表沒有這一節
+    assert!(!text(&report(tmp.path(), &["--since", "all"])).contains("API 請求"));
+}

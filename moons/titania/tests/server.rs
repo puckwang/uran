@@ -2764,15 +2764,15 @@ async fn auto_and_learn_writes_are_strict() {
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
-                   "icon": null, "parallel": 1}),
+                   "icon": null, "parallel": 1, "compact": null}),
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
-                   "icon": "rocket", "parallel": 3}),
+                   "icon": "rocket", "parallel": 3, "compact": 80}),
         ),
         (
             "/api/agents/file",

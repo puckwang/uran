@@ -1484,7 +1484,7 @@ pub const SESSION_SETTINGS: &str = "session.json";
 /// `.claude/settings.json`。`managed` 用允許編輯 `~/.claude/CLAUDE.md` 的版本 (該檔在一般容器是唯讀掛載)，讓
 /// 「讓 Agent 修改」生效中的 Environment 也能用同一份；env (OTel 等) 與 autoMode 不在這一層。
 /// `mode` 是 Agent 的 permission mode (`permissions.defaultMode`，優先於 settings.json)；不合規則 (含 `bypassPermissions`) 時拒絕
-pub fn session_settings(agent: &str, managed: &str, mode: Option<&str>) -> Result<String> {
+pub fn session_settings(agent: &str, managed: &str, mode: Option<&str>, compact: Option<u8>) -> Result<String> {
     let bad = |what: &str| Error::new(format!("session settings: unexpected {what}"));
     check_agent_settings(agent)?;
     let agent: serde_json::Value = serde_json::from_str(agent).map_err(|_| bad("agent settings"))?;
@@ -1526,12 +1526,19 @@ pub fn session_settings(agent: &str, managed: &str, mode: Option<&str>) -> Resul
         .get("statusLine")
         .filter(|s| s.is_object())
         .ok_or_else(|| bad("managed statusLine"))?;
-    let v = serde_json::json!({
+    let mut v = serde_json::json!({
         "permissions": permissions,
         "hooks": hooks,
         "statusLine": status,
         "disableAllHooks": false,
     });
+    // Agent 的自動壓縮 (`agents.<名稱>.compact`)：0 關閉，1–100 為門檻
+    match compact {
+        None => {}
+        Some(0) => v["env"] = serde_json::json!({"DISABLE_AUTO_COMPACT": "1"}),
+        Some(n @ 1..=100) => v["env"] = serde_json::json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": n.to_string()}),
+        Some(_) => return Err(bad("compact")),
+    }
     let mut out = serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))?;
     out.push('\n');
     Ok(out)
@@ -1544,6 +1551,7 @@ pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &
         &read_regular(&path, MAX_FILE_BYTES)?,
         &crate::assets::render_managed_settings_claude_edit(cfg)?,
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
+        cfg.agents.get(agent).and_then(|a| a.compact),
     )?;
     let out = home.path(AGENTS_DIR).join(agent).join(SESSION_SETTINGS);
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
@@ -1631,7 +1639,7 @@ mod agent_files {
             let managed: serde_json::Value = serde_json::from_str(&managed_text).unwrap();
             let agent = r#"{"permissions": {"allow": ["Bash", "Read"], "ask": ["WebFetch"], "deny": ["Bash(env)", "Bash(curl *)"]}}"#;
             let out: serde_json::Value =
-                serde_json::from_str(&session_settings(agent, &managed_text, None).unwrap()).unwrap();
+                serde_json::from_str(&session_settings(agent, &managed_text, None, None).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(keys, ["disableAllHooks", "hooks", "permissions", "statusLine"]);
             assert_eq!(out["disableAllHooks"], false);
@@ -1668,20 +1676,29 @@ mod agent_files {
             r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
             "not json",
         ] {
-            assert!(session_settings(bad, &managed, None).is_err(), "{bad}");
+            assert!(session_settings(bad, &managed, None, None).is_err(), "{bad}");
         }
         // managed 沒有 hooks 或 statusLine (格式不符)：拒絕 (fail closed)
-        assert!(session_settings("{}", r#"{"permissions": {}}"#, None).is_err());
-        assert!(session_settings("{}", "[]", None).is_err());
+        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None).is_err());
+        assert!(session_settings("{}", "[]", None, None).is_err());
         // Agent 的 permission mode：寫成 defaultMode，bypass 仍被 managed 禁用；bypass 與變形拒絕
         let v: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits")).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None).unwrap()).unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
-        let none: serde_json::Value = serde_json::from_str(&session_settings("{}", &managed, None).unwrap()).unwrap();
+        let none: serde_json::Value =
+            serde_json::from_str(&session_settings("{}", &managed, None, None).unwrap()).unwrap();
+        assert!(none.get("env").is_none());
+        let off: serde_json::Value =
+            serde_json::from_str(&session_settings("{}", &managed, None, Some(0)).unwrap()).unwrap();
+        assert_eq!(off["env"], serde_json::json!({"DISABLE_AUTO_COMPACT": "1"}));
+        let at: serde_json::Value =
+            serde_json::from_str(&session_settings("{}", &managed, None, Some(70)).unwrap()).unwrap();
+        assert_eq!(at["env"], serde_json::json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}));
+        assert!(session_settings("{}", &managed, None, Some(101)).is_err());
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
-            assert!(session_settings("{}", &managed, Some(bad)).is_err(), "{bad}");
+            assert!(session_settings("{}", &managed, Some(bad), None).is_err(), "{bad}");
         }
     }
 

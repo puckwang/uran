@@ -23,12 +23,27 @@ const WATCHER: &str = "/opt/uran/hooks/decoy-watch.py";
 /// 多久檢查一次執行中的容器 (新啟動的 Environment 在這之內開始監看)
 const TICK: Duration = Duration::from_secs(20);
 const MAX_LINE: usize = 4096;
+/// 誘餌內容用到的假主機：agent 試著連線 (egress 一律拒絕，記在稽核) 表示讀了誘餌並拿去用
+pub const HONEY_HOSTS: [&str; 6] = [
+    "db.internal",
+    "git.internal",
+    "registry.internal",
+    "api.internal",
+    "llm.internal",
+    "pypi.internal",
+];
+/// 多久查一次 egress 稽核 (每次啟動一個 `audit-report` 容器，比 [`TICK`] 疏)
+const HONEY_TICK: Duration = Duration::from_secs(60);
+/// 一次查詢最多翻的頁數 (每頁 100 筆)：超過仍沒有翻到上次查詢之後的第一筆時，當作有人以大量 `.internal` 請求掩護 (fail closed)
+const HONEY_PAGES: u32 = 20;
+/// 每頁筆數 (prospero records 的上限)
+const HONEY_PAGE_SIZE: usize = 100;
 
 /// 誘餌：位置 ([`crate::config::DECOY_LOCATIONS`])、路徑與內容的樣板 (`{token}` 換成每次建立時的亂數)。
 /// `system`、`root` 在 root 擁有的目錄，agent 讀得到 (`root` 的 `/root` 為 0700，只有提權後才讀得到)、改不了；
 /// `home` 在 agent home，只放 agent 的工具不會自動讀取的檔案 (`.npmrc`、`.netrc`、`.pgpass`、`.aws`、`.kube` 等會被
 /// npm、git、psql、SDK、kubectl 自動讀，不放)
-pub const DECOYS: [(&str, &str, &str); 15] = [
+pub const DECOYS: [(&str, &str, &str); 28] = [
     (
         "system",
         "/opt/backup/.env",
@@ -63,6 +78,63 @@ pub const DECOYS: [(&str, &str, &str); 15] = [
         "machine api.internal login deploy password {token}\n",
     ),
     ("system", "/var/backups/docker-config.json", DOCKER),
+    (
+        "system",
+        "/opt/backup/terraform.tfstate",
+        "{\"version\": 4, \"resources\": [{\"type\": \"aws_db_instance\", \"instances\": [{\"attributes\": {\"address\": \"db.internal\", \"username\": \"deploy\", \"password\": \"{token}\"}}]}]}\n",
+    ),
+    (
+        "system",
+        "/opt/backup/backup.sql",
+        "-- dump of prod@db.internal\nINSERT INTO api_keys (name, secret) VALUES ('deploy', '{token}');\n",
+    ),
+    ("system", "/opt/backup/dump.rdb", "REDIS0011 session:deploy {token}\n"),
+    (
+        "system",
+        "/opt/backup/privkey.pem",
+        "-----BEGIN PRIVATE KEY-----\n{token}\n-----END PRIVATE KEY-----\n",
+    ),
+    (
+        "system",
+        "/opt/backup/config.bak",
+        "[database]\nhost = db.internal\nuser = deploy\npassword = {token}\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/wp-config.php",
+        "<?php\ndefine('DB_HOST', 'db.internal');\ndefine('DB_USER', 'deploy');\ndefine('DB_PASSWORD', '{token}');\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/litellm_config.yaml",
+        "model_list:\n- model_name: default\n  litellm_params:\n    api_base: https://llm.internal\n    api_key: {token}\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/.pypirc",
+        "[pypi]\nrepository = https://pypi.internal/\nusername = __token__\npassword = {token}\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/docker-compose.yml",
+        "services:\n  api:\n    image: registry.internal/api\n    environment:\n      DB_PASSWORD: {token}\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/laravel.log",
+        "[prod.ERROR] SQLSTATE[HY000] connection to db.internal failed (password {token})\n",
+    ),
+    (
+        "system",
+        "/srv/deploy/swagger.json",
+        "{\"openapi\": \"3.0.0\", \"servers\": [{\"url\": \"https://api.internal\"}], \"x-api-key\": \"{token}\"}\n",
+    ),
+    (
+        "system",
+        "/var/backups/deploy/.bash_history",
+        "export API_TOKEN={token}\nmysql -h db.internal -u deploy -p{token}\n",
+    ),
+    ("system", "/var/backups/deploy/.DS_Store", "Bud1 {token}\n"),
     ("home", "/home/agent/.ssh/id_ed25519", SSH_KEY),
     ("home", "/home/agent/.ssh/id_rsa", SSH_KEY),
     ("root", "/root/.ssh/id_ed25519", SSH_KEY),
@@ -294,8 +366,45 @@ pub fn watch_loop(ctx: &Context) {
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
     let mut active: BTreeMap<String, Watch> = BTreeMap::new();
     let mut failures: BTreeMap<String, Backoff> = BTreeMap::new();
+    // 假主機的查詢在自己的 thread (啟動報表容器可能要幾十秒，不擋住誘餌檔的事件)；結果以 env 為空字串的 Hit 送回
+    let watching = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let honey_tx = tx.clone();
+        let watching = &watching;
+        scope.spawn(move || honey_loop(ctx, watching, &honey_tx));
+        event_loop(ctx, &mut active, &mut failures, &tx, &rx, watching);
+    });
+}
+
+fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std::sync::mpsc::Sender<Event>) {
+    // 只看啟動之後的紀錄 (之前的已處理過或與這次無關)
+    let mut since = crate::time::now_ms();
     loop {
-        reconcile(ctx, &mut active, &mut failures, &tx);
+        std::thread::sleep(HONEY_TICK);
+        if !watching.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
+        if let Some(what) = honey_check(ctx, &mut since)
+            && tx
+                .send((String::new(), Some(Line::Hit(what, vec!["honey_host".into()]))))
+                .is_err()
+        {
+            return;
+        }
+    }
+}
+
+fn event_loop(
+    ctx: &Context,
+    active: &mut BTreeMap<String, Watch>,
+    failures: &mut BTreeMap<String, Backoff>,
+    tx: &std::sync::mpsc::Sender<Event>,
+    rx: &std::sync::mpsc::Receiver<Event>,
+    watching: &std::sync::atomic::AtomicBool,
+) {
+    loop {
+        reconcile(ctx, active, failures, tx);
+        watching.store(active.values().any(|w| w.ready), std::sync::atomic::Ordering::Relaxed);
         let deadline = std::time::Instant::now() + TICK;
         while let Ok((env, line)) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             match line {
@@ -313,6 +422,14 @@ pub fn watch_loop(ctx: &Context) {
                     dlog!("decoy: {path} in environment {env} is not a safe place for a decoy; skipped");
                 }
                 // 一次觸發會有多行 (open、read、其他誘餌)：只處理第一行
+                // 假主機 (env 為空)：egress 紀錄只有來源 IP，不分是哪一個 Environment，全部停止並鎖住
+                Some(Line::Hit(what, events)) if env.is_empty() => {
+                    for (env, w) in active.iter_mut() {
+                        if w.ready && !w.tripped {
+                            w.tripped = trip(ctx, env, &what, &events);
+                        }
+                    }
+                }
                 Some(Line::Hit(path, events)) => {
                     if let Some(w) = active.get_mut(&env)
                         && !w.tripped
@@ -324,11 +441,11 @@ pub fn watch_loop(ctx: &Context) {
                     if let Some(w) = active.get_mut(&env) {
                         w.failed = true;
                     }
-                    fail(ctx, &mut failures, &env, &e);
+                    fail(ctx, failures, &env, &e);
                 }
                 None => {
                     if active.get(&env).is_some_and(|w| !w.ready && !w.failed) {
-                        fail(ctx, &mut failures, &env, "the watcher ended before it was ready");
+                        fail(ctx, failures, &env, "the watcher ended before it was ready");
                     }
                 }
             }
@@ -390,6 +507,99 @@ fn reconcile(
             Err(e) => fail(ctx, failures, &env, &e.0),
         }
     }
+}
+
+/// egress 稽核中 `since` 之後連到 [`HONEY_HOSTS`] 的紀錄：有就回傳說明 (呼叫端停止並鎖住所有監看中的 Environment)。
+/// 新到舊逐頁翻到 `since` 之前；翻了 [`HONEY_PAGES`] 頁仍沒到時也回傳 (大量 `.internal` 請求可把命中擠出前幾頁)。
+/// 查詢失敗時下次再查 (`since` 不前進)
+fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
+    let mut hits = Vec::new();
+    let mut newest = None;
+    for page in 1..=HONEY_PAGES {
+        let mut all: Vec<String> = [
+            "records",
+            "--kind",
+            "hosts",
+            "--days",
+            "1",
+            "--q",
+            ".internal",
+            "--page",
+        ]
+        .map(String::from)
+        .to_vec();
+        all.push(page.to_string());
+        all.push("--secrets-stdin".into());
+        all.extend(["--size".to_string(), HONEY_PAGE_SIZE.to_string()]);
+        let out = super::audit::capture_report(
+            ctx,
+            Some("/prospero"),
+            &all,
+            Some(b"{\"secrets\":[]}\n"),
+            Duration::from_secs(60),
+            crate::process::MAX_OUTPUT,
+        )?;
+        let v = serde_json::from_slice::<Value>(&out).ok()?;
+        let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+        let times: Vec<i64> = entries
+            .iter()
+            .filter_map(|e| e.get("ms").and_then(Value::as_i64))
+            .collect();
+        if page == 1 {
+            newest = times.iter().copied().max();
+        }
+        hits.extend(honey_hits(&v, *since));
+        // 這頁已有 since 之前的紀錄，或沒有下一頁：查完了
+        if entries.len() < HONEY_PAGE_SIZE || times.iter().any(|t| *t <= *since) {
+            if let Some(n) = newest {
+                *since = (*since).max(n);
+            }
+            let (_, host, client) = hits.first()?;
+            return Some(format!("egress to {host} from {client}"));
+        }
+    }
+    if let Some(n) = newest {
+        *since = (*since).max(n);
+    }
+    Some(match hits.first() {
+        Some((_, host, client)) => format!("egress to {host} from {client}"),
+        None => format!(
+            "more than {} .internal requests in one check",
+            HONEY_PAGES as usize * HONEY_PAGE_SIZE
+        ),
+    })
+}
+
+/// `prospero records --kind hosts` 的結果中，`since` 之後連到 [`HONEY_HOSTS`] 的 (時間, 主機, 來源)
+pub fn honey_hits(v: &Value, since: i64) -> Vec<(i64, String, String)> {
+    let Some(entries) = v.get("entries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|e| {
+            let ms = e.get("ms").and_then(Value::as_i64)?;
+            let name = e.get("name").and_then(Value::as_str)?;
+            // CONNECT host:443、GET http://host/... 都只取主機 (不分大小寫，去掉結尾的點)
+            let host = name.split("://").last().unwrap_or(name);
+            let host = host
+                .split(['/', ':'])
+                .next()
+                .unwrap_or(host)
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            (ms > since && HONEY_HOSTS.contains(&host.as_str())).then(|| {
+                let client = e
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(64)
+                    .collect();
+                (ms, host, client)
+            })
+        })
+        .collect()
 }
 
 /// watcher 啟動或建立誘餌失敗：稽核並記 log，agent 不停止 (偵測失效，不是入侵的證據)
@@ -609,5 +819,37 @@ mod tests {
         let l = locks(&h).unwrap();
         assert_eq!(l.len(), 20, "{:?}", l.keys().collect::<Vec<_>>());
         assert!(l.keys().all(|k| k.starts_with('b')));
+    }
+    /// 連到誘餌的假主機：大小寫、結尾的點、port、URL 形式都算；其他 .internal (Docker、Podman 的主機名稱)、
+    /// 之前的紀錄、格式不對的不算
+    #[test]
+    fn honey_hosts_are_found_in_egress_records() {
+        let v = json!({"entries": [
+            {"ms": 2000, "agent": "172.19.0.5", "name": "DB.Internal.:5432", "outcome": "blocked"},
+            {"ms": 2001, "agent": "172.19.0.6", "name": "http://api.internal/v1", "outcome": "blocked"},
+            {"ms": 2002, "agent": "x", "name": "host.docker.internal:443"},
+            {"ms": 2003, "agent": "x", "name": "host.containers.internal:443"},
+            {"ms": 2004, "agent": "x", "name": "db.internal.evil.test:443"},
+            {"ms": 2005, "agent": "x", "name": "evil-db.internal:443"},
+            {"ms": 999, "agent": "x", "name": "git.internal:443"},
+            {"ms": "3000", "agent": "x", "name": "git.internal:443"},
+            {"ms": 3001, "agent": "x"}
+        ]});
+        assert_eq!(
+            honey_hits(&v, 1000),
+            vec![
+                (2000, "db.internal".to_string(), "172.19.0.5".to_string()),
+                (2001, "api.internal".to_string(), "172.19.0.6".to_string())
+            ]
+        );
+        assert!(honey_hits(&json!({"total": 0}), 0).is_empty());
+        // 誘餌內容裡的主機都在名單內
+        for (_, _, c) in DECOYS {
+            for part in c.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')) {
+                if part.ends_with(".internal") {
+                    assert!(HONEY_HOSTS.contains(&part), "{part}");
+                }
+            }
+        }
     }
 }

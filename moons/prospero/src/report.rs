@@ -23,6 +23,8 @@ pub enum Section {
     Denied,
     Packages,
     Worker,
+    /// 每次 API 請求的金額與 token (不在預設)
+    Requests,
 }
 
 impl Section {
@@ -48,6 +50,7 @@ impl Section {
             "denied" => Section::Denied,
             "packages" => Section::Packages,
             "worker" => Section::Worker,
+            "requests" => Section::Requests,
             _ => return None,
         })
     }
@@ -117,10 +120,12 @@ pub fn load(dirs: &Dirs, range: Range) -> Result<Data, String> {
         part.tools.retain(|t| range.contains(t.ms));
         part.rejections.retain(|t| range.contains(t.ms));
         part.prompts.retain(|t| range.contains(t.ms));
+        part.requests.retain(|t| range.contains(t.ms));
         part.egress.retain(|t| range.contains(t.ms));
         data.tools.append(&mut part.tools);
         data.rejections.append(&mut part.rejections);
         data.prompts.append(&mut part.prompts);
+        data.requests.append(&mut part.requests);
         data.egress.append(&mut part.egress);
         data.unparsed += part.unparsed;
     };
@@ -172,6 +177,7 @@ pub fn load(dirs: &Dirs, range: Range) -> Result<Data, String> {
     data.tools.sort_by_key(|t| t.ms);
     data.rejections.sort_by_key(|r| r.ms);
     data.prompts.sort_by_key(|p| p.ms);
+    data.requests.sort_by_key(|r| r.ms);
     data.egress.sort_by_key(|e| e.ms);
     data.packages.sort_by_key(|p| p.ms);
     Ok(data)
@@ -541,6 +547,24 @@ impl Report {
                         );
                     }
                 }
+                Section::Requests => {
+                    o += "\n## API 請求\n\n| 時間 | 專案 | session | model | USD | input | output | cache read | cache write | ms |\n|---|---|---|---|---|---|---|---|---|---|\n";
+                    for r in d.requests.iter().rev().take(lim) {
+                        o += &format!(
+                            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                            self.when(r.ms),
+                            cell(&r.project, 48),
+                            cell(&r.session, 64),
+                            cell(&r.model, 64),
+                            r.cost_usd,
+                            r.input_tokens,
+                            r.output_tokens,
+                            r.cache_read_tokens,
+                            r.cache_creation_tokens,
+                            r.duration_ms
+                        );
+                    }
+                }
                 Section::Packages => {
                     o += "\n## 套件下載 (放行)\n\n| 生態系 | 套件 | 版本 | 次數 |\n|---|---|---|---|\n";
                     for ((e, p, v), n, _) in Self::packages(d, true, lim) {
@@ -610,6 +634,18 @@ impl Report {
                         .filter(|e| Self::worker_shown(e))
                         .take(lim)
                         .map(|e| json!({"ms": e.ms, "event": e.event, "job": e.job, "project_id": e.project_id, "iid": e.iid, "outcome": e.outcome, "reason": e.reason}))
+                        .collect(),
+                ),
+                Section::Requests => (
+                    "requests",
+                    d.requests
+                        .iter()
+                        .rev()
+                        .take(lim)
+                        .map(|r| json!({"ms": r.ms, "project": r.project, "session": r.session, "model": r.model,
+                            "cost_usd": r.cost_usd, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+                            "cache_read_tokens": r.cache_read_tokens, "cache_creation_tokens": r.cache_creation_tokens,
+                            "duration_ms": r.duration_ms}))
                         .collect(),
                 ),
                 Section::Hosts => ("hosts", counted(Self::hosts(d, true, lim), "bytes")),

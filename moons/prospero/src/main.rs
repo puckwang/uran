@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +HHMM]
-//!                 [--section summary,tools,bash,rejected,prompts,hosts,denied,packages,worker] [--limit N] [--json]
+//!                 [--section summary,tools,bash,rejected,prompts,hosts,denied,packages,worker,requests] [--limit N] [--json]
 //!                 [--worker-stdin] [--worker-unreadable]
 //! prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size N] --secrets-stdin
 //! prospero health [HOST:PORT]

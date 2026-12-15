@@ -272,6 +272,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
+- **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
+    - 經 Bash 執行，不由 core 代為執行；deny 規則比對指令開頭，比對不到 `--` 之後的指令，所以 `uran-bg start` 列在 managed-settings 的 ask，每次啟動由使用者確認
+    - 對外連線一樣經 egress 白名單；給使用者看要另以 `request_forward` 申請 (只到主機的 127.0.0.1)
 - **submodule**：`clone`、`checkout` 一併取得同一個 GitLab、範圍內的 submodule
     - `.gitmodules` 是 repo 作者寫的：URL 換算後要在範圍內，路徑不可穿越、不可以 `-` 開頭，`update = !指令` 不執行；深度 2、總數 20
     - 範圍外的 submodule 不取得，只列出

@@ -7,6 +7,7 @@
 //! 不持有任何秘密、不連外；所有驗證與狀態都在 core。這裡的 schema 檢查只是入口過濾。
 #![recursion_limit = "256"] // `mcp::tools()` 的 json! 超過預設的巨集展開深度
 
+pub mod compact;
 pub mod hook;
 pub mod mcp;
 pub mod relay;

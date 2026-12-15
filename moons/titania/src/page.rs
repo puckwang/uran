@@ -1,6 +1,6 @@
 //! 前端靜態檔 (Vite 產物)：啟動時讀進記憶體，之後不再碰檔案系統。
 //!
-//! - 只提供 `index.html`、`uran-logo.svg`、`assets/` 第一層的一般檔案；以完整路徑查表，不做任何路徑解析
+//! - 只提供 `index.html`、[`ROOT_FILES`]、`assets/` 第一層的一般檔案；以完整路徑查表，不做任何路徑解析
 //!   (`/assets/../index.html`、`%2e%2e` 都只是查不到的 key)
 //! - `index.html` 在啟動時拆成範本：每個 `<script>`、`<style>`、`<link rel="stylesheet">`、
 //!   `<link rel="modulepreload">` 都插入 `nonce` (每次回應換新) 與 SRI (`integrity="sha384-…"`，啟動時計算)
@@ -17,6 +17,9 @@ use crate::base64;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 
+/// 根目錄提供的固定檔案 (圖示與 PWA 的 manifest；路由同樣以這份清單判斷)
+pub const ROOT_FILES: [&str; 4] = ["uran-logo.svg", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+
 pub struct Asset {
     pub body: Vec<u8>,
     pub content_type: &'static str,
@@ -25,7 +28,7 @@ pub struct Asset {
 pub struct Site {
     /// 範本片段；片段之間插入 nonce
     index: Vec<String>,
-    /// `/assets/<name>`、`/uran-logo.svg`
+    /// `/assets/<name>`、[`ROOT_FILES`]
     files: HashMap<String, Asset>,
 }
 
@@ -83,9 +86,11 @@ impl Site {
         let index = read_regular(&dir.join("index.html"), &mut total)?;
         let index = String::from_utf8(index).map_err(|_| "index.html is not UTF-8".to_string())?;
         let mut files = Vec::new();
-        let logo = dir.join("uran-logo.svg");
-        if std::fs::symlink_metadata(&logo).is_ok() {
-            files.push(("/uran-logo.svg".to_string(), read_regular(&logo, &mut total)?));
+        for name in ROOT_FILES {
+            let path = dir.join(name);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                files.push((format!("/{name}"), read_regular(&path, &mut total)?));
+            }
         }
         let assets = dir.join("assets");
         if let Ok(entries) = std::fs::read_dir(&assets) {
@@ -429,6 +434,8 @@ mod tests {
         for (p, b) in files() {
             std::fs::write(dir.path().join(p.trim_start_matches('/')), b).unwrap();
         }
+        std::fs::write(dir.path().join("manifest.webmanifest"), "{}").unwrap();
+        std::fs::write(dir.path().join("icon-192.PNG"), "no").unwrap();
         std::fs::write(dir.path().join("assets/.hidden"), "no").unwrap();
         std::fs::create_dir(dir.path().join("assets/sub")).unwrap();
         std::fs::write(dir.path().join("assets/sub/x.js"), "no").unwrap();
@@ -441,6 +448,7 @@ mod tests {
                 "/assets/index-AbC.js",
                 "/assets/index-Def.css",
                 "/assets/vendor-x.js",
+                "/manifest.webmanifest",
                 "/uran-logo.svg"
             ]
         );

@@ -51,6 +51,13 @@ pub struct AgentActivity {
     pub tool_failures: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+    /// 金額 (百萬分之一 USD)
+    #[serde(default)]
+    pub cost_micro_usd: u64,
     /// 每格：0 無、1 有活動、2 送出核准請求、3 tool 失敗
     pub strip: Vec<u8>,
 }

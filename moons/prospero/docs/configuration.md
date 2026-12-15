@@ -48,7 +48,7 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | `--until` | 現在 | 該日結束，含該日 |
 | `--tz` | `+0000` | 固定位移，`+0800` 或 `+08:00` |
 | | | uran 會傳入主機時區 |
-| `--section` | 除 `prompts` 外全部 | `summary,tools,bash,rejected,prompts,hosts,denied,packages,worker` |
+| `--section` | 除 `prompts`、`requests` 外全部 | `summary,tools,bash,rejected,prompts,hosts,denied,packages,worker,requests` |
 | `--limit` | `20` | 每個列表的筆數，1–10000 |
 | `--json` | 關 | 改輸出 JSON |
 | `--worker-stdin` | 關 | 由 stdin 讀 worker 稽核 JSONL |

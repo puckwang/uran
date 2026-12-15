@@ -21,6 +21,21 @@ pub struct ToolCall {
     pub input: Option<String>,
 }
 
+/// Claude Code 的一次 API 請求 (`api_request`)：金額與 token 照 Claude Code 回報的原始值
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiRequest {
+    pub ms: i64,
+    pub session: String,
+    pub project: String,
+    pub model: String,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub duration_ms: u64,
+}
+
 /// Claude Code 的權限決策 (`tool_decision`)，只保留拒絕的。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rejection {
@@ -84,6 +99,7 @@ pub struct Data {
     pub tools: Vec<ToolCall>,
     pub rejections: Vec<Rejection>,
     pub prompts: Vec<Prompt>,
+    pub requests: Vec<ApiRequest>,
     pub egress: Vec<Egress>,
     pub packages: Vec<Package>,
     pub worker: Vec<WorkerEvent>,
@@ -234,6 +250,25 @@ pub fn parse_otlp_line(line: &str, data: &mut Data) -> bool {
                             source: get("source"),
                             input: input_summary(&tool, &a),
                             tool,
+                        });
+                    }
+                    Some("api_request") => {
+                        let n = |k: &str| a.get(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                        data.requests.push(ApiRequest {
+                            ms,
+                            session: get("session.id"),
+                            project: project.clone(),
+                            model: get("model"),
+                            cost_usd: a
+                                .get("cost_usd")
+                                .and_then(|v| v.parse::<f64>().ok())
+                                .filter(|c| c.is_finite() && *c >= 0.0)
+                                .unwrap_or(0.0),
+                            input_tokens: n("input_tokens"),
+                            output_tokens: n("output_tokens"),
+                            cache_read_tokens: n("cache_read_tokens"),
+                            cache_creation_tokens: n("cache_creation_tokens"),
+                            duration_ms: n("duration_ms"),
                         });
                     }
                     Some("user_prompt") => data.prompts.push(Prompt {
@@ -428,6 +463,58 @@ mod tests {
                 text: "attack0".into()
             }]
         );
+    }
+
+    #[test]
+    fn api_requests_keep_raw_cost_and_tokens() {
+        // 數值可能是 stringValue、intValue (字串) 或 doubleValue
+        let line = otlp(
+            &s("uran.project", "demo"),
+            &[
+                rec(
+                    "1793814199861000000",
+                    &[
+                        s("event.name", "api_request"),
+                        s("session.id", "s1"),
+                        s("model", "claude-opus-5-5"),
+                        r#"{"key":"cost_usd","value":{"doubleValue":0.123456}}"#.into(),
+                        r#"{"key":"input_tokens","value":{"intValue":"12"}}"#.into(),
+                        s("output_tokens", "345"),
+                        s("cache_read_tokens", "67890"),
+                        s("cache_creation_tokens", "1234"),
+                        s("duration_ms", "4567"),
+                    ],
+                ),
+                // 負數、非數字的金額記為 0；沒有的 token 為 0
+                rec(
+                    "1793814200000000000",
+                    &[
+                        s("event.name", "api_request"),
+                        s("cost_usd", "-1"),
+                        s("input_tokens", "x"),
+                    ],
+                ),
+            ]
+            .join(","),
+        );
+        let mut d = Data::default();
+        assert!(parse_otlp_line(&line, &mut d));
+        assert_eq!(
+            d.requests[0],
+            ApiRequest {
+                ms: 1_793_814_199_861,
+                session: "s1".into(),
+                project: "demo".into(),
+                model: "claude-opus-5-5".into(),
+                cost_usd: 0.123456,
+                input_tokens: 12,
+                output_tokens: 345,
+                cache_read_tokens: 67890,
+                cache_creation_tokens: 1234,
+                duration_ms: 4567,
+            }
+        );
+        assert_eq!((d.requests[1].cost_usd, d.requests[1].input_tokens), (0.0, 0));
     }
 
     #[test]

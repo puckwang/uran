@@ -29,6 +29,10 @@ describe("Thread 面板", () => {
   it("主對話裡 spawn_thread 的結果連到 Thread；id 不合格式、失敗、別的 tool 都不連", () => {
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: ID, agent: "dev" }), error: false }))).toEqual({ id: ID, agent: "dev" });
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: ID.toUpperCase() }), error: false }))).toBeNull();
+    // miranda 給 agent 的精簡文字 (key: value)
+    expect(spawnedThread(tool({ text: `agent: dev\nthread_id: ${ID}\ntitle: x`, error: false }))).toEqual({ id: ID, agent: "dev" });
+    expect(spawnedThread(tool({ text: `thread_id: ${ID.toUpperCase()}`, error: false }))).toBeNull();
+    expect(spawnedThread(tool({ text: `x thread_id: ${ID}`, error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: `../${ID}` }), error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: "not json", error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: ID }), error: true }))).toBeNull();

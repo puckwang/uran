@@ -39,7 +39,7 @@ pub struct ApprovalStats {
     pub expired: i64,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct AgentActivity {
     pub name: String,
     /// Auto 執行的時間 (範圍內的部分，毫秒)
@@ -50,6 +50,10 @@ pub struct AgentActivity {
     pub tool_failures: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    /// `claude -p` 回合的金額 (USD)
+    pub cost_usd: f64,
     /// 每格：0 無、1 有活動、2 送出核准請求、3 tool 失敗 (同一格取最嚴重的)
     pub strip: Vec<u8>,
 }
@@ -74,7 +78,7 @@ pub struct GuidanceRow {
     pub delivered: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Dashboard {
     pub from_ms: i64,
     pub bucket_ms: i64,
@@ -217,7 +221,10 @@ impl Store {
         // hook 回報的用量
         let mut stmt = self
             .conn
-            .prepare("SELECT agent, ts_ms, kind, input_tokens, output_tokens FROM usage WHERE ts_ms >= ?1")
+            .prepare(
+                "SELECT agent, ts_ms, kind, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd
+                 FROM usage WHERE ts_ms >= ?1",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map([from], |r| {
@@ -227,17 +234,27 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, f64>(7)?,
                 ))
             })
             .map_err(|e| self.db(e))?;
         for row in rows {
-            let (name, ts, kind, input, output) = row.map_err(|e| self.db(e))?;
+            let (name, ts, kind, input, output, cache_read, cache_creation, cost) = row.map_err(|e| self.db(e))?;
             let Some(i) = bucket_of(ts, from, bucket, n) else {
                 continue;
             };
             let a = entry(&mut agents, &name, n);
             a.input_tokens += input;
             a.output_tokens += output;
+            a.cache_read_tokens += cache_read;
+            a.cache_creation_tokens += cache_creation;
+            a.cost_usd += cost.max(0.0);
+            if kind == "cost" {
+                // 金額不算活動 (回合本身已由 hook 記錄)
+                continue;
+            }
             if kind != "turn" {
                 a.tools += 1;
             }
@@ -454,6 +471,9 @@ mod tests {
                 tool_failures: 1,
                 input_tokens: 110,
                 output_tokens: 25,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+                cost_usd: 0.0,
                 strip: strip_a,
             }
         );

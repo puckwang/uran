@@ -114,7 +114,8 @@ export interface ToolResult {
 
 export type Item =
   /** from：來自主對話時為主對話的 Agent，使用者輸入時為 null */
-  | { kind: "user"; seq: number; text: string; from: string | null }
+  /** reaction：Agent 只以表情回覆 (👍、👀) 時標在使用者的訊息上 */
+  | { kind: "user"; seq: number; text: string; from: string | null; reaction?: Reaction }
   /** 系統說明 (例如 Thread 的指示來源) */
   | { kind: "notice"; seq: number; text: string }
   | { kind: "text"; seq: number; text: string; truncated: boolean }
@@ -124,6 +125,15 @@ export type Item =
   | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   | { kind: "other"; seq: number; name: string };
+
+/** Agent 只回這兩個表情時不顯示為回覆，改標在使用者最後一則訊息上 */
+export const REACTIONS = ["👍", "👀"] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
+export function reactionOf(text: string): Reaction | null {
+  const t = text.trim();
+  return (REACTIONS as readonly string[]).includes(t) ? (t as Reaction) : null;
+}
 
 /**
  * 事件 → 顯示項目：tool 結果接到同一回合最早還沒有結果的 tool 呼叫；權限的回答接到同一回合最後一個還沒回答的詢問。
@@ -141,9 +151,21 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       case "notice":
         out.push({ kind: "notice", seq: e.seq, text: cleanBlock(e.text) });
         break;
-      case "text":
-        out.push({ kind: "text", seq: e.seq, text: cleanBlock(e.text), truncated: e.truncated === true });
+      case "text": {
+        const text = cleanBlock(e.text);
+        const reaction = reactionOf(text);
+        let user: Extract<Item, { kind: "user" }> | undefined;
+        for (let k = out.length - 1; k >= 0 && reaction !== null; k--) {
+          const it = out[k]!;
+          if (it.kind === "user") {
+            user = it;
+            break;
+          }
+        }
+        if (reaction !== null && user !== undefined) user.reaction = reaction;
+        else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true });
         break;
+      }
       case "tool_use": {
         const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), inputTruncated: e.truncated === true, summary: toolSummary(e.input), result: null, startedMs: e.ts_ms };
         out.push(item);
@@ -292,12 +314,27 @@ export function foldLabel(items: readonly Item[]): string {
     .join("、");
 }
 
+/** tool 結果的欄位：JSON 物件，或 miranda 給 agent 的精簡文字 (一行一個 `key: value`) */
+function resultFields(text: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(text);
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const line of text.split("\n")) {
+      const m = /^([a-z_][a-z0-9_.]*): (.*)$/.exec(line);
+      if (m?.[1] !== undefined && !(m[1] in out)) out[m[1]] = m[2];
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+}
+
 /** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID) 與 Agent；不是或結果不合格式時為 null */
 export function spawnedThread(it: Item): { id: string; agent: string } | null {
   if (it.kind !== "tool" || it.tool !== "mcp__uran__spawn_thread" || it.result === null || it.result.error) return null;
   try {
-    const v: unknown = JSON.parse(it.result.text);
-    if (typeof v !== "object" || v === null) return null;
+    const v = resultFields(it.result.text);
+    if (v === null) return null;
     const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
     if (typeof id !== "string" || !CHAT_ID_RE.test(id)) return null;
     return { id, agent: typeof agent === "string" ? clean(agent) : "" };

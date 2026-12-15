@@ -132,7 +132,11 @@ impl Mcp {
             &self.addr,
             "POST",
             "/mcp",
-            &[("Content-Type", "application/json"), ("X-Uran-Agent", agent)],
+            &[
+                ("Content-Type", "application/json"),
+                ("X-Uran-Agent", agent),
+                ("X-Uran-Format", "json"),
+            ],
             body.as_bytes(),
         );
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&out));

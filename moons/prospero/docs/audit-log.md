@@ -17,6 +17,7 @@
 | `tool_result` | `tool_name`、`success`、`tool_input`、`session.id` |
 | `tool_decision`，只取 `decision=reject` | `tool_name`、`source`、`tool_input` |
 | `user_prompt` | `prompt` |
+| `api_request` | `model`、`cost_usd`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`duration_ms`、`session.id` (原始值，只在 `--section requests` 輸出) |
 
 - `tool_result` 的 `tool_input`，Bash 取 `command`。
 - `tool_result` 的 `tool_input`，Task、Agent 只取 `description`、`subagent_type`，不含 prompt。
@@ -61,5 +62,6 @@
 |---|---|
 | 今天的摘要 | `uran audit` |
 | 本週被封鎖的網站 | `uran audit --since week --section denied` |
+| 本週每次 API 請求的金額與 token (供分析) | `uran audit --since week --section requests --json --limit 10000` |
 | 某日執行的 Bash 指令 | `uran audit --since 2026-11-04 --until 2026-11-04 --section bash --limit 100` |
 | 匯出 JSON | `uran audit --since week --json` |

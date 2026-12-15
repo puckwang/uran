@@ -4517,6 +4517,21 @@ button.ov-quota:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.ch-bubble:has(.ch-reaction) {
+  position: relative;
+  margin-bottom: 12px;
+}
+.ch-reaction {
+  position: absolute;
+  right: 8px;
+  bottom: -12px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 20px;
+}
 .ch-bubble.from-main {
   background: var(--surface2);
   border: 1px solid var(--line);
@@ -6096,4 +6111,12 @@ button.ov-quota:hover {
 
 .sec-at .tok-link {
   margin-left: 8px;
+}
+
+/* 對話頁右分割的核准 */
+.ap-side {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px 12px;
 }

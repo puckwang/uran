@@ -365,11 +365,17 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Child) -> Output {
+fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, child: &mut Child) -> Output {
     let ended = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
     let reader = {
-        let (home, chat, agent, ended) = (home.clone(), chat.to_string(), agent.to_string(), ended.clone());
+        let (home, chat, agent, session, ended) = (
+            home.clone(),
+            chat.to_string(),
+            agent.to_string(),
+            session.to_string(),
+            ended.clone(),
+        );
         let out = child.stdout.take();
         std::thread::spawn(move || {
             let Some(out) = out else { return };
@@ -401,6 +407,16 @@ fn read_output(home: &Home, chat: &str, agent: &str, turn: i64, child: &mut Chil
                 // 訂閱的配額：headless 不執行 statusLine，由這裡記錄 (只用於顯示，同 statusLine 的回報)
                 if !cut && text.contains("\"rate_limit_event\"") {
                     record_quota(&home, &agent, &text, &mut quota);
+                }
+                // 金額：headless 的 result 才有 (hook 的 transcript 沒有)，記在用量 (kind cost)
+                if !cut && text.contains("\"total_cost_usd\"") {
+                    for (model, cost) in chats::result_costs(&text) {
+                        if let Err(e) =
+                            Store::open(&home).and_then(|s| s.usage_cost(&agent, &session, model.as_deref(), cost))
+                        {
+                            dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                        }
+                    }
                 }
                 let parsed = if cut { None } else { chats::parse_line(&text, &mask_fn) };
                 let events = match parsed {
@@ -494,6 +510,8 @@ pub fn turn_args(
     args.extend(crate::claude::plugin_args(plugins));
     args.extend(agent::model_args(model, &[]));
     args.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
+    // AskUserQuestion 在 `claude -p` 只會變成權限詢問 (WebUI 無法回答選項)：關掉，agent 在回覆中直接提問
+    args.extend(["--disallowedTools".into(), "AskUserQuestion".into()]);
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
         "--resume"
@@ -604,7 +622,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
             return Err(e);
         }
     };
-    let output = read_output(&ctx.home, &chat.id, &chat.agent, chat.turn, &mut child);
+    let output = read_output(&ctx.home, &chat.id, &chat.agent, &session, chat.turn, &mut child);
     rt().live.push(Live {
         chat: chat.id.clone(),
         agent: chat.agent.clone(),
@@ -1425,6 +1443,7 @@ mod tests {
                 .windows(3)
                 .any(|w| w == ["--output-format", "stream-json", "--verbose"])
         );
+        assert!(first.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
         // 使用者的文字接在標記之後：不會被當成選項
         assert_eq!(first.last().unwrap(), "[uran chat 0123456789abcdef main] -rf hi");
         assert_eq!(first[first.len() - 2], "-p");

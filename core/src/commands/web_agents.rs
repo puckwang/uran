@@ -144,6 +144,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
         icon: a.icon.clone(),
         parallel: a.parallel,
+        compact: a.compact,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -240,6 +241,7 @@ fn usage_view(ctx: &Context, mask: &Masker, name: &str) -> crate::error::Result<
                 cache_read: t.cache_read,
                 cache_creation: t.cache_creation,
                 turns: t.turns,
+                cost_micro_usd: crate::tasks::micro_usd(t.cost_usd),
             })
             .collect(),
         last_ms: u.last_ms,
@@ -278,6 +280,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
+        entry.compact = a.compact.map(|c| c.get());
     }
     // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
     let loosening = loosening
@@ -883,6 +886,9 @@ fn run_view(store: &Store, r: &crate::tasks::AutoRun, mask: &Masker, gitlab_url:
             failures: u.failures,
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens,
+            cache_creation_tokens: u.cache_creation_tokens,
+            cost_micro_usd: crate::tasks::micro_usd(u.cost_usd),
             last_ms: u.last_tool.as_ref().map(|(_, ts)| *ts),
             last_tool: u.last_tool.map(|(t, _)| mask.field(&t)),
         });

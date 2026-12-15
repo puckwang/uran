@@ -241,6 +241,7 @@ flowchart LR
     - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
+- `compact` (省略為 Claude Code 的預設)：自動壓縮。`0` 關閉 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)，`1..=100` 為開始壓縮的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`，只能比預設早)；寫進 session.json 的 `env`
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `permission_mode` (預設 無)：session 與任務回合的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`

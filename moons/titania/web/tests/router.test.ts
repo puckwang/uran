@@ -49,6 +49,9 @@ describe("parseRoute", () => {
     const t = "1e2f3a4b-0000-4000-8000-00000000000a";
     expect(parseRoute(`#/chats/${id}?side=${t}`)).toEqual({ page: "chats", id, side: t });
     expect(href({ page: "chats", id, side: t })).toBe(`#/chats/${id}?side=${t}`);
+    // 核准：只認小寫的 approvals
+    expect(parseRoute(`#/chats/${id}?side=approvals`)).toEqual({ page: "chats", id, side: "approvals" });
+    for (const bad of ["side=Approvals", "side=approvals&x=1", "side=approvals%20"]) expect(parseRoute(`#/chats/${id}?${bad}`)).toEqual({ page: "chats", id });
     for (const bad of [`x=1`, `side=${t.toUpperCase()}`, `side=${t}&side=${t}`, `side=${encodeURIComponent(t).replace("-", "%2D")}`, `side=${id}`, `side=../${t}`]) {
       expect(parseRoute(`#/chats/${id}?${bad}`)).toEqual({ page: "chats", id });
     }

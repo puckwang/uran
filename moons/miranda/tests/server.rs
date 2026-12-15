@@ -70,6 +70,10 @@ async fn http_to(port: u16, path: &str, method: &str, headers: &[(&str, &str)], 
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
+    // 結果維持 JSON (精簡文字另有測試)
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("X-Uran-Format")) {
+        req.push_str("X-Uran-Format: json\r\n");
+    }
     req.push_str("\r\n");
     s.write_all(req.as_bytes()).await.unwrap();
     let _ = s.write_all(body).await;
@@ -82,6 +86,33 @@ async fn http_to(port: u16, path: &str, method: &str, headers: &[(&str, &str)], 
 }
 
 const JSON: (&str, &str) = ("Content-Type", "application/json");
+
+/// Claude Code (沒有 `X-Uran-Format: json`) 收到精簡文字；`json` 不分大小寫，其他值也是精簡文字
+#[tokio::test]
+async fn tool_results_are_compact_text_unless_json_is_asked() {
+    let port = start(true).await;
+    let body = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"claim_task","arguments":{"id":3}}}"#;
+    for fmt in [None, Some("text"), Some("jsonx"), Some("")] {
+        let mut h = vec![JSON, ("X-Uran-Agent", "reviewer")];
+        h.push(("X-Uran-Format", fmt.unwrap_or("text")));
+        let (status, out) = http(port, "POST", &h, body).await;
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["result"]["content"][0]["text"], "agent: reviewer\nargs.id: 3\nop: claim_task",
+            "{fmt:?}"
+        );
+    }
+    let (_, out) = http(
+        port,
+        "POST",
+        &[JSON, ("X-Uran-Agent", "reviewer"), ("X-Uran-Format", "JSON")],
+        body,
+    )
+    .await;
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert!(serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).is_ok());
+}
 
 #[tokio::test]
 async fn tool_call_is_forwarded_with_the_session_agent() {
@@ -699,5 +730,26 @@ async fn thread_tools_carry_the_header_session() {
             out.contains(r#""isError":true"#) || out.contains("\"error\""),
             "{args}: {out}"
         );
+    }
+}
+
+/// fetch_repo：只轉送 repo (agent 名稱來自 session header)；未知欄位、型別錯誤、空字串、過長的路徑都不轉送
+#[tokio::test]
+async fn fetch_repo_is_forwarded_strictly() {
+    let port = start(true).await;
+    assert_eq!(
+        tool(port, "fetch_repo", r#"{"repo":"/workspace/reviewer/gitlab/app"}"#).await,
+        Some(json!({"op": "fetch_repo", "agent": "reviewer", "args": {"repo": "/workspace/reviewer/gitlab/app"}}))
+    );
+    let long = format!(r#"{{"repo":"/{}"}}"#, "a".repeat(5000));
+    for bad in [
+        r#"{}"#,
+        r#"{"repo":""}"#,
+        r#"{"repo":1}"#,
+        r#"{"repo":"/w","agent":"main"}"#,
+        r#"{"repo":"/w","extra":true}"#,
+        long.as_str(),
+    ] {
+        assert_eq!(tool(port, "fetch_repo", bad).await, None, "{bad}");
     }
 }

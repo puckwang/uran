@@ -8,7 +8,9 @@
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://telemetry:4318",
     "OTEL_LOG_TOOL_DETAILS": "1",
     "OTEL_LOG_USER_PROMPTS": "1",
-    "OTEL_LOGS_EXPORT_INTERVAL": "1000"
+    "OTEL_LOGS_EXPORT_INTERVAL": "1000",
+    "BASH_MAX_OUTPUT_LENGTH": "15000",
+    "MAX_MCP_OUTPUT_TOKENS": "12000"
   },
   "autoMode": {
     "environment": [
@@ -221,6 +223,8 @@
       "Edit(~/.claude/keybindings.json)",
       "Edit(~/.claude.json)",
       "Bash(claude mcp *)",
+      "Bash(uran-bg start*)",
+      "Bash(*/uran-bg start*)",
       "Edit(//workspace/**/.claude/**)",
       "Edit(//workspace/**/CLAUDE.md)"
     ]

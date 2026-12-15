@@ -642,7 +642,12 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
             &mut out,
             nonce,
             &bounded(
-                &format!("{} {}\n\n{}", n.author.username, n.created_at, n.body),
+                &format!(
+                    "{} {}\n\n{}",
+                    n.author.username,
+                    n.created_at,
+                    crate::markup::compact(&n.body)
+                ),
                 MAX_TEXT_BYTES,
             ),
         );

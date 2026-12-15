@@ -199,6 +199,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，對話與任務回合也一樣
     - plugin 名稱只接受英數與 `._-`
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
+    - managed-settings 的 env 限制輸出：Bash 15000 字元 (`BASH_MAX_OUTPUT_LENGTH`)、MCP tool 12000 token (`MAX_MCP_OUTPUT_TOKENS`)，超過的由 Claude Code 截斷或存成檔案
     - 各層的規則見[層級](claude-settings.md)
     - 主機上改了 managed 設定，執行中的容器立即看得到
     - 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本

@@ -17,6 +17,8 @@ use crate::{MAX_BODY, mcp, valid_agent};
 pub const AGENT_HEADER: &str = "x-uran-agent";
 /// Session id (`uran agent` 與 Auto 各自產生)：沒有時為空字串 (用於列出 session 與用量統計)
 pub const SESSION_HEADER: &str = "x-uran-session";
+/// `json` 時 tool 結果維持 JSON (remote helper、測試)；其他 (Claude Code) 改成精簡文字 ([`crate::compact`])
+pub const FORMAT_HEADER: &str = "x-uran-format";
 
 pub fn router(relay: Arc<Relay>) -> Router {
     Router::new()
@@ -166,8 +168,32 @@ async fn mcp_post(
         Err((status, msg)) => return plain(status, msg),
     };
     let source = peer.map(|Extension(ConnectInfo(a))| a.ip());
+    let json = headers
+        .get(FORMAT_HEADER)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"json"));
     match mcp::handle(&body, agent, session, &relay, source).await {
         None => StatusCode::ACCEPTED.into_response(),
-        Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
+        Some(mut v) => {
+            if !json && !mcp::is_permission_body(&body) {
+                compact_result(&mut v);
+            }
+            ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response()
+        }
+    }
+}
+
+/// tool 結果 (`result.content[].text`) 是 JSON 物件或陣列時改成精簡文字
+fn compact_result(v: &mut serde_json::Value) {
+    if let Some(items) = v
+        .pointer_mut("/result/content")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for item in items {
+            if let Some(t) = item.get("text").and_then(serde_json::Value::as_str)
+                && let Some(c) = crate::compact::render_text(t)
+            {
+                item["text"] = serde_json::Value::String(c);
+            }
+        }
     }
 }

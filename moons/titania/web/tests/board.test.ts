@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
-import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, originText, originLabel } from "../src/lib/board";
+import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -346,5 +346,21 @@ describe("originLabel", () => {
     expect(originLabel(o("mr", "g/p", 12))).toBe("g/p!12");
     expect(originLabel(o("repo", "g/p", null))).toBe("g/p");
     expect(originLabel(o("manual", null, null))).toBe("手動");
+  });
+});
+
+describe("formatUsd、usageTip", () => {
+  it("百萬分之一 USD 換成金額：1 以上兩位小數，以下四位；0 與沒有時為 null", () => {
+    expect(formatUsd(1_234_567)).toBe("$1.23");
+    expect(formatUsd(12_345)).toBe("$0.0123");
+    expect(formatUsd(0)).toBeNull();
+    expect(formatUsd(undefined)).toBeNull();
+    expect(formatUsd(Number.NaN)).toBeNull();
+  });
+  it("提示列出四種 token 與金額", () => {
+    expect(usageTip({ input_tokens: 1200, output_tokens: 34, cache_read_tokens: 56789, cache_creation_tokens: 10, cost_micro_usd: 375_000 })).toBe(
+      "輸入 1,200、輸出 34、快取讀取 56,789、快取寫入 10、金額 $0.3750 (hook 回報，僅供參考)",
+    );
+    expect(usageTip({ input_tokens: 1, output_tokens: 2 })).toBe("輸入 1、輸出 2、快取讀取 0、快取寫入 0 (hook 回報，僅供參考)");
   });
 });

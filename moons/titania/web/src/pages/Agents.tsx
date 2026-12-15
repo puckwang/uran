@@ -2,6 +2,7 @@ import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_ICONS } from "../lib/agentColor";
+import { formatUsd } from "../lib/board";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { type AgentDetail, type ChatList, type AgentFileKind, type AgentTodo, type AgentTodos, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
@@ -193,6 +194,12 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   );
 }
 
+/** 自動壓縮：空字串為 Claude Code 的預設，0 關閉，其他為開始壓縮的 context 百分比 */
+const COMPACT_OPTIONS = [
+  { value: "", label: "預設" },
+  { value: "0", label: "關閉" },
+  ...[50, 60, 70, 80, 90].map((n) => ({ value: String(n), label: `${n}% 時` })),
+];
 /** 同時執行的任務回合：1 到 8 */
 const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 個` }));
 
@@ -221,6 +228,8 @@ export interface AgentDraft {
   icon: string;
   /** 同時執行的任務回合上限 (字串：選單的值) */
   parallel: string;
+  /** 自動壓縮 (字串：選單的值；空字串為預設) */
+  compact: string;
 }
 
 /** 表單是否與伺服器的值不同 (沒有修改時停用「儲存 Agent 設定」) */
@@ -234,7 +243,8 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     set(x.supervisors) !== set(detail.supervisors) ||
     set(x.coordinates) !== set(detail.coordinates) ||
     x.icon !== (detail.icon ?? "") ||
-    x.parallel !== String(detail.parallel ?? 1)
+    x.parallel !== String(detail.parallel ?? 1) ||
+    x.compact !== (detail.compact == null ? "" : String(detail.compact))
   );
 }
 
@@ -251,10 +261,11 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [coordinates, setCoordinates] = useState<string[]>(detail.coordinates);
   const [icon, setIcon] = useState(detail.icon ?? "");
   const [parallel, setParallel] = useState(String(detail.parallel ?? 1));
+  const [compact, setCompact] = useState(detail.compact == null ? "" : String(detail.compact));
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [confirm, setConfirm] = useState<{ pairs: string[]; directs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel]);
+  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel, detail.compact]);
   useEffect(() => {
     setEnv(detail.environment);
     setModel(detail.model ?? "");
@@ -265,8 +276,9 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     setCoordinates(detail.coordinates);
     setIcon(detail.icon ?? "");
     setParallel(String(detail.parallel ?? 1));
+    setCompact(detail.compact == null ? "" : String(detail.compact));
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel });
+  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel, compact });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -282,7 +294,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in m) return;
-    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel) };
+    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel), compact: compact === "" ? null : Number(compact) };
     const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
     const directs = addedCoordinates(detail.coordinates, coordinates);
     if (pairs.length > 0 || directs.length > 0) setConfirm({ pairs, directs, body });
@@ -313,6 +325,10 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           <div className="ag-mode">
             <SelectField name="parallel" label="同時執行的任務" value={parallel} options={PARALLEL_OPTIONS} onChange={setParallel} />
             <InfoTip id="ag-par-help" text="同一時間最多幾個任務回合 (開始任務、GitLab 批次分派)。批次分派超過的會排隊，前面的結束後依序開始；互動的對話不算" label="同時執行的任務的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={setCompact} />
+            <InfoTip id="ag-compact-help" text="context 用到多少時自動壓縮對話 (Claude Code 的 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE；只能比預設早)。關閉時只能手動 /compact" label="自動壓縮的說明" />
           </div>
           <div className="ag-mode">
             <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={setMode} />
@@ -450,6 +466,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
               <th className="num">快取讀取</th>
               <th className="num">快取寫入</th>
               <th className="num">回合</th>
+              <th className="num">金額</th>
             </tr>
           </thead>
           <tbody>
@@ -461,6 +478,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
                 <td className="num">{n(t.cache_read)}</td>
                 <td className="num">{n(t.cache_creation)}</td>
                 <td className="num">{n(t.turns)}</td>
+                <td className="num">{formatUsd(t.cost_micro_usd) ?? "—"}</td>
               </tr>
             ))}
           </tbody>

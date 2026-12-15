@@ -314,6 +314,9 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
                 tool_failures: u64_of(a.tool_failures),
                 input_tokens: u64_of(a.input_tokens),
                 output_tokens: u64_of(a.output_tokens),
+                cache_read_tokens: u64_of(a.cache_read_tokens),
+                cache_creation_tokens: u64_of(a.cache_creation_tokens),
+                cost_micro_usd: crate::tasks::micro_usd(a.cost_usd),
                 strip: a.strip,
             })
             .collect(),

@@ -398,3 +398,28 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(page).toHaveURL(/\?side=00000000-0000-4000-8000-000000000002$/);
   await check();
 });
+
+test("對話頁按頂列的核准：開在右分割，再按一次關閉；不離開對話", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const check = await guard(page);
+  await request.get("/__e2e/coordinator");
+  await login(page);
+  const main = "00000000-0000-4000-8000-000000000001";
+  await page.goto(`/#/chats/${main}`);
+  const btn = page.locator("a.hdr-appr");
+  await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
+  await btn.click();
+  await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
+  const side = page.getByRole("region", { name: "核准" });
+  await expect(side).toBeVisible();
+  await expect(side.getByRole("heading", { name: "核准" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "對話" })).toBeVisible();
+  await page.screenshot({ path: "/tmp/side-approvals.png" });
+  await expect(btn).toHaveAttribute("href", `#/chats/${main}`);
+  await btn.click();
+  await expect(side).toHaveCount(0);
+  // 其他頁面仍是核准頁
+  await page.goto("/#/tasks");
+  await expect(btn).toHaveAttribute("href", "#/approvals");
+  await check();
+});

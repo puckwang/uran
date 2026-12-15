@@ -15,6 +15,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
+- **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
+- **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
 - **分頁**：大的結果一頁約 24 KiB
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁
     - `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁
@@ -149,6 +151,9 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 不帶任務時建立 agent 持有的任務，只能 push、開 MR
     - 一併取得同一個 GitLab、範圍內的 submodule；範圍外與不合規則的列在 `skipped_submodules`，見 [agent 的 repo](gitlab/configuration.md#agent-的-repo)
     - 權限：`clone`
+- `fetch_repo`：從 GitLab 更新登記的 repo 的 mirror (`origin`)，不動工作目錄與分支
+    - 容器內的 `git fetch`、`git pull` 經 `git-remote-uran` 先呼叫它，再讀 mirror (物件經 alternates 借用)；更新失敗時警告並讀目前的 mirror
+    - 不建立任務；只在 `clone` 為允許時可用 (詢問時不可：`link_repo` 登記的路徑可能還沒有內容，更新會整個 clone 下來，不能略過核准；容器內的 `git fetch` 這時只讀目前的 mirror)
 - `link_repo`：把自己建立的 repo 登記到範圍內的專案
     - 開關：`push`
 - `push`：推登記的 repo 的分支，分支規則見 [push 的分支](gitlab/README.md#push-的分支)

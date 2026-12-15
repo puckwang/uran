@@ -87,6 +87,7 @@ titania serve：uran-titania 容器，network_mode: none
 - **init 更新**：新通道的 init 可更新帳密、憑證、port、網域與 session 的時間上限
     - 已存在的 session 立即套用新的上限
 - **靜態檔**：啟動時讀進記憶體
+    - 只有 `index.html`、`assets/` 第一層與根目錄的固定檔案 (`uran-logo.svg`、PWA 的 `manifest.webmanifest`、`icon-192.png`、`icon-512.png`)
     - 有符號連結時拒絕啟動
     - 以完整路徑查表，沒有路徑解析
     - index.html 引用外部或不存在的檔案時拒絕啟動
