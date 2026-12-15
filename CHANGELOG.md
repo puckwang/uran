@@ -11,8 +11,10 @@
 - agent 容器內的 `git fetch`、`git pull` 會先由 uran 從 GitLab 更新 mirror (新 MCP tool `fetch_repo`)，agent 仍不持有 token
 - 誘餌檔新增 13 個 (`terraform.tfstate`、`backup.sql`、`dump.rdb`、TLS 私鑰、`wp-config.php`、`litellm_config.yaml`、`.pypirc`、`docker-compose.yml`、`laravel.log`、`swagger.json`、`.bash_history`、`.DS_Store`、`config.bak`)；agent 連到誘餌裡的假主機時也停止並鎖住 Environment
 - agent 容器的全域 .gitignore (`~/.gitignore_global`，`core.excludesFile`) 預設排除 `.DS_Store`
+- Agent 可設自動壓縮 (`agents.<名稱>.compact`：關閉或開始壓縮的 context 百分比；WebUI 的 Agent 設定)
 
 ### Changed
+- WebUI 對話與任務的回合不提供 AskUserQuestion (`claude -p` 只會變成權限詢問)：agent 改在回覆中直接提問
 - agent 讀到的 GitLab 留言與描述去掉 HTML 標籤、HTML 註解、圖片與多餘空行 (code block 內不動)，review bot 的長留言佔用的量大幅減少
 - agent 容器的 git 輸出預設精簡：`git log` 一行一個 commit、`git status` 短格式、fetch 精簡、不印提示；新增 alias `lg`、`ds`、`ss`、`bl`
 - agent 收到的 uran MCP tool 結果改為精簡文字 (`key: value` 與表格行，去掉空值)，不再是 JSON

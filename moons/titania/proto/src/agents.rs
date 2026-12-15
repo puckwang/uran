@@ -111,6 +111,28 @@ impl<'de> Deserialize<'de> for Parallel {
     }
 }
 
+/// 自動壓縮：0 關閉，1–100 為開始壓縮的 context 百分比 (`agents.<名稱>.compact`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Compact(u8);
+
+impl Compact {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Compact {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if n <= 100 {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("compact must be between 0 and 100"))
+        }
+    }
+}
+
 fn one() -> u8 {
     1
 }
@@ -307,6 +329,9 @@ pub struct AgentSave {
     /// 同時執行的任務回合上限；省略為 1
     #[serde(default)]
     pub parallel: Parallel,
+    /// 自動壓縮 (0 關閉、1–100 門檻)；`null` 或省略為 Claude Code 的預設
+    #[serde(default)]
+    pub compact: Option<Compact>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -688,6 +713,9 @@ pub struct AgentDetail {
     /// 同時執行的任務回合上限
     #[serde(default = "one")]
     pub parallel: u8,
+    /// 自動壓縮 (0 關閉、1–100 門檻)；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub compact: Option<u8>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1448,6 +1476,9 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":null"),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -1539,6 +1570,10 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":101"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":-1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":\"70\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":7.5"),
         ] {
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
         }

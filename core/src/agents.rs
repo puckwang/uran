@@ -244,6 +244,10 @@ pub struct AgentEntry {
     /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
     #[serde(skip_serializing_if = "is_one")]
     pub parallel: u8,
+    /// 自動壓縮：0 關閉 (`DISABLE_AUTO_COMPACT`)，1–100 為開始的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)；
+    /// 省略時用 Claude Code 的預設。寫進 session.json 的 `env`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<u8>,
 }
 
 fn is_one(n: &u8) -> bool {
@@ -263,6 +267,7 @@ impl Default for AgentEntry {
             coordinates: Vec::new(),
             icon: None,
             parallel: 1,
+            compact: None,
         }
     }
 }
@@ -383,6 +388,9 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "agents.{name}.icon must be one of {}",
                 uran_web_proto::agents::AGENT_ICONS.join(", ")
             )));
+        }
+        if a.compact.is_some_and(|c| c > 100) {
+            return Err(Error::new(format!("agents.{name}.compact must be between 0 and 100")));
         }
         if !(1..=MAX_PARALLEL).contains(&a.parallel) {
             return Err(Error::new(format!(
@@ -536,6 +544,15 @@ mod tests {
     }
 
     /// 平行數：1 到 8；0 與超過上限拒絕；預設 1 不寫進設定檔
+    #[test]
+    fn compact_is_checked() {
+        let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 70").unwrap();
+        assert_eq!(parsed.compact, Some(70));
+        assert!(!toml::to_string(&AgentEntry::default()).unwrap().contains("compact"));
+        assert!(toml::from_str::<AgentEntry>("compact = 300").is_err());
+        assert!(toml::from_str::<AgentEntry>("compact = -1").is_err());
+    }
+
     #[test]
     fn parallel_is_checked() {
         let envs = BTreeMap::new();

@@ -494,6 +494,8 @@ pub fn turn_args(
     args.extend(crate::claude::plugin_args(plugins));
     args.extend(agent::model_args(model, &[]));
     args.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
+    // AskUserQuestion 在 `claude -p` 只會變成權限詢問 (WebUI 無法回答選項)：關掉，agent 在回覆中直接提問
+    args.extend(["--disallowedTools".into(), "AskUserQuestion".into()]);
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
         "--resume"
@@ -1425,6 +1427,7 @@ mod tests {
                 .windows(3)
                 .any(|w| w == ["--output-format", "stream-json", "--verbose"])
         );
+        assert!(first.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
         // 使用者的文字接在標記之後：不會被當成選項
         assert_eq!(first.last().unwrap(), "[uran chat 0123456789abcdef main] -rf hi");
         assert_eq!(first[first.len() - 2], "-p");

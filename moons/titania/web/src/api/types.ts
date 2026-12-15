@@ -447,6 +447,8 @@ export interface AgentDetail {
   icon?: string | null;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
+  /** 自動壓縮：0 關閉、1–100 門檻；null 為預設 */
+  compact?: number | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

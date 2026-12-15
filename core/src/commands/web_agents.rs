@@ -144,6 +144,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
         icon: a.icon.clone(),
         parallel: a.parallel,
+        compact: a.compact,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -278,6 +279,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
+        entry.compact = a.compact.map(|c| c.get());
     }
     // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
     let loosening = loosening
