@@ -342,7 +342,11 @@ fn fetch_falls_back_to_the_mirror_and_only_reads_mirrors() {
             "{out:?}"
         );
     }
+    // agent 的 session 以外 (沒有 URAN_AGENT)：不呼叫 uran，只讀目前的 mirror
     let r = repo(FETCHED);
+    let (ok, out) = run(&r, None, "list\n");
+    assert!(ok && out.starts_with("@refs/heads/main HEAD\n"), "{out:?}");
+    assert_eq!(sent(&r), "", "nothing was sent");
     for url in [
         "/etc/7.git".to_string(),
         format!("{}/../7.git", r.mirrors.display()),

@@ -16,7 +16,9 @@ die() {
   exit 1
 }
 
-[[ "${URAN_AGENT:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "git push to GitLab works only inside a uran agent container"
+# agent 的 session (URAN_AGENT) 才能經 uran 推送與更新 mirror；其他程序 (例如 `exec` 進容器) 只讀目前的 mirror
+agent_ok=0
+[[ "${URAN_AGENT:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] && agent_ok=1
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 # origin 的 URL：insteadOf 把 `/mirrors/` 換成 `uran::`，git 交給 helper 的是 `<id>.git`；mirror 的根目錄只有測試會改
 mirrors="${URAN_MIRRORS_DIR:-/mirrors}"
@@ -39,7 +41,9 @@ mcp() {
 # `list`：先請 uran 更新 mirror (失敗時警告，仍讀目前的 mirror)，再列出 mirror 的分支與 tag
 list_refs() {
   local resp text
-  if resp="$(mcp fetch_repo "$(jq -cn --arg repo "$top" '{repo: $repo}')")" \
+  if ((!agent_ok)); then
+    printf 'uran: not in a uran agent session (showing the last fetched state)\n' >&2
+  elif resp="$(mcp fetch_repo "$(jq -cn --arg repo "$top" '{repo: $repo}')")" \
     && jq -e '.error == null and .result.isError != true' <<<"$resp" >/dev/null 2>&1; then
     :
   else
@@ -123,6 +127,7 @@ while IFS= read -r line; do
       fetching=1
       ;;
     "push "*)
+      ((agent_ok)) || die "git push to GitLab works only inside a uran agent session"
       refs+=("${line#push }")
       ;;
     "")
