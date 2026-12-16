@@ -4,25 +4,72 @@
 
 ## 全貌
 
-先看三層：使用者只在主機上操作。agent 關在沒有對外網路的容器裡。對外連線都經衛星把關並留下稽核。
+以 [C4 model](https://c4model.com/) 的兩層說明：System Context 看 Uran System 與外部的關係，Container 看系統內每個可執行單元與所用技術。各通道的細節見後面的[對外連線](#對外連線)、[控制通道](#控制通道)、[資料](#資料)。
+
+### System Context
+
+使用者只在主機上操作。對外連線都經 Uran System 把關並留下稽核。
 
 ```mermaid
 flowchart LR
-  subgraph HOST["主機"]
-    U["使用者<br/>uran CLI、瀏覽器"]
-    CORE["core daemon<br/>Task List、驗證、核准"]
-  end
-  subgraph SANDBOX["容器"]
-    AG["agent 容器<br/>Claude Code"]
-    SAT["衛星<br/>egress、portia、miranda、稽核"]
-  end
-  EXT["外部<br/>Anthropic API、白名單網站、套件 registry"]
+  U["👤 使用者<br/>[Person]<br/>以 CLI、瀏覽器派工與核准"]
+  URAN["Uran System<br/>[Software System]<br/>在容器內安全執行 Claude Code agent"]
+  ANT["Anthropic API<br/>[External]<br/>api.anthropic.com、platform.claude.com"]
+  WEB["白名單網站<br/>[External]<br/>使用者以 uran network allow 加入"]
+  REG["套件 registry<br/>[External]<br/>npm、NuGet、PyPI、私有 registry"]
+  GL["GitLab<br/>[External，選用]<br/>MR、Issue、bot To-Do"]
+  GH["github.com<br/>[External，選用]<br/>Claude plugin、skill"]
 
-  U --> CORE
-  U -- "uran agent" --> AG
-  AG -- "MCP、網路、套件" --> SAT
-  SAT -- "MCP 請求" --> CORE
-  SAT -- "白名單內" --> EXT
+  U -- "uran CLI、HTTPS loopback" --> URAN
+  URAN -- "HTTPS：模型呼叫" --> ANT
+  URAN -- "HTTPS：經網域白名單" --> WEB
+  URAN -- "HTTPS：經套件白名單" --> REG
+  URAN -- "HTTPS：bot token" --> GL
+  URAN -- "HTTPS：一次性下載" --> GH
+```
+
+### Container
+
+方括號內是技術。Rust 衛星的 image 都是 multi-stage、非 root，base image 以 digest 鎖定。
+
+```mermaid
+flowchart TB
+  U["👤 使用者"]
+  subgraph HOST["主機 (macOS)"]
+    CLI["uran CLI<br/>[Rust、clap]<br/>建置、啟動、設定"]
+    CORE["core daemon<br/>[Rust、uran daemon]<br/>Task List、驗證、核准"]
+    DB[("~/.uran<br/>[SQLite tasks.db、TOML、檔案]<br/>設定、秘密、Task List")]
+    WS[("workspace<br/>[檔案]")]
+  end
+  subgraph CT["容器 (Podman 或 Docker compose)"]
+    subgraph CTRL["經 core 控制"]
+      MIR["miranda<br/>[Rust、axum]<br/>MCP over HTTP、hook"]
+      TI["titania<br/>[Rust、axum、hyper、rustls＋React 19、Vite]<br/>WebUI，選用，無網路"]
+      OB["oberon<br/>[Rust、tokio、reqwest、git]<br/>GitLab connector，選用"]
+    end
+    AG["agent<br/>[Ubuntu 24.04、Claude Code (Node.js)、<br/>ast-grep、LSP、Playwright]"]
+    PG[("db<br/>[PostgreSQL 17]<br/>選用")]
+    subgraph GATE["把關"]
+      EG["egress 群<br/>[Squid、Alpine]<br/>egress、egress-oberon、egress-github"]
+      PO["portia<br/>[Rust、axum、reqwest、rustls]<br/>套件 proxy"]
+    end
+    PR["prospero<br/>[OpenTelemetry Collector＋Rust]<br/>telemetry、audit、audit-report"]
+  end
+  EXT["外部系統"]
+
+  U --> CLI
+  U -- "HTTPS" --> CORE
+  CLI --> CORE
+  CORE --- DB
+  CORE -- "exec -i" --> CTRL
+  WS -. "掛載" .-> AG
+  AG -- "MCP" --> MIR
+  AG --- PG
+  AG -- "proxy、registry" --> GATE
+  OB -- "proxy" --> EG
+  AG -- "OTLP" --> PR
+  GATE -- "access log、稽核" --> PR
+  GATE --> EXT
 ```
 
 ### 對外連線
