@@ -126,14 +126,14 @@ test("導覽的對話：篩選收在圖示按鈕的選單 (顯示 Thread、Agent
   await done();
 });
 
-test("建立 token 的連結：GitHub fine-grained 範本、GitLab 依網址帶入 api scope", async ({ page }) => {
+test("建立 token 的連結：GitHub fine-grained 範本、GitLab 依網址帶入名稱 (fine-grained)", async ({ page }) => {
   const check = await guard(page);
   await login(page);
   await page.goto("/#/settings/secrets");
   const links = page.getByRole("link", { name: "建立 token" });
   await expect(links).toHaveCount(2);
   await expect(links.nth(0)).toHaveAttribute("href", "https://github.com/settings/personal-access-tokens/new?name=uran+agent&description=uran+agent%3A+git+clone+and+push+over+HTTPS&contents=write");
-  await expect(links.nth(1)).toHaveAttribute("href", "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29&scopes=api");
+  await expect(links.nth(1)).toHaveAttribute("href", "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29");
   await expect(links.nth(1)).toHaveAttribute("rel", "noopener noreferrer");
 
   // GitLab 設定：依輸入中的網址；不是 https 時不給連結

@@ -25,7 +25,7 @@ export function worstTone(percents: readonly (number | null)[]): UsageTone {
   return percents.map(usageTone).reduce<UsageTone>((a, b) => (RANK[b] > RANK[a] ? b : a), "ok");
 }
 
-/** Agent 所在 Environment 的容器的 RAM 上限 (Agent 的 RAM 以此為 100%)；取不到時為 null */
+/** Agent 所在環境的容器的 RAM 上限 (Agent 的 RAM 以此為 100%)；取不到時為 null */
 export function agentMemLimit(sys: SystemView | null | undefined, environment: string): number | null {
   return sys?.containers.find((c) => c.name === envService(environment))?.mem_limit ?? null;
 }

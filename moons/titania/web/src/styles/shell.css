@@ -427,18 +427,8 @@ a.menu-item {
   gap: 4px;
 }
 
-/* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖，中間為百分比 */
-.hdr-quota {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 4px;
-  padding: 0 4px;
-  border-radius: var(--radius);
-  color: var(--bar-dim);
-}
+/* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖 (各自為一顆圖示按鈕，與旁邊的圖示對齊)，中間為百分比 */
 .hdr-quota:hover {
-  background: var(--bar-hover);
   text-decoration: none;
 }
 /* 顏色為級數，門檻同總覽 (頂列一律深色：用深色主題的色) */
@@ -799,12 +789,6 @@ a.menu-item {
     display: block;
   }
 
-  /* 配額只留圓餅 (窗口在 title 與 aria-label) */
-  .hdr-quota {
-    gap: 2px;
-    padding: 2px;
-  }
-
   .donut svg {
     width: 28px;
     height: 28px;
@@ -816,5 +800,45 @@ a.menu-item {
     border-left: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+/* 對話清單每列右側的「⋯」(改名、封存)：滑過、聚焦或目前的對話時出現 */
+.navc-li {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.navc-li > a.navc-row {
+  flex: 1;
+  min-width: 0;
+}
+.navc-li > .menu-wrap {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.navc-act.icon-btn {
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+  background: var(--nav-on);
+}
+.navc-li:hover .navc-act,
+.navc-li:focus-within .navc-act,
+.navc-act[aria-expanded="true"] {
+  opacity: 1;
+}
+.navc-li:hover > a.navc-row,
+.navc-li:focus-within > a.navc-row {
+  padding-right: 34px;
+}
+@media (hover: none) {
+  .navc-act.icon-btn {
+    opacity: 1;
+  }
+  .nav .navc-li > a.navc-row {
+    padding-right: 34px;
   }
 }

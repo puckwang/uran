@@ -15,10 +15,10 @@
 - Playwright Chromium 已預裝在 `/ms-playwright`，不要另外下載瀏覽器。
 - 資料庫：相鄰容器 `db` (PostgreSQL)，連線資訊在 `PG*`、`DATABASE_URL`。帳號不是 superuser；需要 extension 或額外權限時回報使用者。
 - WebUI 對話與任務的回合沒有 AskUserQuestion：要問使用者時直接在回覆中提問 (選項列成清單) 並結束回合，使用者會在下一則訊息回答。
-- WebUI 對話中不需要文字回覆時，最後只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)；只能用這兩個，畫面會標在使用者的訊息上。
+- WebUI 對話中不需要文字回覆時，最後只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)，畫面會標在使用者的訊息上；短回覆結尾的 👍、✅ 等 (前面空一格) 也一樣。
 
 ## 程式分析
-- git 輸出已預設精簡：`git log` 一行一個 commit (`短 sha|作者|時間|標題`)、`git status` 短格式。先用 `git lg` (最近 20 個)、`git ds` / `git ss` (diff、show 只列檔案與行數)、`git bl` 看全貌，再對單一檔案看完整內容 (`git diff -- <檔案>`)；`git log -p`、`git grep` 等加 `-n` 或路徑限制。Bash 輸出超過 15000 字元會被截斷。
+- git 輸出已預設精簡：`git log` 一行一個 commit (`短 sha|作者|時間|標題`)、`git status` 短格式。先用 `git lg` (最近 20 個)、`git ds` / `git ss` (diff、show 只列檔案與行數)、`git bl` 看全貌，再對單一檔案看完整內容 (`git diff -- <檔案>`)；`git log -p`、`git grep` 等加 `-n` 或路徑限制。lock 檔與 minify、source map 檔的 diff 只顯示 `Binary files differ`，要看時 `git diff --text -- <檔案>`。Bash 輸出超過 15000 字元會被截斷。
 - 讀檔用 Read、搜尋內容用 Grep、找檔案用 Glob，不要用 Bash 的 `cat`、`head`、`tail`、`grep`、`find`：這些 tool 有輸出上限，可分段讀，省 context。`git diff` 太大時 Claude Code 會存成檔案，用 Read 分段讀。
 - 有 LSP tool 時 (使用者以 `agent.lsp` 開啟的語言)，查定義、引用、呼叫鏈先用它，不要用 grep 一個個找。
 - `uran-sinks [路徑]` 列出 eval、process、http、net、file、sql、xss、redirect、memory 等敏感呼叫與不安全設定 (類別見 `uran-sinks --help`)；review 時在 repo 內執行 `uran-sinks --diff <基準分支>`，逐筆追查參數來源 (可用 LSP 往上找呼叫者)，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果要涵蓋每一筆；也可以用 Claude Code 內建的 `/code-review`、`/security-review` (以 `origin/HEAD` 為基準，先確認它指向目標分支：`git remote set-head origin <目標分支>`)，參數來自外部輸入時在審查結果中指出；`crypto`、`config` 類確認用途與必要性。清單只是線索，沒列出的不代表安全。

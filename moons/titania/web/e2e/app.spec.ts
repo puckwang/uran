@@ -160,9 +160,9 @@ test("每頁載入都沒有 CSP 違規", async ({ page }) => {
   await page.keyboard.press("Escape");
   await page.goto("/#/environments");
   await page.getByRole("link", { name: "web", exact: true }).click();
-  await expect(page.getByRole("form", { name: "Environment 設定" })).toBeVisible();
+  await expect(page.getByRole("form", { name: "環境設定" })).toBeVisible();
   await page.goto("/#/environments/_new");
-  await expect(page.locator("main h1")).toHaveText("新增 Environment");
+  await expect(page.locator("main h1")).toHaveText("新增環境");
   // 收合導覽
   await page.getByRole("button", { name: "收合導覽" }).click();
   // 頂列的選單與主題切換
@@ -1098,8 +1098,8 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   await expect(menu).toBeVisible();
   await expect(btn).toHaveAttribute("aria-expanded", "true");
   await expect(menu.locator(".menu-user")).toHaveText(USER);
-  await expect(menu.getByRole("menuitem", { name: "設定" })).toBeFocused();
-  await expect(menu.getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
+  await expect(menu.getByRole("menuitem", { name: "稽核紀錄" })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
   // Esc：關閉並回到按鈕
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -1118,8 +1118,8 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   // 鍵盤開啟 (Enter)，Tab 離開時關閉
   await btn.focus();
   await page.keyboard.press("Enter");
-  await expect(menu.getByRole("menuitem", { name: "設定" })).toBeFocused();
-  await expect(menu.getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
+  await expect(menu.getByRole("menuitem", { name: "稽核紀錄" })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   // 登出 (送出中顯示轉圈並停用)
@@ -1318,7 +1318,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["管理 Agent", "管理 Environment", "一般", "Agent", "GitLab", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "Agent", "GitLab", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText("uran ");
@@ -1390,7 +1390,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   w.console = w.console.filter((m) => !m.includes("status of 409"));
   // 離開不詢問
   await sub.getByRole("link", { name: "GitLab" }).click();
-  await expect(page.locator(".fcard", { hasText: "範圍" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "範圍", exact: true })).toBeVisible();
   // 清單
   const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
   // 清單：多行輸入框 (一行一項；也接受空白或逗號分隔)
@@ -1613,7 +1613,7 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   const blade = page.locator("main");
   const usage = blade.getByRole("region", { name: "用量" });
   await expect(usage.getByRole("heading")).toContainText("近 7 天");
-  await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9"]);
+  await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9", "—"]);
   const tools = usage.getByRole("table", { name: "Tool" });
   await expect(tools.locator("tbody tr").first().locator("td")).toHaveText(["Bash", "12", "2"]);
   await expect(tools.locator("tbody tr").first().locator("td").nth(2)).toHaveClass(/ag-fail/);

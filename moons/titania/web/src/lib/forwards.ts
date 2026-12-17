@@ -1,4 +1,4 @@
-// 轉送 (Environment 容器內 listen 的 port → 主機的 127.0.0.1)
+// 轉送 (環境容器內 listen 的 port → 主機的 127.0.0.1)
 
 import type { ForwardStop, ForwardView } from "../api/types";
 import { formatDuration, secondsLeft } from "./usage";
@@ -16,7 +16,7 @@ export const stopBody = (f: Pick<ForwardView, "port" | "environment" | "db" | "p
   ...(f.permanent ? { permanent: true } : {}),
 });
 
-/** 容器 port 的轉送 (主機 port 可能不同)：Environment 的轉送中有沒有轉送這個容器 port */
+/** 容器 port 的轉送 (主機 port 可能不同)：環境的轉送中有沒有轉送這個容器 port */
 export const forwardedFrom = (forwards: Pick<ForwardView, "container_port" | "port">[], containerPort: number) =>
   forwards.some((f) => (f.container_port ?? f.port) === containerPort);
 

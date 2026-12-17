@@ -12,6 +12,7 @@ import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
 import { Icon } from "./Icon";
+import { ChatRowMenu, RenameChatDialog } from "./ChatMenu";
 import { Menu } from "./Menu";
 import { POLL } from "./OverviewContext";
 import { Txt } from "./ui";
@@ -19,12 +20,13 @@ import { Txt } from "./ui";
 /** 一次多顯示的段數 */
 export const STEP = 40;
 
-/** 對話狀態 → 頭像外框：完成 (待審查) 綠、執行中與等你回答橘、閒置黑、封存灰、失敗紅 */
+/** 對話狀態 → 頭像外框：完成 (待審查) 綠、執行中與等你回答橘 (執行中外框有動畫)、閒置黑、封存灰、失敗紅 */
 export function chatRing(state: string): AvatarRing {
   switch (state) {
     case "review":
       return "done";
     case "running":
+      return "live";
     case "waiting":
       return "run";
     case "failed":
@@ -42,11 +44,11 @@ export function navChats<T extends { parent?: string | null; state: string; agen
   return { open: shown.filter((c) => c.state !== "closed"), archived: shown.filter((c) => c.state === "closed") };
 }
 
-function Row({ c, current, onPick }: { c: ChatView; current: string | null; onPick: () => void }) {
+function Row({ c, current, onPick, onRename, onChanged }: { c: ChatView; current: string | null; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
   return (
-    <li>
+    <li className="navc-li">
       <a href={href({ page: "chats", id: c.id })} className={on ? "navc-row on" : "navc-row"} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), l.text, planText(c.plan)].filter(Boolean).join("，")} title={`${clean(c.title)} (${[l.text, planText(c.plan)].filter(Boolean).join("，")})`} onClick={onPick}>
         <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
         <span className="navc-row-t">
@@ -55,6 +57,7 @@ function Row({ c, current, onPick }: { c: ChatView; current: string | null; onPi
         </span>
         {c.state === "waiting" && <span className="navc-dot warn" aria-hidden="true" />}
       </a>
+      <ChatRowMenu c={c} onRename={() => onRename(c)} onChanged={onChanged} />
     </li>
   );
 }
@@ -104,6 +107,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const { open, archived } = navChats(all, threads === "shown", agent);
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const [count, setCount] = useState(STEP);
+  const [renaming, setRenaming] = useState<ChatView | null>(null);
   const end = useRef<HTMLLIElement>(null);
   // 捲到清單底部：再多顯示 STEP 段
   useEffect(() => {
@@ -125,7 +129,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
         {open.slice(0, count).map((c) => (
-          <Row key={c.id} c={c} current={current} onPick={onPick} />
+          <Row key={c.id} c={c} current={current} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
         ))}
         {open.length > count && <li ref={end} className="navc-more" aria-hidden="true" />}
       </ul>
@@ -138,12 +142,13 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           {arch === "open" && (
             <ul className="navc-rows">
               {archived.slice(0, STEP).map((c) => (
-                <Row key={c.id} c={c} current={current} onPick={onPick} />
+                <Row key={c.id} c={c} current={current} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
               ))}
             </ul>
           )}
         </div>
       )}
+      <RenameChatDialog chat={renaming} onClose={() => setRenaming(null)} onDone={list.reload} />
     </div>
   );
 }

@@ -180,6 +180,12 @@ struct ThreadIdArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct TitleArgs {
+    title: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ReportArgs {
     status: String,
     summary: String,
@@ -973,6 +979,18 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "set_title",
+            "description": "In a uran WebUI chat: name this chat (shown in the chat list). Short, one line, the user's language. Not applied if the user renamed it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE}
+                },
+                "required": ["title"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "checklist",
             "description": "Review checklist of the changes in a repo in your folder since your branch left base (uncommitted and untracked included). action gen (repo, base, optional name): one item per changed hunk. tag (checklist_id, tag, optional items, remove): tags are a-z, 0-9, '-', ':' (e.g. reviewed, issue:high, false-positive). list: your checklists, or with checklist_id its items (filter tag or missing; page with offset = next_offset). Workflow: gen, tag each item reviewed, then list with missing: reviewed before finishing.",
             "inputSchema": {
@@ -1635,6 +1653,19 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err("invalid arguments for report".into());
             }
             Ok(("report", json!(a), None))
+        }
+        "set_title" => {
+            let a: TitleArgs = serde_json::from_value(args).map_err(bad)?;
+            let t = a.title.trim();
+            // 一行、沒有控制、bidi、零寬字元 (core 另外遮蔽秘密並清洗)
+            let unsafe_char = |c: char| {
+                c.is_control()
+                    || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+            };
+            if t.is_empty() || t.chars().count() > MAX_THREAD_TITLE || a.title.chars().any(unsafe_char) {
+                return Err("invalid arguments for set_title".into());
+            }
+            Ok(("set_title", json!(a), None))
         }
         "checklist_gen" => {
             let a: ChecklistGenArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2487,6 +2518,7 @@ mod tests {
                 "list_threads",
                 "close_thread",
                 "report",
+                "set_title",
                 "checklist",
                 "request_related_mrs",
                 "list_agents",
@@ -3216,6 +3248,13 @@ mod tests {
             r#"{"name":"report","arguments":{"status":"review_ready","summary":"  "}}"#,
             r#"{"name":"report","arguments":{"status":"review_ready"}}"#,
             r#"{"name":"report","arguments":{"status":"review_ready","summary":"x","thread_id":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
+            r#"{"name":"set_title","arguments":{}}"#,
+            r#"{"name":"set_title","arguments":{"title":""}}"#,
+            r#"{"name":"set_title","arguments":{"title":"   "}}"#,
+            r#"{"name":"set_title","arguments":{"title":1}}"#,
+            r#"{"name":"set_title","arguments":{"title":"a\u202eb"}}"#,
+            r#"{"name":"set_title","arguments":{"title":"a\nb"}}"#,
+            r#"{"name":"set_title","arguments":{"title":"x","chat":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
             r#"{"name":"checklist","arguments":{"action":"gen","repo":"a","base":"--output=/x"}}"#,
             r#"{"name":"checklist","arguments":{"action":"gen","repo":"a","base":""}}"#,
             r#"{"name":"checklist","arguments":{"action":"gen","repo":"","base":"HEAD"}}"#,

@@ -91,6 +91,8 @@ WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.m
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
 - 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
+- `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
+    - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 
 ## review checklist
 

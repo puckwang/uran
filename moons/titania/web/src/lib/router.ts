@@ -132,7 +132,7 @@ export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;
-/** Agent 與 Environment 的名稱 (與 core 相同)；新增 Environment 的路徑 `_new` 不會和名稱衝突 */
+/** Agent 與環境的名稱 (與 core 相同)；新增環境的路徑 `_new` 不會和名稱衝突 */
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const NEW_ENV = "_new";
 /** 新對話的路徑 (不是 UUID，不會與對話 id 重複) */
@@ -222,7 +222,7 @@ export function parseRoute(hash: string): Route {
     }
     case "settings": {
       if (sub === "") return { page: "settings", section: "general" };
-      // 舊的連結：Environment 已移到自己的頁面
+      // 舊的連結：環境已移到自己的頁面
       if (sub === "environment") return { page: "environments" };
       const section = SECTIONS.find((s) => s === sub);
       return section ? { page: "settings", section } : { page: "overview" };
@@ -265,7 +265,7 @@ export function href(route: Route): string {
   }
 }
 
-/** 詳細頁屬於哪個導覽項目 (Agent 與 Environment 在設定裡) */
+/** 詳細頁屬於哪個導覽項目 (Agent 與環境在設定裡) */
 export function navPage(route: Route): Page {
   switch (route.page) {
     case "agent":

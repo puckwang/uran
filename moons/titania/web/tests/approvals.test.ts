@@ -23,8 +23,8 @@ describe("核准的動作名稱", () => {
   });
 
   it("較長的說明只有 push ci 與 ask", () => {
-    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push 或推送到別人的 MR");
-    expect(actionHint("ask")).toBe("核准代表同意、拒絕代表不同意；Agent 依你的回答決定下一步");
+    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push、別人的 MR");
+    expect(actionHint("ask")).toBe("核准＝同意，拒絕＝不同意");
     expect(actionHint("Ask")).toBeUndefined();
     expect(actionHint("approve")).toBeUndefined();
     expect(actionHint("toString")).toBeUndefined();

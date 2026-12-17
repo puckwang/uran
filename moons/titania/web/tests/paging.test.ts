@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampPage, DEFAULT_PAGE_SIZE, matchText, MAX_PAGE_ITEMS, pageCount, pageItems, PAGE_SIZES, parsePageSize, rangeText, serverKeyword, slicePage } from "../src/lib/paging";
+import { accPage, accRows, clampPage, DEFAULT_PAGE_SIZE, matchText, MAX_PAGE_ITEMS, pageCount, pageItems, PAGE_SIZES, parsePageSize, rangeText, serverKeyword, slicePage } from "../src/lib/paging";
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
@@ -155,5 +155,27 @@ describe("任務的關鍵字 (伺服器篩選)", () => {
     expect(serverKeyword("字".repeat(101))).toBe("");
     expect(serverKeyword("a‮b")).toBe("");
     expect(serverKeyword("a​b")).toBe("");
+  });
+});
+
+describe("無限捲動累積的頁", () => {
+  const empty = { key: "", pages: new Map<number, readonly string[]>() };
+  it("依頁碼接起連續的頁，重讀同一頁時取代", () => {
+    let a = accPage(empty, "k", 1, ["a", "b"]);
+    a = accPage(a, "k", 2, ["c"]);
+    expect(accRows(a, "k")).toEqual(["a", "b", "c"]);
+    a = accPage(a, "k", 2, ["c2"]);
+    expect(accRows(a, "k")).toEqual(["a", "b", "c2"]);
+  });
+  it("第 1 頁或換篩選時重來", () => {
+    let a = accPage(accPage(empty, "k", 1, ["a"]), "k", 2, ["b"]);
+    expect(accRows(accPage(a, "k", 1, ["x"]), "k")).toEqual(["x"]);
+    a = accPage(a, "k2", 3, ["z"]);
+    expect(accRows(a, "k2")).toEqual([]);
+    expect(accRows(a, "k")).toEqual([]);
+  });
+  it("缺頁時只到缺頁之前", () => {
+    const a = accPage(accPage(empty, "k", 1, ["a"]), "k", 3, ["c"]);
+    expect(accRows(a, "k")).toEqual(["a"]);
   });
 });

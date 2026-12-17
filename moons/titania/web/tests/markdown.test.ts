@@ -103,6 +103,50 @@ describe("回覆的 markdown 預覽", () => {
   });
 });
 
+describe("對話的回覆：自動連結網址", () => {
+  const chat = (source: string) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true }));
+
+  it("文字中的 https 網址成為連結 (例如 GitLab 的 MR)", () => {
+    expect(chat("開了 https://gitlab.example.com/team/app/-/merge_requests/42 請看")).toBe(
+      '<div class="md"><p>開了 <a href="https://gitlab.example.com/team/app/-/merge_requests/42" rel="noopener noreferrer" target="_blank">https://gitlab.example.com/team/app/-/merge_requests/42</a> 請看</p></div>',
+    );
+  });
+
+  it("預設 (回覆預覽) 不自動連結", () => {
+    expect(html("https://example.com")).toBe('<div class="md"><p>https://example.com</p></div>');
+  });
+
+  it.each([
+    "http://example.com/x",
+    "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "//evil.example/x",
+    "example.com",
+    "www.example.com",
+    "user@example.com",
+    "mailto:a@example.com",
+    "vbscript:msgbox(1)",
+    "file:///etc/passwd",
+    "ｈttps://example.com",
+  ])("不是 https 的網址或沒有 scheme 的不成為連結：%s", (src) => {
+    const out = chat(src);
+    assertInert(out);
+    expect(out).not.toContain("<a ");
+  });
+
+  it("帶帳密的網址不連到帳密後的主機 (linkify 只取到冒號前，連結文字與 href 相同)", () => {
+    const out = chat("https://user:pw@example.com/");
+    assertInert(out);
+    expect(out).not.toMatch(/href="[^"]*example\.com/);
+    expect(out).not.toMatch(/href="[^"]*pw@/);
+  });
+
+  it("程式碼內的網址不連結", () => {
+    expect(chat("`https://example.com`")).not.toContain("<a ");
+  });
+});
+
 describe("GitLab 的內容", () => {
   const gl = { base: "https://gitlab.example.com", path: "team/api" };
   const out = (source: string) => renderToStaticMarkup(createElement(GitLabMarkdown, { source, gl }));

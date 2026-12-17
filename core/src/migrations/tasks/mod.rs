@@ -66,6 +66,8 @@ mod m2026121403;
 mod m2026121404;
 #[path = "2026121501_usage_cost.rs"]
 mod m2026121501;
+#[path = "2026121801_chat_title_by.rs"]
+mod m2026121801;
 
 pub struct Migration {
     pub id: i64,
@@ -104,6 +106,7 @@ pub const ALL: &[Migration] = &[
     m2026121403::MIGRATION,
     m2026121404::MIGRATION,
     m2026121501::MIGRATION,
+    m2026121801::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

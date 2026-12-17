@@ -155,6 +155,12 @@ struct ReportArgs {
     summary: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleArgs {
+    title: String,
+}
+
 fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::new(format!("invalid arguments: {e}")))
 }
@@ -166,7 +172,8 @@ pub struct Origin<'a> {
     pub source: Option<&'a str>,
 }
 
-/// Thread 的 tool：`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`report`
+/// Thread 的 tool：`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`report`，
+/// 與 WebUI 對話共用的 `set_title`
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
     match name {
@@ -288,6 +295,29 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             )?;
             store.chat_report(&c.chat.id, &a.status, &chat::masked_title(&summary))?;
             Ok(json!({"reported": true, "status": a.status}))
+        }
+        "set_title" => {
+            let a: TitleArgs = args(a)?;
+            let t = a.title.trim();
+            if t.is_empty() || t.contains('\n') || t.chars().count() > chats::MAX_AGENT_TITLE {
+                return Err(Error::new(format!(
+                    "title must be 1 to {} characters on one line",
+                    chats::MAX_AGENT_TITLE
+                )));
+            }
+            // 秘密遮蔽，控制、bidi、零寬字元與第一行以外去掉 (同新對話的標題)
+            let title = chats::title_of(&chat::masked_title(t));
+            if title.is_empty() {
+                return Err(Error::new("title must not be blank"));
+            }
+            audit_first(
+                home,
+                &c.agent,
+                json!({"action": "title", "chat": c.chat.id, "sha256": sha(&title)}),
+            )?;
+            let applied = store.chat_set_title(&c.chat.id, &title, chats::TitleBy::Agent)?;
+            // 使用者改過名時不覆蓋：告訴 agent 不必再設
+            Ok(json!({"title": title, "applied": applied}))
         }
         _ => Err(Error::new(format!("unknown thread tool {name}"))),
     }

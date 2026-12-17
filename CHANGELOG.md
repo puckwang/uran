@@ -7,6 +7,28 @@
 
 ## [Unreleased]
 
+### Added
+- WebUI 對話可改名 (對話頁的「⋯ → 改名」、左側對話清單每列的「⋯」，`POST /api/chats/rename`)；新增 MCP tool `set_title`，新對話由 Agent 自動命名一次，你改過的標題不再被覆蓋
+- WebUI 對話可複製訊息 (滑過時出現)；Agent 回覆中的 https 網址 (例如 GitLab 的 MR) 自動成為連結
+- WebUI 權限詢問依 tool 分段顯示 `Write`、`Edit`、`MultiEdit` 的檔案與內容、`Bash` 的指令 (以原本的換行顯示)
+- WebUI Agent 頁的模型選「預設」時，標出近 7 天實際用到的模型
+- WebUI 沒有分頁的表格底部顯示總筆數；分頁只有一頁時改顯示總筆數
+- agent 容器的 git 不列 lock 檔與 minify、source map 檔的 diff (`~/.gitattributes_global`；`git diff --text -- <檔案>` 仍可看)
+
+### Changed
+- WebUI 導覽：「新增對話」從頂列的「＋」移到左側導覽 (全部對話上方)；使用者選單改為稽核紀錄、系統、設定 | 登出，核准通知移到「設定 → 一般」
+- WebUI 設定：「管理 Agent」「管理環境」移到私有 registry 之後，進去後左側選單仍在；畫面上的「Environment」一律改稱「環境」
+- WebUI 頂列的兩個配額圓餅圖各自成為一顆按鈕，與旁邊的圖示對齊，各自有提示；移除「僅供參考」
+- WebUI 核准的風險與說明文字精簡
+- WebUI「設定 → GitLab」與 Secret 的 GitLab「建立 token」連結改為預設 fine-grained token (只帶入名稱，要勾的權限在提示裡)
+- WebUI 執行中的對話，頭像外框有呼吸動畫
+- WebUI Agent 只回表情或短回覆以常用的反應表情結尾 (例如 `已改好 👍`) 時，表情標在你的訊息上
+- WebUI「GitLab」卡片檢視改為無限捲動
+
+### Fixed
+- WebUI Agent 頁底部出現水平捲軸 (收起的說明提示仍佔版面)
+- WebUI clone 建立的 repo 任務在 session 結束後被標成卡住
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::agents::{Document, Name};
-use crate::text::{Invalid, check_text};
+use crate::text::{Invalid, TaskTitle, check_text};
 use crate::wire::{Id, MAX_ID};
 
 /// 送出的文字的上限 (bytes)
@@ -184,6 +184,14 @@ pub struct ChatSend {
 #[serde(deny_unknown_fields)]
 pub struct ChatById {
     pub id: ChatId,
+}
+
+/// `chats.rename`：改對話的標題 (之後 agent 的 `set_title` 不再覆蓋)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRename {
+    pub id: ChatId,
+    pub title: TaskTitle,
 }
 
 /// `chats.unqueue`：取消回合進行中排入的訊息 (還沒開始的)

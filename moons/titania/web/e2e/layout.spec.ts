@@ -46,19 +46,21 @@ test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對�
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "全部對話", "任務", "GitLab"]);
+  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "新增對話", "全部對話", "任務", "GitLab"]);
   await expect(nav.locator(".navc-t")).toHaveText("對話");
   // 左側不顯示等待的提示 (改在對話列以點標示)
   await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Agent" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "設定" })).toHaveCount(0);
-  // 頁首：新增對話 (＋)、配額 (兩個圓餅)、核准 (待核准數)、通知、主題、使用者選單
+  // 新增對話在左側導覽 (全部對話上方)；頁首：配額 (兩個圓餅，各自一顆按鈕)、核准 (待核准數)、通知、主題、使用者選單
+  await expect(nav.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
   const banner = page.getByRole("banner");
-  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
+  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveCount(0);
   await expect(banner.locator(".hdr-quota .donut")).toHaveCount(2);
+  await expect(banner.locator(".hdr-quota.hdr-btn")).toHaveCount(2);
   await expect(banner.getByRole("link", { name: /^核准/ })).toHaveAttribute("href", "#/approvals");
   await page.getByRole("button", { name: "使用者選單" }).click();
-  await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["設定", "系統", "稽核紀錄", "登出"]);
+  await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
   await page.keyboard.press("Escape");
   // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗；絕對定位的內容 (.sr-only 等) 不撐高整頁
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
@@ -71,7 +73,7 @@ test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對�
   await page.goto("/#/tasks?id=12");
   await expect(nav.getByRole("link", { name: "任務" })).toHaveAttribute("aria-current", "page");
   await page.goto("/#/chats/new");
-  await expect(banner.getByRole("link", { name: "新增對話" })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("link", { name: "新增對話" })).toHaveAttribute("aria-current", "page");
   await page.goto("/#/chats");
   await expect(nav.getByRole("link", { name: "全部對話" })).toHaveAttribute("aria-current", "page");
   await done();
@@ -113,7 +115,7 @@ test("核准：agent 以 request_forward 要求的永久轉送為高風險", asy
   const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "轉送申請", exact: true }) });
   await expect(card).toHaveClass(/ap-high/);
   await expect(card.locator(".ap-risk")).toHaveText("高風險");
-  await expect(card.locator(".ap-meta")).toContainText("永久轉送 port：重啟後仍會轉送");
+  await expect(card.locator(".ap-meta")).toContainText("永久轉送，不受白名單限制");
   await done();
 });
 
@@ -339,9 +341,9 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   const body = dlg.locator(".dialog-b");
   const scrolls = () => body.evaluate((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth);
   expect(await scrolls()).toBe(false);
-  const combo = page.getByRole("combobox", { name: "Environment", exact: true });
+  const combo = page.getByRole("combobox", { name: "環境", exact: true });
   await combo.click();
-  const pop = page.getByRole("listbox", { name: "Environment" });
+  const pop = page.getByRole("listbox", { name: "環境" });
   await expect(pop).toBeVisible();
   expect(await scrolls()).toBe(false);
   const b = (await combo.boundingBox())!;

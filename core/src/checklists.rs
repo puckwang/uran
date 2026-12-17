@@ -78,9 +78,10 @@ pub fn valid_base(b: &str) -> bool {
 ///    `git diff --no-index /dev/null <檔案>` 輸出 (檔名在 `--` 之後，不會被當成選項)
 ///
 /// 關閉 repo 設定能觸發的外部程式 (fsmonitor、hooks、external diff、textconv)，固定 `a/`、`b/` 前綴；
+/// 不讀全域的 gitattributes (agent 容器把 lock 檔設為 `-diff`，審查時仍要看到 lock 檔的變更)；
 /// 非 ASCII 的檔名照原樣輸出 (其餘特殊字元仍以引號表示，parse_diff 會還原)
 const GIT_SCRIPT: &str = "\
-C='-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= -c diff.noprefix=false -c diff.mnemonicPrefix=false'
+C='-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c core.quotePath=false -c diff.external= -c diff.noprefix=false -c diff.mnemonicPrefix=false'
 O='--no-ext-diff --no-textconv --no-color --no-renames -U0 --src-prefix=a/ --dst-prefix=b/'
 cd -- \"$1\" || exit 1
 b=$(git $C merge-base --end-of-options \"$2\" HEAD 2>/dev/null) || b=$2
@@ -654,6 +655,7 @@ diff --git a/my file.txt b/my file.txt
         for want in [
             "core.fsmonitor=false",
             "core.hooksPath=/dev/null",
+            "core.attributesFile=/dev/null",
             "--no-ext-diff",
             "--no-textconv",
             "merge-base --end-of-options \"$2\" HEAD",
@@ -737,6 +739,69 @@ diff --git a/my file.txt b/my file.txt
         argv[5] = "no-such-ref".into();
         let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
         assert!(!out.status.success());
+    }
+
+    /// 全域 gitattributes 把 lock 檔設為 `-diff` (agent 容器的設定) 時，審查的 diff 仍列出 lock 檔的每一行變更
+    #[test]
+    fn git_script_ignores_global_attributes() {
+        let has = |c: &str| {
+            std::process::Command::new(c)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !has("git") || !has("xargs") || !has("head") {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let attrs = t.path().join("attrs");
+        std::fs::write(&attrs, "package-lock.json -diff\nnew.lock -diff\n").unwrap();
+        let global = t.path().join("gitconfig");
+        std::fs::write(&global, format!("[core]\n\tattributesFile = {}\n", attrs.display())).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("package-lock.json"), "{\n\"a\": 1\n}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("package-lock.json"), "{\n\"a\": 2\n}\n").unwrap();
+        std::fs::write(repo.join("new.lock"), "x\ny\n").unwrap();
+        let mut argv = git_args("main", "x", "HEAD");
+        argv[4] = repo.display().to_string();
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("Binary files"), "{text}");
+        let mut got: Vec<(String, i64, i64)> = parse_diff(&text)
+            .into_iter()
+            .map(|h| (h.file, h.start, h.end))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [("new.lock".to_string(), 1, 2), ("package-lock.json".to_string(), 2, 2)]
+        );
     }
 
     /// 基準在開分支後前進：只列這個分支 (含工作目錄) 的變更，基準上別人的變更不會變成反向的項目 (merge-base)；
