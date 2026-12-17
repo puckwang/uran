@@ -16,6 +16,9 @@ pub struct HookEvent {
     pub skill: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Bash 的指令或檔案路徑 (只有 `tool`)：core 比對權限模式 notify 的規則後發通知，不儲存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -66,6 +69,9 @@ pub fn valid_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'/' | b'-'))
 }
 
+/// `target` 的上限 (位元組)
+pub const MAX_TARGET: usize = 1024;
+
 /// 一次回報的 token 上限 (超過視為格式錯誤)
 pub const MAX_TOKENS: u64 = 1_000_000_000;
 
@@ -82,12 +88,17 @@ impl HookEvent {
         ]
         .iter()
         .all(|t| *t <= MAX_TOKENS);
+        let target = self
+            .target
+            .as_deref()
+            .is_none_or(|t| (1..=MAX_TARGET).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
-            "tool" | "tool_failure" => self.tool.is_some() && self.model.is_none(),
-            "turn" => self.tool.is_none() && self.skill.is_none(),
+            "tool" => self.tool.is_some() && self.model.is_none(),
+            "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
+            "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
-        names && tokens && shape
+        names && tokens && target && shape
     }
 }
 
@@ -128,6 +139,22 @@ mod tests {
     fn events_are_strict() {
         assert!(parse(r#"{"kind":"tool","tool":"Bash"}"#).is_some());
         assert!(parse(r#"{"kind":"tool","tool":"Skill","skill":"pdf"}"#).is_some());
+        assert!(parse(r#"{"kind":"tool","tool":"Bash","target":"tmux kill-server"}"#).is_some());
+        // target：控制字元、空字串、超過上限、tool_failure 與 turn 帶 target 都拒絕
+        for bad in [
+            r#"{"kind":"tool","tool":"Bash","target":"a\u001b[2Jb"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":"a\nb"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":""}"#.to_string(),
+            format!(
+                r#"{{"kind":"tool","tool":"Bash","target":"{}"}}"#,
+                "x".repeat(MAX_TARGET + 1)
+            ),
+            r#"{"kind":"tool_failure","tool":"Bash","target":"x"}"#.to_string(),
+            r#"{"kind":"turn","target":"x"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":1}"#.to_string(),
+        ] {
+            assert!(parse(&bad).is_none(), "{bad}");
+        }
         assert!(parse(r#"{"kind":"tool_failure","tool":"mcp__uran__push"}"#).is_some());
         assert!(parse(r#"{"kind":"turn","model":"claude-x","input_tokens":10,"output_tokens":5}"#).is_some());
         for bad in [

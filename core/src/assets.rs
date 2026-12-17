@@ -51,6 +51,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-github.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
+    asset!("config/hooks/bash-rules.py"),
     asset!("config/hooks/guidance"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),
@@ -82,7 +83,7 @@ pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
 pub const MANAGED_MCP: &str = "config/managed-mcp.json";
 /// 給 agent 的共用規則 (managed memory)，掛在 `/etc/claude-code/CLAUDE.md`
 pub const MANAGED_MEMORY: &str = "workspace/CLAUDE.md";
-const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
+pub const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
 /// 丟棄未提交變更依 `agent.git_discard`。其他 git 規則 (remote、credential、`git config`、hooks、刪除分支等) 固定禁止
@@ -128,6 +129,8 @@ fn use_audit_hook(v: &mut serde_json::Value) -> Option<()> {
 /// auto mode 拒絕的 tool；被 deny 規則或使用者拒絕的 tool 由 PreToolUse 記下的待決呼叫，在 PostToolBatch、
 /// UserPromptSubmit、SessionEnd 推得
 pub const AUDIT_HOOK: &str = "sh /opt/uran/hooks/audit";
+/// Bash 規則的指令解析 (`runtime/config/hooks/bash-rules.py`)：拆開包裝指令後再比對 deny、ask 規則，只回 deny 或 ask
+pub const BASH_RULES_HOOK: &str = "python3 -I /opt/uran/hooks/bash-rules.py";
 const AUDIT_HOOK_EVENTS: [(&str, Option<&str>); 7] = [
     ("PreToolUse", Some("*")),
     ("PostToolUse", Some("*")),
@@ -154,6 +157,27 @@ pub fn render_managed_settings(cfg: &Config) -> Result<String> {
     };
     let mut deny = take(perms, "deny")?;
     let mut ask = take(perms, "ask")?;
+    // 權限模式 (`permissions.rules`，預設依風險分類，見 crate::permits)：deny、ask 或移除 (notify、silent 直接執行)
+    let place = |r: &serde_json::Value, embedded: crate::permits::Mode| -> crate::permits::Mode {
+        // force push、丟棄變更的規則由下面依各自的設定放置
+        match r.as_str() {
+            Some(s) if !FORCE_PUSH_RULES.contains(&s) && !DISCARD_RULES.contains(&s) => {
+                crate::permits::rule_mode(cfg, s, embedded)
+            }
+            _ => embedded,
+        }
+    };
+    let (mut d2, mut a2) = (Vec::new(), Vec::new());
+    for (list, embedded) in [(&deny, crate::permits::Mode::Deny), (&ask, crate::permits::Mode::Ask)] {
+        for r in list {
+            match place(r, embedded) {
+                crate::permits::Mode::Deny => d2.push(r.clone()),
+                crate::permits::Mode::Ask => a2.push(r.clone()),
+                _ => {}
+            }
+        }
+    }
+    (deny, ask) = (d2, a2);
     for (rules, policy) in [
         (&FORCE_PUSH_RULES[..], cfg.gitlab.force_push.as_str()),
         (&DISCARD_RULES[..], cfg.agent.git_discard.as_str()),
@@ -948,6 +972,11 @@ mod tests {
             y.contains("      - ./claude/api/settings.json:/home/agent/.claude/settings.json:ro\n"),
             "{y}"
         );
+        // 這條規則預設為通知 (權限模式)；設為 deny 時，編輯期間只拿掉這一條
+        let mut cfg = cfg.clone();
+        cfg.permissions
+            .rules
+            .insert("Edit(~/.claude/CLAUDE.md)".into(), "deny".into());
         let normal: serde_json::Value = serde_json::from_str(&render_managed_settings(&cfg).unwrap()).unwrap();
         let edit: serde_json::Value =
             serde_json::from_str(&render_managed_settings_claude_edit(&cfg).unwrap()).unwrap();
@@ -1437,11 +1466,12 @@ mod tests {
                 assert_eq!(&after[..before.len()], &before[..], "{event}");
                 assert_eq!(after.len(), before.len() + 1, "{event}");
             }
-            // 不掛改寫 Bash 指令的 PreToolUse hook (權限會以改寫後的指令判斷)：只能有 audit hook
+            // 不掛改寫 Bash 指令的 PreToolUse hook (權限會以改寫後的指令判斷)：只能有 audit hook 與
+            // 只回 deny、ask 的 Bash 規則檢查
             for v in [&otel, &hook] {
                 for g in v["hooks"]["PreToolUse"].as_array().into_iter().flatten() {
                     for h in g["hooks"].as_array().unwrap() {
-                        assert_eq!(h["command"], AUDIT_HOOK, "{g}");
+                        assert!(h["command"] == AUDIT_HOOK || h["command"] == BASH_RULES_HOOK, "{g}");
                     }
                 }
             }
@@ -1469,6 +1499,10 @@ mod tests {
         }
         let render = |force: &str, discard: &str| {
             let mut cfg = Config::default();
+            // 權限模式全部設為內嵌的位置 (預設的放置見 managed_settings_place_rules_by_permission_mode)
+            for (r, e) in crate::permits::embedded_rules().unwrap() {
+                cfg.permissions.rules.insert(r, e.as_str().into());
+            }
             cfg.gitlab.force_push = force.into();
             cfg.agent.git_discard = discard.into();
             let v: serde_json::Value = serde_json::from_str(&render_managed_settings(&cfg).unwrap()).unwrap();
@@ -1513,5 +1547,58 @@ mod tests {
         // 不認得的值 (設定檔被手動改壞、check 之前) 一律放回 deny
         let (deny, _, _) = render("Allow", "yes");
         assert!(has(&deny, &FORCE_PUSH_RULES) && has(&deny, &DISCARD_RULES));
+    }
+
+    /// 權限模式：預設高風險留在 deny、其他 deny 規則移除 (notify)、背景執行移出 ask、CLAUDE.md 留在 ask；
+    /// 設定值優先 (含把高風險改為 notify)；不認得的值放回內嵌的位置
+    #[test]
+    fn managed_settings_place_rules_by_permission_mode() {
+        let list = |cfg: &Config, k: &str| -> Vec<String> {
+            let v: serde_json::Value = serde_json::from_str(&render_managed_settings(cfg).unwrap()).unwrap();
+            v["permissions"][k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut cfg = Config::default();
+        let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
+        for high in [
+            "Bash(curl*-d *)",
+            "Bash(git config *)",
+            "Read(~/.claude/.credentials.json)",
+            "Bash(sh)",
+            "WebSearch",
+        ] {
+            assert!(deny.iter().any(|d| d == high), "{high}");
+        }
+        for gone in [
+            "Bash(tmux kill-*)",
+            "Edit(//workspace/**/.gitlab-ci.yml)",
+            "Bash(uran-bg start*)",
+            "Edit(~/.claude/CLAUDE.md)",
+        ] {
+            assert!(!deny.iter().chain(&ask).any(|d| d == gone), "{gone}");
+        }
+        assert!(ask.iter().any(|a| a == "Edit(//workspace/**/CLAUDE.md)"));
+        assert!(ask.iter().any(|a| a == "Bash(claude mcp *)"));
+        cfg.permissions.rules.insert("Bash(curl*-d *)".into(), "notify".into());
+        cfg.permissions.rules.insert("Bash(tmux kill-*)".into(), "ask".into());
+        cfg.permissions
+            .rules
+            .insert("Edit(//workspace/**/CLAUDE.md)".into(), "silent".into());
+        let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
+        assert!(
+            !deny
+                .iter()
+                .chain(&ask)
+                .any(|d| d == "Bash(curl*-d *)" || d == "Edit(//workspace/**/CLAUDE.md)")
+        );
+        assert!(ask.iter().any(|a| a == "Bash(tmux kill-*)"));
+        cfg.permissions
+            .rules
+            .insert("Bash(tmux kill-*)".into(), "Silent".into());
+        assert!(list(&cfg, "deny").iter().any(|a| a == "Bash(tmux kill-*)"));
     }
 }

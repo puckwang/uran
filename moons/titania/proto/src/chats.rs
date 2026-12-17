@@ -201,6 +201,18 @@ pub struct ChatPermit {
     pub id: ChatId,
     pub request_id: ChatId,
     pub allow: bool,
+    /// 允許並在一段時間內不再詢問同一條規則 (只限 [`PermitView::grantable`] 有值的詢問)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<PermitGrant>,
+}
+
+/// 暫時或永久允許：`hour` 1 小時、`chat` 這段對話、`always` 改為通知 (`permissions.rules`，放寬)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PermitGrant {
+    Hour,
+    Chat,
+    Always,
 }
 
 /// `chats.diff`：Agent 登記的 repo 的變更
@@ -226,6 +238,9 @@ pub struct PermitView {
     pub sha256: String,
     /// 自動拒絕的時間 (epoch 毫秒)
     pub expires_ms: i64,
+    /// 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`)；其他詢問為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grantable: Option<String>,
 }
 
 /// 一段對話

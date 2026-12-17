@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::{Context, services};
 use crate::audit::Audit;
-use crate::cli::{Ecosystem, NetworkCmd, PackageCmd, Service, UpstreamCmd};
+use crate::cli::{Ecosystem, NetworkCmd, PackageCmd, PermissionCmd, Service, UpstreamCmd};
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
 use crate::{assets, registry};
@@ -157,6 +157,82 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
 
 /// 存檔、重寫 `build/` 的設定檔，並套用到執行中的服務 (egress 熱載、portia 重建)。
 /// 稽核在存檔成功後才寫入。
+/// `uran permission`：動作 (`permissions.<動作>`) 與規則 (`permissions.rules`) 的模式。存檔後重寫 managed-settings
+/// (規則在 agent 下次啟動時生效；動作立即生效)
+pub fn permission(ctx: &mut Context, cmd: PermissionCmd) -> Result<()> {
+    use crate::permits::{self, Mode};
+    if cmd == PermissionCmd::List {
+        for a in permits::ACTIONS {
+            let now = permits::action_mode(&ctx.cfg, a);
+            println!("{a}\t{}\tdefault ask", now.as_str());
+        }
+        for (r, e) in permits::embedded_rules()? {
+            let (now, def) = (permits::rule_mode(&ctx.cfg, &r, e), permits::default_rule_mode(&r, e));
+            let risk = if permits::risk(&r) == permits::Risk::High {
+                "\thigh risk"
+            } else {
+                ""
+            };
+            println!("{r}\t{}\tdefault {}{risk}", now.as_str(), def.as_str());
+        }
+        return Ok(());
+    }
+    let _lock = lock_and_reload(ctx)?;
+    let mut cfg = ctx.cfg.clone();
+    let (name, mode, yes) = match cmd {
+        PermissionCmd::Set { name, mode, yes } => (name, Some(mode), yes),
+        PermissionCmd::Unset { name, yes } => (name, None, yes),
+        PermissionCmd::List => unreachable!(),
+    };
+    let map = if permits::ACTIONS.contains(&name.as_str()) {
+        &mut cfg.permissions.actions
+    } else {
+        &mut cfg.permissions.rules
+    };
+    match &mode {
+        Some(m) => {
+            if Mode::parse(m).is_none() {
+                return Err(Error::new("mode must be deny, ask, notify or silent"));
+            }
+            map.insert(name.clone(), m.clone());
+        }
+        None => {
+            map.remove(&name);
+        }
+    }
+    cfg.check()?;
+    if permits::loosened(&ctx.cfg, &cfg) && !yes {
+        return Err(Error::new(format!(
+            "{name}: this runs actions without asking you first; add --yes to confirm"
+        )));
+    }
+    let event =
+        json!({"key": "permissions", "op": if mode.is_some() { "set" } else { "unset" }, "name": name, "value": mode});
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    audit(ctx, event);
+    assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home))?;
+    println!("saved; rules take effect when the agents start next time");
+    Ok(())
+}
+
+/// 改一條規則的模式 (WebUI 的「永久允許」)：持鎖重讀設定、存檔、重寫 managed-settings 並寫稽核
+pub(super) fn set_rule_mode(ctx: &Context, rule: &str, mode: crate::permits::Mode) -> Result<()> {
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)?;
+    let mut cfg = crate::config::Config::load(&ctx.home)?;
+    cfg.permissions
+        .rules
+        .insert(rule.to_string(), mode.as_str().to_string());
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))?;
+    audit(
+        ctx,
+        json!({"key": "permissions", "op": "set", "name": rule, "value": mode.as_str(), "loosening": true}),
+    );
+    Ok(())
+}
+
 pub(super) fn save_and_apply(
     ctx: &mut Context,
     cfg: crate::config::Config,
