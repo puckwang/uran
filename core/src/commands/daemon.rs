@@ -2660,6 +2660,20 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
         }
+        // 用量回顧與自我調整 (commands/self_tune.rs)
+        "usage_report" => super::self_tune::usage_report(
+            store,
+            env.home.as_ref(),
+            &env.config(),
+            agent,
+            &req.session,
+            args(req.args)?,
+        ),
+        "tune_self" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            super::self_tune::tune_self(store, home, agent, req.source.as_deref(), args(req.args)?)
+        }
+        "draft_issue" => super::self_tune::draft_issue(&env.config(), env.secrets()?, &env.host_paths, args(req.args)?),
         "supervise_status" => supervise_status(store, env, agent, args(req.args)?),
         "guide" => {
             let a: GuideArgs = args(req.args)?;
@@ -7977,6 +7991,111 @@ mod tests {
         ] {
             assert!(call(bad.clone())["error"].is_string(), "{bad}");
         }
+    }
+
+    /// tune_self：只調自己、來自自己的 Environment、低風險欄位與範圍、每 24 小時 10 次；寫進設定、稽核與紀錄。
+    /// usage_report 只列自己的 session，指定別人的 session 拒絕；draft_issue 只回預填網址
+    #[test]
+    fn agents_tune_only_their_own_low_risk_settings() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("dev".into(), agent_cfg());
+        cfg.agents.insert("other".into(), agent_cfg());
+        cfg.save(&home).unwrap();
+        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        let call = |agent: &str, source: Option<&str>, op: &str, args: Value| -> Value {
+            let line =
+                json!({"id": 1, "op": op, "agent": agent, "session": "", "source": source, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let tune = |agent: &str, source: Option<&str>, setting: &str, value: Value| {
+            call(
+                agent,
+                source,
+                "tune_self",
+                json!({"setting": setting, "value": value, "reason": "save tokens"}),
+            )
+        };
+        let r = tune("dev", Some(&ip), "compact_tokens", json!(150_000));
+        assert_eq!(r["result"]["before"], Value::Null, "{r}");
+        assert_eq!(r["result"]["after"], 150_000, "{r}");
+        let saved = || crate::config::Config::load_readonly(&home).unwrap();
+        assert_eq!(saved().agents["dev"].compact_tokens, Some(150_000));
+        assert_eq!(saved().agents["other"].compact_tokens, None);
+        // 不是來自 Environment (沒有來源、其他 IP)、未設定的 Agent、高風險欄位、範圍外、未知參數：拒絕且不改設定
+        for (agent, source, setting, value) in [
+            ("dev", None, "model", json!("haiku")),
+            ("dev", Some("10.0.0.1"), "model", json!("haiku")),
+            ("ghost", Some(ip.as_str()), "model", json!("haiku")),
+            ("dev", Some(ip.as_str()), "permission_mode", json!("auto")),
+            ("dev", Some(ip.as_str()), "environment", json!("open")),
+            ("dev", Some(ip.as_str()), "compact_tokens", json!(500_000)),
+        ] {
+            assert!(
+                tune(agent, source, setting, value.clone())["error"].is_string(),
+                "{agent} {setting} {value}"
+            );
+        }
+        assert!(
+            call(
+                "dev",
+                Some(&ip),
+                "tune_self",
+                json!({"setting": "model", "value": "haiku", "reason": "x", "agent": "other"})
+            )["error"]
+                .is_string()
+        );
+        assert!(
+            call(
+                "dev",
+                Some(&ip),
+                "tune_self",
+                json!({"setting": "model", "value": "haiku", "reason": " "})
+            )["error"]
+                .is_string()
+        );
+        assert_eq!(saved().agents["dev"].model, None);
+        assert_eq!(saved().agents["other"].model, None);
+        // 稽核：via mcp、key、原因
+        let log: String = std::fs::read_dir(home.root.join(crate::audit::HOST_DIR))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+            .collect();
+        assert!(
+            log.contains("\"key\":\"agents.dev.compact_tokens\"") && log.contains("\"via\":\"mcp\""),
+            "{log}"
+        );
+        // 每 24 小時 10 次 (第一次已算)
+        for n in 0..9 {
+            assert!(
+                tune("dev", Some(&ip), "parallel", json!(1 + n % 2))["result"].is_object(),
+                "{n}"
+            );
+        }
+        let r = tune("dev", Some(&ip), "parallel", json!(2));
+        assert!(r["error"].as_str().unwrap().contains("at most 10"), "{r}");
+        assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 10);
+        assert_eq!(s.self_tunes_since("other", 0).unwrap(), 0);
+        // usage_report：自己的設定與剩餘次數；別人的 session 拒絕
+        let r = call("dev", None, "usage_report", json!({"range": "24h"}));
+        assert_eq!(r["result"]["settings"]["compact_tokens"]["value"], 150_000, "{r}");
+        assert_eq!(r["result"]["tunes_left_today"], 0);
+        assert!(call("dev", None, "usage_report", json!({"range": "1y"}))["error"].is_string());
+        assert!(call("dev", None, "usage_report", json!({"session": "0123456789abcdef"}))["error"].is_string());
+        // draft_issue
+        let r = call("dev", None, "draft_issue", json!({"title": "t", "body": "b"}));
+        assert!(
+            r["result"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://github.com/puckwang/uran/issues/new?"),
+            "{r}"
+        );
     }
 
     /// supervisor：只能看與建議 `supervises` 列出的 Agent；建議由被監督 Agent 的 hook 取走一次；

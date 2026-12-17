@@ -7,6 +7,8 @@ set -u
 input=$(head -c 1048576) || exit 0
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || exit 0
 name='^[A-Za-z0-9_.:@/-]{1,128}$'
+# Claude Code 的 session id (SubagentStop 也是主 session 的)：符合格式才附上
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty | strings | select(test("^[0-9a-f-]{8,64}$"))' 2>/dev/null) || sid=
 
 # 送到 miranda；送達 (5xx 以外的 HTTP 狀態) 時成功
 post() {
@@ -53,15 +55,17 @@ turn() {
 	total=$(wc -l <"$tp" 2>/dev/null) || return 0
 	[ "$total" -gt "$seen" ] || return 0
 	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重
-	body=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -cs --arg re "$name" '
+	body=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -cs --arg re "$name" --arg sid "$sid" '
 		[.[] | select(.type == "assistant") | .message | select(.usage != null)] | unique_by(.id)
 		| select(length > 0)
 		| {kind: "turn",
 		   input_tokens: (map(.usage.input_tokens // 0) | add),
 		   output_tokens: (map(.usage.output_tokens // 0) | add),
 		   cache_read_tokens: (map(.usage.cache_read_input_tokens // 0) | add),
-		   cache_creation_tokens: (map(.usage.cache_creation_input_tokens // 0) | add)}
+		   cache_creation_tokens: (map(.usage.cache_creation_input_tokens // 0) | add),
+		   cache_creation_1h_tokens: (map(.usage.cache_creation.ephemeral_1h_input_tokens // 0) | add)}
 		+ ((map(.model // "") | map(select(test($re)))) as $m | if ($m | length) > 0 then {model: $m[-1]} else {} end)
+		+ (if $sid != "" then {claude_session: $sid} else {} end)
 		' 2>/dev/null) || return 0
 	# 沒有 token 的行直接記為已讀；有的送達後才記
 	if [ -z "$body" ] || post "$body"; then
@@ -73,13 +77,14 @@ case "$event" in
 PostToolUse | PostToolUseFailure)
 	kind=tool
 	[ "$event" = PostToolUseFailure ] && kind=tool_failure
-	body=$(printf '%s' "$input" | jq -c --arg k "$kind" --arg re "$name" '
+	body=$(printf '%s' "$input" | jq -c --arg k "$kind" --arg re "$name" --arg sid "$sid" '
 		select((.tool_name // "") | test($re))
 		| {kind: $k, tool: .tool_name}
 		+ (if .tool_name == "Skill" then
 			((.tool_input.skill // .tool_input.command // "") | tostring) as $s
 			| if ($s | test($re)) then {skill: $s} else {} end
-		   else {} end)' 2>/dev/null) || exit 0
+		   else {} end)
+		+ (if $sid != "" then {claude_session: $sid} else {} end)' 2>/dev/null) || exit 0
 	[ -n "$body" ] || exit 0
 	# 背景送出，不拖慢 Claude Code
 	(post "$body") >/dev/null 2>&1 &
