@@ -3,7 +3,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
 import { Composer } from "../components/Composer";
@@ -545,9 +545,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow) => {
+      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
-        void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
+        void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
       }} />
       {chat && (
         <SendBox
@@ -658,7 +658,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean) => void }) {
+function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const items = groupEvents(ev.events);
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
@@ -781,7 +781,7 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
-function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -866,7 +866,15 @@ const PERMIT_TEXT: Record<Exclude<PermitState, "ask">, { text: string; tone: Ton
 };
 
 /** 權限詢問：tool 與輸入 (純文字)、允許與拒絕、剩餘時間；回答後顯示結果與時間 */
-function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+/** 允許並延長的選項 (只在可允許的詢問顯示) */
+const GRANTS: { value: PermitGrant; label: string }[] = [
+  { value: "hour", label: "允許 1 小時" },
+  { value: "chat", label: "這段對話都允許" },
+  { value: "always", label: "永久允許 (改為通知)" },
+];
+const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
+
+function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const live = permit !== null;
   useEffect(() => {
@@ -877,10 +885,10 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
   const st = permitState(it, live, now, permit?.expires_ms ?? null);
   // 按下的是允許或拒絕 (送出中只在那顆轉圈)
   const [answer, setAnswer] = useState<boolean | null>(null);
-  const answerWith = (allow: boolean) => {
+  const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
     setAnswer(allow);
-    onPermit(permit.request_id, allow);
+    onPermit(permit.request_id, allow, grant);
   };
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
   return (
@@ -907,6 +915,12 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           <Btn primary busy={busy && answer === true} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
+          {permit.grantable &&
+            GRANTS.map((g) => (
+              <Btn key={g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
+                {g.label}
+              </Btn>
+            ))}
           <Btn busy={busy && answer === false} disabled={busy} onClick={() => answerWith(false)}>
             拒絕
           </Btn>

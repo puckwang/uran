@@ -46,9 +46,28 @@ pub struct Config {
     /// Agent (身分、所屬 Environment、Auto 規則)
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agents: std::collections::BTreeMap<String, crate::agents::AgentEntry>,
+    /// 權限模式 (`crate::permits`)
+    #[serde(default, skip_serializing_if = "Permissions::is_empty")]
+    pub permissions: Permissions,
     /// 等待使用者確認的遷移 (`uran config migrate --yes`)：這次讀取已套用 fail closed 的設定，不可存檔
     #[serde(skip)]
     pub pending_migration: Option<crate::migrations::Pending>,
+}
+
+/// `[permissions]`：核准動作 (`package`、`forward`、`transfer`) 與 managed-settings 規則的模式，只存與預設不同的
+/// (flatten 不能與 `deny_unknown_fields` 併用：未知的鍵由 [`crate::permits::check`] 拒絕)
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Permissions {
+    #[serde(default, flatten)]
+    pub actions: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rules: std::collections::BTreeMap<String, String>,
+}
+
+impl Permissions {
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.rules.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1404,6 +1423,7 @@ impl Config {
         if !valid_policy(&self.agent.git_discard) {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
         }
+        crate::permits::check(self)?;
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
             return Err(Error::new("agent.audit_source must be otel or hook"));
         }

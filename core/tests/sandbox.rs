@@ -350,11 +350,15 @@ fn images_and_tool_versions_are_pinned() {
         );
     }
     let json: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    // PreToolUse 只有只會拒絕的 read-gate (matcher Read，不改寫 tool 的輸入)；core 另外只加 audit hook (assets.rs 的測試)
+    // PreToolUse 只有只會拒絕的 read-gate (matcher Read) 與只回 deny、ask 的 Bash 規則檢查 (matcher Bash)，都不改寫
+    // tool 的輸入；core 另外只加 audit hook (assets.rs 的測試)
     assert_eq!(
         json["hooks"]["PreToolUse"],
-        serde_json::json!([{"matcher": "Read", "hooks": [{"type": "command", "command": "sh /opt/uran/hooks/read-gate", "timeout": 5}]}]),
-        "the template's only PreToolUse hook is read-gate"
+        serde_json::json!([
+            {"matcher": "Read", "hooks": [{"type": "command", "command": "sh /opt/uran/hooks/read-gate", "timeout": 5}]},
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I /opt/uran/hooks/bash-rules.py", "timeout": 5}]}
+        ]),
+        "the template's PreToolUse hooks are read-gate and bash-rules"
     );
     assert!(!containerfile.contains(".env"), "uran never reads .env");
 }
@@ -1990,10 +1994,17 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
     assert!(post.contains(&"sh /opt/uran/hooks/report".to_string()), "{post:?}");
     assert!(post.contains(&"sh /opt/uran/hooks/guidance".to_string()), "{post:?}");
     assert_eq!(commands("UserPromptSubmit"), ["sh /opt/uran/hooks/guidance"]);
-    assert_eq!(commands("PreToolUse"), ["sh /opt/uran/hooks/read-gate"]);
+    assert_eq!(
+        commands("PreToolUse"),
+        [
+            "sh /opt/uran/hooks/read-gate",
+            "python3 -I /opt/uran/hooks/bash-rules.py"
+        ]
+    );
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Read");
+    assert_eq!(v["hooks"]["PreToolUse"][1]["matcher"], "Bash");
     // uran 的 hook 腳本都在唯讀掛載的 /opt/uran/hooks，且隨 binary 內嵌 (runtime/config/hooks)
-    for c in ["statusline", "guidance", "report", "read-gate"] {
+    for c in ["statusline", "guidance", "report", "read-gate", "bash-rules.py"] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
     }
 }

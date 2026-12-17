@@ -13,6 +13,14 @@
 - WebUI「用量分析」頁 (使用者選單)：依期間、Agent、模型篩選，可勾選 session 只看它們；總覽 (token、Cache hit、金額)、趨勢 (加 Cache hit 線)、token 的組成、依模型、依 session、依 tool；Session 詳細由 transcript 讀出每次 API 呼叫的 context 與 output，標出壓縮、subagent 啟動與超過 1 萬字元的 tool 結果，並自動診斷 (context 暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫)；可匯出 JSON (只有 metadata)
 - Agent 的省用量設定 (WebUI「Agent 設定」與 `settings.toml`)：`subagent_model` (subagent 的模型)、`compact_tokens` (以 token 數設定自動壓縮的 context 容量，例：150k)、`context_1m = false` (關閉 1M context)、`read_gate` (Read 不帶 `limit` 讀超過這個大小的檔案時擋下，請 Agent 分段讀；預設 40000 bytes)；自動壓縮的百分比可選到 10%
 - MCP tool `usage_report` (自己的用量與診斷)、`tune_self` (調整自己的低風險設定，每天 10 次，寫稽核)、`draft_issue` (起草 uran 的 GitHub Issue，回預填網址由你送出)
+- 權限模式 (`[permissions]`、`uran permission`)：要核准的動作 (`package`、`forward`、`transfer`) 與 managed-settings 的規則可各自設為詢問、通知 (直接執行，WebUI 核准頁顯示通知)、不通知或禁用；放寬需 `--yes`
+- 主對話代核准：Thread 請求的核准在 `agents.<名稱>.approves` 內時喚醒主對話，主對話以 `approve_request` 決定；核准只限 Opus、每回合 5 筆，30 秒後才生效，期間 WebUI 可取消
+- WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的權限詢問可選允許 1 小時、這段對話都允許或永久允許 (改為通知)
+- 核准後重試只帶 `approval_id`：core 記下建立核准時的參數，不必重送留言或描述全文
+- WebUI 核准頁顯示通知；已處理的核准記下核准者 (你、權限模式、主對話)
+- Bash 的 deny、ask 規則拆開指令再比對：`sh -c`、`env`、`timeout`、`xargs`、`eval`、路徑、引號、`$(...)` 等寫法不再繞過 (例如 `sh -c 'uran-bg start'`)；看不出要執行什麼時改為詢問
+### Changed
+- **managed-settings 的 deny 規則依風險分類**：讀秘密、改 credential 與 remote、外送類維持禁用；在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json`) 也維持禁用；其他 (例如 `tmux kill`、改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`) 預設改為通知；`uran-bg start` 預設改為通知
 ### Fixed
 - WebUI 的金額約為實際的 15 倍：`claude -p` 以 `--resume` 繼續時 `result` 的 `costUSD` 是同一 session 的累計值，之前逐回合加總。改為每回合的 token × 模型單價 (cache write 依 5 分鐘與 1 小時 TTL 分開計價；hook 多回報 1 小時的 cache write)，互動 session 也有金額
 - 總覽的 Agent 執行時間只算 Auto，對話的回合顯示 0 秒：改為合併 Auto 與對話回合的時間 (重疊只算一次)

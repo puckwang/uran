@@ -6163,3 +6163,13 @@ button.ov-quota:hover {
 .us-findings { margin: 0; padding-left: 18px; }
 .us-detail { display: grid; gap: 12px; }
 .us-legend-line { font-size: 12px; margin: 0; }
+/* 核准頁的通知 (權限模式 notify、主對話代核准) */
+.ap-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.ap-notices .ap-line-a {
+  overflow-wrap: anywhere;
+}

@@ -17,6 +17,7 @@ pub mod home;
 pub mod lock;
 pub mod migrations;
 pub mod notices;
+pub mod permits;
 pub mod pricing;
 pub mod process;
 pub mod proposals;
