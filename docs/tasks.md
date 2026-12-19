@@ -114,6 +114,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - push 逐 commit 掃描差異與訊息，不只最終差異，見 [oberon](../moons/oberon/docs/architecture.md)
     - 有設定的秘密讀不到時，留言、push、開 MR 一律拒絕
     - 比對後由 core 清洗 quick actions、圖片與 HTML、mention，上限 64 KB，保留 `suggestion` 區塊
+    - 插入的跳脫 `\` 前有奇數個反斜線時先補一個 (agent 的 `\` 不能抵銷跳脫)；移除控制、bidi、零寬與 soft hyphen、tag 字元、補充區 variation selector 等看不見的字元，連續的 variation selector (U+FE00–FE0F) 只留第一個
+    - 段落只以空白與 tab 的空行切分 (同 CommonMark，NBSP 等 Unicode 空白的行不算空行)
     - mention 只保留白名單使用者，名稱連同 `/` 判斷 (`@user/sub` 是子群組)；行內程式碼原樣保留，配對可能與 GitLab 不同時 (反斜線跳脫的反引號、未配對的反引號、`$`、`[[`、連結語法、跨行、表格) 照一般文字清洗
     - 程式碼區塊只有確定在最上層的圍欄內保留原文：清單、引用 (含 `>>>`)、footnote 定義 (任何 label) 或 description list 出現後的圍欄 (含沒有縮排的)、tab 縮排的不追蹤，每個圍欄字元前加 `\` 跳脫，之後的行照一般文字清洗；圍欄前的 footnote label 不只英數、`_`、`-` 時，前綴也照一般文字清洗
     - `push` 的分支要符合 `branch_prefix` 或 `extra_branch_prefixes` 任一個，或是別人開的 MR 的來源分支
