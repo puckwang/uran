@@ -52,6 +52,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/guidance"),
+    asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),
     asset!("config/empty.md"),
@@ -128,6 +129,8 @@ fn use_audit_hook(v: &mut serde_json::Value) -> Option<()> {
 /// auto mode 拒絕的 tool；被 deny 規則或使用者拒絕的 tool 由 PreToolUse 記下的待決呼叫，在 PostToolBatch、
 /// UserPromptSubmit、SessionEnd 推得
 pub const AUDIT_HOOK: &str = "sh /opt/uran/hooks/audit";
+/// 大檔 Read 的關卡 (`runtime/config/hooks/read-gate`；PreToolUse、matcher `Read`，只會拒絕)
+pub const READ_GATE_HOOK: &str = "sh /opt/uran/hooks/read-gate";
 const AUDIT_HOOK_EVENTS: [(&str, Option<&str>); 7] = [
     ("PreToolUse", Some("*")),
     ("PostToolUse", Some("*")),
@@ -1437,14 +1440,20 @@ mod tests {
                 assert_eq!(&after[..before.len()], &before[..], "{event}");
                 assert_eq!(after.len(), before.len() + 1, "{event}");
             }
-            // 不掛改寫 Bash 指令的 PreToolUse hook (權限會以改寫後的指令判斷)：只能有 audit hook
+            // 不掛改寫 tool 輸入的 PreToolUse hook (權限會以改寫後的指令判斷)：只能有 audit hook，與只掛在 Read、
+            // 只會拒絕 (不輸出 updatedInput) 的 read-gate
             for v in [&otel, &hook] {
                 for g in v["hooks"]["PreToolUse"].as_array().into_iter().flatten() {
                     for h in g["hooks"].as_array().unwrap() {
-                        assert_eq!(h["command"], AUDIT_HOOK, "{g}");
+                        if h["command"] == READ_GATE_HOOK {
+                            assert_eq!(g["matcher"], "Read", "{g}");
+                        } else {
+                            assert_eq!(h["command"], AUDIT_HOOK, "{g}");
+                        }
                     }
                 }
             }
+            assert!(!include_str!("../../runtime/config/hooks/read-gate").contains("updatedInput"));
         }
         // 不認得的值不會改成 hook (設定的檢查另外拒絕)
         cfg.agent.audit_source = "Hook".into();

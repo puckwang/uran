@@ -215,12 +215,16 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
     - 每回合的 token 與最後的 model
+    - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - 不送 tool 參數、prompt 或回應內容
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：只用於統計
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
-- **回合的金額**：`claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0，不算回合與 tool)；WebUI 的用量顯示加總 (互動 session 沒有)
+- **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
+    - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)
+    - `claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0)，只供對帳、不加總：`--resume` 會還原同一 session 之前的金額，每回合的值是累計值
+- **大檔 Read 的關卡**：managed-settings 的 `PreToolUse` (matcher `Read`) 執行 `sh /opt/uran/hooks/read-gate`，不帶 `limit` 讀超過 [`read_gate`](configuration.md#agents名稱) 的檔案時拒絕並請 Agent 分段讀；只會拒絕，不改 tool 的輸入
 - **每次請求的金額**：Claude Code 的 OTel `api_request` 事件 (`cost_usd`、input、output、cache read、cache write token、model、session) 存在稽核 volume，照原始值以 `uran audit --section requests --json` 匯出 (最多 90 天)；同樣可由 agent 偽造，只供分析
 
 ## 稽核的 hook

@@ -449,6 +449,14 @@ export interface AgentDetail {
   parallel?: number;
   /** 自動壓縮：0 關閉、1–100 門檻；null 為預設 */
   compact?: number | null;
+  /** 自動壓縮的 context 容量 (token)；null 為模型的 context */
+  compact_tokens?: number | null;
+  /** false 關閉 1M context；null 為預設 */
+  context_1m?: boolean | null;
+  /** subagent 的模型；null 為預設 */
+  subagent_model?: string | null;
+  /** 不帶 limit 讀整份時擋下的檔案大小 (bytes，0 關閉)；null 為預設 (40000) */
+  read_gate?: number | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -1406,4 +1414,55 @@ export interface Dispatched {
     state: string;
     note: string | null;
   }[];
+}
+
+/** 用量分析 (`/api/usage`、`/api/usage/session`)：token 的四類與 1 小時的 cache write (含在 cache_creation 內) */
+export interface TokenCounts {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_creation: number;
+  cache_creation_1h: number;
+}
+
+export interface UsageSession {
+  agent: string;
+  session: string;
+  title: string | null;
+  model: string | null;
+  first_ms: number;
+  last_ms: number;
+  tokens: TokenCounts;
+  cost_micro_usd: number;
+  turns: number;
+  tools: number;
+  tool_failures: number;
+}
+
+export interface UsageView {
+  from_ms: number;
+  bucket_ms: number;
+  trend: TokenCounts[];
+  sessions: UsageSession[];
+  models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
+  tools: { tool: string; count: number; failures: number }[];
+}
+
+export interface TraceView {
+  id: string;
+  calls: { ts_ms: number; model: string; tokens: TokenCounts; context: number; tools: string[] }[];
+  sampled: boolean;
+  total: TokenCounts;
+  cost_micro_usd: number;
+  peak_context: number;
+  compactions: number[];
+  large_results: { ts_ms: number; tool: string; chars: number }[];
+  tools: { tool: string; count: number; chars: number; max_chars: number }[];
+  truncated: boolean;
+}
+
+export interface UsageSessionView {
+  found: boolean;
+  main: TraceView | null;
+  subagents: TraceView[];
 }
