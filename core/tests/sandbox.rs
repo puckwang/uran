@@ -2350,15 +2350,22 @@ fn stale_hook_locks_are_taken_over_atomically() {
             .collect()
     };
     let lines = || std::fs::read_to_string(&sent).unwrap_or_default().lines().count();
-    // 背景送出：等到送出 want 次、且沒有鎖與改名目錄 (最多 15 秒)
+    // 背景送出的程序 (HOME 是這個測試的暫存目錄) 還在：鎖可能暫時不存在 (前一個放開、下一個還沒拿到)，
+    // 只看鎖會在等待中的觸發還沒跑完時就往下比對
+    let needle = format!("HOME={}\0", home.path().display()).into_bytes();
+    let busy = || {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
+            std::fs::read(e.path().join("environ")).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+        })
+    };
+    // 背景送出：等到送出 want 次、且背景程序都結束 (最多 15 秒)
     let settle = |want: usize| {
         for _ in 0..150 {
-            if lines() >= want && leftovers().is_empty() {
+            if lines() >= want && !busy() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
     };
     // Stop：過期的鎖，同時觸發多次 → 只有一個接手；每段 token 只送一次，最後沒有留下鎖與改名目錄
     let tp = home.path().join("t.jsonl");
