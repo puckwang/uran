@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatSend, ChatStart, ChatStarted,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted,
     ChatUnqueue, ChatView, DiffView, QueuedView, ThreadList,
 };
 
@@ -22,11 +22,18 @@ const DIFF_MAX: usize = 2 * 1024 * 1024;
 /// 對話清單的上限
 const LIST_MAX: usize = 200;
 
-/// 新對話的提示 (接在標記之後)：使用者的文字原樣附上
-fn chat_prompt(text: &str) -> String {
+/// 對話的提示 (接在標記之後)：使用者的文字原樣附上。`first` 為新對話的第一句：只在這時要 agent 命名，
+/// 之後的回合不再要求 (否則每回合都改名、多一次 tool call)
+fn chat_prompt(text: &str, first: bool) -> String {
+    let name = if first {
+        "Name this chat with the set_title tool (at most 30 characters, in the user's language), \
+         in parallel with your first other tool call if you make one. "
+    } else {
+        ""
+    };
     format!(
         "You are in a uran WebUI chat: the user reads your replies and answers your permission prompts. \
-         The user's message follows.\n\n{text}"
+         {name}The user's message follows.\n\n{text}"
     )
 }
 
@@ -221,7 +228,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
             kind: "chat",
             web: true,
             user_text: Some(text),
-            prompt: chat_prompt(text),
+            prompt: chat_prompt(text, true),
             task: None,
             untrusted,
             from: None,
@@ -288,7 +295,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                     kind: "chat",
                     web: true,
                     user_text: Some(text.as_str()),
-                    prompt: chat_prompt(text.as_str()),
+                    prompt: chat_prompt(text.as_str(), true),
                     task: None,
                     untrusted: false,
                     from: None,
@@ -614,7 +621,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
             kind: "chat",
             web: true,
             user_text: Some(text),
-            prompt: format!("{}{updates}", chat_prompt(text)),
+            prompt: format!("{}{updates}", chat_prompt(text, false)),
             task: None,
             untrusted,
             from: None,
@@ -740,6 +747,25 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
     }
     audit_first(ctx, "chat", Some(actor), json!({"action": "reopen", "chat": c.id}))?;
     s.chat_reopen(&c.id).map_err(|e| e.0)?;
+    Ok(json!({}))
+}
+
+/// 改標題 (使用者改過的，agent 的 `set_title` 不再覆蓋)；秘密照樣遮蔽
+pub(super) fn rename(ctx: &Context, actor: &Username, a: &ChatRename) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let title = store_chats::title_of(&chat::masked_title(a.title.as_str()));
+    if title.is_empty() {
+        return Err("title must not be blank".into());
+    }
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "rename", "chat": c.id, "sha256": sha(&title)}),
+    )?;
+    s.chat_set_title(&c.id, &title, store_chats::TitleBy::User)
+        .map_err(|e| e.0)?;
     Ok(json!({}))
 }
 
@@ -879,6 +905,14 @@ mod tests {
 
     /// 開始的拒絕條件：Agent 不存在、Environment 不可用 (誘餌鎖、容器不符、引擎不在都經 ensure_environment)、
     /// 並行數已滿；都不寫稽核、不建立對話
+    /// 只有新對話的第一句要 agent 命名 (之後的回合不再要求，避免每回合改名)；使用者的文字原樣接在最後
+    #[test]
+    fn only_the_first_prompt_asks_for_a_title() {
+        assert!(chat_prompt("hi", true).contains("set_title"));
+        assert!(!chat_prompt("hi", false).contains("set_title"));
+        assert!(chat_prompt("a\nb", false).ends_with("\n\na\nb"));
+    }
+
     #[test]
     fn start_is_refused_before_anything_runs() {
         let (_t, c) = ctx();
@@ -1081,6 +1115,25 @@ mod tests {
         s.chat_transition(&ghost, store_chats::Transition::Close).unwrap();
         assert!(err(&call(&c, "chats.reopen", json!({"id": ghost}))).contains("does not exist"));
         assert_eq!(s.chat(&ghost).unwrap().unwrap().state, State::Closed);
+        // 改名：封存的也可以；寫稽核；之後 agent 的 set_title 不覆蓋
+        assert_eq!(
+            call(&c, "chats.rename", json!({"id": failed, "title": "匯出 CSV"}))["ok"],
+            true
+        );
+        assert_eq!(s.chat(&failed).unwrap().unwrap().title, "匯出 CSV");
+        assert!(audits(&c).contains("\"action\":\"rename\""));
+        assert!(!s.chat_set_title(&failed, "x", store_chats::TitleBy::Agent).unwrap());
+        assert!(
+            err(&call(
+                &c,
+                "chats.rename",
+                json!({"id": chat::new_uuid().unwrap(), "title": "a"})
+            ))
+            .contains("does not exist")
+        );
+        let r = call(&c, "chats.rename", json!({"id": failed, "title": "a\u{202e}b"}));
+        let bad = err(&r);
+        assert!(bad.contains("do not match"), "{bad}");
         // 不存在的、格式不對的 id
         assert!(err(&call(&c, "chats.close", json!({"id": chat::new_uuid().unwrap()}))).contains("does not exist"));
         assert_eq!(

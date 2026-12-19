@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentView } from "../src/api/types";
-import { addedPairs, checkSupervision, isCustomModel, MAX_SUPERVISES, MODEL_CUSTOM, MODEL_OPTIONS, parseModel, parsePermissionMode, superviseOptions, supervisorOptions, toggle } from "../src/lib/supervise";
+import { addedPairs, checkSupervision, isCustomModel, MAX_SUPERVISES, MODEL_CUSTOM, MODEL_OPTIONS, modelOptions, parseModel, parsePermissionMode, superviseOptions, supervisorOptions, toggle, usedModels } from "../src/lib/supervise";
 
 const view = (name: string, supervises: string[] = [], configured = true): AgentView => ({
   name,
@@ -82,5 +82,17 @@ describe("模型選單", () => {
     expect(isCustomModel("claude-opus-5-5")).toBe(true);
     expect(isCustomModel("opus[1m]")).toBe(true);
     expect(isCustomModel("Opus")).toBe(true);
+  });
+});
+
+describe("預設模型標出實際用到的", () => {
+  it("依回合數多到少；沒有名稱或沒有回合的不算", () => {
+    expect(usedModels([{ model: "claude-sonnet-5-5", turns: 3 }, { model: "claude-opus-5-5", turns: 9 }, { model: "", turns: 5 }, { model: "claude-haiku-5-5", turns: 0 }])).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+  });
+  it("選單的「預設」", () => {
+    expect(modelOptions([])[0]).toEqual({ value: "", label: "預設" });
+    expect(modelOptions(["claude-opus-5-5"])[0]).toEqual({ value: "", label: "預設 (實際：claude-opus-5-5)" });
+    expect(modelOptions(["claude-opus-5-5", "claude-haiku-5-5"])[0]!.label).toBe("預設 (實際：claude-opus-5-5 等)");
+    expect(modelOptions(["x"]).map((o) => o.value)).toEqual(MODEL_OPTIONS.map((o) => o.value));
   });
 });

@@ -4163,6 +4163,12 @@ button.ov-quota:hover {
   flex: 1;
 }
 
+/* 說明按鈕在欄位右端：提示往左展開 (往右會超出欄寬，隱藏時也讓頁面出現水平捲軸) */
+.ag-mode .set-info-tip {
+  left: auto;
+  right: 0;
+}
+
 /* 檔案編輯區 (FileEditor)：上方的格式整理與放大，放大時為全畫面的對話框 */
 .fe {
   display: flex;
@@ -4517,9 +4523,44 @@ button.ov-quota:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.ch-bubble:has(.ch-reaction) {
+.ch-bubble,
+.ch-text {
   position: relative;
+}
+.ch-bubble:has(.ch-reaction) {
   margin-bottom: 12px;
+}
+/* 複製訊息：滑過或聚焦時出現；使用者的訊息在泡泡左邊，Agent 的回覆在右上 */
+.ch-copy {
+  position: absolute;
+  top: 0;
+  opacity: 0;
+  transition: opacity var(--ease);
+}
+.ch-bubble > .ch-copy {
+  right: 100%;
+  margin-right: 4px;
+  white-space: normal;
+}
+.ch-text > .ch-copy {
+  right: 0;
+  background: var(--bg);
+  border-radius: var(--radius);
+}
+.ch-bubble:hover > .ch-copy,
+.ch-text:hover > .ch-copy,
+.ch-copy:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ch-copy {
+    opacity: 1;
+  }
+  .ch-text > .ch-copy {
+    position: static;
+    display: block;
+    text-align: right;
+  }
 }
 .ch-reaction {
   position: absolute;
@@ -4780,8 +4821,28 @@ button.ov-quota:hover {
 .av-ring-done {
   --av-ring: #16a34a;
 }
-.av-ring-run {
+.av-ring-run,
+.av-ring-live {
   --av-ring: #ea580c;
+}
+/* 執行中：外框呼吸 (減少動態時不動) */
+@media (prefers-reduced-motion: no-preference) {
+  .av-ring.av-ring-live {
+    animation: av-live 1.6s ease-in-out infinite;
+  }
+  .av-prog.av-ring-live svg {
+    animation: av-live-prog 1.6s ease-in-out infinite;
+  }
+}
+@keyframes av-live {
+  50% {
+    box-shadow: 0 0 0 1.5px var(--nav), 0 0 0 3px var(--av-ring), 0 0 0 6px color-mix(in srgb, var(--av-ring) 30%, transparent);
+  }
+}
+@keyframes av-live-prog {
+  50% {
+    filter: drop-shadow(0 0 3px var(--av-ring));
+  }
 }
 .av-ring-idle {
   --av-ring: var(--fg);
@@ -6119,4 +6180,26 @@ button.ov-quota:hover {
   min-height: 0;
   overflow: auto;
   padding: 0 12px 12px;
+}
+/* GitLab 卡片模式：捲到底自動讀下一頁 */
+.gl-more {
+  padding: 12px 0;
+  min-height: 24px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12px;
+}
+/* 權限詢問：依 tool 分段 (檔案、內容、指令) */
+.ch-permit-sec {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.ch-permit-sec > .dim {
+  display: inline-block;
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+.ch-permit-raw {
+  margin-top: 6px;
+  font-size: 12px;
 }

@@ -156,6 +156,27 @@ pub struct Report {
     pub ms: i64,
 }
 
+/// 標題的來源 ([`Store::chat_set_title`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleBy {
+    /// agent 以 `set_title` 命名
+    Agent,
+    /// 使用者在 WebUI 改名
+    User,
+}
+
+impl TitleBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TitleBy::Agent => "agent",
+            TitleBy::User => "user",
+        }
+    }
+}
+
+/// `set_title` 的上限 (字元)
+pub const MAX_AGENT_TITLE: usize = 60;
+
 /// `report` 的狀態
 pub const REPORT_STATUSES: &[&str] = &["review_ready", "blocked", "note"];
 /// `report` 摘要的上限 (字元)
@@ -690,6 +711,26 @@ impl Store {
             .execute("UPDATE chats SET plan = ?2 WHERE id = ?1", params![id, plan])
             .map(drop)
             .map_err(|e| self.db(e))
+    }
+
+    /// 改標題 (不更新 `updated_ms`)。`by` 為 `user` 時一律套用；`agent` 時使用者改過的不覆蓋。
+    /// 回傳是否套用 (對話不存在時為錯誤)
+    pub fn chat_set_title(&self, id: &str, title: &str, by: TitleBy) -> Result<bool> {
+        let by = by.as_str();
+        let n = self
+            .conn
+            .execute(
+                "UPDATE chats SET title = ?2, title_by = ?3 WHERE id = ?1 AND (?3 = 'user' OR title_by <> 'user')",
+                params![id, title, by],
+            )
+            .map_err(|e| self.db(e))?;
+        if n > 0 {
+            return Ok(true);
+        }
+        match self.chat(id)? {
+            Some(_) => Ok(false),
+            None => Err(Error::new(format!("chat {id} does not exist"))),
+        }
     }
 
     /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`
@@ -1709,6 +1750,26 @@ mod tests {
         assert!(ts.iter().all(|t| next(Closed, *t).is_none()));
         assert_eq!(next(Running, StartTurn), None);
         assert_eq!(next(Waiting, Ask), None, "one question at a time");
+    }
+
+    #[test]
+    fn title_set_by_agent_does_not_override_user() {
+        let (_d, s) = store();
+        s.chat_create(A, "main", "default", "web", None, "第一句").unwrap();
+        assert!(s.chat_set_title(A, "匯出 CSV", TitleBy::Agent).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "匯出 CSV");
+        // agent 可以再改 (只要使用者沒改過)
+        assert!(s.chat_set_title(A, "匯出 CSV 與測試", TitleBy::Agent).unwrap());
+        assert!(s.chat_set_title(A, "我的標題", TitleBy::User).unwrap());
+        assert!(!s.chat_set_title(A, "agent 的標題", TitleBy::Agent).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "我的標題");
+        // 使用者可以再改
+        assert!(s.chat_set_title(A, "再改", TitleBy::User).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "再改");
+        assert!(
+            s.chat_set_title("00000000-0000-0000-0000-000000000000", "x", TitleBy::User)
+                .is_err()
+        );
     }
 
     #[test]

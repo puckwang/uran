@@ -1,4 +1,4 @@
-// CLAUDE.md、settings.json、status line 腳本的編輯 (設定 → Claude 的全域、Environment 層共用)：草稿、settings.json 的格式檢查、
+// CLAUDE.md、settings.json、status line 腳本的編輯 (設定 → Claude 的全域、環境層共用)：草稿、settings.json 的格式檢查、
 // 高風險欄位的確認 (伺服器回 needs_confirm 時，確認後帶 confirmed 再送)
 
 import { useEffect, useState } from "react";
@@ -11,7 +11,7 @@ import { Confirm } from "./ui";
 export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md", settings: "settings.json", statusline: "Status line" };
 
 /**
- * path：儲存的 API；extra：body 的其他欄位 (例如 Environment 的 name)。
+ * path：儲存的 API；extra：body 的其他欄位 (例如環境的 name)。
  * onSaved 在伺服器寫入後呼叫 (重新讀取)。
  */
 export function useClaudeFile({ file, text, path, extra, onSaved }: { file: ClaudeUserFile; text: string; path: string; extra?: Record<string, string>; onSaved: () => void }) {

@@ -23,7 +23,7 @@ use crate::agents::{
     EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
     TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
-use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatSend, ChatStart};
+use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatRename, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
 use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
@@ -468,6 +468,8 @@ pub enum Op {
     ChatsClose(ChatById),
     /// 取消封存
     ChatsReopen(ChatById),
+    /// 改標題
+    ChatsRename(ChatRename),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
@@ -591,6 +593,7 @@ impl Op {
             Op::ChatsStop(_) => "chats.stop",
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
+            Op::ChatsRename(_) => "chats.rename",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
             Op::UpstreamsList(_) => "upstreams.list",
@@ -663,6 +666,7 @@ impl Op {
                 | Op::ChatsStop(_)
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
+                | Op::ChatsRename(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
                 | Op::UpstreamsAdd(_)
@@ -797,6 +801,7 @@ impl Op {
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
+            Op::ChatsRename(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
@@ -969,6 +974,7 @@ impl Request {
             "chats.stop" => Op::ChatsStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),

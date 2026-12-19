@@ -1,5 +1,5 @@
 // 頂列的鈴鐺：待處理的數量 (紅為有嚴重的)，點開為清單。
-// 浮層：Esc 關閉並回到鈴鐺、點外面關閉；打開時才讀總覽資料 (誘餌檔停止的 Environment 與解除)。
+// 浮層：Esc 關閉並回到鈴鐺、點外面關閉；打開時才讀總覽資料 (誘餌檔停止的環境與解除)。
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -68,7 +68,7 @@ export function Bell() {
   const sys = useApi<SystemView>("/api/system", POLL);
   const quota = useApi<QuotaView>("/api/quota", POLL);
   const terms = useApi<TermsView>("/api/terms", POLL);
-  // 誘餌檔的細節 (哪個 Environment、解除)：只在打開時讀
+  // 誘餌檔的細節 (哪個環境、解除)：只在打開時讀
   const dash = useApi<DashboardView>(open ? "/api/dashboard?range=1h" : null, POLL);
   const action = useAction();
   const [applying, setApplying] = useState<MigrationView | null>(null);
@@ -207,7 +207,7 @@ export function Bell() {
         }}
       />
       <Confirm
-        message={acking === null ? null : `解除 ${acking} 的鎖？下一個 session 會再啟動這個 Environment。請先在稽核紀錄確認是誰碰了誘餌檔。`}
+        message={acking === null ? null : `解除 ${acking} 的鎖？下一個 session 會再啟動這個環境。請先在稽核紀錄確認是誰碰了誘餌檔。`}
         title="解除誘餌檔的鎖"
         confirmLabel="解除"
         danger

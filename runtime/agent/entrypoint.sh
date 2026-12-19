@@ -51,6 +51,21 @@ if [[ "$ignore" == "$HOME"/* && ! -L "$ignore" ]] && ! grep -qxF '.DS_Store' "$i
   printf '.DS_Store\n' >>"$ignore"
 fi
 
+# 全域 .gitattributes：~/.gitattributes_global (已設其他 core.attributesFile 時加到那個檔案)。
+# lock 檔與產生的檔案 (minify、source map) 不列 diff (省 agent 的用量)；要看時 `git diff --text -- <檔案>`
+attrs="$(git config --global --get core.attributesFile 2>/dev/null)" || attrs=""
+if [[ -z "$attrs" ]]; then
+  attrs="$HOME/.gitattributes_global"
+  git config --global core.attributesFile "$attrs"
+fi
+attrs="${attrs/#\~/$HOME}"
+if [[ "$attrs" == "$HOME"/* && ! -L "$attrs" ]] && ! grep -qF '# uran: no diff for lock files' "$attrs" 2>/dev/null; then
+  printf '%s\n' '# uran: no diff for lock files' \
+    'package-lock.json -diff' 'npm-shrinkwrap.json -diff' 'yarn.lock -diff' 'pnpm-lock.yaml -diff' 'bun.lock -diff' \
+    'Cargo.lock -diff' 'poetry.lock -diff' 'uv.lock -diff' 'Pipfile.lock -diff' 'composer.lock -diff' 'Gemfile.lock -diff' \
+    'go.sum -diff' 'packages.lock.json -diff' '*.min.js -diff' '*.min.css -diff' '*.js.map -diff' '*.css.map -diff' >>"$attrs"
+fi
+
 # NuGet 沒有指定來源的環境變數：以使用者層級設定檔指向 Portia (檔案不存在時才寫入)
 nuget_dir="$HOME/.nuget/NuGet"
 # 舊版的設定 (http://portia:8080) 換成新的 (HTTPS)；使用者自己改過的其他設定不動

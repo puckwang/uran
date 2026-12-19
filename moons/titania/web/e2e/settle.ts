@@ -41,8 +41,8 @@ export async function openUserPage(page: Page, name: "設定" | "系統" | "稽�
   await page.getByRole("menuitem", { name }).click();
 }
 
-/** Agent 與 Environment：由設定的子選單進入 */
-export async function openSettingsLink(page: Page, name: "管理 Agent" | "管理 Environment"): Promise<void> {
+/** Agent 與環境：由設定的子選單進入 */
+export async function openSettingsLink(page: Page, name: "管理 Agent" | "管理環境"): Promise<void> {
   await openUserPage(page, "設定");
   await page.getByRole("navigation", { name: "設定" }).getByRole("link", { name }).click();
 }
