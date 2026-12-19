@@ -8,7 +8,9 @@
 //!   不用反引號包 (agent 可控制反引號配對，讓 code span 失效)。名稱連同 `/` 判斷 (`@alice/sub` 是子群組)。
 //! - 行內程式碼 (code span) 原樣保留：GitLab 不在其中找 mention、引用與 HTML；配對可能與 GitLab 不同時
 //!   (跨行、表格、連結、反斜線跳脫、未配對的反引號、`$`、`[[`) 整段照一般文字清洗 ([`code_spans`])。
-//! - 移除控制字元、bidi 與零寬字元；長度上限 [`MAX_BYTES`]。
+//! - 插入的跳脫 `\` 前若是奇數個反斜線，先補一個 (否則 agent 的 `\` 會把它跳脫掉，例如 `\&#64;all`)。
+//! - 段落與空行只以空白和 tab 判斷 (與 CommonMark 相同；NBSP 等 Unicode 空白不算空行)。
+//! - 移除控制字元、bidi、零寬與其他看不見的字元 (soft hyphen、tag 字元等)；長度上限 [`MAX_BYTES`]。
 
 pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_MENTIONS: usize = 3;
@@ -44,6 +46,9 @@ pub fn base64(input: &[u8]) -> String {
 /// 會改變顯示或隱藏內容的字元 (保留換行與 tab)。
 pub fn is_unsafe(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
+        || uran_web_proto::text::is_invisible(c)
+        // 補充 variation selector (CJK 異體字用)：連續出現可夾帶看不見的文字 (emoji smuggling)
+        || matches!(c, '\u{E0100}'..='\u{E01EF}')
         || matches!(
             c,
             '\u{061C}'
@@ -186,6 +191,16 @@ fn sanitize_text_line(line: &str, spans: &[(usize, usize)], policy: &Policy, men
     out
 }
 
+/// 插入跳脫的 `c`：`out` 結尾是奇數個反斜線時先補一個，避免 agent 的 `\` 跳脫掉插入的 `\`
+/// (`\&#64;all` → `\\&#64;all` 會顯示為 `\@all`，成為 mention)。
+fn push_escaped(out: &mut String, c: char) {
+    if out.chars().rev().take_while(|x| *x == '\\').count() % 2 == 1 {
+        out.push('\\');
+    }
+    out.push('\\');
+    out.push(c);
+}
+
 /// mention 的名稱從 `chars[k]` 開始：`\w`，或反斜線跳脫的標點 (`@\_x` 顯示為 `@_x`)。
 fn mention_start(chars: &[char], k: usize) -> bool {
     chars.get(k).is_some_and(|c| is_word(*c))
@@ -235,15 +250,20 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                 i = end;
                 continue;
             }
-            // 跨專案引用：前面緊鄰專案路徑字元的 `# ! & % ~ $ @` (`proj#1`、`group&4`、`proj@sha`、`proj~5` …)
+            // 跨專案引用：前面緊鄰專案路徑字元的 `# ! & % ~ $ @` (`proj#1`、`group&4`、`proj@sha`、`proj~5` …)；
+            // label 與 milestone 可用引號 (`proj~"a b"`、`proj%"v 1"`)
             '#' | '!' | '&' | '%' | '~' | '$' | '@'
-                if prev.is_some_and(is_path_char) && chars.get(i + 1).is_some_and(|n| is_word(*n)) =>
+                if prev.is_some_and(is_path_char)
+                    && chars.get(i + 1).is_some_and(|n| {
+                        is_word(*n) || matches!(c, '~' | '%') && matches!(n, '"' | '-' | '?' | '.' | '&')
+                    }) =>
             {
-                out.push('\\');
-                out.push(c);
+                push_escaped(&mut out, c);
             }
             // HTML entity (`&#64;`、`&#x40;`、`&commat;`)：GitLab 先解碼再找 mention 與引用，一律跳脫 `&`
-            '&' if chars.get(i + 1).is_some_and(|n| *n == '#' || n.is_ascii_alphabetic()) => out.push_str("\\&"),
+            '&' if chars.get(i + 1).is_some_and(|n| *n == '#' || n.is_ascii_alphabetic()) => {
+                push_escaped(&mut out, '&')
+            }
             _ => out.push(c),
         }
         i += 1;
@@ -518,7 +538,9 @@ fn paragraph_spans(lines: &[&str]) -> Vec<Vec<(usize, usize)>> {
         let line = lines.get(idx).copied();
         let text = match line {
             None => false,
-            Some(l) => matches!(blocks.step(l), Step::Text) && !l.trim().is_empty(),
+            // 空行只看空白與 tab (CommonMark)：NBSP 等 Unicode 空白的行仍屬於段落，否則段落切分與 GitLab 不同，
+            // 前一段沒配對的反引號會在 GitLab 與這一段的反引號配對，使這裡保留的 code span 變成一般文字
+            Some(l) => matches!(blocks.step(l), Step::Text) && !l.trim_matches([' ', '\t']).is_empty(),
         };
         match (text, start) {
             (true, None) => start = Some(idx),
@@ -545,7 +567,18 @@ pub fn sanitize_user(input: &str, policy: &Policy) -> String {
 }
 
 fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
-    let cleaned: String = input.chars().filter(|c| !is_unsafe(*c)).collect();
+    // variation selector (U+FE00–FE0F) 只保留連續的第一個：emoji 只需要一個，多個可夾帶看不見的文字
+    let mut prev_vs = false;
+    let cleaned: String = input
+        .chars()
+        .filter(|c| !is_unsafe(*c))
+        .filter(|c| {
+            let vs = matches!(c, '\u{FE00}'..='\u{FE0F}');
+            let keep = !(vs && prev_vs);
+            prev_vs = vs;
+            keep
+        })
+        .collect();
     let cleaned = truncate(&cleaned, MAX_BYTES);
     let mut out = String::with_capacity(cleaned.len() + 64);
     if let Some(p) = prefix {
@@ -977,6 +1010,55 @@ mod tests {
         }
         // 一般的 & 不變
         assert_eq!(body("A & B && c"), "A & B && c\n");
+    }
+
+    #[test]
+    fn backslashes_cannot_cancel_inserted_escapes() {
+        // 奇數個反斜線會與插入的 `\` 配對 (`\\&#64;all` 顯示為 `\@all`)：先補一個，插入的 `\` 仍跳脫 `&`
+        for (input, want) in [
+            ("\\&#64;all", "\\\\\\&#64;all\n"),
+            ("\\\\&#64;all", "\\\\\\&#64;all\n"),
+            ("\\\\\\&#x40;all", "\\\\\\\\\\&#x40;all\n"),
+            ("x \\&commat;all", "x \\\\\\&commat;all\n"),
+            ("/\\&#64;all", "\\/\\\\\\&#64;all\n"),
+            ("`a` \\&#64;all", "`a` \\\\\\&#64;all\n"),
+        ] {
+            assert_eq!(body(input), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn unicode_spaces_do_not_split_paragraphs() {
+        // NBSP、全形空白的行不是空行：GitLab 中第一行沒配對的反引號會與第三行的配對，`@all` 落在 code span 外
+        for space in ["\u{A0}", "\u{3000}", "\u{2003}", " \u{A0}\t"] {
+            let input = format!("a ` b\n{space}\n` @all `");
+            let out = body(&input);
+            assert!(!out.contains("@all"), "{input:?} -> {out:?}");
+        }
+        // 真正的空行 (空白與 tab) 仍分段，第三行的 code span 原樣保留
+        assert_eq!(body("a ` b\n \t\n`@all`"), "a ` b\n \t\n`@all`\n");
+    }
+
+    #[test]
+    fn quoted_label_and_milestone_refs_are_escaped() {
+        assert_eq!(body("g/proj~\"a b\""), "g/proj\\~\"a b\"\n");
+        assert_eq!(body("proj%\"v 1\""), "proj\\%\"v 1\"\n");
+        // 不以英數開頭的 label 與 milestone 名稱
+        assert_eq!(body("g/p~-x g/p~.y p%?v p%&w"), "g/p\\~-x g/p\\~.y p\\%?v p\\%\\&w\n");
+        // 本專案的 label 不變
+        assert_eq!(body("~\"a b\""), "~\"a b\"\n");
+    }
+
+    #[test]
+    fn invisible_characters_are_removed() {
+        // soft hyphen、組合字形分隔、tag 字元 (ASCII smuggling：E0001 與 "hi")
+        assert_eq!(body("a\u{AD}b\u{34F}c\u{E0001}\u{E0068}\u{E0069}d\u{E007F}"), "abcd\n");
+        // variation selector：補充區全部移除；U+FE00–FE0F 只保留連續的第一個 (emoji 的 U+FE0F 不變)
+        assert_eq!(body("x\u{E0100}\u{E01EF}y"), "xy\n");
+        assert_eq!(
+            body("\u{2764}\u{FE0F} x\u{FE00}\u{FE0F}\u{FE01}y"),
+            "\u{2764}\u{FE0F} x\u{FE00}y\n"
+        );
     }
 
     #[test]

@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Security
+- GitLab 留言清洗：修正在 `&#64;all` 等 HTML entity 前加反斜線、或以 NBSP 等 Unicode 空白行切分段落，可繞過 mention 白名單產生 `@all` 的問題；另移除 soft hyphen、tag 字元、variation selector 串等看不見的字元，並跳脫加引號或不以英數開頭的跨專案 label、milestone 引用 (`proj~"a b"`、`proj~-x`)
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
