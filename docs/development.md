@@ -90,14 +90,14 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 
 ## CI
 
-一個 workflow 檢查全部元件，只手動執行：在 Actions 頁面按 Run workflow 並選分支。push、PR、排程都不觸發，平常在本機或 dev 容器跑同樣的指令。
+一個 workflow 檢查全部元件。PR (目標 `master`) 與 push 到 `master` 時自動跑預設模式；也可在 Actions 頁面按 Run workflow 並選分支手動執行。只用 `pull_request` 觸發 (不用 `pull_request_target`)，fork 的 PR 拿不到 secrets，外部貢獻者的 PR 需先在 GitHub 核准才執行。
 
 | 模式 | job | 時間 |
 |---|---|---|
 | 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
-| 勾選 `full` | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
+| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
 
-只在必要時勾選 `full`，例如合併前、改了 compose 或 Containerfile。
+只在必要時跑 `full`，例如合併前、改了 compose 或 Containerfile。
 
 | job | 內容 |
 |---|---|
@@ -155,7 +155,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 
 - **1. 準備**：在功能分支把 `CHANGELOG.md` 的 `[Unreleased]` 移到新版本段落 `## [x.y.z] - 日期`
     - `core/Cargo.toml` 的 `version` 改成 `x.y.z`，`cargo build` 更新 `Cargo.lock`
-- **2. 合併**：跑 CI 並勾選 `full`，PR 經 approve 後合併進 `master`
+- **2. 合併**：PR 加上 `ci:full` label (或手動執行並勾選 `full`)，PR 經 approve 後合併進 `master`
 - **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
     - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
 - **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes

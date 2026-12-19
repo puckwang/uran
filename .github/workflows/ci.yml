@@ -1,8 +1,14 @@
 name: CI
 
-# 只手動執行 (Actions 頁面的 Run workflow，選分支)：push、PR、排程都不觸發，避免用掉 Actions 額度。
-# 預設只跑快速檢查 (每個 job 1 分鐘內)；勾選 full 才跑 image 建置與 e2e (數分鐘到十幾分鐘，只在真正必要時)。
+# PR 與 push 到 master 時自動跑快速檢查 (每個 job 1 分鐘內)；也可在 Actions 頁面手動執行 (Run workflow，選分支)。
+# image 建置、冒煙測試與 e2e (數分鐘到十幾分鐘) 只在手動勾選 full，或 PR 加上 ci:full label 時跑。
+# 只用 pull_request (不用 pull_request_target)：fork 的 PR 拿不到 secrets，token 為唯讀。
 on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [master]
   workflow_dispatch:
     inputs:
       full:
@@ -134,7 +140,7 @@ jobs:
 
   # Titania：image 實際啟動 (無網路、唯讀、無 capability)，health 與控制通道可用
   titania:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -152,7 +158,7 @@ jobs:
 
   # Ariel：建置 image (含 squid -k parse) 並執行繞過測試
   ariel:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -168,7 +174,7 @@ jobs:
 
   # Oberon：image 實際啟動 (沒有 core 時只等待控制通道)，health 與 control 可執行，git 在 image 內
   oberon:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -187,7 +193,7 @@ jobs:
 
   # Miranda：image 實際啟動 (唯讀、無 capability)，healthcheck 與控制通道可用
   miranda:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -205,7 +211,7 @@ jobs:
 
   # Portia：image 可以建置
   portia:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -218,7 +224,7 @@ jobs:
 
   # Prospero：真實 collector 的冒煙測試
   prospero:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -267,9 +273,9 @@ jobs:
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
 
   # 端到端 (core/tests/e2e/run.sh)：uran start + 所有容器 + 假 GitLab (TLS)，模擬 agent 的 MCP 呼叫並驗證網路隔離
-  # 約 15 分鐘：只在手動執行且勾選 full 時跑 (合併前以手動執行驗證)
+  # 約 15 分鐘：只在手動勾選 full 或 PR 有 ci:full label 時跑 (合併前驗證)
   e2e:
-    if: inputs.full
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

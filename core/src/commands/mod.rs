@@ -115,6 +115,10 @@ impl Context {
         if let Some(e) = self.engine.get() {
             return Ok(e);
         }
+        // 單元測試不碰主機的容器引擎：有 docker、podman 時 (例如 CI runner) 偵測可能等到 15 秒的逾時
+        if cfg!(test) {
+            return Err(crate::error::Error::new("no container engine in unit tests"));
+        }
         let kind = engine::detect(self.cfg.engine, probe_engine)?;
         let mut env = compose_env(&self.home, &self.cfg)?;
         // agent.cpus 超過引擎 (Podman machine、Docker Desktop VM) 的 CPU 數時，容器會建立失敗：調降並警告
