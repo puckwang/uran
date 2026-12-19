@@ -7,6 +7,18 @@
 
 ## [Unreleased]
 
+### Added
+- 權限模式 (`[permissions]`、`uran permission`)：要核准的動作 (`package`、`forward`、`transfer`) 與 managed-settings 的規則可各自設為詢問、通知 (直接執行，WebUI 核准頁顯示通知)、不通知或禁用；放寬需 `--yes`
+- 主對話代核准：Thread 請求的核准在 `agents.<名稱>.approves` 內時喚醒主對話，主對話以 `approve_request` 決定；核准只限 Opus、每回合 5 筆，30 秒後才生效，期間 WebUI 可取消
+- WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的權限詢問可選允許 1 小時、這段對話都允許或永久允許 (改為通知)
+- 核准後重試只帶 `approval_id`：core 記下建立核准時的參數，不必重送留言或描述全文
+- WebUI 核准頁顯示通知；已處理的核准記下核准者 (你、權限模式、主對話)
+
+- Bash 的 deny、ask 規則拆開指令再比對：`sh -c`、`env`、`timeout`、`xargs`、`eval`、路徑、引號、`$(...)` 等寫法不再繞過 (例如 `sh -c 'uran-bg start'`)；看不出要執行什麼時改為詢問
+
+### Changed
+- **managed-settings 的 deny 規則依風險分類**：讀秘密、改 credential 與 remote、外送類維持禁用；在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json`) 也維持禁用；其他 (例如 `tmux kill`、改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`) 預設改為通知；`uran-bg start` 預設改為通知
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

@@ -350,10 +350,12 @@ fn images_and_tool_versions_are_pinned() {
         );
     }
     let json: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    assert!(
-        json["hooks"].get("PreToolUse").is_none(),
-        "the template has no PreToolUse hook (core adds only the audit hook; see the assets.rs tests)"
-    );
+    // 範本的 PreToolUse 只有不改寫指令、只回 deny、ask 的 Bash 規則檢查 (core 另加 audit hook；見 assets.rs 的測試)
+    for g in json["hooks"]["PreToolUse"].as_array().into_iter().flatten() {
+        for h in g["hooks"].as_array().unwrap() {
+            assert_eq!(h["command"], "python3 -I /opt/uran/hooks/bash-rules.py", "{g}");
+        }
+    }
     assert!(!containerfile.contains(".env"), "uran never reads .env");
 }
 

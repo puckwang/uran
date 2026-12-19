@@ -1416,6 +1416,14 @@ impl Plan {
 }
 
 /// claude 建立 session 時的第一行 (`{"type":"system","subtype":"init",…}`)：有這行之後的回合才用 `--resume`
+/// init 行的 `model` (1..=128 個 `[A-Za-z0-9._:@/\[\]-]`)
+pub fn init_model(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let m = v.get("model")?.as_str()?;
+    ((1..=128).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/[]-".contains(&b)))
+        .then(|| m.to_string())
+}
+
 pub fn is_init(line: &str) -> bool {
     // 先以字串篩選 (每行都會呼叫，大部分不是 system)
     if !line.contains("\"init\"") {

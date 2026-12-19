@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import type { ApprovalView } from "../api/types";
+import { api } from "../api/client";
+import type { ApprovalView, NoticeView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -180,6 +181,45 @@ function DoneLine({ a }: { a: ApprovalView }) {
   );
 }
 
+const NOTICE_KIND: Record<string, string> = { action: "通知", rule: "通知", parent: "主對話核准", grant: "已允許" };
+/** 顯示的通知數 */
+const NOTICES_SHOWN = 8;
+
+/** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (30 秒內可取消)、暫時允許 */
+function Notices({ action, onChange }: { action: ReturnType<typeof useAction>; onChange: () => void }) {
+  const { data } = useApi<NoticeView[]>("/api/notices", { ...POLL, keep: true });
+  const [all, setAll] = useState(false);
+  if (!data || data.length === 0) return null;
+  const rows = all ? data : data.slice(0, NOTICES_SHOWN);
+  const cancel = (id: number) =>
+    void action
+      .run(() => api(`/api/approvals/${id}/deny`, { method: "POST", body: {} }), `已取消核准 #${id}`)
+      .then(onChange);
+  return (
+    <section className="ap-notices" aria-label="通知">
+      <h2 className="ap-group-h">通知</h2>
+      {rows.map((n) => (
+        <article key={n.id} className="ap-line">
+          <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
+          <span className="ap-line-a">{clean(n.text)}</span>
+          <span className="sp" />
+          {n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined && (
+            <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!)}>
+              取消
+            </Btn>
+          )}
+          <When className="dim" ts={n.created} />
+        </article>
+      ))}
+      {data.length > NOTICES_SHOWN && (
+        <button type="button" className="linkbtn" onClick={() => setAll((v) => !v)}>
+          {all ? "收合" : `全部 ${data.length} 則`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 /** side：在對話頁的右分割 (不顯示頁首，篩選不寫進網址) */
 export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: ApprovalQuery; side?: boolean }) {
   const [scope, setScope] = useState<Scope>(filter.status);
@@ -245,6 +285,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
       </Filters>
       <LoadBar on={refreshing && !initial} />
       <div className="page-body">
+        {scope === "pending" && <Notices action={action} onChange={refresh} />}
         <div className="ap-list" aria-busy={initial || undefined}>
           {initial && <span className="skel skel-line" aria-hidden="true" />}
           {!initial && view.rows.length === 0 && <div className="empty">沒有資料</div>}

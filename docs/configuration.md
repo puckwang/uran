@@ -166,6 +166,7 @@
 - **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔
     - managed ask：修改 Claude 設定
     - force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除
+    - 其他規則依[權限模式](#權限模式)放進 deny、ask 或移除
     - managed 設定改變時重建 agent 容器
 - **用量回報**：managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook))
 - **稽核**：OTel 設定在 managed 設定，agent 無法關閉
@@ -239,6 +240,10 @@ flowchart LR
 - `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
     - 要已存在，不能是自己或重複
     - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉
+    - 可列：`comment`、`push`、`create_mr`、`issue_update`、`mr_update`、`clone`、`claim`、`transfer`、`forward`
+    - `push` 只限因 CI 檔要核准的 push；force push、推別人的分支、套件、範圍外的 MR、任意留言、MR 的 approve 與 review、以 bot 回覆一律由你核准
+    - 不能重複；新增屬於放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
 - `compact` (省略為 Claude Code 的預設)：自動壓縮。`0` 關閉 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)，`1..=100` 為開始壓縮的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`，只能比預設早)；寫進 session.json 的 `env`
@@ -302,6 +307,39 @@ flowchart LR
     - `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
     - 沿用時掛載或 managed 設定不符就拒絕開新 session
+
+## 權限模式
+
+`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
+
+| 模式 | 行為 |
+|---|---|
+| `deny` | 拒絕 (只用於規則) |
+| `ask` | 詢問：核准，或 WebUI 對話的權限詢問 |
+| `notify` | 直接執行，WebUI 核准頁顯示通知 |
+| `silent` | 直接執行，只留稽核 |
+
+- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
+    - `notify`、`silent`：請求立即核准 (核准者 `auto`)，30 秒內套用
+- `permissions.rules."<規則>"`：內嵌 managed-settings 的 deny、ask 規則 (`uran permission list` 列出)，下次 session 生效
+    - 預設依風險分類 (寫死在程式，設定不能改分類)
+
+| 分類 | 例子 | 預設 |
+|---|---|---|
+| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
+| 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
+| 背景執行 | `Bash(uran-bg start*)` | `notify` |
+| 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
+| 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
+
+- 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
+- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+- `agents.<名稱>.approves` 多了可代核准的名稱也是放寬
+- **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
+    - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
+    - 永久允許把那條規則改為 `notify` (放寬，寫稽核)
+    - 任務回合與 `uran agent` 的 session 沒有權限詢問，照 managed-settings 處理
 
 ## web
 

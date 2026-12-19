@@ -1,7 +1,7 @@
 #!/bin/sh
 # uran：把 Claude Code 的 hook 事件交給 miranda (POST /hook)：tool 與 skill 的使用 (PostToolUse、
-# PostToolUseFailure)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分)。
-# 只用於統計。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
+# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分)。
+# 只用於統計與通知 (不影響是否執行)。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
 set -u
 [ -n "${URAN_AGENT:-}" ] || exit 0
 input=$(head -c 1048576) || exit 0
@@ -79,7 +79,12 @@ PostToolUse | PostToolUseFailure)
 		+ (if .tool_name == "Skill" then
 			((.tool_input.skill // .tool_input.command // "") | tostring) as $s
 			| if ($s | test($re)) then {skill: $s} else {} end
-		   else {} end)' 2>/dev/null) || exit 0
+		   else {} end)
+		+ (if $k != "tool" then null
+		   elif .tool_name == "Bash" then .tool_input.command
+		   elif (.tool_name | test("^(Edit|Write|MultiEdit|NotebookEdit|Read)$")) then (.tool_input.file_path // .tool_input.notebook_path)
+		   else null end
+		   | if type == "string" and length > 0 then {target: (gsub("[\\u0000-\\u001f\\u007f-\\u009f]"; " ") | .[0:256])} else {} end)' 2>/dev/null) || exit 0
 	[ -n "$body" ] || exit 0
 	# 背景送出，不拖慢 Claude Code
 	(post "$body") >/dev/null 2>&1 &

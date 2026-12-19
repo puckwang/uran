@@ -414,6 +414,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
         Command::Confirm => confirm::run(&mut ctx),

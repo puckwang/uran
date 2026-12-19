@@ -61,6 +61,8 @@ const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FRO
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
+/// 核准記下的參數上限 (位元組)
+pub const MAX_APPROVAL_ARGS: usize = 64 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024;
 /// 以 `notice <state>` 事件排隊、送到 GitLab 的狀態 (大 MR 的確認結果、使用者取消)
@@ -170,7 +172,29 @@ pub struct Approval {
     pub status: String,
     pub created: String,
     pub expires: String,
+    /// 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話)；未決定時為 None
+    pub decided_by: Option<String>,
+    /// push 要核准的原因 (以空白分隔)；其他核准為 None
+    pub reasons: Option<String>,
 }
+
+/// WebUI 的通知 ([`Store::notice_add`])
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub id: i64,
+    pub created: String,
+    pub agent: String,
+    /// `action` (權限模式 notify 的核准動作)、`rule` (notify 的規則)、`parent` (主對話的核准)、`grant` (暫時允許)
+    pub kind: String,
+    pub text: String,
+    pub approval_id: Option<i64>,
+    pub seen: bool,
+    /// 相關核准目前的狀態 (主對話的核准在 30 秒內可取消)
+    pub approval_status: Option<String>,
+}
+
+/// 保留的通知數
+pub const MAX_NOTICES: i64 = 500;
 
 /// 一個 session 請求的核准：(id, action, status, decided_ms)
 pub type SessionApproval = (i64, String, String, Option<i64>);
@@ -298,6 +322,9 @@ pub struct UsageEvent {
     pub skill: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Bash 的指令或檔案路徑：只用於權限模式 notify 的通知 (不儲存)
+    #[serde(default)]
+    pub target: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -326,9 +353,14 @@ impl UsageEvent {
         ]
         .iter()
         .all(|t| *t <= 1_000_000_000);
+        let target_ok = self
+            .target
+            .as_deref()
+            .is_none_or(|t| (1..=1024).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
-            "tool" | "tool_failure" => self.tool.is_some() && self.model.is_none(),
-            "turn" => self.tool.is_none() && self.skill.is_none(),
+            "tool" => self.tool.is_some() && self.model.is_none() && target_ok,
+            "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
+            "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
         if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && shape {
@@ -2016,7 +2048,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms FROM approvals {filter} ORDER BY id"
+                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons FROM approvals {filter} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2031,6 +2063,8 @@ impl Store {
                     status: r.get(6)?,
                     created: time::rfc3339(r.get(7)?),
                     expires: time::rfc3339(r.get(8)?),
+                    decided_by: r.get(9)?,
+                    reasons: r.get(10)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2055,6 +2089,63 @@ impl Store {
             )
             .map_err(|e| self.db(e))?;
         Ok(())
+    }
+
+    /// 記下建立核准時的 tool (op) 與參數 (不含 `approval_id`)：只記第一次的 (同一個核准的請求內容相同)，只限同一個 agent；
+    /// 超過 [`MAX_APPROVAL_ARGS`] 不記 (agent 仍可帶完整參數重試)
+    pub fn approval_set_args(&self, id: i64, agent: &str, op: &str, args: &str) -> Result<()> {
+        if args.len() > MAX_APPROVAL_ARGS {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "UPDATE approvals SET op = ?3, args = ?4 WHERE id = ?1 AND agent = ?2 AND args IS NULL",
+                params![id, agent, op, args],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 取回核准建立時的參數 (JSON 文字)：只限同一個 agent、同一個 tool，而且核准仍等待中或已核准未使用
+    pub fn approval_args(&self, id: i64, agent: &str, op: &str) -> Result<String> {
+        self.expire()?;
+        let row: Option<(Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT args, status FROM approvals WHERE id = ?1 AND agent = ?2 AND op = ?3",
+                params![id, agent, op],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        match row {
+            Some((Some(args), status)) if status == "pending" || status == "approved" => Ok(args),
+            Some((_, status)) if status != "pending" && status != "approved" => {
+                Err(Error::new(format!("approval {id} is {status}")))
+            }
+            _ => Err(Error::new(format!(
+                "approval {id} has no saved arguments for {op}: call again with the same arguments and approval_id"
+            ))),
+        }
+    }
+
+    /// push 要核准的原因 (以空白分隔，例如 `ci large`)
+    pub fn approval_set_reasons(&self, id: i64, reasons: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE approvals SET reasons = ?2 WHERE id = ?1", params![id, reasons])
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 請求這個核准的 session ([`Store::approval_set_session`])
+    pub fn approval_session(&self, id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT session FROM approvals WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| self.db(e))
     }
 
     /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id
@@ -2087,6 +2178,11 @@ impl Store {
     /// (例如使用者核准前編輯的回覆)：只有還在等待、且內部資料仍是 `讀到的` 時才生效 (compare-and-swap)。
     /// 等待中的內部資料不會單獨被改寫：CLI 的核准拿到的一定是 agent 的原提案
     pub fn decide_with_detail(&self, id: i64, approve: bool, detail: Option<(&str, &str)>) -> Result<()> {
+        self.decide_as(id, approve, detail, "user")
+    }
+
+    /// [`Store::decide_with_detail`]，並記下核准者 (`user`、`auto`、`agent:<名稱>`)
+    pub fn decide_as(&self, id: i64, approve: bool, detail: Option<(&str, &str)>, by: &str) -> Result<()> {
         self.expire()?;
         let status = if approve { "approved" } else { "denied" };
         let now = time::now_ms();
@@ -2100,10 +2196,10 @@ impl Store {
                 &format!(
                     "UPDATE approvals SET status = ?2, decided_ms = ?3,
                      expires_ms = CASE WHEN ?2 = 'approved' THEN ?4 ELSE expires_ms END,
-                     detail = COALESCE(?6, detail)
+                     detail = COALESCE(?6, detail), decided_by = ?7
                      WHERE id = ?1 AND status = 'pending' AND (?5 IS NULL OR detail = ?5) AND {LIVE_APPROVAL_TASK}"
                 ),
-                params![id, status, now, now + APPROVAL_TTL_MS, expect, new],
+                params![id, status, now, now + APPROVAL_TTL_MS, expect, new, by],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
@@ -2113,7 +2209,64 @@ impl Store {
             .conn
             .query_row("SELECT task_id FROM approvals WHERE id = ?1", [id], |r| r.get(0))
             .map_err(|e| self.db(e))?;
-        self.event(task, "user", &format!("approval_{status} {id}"))
+        self.event(task, by, &format!("approval_{status} {id}"))
+    }
+
+    /// WebUI 的通知 (權限模式 notify、主對話的核准)：文字清除控制字元、截斷；保留最近 [`MAX_NOTICES`] 則
+    pub fn notice_add(&self, agent: &str, kind: &str, text: &str, approval: Option<i64>) -> Result<i64> {
+        let text: String = crate::sanitize::terminal_safe(text).chars().take(MAX_SUMMARY).collect();
+        self.conn
+            .execute(
+                "INSERT INTO notices (created_ms, agent, kind, text, approval_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![time::now_ms(), agent, kind, text, approval],
+            )
+            .map_err(|e| self.db(e))?;
+        let id = self.conn.last_insert_rowid();
+        self.conn
+            .execute("DELETE FROM notices WHERE id <= ?1", [id - MAX_NOTICES])
+            .map_err(|e| self.db(e))?;
+        Ok(id)
+    }
+
+    /// 最近的通知 (新的在前)
+    pub fn notices(&self, limit: i64) -> Result<Vec<Notice>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status
+                 FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id ORDER BY n.id DESC LIMIT ?1",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([limit], |r| {
+                Ok(Notice {
+                    id: r.get(0)?,
+                    created: time::rfc3339(r.get(1)?),
+                    agent: r.get(2)?,
+                    kind: r.get(3)?,
+                    text: r.get(4)?,
+                    approval_id: r.get(5)?,
+                    seen: r.get::<_, i64>(6)? != 0,
+                    approval_status: r.get(7)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
+    }
+
+    /// 通知標為已讀 (`id` 以前的全部)
+    pub fn notices_seen(&self, upto: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE notices SET seen = 1 WHERE id <= ?1", [upto])
+            .map_err(|e| self.db(e))?;
+        Ok(())
+    }
+
+    /// 未讀的通知數
+    pub fn notices_unseen(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM notices WHERE seen = 0", [], |r| r.get(0))
+            .map_err(|e| self.db(e))
     }
 
     /// 核准仍可使用 (已核准、未過期、未用過)，且任務、agent、操作、內容 hash 都相同；不改變狀態。
@@ -3402,6 +3555,54 @@ mod tests {
         let t = s.get(1).unwrap().unwrap();
         assert_eq!((t.title.as_str(), t.untrusted), ("old", false));
         assert!(s.add_external("x", "", "gitlab", "k1", &ext(1), true).unwrap().1);
+    }
+
+    #[test]
+    fn approval_args_are_returned_only_to_the_same_agent_and_tool() {
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        let a = s.request_approval(id, "main", "gitlab comment", "h1", "c", "").unwrap();
+        // 沒有記下參數：要帶完整參數
+        assert!(
+            s.approval_args(a, "main", "comment")
+                .unwrap_err()
+                .0
+                .contains("same arguments")
+        );
+        s.approval_set_args(a, "main", "comment", r#"{"id":1,"body":"hi"}"#)
+            .unwrap();
+        // 只記第一次；別的 agent 不能改
+        s.approval_set_args(a, "main", "comment", r#"{"id":1,"body":"evil"}"#)
+            .unwrap();
+        s.approval_set_args(a, "other", "comment", r#"{"id":1,"body":"evil"}"#)
+            .unwrap();
+        assert_eq!(
+            s.approval_args(a, "main", "comment").unwrap(),
+            r#"{"id":1,"body":"hi"}"#
+        );
+        // 別的 agent (含大小寫不同)、別的 tool、不存在的核准都拿不到
+        for (ap, agent, op) in [
+            (a, "other", "comment"),
+            (a, "MAIN", "comment"),
+            (a, "main", "push"),
+            (a + 9, "main", "comment"),
+        ] {
+            assert!(s.approval_args(ap, agent, op).is_err(), "{agent} {op}");
+        }
+        // 核准後仍可取回；用掉、拒絕後不行
+        s.decide(a, true).unwrap();
+        assert!(s.approval_args(a, "main", "comment").is_ok());
+        s.consume(a, id, "main", "gitlab comment", "h1").unwrap();
+        assert!(s.approval_args(a, "main", "comment").unwrap_err().0.contains("used"));
+        let b = s.request_approval(id, "main", "gitlab comment", "h2", "c", "").unwrap();
+        s.approval_set_args(b, "main", "comment", "{}").unwrap();
+        s.decide(b, false).unwrap();
+        assert!(s.approval_args(b, "main", "comment").unwrap_err().0.contains("denied"));
+        // 太大的不記
+        let c = s.request_approval(id, "main", "gitlab comment", "h3", "c", "").unwrap();
+        s.approval_set_args(c, "main", "comment", &"x".repeat(MAX_APPROVAL_ARGS + 1))
+            .unwrap();
+        assert!(s.approval_args(c, "main", "comment").is_err());
     }
 
     #[test]

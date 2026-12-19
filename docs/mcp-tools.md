@@ -10,6 +10,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
     - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試
+    - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
+    - 帶完整參數也可以，但要與核准時相同
+    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
@@ -90,6 +93,12 @@ WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.m
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
+- `approve_request`：`{approval_id, approve}` 主對話代你決定自己開的 Thread 的核准
+    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到核准的 id 與內容 (標為 Thread 寫的資料)
+    - 拒絕立即生效
+    - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
+    - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
+    - 核准者記為 `agent:<名稱>`
 - 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
 
 ## review checklist

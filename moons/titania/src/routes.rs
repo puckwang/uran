@@ -17,6 +17,7 @@ pub enum Route {
     CancelTask(Id),
     RequeueTask(Id),
     Approvals,
+    Notices,
     Decide(Id, bool),
     Audit,
     Network,
@@ -253,6 +254,7 @@ impl Route {
                 | Learn
                 | Tasks
                 | Approvals
+                | Notices
                 | Dashboard
                 | Logs
                 | AuditHost
@@ -294,7 +296,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 96] = [
+pub const FIXED: [(&str, Route); 97] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -302,6 +304,7 @@ pub const FIXED: [(&str, Route); 96] = [
     ("/api/agents", Route::Agents),
     ("/api/tasks", Route::Tasks),
     ("/api/approvals", Route::Approvals),
+    ("/api/notices", Route::Notices),
     ("/api/audit", Route::Audit),
     ("/api/settings/network", Route::Network),
     ("/api/settings/network/remove", Route::NetworkRemove),

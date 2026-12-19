@@ -1059,6 +1059,19 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let list = s.approvals(a.all).map_err(internal)?;
             to_value(fit(list.iter().rev().take(LIST_MAX).map(|a| approval_view(a, mask))))
         }
+        Op::NoticesList(_) => {
+            let s = store()?;
+            let list = s.notices(NOTICES_MAX).map_err(internal)?;
+            to_value(fit(list.iter().map(|n| uran_web_proto::wire::NoticeView {
+                id: n.id as u64,
+                created: n.created.clone(),
+                agent: mask.field(&n.agent),
+                kind: n.kind.clone(),
+                text: mask.field(&n.text),
+                approval_id: n.approval_id.map(|x| x as u64),
+                approval_status: n.approval_status.clone(),
+            })))
+        }
         Op::ApprovalsDecide(a) => {
             let s = store()?;
             // 先確認還在等待 (含已過期)：不存在或已處理的不寫稽核 (稽核只記真正送出的決定)
@@ -1803,8 +1816,12 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         status: mask.field(&a.status),
         created: a.created.clone(),
         expires: a.expires.clone(),
+        decided_by: a.decided_by.clone(),
     }
 }
+
+/// WebUI 一次顯示的通知數
+const NOTICES_MAX: i64 = 100;
 
 /// 符合關鍵字 (不分大小寫) 的項目中取第 `page` 頁 (每頁 `size` 筆，proto 已限制為 20、50、100)；`total` 為符合的總數。
 pub(super) fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size: u16) -> AuditPage {

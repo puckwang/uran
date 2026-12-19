@@ -208,6 +208,21 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 例如請那邊的 session 開一個轉送的程式
     - 白名單較寬的 Environment 中的 agent，可以讀取其他 agent 寫進 workspace 的資料並送出
     - 把 agent 移到較寬的 Environment 算放寬：`uran env assign` 要加 `--yes`，WebUI 存檔時稽核記 `loosening: true`
+- **權限模式的 notify 是先執行後通知**：預設 notify 的規則 (例如改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`，`tmux kill`、`git push --delete`) 直接執行
+    - 在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.mcp.json` 等) 預設仍禁止；改成 notify 時，你在主機執行 git 或開 VS Code 就會執行 agent 寫的程式
+    - CI 檔被 push 後在 GitLab runner 執行，不受 uran 沙箱限制
+    - 通知來自 hook 回報，agent 可以偽造或略過；稽核仍記錄 tool 的使用
+    - 通知存指令的前 300 字元 (遮蔽已知的秘密)，沒登記的秘密會留在 tasks.db
+    - `forward` 設為 notify 時，port 在你看到通知前就轉送到主機的 127.0.0.1
+    - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
+    - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
+- **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
+    - 範圍只限 `approves` 列出的請求，高風險的 (套件、force push、推別人的分支、任意留言、MR 的 approve) 固定由你核准
+    - `push` 只限因改 CI 檔而要核准的 push；核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
+    - 只限 Opus、每回合 5 筆、核准後 30 秒才生效並通知你；30 秒內沒看到就會執行 (例如留言對 GitLab 上的人可見)
+    - Opus 以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
+- **核准記下的參數**：tasks.db 多存建立核准時的 tool 參數 (留言、MR 描述原文，上限 64 KiB)，核准刪除時一併刪除
+    - 同一個 Environment 的 agent 冒用別人的名稱時，可以取回對方的參數 (agent 名稱沒有認證，同上)
 - **組織的 server-managed settings**：優先順序最高，Claude Code 只採用它而略過 uran 的 managed 設定檔
     - 這時 `/status` 顯示 skipped
     - deny、ask、hooks、statusLine 改由 `--settings` 這一層生效
@@ -274,6 +289,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；deny 規則比對指令開頭，比對不到 `--` 之後的指令，所以 `uran-bg start` 列在 managed-settings 的 ask，每次啟動由使用者確認
+- **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
+    - 拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`find -exec` 等)
+    - 指令名稱是變數、shell 由 stdin 讀指令、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯時改為詢問；解析失敗而含規則的指令名稱時也詢問
+    - 擋不住：先寫成腳本檔再執行、其他直譯器 (`python -c` 等) 內呼叫、python 無法啟動 (Claude Code 照原本的判斷)
+    - repo 的 `.claude/settings.json` 無法放寬：deny、ask 規則不受其他層的 allow 或 hook 的 allow 影響，也停不掉 managed hook (`disableAllHooks` 只在 managed 層有效)
+    - notify 的通知仍以原文比對 (只是通知)
     - 對外連線一樣經 egress 白名單；給使用者看要另以 `request_forward` 申請 (只到主機的 127.0.0.1)
 - **submodule**：`clone`、`checkout` 一併取得同一個 GitLab、範圍內的 submodule
     - `.gitmodules` 是 repo 作者寫的：URL 換算後要在範圍內，路徑不可穿越、不可以 `-` 開頭，`update = !指令` 不執行；深度 2、總數 20
