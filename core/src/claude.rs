@@ -1484,7 +1484,13 @@ pub const SESSION_SETTINGS: &str = "session.json";
 /// `.claude/settings.json`。`managed` 用允許編輯 `~/.claude/CLAUDE.md` 的版本 (該檔在一般容器是唯讀掛載)，讓
 /// 「讓 Agent 修改」生效中的 Environment 也能用同一份；env (OTel 等) 與 autoMode 不在這一層。
 /// `mode` 是 Agent 的 permission mode (`permissions.defaultMode`，優先於 settings.json)；不合規則 (含 `bypassPermissions`) 時拒絕
-pub fn session_settings(agent: &str, managed: &str, mode: Option<&str>, compact: Option<u8>) -> Result<String> {
+pub fn session_settings(
+    agent: &str,
+    managed: &str,
+    mode: Option<&str>,
+    compact: Option<u8>,
+    disabled_tools: &[String],
+) -> Result<String> {
     let bad = |what: &str| Error::new(format!("session settings: unexpected {what}"));
     check_agent_settings(agent)?;
     let agent: serde_json::Value = serde_json::from_str(agent).map_err(|_| bad("agent settings"))?;
@@ -1504,10 +1510,23 @@ pub fn session_settings(agent: &str, managed: &str, mode: Option<&str>, compact:
         }
         serde_json::Value::Array(out)
     };
+    // Agent 關掉的內建 tool (`agents.<名稱>.disabled_tools`)：只寫名稱的 deny，tool 從 context 拿掉
+    let mut deny = union("deny");
+    for t in disabled_tools {
+        if !uran_web_proto::agents::BUILTIN_TOOLS.contains(&t.as_str()) {
+            return Err(bad("disabled tool"));
+        }
+        let rule = serde_json::Value::from(t.as_str());
+        if let Some(d) = deny.as_array_mut()
+            && !d.contains(&rule)
+        {
+            d.push(rule);
+        }
+    }
     let mut permissions = serde_json::json!({
         "allow": list(&agent, "allow"),
         "ask": union("ask"),
-        "deny": union("deny"),
+        "deny": deny,
     });
     if let Some(mode) = managed.pointer("/permissions/disableBypassPermissionsMode") {
         permissions["disableBypassPermissionsMode"] = mode.clone();
@@ -1552,6 +1571,10 @@ pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &
         &crate::assets::render_managed_settings_claude_edit(cfg)?,
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
         cfg.agents.get(agent).and_then(|a| a.compact),
+        cfg.agents
+            .get(agent)
+            .map(|a| a.disabled_tools.as_slice())
+            .unwrap_or_default(),
     )?;
     let out = home.path(AGENTS_DIR).join(agent).join(SESSION_SETTINGS);
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
@@ -1639,7 +1662,7 @@ mod agent_files {
             let managed: serde_json::Value = serde_json::from_str(&managed_text).unwrap();
             let agent = r#"{"permissions": {"allow": ["Bash", "Read"], "ask": ["WebFetch"], "deny": ["Bash(env)", "Bash(curl *)"]}}"#;
             let out: serde_json::Value =
-                serde_json::from_str(&session_settings(agent, &managed_text, None, None).unwrap()).unwrap();
+                serde_json::from_str(&session_settings(agent, &managed_text, None, None, &[]).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(keys, ["disableAllHooks", "hooks", "permissions", "statusLine"]);
             assert_eq!(out["disableAllHooks"], false);
@@ -1676,29 +1699,44 @@ mod agent_files {
             r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
             "not json",
         ] {
-            assert!(session_settings(bad, &managed, None, None).is_err(), "{bad}");
+            assert!(session_settings(bad, &managed, None, None, &[]).is_err(), "{bad}");
         }
         // managed 沒有 hooks 或 statusLine (格式不符)：拒絕 (fail closed)
-        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None).is_err());
-        assert!(session_settings("{}", "[]", None, None).is_err());
+        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None, &[]).is_err());
+        assert!(session_settings("{}", "[]", None, None, &[]).is_err());
         // Agent 的 permission mode：寫成 defaultMode，bypass 仍被 managed 禁用；bypass 與變形拒絕
         let v: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None, &[]).unwrap()).unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
         let none: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, None, None).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, None, None, &[]).unwrap()).unwrap();
         assert!(none.get("env").is_none());
         let off: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, None, Some(0)).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, None, Some(0), &[]).unwrap()).unwrap();
         assert_eq!(off["env"], serde_json::json!({"DISABLE_AUTO_COMPACT": "1"}));
         let at: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, None, Some(70)).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, None, Some(70), &[]).unwrap()).unwrap();
         assert_eq!(at["env"], serde_json::json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}));
-        assert!(session_settings("{}", &managed, None, Some(101)).is_err());
+        assert!(session_settings("{}", &managed, None, Some(101), &[]).is_err());
+        // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
+        let off_tools: serde_json::Value = serde_json::from_str(
+            &session_settings("{}", &managed, None, None, &["WebFetch".into(), "WebSearch".into()]).unwrap(),
+        )
+        .unwrap();
+        let deny = off_tools["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.contains(&"WebFetch".into()));
+        assert_eq!(deny.iter().filter(|r| *r == "WebSearch").count(), 1);
+        assert!(deny.len() > 2, "managed deny rules are kept");
+        for bad in ["Bash(rm *)", "*", "webfetch", "mcp__uran__push"] {
+            assert!(
+                session_settings("{}", &managed, None, None, &[bad.into()]).is_err(),
+                "{bad}"
+            );
+        }
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
-            assert!(session_settings("{}", &managed, Some(bad), None).is_err(), "{bad}");
+            assert!(session_settings("{}", &managed, Some(bad), None, &[]).is_err(), "{bad}");
         }
     }
 

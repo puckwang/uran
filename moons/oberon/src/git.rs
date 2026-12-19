@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::checkout::{Ctx, Verdict, child};
 use tokio::process::Command;
 
 /// 可能把 git 導向其他 repo、物件庫或程式的環境變數，一律清除。
@@ -392,36 +393,39 @@ impl Git {
         Ok(parse_gitmodules(&out))
     }
 
-    /// `roots` (commit) 的 tree 中，名稱符合 `hit` 的路徑 (`(路徑, 是目錄)`；符合的目錄不再往下)。
+    /// `roots` (commit) 的 tree 中，`judge` 判定為排除的路徑 (`(路徑, 是目錄)`；排除的目錄不再往下)。
+    /// `judge(名稱, 所在位置)`：子目錄的位置由 [`child`] 決定。
     /// 以一個 `git cat-file --batch` 讀取 tree 物件，同一個 tree 只讀一次 (分支之間共用的子目錄不重複)；
     /// tree 數、項目數、結果數有上限，超過時錯誤 (fail closed)。
     pub async fn tree_hits(
         &self,
         dir: &Path,
         roots: &[String],
-        hit: impl Fn(&str) -> bool,
+        judge: impl Fn(&str, Ctx) -> Verdict,
     ) -> Result<std::collections::BTreeSet<(String, bool)>, String> {
         let (trees, root_ids) = self.read_trees(dir, roots).await?;
-        // 每個 tree 底下 (任何深度) 是否有符合的名稱：DAG 的後序 (以明確的 stack，不遞迴)
-        let mut has: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+        // (tree, 所在位置) 底下 (任何深度) 是否有排除的名稱：DAG 的後序 (以明確的 stack，不遞迴)
+        let mut has: std::collections::HashMap<(&str, Ctx), bool> = std::collections::HashMap::new();
         for root in &root_ids {
-            let mut stack: Vec<(&str, bool)> = vec![(root.as_str(), false)];
-            while let Some((id, expanded)) = stack.pop() {
-                if has.contains_key(id) {
+            let mut stack: Vec<((&str, Ctx), bool)> = vec![((root.as_str(), Ctx::Top), false)];
+            while let Some((key, expanded)) = stack.pop() {
+                if has.contains_key(&key) {
                     continue;
                 }
-                let node = &trees[id];
+                let node = &trees[key.0];
                 if expanded {
-                    let v = node
-                        .entries
-                        .iter()
-                        .any(|e| hit(&e.name) || (e.tree && has[e.id.as_str()]));
-                    has.insert(id, v);
+                    let v = node.entries.iter().any(|e| match judge(&e.name, key.1) {
+                        Verdict::Drop => true,
+                        v => e.tree && has[&(e.id.as_str(), child(key.1, v))],
+                    });
+                    has.insert(key, v);
                 } else {
-                    stack.push((id, true));
-                    for e in node.entries.iter().filter(|e| e.tree && !hit(&e.name)) {
-                        if !has.contains_key(e.id.as_str()) {
-                            stack.push((e.id.as_str(), false));
+                    stack.push((key, true));
+                    for e in node.entries.iter().filter(|e| e.tree) {
+                        let v = judge(&e.name, key.1);
+                        let sub = (e.id.as_str(), child(key.1, v));
+                        if v != Verdict::Drop && !has.contains_key(&sub) {
+                            stack.push((sub, false));
                         }
                     }
                 }
@@ -429,23 +433,24 @@ impl Git {
         }
         let mut out = std::collections::BTreeSet::new();
         for root in &root_ids {
-            let mut stack: Vec<(String, &str)> = vec![(String::new(), root.as_str())];
-            while let Some((prefix, id)) = stack.pop() {
+            let mut stack: Vec<(String, (&str, Ctx))> = vec![(String::new(), (root.as_str(), Ctx::Top))];
+            while let Some((prefix, (id, ctx))) = stack.pop() {
                 for e in &trees[id].entries {
                     let path = if prefix.is_empty() {
                         e.name.clone()
                     } else {
                         format!("{prefix}/{}", e.name)
                     };
-                    if hit(&e.name) {
+                    let v = judge(&e.name, ctx);
+                    if v == Verdict::Drop {
                         out.insert((path, e.tree));
                         if out.len() > MAX_TREE_HITS {
                             return Err(format!(
                                 "the repository has more than {MAX_TREE_HITS} Claude settings paths"
                             ));
                         }
-                    } else if e.tree && has[e.id.as_str()] {
-                        stack.push((path, e.id.as_str()));
+                    } else if e.tree && has[&(e.id.as_str(), child(ctx, v))] {
+                        stack.push((path, (e.id.as_str(), child(ctx, v))));
                     }
                 }
             }

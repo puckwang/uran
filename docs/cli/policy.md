@@ -8,6 +8,8 @@
 uran network allow example.com
 uran network allow .example.com --yes      # 含所有子網域
 uran network allow github.com              # agent 要用 GitHub 時 (另需 uran secret set github)
+uran network pause github.com              # 暫停：留在清單上，但不允許連線
+uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
 ```
 
@@ -24,6 +26,13 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
     - WebUI 用同一套規則
 - **套用**：網域：執行中的 egress 重新載入，不中斷其他連線；套件：重建執行中的 portia
     - 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](../architecture.md#白名單的套用)
+- **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
+    - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
+    - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
+    - `api.anthropic.com`、`platform.claude.com` 不能暫停
+    - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
+    - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
+    - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
 

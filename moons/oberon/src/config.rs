@@ -113,7 +113,7 @@ pub struct Init {
     pub allow: Allow,
     pub mr: KindConfig,
     pub issue: KindConfig,
-    /// 保留的 repo Claude 設定層 (其餘以 sparse-checkout 排除)：`claude_md`、`claude_dir`、`mcp`
+    /// 保留的 repo Claude 設定層 (其餘以 sparse-checkout 排除)：`claude_md`、`claude_rules`、`claude_dir`、`mcp`
     pub keep_repo_claude: Vec<String>,
     pub poll_secs: u64,
     /// 啟用時間 (RFC 3339)：之前建立的 To-Do 不處理
@@ -346,9 +346,9 @@ impl Init {
             .keep_repo_claude
             .iter()
             .all(|l| crate::checkout::LAYERS.contains(&l.as_str()))
-            || self.keep_repo_claude.len() > crate::checkout::LAYERS.len()
+            || (1..self.keep_repo_claude.len()).any(|i| self.keep_repo_claude[..i].contains(&self.keep_repo_claude[i]))
         {
-            return Err("keep_repo_claude must be claude_md, claude_dir or mcp".into());
+            return Err("keep_repo_claude must be claude_md, claude_rules, claude_dir or mcp".into());
         }
         if self.allow.create_mr && !self.allow.push {
             return Err("allow.create_mr needs allow.push".into());
@@ -577,11 +577,13 @@ pub(crate) mod tests {
         let mut c = sample();
         c.scope = Scope::default();
         assert!(c.validate().is_err(), "no scope");
-        // 保留的層：只能是三層之一
+        // 保留的層：只能是四層之一，不可重複
         for bad in [
             vec!["claude"],
             vec!["CLAUDE_MD"],
             vec!["claude_md", "claude_md", "mcp", "claude_dir"],
+            vec!["claude_rules", "claude_rules"],
+            vec!["claude_rules/"],
         ] {
             let mut c = sample();
             c.keep_repo_claude = bad.iter().map(|s| s.to_string()).collect();

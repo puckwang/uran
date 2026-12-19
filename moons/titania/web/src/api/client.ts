@@ -101,8 +101,9 @@ function dropCsrf(used: string | null): void {
   setCsrf(null);
 }
 
-export function hasCsrf(): boolean {
-  return csrf !== null;
+/** 串流用得到 token：本分頁有，或別的分頁登入後存在 localStorage (共用串流的 leader 可能停在登入頁) */
+export function canStream(): boolean {
+  return csrf !== null || storedCsrf() !== null;
 }
 
 /** 收到 401 或 403 時呼叫 (清掉 token 後回登入頁) */

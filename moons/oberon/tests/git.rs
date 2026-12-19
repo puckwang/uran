@@ -409,6 +409,159 @@ async fn tampered_sparse_checkout_is_detected() {
     assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep));
 }
 
+/// 只保留 `.claude/rules/` (`claude_rules`，不含 `claude_dir`)：任何深度、大小寫變形的 `rules/` 留下，
+/// `.claude/` 底下其他項目、`ruleſ` 變形、rules 內不保留的層都排除；sparse-checkout、tree 掃描、移除、完整性檢查四者一致
+#[tokio::test]
+async fn rules_only_keeps_claude_rules() {
+    use oberon::checkout::{judge, sparse_intact, strip_claude_files};
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    let kept = [
+        "README.md",
+        "CLAUDE.md",
+        ".claude/rules/style.md",
+        ".claude/rules/CLAUDE.md",
+        "sub/.Claude/Rules/deep/a.md",
+        "x/rules/y.md",
+    ];
+    let gone = [
+        ".claude/settings.json",
+        ".claude/hooks/x.sh",
+        ".claude/rules.md",
+        ".claude/ruleſ/x.md",
+        ".claude/rules/.mcp.json",
+        ".claude/rules/sub/.claude/settings.json",
+        "sub/.Claude/skills/s/SKILL.md",
+        ".mcp.json",
+    ];
+    for f in kept.iter().chain(gone.iter()) {
+        let p = up.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "init"]);
+    let keep: Vec<String> = vec!["claude_md".into(), "claude_rules".into()];
+    let (repo, patterns) = sparse_clone(format!("file://{}", up.display()), keep.clone(), tmp.path().join("a")).await;
+    for f in kept {
+        assert!(repo.join(f).exists(), "{f}: {patterns}");
+    }
+    for f in gone {
+        assert!(!repo.join(f).exists(), "{f}: {patterns}");
+    }
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean");
+    assert!(sparse_intact(&repo, &keep));
+
+    // tree 掃描：排除的路徑停在最上層被排除的那一段，保留的 rules 不列出
+    let git = Git::FILE_FOR_TESTS;
+    let head = sh(&repo, &["rev-parse", "HEAD"]);
+    let hits = git
+        .tree_hits(&repo, &[head], |name, ctx| judge(&keep, name, ctx))
+        .await
+        .unwrap();
+    let paths: Vec<&str> = hits.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude/hooks",
+            ".claude/rules.md",
+            ".claude/rules/.mcp.json",
+            ".claude/rules/sub/.claude",
+            ".claude/ruleſ",
+            ".claude/settings.json",
+            ".mcp.json",
+            "sub/.Claude/skills",
+        ]
+    );
+
+    // 繞過：排除的目錄底下 (任何深度) 再放 `.claude/rules/`，只靠 sparse-checkout (agent 自己 fetch、checkout，
+    // 沒有 strip_claude_files) 也不能出現；kept 的 rules 底下再出現的 `.claude/` 也排除
+    let sneaky = [
+        ".claude/commands/.claude/rules/evil.md",
+        ".claude/agents/.claude/rules/a.md",
+        ".claude/agents/x/y/.CLAUDE/RULES/a.md",
+        "sub/.claude/hooks/.claude/rules/x.md",
+        ".claude/rules/x/.claude/rules/n.md",
+        ".claude/.claude/rules/z.md",
+    ];
+    for f in sneaky {
+        let p = up.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    std::fs::write(up.join(".claude/rules/style.md"), "y").unwrap();
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "sneaky"]);
+    sh(&repo, &["fetch", "-q", &format!("file://{}", up.display()), "main"]);
+    sh(&repo, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".claude/rules/style.md")).unwrap(),
+        "y"
+    );
+    for f in sneaky {
+        assert!(!repo.join(f).exists(), "{f}: {patterns}");
+    }
+    let head = sh(&repo, &["rev-parse", "HEAD"]);
+    let hits = git
+        .tree_hits(&repo, &[head], |name, ctx| judge(&keep, name, ctx))
+        .await
+        .unwrap();
+    for p in [
+        ".claude/commands",
+        ".claude/agents",
+        "sub/.claude/hooks",
+        ".claude/rules/x/.claude",
+        ".claude/.claude",
+    ] {
+        assert!(hits.contains(&(p.to_string(), true)), "{p}: {hits:?}");
+    }
+
+    // 第二道防線：直接放在目錄中的也只留下 rules
+    let plain = tmp.path().join("plain");
+    for f in kept.iter().chain(gone.iter()) {
+        let p = plain.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    strip_claude_files(&plain, &keep).unwrap();
+    for f in kept {
+        assert!(plain.join(f).exists(), "{f}");
+    }
+    for f in gone {
+        assert!(!plain.join(f).exists(), "{f}");
+    }
+
+    // 還原被排除的設定：視為不完整
+    for f in [
+        ".claude/settings.json",
+        "sub/.Claude/skills/s/SKILL.md",
+        ".claude/RULEſ/x.md",
+    ] {
+        let (r, _) = sparse_clone(
+            format!("file://{}", up.display()),
+            keep.clone(),
+            tmp.path().join(format!("r{}", f.len())),
+        )
+        .await;
+        let p = r.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{}").unwrap();
+        assert!(!sparse_intact(&r, &keep), "{f}");
+    }
+
+    // 不保留 rules：整個 .claude 都排除
+    let (none, _) = sparse_clone(
+        format!("file://{}", up.display()),
+        vec!["claude_md".into()],
+        tmp.path().join("b"),
+    )
+    .await;
+    assert!(!none.join(".claude").exists() && !none.join("sub/.Claude").exists());
+    assert!(none.join("x/rules/y.md").exists());
+}
+
 /// 排除清單：換行無法表示 (fail closed)；特殊字元跳脫
 #[test]
 fn sparse_patterns_escape_and_refuse() {

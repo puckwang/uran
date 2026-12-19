@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, openStream, parseStreamBlock, setCsrf, setUnauthorizedHandler, type StreamEvent } from "../src/api/client";
-import { BACKOFF, backoffMs, isOffline, olderThan, SETTLE_MS, StreamHub, topicSet } from "../src/lib/stream";
+import { asShareMsg, BACKOFF, backoffMs, BEAT_MS, chunk, MAX_TOPICS, isOffline, olderThan, SETTLE_MS, type Share, type ShareMsg, StreamHub, topicSet, WANT_TTL_MS } from "../src/lib/stream";
 
 describe("SSE 事件的解析", () => {
   it("只取 event: data 的一行 JSON", () => {
@@ -56,33 +56,13 @@ describe("重試與訂閱的集合", () => {
   });
 });
 
-/** 假的連線與計時器 */
-function harness() {
-  const opened: { topics: string[]; emit: (e: StreamEvent) => void; end: (err?: unknown) => void; signal: AbortSignal }[] = [];
+type Opened = { topics: string[]; emit: (e: StreamEvent) => void; end: (err?: unknown) => void; signal: AbortSignal; done?: boolean };
+
+/** 假的時鐘與計時器 (多個分頁共用) */
+function clock() {
   const timers = new Map<number, { fn: () => void; at: number }>();
   let now = 0;
   let next = 1;
-  let hidden = false;
-  let loggedIn = true;
-  const hub = new StreamHub({
-    open: (topics, onEvent, signal) =>
-      new Promise<void>((resolve, reject) => {
-        const end = (err?: unknown) => (err === undefined ? resolve() : reject(err));
-        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-        opened.push({ topics, emit: onEvent, end, signal });
-      }),
-    hidden: () => hidden,
-    loggedIn: () => loggedIn,
-    setTimeout: (fn, ms) => {
-      const id = next++;
-      timers.set(id, { fn, at: now + ms });
-      return id;
-    },
-    clearTimeout: (id) => {
-      timers.delete(id);
-    },
-    now: () => now,
-  });
   const advance = async (ms: number) => {
     now += ms;
     for (;;) {
@@ -96,9 +76,47 @@ function harness() {
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
   return {
+    advance,
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = next++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      timers.delete(id);
+    },
+    now: () => now,
+  };
+}
+
+/** 假的連線：一個分頁的 */
+function harness(c = clock(), share?: Share) {
+  const opened: Opened[] = [];
+  let hidden = false;
+  let loggedIn = true;
+  const hub = new StreamHub({
+    open: (topics, onEvent, signal) =>
+      new Promise<void>((resolve, reject) => {
+        const o: Opened = { topics, emit: onEvent, end: () => {}, signal };
+        o.end = (err?: unknown) => {
+          o.done = true;
+          if (err === undefined) resolve();
+          else reject(err);
+        };
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        opened.push(o);
+      }),
+    hidden: () => hidden,
+    loggedIn: () => loggedIn,
+    setTimeout: c.setTimeout,
+    clearTimeout: c.clearTimeout,
+    now: c.now,
+    share,
+  });
+  return {
     hub,
     opened,
-    advance,
+    advance: c.advance,
     setHidden: (v: boolean) => {
       hidden = v;
     },
@@ -106,6 +124,59 @@ function harness() {
       loggedIn = v;
     },
   };
+}
+
+/** 假的 BroadcastChannel 與 Web Locks：訊息不送回自己；鎖依要求的順序給，分頁關閉時交給下一個 */
+function browser() {
+  const c = clock();
+  const tabs: { id: string; listeners: ((m: ShareMsg) => void)[]; closed: boolean }[] = [];
+  const queue: { id: string; fn: () => void }[] = [];
+  let holder: string | null = null;
+  const log: ShareMsg[] = [];
+  const grant = () => {
+    if (holder !== null) return;
+    const w = queue.shift();
+    if (!w) return;
+    holder = w.id;
+    w.fn();
+  };
+  const open = () => {
+    const tab = { id: `tab${tabs.length + 1}`, listeners: [] as ((m: ShareMsg) => void)[], closed: false };
+    tabs.push(tab);
+    const share: Share = {
+      id: tab.id,
+      post: (m) => {
+        if (tab.closed) return;
+        // structured clone 的效果：收到的是複本
+        const copy = JSON.parse(JSON.stringify(m)) as ShareMsg;
+        log.push(copy);
+        for (const t of tabs) if (t !== tab && !t.closed) for (const l of t.listeners) l(copy);
+      },
+      listen: (fn) => tab.listeners.push(fn),
+      lead: (fn) => {
+        queue.push({ id: tab.id, fn });
+        grant();
+      },
+    };
+    const h = harness(c, share);
+    return {
+      ...h,
+      id: tab.id,
+      /** 關閉分頁；crash 為 true 時不送撤回 (當掉或被系統終止) */
+      close: (crash = false) => {
+        if (!crash) h.hub.closing();
+        tab.closed = true;
+        for (const o of h.opened) o.signal.dispatchEvent(new Event("abort"));
+        const i = queue.findIndex((w) => w.id === tab.id);
+        if (i >= 0) queue.splice(i, 1);
+        if (holder === tab.id) {
+          holder = null;
+          grant();
+        }
+      },
+    };
+  };
+  return { open, advance: c.advance, log };
 }
 
 describe("每個分頁一條串流", () => {
@@ -285,5 +356,149 @@ describe("連線狀態 (頁首的離線提示)", () => {
   it("isOffline：status 0 與 5xx", () => {
     expect([0, 500, 503, 400, 401, 404].map((s) => isOffline(new ApiError(s, "x")))).toEqual([true, true, true, false, false, false]);
     expect(isOffline(new Error("x"))).toBe(false);
+  });
+});
+
+describe("分頁與視窗共用一條串流", () => {
+  const live = (o: Opened[]) => o.filter((x) => !x.signal.aborted && !x.done);
+
+  it("只有 leader 連線，訂閱是所有分頁的聯集，事件分給有訂閱的分頁", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    expect(a.hub.leading()).toBe(true);
+    expect(c.hub.leading()).toBe(false);
+    const gotA: string[] = [];
+    const gotC: string[] = [];
+    a.hub.subscribe("/api/agents", (e) => gotA.push(String(e.body)));
+    c.hub.subscribe("/api/chats", (e) => gotC.push(String(e.body)));
+    c.hub.subscribe("/api/agents", (e) => gotC.push(`a${String(e.body)}`));
+    await b.advance(SETTLE_MS);
+    expect(c.opened).toHaveLength(0);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents", "/api/chats"]]);
+    const conn = live(a.opened)[0]!;
+    conn.emit({ topic: "/api/chats", status: 200, age: 0, body: 1 });
+    conn.emit({ topic: "/api/agents", status: 200, age: 0, body: 2 });
+    expect(gotA).toEqual(["2"]);
+    expect(gotC).toEqual(["1", "a2"]);
+  });
+
+  it("分頁取消訂閱或隱藏時從聯集移除；沒人要時 leader 關閉連線", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    a.hub.subscribe("/api/agents", () => {});
+    const off = c.hub.subscribe("/api/chats", () => {});
+    await b.advance(SETTLE_MS);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents", "/api/chats"]]);
+    off();
+    await b.advance(SETTLE_MS);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents"]]);
+    // leader 隱藏：自己的不要了，別的分頁的仍要
+    c.hub.subscribe("/api/tasks", () => {});
+    await b.advance(SETTLE_MS);
+    a.setHidden(true);
+    a.hub.visibilityChanged();
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/tasks"]]);
+    c.setHidden(true);
+    c.hub.visibilityChanged();
+    expect(live(a.opened)).toHaveLength(0);
+  });
+
+  it("leader 關閉時下一個分頁接手，用已知的訂閱立即連線", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    const d = b.open();
+    a.hub.subscribe("/api/agents", () => {});
+    c.hub.subscribe("/api/chats", () => {});
+    d.hub.subscribe("/api/tasks", () => {});
+    await b.advance(SETTLE_MS);
+    a.close();
+    expect(c.hub.leading()).toBe(true);
+    expect(live(c.opened).map((o) => o.topics)).toEqual([["/api/chats", "/api/tasks"]]);
+    expect(d.opened).toHaveLength(0);
+  });
+
+  it("分頁沒有撤回就消失：超過時限後從聯集移除；還在的分頁定期重送", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    const d = b.open();
+    a.hub.subscribe("/api/agents", () => {});
+    c.hub.subscribe("/api/chats", () => {});
+    d.hub.subscribe("/api/tasks", () => {});
+    await b.advance(SETTLE_MS);
+    // c 當掉：沒有撤回，也不再重送
+    c.close(true);
+    await b.advance(WANT_TTL_MS);
+    expect(live(a.opened).at(-1)!.topics).toEqual(["/api/agents", "/api/chats", "/api/tasks"]);
+    await b.advance(BEAT_MS);
+    expect(live(a.opened).at(-1)!.topics).toEqual(["/api/agents", "/api/tasks"]);
+  });
+
+  it("連線狀態由 leader 分給其他分頁", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    c.hub.subscribe("/api/agents", () => {});
+    await b.advance(SETTLE_MS);
+    live(a.opened)[0]!.end(new ApiError(0, "無法連線"));
+    await b.advance(0);
+    expect(c.hub.connection()).toEqual({ offline: true, retryAt: SETTLE_MS + 1000 });
+    await b.advance(1000);
+    live(a.opened)[0]!.emit({ topic: "/api/agents", status: 200, age: 0, body: null });
+    expect(c.hub.connection()).toEqual({ offline: false, retryAt: null });
+  });
+
+  it("聯集超過一條連線的上限 (32) 時拆成多條", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    const topics = (p: string, n: number) => Array.from({ length: n }, (_, i) => `/api/chats/events?id=${p}${String(i).padStart(2, "0")}`);
+    for (const t of topics("a", 20)) a.hub.subscribe(t, () => {});
+    for (const t of topics("c", 20)) c.hub.subscribe(t, () => {});
+    await b.advance(SETTLE_MS);
+    const all = topicSet([...topics("a", 20), ...topics("c", 20)]);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([all.slice(0, 32), all.slice(32)]);
+    expect(chunk([])).toEqual([]);
+    expect(chunk(all).map((x) => x.length)).toEqual([MAX_TOPICS, 8]);
+  });
+
+  it("共用的連線被拒絕 (400) 後改為每個分頁分開：有問題的分頁單獨重試，不拖累其他分頁", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    const gotA: unknown[] = [];
+    a.hub.subscribe("/api/agents", (e) => gotA.push(e.body));
+    c.hub.subscribe("/api/agents", () => {});
+    c.hub.subscribe("/api/old-topic", () => {});
+    await b.advance(SETTLE_MS);
+    live(a.opened)[0]!.end(new ApiError(400, "invalid topic"));
+    await b.advance(0);
+    // 自己的與另一個分頁其餘的分開；已由別條連線取得的 topic 不重複
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents"], ["/api/old-topic"]]);
+    const bad = live(a.opened)[1]!;
+    bad.end(new ApiError(400, "invalid topic"));
+    await b.advance(0);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents"]]);
+    live(a.opened)[0]!.emit({ topic: "/api/agents", status: 200, age: 0, body: 1 });
+    expect(gotA).toEqual([1]);
+    // 有問題的那條依退避重試
+    await b.advance(1000);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents"], ["/api/old-topic"]]);
+  });
+
+  it("收到的訊息只接受預期的形狀", () => {
+    expect(asShareMsg({ t: "want", id: "x", topics: ["/api/agents"] })).toEqual({ t: "want", id: "x", topics: ["/api/agents"] });
+    expect(asShareMsg({ t: "want", id: "x", topics: [1] })).toBeNull();
+    expect(asShareMsg({ t: "want", topics: [] })).toBeNull();
+    expect(asShareMsg({ t: "conn", c: { offline: "yes", retryAt: null } })).toBeNull();
+    expect(asShareMsg({ t: "conn", c: { offline: true, retryAt: "1" } })).toBeNull();
+    expect(asShareMsg({ t: "conn", c: { offline: true, retryAt: 5, extra: 1 } })).toEqual({ t: "conn", c: { offline: true, retryAt: 5 } });
+    expect(asShareMsg({ t: "event", e: { topic: 1, age: 0 } })).toBeNull();
+    expect(asShareMsg({ t: "nope" })).toBeNull();
+    expect(asShareMsg(null)).toBeNull();
+    expect(asShareMsg("want")).toBeNull();
   });
 });

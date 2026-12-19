@@ -1,0 +1,36 @@
+/** 可以在 Agent 關掉的 Claude Code 內建 tool (同 proto 的 `BUILTIN_TOOLS`；伺服器只接受這些名稱) */
+export const BUILTIN_TOOLS: readonly string[] = [
+  "Agent",
+  "AskUserQuestion",
+  "Bash",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Edit",
+  "EnterPlanMode",
+  "EnterWorktree",
+  "ExitPlanMode",
+  "ExitWorktree",
+  "Glob",
+  "Grep",
+  "LSP",
+  "Monitor",
+  "NotebookEdit",
+  "PushNotification",
+  "Read",
+  "Skill",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskStop",
+  "TaskUpdate",
+  "TodoWrite",
+  "ToolSearch",
+  "WebFetch",
+  "WebSearch",
+  "Workflow",
+  "Write",
+];
+
+export const DISABLED_TOOLS_HELP =
+  "勾選的內建 tool 從這個 Agent 的 context 拿掉 (session 與任務回合都套用，下一個 session 或回合生效)，可省下 tool 清單的 token。只能關，不能打開 uran 已禁止的 tool。";

@@ -225,3 +225,24 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
   await settle(page);
   await done();
 });
+
+test("網路白名單：暫停留在清單上，恢復前確認；Claude Code 必要的網域不能暫停", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/network");
+  const row = (d: string) => page.locator("table.grid tbody tr").filter({ hasText: d });
+  await expect(row("api.anthropic.com").getByRole("button", { name: "暫停" })).toHaveCount(0);
+  const crates = row(".static.crates.io");
+  await crates.getByRole("button", { name: "暫停" }).click();
+  await expect(crates).toContainText("已暫停");
+  await crates.getByRole("button", { name: "恢復" }).click();
+  const dialog = page.getByRole("dialog", { name: "恢復網域" });
+  await expect(dialog).toContainText("恢復 .static.crates.io？");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(crates).toContainText("已暫停");
+  await crates.getByRole("button", { name: "恢復" }).click();
+  await page.getByRole("dialog", { name: "恢復網域" }).getByRole("button", { name: "恢復" }).click();
+  await expect(crates).toContainText("允許");
+  await expect(crates.getByRole("button", { name: "暫停" })).toBeVisible();
+  await done();
+});

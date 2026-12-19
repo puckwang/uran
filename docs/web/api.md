@@ -53,7 +53,8 @@
 | `POST /api/tasks/{id}/drafts/delete` | 刪除一則：`{draft_id}` |
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
-| `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單 |
+| `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
+| `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |

@@ -292,6 +292,132 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
     }
 }
 
+/// 自動刪除的 mirror：沒有登記的 repo 使用、最後一次 fetch 早於 `days` 天前 (`gitlab.mirror_retention_days`；
+/// 0 為不刪)。讀不到 fetch 時間的不刪
+pub fn stale_mirrors(
+    mirrors: &[(u64, Option<i64>)],
+    used: &std::collections::BTreeSet<u64>,
+    days: u32,
+    now_ms: i64,
+) -> Vec<u64> {
+    if days == 0 {
+        return Vec::new();
+    }
+    let cutoff = now_ms.saturating_sub(i64::from(days) * 86_400_000);
+    mirrors
+        .iter()
+        .filter(|(id, fetched)| !used.contains(id) && fetched.is_some_and(|t| t < cutoff))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// alternates 一行指到的 mirror：`/mirrors/<id>.git/objects` (oberon 寫的格式，可有結尾的 `/`)
+fn alternate_mirror(line: &str) -> Option<u64> {
+    let rest = line.trim().strip_prefix("/mirrors/")?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let id = rest.strip_suffix(".git/objects")?;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
+
+/// [`alternates_in_use`] 最多看這麼多個目錄項目、這麼深；超過就不知道 (不刪)
+const SCAN_ENTRIES: usize = 500_000;
+const SCAN_DEPTH: usize = 16;
+
+/// workspace 裡仍以 alternates 借用 mirror 的 repo (含 `.git/modules` 的 submodule；登記已移除但資料夾還在的也算)。
+/// 不跟隨 symlink；略過 `node_modules` 與有 `CACHEDIR.TAG` 的快取目錄 (例如 cargo 的 `target`)。
+/// 讀不到 workspace、目錄太多或太深時為 `None` (不刪任何 mirror)
+pub fn alternates_in_use(workspace: &std::path::Path) -> Option<std::collections::BTreeSet<u64>> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut stack = vec![(workspace.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
+    std::fs::read_dir(workspace).ok()?;
+    while let Some((dir, depth)) = stack.pop() {
+        if let Ok(text) = std::fs::read_to_string(dir.join("objects/info/alternates")) {
+            used.extend(text.lines().filter_map(alternate_mirror));
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries {
+            seen += 1;
+            if seen > SCAN_ENTRIES {
+                return None;
+            }
+            let Ok(e) = e else { continue };
+            // file_type 不跟隨 symlink
+            if !e.file_type().is_ok_and(|t| t.is_dir()) || e.file_name() == "node_modules" {
+                continue;
+            }
+            let path = e.path();
+            if path.join("CACHEDIR.TAG").is_file() {
+                continue;
+            }
+            if depth + 1 > SCAN_DEPTH {
+                return None;
+            }
+            stack.push((path, depth + 1));
+        }
+    }
+    Some(used)
+}
+
+/// daemon 的 mirror 清理 (每小時)：[`stale_mirrors`] 逐一經 oberon 刪除 (oberon 持鎖後再檢查一次，最近 10 分鐘有交付的
+/// 拒絕)。workspace 裡仍有 repo 以 alternates 借用的不刪 ([`alternates_in_use`]，看不完時整次不刪)。
+/// 刪除前再讀一次登記的 repo；稽核先寫 (`via: daemon`)，寫不進去就不刪。回傳刪掉的專案 id
+pub fn prune_mirrors(
+    ctx: &Context,
+    link: &super::oberon::Oberon,
+    workspace: &std::path::Path,
+    days: u32,
+    now_ms: i64,
+) -> Vec<u64> {
+    let list = super::web_agents::mirror_dirs(&ctx.home);
+    let used = |store: &Store| -> Option<std::collections::BTreeSet<u64>> {
+        Some(store.repos(None).ok()?.into_iter().map(|r| r.project_id).collect())
+    };
+    let Ok(store) = Store::open_at(&ctx.home.path(crate::tasks::FILE), None) else {
+        return Vec::new();
+    };
+    let Some(before) = used(&store) else {
+        return Vec::new();
+    };
+    let stale = stale_mirrors(&list, &before, days, now_ms);
+    if stale.is_empty() {
+        return Vec::new();
+    }
+    let Some(borrowed) = alternates_in_use(workspace) else {
+        dlog!("mirror cleanup skipped: the workspace could not be scanned completely");
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for id in stale.into_iter().filter(|id| !borrowed.contains(id)) {
+        // 這段期間可能有新的登記 (clone)：再確認一次
+        if used(&store).is_none_or(|u| u.contains(&id)) {
+            continue;
+        }
+        let fields = json!({"op": "delete", "project_id": id, "via": "daemon", "retention_days": days});
+        if crate::audit::Audit::open_host(&ctx.home.root)
+            .and_then(|a| a.try_record("mirror", fields))
+            .is_err()
+        {
+            break;
+        }
+        match link.call(
+            "mirror_remove",
+            json!({"project_id": id}),
+            std::time::Duration::from_secs(120),
+        ) {
+            Ok(v) if v.get("removed").and_then(serde_json::Value::as_bool) == Some(true) => removed.push(id),
+            Ok(_) => {}
+            Err(e) => dlog!("mirror {id}: {}", crate::sanitize::terminal_safe(&e.0)),
+        }
+    }
+    removed
+}
+
 /// `migrations.list`：等待確認的設定遷移 (最多一個)
 pub(super) fn migrations_list(ctx: &Context, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
@@ -336,6 +462,98 @@ mod tests {
     use super::*;
 
     const CRED: &str = "registry-token-12345";
+
+    /// alternates 的格式：只認 oberon 寫的 `/mirrors/<數字>.git/objects`；路徑穿越、相對路徑、其他目錄不算
+    #[test]
+    fn alternate_mirror_only_accepts_the_oberon_format() {
+        for (line, want) in [
+            ("/mirrors/42.git/objects", Some(42)),
+            ("/mirrors/42.git/objects/", Some(42)),
+            ("  /mirrors/7.git/objects\r", Some(7)),
+            ("/mirrors/../42.git/objects", None),
+            ("/mirrors/4a.git/objects", None),
+            ("/mirrors/.git/objects", None),
+            ("/mirrors/+1.git/objects", None),
+            ("mirrors/42.git/objects", None),
+            ("/other/42.git/objects", None),
+            ("/mirrors/42.git", None),
+            ("/mirrors/99999999999999999999999.git/objects", None),
+        ] {
+            assert_eq!(alternate_mirror(line), want, "{line:?}");
+        }
+    }
+
+    /// workspace 掃描：登記已移除但資料夾還在的 repo、submodule 的 gitdir 都算；symlink 不跟隨；
+    /// node_modules 與快取目錄略過；讀不到 workspace 為 None
+    #[test]
+    fn alternates_in_workspace_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let put = |rel: &str, text: &str| {
+            let p = ws.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put("main/app/.git/objects/info/alternates", "/mirrors/1.git/objects\n");
+        put(
+            "main/app/.git/modules/lib/objects/info/alternates",
+            "/mirrors/2.git/objects\n",
+        );
+        put(
+            "rev/deep/a/b/c/.git/objects/info/alternates",
+            "/mirrors/3.git/objects\n",
+        );
+        put(
+            "main/app/node_modules/x/.git/objects/info/alternates",
+            "/mirrors/4.git/objects\n",
+        );
+        put(
+            "main/app/target/CACHEDIR.TAG",
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        put(
+            "main/app/target/.git/objects/info/alternates",
+            "/mirrors/5.git/objects\n",
+        );
+        let outside = dir.path().join("outside/.git/objects/info");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("alternates"), "/mirrors/6.git/objects\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside"), ws.join("link")).unwrap();
+        let got = alternates_in_use(&ws).unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(alternates_in_use(&dir.path().join("missing")).is_none());
+        // 太深：看不完就不知道
+        let mut deep = ws.clone();
+        for _ in 0..=SCAN_DEPTH {
+            deep = deep.join("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(alternates_in_use(&ws).is_none());
+    }
+
+    /// 自動刪除：使用中、讀不到 fetch 時間、還沒超過天數 (含剛好等於) 的不刪；0 天為關閉
+    #[test]
+    fn stale_mirrors_are_only_unused_and_old() {
+        let day = 86_400_000_i64;
+        let now = 100 * day;
+        let list = [
+            (1, Some(now - 31 * day)),
+            (2, Some(now - 31 * day)),
+            (3, Some(now - 30 * day)),
+            (4, None),
+            (5, Some(now - 5 * day)),
+            (6, Some(now + day)),
+            (7, Some(now - 30 * day - 1)),
+        ];
+        let used = std::collections::BTreeSet::from([2]);
+        assert_eq!(stale_mirrors(&list, &used, 30, now), [1, 7]);
+        assert!(stale_mirrors(&list, &used, 0, now).is_empty());
+        assert_eq!(stale_mirrors(&list, &used, 1, now), [1, 3, 5, 7]);
+        assert_eq!(
+            stale_mirrors(&list, &Default::default(), 3650, i64::MIN),
+            Vec::<u64>::new()
+        );
+    }
 
     fn ctx() -> (tempfile::TempDir, Context) {
         let tmp = tempfile::tempdir().unwrap();

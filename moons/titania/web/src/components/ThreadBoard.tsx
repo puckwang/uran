@@ -6,6 +6,7 @@ import { useState } from "react";
 import type { ChatView } from "../api/types";
 import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
 import { Icon } from "./Icon";
+import { NewWindowItem } from "./NewWindowItem";
 import { chatRing } from "./NavChats";
 import { api } from "../api/client";
 import { canClose } from "../lib/chat";
@@ -61,7 +62,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
           )}
         </span>
       </a>
-      {/* 「⋯」：在整頁開啟、封存 (回合結束的才能封存) */}
+      {/* 「⋯」：在整頁或新視窗開啟、封存 (回合結束的才能封存) */}
       <Menu label={`Thread 操作：${clean(c.title)}`} title="Thread 操作" buttonClass="icon-btn co-more" disabled={busy} button={<Icon name="more" />}>
         {({ close }) => (
           <>
@@ -69,6 +70,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
               <Icon name="expand" />
               開成整頁
             </a>
+            <NewWindowItem url={href({ page: "chats", id: c.id })} close={close} />
             {onArchive && canClose(c.state) && (
               <button
                 type="button"
