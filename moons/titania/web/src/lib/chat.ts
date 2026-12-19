@@ -283,7 +283,7 @@ export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fol
 /**
  * 依序分成列 (不顯示 [`hiddenItem`])：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
  * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
- * (開了 Thread 的 `spawn_thread` 除外：留著連結)。執行中的 tool 另由對話底部的執行列顯示
+ * (開了 Thread 的 `spawn_thread` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
  */
 export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false): ItemRow[] {
   const rows: ItemRow[] = [];
@@ -291,7 +291,7 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
     const index = start + j;
     if (hiddenItem(item)) return;
     const last = rows[rows.length - 1];
-    if ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null)) {
+    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null))) {
       if (last?.kind === "fold") last.items.push(item);
       else rows.push({ kind: "fold", items: [item], index });
     } else rows.push({ kind: "item", item, index });
@@ -341,6 +341,78 @@ export function spawnedThread(it: Item): { id: string; agent: string } | null {
   } catch {
     return null;
   }
+}
+
+/** Agent 的選擇題 (AskUserQuestion) 的一題 */
+export interface Question {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+/** 選擇題的上限：題數、每題的選項數、每段文字的字元數 (超過時不顯示成選項，照一般 tool 呼叫顯示) */
+const MAX_QUESTIONS = 4;
+const MAX_OPTIONS = 6;
+const MAX_QUESTION_CHARS = 1000;
+
+/**
+ * AskUserQuestion 的 tool 呼叫 → 題目與選項 (純文字，控制字元已清除)；其他 tool、輸入被截斷、格式不符或超過上限時為 null。
+ * core 不把它當權限詢問：直接拒絕並請 agent 結束回合，使用者點選項即送出下一則訊息
+ */
+export function askQuestions(it: Item): Question[] | null {
+  if (it.kind !== "tool" || it.tool !== "AskUserQuestion" || it.inputTruncated || it.input === "") return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(it.input);
+  } catch {
+    return null;
+  }
+  const text = (x: unknown, need: boolean): string | null => {
+    if (x === undefined && !need) return "";
+    if (typeof x !== "string") return null;
+    const t = clean(x).trim();
+    if (t.length > MAX_QUESTION_CHARS || (need && t === "")) return null;
+    return t;
+  };
+  const qs = (v as { questions?: unknown } | null)?.questions;
+  if (!Array.isArray(qs) || qs.length === 0 || qs.length > MAX_QUESTIONS) return null;
+  const out: Question[] = [];
+  for (const q of qs as unknown[]) {
+    if (typeof q !== "object" || q === null) return null;
+    const { question, header, options, multiSelect } = q as Record<string, unknown>;
+    const qt = text(question, true);
+    const ht = text(header, false);
+    if (qt === null || ht === null || !Array.isArray(options) || options.length === 0 || options.length > MAX_OPTIONS) return null;
+    if (multiSelect !== undefined && typeof multiSelect !== "boolean") return null;
+    const opts: Question["options"] = [];
+    for (const o of options as unknown[]) {
+      if (typeof o !== "object" || o === null) return null;
+      const label = text((o as Record<string, unknown>).label, true);
+      const description = text((o as Record<string, unknown>).description, false);
+      if (label === null || description === null || opts.some((x) => x.label === label)) return null;
+      opts.push({ label, description });
+    }
+    out.push({ question: qt, header: ht, options: opts, multiSelect: multiSelect === true });
+  }
+  return out;
+}
+
+/** 還在等回答的選擇題：最後一個 AskUserQuestion 之後沒有使用者的訊息時，它的 seq；否則 null */
+export function openQuestion(items: readonly Item[]): number | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.kind === "user") return null;
+    if (askQuestions(it) !== null) return it.seq;
+  }
+  return null;
+}
+
+/** 回答的訊息：每題一行「題目：選項」(複選以「、」連接)；有題目沒選的不送 (null) */
+export function answerText(questions: readonly Question[], picks: readonly (readonly string[])[]): string | null {
+  if (questions.length === 0 || picks.length !== questions.length || picks.some((p) => p.length === 0)) return null;
+  const lines = questions.map((q, i) => `${q.question}：${picks[i]!.join("、")}`);
+  return lines.length === 1 ? lines[0]! : lines.map((l) => `- ${l}`).join("\n");
 }
 
 /** 送出的文字的上限 (bytes，同 proto 的 MAX_TEXT) */

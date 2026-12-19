@@ -248,6 +248,10 @@ pub struct AgentEntry {
     /// 省略時用 Claude Code 的預設。寫進 session.json 的 `env`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact: Option<u8>,
+    /// 關掉的 Claude Code 內建 tool (`uran_web_proto::agents::BUILTIN_TOOLS`)：寫進 session.json 的 `permissions.deny`
+    /// (只寫名稱，tool 從 context 拿掉)，session 與任務回合都套用
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
 }
 
 fn is_one(n: &u8) -> bool {
@@ -268,6 +272,7 @@ impl Default for AgentEntry {
             icon: None,
             parallel: 1,
             compact: None,
+            disabled_tools: Vec::new(),
         }
     }
 }
@@ -387,6 +392,16 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             return Err(Error::new(format!(
                 "agents.{name}.icon must be one of {}",
                 uran_web_proto::agents::AGENT_ICONS.join(", ")
+            )));
+        }
+        if a.disabled_tools.len() > uran_web_proto::agents::BUILTIN_TOOLS.len()
+            || a.disabled_tools.iter().enumerate().any(|(i, t)| {
+                !uran_web_proto::agents::BUILTIN_TOOLS.contains(&t.as_str()) || a.disabled_tools[..i].contains(t)
+            })
+        {
+            return Err(Error::new(format!(
+                "agents.{name}.disabled_tools must list built-in tools ({}), each once",
+                uran_web_proto::agents::BUILTIN_TOOLS.join(", ")
             )));
         }
         if a.compact.is_some_and(|c| c > 100) {
@@ -544,6 +559,36 @@ mod tests {
     }
 
     /// 自動壓縮：0 到 100；超過範圍拒絕；沒設定時不寫進設定檔
+    #[test]
+    fn disabled_tools_are_checked() {
+        let parsed: AgentEntry = toml::from_str("disabled_tools = [\"WebFetch\", \"Agent\"]").unwrap();
+        assert_eq!(parsed.disabled_tools, ["WebFetch", "Agent"]);
+        assert!(
+            !toml::to_string(&AgentEntry::default())
+                .unwrap()
+                .contains("disabled_tools")
+        );
+        let envs = BTreeMap::new();
+        let with = |tools: &[&str]| {
+            let a = AgentEntry {
+                disabled_tools: tools.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
+            };
+            check(&envs, &BTreeMap::from([("main".to_string(), a)]))
+        };
+        assert!(with(&["WebFetch", "Agent"]).is_ok());
+        for bad in [
+            &["webfetch"][..],
+            &["*"],
+            &["Bash(rm *)"],
+            &["mcp__uran__push"],
+            &["Read", "Read"],
+            &["Read "],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn compact_is_checked() {
         let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 70").unwrap();

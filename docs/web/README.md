@@ -97,17 +97,23 @@ uran start
 
 ### 即時更新
 
-會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的核准通知除外)。同一份資料所有分頁共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
+會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的核准通知除外)。同一份資料所有連線共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
 
 ```
-分頁 A ──POST /api/stream {topics}──┐
-分頁 B ──POST /api/stream {topics}──┤ titania：每個 topic 每 3 或 10 秒取一次，內容改變才推送
-                                    ▼
-                                  core (同時最多 8 個請求，見控制通道)
+分頁 A (leader) ──POST /api/stream {A、B、C 的 topic 聯集}──► titania：每個 topic 每 3 或 10 秒取一次，內容改變才推送
+   ▲  │ BroadcastChannel：事件與連線狀態                          │
+   │  ▼                                                          ▼
+分頁 B、視窗 C (送出自己的 topic)                                core (同時最多 8 個請求，見控制通道)
 ```
 
-- **連線**：每個分頁一條 `POST /api/stream`，body `{"topics": [...]}`
-    - 分頁隱藏時關閉，回到前景時重新連線
+- **連線**：同一個瀏覽器的所有分頁與視窗 (含安裝成 App 的視窗) 共用一條 `POST /api/stream`，body `{"topics": [...]}`
+    - titania 只用 HTTP/1.1，瀏覽器對同一個 origin 最多 6 條連線；共用後開再多視窗也只佔一條
+    - 以 Web Locks 選出一個分頁 (leader) 連線，訂閱為所有分頁的聯集；事件與斷線狀態以 BroadcastChannel 分給其他分頁，各分頁只處理自己訂閱的 topic
+    - 聯集超過 32 個 topic 時拆成多條；共用的連線被拒絕 (400，例如更新後仍開著舊版的分頁) 後，這個 leader 改為每個分頁各一條，有問題的分頁單獨重試
+    - 分頁每 10 秒重送自己的訂閱，關閉時撤回；leader 超過 30 秒沒收到某分頁的訂閱就移除
+    - leader 關閉時鎖釋放，下一個分頁接手並立即重新連線
+    - 瀏覽器沒有 Web Locks 或 BroadcastChannel 時，每個分頁自己連線
+    - 隱藏的分頁不訂閱，回到前景時重新加入；leader 隱藏時仍替其他分頁連線
     - 例外：開啟核准通知時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，增加時發通知
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
     - 瀏覽器 15 秒不讀取時結束
@@ -264,6 +270,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
 | 送出看過的、刪除一則 bot 的 draft note | `tasks.draft_publish`、`tasks.draft_delete` |
 | 加入、移除網路與套件白名單，包括子網域、`*` | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |
+| 暫停、恢復網路白名單上的網域 | `network.pause` |
 | 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
 | 查看系統、Agent 的資源與程序、Agent 的 todo | `system.stats`、`agents.usage`、`agents.todos` |
@@ -298,7 +305,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。

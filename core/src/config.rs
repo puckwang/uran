@@ -28,6 +28,9 @@ pub struct Config {
     /// egress 白名單；`None` 為內建預設
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Vec<String>>,
+    /// 暫停的網域：仍在 `network` 清單上，但不寫進 egress 的白名單 (`uran network pause`)。只比對清單上的原樣
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_paused: Vec<String>,
     #[serde(default)]
     pub package: Packages,
     #[serde(default)]
@@ -347,6 +350,8 @@ pub struct GitlabConfig {
     pub extra_branch_prefixes: Vec<String>,
     /// 輪詢間隔 (秒)
     pub poll_interval: u64,
+    /// 沒有登記的 repo 使用、最後一次 fetch 超過這麼多天的 mirror，daemon 自動刪除；0 為不自動刪除
+    pub mirror_retention_days: u32,
     /// `internal` (預設) 或 `public`
     pub comment_visibility: String,
     /// agent 的留言與回覆、送出審查的總結、MR 描述的前綴與後綴 (一行，[`MAX_COMMENT_AFFIX`] 個字元內；
@@ -463,11 +468,16 @@ impl AllowConfig {
     }
 }
 
-/// repo 內 Claude 設定的三層
-pub const REPO_CLAUDE_LAYERS: [&str; 3] = ["claude_md", "claude_dir", "mcp"];
+/// `gitlab.mirror_retention_days` 的預設與上限 (天)
+pub const DEFAULT_MIRROR_RETENTION_DAYS: u32 = 30;
+pub const MAX_MIRROR_RETENTION_DAYS: u32 = 3650;
 
-/// `[gitlab.repo_claude]`：clone 下來的 repo 保留哪些 Claude 設定 (`claude_md`：`CLAUDE.md`；`claude_dir`：`.claude/`
-/// 的 skills、commands、agents、settings 與 hooks；`mcp`：`.mcp.json`)。其餘以 sparse-checkout 排除，不進工作目錄。
+/// repo 內 Claude 設定的四層
+pub const REPO_CLAUDE_LAYERS: [&str; 4] = ["claude_md", "claude_rules", "claude_dir", "mcp"];
+
+/// `[gitlab.repo_claude]`：clone 下來的 repo 保留哪些 Claude 設定 (`claude_md`：`CLAUDE.md`；`claude_rules`：
+/// `.claude/rules/`；`claude_dir`：整個 `.claude/` (skills、commands、agents、rules、settings 與 hooks)；`mcp`：
+/// `.mcp.json`)。其餘以 sparse-checkout 排除，不進工作目錄。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RepoClaudeConfig {
@@ -477,7 +487,7 @@ pub struct RepoClaudeConfig {
 impl Default for RepoClaudeConfig {
     fn default() -> Self {
         Self {
-            keep: vec!["claude_md".into()],
+            keep: vec!["claude_md".into(), "claude_rules".into()],
         }
     }
 }
@@ -681,6 +691,7 @@ impl Default for GitlabConfig {
             branch_prefix: "uran/".into(),
             extra_branch_prefixes: Vec::new(),
             poll_interval: 60,
+            mirror_retention_days: DEFAULT_MIRROR_RETENTION_DAYS,
             comment_visibility: "internal".into(),
             comment_prefix: String::new(),
             comment_suffix: String::new(),
@@ -1185,6 +1196,9 @@ impl GitlabConfig {
         if !(60..=3600).contains(&self.poll_interval) {
             return bad("poll_interval must be 60..=3600 seconds");
         }
+        if self.mirror_retention_days > MAX_MIRROR_RETENTION_DAYS {
+            return bad("mirror_retention_days must be 0..=3650 days");
+        }
         if !matches!(self.comment_visibility.as_str(), "internal" | "public") {
             return bad("comment_visibility must be internal or public");
         }
@@ -1238,7 +1252,7 @@ impl GitlabConfig {
         if !keep.iter().all(|l| REPO_CLAUDE_LAYERS.contains(&l.as_str()))
             || keep.iter().enumerate().any(|(i, l)| keep[..i].contains(l))
         {
-            return bad("repo_claude.keep must list claude_md, claude_dir or mcp (each once)");
+            return bad("repo_claude.keep must list claude_md, claude_rules, claude_dir or mcp (each once)");
         }
         if self.allow.create_mr && !self.allow.push {
             return bad("allow.create_mr needs allow.push");
@@ -2133,6 +2147,12 @@ allow_untrusted_creators = true
         let mut g = base();
         g.projects = vec![ProjectRef::Id(0)];
         assert!(g.check().is_err());
+        // mirror_retention_days：0..=3650 天 (0 為不自動刪除)
+        for (days, ok) in [(0, true), (30, true), (3650, true), (3651, false)] {
+            let mut g = base();
+            g.mirror_retention_days = days;
+            assert_eq!(g.check().is_ok(), ok, "mirror_retention_days {days}");
+        }
         // poll_interval：60..=3600 秒
         for (secs, ok) in [(0, false), (59, false), (60, true), (3600, true), (3601, false)] {
             let mut g = base();

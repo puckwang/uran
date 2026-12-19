@@ -1162,9 +1162,22 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                     if list.len() == before {
                         return Err(format!("{domain} is not in the allowlist"));
                     }
+                    cfg.network_paused.retain(|d| list.contains(d));
                     cfg.network = Some(list);
                     Ok(())
                 },
+            )
+        }
+        // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
+        Op::NetworkPause(a) => {
+            let (domain, paused) = (a.domain.clone(), a.paused);
+            let op = if paused { "pause" } else { "resume" };
+            change_settings(
+                ctx,
+                actor,
+                Service::Egress,
+                json!({"key": "network", "op": op, "value": domain, "loosening": !paused}),
+                |cfg| super::policy::set_paused(cfg, &domain, paused),
             )
         }
         Op::PackagesList(_) => to_value(package_list(&load_cfg(ctx)?)),
@@ -1646,6 +1659,7 @@ fn network_list(cfg: &Config) -> Vec<NetworkEntry> {
         .into_iter()
         .map(|d| NetworkEntry {
             include_subdomains: d.starts_with('.'),
+            paused: cfg.network_paused.contains(&d),
             domain: d,
         })
         .collect()
@@ -2803,6 +2817,104 @@ mod tests {
         );
     }
 
+    /// 暫停：留在清單上 (paused)，egress 的白名單與 Environment 的實際網域都沒有它；恢復記 loosening。
+    /// 繞過：大小寫、尾端的點、子網域寫法不同、不在清單上、重複暫停、Claude Code 必要的網域都拒絕；
+    /// 移除後暫停狀態也清掉 (之後再加入是生效的)
+    #[test]
+    fn network_pause_keeps_the_entry_but_blocks_it() {
+        let (_t, c) = ctx();
+        let op = |id: u32, name: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": id, "op": name, "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        assert_eq!(
+            op(
+                1,
+                "network.allow",
+                json!({"domain": "github.com", "include_subdomains": false})
+            )["ok"],
+            true
+        );
+        assert_eq!(
+            op(
+                2,
+                "network.allow",
+                json!({"domain": "pypi.org", "include_subdomains": true})
+            )["ok"],
+            true
+        );
+        let last_audit = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            op(3, "network.pause", json!({"domain": "github.com", "paused": true}))["ok"],
+            true
+        );
+        let line = last_audit();
+        assert!(
+            line.contains(r#""op":"pause""#) && line.contains(r#""loosening":false"#),
+            "{line}"
+        );
+        let cfg = Config::load_readonly(&c.home).unwrap();
+        assert!(network_list(&cfg).contains(&NetworkEntry {
+            domain: "github.com".into(),
+            include_subdomains: false,
+            paused: true,
+        }));
+        let rendered = assets::render_allowlist(&cfg);
+        assert!(!rendered.lines().any(|l| l == "github.com"), "{rendered}");
+        assert!(rendered.lines().any(|l| l == ".pypi.org"));
+        let env = crate::agents::EnvironmentConfig::default();
+        assert!(!assets::environment_domains(&cfg, &env).contains(&"github.com".to_string()));
+        for (domain, why) in [
+            ("GitHub.com", "case"),
+            ("github.com.", "trailing dot"),
+            (".github.com", "subdomain form"),
+            ("pypi.org", "not the listed form"),
+            ("github.com", "already paused"),
+            ("api.anthropic.com", "required"),
+            ("example.com", "not in the list"),
+        ] {
+            let r = op(4, "network.pause", json!({"domain": domain, "paused": true}));
+            assert_eq!(r["ok"], false, "{why}: {r}");
+        }
+        assert_eq!(
+            op(5, "network.pause", json!({"domain": "pypi.org", "paused": false}))["ok"],
+            false
+        );
+        assert_eq!(
+            op(6, "network.pause", json!({"domain": "github.com", "paused": false}))["ok"],
+            true
+        );
+        assert!(last_audit().contains(r#""loosening":true"#));
+        let cfg = Config::load_readonly(&c.home).unwrap();
+        assert!(assets::render_allowlist(&cfg).lines().any(|l| l == "github.com"));
+        // 移除暫停中的網域：暫停狀態一併清掉
+        assert_eq!(
+            op(7, "network.pause", json!({"domain": ".pypi.org", "paused": true}))["ok"],
+            true
+        );
+        assert_eq!(op(8, "network.remove", json!({"domain": ".pypi.org"}))["ok"], true);
+        assert!(Config::load_readonly(&c.home).unwrap().network_paused.is_empty());
+        assert_eq!(
+            op(
+                9,
+                "network.allow",
+                json!({"domain": "pypi.org", "include_subdomains": true})
+            )["ok"],
+            true
+        );
+        let cfg = Config::load_readonly(&c.home).unwrap();
+        assert!(assets::render_allowlist(&cfg).lines().any(|l| l == ".pypi.org"));
+    }
+
     #[test]
     fn settings_changes_reload_save_and_audit() {
         let (_t, c) = ctx();
@@ -2814,7 +2926,8 @@ mod tests {
         let cfg = Config::load_readonly(&c.home).unwrap();
         assert!(network_list(&cfg).contains(&NetworkEntry {
             domain: ".pypi.org".into(),
-            include_subdomains: true
+            include_subdomains: true,
+            paused: false,
         }));
         let again = call(
             &c,
@@ -3521,7 +3634,7 @@ mod tests {
         assert_eq!(config_entry(&r, "gitlab.mr.trusted_users")["value"], Value::Null);
         assert_eq!(
             config_entry(&r, "gitlab.repo_claude.keep")["value"],
-            json!(["claude_md"])
+            json!(["claude_md", "claude_rules"])
         );
         for ro in ["web.enabled", "web.port", "web.user", "agent.apt_packages"] {
             assert_eq!(config_entry(&r, ro)["writable"], false, "{ro}");
@@ -3788,6 +3901,51 @@ mod tests {
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Path("g/p".into())];
         cfg.save(&c.home).unwrap();
         c.cfg = cfg;
+    }
+
+    /// 關掉的內建 tool：存進設定、agents.get 回傳；關掉不是放寬、重新打開是放寬；不認得的名稱拒絕且設定不變
+    #[test]
+    fn agents_save_disabled_tools() {
+        let (_t, c) = ctx();
+        let save = |tools: Value| {
+            let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+                "name": "main", "environment": "default", "model": null, "permission_mode": null,
+                "supervises": [], "supervisors": [], "coordinates": [], "disabled_tools": tools}});
+            call(&c, &line.to_string())
+        };
+        let loosening = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        assert_eq!(save(json!(["WebFetch", "Agent"]))["ok"], true);
+        assert!(!loosening());
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["main"].disabled_tools,
+            ["WebFetch", "Agent"]
+        );
+        let got = call(
+            &c,
+            r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"main"}}"#,
+        );
+        assert_eq!(got["result"]["disabled_tools"], json!(["WebFetch", "Agent"]), "{got}");
+        assert_eq!(save(json!(["WebFetch"]))["ok"], true);
+        assert!(loosening(), "Agent is enabled again");
+        for bad in [
+            json!(["webfetch"]),
+            json!(["Bash(rm *)"]),
+            json!(["*"]),
+            json!(["Read", "Read"]),
+        ] {
+            assert!(save(bad.clone())["error"].is_string(), "{bad}");
+        }
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["main"].disabled_tools,
+            ["WebFetch"]
+        );
     }
 
     /// Agent 的模型與監督：雙向設定 (supervises、supervisors)、清除；自己、三層、不存在、超過上限、

@@ -84,6 +84,10 @@ export function checkAllowDomain(domain: string): string | null {
   return checkDomain(domain);
 }
 
+/** Claude Code 必要的網域 (不能暫停；同 core 的 REQUIRED_DOMAINS) */
+const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
+const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；Environment 自己的網域不受影響)。恢復後再次允許。";
+
 function Network() {
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
   const [q, setQ] = useState("");
@@ -97,6 +101,12 @@ function Network() {
   const [domain, setDomain] = useState("");
   const [sub, setSub] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  // 恢復暫停的網域是放寬：先確認
+  const [resuming, setResuming] = useState<string | null>(null);
+  const setPaused = async (d: string, paused: boolean) => {
+    await action.run(() => api("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } }), paused ? `已暫停 ${d}` : `已恢復 ${d}`);
+    reload();
+  };
 
   const close = () => {
     setAdding(false);
@@ -130,10 +140,13 @@ function Network() {
               </th>
               <SortTh k="domain" label="網域" sort={sort} onSort={onSort} />
               <SortTh k="scope" label="範圍" sort={sort} onSort={onSort} />
+              <th>
+                狀態 <InfoTip id="net-pause-help" text={PAUSE_HELP} label="暫停的說明" />
+              </th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={3} loading={loading} />}
+            {rows.length === 0 && <Empty cols={4} loading={loading} />}
             {rows.map((r) => (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
@@ -143,12 +156,38 @@ function Network() {
                   <Txt value={r.domain} />
                 </td>
                 <td>{r.include_subdomains ? "含子網域" : "精確"}</td>
+                <td className="net-state">
+                  {r.paused ? <span className="c-warn">已暫停</span> : <span className="dim">允許</span>}
+                  {r.paused ? (
+                    <Btn className="sm" disabled={action.busy} onClick={() => setResuming(r.domain)}>
+                      恢復
+                    </Btn>
+                  ) : (
+                    !REQUIRED_DOMAINS.includes(r.domain) && (
+                      <Btn className="sm" disabled={action.busy} onClick={() => void setPaused(r.domain, true)}>
+                        暫停
+                      </Btn>
+                    )
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
+      <Confirm
+        message={resuming === null ? null : `恢復 ${resuming}？`}
+        title="恢復網域"
+        confirmLabel="恢復"
+        facts={[["之後", "agent 可以再連到這個網域"]]}
+        onCancel={() => setResuming(null)}
+        onConfirm={() => {
+          const d = resuming;
+          setResuming(null);
+          if (d !== null) void setPaused(d, false);
+        }}
+      />
       <AddDialog
         open={adding}
         title="新增網域"

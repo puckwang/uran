@@ -105,6 +105,8 @@ export interface NetworkEntry {
   /** 清單上的原樣 (含子網域時以 `.` 開頭) */
   domain: string;
   include_subdomains: boolean;
+  /** 暫停中 (留在清單上，egress 不允許) */
+  paused?: boolean;
 }
 
 export type Ecosystem = "npm" | "nuget" | "pypi";
@@ -449,6 +451,8 @@ export interface AgentDetail {
   parallel?: number;
   /** 自動壓縮：0 關閉、1–100 門檻；null 為預設 */
   compact?: number | null;
+  /** 關掉的內建 tool */
+  disabled_tools?: string[];
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

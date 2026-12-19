@@ -4717,6 +4717,22 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                 }
             });
+            // 沒有 repo 使用、閒置太久的 mirror (`gitlab.mirror_retention_days`)：啟動 10 分鐘後，之後每小時一次
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_secs(10 * 60));
+                loop {
+                    let cfg = crate::config::Config::load_readonly(&ctx.home).ok();
+                    let days = cfg.as_ref().map_or(0, |c| c.gitlab.mirror_retention_days);
+                    let ws = cfg.as_ref().and_then(|c| super::agent::workspace_path(c).ok());
+                    if let Some(ws) = ws.filter(|_| days > 0 && link.connected_now()) {
+                        let gone = super::web_upkeep::prune_mirrors(ctx, link, &ws, days, crate::time::now_ms());
+                        if !gone.is_empty() {
+                            dlog!("mirrors removed after {days} idle days: {gone:?}");
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(60 * 60));
+                }
+            });
             // 大 MR 的確認結果、使用者取消的任務：每 30 秒處理一次
             scope.spawn(move || {
                 loop {

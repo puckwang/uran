@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### Added
+- 網路白名單可暫停、恢復網域而不移除 (`uran network pause|resume`，WebUI「設定 → 網路白名單」的狀態欄)
+- 沒有 repo 使用、超過 `gitlab.mirror_retention_days` 天 (預設 30) 沒有 fetch 的 mirror 由 daemon 自動刪除
+- WebUI 對話中 Agent 的選擇題 (AskUserQuestion) 顯示成可點的選項，點選即送出回答
+- 每個 Agent 可關掉 Claude Code 內建 tool (`agents.<名稱>.disabled_tools`，WebUI Agent 頁勾選)，tool 從 context 拿掉以省 token
+- WebUI 對話與 Thread 的「⋯」可在新視窗開啟；安裝成 App 時每次啟動都開新視窗
+
+### Changed
+- WebUI 同一個瀏覽器的所有分頁與視窗共用一條即時更新連線 (原本每個分頁一條，開多個視窗會用光瀏覽器對同一個站台的 6 條連線)
+- clone 的 repo 可只保留 `.claude/rules/` (`gitlab.repo_claude.keep` 新增 `claude_rules`，預設保留)
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

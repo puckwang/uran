@@ -167,7 +167,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.comment_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
-  "gitlab.repo_claude.keep": ["claude_md"],
+  "gitlab.repo_claude.keep": ["claude_md", "claude_rules"],
   "gitlab.state_labels": true,
   "db.enabled": false,
   "web.enabled": true,
@@ -239,6 +239,7 @@ const state = {
   chats: [],
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
   streams: [], // 每次 /api/stream 訂閱的 topic
+  openStreams: 0, // 目前開著的 /api/stream
   cspReports: [],
   /** 核准與拒絕的請求 (回覆的編輯內容) */
   decided: [],
@@ -736,10 +737,12 @@ async function stream(req, res, sid, session) {
     return send(res, 400, { error: "invalid topics", field: "topics" });
   }
   state.streams.push(topics);
+  state.openStreams += 1;
   res.writeHead(200, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "text/event-stream" });
   const last = new Map();
   let open = true;
   res.on("close", () => {
+    if (open) state.openStreams -= 1;
     open = false;
   });
   while (open) {
@@ -757,6 +760,8 @@ async function stream(req, res, sid, session) {
     res.write(": ping\n\n");
     await sleep(1000);
   }
+  if (open) state.openStreams -= 1;
+  open = false;
   res.end();
 }
 
@@ -786,6 +791,19 @@ function chatTurn(c, text) {
   const turn = c.view.turn;
   setTimeout(() => {
     if (c.view.turn !== turn || c.view.state !== "running") return;
+    // 選擇題 (AskUserQuestion)：core 直接拒絕，Agent 結束回合
+    if (text.startsWith("問我")) {
+      const multi = text.includes("複選");
+      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
+      if (multi) questions.push({ question: "要哪些欄位？", header: "欄位", options: [{ label: "日期" }, { label: "金額" }, { label: "備註" }], multiSelect: true });
+      chatPush(c, [
+        { kind: "tool_use", tool: "AskUserQuestion", input: JSON.stringify({ questions }, null, 2) },
+        { kind: "tool_result", text: "The question and its options are now shown to the user in the WebUI.", error: true },
+        { kind: "text", text: "請在上面選一個。" },
+      ]);
+      chatEnd(c, "請在上面選一個。");
+      return;
+    }
     if (turn === 1) {
       chatPush(c, [
         { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
@@ -1170,7 +1188,7 @@ async function handleApi(req, res, url) {
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1180,8 +1198,11 @@ async function handleApi(req, res, url) {
     b.icon ??= null;
     b.parallel ??= 1;
     b.compact ??= null;
+    b.disabled_tools ??= [];
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "compact,coordinates,environment,icon,model,name,parallel,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "compact,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    // 同 proto 的 DisabledTools：內建 tool 名稱、不重複 (清單本身由 builtinTools.test.ts 與 proto 對照)
+    if (!Array.isArray(b.disabled_tools) || b.disabled_tools.length > 30 || new Set(b.disabled_tools).size !== b.disabled_tools.length || !b.disabled_tools.every((t) => typeof t === "string" && /^[A-Z][A-Za-z]{1,31}$/.test(t))) return send(res, 400, { error: "invalid value", field: "disabled_tools" });
     if (b.compact !== null && !(Number.isInteger(b.compact) && b.compact >= 0 && b.compact <= 100)) return send(res, 400, { error: "invalid value", field: "compact" });
     if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
     if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
@@ -1202,7 +1223,7 @@ async function handleApi(req, res, url) {
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, disabled_tools: b.disabled_tools, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1795,6 +1816,14 @@ async function handleApi(req, res, url) {
     state.network.push({ domain, include_subdomains: !!b.include_subdomains });
     return send(res, 200, {});
   }
+  if (path === "/api/settings/network/pause" && method === "POST") {
+    const b = await readBody(req);
+    const n = state.network.find((x) => x.domain === b.domain);
+    if (!n || !!n.paused === b.paused || (b.paused && b.domain === "api.anthropic.com")) return send(res, 409, { error: "cannot change" });
+    n.paused = b.paused;
+    state.pauses = [...(state.pauses ?? []), { domain: b.domain, paused: b.paused }];
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/network/remove" && method === "POST") {
     const b = await readBody(req);
     state.network = state.network.filter((n) => n.domain !== b.domain);
@@ -1921,6 +1950,8 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // prototype：指揮頁的假資料 (一段主對話與各狀態的 Thread)
+    // 測試用：目前開著的串流數、開過的次數與最近一次訂閱的 topic
+    if (url.pathname === "/__e2e/streams") return send(res, 200, { open: state.openStreams, count: state.streams.length, last: state.streams.at(-1) ?? [] });
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
       return send(res, 200, { main: state.chats[0].view.id });

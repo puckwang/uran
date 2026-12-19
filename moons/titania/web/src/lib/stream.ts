@@ -1,9 +1,11 @@
-// 即時更新：每個分頁一條 `POST /api/stream` (docs/web/README.md「即時更新」)。
+// 即時更新：同一個瀏覽器的所有分頁與視窗共用一條 `POST /api/stream` (docs/web/README.md「即時更新」)。
 // 各元件以 subscribe(topic) 登記想自動更新的 GET API；訂閱的集合改變時 (換頁) 重新連線。
-// 分頁隱藏時關閉，回到前景時重新連線；斷線後依 1、2、4、8、16、30 秒重試，之後每 30 秒。
+// 以 Web Locks 選出一個分頁 (leader) 連線，訂閱取所有分頁的聯集，事件以 BroadcastChannel 分給其他分頁；
+// leader 關閉時鎖釋放，下一個分頁接手。瀏覽器不支援時每個分頁自己連線。
+// 隱藏的分頁不訂閱；斷線後依 1、2、4、8、16、30 秒重試，之後每 30 秒。
 
 import { useSyncExternalStore } from "react";
-import { ApiError, hasCsrf, openStream, type StreamEvent } from "../api/client";
+import { ApiError, canStream, openStream, type StreamEvent } from "../api/client";
 
 export type StreamListener = (e: StreamEvent) => void;
 
@@ -40,6 +42,66 @@ export function isOffline(e: unknown): boolean {
   return e instanceof ApiError && (e.status === 0 || e.status >= 500);
 }
 
+/** 分頁之間的訊息 (BroadcastChannel，只有同一個 origin 收得到) */
+export type ShareMsg =
+  | { t: "want"; id: string; topics: string[] }
+  | { t: "hello" }
+  | { t: "event"; e: StreamEvent }
+  | { t: "conn"; c: ConnState };
+
+/** 分頁之間共用串流 (測試可以換成假的) */
+export interface Share {
+  /** 這個分頁的 id */
+  id: string;
+  post(msg: ShareMsg): void;
+  listen(fn: (msg: ShareMsg) => void): void;
+  /** 這個分頁拿到 leader 的鎖時呼叫 fn (分頁關閉前不釋放) */
+  lead(fn: () => void): void;
+}
+
+/** 一條連線最多的 topic (titania 的上限) */
+export const MAX_TOPICS = 32;
+
+interface Conn {
+  topics: string[];
+  ctl: AbortController | null;
+  /** 等待重試 */
+  timer: number | null;
+  failures: number;
+}
+
+/** 每個分頁每隔這麼久重送一次自己的訂閱 */
+export const BEAT_MS = 10000;
+/** leader 超過這麼久沒收到某分頁的訂閱就當它已關閉 */
+export const WANT_TTL_MS = 30000;
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** 收到的訊息：形狀不對時為 null (不信任內容，只取需要的欄位) */
+export function asShareMsg(v: unknown): ShareMsg | null {
+  if (typeof v !== "object" || v === null) return null;
+  const m = v as Record<string, unknown>;
+  switch (m.t) {
+    case "want":
+      return typeof m.id === "string" && isStrings(m.topics) ? { t: "want", id: m.id, topics: m.topics } : null;
+    case "hello":
+      return { t: "hello" };
+    case "event": {
+      const e = m.e as Record<string, unknown> | null;
+      if (typeof e !== "object" || e === null || typeof e.topic !== "string" || typeof e.age !== "number") return null;
+      return { t: "event", e: e as unknown as StreamEvent };
+    }
+    case "conn": {
+      const c = m.c as Record<string, unknown> | null;
+      if (typeof c !== "object" || c === null || typeof c.offline !== "boolean") return null;
+      if (c.retryAt !== null && typeof c.retryAt !== "number") return null;
+      return { t: "conn", c: { offline: c.offline, retryAt: c.retryAt } };
+    }
+    default:
+      return null;
+  }
+}
+
 interface Deps {
   open: typeof openStream;
   hidden: () => boolean;
@@ -47,21 +109,92 @@ interface Deps {
   setTimeout: (fn: () => void, ms: number) => number;
   clearTimeout: (id: number) => void;
   now: () => number;
+  /** 沒有時每個分頁自己連線 */
+  share?: Share;
 }
 
 /** 一個分頁的串流 (測試可以換掉連線與計時器) */
 export class StreamHub {
   private listeners = new Map<string, Set<StreamListener>>();
-  private current: string[] = [];
-  private ctl: AbortController | null = null;
+  /** 開著或等待重試的連線 (key：topic 以換行連接) */
+  private conns = new Map<string, Conn>();
   private timer: number | null = null;
-  private failures = 0;
   private deps: Deps;
   private conn: ConnState = { offline: false, retryAt: null };
   private connListeners = new Set<() => void>();
+  /** 共用時：這個分頁是不是 leader */
+  private leader = false;
+  /** 共用時：各分頁的訂閱與收到的時間 */
+  private wants = new Map<string, { topics: string[]; at: number }>();
+  /** 共用時：上次送出的自己的訂閱 */
+  private posted = "";
+  /** leader 的連線曾被拒絕 (400)：之後每個分頁分開連線 */
+  private isolate = false;
 
   constructor(deps: Deps) {
     this.deps = deps;
+    const share = deps.share;
+    if (!share) return;
+    share.listen((raw) => {
+      const m = asShareMsg(raw);
+      if (m) this.received(m);
+    });
+    share.lead(() => {
+      this.leader = true;
+      share.post({ t: "hello" });
+      this.sync();
+    });
+    this.beat();
+  }
+
+  /** 是不是 leader (測試用) */
+  leading(): boolean {
+    return this.leader;
+  }
+
+  private received(m: ShareMsg): void {
+    switch (m.t) {
+      case "want":
+        if (m.topics.length === 0) this.wants.delete(m.id);
+        else this.wants.set(m.id, { topics: m.topics, at: this.deps.now() });
+        // 不用計時器：隱藏的 leader 的計時器會被瀏覽器延後 (送出的分頁已合併過同一次 render 的訂閱)
+        if (this.leader) {
+          this.deps.share?.post({ t: "conn", c: this.conn });
+          this.sync();
+        }
+        break;
+      case "hello":
+        this.posted = "";
+        this.schedule(0);
+        break;
+      case "event":
+        if (!this.leader) this.dispatch(m.e);
+        break;
+      case "conn":
+        if (!this.leader) this.setConn(m.c);
+        break;
+    }
+  }
+
+  /** 定期重送自己的訂閱；leader 同時清掉過期的分頁 */
+  private beat(): void {
+    this.deps.setTimeout(() => {
+      this.posted = "";
+      this.sync();
+      this.beat();
+    }, BEAT_MS);
+  }
+
+  /** 分頁關閉或進入 back/forward cache：撤回訂閱 (leader 的鎖由瀏覽器釋放；回來時下一次 beat 重送) */
+  closing(): void {
+    const share = this.deps.share;
+    if (!share) return;
+    this.posted = "";
+    share.post({ t: "want", id: share.id, topics: [] });
+  }
+
+  private dispatch(e: StreamEvent): void {
+    for (const fn of this.listeners.get(e.topic) ?? []) fn(e);
   }
 
   subscribe(topic: string, fn: StreamListener): () => void {
@@ -96,26 +229,26 @@ export class StreamHub {
   private setConn(c: ConnState): void {
     if (c.offline === this.conn.offline && c.retryAt === this.conn.retryAt) return;
     this.conn = c;
+    if (this.leader) this.deps.share?.post({ t: "conn", c });
     for (const l of this.connListeners) l();
   }
 
   /** 分頁顯示狀態改變 */
   visibilityChanged(): void {
-    if (this.deps.hidden()) this.stop();
-    else this.schedule(0);
+    this.sync();
   }
 
   /** 目前連線的 topic (測試用) */
   connected(): string[] {
-    return this.ctl === null ? [] : this.current;
+    return topicSet([...this.conns.values()].filter((c) => c.ctl !== null).flatMap((c) => c.topics));
   }
 
-  private stop(): void {
-    this.ctl?.abort();
-    this.ctl = null;
-    this.current = [];
-    if (this.timer !== null) this.deps.clearTimeout(this.timer);
-    this.timer = null;
+  private drop(c: Conn): void {
+    const ctl = c.ctl;
+    c.ctl = null;
+    ctl?.abort();
+    if (c.timer !== null) this.deps.clearTimeout(c.timer);
+    c.timer = null;
   }
 
   private schedule(ms: number): void {
@@ -126,51 +259,131 @@ export class StreamHub {
     }, ms);
   }
 
-  /** 連線的 topic 與訂閱一致：不同就重新連線，沒有訂閱或分頁隱藏時關閉 */
-  private sync(): void {
-    const want = topicSet(this.listeners.keys());
-    if (want.length === 0 || this.deps.hidden() || !this.deps.loggedIn()) {
-      this.stop();
-      return;
+  /** 這個分頁要的 topic：隱藏或未登入時沒有 */
+  private mine(): string[] {
+    return this.deps.hidden() || !this.deps.loggedIn() ? [] : topicSet(this.listeners.keys());
+  }
+
+  /**
+   * 要開的連線，每條最多 MAX_TOPICS 個 topic：沒共用時是自己的；leader 是所有分頁的聯集，
+   * 曾被拒絕 (400) 後改為每個分頁分開 (舊版的分頁送出新伺服器不接受的 topic 時，不拖累其他分頁)；其他分頁不連線
+   */
+  private groups(): string[][] {
+    const mine = this.mine();
+    const share = this.deps.share;
+    if (!share) return chunk(mine);
+    const key = mine.join("\n");
+    if (key !== this.posted) {
+      this.posted = key;
+      share.post({ t: "want", id: share.id, topics: mine });
     }
-    if (this.ctl !== null && want.join("\n") === this.current.join("\n")) return;
-    this.stop();
+    if (!this.leader || !this.deps.loggedIn()) return [];
+    const now = this.deps.now();
+    const tabs: string[][] = [mine];
+    for (const [id, w] of this.wants) {
+      if (id === share.id) continue;
+      if (now - w.at > WANT_TTL_MS) this.wants.delete(id);
+      else tabs.push(w.topics);
+    }
+    if (!this.isolate) return chunk(topicSet(tabs.flat()));
+    const taken = new Set<string>();
+    return tabs.flatMap((t) => {
+      const own = topicSet(t).filter((x) => !taken.has(x));
+      for (const x of own) taken.add(x);
+      return chunk(own);
+    });
+  }
+
+  /** 連線與訂閱一致：不要的關閉，新的連線；等待重試中的不動 */
+  private sync(): void {
+    const want = new Map(this.groups().map((g) => [g.join("\n"), g]));
+    for (const [k, c] of this.conns) {
+      if (!want.has(k)) {
+        this.drop(c);
+        this.conns.delete(k);
+      }
+    }
+    for (const [k, topics] of want) {
+      let c = this.conns.get(k);
+      if (!c) {
+        c = { topics, ctl: null, timer: null, failures: 0 };
+        this.conns.set(k, c);
+      }
+      if (c.ctl === null && c.timer === null) this.open(c);
+    }
+  }
+
+  private open(c: Conn): void {
     const ctl = new AbortController();
-    this.ctl = ctl;
-    this.current = want;
+    c.ctl = ctl;
     this.deps
-      .open(want, (e) => {
-        this.failures = 0;
+      .open(c.topics, (e) => {
+        c.failures = 0;
         this.setConn({ offline: false, retryAt: null });
-        for (const fn of this.listeners.get(e.topic) ?? []) fn(e);
+        this.dispatch(e);
+        if (this.leader) this.deps.share?.post({ t: "event", e });
       }, ctl.signal)
       .then(
-        () => this.ended(ctl, false, false),
-        (e: unknown) => this.ended(ctl, e instanceof DOMException && e.name === "AbortError", isOffline(e)),
+        () => this.ended(c, ctl, false, 0),
+        (e: unknown) => this.ended(c, ctl, e instanceof DOMException && e.name === "AbortError", e),
       );
   }
 
-  private ended(ctl: AbortController, aborted: boolean, offline: boolean): void {
-    if (aborted || this.ctl !== ctl) return;
-    this.ctl = null;
-    this.current = [];
-    const wait = backoffMs(this.failures);
-    this.setConn(offline ? { offline: true, retryAt: this.deps.now() + wait } : { offline: false, retryAt: null });
-    this.schedule(wait);
-    this.failures += 1;
+  private ended(c: Conn, ctl: AbortController, aborted: boolean, err: unknown): void {
+    if (aborted || c.ctl !== ctl) return;
+    c.ctl = null;
+    const wait = backoffMs(c.failures);
+    this.setConn(isOffline(err) ? { offline: true, retryAt: this.deps.now() + wait } : { offline: false, retryAt: null });
+    c.timer = this.deps.setTimeout(() => {
+      c.timer = null;
+      this.sync();
+    }, wait);
+    c.failures += 1;
+    if (this.leader && !this.isolate && err instanceof ApiError && err.status === 400) {
+      this.isolate = true;
+      this.sync();
+    }
   }
+}
+
+/** 拆成每條最多 MAX_TOPICS 個 */
+export function chunk(topics: string[]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < topics.length; i += MAX_TOPICS) out.push(topics.slice(i, i + MAX_TOPICS));
+  return out;
+}
+
+/** 瀏覽器的共用：要有 Web Locks 與 BroadcastChannel */
+function browserShare(): Share | undefined {
+  // 沒有 window 時 (Node 執行測試：有 navigator.locks 與 BroadcastChannel，但不是分頁) 不共用
+  if (typeof window === "undefined" || typeof navigator === "undefined" || !navigator.locks || typeof BroadcastChannel === "undefined") return undefined;
+  const ch = new BroadcastChannel("uran-stream");
+  const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random());
+  return {
+    id,
+    post: (m) => ch.postMessage(m),
+    listen: (fn) => ch.addEventListener("message", (ev: MessageEvent) => fn(ev.data as ShareMsg)),
+    lead: (fn) => {
+      void navigator.locks.request("uran-stream", () => {
+        fn();
+        return new Promise<void>(() => {});
+      });
+    },
+  };
 }
 
 const hub = new StreamHub({
   open: openStream,
   hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
-  loggedIn: hasCsrf,
+  loggedIn: canStream,
   setTimeout: (fn, ms) => window.setTimeout(fn, ms),
   clearTimeout: (id) => window.clearTimeout(id),
   now: () => Date.now(),
+  share: browserShare(),
 });
 
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => hub.visibilityChanged());
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => hub.closing());
 
 /** 訂閱一個 GET API 的即時更新；回傳取消訂閱 */
 export function subscribe(topic: string, fn: StreamListener): () => void {

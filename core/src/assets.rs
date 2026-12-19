@@ -201,9 +201,16 @@ pub fn effective_allowlist(cfg: &Config) -> Vec<String> {
     cfg.network.clone().unwrap_or_else(default_allowlist)
 }
 
+/// 生效中的全域白名單：[`effective_allowlist`] 去掉暫停的 (`network_paused`，以清單上的原樣比對)
+pub fn active_allowlist(cfg: &Config) -> Vec<String> {
+    let mut list = effective_allowlist(cfg);
+    list.retain(|d| !cfg.network_paused.contains(d));
+    list
+}
+
 pub fn render_allowlist(cfg: &Config) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 產生 (uran network)；請勿手動修改\n");
-    for d in effective_allowlist(cfg) {
+    for d in active_allowlist(cfg) {
         out.push_str(&d);
         out.push('\n');
     }
@@ -244,7 +251,7 @@ pub fn render_access_conf(cfg: &Config) -> String {
 
 /// Environment 實際的網域白名單 (一律含 Claude Code 的網域)
 pub fn environment_domains(cfg: &Config, env: &crate::agents::EnvironmentConfig) -> Vec<String> {
-    env.effective_domains(&effective_allowlist(cfg))
+    env.effective_domains(&active_allowlist(cfg))
 }
 
 /// Environment 實際的套件白名單
