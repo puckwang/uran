@@ -21,7 +21,7 @@ describe("左側導覽的對話清單", () => {
     expect(ids(navChats(rows, false, "nobody"))).toEqual([[], []]);
   });
   it("頭像外框：完成綠、執行中與等你回答橘、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
-    expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "run", "run", "idle", "off", "bad", "idle"]);
+    expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "live", "run", "idle", "off", "bad", "idle"]);
   });
 });
 
@@ -50,6 +50,6 @@ describe("頂列的配額用量", () => {
     const tip = quotaText(q(12, 40), now)!.tip.split("\n");
     expect(tip[0]).toMatch(/^5h：已用 12%，10 分後重置 \(\d{2}:\d{2}\)$/);
     expect(tip[1]).toMatch(/^7d：已用 40%，1 天 0 小時後重置 \(\d{2}\/\d{2} \d{2}:\d{2}\)$/);
-    expect(tip[2]).toBe("訂閱配額，agent 回報，僅供參考");
+    expect(tip[2]).toBe("訂閱配額，agent 回報");
   });
 });

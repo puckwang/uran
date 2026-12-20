@@ -36,6 +36,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/git-credential-env.sh", exec),
     asset!("agent/git-remote-uran.sh", exec),
     asset!("agent/uran-bg.sh", exec),
+    asset!("agent/uran-map.sh", exec),
     asset!("agent/nuget.config"),
     asset!("agent/check-lsp.sh", exec),
     asset!("agent/install-code-tools.sh", exec),

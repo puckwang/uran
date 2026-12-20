@@ -75,7 +75,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .iter()
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
-            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務
+            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務。
+            // clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住
+            let work = open.iter().find(|t| {
+                t.claimed_by.as_deref() == Some(name.as_str())
+                    && t.status == Status::Claimed
+                    && !t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+            });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
             } else if task.is_some() && mine > 0 {
@@ -83,7 +89,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
             } else if mine > 0 {
                 ("session", None)
             } else {
-                ("off", task.map(|t| t.id as u64))
+                ("off", work.map(|t| t.id as u64))
             };
             AgentView {
                 name: mask.field(name),

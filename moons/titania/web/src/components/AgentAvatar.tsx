@@ -10,7 +10,8 @@ import { Icon } from "./Icon";
 export const AgentIcons = createContext<ReadonlyMap<string, string>>(new Map());
 
 /** 外框的狀態色：done 完成 (綠)、run 執行中 (橘)、idle 閒置 (黑)、off 封存 (灰) */
-export type AvatarRing = "done" | "run" | "idle" | "off" | "bad";
+/** 外框：live 為執行中 (同 run 的顏色，外框有呼吸動畫) */
+export type AvatarRing = "done" | "run" | "live" | "idle" | "off" | "bad";
 
 /**
  * progress：計畫的完成比例 (0–1)。有外框時，外框改為進度環：完成的部分為狀態色，其餘為淡色

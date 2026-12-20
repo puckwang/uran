@@ -297,7 +297,7 @@ export function systemPercents(sys: {
   };
 }
 
-/** Environment 第 `env` 個、其中第 `agent` 個 Agent 的顏色 (同一個 Environment 同色系；`agent` 為 null 時是容器本身) */
+/** 環境第 `env` 個、其中第 `agent` 個 Agent 的顏色 (同一個環境同色系；`agent` 為 null 時是容器本身) */
 export function shade(env: number, agent: number | null): string {
   const e = ((env % 4) + 4) % 4;
   return agent === null ? `k-e${e}-self` : `k-e${e}-a${((agent % 6) + 6) % 6}`;
@@ -319,7 +319,7 @@ export function stack(parts: readonly Part[], total: number): { cls: string; lab
 
 export interface EnvUsage {
   environment: string;
-  /** Environment 容器的用量 (CPU% × 10、bytes)；沒在執行時為 null */
+  /** 環境容器的用量 (CPU% × 10、bytes)；沒在執行時為 null */
   cpu_x10: number | null;
   mem: number | null;
   swap: number | null;
@@ -329,13 +329,13 @@ export interface EnvUsage {
   self: { cpu_x10: number; mem: number; swap: number | null };
 }
 
-/** Environment 的容器名稱 (system.stats 的 compose 服務名) */
+/** 環境的容器名稱 (system.stats 的 compose 服務名) */
 export function envService(env: string): string {
   return env === "default" ? "agent" : `agent-env-${env}`;
 }
 
 /**
- * 系統用量依 Environment 分組：每個 Environment 的容器、其中各 Agent 的程序 (agents.usage)、容器本身；
+ * 系統用量依環境分組：每個環境的容器、其中各 Agent 的程序 (agents.usage)、容器本身；
  * 其他 uran 容器合計；系統 = 容器引擎的總量 − 所有容器。
  */
 export function groupUsage(
@@ -379,7 +379,7 @@ export interface HostRow {
   last: number;
 }
 
-/** egress 的網站紀錄 (新到舊) → 依「網域、Environment、結果」彙整，被拒的在前，再依次數 */
+/** egress 的網站紀錄 (新到舊) → 依「網域、環境、結果」彙整，被拒的在前，再依次數 */
 /** 網域的顯示：小寫，80、443 的 port 不寫 (其他 port 保留) */
 export function hostName(name: string): string {
   return name.toLowerCase().replace(/:(?:80|443)$/, "");

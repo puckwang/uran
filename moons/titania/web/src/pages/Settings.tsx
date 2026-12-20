@@ -12,11 +12,12 @@ import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { clean } from "../lib/text";
+import { disableNotify, enableNotify, useNotifyPref } from "../lib/notify";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { GITHUB_TOKEN_URL, gitlabTokenUrl } from "../lib/tokens";
+import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
@@ -323,6 +324,21 @@ function Packages() {
 
 /** 名稱旁的說明：滑鼠移上或鍵盤聚焦時顯示 */
 /** 一列「名稱 | 控制項」；控制項與「待確認」在同一格垂直置中 */
+/** 待核准的瀏覽器通知 (存在這個瀏覽器，不寫進 uran 設定)；瀏覽器不支援時不顯示 */
+function BrowserNotify() {
+  const [pref] = useNotifyPref();
+  if (typeof Notification === "undefined") return null;
+  const on = pref === "on" && Notification.permission === "granted";
+  return (
+    <section className="fcard" aria-label="這個瀏覽器">
+      <h3>這個瀏覽器</h3>
+      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。">
+        <Switch checked={on} label="核准通知" onChange={(v) => (v ? void enableNotify() : disableNotify())} />
+      </FormRow>
+    </section>
+  );
+}
+
 function FormRow({ label, labelId, children, error, help }: { label: string; labelId: string; children: ReactNode; error?: string | null; help?: string }) {
   return (
     <div className="frow">
@@ -896,6 +912,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
             {webui && <WebPassword />}
           </section>
         ))}
+        {section === "general" && <BrowserNotify />}
         {webui && <SessionCards />}
         {section === "db" && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
       </div>
@@ -1078,7 +1095,7 @@ function TokenLink({ href, tip }: { href: string; tip: string }) {
 function GitLabTokenLink({ base }: { base: string | null }) {
   const href = gitlabTokenUrl(base);
   if (!href) return <span className="tok-link dim">設定 GitLab 網址後可建立 token</span>;
-  return <TokenLink href={href} tip="以 bot 帳號登入 GitLab 後開啟：已帶入名稱與 api scope。用 fine-grained token 時，在頁面上改選類型與權限 (見文件)。" />;
+  return <TokenLink href={href} tip={`以 bot 帳號登入 GitLab 後開啟 (已帶入名稱)：Generate token 選 Fine-grained token，權限勾 ${GITLAB_FINE_GRAINED}。GitLab 太舊沒有 fine-grained 時改用 legacy token 的 api scope。`} />;
 }
 
 /** 日期 (`YYYY-MM-DD`) */
@@ -1227,6 +1244,21 @@ function Version() {
   );
 }
 
+/** 設定的左側內層選單 + 右側內容；管理 Agent、管理環境是自己的頁面，排在私有 registry 之後，進去後仍顯示這個選單 */
+export function SettingsSide({ current, onLeave, children }: { current: SettingsSection | "agents" | "environments"; onLeave?: (href: string) => boolean; children: ReactNode }) {
+  const items = SECTIONS.flatMap((s) => {
+    const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }) };
+    if (s.id !== "registries") return [item];
+    return [item, { key: "agents" as const, label: "管理 Agent", href: href({ page: "agents" }) }, { key: "environments" as const, label: "管理環境", href: href({ page: "environments" }) }];
+  });
+  return (
+    <div className="side">
+      <SubNav label="設定" current={current} items={items} onLeave={onLeave} />
+      <div className="side-main">{children}</div>
+    </div>
+  );
+}
+
 export function Settings({ section }: { section: SettingsSection }) {
   // 未儲存的變更數 (表單與 Secret 回報)：換分頁前確認、關閉分頁前由瀏覽器提醒
   const [dirty, setDirty] = useState(0);
@@ -1241,33 +1273,23 @@ export function Settings({ section }: { section: SettingsSection }) {
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
-      <div className="side">
-        <SubNav
-          label="設定"
-          current={section}
-          items={[
-            // Agent 與 Environment 是自己的頁面 (從左側導覽移到設定)
-            { key: "agents", label: "管理 Agent", href: href({ page: "agents" }) },
-            { key: "environments", label: "管理 Environment", href: href({ page: "environments" }) },
-            ...SECTIONS.map((s) => ({ key: s.id, label: s.label, href: href({ page: "settings", section: s.id }) })),
-          ]}
-          onLeave={(to) => {
-            if (dirty === 0) return true;
-            setLeaving(to);
-            return false;
-          }}
-        />
-        <div className="side-main">
-          {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} />}
-          {section === "network" && <Network />}
-          {section === "packages" && <Packages />}
-          {section === "secrets" && <Secrets onDirty={setDirty} />}
-          {section === "claude" && <ClaudeSettings />}
-          {section === "registries" && <Registries />}
-          {section === "mirror" && <Mirrors />}
-          {section === "version" && <Version />}
-        </div>
-      </div>
+      <SettingsSide
+        current={section}
+        onLeave={(to) => {
+          if (dirty === 0) return true;
+          setLeaving(to);
+          return false;
+        }}
+      >
+        {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} />}
+        {section === "network" && <Network />}
+        {section === "packages" && <Packages />}
+        {section === "secrets" && <Secrets onDirty={setDirty} />}
+        {section === "claude" && <ClaudeSettings />}
+        {section === "registries" && <Registries />}
+        {section === "mirror" && <Mirrors />}
+        {section === "version" && <Version />}
+      </SettingsSide>
       <Confirm
         message={leaving === null ? null : `放棄 ${dirty} 項未儲存的變更？`}
         title="離開這個分頁"

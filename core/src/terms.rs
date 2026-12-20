@@ -253,7 +253,7 @@ impl Status {
 
 /// 警告 D 的文字
 pub fn missing_key_message(env: &str) -> String {
-    format!("已停止處理 GitLab 任務：Environment {env} 尚未載入 API key，請重建容器。")
+    format!("已停止處理 GitLab 任務：環境 {env} 尚未載入 API key，請重建容器。")
 }
 
 /// 警告 B：變更後會停止處理 GitLab 任務 (變更前沒有)
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!((d.level_str(), d.stopped()), ("key_missing", true));
         assert_eq!(
             d.message().unwrap(),
-            "已停止處理 GitLab 任務：Environment default、web 尚未載入 API key，請重建容器。"
+            "已停止處理 GitLab 任務：環境 default、web 尚未載入 API key，請重建容器。"
         );
         // 沒有 token 或 key 的內容
         for s in [a, c, d] {

@@ -2668,7 +2668,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(super::chat::permit_poll(agent, &req.session, &a.request_id))
         }
         // Thread (docs/web/threads.md)：以 session 對到執行中的 WebUI 對話回合
-        "spawn_thread" | "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" => {
+        "spawn_thread" | "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report"
+        | "set_title" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
                 agent,

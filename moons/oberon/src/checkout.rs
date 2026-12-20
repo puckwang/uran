@@ -609,7 +609,7 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
                     "- 目標分支 `origin/{target}`；以 `git diff origin/{target}...HEAD` 檢視變更 (新建的 repo 的 `origin/HEAD` 指向它)。\
                      `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 與 push 後更新\n\
                      - Claude Code 內建的 `/code-review`、`/security-review` 以 `origin/HEAD` 為基準：已存在的 repo 先執行 `git remote set-head origin {target}`\n\
-                     - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，把每一筆的判定 (真問題或誤報，與一句理由) 寫進 repo 旁的 `FINDINGS.md`，審查結果要涵蓋每一筆\n",
+                     - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，逐筆追查；repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數\n",
                     m.iid
                 ));
             } else {

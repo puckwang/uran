@@ -1,6 +1,6 @@
 // agent 提出的回覆 (markdown，不可信) 的預覽：markdown-it 解析成 token，再組成 React 元素。
 // 不產生 HTML 字串、不用 dangerouslySetInnerHTML (CSP 的 Trusted Types 也不允許)：
-// - 不解析 HTML (html: false)、不自動連結網址 (linkify: false)、不顯示圖片 (image 規則關閉)
+// - 不解析 HTML (html: false)、不顯示圖片 (image 規則關閉)；只有對話 (`linkify`) 自動連結有 scheme 的網址 (不猜沒有 scheme 的網域)
 // - 只認得下面列出的標籤，其他 token 以純文字顯示
 // - 連結只接受 https:，其他 (javascript:、data:、相對路徑等) 只顯示文字；連結一律另開分頁且不帶 opener 與 referrer
 
@@ -10,6 +10,10 @@ import { gitlabHref, isUpload, linkRefs } from "./gitlab";
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
 md.disable(["image", "linkify", "html_block", "html_inline"], true);
+/** 對話用：另外自動連結網址 (同樣經 safeHref，只有 https 會成為連結) */
+const chatMd = new MarkdownIt({ html: false, linkify: true, typographer: false, breaks: false });
+chatMd.disable(["image", "html_block", "html_inline"], true);
+chatMd.linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
 
 /** 可以成為連結的網址：只有絕對的 https: (解析失敗、相對路徑、其他 scheme 都不行) */
 export function safeHref(href: string | null | undefined): string | null {
@@ -134,8 +138,8 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
 }
 
 /** markdown 原文 → React 元素 (`gl`：GitLab 的內容) */
-export function renderMarkdown(source: string, gl: GitLabContext | null = null): ReactNode {
-  return createElement(Fragment, null, ...build(md.parse(source, {}), gl));
+export function renderMarkdown(source: string, gl: GitLabContext | null = null, linkify = false): ReactNode {
+  return createElement(Fragment, null, ...build((linkify ? chatMd : md).parse(source, {}), gl));
 }
 
 /** GitLab 的描述與留言 */
@@ -143,6 +147,7 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
   return <div className="md">{renderMarkdown(source, gl)}</div>;
 }
 
-export function Markdown({ source, className }: { source: string; className?: string }) {
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source)}</div>;
+/** linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址) */
+export function Markdown({ source, className, linkify = false }: { source: string; className?: string; linkify?: boolean }) {
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, null, linkify)}</div>;
 }

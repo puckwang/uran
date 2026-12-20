@@ -13,6 +13,18 @@ export const MODEL_CUSTOM = "*";
 /** 模型選單：預設 (空字串)、別名、其他 */
 export const MODEL_OPTIONS: readonly { value: string; label: string }[] = [{ value: "", label: "預設" }, ...MODEL_HINTS.map((m) => ({ value: m, label: m })), { value: MODEL_CUSTOM, label: "其他 (輸入 model ID)" }];
 
+/** 近 7 天實際用到的模型 (hook 回報的 token，依回合數多到少；沒有名稱的不算) */
+export function usedModels(tokens: readonly { model: string; turns: number }[]): string[] {
+  return [...tokens].filter((t) => t.model.trim() !== "" && t.turns > 0).sort((a, b) => b.turns - a.turns || a.model.localeCompare(b.model)).map((t) => t.model);
+}
+
+/** 模型選單：「預設」標出實際用到的模型 (多個時列出回合最多的，其他以「等」表示) */
+export function modelOptions(used: readonly string[]): readonly { value: string; label: string }[] {
+  if (used.length === 0) return MODEL_OPTIONS;
+  const label = `預設 (實際：${used[0]}${used.length > 1 ? " 等" : ""})`;
+  return [{ value: "", label }, ...MODEL_OPTIONS.slice(1)];
+}
+
 /** 存的模型不是選單裡的別名 (例如完整的 model ID)：選單顯示「其他」 */
 export function isCustomModel(model: string | null | undefined): boolean {
   const t = (model ?? "").trim();

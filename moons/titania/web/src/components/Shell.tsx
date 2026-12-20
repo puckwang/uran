@@ -10,7 +10,7 @@ import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Option
 import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, SIDE_APPROVALS, type Page, type Route } from "../lib/router";
-import { disableNotify, enableNotify, usePendingAlerts, useNotifyPref } from "../lib/notify";
+import { usePendingAlerts } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
@@ -29,16 +29,17 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
+  { page: "newChat", to: { page: "newChat", agent: null }, icon: "add", label: "新增對話" },
   { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "全部對話" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
 ];
 /** 使用者選單裡的頁面 */
 const USER_PAGES: NavItem[] = [
-  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
+  { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
   { page: "usage", to: { page: "usage" }, icon: "chart", label: "用量分析" },
   { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
-  { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
+  { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
 ];
 
 /** 頁面名稱 (分頁標題、待核准通知用) */
@@ -53,8 +54,8 @@ const PAGE_NAMES: Partial<Record<Page, string>> = {
   claudeFile: "設定",
   agents: "Agent",
   agent: "Agent",
-  environments: "Environment",
-  environment: "Environment",
+  environments: "環境",
+  environment: "環境",
   system: "系統",
   usage: "用量分析",
   audit: "稽核紀錄",
@@ -72,7 +73,7 @@ export function quotaText(q: QuotaView | null | undefined, nowS: number, o: Pick
   const parts = [five ? `5h ${five.used}%` : "", week ? `7d ${week.used}%` : ""].filter(Boolean);
   const line = (label: string, w: { used: number; resets_at: number }) => `${label}：已用 ${w.used}%，${quotaLabel(w, nowS)} (${shortTime(w.resets_at * 1000, nowS * 1000)})`;
   const tips = [five ? line("5h", five) : "", week ? line("7d", week) : ""].filter(Boolean);
-  return { text: parts.join(" · "), tip: `${tips.join("\n")}\n訂閱配額，agent 回報，僅供參考`, tone: toneAt(max, o) };
+  return { text: parts.join(" · "), tip: `${tips.join("\n")}\n訂閱配額，agent 回報`, tone: toneAt(max, o) };
 }
 
 type Tone3 = "ok" | "warn" | "bad";
@@ -96,19 +97,29 @@ function Donut({ used, o }: { used: number; o: Pick<Options, "warn" | "bad"> }) 
   );
 }
 
+/** 頂列的配額：5h、7d 各一個圓餅圖，大小同旁邊的圖示按鈕，各自有 hover 提示 (quotaText 的對應行) */
 function Quota() {
   const q = useApi<QuotaView>("/api/quota", POLL).data;
   const nowS = Math.floor(Date.now() / 1000);
   const o = loadLayout().opts;
   const v = quotaText(q, nowS, o);
   if (!v) return null;
-  const five = liveQuota(q?.five_hour, nowS);
-  const week = liveQuota(q?.seven_day, nowS);
+  const wins = [
+    { key: "5h", w: liveQuota(q?.five_hour, nowS) },
+    { key: "7d", w: liveQuota(q?.seven_day, nowS) },
+  ];
+  const lines = v.tip.split("\n");
+  const note = lines[lines.length - 1];
   return (
-    <a className="hdr-quota tip tipl" href={href({ page: "overview" })} data-tip={v.tip} aria-label={`訂閱配額 ${v.text}`}>
-      {five && <Donut used={five.used} o={o} />}
-      {week && <Donut used={week.used} o={o} />}
-    </a>
+    <>
+      {wins.map(({ key, w }) =>
+        w ? (
+          <a key={key} className="hdr-btn hdr-quota tip tipl" href={href({ page: "overview" })} data-tip={`${lines.find((l) => l.startsWith(`${key}：`)) ?? ""}\n${note}`} aria-label={`訂閱配額 ${key} ${w.used}%`}>
+            <Donut used={w.used} o={o} />
+          </a>
+        ) : null,
+      )}
+    </>
   );
 }
 
@@ -183,7 +194,6 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
             </a>
           ))}
           <div className="menu-sep" role="separator" />
-          <NotifyItem />
           <button
             type="button"
             role="menuitem"
@@ -202,28 +212,6 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
         </>
       )}
     </Menu>
-  );
-}
-
-/** 待核准的瀏覽器通知 (開關)；瀏覽器不支援時不顯示 */
-function NotifyItem() {
-  const [pref] = useNotifyPref();
-  if (typeof Notification === "undefined") return null;
-  const on = pref === "on" && Notification.permission === "granted";
-  return (
-    <button
-      type="button"
-      role="menuitemcheckbox"
-      aria-checked={on}
-      className="menu-item"
-      onClick={() => {
-        if (on) disableNotify();
-        else void enableNotify();
-      }}
-    >
-      <Icon name={on ? "check" : "bell"} />
-      核准通知
-    </button>
   );
 }
 
@@ -345,9 +333,6 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           </span>
         )}
         <span className="hdr-sp" />
-        <a className={route.page === "newChat" ? "hdr-btn on" : "hdr-btn"} href={href({ page: "newChat", agent: null })} aria-label="新增對話" title="新增對話" aria-current={route.page === "newChat" ? "page" : undefined}>
-          <Icon name="add" />
-        </a>
         <Quota />
         <ApprovalsButton pending={pending} on={current === "approvals" || sideApprovals} link={approvalsLink} />
         <Bell />

@@ -26,20 +26,20 @@ test("分頁標題帶頁名；頁首的頁名只在窄螢幕顯示 (詳細頁為
   const name = page.locator("header .hdr-page");
   await expect(name).toBeHidden();
   await page.goto("/#/environments");
-  await expect(page).toHaveTitle(/^(\(\d+\) )?Environment · uran$/);
+  await expect(page).toHaveTitle(/^(\(\d+\) )?環境 · uran$/);
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(name).toHaveText("Environment");
+  await expect(name).toHaveText("環境");
   await page.goto("/#/agents/main");
   await expect(name).toHaveText("Agent");
   // 頁名只是視覺提示：螢幕閱讀器讀頁面的 h1
   await expect(name).toHaveAttribute("aria-hidden", "true");
 });
 
-test("核准：分頁列跟在卡片後面；只有一頁時不顯示", async ({ page }) => {
+test("核准：分頁列跟在卡片後面；只有一頁時只顯示總數", async ({ page }) => {
   await login(page);
   await page.goto("/#/approvals");
   await expect(page.locator(".ap-card")).toHaveCount(1);
-  await expect(page.locator(".foot")).toHaveCount(0);
+  await expect(page.locator(".foot")).toHaveText("共 1 筆");
   await page.request.get("/__e2e/approvals?many=60");
   await page.getByRole("button", { name: "重新整理" }).click();
   const foot = page.locator(".page-body > .foot");

@@ -582,7 +582,7 @@ function termsView() {
   if (blockedBy(state.config))
     return { auth, level: "blocked", people, environments: [], message: `已停止處理 GitLab 任務：目前使用 Claude 訂閱 (OAuth)，但有 ${people.length} 人可觸發：${people.join("、")}。以個人訂閱執行他人的請求，可能違反 Anthropic 條款。請只保留你自己，或設定 anthropic-api-key。` };
   if (auth === "api_key" && people.length > 1 && state.terms.missing.length > 0)
-    return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：Environment ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
+    return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：環境 ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
   if (auth === "oauth" && people.length === 1) return { auth, level: "single", people, environments: [], message: "使用 Claude 訂閱 (OAuth)：只能由你本人觸發，請勿用自動化代替他人觸發。" };
   return { auth, level: "none", people, environments: [], message: null };
 }

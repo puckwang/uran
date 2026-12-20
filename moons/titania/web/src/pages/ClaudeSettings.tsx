@@ -8,7 +8,7 @@ import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
+import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
 import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
 import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
@@ -18,8 +18,8 @@ import { useAction, useApi } from "../lib/useApi";
 import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
-  memory: "所有 Environment 共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
-  settings: "所有 Environment 共用的 Claude Code 設定 (~/.uran/claude/settings.json)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
+  memory: "所有環境共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
+  settings: "所有環境共用的 Claude Code 設定 (~/.uran/claude/settings.json)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
 };
 /** status line 的說明 (InfoTip) */
 export const STATUSLINE_HELP =
@@ -323,6 +323,7 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
                 ))}
               </tbody>
             </table>
+            <GridCount n={view.plugins.length} label="個 plugin" />
           </div>
         )}
         <form
@@ -429,7 +430,7 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
           )}
         </div>
       </div>
-      <RiskyConfirm s={s} impact="套用到所有 Environment 的 Agent" />
+      <RiskyConfirm s={s} impact="套用到所有環境的 Agent" />
     </>
   );
 }
@@ -493,6 +494,7 @@ export function Mirrors() {
           </tbody>
         </table>
       </div>
+      <GridCount n={rows.length} />
       <Confirm
         message={ask ? `刪除 ${name(ask)} 的 mirror？` : null}
         facts={[
