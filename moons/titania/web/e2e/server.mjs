@@ -1079,6 +1079,8 @@ async function handleApi(req, res, url) {
     t.status = "cancelled";
     return send(res, 200, {});
   }
+  // 核准頁的通知 (權限模式 notify、主對話代核准)：假伺服器沒有通知
+  if (path === "/api/notices" && method === "GET") return send(res, 200, []);
   if (path === "/api/approvals" && method === "GET") {
     const pending = url.searchParams.get("status") !== "all";
     return send(res, 200, state.approvals.filter((a) => !pending || a.status === "pending"));
