@@ -204,6 +204,19 @@ impl Drop for Lock {
 mod tests {
     use super::*;
 
+    /// 放開後的 [`holder`]：平行的測試 fork 子程序時，fork 到 exec 之間子程序也持有同一個 open file description，
+    /// flock 要等它 exec (close-on-exec) 才真正放開。最多等 2 秒
+    fn released(p: &Path) -> Result<Option<u32>> {
+        let start = std::time::Instant::now();
+        loop {
+            let h = holder(p);
+            if matches!(h, Ok(None)) || start.elapsed() > Duration::from_secs(2) {
+                return h;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn lock_is_exclusive_and_released_on_drop() {
         let tmp = tempfile::tempdir().unwrap();
@@ -215,7 +228,7 @@ mod tests {
             Some(format!("busy (pid {})", std::process::id()))
         );
         drop(l);
-        assert_eq!(holder(&p).unwrap(), None);
+        assert_eq!(released(&p).unwrap(), None);
         assert!(
             p.exists(),
             "the file is kept: removing it would split waiters onto two files"
@@ -231,7 +244,7 @@ mod tests {
         let p = tmp.path().join("uran.lock");
         for leftover in ["4194300\n", "1\n", &format!("{}\n", std::process::id()), "abc", ""] {
             std::fs::write(&p, leftover).unwrap();
-            assert_eq!(holder(&p).unwrap(), None, "{leftover:?}");
+            assert_eq!(released(&p).unwrap(), None, "{leftover:?}");
             let l = Lock::acquire_at(&p, "busy").unwrap();
             assert_eq!(
                 std::fs::read_to_string(&p).unwrap(),
@@ -260,7 +273,7 @@ mod tests {
         assert!(holder(&p).is_err());
         assert_eq!(Lock::acquire_at(&p, "busy").err().map(|e| e.0), Some("busy".into()));
         drop(f);
-        assert_eq!(holder(&p).unwrap(), None);
+        assert_eq!(released(&p).unwrap(), None);
     }
 
     /// 兩個 thread 同時搶 (另一個 open file description，同 flock 的跨程序語意)：同時只有一個持有
