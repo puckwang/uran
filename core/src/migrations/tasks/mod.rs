@@ -72,6 +72,8 @@ mod m2026121701;
 mod m2026121702;
 #[path = "2026121703_self_tunings.rs"]
 mod m2026121703;
+#[path = "2026121704_approval_args.rs"]
+mod m2026121704;
 
 pub struct Migration {
     pub id: i64,
@@ -113,6 +115,7 @@ pub const ALL: &[Migration] = &[
     m2026121701::MIGRATION,
     m2026121702::MIGRATION,
     m2026121703::MIGRATION,
+    m2026121704::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

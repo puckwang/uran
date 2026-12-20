@@ -1,0 +1,515 @@
+//! 權限模式 (`[permissions]`)：要核准的動作與 managed-settings 的規則，各自可設 `deny` / `ask` / `notify` / `silent`。
+//!
+//! - `ask`：詢問 (核准或 permission prompt)
+//! - `notify`：直接執行，WebUI 通知 (`notices`)
+//! - `silent`：直接執行，只留稽核
+//! - `deny`：拒絕 (只用於規則；動作的拒絕由各自的設定負責)
+//!
+//! 規則的風險分類寫死在這裡 (設定不能改分類)：高風險 (讀秘密、改 credential 或 remote、外送、繞過規則) 預設 `deny`，
+//! 編輯 `CLAUDE.md` 與 `.claude/` 預設 `ask`，背景執行預設 `notify`，其他內嵌的 deny 預設 `notify`、ask 維持 `ask`。
+//! force push 與丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 管，不在這裡。
+
+use crate::config::Config;
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    Deny,
+    Ask,
+    Notify,
+    Silent,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        Some(match s {
+            "deny" => Mode::Deny,
+            "ask" => Mode::Ask,
+            "notify" => Mode::Notify,
+            "silent" => Mode::Silent,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Deny => "deny",
+            Mode::Ask => "ask",
+            Mode::Notify => "notify",
+            Mode::Silent => "silent",
+        }
+    }
+
+    /// 直接執行 (`notify`、`silent`)
+    pub fn runs(self) -> bool {
+        matches!(self, Mode::Notify | Mode::Silent)
+    }
+}
+
+/// 可設定模式的核准動作 (`permissions.<動作>`，預設 `ask`)：`package`、`forward`、`transfer`
+pub const ACTIONS: [&str; 3] = [
+    crate::commands::daemon::PACKAGE_ACTION,
+    crate::commands::daemon::FORWARD_ACTION,
+    crate::commands::daemon::TRANSFER_ACTION,
+];
+
+/// 主對話可代核准的請求 (`agents.<名稱>.approves`)。其他 (套件、讀範圍外的 MR、對任意 MR 留言、MR 的 approve 與 review、
+/// 以 bot 回覆、force push、推別人的分支、`request_approval`) 固定只能由你核准
+pub const APPROVABLE: [&str; 9] = [
+    "comment",
+    "push",
+    "create_mr",
+    "issue_update",
+    "mr_update",
+    "clone",
+    "claim",
+    "transfer",
+    "forward",
+];
+
+/// `approves` 省略時的預設
+pub const DEFAULT_APPROVES: [&str; 3] = ["comment", "push", "create_mr"];
+
+/// Agent 的主對話可以代核准的名稱
+pub fn approves(cfg: &Config, agent: &str) -> Vec<String> {
+    match cfg.agents.get(agent).map(|a| a.approves.clone()) {
+        Some(Some(l)) => l,
+        Some(None) => DEFAULT_APPROVES.iter().map(|s| s.to_string()).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// 這個核准在 `names` (approves) 的範圍內：`push` 只限只因 CI 檔要核准的 push (原因只有 `ci`：沒有覆蓋 commit、
+/// 不是別人的分支、不是空專案的第一次 push、不是大量 push)
+pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool {
+    use crate::commands::daemon::{CLAIM_ACTION, FORWARD_ACTION, TRANSFER_ACTION};
+    names.iter().any(|n| match n.as_str() {
+        "comment" | "create_mr" | "issue_update" | "mr_update" | "clone" => a.action == format!("gitlab {n}"),
+        "push" => a.action == "push ci" && !a.detail.contains(' ') && a.reasons.as_deref() == Some("ci"),
+        "claim" => a.action == CLAIM_ACTION,
+        "transfer" => a.action == TRANSFER_ACTION,
+        "forward" => a.action == FORWARD_ACTION,
+        _ => false,
+    })
+}
+
+/// 規則的風險分類
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Risk {
+    /// 讀秘密、改 credential、registry 或 remote、外送、繞過規則比對：預設 deny
+    High,
+    /// 編輯 workspace 的 `CLAUDE.md`、`.claude/`：預設 ask，可暫時允許
+    ClaudeFiles,
+    /// `uran-bg start`：預設 notify
+    Background,
+    /// 其他：內嵌在 deny 的預設 notify，在 ask 的維持 ask
+    Other,
+}
+
+/// 高風險的關鍵字 (規則字串含任一個即為高風險)。寧可多列：多列只是預設較嚴
+const HIGH: &[&str] = &[
+    // 外送與探測
+    "curl",
+    "wget",
+    "nc ",
+    "ncat",
+    "netcat",
+    "socat",
+    "telnet",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "ftp",
+    "dig ",
+    "nslookup",
+    "host ",
+    "nmap",
+    "publish",
+    "nuget push",
+    "twine",
+    "WebSearch",
+    "git push*://",
+    "git push*@",
+    // credential、remote、registry
+    "git remote",
+    "git config",
+    "credential",
+    "login",
+    "adduser",
+    "npm token",
+    "pip config",
+    "yarn config",
+    "registry",
+    "REGISTRY",
+    "index-url",
+    "INDEX",
+    "--index",
+    "-index",
+    " -i ",
+    "--source",
+    "-s ",
+    "add source",
+    "update source",
+    "enable source",
+    "NUGET",
+    "nuget.config",
+    "NuGet.Config",
+    ".nuget",
+    "npmrc",
+    "pip.conf",
+    "pip/",
+    "uv.toml",
+    "uv/",
+    "GITHUB_TOKEN",
+    "environ",
+    "Bash(env)",
+    "printenv",
+    ".git/config",
+    ".git/info",
+    // 繞過規則比對 (從 stdin 執行、絕對路徑、sparse-checkout、install script 與 binary 的旗標)、plugin
+    "Bash(sh",
+    "Bash(bash",
+    "Bash(zsh",
+    "Bash(python",
+    "Bash(node -",
+    "Bash(/",
+    "parse",
+    "PARSE",
+    "skip-worktree",
+    "ignore-scripts",
+    "ignore_scripts",
+    "IGNORE_SCRIPTS",
+    "binary",
+    "BINARY",
+    "plugin",
+    // workspace 在主機上：你在主機執行 git、開 VS Code、進入資料夾、用 Claude Code 時會執行的檔案
+    ".git/hooks",
+    ".vscode",
+    ".envrc",
+    ".husky",
+    ".pre-commit-config",
+    ".mcp.json",
+];
+
+pub fn risk(rule: &str) -> Risk {
+    if rule.starts_with("Read(") || HIGH.iter().any(|k| rule.contains(k)) {
+        Risk::High
+    } else if rule.starts_with("Edit(//workspace/") && (rule.ends_with("/CLAUDE.md)") || rule.contains("/.claude/")) {
+        Risk::ClaudeFiles
+    } else if rule.contains("uran-bg start") {
+        Risk::Background
+    } else {
+        Risk::Other
+    }
+}
+
+/// 規則的預設模式：`embedded` 是內嵌 managed-settings 的位置 (`deny` 或 `ask`)
+pub fn default_rule_mode(rule: &str, embedded: Mode) -> Mode {
+    match risk(rule) {
+        Risk::High => Mode::Deny,
+        Risk::ClaudeFiles => Mode::Ask,
+        Risk::Background => Mode::Notify,
+        Risk::Other if embedded == Mode::Deny => Mode::Notify,
+        Risk::Other => embedded,
+    }
+}
+
+/// 規則實際的模式：設定值，沒有 (或不認得) 時為預設。不認得的值 fail closed 為內嵌的位置
+pub fn rule_mode(cfg: &Config, rule: &str, embedded: Mode) -> Mode {
+    match cfg.permissions.rules.get(rule) {
+        Some(v) => Mode::parse(v).unwrap_or(embedded),
+        None => default_rule_mode(rule, embedded),
+    }
+}
+
+/// 動作實際的模式 (預設 `ask`；不認得的值為 `ask`)
+pub fn action_mode(cfg: &Config, action: &str) -> Mode {
+    match cfg.permissions.actions.get(action).and_then(|v| Mode::parse(v)) {
+        Some(m) if m != Mode::Deny => m,
+        _ => Mode::Ask,
+    }
+}
+
+/// 設定的檢查：動作只認 [`ACTIONS`] 與 `ask`/`notify`/`silent`；規則要是內嵌 managed-settings 的 (不含 force push、丟棄變更)
+pub fn check(cfg: &Config) -> Result<()> {
+    for (k, v) in &cfg.permissions.actions {
+        if !ACTIONS.contains(&k.as_str()) {
+            return Err(Error::new(format!(
+                "permissions: unknown action {k} (expected {})",
+                ACTIONS.join(", ")
+            )));
+        }
+        if !matches!(Mode::parse(v), Some(Mode::Ask | Mode::Notify | Mode::Silent)) {
+            return Err(Error::new(format!("permissions.{k} must be ask, notify or silent")));
+        }
+    }
+    let known = embedded_rules()?;
+    for (k, v) in &cfg.permissions.rules {
+        if !known.iter().any(|(r, _)| r == k) {
+            return Err(Error::new(format!(
+                "permissions.rules: {k} is not a configurable rule (see `uran permission list`)"
+            )));
+        }
+        if Mode::parse(v).is_none() {
+            return Err(Error::new(format!(
+                "permissions.rules.\"{k}\" must be deny, ask, notify or silent"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 內嵌 managed-settings 中可設定的規則與它的位置 (force push、丟棄變更的規則除外)
+pub fn embedded_rules() -> Result<Vec<(String, Mode)>> {
+    let v: serde_json::Value = serde_json::from_str(crate::assets::MANAGED_TEMPLATE)
+        .map_err(|_| Error::new("embedded managed-settings.json: unexpected format"))?;
+    let fixed = |r: &str| crate::assets::FORCE_PUSH_RULES.contains(&r) || crate::assets::DISCARD_RULES.contains(&r);
+    let mut out = Vec::new();
+    for (key, mode) in [("deny", Mode::Deny), ("ask", Mode::Ask)] {
+        for r in v["permissions"][key].as_array().into_iter().flatten() {
+            if let Some(r) = r.as_str().filter(|r| !fixed(r)) {
+                out.push((r.to_string(), mode));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 放寬：任一動作或規則的模式變寬 (`deny` < `ask` < `notify` < `silent`)
+pub fn loosened(old: &Config, new: &Config) -> bool {
+    ACTIONS.iter().any(|a| action_mode(new, a) > action_mode(old, a))
+        || embedded_rules()
+            .unwrap_or_default()
+            .iter()
+            .any(|(r, e)| rule_mode(new, r, *e) > rule_mode(old, r, *e))
+}
+
+/// 規則比對 (只用於通知與暫時允許，不是安全的關卡)：`Tool(pattern)` 對 tool 名稱與目標 (Bash 的指令、檔案路徑)。
+/// pattern 的 `*`、`**` 比對任意字元；`//x` 是絕對路徑 `/x`，`~/` 是 agent 的 home。Edit 規則也適用 Write、MultiEdit、NotebookEdit
+pub fn matches(rule: &str, tool: &str, target: &str) -> bool {
+    let Some((kind, pat)) = rule.strip_suffix(')').and_then(|r| r.split_once('(')) else {
+        return rule == tool;
+    };
+    let tool_ok = match kind {
+        "Edit" => matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit"),
+        k => k == tool,
+    };
+    if !tool_ok {
+        return false;
+    }
+    let pat = if kind == "Bash" {
+        pat.to_string()
+    } else if let Some(p) = pat.strip_prefix("//") {
+        format!("/{p}")
+    } else if let Some(p) = pat.strip_prefix("~/") {
+        format!("{AGENT_HOME}/{p}")
+    } else {
+        pat.to_string()
+    };
+    glob(&pat.replace("**", "*"), target)
+}
+
+/// agent 容器內的 home
+pub const AGENT_HOME: &str = "/home/agent";
+
+/// `*` 比對任意字元 (含空字串) 的 glob
+fn glob(pat: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (pat.chars().collect(), s.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < s.len() {
+        if i < p.len() && p[i] != '*' && p[i] == s[j] {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(st) = star {
+            i = st + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_parse_and_order_from_strict_to_loose() {
+        for m in [Mode::Deny, Mode::Ask, Mode::Notify, Mode::Silent] {
+            assert_eq!(Mode::parse(m.as_str()), Some(m));
+        }
+        for bad in ["", "Ask", "allow", "notify ", "NOTIFY"] {
+            assert_eq!(Mode::parse(bad), None, "{bad}");
+        }
+        assert!(Mode::Deny < Mode::Ask && Mode::Ask < Mode::Notify && Mode::Notify < Mode::Silent);
+    }
+
+    /// 內嵌規則的分類：高風險的都預設 deny；預設 notify 的 (放寬的) 只有這份清單，有變動時要有意識地更新
+    #[test]
+    fn embedded_rules_are_classified() {
+        let rules = embedded_rules().unwrap();
+        let loose: Vec<&str> = rules
+            .iter()
+            .filter(|(r, e)| default_rule_mode(r, *e).runs())
+            .map(|(r, _)| r.as_str())
+            .collect();
+        assert_eq!(
+            loose,
+            [
+                "Bash(git push * :*)",
+                "Bash(git push * -d *)",
+                "Bash(git push *--delete *)",
+                "Bash(git push *--mirror*)",
+                "Bash(tmux kill-*)",
+                "Bash(pkill *)",
+                "Bash(killall *)",
+                "Bash(kill -1)",
+                "Bash(kill * -1)",
+                "Bash(kill -- -1)",
+                "Edit(~/.claude/CLAUDE.md)",
+                "Edit(~/.claude/rules/**)",
+                "Edit(//workspace/**/.gitlab-ci.yml)",
+                "Edit(//workspace/**/.github/workflows/**)",
+                "Edit(//workspace/**/Jenkinsfile)",
+                "Edit(~/.claude/output-styles/**)",
+                "Edit(~/.claude/statusline-command.sh)",
+                "Bash(uran-bg start*)",
+                "Bash(*/uran-bg start*)",
+            ]
+        );
+        // 高風險的例子
+        for r in [
+            "Read(~/.claude/.credentials.json)",
+            "Bash(curl*-d *)",
+            "Bash(git config *)",
+            "Bash(git remote set-url*)",
+            "Bash(ssh *)",
+            "Bash(printenv)",
+            "Bash(env)",
+            "Bash(npm * --registry*)",
+            "Edit(//workspace/**/.npmrc)",
+            "Bash(*GITHUB_TOKEN*)",
+            "Bash(sh)",
+            "Bash(/usr/*)",
+            "WebSearch",
+            "Edit(~/.claude/plugins/**)",
+            "Edit(//workspace/*/gitlab/**/.git/config)",
+            "Edit(//workspace/**/.git/hooks/**)",
+            "Edit(//workspace/**/.vscode/**)",
+            "Edit(//workspace/**/.envrc)",
+            "Edit(//workspace/**/.husky/**)",
+            "Edit(//workspace/**/.pre-commit-config.yaml)",
+            "Edit(//workspace/**/.mcp.json)",
+        ] {
+            assert_eq!(risk(r), Risk::High, "{r}");
+            assert_eq!(default_rule_mode(r, Mode::Deny), Mode::Deny, "{r}");
+        }
+        assert_eq!(risk("Edit(//workspace/**/CLAUDE.md)"), Risk::ClaudeFiles);
+        assert_eq!(risk("Edit(//workspace/**/.claude/**)"), Risk::ClaudeFiles);
+        assert_eq!(
+            default_rule_mode("Edit(//workspace/**/CLAUDE.md)", Mode::Ask),
+            Mode::Ask
+        );
+        // 內嵌在 ask 的其他規則維持 ask
+        assert_eq!(default_rule_mode("Bash(claude mcp *)", Mode::Ask), Mode::Ask);
+        // force push、丟棄變更不在可設定的規則內
+        assert!(
+            !rules
+                .iter()
+                .any(|(r, _)| r == "Bash(git push *--force*)" || r == "Bash(git reset --hard*)")
+        );
+    }
+
+    #[test]
+    fn settings_are_checked_and_unknown_values_fail_closed() {
+        let mut c = Config::default();
+        assert!(check(&c).is_ok());
+        c.permissions.actions.insert("forward".into(), "notify".into());
+        c.permissions.rules.insert("Bash(tmux kill-*)".into(), "ask".into());
+        assert!(check(&c).is_ok());
+        assert_eq!(action_mode(&c, "forward"), Mode::Notify);
+        assert_eq!(rule_mode(&c, "Bash(tmux kill-*)", Mode::Deny), Mode::Ask);
+        for (k, v) in [
+            ("forward", "deny"),
+            ("forward", "allow"),
+            ("push", "ask"),
+            ("Forward", "ask"),
+        ] {
+            let mut c = Config::default();
+            c.permissions.actions.insert(k.into(), v.into());
+            assert!(check(&c).is_err(), "{k} {v}");
+        }
+        for (k, v) in [
+            ("Bash(tmux kill-*)", "allow"),
+            ("Bash(git push *--force*)", "silent"),
+            ("Bash(rm *)", "deny"),
+            ("bash(tmux kill-*)", "ask"),
+        ] {
+            let mut c = Config::default();
+            c.permissions.rules.insert(k.into(), v.into());
+            assert!(check(&c).is_err(), "{k} {v}");
+        }
+        // 檢查之外 (手改檔案) 的不認得的值：規則回到內嵌的位置，動作為 ask
+        let mut c = Config::default();
+        c.permissions.rules.insert("Bash(tmux kill-*)".into(), "yes".into());
+        c.permissions.actions.insert("forward".into(), "yes".into());
+        assert_eq!(rule_mode(&c, "Bash(tmux kill-*)", Mode::Deny), Mode::Deny);
+        assert_eq!(action_mode(&c, "forward"), Mode::Ask);
+    }
+
+    #[test]
+    fn loosening_is_detected() {
+        let old = Config::default();
+        let mut new = old.clone();
+        assert!(!loosened(&old, &new));
+        new.permissions.actions.insert("package".into(), "notify".into());
+        assert!(loosened(&old, &new));
+        let mut new = old.clone();
+        new.permissions.rules.insert("Bash(curl*-d *)".into(), "notify".into());
+        assert!(loosened(&old, &new));
+        // 收緊不是放寬
+        let mut new = old.clone();
+        new.permissions.rules.insert("Bash(tmux kill-*)".into(), "deny".into());
+        assert!(!loosened(&old, &new));
+        assert!(loosened(&new, &old));
+    }
+
+    #[test]
+    fn rules_match_tool_targets() {
+        let yes = [
+            ("Edit(//workspace/**/CLAUDE.md)", "Write", "/workspace/a/b/CLAUDE.md"),
+            ("Edit(//workspace/**/CLAUDE.md)", "Edit", "/workspace/a/CLAUDE.md"),
+            (
+                "Edit(//workspace/**/.claude/**)",
+                "MultiEdit",
+                "/workspace/a/.claude/settings.json",
+            ),
+            ("Edit(~/.claude/CLAUDE.md)", "Edit", "/home/agent/.claude/CLAUDE.md"),
+            ("Bash(uran-bg start*)", "Bash", "uran-bg start npm run dev"),
+            ("Bash(tmux kill-*)", "Bash", "tmux kill-server"),
+            ("WebSearch", "WebSearch", ""),
+        ];
+        for (r, t, s) in yes {
+            assert!(matches(r, t, s), "{r} {t} {s}");
+        }
+        let no = [
+            ("Edit(//workspace/**/CLAUDE.md)", "Bash", "/workspace/a/CLAUDE.md"),
+            ("Edit(//workspace/**/CLAUDE.md)", "Edit", "/workspace/a/CLAUDE.md.bak"),
+            ("Edit(//workspace/**/CLAUDE.md)", "Edit", "/tmp/workspace/a/CLAUDE.md"),
+            ("Edit(~/.claude/CLAUDE.md)", "Edit", "/root/.claude/CLAUDE.md"),
+            ("Bash(uran-bg start*)", "Bash", "echo uran-bg start"),
+            ("Bash(tmux kill-*)", "bash", "tmux kill-server"),
+            ("WebSearch", "WebFetch", ""),
+        ];
+        for (r, t, s) in no {
+            assert!(!matches(r, t, s), "{r} {t} {s}");
+        }
+    }
+}

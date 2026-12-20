@@ -744,6 +744,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             let all = try_parse!(status_all(param(q, "status"), "pending"));
             list!(ApprovalView, Op::ApprovalsList(ListArgs { all }))
         }
+        Route::Notices => list!(uran_web_proto::wire::NoticeView, Op::NoticesList(Empty {})),
         Route::AddTask => {
             let raw: RawTask = try_parse!(structure(body));
             let args = AddTask {
