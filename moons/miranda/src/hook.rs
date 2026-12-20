@@ -16,6 +16,9 @@ pub struct HookEvent {
     pub skill: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Bash 的指令或檔案路徑 (只有 `tool`)：core 比對權限模式 notify 的規則後發通知，不儲存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -24,6 +27,12 @@ pub struct HookEvent {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_creation_tokens: u64,
+    /// 其中 1 小時 TTL 的 cache write (不可大於 `cache_creation_tokens`)
+    #[serde(default)]
+    pub cache_creation_1h_tokens: u64,
+    /// Claude Code 的 session id (hook 輸入的 `session_id`；[`valid_claude_session`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session: Option<String>,
 }
 
 /// Claude 訂閱的用量配額 (statusLine 的 `rate_limits`，`/opt/uran/hooks/statusline` 回報)：5 小時與每週的
@@ -66,6 +75,14 @@ pub fn valid_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'/' | b'-'))
 }
 
+/// Claude Code 的 session id：8 到 64 個小寫十六進位與 `-` (UUID)
+pub fn valid_claude_session(s: &str) -> bool {
+    (8..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+}
+
+/// `target` 的上限 (位元組)
+pub const MAX_TARGET: usize = 1024;
+
 /// 一次回報的 token 上限 (超過視為格式錯誤)
 pub const MAX_TOKENS: u64 = 1_000_000_000;
 
@@ -79,15 +96,22 @@ impl HookEvent {
             self.output_tokens,
             self.cache_read_tokens,
             self.cache_creation_tokens,
+            self.cache_creation_1h_tokens,
         ]
         .iter()
         .all(|t| *t <= MAX_TOKENS);
+        let target = self
+            .target
+            .as_deref()
+            .is_none_or(|t| (1..=MAX_TARGET).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
-            "tool" | "tool_failure" => self.tool.is_some() && self.model.is_none(),
-            "turn" => self.tool.is_none() && self.skill.is_none(),
+            "tool" => self.tool.is_some() && self.model.is_none(),
+            "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
+            "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
-        names && tokens && shape
+        let session = self.claude_session.as_deref().is_none_or(valid_claude_session);
+        names && tokens && session && target && self.cache_creation_1h_tokens <= self.cache_creation_tokens && shape
     }
 }
 
@@ -128,9 +152,42 @@ mod tests {
     fn events_are_strict() {
         assert!(parse(r#"{"kind":"tool","tool":"Bash"}"#).is_some());
         assert!(parse(r#"{"kind":"tool","tool":"Skill","skill":"pdf"}"#).is_some());
+        assert!(parse(r#"{"kind":"tool","tool":"Bash","target":"tmux kill-server"}"#).is_some());
+        // target：控制字元、空字串、超過上限、tool_failure 與 turn 帶 target 都拒絕
+        for bad in [
+            r#"{"kind":"tool","tool":"Bash","target":"a\u001b[2Jb"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":"a\nb"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":""}"#.to_string(),
+            format!(
+                r#"{{"kind":"tool","tool":"Bash","target":"{}"}}"#,
+                "x".repeat(MAX_TARGET + 1)
+            ),
+            r#"{"kind":"tool_failure","tool":"Bash","target":"x"}"#.to_string(),
+            r#"{"kind":"turn","target":"x"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":1}"#.to_string(),
+        ] {
+            assert!(parse(&bad).is_none(), "{bad}");
+        }
         assert!(parse(r#"{"kind":"tool_failure","tool":"mcp__uran__push"}"#).is_some());
         assert!(parse(r#"{"kind":"turn","model":"claude-x","input_tokens":10,"output_tokens":5}"#).is_some());
+        assert!(parse(r#"{"kind":"turn","cache_creation_tokens":10,"cache_creation_1h_tokens":10}"#).is_some());
+        assert!(parse(r#"{"kind":"turn","claude_session":"2926dd8c-1234-4abc-9def-0123456789ab"}"#).is_some());
+        // claude_session：大寫、路徑、空白、太短、太長、型別混淆
         for bad in [
+            r#"{"kind":"turn","claude_session":"2926DD8C-1234"}"#,
+            r#"{"kind":"turn","claude_session":"../../etc/x"}"#,
+            r#"{"kind":"turn","claude_session":"2926dd8c 1234"}"#,
+            r#"{"kind":"turn","claude_session":"abc"}"#,
+            r#"{"kind":"turn","claude_session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            r#"{"kind":"turn","claude_session":12345678}"#,
+            r#"{"kind":"turn","claude_session":""}"#,
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+        for bad in [
+            // 1 小時的 cache write 不可多於總數、不可為負
+            r#"{"kind":"turn","cache_creation_tokens":10,"cache_creation_1h_tokens":11}"#,
+            r#"{"kind":"turn","cache_creation_tokens":10,"cache_creation_1h_tokens":-1}"#,
             r#"{"kind":"tool"}"#,
             r#"{"kind":"other","tool":"Bash"}"#,
             r#"{"kind":"tool","tool":"Bash","extra":1}"#,

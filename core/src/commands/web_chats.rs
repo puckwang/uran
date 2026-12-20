@@ -143,7 +143,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
         })
         .collect();
     format!(
-        "[uran] 核准 {}。請繼續 (approved: call the tool again with approval_id; denied: do not retry).",
+        "[uran] 核准 {}。請繼續 (approved: call the tool again with only approval_id; denied: do not retry).",
         items.join("；")
     )
 }
@@ -754,7 +754,30 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
     if a.allow {
         fields["loosening"] = json!(true);
     }
+    // 暫時或永久允許：只限可允許的詢問 (編輯 CLAUDE.md、.claude/)，而且要是允許
+    let grant = match a.grant {
+        None => None,
+        Some(_) if !a.allow => return Err("only an allowed prompt can be granted".into()),
+        Some(g) => {
+            let (agent, rule) = chat::pending_grantable(&c.id, a.request_id.as_str())
+                .ok_or("this permission prompt cannot be allowed for longer")?;
+            fields["grant"] = json!(g);
+            fields["rule"] = json!(rule);
+            Some((g, agent, rule))
+        }
+    };
     audit_first(ctx, "chat", Some(actor), fields.clone())?;
+    if let Some((g, agent, rule)) = &grant {
+        use uran_web_proto::chats::PermitGrant;
+        let now = crate::time::now_ms();
+        match g {
+            PermitGrant::Hour => chat::grant(agent, rule, None, now + chat::GRANT_HOUR_MS),
+            PermitGrant::Chat => chat::grant(agent, rule, Some(&c.id), now + 24 * chat::GRANT_HOUR_MS),
+            PermitGrant::Always => {
+                super::policy::set_rule_mode(ctx, rule, crate::permits::Mode::Notify).map_err(|e| e.0)?
+            }
+        }
+    }
     match chat::permit_answer(&ctx.home, &c.id, a.request_id.as_str(), a.allow) {
         Ok(done) => {
             fields["tool"] = json!(done.tool);
@@ -966,7 +989,7 @@ mod tests {
                 (3, "push ci".into(), "used".into()),
                 (4, "claim".into(), "denied".into())
             ]),
-            "[uran] 核准 #3 (push ci) 已核准；#4 (claim) 已拒絕。請繼續 (approved: call the tool again with approval_id; denied: do not retry)."
+            "[uran] 核准 #3 (push ci) 已核准；#4 (claim) 已拒絕。請繼續 (approved: call the tool again with only approval_id; denied: do not retry)."
         );
     }
 

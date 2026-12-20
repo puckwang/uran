@@ -136,6 +136,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: NetworkCmd,
     },
+    /// 權限模式：核准動作與 managed-settings 規則的 deny、ask、notify、silent
+    Permission {
+        #[command(subcommand)]
+        cmd: PermissionCmd,
+    },
     /// 套件白名單 (Portia)
     Package {
         #[command(subcommand)]
@@ -359,6 +364,28 @@ pub enum NetworkCmd {
     Resume {
         domain: String,
         /// 確認大範圍的放寬
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum PermissionCmd {
+    /// 列出動作與規則的模式 (目前、預設、風險)
+    List,
+    /// 設定模式：`<名稱>` 是動作 (`package`、`forward`、`transfer`) 或規則 (例：`Bash(tmux kill-*)`)；放寬需 --yes
+    Set {
+        name: String,
+        /// deny、ask、notify、silent (動作不能 deny)
+        mode: String,
+        /// 確認放寬
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 回到預設
+    Unset {
+        name: String,
+        /// 確認放寬 (預設比目前寬時)
         #[arg(long)]
         yes: bool,
     },

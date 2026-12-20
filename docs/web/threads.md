@@ -70,6 +70,7 @@ Thread 進入下列狀態時，主對話收到一則通知：
 |---|---|
 | `waiting` | 等你回答：tool 名稱 |
 | `review`、`idle`、`failed` | 狀態與最後一次 `report` 的摘要 |
+| (回合中) 請求的核准在主對話的 `approves` 內 | 核准的 id、類型與內容，可以 [`approve_request`](../mcp-tools.md#thread) 代你決定 |
 
 - **送達**：主對話為 `idle`、`review`、`failed` 時，daemon 開一個喚醒回合，附上累積的通知
     - 主對話回合進行中時，通知累積到下一次

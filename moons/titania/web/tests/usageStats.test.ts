@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import type { TraceView, UsageSession } from "../src/api/types";
+import { addTokens, cacheHit, diagnose, filterSessions, shortTokens, sortSessions, totalTokens, ZERO } from "../src/lib/usageStats";
+
+const tok = (input: number, output: number, cache_read: number, cache_creation: number, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
+
+describe("用量分析的計算", () => {
+  it("總數不重複算 1 小時的 cache write；Cache hit = read ÷ (input + read + write)", () => {
+    // session 2926dd8c：input 458、output 301k、read 39.85M、write 1.35M
+    const t = tok(458, 301_000, 39_850_000, 1_350_000, 330_000);
+    expect(totalTokens(t)).toBe(41_501_458);
+    expect(cacheHit(t)).toBeCloseTo(39_850_000 / 41_200_458, 12);
+    expect(cacheHit(ZERO)).toBeNull();
+    expect(addTokens(t, t).cache_creation_1h).toBe(660_000);
+  });
+  it("短格式", () => {
+    expect([shortTokens(999), shortTokens(1_499), shortTokens(1_500_000), shortTokens(39_850_000)]).toEqual(["999", "1k", "1.50M", "39.9M"]);
+  });
+  const s = (session: string, agent: string, model: string, t: ReturnType<typeof tok>, cost: number, title: string | null = null): UsageSession => ({
+    agent, session, title, model, first_ms: 0, last_ms: 0, tokens: t, cost_micro_usd: cost, turns: 1, tools: 0, tool_failures: 0,
+  });
+  const list = [s("aaaa1111", "fps", "claude-opus-5-5", tok(0, 10, 100, 0), 5, "分析 repo"), s("bbbb2222", "dev", "claude-sonnet-5-5", tok(0, 1, 10, 90), 9)];
+  it("篩選與排序", () => {
+    const all = { agent: "", model: "", q: "", selected: new Set<string>() };
+    expect(filterSessions(list, { ...all, agent: "dev" }).map((x) => x.session)).toEqual(["bbbb2222"]);
+    expect(filterSessions(list, { ...all, q: "repo" }).map((x) => x.session)).toEqual(["aaaa1111"]);
+    expect(filterSessions(list, { ...all, q: "BBBB" }).map((x) => x.session)).toEqual(["bbbb2222"]);
+    expect(filterSessions(list, { ...all, selected: new Set(["aaaa1111"]) }).length).toBe(1);
+    expect(sortSessions(list, "tokens").map((x) => x.session)).toEqual(["aaaa1111", "bbbb2222"]);
+    expect(sortSessions(list, "cost").map((x) => x.session)).toEqual(["bbbb2222", "aaaa1111"]);
+    // Cache hit 低的在前：b 為 10%，a 為 100%
+    expect(sortSessions(list, "hit").map((x) => x.session)).toEqual(["bbbb2222", "aaaa1111"]);
+  });
+  it("診斷", () => {
+    const call = (ts: number, context: number, cw = 0, model = "claude-opus-5-5") => ({ ts_ms: ts, model, tokens: tok(0, 1, context - cw, cw), context, tools: [] });
+    const trace = (calls: TraceView["calls"], extra: Partial<TraceView> = {}): TraceView => ({
+      id: "x", calls, sampled: false, total: calls.reduce((t, c) => addTokens(t, c.tokens), ZERO), cost_micro_usd: 0,
+      peak_context: Math.max(0, ...calls.map((c) => c.context)), compactions: [], large_results: [], tools: [], truncated: false, ...extra,
+    });
+    const main = trace([call(1, 35_000), call(2, 125_000), call(3, 330_000, 320_000)], { large_results: [{ ts_ms: 2, tool: "Read", chars: 38_000 }] });
+    const subs = [trace([call(2, 10_000)]), trace([call(2, 10_000, 0, "claude-haiku-5-5")])];
+    expect(diagnose(main, subs).map((f) => f.code)).toEqual(["context_jump", "no_compact", "subagent_opus", "large_result", "cache_rewrite"]);
+    expect(diagnose(trace([call(1, 1000), call(2, 2000)]), [])).toEqual([]);
+    expect(diagnose(null, [])).toEqual([]);
+  });
+});

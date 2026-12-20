@@ -1301,6 +1301,8 @@ async fn cookie_alone_is_useless_on_every_api() {
                 }
                 "/api/logs" => "/api/logs?service=tasks&lines=100".to_string(),
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
+                "/api/usage" => "/api/usage?range=5h".to_string(),
+                "/api/usage/session" => "/api/usage/session?agent=main&session=2926dd8c-1234".to_string(),
                 "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
                 "/api/gitlab/mine" => "/api/gitlab/mine?tab=review".to_string(),
@@ -1324,8 +1326,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 111 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 111, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 114 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 114, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1347,6 +1349,8 @@ async fn cookie_alone_is_useless_on_every_api() {
         "GET /api/settings/version",
         "GET /api/quota",
         "GET /api/dashboard",
+        "GET /api/usage",
+        "GET /api/usage/session",
         "POST /api/decoy/ack",
         "POST /api/settings/claude/update",
         "POST /api/settings/claude/marketplaces/browse",
@@ -2091,6 +2095,9 @@ fn admin_answer() -> Answer {
             "config.check" => json!({"would_block": true, "message": "變更後將停止處理 GitLab 任務"}),
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
+            "usage.get" => json!({"from_ms": 1, "bucket_ms": 60000, "trend": [{"input": 1, "output": 2,
+                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "models": [], "tools": []}),
+            "usage.session" => json!({"found": false, "main": null, "subagents": []}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
                 "approvals": 2}], "approvals": {"requested": 2, "decided": 1, "avg_response_s": 60, "expired": 0},
                 "agents": [{"name": "main", "run_ms": 1, "done": 1, "failed": 0, "tools": 3, "tool_failures": 1,
@@ -2393,6 +2400,54 @@ async fn admin_queries_reject_bypass_attempts() {
     assert!(h.core.ops().is_empty(), "nothing reaches the core: {:?}", h.core.ops());
     let r = send(h.addr, "GET", &format!("/api/audit/records?{ok}"), &l.get(), "").await;
     assert_eq!(r.status, 200);
+}
+
+/// 用量分析：範圍只有五種、session id 只能是小寫十六進位與 `-` (路徑穿越、大小寫、編碼、重複、多的參數都不送到 core)；
+/// core 的結果有多的欄位時 502
+#[tokio::test]
+async fn usage_is_strict() {
+    let h = start_with(admin_answer()).await;
+    let l = login(h.addr).await;
+    for range in ["1h", "5h", "24h", "7d", "30d"] {
+        let r = send(h.addr, "GET", &format!("/api/usage?range={range}"), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{range}: {}", r.body);
+        assert_eq!(h.core.last()["op"], "usage.get");
+        assert_eq!(h.core.last()["args"], json!({"range": range}));
+    }
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/usage/session?agent=main&session=2926dd8c-1234",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"agent": "main", "session": "2926dd8c-1234"})
+    );
+    let n = h.core.ops().len();
+    for path in [
+        "/api/usage",
+        "/api/usage?range=1H",
+        "/api/usage?range=90d",
+        "/api/usage?range=1h&range=7d",
+        "/api/usage?range=1h&agent=main",
+        "/api/usage/session?agent=main",
+        "/api/usage/session?agent=main&session=..%2F..%2Fetc%2Fpasswd",
+        "/api/usage/session?agent=main&session=../x",
+        "/api/usage/session?agent=main&session=2926DD8C-1234",
+        "/api/usage/session?agent=main&session=2926dd8c%2F1234",
+        "/api/usage/session?agent=main&session=2926dd8c%00aaaa",
+        "/api/usage/session?agent=..%2Fmain&session=2926dd8c-1234",
+        "/api/usage/session?agent=main&session=2926dd8c-1234&session=2926dd8c-5678",
+        "/api/usage/session?agent=main&session=2926dd8c-1234&path=x",
+    ] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 400, "{path}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "rejected requests do not reach the core");
 }
 
 /// 總覽：範圍只有三種 (大小寫、編碼、重複、多的參數都不送到 core)；解除誘餌檔的鎖是寫入 (POST、CSRF)，
@@ -2802,15 +2857,17 @@ async fn auto_and_learn_writes_are_strict() {
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
-                   "icon": null, "parallel": 1, "compact": null, "disabled_tools": []}),
+                   "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
+                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
-                   "icon": "rocket", "parallel": 3, "compact": 80, "disabled_tools": []}),
+                   "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
+                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
         ),
         (
             "/api/agents/file",

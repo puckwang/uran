@@ -28,6 +28,12 @@
     - `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}`
 - `GET /api/quota`：`QuotaView`：`{agent, updated, five_hour, seven_day}`，沒有回報時全部為 `null`
     - `five_hour`、`seven_day` 為 `{used, resets_at}` 或 `null`：`used` 為 0..=100 的整數，`resets_at` 為 epoch 秒
+- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, models, tools}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
+    - token 為 `{input, output, cache_read, cache_creation, cache_creation_1h}`；金額為 `cost_micro_usd` (整數)
+    - `sessions` 每筆 `{agent, session, title, model, first_ms, last_ms, tokens, cost_micro_usd, turns, tools, tool_failures}`，最多 200 筆
+- `GET /api/usage/session?agent=&session=`：`UsageSessionView`：`{found, main, subagents}`；`main` 與每個 subagent 為 `{id, calls, sampled, total, cost_micro_usd, peak_context, compactions, large_results, tools, truncated}`
+    - `calls` 每筆 `{ts_ms, model, tokens, context, tools}`，最多 5000 點 (超過時取樣，`sampled: true`)
+    - `large_results` 為超過 1 萬字元的 tool 結果 `{ts_ms, tool, chars}`；`tools` 為 `{tool, count, chars, max_chars}`
 - `GET /api/dashboard?range=`：`DashboardView`：`{from_ms, bucket_ms, trend, approvals, agents, reviews, guidance, decoys, agent_meta, env_ips, security, gitlab, gitlab_polled_ms, repos, system}`
     - `trend` 為 `[{done, failed, approvals}]`，由舊到新，每格 `bucket_ms` (1 小時 60 格、24 小時 72 格、7 天 84 格)
     - `approvals` 為 `{requested, decided, avg_response_s, expired}`；`avg_response_s` 沒有決定時為 `null`

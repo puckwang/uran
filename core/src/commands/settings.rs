@@ -547,6 +547,11 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
+        || crate::permits::loosened(old, new)
+        || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
+            let before = crate::permits::approves(old, a);
+            crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
+        })
         || (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
         || (n.bot_username != o.bot_username && !n.bot_username.is_empty())
@@ -988,6 +993,22 @@ mod tests {
         ] {
             assert!(apply_set(&on, "web.hostname", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn approves_added_is_loosening() {
+        let mut old = Config::default();
+        old.agents.insert("main".into(), Default::default());
+        let mut new = old.clone();
+        assert!(!loosening(&old, &new));
+        // 預設以外的名稱、從空清單加回預設
+        new.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into(), "forward".into()]);
+        assert!(loosening(&old, &new));
+        old.agents.get_mut("main").unwrap().approves = Some(vec![]);
+        new.agents.get_mut("main").unwrap().approves = None;
+        assert!(loosening(&old, &new));
+        // 收緊
+        assert!(!loosening(&new, &old));
     }
 
     #[test]
