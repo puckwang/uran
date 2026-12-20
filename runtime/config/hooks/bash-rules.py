@@ -28,6 +28,8 @@ BUDGET = 3
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "busybox"}
 RESERVED = {"!", "{", "}", "(", ")", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "in"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# 重導向的字詞：(運算子, 同一個字詞裡的目標)；目標為空時下一個字詞是目標
+REDIRECT = re.compile(r"^\d*(>>|>\||<>|<<<|>|<)(.*)$", re.S)
 SEPARATORS = set(";&|()`\n")
 
 
@@ -112,6 +114,8 @@ def strip_heredocs(cmd):
 
 
 def tokens(cmd):
+    # `2>&1`、`<&3`、`&>x`、`&>>x` 的 `&` 不是分隔符號
+    cmd = re.sub(r"([<>])&", r"\1", cmd).replace("&>", ">")
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()`\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
@@ -168,8 +172,35 @@ def skip_opts(words, with_arg=()):
     return words[i:]
 
 
+def strip_redirections(words):
+    """去掉重導向 (`>x`、`2>x`、`< x`、`>>x`、`<>x`，可在指令名稱之前或參數之間)：
+    `>/dev/null uran-bg start`、`uran-bg >x start` 照樣比對。沒有空白的字詞中間的 `<`、`>` 之後也當成重導向 (`uran-bg>x`)"""
+    out, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+            continue
+        m = REDIRECT.match(w)
+        if m:
+            skip = not m.group(2)
+            continue
+        # 有空白的字詞是引號內的字串 (例如 sh -c 的指令)，不拆
+        mid = None if re.search(r"\s", w) else re.match(r"(.+?)\d*[<>]", w)
+        out.append(mid.group(1) if mid else w)
+    return out
+
+
 def unwrap(words, depth):
-    """一個簡單指令 → 實際執行的指令 (去包裝)；回傳 (前置的變數設定, argv) 的清單"""
+    """一個簡單指令 → 實際執行的指令 (去包裝)；回傳 (前置的變數設定, argv) 的清單。
+    去掉重導向與保留原樣的字詞都比對 (shlex 去掉了引號：`">"` 這種參數分不出是不是重導向)"""
+    stripped = strip_redirections(words)
+    out = unwrap_one(stripped, depth)
+    if stripped != words:
+        out += unwrap_one(words, depth)
+    return out
+
+
+def unwrap_one(words, depth):
     if depth > MAX_DEPTH:
         raise Unclear("the command is wrapped too deeply")
     assigns = []
