@@ -234,6 +234,18 @@
     "command": "sh /opt/uran/hooks/statusline"
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh /opt/uran/hooks/read-gate",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",

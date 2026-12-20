@@ -48,6 +48,8 @@ pub mod dashboard;
 pub mod gitlab_watch;
 #[path = "guidance.rs"]
 pub mod guidance;
+#[path = "usage_stats.rs"]
+pub mod usage_stats;
 
 /// Auto 的執行因 core daemon 重啟而中斷、任務送回佇列的事件 ([`Store::requeue_interrupted`])
 pub const REQUEUE_INTERRUPTED: &str = "requeue (auto: the core daemon restarted during the run)";
@@ -306,6 +308,12 @@ pub struct UsageEvent {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_creation_tokens: u64,
+    /// 其中 1 小時 TTL 的 cache write (不可大於 `cache_creation_tokens`)
+    #[serde(default)]
+    pub cache_creation_1h_tokens: u64,
+    /// Claude Code 的 session id (`crate::transcript::valid_session_id`)
+    #[serde(default)]
+    pub claude_session: Option<String>,
 }
 
 impl UsageEvent {
@@ -323,6 +331,7 @@ impl UsageEvent {
             self.output_tokens,
             self.cache_read_tokens,
             self.cache_creation_tokens,
+            self.cache_creation_1h_tokens,
         ]
         .iter()
         .all(|t| *t <= 1_000_000_000);
@@ -331,7 +340,12 @@ impl UsageEvent {
             "turn" => self.tool.is_none() && self.skill.is_none(),
             _ => false,
         };
-        if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && shape {
+        let ttl_ok = self.cache_creation_1h_tokens <= self.cache_creation_tokens
+            && self
+                .claude_session
+                .as_deref()
+                .is_none_or(crate::transcript::valid_session_id);
+        if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && ttl_ok && shape {
             Ok(())
         } else {
             Err(Error::new("invalid usage event"))
@@ -347,7 +361,7 @@ pub struct TokenUsage {
     pub cache_read: u64,
     pub cache_creation: u64,
     pub turns: u64,
-    /// `claude -p` 回合的金額 (USD；互動 session 沒有)
+    /// 金額 (USD)：token × 單價 ([`crate::pricing`])
     pub cost_usd: f64,
 }
 
@@ -360,7 +374,7 @@ pub struct SessionUsage {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
-    /// `claude -p` 回合 `result` 的金額 (USD；互動 session 沒有)
+    /// 金額 (USD)：token × 單價 ([`crate::pricing`])
     pub cost_usd: f64,
     /// 最後一次使用的 tool 與時間
     pub last_tool: Option<(String, i64)>,
@@ -2529,15 +2543,13 @@ impl Store {
                 return Ok(false);
             }
             self.conn
-                .execute(
-                    "DELETE FROM usage WHERE ts_ms < ?1",
-                    [now - USAGE_DAYS * time::DAY_MS],
-                )
+                .execute("DELETE FROM usage WHERE ts_ms < ?1", [now - USAGE_DAYS * time::DAY_MS])
                 .map_err(|e| self.db(e))?;
             self.conn
                 .execute(
                     "INSERT INTO usage (ts_ms, agent, session, kind, tool, skill, model, input_tokens, output_tokens,
-                        cache_read_tokens, cache_creation_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens, claude_session)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         now,
                         agent,
@@ -2549,12 +2561,51 @@ impl Store {
                         ev.input_tokens as i64,
                         ev.output_tokens as i64,
                         ev.cache_read_tokens as i64,
-                        ev.cache_creation_tokens as i64
+                        ev.cache_creation_tokens as i64,
+                        ev.cache_creation_1h_tokens as i64,
+                        ev.claude_session
                     ],
                 )
                 .map_err(|e| self.db(e))?;
             Ok(true)
         })
+    }
+
+    /// `agent` (?1) 自 `since_ms` (?2) 起各 model 的 token 與金額 (`filter` 為附加條件)。金額由 token × 單價
+    /// 計算 ([`crate::pricing`])，不加總 `result` 的 `costUSD` (`--resume` 時是累計值)；model 不認得的金額為 0
+    fn tokens_by_model(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<TokenUsage>> {
+        let mut q = self
+            .conn
+            .prepare(&format!(
+                "SELECT COALESCE(model, ''), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
+                        SUM(cache_creation_tokens), SUM(cache_creation_1h_tokens), COUNT(*)
+                 FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND kind = 'turn' {filter}
+                 GROUP BY COALESCE(model, '') ORDER BY 2 DESC LIMIT 20"
+            ))
+            .map_err(|e| self.db(e))?;
+        let n = |v: i64| v.max(0) as u64;
+        q.query_map(args, |r| {
+            let model: String = r.get(0)?;
+            let t = crate::pricing::Tokens {
+                input: n(r.get(1)?),
+                output: n(r.get(2)?),
+                cache_read: n(r.get(3)?),
+                cache_creation: n(r.get(4)?),
+                cache_creation_1h: n(r.get(5)?),
+            };
+            Ok(TokenUsage {
+                cost_usd: crate::pricing::cost(&model, &t).unwrap_or(0.0),
+                model,
+                input: t.input,
+                output: t.output,
+                cache_read: t.cache_read,
+                cache_creation: t.cache_creation,
+                turns: n(r.get(6)?),
+            })
+        })
+        .map_err(|e| self.db(e))?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|e| self.db(e))
     }
 
     /// `agent` 的 `session` 自 `since_ms` 起的用量 (session 為空時沒有歸屬，回 `None`)
@@ -2563,11 +2614,11 @@ impl Store {
             return Ok(None);
         }
         let n = |v: Option<i64>| v.unwrap_or(0).max(0) as u64;
-        let (count, tools, failures, input, output, cache_read, cache_creation, cost) = self
+        let (count, tools, failures, input, output, cache_read, cache_creation, _) = self
             .conn
             .query_row(
                 "SELECT COUNT(*), SUM(kind IN ('tool', 'tool_failure')), SUM(kind = 'tool_failure'), SUM(input_tokens),
-                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_creation_tokens), SUM(cost_usd)
+                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_creation_tokens), 0.0
                  FROM usage WHERE agent = ?1 AND session = ?2 AND ts_ms >= ?3",
                 params![agent, session, since_ms],
                 |r| {
@@ -2604,7 +2655,11 @@ impl Store {
             output_tokens: n(output),
             cache_read_tokens: n(cache_read),
             cache_creation_tokens: n(cache_creation),
-            cost_usd: cost.unwrap_or(0.0).max(0.0),
+            cost_usd: self
+                .tokens_by_model("AND session = ?3", params![agent, since_ms, session])?
+                .iter()
+                .map(|t| t.cost_usd)
+                .sum(),
             last_tool,
         }))
     }
@@ -2637,30 +2692,7 @@ impl Store {
             .map_err(|e| self.db(e))?
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| self.db(e))?;
-        let mut q = self
-            .conn
-            .prepare(
-                "SELECT COALESCE(model, ''), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
-                        SUM(cache_creation_tokens), SUM(kind = 'turn'), SUM(cost_usd)
-                 FROM usage WHERE agent = ?1 AND ts_ms >= ?2 AND kind IN ('turn', 'cost')
-                 GROUP BY COALESCE(model, '') ORDER BY 2 DESC, 7 DESC LIMIT 20",
-            )
-            .map_err(|e| self.db(e))?;
-        out.tokens = q
-            .query_map(params![agent, since_ms], |r| {
-                Ok(TokenUsage {
-                    model: r.get(0)?,
-                    input: r.get::<_, i64>(1)?.max(0) as u64,
-                    output: r.get::<_, i64>(2)?.max(0) as u64,
-                    cache_read: r.get::<_, i64>(3)?.max(0) as u64,
-                    cache_creation: r.get::<_, i64>(4)?.max(0) as u64,
-                    turns: r.get::<_, i64>(5)?.max(0) as u64,
-                    cost_usd: r.get::<_, f64>(6)?.max(0.0),
-                })
-            })
-            .map_err(|e| self.db(e))?
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| self.db(e))?;
+        out.tokens = self.tokens_by_model("", params![agent, since_ms])?;
         out.last_ms = self
             .conn
             .query_row("SELECT MAX(ts_ms) FROM usage WHERE agent = ?1", [agent], |r| r.get(0))
@@ -2979,42 +3011,48 @@ mod tests {
         );
         let turn = UsageEvent {
             kind: "turn".into(),
-            model: Some("m1".into()),
+            model: Some("claude-sonnet-5-5".into()),
             input_tokens: 100,
             output_tokens: 20,
             cache_read_tokens: 5,
             cache_creation_tokens: 1,
+            cache_creation_1h_tokens: 1,
             ..Default::default()
         };
         assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
         assert!(s.usage_add("main", "0123456789abcdef", &turn).unwrap());
         assert!(s.usage_add("other", "", &ev("tool", Some("Read"), None)).unwrap());
-        // 金額 (core 依 result 記錄)：併入同一個 model，不算回合與 tool
-        s.usage_cost("main", "0123456789abcdef", Some("m1"), 0.25).unwrap();
-        s.usage_cost("main", "0123456789abcdef", Some("m1"), 0.125).unwrap();
+        // result 的金額 (--resume 時是累計值) 只記錄，不算進金額、回合與 tool
+        s.usage_cost("main", "0123456789abcdef", Some("claude-sonnet-5-5"), 0.25)
+            .unwrap();
+        s.usage_cost("main", "0123456789abcdef", Some("claude-sonnet-5-5"), 0.125)
+            .unwrap();
         for bad in [-0.01, f64::NAN, f64::INFINITY, MAX_TURN_COST + 1.0] {
             assert!(s.usage_cost("main", "0123456789abcdef", None, bad).is_err(), "{bad}");
         }
+        // 金額 = token × 單價 (sonnet-5-5：input 2、output 10、read 0.1、1h write 4 USD / 百萬)：
+        // 200×2 + 40×10 + 10×0.1 + 2×4 = 809 微美元
+        let usd = 809e-6;
         let su = s.session_usage("main", "0123456789abcdef", 0).unwrap().unwrap();
-        assert_eq!(
-            (su.cache_read_tokens, su.cache_creation_tokens, su.cost_usd),
-            (10, 2, 0.375)
-        );
+        assert_eq!((su.cache_read_tokens, su.cache_creation_tokens), (10, 2));
+        assert!((su.cost_usd - usd).abs() < 1e-12, "{}", su.cost_usd);
         assert_eq!(micro_usd(0.375), 375_000);
         let u = s.usage_summary("main", 0).unwrap();
         assert_eq!(u.tools, [("Bash".to_string(), 3, 1), ("Skill".to_string(), 1, 0)]);
         assert_eq!(u.skills, [("pdf".to_string(), 1)]);
+        assert_eq!(u.tokens.len(), 1);
+        assert!((u.tokens[0].cost_usd - usd).abs() < 1e-12);
         assert_eq!(
-            u.tokens,
-            [TokenUsage {
-                model: "m1".into(),
+            u.tokens[0],
+            TokenUsage {
+                model: "claude-sonnet-5-5".into(),
                 input: 200,
                 output: 40,
                 cache_read: 10,
                 cache_creation: 2,
                 turns: 2,
-                cost_usd: 0.375,
-            }]
+                cost_usd: u.tokens[0].cost_usd,
+            }
         );
         assert!(u.last_ms.is_some());
         assert!(s.usage_summary("main", i64::MAX).unwrap().tools.is_empty());
@@ -3024,6 +3062,11 @@ mod tests {
             ev("other", Some("Bash"), None),
             ev("tool", Some("Ba sh"), None),
             ev("tool", Some("x"), Some("a\u{202e}b")),
+            // 1 小時的 cache write 不可多於總數
+            UsageEvent {
+                cache_creation_1h_tokens: 2,
+                ..turn.clone()
+            },
         ] {
             assert!(s.usage_add("main", "", &bad).is_err(), "{bad:?}");
         }

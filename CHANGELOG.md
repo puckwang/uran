@@ -9,6 +9,13 @@
 
 ### Security
 - GitLab 留言清洗：修正在 `&#64;all` 等 HTML entity 前加反斜線、或以 NBSP 等 Unicode 空白行切分段落，可繞過 mention 白名單產生 `@all` 的問題；另移除 soft hyphen、tag 字元、variation selector 串等看不見的字元，並跳脫加引號或不以英數開頭的跨專案 label、milestone 引用 (`proj~"a b"`、`proj~-x`)
+### Added
+- WebUI「用量分析」頁 (使用者選單)：依期間、Agent、模型篩選，可勾選 session 只看它們；總覽 (token、Cache hit、金額)、趨勢 (加 Cache hit 線)、token 的組成、依模型、依 session、依 tool；Session 詳細由 transcript 讀出每次 API 呼叫的 context 與 output，標出壓縮、subagent 啟動與超過 1 萬字元的 tool 結果，並自動診斷 (context 暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫)；可匯出 JSON (只有 metadata)
+- Agent 的省用量設定 (WebUI「Agent 設定」與 `settings.toml`)：`subagent_model` (subagent 的模型)、`compact_tokens` (以 token 數設定自動壓縮的 context 容量，例：150k)、`context_1m = false` (關閉 1M context)、`read_gate` (Read 不帶 `limit` 讀超過這個大小的檔案時擋下，請 Agent 分段讀；預設 40000 bytes)；自動壓縮的百分比可選到 10%
+- MCP tool `usage_report` (自己的用量與診斷)、`tune_self` (調整自己的低風險設定，每天 10 次，寫稽核)、`draft_issue` (起草 uran 的 GitHub Issue，回預填網址由你送出)
+### Fixed
+- WebUI 的金額約為實際的 15 倍：`claude -p` 以 `--resume` 繼續時 `result` 的 `costUSD` 是同一 session 的累計值，之前逐回合加總。改為每回合的 token × 模型單價 (cache write 依 5 分鐘與 1 小時 TTL 分開計價；hook 多回報 1 小時的 cache write)，互動 session 也有金額
+- 總覽的 Agent 執行時間只算 Auto，對話的回合顯示 0 秒：改為合併 Auto 與對話回合的時間 (重疊只算一次)
 
 ## [0.3.0] - 2026-12-16
 
