@@ -271,6 +271,16 @@ pub struct NetworkRemove {
     pub domain: String,
 }
 
+/// `network.pause`：暫停 (`paused: true`) 或恢復白名單上的網域
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkPause {
+    /// 清單上的原樣 (含子網域時以 `.` 開頭)
+    #[serde(deserialize_with = "short_ascii")]
+    pub domain: String,
+    pub paused: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Package {
@@ -346,6 +356,7 @@ pub enum Op {
     NetworkList(Empty),
     NetworkAllow(NetworkAllow),
     NetworkRemove(NetworkRemove),
+    NetworkPause(NetworkPause),
     PackagesList(Empty),
     PackagesAllow(Package),
     /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
@@ -519,6 +530,7 @@ impl Op {
             Op::NetworkList(_) => "network.list",
             Op::NetworkAllow(_) => "network.allow",
             Op::NetworkRemove(_) => "network.remove",
+            Op::NetworkPause(_) => "network.pause",
             Op::PackagesList(_) => "packages.list",
             Op::PackagesAllow(_) => "packages.allow",
             Op::PackagesRemove(_) => "packages.remove",
@@ -633,6 +645,7 @@ impl Op {
                 | Op::ApprovalsDecide(_)
                 | Op::NetworkAllow(_)
                 | Op::NetworkRemove(_)
+                | Op::NetworkPause(_)
                 | Op::PackagesAllow(_)
                 | Op::PackagesRemove(_)
                 | Op::ConfigSet(_)
@@ -800,6 +813,7 @@ impl Op {
             Op::AuditQuery(a) => serde_json::to_value(a),
             Op::NetworkAllow(a) => serde_json::to_value(a),
             Op::NetworkRemove(a) => serde_json::to_value(a),
+            Op::NetworkPause(a) => serde_json::to_value(a),
             Op::PackagesAllow(a) => serde_json::to_value(a),
             Op::PackagesRemove(a) => serde_json::to_value(a),
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
@@ -906,6 +920,7 @@ impl Request {
             "network.list" => Op::NetworkList(args(raw.args).map_err(|e| (Some(id), e))?),
             "network.allow" => Op::NetworkAllow(args(raw.args).map_err(|e| (Some(id), e))?),
             "network.remove" => Op::NetworkRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "network.pause" => Op::NetworkPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.list" => Op::PackagesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.allow" => Op::PackagesAllow(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.remove" => Op::PackagesRemove(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1221,6 +1236,9 @@ pub struct NetworkEntry {
     /// 清單上的原樣 (含子網域時以 `.` 開頭)
     pub domain: String,
     pub include_subdomains: bool,
+    /// 暫停中 (留在清單上，egress 不允許)
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

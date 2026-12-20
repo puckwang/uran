@@ -427,3 +427,63 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await expect(btn).toHaveAttribute("href", "#/approvals");
   await check();
 });
+
+test("對話：Agent 的選擇題顯示成選項 (隱藏 tool 呼叫時也顯示)，單選點了即送出，複選勾選後送出；回答後不能再點", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new?agent=main");
+  const pane = page.getByRole("region", { name: "新對話" });
+  await pane.getByRole("textbox", { name: "第一句" }).fill("問我格式");
+  await pane.getByRole("button", { name: "送出" }).click();
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const q = main.getByRole("group", { name: "Agent 的問題" });
+  await expect(q).toContainText("要用哪種格式？");
+  await expect(q).toContainText("Excel 可直接開");
+  await q.getByRole("button", { name: "CSV" }).click();
+  await expect(main.locator(".ch-bubble").last()).toHaveText("要用哪種格式？：CSV");
+  await expect(main.locator(".ch-text").last()).toHaveText("已處理：要用哪種格式？：CSV");
+  // 回答過的題目：只顯示，不能再點
+  await expect(q.getByRole("button", { name: "CSV" })).toBeDisabled();
+
+  // 複選：每題選好才能送出
+  await page.getByRole("textbox", { name: "下一句" }).fill("問我複選");
+  await page.getByRole("button", { name: "送出" }).click();
+  const q2 = main.getByRole("group", { name: "Agent 的問題" }).last();
+  const send = q2.getByRole("button", { name: "送出回答" });
+  await expect(send).toBeDisabled();
+  await q2.getByRole("radio", { name: "JSON" }).check();
+  await expect(send).toBeDisabled();
+  await q2.getByRole("checkbox", { name: "日期" }).check();
+  await q2.getByRole("checkbox", { name: "備註" }).check();
+  await send.click();
+  await expect(main.locator(".ch-bubble").last()).toHaveText("- 要用哪種格式？：JSON - 要哪些欄位？：日期、備註");
+  await done();
+});
+
+test("多個視窗共用一條即時更新串流，leader 關閉時另一個接手；「⋯」可在新視窗開啟 Thread", async ({ page, context, request }) => {
+  const check = await guard(page);
+  await request.get("/__e2e/coordinator");
+  await login(page);
+  const main = "00000000-0000-4000-8000-000000000001";
+  await page.goto(`/#/chats/${main}`);
+  const board = page.getByRole("complementary", { name: "Thread" });
+  await expect(board.getByText("審 MR !42，重點看權限檢查")).toBeVisible();
+  const streams = async () => (await (await request.get("/__e2e/streams")).json()) as { open: number; count: number; last: string[] };
+  await expect.poll(async () => (await streams()).open).toBe(1);
+  // 卡片的「⋯」：在新視窗開啟 Thread；新視窗不另開串流，訂閱併入同一條
+  const card = board.locator(".co-li", { hasText: "審 MR !42，重點看權限檢查" });
+  await card.getByRole("button", { name: /Thread 操作/ }).click();
+  const [popup] = await Promise.all([context.waitForEvent("page"), page.getByRole("menuitem", { name: "在新視窗開啟" }).click()]);
+  await expect(popup).toHaveURL(/#\/chats\/00000000-0000-4000-8000-000000000004$/);
+  await expect(popup.getByRole("button", { name: "對話操作" })).toBeVisible();
+  await expect.poll(async () => (await streams()).last.some((t) => t.includes("000000000004"))).toBe(true);
+  await expect.poll(async () => (await streams()).open).toBe(1);
+  await check();
+  // 原視窗 (leader) 關閉：新視窗接手重新連線，仍只有一條
+  const before = (await streams()).count;
+  await page.close();
+  await expect.poll(async () => (await streams()).count).toBeGreaterThan(before);
+  await expect.poll(async () => (await streams()).open).toBe(1);
+  expect((await streams()).last.some((t) => t.includes("000000000004"))).toBe(true);
+});

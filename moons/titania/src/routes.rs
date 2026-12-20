@@ -23,6 +23,7 @@ pub enum Route {
     Network,
     NetworkAllow,
     NetworkRemove,
+    NetworkPause,
     Packages,
     PackagesAllow,
     PackagesRemove,
@@ -170,10 +171,10 @@ impl Route {
         use Route::*;
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
-            | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel
-            | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete | EnvironmentRename
-            | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
-            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | NetworkPause | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck
+            | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
+            | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave
+            | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
             | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
             | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
             | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
@@ -304,7 +305,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 100] = [
+pub const FIXED: [(&str, Route); 101] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -316,6 +317,7 @@ pub const FIXED: [(&str, Route); 100] = [
     ("/api/audit", Route::Audit),
     ("/api/settings/network", Route::Network),
     ("/api/settings/network/remove", Route::NetworkRemove),
+    ("/api/settings/network/pause", Route::NetworkPause),
     ("/api/settings/packages", Route::Packages),
     ("/api/settings/packages/remove", Route::PackagesRemove),
     ("/api/settings/secrets", Route::Secrets),

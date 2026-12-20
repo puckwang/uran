@@ -30,8 +30,9 @@ use uran_web_proto::settings::{
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
-    ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
-    PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkPause,
+    NetworkRemove, Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
+    VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -825,6 +826,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             let args: NetworkRemove = try_parse!(typed(json!({"domain": raw.domain}), "domain"));
             write_op!(Op::NetworkRemove(args))
         }
+        Route::NetworkPause => {
+            let raw: RawNetworkPause = try_parse!(structure(body));
+            // 清單上的原樣 (同移除)；是否在清單上由 core 確認
+            let args: NetworkPause = try_parse!(typed(json!({"domain": raw.domain, "paused": raw.paused}), "domain"));
+            write_op!(Op::NetworkPause(args))
+        }
         Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
         Route::PackagesAllow => {
             let raw: RawPackage = try_parse!(structure(body));
@@ -1419,6 +1426,13 @@ struct RawNetworkAllow {
 #[serde(deny_unknown_fields)]
 struct RawNetworkRemove {
     domain: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetworkPause {
+    domain: String,
+    paused: bool,
 }
 
 #[derive(Deserialize)]

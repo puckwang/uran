@@ -1509,10 +1509,23 @@ pub fn session_settings(
         }
         serde_json::Value::Array(out)
     };
+    // Agent 關掉的內建 tool (`agents.<名稱>.disabled_tools`)：只寫名稱的 deny，tool 從 context 拿掉
+    let mut deny = union("deny");
+    for t in entry.map(|e| e.disabled_tools.as_slice()).unwrap_or_default() {
+        if !uran_web_proto::agents::BUILTIN_TOOLS.contains(&t.as_str()) {
+            return Err(bad("disabled tool"));
+        }
+        let rule = serde_json::Value::from(t.as_str());
+        if let Some(d) = deny.as_array_mut()
+            && !d.contains(&rule)
+        {
+            d.push(rule);
+        }
+    }
     let mut permissions = serde_json::json!({
         "allow": list(&agent, "allow"),
         "ask": union("ask"),
-        "deny": union("deny"),
+        "deny": deny,
     });
     if let Some(mode) = managed.pointer("/permissions/disableBypassPermissionsMode") {
         permissions["disableBypassPermissionsMode"] = mode.clone();
@@ -1749,6 +1762,22 @@ mod agent_files {
             serde_json::Value::Null
         );
         assert!(session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(101)))).is_err());
+        // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
+        let tools = |list: &[&str]| entry(&|e| e.disabled_tools = list.iter().map(|t| t.to_string()).collect());
+        let off_tools: serde_json::Value = serde_json::from_str(
+            &session_settings("{}", &managed, None, Some(&tools(&["WebFetch", "WebSearch"]))).unwrap(),
+        )
+        .unwrap();
+        let deny = off_tools["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.contains(&"WebFetch".into()));
+        assert_eq!(deny.iter().filter(|r| *r == "WebSearch").count(), 1);
+        assert!(deny.len() > 2, "managed deny rules are kept");
+        for bad in ["Bash(rm *)", "*", "webfetch", "mcp__uran__push"] {
+            assert!(
+                session_settings("{}", &managed, None, Some(&tools(&[bad]))).is_err(),
+                "{bad}"
+            );
+        }
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
             assert!(session_settings("{}", &managed, Some(bad), None).is_err(), "{bad}");

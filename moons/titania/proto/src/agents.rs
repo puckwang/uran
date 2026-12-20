@@ -187,6 +187,70 @@ fn one() -> u8 {
     1
 }
 
+/// 可以在 Agent 關掉的 Claude Code 內建 tool (`agents.<名稱>.disabled_tools`；寫進 session.json 的 `permissions.deny`，
+/// 只寫名稱的 deny 會把 tool 從 context 拿掉)
+pub const BUILTIN_TOOLS: &[&str] = &[
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitPlanMode",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "LSP",
+    "Monitor",
+    "NotebookEdit",
+    "PushNotification",
+    "Read",
+    "Skill",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+];
+
+/// 關掉的內建 tool：都在 [`BUILTIN_TOOLS`] (大小寫、空白不同都拒絕)，不重複
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DisabledTools(Vec<String>);
+
+impl DisabledTools {
+    pub fn into_inner(self) -> Vec<String> {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for DisabledTools {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if v.len() > BUILTIN_TOOLS.len() {
+            return Err(serde::de::Error::custom("too many disabled_tools"));
+        }
+        for (i, t) in v.iter().enumerate() {
+            if !BUILTIN_TOOLS.contains(&t.as_str()) {
+                return Err(serde::de::Error::custom("disabled_tools has an unknown tool"));
+            }
+            if v[..i].contains(t) {
+                return Err(serde::de::Error::custom("disabled_tools has a duplicate"));
+            }
+        }
+        Ok(Self(v))
+    }
+}
+
 /// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
 pub const AGENT_ICONS: &[&str] = &[
     "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
@@ -382,6 +446,9 @@ pub struct AgentSave {
     /// 自動壓縮 (0 關閉、1–100 門檻)；`null` 或省略為 Claude Code 的預設
     #[serde(default)]
     pub compact: Option<Compact>,
+    /// 關掉的內建 tool；省略為不關
+    #[serde(default)]
+    pub disabled_tools: DisabledTools,
     /// 自動壓縮的 context 容量 (token)；`null` 或省略為模型的 context
     #[serde(default)]
     pub compact_tokens: Option<CompactTokens>,
@@ -778,6 +845,9 @@ pub struct AgentDetail {
     /// 自動壓縮 (0 關閉、1–100 門檻)；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub compact: Option<u8>,
+    /// 關掉的內建 tool ([`BUILTIN_TOOLS`])
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
     /// 自動壓縮的 context 容量 (token)；`None` 為模型的 context
     #[serde(default)]
     pub compact_tokens: Option<u32>,
@@ -1564,6 +1634,14 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"WebFetch\",\"NotebookEdit\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"compact_tokens\":20000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
             ),
             ok.replace(
@@ -1663,6 +1741,39 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":101"),
+            // 關掉的 tool：不認得的名稱、大小寫與空白變形、萬用字元、帶規則、MCP、重複、null 都拒絕
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"webfetch\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\" Bash\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"*\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"Bash(rm *)\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"mcp__uran\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":[\"Read\",\"Read\"]",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":null",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"disabled_tools\":\"Read\"",
+            ),
             // read_gate：1–9999、超過上限、負數、字串、小數
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"read_gate\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"read_gate\":9999"),

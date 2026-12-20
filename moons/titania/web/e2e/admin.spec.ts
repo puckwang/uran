@@ -359,7 +359,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null, disabled_tools: [] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();

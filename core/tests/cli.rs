@@ -164,6 +164,25 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         assert_eq!(out.status.code(), Some(2), "{bad:?}");
     }
     ok(&["network", "allow", ".github.com", "--yes"]);
+    // 暫停：留在清單上 (標 paused)，egress 的白名單沒有它；恢復含子網域的需 --yes；大小寫不同、必要的網域、
+    // 重複暫停都拒絕
+    let global = || std::fs::read_to_string(e.uran.join("build/config/egress/_global.txt")).unwrap();
+    ok(&["network", "pause", ".github.com"]);
+    assert!(stdout(&ok(&["network", "list"])).contains(".github.com (paused)\n"));
+    assert!(!global().lines().any(|l| l == ".github.com"), "{}", global());
+    for bad in [
+        &["network", "pause", ".github.com"][..],
+        &["network", "pause", "api.anthropic.com"],
+        &["network", "pause", "nothere.example"],
+        &["network", "resume", ".github.com"],
+        &["network", "resume", "example.com"],
+    ] {
+        assert_eq!(run(&e, &e.home, bad, None).status.code(), Some(2), "{bad:?}");
+    }
+    ok(&["network", "pause", "EXAMPLE.com"]);
+    ok(&["network", "resume", "example.com"]);
+    ok(&["network", "resume", ".github.com", "--yes"]);
+    assert!(global().lines().any(|l| l == ".github.com"));
     ok(&["package", "allow", "npm", "react"]);
     assert_eq!(
         run(&e, &e.home, &["package", "allow", "npm", "*"], None).status.code(),

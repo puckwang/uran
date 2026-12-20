@@ -140,7 +140,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     supervisors: [],
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "" };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", disabled_tools: [] as string[] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -175,6 +175,9 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentDirty(detail, { ...same, supervisors: ["lead"] })).toBe(true);
     // 指揮：順序不同不算修改
     expect(agentDirty(detail, { ...same, coordinates: ["x"] })).toBe(true);
+    // 關掉的內建 tool：沒有欄位時為空，順序不同不算修改
+    expect(agentDirty(detail, { ...same, disabled_tools: ["WebFetch"] })).toBe(true);
+    expect(agentDirty({ ...detail, disabled_tools: ["WebFetch", "Agent"] }, { ...same, disabled_tools: ["Agent", "WebFetch"] })).toBe(false);
   });
   it("Environment 設定：CLAUDE.md 不算修改，其他欄位都算", () => {
     const env = { ...NEW_ENV, name: "web", domains: "a.example.com" };

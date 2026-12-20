@@ -27,6 +27,11 @@
 - WebUI 沒有分頁的表格底部顯示總筆數；分頁只有一頁時改顯示總筆數
 - agent 容器的 git 不列 lock 檔與 minify、source map 檔的 diff (`~/.gitattributes_global`；`git diff --text -- <檔案>` 仍可看)
 - agent image 新增 `uran-map`：只讀 git tree 列出 repo 概況 (語言、manifest、目錄、測試目錄、最大的檔案)，當作 agent 專案地圖的骨架；agent 規則改為先讀專案地圖、LSP、Grep 定位，再分段讀檔
+- 網路白名單可暫停、恢復網域而不移除 (`uran network pause|resume`，WebUI「設定 → 網路白名單」的狀態欄)
+- 沒有 repo 使用、超過 `gitlab.mirror_retention_days` 天 (預設 30) 沒有 fetch 的 mirror 由 daemon 自動刪除
+- WebUI 對話中 Agent 的選擇題 (AskUserQuestion) 顯示成可點的選項，點選即送出回答
+- 每個 Agent 可關掉 Claude Code 內建 tool (`agents.<名稱>.disabled_tools`，WebUI Agent 頁勾選)，tool 從 context 拿掉以省 token
+- WebUI 對話與 Thread 的「⋯」可在新視窗開啟；安裝成 App 時每次啟動都開新視窗
 
 ### Changed
 - **managed-settings 的 deny 規則依風險分類**：讀秘密、改 credential 與 remote、外送類維持禁用；在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json`) 也維持禁用；其他 (例如 `tmux kill`、改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`) 預設改為通知；`uran-bg start` 預設改為通知
@@ -39,6 +44,8 @@
 - WebUI Agent 只回表情或短回覆以常用的反應表情結尾 (例如 `已改好 👍`) 時，表情標在你的訊息上
 - WebUI「GitLab」卡片檢視改為無限捲動
 - agent 共用規則 (managed CLAUDE.md) 精簡約 4 成 (10.9k → 6.2k 字元)，新增「回覆精簡」規則；Thread 的計畫改為 3 步以上才列，用 TaskCreate／TaskUpdate 而不是每步重寫 TodoWrite；`FINDINGS.md` 只寫真問題，誤報只寫類別與筆數
+- WebUI 同一個瀏覽器的所有分頁與視窗共用一條即時更新連線 (原本每個分頁一條，開多個視窗會用光瀏覽器對同一個站台的 6 條連線)
+- clone 的 repo 可只保留 `.claude/rules/` (`gitlab.repo_claude.keep` 新增 `claude_rules`，預設保留)
 
 ### Fixed
 - WebUI 的金額約為實際的 15 倍：`claude -p` 以 `--resume` 繼續時 `result` 的 `costUSD` 是同一 session 的累計值，之前逐回合加總。改為每回合的 token × 模型單價 (cache write 依 5 分鐘與 1 小時 TTL 分開計價；hook 多回報 1 小時的 cache write)，互動 session 也有金額

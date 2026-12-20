@@ -63,6 +63,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.branch_prefix", Kind::Text),
     ("gitlab.extra_branch_prefixes", Kind::List),
     ("gitlab.poll_interval", Kind::Int),
+    ("gitlab.mirror_retention_days", Kind::Int),
     ("gitlab.comment_visibility", Kind::Choice(&["internal", "public"])),
     ("gitlab.comment_prefix", Kind::Text),
     ("gitlab.comment_suffix", Kind::Text),

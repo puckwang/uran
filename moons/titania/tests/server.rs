@@ -1326,8 +1326,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 114 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 114, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 115 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 115, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1674,6 +1674,44 @@ async fn network_remove_accepts_entries_as_listed() {
         let r = send(h.addr, "POST", "/api/settings/network/remove", &l.post(), &body).await;
         assert_eq!(r.status, 400, "{body}");
     }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+}
+
+/// 暫停／恢復白名單上的網域：清單上的原樣直接交給 core；字元集、長度、型別、缺欄位、未知欄位、重複的 key 在 titania 拒絕
+#[tokio::test]
+async fn network_pause_is_strict() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    for (d, paused) in [("github.com", true), (".github.com", false), ("Example.com", true)] {
+        let body = json!({ "domain": d, "paused": paused }).to_string();
+        let r = send(h.addr, "POST", "/api/settings/network/pause", &l.post(), &body).await;
+        assert_eq!((r.status, r.json()), (200, json!({})), "{d}");
+        let last = h.core.last();
+        assert_eq!(
+            (last["op"].as_str(), &last["args"]),
+            (Some("network.pause"), &json!({ "domain": d, "paused": paused }))
+        );
+    }
+    let n = h.core.ops().len();
+    for body in [
+        json!({"domain": "a.com"}).to_string(),
+        json!({"paused": true}).to_string(),
+        json!({"domain": "", "paused": true}).to_string(),
+        json!({"domain": " a.com", "paused": true}).to_string(),
+        json!({"domain": "a\u{202e}.com", "paused": true}).to_string(),
+        json!({"domain": "a.com", "paused": "true"}).to_string(),
+        json!({"domain": "a.com", "paused": 1}).to_string(),
+        json!({"domain": "a".repeat(255), "paused": true}).to_string(),
+        json!({"domain": "a.com", "paused": true, "x": 1}).to_string(),
+        r#"{"domain":"a.com","domain":"b.com","paused":true}"#.to_string(),
+        r#"{"domain":"a.com","paused":true,"paused":false}"#.to_string(),
+    ] {
+        let r = send(h.addr, "POST", "/api/settings/network/pause", &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    // GET 不接受
+    let r = send(h.addr, "GET", "/api/settings/network/pause", &l.get(), "").await;
+    assert_eq!(r.status, 405);
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
 }
 
@@ -2820,7 +2858,7 @@ async fn auto_and_learn_writes_are_strict() {
             json!({"name": "rev", "environment": "web",
                    "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
                    "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
-                   "context_1m": null, "subagent_model": null, "read_gate": null}),
+                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
         ),
         (
             "/api/agents/save",
@@ -2829,7 +2867,7 @@ async fn auto_and_learn_writes_are_strict() {
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
                    "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
-                   "subagent_model": "sonnet", "read_gate": 0}),
+                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
         ),
         (
             "/api/agents/file",

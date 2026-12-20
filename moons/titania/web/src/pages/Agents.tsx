@@ -1,3 +1,4 @@
+import { BUILTIN_TOOLS, DISABLED_TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -254,6 +255,8 @@ export interface AgentDraft {
   parallel: string;
   /** 自動壓縮 (字串：選單的值；空字串為預設) */
   compact: string;
+  /** 關掉的內建 tool */
+  disabled_tools: string[];
   /** 自動壓縮的 context 容量 (字串；空字串為模型的 context) */
   compact_tokens: string;
   /** "false" 關閉 1M context；空字串為預設 */
@@ -281,7 +284,8 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     x.compact_tokens !== str(detail.compact_tokens) ||
     x.context_1m !== str(detail.context_1m) ||
     x.subagent_model !== str(detail.subagent_model) ||
-    x.read_gate !== str(detail.read_gate)
+    x.read_gate !== str(detail.read_gate) ||
+    set(x.disabled_tools) !== set(detail.disabled_tools ?? [])
   );
 }
 
@@ -303,10 +307,11 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [context1m, setContext1m] = useState(str(detail.context_1m));
   const [subagentModel, setSubagentModel] = useState(str(detail.subagent_model));
   const [readGate, setReadGate] = useState(str(detail.read_gate));
+  const [disabledTools, setDisabledTools] = useState<string[]>(detail.disabled_tools ?? []);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [confirm, setConfirm] = useState<{ pairs: string[]; directs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate]);
+  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate, detail.disabled_tools]);
   useEffect(() => {
     setEnv(detail.environment);
     setModel(detail.model ?? "");
@@ -322,8 +327,9 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     setContext1m(str(detail.context_1m));
     setSubagentModel(str(detail.subagent_model));
     setReadGate(str(detail.read_gate));
+    setDisabledTools(detail.disabled_tools ?? []);
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate });
+  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, disabled_tools: disabledTools });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -339,7 +345,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in m) return;
-    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel), compact: compact === "" ? null : Number(compact), compact_tokens: compactTokens === "" ? null : Number(compactTokens), context_1m: context1m === "" ? null : context1m === "true", subagent_model: subagentModel || null, read_gate: readGate === "" ? null : Number(readGate) };
+    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel), compact: compact === "" ? null : Number(compact), compact_tokens: compactTokens === "" ? null : Number(compactTokens), context_1m: context1m === "" ? null : context1m === "true", subagent_model: subagentModel || null, read_gate: readGate === "" ? null : Number(readGate), disabled_tools: BUILTIN_TOOLS.filter((t) => disabledTools.includes(t)) };
     const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
     const directs = addedCoordinates(detail.coordinates, coordinates);
     if (pairs.length > 0 || directs.length > 0) setConfirm({ pairs, directs, body });
@@ -428,6 +434,12 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
             <Txt value={errors.coordinate} />
           </span>
         )}
+      </section>
+      <section className="dsec" aria-label="內建 tool">
+        <h2 className="ag-h">
+          關掉的內建 tool <InfoTip id="ag-tools-help" text={DISABLED_TOOLS_HELP} label="關掉的內建 tool 的說明" />
+        </h2>
+        <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={setDisabledTools} empty="" />
       </section>
       {/* 有未儲存的變更時固定在畫面底部 (設定、監督、指揮都由這裡儲存) */}
       <div className={dirty ? "ag-actions ag-save dirty" : "ag-actions ag-save"}>

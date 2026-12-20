@@ -53,6 +53,12 @@
 - 檢查規則見 [architecture.md](architecture.md#安裝與資料)。`$HOME` 以外的 symlink 不解析，macOS 的 `/tmp`、`/var` 請用 `/private/...`。
 - macOS 的 Podman machine 只看得到 `podman machine init` 時掛載的目錄。資料目錄與 workspace 各加一個 `-v "$PATH:$PATH"`，例：`podman machine init -v "$HOME/.uran:$HOME/.uran" -v "/Volumes/Work/uran-workspace:/Volumes/Work/uran-workspace"`。workspace 改變時要重建 Podman machine。
 
+## 白名單
+
+- `network` (預設 內建清單)：egress 允許的網域，以 [`uran network`](cli/policy.md) 修改
+- `network_paused` (預設 空)：`network` 中暫停的項目 (原樣比對)，以 `uran network pause|resume` 修改；不寫進 egress 的白名單
+- `package.npm`、`package.nuget`、`package.pypi`：套件白名單，以 [`uran package`](cli/policy.md) 修改
+
 ## db
 
 - `db.enabled` (預設 `false`)：內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改
@@ -227,7 +233,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode、監督、頭像、同時執行的任務) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode、監督、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
@@ -255,6 +261,10 @@ flowchart LR
 - Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact` (10..=90)、`compact_tokens` (60000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
+- `disabled_tools` (預設 空)：關掉的 Claude Code 內建 tool，寫進 session.json 的 `permissions.deny` (只寫名稱，tool 從 context 拿掉，省下 tool 清單的 token)
+    - session 與任務回合都套用，下一個 session 或回合生效
+    - 只接受這些名稱 (大小寫完全相等、不重複)：`Agent`、`AskUserQuestion`、`Bash`、`CronCreate`、`CronDelete`、`CronList`、`Edit`、`EnterPlanMode`、`EnterWorktree`、`ExitPlanMode`、`ExitWorktree`、`Glob`、`Grep`、`LSP`、`Monitor`、`NotebookEdit`、`PushNotification`、`Read`、`Skill`、`TaskCreate`、`TaskGet`、`TaskList`、`TaskStop`、`TaskUpdate`、`TodoWrite`、`ToolSearch`、`WebFetch`、`WebSearch`、`Workflow`、`Write`
+    - 只能再關掉；managed 設定的 deny、ask 不受影響
 - `permission_mode` (預設 無)：session 與任務回合的 `permissions.defaultMode`：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
@@ -272,7 +282,7 @@ flowchart LR
 以 `uran env` 或 WebUI 的 Environment 設定修改 ([CLI](cli/agents.md#uran-env))。`default` 沒有設定時用預設值。最多 32 個。
 
 - `domains_mode` (預設 `inherit`)：網域白名單
-    - `inherit`：用全域的 `uran network`
+    - `inherit`：用全域的 `uran network` (暫停的網域除外)
     - `append`：全域加上 `domains`
     - `ignore`：只用 `domains`
 - `domains` (預設 空)：規則同 `uran network allow`，最多 500

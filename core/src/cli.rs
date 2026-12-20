@@ -358,6 +358,15 @@ pub enum NetworkCmd {
     },
     /// 從白名單移除
     Remove { domain: String },
+    /// 暫停網域 (留在白名單上，但不允許連線)
+    Pause { domain: String },
+    /// 恢復暫停的網域；含所有子網域的需 --yes
+    Resume {
+        domain: String,
+        /// 確認大範圍的放寬
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

@@ -10,6 +10,7 @@ import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
+import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { planFraction, planText } from "../lib/plan";
@@ -27,6 +28,10 @@ import {
   canClose,
   canReopen,
   spawnedThread,
+  askQuestions,
+  answerText,
+  openQuestion,
+  type Question,
   foldRows,
   foldLabel,
   canSend,
@@ -504,6 +509,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                       開成整頁
                     </a>
                   )}
+                  <NewWindowItem url={href({ page: "chats", id })} close={close} />
                   <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
                     <Icon name="bot" />
                     Agent：{clean(chat.agent)}
@@ -568,6 +574,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
         void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
+      }} onAnswer={(text) => {
+        setDoing(null);
+        void post("/api/chats/send", { id, text });
       }} />
       {chat && (
         <SendBox
@@ -679,8 +688,10 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
+function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
   const items = groupEvents(ev.events);
+  // 等回答的選擇題：回合結束、可以送出時才能點
+  const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
   const ask = activeAsk(items, ev.chat);
@@ -739,7 +750,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: Re
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} />
+              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -793,6 +804,66 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
+/** Agent 的選擇題：等回答時可點選 (單選點了就送出；複選勾選後按「送出」)，也可以直接在下方輸入；之後只顯示題目 */
+function QuestionCard({ questions, active, busy, onAnswer }: { questions: Question[]; active: boolean; busy: boolean; onAnswer: (text: string) => void }) {
+  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
+  const single = questions.length === 1 && !questions[0]!.multiSelect;
+  const text = answerText(questions, picks);
+  const pick = (qi: number, label: string, on: boolean) => {
+    const q = questions[qi]!;
+    const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));
+    if (single) {
+      const t = answerText(questions, next);
+      if (t !== null) onAnswer(t);
+      return;
+    }
+    setPicks(next);
+  };
+  return (
+    <div className="ch-question" role="group" aria-label="Agent 的問題">
+      {questions.map((q, qi) => (
+        <fieldset key={qi} className="ch-q" disabled={!active || busy}>
+          <legend>
+            {q.header !== "" && <span className="ch-q-h">{q.header}</span>}
+            {q.question}
+          </legend>
+          <div className="ch-q-opts">
+            {q.options.map((o) =>
+              single ? (
+                <Btn key={o.label} onClick={() => pick(qi, o.label, true)} title={o.description || undefined}>
+                  {o.label}
+                </Btn>
+              ) : (
+                <label key={o.label} className="check" title={o.description || undefined}>
+                  <input type={q.multiSelect ? "checkbox" : "radio"} name={`q${qi}`} checked={picks[qi]!.includes(o.label)} onChange={(e) => pick(qi, o.label, e.target.checked)} />
+                  {o.label}
+                </label>
+              ),
+            )}
+          </div>
+          {q.options.some((o) => o.description !== "") && (
+            <ul className="ch-q-desc dim">
+              {q.options.filter((o) => o.description !== "").map((o) => (
+                <li key={o.label}>
+                  <strong>{o.label}</strong>：{o.description}
+                </li>
+              ))}
+            </ul>
+          )}
+        </fieldset>
+      ))}
+      {active && !single && (
+        <div className="ch-q-send">
+          <Btn primary busy={busy} disabled={text === null} onClick={() => text !== null && onAnswer(text)}>
+            送出回答
+          </Btn>
+        </div>
+      )}
+      {active && <p className="dim ch-q-note">也可以直接在下方輸入其他回答。</p>}
+    </div>
+  );
+}
+
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
 function MsgCopy({ text }: { text: string }) {
   return (
@@ -811,7 +882,7 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
-function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
+function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -842,6 +913,8 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
         </div>
       );
     case "tool": {
+      const questions = askQuestions(it);
+      if (questions !== null) return <QuestionCard questions={questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       return (
         <>

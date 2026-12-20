@@ -121,6 +121,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
 - 新增監督關係先確認，稽核記 `loosening`。supervisor 可以看被監督 Agent 的任務、todo、tool 使用，並送建議給它。
 - 指揮：勾選它的對話可以開 Thread 的 Agent；新增先確認，稽核記 `loosening`，見 [Thread](threads.md#誰能指揮)。
+- 關掉的內建 tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示說明而不是內容，這段文字不能儲存；其他設定照常顯示。
 - 用量：近 7 天各 model 的 token、各 tool 與 skill 的次數。近 24 小時有超過 2 分鐘的任務回合卻沒有回報時，警示 hook 可能無效。
@@ -138,7 +139,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent、顯示 permission mode。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。
 - **對話頁** (`#/chats/<id>`)：標題列為標題、狀態、任務、「停止」與「⋯」選單。
     - 頂列的核准 (寬螢幕)：開在右分割 (`?side=approvals`，同核准頁的待核准與篩選，篩選不寫進網址)，再按一次關閉；窄螢幕開核准頁。
-    - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、Agent、Environment、封存 (先確認) 或取消封存。
+    - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、封存 (先確認) 或取消封存。
+    - 在新視窗開啟：安裝成 App 時開成另一個 App 視窗；從系統再次啟動 App 也開新視窗 (manifest 的 `launch_handler` 為 `navigate-new`)。所有視窗共用一條[即時更新](README.md#即時更新)。
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有 👍 或 👀 時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目。
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
@@ -295,6 +297,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - `agent.lsp` 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true`。
 - 白名單：加入含子網域或 `*` 時先確認範圍。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
+- 網路白名單的「狀態」欄：允許或已暫停，旁邊的按鈕暫停或恢復 (見 [`uran network pause`](../cli/policy.md#uran-networkuran-package))；恢復前先確認。`api.anthropic.com`、`platform.claude.com` 沒有暫停按鈕。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
 - 建立 token 的連結 (新分頁)：

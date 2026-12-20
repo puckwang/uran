@@ -266,8 +266,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作
 - **外部內容進入有權限的 agent**：`CONTEXT.md` 只放 trusted_users 寫的文字
-    - 但 repo 的程式碼、保留的 `CLAUDE.md`、`CONTEXT-untrusted.md`、`allow_untrusted_creators` 的任務都可能含 prompt injection
-    - `CLAUDE.md` 依 `gitlab.repo_claude.keep` 保留，預設保留，managed 規則要求只當專案慣例參考
+    - 但 repo 的程式碼、保留的 `CLAUDE.md` 與 `.claude/rules/`、`CONTEXT-untrusted.md`、`allow_untrusted_creators` 的任務都可能含 prompt injection
+    - `CLAUDE.md`、`.claude/rules/` 依 `gitlab.repo_claude.keep` 保留，預設保留，managed 規則要求只當專案慣例參考
     - `CONTEXT-untrusted.md` 只在 `include_untrusted` 時提供
     - agent 能寫 workspace、持有 GitHub token、能經 MCP 留言、push、開 MR，這些都經清洗與檢查
 - **sparse-checkout 可被 agent 關閉**：排除設定在 agent 可寫的 `.git`

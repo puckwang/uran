@@ -132,6 +132,7 @@ const KEYS: &[&str] = &[
     "gitlab.branch_prefix",
     "gitlab.extra_branch_prefixes",
     "gitlab.poll_interval",
+    "gitlab.mirror_retention_days",
     "gitlab.comment_visibility",
     "gitlab.comment_prefix",
     "gitlab.comment_suffix",
@@ -227,6 +228,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.branch_prefix", Level::Direct),
     ("gitlab.extra_branch_prefixes", Level::Direct),
     ("gitlab.poll_interval", Level::Direct),
+    // 刪的是可重新 fetch 的快取；使用中的不刪
+    ("gitlab.mirror_retention_days", Level::Direct),
     ("gitlab.comment_visibility", Level::Direct),
     // 使用者自己的文字 (清洗後才加上)；quick action 由 config 的檢查拒絕
     ("gitlab.comment_prefix", Level::Direct),
@@ -374,7 +377,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
                 .into(),
         ),
-        "image_max_age_days" | "npm_min_age_days" => toml::Value::Integer(
+        "image_max_age_days" | "npm_min_age_days" | "mirror_retention_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u32>().ok())
@@ -402,6 +405,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .map_err(|_| Error::new("gitlab.poll_interval must be a number of seconds"))?
                 .into(),
         ),
+
         _ => toml::Value::String(raw.to_string()),
     })
 }

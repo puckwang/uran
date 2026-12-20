@@ -59,9 +59,31 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
     let event = match cmd {
         NetworkCmd::List => {
             for d in list {
-                println!("{d}");
+                if ctx.cfg.network_paused.contains(&d) {
+                    println!("{d} (paused)");
+                } else {
+                    println!("{d}");
+                }
             }
             return Ok(());
+        }
+        NetworkCmd::Pause { .. } | NetworkCmd::Resume { .. } => {
+            let (domain, resume, yes) = match cmd {
+                NetworkCmd::Resume { domain, yes } => (domain, true, yes),
+                NetworkCmd::Pause { domain } => (domain, false, false),
+                _ => unreachable!(),
+            };
+            let domain = domain.trim().to_ascii_lowercase();
+            let mut cfg = ctx.cfg.clone();
+            set_paused(&mut cfg, &domain, !resume).map_err(Error::new)?;
+            if resume && domain.starts_with('.') && !yes {
+                return Err(Error::new(format!(
+                    "{domain} allows every subdomain; add --yes to confirm"
+                )));
+            }
+            let op = if resume { "resume" } else { "pause" };
+            let event = json!({"key": "network", "op": op, "value": domain, "loosening": resume});
+            return save_and_apply(ctx, cfg, Service::Egress, event);
         }
         NetworkCmd::Allow { domain, yes } => {
             let (domain, wide) = parse_domain(&domain)?;
@@ -88,8 +110,42 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
         }
     };
     let mut cfg = ctx.cfg.clone();
+    // 移除的網域一併從暫停清單拿掉 (之後再加入時是生效的)
+    cfg.network_paused.retain(|d| list.contains(d));
     cfg.network = Some(list);
     save_and_apply(ctx, cfg, Service::Egress, event)
+}
+
+/// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domain` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)；
+/// 不在清單上、已是那個狀態、Claude Code 必要的網域 (暫停會讓登入與編輯容器失效)、仍被生效中的萬用項目涵蓋的都拒絕
+pub fn set_paused(cfg: &mut crate::config::Config, domain: &str, paused: bool) -> std::result::Result<(), String> {
+    if !assets::effective_allowlist(cfg).iter().any(|d| d == domain) {
+        return Err(format!("{domain} is not in the allowlist"));
+    }
+    if paused && crate::agents::REQUIRED_DOMAINS.contains(&domain) {
+        return Err(format!("{domain} is required by Claude Code and cannot be paused"));
+    }
+    // 生效中的萬用項目 (`.example.com` 也放行 `example.com`) 仍涵蓋它時，暫停沒有效果：先暫停涵蓋的那個
+    if paused
+        && let Some(wide) = assets::active_allowlist(cfg)
+            .into_iter()
+            .find(|e| e != domain && e.starts_with('.') && (domain == &e[1..] || domain.ends_with(e.as_str())))
+    {
+        return Err(format!("{domain} is still allowed by {wide}; pause {wide} first"));
+    }
+    let now = cfg.network_paused.iter().any(|d| d == domain);
+    match (paused, now) {
+        (true, true) => Err(format!("{domain} is already paused")),
+        (false, false) => Err(format!("{domain} is not paused")),
+        (true, false) => {
+            cfg.network_paused.push(domain.to_string());
+            Ok(())
+        }
+        (false, true) => {
+            cfg.network_paused.retain(|d| d != domain);
+            Ok(())
+        }
+    }
 }
 
 pub fn allowlist(cfg: &crate::config::Config, eco: Ecosystem) -> &[String] {
@@ -471,6 +527,37 @@ fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 暫停：仍被生效中的萬用項目涵蓋時拒絕 (Squid 的 `.github.com` 也放行 `github.com`)；
+    /// 名稱只是結尾相同 (`evilgithub.com`)、萬用項目已暫停時可以
+    #[test]
+    fn pausing_a_domain_still_covered_by_a_wildcard_is_refused() {
+        let mut cfg = crate::config::Config {
+            network: Some(
+                ["github.com", ".github.com", "api.github.com", "evilgithub.com", ".com"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            ..Default::default()
+        };
+        for d in ["github.com", "api.github.com", ".github.com", "evilgithub.com"] {
+            let err = set_paused(&mut cfg, d, true).unwrap_err();
+            assert!(err.contains("still allowed by"), "{d}: {err}");
+        }
+        set_paused(&mut cfg, ".com", true).unwrap();
+        set_paused(&mut cfg, "evilgithub.com", true).unwrap();
+        assert_eq!(
+            set_paused(&mut cfg, "github.com", true).unwrap_err(),
+            "github.com is still allowed by .github.com; pause .github.com first"
+        );
+        set_paused(&mut cfg, ".github.com", true).unwrap();
+        set_paused(&mut cfg, "github.com", true).unwrap();
+        set_paused(&mut cfg, "api.github.com", true).unwrap();
+        assert_eq!(
+            cfg.network_paused,
+            [".com", "evilgithub.com", ".github.com", "github.com", "api.github.com"]
+        );
+    }
 
     #[test]
     fn domains_are_normalized() {

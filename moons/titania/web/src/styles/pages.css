@@ -4627,6 +4627,51 @@ button.ov-quota:hover {
   line-height: 22px;
   overflow-wrap: anywhere;
 }
+/* Agent 的選擇題 (AskUserQuestion) */
+.ch-question {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.ch-q {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ch-q > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ch-q-h {
+  margin-right: 8px;
+  padding: 1px 6px;
+  border-radius: var(--radius);
+  background: var(--line2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ch-q-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ch-q-desc {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.ch-q-note {
+  margin: 0;
+  font-size: 12px;
+}
 .ch-tool {
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -6204,6 +6249,13 @@ button.ov-quota:hover {
   font-size: 12px;
 }
 
+/* 網路白名單的狀態欄：狀態文字與暫停／恢復按鈕 */
+.net-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
 /* 用量分析 (#/usage) */
 .us-page { display: grid; gap: 14px; }
 .us-filters, .us-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

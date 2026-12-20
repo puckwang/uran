@@ -151,6 +151,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
+        disabled_tools: a.disabled_tools.clone(),
         compact_tokens: a.compact_tokens,
         context_1m: a.context_1m,
         subagent_model: a.subagent_model.as_deref().map(|m| mask.field(m)),
@@ -286,22 +287,32 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
     set_supervisors(&mut cfg, &name, a.supervisors.items())?;
     let coordinates_before = cfg.agents.get(&name).map(|e| e.coordinates.clone()).unwrap_or_default();
+    let disabled_before = cfg
+        .agents
+        .get(&name)
+        .map(|e| e.disabled_tools.clone())
+        .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
+        entry.disabled_tools = a.disabled_tools.clone().into_inner();
         entry.compact_tokens = a.compact_tokens.map(|c| c.get());
         entry.context_1m = a.context_1m;
         entry.subagent_model = a.subagent_model.as_ref().map(|m| m.as_str().to_string());
         entry.read_gate = a.read_gate.map(|g| g.get());
     }
     // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
+    // 重新打開關掉的內建 tool 也是放寬 (稽核記 loosening)
     let loosening = loosening
         || cfg.agents[&name]
             .coordinates
             .iter()
-            .any(|c| !coordinates_before.contains(c));
+            .any(|c| !coordinates_before.contains(c))
+        || disabled_before
+            .iter()
+            .any(|t| !cfg.agents[&name].disabled_tools.contains(t));
     let after = snapshot(&cfg);
     // 新增監督關係是放寬：supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議 (WebUI 先確認)
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
@@ -1207,14 +1218,12 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
 
 // ---------------------------------------------------------------- mirror
 
-pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
-    let dir = agent::mirrors_path(&ctx.home);
-    let repos = store.repos(None).map_err(internal)?;
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return to_value(out);
+/// `~/.uran/mirrors` 底下的 mirror：`(專案 id, 路徑, 最後一次 fetch 的時間 (ms))`。只取 `<數字>.git` 的目錄 (不跟隨 symlink)
+fn scan_mirrors(home: &crate::home::Home) -> Vec<(u64, std::path::PathBuf, Option<i64>)> {
+    let Ok(entries) = std::fs::read_dir(agent::mirrors_path(home)) else {
+        return Vec::new();
     };
-    let mut budget = SizeBudget::new();
+    let mut out = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(id) = name
@@ -1236,16 +1245,31 @@ pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpRes
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
         });
+        out.push((id, e.path(), fetched_ms));
+    }
+    out.sort_by_key(|m| m.0);
+    out
+}
+
+/// mirror 的專案 id 與最後一次 fetch 的時間 (daemon 的自動清理)
+pub(super) fn mirror_dirs(home: &crate::home::Home) -> Vec<(u64, Option<i64>)> {
+    scan_mirrors(home).into_iter().map(|(id, _, t)| (id, t)).collect()
+}
+
+pub(super) fn mirrors_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
+    let repos = store.repos(None).map_err(internal)?;
+    let mut out = Vec::new();
+    let mut budget = SizeBudget::new();
+    for (id, path, fetched_ms) in scan_mirrors(&ctx.home) {
         let mine: Vec<&crate::tasks::Repo> = repos.iter().filter(|r| r.project_id == id).collect();
         out.push(MirrorView {
             project_id: id,
             project: mine.first().map(|r| mask.field(&r.project_path)).unwrap_or_default(),
-            bytes: mirror_size(&e.path(), fetched_ms, &mut budget),
+            bytes: mirror_size(&path, fetched_ms, &mut budget),
             fetched_ms,
             repos: mine.len() as u32,
         });
     }
-    out.sort_by_key(|m| m.project_id);
     to_value(out)
 }
 

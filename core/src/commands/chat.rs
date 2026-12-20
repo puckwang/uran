@@ -30,6 +30,11 @@ use crate::time;
 pub const MARKER: &str = "uran chat";
 /// `web` 來源的回合回答權限詢問的 tool (miranda 的 `permission_prompt`)
 pub const PERMISSION_TOOL: &str = "mcp__uran__permission_prompt";
+/// Claude Code 的選擇題 tool：WebUI 回合不當成權限詢問，直接拒絕並請 agent 結束回合；WebUI 依對話中的 tool 呼叫
+/// 顯示選項，點選即送出下一則訊息 (`docs/web/screens.md`「對話」)
+pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
+/// [`ASK_USER_QUESTION`] 的拒絕訊息
+pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. End this turn now without further tool calls; the user will answer in the next message.";
 /// 權限詢問等待回答的時間：超過視為拒絕
 pub const PERMIT_MS: i64 = 10 * 60_000;
 /// `timeout` 在回合時間之外多給的秒數 (daemon 不在時，容器內的回合也會停止)
@@ -106,6 +111,8 @@ struct Ask {
     bind: String,
     expires_ms: i64,
     answer: Option<bool>,
+    /// 不經使用者、直接拒絕時給 claude 的訊息 ([`QUESTION_SHOWN`])
+    note: Option<&'static str>,
     /// 可以暫時或永久允許的規則 ([`claude_files_rule`])
     grantable: Option<String>,
 }
@@ -513,8 +520,11 @@ pub fn turn_args(
     args.extend(crate::claude::plugin_args(plugins));
     args.extend(agent::model_args(model, &[]));
     args.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
-    // AskUserQuestion 在 `claude -p` 只會變成權限詢問 (WebUI 無法回答選項)：關掉，agent 在回覆中直接提問
-    args.extend(["--disallowedTools".into(), "AskUserQuestion".into()]);
+    // AskUserQuestion 在 `claude -p` 會變成權限詢問：WebUI 可回答的回合由 permit_ask 拒絕並顯示選項；
+    // 其他回合 (沒人回答) 與 Thread (指揮的主對話讀不到 tool 的輸入，問題要寫在回覆裡) 關掉
+    if !asks || chat.parent.is_some() {
+        args.extend(["--disallowedTools".into(), ASK_USER_QUESTION.into()]);
+    }
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
         "--resume"
@@ -1139,6 +1149,24 @@ pub fn permit_ask(
         if l.ask.as_ref().is_some_and(|a| a.answer.is_none()) {
             return Err(Error::new("another permission prompt of this chat is waiting"));
         }
+        // 選擇題：不等使用者，直接拒絕 (WebUI 由 tool 呼叫的紀錄顯示選項)；不改對話狀態、不發權限詢問的事件
+        if tool == ASK_USER_QUESTION {
+            let request_id = new_uuid()?;
+            l.ask = Some(Ask {
+                request_id: request_id.clone(),
+                tool: tool.to_string(),
+                input: Value::Null,
+                shown: String::new(),
+                truncated: false,
+                sha256: String::new(),
+                bind: String::new(),
+                expires_ms: time::now_ms() + PERMIT_MS,
+                answer: Some(false),
+                note: Some(QUESTION_SHOWN),
+                grantable: None,
+            });
+            return Ok(request_id);
+        }
         let raw = serde_json::to_string_pretty(&input).unwrap_or_default();
         let (shown, cut) = chats::clean(&raw, &mask_fn);
         let (shown, cut) = if shown.len() > MAX_PERMIT_INPUT {
@@ -1168,6 +1196,7 @@ pub fn permit_ask(
             expires_ms: time::now_ms() + PERMIT_MS,
             answer: granted.then_some(true),
             grantable,
+            note: None,
         });
         if granted {
             let a = l.ask.as_ref().ok_or_else(refused)?;
@@ -1254,8 +1283,9 @@ pub fn permit_poll(agent: &str, session: &str, request_id: &str) -> Value {
                 v
             }
             Some(false) => {
+                let why = a.note.unwrap_or("the user denied this tool call");
                 l.ask = None;
-                deny("the user denied this tool call")
+                deny(why)
             }
         },
         _ => deny("no such permission prompt"),
@@ -1565,7 +1595,8 @@ mod tests {
                 .windows(3)
                 .any(|w| w == ["--output-format", "stream-json", "--verbose"])
         );
-        assert!(first.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
+        // WebUI 可回答的回合：選擇題留著 (permit_ask 拒絕並顯示選項)
+        assert!(!first.iter().any(|a| a == "AskUserQuestion"));
         // 使用者的文字接在標記之後：不會被當成選項
         assert_eq!(first.last().unwrap(), "[uran chat 0123456789abcdef main] -rf hi");
         assert_eq!(first[first.len() - 2], "-p");
@@ -1588,6 +1619,8 @@ mod tests {
                 .any(|a| a == "--session-id" || a == "--permission-prompt-tool")
         );
         assert!(later.windows(2).any(|w| w == ["--model", "opus"]));
+        // 沒人回答的回合：選擇題關掉
+        assert!(later.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
         assert_eq!(later.last().unwrap(), "[uran chat 0123456789abcdef main task 7] go");
         // 第一回合在 claude 輸出前就失敗：之後的回合仍建立 session (不 --resume 不存在的 session)
         let retry = strs(&turn_args(
@@ -1604,6 +1637,21 @@ mod tests {
             None,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
+        // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
+        let thread = strs(&turn_args(
+            &Chat {
+                parent: Some("11111111-2222-4333-8444-555555555555".into()),
+                ..chat(1, None)
+            },
+            "0123456789abcdef",
+            15,
+            true,
+            "go",
+            &[],
+            &[],
+            None,
+        ));
+        assert!(thread.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
     }
 
     #[test]
@@ -2200,6 +2248,43 @@ exit 1"#,
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
         // 也沒有啟動程序
         assert!(!f.args.exists() || std::fs::read_to_string(&f.args).unwrap().is_empty());
+    }
+
+    /// 選擇題 (AskUserQuestion)：不等使用者，直接以固定訊息拒絕；對話不進入等待、不擋之後的權限詢問；
+    /// 名稱大小寫不同的照一般權限詢問處理；session、來源 IP 的檢查與一般詢問相同
+    #[test]
+    fn ask_user_question_is_denied_with_a_note() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = rt().live.iter().find(|l| l.chat == c.id).unwrap().session.clone();
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let q = json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}], "multiSelect": false}]});
+        let ask = |session: &str, source: Option<&str>, tool: &str| {
+            permit_ask(&f.ctx.home, &f.cfg, "main", session, source, tool, q.clone())
+        };
+        assert!(ask("ffffffffffffffff", Some(&ip), ASK_USER_QUESTION).is_err());
+        assert!(ask(&session, Some("10.231.0.99"), ASK_USER_QUESTION).is_err());
+        let rid = ask(&session, Some(&ip), ASK_USER_QUESTION).unwrap();
+        let state = || Store::open(&f.ctx.home).unwrap().chat(&c.id).unwrap().unwrap().state;
+        assert_eq!(state(), State::Running, "no waiting state");
+        assert_eq!(
+            permit_poll("main", &session, &rid),
+            json!({"behavior": "deny", "message": QUESTION_SHOWN})
+        );
+        // 答過即清除：同一個 id 不再有效；之後的權限詢問照常
+        assert_eq!(
+            permit_poll("main", &session, &rid)["message"],
+            "no such permission prompt"
+        );
+        let rid = ask(&session, Some(&ip), "askuserquestion").unwrap();
+        assert_eq!(permit_poll("main", &session, &rid), json!({"pending": true}));
+        stop(&c.id, None);
+        settle(&f, &c.id);
+        let evs = events(&f, &c.id);
+        let k = kinds(&evs);
+        assert_eq!(k.iter().filter(|k| **k == "permit").count(), 1, "{k:?}");
     }
 
     /// 權限詢問：只有執行中的 web 回合、來自它的 Environment 的 IP、一次一個；回答只能一次

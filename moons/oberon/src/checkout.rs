@@ -29,13 +29,14 @@ use crate::{clean, valid_agent};
 /// 留言總量上限 (由新到舊保留)
 const MAX_NOTES_BYTES: usize = 256 * 1024;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-/// repo 內的 Claude Code 設定，分三層 (`gitlab.repo_claude.keep` 選擇保留哪些；其餘以 sparse-checkout 排除)：
-/// `claude_md` (`CLAUDE.md`、`CLAUDE.local.md`)、`claude_dir` (`.claude/`：skills、commands、agents、settings 與 hooks)、
-/// `mcp` (`.mcp.json`、`.claude.json`)。
-pub const LAYERS: [&str; 3] = ["claude_md", "claude_dir", "mcp"];
+/// repo 內的 Claude Code 設定，分四層 (`gitlab.repo_claude.keep` 選擇保留哪些；其餘以 sparse-checkout 排除)：
+/// `claude_md` (`CLAUDE.md`、`CLAUDE.local.md`)、`claude_rules` (`.claude/rules/`)、`claude_dir` (整個 `.claude/`：
+/// skills、commands、agents、rules、settings 與 hooks)、`mcp` (`.mcp.json`、`.claude.json`)。
+pub const LAYERS: [&str; 4] = ["claude_md", "claude_rules", "claude_dir", "mcp"];
 
 /// 名稱屬於哪一層。checkout 複製到的 workspace 可能在不分大小寫的檔案系統 (macOS APFS)，
 /// 所以 `claude.md`、`.Claude/` 也算；另外比照 Unicode case folding，`ſ` (U+017F) 視為 `s` (`.mcp.jſon`)。
+/// `.claude/rules/` 屬 `claude_dir`；只保留 `claude_rules` 時由 [`judge`] 處理。
 pub fn claude_layer(name: &str) -> Option<&'static str> {
     let folded: String = name
         .chars()
@@ -48,6 +49,72 @@ pub fn claude_layer(name: &str) -> Option<&'static str> {
         ".mcp.json" | ".claude.json" => Some("mcp"),
         _ => None,
     }
+}
+
+/// 一個名稱在所在目錄中的判定
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Keep,
+    Drop,
+    /// 只保留 `rules/` 的 `.claude/`：目錄本身留下，底下只有 `rules` 留下
+    Partial,
+}
+
+/// 判定一個名稱時所在的位置
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ctx {
+    /// 一般目錄
+    Top,
+    /// [`Verdict::Partial`] 的 `.claude/` 的正下方：只有 `rules` 留下
+    Claude,
+    /// 部分保留的 `.claude/rules/` 底下 (任何深度)：再出現的 `.claude/` 一律排除 (與 sparse-checkout 的
+    /// [`RULES_NESTED_EXCLUDE`] 相同)
+    Rules,
+}
+
+/// 子目錄的位置：`.claude/` 為 Partial 時進入 [`Ctx::Claude`]；`rules` 底下保持 [`Ctx::Rules`]
+pub fn child(ctx: Ctx, v: Verdict) -> Ctx {
+    match (ctx, v) {
+        (_, Verdict::Partial) => Ctx::Claude,
+        (Ctx::Top, _) => Ctx::Top,
+        _ => Ctx::Rules,
+    }
+}
+
+/// `name` 在 `ctx` 的判定。[`Ctx::Claude`] 只有 `rules` (ASCII 不分大小寫，與 sparse-checkout 的字元類別規則相同；
+/// `ruleſ` 等變形排除) 留下。
+pub fn judge(keep: &[String], name: &str, ctx: Ctx) -> Verdict {
+    let kept = |l: &str| keep.iter().any(|k| k == l);
+    match ctx {
+        Ctx::Claude => {
+            return if name.eq_ignore_ascii_case("rules") {
+                Verdict::Keep
+            } else {
+                Verdict::Drop
+            };
+        }
+        Ctx::Rules if claude_layer(name) == Some("claude_dir") => return Verdict::Drop,
+        _ => {}
+    }
+    match claude_layer(name) {
+        None => Verdict::Keep,
+        Some(l) if kept(l) => Verdict::Keep,
+        Some("claude_dir") if kept("claude_rules") => Verdict::Partial,
+        Some(_) => Verdict::Drop,
+    }
+}
+
+/// 路徑 (以 `/` 分段) 中第一個要排除的那一段的位置
+pub fn excluded_at(keep: &[String], parts: &[&str]) -> Option<usize> {
+    let mut ctx = Ctx::Top;
+    for (i, part) in parts.iter().enumerate() {
+        let v = judge(keep, part, ctx);
+        if v == Verdict::Drop {
+            return Some(i);
+        }
+        ctx = child(ctx, v);
+    }
+    None
 }
 
 /// 每一層的通用排除規則 (gitignore 語法；以字元類別比對大小寫變形，任何深度)
@@ -69,10 +136,11 @@ const GENERIC: [(&str, &[&str]); 3] = [
     ),
 ];
 
-/// `keep` 以外的層 (以 sparse-checkout 排除)
-fn excluded_layer(keep: &[String], name: &str) -> bool {
-    claude_layer(name).is_some_and(|l| !keep.iter().any(|k| k == l))
-}
+/// 只保留 `claude_rules` 時重新放入 `.claude/rules/` 的規則 (任何深度、大小寫變形)
+const RULES_INCLUDE: &str = "**/.[Cc][Ll][Aa][Uu][Dd][Ee]/[Rr][Uu][Ll][Ee][Ss]/";
+/// [`RULES_INCLUDE`] 之後再排除 `.claude/` 底下 (任何深度) 的 `.claude/rules/`：否則 `.claude/commands/.claude/rules/`
+/// 這種路徑會因最近的上層符合 [`RULES_INCLUDE`] 而放入，讓排除的 `.claude/commands/` 等出現在工作目錄
+const RULES_NESTED_EXCLUDE: &str = "!**/.[Cc][Ll][Aa][Uu][Dd][Ee]/**/.[Cc][Ll][Aa][Uu][Dd][Ee]/[Rr][Uu][Ll][Ee][Ss]/";
 
 /// sparse-checkout 的排除清單 (non-cone)：先放入全部 (`/*`)，再排除不保留的層。
 /// 除了通用規則，`paths` (repo 的所有檔案) 中屬於排除層的路徑另外逐一列出 (通用規則比對不到的變形，例如 `ſ`)。
@@ -81,7 +149,7 @@ pub fn sparse_patterns(keep: &[String], paths: &[String]) -> Result<String, Stri
     let mut hits = std::collections::BTreeSet::new();
     for p in paths {
         let parts: Vec<&str> = p.split('/').collect();
-        if let Some(i) = parts.iter().position(|part| excluded_layer(keep, part)) {
+        if let Some(i) = excluded_at(keep, &parts) {
             hits.insert((parts[..=i].join("/"), i + 1 < parts.len()));
         }
     }
@@ -125,6 +193,14 @@ fn patterns_with(keep: &[String], exact: &std::collections::BTreeSet<String>) ->
             }
         }
     }
+    // 只保留 `.claude/rules/`：排除整個 `.claude/` 之後，任何深度的 `.claude/rules/` 重新放入 (non-cone 以完整路徑
+    // 比對，最後符合的規則為準；`.claude/` 底下其他路徑的上層仍是被排除的 `.claude`)
+    if excluded("claude_dir") && !excluded("claude_rules") {
+        out.push_str(RULES_INCLUDE);
+        out.push('\n');
+        out.push_str(RULES_NESTED_EXCLUDE);
+        out.push('\n');
+    }
     for line in exact {
         out.push_str(line);
         out.push('\n');
@@ -151,7 +227,8 @@ fn previous_exact(keep: &[String], text: &str) -> std::collections::BTreeSet<Str
             while let Some(c) = chars.next() {
                 plain.push(if c == '\\' { chars.next().unwrap_or('\\') } else { c });
             }
-            plain.rsplit('/').next().is_some_and(|last| excluded_layer(keep, last))
+            let parts: Vec<&str> = plain.split('/').collect();
+            excluded_at(keep, &parts) == Some(parts.len() - 1)
         })
         .map(str::to_string)
         .collect()
@@ -335,6 +412,10 @@ fn display(root: &Path, p: &Path) -> String {
 /// 遞迴移除 repo 內不保留的 Claude 設定 (不進入 `.git`、不跟隨 symlink)。sparse-checkout 已排除它們；
 /// 這是第二道防線 (排除清單沒生效時)。
 pub fn strip_claude_files(dir: &Path, keep: &[String]) -> Result<(), String> {
+    strip_in(dir, keep, Ctx::Top)
+}
+
+fn strip_in(dir: &Path, keep: &[String], ctx: Ctx) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -344,15 +425,15 @@ pub fn strip_claude_files(dir: &Path, keep: &[String]) -> Result<(), String> {
         }
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let path = entry.path();
-        let drop = claude_layer(&name.to_string_lossy()).is_some_and(|l| !keep.iter().any(|k| k == l));
-        if drop {
+        let verdict = judge(keep, &name.to_string_lossy(), ctx);
+        if verdict == Verdict::Drop {
             if ty.is_dir() {
                 std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             } else {
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         } else if ty.is_dir() {
-            strip_claude_files(&path, keep)?;
+            strip_in(&path, keep, child(ctx, verdict))?;
         }
     }
     Ok(())
@@ -1032,7 +1113,7 @@ pub(crate) async fn deliver(
     roots.dedup();
     let keep = &cfg.keep_repo_claude;
     let hits = git
-        .tree_hits(&mirror, &roots, |name| excluded_layer(keep, name))
+        .tree_hits(&mirror, &roots, |name, ctx| judge(keep, name, ctx))
         .await?;
     let stat = if t.diff_stat {
         git.diff_stat(&mirror, &format!("{target}...{head}"))
@@ -1128,7 +1209,7 @@ pub fn sparse_intact(repo: &Path, keep: &[String]) -> bool {
         return false;
     }
     let mut seen = 0;
-    no_claude_files(repo, keep, &mut seen)
+    no_claude_files(repo, keep, Ctx::Top, &mut seen)
 }
 
 /// 最小的 git config 解析：section 與 key 不分大小寫，同一個 key 以最後一個為準。
@@ -1179,7 +1260,7 @@ fn git_config_sparse(text: &str) -> bool {
     sparse && cone == Some(false)
 }
 
-fn no_claude_files(dir: &Path, keep: &[String], seen: &mut usize) -> bool {
+fn no_claude_files(dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -1195,13 +1276,14 @@ fn no_claude_files(dir: &Path, keep: &[String], seen: &mut usize) -> bool {
         if name == ".git" {
             continue;
         }
-        if claude_layer(&name.to_string_lossy()).is_some_and(|l| !keep.iter().any(|k| k == l)) {
+        let verdict = judge(keep, &name.to_string_lossy(), ctx);
+        if verdict == Verdict::Drop {
             return false;
         }
         let Ok(ty) = entry.file_type() else {
             return false;
         };
-        if ty.is_dir() && !no_claude_files(&entry.path(), keep, seen) {
+        if ty.is_dir() && !no_claude_files(&entry.path(), keep, child(ctx, verdict), seen) {
             return false;
         }
     }
@@ -1783,6 +1865,39 @@ mod tests {
             assert!(copy_tree(&broken, &base, "partial").is_err());
             assert!(!partial.exists(), "no half-copied repository is left");
         }
+    }
+
+    /// 只保留 rules：`.claude/` 排除後重新放入 `.claude/rules/`，精確排除改列 `.claude/` 底下的項目；
+    /// 之前交付時整個排除 `.claude/` 的行不再沿用 (rules 才會出現)
+    #[test]
+    fn rules_layer_patterns() {
+        let keep = vec!["claude_md".to_string(), "claude_rules".to_string()];
+        let p = sparse_patterns(&keep, &[".claude/rules/a.md".into(), ".claude/ruleſ/b".into()]).unwrap();
+        let dir = p.find("!.[Cc][Ll][Aa][Uu][Dd][Ee]/\n").unwrap();
+        let inc = p.find(&format!("{RULES_INCLUDE}\n")).unwrap();
+        assert!(dir < inc && p.contains("!/.claude/ruleſ/\n"), "{p}");
+        assert!(!p.contains("!/.claude/rules"), "{p}");
+        let merged = merged_patterns(
+            &keep,
+            "/*\n!/.claude/\n!/x/.claude/\n!/.claude/settings.json\n",
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(
+            !merged.contains("!/.claude/\n") && !merged.contains("!/x/.claude/\n"),
+            "{merged}"
+        );
+        assert!(merged.contains("!/.claude/settings.json\n"), "{merged}");
+        // claude_dir 也保留：不排除、不需要重新放入
+        let all = vec!["claude_rules".to_string(), "claude_dir".to_string()];
+        let p = sparse_patterns(&all, &[".claude/settings.json".into()]).unwrap();
+        assert!(!p.contains("aude") && !p.contains("!/"), "{p}");
+        // 沒有 claude_rules：不重新放入
+        assert!(!sparse_patterns(&[], &[]).unwrap().contains(RULES_INCLUDE));
+        assert_eq!(excluded_at(&keep, &[".claude", "rules", "x.md"]), None);
+        assert_eq!(excluded_at(&keep, &["a", ".CLAUDE", "RULES", ".mcp.json"]), Some(3));
+        assert_eq!(excluded_at(&keep, &[".claude", "hooks"]), Some(1));
+        assert_eq!(excluded_at(&[], &[".claude", "rules"]), Some(0));
     }
 
     #[test]

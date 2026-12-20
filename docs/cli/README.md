@@ -105,7 +105,7 @@
     - `--section requests --json`：每次 API 請求的金額與 4 種 token (原始值，供分析)
 - `uran logs [-f] [服務]`：服務 log
     - [說明](#uran-logs)
-- `uran network list|allow <網域>|remove <網域>`：網站白名單
+- `uran network list|allow <網域>|remove <網域>|pause <網域>|resume <網域>`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單
 - `uran package learn start|stop|review`：學習模式：暫時允許所有套件，結束後確認加入白名單
