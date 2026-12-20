@@ -16,6 +16,7 @@ import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
 import { System } from "./pages/System";
 import { Tasks } from "./pages/Tasks";
+import { Usage } from "./pages/Usage";
 
 type Auth = { state: "loading" } | { state: "out" } | { state: "in"; user: string } | { state: "error" };
 
@@ -41,6 +42,8 @@ function PageFor({ route }: { route: Route }) {
       return <Approvals filter={route.filter} />;
     case "system":
       return <System />;
+    case "usage":
+      return <Usage />;
     case "audit":
       return <Audit tab={route.tab} q={route.q} />;
     case "settings":

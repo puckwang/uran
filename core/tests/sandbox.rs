@@ -350,9 +350,11 @@ fn images_and_tool_versions_are_pinned() {
         );
     }
     let json: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    assert!(
-        json["hooks"].get("PreToolUse").is_none(),
-        "the template has no PreToolUse hook (core adds only the audit hook; see the assets.rs tests)"
+    // PreToolUse 只有只會拒絕的 read-gate (matcher Read，不改寫 tool 的輸入)；core 另外只加 audit hook (assets.rs 的測試)
+    assert_eq!(
+        json["hooks"]["PreToolUse"],
+        serde_json::json!([{"matcher": "Read", "hooks": [{"type": "command", "command": "sh /opt/uran/hooks/read-gate", "timeout": 5}]}]),
+        "the template's only PreToolUse hook is read-gate"
     );
     assert!(!containerfile.contains(".env"), "uran never reads .env");
 }
@@ -1988,10 +1990,116 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
     assert!(post.contains(&"sh /opt/uran/hooks/report".to_string()), "{post:?}");
     assert!(post.contains(&"sh /opt/uran/hooks/guidance".to_string()), "{post:?}");
     assert_eq!(commands("UserPromptSubmit"), ["sh /opt/uran/hooks/guidance"]);
+    assert_eq!(commands("PreToolUse"), ["sh /opt/uran/hooks/read-gate"]);
+    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Read");
     // uran 的 hook 腳本都在唯讀掛載的 /opt/uran/hooks，且隨 binary 內嵌 (runtime/config/hooks)
-    for c in ["statusline", "guidance", "report"] {
+    for c in ["statusline", "guidance", "report", "read-gate"] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
     }
+}
+
+/// read-gate hook：沒有 limit 的 Read 讀超過 URAN_READ_GATE 的檔案時擋下；帶 limit、小檔、圖片、關閉 (0) 時放行。
+/// 變形的設定值 (非數字、指令注入、前導 0、溢位) 回到預設，不能讓 hook 出錯而放行全部或擋下全部。需要 sh、jq
+#[test]
+fn read_gate_hook_blocks_whole_reads_of_large_files() {
+    if linux_only("read_gate_hook_blocks_whole_reads_of_large_files") {
+        return;
+    }
+    if !Command::new("sh")
+        .args(["-c", "command -v jq"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        eprintln!("read-gate hook: jq missing; skipped");
+        return;
+    }
+    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
+    let dir = tempfile::tempdir().unwrap();
+    let big = dir.path().join("big file.rs");
+    std::fs::write(&big, "x".repeat(50_000)).unwrap();
+    let small = dir.path().join("small.rs");
+    std::fs::write(&small, "x".repeat(100)).unwrap();
+    let image = dir.path().join("shot.PNG");
+    std::fs::write(&image, "x".repeat(50_000)).unwrap();
+    let link = dir.path().join("link.rs");
+    std::os::unix::fs::symlink(&big, &link).unwrap();
+    let run = |gate: Option<&str>, input: serde_json::Value| -> String {
+        let mut c = Command::new("sh");
+        c.arg(format!("{hooks}/read-gate"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        if let Some(g) = gate {
+            c.env("URAN_READ_GATE", g);
+        }
+        let mut c = c.spawn().unwrap();
+        use std::io::Write as _;
+        // 門檻為 0 時 hook 不讀 stdin 就結束：寫入可能 EPIPE
+        let _ = c.stdin.take().unwrap().write_all(input.to_string().as_bytes());
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let read = |path: &std::path::Path, extra: serde_json::Value| {
+        let mut input = serde_json::json!({"file_path": path.to_str().unwrap()});
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": input})
+    };
+    let denied = |out: &str| {
+        !out.is_empty() && {
+            let v: serde_json::Value = serde_json::from_str(out).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+            v["hookSpecificOutput"]["permissionDecision"] == "deny"
+        }
+    };
+    let none = serde_json::json!({});
+    // 預設 40000：50000 bytes 的整份讀取擋下，原因含路徑與大小
+    let out = run(None, read(&big, none.clone()));
+    assert!(denied(&out), "{out}");
+    assert!(out.contains("big file.rs") && out.contains("50000"), "{out}");
+    // symlink 指到大檔也擋
+    assert!(denied(&run(None, read(&link, none.clone()))));
+    // limit (含 0)、只有 offset 仍擋、pages
+    assert!(!denied(&run(None, read(&big, serde_json::json!({"limit": 2000})))));
+    assert!(denied(&run(None, read(&big, serde_json::json!({"offset": 10})))));
+    assert!(denied(&run(None, read(&big, serde_json::json!({"limit": null})))));
+    assert!(!denied(&run(None, read(&big, serde_json::json!({"pages": "1-2"})))));
+    // 小檔、圖片 (大小寫)、目錄、不存在、相對路徑放行
+    assert!(!denied(&run(None, read(&small, none.clone()))));
+    assert!(!denied(&run(None, read(&image, none.clone()))));
+    assert!(!denied(&run(None, read(dir.path(), none.clone()))));
+    assert!(!denied(&run(None, read(&dir.path().join("nope.rs"), none.clone()))));
+    assert!(!denied(&run(
+        None,
+        read(std::path::Path::new("big file.rs"), none.clone())
+    )));
+    // 其他 tool 與事件不管
+    let mut other = read(&big, none.clone());
+    other["tool_name"] = "read".into();
+    assert!(!denied(&run(None, other)));
+    let mut post = read(&big, none.clone());
+    post["hook_event_name"] = "PostToolUse".into();
+    assert!(!denied(&run(None, post)));
+    // 門檻：0 關閉；比檔案大時放行；變形的值回到預設 (仍擋)
+    assert!(!denied(&run(Some("0"), read(&big, none.clone()))));
+    assert!(!denied(&run(Some("60000"), read(&big, none.clone()))));
+    for bad in [
+        "",
+        "abc",
+        "40000; touch /tmp/x",
+        "040000",
+        "-1",
+        "99999999999",
+        " 60000",
+        "60000\n",
+    ] {
+        assert!(denied(&run(Some(bad), read(&big, none.clone()))), "{bad:?}");
+    }
+    // 讀不懂的輸入放行
+    assert!(run(None, serde_json::json!("not an object")).is_empty());
 }
 
 /// 配額與 token 的「已送出」紀錄只在送達 (5xx 以外的 HTTP 狀態) 後更新：送不出去的下次再送。需要 sh、jq
