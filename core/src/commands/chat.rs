@@ -2648,6 +2648,59 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
     /// Thread 的 tool：以 session 與 Environment 的 IP 認出主對話；coordinates、兩層、WebUI 來源、Thread 的歸屬、
     /// 參數都檢查 (繞過：偽造的 session、別的 IP、沒有來源、大小寫、別的對話的 id、未知欄位)
     #[test]
+    fn set_title_names_the_running_chat_until_the_user_renames_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
+            let from = super::super::threads::Origin { agent, session, source };
+            super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "set_title", args)
+        };
+        let ok = json!({"title": "拆分工作"});
+        // 只有執行中的回合 (session 與來源 IP 都對) 的 Agent 能命名
+        for (agent, sess, src) in [
+            ("main", "ffffffffffffffff", Some(ip.as_str())),
+            ("main", "", Some(ip.as_str())),
+            ("main", session.as_str(), Some("10.231.0.99")),
+            ("main", session.as_str(), None),
+            ("dev", session.as_str(), Some(ip.as_str())),
+        ] {
+            assert!(op(agent, sess, src, ok.clone()).is_err(), "{agent} {sess} {src:?}");
+        }
+        for bad in [
+            json!({}),
+            json!({"title": ""}),
+            json!({"title": " \t "}),
+            json!({"title": "a\nb"}),
+            json!({"title": "字".repeat(61)}),
+            json!({"title": 1}),
+            json!({"title": "x", "chat": main.id}),
+        ] {
+            assert!(op("main", &session, Some(&ip), bad.clone()).is_err(), "{bad}");
+        }
+        let r = op("main", &session, Some(&ip), ok.clone()).unwrap();
+        assert_eq!(
+            (r["title"].as_str(), r["applied"].as_bool()),
+            (Some("拆分工作"), Some(true))
+        );
+        assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "拆分工作");
+        // bidi、零寬字元換掉 (不讓標題反轉顯示)
+        op("main", &session, Some(&ip), json!({"title": "a\u{202e}b\u{200b}c"})).unwrap();
+        let t = s.chat(&main.id).unwrap().unwrap().title;
+        assert!(!t.contains('\u{202e}') && !t.contains('\u{200b}'), "{t:?}");
+        // 使用者改過名後不覆蓋
+        s.chat_set_title(&main.id, "我的", crate::tasks::chats::TitleBy::User)
+            .unwrap();
+        let r = op("main", &session, Some(&ip), ok).unwrap();
+        assert_eq!(r["applied"], false);
+        assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "我的");
+    }
+
+    #[test]
     fn thread_tools_are_bound_to_the_coordinator_turn() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = coordinator_fake();

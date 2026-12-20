@@ -66,7 +66,7 @@ const ENV_CONTAINER: Record<string, Label> = {
   unknown: { text: "不明", tone: "off" },
 };
 
-/** Environment 容器的狀態 */
+/** 環境容器的狀態 */
 export const envContainerLabel = (s: string) => lookup(ENV_CONTAINER, s);
 
 /** 可以取消的任務狀態 */
@@ -123,7 +123,7 @@ const KV_LABEL: Record<string, string> = {
   actor: "操作者",
   user: "使用者",
   agent: "Agent",
-  environment: "Environment",
+  environment: "環境",
   task: "任務",
   task_id: "任務",
   todo_id: "待辦",

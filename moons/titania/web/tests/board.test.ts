@@ -195,7 +195,7 @@ describe("等待中", () => {
     expect(waitReason("untrusted-x: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
     expect(waitReason("dev: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")).toEqual({ text: "permission mode 是 plan，Auto 不執行", attention: true });
     expect(waitReason("the GitLab connector (oberon) is not connected")).toEqual({ text: "GitLab connector 未連線", attention: true });
-    expect(waitReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toEqual({ text: "Environment 被誘餌檔鎖住", attention: true });
+    expect(waitReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toEqual({ text: "環境被誘餌檔鎖住", attention: true });
     expect(waitReason("something new")).toEqual({ text: "something new", attention: false });
   });
 

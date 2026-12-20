@@ -107,6 +107,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `approve_request` | `approval_id`：正整數；`approve`：布林 | `approval_id`、`status` (`denied`、`scheduled`) | |
 | | | 只有主對話的回合；核准要 Opus、在 `approves` 內，30 秒後生效 (core 決定) | |
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
+| `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
 | `checklist_gen` | `repo`：agent 資料夾內的 repo，規則同 `checkout` 的 `path` | `checklist_id`、`items`、`files`、`truncated` | 90 秒 |
 | | `base`：1..=255，英數與 `._/~^-`，不以 `-` 開頭、不含 `..` (miranda 只擋開頭的 `-`，其餘由 core 檢查) | 一個 hunk 一項，含未 commit 的修改，不含未追蹤的檔案 | |

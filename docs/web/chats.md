@@ -121,16 +121,18 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 同一段對話已有一個詢問還沒回答 | 新的詢問拒絕 |
 
 - 顯示的輸入遮蔽秘密，截到 16 KiB。截斷時標示，並顯示完整輸入的 SHA-256。
+- `Write`、`Edit`、`MultiEdit`、`Bash` 依欄位分段顯示：檔案、內容 (或取代與改成)、指令，以原本的換行顯示；其他欄位 (例如 `dangerouslyDisableSandbox`) 以 JSON 逐一列出，不會只藏在「完整輸入」裡。`MultiEdit` 的項目有不認得的欄位、截斷或解析不了時照原樣顯示 JSON。
 - 回答以每個詢問的 `request_id` 對應，只能回答一次；稽核另記綁定 hash `sha256(對話 ‖ 回合 ‖ tool ‖ 正規化的輸入)`。
 
 ### 內容
 
 | 事件 | 顯示 |
 |---|---|
-| 你的文字 | 原文 |
+| 你的文字 | 原文；滑過時可複製 |
 | 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中：每段 Thread 一列頭像、標題與狀態 (等你回答、待審查、回合結束、失敗)，點了在右分割開啟；不顯示 Thread 的 id 與給 Agent 的原文 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md) |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；滑過時可複製原文 |
+| Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)，其餘文字照常顯示 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |
 | tool 結果 | 純文字，預設收合 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
@@ -142,6 +144,13 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 - 對話頁以[即時更新](README.md#即時更新)每 3 秒取一次新的事件。訂閱的 `after` 落後最後一筆 50 個以上才前進，不會每來一批就重新連線。
 - 長的對話只顯示最後 300 項，按「顯示較早的」每次再往前 300 項。
 - core 讀事件時以序號二分搜尋檔案中的位置，不從檔頭掃描。
+
+### 標題
+
+- 新對話的標題先用第一句 (最多 200 字元)。
+- 新對話的提示要 Agent 以 MCP tool [`set_title`](../mcp-tools.md#thread) 命名一次 (30 字元內、你的語言，和第一個 tool 呼叫並行)。
+- 你可以在對話頁的「⋯ → 改名」或左側清單每列的「⋯」改名 (`POST /api/chats/rename`，1–200 字元、一行)；改過後 Agent 的 `set_title` 不再覆蓋 (`chats.title_by`：`auto`、`agent`、`user`)。
+- 標題遮蔽秘密，換掉看不見的字元。
 
 ### 計畫
 
@@ -171,9 +180,10 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |
+| `POST /api/chats/rename` | 改標題：`{id, title}`；`title` 同任務標題 (1–200 字元、一行、沒有控制與 bidi 字元、NFC)；對話不存在時 409 |
 | `POST /api/chats/reopen` | 取消封存：`{id}`；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow}` |
-| `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv；輸出 2 MiB、15 秒；遮蔽秘密)；超過 2 MiB 時 `truncated`。對話頁目前不顯示 |
+| `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；超過 2 MiB 時 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -188,7 +198,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -200,6 +210,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 |---|---|
 | `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256，不記文字 |
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
+| `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
+| `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash) |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 

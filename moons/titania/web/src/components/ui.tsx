@@ -608,14 +608,26 @@ export function MinutesDialog({
   );
 }
 
+/** 沒有分頁的表格底部：總筆數 (與 Pager 的位置、樣式相同) */
+export function GridCount({ n, label = "筆" }: { n: number; label?: string }) {
+  return (
+    <div className="foot">
+      <span className="foot-sp" />
+      <span className="foot-range">
+        共 {n} {label}
+      </span>
+    </div>
+  );
+}
+
 /**
  * 底部固定列。左側：每頁筆數、目前範圍與總筆數 (`1 - 50 / 73`)、已選筆數；右側：上一頁、頁碼 (最多 7 個位置)、下一頁。
  * 每頁筆數是所有清單共用的偏好 (usePageSize)；換筆數時各清單自行回到第 1 頁。
  */
 export function Pager({ page, pages, total, onPage, selected = 0, hideSingle = false }: { page: number; pages: number; total: number; onPage: (p: number) => void; selected?: number; hideSingle?: boolean }) {
   const [size, setSize] = usePageSize();
-  // 卡片清單：筆數不到最小的每頁筆數時不顯示 (沒有可換的頁，也不用換每頁筆數)
-  if (hideSingle && pages <= 1 && total <= PAGE_SIZES[0]) return null;
+  // 卡片清單：筆數不到最小的每頁筆數時只顯示總數 (沒有可換的頁，也不用換每頁筆數)
+  if (hideSingle && pages <= 1 && total <= PAGE_SIZES[0]) return <GridCount n={total} />;
   return (
     <div className="foot">
       <PageNav page={page} pages={pages} onPage={onPage} />

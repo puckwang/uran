@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
+import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
@@ -15,7 +16,7 @@ import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
@@ -37,6 +38,7 @@ import {
   SIDE_WIDTH,
   groupEvents,
   permitInput,
+  permitSections,
   permitState,
   preview,
   shown,
@@ -436,6 +438,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   const [tools, setTools] = chatToolsShown.use();
   const act = useAction();
   const [closing, setClosing] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -507,8 +510,25 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   </a>
                   <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
                     <Icon name="box" />
-                    Environment：{clean(chat.environment)}
+                    環境：{clean(chat.environment)}
                   </a>
+                </>
+              )}
+              {chat && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close(false);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Icon name="edit" />
+                    改名…
+                  </button>
                 </>
               )}
               {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
@@ -560,6 +580,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
         />
       )}
+      <RenameChatDialog chat={renaming && chat ? chat : null} onClose={() => setRenaming(false)} onDone={() => ev.refresh()} />
       <Confirm
         message={closing ? "封存這段對話？" : null}
         title="封存對話"
@@ -772,9 +793,18 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
+/** 複製訊息 (原文；滑過或聚焦訊息時出現) */
+function MsgCopy({ text }: { text: string }) {
+  return (
+    <span className="ch-copy">
+      <CopyButton text={text} label="訊息" />
+    </span>
+  );
+}
+
 function Reacted({ r }: { r: string }) {
   return (
-    <span className="ch-reaction" role="img" aria-label={r === "👍" ? "Agent：收到" : "Agent：處理中"}>
+    <span className="ch-reaction" role="img" aria-label={r === "👀" ? "Agent：處理中" : r.startsWith("👍") ? "Agent：收到" : `Agent 的反應 ${r}`}>
       {r}
     </span>
   );
@@ -788,6 +818,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
         <div className="ch-bubble">
           {it.text}
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
+          <MsgCopy text={it.text} />
         </div>
       ) : (
         <div className="ch-bubble from-main">
@@ -797,6 +828,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
           </span>
           {it.text}
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
+          <MsgCopy text={it.text} />
         </div>
       );
     case "notice":
@@ -804,8 +836,9 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
     case "text":
       return (
         <div className="ch-text">
-          <Markdown source={it.text} />
+          <Markdown source={it.text} linkify />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
+          <MsgCopy text={it.text} />
         </div>
       );
     case "tool": {
@@ -891,6 +924,10 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     onPermit(permit.request_id, allow, grant);
   };
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
+  const truncated = permit ? permit.truncated : it.truncated;
+  const tool = permit ? clean(permit.tool) : it.tool;
+  // Write、Edit、Bash：檔案內容與指令以原本的換行顯示 (截斷的 JSON 解析不了，照原樣)
+  const sections = truncated ? null : permitSections(tool, permit ? permit.input : it.input);
   return (
     <section className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label="權限詢問">
       <div className="ch-permit-h">
@@ -904,7 +941,28 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
       </div>
-      {input !== "" && <LongPre text={input} />}
+      {sections ? (
+        <>
+          {sections.map((sec, i) =>
+            sec.code ? (
+              <div key={i} className="ch-permit-sec">
+                <span className="dim">{sec.label}</span>
+                <LongPre text={sec.text} />
+              </div>
+            ) : (
+              <p key={i} className="ch-permit-sec">
+                <span className="dim">{sec.label}</span> <span className="mono">{sec.text}</span>
+              </p>
+            ),
+          )}
+          <details className="ch-permit-raw">
+            <summary>完整輸入</summary>
+            <LongPre text={input} />
+          </details>
+        </>
+      ) : (
+        input !== "" && <LongPre text={input} />
+      )}
       {permit?.truncated && (
         <p className="dim ch-sha">
           完整輸入的 SHA-256 <span className="mono">{clean(permit.sha256)}</span>

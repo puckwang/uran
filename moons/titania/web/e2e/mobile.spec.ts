@@ -149,7 +149,8 @@ test("手機：全部對話與單一對話分開；對話在導覽的抽屜；�
   await page.goto("/#/chats");
   // 全部對話 (不自動打開第一個對話)
   await expect(page).toHaveURL(/#\/chats$/);
-  await page.getByRole("banner").getByRole("link", { name: "新增對話" }).click();
+  await page.getByRole("button", { name: "開啟導覽" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "新增對話" }).click();
   const pane = page.getByRole("region", { name: "新對話" });
   const first = pane.getByRole("textbox", { name: "第一句" });
   await first.fill("在 team/app 加上匯出 CSV");

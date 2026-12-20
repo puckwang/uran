@@ -255,8 +255,8 @@ export const HELP: Record<string, string> = {
   "agent.npm_min_age_days": "建置 agent image 時，Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本。預設 3；縮短或 0 會放寬。改變後下次啟動重建 image。",
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
   "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
-  "agent.decoys": "在每個執行中的 Environment 放誘餌檔 (repo 之外的固定路徑)；有程式開啟、讀取、修改時立即停止整個 Environment、寫稽核並在總覽提醒，解除後才會再啟動。關閉時不放也不監看。",
-  "agent.decoy_locations": "誘餌放在哪裡。預設全部。系統目錄：/opt/backup、/srv/deploy、/var/backups；agent home：~/.ssh 的私鑰與 ~/.kube/config (所有 Environment 共用，碰到時每個執行中的 Environment 都會停止)；/root：只有提權後才讀得到。移除位置屬於放寬。",
+  "agent.decoys": "在每個執行中的環境放誘餌檔 (repo 之外的固定路徑)；有程式開啟、讀取、修改時立即停止整個環境、寫稽核並在總覽提醒，解除後才會再啟動。關閉時不放也不監看。",
+  "agent.decoy_locations": "誘餌放在哪裡。預設全部。系統目錄：/opt/backup、/srv/deploy、/var/backups；agent home：~/.ssh 的私鑰與 ~/.kube/config (所有環境共用，碰到時每個執行中的環境都會停止)；/root：只有提權後才讀得到。移除位置屬於放寬。",
   "agent.telemetry": "傳送 Claude Code 的使用統計到 Anthropic。預設關閉；關閉時依 feature gate 開放的功能 (例如 Advisor) 無法使用。下一個 session 生效。",
   "gitlab.enabled": "啟用 GitLab connector (oberon)。預設關閉；還需要設定 bot token。",
   "gitlab.url": "GitLab 的網址 (https://host[:port])。預設無。儲存後為待確認。",
@@ -316,7 +316,7 @@ export const HELP: Record<string, string> = {
 
 /**
  * 儲存後要在終端機執行 `uran start` 才生效的鍵 (重建 agent image、以新的資源限制或位置重建容器、重啟 core daemon)；
- * 依 HELP 的說明。其他鍵 (例如 Environment 的 Claude 設定) 由系統頁的「套用」重建 Environment 容器
+ * 依 HELP 的說明。其他鍵 (例如環境的 Claude 設定) 由系統頁的「套用」重建環境容器
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
   "workspace",

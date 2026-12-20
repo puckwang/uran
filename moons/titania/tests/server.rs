@@ -1326,8 +1326,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 113 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 113, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 114 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 114, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -3932,7 +3932,7 @@ async fn chats_are_strict() {
             }
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
-            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.permit" => json!({}),
+            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
         reply_ok(req, r)
@@ -4041,6 +4041,29 @@ async fn chats_are_strict() {
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","x":1}}"#)),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","id":"{ID}"}}"#)),
         ("/api/chats/reopen", r#"{}"#.into()),
+        // 改名：標題同任務標題 (1-200 字元、一行、沒有控制與 bidi 字元、NFC)
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}"}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":""}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"   "}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"a\nb"}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"a\u202eb"}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"a\u200bb"}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"e\u0301"}}"#)),
+        (
+            "/api/chats/rename",
+            format!(r#"{{"id":"{ID}","title":"{}"}}"#, "字".repeat(201)),
+        ),
+        ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":1}}"#)),
+        (
+            "/api/chats/rename",
+            format!(r#"{{"id":"{ID}","title":"a","title":"b"}}"#),
+        ),
+        (
+            "/api/chats/rename",
+            format!(r#"{{"id":"{ID}","title":"a","by":"agent"}}"#),
+        ),
+        ("/api/chats/rename", format!(r#"{{"id":"{upper}","title":"a"}}"#)),
+        ("/api/chats/rename", format!(r#"{{"id":"../{ID}","title":"a"}}"#)),
         (
             "/api/chats/permit",
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":"true"}}"#),
@@ -4091,6 +4114,11 @@ async fn chats_are_strict() {
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
         ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}"}}"#), "chats.reopen"),
+        (
+            "/api/chats/rename",
+            format!(r#"{{"id":"{ID}","title":"匯出 CSV"}}"#),
+            "chats.rename",
+        ),
         (
             "/api/chats/permit",
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":false}}"#),

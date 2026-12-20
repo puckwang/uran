@@ -11,13 +11,13 @@ import { todoCounts, todoGroups } from "../src/pages/Agents";
 describe("設定的層級", () => {
   it("CLAUDE.md：5 層，目前的位置依編輯的地方", () => {
     const g = claudeLayers("memory", "global");
-    expect(g.layers.map((l) => l.name)).toEqual(["Managed", "全域", "Environment", "Agent", "repo 內的"]);
+    expect(g.layers.map((l) => l.name)).toEqual(["Managed", "全域", "環境", "Agent", "repo 內的"]);
     expect(g.rule).toBe("全部載入，後面的補充前面的");
     expect(g.current).toBe("global");
     expect(layerSummary(g, "global")).toBe("第 2 層 (共 5 層)：全域");
     const e = claudeLayers("memory", "environment", { env: "web" });
     expect(e.layers[2]!.detail).toBe("~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md");
-    expect(layerSummary(e, "environment")).toBe("第 3 層 (共 5 層)：Environment");
+    expect(layerSummary(e, "environment")).toBe("第 3 層 (共 5 層)：環境");
     const a = claudeLayers("memory", "agent", { agent: "main" });
     expect(a.layers[3]!.detail).toBe("/workspace/main/CLAUDE.md，agent 也可修改");
     expect(layerSummary(a, "agent")).toBe("第 4 層 (共 5 層)：Agent");
@@ -27,10 +27,10 @@ describe("設定的層級", () => {
 
   it("settings.json：3 層；全域與 Environment 都在第 3 層 (合併)，Agent 的 Tool 權限在第 2 層", () => {
     const g = claudeLayers("settings", "global");
-    expect(g.layers.map((l) => l.name)).toEqual(["Managed", "Agent 的 Tool 權限", "全域 + Environment 合併"]);
+    expect(g.layers.map((l) => l.name)).toEqual(["Managed", "Agent 的 Tool 權限", "全域 + 環境合併"]);
     expect(g.rule).toBe("值：上面的優先；權限：任何一層 deny > ask > allow");
-    expect(layerSummary(g, "global")).toBe("第 3 層 (共 3 層)：全域 + Environment 合併 · 全域的部分");
-    expect(layerSummary(claudeLayers("settings", "environment"), "environment")).toBe("第 3 層 (共 3 層)：全域 + Environment 合併 · Environment 的部分");
+    expect(layerSummary(g, "global")).toBe("第 3 層 (共 3 層)：全域 + 環境合併 · 全域的部分");
+    expect(layerSummary(claudeLayers("settings", "environment"), "environment")).toBe("第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分");
     expect(layerSummary(claudeLayers("settings", "agent"), "agent")).toBe("第 2 層 (共 3 層)：Agent 的 Tool 權限");
   });
 });

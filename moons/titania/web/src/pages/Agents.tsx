@@ -10,6 +10,7 @@ import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { SettingsSide } from "./Settings";
 import { activeCount, Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Dropdown, Field, Filters, InfoTip, InlineError, MessageBar, SectionNav, SelectField, Tip, Txt, When } from "../components/ui";
 import { setFlash, useFlash } from "../lib/flash";
 import { go, href } from "../lib/router";
@@ -20,7 +21,7 @@ import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percen
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
 import { addedCoordinates, COORDINATE_FACTS, COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { addedPairs, checkSupervision, isCustomModel, MODEL_CUSTOM, MODEL_OPTIONS, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle } from "../lib/supervise";
+import { addedPairs, checkSupervision, isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle, usedModels } from "../lib/supervise";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 /** 這個 agent 未完成的 todo：進行中在前、待辦在後 (同狀態依 id) */
@@ -284,7 +285,7 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
   );
 }
 
-/** Agent 的設定：Environment、模型、監督、指揮；由表單底部的「儲存 Agent 設定」送出。
+/** Agent 的設定：環境、模型、監督、指揮；由表單底部的「儲存 Agent 設定」送出。
  * 新增監督關係時先確認 */
 function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; agents: readonly AgentView[]; onSaved: () => void }) {
   const act = useAction();
@@ -349,12 +350,12 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
       <section id="ag-sec-settings" tabIndex={-1} className="dsec" aria-label="設定">
         <h2 className="ag-h">設定</h2>
         <div className="ag-nums3">
-          <SelectField name="environment" label="Environment" value={env} options={envOptions} onChange={setEnv} />
+          <SelectField name="environment" label="環境" value={env} options={envOptions} onChange={setEnv} />
           <SelectField
             name="model_choice"
             label="模型"
             value={customModel ? MODEL_CUSTOM : model.trim()}
-            options={MODEL_OPTIONS}
+            options={modelOptions(usedModels(detail.usage.tokens).map(clean))}
             onChange={(v) => {
               setCustomModel(v === MODEL_CUSTOM);
               // 選「其他」時保留原本的值，方便從別名改成完整的 model ID
@@ -649,7 +650,7 @@ export function AgentPage({ name }: { name: string }) {
               </>
             )}
             <span>
-              Environment{" "}
+              環境{" "}
               <a href={href({ page: "environment", name: d.environment })} className="mono">
                 {clean(d.environment)}
               </a>
@@ -756,7 +757,7 @@ const AGENT_SECTIONS = [
   { id: "ag-sec-procs", label: "程序" },
 ] as const;
 
-/** 新增 Agent：名稱與 Environment (其他設定在面板) */
+/** 新增 Agent：名稱與環境 (其他設定在面板) */
 /** Agent 改名的說明 */
 const AGENT_RENAME_FACTS = [
   ["跟著改", "workspace 的資料夾 (含 CLAUDE.md、repo)、Tool 權限、todo、指定給它的任務"],
@@ -769,7 +770,7 @@ const NEW_AGENT_HELP = "預設模型、沿用 settings.json 的 permission mode�
 /** 監督的規則 (說明 icon) */
 const SUPERVISE_HELP = "supervisor 只能觀察與給建議。只有兩層：監督別人的 Agent 不能被監督；選項只列出設定中、符合兩層的 Agent。";
 
-/** 新增 Agent 或 Supervisor：名稱、Environment；Supervisor 另勾選監督的 Agent (至少一個，建立前確認)。其他設定在 Agent 頁 */
+/** 新增 Agent 或 Supervisor：名稱、環境；Supervisor 另勾選監督的 Agent (至少一個，建立前確認)。其他設定在 Agent 頁 */
 function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: { open: boolean; supervisor: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; onCreated: (name: string) => void }) {
   const [name, setName] = useState("");
   const [env, setEnv] = useState("default");
@@ -824,7 +825,7 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
         <Field label="名稱" error={errors.name ?? liveName(name)} help={NAME_RULE} htmlFor="ag-new-name">
           <input id="ag-new-name" name="name" className="mono" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
-        <SelectField name="environment" label="Environment" value={env} options={options} onChange={setEnv} />
+        <SelectField name="environment" label="環境" value={env} options={options} onChange={setEnv} />
         {supervisor && (
           <>
             <AgentChecks label="監督的 Agent" options={choices} picked={picked.filter((n) => choices.includes(n))} onChange={setPicked} empty="沒有可監督的 Agent" />
@@ -927,7 +928,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                       </p>
                     )}
                     <div className="ag-usage">
-                      <span className="ag-k">Environment</span>
+                      <span className="ag-k">環境</span>
                       <Txt className="ag-env" value={a.environment || "—"} />
                       <span className="ag-k">CPU</span>
                       {u ? <BarCell percent={cpuShare(u.cpu_x10, sys.data?.cpus)} text={formatCpu(u.cpu_x10, sys.data?.cpus)} label={`${a.name} CPU`} /> : <span className="ag-na">—</span>}
@@ -959,6 +960,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
     <div className="no-blade">
       <div className="page">
         <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
+        <SettingsSide current="agents">
         <CmdBar>
           <Cmd icon="add" label="新增 Agent" onClick={() => setAdding("agent")} />
           <Cmd icon="org" label="新增 Supervisor" onClick={() => setAdding("supervisor")} />
@@ -1004,6 +1006,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
             )}
           </div>
         )}
+        </SettingsSide>
       </div>
       <NewAgentDialog
         open={adding !== null}

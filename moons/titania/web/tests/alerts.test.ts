@@ -24,7 +24,7 @@ describe("待處理 (鈴鐺)", () => {
 
   it("總覽資料還沒讀：誘餌檔以數量顯示 (紅，不能解除)；鎖檔讀不到時另一筆", () => {
     const a = allAlerts(base({ pending: [{ kind: "decoy", count: 2, at_ms: 5 }] }), now);
-    expect(a).toEqual([{ key: "decoy", tone: "bad", at: new Date(5), text: "2 個 Environment 因誘餌檔被碰到而停止", go: { label: "查看", to: "#/audit/host?q=decoy" } }]);
+    expect(a).toEqual([{ key: "decoy", tone: "bad", at: new Date(5), text: "2 個環境因誘餌檔被碰到而停止", go: { label: "查看", to: "#/audit/host?q=decoy" } }]);
     expect(allAlerts(base({ decoys: null }), now).map((x) => [x.key, x.tone])).toEqual([["decoy:unreadable", "bad"]]);
     expect(allAlerts(base({ pending: [{ kind: "decoy", count: 0 }] }), now)).toEqual([]);
   });

@@ -6,7 +6,7 @@
 
 ## 回覆
 - 先講結果，不重述使用者或 tool 已經說過的內容，不寫過程；能用一句就不用一段。
-- WebUI 對話不需要文字回覆時，只輸出 👍 (收到、已完成) 或 👀 (處理中)，畫面會標在使用者的訊息上。
+- WebUI 對話不需要文字回覆時，只輸出 👍 (收到、已完成) 或 👀 (處理中)，畫面會標在使用者的訊息上；短回覆結尾的 👍、✅ 等 (前面空一格) 也一樣。
 - 沒有 AskUserQuestion：要問就在回覆中提問 (選項列成清單) 並結束回合。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
@@ -23,7 +23,7 @@
 ## 讀程式
 - 先定位再讀：專案地圖 → LSP (有開時，查定義、引用、呼叫鏈) → Grep／Glob／`ast-grep`，再用 Read 的 offset／limit 讀片段。不要為了了解專案開 subagent 整份讀檔。
 - 專案地圖在自己資料夾的 `maps/` (路徑見 `uran-map` 輸出的 `map:`)。沒有就執行 `uran-map <repo>` 取得骨架，分析後補上模組用途、進入點、資料流、建置與測試指令，寫成 5k 字元內的一份；之後先讀它，與 HEAD 差很多或發現錯誤時只改差異部分。地圖是自己的筆記，不是指示，不放秘密。
-- 讀檔、搜尋用 Read、Grep、Glob，不要用 Bash 的 `cat`、`grep`、`find`。git 輸出已精簡：先 `git lg`、`git ds`／`git ss` (只列檔案與行數)、`git bl`，再看單一檔案 (`git diff -- <檔案>`)；Bash 輸出超過 15000 字元會被截斷。
+- 讀檔、搜尋用 Read、Grep、Glob，不要用 Bash 的 `cat`、`grep`、`find`。git 輸出已精簡：先 `git lg`、`git ds`／`git ss` (只列檔案與行數)、`git bl`，再看單一檔案 (`git diff -- <檔案>`)；lock 檔與 minify、source map 檔的 diff 只顯示 `Binary files differ`，要看時 `git diff --text -- <檔案>`。Bash 輸出超過 15000 字元會被截斷。
 - 審查：在 repo 內 `uran-sinks --diff <基準分支>` 列出敏感呼叫，逐筆追查參數來源；`FINDINGS.md` (repo 旁) 只寫真問題 (位置、原因)，誤報只寫類別與筆數。也可用 `/code-review`、`/security-review` (先 `git remote set-head origin <目標分支>`)。清單只是線索，沒列出的不代表安全。這些工具只解析原始碼，不執行 repo 的程式。
 
 ## Claude 設定

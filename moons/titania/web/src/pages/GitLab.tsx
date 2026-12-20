@@ -57,7 +57,7 @@ import { taskLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy } from "../lib/useApi";
-import { useDebounced } from "../lib/paging";
+import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { MrDialog, type MrDraft } from "./Tasks";
 import { gitlabView } from "../lib/prefs";
 import { checkTaskBody } from "../lib/validate";
@@ -174,9 +174,27 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   const terms = useApi<TermsView>("/api/terms", POLL);
   // 含逗號的 label 無法以清單的 labels 參數篩選 (以逗號分隔)
   const addLabel = (l: string) => setLabels((x) => (l.includes(",") || x.includes(l) || x.length >= MAX_FILTER_LABELS ? x : [...x, l]));
-  const rows = list.data?.items ?? [];
-  const select = (r: ItemRef | null) => set({ item: r });
   const [view, setView] = gitlabView.use();
+  // 卡片模式：無限捲動，接起已讀到的頁 (列表模式照舊換頁)
+  const [acc, setAcc] = useState<PageAcc<GitLabRow>>({ key: "", pages: new Map() });
+  useEffect(() => {
+    const d = list.data;
+    if (d && !list.loading) setAcc((a) => accPage(a, key, d.page, d.items));
+  }, [list.data, list.loading, key]);
+  const cards = view === "cards";
+  const rows = cards ? accRows(acc, key) : (list.data?.items ?? []);
+  const nextPage = list.data?.next_page ?? null;
+  const more = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = more.current;
+    if (!cards || !el || nextPage === null || list.loading || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) setPage(nextPage);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [cards, nextPage, list.loading]);
+  const select = (r: ItemRef | null) => set({ item: r });
   // 批次分派的選取 (換頁保留；分派後清空)
   const [picked, setPicked] = useState<ReadonlyMap<string, GitLabRow>>(new Map());
   const [dispatching, setDispatching] = useState(false);
@@ -201,7 +219,10 @@ export function GitLab({ query }: { query: GitLabQuery }) {
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" onClick={list.reload} busy={list.refreshing} />
           <CmdSep />
-          <Cmd icon={view === "cards" ? "list" : "grid"} label={view === "cards" ? "列表" : "卡片"} onClick={() => setView(view === "cards" ? "list" : "cards")} />
+          <Cmd icon={view === "cards" ? "list" : "grid"} label={view === "cards" ? "列表" : "卡片"} onClick={() => {
+            setView(view === "cards" ? "list" : "cards");
+            setPage(1);
+          }} />
           {picked.size > 0 && (
             <>
               <CmdSep />
@@ -319,6 +340,12 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           </table>
         </div>
         )}
+        {cards ? (
+          <div ref={more} className="gl-more" role="status">
+            {rows.length > 0 && `${rows.length} 筆`}
+            {nextPage !== null ? (list.loading && rows.length > 0 ? " · 載入中…" : "") : rows.length > 0 ? " · 已到底" : ""}
+          </div>
+        ) : (
         <div className="gl-pager">
           <Btn className="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
             <Icon name="prev" size={12} /> 上一頁
@@ -327,7 +354,9 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           <Btn className="sm" disabled={list.data?.next_page == null} onClick={() => setPage((p) => p + 1)}>
             下一頁 <Icon name="next" size={12} />
           </Btn>
+          <span className="dim">{rows.length} 筆</span>
         </div>
+        )}
       </div>
       {dispatching && (
         <DispatchDialog

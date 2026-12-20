@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 import { GITHUB_TOKEN_URL, gitlabTokenUrl } from "../src/lib/tokens";
 
 describe("gitlabTokenUrl", () => {
-  it("帶入名稱、說明與 api scope", () => {
+  it("帶入名稱與說明 (fine-grained：不預選 legacy scope)", () => {
     expect(gitlabTokenUrl("https://gitlab.example.com")).toBe(
-      "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29&scopes=api",
+      "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29",
     );
   });
 
   it("保留 port 與子路徑，去掉結尾的斜線", () => {
     expect(gitlabTokenUrl(" https://git.example.com:8443/gitlab/ ")).toBe(
-      "https://git.example.com:8443/gitlab/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29&scopes=api",
+      "https://git.example.com:8443/gitlab/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29",
     );
   });
 

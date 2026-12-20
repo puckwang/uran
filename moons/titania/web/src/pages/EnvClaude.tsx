@@ -1,4 +1,4 @@
-// Environment 頁的 Claude 設定：Environment 層的 CLAUDE.md、settings.json、「讓 Agent 修改」與修改後的檢視
+// 環境頁的 Claude 設定：環境層的 CLAUDE.md、settings.json、「讓 Agent 修改」與修改後的檢視
 
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { useState } from "react";
@@ -14,7 +14,7 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 
 const NOTE: Record<AgentFileKind, string> = {
-  memory: "這個 Environment 的所有 Agent 共用；在容器內是 ~/.claude/CLAUDE.md。",
+  memory: "這個環境的所有 Agent 共用；在容器內是 ~/.claude/CLAUDE.md。",
   settings: "與全域的 settings.json 合併成容器內的 ~/.claude/settings.json (這裡的值覆蓋全域，permissions 清單合併)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
 };
 
@@ -23,7 +23,7 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
   const s = useClaudeFile({ file, text, path: "/api/environments/claude/save", extra: { name: env }, onSaved });
   const title = FILE_TITLE[file];
   return (
-    <section className="ec-file" aria-label={`Environment 的 ${title}`}>
+    <section className="ec-file" aria-label={`環境的 ${title}`}>
       <h3 className="ec-h">
         {title} <InfoTip id={`ec-help-${env}-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${title} 的說明`} />
       </h3>
@@ -33,7 +33,7 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
           kind={editorKind(file)}
           className="ec-area"
           name={`env-${file}`}
-          label={`Environment 的 ${title}`}
+          label={`環境的 ${title}`}
           rows={file === "memory" ? 14 : 12}
           value={s.draft}
           disabled={locked}
@@ -119,7 +119,7 @@ function ReviewPanel({ env, p, busy, onDecide }: { env: EnvironmentView; p: Clau
       {p.lost.length > 0 && (
         <div className="ec-lost">
           <h4 className="ec-dh">
-            無法套用的變更 <InfoTip id="ec-lost-help" text="Environment 層無法表達這些變更 (例如改到全域的值或其他檔案)，套用時會略過。" label="略過的變更的說明" />
+            無法套用的變更 <InfoTip id="ec-lost-help" text="環境層無法表達這些變更 (例如改到全域的值或其他檔案)，套用時會略過。" label="略過的變更的說明" />
           </h4>
           <ul>
             {p.lost.map((l, i) => (
@@ -225,7 +225,7 @@ export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: (
           risk={{
             headline: `期間內 ${clean(env.name)} 的 agent 可以修改 ~/.claude/CLAUDE.md 與 settings.json。`,
             facts: [
-              ["生效時機", "等這個 Environment 沒有 session"],
+              ["生效時機", "等這個環境沒有 session"],
               ["期間", "下方的分鐘數"],
               ["結束後", "由你檢視差異再決定套用"],
               ["可能的影響", "可加 hook、放寬自己的權限 (managed 與 Agent 的 deny 仍優先)"],
