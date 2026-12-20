@@ -26,6 +26,7 @@
 - WebUI Agent 頁的模型選「預設」時，標出近 7 天實際用到的模型
 - WebUI 沒有分頁的表格底部顯示總筆數；分頁只有一頁時改顯示總筆數
 - agent 容器的 git 不列 lock 檔與 minify、source map 檔的 diff (`~/.gitattributes_global`；`git diff --text -- <檔案>` 仍可看)
+- agent image 新增 `uran-map`：只讀 git tree 列出 repo 概況 (語言、manifest、目錄、測試目錄、最大的檔案)，當作 agent 專案地圖的骨架；agent 規則改為先讀專案地圖、LSP、Grep 定位，再分段讀檔
 
 ### Changed
 - **managed-settings 的 deny 規則依風險分類**：讀秘密、改 credential 與 remote、外送類維持禁用；在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json`) 也維持禁用；其他 (例如 `tmux kill`、改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`) 預設改為通知；`uran-bg start` 預設改為通知
@@ -37,6 +38,7 @@
 - WebUI 執行中的對話，頭像外框有呼吸動畫
 - WebUI Agent 只回表情或短回覆以常用的反應表情結尾 (例如 `已改好 👍`) 時，表情標在你的訊息上
 - WebUI「GitLab」卡片檢視改為無限捲動
+- agent 共用規則 (managed CLAUDE.md) 精簡約 4 成 (10.9k → 6.2k 字元)，新增「回覆精簡」規則；Thread 的計畫改為 3 步以上才列，用 TaskCreate／TaskUpdate 而不是每步重寫 TodoWrite；`FINDINGS.md` 只寫真問題，誤報只寫類別與筆數
 
 ### Fixed
 - WebUI 的金額約為實際的 15 倍：`claude -p` 以 `--resume` 繼續時 `result` 的 `costUSD` 是同一 session 的累計值，之前逐回合加總。改為每回合的 token × 模型單價 (cache write 依 5 分鐘與 1 小時 TTL 分開計價；hook 多回報 1 小時的 cache write)，互動 session 也有金額

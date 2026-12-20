@@ -30,6 +30,7 @@
     - 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過
 - `core/tests/decoy_watch.rs`：誘餌檔 watcher 的繞過案例，需要 python3
     - `check-lsp.sh`、`install-code-tools.sh` 的繞過案例
+- `core/tests/uran_map.rs`：`uran-map` 的輸出與繞過案例 (symlink、工作目錄、repo 設定的程式、檔名)，需要 git
 - `core/tests/sinks.rs`：`uran-sinks` 的規則與輸出
     - 需要 ast-grep：`URAN_TEST_AST_GREP` 指向執行檔，沒有時略過
     - 預設白名單、`agents` 網路、agent 與編輯容器的掛載
