@@ -219,7 +219,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **額外 Ubuntu 套件**：`agent.apt_packages` 在建置時從 Ubuntu 官方套件庫安裝
     - 不經 egress，來源與簽章驗證不變
     - 規則與風險見 [configuration.md](configuration.md#agentapt_packages)
-- **程式分析工具**：LSP 依 `agent.lsp` 安裝，ast-grep 與 `uran-sinks` 一律安裝，見 [code-analysis.md](code-analysis.md)
+- **程式分析工具**：LSP 依 `agent.lsp` 安裝，ast-grep、`uran-sinks` 與專案地圖骨架 `uran-map` 一律安裝，見 [code-analysis.md](code-analysis.md)
     - 建置時從 `registry.npmjs.org` 下載 TypeScript、pyright、ast-grep
     - 有 `csharp` 時另從 `api.nuget.org` 下載 roslyn-language-server
     - 版本與 SHA-256 固定，不符就建置失敗，不受 npm 冷卻期影響
@@ -240,7 +240,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 
 ## Task List
 
-任務、核准、用量回報、稽核的 hook、誘餌檔、訂閱配額、Repo 的狀態與 Supervisor 的設計見 [tasks.md](tasks.md)。
+任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態與 Supervisor 的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
 
 ## GitLab connector (oberon)
 

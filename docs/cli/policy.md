@@ -99,3 +99,26 @@ uran secret set registry-nexus             # 更換憑證
 - **缺少憑證**：`uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>`
 
 順序的風險見 [security.md](../security.md#已知風險)。
+
+## `uran permission`
+
+要核准的動作與 managed-settings 規則的[權限模式](../configuration.md#權限模式) (`deny`、`ask`、`notify`、`silent`)。
+
+```console
+$ uran permission set forward notify --yes
+saved; rules take effect when the agents start next time
+$ uran permission list
+package	ask	default ask
+forward	notify	default ask
+…
+Bash(tmux kill-*)	notify	default notify
+Bash(curl*-d *)	deny	default deny	high risk
+```
+
+- `list`：動作與規則目前的模式、預設，高風險的規則標 `high risk`
+- `set <名稱> <模式>`：名稱是動作 (`package`、`forward`、`transfer`) 或規則 (例：`'Bash(tmux kill-*)'`)
+    - 動作不能 `deny`；規則要是內嵌的 (force push、丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 設定)
+    - 放寬要 `--yes`
+- `unset <名稱>`：回到預設；預設比目前寬時要 `--yes`
+- **生效**：動作立即生效；規則重寫 managed-settings，agent 下次啟動時生效
+- **稽核**：寫入主機稽核 (`settings_changed`，`key` 為 `permissions`)

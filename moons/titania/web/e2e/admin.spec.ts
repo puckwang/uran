@@ -64,7 +64,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await expect(tip).toBeHidden();
   await row("egress").getByRole("button", { name: "egress 的說明" }).hover();
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText("對外連線的 proxy (Squid)，依 Environment 的網域白名單放行，並記錄連線");
+  await expect(tip).toHaveText("對外連線的 proxy (Squid)，依環境的網域白名單放行，並記錄連線");
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
   await row("portia").getByRole("button", { name: "portia 的說明" }).focus();
@@ -124,7 +124,9 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(statusSide.getByRole("heading", { level: 2 })).toHaveText("待核准");
   await expect(statusSide.getByRole("link", { name: /^#12/ })).toHaveAttribute("href", "#/?task=12");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveAttribute("aria-label", "訂閱配額 5h 42% · 7d 87%");
+  await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveCount(2);
+  await expect(page.getByRole("banner").locator(".hdr-quota").first()).toHaveAttribute("aria-label", "訂閱配額 5h 42%");
+  await expect(page.getByRole("banner").locator(".hdr-quota").last()).toHaveAttribute("aria-label", "訂閱配額 7d 87%");
   // 立即更新：只有 icon 轉一次，結束後回到原樣 (整個按鈕不轉)
   const refresh = top.getByRole("button", { name: "立即更新" });
   await refresh.click();
@@ -137,7 +139,7 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await bell.click();
   await expect(bell).toHaveAttribute("aria-expanded", "true");
   const alerts = page.getByRole("region", { name: "待處理" });
-  await expect(alerts.locator(".bell-list li .bell-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個 Environment 容器的設定已變更/, /^訂閱配額每週已用 87%/, /^Agent image 已建置 9 天/, /^1 個設定變更待確認/, /^套件學習已結束，待勾選加入/]);
+  await expect(alerts.locator(".bell-list li .bell-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^Agent image 已建置 9 天/, /^1 個設定變更待確認/, /^套件學習已結束，待勾選加入/]);
   await expect(alerts.locator("a.apb")).toHaveText(["查看", "套用", "查看", "確認", "勾選"]);
   // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
   await expect(alerts.locator(".sev.bad")).toHaveCount(1);
@@ -327,7 +329,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await dlg.getByRole("button", { name: "新增" }).click();
   await expect(dlg).toContainText("小寫英文字母開頭");
   await dlg.getByLabel("名稱", { exact: true }).fill("docs");
-  await dlg.getByRole("combobox", { name: "Environment" }).click();
+  await dlg.getByRole("combobox", { name: "環境" }).click();
   await page.getByRole("option", { name: "web", exact: true }).click();
   const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await dlg.getByRole("button", { name: "新增" }).click();
@@ -357,7 +359,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
@@ -443,7 +445,7 @@ test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agen
   await expect(sup.getByRole("group", { name: "監督的 Agent" }).getByRole("checkbox", { checked: true })).toHaveCount(2);
   // 模型：格式不對時前端擋下；清除監督不需要確認
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
-  const modelSel = form.getByRole("combobox", { name: "模型" });
+  const modelSel = form.getByRole("combobox", { name: "模型", exact: true });
   await modelSel.click();
   await expect(page.getByRole("option")).toHaveText(["預設", "opus", "sonnet", "haiku", "其他 (輸入 model ID)"]);
   await page.getByRole("option", { name: "其他 (輸入 model ID)" }).click();

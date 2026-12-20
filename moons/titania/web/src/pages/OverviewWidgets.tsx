@@ -71,7 +71,7 @@ import { allowFor, IDN_WARNING } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
 
-/** 側邊欄的對象：widget 的完整內容、Agent、Environment，或清單的一列 (欄位與值) */
+/** 側邊欄的對象：widget 的完整內容、Agent、環境，或清單的一列 (欄位與值) */
 export type BladeTarget =
   | { kind: "widget"; id: WidgetId }
   | { kind: "agent"; name: string }
@@ -106,7 +106,7 @@ const HEAVY = { poll: false } as const;
 
 const setOpt = (s: Shared, patch: Partial<Options>) => s.setLayout({ ...s.layout, opts: { ...s.layout.opts, ...patch } });
 
-/** 開啟側邊欄的文字按鈕 (Agent、Environment 的名稱) */
+/** 開啟側邊欄的文字按鈕 (Agent、環境的名稱) */
 function Open({ s, to, children }: { s: Shared; to: BladeTarget; children: ReactNode }) {
   return (
     <button type="button" className="linkish" onClick={(e) => s.open(to, e.currentTarget)}>
@@ -232,7 +232,7 @@ function MeterRow({ name, percent, note, parts, total, tone, trend, range, thres
 const point = (k: keyof SystemPoint) => (p: SystemPoint | null) => p?.[k] ?? null;
 
 const CLOSED_KEY = "uran.sysClosed";
-/** 收合的 Environment (存的 JSON；格式不對時為空) */
+/** 收合的環境 (存的 JSON；格式不對時為空) */
 function loadClosedEnvs(): string[] {
   try {
     const v: unknown = JSON.parse(loadPref(CLOSED_KEY) ?? "[]");
@@ -243,7 +243,7 @@ function loadClosedEnvs(): string[] {
 }
 
 export function SystemBody({ s }: { s: Shared }) {
-  // 收合的 Environment 存在這個瀏覽器
+  // 收合的環境存在這個瀏覽器
   const [closed, setClosedState] = useState<ReadonlySet<string>>(() => new Set(loadClosedEnvs()));
   const setClosed = (f: (p: ReadonlySet<string>) => ReadonlySet<string>) =>
     setClosedState((p) => {
@@ -274,7 +274,7 @@ export function SystemBody({ s }: { s: Shared }) {
       swapParts.push({ cls: shade(ei, null), label: `${e.environment} 容器本身`, value: e.self.swap ?? 0 });
     }
   });
-  // Swap 的其他 = 整台已用 − Environment 的容器 (uran 其他容器與系統分不開)
+  // Swap 的其他 = 整台已用 − 環境的容器 (uran 其他容器與系統分不開)
   const swapEnvs = swapParts.reduce((a, p) => a + p.value, 0);
   swapParts.push({ cls: "k-sys", label: "其他", value: Math.max(0, (sys.swap_used ?? 0) - swapEnvs) });
   cpuParts.push({ cls: "k-uran", label: "uran 其他容器", value: g.others.cpu_x10 });
@@ -702,7 +702,7 @@ export function TrendSettings({ s }: { s: Shared }) {
 const SECURITY_KIND: Record<string, string> = { decoy: "讀取誘餌", watch_failed: "誘餌監看失敗", login_failed: "登入失敗", secret: "秘密掃描" };
 const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下" };
 
-/** 安全事件的處置文字：停止時列出 Environment 中被停的 Agent */
+/** 安全事件的處置文字：停止時列出環境中被停的 Agent */
 function securityAction(e: SecurityEvent, agents: readonly AgentMeta[]): string {
   const base = SECURITY_ACTION[e.action] ?? clean(e.action);
   if (e.action === "stopped" && e.environment) {
@@ -870,7 +870,7 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
           <thead>
             <tr>
               {head("name", "Agent")}
-              {head("environment", "Environment")}
+              {head("environment", "環境")}
               {head("model", "模型")}
               {head("run", "執行時間")}
               {head("tasks", "任務")}
@@ -1491,7 +1491,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
         tip={(i) => `${shortTime(hist.from + i * 1_800_000, hist.now)} 起：允許 ${(hist.all[i] ?? 0) - (hist.bad[i] ?? 0)}、拒絕 ${hist.bad[i] ?? 0}`}
       />
       <ListBar q={q} setQ={setQ} label="搜尋網域" count={rows.length} total={all.length}>
-        <Dropdown label="Environment" value={env} options={options("全部", uniq(all.map((r) => r.environment)))} onChange={setEnv} />
+        <Dropdown label="環境" value={env} options={options("全部", uniq(all.map((r) => r.environment)))} onChange={setEnv} />
         <Dropdown
           label="結果"
           value={result}
@@ -1508,7 +1508,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
           <thead>
             <tr>
               <th>網域</th>
-              <th className="col-kind">Environment</th>
+              <th className="col-kind">環境</th>
               <th className="num col-time">次數</th>
               <th className="col-time">結果</th>
               <th className="col-time" />
@@ -1525,7 +1525,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
                     title: r.name,
                     fields: [
                       ["網域", r.name],
-                      ["Environment", r.environment || "—"],
+                      ["環境", r.environment || "—"],
                       ["次數", String(r.count)],
                       ["結果", r.blocked ? "拒絕" : "允許"],
                     ],
@@ -1568,7 +1568,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
         // 仿冒的網域：警示放最上面 (紅框)，問句與影響範圍在下面
         message={ask === null ? null : ask.warn ? IDN_WARNING : ask.what}
         danger={ask?.warn ?? false}
-        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), "加入後所有 Environment 都能連線，並寫一筆稽核。"]}
+        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), "加入後所有環境都能連線，並寫一筆稽核。"]}
         title="加入網路白名單"
         confirmLabel="允許"
         onCancel={() => setAsk(null)}
@@ -1720,8 +1720,8 @@ export function EnvsBody({ s, full }: { s: Shared; full: boolean }) {
   const cpus = s.sys?.cpus ?? 0;
   const containers = s.sys?.containers ?? [];
   const maxMem = Math.max(1, ...containers.map((c) => c.mem_used ?? 0));
-  if (envs.error) return <Tip tone="bad" text={`讀不到 Environment：${envs.error}`} />;
-  if (envs.data && list.length === 0) return <p className="dim">沒有 Environment</p>;
+  if (envs.error) return <Tip tone="bad" text={`讀不到環境：${envs.error}`} />;
+  if (envs.data && list.length === 0) return <p className="dim">沒有環境</p>;
   return (
     <div className={full ? "ov-scroll full" : undefined}>
       <table className="mini ov-fit">
@@ -1897,7 +1897,7 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
   );
 }
 
-// ---------------------------------------------------------------- 側邊欄：Agent、Environment
+// ---------------------------------------------------------------- 側邊欄：Agent、環境
 
 /** Agent 的摘要 (側邊欄)：狀態、設定、範圍內的活動；更詳細的在 Agent 頁 */
 export function AgentBlade({ s, name }: { s: Shared; name: string }) {
@@ -1943,7 +1943,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
         <dd>
           <Dot tone={agentLabel(a.state).tone}>{agentLabel(a.state).text}</Dot>
         </dd>
-        <dt>Environment</dt>
+        <dt>環境</dt>
         <dd>
           <Open s={s} to={{ kind: "env", name: a.environment }}>
             <Txt value={a.environment} />
@@ -2073,7 +2073,7 @@ export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "a
   );
 }
 
-/** Environment 的摘要 (側邊欄)：容器、其中的 Agent 與用量 */
+/** 環境的摘要 (側邊欄)：容器、其中的 Agent 與用量 */
 export function EnvBlade({ s, name }: { s: Shared; name: string }) {
   const c = s.sys?.containers.find((x) => x.name === (name === "default" ? "agent" : `agent-env-${name}`));
   const agents = (s.overview?.agents ?? []).filter((a) => a.environment === name);
@@ -2110,7 +2110,7 @@ export function EnvBlade({ s, name }: { s: Shared; name: string }) {
       )}
       <p>
         <a className="btn" href={`#/environments/${encodeURIComponent(name)}`}>
-          開啟 Environment 頁 <Icon name="next" size={12} />
+          開啟環境頁 <Icon name="next" size={12} />
         </a>
       </p>
     </>

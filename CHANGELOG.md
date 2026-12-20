@@ -7,6 +7,45 @@
 
 ## [Unreleased]
 
+### Security
+- GitLab 留言清洗：修正在 `&#64;all` 等 HTML entity 前加反斜線、或以 NBSP 等 Unicode 空白行切分段落，可繞過 mention 白名單產生 `@all` 的問題；另移除 soft hyphen、tag 字元、variation selector 串等看不見的字元，並跳脫加引號或不以英數開頭的跨專案 label、milestone 引用 (`proj~"a b"`、`proj~-x`)
+
+### Added
+- WebUI「用量分析」頁 (使用者選單)：依期間、Agent、模型篩選，可勾選 session 只看它們；總覽 (token、Cache hit、金額)、趨勢 (加 Cache hit 線)、token 的組成、依模型、依 session、依 tool；Session 詳細由 transcript 讀出每次 API 呼叫的 context 與 output，標出壓縮、subagent 啟動與超過 1 萬字元的 tool 結果，並自動診斷 (context 暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫)；可匯出 JSON (只有 metadata)
+- Agent 的省用量設定 (WebUI「Agent 設定」與 `settings.toml`)：`subagent_model` (subagent 的模型)、`compact_tokens` (以 token 數設定自動壓縮的 context 容量，例：150k)、`context_1m = false` (關閉 1M context)、`read_gate` (Read 不帶 `limit` 讀超過這個大小的檔案時擋下，請 Agent 分段讀；預設 40000 bytes)；自動壓縮的百分比可選到 10%
+- MCP tool `usage_report` (自己的用量與診斷)、`tune_self` (調整自己的低風險設定，每天 10 次，寫稽核)、`draft_issue` (起草 uran 的 GitHub Issue，回預填網址由你送出)
+- 權限模式 (`[permissions]`、`uran permission`)：要核准的動作 (`package`、`forward`、`transfer`) 與 managed-settings 的規則可各自設為詢問、通知 (直接執行，WebUI 核准頁顯示通知)、不通知或禁用；放寬需 `--yes`
+- 主對話代核准：Thread 請求的核准在 `agents.<名稱>.approves` 內時喚醒主對話，主對話以 `approve_request` 決定；核准只限 Opus、每回合 5 筆，30 秒後才生效，期間 WebUI 可取消
+- WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的權限詢問可選允許 1 小時、這段對話都允許或永久允許 (改為通知)
+- 核准後重試只帶 `approval_id`：core 記下建立核准時的參數，不必重送留言或描述全文
+- WebUI 核准頁顯示通知；已處理的核准記下核准者 (你、權限模式、主對話)
+- Bash 的 deny、ask 規則拆開指令再比對：`sh -c`、`env`、`timeout`、`xargs`、`eval`、路徑、引號、`$(...)` 等寫法不再繞過 (例如 `sh -c 'uran-bg start'`)；看不出要執行什麼時改為詢問
+- WebUI 對話可改名 (對話頁的「⋯ → 改名」、左側對話清單每列的「⋯」，`POST /api/chats/rename`)；新增 MCP tool `set_title`，新對話由 Agent 自動命名一次，你改過的標題不再被覆蓋
+- WebUI 對話可複製訊息 (滑過時出現)；Agent 回覆中的 https 網址 (例如 GitLab 的 MR) 自動成為連結
+- WebUI 權限詢問依 tool 分段顯示 `Write`、`Edit`、`MultiEdit` 的檔案與內容、`Bash` 的指令 (以原本的換行顯示)
+- WebUI Agent 頁的模型選「預設」時，標出近 7 天實際用到的模型
+- WebUI 沒有分頁的表格底部顯示總筆數；分頁只有一頁時改顯示總筆數
+- agent 容器的 git 不列 lock 檔與 minify、source map 檔的 diff (`~/.gitattributes_global`；`git diff --text -- <檔案>` 仍可看)
+- agent image 新增 `uran-map`：只讀 git tree 列出 repo 概況 (語言、manifest、目錄、測試目錄、最大的檔案)，當作 agent 專案地圖的骨架；agent 規則改為先讀專案地圖、LSP、Grep 定位，再分段讀檔
+
+### Changed
+- **managed-settings 的 deny 規則依風險分類**：讀秘密、改 credential 與 remote、外送類維持禁用；在主機上會執行的 workspace 檔案 (`.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json`) 也維持禁用；其他 (例如 `tmux kill`、改 `.gitlab-ci.yml`、`~/.claude/CLAUDE.md`) 預設改為通知；`uran-bg start` 預設改為通知
+- WebUI 導覽：「新增對話」從頂列的「＋」移到左側導覽 (全部對話上方)；使用者選單改為稽核紀錄、系統、設定 | 登出，核准通知移到「設定 → 一般」
+- WebUI 設定：「管理 Agent」「管理環境」移到私有 registry 之後，進去後左側選單仍在；畫面上的「Environment」一律改稱「環境」
+- WebUI 頂列的兩個配額圓餅圖各自成為一顆按鈕，與旁邊的圖示對齊，各自有提示；移除「僅供參考」
+- WebUI 核准的風險與說明文字精簡
+- WebUI「設定 → GitLab」與 Secret 的 GitLab「建立 token」連結改為預設 fine-grained token (只帶入名稱，要勾的權限在提示裡)
+- WebUI 執行中的對話，頭像外框有呼吸動畫
+- WebUI Agent 只回表情或短回覆以常用的反應表情結尾 (例如 `已改好 👍`) 時，表情標在你的訊息上
+- WebUI「GitLab」卡片檢視改為無限捲動
+- agent 共用規則 (managed CLAUDE.md) 精簡約 4 成 (10.9k → 6.2k 字元)，新增「回覆精簡」規則；Thread 的計畫改為 3 步以上才列，用 TaskCreate／TaskUpdate 而不是每步重寫 TodoWrite；`FINDINGS.md` 只寫真問題，誤報只寫類別與筆數
+
+### Fixed
+- WebUI 的金額約為實際的 15 倍：`claude -p` 以 `--resume` 繼續時 `result` 的 `costUSD` 是同一 session 的累計值，之前逐回合加總。改為每回合的 token × 模型單價 (cache write 依 5 分鐘與 1 小時 TTL 分開計價；hook 多回報 1 小時的 cache write)，互動 session 也有金額
+- 總覽的 Agent 執行時間只算 Auto，對話的回合顯示 0 秒：改為合併 Auto 與對話回合的時間 (重疊只算一次)
+- WebUI Agent 頁底部出現水平捲軸 (收起的說明提示仍佔版面)
+- WebUI clone 建立的 repo 任務在 session 結束後被標成卡住
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

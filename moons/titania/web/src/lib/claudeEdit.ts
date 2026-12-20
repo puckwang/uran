@@ -1,4 +1,4 @@
-// 「讓 Agent 修改」Environment 的 Claude 設定：狀態的文字
+// 「讓 Agent 修改」環境的 Claude 設定：狀態的文字
 
 import type { ClaudeEditView } from "../api/types";
 

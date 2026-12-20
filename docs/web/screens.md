@@ -8,7 +8,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 |---|---|---|
 | 登入 | | 帳號、密碼；嘗試太多次 (429) 時依 `Retry-After` 倒數，期間停用登入鈕 |
 | 總覽 | `#/`、`#/?task=<id>` | 看系統狀態、各 Agent 在做什麼、哪裡要你處理 |
-| 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (頂列的 ＋) |
+| 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (左側導覽的「新增對話」) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
 | Agent | `#/agents`、`#/agents?view=todos` | Agent 清單、所有未完成的 todo (設定 → 管理 Agent) |
@@ -16,24 +16,27 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 任務 | `#/tasks[?id=<id>&status=&q=]` | 任務清單與詳情 |
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
-| Environment | `#/environments` | Environment 清單、listen 的 port、轉送 (設定 → 管理 Environment) |
-| Environment 頁 | `#/environments/<名稱>` | 一個 Environment 的網域、套件、容器、Claude 設定 |
-| | `#/environments/_new` | 新增 Environment |
+| 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Claude 設定 |
+| | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
 | 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`/settings`、`/statusline` | 編輯使用者層級的 Claude 設定 |
 | 系統 | `#/system` | 容器的資源與 log |
+| 用量分析 | `#/usage` | 哪些 session、模型、tool 用掉最多 token，以及原因 |
 
 ## 版面
 
-- **頂列**：左側為導覽的開合、uran；右側為新增對話 (＋)、訂閱配額、核准 (待核准數)、鈴鐺 (待處理)、主題、使用者選單
-    - 訂閱配額：5 小時與 7 天各一個圓餅圖，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示 5h、7d 的已用、剩多久與重置時刻，點了回總覽
-    - 使用者選單：設定、系統、稽核紀錄、通知、登出
+- **頂列**：左側為導覽的開合、uran；右側為訂閱配額、核准 (待核准數)、鈴鐺 (待處理)、主題、使用者選單
+    - 訂閱配額：5 小時與 7 天各一個圓餅圖，各自為一顆與旁邊圖示同大小的按鈕，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示該窗口的已用、剩多久與重置時刻，點了回總覽
+    - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；待核准的瀏覽器通知在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小
-- **左側導覽**：上方為總覽、全部對話、任務、GitLab
+- **左側導覽**：上方為總覽、新增對話、全部對話、任務、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
     - 篩選收在標題列的漏斗按鈕，點了以選單選：顯示 Thread (預設不列)、Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
     - 狀態以 Agent 頭像的外框顏色表示：綠為待審查、橘為執行中或等你回答、黑 (深色主題為白) 為閒置、紅為失敗、灰為已封存；等你回答的另以圓點標示。有[計畫](chats.md#計畫)的對話，外框為進度環 (長度為完成比例，顏色仍為狀態)，完成數在 title 與螢幕閱讀器
+    - 每列右側的「⋯」(滑過、聚焦時出現；觸控螢幕一直顯示)：改名、封存 (沒有任務的)、取消封存、Agent
+    - 執行中的對話，頭像外框有呼吸動畫 (減少動態時不動)
     - 收合時只留圖示
 
 ## 頁面
@@ -94,7 +97,7 @@ Agent 的狀態由上而下判斷：
 | 開著 session | `session` |
 | 其他 | `off` |
 
-claim 中卻沒有 session 的任務標為卡住。
+claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住。
 
 ### Agent
 
@@ -112,7 +115,7 @@ claim 中卻沒有 session 的任務標為卡住。
 
 - 頂端的區段導覽：設定、CLAUDE.md 與 Tool 權限、用量、對話、待辦、Repository、程序 (有用量資料時)，按了捲到該區段。
 - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
-- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、50–90%，見 `compact`)。
+- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、10–90%，見 `compact`)、壓縮的 context 容量 (100k–500k)、1M context、Subagent 模型、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
@@ -235,7 +238,7 @@ claim 中卻沒有 session 的任務標為卡住。
   - 停止或到期時，已建立的連線 (WebSocket、HMR 等) 也一併中斷。
   - 永久：確認後寫進設定，重啟後仍轉送。停止前確認，一併從設定移除。
 - 新增 Environment。
-- 從「設定 → 管理 Environment」進入；麵包屑為「設定 › Environment」。
+- 從「設定 → 管理環境」進入；麵包屑為「設定 › 環境」。
 - Environment 頁：使用中的 Agent 以連結顯示，點了到 Agent 頁。
 
 ### Environment 頁
@@ -259,9 +262,27 @@ claim 中卻沒有 session 的任務標為卡住。
 - 列依日期分組：每天一列日期，時間欄只寫時分秒。
 - 主機事件與 uran 的 Tool 以中文顯示，原本的名稱在 title；不認得的照原文。
 
+### 用量分析
+
+- 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
+- 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
+- 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
+- Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
+- 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
+- 匯出 JSON：目前篩選的資料，只含 metadata。
+- Session 詳細 (點 session 標題)：由 transcript 讀出每次 API 呼叫
+    - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)
+    - 時間軸：context 折線、output 柱，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果
+    - 診斷：context 一步暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫，各附建議
+    - 依 tool 的結果大小、各 subagent 的模型與用量
+    - 找不到 transcript (已刪除、舊的紀錄) 時只顯示總計
+
 ### 設定
 
-從使用者選單進入。左側的分頁：管理 Agent、管理 Environment (連到各自的頁面)，一般、Agent、GitLab、權限、資料庫、WebUI、網路白名單、套件白名單、私有 registry、Secret、Claude、維護、版本。
+從使用者選單進入。左側的分頁：一般、Agent、GitLab、權限、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+
+- 一般：另有「這個瀏覽器」的核准通知 (存在這個瀏覽器，不寫進設定)。
 
 - 每個設定鍵旁的 ⓘ 說明做什麼、預設、副作用。
 - 唯讀的鍵以純文字顯示。待確認的鍵旁顯示「待確認：<提議的值>」(恢復預設時為「恢復預設」)、ⓘ (在終端機執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。
@@ -278,8 +299,8 @@ claim 中卻沒有 session 的任務標為卡住。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
 - 建立 token 的連結 (新分頁)：
     - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。
-    - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱、說明與 `api` scope (GitLab 14.1 起可預填)。GitLab 設定頁依輸入中的網址產生。
-    - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的 fine-grained token 沒有預填的網址，要在頁面上改選類型與權限。
+    - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱與說明。GitLab 設定頁依輸入中的網址產生。
+    - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的連結只帶入名稱與說明，預設用 fine-grained token：沒有預填權限的網址，要勾的權限顯示在提示裡；太舊的 GitLab 改用 legacy token 的 `api` scope。
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。

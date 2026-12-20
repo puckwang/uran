@@ -1059,6 +1059,19 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let list = s.approvals(a.all).map_err(internal)?;
             to_value(fit(list.iter().rev().take(LIST_MAX).map(|a| approval_view(a, mask))))
         }
+        Op::NoticesList(_) => {
+            let s = store()?;
+            let list = s.notices(NOTICES_MAX).map_err(internal)?;
+            to_value(fit(list.iter().map(|n| uran_web_proto::wire::NoticeView {
+                id: n.id as u64,
+                created: n.created.clone(),
+                agent: mask.field(&n.agent),
+                kind: n.kind.clone(),
+                text: mask.field(&n.text),
+                approval_id: n.approval_id.map(|x| x as u64),
+                approval_status: n.approval_status.clone(),
+            })))
+        }
         Op::ApprovalsDecide(a) => {
             let s = store()?;
             // 先確認還在等待 (含已過期)：不存在或已處理的不寫稽核 (稽核只記真正送出的決定)
@@ -1281,6 +1294,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
         Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
         Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
+        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a.range),
+        Op::UsageSession(a) => super::web_usage::usage_session(ctx, &store()?, mask, a),
         Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
@@ -1291,6 +1306,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
+        Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
@@ -1803,8 +1819,12 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         status: mask.field(&a.status),
         created: a.created.clone(),
         expires: a.expires.clone(),
+        decided_by: a.decided_by.clone(),
     }
 }
+
+/// WebUI 一次顯示的通知數
+const NOTICES_MAX: i64 = 100;
 
 /// 符合關鍵字 (不分大小寫) 的項目中取第 `page` 頁 (每頁 `size` 筆，proto 已限制為 20、50、100)；`total` 為符合的總數。
 pub(super) fn paginate(entries: impl Iterator<Item = AuditEntry>, q: &str, page: u16, size: u16) -> AuditPage {
@@ -3061,6 +3081,25 @@ mod tests {
         assert_eq!(r["error"], format!("task {task} is already done"));
         let r = call(&c, r#"{"id":5,"op":"tasks.cancel","actor":"uran","args":{"id":99}}"#);
         assert_eq!(r["error"], "task 99 does not exist");
+        // clone 建立的 repo 任務 (session 結束後仍持有)：不算卡住
+        let ext = crate::tasks::External {
+            kind: "repo".into(),
+            project_id: 7,
+            iid: 0,
+            note_id: None,
+            author: "main".into(),
+            web_url: String::new(),
+            path: "g/app".into(),
+            creator: "main".into(),
+        };
+        s.add_claimed_external("clone g/app", "clone:main:7", &ext, "main")
+            .unwrap();
+        let r = call(&c, r#"{"id":6,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&json!("off"), &json!(null)),
+            "{r}"
+        );
         let log = audit_lines(&c);
         assert!(
             !log.contains("approvals.decide") && !log.contains("tasks.cancel"),
@@ -4477,6 +4516,49 @@ mod tests {
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+    }
+
+    /// usage.get、usage.session：金額依單價計算；session 紀錄只讀 usage 表有的 (agent, session)，
+    /// 路徑穿越與別的 Agent 的 session 都讀不到
+    #[test]
+    fn usage_ops_read_only_known_sessions() {
+        let (_t, c) = ctx();
+        let store = Store::open(&c.home).unwrap();
+        let id = "2926dd8c-1234-4abc-9def-0123456789ab";
+        let turn = crate::tasks::UsageEvent {
+            kind: "turn".into(),
+            model: Some("claude-opus-5-5".into()),
+            output_tokens: 1_000_000,
+            ..Default::default()
+        };
+        store.usage_add("main", id, &turn).unwrap();
+        let r = call(&c, r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#);
+        assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
+        assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
+        assert_eq!(r["result"]["trend"].as_array().unwrap().len(), 60);
+        let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{id}.jsonl")),
+            r#"{"type":"assistant","timestamp":"2026-12-17T14:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}}"#,
+        )
+        .unwrap();
+        let get = |agent: &str, session: &str| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":1,"op":"usage.session","actor":"uran","args":{{"agent":"{agent}","session":"{session}"}}}}"#
+                ),
+            )
+        };
+        let r = get("main", id);
+        assert_eq!(r["result"]["found"], true, "{r}");
+        assert_eq!(r["result"]["main"]["peak_context"], 8, "{r}");
+        // 別的 Agent 沒有這個 session 的紀錄：不讀
+        assert_eq!(get("other", id)["result"]["found"], false);
+        for bad in ["../p", "2926DD8C-1234", "a/b", "abc"] {
+            assert_eq!(get("main", bad)["ok"], false, "{bad}");
         }
     }
 

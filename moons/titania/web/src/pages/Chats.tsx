@@ -3,9 +3,10 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
+import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
@@ -15,7 +16,7 @@ import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { BadText, Btn, Confirm, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
@@ -37,6 +38,7 @@ import {
   SIDE_WIDTH,
   groupEvents,
   permitInput,
+  permitSections,
   permitState,
   preview,
   shown,
@@ -436,6 +438,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   const [tools, setTools] = chatToolsShown.use();
   const act = useAction();
   const [closing, setClosing] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -507,8 +510,25 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   </a>
                   <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
                     <Icon name="box" />
-                    Environment：{clean(chat.environment)}
+                    環境：{clean(chat.environment)}
                   </a>
+                </>
+              )}
+              {chat && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close(false);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Icon name="edit" />
+                    改名…
+                  </button>
                 </>
               )}
               {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
@@ -545,9 +565,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow) => {
+      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
-        void post("/api/chats/permit", { id, request_id, allow }, allow ? "已允許" : "已拒絕");
+        void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
       }} />
       {chat && (
         <SendBox
@@ -560,6 +580,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
         />
       )}
+      <RenameChatDialog chat={renaming && chat ? chat : null} onClose={() => setRenaming(false)} onDone={() => ev.refresh()} />
       <Confirm
         message={closing ? "封存這段對話？" : null}
         title="封存對話"
@@ -658,7 +679,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean) => void }) {
+function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const items = groupEvents(ev.events);
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
@@ -772,22 +793,32 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
+/** 複製訊息 (原文；滑過或聚焦訊息時出現) */
+function MsgCopy({ text }: { text: string }) {
+  return (
+    <span className="ch-copy">
+      <CopyButton text={text} label="訊息" />
+    </span>
+  );
+}
+
 function Reacted({ r }: { r: string }) {
   return (
-    <span className="ch-reaction" role="img" aria-label={r === "👍" ? "Agent：收到" : "Agent：處理中"}>
+    <span className="ch-reaction" role="img" aria-label={r === "👀" ? "Agent：處理中" : r.startsWith("👍") ? "Agent：收到" : `Agent 的反應 ${r}`}>
       {r}
     </span>
   );
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
-function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
         <div className="ch-bubble">
           {it.text}
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
+          <MsgCopy text={it.text} />
         </div>
       ) : (
         <div className="ch-bubble from-main">
@@ -797,6 +828,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
           </span>
           {it.text}
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
+          <MsgCopy text={it.text} />
         </div>
       );
     case "notice":
@@ -804,8 +836,9 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit }: { it
     case "text":
       return (
         <div className="ch-text">
-          <Markdown source={it.text} />
+          <Markdown source={it.text} linkify />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
+          <MsgCopy text={it.text} />
         </div>
       );
     case "tool": {
@@ -866,7 +899,15 @@ const PERMIT_TEXT: Record<Exclude<PermitState, "ask">, { text: string; tone: Ton
 };
 
 /** 權限詢問：tool 與輸入 (純文字)、允許與拒絕、剩餘時間；回答後顯示結果與時間 */
-function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean) => void }) {
+/** 允許並延長的選項 (只在可允許的詢問顯示) */
+const GRANTS: { value: PermitGrant; label: string }[] = [
+  { value: "hour", label: "允許 1 小時" },
+  { value: "chat", label: "這段對話都允許" },
+  { value: "always", label: "永久允許 (改為通知)" },
+];
+const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
+
+function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const live = permit !== null;
   useEffect(() => {
@@ -877,12 +918,16 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
   const st = permitState(it, live, now, permit?.expires_ms ?? null);
   // 按下的是允許或拒絕 (送出中只在那顆轉圈)
   const [answer, setAnswer] = useState<boolean | null>(null);
-  const answerWith = (allow: boolean) => {
+  const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
     setAnswer(allow);
-    onPermit(permit.request_id, allow);
+    onPermit(permit.request_id, allow, grant);
   };
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
+  const truncated = permit ? permit.truncated : it.truncated;
+  const tool = permit ? clean(permit.tool) : it.tool;
+  // Write、Edit、Bash：檔案內容與指令以原本的換行顯示 (截斷的 JSON 解析不了，照原樣)
+  const sections = truncated ? null : permitSections(tool, permit ? permit.input : it.input);
   return (
     <section className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label="權限詢問">
       <div className="ch-permit-h">
@@ -896,7 +941,28 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
       </div>
-      {input !== "" && <LongPre text={input} />}
+      {sections ? (
+        <>
+          {sections.map((sec, i) =>
+            sec.code ? (
+              <div key={i} className="ch-permit-sec">
+                <span className="dim">{sec.label}</span>
+                <LongPre text={sec.text} />
+              </div>
+            ) : (
+              <p key={i} className="ch-permit-sec">
+                <span className="dim">{sec.label}</span> <span className="mono">{sec.text}</span>
+              </p>
+            ),
+          )}
+          <details className="ch-permit-raw">
+            <summary>完整輸入</summary>
+            <LongPre text={input} />
+          </details>
+        </>
+      ) : (
+        input !== "" && <LongPre text={input} />
+      )}
       {permit?.truncated && (
         <p className="dim ch-sha">
           完整輸入的 SHA-256 <span className="mono">{clean(permit.sha256)}</span>
@@ -907,6 +973,12 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           <Btn primary busy={busy && answer === true} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
+          {permit.grantable &&
+            GRANTS.map((g) => (
+              <Btn key={g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
+                {g.label}
+              </Btn>
+            ))}
           <Btn busy={busy && answer === false} disabled={busy} onClick={() => answerWith(false)}>
             拒絕
           </Btn>

@@ -60,7 +60,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await expect(untrusted.locator(".ap-untrusted")).toHaveText("⚠ 不可信的內容");
   await expect(untrusted.locator("pre")).toContainText("⚠ Issue 內容：<img src=x onerror=alert(1)>");
   expect(await page.locator("main img").count()).toBe(0);
-  await expect(untrusted.locator(".ap-meta")).toContainText("auto-1 · 任務 #16 · 處理不可信使用者的內容");
+  await expect(untrusted.locator(".ap-meta")).toContainText("auto-1 · 任務 #16 · 不可信使用者的內容");
   await expect(untrusted.locator(".ap-left")).toHaveText(/^剩餘 (19|20) 分鐘$/);
   const pkg = page.getByRole("article", { name: "套件申請" });
   await expect(pkg).toHaveClass(/ap-medium/);
@@ -115,9 +115,9 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
 test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；編輯 (整頁：模式、清單、生命週期)、新增、伺服器拒絕、刪除要確認、default 不可刪除", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await openSettingsLink(page, "管理 Environment");
+  await openSettingsLink(page, "管理環境");
   await expect(page).toHaveURL(/#\/environments$/);
-  await expect(page.locator("main h1")).toHaveText("Environment");
+  await expect(page.locator("main h1")).toHaveText("環境");
   await expect(page.locator("main")).toContainText("request_forward");
   const cards = page.locator("section.env-card");
   await expect(cards).toHaveCount(2);
@@ -135,15 +135,15 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await def.getByRole("link", { name: "default", exact: true }).click();
   await expect(page).toHaveURL(/#\/environments\/default$/);
   await expect(page.locator("main h1")).toHaveText("default");
-  await expect(page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Environment" })).toHaveAttribute("href", "#/environments");
-  const form = page.getByRole("form", { name: "Environment 設定" });
+  await expect(page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "環境" })).toHaveAttribute("href", "#/environments");
+  const form = page.getByRole("form", { name: "環境設定" });
   const bar = page.getByRole("toolbar", { name: "操作" });
   await expect(form).toContainText("api.anthropic.com 與 platform.claude.com 一律允許");
-  await expect(bar.getByRole("button", { name: "刪除 Environment" })).toHaveCount(0);
+  await expect(bar.getByRole("button", { name: "刪除環境" })).toHaveCount(0);
   // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
-  const saveEnv = form.getByRole("button", { name: "儲存 Environment 設定" });
+  const saveEnv = form.getByRole("button", { name: "儲存環境設定" });
   await expect(bar.getByRole("button")).toHaveText(["重新整理"]);
-  await expect(form.getByRole("button").last()).toHaveText("儲存 Environment 設定");
+  await expect(form.getByRole("button").last()).toHaveText("儲存環境設定");
   const formBox = (await form.boundingBox())!;
   const boxBox = (await form.getByRole("region", { name: "容器" }).boundingBox())!;
   const saveBox = (await saveEnv.boundingBox())!;
@@ -194,19 +194,19 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(def).toContainText("閒置 60 分鐘停止");
   // 有 Agent 使用時不能刪除 (直接開網址)
   await page.goto("/#/environments/web");
-  await expect(bar.getByRole("button", { name: "刪除 Environment" })).toBeDisabled();
+  await expect(bar.getByRole("button", { name: "刪除環境" })).toBeDisabled();
   await expect(form.locator(".env-agents")).toContainText("使用中的 Agent");
   await expect(form.getByRole("link", { name: "reviewer" })).toHaveAttribute("href", "#/agents/reviewer");
   // 新增 (整頁)
   await page.goto("/#/environments");
-  await bar.getByRole("button", { name: "新增 Environment" }).click();
+  await bar.getByRole("button", { name: "新增環境" }).click();
   await expect(page).toHaveURL(/#\/environments\/_new$/);
-  await expect(page.locator("main h1")).toHaveText("新增 Environment");
+  await expect(page.locator("main h1")).toHaveText("新增環境");
   // 新增：沒有操作列；「建立 Environment」不停用
   await expect(bar).toHaveCount(0);
-  const create = form.getByRole("button", { name: "建立 Environment" });
+  const create = form.getByRole("button", { name: "建立環境" });
   await expect(create).toBeEnabled();
-  await expect(form.getByRole("button", { name: "儲存 Environment 設定" })).toHaveCount(0);
+  await expect(form.getByRole("button", { name: "儲存環境設定" })).toHaveCount(0);
   await form.getByLabel("名稱", { exact: true }).fill("-bad");
   await create.click();
   await expect(form).toContainText("小寫英文字母開頭");
@@ -221,12 +221,12 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(page.locator("main h1")).toHaveText("data");
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已建立 data");
   // 刪除：確認後才送出，回到清單
-  await bar.getByRole("button", { name: "刪除 Environment" }).click();
-  const confirm = page.getByRole("dialog", { name: "刪除 Environment" });
-  await expect(confirm.locator(".lz-warn")).toHaveText("刪除 Environment data？");
+  await bar.getByRole("button", { name: "刪除環境" }).click();
+  const confirm = page.getByRole("dialog", { name: "刪除環境" });
+  await expect(confirm.locator(".lz-warn")).toHaveText("刪除環境 data？");
   await expect(confirm.locator(".risk-facts")).toContainText("永久轉送一併移除");
   await confirm.getByRole("button", { name: "取消" }).click();
-  await bar.getByRole("button", { name: "刪除 Environment" }).click();
+  await bar.getByRole("button", { name: "刪除環境" }).click();
   // 要輸入名稱才能刪除 (取消後重開為空白)
   await expect(confirm.getByLabel("輸入 data 確認")).toHaveValue("");
   await expect(confirm.getByRole("button", { name: "刪除" })).toBeDisabled();
@@ -241,9 +241,9 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已刪除 data");
   // 舊的網址 (設定 → Environment) 轉到新頁面；設定沒有 Environment
   await page.goto("/#/settings/environment");
-  await expect(page.locator("main h1")).toHaveText("Environment");
+  await expect(page.locator("main h1")).toHaveText("環境");
   await page.goto("/#/settings/general");
-  await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "Environment", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "環境", exact: true })).toHaveCount(0);
   await done();
 });
 
@@ -252,11 +252,11 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   await login(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/#/environments/web");
-  const form = page.getByRole("form", { name: "Environment 設定" });
+  const form = page.getByRole("form", { name: "環境設定" });
   const long = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 項：registry.example.internal:8443 不在允許的清單`).join("\n");
   await page.route("**/api/environments/save", (r) => r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: long }) }));
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("a.example.com");
-  await form.getByRole("button", { name: "儲存 Environment 設定" }).click();
+  await form.getByRole("button", { name: "儲存環境設定" }).click();
   const toasts = page.locator("#toasts");
   const alert = toasts.getByRole("alert");
   await expect(alert).toHaveCount(1);
@@ -299,7 +299,7 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   await alert.getByRole("button", { name: "關閉" }).click();
   await expect(alert).toHaveCount(0);
   // 再次失敗 (同一則文字) 會重新顯示
-  await form.getByRole("button", { name: "儲存 Environment 設定" }).click();
+  await form.getByRole("button", { name: "儲存環境設定" }).click();
   await expect(alert).toHaveCount(1);
   // 對話框開著時換頁 (對話框卸載)：容器回到 body
   await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "改名" }).click();
@@ -728,7 +728,7 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   await cards.nth(2).getByRole("button", { name: "auto-1-1" }).click();
   const side = page.getByRole("complementary", { name: "詳細" });
   await expect(side.getByRole("heading", { level: 2 })).toHaveText("auto-1");
-  await expect(side).toContainText("Environment");
+  await expect(side).toContainText("環境");
   const narrow = (await side.boundingBox())!.width;
   await side.getByRole("button", { name: "放大側邊欄到視窗的 50%" }).click();
   expect((await side.boundingBox())!.width).toBeGreaterThan(narrow);
@@ -990,16 +990,24 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   const done = await guard(page);
   await login(page);
   // 頁首右邊的配額：5 小時、每週兩個圓餅，中間為百分比，顏色為級數 (門檻同總覽：70%、85%)；5h、7d 與重置時間在 hover 的提示
+  // 兩個圓餅各自一顆按鈕 (同旁邊的圖示大小)，各自的提示
   const quota = page.getByRole("banner").locator(".hdr-quota");
-  await expect(quota).toHaveAttribute("aria-label", "訂閱配額 5h 42% · 7d 87%");
+  await expect(quota).toHaveCount(2);
+  await expect(quota.nth(0)).toHaveAttribute("aria-label", "訂閱配額 5h 42%");
+  await expect(quota.nth(1)).toHaveAttribute("aria-label", "訂閱配額 7d 87%");
   await expect(quota.locator(".donut text")).toHaveText(["42%", "87%"]);
-  await expect(quota).not.toContainText("5h");
+  await expect(quota.nth(0)).not.toContainText("5h");
   await expect(quota.locator(".donut").nth(0)).toHaveClass(/ok/);
   await expect(quota.locator(".donut").nth(1)).toHaveClass(/bad/);
-  await quota.hover();
+  const box = await quota.nth(0).boundingBox();
+  const appr = await page.getByRole("banner").getByRole("link", { name: /^核准/ }).boundingBox();
+  expect([box!.width, box!.height, box!.y]).toEqual([appr!.width, appr!.height, appr!.y]);
   const tip = page.locator(".tip-layer");
+  await quota.nth(0).hover();
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText(/^5h：已用 42%，.+重置 \(.+\)\n7d：已用 87%，.+重置 \(.+\)\n訂閱配額，agent 回報，僅供參考$/);
+  await expect(tip).toHaveText(/^5h：已用 42%，.+重置 \(.+\)\n訂閱配額，agent 回報$/);
+  await quota.nth(1).hover();
+  await expect(tip).toHaveText(/^7d：已用 87%，.+重置 \(.+\)\n訂閱配額，agent 回報$/);
   await page.mouse.move(0, 400);
   // 待處理 (頂列的鈴鐺)：誘餌檔停止的 Environment，解除前先確認
   const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
@@ -1123,7 +1131,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await expect(page.locator(".callout")).toHaveCount(0);
   await page.request.get("/__e2e/terms?missing=default");
   await page.reload();
-  await expect(page.locator(".callout-caution")).toHaveText(/已停止處理 GitLab 任務：Environment default 尚未載入 API key，請重建容器。/);
+  await expect(page.locator(".callout-caution")).toHaveText(/已停止處理 GitLab 任務：環境 default 尚未載入 API key，請重建容器。/);
   await bell.click();
   const d = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "尚未載入 API key" });
   await expect(d.getByRole("button", { name: /^略過/ })).toHaveCount(0);

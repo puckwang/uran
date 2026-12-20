@@ -106,6 +106,8 @@ struct Ask {
     bind: String,
     expires_ms: i64,
     answer: Option<bool>,
+    /// 可以暫時或永久允許的規則 ([`claude_files_rule`])
+    grantable: Option<String>,
 }
 
 struct Live {
@@ -400,6 +402,7 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                 // claude 的 init：session 已建立，之後的回合用 --resume (在 init 之前就失敗的回合，下一回合仍建立新的)
                 if !seen && !cut && chats::is_init(&text) {
                     seen = true;
+                    set_turn_model(&session, chats::init_model(&text));
                     if let Err(e) = Store::open(&home).and_then(|s| s.chat_session_started(&chat)) {
                         dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
                     }
@@ -731,6 +734,33 @@ pub fn take_outcome(chat: &str, turn: i64) -> Option<Outcome> {
 }
 
 /// 執行中 (沒有被停止) 的回合：`session` 是它的 `URAN_SESSION`、`agent` 是它的 Agent。回傳 (對話, Environment)
+/// 回合實際使用的模型 (claude 的 init 回報；session → model)：主對話代核准只限 Opus (docs/web/threads.md)
+static TURN_MODELS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn set_turn_model(session: &str, model: Option<String>) {
+    let mut m = TURN_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    match model {
+        Some(x) => m.insert(session.to_string(), x),
+        None => m.remove(session),
+    };
+}
+
+/// 執行中回合 (`agent`、`session`) 的模型；不知道時為 None
+pub fn turn_model(agent: &str, session: &str) -> Option<String> {
+    live_turn(agent, session)?;
+    TURN_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .cloned()
+}
+
+#[cfg(test)]
+pub fn set_turn_model_for_test(session: &str, model: &str) {
+    set_turn_model(session, Some(model.to_string()));
+}
+
 pub fn live_turn(agent: &str, session: &str) -> Option<(String, String)> {
     rt().live
         .iter()
@@ -1007,6 +1037,68 @@ fn stderr_note(tail: &str) -> String {
 
 // ---------------------------------------------------------------- 權限詢問
 
+/// 暫時允許：(agent, 規則, 對話 (這段對話) 或 None, 到期 ms)
+type Grant = (String, String, Option<String>, i64);
+static GRANTS: std::sync::Mutex<Vec<Grant>> = std::sync::Mutex::new(Vec::new());
+/// 暫時允許的時間
+pub const GRANT_HOUR_MS: i64 = 3_600_000;
+
+/// 檔案類 tool 的目標路徑 (`file_path`、`notebook_path`)
+fn target_of(input: &Value) -> Option<String> {
+    input
+        .get("file_path")
+        .or_else(|| input.get("notebook_path"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// 詢問屬於編輯 workspace 的 `CLAUDE.md`、`.claude/` 的規則 (可暫時或永久允許) 時回傳該規則。
+/// 路徑含 `..` 時不算 (比對字串，不解析路徑)
+fn claude_files_rule(tool: &str, input: &Value) -> Option<String> {
+    let target = target_of(input)?;
+    if target.split('/').any(|p| p == "..") {
+        return None;
+    }
+    crate::permits::embedded_rules()
+        .ok()?
+        .into_iter()
+        .map(|(r, _)| r)
+        .find(|r| {
+            crate::permits::risk(r) == crate::permits::Risk::ClaudeFiles && crate::permits::matches(r, tool, &target)
+        })
+}
+
+fn granted(agent: &str, rule: &str, chat: &str, now: i64) -> bool {
+    let mut g = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|x| x.3 > now);
+    g.iter()
+        .any(|x| x.0 == agent && x.1 == rule && x.2.as_deref().is_none_or(|c| c == chat))
+}
+
+/// 回答詢問時一併暫時允許 (`hour` 1 小時、`chat` 這段對話，對話最多保留回合時限的兩倍)
+pub fn grant(agent: &str, rule: &str, chat: Option<&str>, until_ms: i64) {
+    GRANTS.lock().unwrap_or_else(|e| e.into_inner()).push((
+        agent.to_string(),
+        rule.to_string(),
+        chat.map(str::to_string),
+        until_ms,
+    ));
+}
+
+/// 等待中詢問的可允許規則 (WebUI 回答時檢查 grant 只用於這種詢問)
+pub fn pending_grantable(chat: &str, request_id: &str) -> Option<(String, String)> {
+    rt().live
+        .iter()
+        .find(|l| l.chat == chat)
+        .and_then(|l| {
+            l.ask
+                .as_ref()
+                .filter(|a| a.request_id == request_id)
+                .map(|a| (l.agent.clone(), a))
+        })
+        .and_then(|(agent, a)| a.grantable.clone().map(|r| (agent, r)))
+}
+
 /// 權限詢問的回答綁定的內容
 pub fn bind_hash(chat: &str, turn: i64, tool: &str, input: &Value) -> String {
     // serde_json 的 Map 依 key 排序 (沒有開 preserve_order)：同樣的輸入得到同樣的 JSON
@@ -1059,6 +1151,12 @@ pub fn permit_ask(
             (shown, cut)
         };
         let tool = sanitize::terminal_safe(tool).chars().take(200).collect::<String>();
+        // 編輯 CLAUDE.md、.claude/：已永久允許 (規則改為 notify、silent) 或暫時允許時直接允許並通知
+        let grantable = claude_files_rule(&tool, &input);
+        let granted = grantable.as_deref().is_some_and(|r| {
+            crate::permits::rule_mode(cfg, r, crate::permits::Mode::Ask).runs()
+                || granted(agent, r, &l.chat, time::now_ms())
+        });
         l.ask = Some(Ask {
             request_id: new_uuid()?,
             bind: bind_hash(&l.chat, l.turn, &tool, &input),
@@ -1068,8 +1166,31 @@ pub fn permit_ask(
             shown,
             truncated: cut,
             expires_ms: time::now_ms() + PERMIT_MS,
-            answer: None,
+            answer: granted.then_some(true),
+            grantable,
         });
+        if granted {
+            let a = l.ask.as_ref().ok_or_else(refused)?;
+            let (rid, rule) = (a.request_id.clone(), a.grantable.clone().unwrap_or_default());
+            let target = target_of(&a.input).unwrap_or_default();
+            let ev = ChatEvent {
+                tool: Some(a.tool.clone()),
+                allow: Some(true),
+                ..chats::event("permit", None)
+            };
+            let (chat, turn) = (l.chat.clone(), l.turn);
+            drop(rt);
+            let _ = push(ctx_home, &chat, turn, vec![ev]);
+            let _ = Store::open(ctx_home).and_then(|s| {
+                s.notice_add(
+                    agent,
+                    "grant",
+                    &format!("{agent} edited {target} (allowed: {rule})"),
+                    None,
+                )
+            });
+            return Ok(rid);
+        }
         l.clock.ask();
         (l.chat.clone(), l.turn)
     };
@@ -1215,6 +1336,7 @@ pub fn view(c: &Chat) -> ChatView {
             truncated: a.truncated,
             sha256: a.sha256.clone(),
             expires_ms: a.expires_ms,
+            grantable: a.grantable.clone(),
         });
     ChatView {
         id: c.id.clone(),
@@ -2081,6 +2203,102 @@ exit 1"#,
     }
 
     /// 權限詢問：只有執行中的 web 回合、來自它的 Environment 的 IP、一次一個；回答只能一次
+    /// 編輯 CLAUDE.md、.claude/ 的詢問可暫時允許 (同一個 agent 與規則；`chat` 只限那段對話) 或永久允許 (規則改 notify)；
+    /// 允許後同樣的詢問直接允許、發通知。繞過：`..`、相似的檔名、別的 tool、別的 agent
+    #[test]
+    fn claude_files_prompts_can_be_granted() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = rt().live.iter().find(|l| l.chat == c.id).unwrap().session.clone();
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let edit = |cfg: &Config, path: &str| {
+            permit_ask(
+                &f.ctx.home,
+                cfg,
+                "main",
+                &session,
+                Some(&ip),
+                "Edit",
+                json!({"file_path": path, "old_string": "a", "new_string": "b"}),
+            )
+        };
+        let rule = "Edit(//workspace/**/CLAUDE.md)";
+        assert_eq!(
+            claude_files_rule("Write", &json!({"file_path": "/workspace/p/CLAUDE.md"})).as_deref(),
+            Some(rule)
+        );
+        assert_eq!(
+            claude_files_rule("Edit", &json!({"file_path": "/workspace/p/.claude/settings.json"})).as_deref(),
+            Some("Edit(//workspace/**/.claude/**)")
+        );
+        for (tool, path) in [
+            ("Edit", "/workspace/p/../../home/agent/.claude/CLAUDE.md"),
+            ("Edit", "/workspace/p/CLAUDE.md.bak"),
+            ("Edit", "/workspace/p/claude.md"),
+            ("Bash", "/workspace/p/CLAUDE.md"),
+            ("Edit", "/home/agent/.claude/CLAUDE.md"),
+        ] {
+            assert!(
+                claude_files_rule(tool, &json!({"file_path": path})).is_none(),
+                "{tool} {path}"
+            );
+        }
+        // 沒有允許：照常詢問，WebUI 顯示可允許的規則
+        let rid = edit(&f.cfg, "/workspace/p/CLAUDE.md").unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        assert_eq!(
+            view(&s.chat(&c.id).unwrap().unwrap())
+                .permit
+                .unwrap()
+                .grantable
+                .as_deref(),
+            Some(rule)
+        );
+        assert_eq!(pending_grantable(&c.id, &rid), Some(("main".into(), rule.into())));
+        permit_answer(&f.ctx.home, &c.id, &rid, true).unwrap();
+        assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
+        // 別的 agent、別段對話的暫時允許不適用
+        grant("other", rule, None, time::now_ms() + 60_000);
+        grant(
+            "main",
+            rule,
+            Some("0f8fad5b-d9cb-469f-a165-70867728950e"),
+            time::now_ms() + 60_000,
+        );
+        grant("main", rule, None, time::now_ms() - 1);
+        let rid = edit(&f.cfg, "/workspace/p/CLAUDE.md").unwrap();
+        assert_eq!(permit_poll("main", &session, &rid), json!({"pending": true}));
+        permit_answer(&f.ctx.home, &c.id, &rid, false).unwrap();
+        permit_poll("main", &session, &rid);
+        // 這段對話：直接允許並通知
+        grant("main", rule, Some(&c.id), time::now_ms() + 60_000);
+        let rid = edit(&f.cfg, "/workspace/q/CLAUDE.md").unwrap();
+        assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
+        assert!(
+            s.notices(5)
+                .unwrap()
+                .iter()
+                .any(|n| n.kind == "grant" && n.text.contains("/workspace/q/CLAUDE.md"))
+        );
+        // .claude/ 是另一條規則，仍要詢問
+        let rid = edit(&f.cfg, "/workspace/q/.claude/settings.json").unwrap();
+        assert_eq!(permit_poll("main", &session, &rid), json!({"pending": true}));
+        permit_answer(&f.ctx.home, &c.id, &rid, false).unwrap();
+        permit_poll("main", &session, &rid);
+        // 永久：規則為 notify
+        let mut cfg = f.cfg.clone();
+        cfg.permissions
+            .rules
+            .insert("Edit(//workspace/**/.claude/**)".into(), "notify".into());
+        let rid = edit(&cfg, "/workspace/q/.claude/settings.json").unwrap();
+        assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
+        GRANTS.lock().unwrap().clear();
+        stop(&c.id, None);
+        settle(&f, &c.id);
+    }
+
     #[test]
     fn permission_prompts_are_bound_to_the_turn() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2260,8 +2478,228 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         rt().live.iter().find(|l| l.chat == chat).unwrap().session.clone()
     }
 
+    /// 主對話代核准 (approve_request)：只限自己開的、執行中的 Thread 回合的核准，在 approves 內，主對話是 Opus；
+    /// 核准 30 秒後才生效 (期間你可以拒絕)，每回合最多 5 筆；拒絕立即生效。
+    /// 繞過：別的 session、別的 IP、Thread 自己、不在 approves (套件、別人的分支、force push)、非 Opus 的模型、
+    /// 不是 Thread 請求的、已用掉或拒絕的、未知欄位
+    #[test]
+    fn coordinator_approves_its_threads_requests_after_a_delay() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let from = |sess: &str, src: Option<&str>, args: Value| {
+            let o = super::super::threads::Origin {
+                agent: "main",
+                session: sess,
+                source: src,
+            };
+            super::super::threads::approve(&s, &f.cfg, &o, args)
+        };
+        let spawn = super::super::threads::Origin {
+            agent: "main",
+            session: &session,
+            source: Some(&ip),
+        };
+        let r = super::super::threads::op(
+            &s,
+            &f.ctx.home,
+            &f.cfg,
+            &spawn,
+            "spawn_thread",
+            json!({"agent": "dev", "text": "x"}),
+        )
+        .unwrap();
+        let tid = r["thread_id"].as_str().unwrap().to_string();
+        super::super::threads::take_queue(&s);
+        turn(&f, &s.chat(&tid).unwrap().unwrap(), "x").unwrap();
+        let ts = session_of(&tid);
+        let ask = |action: &str, detail: &str, hash: &str, sess: &str| {
+            let ap = s
+                .request_approval(0, "dev", action, hash, "post a comment", detail)
+                .unwrap();
+            s.approval_set_session(ap, "dev", sess).unwrap();
+            ap
+        };
+        let ap = ask("gitlab comment", "", "h1", &ts);
+        let yes = |id: i64| json!({"approval_id": id, "approve": true});
+        // 模型不明 (或不是 Opus)：留給你
+        assert!(from(&session, Some(&ip), yes(ap)).unwrap_err().0.contains("Opus"));
+        set_turn_model_for_test(&session, "claude-sonnet-5-5");
+        assert!(from(&session, Some(&ip), yes(ap)).unwrap_err().0.contains("Opus"));
+        set_turn_model_for_test(&session, "claude-opus-5-5");
+        for (sess, src) in [
+            ("ffffffffffffffff", Some(ip.as_str())),
+            (session.as_str(), Some("10.231.0.99")),
+            (session.as_str(), None),
+        ] {
+            assert!(from(sess, src, yes(ap)).is_err(), "{sess} {src:?}");
+        }
+        // Thread 自己不能核准
+        let o = super::super::threads::Origin {
+            agent: "dev",
+            session: &ts,
+            source: Some(&ip),
+        };
+        assert!(super::super::threads::approve(&s, &f.cfg, &o, yes(ap)).is_err());
+        for bad in [
+            json!({"approval_id": ap}),
+            json!({"approval_id": ap, "approve": "true"}),
+            json!({"approval_id": ap, "approve": true, "x": 1}),
+        ] {
+            assert!(from(&session, Some(&ip), bad.clone()).is_err(), "{bad}");
+        }
+        // 不在 approves：套件、force push 或別人的分支的 push、read mr
+        for (action, detail, h) in [
+            ("package", "default npm x", "p"),
+            ("push ci", "abc def", "f"),
+            ("push ci", "abc foreign", "g"),
+            ("read mr", "", "r"),
+        ] {
+            let other = ask(action, detail, h, &ts);
+            assert!(
+                from(&session, Some(&ip), yes(other))
+                    .unwrap_err()
+                    .0
+                    .contains("approves"),
+                "{action} {detail}"
+            );
+        }
+        // 原因不只 CI 檔的 push (舊紀錄沒有原因、空專案、大量、設定為每次詢問)
+        for (reasons, h) in [
+            (None, "q0"),
+            (Some("ci initial"), "q1"),
+            (Some("ci large"), "q2"),
+            (Some("ask"), "q3"),
+        ] {
+            let p = ask("push ci", "abc", h, &ts);
+            if let Some(r) = reasons {
+                s.approval_set_reasons(p, r).unwrap();
+            }
+            assert!(
+                from(&session, Some(&ip), yes(p)).unwrap_err().0.contains("approves"),
+                "{reasons:?}"
+            );
+        }
+        let ci = ask("push ci", "abc", "q4", &ts);
+        s.approval_set_reasons(ci, "ci").unwrap();
+        // 不是 Thread 請求的 (沒有 session、別的 session)
+        let none = s.request_approval(0, "dev", "gitlab comment", "n", "x", "").unwrap();
+        assert!(from(&session, Some(&ip), yes(none)).is_err());
+        let elsewhere = ask("gitlab comment", "", "e", "0123456789abcdef");
+        assert!(from(&session, Some(&ip), yes(elsewhere)).is_err());
+        // 核准：排定，30 秒內仍等待中，通知你；到期才核准
+        let r = from(&session, Some(&ip), yes(ap)).unwrap();
+        assert_eq!(r["status"], "scheduled");
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
+        assert!(
+            s.notices(10)
+                .unwrap()
+                .iter()
+                .any(|n| n.kind == "parent" && n.approval_id == Some(ap))
+        );
+        let now = crate::time::now_ms();
+        super::super::threads::approve_due(&s, &f.cfg, now);
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
+        super::super::threads::approve_due(&s, &f.cfg, now + super::super::threads::PARENT_DELAY_MS + 1000);
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            (a.status.as_str(), a.decided_by.as_deref()),
+            ("approved", Some("agent:main"))
+        );
+        // 只因 CI 檔的 push 可以代核准
+        assert_eq!(from(&session, Some(&ip), yes(ci)).unwrap()["status"], "scheduled");
+        // 排定後設定改了 (approves 拿掉 push)：到期時重新檢查，留給你
+        let mut narrower = f.cfg.clone();
+        narrower.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into()]);
+        super::super::threads::approve_due(&s, &narrower, now + 100_000);
+        assert_eq!(s.approval(ci).unwrap().unwrap().status, "pending");
+        // 你在 30 秒內拒絕：到期後仍是拒絕
+        let c2 = ask("gitlab comment", "", "h2", &ts);
+        from(&session, Some(&ip), yes(c2)).unwrap();
+        s.decide(c2, false).unwrap();
+        super::super::threads::approve_due(&s, &f.cfg, now + 100_000);
+        assert_eq!(s.approval(c2).unwrap().unwrap().status, "denied");
+        // 主對話的拒絕立即生效 (不需 Opus 以外的條件)
+        let c3 = ask("package", "default npm y", "h3", &ts);
+        from(&session, Some(&ip), json!({"approval_id": c3, "approve": false})).unwrap();
+        assert_eq!(
+            s.approval(c3).unwrap().unwrap().decided_by.as_deref(),
+            Some("agent:main")
+        );
+        // 每回合最多 5 筆 (已到期的也算：前面代核准了 ap、ci、c2 三筆)
+        for i in 0..2 {
+            let x = ask("gitlab comment", "", &format!("l{i}"), &ts);
+            from(&session, Some(&ip), yes(x)).unwrap();
+        }
+        let x = ask("gitlab comment", "", "l5", &ts);
+        assert!(from(&session, Some(&ip), yes(x)).unwrap_err().0.contains("per turn"));
+        super::super::threads::approve_due(&s, &f.cfg, now + 100_000);
+        let _ = std::fs::write(f.args.with_extension("go"), "");
+        settle(&f, &tid);
+        let _ = std::fs::remove_file(f.args.with_extension("go"));
+        stop(&main.id, None);
+        settle(&f, &main.id);
+    }
+
     /// Thread 的 tool：以 session 與 Environment 的 IP 認出主對話；coordinates、兩層、WebUI 來源、Thread 的歸屬、
     /// 參數都檢查 (繞過：偽造的 session、別的 IP、沒有來源、大小寫、別的對話的 id、未知欄位)
+    #[test]
+    fn set_title_names_the_running_chat_until_the_user_renames_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
+            let from = super::super::threads::Origin { agent, session, source };
+            super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "set_title", args)
+        };
+        let ok = json!({"title": "拆分工作"});
+        // 只有執行中的回合 (session 與來源 IP 都對) 的 Agent 能命名
+        for (agent, sess, src) in [
+            ("main", "ffffffffffffffff", Some(ip.as_str())),
+            ("main", "", Some(ip.as_str())),
+            ("main", session.as_str(), Some("10.231.0.99")),
+            ("main", session.as_str(), None),
+            ("dev", session.as_str(), Some(ip.as_str())),
+        ] {
+            assert!(op(agent, sess, src, ok.clone()).is_err(), "{agent} {sess} {src:?}");
+        }
+        for bad in [
+            json!({}),
+            json!({"title": ""}),
+            json!({"title": " \t "}),
+            json!({"title": "a\nb"}),
+            json!({"title": "字".repeat(61)}),
+            json!({"title": 1}),
+            json!({"title": "x", "chat": main.id}),
+        ] {
+            assert!(op("main", &session, Some(&ip), bad.clone()).is_err(), "{bad}");
+        }
+        let r = op("main", &session, Some(&ip), ok.clone()).unwrap();
+        assert_eq!(
+            (r["title"].as_str(), r["applied"].as_bool()),
+            (Some("拆分工作"), Some(true))
+        );
+        assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "拆分工作");
+        // bidi、零寬字元換掉 (不讓標題反轉顯示)
+        op("main", &session, Some(&ip), json!({"title": "a\u{202e}b\u{200b}c"})).unwrap();
+        let t = s.chat(&main.id).unwrap().unwrap().title;
+        assert!(!t.contains('\u{202e}') && !t.contains('\u{200b}'), "{t:?}");
+        // 使用者改過名後不覆蓋
+        s.chat_set_title(&main.id, "我的", crate::tasks::chats::TitleBy::User)
+            .unwrap();
+        let r = op("main", &session, Some(&ip), ok).unwrap();
+        assert_eq!(r["applied"], false);
+        assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "我的");
+    }
+
     #[test]
     fn thread_tools_are_bound_to_the_coordinator_turn() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { AgentView, ChatList, ChatStarted, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
@@ -177,6 +177,10 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
     setD((x) => ({ ...x, ...r }));
     setErrors((x) => ({ ...x, project: null, iid: null }));
   };
+  // 設定還沒載入就貼上網址：載入後重新辨識 (否則一直顯示「尚未設定 GitLab 網址」)
+  useEffect(() => {
+    if (looksLikeUrl(d.project)) setProject(d.project);
+  }, [gitlabUrl]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };

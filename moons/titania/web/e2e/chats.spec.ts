@@ -43,12 +43,11 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await login(page);
   // 沒有對話：導覽的清單與全部對話頁都顯示「沒有對話」
   const nav = page.getByRole("navigation", { name: "主要" });
-  const banner = page.getByRole("banner");
   await expect(nav.locator(".navc-empty")).toHaveText("沒有對話");
   await nav.getByRole("link", { name: "全部對話" }).click();
   await expect(page.locator("main h1")).toHaveText("全部對話");
   await expect(page.locator("main .empty")).toHaveText("沒有對話");
-  await banner.getByRole("link", { name: "新增對話" }).click();
+  await nav.getByRole("link", { name: "新增對話" }).click();
   // 新對話不是對話框：右側直接輸入第一句 (同 Claude 網頁版)；不再列出 Agent 在哪裡執行的說明
   await expect(page).toHaveURL(/#\/chats\/new$/);
   const pane = page.getByRole("region", { name: "新對話" });
@@ -73,7 +72,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(ghost.getByRole("textbox", { name: "第一句" })).toBeDisabled();
   await expect(ghost.getByRole("combobox", { name: "Agent" })).toContainText("選擇 Agent");
   await expect(page).toHaveURL(/agent=ghost$/);
-  await banner.getByRole("link", { name: "新增對話" }).click();
+  await nav.getByRole("link", { name: "新增對話" }).click();
   await expect(page).toHaveURL(/#\/chats\/new$/);
   // Shift+Enter 換行，Enter 送出
   await first.fill("在 team/app");
@@ -117,7 +116,12 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   // 權限詢問：tool、輸入、剩餘時間；回合進行中仍可輸入 (回合結束後送出)
   const card = main.getByRole("region", { name: "權限詢問" });
   await expect(card).toContainText("Bash");
-  await expect(card.locator("pre")).toContainText('"command": "npm test -- csv"');
+  // Bash 分段顯示指令；完整輸入收在 details 內
+  await expect(card.locator(".ch-permit-sec").first()).toContainText("指令");
+  await expect(card.locator(".ch-permit-sec pre").first()).toHaveText("npm test -- csv");
+  await expect(card.locator(".ch-permit-raw pre")).toBeHidden();
+  await card.locator(".ch-permit-raw summary").click();
+  await expect(card.locator(".ch-permit-raw pre")).toContainText('"command": "npm test -- csv"');
   await expect(card.locator(".ch-left")).toHaveText(/^剩 (10:00|9:\d\d)$/);
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");

@@ -1,4 +1,4 @@
-// 待處理 (頂列的鈴鐺)：誘餌檔、Environment 容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問與權限詢問、
+// 待處理 (頂列的鈴鐺)：誘餌檔、環境容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問與權限詢問、
 // MR 上待送出的 bot draft note。
 // 略過的項目存在這個瀏覽器 (localStorage)，24 小時後再出現；誘餌檔 (紅) 與設定遷移不能略過。
 
@@ -32,7 +32,7 @@ export interface AlertSource {
   quota: QuotaView | null;
   /** `undefined`：還沒讀；`null`：鎖檔讀不到 */
   decoys?: DecoyLock[] | null;
-  /** 誘餌檔停止的 Environment 內的 Agent */
+  /** 誘餌檔停止的環境內的 Agent */
   agents?: { name: string; environment: string }[];
   /** 條款風險 (`GET /api/terms`) */
   terms?: TermsView | null;
@@ -74,7 +74,7 @@ const DECOY_TO = "#/audit/host?q=decoy";
 
 /** 待處理項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
 export function pendingText(t: PendingItem): { text: string; to: string } {
-  if (t.kind === "decoy") return { text: `${t.count} 個 Environment 因誘餌檔被碰到而停止`, to: DECOY_TO };
+  if (t.kind === "decoy") return { text: `${t.count} 個環境因誘餌檔被碰到而停止`, to: DECOY_TO };
   const p = PENDING[t.kind]?.(t.count, taskId(t.task_id));
   return p ? { text: p.text, to: p.to } : { text: clean(t.kind), to: "#/" };
 }
@@ -86,7 +86,7 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
   if (s.decoys === undefined) {
     if (decoy) out.push({ key: "decoy", tone: "bad", at: decoy.at_ms ? new Date(decoy.at_ms) : null, text: pendingText(decoy).text, go: { label: "查看", to: DECOY_TO } });
   } else if (s.decoys === null) {
-    out.push({ key: "decoy:unreadable", tone: "bad", at: null, text: "誘餌檔的鎖檔讀不到：所有 Environment 不會啟動", go: { label: "查看", to: DECOY_TO } });
+    out.push({ key: "decoy:unreadable", tone: "bad", at: null, text: "誘餌檔的鎖檔讀不到：所有環境不會啟動", go: { label: "查看", to: DECOY_TO } });
   } else {
     for (const d of s.decoys) {
       const at = Date.parse(d.at);
@@ -95,7 +95,7 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
         key: `decoy:${d.environment}:${d.at}`,
         tone: "bad",
         at: Number.isFinite(at) ? new Date(at) : null,
-        text: `${d.environment} 讀取誘餌 (${d.path}，${d.events.join("、")})，已停止${stopped.length > 0 ? ` ${stopped.join("、")}` : "整個 Environment"}`,
+        text: `${d.environment} 讀取誘餌 (${d.path}，${d.events.join("、")})，已停止${stopped.length > 0 ? ` ${stopped.join("、")}` : "整個環境"}`,
         go: { label: "查看", to: DECOY_TO },
         ack: d.environment,
       });
@@ -114,7 +114,7 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
       ...(a ? { link: { label: "條款說明", href: TERMS_URL } } : {}),
     });
   }
-  if (s.outdated > 0) out.push({ key: `outdated:${s.outdated}`, tone: "warn", at: null, text: `${s.outdated} 個 Environment 容器的設定已變更，重建後才生效`, go: { label: "套用", to: "#/system" } });
+  if (s.outdated > 0) out.push({ key: `outdated:${s.outdated}`, tone: "warn", at: null, text: `${s.outdated} 個環境容器的設定已變更，重建後才生效`, go: { label: "套用", to: "#/system" } });
   for (const [label, w] of [
     ["5 小時", s.quota?.five_hour],
     ["每週", s.quota?.seven_day],

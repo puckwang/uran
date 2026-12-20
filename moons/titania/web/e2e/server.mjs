@@ -581,7 +581,7 @@ function termsView() {
   if (blockedBy(state.config))
     return { auth, level: "blocked", people, environments: [], message: `已停止處理 GitLab 任務：目前使用 Claude 訂閱 (OAuth)，但有 ${people.length} 人可觸發：${people.join("、")}。以個人訂閱執行他人的請求，可能違反 Anthropic 條款。請只保留你自己，或設定 anthropic-api-key。` };
   if (auth === "api_key" && people.length > 1 && state.terms.missing.length > 0)
-    return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：Environment ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
+    return { auth, level: "key_missing", people, environments: state.terms.missing, message: `已停止處理 GitLab 任務：環境 ${state.terms.missing.join("、")} 尚未載入 API key，請重建容器。` };
   if (auth === "oauth" && people.length === 1) return { auth, level: "single", people, environments: [], message: "使用 Claude 訂閱 (OAuth)：只能由你本人觸發，請勿用自動化代替他人觸發。" };
   return { auth, level: "none", people, environments: [], message: null };
 }
@@ -1180,8 +1180,16 @@ async function handleApi(req, res, url) {
     b.icon ??= null;
     b.parallel ??= 1;
     b.compact ??= null;
+    b.compact_tokens ??= null;
+    b.context_1m ??= null;
+    b.subagent_model ??= null;
+    b.read_gate ??= null;
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "compact,coordinates,environment,icon,model,name,parallel,permission_mode,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "compact,compact_tokens,context_1m,coordinates,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 20000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
+    if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
+    if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
+    if (b.read_gate !== null && !(Number.isInteger(b.read_gate) && (b.read_gate === 0 || (b.read_gate >= 10000 && b.read_gate <= 1000000)))) return send(res, 400, { error: "invalid value", field: "read_gate" });
     if (b.compact !== null && !(Number.isInteger(b.compact) && b.compact >= 0 && b.compact <= 100)) return send(res, 400, { error: "invalid value", field: "compact" });
     if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
     if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
@@ -1202,7 +1210,7 @@ async function handleApi(req, res, url) {
     if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
     for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }

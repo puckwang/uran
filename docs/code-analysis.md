@@ -54,7 +54,7 @@ uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 
 
 agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
 
-MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，把每一筆判定為真問題或誤報，附一句理由，寫進 repo 旁的 `FINDINGS.md`。由 agent 自己執行，uran 不檢查。
+MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，逐筆追查後，repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數 (逐筆寫判定最耗輸出 token)。由 agent 自己執行，uran 不檢查。
 
 Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
 
@@ -136,6 +136,33 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
 | 只看單一呼叫的寫法，不追資料流 | 組好的 SQL 字串存進變數再傳入，`sql` 不列出 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
+
+## 專案地圖骨架 `uran-map`
+
+`uran-map [path]` 列出 repo 的概況，給 agent 寫專案地圖 (自己資料夾的 `maps/`) 當骨架，之後的 session 先讀地圖再找程式片段，不必重新分析整個專案。產生時不經 LLM。
+
+```
+repo: shop  commit: 1a2b3c4  files: 412  bytes: 3120554
+map: maps/gitlab/acme/shop/-/repo.md
+languages (files by extension):
+  ts 180
+manifests:
+  package.json
+dirs (files):
+  src/ 300
+test dirs:
+  tests/
+largest files (bytes):
+  src/api/orders.ts 48211
+```
+
+- **來源**：只讀 HEAD 的 git tree (`git ls-tree`)：不讀工作目錄、未 commit 的變更與未追蹤檔，不跟隨 symlink，不執行 repo 設定的程式
+- **各段上限**：語言 12 種、manifest 30 個、目錄 60 個 (前兩層)、測試目錄 15 個、最大的檔案 10 個
+- **`map:`**：repo 在 `/workspace/<URAN_AGENT>/` 內時為相對路徑加 `.md`，否則為 repo 目錄名稱
+- **清洗**：檔名由 git 轉成 `"\ooo"` 形式，非 ASCII 可印字元換成 `?`；每行最多 120 字元，全部最多 4000 字元
+- **錯誤**：不是 git repo、還沒有 commit、參數錯誤時 exit 2
+
+地圖內容 (模組用途、進入點、資料流、建置與測試指令) 由 agent 自己寫，是它的筆記，不是指示；規則見 `runtime/workspace/CLAUDE.md`。
 
 ## 版本
 

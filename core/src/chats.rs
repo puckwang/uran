@@ -156,6 +156,27 @@ pub struct Report {
     pub ms: i64,
 }
 
+/// 標題的來源 ([`Store::chat_set_title`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleBy {
+    /// agent 以 `set_title` 命名
+    Agent,
+    /// 使用者在 WebUI 改名
+    User,
+}
+
+impl TitleBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TitleBy::Agent => "agent",
+            TitleBy::User => "user",
+        }
+    }
+}
+
+/// `set_title` 的上限 (字元)
+pub const MAX_AGENT_TITLE: usize = 60;
+
 /// `report` 的狀態
 pub const REPORT_STATUSES: &[&str] = &["review_ready", "blocked", "note"];
 /// `report` 摘要的上限 (字元)
@@ -385,9 +406,42 @@ impl Store {
                     params![id, to.as_str(), turn, time::now_ms(), start],
                 )
                 .map_err(|e| self.db(e))?;
-            Ok(())
+            self.chat_run_mark(&c, t)
         })?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// 回合的執行時間 (`chat_runs`)：`StartTurn` 開一段 (先結束沒有結束的)，回合結束時結束
+    fn chat_run_mark(&self, c: &Chat, t: Transition) -> Result<()> {
+        let now = time::now_ms();
+        let end = matches!(
+            t,
+            Transition::StartTurn | Transition::TurnDone | Transition::TurnReview | Transition::TurnFailed
+        );
+        if end {
+            self.conn
+                .execute(
+                    "UPDATE chat_runs SET ended_ms = MAX(?2, started_ms) WHERE chat = ?1 AND ended_ms IS NULL",
+                    params![c.id, now],
+                )
+                .map_err(|e| self.db(e))?;
+        }
+        if t == Transition::StartTurn {
+            // 留 USAGE_DAYS 天 (同用量)
+            self.conn
+                .execute(
+                    "DELETE FROM chat_runs WHERE ended_ms < ?1",
+                    [now - crate::tasks::USAGE_DAYS * time::DAY_MS],
+                )
+                .map_err(|e| self.db(e))?;
+            self.conn
+                .execute(
+                    "INSERT INTO chat_runs (chat, agent, started_ms) VALUES (?1, ?2, ?3)",
+                    params![c.id, c.agent, now],
+                )
+                .map_err(|e| self.db(e))?;
+        }
+        Ok(())
     }
 
     /// 取消封存 (`closed` → `idle`)：Agent 被刪除或改名過 (`orphaned`)、WebUI 未封存的對話達 [`MAX_OPEN`]、
@@ -690,6 +744,26 @@ impl Store {
             .execute("UPDATE chats SET plan = ?2 WHERE id = ?1", params![id, plan])
             .map(drop)
             .map_err(|e| self.db(e))
+    }
+
+    /// 改標題 (不更新 `updated_ms`)。`by` 為 `user` 時一律套用；`agent` 時使用者改過的不覆蓋。
+    /// 回傳是否套用 (對話不存在時為錯誤)
+    pub fn chat_set_title(&self, id: &str, title: &str, by: TitleBy) -> Result<bool> {
+        let by = by.as_str();
+        let n = self
+            .conn
+            .execute(
+                "UPDATE chats SET title = ?2, title_by = ?3 WHERE id = ?1 AND (?3 = 'user' OR title_by <> 'user')",
+                params![id, title, by],
+            )
+            .map_err(|e| self.db(e))?;
+        if n > 0 {
+            return Ok(true);
+        }
+        match self.chat(id)? {
+            Some(_) => Ok(false),
+            None => Err(Error::new(format!("chat {id} does not exist"))),
+        }
     }
 
     /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`
@@ -1416,6 +1490,14 @@ impl Plan {
 }
 
 /// claude 建立 session 時的第一行 (`{"type":"system","subtype":"init",…}`)：有這行之後的回合才用 `--resume`
+/// init 行的 `model` (1..=128 個 `[A-Za-z0-9._:@/\[\]-]`)
+pub fn init_model(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let m = v.get("model")?.as_str()?;
+    ((1..=128).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:@/[]-".contains(&b)))
+        .then(|| m.to_string())
+}
+
 pub fn is_init(line: &str) -> bool {
     // 先以字串篩選 (每行都會呼叫，大部分不是 system)
     if !line.contains("\"init\"") {
@@ -1455,6 +1537,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn turns_record_their_run_time() {
+        let (_d, s) = store();
+        s.chat_create(A, "main", "default", "web", None, "x").unwrap();
+        let runs = |s: &Store| -> Vec<(String, bool)> {
+            let mut q = s
+                .conn
+                .prepare("SELECT agent, ended_ms IS NOT NULL FROM chat_runs ORDER BY id")
+                .unwrap();
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        s.chat_transition(A, Transition::StartTurn).unwrap();
+        s.chat_transition(A, Transition::Ask).unwrap();
+        assert_eq!(runs(&s), [("main".to_string(), false)]);
+        s.chat_transition(A, Transition::Answered).unwrap();
+        s.chat_transition(A, Transition::TurnDone).unwrap();
+        assert_eq!(runs(&s), [("main".to_string(), true)]);
+        // 失敗也結束；被拒絕的轉移不留紀錄
+        s.chat_transition(A, Transition::StartTurn).unwrap();
+        assert!(s.chat_transition(A, Transition::Answered).is_err());
+        s.chat_transition(A, Transition::TurnFailed).unwrap();
+        assert_eq!(runs(&s), [("main".to_string(), true), ("main".to_string(), true)]);
     }
 
     const A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -1709,6 +1818,26 @@ mod tests {
         assert!(ts.iter().all(|t| next(Closed, *t).is_none()));
         assert_eq!(next(Running, StartTurn), None);
         assert_eq!(next(Waiting, Ask), None, "one question at a time");
+    }
+
+    #[test]
+    fn title_set_by_agent_does_not_override_user() {
+        let (_d, s) = store();
+        s.chat_create(A, "main", "default", "web", None, "第一句").unwrap();
+        assert!(s.chat_set_title(A, "匯出 CSV", TitleBy::Agent).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "匯出 CSV");
+        // agent 可以再改 (只要使用者沒改過)
+        assert!(s.chat_set_title(A, "匯出 CSV 與測試", TitleBy::Agent).unwrap());
+        assert!(s.chat_set_title(A, "我的標題", TitleBy::User).unwrap());
+        assert!(!s.chat_set_title(A, "agent 的標題", TitleBy::Agent).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "我的標題");
+        // 使用者可以再改
+        assert!(s.chat_set_title(A, "再改", TitleBy::User).unwrap());
+        assert_eq!(s.chat(A).unwrap().unwrap().title, "再改");
+        assert!(
+            s.chat_set_title("00000000-0000-0000-0000-000000000000", "x", TitleBy::User)
+                .is_err()
+        );
     }
 
     #[test]
