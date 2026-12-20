@@ -1099,7 +1099,7 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   await expect(btn).toHaveAttribute("aria-expanded", "true");
   await expect(menu.locator(".menu-user")).toHaveText(USER);
   await expect(menu.getByRole("menuitem", { name: "稽核紀錄" })).toBeFocused();
-  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "用量分析", "系統", "設定", "登出"]);
   // Esc：關閉並回到按鈕
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -1119,7 +1119,7 @@ test("User 選單：開關、Esc、點外面關閉、登出", async ({ page }) =
   await btn.focus();
   await page.keyboard.press("Enter");
   await expect(menu.getByRole("menuitem", { name: "稽核紀錄" })).toBeFocused();
-  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["稽核紀錄", "用量分析", "系統", "設定", "登出"]);
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   // 登出 (送出中顯示轉圈並停用)

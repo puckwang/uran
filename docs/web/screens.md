@@ -23,12 +23,13 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
 | 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`/settings`、`/statusline` | 編輯使用者層級的 Claude 設定 |
 | 系統 | `#/system` | 容器的資源與 log |
+| 用量分析 | `#/usage` | 哪些 session、模型、tool 用掉最多 token，以及原因 |
 
 ## 版面
 
 - **頂列**：左側為導覽的開合、uran；右側為訂閱配額、核准 (待核准數)、鈴鐺 (待處理)、主題、使用者選單
     - 訂閱配額：5 小時與 7 天各一個圓餅圖，各自為一顆與旁邊圖示同大小的按鈕，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示該窗口的已用、剩多久與重置時刻，點了回總覽
-    - 使用者選單：稽核紀錄、系統、設定 | 登出；待核准的瀏覽器通知在「設定 → 一般」的「這個瀏覽器」
+    - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；待核准的瀏覽器通知在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小
 - **左側導覽**：上方為總覽、新增對話、全部對話、任務、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
@@ -114,7 +115,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - 頂端的區段導覽：設定、CLAUDE.md 與 Tool 權限、用量、對話、待辦、Repository、程序 (有用量資料時)，按了捲到該區段。
 - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
-- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、50–90%，見 `compact`)。
+- 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、10–90%，見 `compact`)、壓縮的 context 容量 (100k–500k)、1M context、Subagent 模型、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
@@ -260,6 +261,22 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 網站、套件：被封鎖的列可[一鍵允許](components.md#顯示與操作)。
 - 列依日期分組：每天一列日期，時間欄只寫時分秒。
 - 主機事件與 uran 的 Tool 以中文顯示，原本的名稱在 title；不認得的照原文。
+
+### 用量分析
+
+- 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
+- 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
+- 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
+- Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
+- 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
+- 匯出 JSON：目前篩選的資料，只含 metadata。
+- Session 詳細 (點 session 標題)：由 transcript 讀出每次 API 呼叫
+    - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)
+    - 時間軸：context 折線、output 柱，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果
+    - 診斷：context 一步暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫，各附建議
+    - 依 tool 的結果大小、各 subagent 的模型與用量
+    - 找不到 transcript (已刪除、舊的紀錄) 時只顯示總計
 
 ### 設定
 

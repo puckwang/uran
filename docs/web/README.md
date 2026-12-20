@@ -274,6 +274,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 刪除沒有使用的 mirror | `mirrors.delete` |
 | 查看使用者層級的 Claude 設定、轉送與 listen 的 port | `claude.get`、`forward.list`、`forward.ports` |
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
+| 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
 | 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff` |
 | 開始對話、送出下一句 (回合中排入)、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |

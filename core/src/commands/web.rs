@@ -1281,6 +1281,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
         Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
         Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
+        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a.range),
+        Op::UsageSession(a) => super::web_usage::usage_session(ctx, &store()?, mask, a),
         Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
@@ -4497,6 +4499,49 @@ mod tests {
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+    }
+
+    /// usage.get、usage.session：金額依單價計算；session 紀錄只讀 usage 表有的 (agent, session)，
+    /// 路徑穿越與別的 Agent 的 session 都讀不到
+    #[test]
+    fn usage_ops_read_only_known_sessions() {
+        let (_t, c) = ctx();
+        let store = Store::open(&c.home).unwrap();
+        let id = "2926dd8c-1234-4abc-9def-0123456789ab";
+        let turn = crate::tasks::UsageEvent {
+            kind: "turn".into(),
+            model: Some("claude-opus-5-5".into()),
+            output_tokens: 1_000_000,
+            ..Default::default()
+        };
+        store.usage_add("main", id, &turn).unwrap();
+        let r = call(&c, r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#);
+        assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
+        assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
+        assert_eq!(r["result"]["trend"].as_array().unwrap().len(), 60);
+        let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{id}.jsonl")),
+            r#"{"type":"assistant","timestamp":"2026-12-17T14:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}}"#,
+        )
+        .unwrap();
+        let get = |agent: &str, session: &str| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":1,"op":"usage.session","actor":"uran","args":{{"agent":"{agent}","session":"{session}"}}}}"#
+                ),
+            )
+        };
+        let r = get("main", id);
+        assert_eq!(r["result"]["found"], true, "{r}");
+        assert_eq!(r["result"]["main"]["peak_context"], 8, "{r}");
+        // 別的 Agent 沒有這個 session 的紀錄：不讀
+        assert_eq!(get("other", id)["result"]["found"], false);
+        for bad in ["../p", "2926DD8C-1234", "a/b", "abc"] {
+            assert_eq!(get("main", bad)["ok"], false, "{bad}");
         }
     }
 

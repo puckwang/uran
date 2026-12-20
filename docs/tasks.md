@@ -115,6 +115,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - push 逐 commit 掃描差異與訊息，不只最終差異，見 [oberon](../moons/oberon/docs/architecture.md)
     - 有設定的秘密讀不到時，留言、push、開 MR 一律拒絕
     - 比對後由 core 清洗 quick actions、圖片與 HTML、mention，上限 64 KB，保留 `suggestion` 區塊
+    - 插入的跳脫 `\` 前有奇數個反斜線時先補一個 (agent 的 `\` 不能抵銷跳脫)；移除控制、bidi、零寬與 soft hyphen、tag 字元、補充區 variation selector 等看不見的字元，連續的 variation selector (U+FE00–FE0F) 只留第一個
+    - 段落只以空白與 tab 的空行切分 (同 CommonMark，NBSP 等 Unicode 空白的行不算空行)
     - mention 只保留白名單使用者，名稱連同 `/` 判斷 (`@user/sub` 是子群組)；行內程式碼原樣保留，配對可能與 GitLab 不同時 (反斜線跳脫的反引號、未配對的反引號、`$`、`[[`、連結語法、跨行、表格) 照一般文字清洗
     - 程式碼區塊只有確定在最上層的圍欄內保留原文：清單、引用 (含 `>>>`)、footnote 定義 (任何 label) 或 description list 出現後的圍欄 (含沒有縮排的)、tab 縮排的不追蹤，每個圍欄字元前加 `\` 跳脫，之後的行照一般文字清洗；圍欄前的 footnote label 不只英數、`_`、`-` 時，前綴也照一般文字清洗
     - `push` 的分支要符合 `branch_prefix` 或 `extra_branch_prefixes` 任一個，或是別人開的 MR 的來源分支
@@ -216,12 +218,16 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
     - 每回合的 token 與最後的 model
+    - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - 不送 tool 參數、prompt 或回應內容
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：只用於統計
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
-- **回合的金額**：`claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0，不算回合與 tool)；WebUI 的用量顯示加總 (互動 session 沒有)
+- **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
+    - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)
+    - `claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0)，只供對帳、不加總：`--resume` 會還原同一 session 之前的金額，每回合的值是累計值
+- **大檔 Read 的關卡**：managed-settings 的 `PreToolUse` (matcher `Read`) 執行 `sh /opt/uran/hooks/read-gate`，不帶 `limit` 讀超過 [`read_gate`](configuration.md#agents名稱) 的檔案時拒絕並請 Agent 分段讀；只會拒絕，不改 tool 的輸入
 - **每次請求的金額**：Claude Code 的 OTel `api_request` 事件 (`cost_usd`、input、output、cache read、cache write token、model、session) 存在稽核 volume，照原始值以 `uran audit --section requests --json` 匯出 (最多 90 天)；同樣可由 agent 偽造，只供分析
 
 ## 稽核的 hook

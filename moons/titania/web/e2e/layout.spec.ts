@@ -60,7 +60,7 @@ test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對�
   await expect(banner.locator(".hdr-quota.hdr-btn")).toHaveCount(2);
   await expect(banner.getByRole("link", { name: /^核准/ })).toHaveAttribute("href", "#/approvals");
   await page.getByRole("button", { name: "使用者選單" }).click();
-  await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["稽核紀錄", "系統", "設定", "登出"]);
+  await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["稽核紀錄", "用量分析", "系統", "設定", "登出"]);
   await page.keyboard.press("Escape");
   // 整頁不捲動 (只有內容區捲動)：導覽撐滿視窗；絕對定位的內容 (.sr-only 等) 不撐高整頁
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();

@@ -42,7 +42,7 @@ pub struct ApprovalStats {
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct AgentActivity {
     pub name: String,
-    /// Auto 執行的時間 (範圍內的部分，毫秒)
+    /// Auto 與對話回合的執行時間 (範圍內的部分，重疊只算一次，毫秒)
     pub run_ms: i64,
     pub done: i64,
     pub failed: i64,
@@ -52,7 +52,7 @@ pub struct AgentActivity {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_creation_tokens: i64,
-    /// `claude -p` 回合的金額 (USD)
+    /// 金額 (USD)：token × 單價 ([`crate::pricing`])
     pub cost_usd: f64,
     /// 每格：0 無、1 有活動、2 送出核准請求、3 tool 失敗 (同一格取最嚴重的)
     pub strip: Vec<u8>,
@@ -222,8 +222,9 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT agent, ts_ms, kind, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd
-                 FROM usage WHERE ts_ms >= ?1",
+                "SELECT agent, ts_ms, kind, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        cache_creation_1h_tokens, COALESCE(model, '')
+                 FROM usage WHERE ts_ms >= ?1 AND kind != 'cost'",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -236,12 +237,14 @@ impl Store {
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
-                    r.get::<_, f64>(7)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
                 ))
             })
             .map_err(|e| self.db(e))?;
         for row in rows {
-            let (name, ts, kind, input, output, cache_read, cache_creation, cost) = row.map_err(|e| self.db(e))?;
+            let (name, ts, kind, input, output, cache_read, cache_creation, cache_1h, model) =
+                row.map_err(|e| self.db(e))?;
             let Some(i) = bucket_of(ts, from, bucket, n) else {
                 continue;
             };
@@ -250,11 +253,16 @@ impl Store {
             a.output_tokens += output;
             a.cache_read_tokens += cache_read;
             a.cache_creation_tokens += cache_creation;
-            a.cost_usd += cost.max(0.0);
-            if kind == "cost" {
-                // 金額不算活動 (回合本身已由 hook 記錄)
-                continue;
-            }
+            // 金額由 token × 單價計算 (`result` 的 costUSD 在 --resume 時是累計值，不加總)
+            let n = |v: i64| v.max(0) as u64;
+            let tokens = crate::pricing::Tokens {
+                input: n(input),
+                output: n(output),
+                cache_read: n(cache_read),
+                cache_creation: n(cache_creation),
+                cache_creation_1h: n(cache_1h),
+            };
+            a.cost_usd += crate::pricing::cost(&model, &tokens).unwrap_or(0.0);
             if kind != "turn" {
                 a.tools += 1;
             }
@@ -265,10 +273,16 @@ impl Store {
             mark(&mut a.strip, i, if failed { STRIP_FAILURE } else { STRIP_ACTIVE });
         }
 
-        // Auto 的執行時間 (範圍內的部分)
+        // 執行時間 (範圍內的部分)：Auto 與對話的回合，同一個 Agent 重疊的區間只算一次
+        let mut spans: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
         let mut stmt = self
             .conn
-            .prepare("SELECT agent, started_ms, ended_ms FROM auto_runs WHERE ended_ms IS NULL OR ended_ms >= ?1")
+            .prepare(
+                "SELECT agent, started_ms, ended_ms FROM auto_runs WHERE ended_ms IS NULL OR ended_ms >= ?1
+                 UNION ALL
+                 SELECT c.agent, r.started_ms, r.ended_ms FROM chat_runs r JOIN chats c ON c.id = r.chat
+                 WHERE r.ended_ms IS NULL OR r.ended_ms >= ?1",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map([from], |r| {
@@ -277,14 +291,18 @@ impl Store {
             .map_err(|e| self.db(e))?;
         for row in rows {
             let (name, started, ended) = row.map_err(|e| self.db(e))?;
-            let ms = ended.unwrap_or(now).min(now) - started.max(from);
-            if ms <= 0 {
-                continue;
+            let (s, e) = (started.max(from), ended.unwrap_or(now).min(now));
+            if e > s {
+                spans.entry(name).or_default().push((s, e));
             }
+        }
+        for (name, list) in spans {
             let a = entry(&mut agents, &name, n);
-            a.run_ms += ms;
-            // 執行中的時間也是「有活動」(hook 沒有回報時活動條才不會是空的)
-            mark_span(&mut a.strip, started, ended.unwrap_or(now), STRIP_ACTIVE);
+            for (s, e) in merge_spans(list) {
+                a.run_ms += e - s;
+                // 執行中的時間也是「有活動」(hook 沒有回報時活動條才不會是空的)
+                mark_span(&mut a.strip, s, e, STRIP_ACTIVE);
+            }
         }
 
         Ok(Dashboard {
@@ -351,6 +369,19 @@ impl Store {
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
+}
+
+/// 依開始時間排序後合併重疊或相接的區間
+fn merge_spans(mut list: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    list.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(list.len());
+    for (s, e) in list {
+        match out.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -429,6 +460,15 @@ mod tests {
         run("a", FROM - 100_000, Some(FROM + 200_000));
         run("b", NOW - 50_000, None);
         run("a", FROM - 9_000, Some(FROM - 1)); // 範圍外
+        // 對話的回合：與 a 的 Auto 重疊的部分只算一次 (FROM + 100 秒 .. FROM + 250 秒 → 合計 FROM .. FROM + 250 秒)
+        let chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        s.chat_create(chat, "a", "default", "web", None, "t").unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO chat_runs (chat, agent, started_ms, ended_ms) VALUES (?1, 'old-name', ?2, ?3)",
+                params![chat, FROM + 100_000, FROM + 250_000],
+            )
+            .unwrap();
 
         let d = s.dashboard(NOW, SPAN, BUCKET).unwrap();
         assert_eq!(d.from_ms, FROM);
@@ -457,14 +497,14 @@ mod tests {
         // c、d 只有範圍前送出的核准：不算請求，但等待的期間標在活動條
         assert_eq!(names, ["a", "b", "c", "d"]);
         let mut strip_a = vec![0; 12];
-        strip_a[0] = STRIP_ACTIVE; // Auto 執行 (FROM − 100 秒 .. FROM + 200 秒)
+        strip_a[0] = STRIP_ACTIVE; // Auto 與對話的回合 (FROM − 100 秒 .. FROM + 250 秒)
         strip_a[2] = STRIP_APPROVAL;
         strip_a[3] = STRIP_FAILURE;
         assert_eq!(
             d.agents[0],
             AgentActivity {
                 name: "a".into(),
-                run_ms: 200_000,
+                run_ms: 250_000,
                 done: 1,
                 failed: 1,
                 tools: 2,
@@ -487,5 +527,14 @@ mod tests {
         strip_c[0] = STRIP_APPROVAL; // 等到 FROM + 10 毫秒逾期
         assert_eq!((d.agents[2].strip.clone(), d.agents[2].run_ms), (strip_c, 0));
         assert_eq!(d.agents[3].strip, vec![STRIP_APPROVAL; 12]);
+    }
+
+    #[test]
+    fn spans_are_merged() {
+        assert_eq!(merge_spans(vec![]), vec![]);
+        assert_eq!(
+            merge_spans(vec![(5, 9), (1, 3), (2, 4), (9, 10), (20, 21), (6, 7)]),
+            vec![(1, 4), (5, 10), (20, 21)]
+        );
     }
 }

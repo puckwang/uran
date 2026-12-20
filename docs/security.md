@@ -239,6 +239,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆
     - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
+    - 用量分析頁的 Session 詳細由 core 讀 agent 可寫的 transcript (`~/.uran/agent/claude/projects/`)：每一層都不跟隨 symlink、限制大小與行長，只取 metadata (token、tool 名稱、結果大小)，不讀內容；只讀用量表中這個 Agent 有紀錄的 session；一個 session 合計最多讀 256 MiB，回覆超過上限時減少時間軸的點數
+    - `usage_report` 的 session 要屬於呼叫的 Agent (同 id 的 WebUI 對話的 Agent，沒有時為最早回報它的)；agent 容器共用 Claude 狀態目錄，本來就讀得到其他 Agent 的 transcript，這裡只防誤用
+- **Agent 可調整自己的設定**：`tune_self` 只開放低風險的欄位與窄範圍 (模型、subagent 模型、parallel、壓縮、1M context、read_gate)，每 24 小時 10 次，寫稽核
+    - 請求要來自 Agent 的 Environment；同一個 Environment 的其他 Agent 仍可冒用名稱調它的設定 (同 agent 身分可偽造)
+    - 換成較大的模型、提高 parallel 會增加用量，Agent 要在回覆中告訴使用者
+- **Issue 草稿**：`draft_issue` 只回預填的 `github.com` 網址，uran 不連線、不持有 token；含秘密、主機路徑、GitLab 主機名稱時拒絕
+    - 秘密以外的公司內容 (程式碼、專案名稱) 無法完全擋下：由使用者送出前檢查
+- **大檔 Read 的關卡不是安全邊界**：`read-gate` hook 只擋不帶 `limit` 的整份讀取，帶 `limit` 或用其他 tool 仍可讀；只用來省用量
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作

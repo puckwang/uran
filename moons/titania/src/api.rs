@@ -27,6 +27,7 @@ use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
     SecretValue, SettingKey, SettingValue,
 };
+use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
     ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkRemove, Op, Package,
@@ -1199,6 +1200,17 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::Dashboard => {
             let args: DashboardArgs = try_parse!(typed(json!({"range": param(q, "range")}), "range"));
             view!(DashboardView, Op::DashboardGet(args))
+        }
+        Route::Usage => {
+            let args: UsageArgs = try_parse!(typed(json!({"range": param(q, "range")}), "range"));
+            view!(UsageStatsView, Op::UsageGet(args))
+        }
+        Route::UsageSession => {
+            let args: UsageSessionArgs = try_parse!(typed(
+                json!({"agent": param(q, "agent"), "session": param(q, "session")}),
+                "session"
+            ));
+            view!(UsageSessionView, Op::UsageSession(args))
         }
         Route::DecoyAck => write_op!(Op::DecoyAck(try_parse!(structure(body)))),
         Route::Logs => {

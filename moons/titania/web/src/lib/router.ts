@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -17,6 +17,8 @@ export type Route =
   /** task：右側面板顯示的任務 (省略或 null：不開) */
   | { page: "overview"; task?: number | null }
   | { page: "system" }
+  /** 用量分析 (#/usage) */
+  | { page: "usage" }
   /** todos：顯示所有 Agent 的待辦 */
   | { page: "agents"; todos?: boolean }
   | { page: "agent"; name: string }
@@ -181,6 +183,7 @@ export function parseRoute(hash: string): Route {
       return ID_RE.test(id) ? { page: "overview", task: Number(id) } : { page: "overview" };
     }
     case "system":
+    case "usage":
       return sub === "" ? { page } : { page: "overview" };
     // 舊的 Auto 頁 (已移除)：任務頁
     case "auto":

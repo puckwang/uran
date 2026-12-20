@@ -76,6 +76,22 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 對方只在符合任務與規則時採用，不改權限
     - 開關：`supervises`
 
+## 用量與自我調整
+
+Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明與 `usage_report` 的結果中 (不另外放 skill，不佔每個 session 的 context)。
+
+- `usage_report`：自己在範圍 (`5h`、`24h`、`7d`) 內的 session 用量 (token、cache hit、估算金額、回合、tool)
+    - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
+    - 目前的設定與可調範圍、今天還能調幾次
+    - 只有 metadata；標題是不可信的文字
+- `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
+    - 只有低風險的欄位；權限、網路、秘密、Environment、監督與指揮關係不能調
+    - 請求要來自自己的 Environment；每 24 小時 10 次
+    - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
+- `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
+    - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
+    - 含秘密、主機路徑或 GitLab 主機名稱時拒絕
+
 ## Thread
 
 WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，任務回合與 `uran agent` 的 session 拒絕。

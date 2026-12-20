@@ -155,6 +155,30 @@ struct GuideArgs {
     task_id: Option<u64>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UsageReportArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TuneSelfArgs {
+    setting: String,
+    value: Value,
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DraftIssueArgs {
+    title: String,
+    body: String,
+}
+
 /// Thread 的 tool (`docs/web/threads.md`)：主對話開 Thread
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -460,6 +484,20 @@ const MAX_TODO_TEXT: usize = 500;
 const MAX_CHECKLIST_NAME: usize = 100;
 /// supervisor 的建議 (`guide`) 的長度上限 (字元)
 const MAX_GUIDANCE: usize = 2000;
+/// `tune_self` 的原因、`draft_issue` 的標題與內文的長度上限 (字元，同 core)
+const MAX_TUNE_REASON: usize = 500;
+const MAX_ISSUE_TITLE: usize = 200;
+const MAX_ISSUE_BODY: usize = 6000;
+/// `tune_self` 可以調整的設定 (core 再檢查值的範圍)
+const TUNABLE: [&str; 7] = [
+    "model",
+    "subagent_model",
+    "parallel",
+    "compact",
+    "compact_tokens",
+    "context_1m",
+    "read_gate",
+];
 /// 主對話給 Thread 的文字 (bytes，同 WebUI 對話的一句)
 const MAX_THREAD_TEXT: usize = 64 * 1024;
 /// spawn_thread 的 `title` 上限 (字元，同 core)
@@ -910,6 +948,45 @@ pub fn tools() -> Value {
                     "task_id": {"type": "integer", "minimum": 1}
                 },
                 "required": ["agent", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "usage_report",
+            "description": "Your own token usage: your sessions in the range (tokens, cache hit, estimated cost, turns, tools), a diagnosis of one session (default: the current one; context jumps, missing compaction, subagents on large models, large tool results, cache rewrites), your current settings with the allowed values, and how many tune_self calls you have left today. Metadata only; titles are untrusted text. Use it when a turn used a lot of tokens or the user asks you to save usage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "range": {"type": "string", "enum": ["5h", "24h", "7d"], "description": "default 24h"},
+                    "session": {"type": "string", "minLength": 8, "maxLength": 64, "description": "one of your session ids from this report"}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "tune_self",
+            "description": "Change one of your own low-risk settings to save usage (see usage_report for the allowed values): model, subagent_model, parallel, compact, compact_tokens, context_1m, read_gate; null restores the default. It applies from your next session. At most 10 changes in 24 hours. Permissions, network, secrets, environments and other agents cannot be changed here. Tell the user what you changed and why.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "setting": {"type": "string", "enum": ["model", "subagent_model", "parallel", "compact", "compact_tokens", "context_1m", "read_gate"]},
+                    "value": {"description": "the new value, or null for the default"},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_TUNE_REASON}
+                },
+                "required": ["setting", "value", "reason"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "draft_issue",
+            "description": "When usage_report shows the cause is uran itself (not your work habits or settings): draft a GitHub issue for the uran maintainers. Returns a prefilled github.com link to give the user, who reviews and submits it; uran sends nothing. Issues are public: metadata only (uran version, settings, token counts, tool names, sizes), no code, file paths, repository or company names. Drafts with secrets, host paths or the GitLab host are refused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_ISSUE_TITLE},
+                    "body": {"type": "string", "minLength": 1, "maxLength": MAX_ISSUE_BODY}
+                },
+                "required": ["title", "body"],
                 "additionalProperties": false
             }
         },
@@ -1601,6 +1678,33 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err("invalid arguments for supervise_status".into());
             }
             Ok(("supervise_status", json!(a), None))
+        }
+        "usage_report" => {
+            let a: UsageReportArgs = serde_json::from_value(args).map_err(bad)?;
+            let range_ok = a.range.as_deref().is_none_or(|r| matches!(r, "5h" | "24h" | "7d"));
+            let session_ok = a.session.as_deref().is_none_or(crate::hook::valid_claude_session);
+            if !range_ok || !session_ok {
+                return Err("invalid arguments for usage_report".into());
+            }
+            Ok(("usage_report", json!(a), None))
+        }
+        "tune_self" => {
+            let a: TuneSelfArgs = serde_json::from_value(args).map_err(bad)?;
+            // 值的型別：字串 (模型)、非負整數、布林或 null；範圍由 core 檢查
+            let value_ok = matches!(&a.value, Value::Null | Value::Bool(_))
+                || a.value.as_u64().is_some()
+                || a.value.as_str().is_some_and(|v| (1..=64).contains(&v.len()));
+            if !TUNABLE.contains(&a.setting.as_str()) || !value_ok || !text_ok(&a.reason, MAX_TUNE_REASON) {
+                return Err("invalid arguments for tune_self".into());
+            }
+            Ok(("tune_self", json!(a), None))
+        }
+        "draft_issue" => {
+            let a: DraftIssueArgs = serde_json::from_value(args).map_err(bad)?;
+            if !text_ok(&a.title, MAX_ISSUE_TITLE) || !text_ok(&a.body, MAX_ISSUE_BODY) {
+                return Err("invalid arguments for draft_issue".into());
+            }
+            Ok(("draft_issue", json!(a), None))
         }
         "guide" => {
             let a: GuideArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2512,6 +2616,9 @@ mod tests {
                 "todo",
                 "supervise_status",
                 "guide",
+                "usage_report",
+                "tune_self",
+                "draft_issue",
                 "spawn_thread",
                 "message_thread",
                 "read_thread",
@@ -3223,6 +3330,26 @@ mod tests {
             r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":-1}}"#,
             r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":"1"}}"#,
             r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":1.5}}"#,
+            // 用量與自我調整：未知範圍、session 變形、冒用其他 Agent、清單外或大小寫不同的設定、值的型別、空白原因、過長
+            r#"{"name":"usage_report","arguments":{"range":"30d"}}"#,
+            r#"{"name":"usage_report","arguments":{"range":"24H"}}"#,
+            r#"{"name":"usage_report","arguments":{"session":"../../x"}}"#,
+            r#"{"name":"usage_report","arguments":{"session":"2926DD8C-1234"}}"#,
+            r#"{"name":"usage_report","arguments":{"agent":"other"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"permission_mode","value":"auto","reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"Model","value":"opus","reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"environment","value":"open","reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":"opus","reason":" "}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":"opus"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":"opus","reason":"x","agent":"other"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"parallel","value":-1,"reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"parallel","value":2.5,"reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":["opus"],"reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":{"m":"opus"},"reason":"x"}}"#,
+            r#"{"name":"tune_self","arguments":{"setting":"model","value":"","reason":"x"}}"#,
+            r#"{"name":"draft_issue","arguments":{"title":" ","body":"x"}}"#,
+            r#"{"name":"draft_issue","arguments":{"title":"x"}}"#,
+            r#"{"name":"draft_issue","arguments":{"title":"x","body":"x","repo":"other/repo"}}"#,
             // Thread：名稱與 id 的變形 (大寫、路徑穿越、大括號、長度)、型別混淆、多餘欄位 (冒用 parent 或對象)、未知狀態
             r#"{"name":"spawn_thread","arguments":{"agent":"dev"}}"#,
             r#"{"name":"spawn_thread","arguments":{"agent":"dev","text":"  "}}"#,

@@ -140,7 +140,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     supervisors: [],
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1", compact: "" };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "" };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -153,6 +153,15 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentDirty({ ...detail, compact: 0 }, { ...same, compact: "" })).toBe(true);
     expect(agentDirty({ ...detail, parallel: 2 }, { ...same, parallel: "2" })).toBe(false);
     expect(agentDirty({ ...detail, icon: "rocket" }, { ...same, icon: "rocket" })).toBe(false);
+    // 省用量的設定：選單的字串與伺服器的值相同時不算修改
+    expect(agentDirty(detail, { ...same, compact_tokens: "150000" })).toBe(true);
+    expect(agentDirty({ ...detail, compact_tokens: 150000 }, { ...same, compact_tokens: "150000" })).toBe(false);
+    expect(agentDirty(detail, { ...same, context_1m: "false" })).toBe(true);
+    expect(agentDirty({ ...detail, context_1m: false }, { ...same, context_1m: "false" })).toBe(false);
+    expect(agentDirty(detail, { ...same, subagent_model: "sonnet" })).toBe(true);
+    expect(agentDirty({ ...detail, subagent_model: "sonnet" }, { ...same, subagent_model: "sonnet" })).toBe(false);
+    expect(agentDirty(detail, { ...same, read_gate: "0" })).toBe(true);
+    expect(agentDirty({ ...detail, read_gate: 0 }, { ...same, read_gate: "0" })).toBe(false);
     // 模型：前後空白不算修改，清空 (預設) 算
     expect(agentDirty(detail, { ...same, model: " opus " })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "" })).toBe(true);

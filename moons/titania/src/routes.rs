@@ -91,6 +91,8 @@ pub enum Route {
     /// 總覽：訂閱配額、彙總、解除誘餌檔的鎖
     Quota,
     Dashboard,
+    Usage,
+    UsageSession,
     DecoyAck,
     /// 對話 (`docs/web/chats.md`)：清單、事件、變更、開始、送出、停止、結束、回答權限詢問
     Chats,
@@ -256,6 +258,8 @@ impl Route {
                 | Tasks
                 | Approvals
                 | Dashboard
+                | Usage
+                | UsageSession
                 | Logs
                 | AuditHost
                 | Chats
@@ -278,6 +282,8 @@ impl Route {
             Route::Logs => Some(&["service", "lines"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
+            Route::Usage => Some(&["range"]),
+            Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
@@ -296,7 +302,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 97] = [
+pub const FIXED: [(&str, Route); 99] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -360,6 +366,8 @@ pub const FIXED: [(&str, Route); 97] = [
     ("/api/logs", Route::Logs),
     ("/api/quota", Route::Quota),
     ("/api/dashboard", Route::Dashboard),
+    ("/api/usage", Route::Usage),
+    ("/api/usage/session", Route::UsageSession),
     ("/api/decoy/ack", Route::DecoyAck),
     ("/api/learn", Route::Learn),
     ("/api/learn/start", Route::LearnStart),

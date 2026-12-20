@@ -359,7 +359,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
@@ -445,7 +445,7 @@ test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agen
   await expect(sup.getByRole("group", { name: "監督的 Agent" }).getByRole("checkbox", { checked: true })).toHaveCount(2);
   // 模型：格式不對時前端擋下；清除監督不需要確認
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
-  const modelSel = form.getByRole("combobox", { name: "模型" });
+  const modelSel = form.getByRole("combobox", { name: "模型", exact: true });
   await modelSel.click();
   await expect(page.getByRole("option")).toHaveText(["預設", "opus", "sonnet", "haiku", "其他 (輸入 model ID)"]);
   await page.getByRole("option", { name: "其他 (輸入 model ID)" }).click();

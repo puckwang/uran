@@ -37,6 +37,7 @@ const NAV: NavItem[] = [
 /** 使用者選單裡的頁面 */
 const USER_PAGES: NavItem[] = [
   { page: "audit", to: { page: "audit", tab: "summary", q: "" }, icon: "doc", label: "稽核紀錄" },
+  { page: "usage", to: { page: "usage" }, icon: "chart", label: "用量分析" },
   { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
   { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
 ];
@@ -56,6 +57,7 @@ const PAGE_NAMES: Partial<Record<Page, string>> = {
   environments: "環境",
   environment: "環境",
   system: "系統",
+  usage: "用量分析",
   audit: "稽核紀錄",
 };
 
