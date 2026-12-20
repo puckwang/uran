@@ -72,6 +72,8 @@ mod m2026121701;
 mod m2026121702;
 #[path = "2026121703_self_tunings.rs"]
 mod m2026121703;
+#[path = "2026121704_approval_args.rs"]
+mod m2026121704;
 #[path = "2026121801_chat_title_by.rs"]
 mod m2026121801;
 
@@ -115,6 +117,7 @@ pub const ALL: &[Migration] = &[
     m2026121701::MIGRATION,
     m2026121702::MIGRATION,
     m2026121703::MIGRATION,
+    m2026121704::MIGRATION,
     m2026121801::MIGRATION,
 ];
 

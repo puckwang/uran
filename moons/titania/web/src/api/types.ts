@@ -62,6 +62,20 @@ export interface ApprovalView {
   status: ApprovalStatus | string;
   created: string;
   expires: string;
+  /** 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話) */
+  decided_by?: string;
+}
+
+/** 通知：權限模式 notify 的動作 (`action`) 與規則 (`rule`)、主對話的核准 (`parent`)、暫時允許 (`grant`) */
+export interface NoticeView {
+  id: number;
+  created: string;
+  agent: string;
+  kind: "action" | "rule" | "parent" | "grant" | string;
+  text: string;
+  approval_id?: number;
+  /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
+  approval_status?: string;
 }
 
 /**
@@ -258,6 +272,7 @@ export interface Responses {
   "POST /api/tasks": Created;
   "POST /api/tasks/{id}/cancel": Record<string, never>;
   "GET /api/approvals": ApprovalView[];
+  "GET /api/notices": NoticeView[];
   "POST /api/approvals/{id}/approve": ApproveResult;
   "POST /api/approvals/{id}/deny": Record<string, never>;
   "GET /api/audit": AuditPage;
@@ -1077,7 +1092,12 @@ export interface PermitView {
   sha256: string;
   /** 自動拒絕的時間 (epoch 毫秒) */
   expires_ms: number;
+  /** 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`) */
+  grantable?: string;
 }
+
+/** 允許並延長：1 小時、這段對話、永久 (改為通知) */
+export type PermitGrant = "hour" | "chat" | "always";
 
 /** `running`、`waiting`、`idle`、`failed`、`closed` */
 export type ChatState = "running" | "waiting" | "review" | "idle" | "failed" | "closed";

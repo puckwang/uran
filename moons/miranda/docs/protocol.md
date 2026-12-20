@@ -104,6 +104,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
 | `list_threads` | 無 | `threads` | |
+| `approve_request` | `approval_id`：正整數；`approve`：布林 | `approval_id`、`status` (`denied`、`scheduled`) | |
+| | | 只有主對話的回合；核准要 Opus、在 `approves` 內，30 秒後生效 (core 決定) | |
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
@@ -201,6 +203,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | core 斷線、agent 斷線 | 停止等待；agent 斷線時不重試 |
 
 - 重試的「等 core」照該 tool 的上限，從重試時起算。
+- agent 只帶 `approval_id` 呼叫上表的 tool (參數只有這一個，正整數) 時，miranda 先以 `approval_args` `{approval_id, op}` 向 core 取回建立核准時的參數 (只限同一個 agent 與 tool)，再照一般呼叫檢查參數與送出；core 拒絕 (沒有記下參數、已用掉、拒絕) 時回 JSON-RPC 錯誤。
 - 同時等待的呼叫每個 agent 最多 8 個，超過時直接回 `pending_approval`。
 - 不保存請求：miranda 重啟時等待中的呼叫中斷，agent 以 `approval_status` 或 `wait_approval` 接續。
 
@@ -216,6 +219,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |
+| `target` | 選用，只限 `tool`：Bash 的指令或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
 | 其他欄位、重複的 key、型別不符 | 400 |
 
 | 結果 | 回應 |

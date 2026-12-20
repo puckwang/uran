@@ -339,6 +339,8 @@ pub enum Op {
     TasksCancel(ById),
     TasksRequeue(ById),
     ApprovalsList(ListArgs),
+    /// 最近的通知 (權限模式 notify、主對話的核准、暫時允許)
+    NoticesList(Empty),
     ApprovalsDecide(Decide),
     AuditQuery(AuditQuery),
     NetworkList(Empty),
@@ -511,6 +513,7 @@ impl Op {
             Op::TasksCancel(_) => "tasks.cancel",
             Op::TasksRequeue(_) => "tasks.requeue",
             Op::ApprovalsList(_) => "approvals.list",
+            Op::NoticesList(_) => "notices.list",
             Op::ApprovalsDecide(_) => "approvals.decide",
             Op::AuditQuery(_) => "audit.query",
             Op::NetworkList(_) => "network.list",
@@ -726,6 +729,7 @@ impl Op {
         let v = match self {
             Op::Status(a)
             | Op::AgentsList(a)
+            | Op::NoticesList(a)
             | Op::NetworkList(a)
             | Op::PackagesList(a)
             | Op::SecretsStatus(a)
@@ -896,6 +900,7 @@ impl Request {
             "tasks.cancel" => Op::TasksCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.requeue" => Op::TasksRequeue(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.list" => Op::ApprovalsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "notices.list" => Op::NoticesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.decide" => Op::ApprovalsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
             "audit.query" => Op::AuditQuery(args(raw.args).map_err(|e| (Some(id), e))?),
             "network.list" => Op::NetworkList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1119,6 +1124,26 @@ pub struct ApprovalView {
     pub status: String,
     pub created: String,
     pub expires: String,
+    /// 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+}
+
+/// 通知 (`notices.list`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeView {
+    pub id: u64,
+    pub created: String,
+    pub agent: String,
+    /// `action`、`rule`、`parent`、`grant`
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<u64>,
+    /// 相關核准目前的狀態 (主對話的核准在 `pending` 時可取消)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

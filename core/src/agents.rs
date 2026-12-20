@@ -238,6 +238,10 @@ pub struct AgentEntry {
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// 這個 Agent 的主對話可以代你核准 Thread 的哪些請求 (`crate::permits::APPROVABLE`)；省略為
+    /// [`crate::permits::DEFAULT_APPROVES`]，空清單為關閉
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approves: Option<Vec<String>>,
     /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -318,6 +322,7 @@ impl Default for AgentEntry {
             permission_mode: None,
             supervises: Vec::new(),
             coordinates: Vec::new(),
+            approves: None,
             icon: None,
             parallel: 1,
             compact: None,
@@ -485,6 +490,16 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             if c == name || a.coordinates[..i].contains(c) {
                 return Err(Error::new(format!(
                     "agents.{name}.coordinates: {c} is itself or listed twice"
+                )));
+            }
+        }
+        for (i, n) in a.approves.iter().flatten().enumerate() {
+            if !crate::permits::APPROVABLE.contains(&n.as_str())
+                || a.approves.as_ref().is_some_and(|l| l[..i].contains(n))
+            {
+                return Err(Error::new(format!(
+                    "agents.{name}.approves: {n:?} is unknown or listed twice (expected {})",
+                    crate::permits::APPROVABLE.join(", ")
                 )));
             }
         }

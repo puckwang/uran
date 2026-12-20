@@ -17,6 +17,7 @@ pub enum Route {
     CancelTask(Id),
     RequeueTask(Id),
     Approvals,
+    Notices,
     Decide(Id, bool),
     Audit,
     Network,
@@ -257,6 +258,7 @@ impl Route {
                 | Learn
                 | Tasks
                 | Approvals
+                | Notices
                 | Dashboard
                 | Usage
                 | UsageSession
@@ -310,6 +312,7 @@ pub const FIXED: [(&str, Route); 99] = [
     ("/api/agents", Route::Agents),
     ("/api/tasks", Route::Tasks),
     ("/api/approvals", Route::Approvals),
+    ("/api/notices", Route::Notices),
     ("/api/audit", Route::Audit),
     ("/api/settings/network", Route::Network),
     ("/api/settings/network/remove", Route::NetworkRemove),
