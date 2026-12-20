@@ -238,6 +238,10 @@ pub struct AgentEntry {
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// 這個 Agent 的主對話可以代你核准 Thread 的哪些請求 (`crate::permits::APPROVABLE`)；省略為
+    /// [`crate::permits::DEFAULT_APPROVES`]，空清單為關閉
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approves: Option<Vec<String>>,
     /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -248,6 +252,59 @@ pub struct AgentEntry {
     /// 省略時用 Claude Code 的預設。寫進 session.json 的 `env`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact: Option<u8>,
+    /// 以 token 數設定自動壓縮的 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`，[`COMPACT_TOKENS`] 範圍內)；
+    /// 1M context 下 `compact` 的百分比太粗時用這個。省略時用模型的 context
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_tokens: Option<u32>,
+    /// `false` 時關閉 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`)；省略為 Claude Code 的預設
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_1m: Option<bool>,
+    /// subagent 的模型 (`CLAUDE_CODE_SUBAGENT_MODEL`，同 `model` 的規則)；省略時用 Claude Code 的預設
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    /// 不帶 offset/limit 讀超過這個大小 (bytes) 的檔案時，Read 的 hook 擋下並要求分段 (`URAN_READ_GATE`)；
+    /// 0 關閉，省略時為 [`READ_GATE_DEFAULT`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_gate: Option<u32>,
+}
+
+/// `compact_tokens` 的範圍
+pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = uran_web_proto::agents::COMPACT_TOKENS;
+/// `read_gate` 的範圍 (0 另外允許)
+pub const READ_GATE: std::ops::RangeInclusive<u32> = uran_web_proto::agents::READ_GATE;
+/// `read_gate` 省略時的值 (bytes，約 1 萬 token)
+pub const READ_GATE_DEFAULT: u32 = 40_000;
+
+impl AgentEntry {
+    /// session 的環境變數 (寫進 session.json 的 `env`)：自動壓縮、1M context、subagent 的模型。
+    /// 值已由 [`check`] 檢查過；不合規則的略過 (fail closed：不帶不合規則的值)
+    pub fn session_env(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut env = serde_json::Map::new();
+        let mut set = |k: &str, v: String| {
+            env.insert(k.into(), serde_json::Value::String(v));
+        };
+        match self.compact {
+            Some(0) => set("DISABLE_AUTO_COMPACT", "1".into()),
+            Some(n @ 1..=100) => set("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", n.to_string()),
+            _ => {}
+        }
+        if self.compact != Some(0)
+            && let Some(t) = self.compact_tokens.filter(|t| COMPACT_TOKENS.contains(t))
+        {
+            set("CLAUDE_CODE_AUTO_COMPACT_WINDOW", t.to_string());
+        }
+        if self.context_1m == Some(false) {
+            set("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1".into());
+        }
+        if let Some(m) = self.subagent_model.as_deref().filter(|m| valid_model(m)) {
+            set("CLAUDE_CODE_SUBAGENT_MODEL", m.into());
+        }
+        // 省略或範圍外時不設 (hook 用預設的 READ_GATE_DEFAULT)
+        if let Some(g) = self.read_gate.filter(|g| *g == 0 || READ_GATE.contains(g)) {
+            set("URAN_READ_GATE", g.to_string());
+        }
+        env
+    }
 }
 
 fn is_one(n: &u8) -> bool {
@@ -265,9 +322,14 @@ impl Default for AgentEntry {
             permission_mode: None,
             supervises: Vec::new(),
             coordinates: Vec::new(),
+            approves: None,
             icon: None,
             parallel: 1,
             compact: None,
+            compact_tokens: None,
+            context_1m: None,
+            subagent_model: None,
+            read_gate: None,
         }
     }
 }
@@ -392,6 +454,25 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
         if a.compact.is_some_and(|c| c > 100) {
             return Err(Error::new(format!("agents.{name}.compact must be between 0 and 100")));
         }
+        if a.compact_tokens.is_some_and(|t| !COMPACT_TOKENS.contains(&t)) {
+            return Err(Error::new(format!(
+                "agents.{name}.compact_tokens must be between {} and {}",
+                COMPACT_TOKENS.start(),
+                COMPACT_TOKENS.end()
+            )));
+        }
+        if a.read_gate.is_some_and(|g| g != 0 && !READ_GATE.contains(&g)) {
+            return Err(Error::new(format!(
+                "agents.{name}.read_gate must be 0 (off) or between {} and {}",
+                READ_GATE.start(),
+                READ_GATE.end()
+            )));
+        }
+        if a.subagent_model.as_deref().is_some_and(|m| !valid_model(m)) {
+            return Err(Error::new(format!(
+                "agents.{name}.subagent_model must be a model name or alias (a-z, 0-9 and .-_[], at most 64)"
+            )));
+        }
         if !(1..=MAX_PARALLEL).contains(&a.parallel) {
             return Err(Error::new(format!(
                 "agents.{name}.parallel must be between 1 and {MAX_PARALLEL}"
@@ -409,6 +490,16 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             if c == name || a.coordinates[..i].contains(c) {
                 return Err(Error::new(format!(
                     "agents.{name}.coordinates: {c} is itself or listed twice"
+                )));
+            }
+        }
+        for (i, n) in a.approves.iter().flatten().enumerate() {
+            if !crate::permits::APPROVABLE.contains(&n.as_str())
+                || a.approves.as_ref().is_some_and(|l| l[..i].contains(n))
+            {
+                return Err(Error::new(format!(
+                    "agents.{name}.approves: {n:?} is unknown or listed twice (expected {})",
+                    crate::permits::APPROVABLE.join(", ")
                 )));
             }
         }
@@ -551,6 +642,60 @@ mod tests {
         assert!(!toml::to_string(&AgentEntry::default()).unwrap().contains("compact"));
         assert!(toml::from_str::<AgentEntry>("compact = 300").is_err());
         assert!(toml::from_str::<AgentEntry>("compact = -1").is_err());
+        let parsed: AgentEntry = toml::from_str(
+            "environment = \"default\"\ncompact_tokens = 150000\ncontext_1m = false\nsubagent_model = \"sonnet\"",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                parsed.compact_tokens,
+                parsed.context_1m,
+                parsed.subagent_model.as_deref()
+            ),
+            (Some(150_000), Some(false), Some("sonnet"))
+        );
+        let one = |e: AgentEntry| check(&BTreeMap::new(), &BTreeMap::from([("a".to_string(), e)]));
+        assert!(one(parsed).is_ok());
+        for t in [0, 19_999, 1_000_001, u32::MAX] {
+            assert!(
+                one(AgentEntry {
+                    compact_tokens: Some(t),
+                    ..AgentEntry::default()
+                })
+                .is_err(),
+                "{t}"
+            );
+        }
+        for g in [1, 9_999, 1_000_001, u32::MAX] {
+            assert!(
+                one(AgentEntry {
+                    read_gate: Some(g),
+                    ..AgentEntry::default()
+                })
+                .is_err(),
+                "{g}"
+            );
+        }
+        for g in [0, 10_000, 40_000, 1_000_000] {
+            assert!(
+                one(AgentEntry {
+                    read_gate: Some(g),
+                    ..AgentEntry::default()
+                })
+                .is_ok(),
+                "{g}"
+            );
+        }
+        for m in ["--help", "Sonnet", "a b", "sonnet\n", ""] {
+            assert!(
+                one(AgentEntry {
+                    subagent_model: Some(m.into()),
+                    ..AgentEntry::default()
+                })
+                .is_err(),
+                "{m:?}"
+            );
+        }
     }
 
     /// 平行數：1 到 8；0 與超過上限拒絕；預設 1 不寫進設定檔

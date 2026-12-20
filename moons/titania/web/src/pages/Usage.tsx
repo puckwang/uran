@@ -1,0 +1,413 @@
+import { useMemo, useState } from "react";
+import type { TokenCounts, TraceView, UsageSessionView, UsageView } from "../api/types";
+import { Btn, InfoTip, PageTitle, Spinner } from "../components/ui";
+import { formatUsd } from "../lib/board";
+import { query, shortTime } from "../lib/format";
+import { clean } from "../lib/text";
+import { addTokens, cacheHit, diagnose, filterSessions, percent, shortTokens, sortSessions, totalTokens, ZERO, type SessionSort } from "../lib/usageStats";
+import { useApi } from "../lib/useApi";
+
+type Range = "1h" | "5h" | "24h" | "7d" | "30d";
+const RANGES: { value: Range; label: string }[] = [
+  { value: "1h", label: "1 小時" },
+  { value: "5h", label: "5 小時" },
+  { value: "24h", label: "24 小時" },
+  { value: "7d", label: "7 天" },
+  { value: "30d", label: "30 天" },
+];
+const PARTS: { key: keyof TokenCounts; label: string; cls: string }[] = [
+  { key: "cache_read", label: "cache read", cls: "us-cr" },
+  { key: "cache_creation", label: "cache write", cls: "us-cw" },
+  { key: "output", label: "output", cls: "us-out" },
+  { key: "input", label: "input", cls: "us-in" },
+];
+const usd = (m: number) => formatUsd(m) ?? "$0";
+
+function Seg<V extends string>({ value, options, onChange, label }: { value: V; options: { value: V; label: string }[]; onChange: (v: V) => void; label: string }) {
+  return (
+    <div className="us-seg" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function StackBar({ t }: { t: TokenCounts }) {
+  const all = totalTokens(t);
+  return (
+    <div className="us-bar" role="img" aria-label={PARTS.map((p) => `${p.label} ${shortTokens(t[p.key])}`).join("、")}>
+      {all > 0 && PARTS.map((p) => <span key={p.key} className={p.cls} style={{ width: `${(t[p.key] / all) * 100}%` }} />)}
+    </div>
+  );
+}
+
+/** 每格的堆疊柱與 Cache hit 折線 */
+function Trend({ view }: { view: UsageView }) {
+  const W = 960;
+  const H = 160;
+  const n = view.trend.length;
+  const bw = (W - 40) / Math.max(n, 1);
+  const max = Math.max(1, ...view.trend.map(totalTokens));
+  const hits = view.trend.map((t, i) => ({ i, h: cacheHit(t) })).filter((x): x is { i: number; h: number } => x.h !== null);
+  const y = (v: number) => H - 20 - (v / max) * (H - 30);
+  return (
+    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="每格的 token 與 Cache hit">
+      {view.trend.map((t, i) => {
+        let top = H - 20;
+        return PARTS.map((p) => {
+          const h = (t[p.key] / max) * (H - 30);
+          top -= h;
+          return <rect key={`${i}-${p.key}`} className={p.cls} x={36 + i * bw + 1} y={top} width={Math.max(bw - 2, 1)} height={h} />;
+        });
+      })}
+      {hits.length > 1 && <polyline className="us-hitline" points={hits.map(({ i, h }) => `${36 + i * bw + bw / 2},${10 + (1 - h) * (H - 30)}`).join(" ")} />}
+      <text x={0} y={12}>{shortTokens(max)}</text>
+      <text x={0} y={y(0)}>0</text>
+      {[0, Math.floor(n / 2), n - 1].filter((i) => i >= 0).map((i) => (
+        <text key={i} x={36 + i * bw} y={H - 4}>
+          {shortTime(view.from_ms + i * view.bucket_ms)}
+        </text>
+      ))}
+    </svg>
+  );
+}
+
+/** session 的時間軸：context 折線、output 柱、壓縮點、大的 tool 結果 */
+function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[] }) {
+  const W = 960;
+  const H = 200;
+  const calls = trace.calls;
+  const first = calls[0];
+  const last = calls[calls.length - 1];
+  if (!first || !last) return <p className="dim">沒有 API 呼叫</p>;
+  const t0 = first.ts_ms;
+  const t1 = Math.max(last.ts_ms, t0 + 1);
+  const x = (ts: number) => 40 + ((ts - t0) / (t1 - t0)) * (W - 50);
+  const maxCtx = Math.max(1, trace.peak_context);
+  const maxOut = Math.max(1, ...calls.map((c) => c.tokens.output));
+  const y = (v: number) => H - 20 - (v / maxCtx) * (H - 30);
+  const starts = subs.map((s) => s.calls[0]?.ts_ms).filter((v): v is number => typeof v === "number" && v >= t0 && v <= t1);
+  return (
+    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
+      {calls.map((c, i) => (
+        <rect key={i} className="us-out" opacity={0.5} x={x(c.ts_ms) - 2} y={H - 20 - (c.tokens.output / maxOut) * 40} width={4} height={(c.tokens.output / maxOut) * 40} />
+      ))}
+      <polyline className="us-ctxline" points={calls.map((c) => `${x(c.ts_ms)},${y(c.context)}`).join(" ")} />
+      {trace.compactions.filter((ts) => ts >= t0 && ts <= t1).map((ts, i) => (
+        <text key={`c${i}`} className="us-mark-c" x={x(ts) - 4} y={14}>◆</text>
+      ))}
+      {starts.map((ts, i) => (
+        <text key={`s${i}`} className="us-mark-s" x={x(ts) - 4} y={28}>▲</text>
+      ))}
+      {trace.large_results.filter((r) => r.ts_ms >= t0 && r.ts_ms <= t1).map((r, i) => (
+        <circle key={`r${i}`} className="us-mark-r" cx={x(r.ts_ms)} cy={H - 12} r={4}>
+          <title>{`${clean(r.tool)} ${shortTokens(r.chars)} 字元`}</title>
+        </circle>
+      ))}
+      <text x={0} y={12}>{shortTokens(maxCtx)}</text>
+      <text x={40} y={H - 2}>{shortTime(t0)}</text>
+      <text x={W - 60} y={H - 2}>{shortTime(t1)}</text>
+    </svg>
+  );
+}
+
+function SessionDetail({ agent, session }: { agent: string; session: string }) {
+  const { data, loading, error } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
+  if (loading && !data) return <Spinner />;
+  if (error) return <p className="bad">{clean(error)}</p>;
+  if (!data?.found || !data.main) return <p className="dim">找不到這個 session 的紀錄檔</p>;
+  const main = data.main;
+  const findings = diagnose(main, data.subagents);
+  const all = data.subagents.reduce((t, s) => addTokens(t, s.total), main.total);
+  return (
+    <div className="us-detail">
+      <div className="us-tiles">
+        <Tile label="tokens (含 subagent)" value={shortTokens(totalTokens(all))} />
+        <Tile label="金額 (估)" value={usd(data.subagents.reduce((n, s) => n + s.cost_micro_usd, main.cost_micro_usd))} />
+        <Tile label="Cache hit" value={percent(cacheHit(all))} />
+        <Tile label="最大 context" value={shortTokens(main.peak_context)} />
+        <Tile label="壓縮次數" value={String(main.compactions.length)} />
+        <Tile label="Subagents" value={String(data.subagents.length)} />
+      </div>
+      <Timeline trace={main} subs={data.subagents} />
+      <p className="dim us-legend-line">
+        藍線 context、綠柱 output、◆ 壓縮、▲ subagent 啟動、● tool 結果超過 1 萬字元{main.sampled ? "；呼叫太多，已平均取樣" : ""}
+        {main.truncated ? "；紀錄太大，只讀了前面" : ""}
+      </p>
+      {findings.length > 0 && (
+        <ul className="us-findings">
+          {findings.map((f) => (
+            <li key={f.code}>
+              <b>{f.text}</b> <span className="dim">→ {f.hint}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="us-grid2">
+        <table className="us-table">
+          <thead>
+            <tr>
+              <th>tool</th>
+              <th className="num">次數</th>
+              <th className="num">結果字元</th>
+              <th className="num">最大單筆</th>
+            </tr>
+          </thead>
+          <tbody>
+            {main.tools.map((t) => (
+              <tr key={t.tool}>
+                <td className="mono">{clean(t.tool)}</td>
+                <td className="num">{t.count}</td>
+                <td className="num">{shortTokens(t.chars)}</td>
+                <td className={t.max_chars > 10_000 ? "num bad" : "num"}>{shortTokens(t.max_chars)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <table className="us-table">
+          <thead>
+            <tr>
+              <th>subagent</th>
+              <th>model</th>
+              <th className="num">tokens</th>
+              <th className="num">金額</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.subagents.map((s) => (
+              <tr key={s.id}>
+                <td className="mono">{clean(s.id)}</td>
+                <td className="mono">{clean(s.calls[s.calls.length - 1]?.model ?? "")}</td>
+                <td className="num">{shortTokens(totalTokens(s.total))}</td>
+                <td className="num">{usd(s.cost_micro_usd)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function Tile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="us-tile">
+      <div className="us-v">{value}</div>
+      <div className="us-l">{label}</div>
+    </div>
+  );
+}
+
+export function Usage() {
+  const [range, setRange] = useState<Range>("5h");
+  const [agent, setAgent] = useState("");
+  const [model, setModel] = useState("");
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState<SessionSort>("tokens");
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [open, setOpen] = useState<{ agent: string; session: string } | null>(null);
+  const { data, loading, error, reload } = useApi<UsageView>(`/api/usage${query({ range })}`, { poll: true });
+  const sessions = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected }), sort) : []), [data, agent, model, q, selected, sort]);
+  const sum = useMemo(() => sessions.reduce((t, s) => addTokens(t, s.tokens), ZERO), [sessions]);
+  const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
+  const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
+  const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  };
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify({ range, sessions, models: data?.models ?? [], tools: data?.tools ?? [] }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `uran-usage-${range}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  return (
+    <div className="page us-page">
+      <PageTitle icon="chart" title="用量分析" />
+      <div className="us-filters">
+        <Seg label="期間" value={range} options={RANGES} onChange={setRange} />
+        <select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <option value="">全部 Agent</option>
+          {agents.map((a) => (
+            <option key={a} value={a}>
+              {clean(a)}
+            </option>
+          ))}
+        </select>
+        <select aria-label="模型" value={model} onChange={(e) => setModel(e.target.value)}>
+          <option value="">全部模型</option>
+          {models.map((m) => (
+            <option key={m} value={m}>
+              {clean(m)}
+            </option>
+          ))}
+        </select>
+        <input type="search" aria-label="搜尋 session 或標題" placeholder="搜尋 session / 標題" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Btn onClick={reload}>重新整理</Btn>
+        <Btn onClick={exportJson} disabled={!data}>
+          匯出 JSON
+        </Btn>
+        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata" label="用量分析的說明" />
+      </div>
+      {selected.size > 0 && (
+        <div className="us-chips">
+          只看：
+          {[...selected].map((id) => (
+            <button key={id} type="button" className="us-chip" onClick={() => toggle(id)} aria-label={`移除 ${id}`}>
+              {clean(data?.sessions.find((s) => s.session === id)?.title ?? id.slice(0, 8))} ✕
+            </button>
+          ))}
+          <button type="button" className="us-chip" onClick={() => setSelected(new Set())}>
+            清除
+          </button>
+        </div>
+      )}
+      {error && <p className="bad">{clean(error)}</p>}
+      {loading && !data ? (
+        <Spinner />
+      ) : data ? (
+        <>
+          <div className="us-tiles">
+            <Tile label="Sessions" value={String(sessions.length)} />
+            <Tile label="Total tokens" value={shortTokens(totalTokens(sum))} />
+            <Tile label="Cache hit" value={percent(cacheHit(sum))} />
+            <Tile label="金額 (估)" value={usd(cost)} />
+            <Tile label="output" value={shortTokens(sum.output)} />
+          </div>
+          <section className="us-card">
+            <h2>趨勢</h2>
+            <Trend view={data} />
+          </section>
+          <div className="us-grid2">
+            <section className="us-card">
+              <h2>Breakdown</h2>
+              <StackBar t={sum} />
+              <ul className="us-legend">
+                {PARTS.map((p) => (
+                  <li key={p.key}>
+                    <span className={`us-dot ${p.cls}`} />
+                    {p.label} <b>{shortTokens(sum[p.key])}</b> <span className="dim">{percent(totalTokens(sum) > 0 ? sum[p.key] / totalTokens(sum) : null)}</span>
+                    {p.key === "cache_creation" && <span className="dim"> · 1h {shortTokens(sum.cache_creation_1h)} / 5m {shortTokens(sum.cache_creation - sum.cache_creation_1h)}</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <section className="us-card">
+              <h2>依模型</h2>
+              <table className="us-table">
+                <thead>
+                  <tr>
+                    <th>模型</th>
+                    <th className="num">tokens</th>
+                    <th className="num">Cache hit</th>
+                    <th className="num">金額</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.models.map((m) => (
+                    <tr key={m.model}>
+                      <td className="mono">{clean(m.model) || "—"}</td>
+                      <td className="num">{shortTokens(totalTokens(m.tokens))}</td>
+                      <td className="num">{percent(cacheHit(m.tokens))}</td>
+                      <td className="num">{usd(m.cost_micro_usd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </div>
+          <section className="us-card">
+            <h2>
+              Sessions <Seg label="排序" value={sort} onChange={setSort} options={[{ value: "tokens", label: "依 token" }, { value: "cost", label: "依金額" }, { value: "hit", label: "Cache hit 低的在前" }]} />
+            </h2>
+            <div className="us-scroll">
+              <table className="us-table">
+                <thead>
+                  <tr>
+                    <th aria-label="選取" />
+                    <th>Session</th>
+                    <th>Agent</th>
+                    <th>模型</th>
+                    <th className="num">最後</th>
+                    <th className="num">tokens</th>
+                    <th className="num">Cache hit</th>
+                    <th className="num">金額</th>
+                    <th className="num">回合</th>
+                    <th className="num">tool</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sessions.map((s) => {
+                    const hit = cacheHit(s.tokens);
+                    return (
+                      <tr key={`${s.agent}/${s.session}`} className={selected.has(s.session) ? "picked" : ""}>
+                        <td>
+                          <input type="checkbox" checked={selected.has(s.session)} onChange={() => toggle(s.session)} aria-label={`只看 ${s.session}`} />
+                        </td>
+                        <td>
+                          <button type="button" className="us-link" onClick={() => setOpen({ agent: s.agent, session: s.session })}>
+                            {clean(s.title ?? s.session.slice(0, 8))}
+                          </button>{" "}
+                          <span className="dim mono">{s.session.slice(0, 8)}</span>
+                        </td>
+                        <td>{clean(s.agent)}</td>
+                        <td className="mono">{clean(s.model ?? "")}</td>
+                        <td className="num">{shortTime(s.last_ms)}</td>
+                        <td className="num">{shortTokens(totalTokens(s.tokens))}</td>
+                        <td className={hit !== null && hit < 0.9 ? "num bad" : "num"}>{percent(hit)}</td>
+                        <td className="num">{usd(s.cost_micro_usd)}</td>
+                        <td className="num">{s.turns}</td>
+                        <td className="num">
+                          {s.tools}
+                          {s.tool_failures > 0 && <span className="bad"> ({s.tool_failures})</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section className="us-card">
+            <h2>依 tool</h2>
+            <table className="us-table">
+              <thead>
+                <tr>
+                  <th>tool</th>
+                  <th className="num">次數</th>
+                  <th className="num">失敗</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.tools.map((t) => (
+                  <tr key={t.tool}>
+                    <td className="mono">{clean(t.tool)}</td>
+                    <td className="num">{t.count}</td>
+                    <td className={t.failures > 0 ? "num bad" : "num"}>{t.failures}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+          {open && (
+            <section className="us-card">
+              <h2>
+                Session 詳細：{clean(data.sessions.find((s) => s.session === open.session)?.title ?? open.session)}
+                <Btn onClick={() => setOpen(null)}>關閉</Btn>
+              </h2>
+              <SessionDetail key={`${open.agent}/${open.session}`} agent={open.agent} session={open.session} />
+            </section>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}

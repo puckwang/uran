@@ -30,6 +30,7 @@ mod learn;
 mod monitor;
 pub mod oberon;
 mod policy;
+mod self_tune;
 mod services;
 mod settings;
 mod task;
@@ -44,6 +45,7 @@ mod web_dashboard;
 mod web_gitlab;
 mod web_review;
 mod web_upkeep;
+mod web_usage;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -90,7 +92,8 @@ impl Context {
         self.home.path(rel)
     }
 
-    /// 指定資料目錄與設定 (不寫 `build/`、不偵測容器引擎)：只供跨程序測試 (`tests/protocol.rs`)；正式程式一律用 [`Context::load`]。
+    /// 指定資料目錄與設定 (不寫 `build/`、不偵測容器引擎)：跨程序測試 (`tests/protocol.rs`) 與 daemon 內
+    /// 不需要容器引擎的設定變更 (`tune_self`)；其他正式程式一律用 [`Context::load`]。
     pub fn with(home: Home, cfg: Config) -> Self {
         Self {
             home,
@@ -418,6 +421,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
         Command::Confirm => confirm::run(&mut ctx),

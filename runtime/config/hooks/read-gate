@@ -1,0 +1,26 @@
+#!/bin/sh
+# uran：Read 沒有 limit、檔案又大於 URAN_READ_GATE (bytes，Agent 的 read_gate；0 關閉) 時擋下 (PreToolUse)，
+# 請 claude 先找到需要的部分再以 offset/limit 讀。只是省用量的提醒，不是安全邊界 (帶 limit 就能讀整份)。
+# 讀不懂輸入、找不到檔案或任何失敗時不輸出 (放行)，一律 exit 0。
+set -u
+gate=${URAN_READ_GATE:-40000}
+case "$gate" in '' | *[!0-9]* | 0?* | ????????*) gate=40000 ;; esac
+[ "$gate" -gt 0 ] || exit 0
+input=$(head -c 1048576) || exit 0
+f=$(printf '%s' "$input" | jq -r '
+	select(.hook_event_name == "PreToolUse" and .tool_name == "Read")
+	| .tool_input
+	| select((.limit == null) and (.pages == null))
+	| .file_path | strings' 2>/dev/null) || exit 0
+case "$f" in /*) ;; *) exit 0 ;; esac
+# 圖片、PDF、notebook 不是一行一行讀的
+lower=$(printf '%s' "$f" | tr 'A-Z' 'a-z')
+case "$lower" in *.png | *.jpg | *.jpeg | *.gif | *.webp | *.bmp | *.pdf | *.ipynb) exit 0 ;; esac
+[ -f "$f" ] || exit 0
+size=$(wc -c <"$f" 2>/dev/null | tr -d ' ') || exit 0
+case "$size" in '' | *[!0-9]*) exit 0 ;; esac
+[ "$size" -gt "$gate" ] || exit 0
+jq -cn --arg f "$f" --argjson n "$size" --argjson g "$gate" '{hookSpecificOutput: {hookEventName: "PreToolUse",
+	permissionDecision: "deny",
+	permissionDecisionReason: "[uran] \($f) is \($n) bytes, over this agent'"'"'s read gate (\($g) bytes). Reading it whole fills the context and every later turn re-reads it. Find the part you need first (Grep, or LSP symbols), then Read with offset and limit. If you really need the whole file, Read it with limit set (e.g. limit: 2000)."}}' 2>/dev/null
+exit 0

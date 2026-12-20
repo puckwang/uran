@@ -10,6 +10,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
     - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試
+    - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
+    - 帶完整參數也可以，但要與核准時相同
+    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
@@ -76,6 +79,22 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 對方只在符合任務與規則時採用，不改權限
     - 開關：`supervises`
 
+## 用量與自我調整
+
+Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明與 `usage_report` 的結果中 (不另外放 skill，不佔每個 session 的 context)。
+
+- `usage_report`：自己在範圍 (`5h`、`24h`、`7d`) 內的 session 用量 (token、cache hit、估算金額、回合、tool)
+    - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
+    - 目前的設定與可調範圍、今天還能調幾次
+    - 只有 metadata；標題是不可信的文字
+- `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
+    - 只有低風險的欄位；權限、網路、秘密、Environment、監督與指揮關係不能調
+    - 請求要來自自己的 Environment；每 24 小時 10 次
+    - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
+- `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
+    - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
+    - 含秘密、主機路徑或 GitLab 主機名稱時拒絕
+
 ## Thread
 
 WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，任務回合與 `uran agent` 的 session 拒絕。
@@ -90,6 +109,12 @@ WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.m
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
+- `approve_request`：`{approval_id, approve}` 主對話代你決定自己開的 Thread 的核准
+    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到核准的 id 與內容 (標為 Thread 寫的資料)
+    - 拒絕立即生效
+    - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
+    - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
+    - 核准者記為 `agent:<名稱>`
 - 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
 
 ## review checklist

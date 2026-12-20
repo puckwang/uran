@@ -339,6 +339,8 @@ pub enum Op {
     TasksCancel(ById),
     TasksRequeue(ById),
     ApprovalsList(ListArgs),
+    /// 最近的通知 (權限模式 notify、主對話的核准、暫時允許)
+    NoticesList(Empty),
     ApprovalsDecide(Decide),
     AuditQuery(AuditQuery),
     NetworkList(Empty),
@@ -445,6 +447,10 @@ pub enum Op {
     QuotaGet(Empty),
     /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、supervisor 的指導、誘餌檔的鎖
     DashboardGet(DashboardArgs),
+    /// 用量分析：範圍內各 session、model、tool 的 token 與金額
+    UsageGet(crate::usage::UsageArgs),
+    /// 用量分析：一個 session 的時間軸 (agent 的 session 紀錄，只取 metadata)
+    UsageSession(crate::usage::UsageSessionArgs),
     /// 解除誘餌檔觸發後的 Environment 鎖 (放寬：允許再次啟動)；與 `uran decoy ack` 相同
     DecoyAck(ByName),
     /// MR 任務：bot 在 MR 上的 draft note (`gitlab.mr.comment_draft`；經 oberon 讀 GitLab)
@@ -505,6 +511,7 @@ impl Op {
             Op::TasksCancel(_) => "tasks.cancel",
             Op::TasksRequeue(_) => "tasks.requeue",
             Op::ApprovalsList(_) => "approvals.list",
+            Op::NoticesList(_) => "notices.list",
             Op::ApprovalsDecide(_) => "approvals.decide",
             Op::AuditQuery(_) => "audit.query",
             Op::NetworkList(_) => "network.list",
@@ -577,6 +584,8 @@ impl Op {
             Op::WebSuppressed(_) => "web.suppressed",
             Op::QuotaGet(_) => "quota.get",
             Op::DashboardGet(_) => "dashboard.get",
+            Op::UsageGet(_) => "usage.get",
+            Op::UsageSession(_) => "usage.session",
             Op::DecoyAck(_) => "decoy.ack",
             Op::TasksDrafts(_) => "tasks.drafts",
             Op::TasksDraftPublish(_) => "tasks.draft_publish",
@@ -716,6 +725,7 @@ impl Op {
         let v = match self {
             Op::Status(a)
             | Op::AgentsList(a)
+            | Op::NoticesList(a)
             | Op::NetworkList(a)
             | Op::PackagesList(a)
             | Op::SecretsStatus(a)
@@ -740,6 +750,8 @@ impl Op {
             | Op::UpstreamsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
+            Op::UsageGet(a) => serde_json::to_value(a),
+            Op::UsageSession(a) => serde_json::to_value(a),
             Op::DecoyAck(a) => serde_json::to_value(a),
             Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
@@ -883,6 +895,7 @@ impl Request {
             "tasks.cancel" => Op::TasksCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.requeue" => Op::TasksRequeue(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.list" => Op::ApprovalsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "notices.list" => Op::NoticesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.decide" => Op::ApprovalsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
             "audit.query" => Op::AuditQuery(args(raw.args).map_err(|e| (Some(id), e))?),
             "network.list" => Op::NetworkList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -955,6 +968,8 @@ impl Request {
             "web.suppressed" => Op::WebSuppressed(args(raw.args).map_err(|e| (Some(id), e))?),
             "quota.get" => Op::QuotaGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "dashboard.get" => Op::DashboardGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "usage.get" => Op::UsageGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "usage.session" => Op::UsageSession(args(raw.args).map_err(|e| (Some(id), e))?),
             "decoy.ack" => Op::DecoyAck(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.drafts" => Op::TasksDrafts(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.draft_publish" => Op::TasksDraftPublish(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1103,6 +1118,26 @@ pub struct ApprovalView {
     pub status: String,
     pub created: String,
     pub expires: String,
+    /// 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+}
+
+/// 通知 (`notices.list`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeView {
+    pub id: u64,
+    pub created: String,
+    pub agent: String,
+    /// `action`、`rule`、`parent`、`grant`
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<u64>,
+    /// 相關核准目前的狀態 (主對話的核准在 `pending` 時可取消)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1351,6 +1386,8 @@ mod tests {
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
             r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
             r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
+            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#,
+            r#"{"id":36,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234"}}"#,
             r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
             r#"{"id":38,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#,
             r#"{"id":39,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
@@ -1380,6 +1417,10 @@ mod tests {
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
             // 總覽與誘餌檔：範圍只有三種 (大小寫、空白、數字都不收)，名稱照 Agent / Environment 的規則
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d"}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"../x"}}"#,
+            r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234","path":"/etc"}}"#,
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":" 1h"}}"#,
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"30d"}}"#,
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":1}}"#,

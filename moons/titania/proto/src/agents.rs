@@ -111,6 +111,9 @@ impl<'de> Deserialize<'de> for Parallel {
     }
 }
 
+/// `agents.<名稱>.compact_tokens` 的範圍 (自動壓縮的 context 容量，token)
+pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 20_000..=1_000_000;
+
 /// 自動壓縮：0 關閉，1–100 為開始壓縮的 context 百分比 (`agents.<名稱>.compact`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -129,6 +132,53 @@ impl<'de> Deserialize<'de> for Compact {
             Ok(Self(n))
         } else {
             Err(serde::de::Error::custom("compact must be between 0 and 100"))
+        }
+    }
+}
+
+/// 自動壓縮的 context 容量 (token，[`COMPACT_TOKENS`] 範圍內；`agents.<名稱>.compact_tokens`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct CompactTokens(u32);
+
+impl CompactTokens {
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactTokens {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u32::deserialize(d)?;
+        if COMPACT_TOKENS.contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("compact_tokens is out of range"))
+        }
+    }
+}
+
+/// `agents.<名稱>.read_gate` 的範圍 (bytes)；0 為關閉
+pub const READ_GATE: std::ops::RangeInclusive<u32> = 10_000..=1_000_000;
+
+/// 不帶 offset/limit 讀整份大檔前擋下的大小 (bytes，0 或 [`READ_GATE`] 範圍內；`agents.<名稱>.read_gate`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ReadGate(u32);
+
+impl ReadGate {
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ReadGate {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u32::deserialize(d)?;
+        if n == 0 || READ_GATE.contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("read_gate is out of range"))
         }
     }
 }
@@ -332,6 +382,18 @@ pub struct AgentSave {
     /// 自動壓縮 (0 關閉、1–100 門檻)；`null` 或省略為 Claude Code 的預設
     #[serde(default)]
     pub compact: Option<Compact>,
+    /// 自動壓縮的 context 容量 (token)；`null` 或省略為模型的 context
+    #[serde(default)]
+    pub compact_tokens: Option<CompactTokens>,
+    /// `false` 關閉 1M context；`null` 或省略為 Claude Code 的預設
+    #[serde(default)]
+    pub context_1m: Option<bool>,
+    /// subagent 的模型；`null` 或省略為 Claude Code 的預設
+    #[serde(default)]
+    pub subagent_model: Option<Model>,
+    /// 擋下整份讀取的大小 (bytes，0 關閉)；`null` 或省略為 uran 的預設
+    #[serde(default)]
+    pub read_gate: Option<ReadGate>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -716,6 +778,18 @@ pub struct AgentDetail {
     /// 自動壓縮 (0 關閉、1–100 門檻)；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub compact: Option<u8>,
+    /// 自動壓縮的 context 容量 (token)；`None` 為模型的 context
+    #[serde(default)]
+    pub compact_tokens: Option<u32>,
+    /// `Some(false)` 關閉 1M context
+    #[serde(default)]
+    pub context_1m: Option<bool>,
+    /// subagent 的模型；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub subagent_model: Option<String>,
+    /// 擋下整份讀取的大小 (bytes，0 關閉)；`None` 為 uran 的預設
+    #[serde(default)]
+    pub read_gate: Option<u32>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1488,6 +1562,14 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":20000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":1000000,\"context_1m\":null,\"subagent_model\":null,\"read_gate\":10000",
+            ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":null"),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
@@ -1581,6 +1663,68 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":101"),
+            // read_gate：1–9999、超過上限、負數、字串、小數
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"read_gate\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"read_gate\":9999"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"read_gate\":1000001",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"read_gate\":-1"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"read_gate\":\"40000\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"read_gate\":40000.5",
+            ),
+            // compact_tokens：範圍外、負數、字串、小數；context_1m：非布林；subagent_model：選項注入、大小寫、空白、bidi
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":19999",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":1000001",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":-1",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":\"150000\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":150000.5",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"context_1m\":\"false\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"context_1m\":0"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"subagent_model\":\"--help\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"subagent_model\":\"Sonnet\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"subagent_model\":\"son net\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"subagent_model\":\"sonnet\\u202e\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"subagent_model\":\"\"",
+            ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":-1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":\"70\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":7.5"),

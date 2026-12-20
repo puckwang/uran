@@ -145,6 +145,10 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
+        compact_tokens: a.compact_tokens,
+        context_1m: a.context_1m,
+        subagent_model: a.subagent_model.as_deref().map(|m| mask.field(m)),
+        read_gate: a.read_gate,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -281,6 +285,10 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
+        entry.compact_tokens = a.compact_tokens.map(|c| c.get());
+        entry.context_1m = a.context_1m;
+        entry.subagent_model = a.subagent_model.as_ref().map(|m| m.as_str().to_string());
+        entry.read_gate = a.read_gate.map(|g| g.get());
     }
     // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
     let loosening = loosening
@@ -312,6 +320,48 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     save_config(ctx, cfg, false)?;
     crate::claude::ensure_agent_settings(&ctx.home, &name).map_err(safe)?;
     Ok(json!({}))
+}
+
+/// Agent 經 MCP 的 `tune_self` 調整自己的一個低風險設定 ([`super::self_tune::TUNABLE`])：
+/// 請求要來自這個 Agent 的 Environment (同一個容器內的其他 Agent 仍可冒用，見 docs/security.md)。
+/// 先寫稽核 (`via: mcp`)，再存檔。回傳 (調整前, 調整後)
+pub(super) fn agent_self_set(
+    ctx: &Context,
+    agent: &str,
+    source: Option<&str>,
+    setting: &str,
+    value: &Value,
+    reason: &str,
+) -> std::result::Result<(Value, Value), String> {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let environments = cfg.environments.clone();
+    let entry = cfg
+        .agents
+        .get_mut(agent)
+        .ok_or_else(|| format!("{agent} is not a configured agent"))?;
+    let want = agents::ip_of(&environments, &entry.environment);
+    if want.is_none() || source != want.as_deref() {
+        return Err("tune_self only works from your own Environment".into());
+    }
+    let before = super::self_tune::current(entry, setting);
+    super::self_tune::apply(entry, setting, value).map_err(safe)?;
+    let after = super::self_tune::current(entry, setting);
+    cfg.check().map_err(safe)?;
+    crate::audit::Audit::open_host(&ctx.home.root)
+        .and_then(|a| {
+            a.try_record(
+                "settings_changed",
+                json!({"key": format!("agents.{agent}.{setting}"), "op": "set", "before": before, "value": after,
+                       "loosening": false, "via": "mcp", "agent": agent, "reason": reason}),
+            )
+        })
+        .map_err(|e| {
+            dlog!("audit: {}", safe(e));
+            "the audit log cannot be written, so the change was refused".to_string()
+        })?;
+    save_config(ctx, cfg, false)?;
+    crate::claude::ensure_agent_settings(&ctx.home, agent).map_err(safe)?;
+    Ok((before, after))
 }
 
 pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &AgentFile) -> OpResult {
