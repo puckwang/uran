@@ -23,7 +23,9 @@ import {
   visibleFrom,
   WINDOW,
   permitState,
+  permitSections,
   preview,
+  reactionOf,
   resumable,
   shown,
   toolSummary,
@@ -63,7 +65,7 @@ describe("看不見的字元", () => {
     expect(items[1]).toMatchObject({ kind: "tool", tool: `Ba${R}sh`, summary: `ls${R}` });
   });
 
-  it("Agent 只回 👍 或 👀 時標在使用者最後一則訊息上，不顯示為回覆", () => {
+  it("Agent 只回一個表情時標在使用者最後一則訊息上，不顯示為回覆", () => {
     const items = groupEvents([
       ev(1, "user", { text: "先等等" }),
       ev(2, "text", { text: " 👀\n" }),
@@ -72,11 +74,51 @@ describe("看不見的字元", () => {
       ev(5, "text", { text: "👍 好" }),
       ev(6, "text", { text: "🎉" }),
     ]);
-    expect(items.map((i) => i.kind)).toEqual(["user", "user", "text", "text"]);
+    expect(items.map((i) => i.kind)).toEqual(["user", "user", "text"]);
     expect(items[0]).toMatchObject({ kind: "user", reaction: "👍" });
-    expect(items[1]).not.toHaveProperty("reaction");
+    expect(items[1]).toMatchObject({ kind: "user", reaction: "🎉" });
     // 前面沒有使用者訊息時照常顯示
     expect(groupEvents([ev(1, "text", { text: "👀" })])).toMatchObject([{ kind: "text", text: "👀" }]);
+  });
+
+  it("回覆以常用的反應表情結尾時：表情標在使用者的訊息上，其餘文字照常顯示", () => {
+    const items = groupEvents([ev(1, "user", { text: "改好了嗎" }), ev(2, "text", { text: "已改好，測試通過 👍️" })]);
+    expect(items).toMatchObject([{ kind: "user", reaction: "👍️" }, { kind: "text", text: "已改好，測試通過" }]);
+  });
+
+  it.each([
+    ["表情前沒有空白", "完成👍"],
+    ["不是常用的反應表情", "部署完成 🐛"],
+    ["表情不在結尾", "👍 好"],
+  ])("%s時照常顯示為回覆", (_, text) => {
+    const items = groupEvents([ev(1, "user", { text: "x" }), ev(2, "text", { text })]);
+    expect(items[0]).not.toHaveProperty("reaction");
+    expect(items[1]).toMatchObject({ kind: "text", text });
+  });
+
+  it("截斷的文字不當成反應", () => {
+    const items = groupEvents([ev(1, "user", { text: "x" }), ev(2, "text", { text: "👍", truncated: true })]);
+    expect(items[0]).not.toHaveProperty("reaction");
+  });
+
+  it("膚色與 ZWJ 組合的表情算一個", () => {
+    expect(reactionOf("👍🏽")).toEqual({ reaction: "👍🏽", rest: "" });
+    expect(reactionOf("👨‍💻")).toEqual({ reaction: "👨‍💻", rest: "" });
+    expect(reactionOf("👍👍")).toBeNull();
+  });
+
+  it("結尾表情只在短的單行回覆算反應：清單、表格、多行、長文的結尾表情是內容", () => {
+    expect(reactionOf("好，已完成 ✅")).toEqual({ reaction: "✅", rest: "好，已完成" });
+    expect(reactionOf("- build ✅\n- lint ✅\n- test ✅")).toBeNull();
+    expect(reactionOf("- test ✅")).toBeNull();
+    expect(reactionOf("* test ✅")).toBeNull();
+    expect(reactionOf("3. test ✅")).toBeNull();
+    expect(reactionOf("| test | ✅")).toBeNull();
+    expect(reactionOf("第一行\n好 👍")).toBeNull();
+    expect(reactionOf(`${"字".repeat(80)} 👍`)).toBeNull();
+    expect(reactionOf(`${"字".repeat(77)} 👍`)).toEqual({ reaction: "👍", rest: "字".repeat(77) });
+    // 整則只有一個表情：不受長度與行數限制
+    expect(reactionOf("  🎉\n")).toEqual({ reaction: "🎉", rest: "" });
   });
 
   it("主對話的指示標出來源，notice 單獨顯示，來源經過清洗", () => {
@@ -335,5 +377,59 @@ describe("noticeLines", () => {
   });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
+  });
+});
+
+describe("權限詢問依 tool 分段", () => {
+  it("Write：檔案與內容 (原本的換行)", () => {
+    const s = permitSections("Write", JSON.stringify({ file_path: "/w/a.ts", content: "line1\nline2" }, null, 2));
+    expect(s).toEqual([
+      { label: "檔案", text: "/w/a.ts", code: false },
+      { label: "內容", text: "line1\nline2", code: true },
+    ]);
+  });
+  it("Edit、MultiEdit、Bash", () => {
+    expect(permitSections("Edit", JSON.stringify({ file_path: "a", old_string: "x", new_string: "y", replace_all: true }))?.map((s) => s.label)).toEqual(["檔案", "取代 (全部)", "改成"]);
+    expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y" }] }))?.map((s) => s.label)).toEqual(["檔案", "取代 1", "改成 1"]);
+    expect(permitSections("Bash", JSON.stringify({ command: "ls\n-la", description: "list" }))).toEqual([
+      { label: "指令", text: "ls\n-la", code: true },
+      { label: "說明", text: "list", code: false },
+    ]);
+  });
+  it("內容經過清洗 (bidi 等換成 �)", () => {
+    expect(permitSections("Write", JSON.stringify({ file_path: "a\u202eb", content: "x\u2066y" }))).toEqual([
+      { label: "檔案", text: `a${R}b`, code: false },
+      { label: "內容", text: `x${R}y`, code: true },
+    ]);
+  });
+  it("認不得的 tool、不是 JSON 物件、缺欄位時照原樣", () => {
+    expect(permitSections("WebFetch", JSON.stringify({ url: "https://x" }))).toBeNull();
+    expect(permitSections("Write", "{not json")).toBeNull();
+    expect(permitSections("Write", "[]")).toBeNull();
+    expect(permitSections("Bash", JSON.stringify({ cmd: "ls" }))).toBeNull();
+  });
+
+  it("沒有分段的欄位逐一列出，不藏在完整輸入裡 (Bash 的 dangerouslyDisableSandbox、型別不對的欄位、清洗)", () => {
+    expect(permitSections("Bash", JSON.stringify({ command: "ls", description: "list", dangerouslyDisableSandbox: true, timeout: 600000 }))).toEqual([
+      { label: "指令", text: "ls", code: true },
+      { label: "說明", text: "list", code: false },
+      { label: "dangerouslyDisableSandbox", text: "true", code: true },
+      { label: "timeout", text: "600000", code: true },
+    ]);
+    // replace_all 不是布林 (字串以 JSON 顯示，看得出不是布林)
+    expect(permitSections("Edit", JSON.stringify({ file_path: "a", old_string: "x", new_string: "y", replace_all: "yes" }))?.map((s) => [s.label, s.text])).toEqual([
+      ["檔案", "a"],
+      ["取代", "x"],
+      ["改成", "y"],
+      ["replace_all", '"yes"'],
+    ]);
+    // 多出的欄位、名稱含 bidi
+    expect(permitSections("Write", JSON.stringify({ file_path: "a", content: "x", ["mode\u202e"]: { a: 1 } }))?.at(-1)).toEqual({ label: `mode${R}`, text: '{"a":1}', code: true });
+    // Bash 的 edits 不是 MultiEdit 的欄位：照樣列出
+    expect(permitSections("Bash", JSON.stringify({ command: "ls", edits: [] }))?.map((s) => s.label)).toEqual(["指令", "edits"]);
+    // MultiEdit 的項目有不認得的欄位或形狀：整段照原樣顯示
+    expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y", extra: 1 }] }))).toBeNull();
+    expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: ["x"] }))).toBeNull();
+    expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y", replace_all: true }] }))?.map((s) => s.label)).toEqual(["檔案", "取代 1 (全部)", "改成 1"]);
   });
 });

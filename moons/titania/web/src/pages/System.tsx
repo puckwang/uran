@@ -4,7 +4,7 @@ import type { ContainerStat, LogEntry, LogSource, LogView, OutdatedEnv, SystemAp
 import { BarCell } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
-import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
+import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
 import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
 import { serviceAbout, serviceRole } from "../lib/services";
@@ -21,13 +21,13 @@ export function appliedText(r: SystemApplied | null | undefined): string {
   return parts.length > 0 ? parts.join("；") : "已送出套用";
 }
 
-/** 設定已改變、需要重建的 Environment 容器 */
+/** 設定已改變、需要重建的環境容器 */
 function OutdatedBanner({ list, busy, onApply }: { list: OutdatedEnv[]; busy: boolean; onApply: () => void }) {
   return (
-    <div className="sys-outdated" role="region" aria-label="待重建的 Environment">
+    <div className="sys-outdated" role="region" aria-label="待重建的環境">
       <Icon name="alert" />
       <div className="sys-outdated-b">
-        <p className="sys-outdated-h">{list.length} 個 Environment 容器的設定已變更，重建後才生效</p>
+        <p className="sys-outdated-h">{list.length} 個環境容器的設定已變更，重建後才生效</p>
         <ul>
           {list.map((o) => (
             <li key={o.environment}>
@@ -204,6 +204,7 @@ export function System() {
             </tbody>
           </table>
         </div>
+        <GridCount n={rows.length} />
       </div>
       {log && <LogPanel key={log} source={log} onClose={() => setLog(null)} />}
     </div>

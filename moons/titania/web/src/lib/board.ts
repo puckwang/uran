@@ -214,7 +214,7 @@ export function waitReason(reason: string): WaitReason {
   if (reason.endsWith("; Auto does not start it")) return { text: "permission mode 是 plan，Auto 不執行", attention: true };
   if (reason === "the GitLab connector (oberon) is not connected") return { text: "GitLab connector 未連線", attention: true };
   if (reason === "cannot read the decoy locks") return { text: "讀不到誘餌檔的鎖", attention: true };
-  if (reason.includes("decoy")) return { text: "Environment 被誘餌檔鎖住", attention: true };
+  if (reason.includes("decoy")) return { text: "環境被誘餌檔鎖住", attention: true };
   return { text: reason, attention: false };
 }
 

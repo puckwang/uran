@@ -1,4 +1,4 @@
-// 改名對話框 (Agent、Environment 共用)：名稱格式先在前端檢查，伺服器的錯誤顯示在欄位或表單下方
+// 改名對話框 (Agent、環境共用)：名稱格式先在前端檢查，伺服器的錯誤顯示在欄位或表單下方
 
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";

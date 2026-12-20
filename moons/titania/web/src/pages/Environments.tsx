@@ -1,4 +1,4 @@
-// Environment：Agent 執行的環境 (網域與套件清單、套件請求、容器的生命週期、CLAUDE.md) 與轉送 (容器內 listen 的 port)。
+// 環境：Agent 執行的環境 (網域與套件清單、套件請求、容器的生命週期、CLAUDE.md) 與轉送 (容器內 listen 的 port)。
 // 清單頁 #/environments；編輯頁 #/environments/<名稱> (新增為 #/environments/_new；Claude 設定在 EnvClaude.tsx)
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
@@ -7,6 +7,7 @@ import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, Liste
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
+import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { RenameDialog } from "../components/RenameDialog";
@@ -117,9 +118,9 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
   };
 }
 
-// ---------- 清單頁：每個 Environment 的摘要、listen 的 port 與轉送 ----------
+// ---------- 清單頁：每個環境的摘要、listen 的 port 與轉送 ----------
 
-/** Environment 改名的說明 */
+/** 環境改名的說明 */
 const ENV_RENAME_FACTS = [
   ["跟著改", "使用它的 Agent、轉送、CLAUDE.md 與 settings.json"],
   ["容器", "停止的容器先移除，下次使用時以新名稱建立 (/tmp 與背景程序不保留)"],
@@ -128,7 +129,7 @@ const ENV_RENAME_FACTS = [
 
 /** 轉送的說明 (「轉送」標題旁的 ⓘ) */
 const FORWARD_HELP =
-  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1。暫時轉送可以指定主機的 port (1024 以上；兩個 Environment 用同一個 port 時改用不同的主機 port)，到期後自動停止；永久轉送的主機 port 與容器相同 (1024 以上)，寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
+  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1。暫時轉送可以指定主機的 port (1024 以上；兩個環境用同一個 port 時改用不同的主機 port)，到期後自動停止；永久轉送的主機 port 與容器相同 (1024 以上)，寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
 
 /** 轉送的事實 (暫時與永久共用)；主機的 port 未定時 (暫時轉送的對話框) 只寫容器的 port */
 const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null = p.port): Fact[] => [
@@ -336,9 +337,10 @@ export function Environments() {
   const rows = envs.data ?? [];
   return (
     <div className="page">
-      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Environment" />
+      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="環境" />
+      <SettingsSide current="environments">
       <CmdBar>
-        <Cmd icon="add" label="新增 Environment" onClick={() => go({ page: "environment", name: null })} />
+        <Cmd icon="add" label="新增環境" onClick={() => go({ page: "environment", name: null })} />
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
       </CmdBar>
@@ -359,6 +361,7 @@ export function Environments() {
           />
         ))}
       </div>
+      </SettingsSide>
       {ask?.kind === "temporary" && (
         <MinutesDialog
           open
@@ -435,7 +438,7 @@ function Group({ title, help, id, children }: { title: string; help?: string; id
   );
 }
 
-/** Environment 頁的區段 (頁首的區段導覽) */
+/** 環境頁的區段 (頁首的區段導覽) */
 const ENV_SECTIONS = [
   { id: "env-sec-domains", label: "網域" },
   { id: "env-sec-packages", label: "套件" },
@@ -449,10 +452,10 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   const list = useApi<EnvironmentView[]>("/api/environments", POLL);
   const current = name === null ? null : (list.data?.find((e) => e.name === name) ?? null);
   const missing = name !== null && list.data !== null && current === null;
-  const title = name === null ? "新增 Environment" : clean(name);
+  const title = name === null ? "新增環境" : clean(name);
   return (
     <div className="page">
-      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Environment", href: LIST }]} title={title} />
+      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />
       {name !== null && list.initial && (
         <div className="detail">
           <span className="skel skel-line" aria-hidden="true" />
@@ -460,7 +463,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
       )}
       {missing && (
         <>
-          <MessageBar error={`找不到 Environment ${name}`} />
+          <MessageBar error={`找不到環境 ${name}`} />
           <div className="detail">
             <a href={LIST}>回到 Environment</a>
           </div>
@@ -538,7 +541,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
           {canDelete && (
             <>
               <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={del.busy} />
-              <Cmd icon="x" label="刪除 Environment" danger busy={del.busy} disabled={agents.length > 0} onClick={() => setAsking(true)} />
+              <Cmd icon="x" label="刪除環境" danger busy={del.busy} disabled={agents.length > 0} onClick={() => setAsking(true)} />
               <CmdSep />
             </>
           )}
@@ -548,7 +551,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
         {!isNew && <SectionNav label="區段" items={ENV_SECTIONS} />}
-        <form aria-label="Environment 設定" onSubmit={(e) => void submit(e)} noValidate>
+        <form aria-label="環境設定" onSubmit={(e) => void submit(e)} noValidate>
           {!isNew && agents.length > 0 && (
             <p className="env-note env-top env-agents">
               使用中的 Agent
@@ -590,10 +593,10 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
           </Group>
           <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
             {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
-            {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個 Environment 的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
+            {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個環境的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
             <span className="sp" />
             <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
-              {isNew ? "建立 Environment" : "儲存 Environment 設定"}
+              {isNew ? "建立環境" : "儲存環境設定"}
             </Btn>
           </div>
           <MessageBar error={save.error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
@@ -603,7 +606,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       {canDelete && (
         <RenameDialog
           open={renaming}
-          kind="Environment"
+          kind="環境"
           name={d.name}
           path="/api/environments/rename"
           facts={ENV_RENAME_FACTS}
@@ -615,12 +618,12 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         />
       )}
       <Confirm
-        message={asking ? `刪除 Environment ${d.name}？` : null}
+        message={asking ? `刪除環境 ${d.name}？` : null}
         facts={[
           ["移除", "容器與它的設定"],
           ["永久轉送", "一併移除"],
         ]}
-        title="刪除 Environment"
+        title="刪除環境"
         confirmLabel="刪除"
         typeName={d.name}
         danger

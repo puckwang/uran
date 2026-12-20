@@ -115,3 +115,24 @@ export function useFilteredPage<T, F>(rows: readonly T[] | null, filters: F, mat
   const view = useMemo(() => slicePage(filtered, page, size), [filtered, page, size]);
   return { ...view, setPage };
 }
+
+/** 無限捲動累積的頁 (伺服器分頁)：篩選 (`key`) 改變時重來 */
+export interface PageAcc<T> {
+  key: string;
+  pages: ReadonlyMap<number, readonly T[]>;
+}
+
+/** 加入一頁的結果 (第 1 頁或換篩選時清掉之前的頁；重新讀取同一頁時取代) */
+export function accPage<T>(prev: PageAcc<T>, key: string, page: number, items: readonly T[]): PageAcc<T> {
+  const pages = new Map(prev.key === key && page !== 1 ? prev.pages : []);
+  pages.set(page, items);
+  return { key, pages };
+}
+
+/** 從第 1 頁起連續的頁接起來 (中間缺頁時只到缺頁之前) */
+export function accRows<T>(acc: PageAcc<T>, key: string): T[] {
+  if (acc.key !== key) return [];
+  const out: T[] = [];
+  for (let p = 1; acc.pages.has(p); p++) out.push(...acc.pages.get(p)!);
+  return out;
+}

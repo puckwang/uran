@@ -1306,6 +1306,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
+        Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
@@ -3080,6 +3081,25 @@ mod tests {
         assert_eq!(r["error"], format!("task {task} is already done"));
         let r = call(&c, r#"{"id":5,"op":"tasks.cancel","actor":"uran","args":{"id":99}}"#);
         assert_eq!(r["error"], "task 99 does not exist");
+        // clone 建立的 repo 任務 (session 結束後仍持有)：不算卡住
+        let ext = crate::tasks::External {
+            kind: "repo".into(),
+            project_id: 7,
+            iid: 0,
+            note_id: None,
+            author: "main".into(),
+            web_url: String::new(),
+            path: "g/app".into(),
+            creator: "main".into(),
+        };
+        s.add_claimed_external("clone g/app", "clone:main:7", &ext, "main")
+            .unwrap();
+        let r = call(&c, r#"{"id":6,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&json!("off"), &json!(null)),
+            "{r}"
+        );
         let log = audit_lines(&c);
         assert!(
             !log.contains("approvals.decide") && !log.contains("tasks.cancel"),

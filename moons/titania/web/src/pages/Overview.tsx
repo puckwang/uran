@@ -1,6 +1,6 @@
 // 總覽 (#/)：可自訂的 widget (4 欄格線)。順序、大小、隱藏、時間範圍與各 widget 的設定存在這個瀏覽器 (lib/dashboard.ts)。
 // 頂端列固定 (不是 widget)：狀態、訂閱配額、更新、時間範圍、自訂。
-// 細節在右側的側邊欄 (widget 標題、Agent、Environment、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
+// 細節在右側的側邊欄 (widget 標題、Agent、環境、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
 // 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
@@ -103,7 +103,7 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
     name: "系統",
     icon: "server",
     to: "#/system",
-    info: "CPU、RAM、Swap 依 Agent、Environment 容器本身、uran 其他容器、系統 (容器以外) 分色；HDD 為主機上資料目錄所在的磁碟 (workspace 在另一個磁碟時另列一條)。滑過長條看趨勢 (虛線為警示門檻)，點列在側邊欄開啟。門檻在齒輪調整。",
+    info: "CPU、RAM、Swap 依 Agent、環境容器本身、uran 其他容器、系統 (容器以外) 分色；HDD 為主機上資料目錄所在的磁碟 (workspace 在另一個磁碟時另列一條)。滑過長條看趨勢 (虛線為警示門檻)，點列在側邊欄開啟。門檻在齒輪調整。",
     aside: (s) => <SystemAside s={s} />,
     settings: (s) => <SystemSettings s={s} />,
     body: (s) => <SystemBody s={s} />,
@@ -138,9 +138,9 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
   },
   logs: { name: "Logs", icon: "log", to: "#/system", info: "等級依訊息中的字樣分類 (error、warn、info)；點列在側邊欄看完整訊息。", body: (s, full) => <LogsBody s={s} full={full} /> },
   quota: { src: "quota", name: "訂閱配額", icon: "clock", to: "#/settings", info: "Claude 訂閱的用量 (agent 的 statusLine 回報，僅供參考)；頂端列也有。", body: (s) => <QuotaBody s={s} /> },
-  envs: { src: "sys", name: "Environment", icon: "box", to: "#/environments", info: "各 Environment 的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
+  envs: { src: "sys", name: "環境", icon: "box", to: "#/environments", info: "各環境的容器與其中的 Agent、用量；點列在側邊欄開啟。", body: (s, full) => <EnvsBody s={s} full={full} /> },
   portia: { name: "Portia 套件", icon: "box", to: "#/audit/packages", info: "最近 24 小時的套件請求與拒絕 (要啟動報表容器，不自動更新)；學習模式結束後待勾選時標示。", body: () => <PortiaBody /> },
-  forward: { name: "轉送", icon: "external", to: "#/environments", info: "Environment 的 port 轉送到主機的 127.0.0.1。", body: (s) => <ForwardBody s={s} /> },
+  forward: { name: "轉送", icon: "external", to: "#/environments", info: "環境的 port 轉送到主機的 127.0.0.1。", body: (s) => <ForwardBody s={s} /> },
   glmine: {
     name: "我的 GitLab",
     icon: "gitlab",
@@ -338,7 +338,7 @@ function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () =>
 /** 連結的頁名 (側邊欄的「開啟 X 頁」) */
 function pageName(href: string): string {
   const p = href.replace(/^#\//, "").split(/[/?]/)[0] ?? "";
-  const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: " Environment ", auto: " Auto ", approvals: "核准", settings: "設定" };
+  const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: "環境", auto: " Auto ", approvals: "核准", settings: "設定" };
   return names[p] ?? "";
 }
 
@@ -354,7 +354,7 @@ export function Overview({ task = null }: { task?: number | null }) {
   const [, setCardMin] = useCardMin();
   const [, setDoneMin] = useDoneMin();
   const [dragging, setDragging] = useState<WidgetId | null>(null);
-  // 側邊欄的堆疊：從側邊欄內再開 (列、Agent、Environment) 時疊上去，可返回；從總覽開時重新開始
+  // 側邊欄的堆疊：從側邊欄內再開 (列、Agent、環境) 時疊上去，可返回；從總覽開時重新開始
   const [stack, setStack] = useState<BladeTarget[]>([]);
   const target = stack.length > 0 ? stack[stack.length - 1]! : null;
   const setTarget = (t: BladeTarget | null) => setStack(t === null ? [] : [t]);
@@ -434,7 +434,7 @@ export function Overview({ task = null }: { task?: number | null }) {
   };
   const bladeTitle =
     target === null ? "" : target.kind === "widget" ? WIDGETS[target.id].name : target.kind === "row" ? target.title : target.kind === "status" ? (STATES.find((x) => x.key === target.key)?.label ?? "") : target.name;
-  // 標題下的種類：widget、Agent、Environment；清單的列為來源 widget (堆疊中前一個) 的名稱
+  // 標題下的種類：widget、Agent、環境；清單的列為來源 widget (堆疊中前一個) 的名稱
   const from = stack.length > 1 ? stack[stack.length - 2] : null;
   const bladeSub =
     target === null
@@ -444,7 +444,7 @@ export function Overview({ task = null }: { task?: number | null }) {
         : target.kind === "gitlab"
           ? refLabel(target.ref)
         : target.kind === "env"
-          ? "Environment"
+          ? "環境"
           : target.kind === "widget"
             ? "Widget"
             : target.kind === "status"
@@ -521,7 +521,7 @@ export function Overview({ task = null }: { task?: number | null }) {
               <Icon name="gear" size={14} /> 設定 GitLab
             </a>
             <a className="btn" href={href({ page: "environments" })}>
-              <Icon name="box" size={14} /> Environment
+              <Icon name="box" size={14} /> 環境
             </a>
           </section>
         )}

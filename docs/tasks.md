@@ -42,6 +42,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 規則：只能看、改自己的
         - core 在 agent 的容器內以 agent 身分執行 `git diff`，不在主機上執行
         - 關閉 fsmonitor、hooks、external diff、textconv
+        - 不讀全域的 gitattributes：agent 容器把 lock 檔設為不顯示 diff，checklist 仍列出 lock 檔的變更
         - repo 的 clean filter 仍會執行，所以請求要來自 agent 所屬 Environment 的容器
         - core 比對來源 IP 與 Environment 的固定 IP，不符或沒有來源 IP 時拒絕
         - 每份 2000 項、每項 16 個 tag

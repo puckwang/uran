@@ -1,9 +1,9 @@
-// Agent、任務、Environment 的純函式：名稱檢查、執行時間、順序、MR 參照、清單模式的文字
+// Agent、任務、環境的純函式：名稱檢查、執行時間、順序、MR 參照、清單模式的文字
 
 import type { Check } from "./validate";
 import { clean } from "./text";
 
-/** Agent 與 Environment 的名稱 (proto 的 Name：`[a-z][a-z0-9-]{0,31}`) */
+/** Agent 與環境的名稱 (proto 的 Name：`[a-z][a-z0-9-]{0,31}`) */
 export function checkName(s: string): Check {
   return /^[a-z][a-z0-9-]{0,31}$/.test(s) ? null : NAME_RULE;
 }
@@ -104,7 +104,7 @@ const WAITING: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^(untrusted; )?assigned to ${AGENT}: start it, or tell ${AGENT} to take it in a chat$`), (m) => `${m[1] ? "不受信任；" : ""}已指派給 ${m[2]}：開始，或在對話中請它接手`],
   [/^(untrusted; )?not assigned: assign it to an agent, or tell an agent to take it in a chat$/, (m) => `${m[1] ? "不受信任；" : ""}未指派：指派給 Agent，或在對話中請 Agent 接手`],
   [/^the GitLab connector \(oberon\) is not connected$/, () => "GitLab connector (oberon) 未連線"],
-  [new RegExp(`^Environment ${AGENT} is locked by a decoy file; check the audit log, then uran decoy ack ${AGENT}$`), (m) => `Environment ${m[1]} 被誘餌檔鎖住`],
+  [new RegExp(`^Environment ${AGENT} is locked by a decoy file; check the audit log, then uran decoy ack ${AGENT}$`), (m) => `環境 ${m[1]} 被誘餌檔鎖住`],
   [/^cannot read the decoy locks$/, () => "讀不到誘餌檔的鎖"],
 ];
 

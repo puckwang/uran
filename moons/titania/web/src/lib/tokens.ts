@@ -1,12 +1,12 @@
 // 建立 token 的連結：帶入名稱、說明與 uran 需要的最小權限 (使用者仍要在對方頁面確認後建立)
 
-/** GitLab bot token 的 scope：To-Do、留言、MR、Issue 都走 REST API，clone 與 push 走 git over HTTPS，`api` 都涵蓋 */
-export const GITLAB_SCOPES = ["api"] as const;
+/** GitLab fine-grained token 要勾的權限 (沒有預填的網址，顯示在提示裡由使用者在頁面上選) */
+export const GITLAB_FINE_GRAINED = "To-Do 讀寫、Code、Merge Request、Work Item、Member 讀、User 讀";
 
 /**
- * GitLab 建立 personal access token 的網址 (`/-/user_settings/personal_access_tokens`，14.1 起可預填 name、scopes)。
+ * GitLab 建立 personal access token 的網址 (`/-/user_settings/personal_access_tokens`)，只帶入 name、description：
+ * 預設用 fine-grained token (不預選 legacy 的 scope；fine-grained 沒有預填權限的網址)。
  * `gitlab.url` 不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時為 null，不產生連結。
- * Fine-grained token 沒有預填的網址，只能在頁面上選。
  */
 export function gitlabTokenUrl(base: string | null | undefined): string | null {
   const raw = (base ?? "").trim();
@@ -21,7 +21,7 @@ export function gitlabTokenUrl(base: string | null | undefined): string | null {
   // 安裝在子路徑 (https://host/gitlab) 時保留路徑
   const path = u.pathname.replace(/\/+$/, "");
   const q = new URLSearchParams({ name: "uran-bot", description: "uran GitLab connector (oberon)" });
-  return `${u.origin}${path}/-/user_settings/personal_access_tokens?${q.toString()}&scopes=${GITLAB_SCOPES.join(",")}`;
+  return `${u.origin}${path}/-/user_settings/personal_access_tokens?${q.toString()}`;
 }
 
 /**

@@ -116,6 +116,8 @@ WebUI 的主對話把工作分給其他 Agent，設計見 [Thread](web/threads.m
     - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
     - 核准者記為 `agent:<名稱>`
 - 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
+- `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
+    - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 
 ## review checklist
 

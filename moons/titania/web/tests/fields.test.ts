@@ -200,7 +200,7 @@ describe("核准的風險", () => {
     expect(approvalRisk("package").icon).toBe("info");
     // Agent 的提問：低風險，原因說明核准不執行任何操作；摘要由 core 加上「<agent> asks:」開頭，假冒 FORCE PUSH 不會開頭
     expect(approvalRisk("ask", "dev asks: FORCE PUSH: replaces abc").risk).toBe("low");
-    expect(approvalRisk("ask").reason).toBe("Agent 請你決定：核准代表同意，不會執行任何操作");
+    expect(approvalRisk("ask").reason).toBe("只是回答，不執行操作");
   });
   it("摘要的前幾行", () => {
     expect(firstLines("a\nb\nc", 5)).toEqual({ head: "a\nb\nc", more: false });
@@ -325,7 +325,7 @@ describe("任務的等待原因", () => {
     expect(waitingReason("untrusted; assigned to dev: start it, or tell dev to take it in a chat")).toBe("不受信任；已指派給 dev：開始，或在對話中請它接手");
     expect(waitingReason("not assigned: assign it to an agent, or tell an agent to take it in a chat")).toBe("未指派：指派給 Agent，或在對話中請 Agent 接手");
     expect(waitingReason("the GitLab connector (oberon) is not connected")).toBe("GitLab connector (oberon) 未連線");
-    expect(waitingReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toBe("Environment web 被誘餌檔鎖住");
+    expect(waitingReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toBe("環境 web 被誘餌檔鎖住");
     expect(waitingReason("cannot read the decoy locks")).toBe("讀不到誘餌檔的鎖");
   });
   it("不認得的照原樣 (部分符合、大小寫不同、前後多字、名稱不一致)", () => {

@@ -114,7 +114,7 @@ export interface ToolResult {
 
 export type Item =
   /** from：來自主對話時為主對話的 Agent，使用者輸入時為 null */
-  /** reaction：Agent 只以表情回覆 (👍、👀) 時標在使用者的訊息上 */
+  /** reaction：Agent 的回覆只有表情或以反應表情結尾時，標在使用者的訊息上 */
   | { kind: "user"; seq: number; text: string; from: string | null; reaction?: Reaction }
   /** 系統說明 (例如 Thread 的指示來源) */
   | { kind: "notice"; seq: number; text: string }
@@ -126,13 +126,32 @@ export type Item =
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   | { kind: "other"; seq: number; name: string };
 
-/** Agent 只回這兩個表情時不顯示為回覆，改標在使用者最後一則訊息上 */
-export const REACTIONS = ["👍", "👀"] as const;
-export type Reaction = (typeof REACTIONS)[number];
+/** 回覆結尾、前面有空白時當成反應的表情 (整則只有一個表情時不限種類) */
+export const REACTIONS = ["👍", "👀", "✅", "🙏", "🎉", "👌", "👏", "💪", "🚀", "🙂", "😊", "❤️"] as const;
+export type Reaction = string;
 
-export function reactionOf(text: string): Reaction | null {
+/** 一個表情 (含膚色、VS16、ZWJ 組合) */
+const EMOJI = "\\p{Extended_Pictographic}(?:\\u{FE0F}|\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\u{FE0F}|\\p{Emoji_Modifier})?)*";
+const ONLY = new RegExp(`^(${EMOJI})$`, "u");
+const TAIL = new RegExp(`(^|\\s)(${EMOJI})$`, "u");
+/** 結尾表情當成反應的回覆長度上限 (字元)：只限短的一句話 */
+const TAIL_MAX = 80;
+/** 清單項目或表格列：結尾的表情是內容 (例如每項的狀態)，不是反應 */
+const LIST_LINE = /^\s*(?:[-*+]|\d+[.)]|\|)\s/;
+
+/**
+ * 回覆的表情反應：整則只有一個表情，或短的單行回覆結尾是常用的反應表情 (前面有空白；清單項目與表格列除外)。
+ * 回傳表情與去掉表情後的文字 (空字串時不顯示為回覆)；不是時為 null
+ */
+export function reactionOf(text: string): { reaction: Reaction; rest: string } | null {
   const t = text.trim();
-  return (REACTIONS as readonly string[]).includes(t) ? (t as Reaction) : null;
+  const only = ONLY.exec(t);
+  if (only) return { reaction: only[1]!, rest: "" };
+  if ([...t].length > TAIL_MAX || t.includes("\n") || LIST_LINE.test(t)) return null;
+  const tail = TAIL.exec(t);
+  const base = (x: string) => x.replace(/\u{FE0F}/gu, "");
+  if (!tail || !REACTIONS.some((e) => base(e) === base(tail[2]!))) return null;
+  return { reaction: tail[2]!, rest: t.slice(0, tail.index).trimEnd() };
 }
 
 /**
@@ -153,17 +172,20 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         break;
       case "text": {
         const text = cleanBlock(e.text);
-        const reaction = reactionOf(text);
+        // 截斷的文字結尾不是真正的結尾
+        const r = e.truncated === true ? null : reactionOf(text);
         let user: Extract<Item, { kind: "user" }> | undefined;
-        for (let k = out.length - 1; k >= 0 && reaction !== null; k--) {
+        for (let k = out.length - 1; k >= 0 && r !== null; k--) {
           const it = out[k]!;
           if (it.kind === "user") {
             user = it;
             break;
           }
         }
-        if (reaction !== null && user !== undefined) user.reaction = reaction;
-        else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true });
+        if (r !== null && user !== undefined) {
+          user.reaction = r.reaction;
+          if (r.rest !== "") out.push({ kind: "text", seq: e.seq, text: r.rest, truncated: false });
+        } else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true });
         break;
       }
       case "tool_use": {
@@ -450,3 +472,46 @@ export function noticeLines(text: string): NoticeLine[] {
 
 /** Thread 通知的狀態文字 */
 export const WAKE_TEXT: Record<"waiting" | "review" | "idle" | "failed", string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗" };
+
+/** 權限詢問分段顯示的欄位 (其餘欄位另外逐一列出) */
+const SHOWN_KEYS = new Set(["file_path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits", "command", "description"]);
+
+/** 權限詢問的輸入依 tool 分段顯示 (檔案內容以原本的換行顯示，不是 JSON 字串的 `\n`)；認不得或解析失敗時為 null (照原樣顯示) */
+export function permitSections(tool: string, input: string): { label: string; text: string; code: boolean }[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(input);
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const str = (k: string) => (typeof o[k] === "string" ? cleanBlock(o[k] as string) : null);
+  const path = str("file_path") ?? str("notebook_path");
+  const name = tool.replace(/^mcp__\w+__/, "");
+  const out: { label: string; text: string; code: boolean }[] = [];
+  if (path !== null) out.push({ label: "檔案", text: path, code: false });
+  if (name === "Write" && str("content") !== null) out.push({ label: "內容", text: str("content")!, code: true });
+  else if (name === "Edit" && str("old_string") !== null && str("new_string") !== null) {
+    out.push({ label: o.replace_all === true ? "取代 (全部)" : "取代", text: str("old_string")!, code: true }, { label: "改成", text: str("new_string")!, code: true });
+  } else if (name === "MultiEdit" && Array.isArray(o.edits)) {
+    for (const [i, e] of o.edits.entries()) {
+      // 每項只認得 old_string、new_string、replace_all；其他形狀照原樣顯示 (不漏掉任何欄位)
+      if (typeof e !== "object" || e === null || Array.isArray(e)) return null;
+      const ed = e as Record<string, unknown>;
+      if (typeof ed.old_string !== "string" || typeof ed.new_string !== "string" || Object.keys(ed).some((k) => !["old_string", "new_string", "replace_all"].includes(k))) return null;
+      out.push({ label: ed.replace_all === true ? `取代 ${i + 1} (全部)` : `取代 ${i + 1}`, text: cleanBlock(ed.old_string), code: true }, { label: `改成 ${i + 1}`, text: cleanBlock(ed.new_string), code: true });
+    }
+  } else if (name === "Bash" && str("command") !== null) {
+    out.push({ label: "指令", text: str("command")!, code: true });
+    if (str("description") !== null) out.push({ label: "說明", text: str("description")!, code: false });
+  } else return null;
+  // 沒有分段顯示的欄位 (例如 Bash 的 dangerouslyDisableSandbox、run_in_background) 逐一列出，不藏在「完整輸入」裡
+  for (const [k, val] of Object.entries(o)) {
+    const isShown = SHOWN_KEYS.has(k) && (k === "replace_all" ? typeof val === "boolean" : k === "edits" ? name === "MultiEdit" : typeof val === "string");
+    if (isShown) continue;
+    // 一律以 JSON 顯示：字串 "true" 與布林 true 看得出差別
+    out.push({ label: clean(k), text: cleanBlock(JSON.stringify(val)), code: true });
+  }
+  return out.length > 0 ? out : null;
+}
