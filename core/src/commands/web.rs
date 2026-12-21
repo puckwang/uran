@@ -4222,6 +4222,87 @@ mod tests {
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
     }
 
+    /// 只改模型 (WebUI 只在改過時送 modes、thread_depth、effort)：省略的三者保留原值，不關掉指揮與任務佇列；
+    /// 有送時才改 (effort 的 null 為清除)；之後再變寬仍記 loosening
+    #[test]
+    fn agents_save_keeps_omitted_modes() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosening = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        let saved = || {
+            let a = Config::load(&c.home).unwrap().agents["lead"].clone();
+            (a.modes, a.thread_depth, a.effort, a.model)
+        };
+        assert_eq!(
+            save(json!({"modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "high"}))["ok"],
+            true
+        );
+        let on = (
+            vec!["coordinate".to_string(), "tasks".to_string()],
+            2,
+            Some("high".to_string()),
+            None,
+        );
+        assert_eq!(saved(), on);
+        // 只改模型：三者不變、不是放寬
+        assert_eq!(save(json!({"model": "sonnet"}))["ok"], true);
+        assert_eq!(saved(), (on.0.clone(), on.1, on.2.clone(), Some("sonnet".to_string())));
+        assert!(!loosening(), "model only");
+        // 有送才改：關掉任務佇列、層數變小、effort 清除 (null)
+        assert_eq!(
+            save(json!({"model": "sonnet", "modes": ["coordinate"], "thread_depth": 1, "effort": null}))["ok"],
+            true
+        );
+        assert_eq!(
+            saved(),
+            (vec!["coordinate".to_string()], 1, None, Some("sonnet".to_string()))
+        );
+        assert!(!loosening(), "narrower");
+        // 再改模型：仍保留 (清除後的 effort 也不會變回來)
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert_eq!(
+            saved(),
+            (vec!["coordinate".to_string()], 1, None, Some("opus".to_string()))
+        );
+        // 變寬仍記 loosening：只送層數、只送模式
+        assert_eq!(save(json!({"model": "opus", "thread_depth": 3}))["ok"], true);
+        assert!(loosening(), "deeper");
+        assert_eq!(saved().1, 3);
+        assert_eq!(
+            save(json!({"model": "opus", "modes": ["coordinate", "tasks"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "tasks on");
+        assert_eq!(saved().0, ["coordinate", "tasks"]);
+        // 新建時省略為預設 (只有對話、1 層)
+        let new = call(
+            &c,
+            &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+                "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": []}})
+            .to_string(),
+        );
+        assert_eq!(new["ok"], true);
+        let fresh = Config::load(&c.home).unwrap().agents["fresh"].clone();
+        assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
+    }
+
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
     #[test]
     fn agents_are_deleted_only_when_idle() {

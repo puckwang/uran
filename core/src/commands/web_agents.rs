@@ -259,9 +259,16 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().to_vec();
-        entry.modes = a.modes.items().to_vec();
-        entry.thread_depth = a.thread_depth.get();
-        entry.effort = a.effort.as_ref().map(|e| e.as_str().to_string());
+        // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
+        if let Some(m) = &a.modes {
+            entry.modes = m.items().to_vec();
+        }
+        if let Some(d) = a.thread_depth {
+            entry.thread_depth = d.get();
+        }
+        if let Some(e) = &a.effort {
+            entry.effort = e.as_ref().map(|e| e.as_str().to_string());
+        }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());

@@ -2835,8 +2835,18 @@ async fn auto_and_learn_writes_are_strict() {
             json!({"name": "rev", "environment": "web",
                    "model": "opus", "permission_mode": "acceptEdits", "coordinates": ["b"],
                    "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
+                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
+        ),
+        // 省略的 modes、thread_depth、effort 轉送時仍省略 (core 保留原值)；effort 的 null 照送 (清除)
+        (
+            "/api/agents/save",
+            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":null,"coordinates":[],"effort":null}"#,
+            "agents.save",
+            json!({"name": "rev", "environment": "web",
+                   "model": "opus", "permission_mode": null, "coordinates": [],
+                   "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
                    "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": [],
-                   "modes": [], "thread_depth": 1, "effort": null}),
+                   "effort": null}),
         ),
         (
             "/api/agents/save",

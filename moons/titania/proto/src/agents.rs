@@ -362,6 +362,16 @@ impl<'de> Deserialize<'de> for Effort {
     }
 }
 
+/// 選填的欄位：省略為 `None` (保留原值)；有送時必須是值 (`null` 拒絕)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// 選填、可清除的欄位：省略為 `None` (保留原值)，`null` 為 `Some(None)` (清除)
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
 /// 可指揮的 Agent ([`coordinates_ok`])
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -568,15 +578,15 @@ pub struct AgentSave {
     pub permission_mode: Option<PermissionMode>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
     pub coordinates: Coordinates,
-    /// 工作模式 ([`MODES`])；省略為只有對話
-    #[serde(default)]
-    pub modes: Modes,
-    /// Thread 最多幾層；省略為 1
-    #[serde(default)]
-    pub thread_depth: ThreadDepth,
-    /// effort ([`EFFORTS`])；`null` 或省略為 Claude Code 的預設
-    #[serde(default)]
-    pub effort: Option<Effort>,
+    /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Modes>,
+    /// Thread 最多幾層；省略為保留原值 (新建時為 1)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub thread_depth: Option<ThreadDepth>,
+    /// effort ([`EFFORTS`])：省略為保留原值，`null` 為 Claude Code 的預設
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<Effort>>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
@@ -1818,17 +1828,37 @@ mod tests {
         assert_eq!(
             (
                 full.coordinates.items(),
-                full.modes.items(),
-                full.thread_depth.get(),
-                full.effort.as_ref().map(Effort::as_str)
+                full.modes.as_ref().map(Modes::items),
+                full.thread_depth.map(ThreadDepth::get),
+                full.effort.as_ref().map(|e| e.as_ref().map(Effort::as_str))
             ),
-            (&["*".to_string()][..], &["tasks".to_string()][..], 2, Some("xhigh"))
+            (
+                &["*".to_string()][..],
+                Some(&["tasks".to_string()][..]),
+                Some(2),
+                Some(Some("xhigh"))
+            )
         );
+        // 省略為保留原值 (None)；effort 的 null 為清除 (Some(None))，與省略不同
         let omitted = de::<AgentSave>(ok).unwrap();
         assert_eq!(
-            (omitted.modes.items().len(), omitted.thread_depth.get(), omitted.effort),
-            (0, 1, None)
+            (&omitted.modes, &omitted.thread_depth, &omitted.effort),
+            (&None, &None, &None)
         );
+        let cleared = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"c\"],\"effort\":null,\"modes\":[]",
+        ))
+        .unwrap();
+        assert_eq!(cleared.effort, Some(None));
+        assert_eq!(cleared.modes.as_ref().map(|m| m.items().len()), Some(0));
+        // 轉送 core 時省略的欄位仍是省略、null 仍是 null (titania 重新序列化)
+        let wire = serde_json::to_value(&omitted).unwrap();
+        for k in ["modes", "thread_depth", "effort"] {
+            assert!(wire.get(k).is_none(), "{k} must stay omitted");
+        }
+        let wire = serde_json::to_string(&cleared).unwrap();
+        assert_eq!(de::<AgentSave>(&wire).unwrap(), cleared);
         // 工作模式、層數、effort、全部 Agent 的繞過：大小寫、空白、重複、未知、`*` 混在清單、範圍外、型別混淆
         for extra in [
             "\"modes\":[\"Coordinate\"]",
@@ -1850,6 +1880,7 @@ mod tests {
             "\"effort\":\"ultra\"",
             "\"effort\":\"\"",
             "\"effort\":[\"high\"]",
+            "\"thread_depth\":null",
         ] {
             let bad = ok.replace("\"coordinates\":[\"c\"]", &format!("\"coordinates\":[\"c\"],{extra}"));
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");

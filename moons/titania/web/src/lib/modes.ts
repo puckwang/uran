@@ -1,6 +1,6 @@
 // Agent 的工作模式 (docs/web/screens.md#agent-的頁面)：對話 (固定開)、指揮、任務佇列。
 // Agent 頁的模式卡片與「設定 → 工作模式」的表共用：讀出目前的狀態、算出要送的欄位與放寬的項目。
-// core 還沒回傳的欄位 (modes、thread_depth、approves、effort) 只在使用者改過時才送。
+// modes、thread_depth、approves、effort 只在使用者改過時才送 (省略時 core 保留原值)。
 
 import type { AgentDetail } from "../api/types";
 
