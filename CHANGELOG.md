@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- 用量分析頁：Safari 等瀏覽器按「匯出 JSON」沒有下載檔案
+
 ## [0.4.0] - 2026-12-21
 
 ### Security

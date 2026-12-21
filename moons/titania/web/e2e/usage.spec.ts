@@ -54,3 +54,13 @@ test("用量分析：總覽、只看選取的 session、session 詳細", async (
   await expect(page.getByText("個 subagent 用 Opus")).toBeVisible();
   await page.locator(".us-detail").screenshot({ path: "test-results/usage-session.png" });
 });
+
+test("用量分析：匯出 JSON 會下載檔案", async ({ page }) => {
+  await page.route("**/api/usage?*", (r) => r.fulfill({ json: usage }));
+  await login(page);
+  await page.goto("/#/usage");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "匯出 JSON" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^uran-usage-.+\.json$/);
+});
