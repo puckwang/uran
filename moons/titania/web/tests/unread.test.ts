@@ -31,5 +31,9 @@ describe("對話的完成未讀", () => {
     expect(Object.keys(s.ids)).toHaveLength(SEEN_MAX);
     expect(s.ids.c0).toBeUndefined();
     expect(s.ids[`c${SEEN_MAX + 4}`]).toBe(1000 + SEEN_MAX + 4);
+    // 丟掉的不變回未讀：基準提高到丟掉的時間
+    expect(s.base).toBe(1004);
+    for (let i = 0; i < 5; i++) expect(isUnread(chat(`c${i}`, "idle", 1000 + i), s, null)).toBe(false);
+    expect(isUnread(chat("c0", "idle", 1005), s, null)).toBe(true);
   });
 });

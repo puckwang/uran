@@ -42,14 +42,18 @@ export function isUnread(c: { id: string; state: string; updated_ms: number }, s
   return c.updated_ms > (Object.hasOwn(seen.ids, c.id) ? seen.ids[c.id]! : seen.base);
 }
 
-/** 記下看過 (只往後)；超過上限時丟掉最舊的；沒變時回傳原物件 */
+/**
+ * 記下看過 (只往後)；沒變時回傳原物件。超過上限時丟掉最舊的，基準提高到丟掉的時間
+ * (丟掉的對話不會變回未讀；代價是比它更舊、沒記錄的對話也算看過)
+ */
 export function markSeen(seen: Seen, id: string, ms: number): Seen {
   const before = Object.hasOwn(seen.ids, id) ? seen.ids[id]! : seen.base;
   if (ms <= before) return seen;
-  const entries = Object.entries({ ...seen.ids, [id]: ms }).sort((a, b) => b[1] - a[1]).slice(0, SEEN_MAX);
+  const all = Object.entries({ ...seen.ids, [id]: ms }).sort((a, b) => b[1] - a[1]);
   const ids = Object.create(null) as Record<string, number>;
-  for (const [k, n] of entries) ids[k] = n;
-  return { base: seen.base, ids };
+  for (const [k, n] of all.slice(0, SEEN_MAX)) ids[k] = n;
+  const base = all.slice(SEEN_MAX).reduce((b, [, n]) => Math.max(b, n), seen.base);
+  return { base, ids };
 }
 
 let value: Seen | null = null;

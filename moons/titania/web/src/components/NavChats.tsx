@@ -115,12 +115,8 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const [count, setCount] = useState(STEP);
   const [renaming, setRenaming] = useState<ChatView | null>(null);
   const end = useRef<HTMLLIElement>(null);
-  // 完成未讀：開著的對話一律記為看過 (含之後的更新)
-  const [seen, markSeen] = useSeen();
-  const shown = all.find((c) => c.id === current);
-  useEffect(() => {
-    if (shown) markSeen(shown.id, shown.updated_ms);
-  }, [shown?.id, shown?.updated_ms]);
+  // 完成未讀：開著的對話由對話頁記為看過 (左側收起時也記)
+  const [seen] = useSeen();
   // 捲到清單底部：再多顯示 STEP 段
   useEffect(() => {
     const el = end.current;

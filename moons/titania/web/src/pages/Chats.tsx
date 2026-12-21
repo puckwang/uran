@@ -65,6 +65,7 @@ import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
+import { useSeen } from "../lib/unread";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration } from "../lib/usage";
@@ -693,6 +694,13 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 const STICK_PX = 80;
 
 function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+  // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
+  const [, markSeen] = useSeen();
+  const seenId = ev.chat?.id;
+  const seenMs = ev.chat?.updated_ms;
+  useEffect(() => {
+    if (seenId !== undefined && seenMs !== undefined) markSeen(seenId, seenMs);
+  }, [seenId, seenMs]);
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
   const items = groupEvents(ev.events);

@@ -109,6 +109,14 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                 ),
                 _ => {}
             },
+            // 秘密已推上 GitLab (oberon 的結果異常)：要換掉
+            "push_secret_pushed" => push(
+                "secret",
+                name(&format!("{} push {}", s("agent"), s("project"))),
+                "pushed",
+                String::new(),
+                String::new(),
+            ),
             // gitlab.push_key_shapes = notify：key 形狀照常 push，列為通知
             "push_key_shape" => push(
                 "secret",
@@ -398,6 +406,27 @@ mod tests {
         assert_eq!(
             (ev.security[0].kind.as_str(), ev.security[0].action.as_str()),
             ("secret", "blocked")
+        );
+        // key 形狀只通知、秘密已推送 (主機稽核)
+        let host = |event: &str| {
+            json!({"ts": time::rfc3339(now - 1_000), "event": event, "agent": "main", "project": "g/p",
+                "branch": "b", "hits": []})
+            .to_string()
+        };
+        let ev = audit_events(
+            &[host("push_key_shape"), host("push_secret_pushed")],
+            &mask,
+            now,
+            now - 3_600_000,
+        );
+        let got: Vec<_> = ev
+            .security
+            .iter()
+            .map(|e| (e.kind.as_str(), e.action.as_str()))
+            .collect();
+        assert!(
+            got.contains(&("secret", "notified")) && got.contains(&("secret", "pushed")),
+            "{got:?}"
         );
         let ev = audit_events(
             &[line("not a fast-forward of the existing branch")],

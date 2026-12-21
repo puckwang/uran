@@ -4522,7 +4522,12 @@ fn refuse_secret_hits(
                 project,
                 branch,
                 shapes,
-                ("secret", "push_secret", "pushed with a configured secret"),
+                // 不應發生 (oberon 會擋下)；若發生，秘密已在 GitLab：另一種通知與稽核，總覽的安全事件列出，管理者要換掉
+                (
+                    "secret_pushed",
+                    "push_secret_pushed",
+                    "pushed WITH A CONFIGURED SECRET (rotate it)",
+                ),
             )?;
             return Err(invalid());
         }
@@ -7081,7 +7086,7 @@ mod tests {
         secret["shape_hits"] = json!([{"section": "diff", "file": "b", "line": 1, "kind": "secret", "digest": 0}]);
         let r = run(&env, secret);
         assert!(r["error"].as_str().unwrap().contains("invalid push result"), "{r}");
-        assert_eq!(s.notices(10).unwrap()[0].kind, "secret");
+        assert_eq!(s.notices(10).unwrap()[0].kind, "secret_pushed");
         assert!(s.notices(10).unwrap()[0].text.contains("secret db-password"));
         let mut both = out.clone();
         both["needs_approval"] = json!(true);

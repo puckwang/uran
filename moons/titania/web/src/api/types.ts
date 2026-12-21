@@ -1057,7 +1057,7 @@ export interface AgentMeta {
   repos: number;
 }
 
-/** 安全事件：action 為 stopped、stop_failed、unwatched、refused、blocked、notified */
+/** 安全事件：action 為 stopped、stop_failed、unwatched、refused、blocked、notified、pushed */
 export interface SecurityEvent {
   ts_ms: number;
   kind: string;
