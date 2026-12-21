@@ -49,7 +49,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   const done = await guard(page);
   await page.request.get("/__e2e/approvals?reset=1&add=1");
   await login(page);
-  await expect(page.locator(".hdr-cnt")).toHaveText("4");
+  await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 4");
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
   // 依到期時間：auto untrusted (20 分)、package (50 分)、push (2 小時)、改 CI 的 push (23 小時)；動作名稱為中文 (不認得的照原樣)
@@ -100,7 +100,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await pkg.getByRole("button", { name: "核准" }).click();
   await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ .+：added npm is-odd to the web environment$/);
   await expect(cards).toHaveCount(2);
-  await expect(page.locator(".hdr-cnt")).toHaveText("2");
+  await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 2");
   // 已處理：一行，沒有核准按鈕
   await choose(page, "狀態", "已處理");
   const lines = page.locator("article.ap-line");
@@ -671,11 +671,13 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   await login(page);
   // 看板已併入總覽：導覽沒有看板
   await expect(page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "看板" })).toHaveCount(0);
-  const states = page.getByRole("list", { name: "狀態" });
-  await expect(states.getByRole("listitem")).toHaveText([/等待中\s*\d+/, "處理中 1", "待核准 1", /已完成/, /已失敗/]);
+  // 狀態在頂列 (每一項是連結)
+  const states = page.getByRole("banner").getByRole("list", { name: "狀態" });
+  await expect(states.getByRole("link")).toHaveCount(5);
+  expect(await states.getByRole("link").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual([expect.stringMatching(/^等待中 \d+$/), "處理中 1", "待核准 1", expect.stringMatching(/^今天完成 \d+$/), expect.stringMatching(/^今天失敗 \d+$/)]);
   // 每張卡片的狀態都在卡片頭右側 (待核准、卡住、處理中)
   await expect(page.getByRole("region", { name: "處理序列" }).locator("article header .bd-tk-t")).toHaveText(["待核准", /^卡住/, /^處理中 \d+ 分/]);
-  await expect(states.getByRole("button", { name: /待核准/ })).toBeVisible();
+  await expect(states.getByRole("link", { name: /待核准/ })).toHaveClass(/\bhot\b/);
   const run = page.getByRole("region", { name: "處理序列" });
   const cards = run.getByRole("article");
   // 需要處理的在前：待核准 (沒有對應執行)、卡住，再來是執行中；等待中的任務用縮小版列在下方
@@ -1000,8 +1002,8 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await expect(quota.locator(".donut").nth(0)).toHaveClass(/ok/);
   await expect(quota.locator(".donut").nth(1)).toHaveClass(/bad/);
   const box = await quota.nth(0).boundingBox();
-  const appr = await page.getByRole("banner").getByRole("link", { name: /^核准/ }).boundingBox();
-  expect([box!.width, box!.height, box!.y]).toEqual([appr!.width, appr!.height, appr!.y]);
+  const theme = await page.getByRole("banner").getByRole("button", { name: "主題" }).boundingBox();
+  expect([box!.width, box!.height, box!.y]).toEqual([theme!.width, theme!.height, theme!.y]);
   const tip = page.locator(".tip-layer");
   await quota.nth(0).hover();
   await expect(tip).toBeVisible();
@@ -1051,7 +1053,7 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await page.getByRole("button", { name: "+ 訂閱配額" }).click();
   await page.getByRole("combobox", { name: "系統 大小" }).selectOption("4");
   await page.getByRole("button", { name: "系統 往前" }).click();
-  await page.locator(".ovtop").getByRole("button", { name: "完成" }).click();
+  await page.locator(".ov-editbar").getByRole("button", { name: "完成", exact: true }).click();
   await page.reload();
   await expect(page.getByRole("region", { name: "Logs" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "訂閱配額" })).toContainText("42%");
@@ -1060,7 +1062,7 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   // 重設回預設
   await page.locator(".ovtop").getByRole("button", { name: "自訂" }).click();
   await page.getByRole("button", { name: "重設" }).click();
-  await page.locator(".ovtop").getByRole("button", { name: "完成" }).click();
+  await page.locator(".ov-editbar").getByRole("button", { name: "完成", exact: true }).click();
   await expect(page.getByRole("region", { name: "Logs" })).toBeVisible();
   await expect(page.getByRole("region", { name: "訂閱配額" })).toHaveCount(0);
   await done();

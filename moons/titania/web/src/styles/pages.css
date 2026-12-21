@@ -2493,47 +2493,6 @@ a.ag-todo-n {
   font-weight: 600;
 }
 
-/* 上方的狀態列：圓點表示狀態，0 的項目淡化 */
-.bd-states {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 28px;
-  /* ul 的預設縮排與項目符號 */
-  margin: 0;
-  padding: 0 0 12px;
-  list-style: none;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-}
-
-.bd-state,
-.bd-state a {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dim);
-  text-decoration: none;
-}
-
-.bd-state a:hover {
-  text-decoration: underline;
-}
-
-.bd-state b {
-  color: var(--fg);
-  font-size: 15px;
-  font-variant-numeric: tabular-nums;
-}
-
-.bd-state.zero .bd-dot {
-  opacity: 0.4;
-}
-
-.bd-state.zero b {
-  color: var(--dim);
-  font-weight: 400;
-}
-
 .bd-dot {
   width: 8px;
   height: 8px;
@@ -3102,32 +3061,6 @@ a.btn {
 
 a.btn:hover {
   text-decoration: none;
-}
-
-/* 頂端列 */
-.ovtop .bd-states {
-  margin: 0;
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-/* 狀態：在側邊欄開啟該狀態的任務 */
-.bd-state-b {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: var(--radius);
-}
-
-.bd-state-b:hover {
-  background: var(--hover);
 }
 
 .ov-quota {

@@ -410,7 +410,7 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await login(page);
   const main = "00000000-0000-4000-8000-000000000001";
   await page.goto(`/#/chats/${main}`);
-  const btn = page.locator("a.hdr-appr");
+  const btn = page.getByRole("banner").getByRole("link", { name: /^待核准/ });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));

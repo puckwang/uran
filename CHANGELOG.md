@@ -16,6 +16,7 @@
 - `gitlab.push_key_shapes`：push 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時可改為只通知 (照常推送，WebUI 通知與稽核)；預設照舊擋下，已設定的秘密一律擋下
 - `gitlab.comment_filters`：留言清洗的跨專案引用跳脫、GitLab 網址去連結化、mention 範圍、圖片與 HTML 可分項設定 (預設照舊)；quick action 與秘密一律處理
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
+- WebUI 頂列顯示等待、處理中、待核准、完成、失敗 (取代原本的核准按鈕；總覽頂端列不再重複)
 
 ### Changed
 - WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode

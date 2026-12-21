@@ -479,28 +479,139 @@ a.menu-item {
   font-weight: 600;
 }
 
-/* 頂列右邊的核准：待核准數 */
-.hdr-appr {
-  position: relative;
+/* 頂列右側的狀態 (等待中、處理中、待核准、今天完成、今天失敗)：圓點、名稱、數字；頂列固定深色，圓點用固定的亮色 */
+.hdr-sts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.hdr-appr.on {
-  color: var(--bar-fg);
-  background: var(--bar-hover);
-}
-.hdr-cnt {
-  position: absolute;
-  top: 3px;
-  right: 1px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
+
+.hdr-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
+  border: 0;
   border-radius: var(--radius);
-  font-size: 10px;
-  line-height: 16px;
-  font-weight: 700;
-  text-align: center;
-  background: var(--warn-dot);
-  color: #1b2130;
+  background: none;
+  color: var(--bar-fg);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--ease);
+}
+
+.hdr-st:hover,
+.hdr-st.on,
+.hdr-st[aria-expanded="true"] {
+  background: var(--bar-hover);
+  text-decoration: none;
+}
+
+.hdr-st.zero {
+  color: var(--bar-dim);
+}
+
+.hdr-st.zero .bd-dot {
+  opacity: 0.5;
+}
+
+/* 待核准數大於 0：黃色醒目 */
+.hdr-st.hot {
+  background: #5a4613;
+  color: #ffd666;
+  font-weight: 600;
+}
+
+.hdr-st.hot:hover,
+.hdr-st.hot.on,
+.hdr-st.hot[aria-expanded="true"] {
+  background: #6e5617;
+}
+
+.hdr .bd-dot {
+  flex: none;
+}
+
+.hdr .bd-dot.wait {
+  border: 0;
+  background: #e8b830;
+}
+
+.hdr .bd-dot.run {
+  background: #4c9aff;
+}
+
+.hdr .bd-dot.ask {
+  background: #ffd666;
+}
+
+.hdr .bd-dot.ok {
+  background: #54b054;
+}
+
+.hdr .bd-dot.bad {
+  background: #f1707b;
+}
+
+/* 選單 (窄螢幕) 裡的圓點用主題色 */
+.hdr .menu .bd-dot.wait {
+  border: 1px solid var(--mute);
+  background: none;
+}
+
+.hdr .menu .bd-dot.run {
+  background: var(--run);
+}
+
+.hdr .menu .bd-dot.ask {
+  background: var(--ask);
+}
+
+.hdr .menu .bd-dot.ok {
+  background: var(--ok);
+}
+
+.hdr .menu .bd-dot.bad {
+  background: var(--bad);
+}
+
+.hdr .menu .sp {
+  flex: 1;
+}
+
+.hdr-vsep {
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: var(--bar-active);
+}
+
+/* 寬度不夠時只留圓點與數字 (名稱在 aria-label 與 title) */
+@media (max-width: 1180px) {
+  .hdr-st-l {
+    display: none;
+  }
+
+  .hdr-st {
+    padding: 0 6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .hdr-st {
+    height: 44px;
+  }
+
+  .hdr-vsep {
+    display: none;
+  }
 }
 
 .wrap.col .nav {
