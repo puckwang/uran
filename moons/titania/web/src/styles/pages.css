@@ -6335,3 +6335,52 @@ button.ov-quota:hover {
 .ap-notices .ap-line-a {
   overflow-wrap: anywhere;
 }
+
+/* 對話輸入框上方的待核准 */
+.ch-appr {
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+.ch-appr-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--warn);
+}
+.ch-appr-head strong {
+  flex: 1;
+}
+.ch-appr-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.ch-appr-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ch-appr-act {
+  flex: none;
+  font-weight: 600;
+}
+.ch-appr-sum {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.ch-appr-more {
+  color: var(--dim);
+}

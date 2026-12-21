@@ -54,7 +54,8 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(pane.locator(".ch-hello")).toHaveText("M要 main 做什麼？");
   await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
-  await expect(pane.locator(".cmp-tools .tag")).toHaveCount(0);
+  // 不顯示 permission mode，改顯示模型 (Agent 沒有設定時為「預設模型」)
+  await expect(pane.locator(".cmp-tools .tag")).toHaveText("預設模型");
   const first = pane.getByRole("textbox", { name: "第一句" });
   await expect(first).toBeFocused();
   // 空白不能送出 (Enter 也一樣)
@@ -407,11 +408,19 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await page.setViewportSize({ width: 1400, height: 900 });
   const check = await guard(page);
   await request.get("/__e2e/coordinator");
+  // 其他測試可能已處理掉初始的待核准 (/__e2e/reset 不還原核准)
+  await request.get("/__e2e/approvals?reset=1");
   await login(page);
   const main = "00000000-0000-4000-8000-000000000001";
   await page.goto(`/#/chats/${main}`);
   const btn = page.locator("a.hdr-appr");
   await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
+  // 有待核准：頂列按鈕醒目；這段對話的 Agent 的待核准列在輸入框上方，連到同一個右分割
+  await expect(btn).toHaveClass(/\bhas\b/);
+  const bar = page.locator(".ch-appr");
+  await expect(bar).toContainText("1 筆等你核准");
+  await expect(bar).toContainText("改 CI 的 push");
+  await expect(bar.getByRole("link", { name: "檢視並核准" })).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
   const side = page.getByRole("region", { name: "核准" });

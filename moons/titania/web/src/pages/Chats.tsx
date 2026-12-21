@@ -3,7 +3,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -64,6 +64,7 @@ import { chatGitlabBase, Markdown } from "../lib/markdown";
 import { projectsBySeq } from "../lib/gitlab";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
+import { actionIcon, actionLabel, chatApprovals } from "../lib/approvals";
 import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
 import { useSeen } from "../lib/unread";
@@ -639,6 +640,41 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   );
 }
 
+/** 對話中最多列出的待核准 (其餘以「還有 N 筆」帶過) */
+const MAX_CHAT_APPROVALS = 3;
+
+/** 輸入框上方的待核准：這段對話的 Agent 有等你核准的操作時醒目列出，點了開啟核准 (寬螢幕在右分割，不離開對話) */
+function ChatApprovalBar({ chat }: { chat: ChatView }) {
+  const narrow = useNarrow();
+  const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
+  const list = chatApprovals(data, chat.agent);
+  if (list.length === 0) return null;
+  const to = narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: chat.id, side: SIDE_APPROVALS });
+  return (
+    <div className="ch-appr" role="status">
+      <div className="ch-appr-head">
+        <Icon name="shield" size={16} />
+        <strong>{list.length} 筆等你核准</strong>
+        <a className="btn sm pri" href={to}>
+          檢視並核准
+        </a>
+      </div>
+      <ul className="ch-appr-list">
+        {list.slice(0, MAX_CHAT_APPROVALS).map((a) => (
+          <li key={a.id}>
+            <Icon name={actionIcon(a.action, a.summary)} size={14} />
+            <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
+            <span className="ch-appr-sum" title={clean(a.summary)}>
+              <Txt value={a.summary} />
+            </span>
+          </li>
+        ))}
+        {list.length > MAX_CHAT_APPROVALS && <li className="ch-appr-more">還有 {list.length - MAX_CHAT_APPROVALS} 筆</li>}
+      </ul>
+    </div>
+  );
+}
+
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
 function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
@@ -660,6 +696,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
     chat.state === "closed" ? "對話已封存，取消封存後可以送出" : canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
   return (
     <div className="ch-send">
+      <ChatApprovalBar chat={chat} />
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => (

@@ -126,7 +126,7 @@ function Quota() {
 /** 頂列右邊的核准：待核准數 */
 function ApprovalsButton({ pending, on, link }: { pending: number; on: boolean; link: string }) {
   return (
-    <a className={on ? "hdr-btn hdr-appr on" : "hdr-btn hdr-appr"} href={link} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
+    <a className={`hdr-btn hdr-appr${on ? " on" : ""}${pending > 0 ? " has" : ""}`} href={link} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
       <Icon name="shield" />
       {pending > 0 && <span className="hdr-cnt">{pending > 99 ? "99+" : pending}</span>}
     </a>
