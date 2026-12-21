@@ -107,7 +107,7 @@ Thread 進入下列狀態時，主對話收到一則通知：
 
 | Method 與路徑 | 用途 |
 |---|---|
-| `GET /api/chats/threads?id=` | 主對話的所有 Thread，含已封存的，最近有活動的在前 |
+| `GET /api/chats/threads?id=` | 主對話的所有 Thread，含已封存的，最近有活動的在前；未封存的帶[計畫](chats.md#計畫)的項目 |
 
 - `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`)、`threads` (開過的 Thread 數，含已封存的) 與 `plan` ([計畫](chats.md#計畫))
 - 對話的事件：主對話給 Thread 的一句為 `user`，多 `from` (主對話的 Agent)；喚醒回合的通知為 `notice`
@@ -118,11 +118,12 @@ Thread 進入下列狀態時，主對話收到一則通知：
 
 - 清單：Thread 縮排收在主對話底下，預設收合；開啟的是 Thread 或有 Thread 等你回答時展開
 - 開過 2 段以上 Thread 的主對話，頭像為方形並標出 Thread 數
-- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，分處理中與已封存 (預設收合) 兩組；卡片為頭像 (外框顏色為狀態，有[計畫](chats.md#計畫)時為進度環)、標題 (最多兩行)、最後活動與 `report`
+- 開啟主對話或它的 Thread 時，右側可打開 Thread 面板，分處理中與已封存 (預設收合) 兩組；卡片為頭像 (外框顏色為狀態，有[計畫](chats.md#計畫)時為進度環)、標題 (最多兩行)、完成數「n/m」、最後活動與 `report`
+- 面板卡片的計畫只顯示進行中的那一項與「還有 n 項 · 展開」(n 為其他沒完成的項目)，展開列出所有項目；已封存的 Thread 只有完成數
 - 卡片的「⋯」：開成整頁、在新視窗開啟、封存 (回合已結束的 Thread，先確認)
 - 主對話的通知只有狀態；失敗的原因與 `report` 在 Thread 的卡片與頁面
 - Thread 面板預設收起，有 Thread 等你處理 (等你回答、失敗) 時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列右側 (「⋯」之前) 有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
-- 主對話中每個 `spawn_thread` 的結果下方有「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連續的合成一列折疊；正常的回合結束不顯示
+- 主對話中每個 `spawn_thread` 的結果下方為 Thread 的卡片：頭像、標題 (點了在右分割開啟)、Agent、狀態，與計畫的勾選清單。執行中的 Thread 預設展開，其他收起只顯示「n/m」，按「n/m」展開或收起。Thread 不在主對話的 Thread 清單時 (清單截斷) 為「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連續的合成一列折疊；正常的回合結束不顯示
 - Thread 的對話：主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
 - Thread 的提示要它動手前先以 Task 工具列出計畫、做完一項就更新；主對話的提示與 `spawn_thread` 的說明要它盡量把工作交給 Thread
 

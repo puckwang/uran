@@ -1,5 +1,5 @@
 // 對話頁右分割的 Thread 面板 (docs/web/threads.md#對話頁)：主對話開啟時，列出主對話的所有 Thread (點選後在右分割開啟)，
-// 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示。預設收起，有 Thread 等你處理時自動展開；
+// 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示；卡片顯示計畫的完成數與進行中的那一項 (可展開全部)。預設收起，有 Thread 等你處理時自動展開；
 // 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
 
 import { useState } from "react";
@@ -14,7 +14,8 @@ import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
 import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
-import { planFraction, planText } from "../lib/plan";
+import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
+import { PlanSteps } from "./PlanBar";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 
@@ -37,9 +38,28 @@ const planNote = (plan: ChatView["plan"]): string => (planText(plan) === "" ? ""
 
 const REPORT: Record<string, string> = { review_ready: "待審查", blocked: "卡住", note: "回報" };
 
-function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView; on: boolean; now: number; main: string | null; busy?: boolean; onArchive?: (c: ChatView) => void }) {
+/** 面板卡片的計畫：只顯示進行中的那一項與「還有 n 項 · 展開」；展開後列出所有項目 */
+function CardPlan({ c }: { c: ChatView }) {
+  const [open, setOpen] = useState(false);
+  const p = panelStep(c.plan);
+  if (!p || !c.plan) return null;
+  const list = `co-plan-${c.id}`;
   return (
-    <li className="co-li">
+    <div className="co-plan">
+      {open ? <PlanSteps steps={c.plan.steps} id={list} className="co-steps" /> : p.current && <PlanSteps steps={[p.current]} className="co-steps" />}
+      {p.expandable && (
+        <button type="button" className="co-plan-more" aria-expanded={open} aria-controls={open ? list : undefined} aria-label={open ? `收起計畫：${clean(c.title)}` : `${moreText(p)}計畫：${clean(c.title)}`} onClick={() => setOpen(!open)}>
+          {open ? "收起" : moreText(p)}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView; on: boolean; now: number; main: string | null; busy?: boolean; onArchive?: (c: ChatView) => void }) {
+  const p = planProgress(c.plan);
+  return (
+    <li className={on ? "co-li on" : "co-li"}>
       <a href={main === null ? href({ page: "chats", id: c.id }) : href({ page: "chats", id: main, side: c.id })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
         <span title={`${clean(c.agent)}：${chatLabel(c.state).text}${planNote(c.plan)}`}>
           <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
@@ -50,6 +70,11 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
               <Txt value={c.title} />
             </span>
             {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
+            {p && (
+              <span className="co-card-n num" aria-hidden="true">
+                {p.done}/{p.total}
+              </span>
+            )}
             <span className="co-card-w">
               <When ts={c.updated_ms} now={now} />
             </span>
@@ -62,6 +87,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
           )}
         </span>
       </a>
+      <CardPlan c={c} />
       {/* 「⋯」：在整頁或新視窗開啟、封存 (回合結束的才能封存) */}
       <Menu label={`Thread 操作：${clean(c.title)}`} title="Thread 操作" buttonClass="icon-btn co-more" disabled={busy} button={<Icon name="more" />}>
         {({ close }) => (
@@ -174,5 +200,47 @@ export function ChatAvatar({ agent, threads, ring, progress = null }: { agent: s
         {threads > 99 ? "99+" : threads}
       </span>
     </span>
+  );
+}
+
+/**
+ * 主對話裡開出的 Thread 的卡片：頭像、標題 (link 開在右分割)、狀態、計畫的勾選清單。
+ * 執行中的 Thread 預設展開計畫，其他收起只顯示「n/m」；你按過後依你的選擇
+ */
+export function ThreadPlanCard({ c, link }: { c: ChatView; link: string }) {
+  const [pref, setPref] = useState<boolean | null>(null);
+  const p = planProgress(c.plan);
+  const steps = c.plan?.steps ?? [];
+  const open = steps.length > 0 && (pref ?? cardOpen(c.state));
+  const l = chatLabel(c.state);
+  const list = `co-tc-${c.id}`;
+  return (
+    <div className="co-tc" role="group" aria-label={`Thread：${clean(c.title)}`}>
+      <div className="co-tc-h">
+        <a className="co-tc-a" href={link}>
+          <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} />
+          <span className="co-tc-t">
+            <Txt value={c.title} />
+          </span>
+        </a>
+        <span className="co-tc-m">{clean(c.agent)}</span>
+        <span className="sp" />
+        <Dot tone={l.tone}>{l.text}</Dot>
+        {p &&
+          (steps.length > 0 ? (
+            <button type="button" className="co-tc-n" aria-expanded={open} aria-controls={list} aria-label={`計畫 ${p.done}/${p.total}，${open ? "收起" : "展開"}`} onClick={() => setPref(!open)}>
+              <span className="num">
+                {p.done}/{p.total}
+              </span>
+              <Icon name={open ? "up" : "down"} size={12} />
+            </button>
+          ) : (
+            <span className="co-tc-n num" aria-label={`計畫 ${p.done}/${p.total}`}>
+              {p.done}/{p.total}
+            </span>
+          ))}
+      </div>
+      {open && <PlanSteps steps={steps} id={list} className="co-steps" />}
+    </div>
   );
 }

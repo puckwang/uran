@@ -244,14 +244,16 @@ pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Resul
     check_agent(ctx, cfg, &c.agent)
 }
 
-/// 主對話的所有 Thread (含已結束的)
+/// 主對話的所有 Thread (含已結束的)：未封存的帶計畫的項目 (主對話的勾選清單)，已封存的只帶進度
 pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let list = s.threads(&c.id).map_err(internal)?;
     let threads = fit(list.iter().map(|c| {
         let mut v = chat::view(c);
-        brief_plan(&mut v);
+        if v.state == "closed" {
+            brief_plan(&mut v);
+        }
         v
     }));
     to_value(ThreadList {
@@ -1323,6 +1325,44 @@ mod tests {
             ))
             .contains("does not exist")
         );
+    }
+
+    /// Thread 清單：未封存的帶計畫的項目，已封存的與對話清單只帶進度
+    #[test]
+    fn thread_list_carries_plan_steps_until_archived() {
+        let (_t, c) = ctx();
+        let main = chat_in(&c, "idle");
+        let s = Store::open(&c.home).unwrap();
+        let plan = r#"{"steps":[{"text":"a","status":"completed"},{"text":"b","status":"in_progress"}]}"#;
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            let t = store_chats::NewThread {
+                id: &id,
+                agent: "main",
+                environment: crate::agents::DEFAULT_ENV,
+                parent: &main,
+                title: "t",
+            };
+            s.thread_spawn(&t, "go", "main").unwrap();
+            s.chat_set_plan(&id, plan).unwrap();
+            ids.push(id);
+        }
+        s.chat_transition(&ids[1], store_chats::Transition::Close).unwrap();
+        s.chat_set_plan(&main, plan).unwrap();
+        let v = call(&c, "chats.threads", json!({"id": main}));
+        let threads = v["result"]["threads"].as_array().unwrap();
+        let by = |id: &str| threads.iter().find(|t| t["id"] == id).unwrap()["plan"].clone();
+        assert_eq!(
+            by(&ids[0]),
+            json!({"done": 1, "total": 2, "current": "b", "steps": [{"text": "a", "status": "completed"}, {"text": "b", "status": "in_progress"}]})
+        );
+        assert_eq!(by(&ids[1])["steps"], json!([]));
+        assert_eq!(by(&ids[1])["total"], 2);
+        let v = call(&c, "chats.list", json!({"all": true}));
+        for chat in v["result"]["chats"].as_array().unwrap() {
+            assert_eq!(chat["plan"]["steps"], json!([]), "{chat}");
+        }
     }
 
     /// 清單超過上限：只列最近的 LIST_MAX 段，標示截斷

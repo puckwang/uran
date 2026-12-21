@@ -340,6 +340,14 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
   await expect(login30.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
   await expect(login30).toContainText("計畫 2/4");
+  // 面板的卡片：只有進行中的那一項與「還有 n 項 · 展開」；展開列出所有項目
+  const login30Li = board.locator(".co-li", { hasText: "修登入 30 分鐘就逾時" });
+  await expect(login30Li.locator(".plan-s")).toHaveText(["進行中：修正並補測試 <img src=x onerror=alert(1)>"]);
+  await login30Li.getByRole("button", { name: /^還有 1 項 · 展開計畫/ }).click();
+  await expect(login30Li.locator(".plan-s")).toHaveCount(4);
+  await expect(login30Li.locator(".plan-s.completed .plan-x").first()).toHaveCSS("text-decoration-line", "line-through");
+  await login30Li.getByRole("button", { name: /^收起計畫/ }).click();
+  await expect(login30Li.locator(".plan-s")).toHaveCount(1);
   await login30.click();
   const planned = page.getByRole("region", { name: "Thread" }).getByRole("region", { name: "計畫" });
   const planHead = planned.getByRole("button", { name: /計畫/ });
@@ -362,7 +370,17 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await page.getByRole("link", { name: "主對話" }).first().click();
   await expect(page).toHaveURL(new RegExp(`${main}$`));
   // 主對話裡開出的 Thread 有連結；面板分組：等你回答與失敗在「等你處理」
-  await expect(page.locator(".co-chip")).toHaveCount(3);
+  const cards = page.locator(".co-tc");
+  await expect(cards).toHaveCount(3);
+  // 執行中的 Thread 預設展開計畫 (勾選清單)，其他收起只顯示完成數
+  const runCard = page.getByRole("group", { name: "Thread：修登入 30 分鐘就逾時" }).first();
+  await expect(runCard.locator(".plan-s")).toHaveText(["已完成：重現逾時", "已完成：找出 TTL 的單位錯誤", "進行中：修正並補測試 <img src=x onerror=alert(1)>", "未開始：開 MR"]);
+  await expect(runCard.locator("img")).toHaveCount(0);
+  await expect(runCard.getByRole("button", { name: "計畫 2/4，收起" })).toHaveAttribute("aria-expanded", "true");
+  await runCard.getByRole("button", { name: "計畫 2/4，收起" }).click();
+  await expect(runCard.locator(".plan-s")).toHaveCount(0);
+  await runCard.getByRole("button", { name: "計畫 2/4，展開" }).click();
+  await expect(runCard.locator(".plan-s")).toHaveCount(4);
   // Thread 操作與回合結束折疊：展開後才看得到
   const quiet = page.locator("details.ch-quiet").filter({ hasText: "Thread 操作" }).first();
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeHidden();
@@ -398,7 +416,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(toggle).toBeVisible();
   await toggle.click();
   await expect(board).toBeVisible();
-  await page.locator(".co-chip").first().click();
+  await page.locator(".co-tc-a").first().click();
   await expect(page).toHaveURL(/\?side=00000000-0000-4000-8000-000000000002$/);
   await check();
 });

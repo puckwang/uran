@@ -295,7 +295,7 @@ pub const MAX_PLAN_STEPS: usize = 50;
 pub const MAX_PLAN_TEXT: usize = 200;
 
 /// 對話的計畫：agent 寫的文字 (core 已遮蔽、換掉看不見的字元、截斷)，只以純文字顯示。
-/// 清單 (`chats.list`、`chats.threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目
+/// 對話清單 (`chats.list`) 與已封存的 Thread (`chats.threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanView {
