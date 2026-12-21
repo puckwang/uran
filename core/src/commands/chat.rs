@@ -779,7 +779,28 @@ pub fn set_turn_model_for_test(session: &str, model: &str) {
     set_turn_model(session, Some(model.to_string()));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 測試用：不啟動程序的執行中回合 ((agent, session) → (對話, Environment))
+    static TEST_TURNS: std::cell::RefCell<std::collections::HashMap<(String, String), (String, String)>> =
+        Default::default();
+}
+
+/// 測試用：讓 [`live_turn`] 在這個 thread 回報 (agent, session) 是對話 `chat` 的回合
+#[cfg(test)]
+pub fn fake_turn_for_test(agent: &str, session: &str, chat: &str, env: &str) {
+    TEST_TURNS.with(|t| {
+        t.borrow_mut()
+            .insert((agent.into(), session.into()), (chat.into(), env.into()))
+    });
+}
+
+/// 執行中 (未停止) 的回合：(對話, Environment)
 pub fn live_turn(agent: &str, session: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    if let Some(x) = TEST_TURNS.with(|t| t.borrow().get(&(agent.to_string(), session.to_string())).cloned()) {
+        return Some(x);
+    }
     rt().live
         .iter()
         .find(|l| !session.is_empty() && l.session == session && l.agent == agent && l.stop.is_none())

@@ -247,6 +247,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 照「由既有的 MR 或 Issue 建立任務」的規則當場檢查：參照的格式 (路徑穿越、編碼、`!`、`#` 以外的格式在送到 oberon 前拒絕)、`gitlab.exclude` (不分大小寫)、oberon 回報的範圍、類型開關、建立者信任與 `allow_untrusted_creators`、觸發者限制；不受信任的建立者的任務與 Thread 標為不受信任，Thread 的權限詢問一律拒絕
     - 不檢查觸發者 (主對話是你開的，同 WebUI 指定的 MR)；之後的 GitLab 操作照任務的權限與核准
     - 檢查失敗時不建立 Thread 與任務
+    - 任務只有那段 Thread 的回合能用 (以 `X-Uran-Session` 對到執行中的回合)：同一個 Agent 的其他對話帶它的編號一律拒絕，MR 內容與綁定的權限不會跨到別的對話
 - **工作模式靠 core 檢查**：miranda 依 `agent_modes` 不列指揮的 tool 只為省 context，不是邊界；沒開指揮或任務佇列時，core 在 `spawn_thread` 等與接單的路徑拒絕
     - 模式問不到時 tool 清單不列指揮的 tool；設定讀不到時不接未指派的任務、oberon 不輪詢 (fail closed)
     - Agent 名稱沒有認證：同容器的程序可冒用開了任務佇列的 Agent 接單 (同上)

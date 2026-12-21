@@ -1513,7 +1513,9 @@ fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u
     let mut ids = store.claimed_by(agent)?;
     ids.sort_unstable_by(|a, b| b.cmp(a));
     for id in ids {
+        // Thread 的任務只給那段 Thread 用 ([`session_gate`])
         if let Some(t) = store.get(id)?
+            && t.source != "thread"
             && let Some(ext) = &t.ext
             && ext.project_id == project_id
             && still_allowed(&g, &t.source, ext).is_ok()
@@ -1634,11 +1636,11 @@ fn secret_digests(secrets: &[String]) -> Vec<Value> {
 /// 條款風險：API key 且多人可觸發時，claim 中的 GitLab 任務只在容器載入 API key 時操作
 /// (容器沒有 key 時 Claude Code 以 OAuth 執行)。帶任務 `id` 的 op 一律檢查 (新的 op 預設也受限)；
 /// claim 有自己的檢查，完成與列出不限。
+///
+/// Thread 的任務 (`source = thread`) 只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、別的 Thread、
+/// 任務回合) 帶它的 `id` 一律拒絕，避免 Thread 讀進的 MR、Issue 內容與權限跨到別的對話 (`docs/security.md`)。
 fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<()> {
-    if matches!(
-        req.op.as_str(),
-        "hook_event" | "list_tasks" | "claim_task" | "complete_task"
-    ) {
+    if matches!(req.op.as_str(), "hook_event" | "list_tasks") {
         return Ok(());
     }
     let Some(id) = req.args.get("id").and_then(Value::as_i64) else {
@@ -1647,6 +1649,17 @@ fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<
     let Some(t) = store.get(id)? else {
         return Ok(());
     };
+    if t.source == "thread"
+        && t.claimed_by.as_deref() == Some(agent)
+        && thread_task(store, agent, &req.session).map(|own| own.id) != Some(id)
+    {
+        return Err(Error::new(format!(
+            "task {id} belongs to a thread; only that thread can use it (from here, use message_thread or comment_on)"
+        )));
+    }
+    if matches!(req.op.as_str(), "claim_task" | "complete_task") {
+        return Ok(());
+    }
     if t.claimed_by.as_deref() != Some(agent) || !t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
         return Ok(());
     }
@@ -9966,6 +9979,7 @@ mod tests {
             )
             .unwrap();
         let t = c.task_id.unwrap();
+        super::super::chat::fake_turn_for_test("a", sa, th, "default");
         for to in ["b", "c"] {
             let r = call("transfer_task", json!({"id": t, "to": to}));
             let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
@@ -9980,6 +9994,83 @@ mod tests {
             (Status::Claimed, Some("a"), false)
         );
         assert!(s.approvals(true).unwrap().is_empty(), "no approval was created");
+    }
+
+    /// Thread 的任務只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、沒有回合、別的 Thread) 帶它的 id
+    /// 一律拒絕 (complete_task、claim_task、transfer_task、留言等)；push 省略任務時也不會借用它
+    #[test]
+    fn thread_tasks_are_bound_to_their_thread() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        let (st, so, sx) = ("1111111111111111", "2222222222222222", "3333333333333333");
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            sessions_override: Some(vec![live("a", st), live("a", so), live("a", sx)]),
+            ..Default::default()
+        };
+        let call = |session: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": "a", "session": session, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let lead = "00000000-0000-4000-8000-000000000011";
+        let th = "00000000-0000-4000-8000-000000000012";
+        let other = "00000000-0000-4000-8000-000000000013";
+        s.chat_create(lead, "a", "default", "web", None, "lead").unwrap();
+        let spawn = |id: &str, title: &str| {
+            s.thread_spawn(
+                &crate::tasks::chats::NewThread {
+                    id,
+                    agent: "a",
+                    environment: "default",
+                    parent: lead,
+                    title,
+                    depth: 1,
+                    task: Some(crate::tasks::chats::ThreadTask {
+                        title,
+                        body: "do it",
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "do it",
+                "a",
+            )
+            .unwrap()
+            .task_id
+            .unwrap()
+        };
+        let t = spawn(th, "fix");
+        let t2 = spawn(other, "other");
+        // st 是 Thread 的回合；so 是主對話；sx 是另一段 Thread
+        super::super::chat::fake_turn_for_test("a", st, th, "default");
+        super::super::chat::fake_turn_for_test("a", so, lead, "default");
+        super::super::chat::fake_turn_for_test("a", sx, other, "default");
+        assert_eq!(thread_task(&s, "a", st).map(|x| x.id), Some(t));
+        assert_eq!(thread_task(&s, "a", sx).map(|x| x.id), Some(t2));
+        for session in [so, sx, "", "4444444444444444"] {
+            for (op, args) in [
+                ("complete_task", json!({"id": t, "status": "done", "result": "done"})),
+                ("claim_task", json!({"id": t})),
+                ("transfer_task", json!({"id": t, "to": "a"})),
+                ("comment", json!({"id": t, "text": "hi"})),
+                ("fetch_repo", json!({"id": t})),
+                ("ask_human", json!({"id": t, "question": "q"})),
+            ] {
+                let r = call(session, op, args);
+                let e = r["error"].as_str().unwrap_or_else(|| panic!("{session} {op}: {r}"));
+                assert!(e.contains("only that thread can use it"), "{session} {op}: {e}");
+            }
+        }
+        // 任務沒有被別的 session 結束
+        assert_eq!(s.get(t).unwrap().unwrap().status, Status::Claimed);
+        // Thread 自己可以結束
+        let r = call(
+            st,
+            "complete_task",
+            json!({"id": t, "status": "done", "result": "done"}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
     }
 
     #[test]

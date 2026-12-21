@@ -63,6 +63,7 @@ sequenceDiagram
 - **綁在 Thread**：Thread 的提示寫明任務編號；GitLab 的任務 tool (`checkout`、`comment`、`review`、`create_mr` 等) 帶這個任務；Thread 內不帶任務的 `clone`、`push` 用它 (同專案時；自訂任務在第一次 `clone` 時綁上那個專案)，不另建 repo 任務
 - **權限**：同使用者指定的 MR、Issue (主對話是你開的)：不檢查觸發者，範圍與類型開關照常檢查
 - **跟著 Thread**：不能轉移 (`transfer_task`、WebUI 的轉移) 或 `ask_human`；要問你時 Thread 以 `report` 回報 `blocked` 給主對話
+- **只有那段 Thread 能用**：同一個 Agent 的其他對話 (主對話、別的 Thread、任務回合) 帶它的編號的 tool 一律拒絕；省略任務的 `push` 也不會借用別段 Thread 的任務
 
 | Thread | 任務 |
 |---|---|
