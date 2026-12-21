@@ -2696,6 +2696,23 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         .unwrap();
         let custom = s.get(r["task_id"].as_i64().unwrap()).unwrap().unwrap();
         assert_eq!((custom.title.as_str(), custom.ext.is_none()), ("Docs", true));
+        // 自己的 Thread：任務由自己 claim、記下那段 Thread，沒有父任務 (主對話不是 Thread)
+        assert_eq!(
+            (
+                custom.source.as_str(),
+                custom.status,
+                custom.claimed_by.as_deref(),
+                custom.chat_id.as_deref(),
+                custom.parent_task
+            ),
+            (
+                "thread",
+                crate::tasks::Status::Claimed,
+                Some("main"),
+                r["thread_id"].as_str(),
+                None
+            )
+        );
         drop(super::super::threads::take_queue(&s));
         // Thread 的回合帶 model 與 effort (另一個 session 設定檔)；Thread 內不帶任務的 clone、push 用它的任務
         let _ = std::fs::remove_file(&f.args);
@@ -2734,6 +2751,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.get(sub.task_id.unwrap()).unwrap().unwrap().parent_task, Some(task));
         // dev 不能指揮 main (範圍依開它的那段對話的 Agent)
         assert!(spawn(&f.cfg, "dev", &ts, json!({"agent": "main", "text": "x"})).is_err());
+        // 第 2 層 (thread_depth 為 2) 的回合中：不能再開
+        drop(super::super::threads::take_queue(&s));
+        turn(&f, &sub, "go on").unwrap();
+        let sub_session = session_of(&sub.id);
+        let e = spawn(&f.cfg, "dev", &sub_session, json!({"agent": "dev", "text": "x"})).unwrap_err();
+        assert!(e.0.contains("level 2"), "{}", e.0);
+        assert_eq!(s.threads(&sub.id).unwrap().len(), 0);
         // 第 2 層以下不能代核准
         let o = super::super::threads::Origin {
             agent: "dev",
@@ -2745,7 +2769,27 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(e.0.contains("top coordinator"), "{}", e.0);
         std::fs::write(f.args.with_extension("go"), "").unwrap();
         settle(&f, &tid);
+        settle(&f, &sub.id);
         let _ = std::fs::remove_file(f.args.with_extension("go"));
+        // close_thread：Thread 與它回合已結束的下層一併封存，任務都結束 (done)；重新開啟 → claimed、Thread 回到閒置
+        let o = super::super::threads::Origin {
+            agent: "main",
+            session: &session,
+            source: Some(ip.as_str()),
+        };
+        let closed =
+            super::super::threads::op(&s, &f.ctx.home, &f.cfg, &o, "close_thread", json!({"thread_id": tid})).unwrap();
+        assert_eq!(closed["task_id"], task);
+        assert_eq!(s.chat(&sub.id).unwrap().unwrap().state, State::Closed);
+        for t in [task, sub.task_id.unwrap()] {
+            assert_eq!(s.get(t).unwrap().unwrap().status, crate::tasks::Status::Done);
+        }
+        assert_eq!(s.reopen(task, "web:puck").unwrap().as_deref(), Some(tid.as_str()));
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref(), s.chat(&tid).unwrap().unwrap().state),
+            (crate::tasks::Status::Claimed, Some("dev"), State::Idle)
+        );
         stop(&main.id, None);
         settle(&f, &main.id);
     }

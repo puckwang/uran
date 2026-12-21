@@ -1322,14 +1322,14 @@ fn curl(
     )
 }
 
-/// core 的控制通道 (`web::channel` 與 op 分派) 接上真實的 `titania serve`、`titania control`，
-/// 以 HTTPS 走完登入、新增任務、清單、登入失敗的稽核；也確認 core 拒絕 titania 送來的非白名單 op。
-#[test]
-fn titania_control_channel_end_to_end() {
+/// 真實的 `titania serve`、`titania control` 接上 core 的控制通道 (`web::channel` 與 op 分派)，HTTPS 開始後執行 `body`
+/// (core 的 Context、CA、cookie jar、port)；`body` 結束後停止 serve (control 與通道跟著結束)
+fn with_titania(
+    bin: &Path,
+    mut cfg: uran::config::Config,
+    body: impl FnOnce(&uran::commands::Context, &Path, &Path, u16),
+) {
     use uran::commands::web;
-    let Some(bin) = binary("URAN_TEST_TITANIA_BIN") else {
-        return;
-    };
     let tmp = tempfile::tempdir().unwrap();
     let home = uran::home::Home::open_at(&tmp.path().join("uran")).unwrap();
     let tls = uran::tls::ensure_web(&home, &uran_web_proto::WebHost::parse("localhost").unwrap()).unwrap();
@@ -1341,14 +1341,14 @@ fn titania_control_channel_end_to_end() {
     let socket = tmp.path().join("t/control.sock");
     let webdir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../moons/titania/tests/fixtures/web");
     let titania = |sub: &str| {
-        let mut c = Command::new(&bin);
+        let mut c = Command::new(bin);
         c.arg(sub)
             .env("TITANIA_SOCKET", &socket)
             .env("TITANIA_LISTEN", format!("127.0.0.1:{port}"))
             .env("TITANIA_WEB", &webdir);
         c
     };
-    let _serve = Proc(titania("serve").stderr(Stdio::null()).spawn().unwrap());
+    let serve = Proc(titania("serve").stderr(Stdio::null()).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     while !socket.exists() {
         assert!(Instant::now() < deadline, "titania serve did not create its socket");
@@ -1370,8 +1370,8 @@ fn titania_control_channel_end_to_end() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut cfg = uran::config::Config::default();
     cfg.web.user = "puck".into();
+    cfg.save(&home).unwrap();
     let ctx = uran::commands::Context::with(home, cfg);
     let mask = web::Masker::new(&[]);
     let limiter = web::Limiter::default();
@@ -1392,6 +1392,35 @@ fn titania_control_channel_end_to_end() {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        body(&ctx, ca, &jar, port);
+        drop(serve);
+    });
+}
+
+/// 登入，回傳 CSRF token
+fn titania_login(ca: &Path, jar: &Path, port: u16) -> String {
+    let (code, v) = curl(
+        ca,
+        jar,
+        port,
+        "POST",
+        "/api/login",
+        None,
+        Some(r#"{"user":"puck","password":"correct horse battery"}"#),
+    );
+    assert_eq!(code, 200, "{v}");
+    v["csrf"].as_str().unwrap().to_string()
+}
+
+/// core 的控制通道 (`web::channel` 與 op 分派) 接上真實的 `titania serve`、`titania control`，
+/// 以 HTTPS 走完登入、新增任務、清單、登入失敗的稽核；也確認 core 拒絕 titania 送來的非白名單 op。
+#[test]
+fn titania_control_channel_end_to_end() {
+    let Some(bin) = binary("URAN_TEST_TITANIA_BIN") else {
+        return;
+    };
+    with_titania(&bin, uran::config::Config::default(), |ctx, ca, jar, port| {
+        let jar = jar.to_path_buf();
         // 登入失敗 → 401，core 留下稽核
         let (code, _) = curl(
             ca,
@@ -1561,7 +1590,182 @@ fn titania_control_channel_end_to_end() {
             assert!(Instant::now() < deadline, "audit records missing: {log}");
             std::thread::sleep(Duration::from_millis(100));
         }
-        // 停止 serve 後 control 結束，通道也跟著結束
-        drop(_serve);
+    });
+}
+
+/// 工作模式的設定：`lead` 開指揮、`queue` 開任務佇列、`dev` 只有對話
+fn modes_cfg() -> uran::config::Config {
+    let mut cfg = uran::config::Config::default();
+    for (name, modes) in [("lead", vec!["coordinate"]), ("queue", vec!["tasks"]), ("dev", vec![])] {
+        cfg.agents.insert(
+            name.into(),
+            uran::agents::AgentEntry {
+                modes: modes.into_iter().map(String::from).collect(),
+                ..Default::default()
+            },
+        );
+    }
+    cfg
+}
+
+/// 指揮的 tool 只在 WebUI 對話的回合中可用：開了 coordinate 的 Agent 在回合外 (或偽造 session) 呼叫，core 也拒絕
+/// 且不建立 Thread 與任務 (回合內的成功路徑需要執行中的回合與 Environment 的 IP，在 core 的單元測試
+/// `commands::chat::tests` 涵蓋)
+#[test]
+fn spawn_thread_outside_a_chat_turn_is_refused() {
+    let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {
+        return;
+    };
+    let (tmp, home) = new_home();
+    let env = Env {
+        home: Some(Home::open_at(&home).unwrap()),
+        cfg_override: Some(Arc::new(modes_cfg())),
+        ..Default::default()
+    };
+    let mut m = start_miranda(&bin, tmp.path(), &home, env);
+    for (agent, to) in [("lead", "lead"), ("lead", "dev"), ("dev", "dev"), ("queue", "queue")] {
+        let e = m
+            .mcp
+            .tool(agent, "spawn_thread", json!({"agent": to, "text": "x"}))
+            .unwrap_err();
+        assert!(e.contains("only work in a WebUI chat turn"), "{agent}: {e}");
+    }
+    // miranda 先檢查參數：不合 schema 的 target、effort 不到 core
+    for bad in [
+        json!({"agent": "lead", "text": "x", "effort": 3}),
+        json!({"agent": "lead", "text": "x", "target": ["g/p!1"]}),
+        json!({"agent": "lead", "text": "x", "extra": true}),
+    ] {
+        assert!(m.mcp.tool("lead", "spawn_thread", bad.clone()).is_err(), "{bad}");
+    }
+    let h = Home::open_at(&home).unwrap();
+    let store = Store::open(&h).unwrap();
+    assert!(store.list(true).unwrap().is_empty(), "no task was created");
+}
+
+/// 任務佇列：未指派的任務只有開了 tasks 的 Agent 能 claim (沒開的拒絕且不建立核准)；指定給自己的不受限
+#[test]
+fn only_agents_with_the_task_queue_claim_unassigned_tasks() {
+    let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {
+        return;
+    };
+    let (tmp, home) = new_home();
+    let h = Home::open_at(&home).unwrap();
+    let store = Store::open(&h).unwrap();
+    let open = store.add("Unassigned", "", "user").unwrap();
+    let mine = store.add("Assigned to dev", "", "user").unwrap();
+    store.assign(mine, Some("dev"), "user").unwrap();
+    // 接手不是指定給自己的任務：允許且不經核准 (只看工作模式這一關)
+    let mut gitlab = GitlabConfig::default();
+    gitlab.allow.claim = true;
+    gitlab.approval.claim = "auto".into();
+    let env = Env {
+        gitlab,
+        cfg_override: Some(Arc::new(modes_cfg())),
+        ..Default::default()
+    };
+    let mut m = start_miranda(&bin, tmp.path(), &home, env);
+    for agent in ["dev", "lead"] {
+        let e = m.mcp.tool(agent, "claim_task", json!({"id": open})).unwrap_err();
+        assert!(e.contains("task queue off"), "{agent}: {e}");
+    }
+    assert!(
+        store.approvals(true).unwrap().is_empty(),
+        "refused without an approval request"
+    );
+    assert_eq!(store.get(open).unwrap().unwrap().status, Status::Queued);
+    let claimed = m.mcp.tool("queue", "claim_task", json!({"id": open})).unwrap();
+    assert_eq!(claimed["claimed_by"], "queue", "{claimed}");
+    // 指定給自己的：沒開任務佇列也可以；別人的不行
+    assert!(m.mcp.tool("queue", "claim_task", json!({"id": mine})).is_err());
+    let claimed = m.mcp.tool("dev", "claim_task", json!({"id": mine})).unwrap();
+    assert_eq!(claimed["claimed_by"], "dev", "{claimed}");
+}
+
+/// WebUI 封存 Thread → 任務 done；任務頁重新開啟 → claimed、Thread 回到閒置；再封存後在對話頁取消封存 Thread，
+/// 任務同樣回到 claimed；任務頁取消的任務也一樣。主對話已封存時兩條路都拒絕、什麼都不變
+#[test]
+fn titania_archiving_and_reopening_threads_moves_their_task() {
+    use uran::tasks::chats::{NewThread, State, ThreadTask};
+    let Some(bin) = binary("URAN_TEST_TITANIA_BIN") else {
+        return;
+    };
+    with_titania(&bin, modes_cfg(), |ctx, ca, jar, port| {
+        let csrf = titania_login(ca, jar, port);
+        let post = |path: &str, body: Value| curl(ca, jar, port, "POST", path, Some(&csrf), Some(&body.to_string()));
+        let store = Store::open(&ctx.home).unwrap();
+        let lead = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        store.chat_create(lead, "lead", "default", "web", None, "lead").unwrap();
+        let spawn = |id: &str| {
+            let t = NewThread {
+                id,
+                agent: "dev",
+                environment: "default",
+                parent: lead,
+                title: "fix it",
+                model: Some("opus"),
+                effort: Some("high"),
+                depth: 1,
+                task: Some(ThreadTask {
+                    title: "fix it",
+                    body: "fix the login timeout",
+                    ..Default::default()
+                }),
+            };
+            let c = store.thread_spawn(&t, "fix the login timeout", "lead").unwrap();
+            for q in store.thread_queue().unwrap() {
+                store.thread_dequeue(q.id).unwrap();
+            }
+            c.task_id.unwrap()
+        };
+        let task = |id: i64| {
+            let t = store.get(id).unwrap().unwrap();
+            (t.status, t.claimed_by, t.chat_id)
+        };
+        let state = |id: &str| store.chat(id).unwrap().unwrap().state;
+        let a = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+        let ta = spawn(a);
+        assert_eq!(task(ta), (Status::Claimed, Some("dev".into()), Some(a.into())));
+        // 封存 → done
+        let (code, v) = post("/api/chats/close", json!({"id": a}));
+        assert_eq!(code, 200, "{v}");
+        assert_eq!((state(a), task(ta).0), (State::Closed, Status::Done));
+        // 任務頁重新開啟 → claimed、Thread 閒置
+        let (code, v) = post(&format!("/api/tasks/{ta}/reopen"), json!({}));
+        // titania 的寫入只回 `{}`
+        assert_eq!((code, &v), (200, &json!({})));
+        assert_eq!(task(ta), (Status::Claimed, Some("dev".into()), Some(a.into())));
+        assert_eq!(state(a), State::Idle);
+        // 還沒結束：重新開啟拒絕
+        let (code, _) = post(&format!("/api/tasks/{ta}/reopen"), json!({}));
+        assert_eq!(code, 409);
+        // 再封存、在對話頁取消封存 → 任務同樣回到 claimed
+        assert_eq!(post("/api/chats/close", json!({"id": a})).0, 200);
+        assert_eq!(task(ta).0, Status::Done);
+        let (code, v) = post("/api/chats/reopen", json!({"id": a}));
+        assert_eq!((code, &v), (200, &json!({})));
+        assert_eq!((state(a), task(ta).0), (State::Idle, Status::Claimed));
+        // 任務頁取消 → 封存 → 取消封存：回到 claimed
+        let (code, v) = post(&format!("/api/tasks/{ta}/cancel"), json!({}));
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(post("/api/chats/close", json!({"id": a})).0, 200);
+        assert_eq!(task(ta).0, Status::Cancelled);
+        assert_eq!(post("/api/chats/reopen", json!({"id": a})).0, 200);
+        assert_eq!(task(ta).0, Status::Claimed);
+        // 主對話已封存：兩條路都拒絕，Thread 與任務都不變 (封存主對話時閒置的 Thread 一併封存)
+        assert_eq!(post("/api/chats/close", json!({"id": lead})).0, 200);
+        assert_eq!((state(a), task(ta).0), (State::Closed, Status::Done));
+        let (code, v) = post("/api/chats/reopen", json!({"id": a}));
+        assert_eq!(code, 409, "{v}");
+        let (code, v) = post(&format!("/api/tasks/{ta}/reopen"), json!({}));
+        assert_eq!(code, 409, "{v}");
+        assert_eq!((state(a), task(ta).0), (State::Closed, Status::Done));
+        // 稽核：重新開啟記為放寬
+        let audit = audit_text(&ctx.home.path(""));
+        assert!(
+            audit.contains(r#""op":"tasks.reopen""#) && audit.contains(r#""loosening":true"#),
+            "{audit}"
+        );
+        assert!(audit.contains(&format!(r#""task_id":{ta}"#)), "{audit}");
     });
 }

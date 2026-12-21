@@ -43,7 +43,7 @@
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |
-| `POST /api/tasks/{id}/reopen` | [重新開啟](../tasks.md#重新開啟) `done`、`failed`、`cancelled` 的任務：Thread 的任務取消封存那段 Thread、回到 `claimed`，回 `{thread}`；其他回到佇列。放寬 (稽核記 `loosening`) |
+| `POST /api/tasks/{id}/reopen` | [重新開啟](../tasks.md#重新開啟) `done`、`failed`、`cancelled` 的任務：Thread 的任務取消封存那段 Thread、回到 `claimed`；其他回到佇列。放寬 (稽核記 `loosening`) |
 | `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body, start}`；`start` (選填) 時排入分派佇列，需要 `agent` |
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |
 | `POST /api/tasks/dispatch` | [批次分派](gitlab.md#批次分派)：`{agent, items: [{kind, project, iid}], body, start}`，`items` 1 到 50 個、不重複；結果逐項列出 |
