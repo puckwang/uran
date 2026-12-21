@@ -129,6 +129,12 @@ test("任務面板：Thread 的任務重新開啟 (取消封存 Thread、回到�
   await page.goto("/#/chats/00000000-0000-4000-8000-000000000007");
   await expect(page.locator(".ch-head .ch-tags")).toContainText("閒置");
 
+  // claim 中的 Thread 的任務 (#41)：跟著 Thread，沒有轉移
+  await page.goto("/#/tasks?id=41");
+  const blade41 = page.getByRole("complementary", { name: "詳細" });
+  await expect(blade41).toContainText("處理中");
+  await expect(blade41.getByRole("combobox", { name: "轉移給", exact: true })).toHaveCount(0);
+
   // 一般的 done 任務 (#9)：重新開啟回到佇列
   await page.goto("/#/tasks?id=9");
   const steps9 = page.getByRole("complementary", { name: "詳細" }).getByRole("group", { name: "下一步" });

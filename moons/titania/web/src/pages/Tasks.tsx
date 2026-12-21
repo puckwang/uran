@@ -498,7 +498,7 @@ function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue,
           <Tip tone="info" text="Agent 已從設定移除：取消這個任務，之後可以重新排入" />
         </div>
       )}
-      {shown.status === "claimed" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
+      {shown.status === "claimed" && shown.source !== "thread" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
       {amendable && (
         <div className="tk-actions">
           <Btn onClick={() => onAmend(amendDraft(shown, detail.data?.url))}>建立 amend 任務</Btn>

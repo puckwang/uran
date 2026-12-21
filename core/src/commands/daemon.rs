@@ -1493,7 +1493,8 @@ pub(super) fn thread_task(store: &Store, agent: &str, session: &str) -> Option<T
     let t = store.get(c.task_id?).ok()??;
     (t.source == "thread"
         && t.status == Status::Claimed
-        && t.claimed_by.as_deref() == Some(agent)
+        && c.agent == agent
+        && t.claimed_by.as_deref() == Some(c.agent.as_str())
         && t.chat_id.as_deref() == Some(c.id.as_str()))
     .then_some(t)
 }
@@ -2729,6 +2730,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .get(id)?
                 .filter(|t| t.status == Status::Claimed && t.claimed_by.as_deref() == Some(agent))
                 .ok_or_else(|| Error::new(format!("task {id} is not claimed by you")))?;
+            // Thread 的任務跟著 Thread (封存時結束)：不轉移，也不建立核准
+            if t.source == "thread" {
+                return Err(Error::new(format!("task {id} {}", crate::tasks::THREAD_TASK_TRANSFER)));
+            }
             let cfg = env.config();
             if !cfg.agents.contains_key(to) {
                 return Err(Error::new(format!("no agent {to}")));
@@ -9915,6 +9920,64 @@ mod tests {
         let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
         assert_eq!(r["ok"], false, "an ask approval is not a claim approval: {r}");
         assert!(s.check_approved(q2, mine, "a", CLAIM_ACTION, "x").is_err());
+    }
+
+    /// Thread 的任務跟著 Thread：transfer_task (對方有 session、沒有 session 都一樣，不建立核准) 與 ask_human 拒絕並說明，
+    /// 任務仍由 Thread 的 Agent claim 中
+    #[test]
+    fn thread_tasks_cannot_be_transferred_or_asked() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        cfg.agents.insert("b".into(), agent_cfg());
+        let (sa, sb) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            sessions_override: Some(vec![live("a", sa), live("b", sb)]),
+            ..Default::default()
+        };
+        let call = |op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": "a", "session": sa, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let lead = "00000000-0000-4000-8000-000000000001";
+        let th = "00000000-0000-4000-8000-000000000002";
+        s.chat_create(lead, "b", "default", "web", None, "lead").unwrap();
+        let c = s
+            .thread_spawn(
+                &crate::tasks::chats::NewThread {
+                    id: th,
+                    agent: "a",
+                    environment: "default",
+                    parent: lead,
+                    title: "fix",
+                    depth: 1,
+                    task: Some(crate::tasks::chats::ThreadTask {
+                        title: "fix",
+                        body: "fix it",
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "fix it",
+                "b",
+            )
+            .unwrap();
+        let t = c.task_id.unwrap();
+        for to in ["b", "c"] {
+            let r = call("transfer_task", json!({"id": t, "to": to}));
+            let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
+            assert!(e.contains("belongs to a thread"), "{e}");
+        }
+        let r = call("ask_human", json!({"id": t, "question": "which branch?"}));
+        let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
+        assert!(e.contains("report blocked to the coordinator chat"), "{e}");
+        let task = s.get(t).unwrap().unwrap();
+        assert_eq!(
+            (task.status, task.claimed_by.as_deref(), task.held),
+            (Status::Claimed, Some("a"), false)
+        );
+        assert!(s.approvals(true).unwrap().is_empty(), "no approval was created");
     }
 
     #[test]

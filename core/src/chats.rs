@@ -956,13 +956,14 @@ impl Store {
     }
 
     /// 封存的 Thread 還沒結束的任務：依封存前的狀態結束 (`idle`、`review` 為 done，`failed` 為 failed)，寫任務事件與稽核。
-    /// 所有封存的路徑 (你、主對話的 `close_thread`、連帶封存、daemon 的清理) 之後呼叫；回傳結束的任務
+    /// 所有封存的路徑 (你、主對話的 `close_thread`、連帶封存、daemon 的清理) 之後呼叫；回傳結束的任務。
+    /// 只結束由那段 Thread 的 Agent claim 中的 (防禦：Thread 的任務不能轉移或 `ask_human`，不會由別的 Agent 持有)
     pub fn thread_tasks_end(&self) -> Result<Vec<(i64, Status)>> {
         let mut st = self
             .conn
             .prepare(
                 "SELECT t.id, t.claimed_by, c.closed_from FROM tasks t JOIN chats c ON c.id = t.chat_id
-                 WHERE t.source = 'thread' AND t.status = 'claimed' AND c.state = 'closed'",
+                 WHERE t.source = 'thread' AND t.status = 'claimed' AND c.state = 'closed' AND t.claimed_by = c.agent",
             )
             .map_err(|e| self.db(e))?;
         let rows: Vec<(i64, Option<String>, Option<String>)> = st
@@ -2162,6 +2163,44 @@ mod tests {
         );
         assert_eq!(ended.len(), 3);
         assert!(s.thread_tasks_end().unwrap().is_empty(), "only once");
+    }
+
+    /// Thread 的任務跟著 Thread：不能轉移 (transfer_task、WebUI) 或 ask_human，拒絕時任務不變；
+    /// 封存時只結束由那段 Thread 的 Agent claim 中的 (防禦：被別的 Agent 持有時不動)
+    #[test]
+    fn thread_tasks_stay_with_their_thread() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let a = spawn_with_task(&s, &uuid(1), A, 1, None);
+        let task = a.task_id.unwrap();
+        let err = s.transfer(task, "dev", "web", "dev").unwrap_err();
+        assert!(
+            err.0.contains("belongs to a thread") && err.0.contains("cannot be transferred"),
+            "{}",
+            err.0
+        );
+        // WebUI 的轉移 (actor 為使用者) 也一樣
+        assert!(s.transfer(task, "dev", "web", "web:u").is_err());
+        let err = s.ask(task, "dev", "which branch?").unwrap_err();
+        assert!(err.0.contains("report blocked to the coordinator chat"), "{}", err.0);
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref(), t.held),
+            (Status::Claimed, Some("dev"), false)
+        );
+        assert!(s.questions(task).unwrap().is_empty());
+        // 其他任務照常可以
+        let other = s.add("x", "", "user").unwrap();
+        s.claim(other, "dev").unwrap();
+        s.ask(other, "dev", "which branch?").unwrap();
+        // 被別的 Agent 持有的 (舊資料或競態)：封存時不動
+        s.conn
+            .execute("UPDATE tasks SET claimed_by = 'web' WHERE id = ?1", [task])
+            .unwrap();
+        s.chat_transition(&uuid(1), Transition::Close).unwrap();
+        assert!(s.thread_tasks_end().unwrap().is_empty());
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!((t.status, t.claimed_by.as_deref()), (Status::Claimed, Some("web")));
     }
 
     /// 重新開啟：Thread 的任務取消封存那段 Thread (回到閒置)、回到由它 claim；主對話已封存時拒絕且什麼都不改；

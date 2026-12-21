@@ -4222,6 +4222,69 @@ mod tests {
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
     }
 
+    /// WebUI 的轉移：Thread 的任務拒絕並說明 (跟著 Thread)，任務不變、不寫稽核；其他任務照常轉移
+    #[test]
+    fn tasks_transfer_keeps_thread_tasks() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        for n in ["dev", "web"] {
+            cfg.agents.insert(
+                n.into(),
+                crate::agents::AgentEntry {
+                    modes: vec!["tasks".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let lead = "00000000-0000-4000-8000-000000000001";
+        s.chat_create(lead, "web", "default", "web", None, "lead").unwrap();
+        let th = s
+            .thread_spawn(
+                &crate::tasks::chats::NewThread {
+                    id: "00000000-0000-4000-8000-000000000002",
+                    agent: "dev",
+                    environment: "default",
+                    parent: lead,
+                    title: "fix",
+                    depth: 1,
+                    task: Some(crate::tasks::chats::ThreadTask {
+                        title: "fix",
+                        body: "fix it",
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "fix it",
+                "web",
+            )
+            .unwrap();
+        let task = th.task_id.unwrap();
+        let transfer = |id: i64, to: &str| {
+            call(
+                &c,
+                &json!({"id": 1, "op": "tasks.transfer", "actor": "uran", "args": {"id": id, "to": to}}).to_string(),
+            )
+        };
+        let audit = audit_lines(&c);
+        let r = transfer(task, "web");
+        assert!(
+            r["error"].as_str().is_some_and(|e| e.contains("belongs to a thread")),
+            "{r}"
+        );
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref()),
+            (crate::tasks::Status::Claimed, Some("dev"))
+        );
+        assert_eq!(audit_lines(&c), audit, "nothing is audited");
+        let other = s.add("x", "", "user").unwrap();
+        s.claim(other, "dev").unwrap();
+        assert_eq!(transfer(other, "web")["ok"], true);
+        assert_eq!(s.get(other).unwrap().unwrap().assignee.as_deref(), Some("web"));
+    }
+
     /// 只改模型 (WebUI 只在改過時送 modes、thread_depth、effort)：省略的三者保留原值，不關掉指揮與任務佇列；
     /// 有送時才改 (effort 的 null 為清除)；之後再變寬仍記 loosening
     #[test]

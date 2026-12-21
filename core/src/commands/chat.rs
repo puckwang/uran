@@ -2741,6 +2741,14 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             super::super::daemon::thread_task(&s, "main", &session).is_none(),
             "not a thread"
         );
+        // 防禦：任務被別的 Agent 持有時 (舊資料或競態) 不當作這段 Thread 的任務
+        let db = rusqlite::Connection::open(f.ctx.home.path(crate::tasks::FILE)).unwrap();
+        db.execute("UPDATE tasks SET claimed_by = 'main' WHERE id = ?1", [task])
+            .unwrap();
+        assert!(super::super::daemon::thread_task(&s, "dev", &ts).is_none());
+        assert!(super::super::daemon::thread_task(&s, "main", &ts).is_none());
+        db.execute("UPDATE tasks SET claimed_by = 'dev' WHERE id = ?1", [task])
+            .unwrap();
         // 第 1 層的 Thread：thread_depth 為 1 時不能再開；為 2 且 dev 開了指揮時可以，第 2 層不能再開
         assert!(spawn(&f.cfg, "dev", &ts, json!({"agent": "dev", "text": "x"})).is_err());
         f.cfg.agents.get_mut("main").unwrap().thread_depth = 2;

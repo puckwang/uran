@@ -56,7 +56,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 保留 30 天
 - `questions`
     - 內容：agent 以 `ask_human` 提問與使用者的回答
-    - 規則：只有 claim 中的 agent 能問
+    - 規則：只有 claim 中的 agent 能問；Thread 的任務不能問 (要問你時 `report` `blocked` 給主對話)
         - 提問後任務回到 `queued`、保留為 `held`、指定給它
         - 回答只能一次，任務仍保留中才可回答
         - 回答後放行，`claim_task` 帶回問答
@@ -71,11 +71,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 
 - **來源** (`tasks.source`)：`user` (`uran task add`、WebUI)、`gitlab` (oberon 的觸發)、`agent` (`clone`、`push` 自動建立的 repo 任務)、`thread` ([Thread 的任務](web/threads.md#任務)：`tasks.chat_id` 為執行它的 Thread，`parent_task` 為開它的 Thread 的任務)
 - **狀態**：`queued` → `claimed`：agent claim
-    - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束
+    - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束 (只結束由那段 Thread 的 Agent claim 中的)
     - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
     - `failed`、`cancelled` → `queued`：使用者的 `requeue` (Thread 的任務不行，改用重新開啟)
     - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板；在對話頁取消封存 Thread 時也是)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
-    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手
+    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)
     - 同時 claim 只有一個成功
 - **claim**：指定給自己時直接 claim；未指派的依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md))：允許時直接 claim (不受信任的除外)，詢問時要核准，拒絕時不能接手
     - `list_tasks` 列出指定給自己與未指派的等待中任務 (要核准的標出)，加上自己 claim 中的全部；等待中的最多 100 筆

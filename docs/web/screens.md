@@ -183,7 +183,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。
 - 「需要人接手」：agent 以 `request_human_takeover` 交給人。任務為 `failed`，結果以 `needs a human: ` 開頭。
 - 點任務開[任務面板](components.md#共用元件)：內容、結果、事件時間軸、GitLab 連結、跳到稽核。
-- 任務面板可重新排入，claim 中的任務可轉移給其他 Agent。
+- 任務面板可重新排入，claim 中的任務可轉移給其他 Agent (Thread 的任務不行，跟著 Thread)。
 - 失敗或取消的任務在面板列出下一步，依失敗原因排序，第一個為主要按鈕：
 
 | 失敗原因 | 下一步 (依序) |

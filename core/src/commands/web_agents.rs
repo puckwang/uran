@@ -1191,6 +1191,10 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
         .map_err(internal)?
         .filter(|t| t.status == Status::Claimed)
         .ok_or_else(|| format!("task {} is not claimed", a.id.get()))?;
+    // Thread 的任務跟著 Thread (封存時結束)：不轉移
+    if t.source == "thread" {
+        return Err(format!("task {} {}", a.id.get(), crate::tasks::THREAD_TASK_TRANSFER));
+    }
     // 條款風險：轉移後由對方的任何 session 處理，視同互動 session 接手 (同 agent 的 transfer_task)
     crate::terms::Terms::load(&ctx.home)
         .check_run(&t, false)

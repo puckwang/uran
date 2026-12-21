@@ -43,6 +43,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 有沒看過的 `new_triggers` 時拒絕 `done` (先 `checkout` 或 `fetch_discussion`)；`failed` 不擋
 - `ask_human`：缺少只有你知道的資訊時提問，≤ 4000 字元
     - 任務回到佇列，保留給同一個 agent
+    - Thread 的任務拒絕：任務跟著 Thread，要問你時以 `report` 回報 `blocked` 給主對話
     - 你以 `uran task answer` 或 WebUI 回答
 - `request_human_takeover`：只有人能處理時交給你
     - 任務標為 `failed`：`needs a human: <reason>`
@@ -55,6 +56,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - `list_agents`：所有 Agent、claim 中的任務、執行中的 session
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
+    - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)
     - 核准：對方沒有執行中的 session，且不能直接接手時
 
 ## 用量與自我調整

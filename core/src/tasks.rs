@@ -880,17 +880,27 @@ impl Store {
         self.event(id, agent, status.as_str())
     }
 
+    /// Thread 的任務 (`source = thread`) 時以 `why` 拒絕 (任務不存在時交給呼叫端的檢查)
+    fn not_thread_task(&self, id: i64, why: &str) -> Result<()> {
+        match self.get(id)? {
+            Some(t) if t.source == "thread" => Err(Error::new(format!("task {id} {why}"))),
+            _ => Ok(()),
+        }
+    }
+
     /// agent 提問 (`ask_human`)：自己 claim 中的任務回到 queued、保留 (held)、指定給自己，並記下問題。
     /// 使用者回答 ([`Store::answer`]) 後放行，同一個 agent 再 claim 時附上問答。每個任務同時只有一個未回答的問題
+    /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_ASK`])
     pub fn ask(&self, id: i64, agent: &str, question: &str) -> Result<i64> {
         let question = clean_text(question, MAX_QUESTION, "question")?;
         self.immediate(|| {
+            self.not_thread_task(id, THREAD_TASK_ASK)?;
             let now = time::now_ms();
             let n = self
                 .conn
                 .execute(
                     "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 1, assignee = ?2, updated_ms = ?3
-                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
                     params![id, agent, now],
                 )
                 .map_err(|e| self.db(e))?;
@@ -2389,15 +2399,17 @@ impl Store {
 
     /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)：
     /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止
+    /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_TRANSFER`])
     pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
         if from == to {
             return Err(Error::new("the task is already yours"));
         }
+        self.not_thread_task(id, THREAD_TASK_TRANSFER)?;
         let n = self
             .conn
             .execute(
                 "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 0, assignee = ?3, updated_ms = ?4
-                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
                 params![id, from, to, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
@@ -2820,6 +2832,13 @@ fn item_name(kind: &str) -> &'static str {
 
 /// 問題與回答的字元數上限
 pub const MAX_QUESTION: usize = 4000;
+
+/// Thread 的任務不能轉移 (`transfer_task`、WebUI 的轉移)：它跟著 Thread，Thread 封存時結束
+pub const THREAD_TASK_TRANSFER: &str =
+    "belongs to a thread and stays with it (it ends when the thread is archived), so it cannot be transferred";
+/// Thread 的任務不能 `ask_human`：要問你時以 `report` 回報 `blocked` 給主對話
+pub const THREAD_TASK_ASK: &str = "belongs to a thread and stays with it, so ask_human cannot be used; \
+     to ask the user, report blocked to the coordinator chat";
 
 #[cfg(test)]
 mod tests {
