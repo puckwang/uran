@@ -122,11 +122,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
 
 /// 沒有任何 Agent 時建立 `default` ([`agent::add_default_agent`])：先寫稽核 (寫不進去就不建立)，回傳存檔後的設定
 fn ensure_default_agent(ctx: &Context) -> std::result::Result<Config, String> {
-    let (_g, _lock, mut cfg) = write_lock(ctx)?;
-    if !agent::add_default_agent(&mut cfg) {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let mut next = cfg.clone();
+    // 設定本身有錯 (例如手動改壞的 apt_packages) 時不建立，列表照常
+    if !agent::add_default_agent(&mut next) || next.check_savable().is_err() {
         return Ok(cfg);
     }
-    cfg.check().map_err(safe)?;
+    let cfg = next;
     audit_first(ctx, "settings_changed", None, agent::default_agent_audit())?;
     let fresh = save_config(ctx, cfg, false)?;
     crate::claude::ensure_agent_settings(&ctx.home, agent::DEFAULT_AGENT).map_err(safe)?;

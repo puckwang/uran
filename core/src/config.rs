@@ -1472,6 +1472,14 @@ impl Config {
         }
     }
 
+    /// [`Config::save`] 存檔前的檢查 (不含待確認的遷移)。
+    pub fn check_savable(&self) -> Result<()> {
+        self.check()?;
+        check_apt_packages(&self.agent.apt_packages)?;
+        check_lsp(&self.agent.lsp)?;
+        check_decoy_locations(&self.agent.decoy_locations)
+    }
+
     pub fn save(&self, home: &Home) -> Result<()> {
         if let Some(p) = &self.pending_migration {
             return Err(Error::new(format!(
@@ -1479,10 +1487,7 @@ impl Config {
                 p.id, p.name, p.reason
             )));
         }
-        self.check()?;
-        check_apt_packages(&self.agent.apt_packages)?;
-        check_lsp(&self.agent.lsp)?;
-        check_decoy_locations(&self.agent.decoy_locations)?;
+        self.check_savable()?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(

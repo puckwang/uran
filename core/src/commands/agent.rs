@@ -566,7 +566,8 @@ pub fn default_agent_audit() -> serde_json::Value {
 
 /// `uran start`：沒有任何 Agent 時建立 `default` ([`add_default_agent`])，稽核 `agents` `create`
 pub fn ensure_default_agent(ctx: &mut Context) -> Result<()> {
-    if !ctx.cfg.agents.is_empty() || ctx.cfg.pending_migration.is_some() {
+    // 設定本身有錯時不建立，留給後面的檢查回報原本的錯誤 (含修正方式)
+    if !ctx.cfg.agents.is_empty() || ctx.cfg.pending_migration.is_some() || ctx.cfg.check_savable().is_err() {
         return Ok(());
     }
     let _lock = super::policy::lock_and_reload(ctx)?;
