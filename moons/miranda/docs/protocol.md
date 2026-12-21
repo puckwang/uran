@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 39 個 tool 與 `permission_prompt` |
+| `tools/list` | 下表的 39 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -86,7 +86,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
 | `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白 | `thread_id`、`agent`、`state` | |
-| | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；不在自己的 `coordinates`、超過上限時拒絕 | |
+| | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
 | `list_threads` | 無 | `threads` | |
@@ -234,6 +234,8 @@ miranda → core  {"id":1,"op":"claim_task","agent":"main","session":"0123456789
 core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
+
+`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...]}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)。不是 tool，agent 直接呼叫時拒絕。
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 

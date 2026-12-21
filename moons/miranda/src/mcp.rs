@@ -682,6 +682,42 @@ fn ok(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+/// 指揮用的 tool：只列給開了 `coordinate` 模式的 Agent ([`tools_for`])
+pub const COORDINATE_TOOLS: [&str; 6] = [
+    "spawn_thread",
+    "message_thread",
+    "read_thread",
+    "list_threads",
+    "close_thread",
+    "approve_request",
+];
+
+/// `tools/list` 向 core 問 Agent 的工作模式的等待上限 (問不到時不列指揮的 tool)
+const MODES_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 這個 Agent 的 tool 清單：`coordinate` 為否時拿掉 [`COORDINATE_TOOLS`]
+pub fn tools_for(coordinate: bool) -> Value {
+    let mut all = tools();
+    if !coordinate && let Some(list) = all.as_array_mut() {
+        list.retain(|t| !t["name"].as_str().is_some_and(|n| COORDINATE_TOOLS.contains(&n)));
+    }
+    all
+}
+
+/// core 的 `agent_modes`：Agent 開了 `coordinate` 模式。core 沒連線、逾時、拒絕或回覆格式不對時為否 (fail closed)
+async fn coordinates(agent: &str, session: &str, relay: &Relay) -> bool {
+    match relay
+        .call_from("agent_modes", agent, session, json!({}), MODES_TIMEOUT, None)
+        .await
+    {
+        Ok(v) => v
+            .get("modes")
+            .and_then(Value::as_array)
+            .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("coordinate"))),
+        Err(_) => false,
+    }
+}
+
 pub fn tools() -> Value {
     json!([
         {
@@ -920,7 +956,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "spawn_thread",
-            "description": "For a coordinator chat (agents.<you>.coordinates): hand work to another agent as a thread, with your text (marked as from you) and a short title. It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. At most 20 open and 4 running threads per chat; threads cannot open threads.",
+            "description": "For a coordinator chat (coordinate mode): hand work to yourself or another agent you may direct (agents.<you>.coordinates) as a thread, with your text (marked as from you) and a short title. It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. At most 20 open and 4 running threads per chat; threads cannot open threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1958,7 +1994,10 @@ pub async fn handle(
             ))
         }
         "ping" => Some(ok(id, json!({}))),
-        "tools/list" => Some(ok(id, json!({"tools": tools()}))),
+        "tools/list" => {
+            let coordinate = coordinates(agent, session, relay).await;
+            Some(ok(id, json!({"tools": tools_for(coordinate)})))
+        }
         "tools/call" if is_permission_call(req.params.as_ref()) => {
             let text = permission(req.params, agent, session, relay, source).await;
             Some(ok(
@@ -2562,12 +2601,6 @@ mod tests {
                 "usage_report",
                 "tune_self",
                 "draft_issue",
-                "spawn_thread",
-                "message_thread",
-                "read_thread",
-                "list_threads",
-                "close_thread",
-                "approve_request",
                 "report",
                 "set_title",
                 "checklist",
@@ -2598,6 +2631,65 @@ mod tests {
             call(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await,
             None
         );
+    }
+
+    /// tools/list：core 回報開了 coordinate 的 Agent 才列指揮的 tool；其他值、大小寫或空白不同、格式不對、拒絕、沒連線時都不列
+    #[tokio::test]
+    async fn coordinate_tools_follow_the_agent_modes() {
+        let relay = Relay::new(Duration::from_secs(2));
+        fake_core(&relay, |req| {
+            if req["op"] != "agent_modes" {
+                return None;
+            }
+            assert_eq!(req["args"], json!({}));
+            let result = match req["agent"].as_str()? {
+                "lead" => json!({"modes": ["coordinate", "tasks"]}),
+                "queue" => json!({"modes": ["tasks"]}),
+                "upper" => json!({"modes": ["Coordinate"]}),
+                "spaced" => json!({"modes": ["coordinate "]}),
+                "flat" => json!({"modes": "coordinate"}),
+                "odd" => json!({"coordinate": true}),
+                _ => return Some(json!({"id": req["id"], "ok": false, "error": "no agent"}).to_string()),
+            };
+            Some(json!({"id": req["id"], "ok": true, "result": result}).to_string())
+        })
+        .await;
+        let names = |agent: &'static str| {
+            let relay = relay.clone();
+            async move {
+                let out = handle(
+                    br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    agent,
+                    "",
+                    &relay,
+                    None,
+                )
+                .await
+                .unwrap();
+                out["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        let lead = names("lead").await;
+        for t in COORDINATE_TOOLS {
+            assert!(lead.iter().any(|n| n == t), "{t}");
+        }
+        for agent in ["queue", "upper", "spaced", "flat", "odd", "ghost"] {
+            let got = names(agent).await;
+            assert!(
+                !got.iter().any(|n| COORDINATE_TOOLS.contains(&n.as_str())),
+                "{agent}: {got:?}"
+            );
+            // 任務、回報、命名的 tool 照列
+            for t in ["list_tasks", "claim_task", "report", "set_title", "list_agents"] {
+                assert!(got.iter().any(|n| n == t), "{agent}: {t}");
+            }
+            assert_eq!(got.len() + COORDINATE_TOOLS.len(), lead.len(), "{agent}");
+        }
     }
 
     #[tokio::test]

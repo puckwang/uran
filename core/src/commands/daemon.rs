@@ -2587,6 +2587,17 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
         }
         "request_related_mrs" => related_mrs(store, env, agent, args(req.args)?),
+        // miranda 的 tools/list：Agent 的工作模式 (沒開 coordinate 時不列指揮的 tool)。設定外的名稱、讀不到設定時為空
+        "agent_modes" => {
+            let _: NoArgs = args(req.args)?;
+            let modes = env
+                .config()
+                .agents
+                .get(agent)
+                .map(|a| a.modes.clone())
+                .unwrap_or_default();
+            Ok(json!({"modes": modes}))
+        }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
             list_agents(store, env)
@@ -8979,6 +8990,37 @@ mod tests {
             modes: vec!["tasks".into()],
             ..Default::default()
         }
+    }
+
+    /// agent_modes：自己的工作模式 (miranda 的 tools/list 用)；設定外的名稱為空，參數不可有欄位
+    #[test]
+    fn agent_modes_are_reported_for_the_caller() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert(
+            "lead".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["coordinate".into(), "tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.agents.insert("chatty".into(), Default::default());
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |agent: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "agent_modes", "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            call("lead", json!({}))["result"]["modes"],
+            json!(["coordinate", "tasks"])
+        );
+        assert_eq!(call("chatty", json!({}))["result"]["modes"], json!([]));
+        assert_eq!(call("ghost", json!({}))["result"]["modes"], json!([]));
+        assert_eq!(call("lead", json!({"agent": "x"}))["ok"], false);
+        assert_eq!(call("Lead", json!({}))["ok"], false, "invalid agent name");
     }
 
     /// oberon 的輪詢：有 Agent 開了任務佇列才輪詢；設定讀不到 (壞掉、權限) 時不輪詢；init 帶這個值

@@ -231,6 +231,59 @@ fn new_home() -> (tempfile::TempDir, PathBuf) {
     (tmp, home)
 }
 
+/// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列；core 斷線後問不到時也不列
+#[test]
+fn miranda_lists_coordinate_tools_by_mode() {
+    let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {
+        return;
+    };
+    let (tmp, home) = new_home();
+    let mut cfg = uran::config::Config::default();
+    cfg.agents.insert(
+        "lead".into(),
+        uran::agents::AgentEntry {
+            modes: vec!["coordinate".into()],
+            ..Default::default()
+        },
+    );
+    cfg.agents.insert("dev".into(), Default::default());
+    let env = Env {
+        cfg_override: Some(std::sync::Arc::new(cfg)),
+        ..Default::default()
+    };
+    let mut m = start_miranda(&bin, tmp.path(), &home, env);
+    let names = |m: &mut Miranda, agent: &str| -> Vec<String> {
+        let tools = m.mcp.rpc(agent, "tools/list", json!({}));
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let lead = names(&mut m, "lead");
+    assert!(lead.iter().any(|n| n == "spawn_thread") && lead.iter().any(|n| n == "approve_request"));
+    for agent in ["dev", "ghost"] {
+        let got = names(&mut m, agent);
+        assert!(
+            !got.iter().any(|n| n == "spawn_thread" || n == "approve_request"),
+            "{agent}: {got:?}"
+        );
+        assert!(
+            got.iter().any(|n| n == "report") && got.iter().any(|n| n == "list_tasks"),
+            "{agent}"
+        );
+    }
+    // 不列的 tool 直接呼叫：core 也拒絕 (不在 WebUI 對話的回合、沒開指揮)
+    assert!(
+        m.mcp
+            .tool("dev", "spawn_thread", json!({"agent": "dev", "text": "x"}))
+            .is_err()
+    );
+    // op 名稱不是 tool：直接呼叫 agent_modes 拒絕
+    assert!(m.mcp.tool("lead", "agent_modes", json!({})).is_err());
+}
+
 #[test]
 fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
     let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {
@@ -277,8 +330,21 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "read_reports",
         "search_code",
         "request_package",
+        "report",
+        "set_title",
     ] {
         assert!(names.contains(&want), "{names:?}");
+    }
+    // main 沒開指揮 (設定裡沒有)：指揮的 tool 不列
+    for hidden in [
+        "spawn_thread",
+        "message_thread",
+        "read_thread",
+        "list_threads",
+        "close_thread",
+        "approve_request",
+    ] {
+        assert!(!names.contains(&hidden), "{hidden}: {names:?}");
     }
 
     // list → claim → (別人不能 claim、不能完成) → complete
