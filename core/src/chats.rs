@@ -2177,6 +2177,7 @@ mod tests {
         s.chat_transition(&uuid(1), Transition::Close).unwrap();
         s.thread_tasks_end().unwrap();
         assert_eq!(s.get(task).unwrap().unwrap().status, Status::Done);
+        assert!(s.requeue(task, "web").unwrap_err().0.contains("belongs to a thread"));
         assert_eq!(s.reopen(task, "web:u").unwrap().as_deref(), Some(uuid(1).as_str()));
         let (t, c) = (s.get(task).unwrap().unwrap(), s.chat(&uuid(1)).unwrap().unwrap());
         assert_eq!(

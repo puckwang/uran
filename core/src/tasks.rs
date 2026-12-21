@@ -1113,6 +1113,10 @@ impl Store {
     /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
     /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
+        // Thread 的任務只跟著它的 Thread 重新開啟：回到佇列會由其他回合 claim，脫離 Thread
+        if self.get(id)?.is_some_and(|t| t.source == "thread") {
+            return Err(Error::new(format!("task {id} belongs to a thread (reopen it instead)")));
+        }
         self.requeue_from(id, actor, false)
     }
 
