@@ -270,9 +270,18 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`forced` |
 | 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 |
+| 含秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
+
+`secret_hits` 的每一處 (不含秘密或該行的內容)：
+
+- `section`：`diff` 最終差異、`commit` 某個 commit 的差異、`message` commit 訊息與作者
+- `commit`：`commit`、`message` 時的 commit
+- `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message` 時沒有
+- `kind`：`secret` 或 key 形狀的前綴 (`glpat-`、`PRIVATE KEY` 等)
+- `digest`：`secret` 時命中的 `secret_digests` 索引，core 換成秘密的名稱，只給管理者
 
 - `ci`：改到 CI 且 `allow_ci = false`
 - `initial`：空專案的第一次 push：預設分支還不存在

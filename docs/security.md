@@ -293,6 +293,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設分支一律拒絕，別人的既有分支預設詢問 (`gitlab.push_foreign`)，force push 依 `gitlab.force_push`
     - 留言照常清洗；不受信任的任務接手前一律核准
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
+- **push 的秘密掃描可當成猜測的工具**：擋下時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
+    - agent 可在一次 push 放很多候選值，從命中的行得知弱密碼 (只回是或否時也能以多次 push 二分)
+    - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟

@@ -569,6 +569,8 @@ pub struct Env {
     pub oberon: Option<Arc<Oberon>>,
     /// 留言中不可出現的秘密 (bot token、API key 等)
     pub secrets: Vec<String>,
+    /// `secrets` 各項的名稱 (同順序；只給管理者看，不回給 agent)
+    pub secret_names: Vec<String>,
     /// 有設定卻讀不到的秘密 (權限、格式不對)：此時比對清單不完整，留言與 push 一律拒絕 (fail closed)
     pub secrets_error: Option<String>,
     /// 不可出現在給 agent 的錯誤訊息中的主機路徑 (資料目錄、`$HOME`)
@@ -2363,6 +2365,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     }
                 }
                 link.call("push", v, oberon::PUSH_TIMEOUT)
+                    .and_then(|out| refuse_secret_hits(store, env, agent, task, &project_name, &a.branch, out))
             };
             let push_hash = |head: &str, replaces: Option<&str>, foreign: bool| {
                 let mut v = json!({"op": "push", "task": task, "agent": agent, "project": project_id,
@@ -4285,6 +4288,161 @@ fn still_needs_approval(out: Value) -> Result<Value> {
 
 /// 秘密掃描擋下時的錯誤 (總覽的安全事件依它辨認)
 pub(crate) const SECRET_REFUSAL: &str = "refused: it looks like it contains a secret";
+/// push 被 oberon 的秘密掃描擋下時錯誤的開頭 (之後是命中的位置；總覽的安全事件依它辨認)
+pub(crate) const PUSH_SECRET_REFUSAL: &str = "push refused: the changes look like they contain a secret or a key";
+/// oberon 回報的命中最多採用幾處 (同 oberon 的 `MAX_HITS`)
+const MAX_SECRET_HITS: usize = 20;
+/// oberon 回報的 key 形狀 (以外的一律當成 key)
+const KEY_SHAPES: &[&str] = &[
+    "PRIVATE KEY",
+    "sk-ant-",
+    "glpat-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "xoxb-",
+    "AKIA",
+];
+
+/// git 加引號的路徑 (`"a\"b\303\251"`) 還原成原本的 bytes (不是引號開頭的原樣回傳)
+fn unquote_git_path(p: &str) -> String {
+    let Some(inner) = p.strip_prefix('"').and_then(|q| q.strip_suffix('"')) else {
+        return p.to_string();
+    };
+    let (b, mut out, mut i) = (inner.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            let octal = b
+                .get(i + 1..i + 4)
+                .filter(|o| o.iter().all(|c| (b'0'..=b'7').contains(c)));
+            if let Some(o) = octal {
+                out.push(o.iter().fold(0u8, |n, c| n.wrapping_mul(8).wrapping_add(c - b'0')));
+                i += 4;
+                continue;
+            }
+            out.push(match b[i + 1] {
+                b'n' => b'\n',
+                b't' => b'\t',
+                b'r' => b'\r',
+                b'a' => 7,
+                b'b' => 8,
+                b'f' => 12,
+                b'v' => 11,
+                c => c,
+            });
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// oberon 的秘密掃描擋下 push (`secret_hits`)：不 push，回錯誤。
+/// agent 看到每處的位置 (commit、檔案:行) 與類別 (已設定的秘密或 key 形狀)，才能改；
+/// 管理者另看到是哪一個秘密 (WebUI 通知與稽核)。agent 不知道名稱：否則能以 push 逐行試出弱密碼
+#[allow(clippy::too_many_arguments)]
+fn refuse_secret_hits(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    task: i64,
+    project: &str,
+    branch: &str,
+    out: Value,
+) -> Result<Value> {
+    let Some(hits) = out.get("secret_hits") else {
+        return Ok(out);
+    };
+    let invalid = || Error::new("oberon: invalid push result");
+    let hits = hits.as_array().filter(|h| !h.is_empty()).ok_or_else(invalid)?;
+    let secrets = env.secrets()?;
+    let (mut for_agent, mut for_admin, mut audit_hits) = (Vec::new(), Vec::new(), Vec::new());
+    for h in hits.iter().take(MAX_SECRET_HITS) {
+        let text = |k: &str| h.get(k).and_then(Value::as_str);
+        let section = text("section")
+            .filter(|s| matches!(*s, "diff" | "commit" | "message"))
+            .ok_or_else(invalid)?;
+        let commit = text("commit").filter(|c| valid_sha(c)).map(|c| &c[..12]);
+        // 路徑由 agent 決定：去掉控制字元、截斷；含秘密 (含 git 加引號跳脫的寫法) 或主機路徑的不顯示
+        // (通知與稽核也會看到；含主機路徑時 agent_error 會把整個錯誤換成通用訊息)
+        let file = text("file").map(|f| {
+            let probe = format!("/{}", unquote_git_path(f));
+            if sanitize::leaks_secret(f, secrets) || sanitize::leaks_secret(&probe, secrets) {
+                "(a path that contains a secret)".to_string()
+            } else if env
+                .host_paths
+                .iter()
+                .any(|p| !p.is_empty() && (probe.contains(p.as_str()) || f.contains(p.as_str())))
+            {
+                "(a path that contains a host path)".to_string()
+            } else {
+                one_line(f, 200)
+            }
+        });
+        let line = h.get("line").and_then(Value::as_u64);
+        let kind = match text("kind") {
+            Some("secret") => "a configured secret".to_string(),
+            Some(k) => format!(
+                "looks like {}",
+                KEY_SHAPES.iter().find(|s| **s == k).unwrap_or(&"a key")
+            ),
+            None => return Err(invalid()),
+        };
+        let mut at = match (file, line) {
+            (Some(f), Some(l)) => format!("{f}:{l}"),
+            (Some(f), None) => f,
+            (None, _) if section == "message" => "message or author".to_string(),
+            (None, _) => "(unknown file)".to_string(),
+        };
+        match (section, commit) {
+            ("diff", _) => at.push_str(" (final changes)"),
+            (_, Some(c)) => at.push_str(&format!(" in commit {c}")),
+            _ => {}
+        }
+        // 指紋依秘密的順序，每個 (>= 8 bytes) 三種形式 (原文、hex、base64)：見 secret_digests
+        let name = h
+            .get("digest")
+            .and_then(Value::as_u64)
+            .and_then(|i| {
+                let i = usize::try_from(i / 3).ok()?;
+                secrets.iter().enumerate().filter(|(_, s)| s.len() >= 8).nth(i)
+            })
+            .and_then(|(i, _)| env.secret_names.get(i))
+            .cloned();
+        for_admin.push(match &name {
+            Some(n) => format!("{at}: secret {n}"),
+            None => format!("{at}: {kind}"),
+        });
+        audit_hits.push(json!({"at": at, "kind": kind, "secret": name}));
+        for_agent.push(format!("- {at}: {kind}"));
+    }
+    let summary = format!(
+        "{agent} push {branch} to {project} refused, {} place(s): {}",
+        for_agent.len(),
+        for_admin.join("; ")
+    );
+    // 同樣的內容反覆擋下時取代還沒看過的上一則 (反覆 push 不會把其他通知擠掉)
+    if let Err(e) = store.notice_replace_unseen(agent, "secret", &summary) {
+        dlog!("notice: {}", e.0);
+    }
+    if let Some(home) = env.home.as_ref()
+        && let Ok(a) = crate::audit::Audit::open_host(&home.root)
+    {
+        a.record(
+            "push_secret",
+            json!({"agent": agent, "task_id": task, "project": project, "branch": branch, "hits": audit_hits}),
+        );
+    }
+    Err(Error::new(format!(
+        "{PUSH_SECRET_REFUSAL}. Nothing was pushed. Remove it from every place below by rewriting those commits \
+         (git commit --amend or git rebase -i; a new commit that deletes it is not enough), then push again:\n{}",
+        for_agent.join("\n")
+    )))
+}
 
 /// 稽核的 GitLab tool (讀取也算：checkout、fetch_discussion、clone、read_mr)
 const GITLAB_OPS: &[&str] = &[
@@ -4626,6 +4784,15 @@ pub fn gitlab_token(ctx: &Context) -> Result<Option<String>> {
 /// (`registry-<名稱>`；basic 認證另加密碼本身)。有設定卻讀不到 (權限、格式不對) 的另外列出：
 /// 比對清單不完整時，呼叫端拒絕留言與 push (fail closed)。WebUI 的遮蔽與 prospero 的 `--secrets-stdin` 也用這份清單。
 pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (Vec<String>, Vec<(String, Error)>) {
+    let (found, unreadable) = named_secrets(home, cfg);
+    (found.into_iter().map(|(_, v)| v).collect(), unreadable)
+}
+
+/// (名稱, 值) 與讀不到的秘密
+type NamedSecrets = (Vec<(String, String)>, Vec<(String, Error)>);
+
+/// 同 [`known_secrets`]，附秘密的名稱 (basic 的密碼為 `<名稱> (password)`)：push 擋下時告訴管理者是哪一個
+fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> NamedSecrets {
     let mut found = Vec::new();
     let mut unreadable = Vec::new();
     let registry = cfg
@@ -4644,9 +4811,9 @@ pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (
                 if let Some((_, password)) = v.split_once(':').filter(|_| basic)
                     && !password.is_empty()
                 {
-                    found.push(password.to_string());
+                    found.push((format!("{name} (password)"), password.to_string()));
                 }
-                found.push(v);
+                found.push((name, v));
             }
             Ok(None) => {}
             Err(e) => unreadable.push((name, e)),
@@ -4656,8 +4823,8 @@ pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (
 }
 
 /// daemon 的秘密清單：讀不到的秘密 (含路徑的細節) 寫進 daemon.log，給 agent 的只有 [`SECRETS_UNREADABLE`]。
-fn daemon_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (Vec<String>, Option<String>) {
-    let (found, unreadable) = known_secrets(home, cfg);
+fn daemon_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (Vec<(String, String)>, Option<String>) {
+    let (found, unreadable) = named_secrets(home, cfg);
     for (name, e) in &unreadable {
         // web-password 只能以 `uran web passwd` 設定 (`uran secret set` 拒絕)
         let fix = if name == super::web::PASSWORD_SECRET {
@@ -4710,11 +4877,13 @@ pub fn run(ctx: &Context) -> Result<()> {
     });
     // 上一次 daemon 的輪詢狀態不沿用
     let _ = std::fs::remove_file(ctx.path(oberon::POLL_FILE));
-    let (secrets, secrets_error) = daemon_secrets(&ctx.home, &ctx.cfg);
+    let (named, secrets_error) = daemon_secrets(&ctx.home, &ctx.cfg);
+    let (secret_names, secrets) = named.into_iter().unzip();
     let env = Env {
         gitlab: ctx.cfg.gitlab.clone(),
         oberon: link.clone(),
         secrets,
+        secret_names,
         secrets_error,
         host_paths: host_paths(ctx),
         home: Some(ctx.home.clone()),
@@ -6713,6 +6882,134 @@ mod tests {
             "{out}"
         );
         assert_eq!(s.list(true).unwrap().len(), before, "no task was created");
+    }
+
+    /// oberon 的秘密掃描擋下：agent 看到位置與類別 (不含秘密的名稱)，管理者的通知另有名稱；不記成已 push。
+    /// 繞過：oberon 回報的欄位不合格式時拒絕 (不當成已 push)、未知的類別當成 key、含秘密的路徑不顯示、索引超出範圍不給名稱
+    #[test]
+    fn push_secret_hits_show_where_to_agent_and_which_to_admin() {
+        let (_t, s) = store();
+        let hits = Arc::new(Mutex::new(json!([])));
+        let h2 = hits.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| match op {
+            "resolve_project" => Ok(json!({"project_id": 7, "path": "g/p"})),
+            "clone" => Ok(
+                json!({"repo": format!("/workspace/main/{}", args["repo"].as_str().unwrap()),
+                "head": "b".repeat(40), "created": true}),
+            ),
+            "push" => Ok(
+                json!({"needs_approval": true, "reasons": ["secret"], "head": "a".repeat(40),
+                "secret_hits": h2.lock().unwrap().clone()}),
+            ),
+            _ => Ok(json!({"ok": true})),
+        }));
+        env.gitlab.groups = vec!["g".into()];
+        // 第 0 個秘密太短 (不產生指紋)：指紋 0..3 屬於 db-password、3..6 屬於 web-password
+        env.secrets = vec!["short".into(), "db-pass-123".into(), "web-pass-456".into()];
+        env.secret_names = vec!["github".into(), "db-password".into(), "web-password".into()];
+        env.secrets.push("ab\"cd-é-secret".into());
+        env.secret_names.push("registry-x".into());
+        env.host_paths = vec!["/home/puck".into()];
+        let line = json!({"id": 1, "op": "clone", "agent": "main", "args": {"project": "g/p"}}).to_string();
+        let cloned: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(cloned["error"].is_null(), "{cloned}");
+        let run = |hit: Value| -> String {
+            *hits.lock().unwrap() = hit;
+            let args = json!({"repo": "gitlab/g/p/-/repo", "branch": "feat"});
+            let line = json!({"id": 1, "op": "push", "agent": "main", "args": args}).to_string();
+            let out: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            assert!(out["result"].is_null(), "{out}");
+            out["error"].as_str().unwrap().to_string()
+        };
+        let c = "c".repeat(40);
+        let e = run(json!([
+            {"section": "diff", "file": "src/a.rs", "line": 12, "kind": "secret", "digest": 4},
+            {"section": "commit", "commit": c, "file": "src/a.rs", "line": 12, "kind": "glpat-"},
+            {"section": "message", "commit": c, "kind": "secret", "digest": 1},
+        ]));
+        assert!(e.starts_with(PUSH_SECRET_REFUSAL), "{e}");
+        assert!(e.contains("- src/a.rs:12 (final changes): a configured secret"), "{e}");
+        assert!(
+            e.contains("- src/a.rs:12 in commit cccccccccccc: looks like glpat-"),
+            "{e}"
+        );
+        assert!(
+            e.contains("- message or author in commit cccccccccccc: a configured secret"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("web-password") && !e.contains("db-password"),
+            "agent must not learn which: {e}"
+        );
+        let notice = &s.notices(10).unwrap()[0];
+        assert_eq!((notice.kind.as_str(), notice.agent.as_str()), ("secret", "main"));
+        assert!(
+            notice.text.contains("src/a.rs:12 (final changes): secret web-password"),
+            "{}",
+            notice.text
+        );
+        assert!(
+            notice
+                .text
+                .contains("message or author in commit cccccccccccc: secret db-password")
+        );
+        assert!(!notice.text.contains("web-pass-456") && !notice.text.contains("db-pass-123"));
+        // 繞過與異常：未知類別、含秘密的路徑、控制字元、超出範圍的索引
+        let e = run(json!([
+            {"section": "diff", "file": "x/web-pass-456.txt", "line": 1, "kind": "secret", "digest": 99},
+            {"section": "diff", "file": "a\u{1b}[31m\nb", "line": 2, "kind": "rm -rf /"},
+        ]));
+        assert!(
+            e.contains("- (a path that contains a secret):1 (final changes): a configured secret"),
+            "{e}"
+        );
+        assert!(e.contains("- a[31m b:2 (final changes): looks like a key"), "{e}");
+        assert!(!e.contains("web-pass-456") && !e.contains('\u{1b}'), "{e}");
+        let notice = &s.notices(10).unwrap()[0];
+        assert!(
+            notice.text.contains(": a configured secret"),
+            "no name for a bad index: {}",
+            notice.text
+        );
+        // git 加引號跳脫的路徑含秘密 (`"` 跳脫、八進位)、含主機路徑：不顯示
+        let e = run(json!([
+            {"section": "diff", "file": "\"x/ab\\\"cd-\\303\\251-secret\"", "line": 1, "kind": "glpat-"},
+            {"section": "diff", "file": "home/puck/a.txt", "line": 2, "kind": "glpat-"},
+        ]));
+        assert!(e.contains("- (a path that contains a secret):1"), "{e}");
+        assert!(e.contains("- (a path that contains a host path):2"), "{e}");
+        assert!(
+            e.starts_with(PUSH_SECRET_REFUSAL),
+            "not replaced by the generic error: {e}"
+        );
+        // 反覆擋下：還沒看過的上一則被取代，不擠掉其他通知
+        s.notice_add("main", "action", "other", None).unwrap();
+        let count = || s.notices(100).unwrap().len();
+        let before = count();
+        for _ in 0..3 {
+            run(json!([{"section": "diff", "file": "a", "line": 1, "kind": "glpat-"}]));
+        }
+        assert_eq!(count(), before + 1, "the same refusal again replaces the unseen one");
+        // 內容不同的照常新增 (不蓋掉管理者還沒看到的秘密名稱)
+        run(json!([{"section": "diff", "file": "b", "line": 1, "kind": "glpat-"}]));
+        assert_eq!(count(), before + 2);
+        assert!(s.notices(100).unwrap().iter().any(|n| n.text == "other"));
+        // 欄位不合格式：拒絕 (仍不 push)
+        for bad in [
+            json!([]),
+            json!("x"),
+            json!([{"section": "other", "kind": "secret"}]),
+            json!([{"section": "diff"}]),
+        ] {
+            assert!(run(bad).contains("oberon: invalid push result"));
+        }
+        // 都沒有記成已 push
+        let events = s.events_since(0, 1000).unwrap();
+        assert!(
+            events.iter().all(|(_, _, _, ev)| !ev.starts_with("push ")),
+            "{events:?}"
+        );
+        assert_eq!(s.branch_head(7, "feat").unwrap(), None);
     }
 
     #[test]

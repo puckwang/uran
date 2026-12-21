@@ -2242,6 +2242,20 @@ impl Store {
         Ok(id)
     }
 
+    /// 同 [`Store::notice_add`]，但同一個 agent、同一類的最新一則還沒看過且內容相同時，以新的取代
+    /// (反覆發生的同一件事只留一則；內容不同的照常新增，不蓋掉管理者還沒看到的資訊)
+    pub fn notice_replace_unseen(&self, agent: &str, kind: &str, text: &str) -> Result<i64> {
+        let text: String = crate::sanitize::terminal_safe(text).chars().take(MAX_SUMMARY).collect();
+        self.conn
+            .execute(
+                "DELETE FROM notices WHERE id = (SELECT MAX(id) FROM notices WHERE agent = ?1 AND kind = ?2) \
+                 AND seen = 0 AND text = ?3",
+                params![agent, kind, text],
+            )
+            .map_err(|e| self.db(e))?;
+        self.notice_add(agent, kind, &text, None)
+    }
+
     /// 最近的通知 (新的在前)
     pub fn notices(&self, limit: i64) -> Result<Vec<Notice>> {
         let mut stmt = self
