@@ -499,3 +499,36 @@ test("MR 任務的 draft note：純文字列出、刪除與全部送出都先確
   await page.request.get("/__e2e/reset");
   await done();
 });
+
+test("左側對話清單的「⋯」選單：不被下一列蓋住；下方放不下時往上展開", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  for (const t of ["第一段對話：很長很長很長很長很長很長的標題", "第二段"]) {
+    await page.goto("/#/chats/new");
+    const first = page.getByRole("textbox", { name: "第一句" });
+    await first.fill(t);
+    await first.press("Enter");
+    await expect(page).not.toHaveURL(/#\/chats\/new$/);
+  }
+  const rows = page.locator(".navc-li");
+  await expect(rows).toHaveCount(2);
+  // 第一列的選單蓋過第二列：選單項目的中心點是選單自己 (不是下一列的文字)
+  await rows.first().hover();
+  await rows.first().getByRole("button", { name: /的操作$/ }).click();
+  const item = page.getByRole("menuitem", { name: "改名" });
+  const b = (await item.boundingBox())!;
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[role=menu]") !== null, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(true);
+  await page.keyboard.press("Escape");
+  // 視窗矮：最後一列的選單往上展開，整個在視窗內
+  await page.setViewportSize({ width: 1280, height: 380 });
+  await rows.last().hover();
+  const btn = rows.last().getByRole("button", { name: /的操作$/ });
+  await btn.click();
+  const menu = page.getByRole("menu", { name: /的操作$/ });
+  const m = (await menu.boundingBox())!;
+  expect(m.y + m.height).toBeLessThanOrEqual((await btn.boundingBox())!.y + 1);
+  expect(m.y).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press("Escape");
+  await page.request.get("/__e2e/reset");
+  await done();
+});

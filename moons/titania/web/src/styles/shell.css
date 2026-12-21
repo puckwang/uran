@@ -135,6 +135,11 @@
   animation: fade-in 0.12s ease;
 }
 
+.menu.up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .menu-head {
   display: flex;
   align-items: center;
@@ -813,11 +818,14 @@ a.menu-item {
   flex: 1;
   min-width: 0;
 }
+/* 不用 transform 置中：transform 會建立 stacking context，展開的選單被下一列的文字蓋住 */
 .navc-li > .menu-wrap {
   position: absolute;
   right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
 }
 .navc-act.icon-btn {
   width: 24px;

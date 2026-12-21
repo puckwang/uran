@@ -1,7 +1,7 @@
 // 下拉選單 (頂列的主題、使用者)：按鈕 + role="menu" 的浮層。
 // 鍵盤：開啟時焦點移到第一個 (或已勾選的) 項目；↑↓ Home End 移動；Esc 關閉並回到按鈕；Tab 關閉。點外面關閉。
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 export interface MenuApi {
   /** 關閉選單；focus 為 true 時焦點回到按鈕 */
@@ -36,9 +36,13 @@ export function Menu({
 
   const items = () => Array.from(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? []);
 
-  // 開啟時焦點移到已勾選的項目或第一個
-  useEffect(() => {
-    if (!open) return;
+  // 開啟時：下方放不下而上方較寬時往上展開 (例如左側清單的最後幾列)，再把焦點移到已勾選的項目或第一個。
+  // 先量再移焦點：焦點會捲動清單 (直接改 class，避免多一次 render 時焦點先捲到下方)
+  useLayoutEffect(() => {
+    if (!open || !menu.current || !wrap.current) return;
+    const w = wrap.current.getBoundingClientRect();
+    const below = window.innerHeight - w.bottom;
+    menu.current.classList.toggle("up", menu.current.offsetHeight + 8 > below && w.top > below);
     const list = items();
     (list.find((el) => el.getAttribute("aria-checked") === "true") ?? list[0])?.focus();
   }, [open]);
