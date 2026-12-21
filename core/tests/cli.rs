@@ -1530,3 +1530,208 @@ fn closed_stdout_exits_quietly() {
     assert_eq!(out.status.code(), Some(141), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+/// (id, title, status, claimed_by, result, chat_id, parent_task)
+type TaskRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
+/// 升級前 (工作模式之前) 的 `settings.toml` 與 `tasks.db` 經整串遷移 (實際執行 binary，`uran task list` 讀取時遷移)：
+/// `supervises` 刪除、`coordinates` 有值的 Agent 開指揮 (`modes = ["coordinate"]`)、其他 Agent 只有對話；
+/// 觸發者為空、信任的使用者與 GitLab 開關不變；`guidance`、`todos` 表刪除，`tasks`、`chats` 的新欄位存在，
+/// 既有的任務與對話不變；兩者都先留下備份 (退回上一版用)
+#[test]
+fn upgrading_to_work_modes_migrates_settings_and_tasks_db() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    std::fs::create_dir_all(e.uran.join("state")).unwrap();
+    for d in [e.uran.clone(), e.uran.join("state")] {
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let settings = e.uran.join("settings.toml");
+    let old = "config_version = 2026121401\n\
+               [agent]\nmemory = \"6g\"\n\
+               [gitlab]\nenabled = true\nurl = \"https://gitlab.example.com\"\nbot_username = \"uran-bot\"\n\
+               groups = [\"team\"]\ntrusted_users = [\"alice\", \"bob\"]\n\
+               [gitlab.mr]\ntrusted_users = [\"carol\"]\n\
+               [agents.lead]\nenvironment = \"default\"\ncoordinates = [\"dev\"]\nsupervises = [\"dev\"]\nmodel = \"opus\"\n\
+               [agents.dev]\nenvironment = \"default\"\nsupervises = []\n\
+               [agents.solo]\nenvironment = \"default\"\ncoordinates = []\n";
+    std::fs::write(&settings, old).unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // 舊的 tasks.db：遷移到工作模式之前的最後一版 (還有 guidance、todos)
+    let db = e.uran.join("state/tasks.db");
+    let before = 2026122105;
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        for m in uran::migrations::tasks::ALL.iter().filter(|m| m.id <= before) {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        conn.execute_batch(&format!("PRAGMA user_version = {before};")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks (title, body, source, status, claimed_by, created_ms, updated_ms, result)
+                 VALUES ('Fix the parser', 'steps', 'user', 'done', 'dev', 1, 2, 'fixed');
+             INSERT INTO tasks (title, body, source, status, created_ms, updated_ms)
+                 VALUES ('Write docs', '', 'user', 'queued', 3, 3);
+             INSERT INTO chats (id, agent, environment, origin, state, title, created_ms, updated_ms)
+                 VALUES ('0f8fad5b-d9cb-469f-a165-70867728950e', 'lead', 'default', 'web', 'idle', 'lead', 1, 1);
+             INSERT INTO chats (id, agent, environment, origin, state, title, created_ms, updated_ms, parent)
+                 VALUES ('1b4e28ba-2fa1-41d2-883f-0016d3cca427', 'dev', 'default', 'web', 'review', 'thread', 1, 1,
+                         '0f8fad5b-d9cb-469f-a165-70867728950e');
+             INSERT INTO guidance (from_agent, to_agent, text, created_ms, task_id) VALUES ('lead', 'dev', 'hint', 1, 1);
+             INSERT INTO todos (agent, text, status, created_ms, updated_ms) VALUES ('dev', 'x', 'open', 1, 1);",
+        )
+        .unwrap();
+    }
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let out = run(&e, &e.home, &["task", "list", "--all"], None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Fix the parser") && stdout(&out).contains("Write docs"),
+        "{}",
+        stdout(&out)
+    );
+
+    // settings.toml
+    let now: toml::Table = std::fs::read_to_string(&settings).unwrap().parse().unwrap();
+    assert_eq!(
+        now["config_version"].as_integer(),
+        Some(uran::migrations::latest() as i64)
+    );
+    let agents = now["agents"].as_table().unwrap();
+    for a in agents.values() {
+        assert!(!a.as_table().unwrap().contains_key("supervises"), "{now}");
+    }
+    let lead = agents["lead"].as_table().unwrap();
+    assert_eq!(lead["modes"], toml::Value::Array(vec!["coordinate".into()]));
+    assert_eq!(lead["coordinates"], toml::Value::Array(vec!["dev".into()]));
+    assert_eq!(lead["model"].as_str(), Some("opus"));
+    for name in ["dev", "solo"] {
+        assert!(!agents[name].as_table().unwrap().contains_key("modes"), "{name}: {now}");
+    }
+    let g = now["gitlab"].as_table().unwrap();
+    assert_eq!(g["trigger_users"], toml::Value::Array(vec![]));
+    assert_eq!(g["enabled"].as_bool(), Some(true));
+    assert_eq!(
+        g["trusted_users"],
+        toml::Value::Array(vec!["alice".into(), "bob".into()])
+    );
+    assert_eq!(g["mr"]["trusted_users"], toml::Value::Array(vec!["carol".into()]));
+    assert!(!g["mr"].as_table().unwrap().contains_key("trigger_users"));
+    assert_eq!(
+        (g["url"].as_str(), g["bot_username"].as_str()),
+        (Some("https://gitlab.example.com"), Some("uran-bot"))
+    );
+    assert_eq!(now["agent"]["memory"].as_str(), Some("6g"));
+    let cfg = uran::config::Config::parse(&toml::to_string(&now).unwrap()).unwrap();
+    assert!(cfg.agents["lead"].coordinates_on() && !cfg.agents["lead"].tasks_on());
+    assert!(!cfg.agents["dev"].coordinates_on() && !uran::agents::any_tasks(&cfg.agents));
+    assert!(!cfg.gitlab.can_trigger("mr", "alice") && !cfg.gitlab.can_trigger("mr", "carol"));
+    // 設定的備份是升級前的原文
+    let backups: Vec<_> = std::fs::read_dir(&e.uran)
+        .unwrap()
+        .flatten()
+        .filter(|d| d.file_name().to_string_lossy().starts_with("settings.toml.bak-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), old);
+
+    // tasks.db
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, uran::migrations::tasks::ALL.last().unwrap().id);
+    let table = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    };
+    assert!(!table("guidance") && !table("todos"));
+    let columns = |t: &str| -> Vec<String> {
+        let mut st = conn.prepare(&format!("PRAGMA table_info({t})")).unwrap();
+        st.query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    for c in ["chat_id", "parent_task"] {
+        assert!(columns("tasks").iter().any(|x| x == c), "tasks.{c}");
+    }
+    for c in ["turn_model", "turn_effort", "depth", "closed_from"] {
+        assert!(columns("chats").iter().any(|x| x == c), "chats.{c}");
+    }
+    let tasks: Vec<TaskRow> = conn
+        .prepare("SELECT id, title, status, claimed_by, result, chat_id, parent_task FROM tasks ORDER BY id")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            (
+                1,
+                "Fix the parser".into(),
+                "done".into(),
+                Some("dev".into()),
+                Some("fixed".into()),
+                None,
+                None
+            ),
+            (2, "Write docs".into(), "queued".into(), None, None, None, None),
+        ]
+    );
+    // 既有的 Thread：第 1 層、沒有補建任務；主對話為第 0 層
+    let chats: Vec<(String, String, i64, Option<i64>)> = conn
+        .prepare("SELECT title, state, depth, task_id FROM chats ORDER BY title")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        chats,
+        [
+            ("lead".into(), "idle".into(), 0, None),
+            ("thread".into(), "review".into(), 1, None)
+        ]
+    );
+    // 封存時記下封存前的狀態 (trigger)
+    conn.execute("UPDATE chats SET state = 'closed' WHERE title = 'thread'", [])
+        .unwrap();
+    let from: Option<String> = conn
+        .query_row("SELECT closed_from FROM chats WHERE title = 'thread'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(from.as_deref(), Some("review"));
+    // tasks.db 的備份是升級前的版本 (guidance、todos 都還在)
+    let bak = rusqlite::Connection::open(e.uran.join(format!("state/tasks.db.bak-{before}"))).unwrap();
+    let n: i64 = bak
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM guidance) + (SELECT COUNT(*) FROM todos)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+}
