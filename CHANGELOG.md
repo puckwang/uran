@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
+
 ## [0.4.0] - 2026-12-21
 
 ### Security

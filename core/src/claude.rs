@@ -99,7 +99,7 @@ pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         if sub == PLUGINS && std::fs::symlink_metadata(dir.join(sub)).is_err() {
             continue;
         }
-        walk(dir, &dir.join(sub), 1, &mut files)?;
+        walk(dir, &dir.join(sub), 1, false, &mut files)?;
     }
     if files.len() > MAX_FILES + 2 {
         return Err(Error::new(format!(
@@ -123,7 +123,8 @@ pub fn check_settings(text: &str) -> Result<()> {
     }
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+/// `skip_vcs`：略過版本控制的中繼資料 (`.git` 等，資料夾或檔案皆是)，加入來源用；`~/.uran/claude/` 本身照常檢查。
+fn walk(root: &Path, dir: &Path, depth: usize, skip_vcs: bool, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
     if depth > MAX_DEPTH {
         return Err(Error::new(format!(
             "{}: nested deeper than {MAX_DEPTH} levels",
@@ -138,11 +139,14 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
+        if skip_vcs && is_vcs_metadata(&e.file_name()) {
+            continue;
+        }
         let ft = std::fs::symlink_metadata(&path)
             .map_err(|err| Error::io(path.display(), err))?
             .file_type();
         if ft.is_dir() {
-            walk(root, &path, depth + 1, out)?;
+            walk(root, &path, depth + 1, skip_vcs, out)?;
         } else if ft.is_file() && is_os_metadata(&e.file_name()) {
             // Finder 自動產生的中繼檔：不檢查、不納入 stamp 與複本 (取代時不寫入)
             continue;
@@ -169,6 +173,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
 fn is_os_metadata(name: &std::ffi::OsStr) -> bool {
     let b = name.as_encoded_bytes();
     b == b".DS_Store" || (b.len() > 2 && b.starts_with(b"._"))
+}
+
+/// 版本控制的中繼資料：`.git` (資料夾，或 worktree、submodule 的指標檔)、`.hg`、`.svn`。
+/// 內容不是 Claude 設定 (`.git/index` 等為二進位)，加入來源時不讀取也不複製。
+fn is_vcs_metadata(name: &std::ffi::OsStr) -> bool {
+    matches!(name.as_encoded_bytes(), b".git" | b".hg" | b".svn")
 }
 
 /// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小與編碼符合。
@@ -236,7 +246,7 @@ pub fn read_source(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         return Ok(vec![(String::new(), read_file(path)?)]);
     }
     let mut out = Vec::new();
-    walk(path, path, 1, &mut out)?;
+    walk(path, path, 1, true, &mut out)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -822,6 +832,36 @@ mod tests {
         // symlink 不因名稱而放行
         std::fs::remove_file(d.join("skills/.DS_Store")).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", d.join("skills/.DS_Store")).unwrap();
+        assert!(check(&d).is_err());
+    }
+
+    /// 加入來源：`.git` (資料夾或指標檔)、`.hg`、`.svn` 略過，不讀取也不複製；名稱不同 (大小寫、前後綴) 照常檢查；
+    /// `~/.uran/claude/` 本身的檢查不略過
+    #[test]
+    fn read_source_skips_vcs_metadata() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("skill");
+        std::fs::create_dir_all(src.join(".git/objects")).unwrap();
+        std::fs::write(src.join(".git/index"), [0x44u8, 0x49, 0x52, 0x43, 0, 0xff]).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", src.join(".git/link")).unwrap();
+        std::fs::create_dir_all(src.join("sub/.hg")).unwrap();
+        std::fs::write(src.join("sub/.hg/x"), [0xffu8]).unwrap();
+        std::fs::write(src.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        std::fs::create_dir_all(src.join(".svn")).unwrap();
+        std::fs::write(src.join("SKILL.md"), "s").unwrap();
+        std::fs::write(src.join(".gitignore"), "x").unwrap();
+        let rels: Vec<String> = read_source(&src).unwrap().into_iter().map(|(r, _)| r).collect();
+        assert_eq!(rels, [".gitignore", "SKILL.md"]);
+        for bad in [".GIT", ".git2", "x.git"] {
+            std::fs::create_dir_all(src.join(bad)).unwrap();
+            std::fs::write(src.join(bad).join("index"), [0xffu8]).unwrap();
+            assert!(read_source(&src).is_err(), "{bad}");
+            std::fs::remove_dir_all(src.join(bad)).unwrap();
+        }
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        std::fs::create_dir_all(d.join("skills/.git")).unwrap();
+        std::fs::write(d.join("skills/.git/index"), [0xffu8]).unwrap();
         assert!(check(&d).is_err());
     }
 
