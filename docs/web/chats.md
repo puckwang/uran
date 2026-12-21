@@ -138,7 +138,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 你的文字 | 原文；滑過時可複製 |
 | 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中：每段 Thread 一列頭像、標題與狀態 (等你回答、待審查、回合結束、失敗)，點了在右分割開啟；不顯示 Thread 的 id 與給 Agent 的原文 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，有專案路徑的參照 (`group/project!12`、`group/project#3`) 連到 `gitlab.url` 之下的 MR、Issue (`!12`、`#3`、`@user` 不知道是哪個專案，不換)；滑過時可複製原文 |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，GitLab 的參照連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)：`group/project!12`、`group/project#3` 直接換；`!12`、`#3` 用到這一則為止對話中最後提到的專案 (`gitlab.url` 之下的 MR、Issue 網址或有專案路徑的參照，含你的訊息)，沒有時不換；`@user` 不換；滑過時可複製原文 |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)，其餘文字照常顯示 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |
 | tool 結果 | 純文字，預設收合 |

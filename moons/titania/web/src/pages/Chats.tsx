@@ -1,7 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentDetail, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
@@ -60,7 +60,8 @@ import {
 } from "../lib/chat";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
-import { Markdown } from "../lib/markdown";
+import { chatGitlabBase, Markdown } from "../lib/markdown";
+import { projectsBySeq } from "../lib/gitlab";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { setRootVar } from "../lib/rootVars";
@@ -262,8 +263,8 @@ function AllChats() {
 
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
 const ThreadsOf = createContext<readonly ChatView[]>([]);
-/** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
-const GitlabUrl = createContext<string | null>(null);
+/** 設定的 gitlab.url 與每一則的專案 (對話中的 GitLab 參照換成連結；未設定時 url 為 null) */
+const GitlabUrl = createContext<{ url: string | null; projects: ReadonlyMap<number, string | null> }>({ url: null, projects: new Map() });
 
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
 function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
@@ -704,6 +705,10 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
   const items = groupEvents(ev.events);
+  const gitlabCtx = useMemo(() => {
+    const url = typeof gitlabUrl === "string" ? gitlabUrl : null;
+    return { url, projects: projectsBySeq(items as readonly { seq: number; text?: string }[], chatGitlabBase(url)) };
+  }, [gitlabUrl, ev.events]);
   // 等回答的選擇題：回合結束、可以送出時才能點
   const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
@@ -751,7 +756,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項)
         </button>
       )}
-      <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
+      <GitlabUrl.Provider value={gitlabCtx}>
       <ol className="ch-items">
         {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
           const i = row.index;
@@ -924,9 +929,10 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   );
 }
 
-/** Agent 的回覆：https 網址與 GitLab 參照成為連結 */
-function ReplyMarkdown({ text }: { text: string }) {
-  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} />;
+/** Agent 的回覆：https 網址與 GitLab 參照成為連結 (`!12`、`#3` 依對話中最近提到的專案) */
+function ReplyMarkdown({ text, seq }: { text: string; seq: number }) {
+  const gl = useContext(GitlabUrl);
+  return <Markdown source={text} linkify gitlabUrl={gl.url} gitlabProject={gl.projects.get(seq) ?? null} />;
 }
 
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
@@ -972,7 +978,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
     case "text":
       return (
         <div className="ch-text">
-          <ReplyMarkdown text={it.text} />
+          <ReplyMarkdown text={it.text} seq={it.seq} />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
           <MsgCopy text={it.text} />
         </div>

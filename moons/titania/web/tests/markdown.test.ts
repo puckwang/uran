@@ -195,6 +195,12 @@ describe("對話中的 GitLab 參照與程式碼區塊", () => {
     expect(chat("見 !12、#3 與 @alice", "https://gitlab.example.com")).not.toContain("<a ");
     expect(chat("team/web!4", null)).not.toContain("<a ");
   });
+  it("知道專案時 !12、#3 也換 (@user 仍不換)", () => {
+    const out = renderToStaticMarkup(createElement(Markdown, { source: "見 !12、#3 與 @alice", linkify: true, gitlabUrl: "https://gitlab.example.com", gitlabProject: "team/web" }));
+    expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/merge_requests/12" rel="noopener noreferrer" target="_blank">!12</a>');
+    expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/issues/3" rel="noopener noreferrer" target="_blank">#3</a>');
+    expect(out).not.toContain("alice</a>");
+  });
   it("程式碼與連結內不換", () => {
     expect(chat("`team/web!4`", "https://gitlab.example.com")).not.toContain("<a ");
     expect(chat("```\nteam/web!4\n```", "https://gitlab.example.com")).not.toContain("<a ");
