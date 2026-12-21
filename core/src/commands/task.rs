@@ -1,11 +1,11 @@
-//! `uran task add|list|cancel|requeue`、`uran approval`、`uran todo list`、`uran repo list|remove`：使用者管理 Task List
+//! `uran task add|list|cancel|requeue`、`uran approval`、`uran repo list|remove`：使用者管理 Task List
 //! (與 daemon 共用 [`Store`]，daemon 不必在執行)。
 
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use super::Context;
-use crate::cli::{ApprovalCmd, RepoCmd, TaskCmd, TodoCmd};
+use crate::cli::{ApprovalCmd, RepoCmd, TaskCmd};
 use crate::error::{Error, Result};
 use crate::sanitize;
 use crate::tasks::{MAX_BODY, Store, Task};
@@ -213,33 +213,6 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
         ApprovalCmd::Deny { id } => {
             store.decide(id, false)?;
             println!("denied {id}");
-        }
-    }
-    Ok(())
-}
-
-/// `uran todo list`：agent 自己的 todo (唯讀；文字由 agent 寫，輸出前清除控制字元)。
-pub fn todo(ctx: &Context, cmd: TodoCmd) -> Result<()> {
-    let store = Store::open(&ctx.home)?;
-    match cmd {
-        TodoCmd::List { agent, all } => {
-            let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
-            println!(
-                "{:>5}  {:<12}  {:<6}  {:>5}  {:<34}  text",
-                "id", "agent", "status", "task", "updated"
-            );
-            let clock = crate::time::Clock::now();
-            for t in store.todos(agent, all)? {
-                println!(
-                    "{:>5}  {:<12}  {:<6}  {:>5}  {:<34}  {}",
-                    t.todo_id,
-                    terminal_safe(&t.agent),
-                    terminal_safe(&t.status),
-                    t.task_id.map_or("-".into(), |i| i.to_string()),
-                    when(&clock, &t.updated),
-                    terminal_safe(&t.text)
-                );
-            }
         }
     }
     Ok(())

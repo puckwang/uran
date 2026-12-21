@@ -1094,8 +1094,7 @@
   color: var(--dim);
 }
 
-.ag-bg,
-.ag-todo-n {
+.ag-bg {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -1168,82 +1167,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 等待中的交接：一行一筆 (原因在下方) */
-/* 待辦：狀態、文字、任務 */
-.ag-todo {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--line);
-}
-
-.ag-todo li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 32px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.ag-todo .chip {
-  min-width: 52px;
-  text-align: center;
-}
-
-.ag-todo-t {
-  flex: 1;
-  min-width: 0;
-  word-break: break-word;
-}
-
-.ag-todo .chip,
-.ag-todo-task,
-.ag-todo-at {
-  flex: none;
-}
-
-.ag-todo-at {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 所有 Agent 的待辦 (依 Agent 分組) */
-.ag-todos-sum {
-  margin: 0 0 4px;
-  font-size: 13px;
-}
-
-.ag-todo-g + .ag-todo-g {
-  margin-top: 16px;
-}
-
-.ag-todo-gh {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 12px 0 6px;
-  font-size: 14px;
-}
-
-.ag-todo-more {
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-
-.ag-todo-empty {
+.ag-sec-empty {
   padding: 12px 0;
-}
-
-a.ag-todo-n {
-  position: relative;
-  z-index: 2;
-}
-
-.ag-todo-task {
-  font-variant-numeric: tabular-nums;
 }
 
 /* 稽核 (au-) */

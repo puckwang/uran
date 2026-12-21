@@ -68,7 +68,6 @@
 | | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
 | `GET /api/system` | 系統：每個容器的資源用量、主機上資料目錄所在磁碟的用量 |
 | `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Swap、Background 與程序，含所有 Environment 容器 |
-| `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
@@ -159,10 +158,6 @@
     - 每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算
     - 不能以關鍵字逐字探測秘密
     - 沒有秘密清單時 prospero 拒絕
-- **agent 寫的 todo：`agents.todos`**：沒有參數
-    - 只回未完成的 todo：`open`、`doing`
-    - 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元
-    - 合計 ≤ 768 KiB
 - **回覆的核准：`approvals.decide` 帶 `text`**：只用在 `reply` 的核准；先寫稽核，再在同一個 UPDATE 寫入內容、SHA-256 與核准
     - daemon 發出前比對 SHA-256，不符就不發出 (核准改為 `denied`)
     - 核准後立即喚醒 daemon 發出；確定沒送到 GitLab (斷線、限流等) 時每 30 秒重試，到期後停止

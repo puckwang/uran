@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[?view=todos (待辦)|/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -19,8 +19,7 @@ export type Route =
   | { page: "system" }
   /** 用量分析 (#/usage) */
   | { page: "usage" }
-  /** todos：顯示所有 Agent 的待辦 */
-  | { page: "agents"; todos?: boolean }
+  | { page: "agents" }
   | { page: "agent"; name: string }
   /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`]) */
   | { page: "chats"; id: string | null; side?: string | null }
@@ -172,7 +171,6 @@ export function parseRoute(hash: string): Route {
     const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
-  if (page === "agents" && sub === "" && search === "view=todos") return { page: "agents", todos: true };
   if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
@@ -244,7 +242,7 @@ export function href(route: Route): string {
     case "claudeFile":
       return `#/settings/claude/${route.file}`;
     case "agents":
-      return route.todos === true ? "#/agents?view=todos" : "#/agents";
+      return "#/agents";
     case "audit":
       return `#/audit/${route.tab}${route.q === "" ? "" : `?q=${encodeURIComponent(route.q)}`}`;
     case "agent":

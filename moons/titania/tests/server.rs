@@ -1326,12 +1326,11 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 115 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 115, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 114 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 114, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
-        "GET /api/agents/todos",
         "GET /api/pending",
         "GET /api/tasks/4/events",
         "GET /api/audit/records",
@@ -2112,10 +2111,6 @@ fn admin_answer() -> Answer {
                 "agent": "main", "result": "ok"}], "gitlab_polled_ms": 1, "repos": [{"agent": "main",
                 "path": "gitlab/g/p/1/repo", "project": "g/p", "created_ms": 1, "state": "synced", "ahead": 0, "dirty": true, "bytes": 1024}],
                 "system": [{"cpu": 480, "ram": 500, "swap": null, "disk": 730}, null]}),
-            "agents.todos" => {
-                json!({"todos": [{"agent": "main", "todo_id": 1, "text": "write tests", "status": "doing",
-                "task_id": 3, "updated": "2026-12-02T00:00:00Z"}]})
-            }
             "logs.get" => json!({"entries": [{"ts_ms": 1, "source": "egress-1", "message": "a"}]}),
             "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
             "learn.review" => {
@@ -2194,7 +2189,6 @@ async fn admin_views_have_a_fixed_structure() {
         ),
         ("/api/pending", "pending.list"),
         ("/api/terms", "terms.get"),
-        ("/api/agents/todos", "agents.todos"),
         ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
         ("/api/learn", "learn.status"),
         ("/api/agents/detail?name=reviewer", "agents.get"),
@@ -2231,23 +2225,16 @@ async fn admin_views_have_a_fixed_structure() {
     assert!(!r.body.contains("SECRET"));
 }
 
-/// Agent 的 todo 與交接 (唯讀)：查詢參數、POST、路徑的變形不送到 core；core 的結果多欄位、done 狀態、
-/// 型別不符時 502 (不轉送)；文字照 core 的結果原樣以 JSON 回傳 (前端只以純文字顯示)
+/// Agent 的待辦已移除：`/api/agents/todos` 與其變形都是 404，不送到 core
 #[tokio::test]
-async fn agent_todos_are_read_only_and_strict() {
+async fn agent_todos_are_gone() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
-    let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(h.core.last()["args"], json!({}));
-    assert_eq!(r.json()["todos"][0]["status"], "doing");
     let n = h.core.ops().len();
     for (m, path, status) in [
-        ("GET", "/api/agents/todos?agent=main", 400),
-        ("GET", "/api/agents/todos?all=1", 400),
-        ("GET", "/api/agents/todos?=1", 400),
-        ("POST", "/api/agents/todos", 405),
-        ("GET", "/api/agents/todos/", 404),
+        ("GET", "/api/agents/todos", 404),
+        ("GET", "/api/agents/todos?agent=main", 404),
+        ("POST", "/api/agents/todos", 404),
         ("GET", "/api/agents/TODOS", 404),
         ("GET", "/api/agents/%74odos", 404),
         ("GET", "/api/todo", 404),
@@ -2258,36 +2245,6 @@ async fn agent_todos_are_read_only_and_strict() {
         assert_eq!(r.status, status, "{m} {path}: {}", r.body);
     }
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
-
-    let todo = json!({"agent": "main", "todo_id": 1, "text": "t", "status": "open", "task_id": null, "updated": "x"});
-    let with = |f: &dyn Fn(&mut Value)| {
-        let mut v = json!({"todos": [todo.clone()]});
-        f(&mut v);
-        v
-    };
-    for bad in [
-        with(&|v| v["todos"][0]["environ"] = json!("SECRET=x")),
-        with(&|v| v["handovers"] = json!([{"reply": "SECRET=x"}])),
-        with(&|v| v["extra"] = json!("SECRET=x")),
-        with(&|v| v["todos"][0]["status"] = json!("done")),
-        with(&|v| v["todos"][0]["status"] = json!("Open")),
-        with(&|v| v["todos"][0]["todo_id"] = json!("1")),
-        with(&|v| {
-            v.as_object_mut().unwrap().remove("todos");
-        }),
-        json!([]),
-    ] {
-        let reply = bad.clone();
-        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
-            "agents.todos" => reply_ok(req, reply.clone()),
-            _ => admin_answer()(req),
-        }))
-        .await;
-        let l = login(h.addr).await;
-        let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
-        assert_eq!(r.status, 502, "{bad}: {}", r.body);
-        assert!(!r.body.contains("SECRET"), "{}", r.body);
-    }
 }
 
 /// Auto 執行的 session id (16 個小寫 hex 或空字串) 與編號 (0..=999) 照原樣回給畫面；其他 (大小寫、長度、非 hex、隱藏字元、

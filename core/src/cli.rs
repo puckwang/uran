@@ -76,11 +76,6 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ApprovalCmd,
     },
-    /// agent 自己的 todo (唯讀)
-    Todo {
-        #[command(subcommand)]
-        cmd: TodoCmd,
-    },
     /// 誘餌檔：被碰到而停止、鎖住的 Environment
     Decoy {
         #[command(subcommand)]
@@ -240,17 +235,6 @@ pub enum ApprovalCmd {
     Approve { id: i64 },
     /// 拒絕
     Deny { id: i64 },
-}
-
-#[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum TodoCmd {
-    /// 列出未完成的 todo (--all 含 done；--agent 只看一個 agent)
-    List {
-        #[arg(long)]
-        agent: Option<String>,
-        #[arg(long)]
-        all: bool,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -1052,15 +1036,6 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["todo", "list", "--agent", "main", "--all"]).unwrap(),
-            Command::Todo {
-                cmd: TodoCmd::List {
-                    agent: Some("main".into()),
-                    all: true
-                }
-            }
-        );
-        assert_eq!(
             parse(&["chat", "list", "--all"]).unwrap(),
             Command::Chat {
                 cmd: ChatCmd::List { all: true }
@@ -1101,7 +1076,6 @@ mod tests {
             parse(&["repo", "add", "main", "x"]).is_err(),
             "registration is by the agent only"
         );
-        assert!(parse(&["todo", "add", "x"]).is_err(), "read-only");
         assert!(parse(&["handover", "accept", "1"]).is_err(), "read-only");
         assert_eq!(parse(&["daemon"]).unwrap(), Command::Daemon);
     }

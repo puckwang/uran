@@ -26,13 +26,6 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 每個 agent 上限 500 筆，超過時拒絕新的
         - 使用者以 `uran repo list`、`uran repo remove` 管理，remove 只刪登記、不刪檔案
         - `push` 只能推登記的 repo，推到登記的專案
-- `todos`
-    - 內容：agent 自己的待辦：`open`、`doing`、`done`
-        - 可連到任務
-    - 規則：只能改、刪自己的
-        - 每個 agent 未完成的上限 200 筆
-        - done 的只保留最近更新的 200 筆，其餘在新增時刪除
-        - 單行，1..=500 字元，清除控制、bidi、零寬字元
 - **`checklists`、`checklist_items`**
     - 內容：agent 的 review checklist
         - `checklist` 的 `gen` 由 diff (含還沒 `git add` 的新檔案) 產生，一個 hunk 一項
@@ -55,7 +48,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
 - **Agent 改名**
-    - 內容：repo 登記、todo、checklist、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
+    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
     - 規則：已結束任務的 `claimed_by` 與稽核維持舊名
 - `usage`
     - 內容：hook 回報的用量，見[用量回報](#用量回報-hook)

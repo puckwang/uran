@@ -18,11 +18,10 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 | tool | 選擇參數 | op |
 |---|---|---|
-| `todo` | `action`：`list`、`add`、`update`、`delete` | `todo_list`、`todo_add`、`todo_update`、`todo_delete` |
 | `checklist` | `action`：`gen`、`tag`、`list` | `checklist_gen`、`checklist_tag`、`checklist_list` |
 | `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`；只收該 kind 的篩選 |
 
-分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`todo action add`)。
+分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`checklist action tag`)。
 
 下表的 tool 欄為 op。
 
@@ -80,15 +79,6 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 別人的既有分支 (含別人 MR 的來源分支)，`gitlab.push_foreign = ask` 時 | |
 | `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 60 秒 |
 | | `target_branch`：選用 | | |
-| `todo_list` | `all`：選用，含 done | 自己的 todo：`todo_id`、`text`、`status`、`task_id`、`created`、`updated` | |
-| | | 其他 agent 不會列出 | |
-| | | agent 名稱未認證、可偽造，不要放秘密 | |
-| `todo_add` | `text`：1..=500 字元，不可只有空白 | `todo_id` | |
-| | `task_id`：選用 | | |
-| `todo_update` | `todo_id` | | |
-| | `text`、`status`，至少一個 | | |
-| | `status`：`open`、`doing`、`done` | | |
-| `todo_delete` | `todo_id` | | |
 | `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
 | `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |

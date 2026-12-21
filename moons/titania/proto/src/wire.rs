@@ -381,8 +381,6 @@ pub enum Op {
     SystemStats(Empty),
     /// 每個 agent 的 CPU、RAM 與程序 (agent 容器內的 `/proc`)
     AgentsUsage(Empty),
-    /// 每個 agent 未完成的 todo 與等待中的交接 (唯讀；文字是 agent 寫的)
-    AgentsTodos(Empty),
     /// 任務的事件時間軸與 GitLab 連結
     TasksDetail(ById),
     /// 執行中與最近的任務回合、等待中的任務、完成序列 (總覽的看板)
@@ -436,7 +434,7 @@ pub enum Op {
     AuditRecords(RecordQuery),
     /// 主機稽核 (類別、來源、事件、關鍵字)
     AuditHost(HostQuery),
-    /// 總覽的待處理項目 (image 過舊、秘密未設定等；與 agent 的 todo 無關)
+    /// 總覽的待處理項目 (image 過舊、秘密未設定等)
     PendingList(Empty),
     /// 服務、auto、daemon 的 log (遮蔽、截斷)
     LogsGet(LogQuery),
@@ -546,7 +544,6 @@ impl Op {
             Op::LoginFailed(_) => "login.failed",
             Op::SystemStats(_) => "system.stats",
             Op::AgentsUsage(_) => "agents.usage",
-            Op::AgentsTodos(_) => "agents.todos",
             Op::TasksDetail(_) => "tasks.detail",
             Op::AutoStatus(_) => "auto.status",
             Op::AgentsGet(_) => "agents.get",
@@ -750,7 +747,6 @@ impl Op {
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
             | Op::AgentsUsage(a)
-            | Op::AgentsTodos(a)
             | Op::AutoStatus(a)
             | Op::EnvironmentsList(a)
             | Op::MirrorsList(a)
@@ -936,7 +932,6 @@ impl Request {
             "login.failed" => Op::LoginFailed(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.stats" => Op::SystemStats(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.usage" => Op::AgentsUsage(args(raw.args).map_err(|e| (Some(id), e))?),
-            "agents.todos" => Op::AgentsTodos(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
             "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.get" => Op::AgentsGet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1184,33 +1179,6 @@ pub struct AgentView {
     pub icon: Option<String>,
 }
 
-/// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum TodoStatus {
-    Open,
-    Doing,
-}
-
-/// agent 的 todo (`agents.todos`)：`text` 是 agent 寫的，core 已遮蔽秘密、換掉隱藏字元並截斷
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTodo {
-    pub agent: String,
-    pub todo_id: u64,
-    pub text: String,
-    pub status: TodoStatus,
-    pub task_id: Option<u64>,
-    pub updated: String,
-}
-
-/// `agents.todos` 的結果
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTodos {
-    pub todos: Vec<AgentTodo>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AuditEntry {
@@ -1401,7 +1369,6 @@ mod tests {
             r#"{"id":28,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":"status=all"}}"#,
             r#"{"id":29,"op":"session.login","actor":"uran","args":{}}"#,
             r#"{"id":30,"op":"learn.review","actor":"uran","args":{}}"#,
-            r#"{"id":31,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":32,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":2,"views":3}}"#,
             r#"{"id":33,"op":"session.logout","actor":"uran","args":{"reason":"evicted","count":2}}"#,
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
@@ -1508,14 +1475,9 @@ mod tests {
             r#"{"id":1,"op":"auto.apply","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"session.logout","actor":"uran","args":{"reason":"user"}}"#,
             r#"{"id":1,"op":"STATUS","actor":"uran","args":{}}"#,
-            // 舊名稱 (改為 pending.list)；agents.todos 沒有參數 (不能指定 agent、含 done)；沒有寫入 todo、交接的 op
+            // 舊名稱 (改為 pending.list)；Agent 的待辦 (agents.todos) 已移除；沒有寫入 todo、交接的 op
             r#"{"id":1,"op":"todo.list","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":[]}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":null}"#,
-            r#"{"id":1,"op":"agents.todo","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"Agents.Todos","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"todos.add","actor":"uran","args":{"text":"x"}}"#,
             r#"{"id":1,"op":"handovers.answer","actor":"uran","args":{"id":1,"accept":true}}"#,
             r#"{"id":1,"op":"status ","actor":"uran","args":{}}"#,
@@ -1752,28 +1714,6 @@ mod tests {
             serde_json::from_str::<TaskCounts>(r#"{"queued":1,"claimed":0,"done_today":0,"failed_today":0,"x":1}"#)
                 .is_err()
         );
-    }
-
-    /// agents.todos 的結果：done 與未知狀態、多的欄位、缺欄位、型別混淆一律解析失敗 (titania 回 502)
-    #[test]
-    fn agent_todos_are_parsed_strictly() {
-        let todo = r#"{"agent":"main","todo_id":1,"text":"t","status":"doing","task_id":null,"updated":"x"}"#;
-        let ok = format!(r#"{{"todos":[{todo}]}}"#);
-        let v: AgentTodos = serde_json::from_str(&ok).unwrap();
-        assert_eq!(v.todos[0].status, TodoStatus::Doing);
-        for bad in [
-            ok.replace(r#""doing""#, r#""done""#),
-            ok.replace(r#""doing""#, r#""DOING""#),
-            ok.replace(r#""doing""#, r#""doing ""#),
-            ok.replace(r#""task_id":null"#, r#""task_id":"3""#),
-            ok.replace(r#""todo_id":1"#, r#""todo_id":-1"#),
-            ok.replace(r#""updated":"x""#, r#""updated":"x","created":"x""#),
-            r#"{"todos":[],"handovers":[]}"#.to_string(),
-            r#"{}"#.to_string(),
-            r#"{"todos":[],"todos":[]}"#.to_string(),
-        ] {
-            assert!(serde_json::from_str::<AgentTodos>(&bad).is_err(), "{bad}");
-        }
     }
 
     #[test]

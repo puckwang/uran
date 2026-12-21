@@ -31,10 +31,10 @@ pub const FAST_INTERVAL: Duration = Duration::from_secs(3);
 
 /// GitLab 的 topic (要等 GitLab)：我的 GitLab、追蹤
 pub const GITLAB_INTERVAL: Duration = Duration::from_secs(60);
-/// topic 的抓取間隔：待核准、待處理、任務與 todo 用 [`FAST_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
+/// topic 的抓取間隔：待核准、待處理、任務用 [`FAST_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
 pub fn interval(route: Route) -> Duration {
     match route {
-        Route::Approvals | Route::Pending | Route::Tasks | Route::AgentsTodos => FAST_INTERVAL,
+        Route::Approvals | Route::Pending | Route::Tasks => FAST_INTERVAL,
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
         _ => INTERVAL,
     }
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn fast_topics_are_fetched_every_3_seconds() {
-        let fast = [Route::Approvals, Route::Pending, Route::Tasks, Route::AgentsTodos];
+        let fast = [Route::Approvals, Route::Pending, Route::Tasks];
         for r in fast {
             assert_eq!(interval(r), Duration::from_secs(3), "{r:?}");
         }

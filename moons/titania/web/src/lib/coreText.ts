@@ -9,7 +9,6 @@ const HOST_EVENT: Record<string, string> = {
   settings_changed: "設定變更",
   task: "任務",
   task_added: "新增任務",
-  todo: "待辦",
   decoy: "誘餌檔",
   chat: "對話",
   claude_marketplace_remove: "移除 Marketplace",
@@ -34,7 +33,6 @@ const TOOL: Record<string, string> = {
   complete_task: "完成任務",
   ask_human: "提問",
   request_human_takeover: "交給人處理",
-  todo: "待辦",
   list_agents: "Agent 清單",
   transfer_task: "轉移任務",
   checklist: "Review checklist",
@@ -111,7 +109,6 @@ export function runResultText(result: string): string {
 // ---------------------------------------------------------------- 操作失敗的訊息
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^at most ([0-9]+) open or doing todos per agent$/, (m) => `每個 Agent 最多 ${m[1]} 個未完成的待辦`],
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],

@@ -49,7 +49,7 @@ A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon c
 
 | 項目 | 內容 |
 |---|---|
-| MCP HTTP | 握手、tool 清單、claim、complete，todo 只看得到自己的 |
+| MCP HTTP | 握手、tool 清單、claim、complete，移除的 `todo` 不是 tool |
 | GitLab 任務 | 輪詢、trusted 篩選、去重 |
 | checkout、clone | 不帶 token、只有 trusted 文字、路徑穿越被拒 |
 | comment | 清洗，含 token 時拒絕 |

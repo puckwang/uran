@@ -115,9 +115,6 @@
     - `cpu_x10` 為 CPU% × 10
     - `ContainerStat` 取不到的欄位為 `null`
 - `GET /api/agents/usage`：`{agents: [{name, cpu_x10, mem, swap, background, procs: [{pid, command, cpu_x10, mem, seconds}]}]}`；`swap` 為程序的 VmSwap 合計 (bytes)
-- `GET /api/agents/todos`：`{todos: [{agent, todo_id, text, status, task_id, updated}]}`
-    - `status` 只有 `open`、`doing`，其他值回 502
-    - `task_id` 沒有連到任務時為 `null`
 - `GET /api/tasks/{id}/events`：`{events: [{ts, actor, event}] (舊到新), url, kind, iid, repo_url, task}` (`kind`：`mr`、`issue`、`repo`、`manual`；`task` 同 `TaskView`)
     - `url` 只在 `gitlab.url` 之下時有值
 - `GET /api/auto`：任務回合的狀態：`{agents: [{name, environment, running: AutoRun[]}], turn_minutes, gitlab_ready, waiting: [{task_id, title, agent, reason, origin}] (最多 100 筆), waiting_total (等待中的總數), history: AutoRun[] (新的在前), finished: [...] (完成序列，最多 100 筆), today_done, today_failed}`

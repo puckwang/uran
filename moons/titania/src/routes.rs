@@ -38,7 +38,6 @@ pub enum Route {
     CspReport,
     System,
     AgentsUsage,
-    AgentsTodos,
     TaskEvents(Id),
     /// MR 任務：bot 的 draft note (列出、全部送出、刪除一則)
     TaskDrafts(Id),
@@ -246,7 +245,6 @@ impl Route {
             Overview
                 | Agents
                 | AgentsUsage
-                | AgentsTodos
                 | System
                 | Auto
                 | Environments
@@ -305,7 +303,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 101] = [
+pub const FIXED: [(&str, Route); 100] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -329,7 +327,6 @@ pub const FIXED: [(&str, Route); 101] = [
     ("/api/csp-report", Route::CspReport),
     ("/api/system", Route::System),
     ("/api/agents/usage", Route::AgentsUsage),
-    ("/api/agents/todos", Route::AgentsTodos),
     ("/api/auto", Route::Auto),
     ("/api/agents/detail", Route::AgentDetail),
     ("/api/agents/save", Route::AgentSave),
@@ -537,6 +534,7 @@ mod tests {
             "/api/sessions/revoke",
             "/api/sessions/1",
             "/api/agents/usage/",
+            "/api/agents/todos",
             "/api/agents/todos/",
             "/api/agents/TODOS",
             "/api/agents/todo",

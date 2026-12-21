@@ -29,10 +29,9 @@ use uran_web_proto::settings::{
 };
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
-    AUDIT_PAGE_SIZES, AddTask, AgentTodos, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
-    ById, Created, Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkPause,
-    NetworkRemove, Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
-    VersionView,
+    AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
+    Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, Op, Package,
+    PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -889,7 +888,6 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::System => view!(SystemView, Op::SystemStats(Empty {})),
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
-        Route::AgentsTodos => view!(AgentTodos, Op::AgentsTodos(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
         Route::TaskDrafts(id) => view!(DraftList, Op::TasksDrafts(ById { id })),
         Route::TaskDraftPublish(id) => {

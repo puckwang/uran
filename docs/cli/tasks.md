@@ -1,6 +1,6 @@
 # Task List 與核准的命令
 
-`uran task`、`uran chat`、`uran todo`、agent 之間的協作與核准。共通行為與命令一覽見 [CLI](README.md)。
+`uran task`、`uran chat`、agent 之間的協作與核准。共通行為與命令一覽見 [CLI](README.md)。
 
 ## `uran task`
 
@@ -65,16 +65,6 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
 - `stop <id>`：停止執行中的回合，稽核 `chat` `stop`
     - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
     - 沒有執行中的回合時錯誤
-
-## `uran todo`
-
-```
-uran todo list                 # 所有 agent 未完成的 todo；--agent main 只看一個，--all 含 done
-```
-
-- **todo**：agent 以 [MCP tool](../mcp-tools.md#todo) 管理自己的 todo
-- **唯讀**：只列出
-- **輸出**：agent 寫的文字把控制字元、bidi、換行換成 `?`
 
 ## agent 之間的協作
 

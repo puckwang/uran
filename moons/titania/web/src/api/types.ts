@@ -292,7 +292,6 @@ export interface Responses {
   "GET /api/terms": TermsView;
   "GET /api/system": SystemView;
   "GET /api/agents/usage": UsageView;
-  "GET /api/agents/todos": AgentTodos;
   "GET /api/tasks/{id}/events": TaskDetail;
   "GET /api/tasks/{id}/drafts": DraftList;
   "POST /api/tasks/{id}/drafts/publish": Published;
@@ -423,20 +422,6 @@ export interface AgentUsage {
 
 export interface UsageView {
   agents: AgentUsage[];
-}
-
-/** agent 的 todo：`text` 是 agent 寫的 (core 已遮蔽、截斷)，只以純文字顯示 */
-export interface AgentTodo {
-  agent: string;
-  todo_id: number;
-  text: string;
-  status: "open" | "doing" | string;
-  task_id: number | null;
-  updated: string;
-}
-
-export interface AgentTodos {
-  todos: AgentTodo[];
 }
 
 // ---- Agent、Environment、Auto、mirror、使用者層級的 Claude 設定、轉送 (proto 的 agents 模組) ----

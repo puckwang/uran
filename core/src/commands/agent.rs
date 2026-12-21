@@ -726,7 +726,7 @@ pub fn check_renamable(
     }
     if store.has_agent_rows(new)? {
         return Err(Error::new(format!(
-            "tasks data of a removed agent named {new} remains (repos or todos); choose another name"
+            "tasks data of a removed agent named {new} remains (repos); choose another name"
         )));
     }
     Ok(())
@@ -753,7 +753,7 @@ fn move_dir(from: &Path, to: &Path) -> Result<bool> {
 }
 
 /// Agent 改名 (呼叫端已持有全域鎖並通過 [`check_renamable`])：搬移 workspace 的資料夾與 Tool 權限，
-/// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、todo、指定給它的未結束任務)。
+/// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、指定給它的未結束任務)。
 /// 任一步失敗時還原已搬移的資料夾；已結束的任務、稽核與 Claude 的對話紀錄維持舊名
 pub fn rename_agent(
     home: &crate::home::Home,

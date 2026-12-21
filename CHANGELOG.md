@@ -30,6 +30,7 @@
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
+- **不相容**：移除 Agent 的待辦 (todo)，改用 Claude Code 內建的 Task 工具 (TaskCreate、TaskUpdate)：拿掉 MCP tool `todo`、`uran todo`、WebUI 的待辦分頁與 Agent 頁的待辦區段、卡片的待辦數 (`GET /api/agents/todos`)；`tasks.db` 的待辦一併刪除
 
 ## [0.4.0] - 2026-12-21
 

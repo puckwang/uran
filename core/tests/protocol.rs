@@ -300,26 +300,8 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
             .is_err(),
         "only the claiming agent completes"
     );
-    // todo：agent 由 miranda 的 session 帶入，只看到自己的
-    let todo = m
-        .mcp
-        .tool(
-            "main",
-            "todo",
-            json!({"action": "add", "text": "write tests", "task_id": id}),
-        )
-        .unwrap();
-    let todo_id = todo["todo_id"].as_i64().expect("todo id");
-    assert_eq!(store.todos(Some("main"), false).unwrap()[0].todo_id, todo_id);
-    assert_eq!(
-        m.mcp.tool("other", "todo", json!({"action": "list"})).unwrap(),
-        json!([])
-    );
-    assert!(
-        m.mcp
-            .tool("other", "todo", json!({"action": "delete", "todo_id": todo_id}))
-            .is_err()
-    );
+    // Agent 的待辦已移除：todo 不是 tool
+    assert!(m.mcp.tool("main", "todo", json!({"action": "list"})).is_err());
     let done = m
         .mcp
         .tool(

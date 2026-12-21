@@ -50,7 +50,7 @@ uran agent reviewer --rename review    # 只有閒置時
     - 來源是 symlink、目的地已存在時拒絕
     - 任一步失敗時還原
 - **跟著改**：`[agents.<名稱>]`
-    - 登記的 repo、todo
+    - 登記的 repo
     - 指定給它的 `queued`、`claimed` 任務
 - **維持舊名**：已結束的任務、任務回合紀錄、用量
     - 核准、稽核、Claude 的對話紀錄 `--resume`

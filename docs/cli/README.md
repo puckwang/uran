@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran todo`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [claude.md](claude.md) | `uran claude` |
 | 本文件 | 其餘命令 |
@@ -89,8 +89,6 @@
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)
-- `uran todo list [--agent 名稱] [--all]`：agent 的 todo，唯讀
-    - [說明](tasks.md#uran-todo)
 - `uran decoy list`、`ack <Environment>`：[誘餌檔](../tasks.md#誘餌檔)被碰到而鎖住的 Environment
     - `list`：Environment、時間、誘餌檔、事件
     - `ack`：解除鎖住，下一個 session 或任務回合再啟動

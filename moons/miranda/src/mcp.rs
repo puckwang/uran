@@ -102,45 +102,6 @@ struct CloneArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct TodoListArgs {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    all: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TodoAddArgs {
-    text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    task_id: Option<u64>,
-}
-
-#[derive(Deserialize, Serialize, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-enum TodoStatus {
-    Open,
-    Doing,
-    Done,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TodoUpdateArgs {
-    todo_id: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    status: Option<TodoStatus>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TodoDeleteArgs {
-    todo_id: u64,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct UsageReportArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<String>,
@@ -478,8 +439,6 @@ pub fn valid_session(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// todo 文字的字元數上限 (與 core 相同)
-const MAX_TODO_TEXT: usize = 500;
 /// checklist：名稱、tag、一次 tag 的項目數、基準 (ref) 的上限
 const MAX_CHECKLIST_NAME: usize = 100;
 /// `tune_self` 的原因、`draft_issue` 的標題與內文的長度上限 (字元，同 core)
@@ -917,23 +876,6 @@ pub fn tools() -> Value {
                     "description": {"type": "string", "maxLength": MAX_COMMENT / 4}
                 },
                 "required": ["id", "branch", "title", "description"],
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "todo",
-            "description": "Your own todos. action list: open and doing ones (all: true includes done); add: text (one line, at most 500 characters; at most 200 todos including done ones), optional task_id to link a task; update: todo_id with a new text and/or status (open, doing, done); delete: todo_id. Other agents do not list them, but agent names are not authenticated: do not put secrets in todos.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "add", "update", "delete"]},
-                    "all": {"type": "boolean", "description": "list only"},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_TODO_TEXT, "description": "add, update"},
-                    "task_id": {"type": "integer", "minimum": 1, "description": "add only"},
-                    "todo_id": {"type": "integer", "minimum": 1, "description": "update, delete"},
-                    "status": {"type": "string", "enum": ["open", "doing", "done"], "description": "update only"}
-                },
-                "required": ["action"],
                 "additionalProperties": false
             }
         },
@@ -1411,17 +1353,7 @@ fn text_ok(t: &str, max: usize) -> bool {
 /// (選擇參數的值, core 的 op)
 type Choices = &'static [(&'static str, &'static str)];
 
-const MERGED: [(&str, &str, Choices); 3] = [
-    (
-        "todo",
-        "action",
-        &[
-            ("list", "todo_list"),
-            ("add", "todo_add"),
-            ("update", "todo_update"),
-            ("delete", "todo_delete"),
-        ],
-    ),
+const MERGED: [(&str, &str, Choices); 2] = [
     (
         "checklist",
         "action",
@@ -1484,7 +1416,7 @@ fn validate_call(params: Option<Value>) -> Result<(&'static str, Value, Option<D
     let params: CallParams =
         serde_json::from_value(params.unwrap_or(Value::Null)).map_err(|e| format!("invalid params: {e}"))?;
     let (name, args) = expand(&params.name, params.arguments.unwrap_or_else(|| json!({})))?;
-    // 合併的 tool：錯誤訊息用 agent 呼叫的名稱 (例如 todo action add)，不出現 core 的 op
+    // 合併的 tool：錯誤訊息用 agent 呼叫的名稱 (例如 checklist action tag)，不出現 core 的 op
     let label = MERGED.iter().find_map(|(tool, key, ops)| {
         ops.iter()
             .find(|(_, op)| *op == name)
@@ -1638,34 +1570,6 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err("invalid arguments for create_mr".into());
             }
             Ok(("create_mr", json!(a), Some(COMMENT_TIMEOUT)))
-        }
-        "todo_list" => {
-            let a: TodoListArgs = serde_json::from_value(args).map_err(bad)?;
-            Ok(("todo_list", json!(a), None))
-        }
-        "todo_add" => {
-            let a: TodoAddArgs = serde_json::from_value(args).map_err(bad)?;
-            if !text_ok(&a.text, MAX_TODO_TEXT) || a.task_id == Some(0) {
-                return Err("invalid arguments for todo_add".into());
-            }
-            Ok(("todo_add", json!(a), None))
-        }
-        "todo_update" => {
-            let a: TodoUpdateArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.todo_id == 0
-                || (a.text.is_none() && a.status.is_none())
-                || a.text.as_ref().is_some_and(|t| !text_ok(t, MAX_TODO_TEXT))
-            {
-                return Err("invalid arguments for todo_update".into());
-            }
-            Ok(("todo_update", json!(a), None))
-        }
-        "todo_delete" => {
-            let a: TodoDeleteArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.todo_id == 0 {
-                return Err("invalid arguments for todo_delete".into());
-            }
-            Ok(("todo_delete", json!(a), None))
         }
         "usage_report" => {
             let a: UsageReportArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2441,10 +2345,9 @@ mod tests {
     fn merged_tools_map_to_core_ops_and_stay_strict() {
         let call = |name: &str, args: Value| validate_call(Some(json!({"name": name, "arguments": args})));
         let op = |name: &str, args: Value| call(name, args).map(|(op, a, _)| (op, a));
-        assert_eq!(op("todo", json!({"action": "list"})).unwrap(), ("todo_list", json!({})));
         assert_eq!(
-            op("todo", json!({"action": "add", "text": "x"})).unwrap(),
-            ("todo_add", json!({"text": "x"}))
+            op("checklist", json!({"action": "tag", "checklist_id": 1, "tag": "x"})).unwrap(),
+            ("checklist_tag", json!({"checklist_id": 1, "tag": "x"}))
         );
         assert_eq!(
             op("checklist", json!({"action": "list", "checklist_id": 2, "offset": 7})).unwrap(),
@@ -2458,8 +2361,9 @@ mod tests {
             .unwrap(),
             ("list_pipelines", json!({"project": "7", "ref": "main"}))
         );
-        // 原本的名稱不再是 tool (core 的 op 不能直接呼叫)
+        // 原本的名稱不再是 tool (core 的 op 不能直接呼叫)；移除的 todo 也不是
         for old in [
+            "todo",
             "todo_list",
             "todo_add",
             "todo_update",
@@ -2478,17 +2382,23 @@ mod tests {
         }
         // 選擇參數：缺少、型別混淆、大小寫、前後空白、別的 tool 的值、core 的 op 名稱、null
         for (name, args) in [
-            ("todo", json!({})),
-            ("todo", json!({"action": 1})),
-            ("todo", json!({"action": ["add"]})),
-            ("todo", json!({"action": {"add": true}})),
-            ("todo", json!({"action": null, "text": "x"})),
-            ("todo", json!({"action": "Add", "text": "x"})),
-            ("todo", json!({"action": " add", "text": "x"})),
-            ("todo", json!({"action": "add\u{0}", "text": "x"})),
-            ("todo", json!({"action": "todo_add", "text": "x"})),
-            ("todo", json!({"action": "gen", "repo": "a", "base": "HEAD"})),
-            ("todo", json!({"kind": "add", "text": "x"})),
+            ("checklist", json!({})),
+            ("checklist", json!({"action": 1})),
+            ("checklist", json!({"action": ["tag"]})),
+            ("checklist", json!({"action": {"tag": true}})),
+            ("checklist", json!({"action": null, "checklist_id": 1, "tag": "x"})),
+            ("checklist", json!({"action": "Tag", "checklist_id": 1, "tag": "x"})),
+            ("checklist", json!({"action": " tag", "checklist_id": 1, "tag": "x"})),
+            (
+                "checklist",
+                json!({"action": "tag\u{0}", "checklist_id": 1, "tag": "x"}),
+            ),
+            (
+                "checklist",
+                json!({"action": "checklist_tag", "checklist_id": 1, "tag": "x"}),
+            ),
+            ("checklist", json!({"action": "mrs", "project": "7"})),
+            ("checklist", json!({"kind": "tag", "checklist_id": 1, "tag": "x"})),
             ("checklist", json!({"action": "delete", "checklist_id": 1})),
             ("gitlab_list", json!({"action": "mrs", "project": "7"})),
             ("gitlab_list", json!({"kind": "agents"})),
@@ -2498,19 +2408,18 @@ mod tests {
         }
         // 參數不是物件
         for args in [json!([]), json!("add"), json!(1), json!(true)] {
-            assert!(call("todo", args.clone()).is_err(), "{args}");
+            assert!(call("checklist", args.clone()).is_err(), "{args}");
         }
         assert!(
-            validate_call(Some(json!({"name": "todo"}))).is_err(),
+            validate_call(Some(json!({"name": "checklist"}))).is_err(),
             "no arguments: no action"
         );
         // 錯誤訊息用 agent 呼叫的名稱，不出現 core 的 op
         for (name, args, want) in [
-            ("todo", json!({"action": "add", "text": " "}), "todo action add"),
             (
-                "todo",
-                json!({"action": "update", "todo_id": 1, "x": 1}),
-                "todo action update",
+                "checklist",
+                json!({"action": "list", "checklist_id": 1, "x": 1}),
+                "checklist action list",
             ),
             ("gitlab_list", json!({"kind": "mrs"}), "gitlab_list kind mrs"),
             (
@@ -2521,16 +2430,20 @@ mod tests {
         ] {
             let e = call(name, args).unwrap_err();
             assert!(
-                e.contains(want) && !e.contains("for todo_") && !e.contains("for list_"),
+                e.contains(want) && !e.contains("for checklist_") && !e.contains("for list_"),
                 "{e}"
             );
         }
         // 選擇後仍是該 op 的嚴格檢查：別的 action 的欄位、冒用 agent、未知欄位
         for (name, args) in [
-            ("todo", json!({"action": "list", "text": "x"})),
-            ("todo", json!({"action": "delete", "todo_id": 1, "status": "done"})),
-            ("todo", json!({"action": "add", "text": "x", "agent": "main"})),
-            ("todo", json!({"action": "add", "text": "x", "action2": "delete"})),
+            (
+                "checklist",
+                json!({"action": "tag", "checklist_id": 1, "tag": "x", "agent": "main"}),
+            ),
+            (
+                "checklist",
+                json!({"action": "tag", "checklist_id": 1, "tag": "x", "action2": "list"}),
+            ),
             (
                 "checklist",
                 json!({"action": "tag", "checklist_id": 1, "tag": "x", "missing": "y"}),
@@ -2646,7 +2559,6 @@ mod tests {
                 "fetch_repo",
                 "push",
                 "create_mr",
-                "todo",
                 "usage_report",
                 "tune_self",
                 "draft_issue",
@@ -3029,11 +2941,6 @@ mod tests {
         assert!(v("checkout", json!({"id": 1, "path": s(MAX_PATH + 1)})).is_err());
         assert!(v("clone", json!({"project": "g/p", "path": s(MAX_PATH)})).is_ok());
         assert!(v("clone", json!({"project": "g/p", "path": s(MAX_PATH + 1)})).is_err());
-        // todo：文字 1..=500 個字元 (多位元組也以字元計)
-        assert!(v("todo_add", json!({"text": "界".repeat(MAX_TODO_TEXT)})).is_ok());
-        assert!(v("todo_add", json!({"text": "界".repeat(MAX_TODO_TEXT + 1)})).is_err());
-        assert!(v("todo_update", json!({"todo_id": 1, "text": s(MAX_TODO_TEXT + 1)})).is_err());
-        assert!(v("todo_update", json!({"todo_id": 1, "status": "doing"})).is_ok());
         // 相關 MR：1..=20 個、原因 1..=1000 個字元
         let mrs = |n: usize| (1..=n).map(|i| json!({"project": "g/p", "iid": i})).collect::<Vec<_>>();
         assert!(
@@ -3325,7 +3232,7 @@ mod tests {
         assert!(RELATED_TIMEOUT >= Duration::from_secs(20 * 60));
         // 上限與 core 的協定一致
         assert_eq!((MAX_LABELS, MAX_LABEL_CHARS, MAX_SHORT), (20, 255, 1024));
-        assert_eq!((MAX_TODO_TEXT, MAX_REASON, MAX_RELATED, MAX_PATH), (500, 1000, 20, 512));
+        assert_eq!((MAX_REASON, MAX_RELATED, MAX_PATH), (1000, 20, 512));
     }
 
     #[tokio::test]
@@ -3362,17 +3269,6 @@ mod tests {
             r#"{"name":"clone","arguments":{"project":"g/p","path":["a"]}}"#,
             r#"{"name":"review","arguments":{"id":1,"action":"Reviewed"}}"#,
             r#"{"name":"review","arguments":{"id":1,"action":"reviewed","internal":false}}"#,
-            r#"{"name":"todo","arguments":{"action":"list","agent":"other"}}"#,
-            r#"{"name":"todo","arguments":{"action":"list","all":"yes"}}"#,
-            r#"{"name":"todo","arguments":{"action":"add"}}"#,
-            r#"{"name":"todo","arguments":{"action":"add","text":"  "}}"#,
-            r#"{"name":"todo","arguments":{"action":"add","text":"x","task_id":0}}"#,
-            r#"{"name":"todo","arguments":{"action":"add","text":"x","agent":"other"}}"#,
-            r#"{"name":"todo","arguments":{"action":"update","todo_id":1}}"#,
-            r#"{"name":"todo","arguments":{"action":"update","todo_id":0,"status":"done"}}"#,
-            r#"{"name":"todo","arguments":{"action":"update","todo_id":1,"status":"closed"}}"#,
-            r#"{"name":"todo","arguments":{"action":"update","todo_id":1,"status":"done","agent":"other"}}"#,
-            r#"{"name":"todo","arguments":{"action":"delete","todo_id":"1"}}"#,
             // 用量與自我調整：未知範圍、session 變形、冒用其他 Agent、清單外或大小寫不同的設定、值的型別、空白原因、過長
             r#"{"name":"usage_report","arguments":{"range":"30d"}}"#,
             r#"{"name":"usage_report","arguments":{"range":"24H"}}"#,

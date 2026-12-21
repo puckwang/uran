@@ -80,6 +80,8 @@ mod m2026121801;
 mod m2026122105;
 #[path = "2026122110_drop_guidance.rs"]
 mod m2026122110;
+#[path = "2026122111_drop_todos.rs"]
+mod m2026122111;
 
 pub struct Migration {
     pub id: i64,
@@ -125,6 +127,7 @@ pub const ALL: &[Migration] = &[
     m2026121801::MIGRATION,
     m2026122105::MIGRATION,
     m2026122110::MIGRATION,
+    m2026122111::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -306,16 +309,19 @@ mod tests {
         );
     }
 
-    /// 移除的功能的表 (Supervisor 的 guidance)：有資料的既有資料庫也刪除
+    /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除
     #[test]
     fn removed_tables_are_dropped() {
         let c = Connection::open_in_memory().unwrap();
         let before = ALL.iter().position(|m| m.name == "drop_guidance").unwrap();
         run_list(&c, &ALL[..before]).unwrap();
-        c.execute_batch("INSERT INTO guidance (from_agent, to_agent, text, created_ms) VALUES ('a', 'b', 'x', 1);")
-            .unwrap();
+        c.execute_batch(
+            "INSERT INTO guidance (from_agent, to_agent, text, created_ms) VALUES ('a', 'b', 'x', 1);
+             INSERT INTO todos (agent, text, status, created_ms, updated_ms) VALUES ('a', 'x', 'open', 1, 1);",
+        )
+        .unwrap();
         run(&c).unwrap();
-        for t in ["guidance"] {
+        for t in ["guidance", "todos"] {
             let n: i64 = c
                 .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get(0))
                 .unwrap();
@@ -458,7 +464,7 @@ mod tests {
         );
         assert!(c.execute_batch("SELECT 1 FROM slots;").is_err(), "slots dropped");
         // 之後的表也建立了
-        c.execute_batch("SELECT id FROM todos; SELECT id FROM auto_runs;")
+        c.execute_batch("SELECT id FROM checklists; SELECT id FROM auto_runs;")
             .unwrap();
     }
 

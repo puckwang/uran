@@ -167,38 +167,6 @@ struct CloneArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TodoListArgs {
-    /// 含 done
-    #[serde(default)]
-    all: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TodoAddArgs {
-    text: String,
-    #[serde(default)]
-    task_id: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TodoUpdateArgs {
-    todo_id: i64,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TodoDeleteArgs {
-    todo_id: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ChecklistGenArgs {
     repo: String,
     base: String,
@@ -2505,38 +2473,6 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 store.event(a.id, "uran", &format!("created mr {project_id}!{iid}"))?;
             }
             Ok(out)
-        }
-        "todo_list" => {
-            let a: TodoListArgs = args(req.args)?;
-            let list: Vec<Value> = store
-                .todos(Some(agent), a.all)?
-                .into_iter()
-                .map(|t| {
-                    let mut v = json!(t);
-                    if let Some(o) = v.as_object_mut() {
-                        o.remove("agent");
-                    }
-                    v
-                })
-                .collect();
-            Ok(Value::Array(list))
-        }
-        "todo_add" => {
-            let a: TodoAddArgs = args(req.args)?;
-            let task = a.task_id.map(positive).transpose()?;
-            Ok(json!({"todo_id": store.todo_add(agent, &a.text, task)?}))
-        }
-        "todo_update" => {
-            let a: TodoUpdateArgs = args(req.args)?;
-            let id = positive(a.todo_id)?;
-            store.todo_update(agent, id, a.text.as_deref(), a.status.as_deref())?;
-            Ok(json!({"todo_id": id, "updated": true}))
-        }
-        "todo_delete" => {
-            let a: TodoDeleteArgs = args(req.args)?;
-            let id = positive(a.todo_id)?;
-            store.todo_delete(agent, id)?;
-            Ok(json!({"todo_id": id, "deleted": true}))
         }
         "checklist_gen" => checklist_gen(store, env, agent, req.source.as_deref(), args(req.args)?),
         // WebUI 對話的權限詢問 (miranda 的 permission_prompt)：只有執行中的 web 回合、來自它的 Environment 才會詢問
@@ -5579,9 +5515,8 @@ mod bounds {
             "../moons/oberon/src/lib.rs",
             "pub const MAX_COMMENT: usize = 512 * 1024;",
         );
-        // todo 與交接、相關 MR 的文字上限；相關 MR 數量 (miranda 的上限 = gitlab.mr.max_related 的上限)
-        assert_eq!((crate::tasks::MAX_TODO_TEXT, MAX_REASON), (500, 1000));
-        has("../moons/miranda/src/mcp.rs", "const MAX_TODO_TEXT: usize = 500;");
+        // 相關 MR 的文字上限；相關 MR 數量 (miranda 的上限 = gitlab.mr.max_related 的上限)
+        assert_eq!(MAX_REASON, 1000);
         has("../moons/miranda/src/mcp.rs", "const MAX_REASON: usize = 1000;");
         has("../moons/miranda/src/mcp.rs", "const MAX_RELATED: usize = 20;");
         has("../moons/miranda/src/mcp.rs", "const MAX_PATH: usize = 512;");
@@ -8951,35 +8886,23 @@ mod tests {
         );
     }
 
-    /// todo 與交接的 tool：agent 只看到、只改自己的 (agent 由 miranda 帶入，參數不能指定)；list_tasks 顯示交接請求數
+    /// 拿掉的 tool (交接、Agent 的待辦) 是不認得的 op
     #[test]
-    fn todo_and_handover_tools_are_scoped_to_the_agent() {
+    fn removed_tools_are_unknown_ops() {
         let (_t, s) = store();
         let call = |agent: &str, op: &str, args: Value| -> Value {
             let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
             serde_json::from_str(&handle_line(&s, &Env::default(), line.as_bytes()).unwrap()).unwrap()
         };
-        let id = call("main", "todo_add", json!({"text": "write tests"}))["result"]["todo_id"]
-            .as_i64()
-            .unwrap();
-        assert!(call("main", "todo_add", json!({"text": "x", "agent": "other"}))["error"].is_string());
-        assert!(call("main", "todo_add", json!({"text": "x", "task_id": 0}))["error"].is_string());
-        let list = call("main", "todo_list", json!({}));
-        assert_eq!(list["result"][0]["text"], "write tests");
-        assert!(list["result"][0].get("agent").is_none());
-        assert_eq!(call("other", "todo_list", json!({"all": true}))["result"], json!([]));
-        assert!(call("other", "todo_update", json!({"todo_id": id, "status": "done"}))["error"].is_string());
-        assert!(call("other", "todo_delete", json!({"todo_id": id}))["error"].is_string());
-        assert!(call("main", "todo_update", json!({"todo_id": id, "status": "DONE"}))["error"].is_string());
-        assert_eq!(
-            call("main", "todo_update", json!({"todo_id": id, "status": "done"}))["ok"],
-            true
-        );
-        assert_eq!(call("main", "todo_list", json!({}))["result"], json!([]));
-        assert_eq!(call("main", "todo_delete", json!({"todo_id": id}))["ok"], true);
-
-        // 交接的 tool 已拿掉
-        for gone in ["request_handover", "list_handovers", "answer_handover"] {
+        for gone in [
+            "request_handover",
+            "list_handovers",
+            "answer_handover",
+            "todo_list",
+            "todo_add",
+            "todo_update",
+            "todo_delete",
+        ] {
             assert!(
                 call("main", gone, json!({}))["error"]
                     .as_str()

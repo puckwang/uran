@@ -11,7 +11,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (左側導覽的「新增對話」) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
-| Agent | `#/agents`、`#/agents?view=todos` | Agent 清單、所有未完成的 todo (設定 → 管理 Agent) |
+| Agent | `#/agents` | Agent 清單 (設定 → 管理 Agent) |
 | Agent 頁 | `#/agents/<名稱>` | 一個 Agent 的設定、指揮、用量 |
 | 任務 | `#/tasks[?id=<id>&status=&q=]` | 任務清單與詳情 |
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
@@ -102,17 +102,16 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### Agent
 
 - 從「設定 → 管理 Agent」進入；麵包屑為「設定 › Agent」。
-- 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM、待辦數。
+- 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM。
 - 新增 Agent：輸入名稱、Environment。
 - 已從設定移除、但仍有 session、claim 中的任務或待核准的 Agent，標「已移除」，收在卡片下方的「已移除」(預設收合)。在任務面板「釋放任務」取消它 claim 的任務。
 - Agent 頁的設定有未儲存的變更時，儲存列固定在底部並顯示「有未儲存的變更」。
 - 數字以千分位顯示 (例 `12,345`)。
-- 待辦分頁：所有 Agent 未完成的 todo，唯讀，由 agent 以 MCP 管理。可依 Agent、狀態、任務篩選。
 - 新增 Agent、Environment 與改名：名稱邊輸入邊檢查，規則在 ⓘ。
 
 ### Agent 頁
 
-- 頂端的區段導覽：設定、CLAUDE.md 與 Tool 權限、用量、對話、待辦、Repository、程序 (有用量資料時)，按了捲到該區段。
+- 頂端的區段導覽：設定、CLAUDE.md 與 Tool 權限、用量、對話、Repository、程序 (有用量資料時)，按了捲到該區段。
 - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
 - 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、10–90%，見 `compact`)、壓縮的 context 容量 (100k–500k)、1M context、Subagent 模型、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。

@@ -391,7 +391,6 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Status => services::status(&ctx),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
-        Command::Todo { cmd } => task::todo(&ctx, cmd),
         Command::Decoy { cmd } => match cmd {
             crate::cli::DecoyCmd::List => decoy::cli(&ctx, None),
             crate::cli::DecoyCmd::Ack { environment } if crate::agents::valid_name(&environment) => {

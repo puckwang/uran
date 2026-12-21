@@ -23,9 +23,8 @@ use uran_web_proto::text::visible;
 /// 遮蔽後的秘密
 const MASKED_SECRET: &str = "[secret]";
 use uran_web_proto::wire::{
-    self, AgentTodo, AgentTodos, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine,
-    NetworkEntry, Op, PackageEntry, QuestionView, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts,
-    TaskView, TodoStatus, VersionView,
+    self, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine, NetworkEntry, Op,
+    PackageEntry, QuestionView, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView, VersionView,
 };
 use uran_web_proto::{Password, Username, WebHost};
 
@@ -36,7 +35,7 @@ use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
-use crate::tasks::{Approval, MAX_TODO_TEXT, Store, Task};
+use crate::tasks::{Approval, Store, Task};
 use crate::{assets, home, process, proposals, secrets, time, tls};
 
 pub const CONTAINER: &str = "uran-titania";
@@ -960,7 +959,6 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
     match &req.op {
         Op::Status(_) => status(ctx, &store()?),
         Op::AgentsList(_) => super::web_agents::agents_list(ctx, &store()?, mask),
-        Op::AgentsTodos(_) => agent_todos(&store()?, mask),
         Op::TasksList(a) => {
             let s = store()?;
             // 篩選比對畫面上的 (已遮蔽的) 標題：不能以關鍵字猜出被遮蔽的秘密
@@ -1776,30 +1774,6 @@ fn status(ctx: &Context, store: &Store) -> OpResult {
 fn local_day_start(now_ms: i64, offset_s: i64) -> i64 {
     let t = now_ms.div_euclid(1000) + offset_s;
     (t - t.rem_euclid(86_400) - offset_s) * 1000
-}
-
-/// 每個 agent 未完成的 todo 與等待中的交接 (唯讀)。文字是 agent 寫的：遮蔽秘密、隱藏字元換成 `�`、截斷；
-/// 狀態只回 open、doing (其他略過)。todo 與交接合計不超過 [`LIST_BYTES`] (todo 3/4、交接 1/4)。
-fn agent_todos(store: &Store, mask: &Masker) -> OpResult {
-    let todos = store.todos(None, false).map_err(internal)?;
-    let todos = todos.iter().filter_map(|t| {
-        let status = match t.status.as_str() {
-            "open" => TodoStatus::Open,
-            "doing" => TodoStatus::Doing,
-            _ => return None,
-        };
-        Some(AgentTodo {
-            agent: mask.field(&t.agent),
-            todo_id: u64::try_from(t.todo_id).ok()?,
-            text: mask.text(&t.text, MAX_TODO_TEXT),
-            status,
-            task_id: t.task_id.and_then(|i| u64::try_from(i).ok()),
-            updated: mask.text(&t.updated, 40),
-        })
-    });
-    to_value(AgentTodos {
-        todos: fit_within(todos, LIST_BYTES),
-    })
 }
 
 pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
@@ -4125,7 +4099,7 @@ mod tests {
         );
     }
 
-    /// Agent 改名：持有任務、待核准時拒絕；搬移 workspace 與 Tool 權限，改寫設定、分派順序、repo 登記、todo、
+    /// Agent 改名：持有任務、待核准時拒絕；搬移 workspace 與 Tool 權限，改寫設定、分派順序、repo 登記、
     /// 指定給它的任務；已結束的任務維持舊名。繞過：目的地已存在 (含 symlink)、來源是 symlink、名稱格式
     #[test]
     fn agents_are_renamed_only_when_idle() {
@@ -4185,7 +4159,6 @@ mod tests {
             std::fs::remove_file(ws.join("z")).unwrap();
         }
         s.register_repo("x", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
-        s.todo_add("x", "todo", None).unwrap();
         let hunk = crate::tasks::checklists::Hunk {
             file: "a.rs".into(),
             start: 1,
@@ -4220,7 +4193,6 @@ mod tests {
         let tools = c.home.path(crate::claude::AGENTS_DIR);
         assert!(tools.join("z/settings.json").exists() && !tools.join("x").exists());
         assert_eq!(s.repos(Some("z")).unwrap().len(), 1);
-        assert_eq!(s.todos(Some("z"), false).unwrap().len(), 1);
         assert_eq!(s.get(queued).unwrap().unwrap().assignee.as_deref(), Some("z"));
         // 已結束的任務維持舊名
         assert_eq!(s.get(held).unwrap().unwrap().claimed_by.as_deref(), Some("x"));
@@ -4518,67 +4490,14 @@ mod tests {
         assert_eq!(ev[500]["event"], "tick 509", "the newest event is shown");
     }
 
-    /// agents.todos：未完成的 todo (done 不回) 與等待中的交接；agent 寫的文字遮蔽秘密、控制字元與 bidi 換成 `�`、截斷；
-    /// 沒有參數 (指定 agent、含 done 都拒絕)；唯讀 (不寫稽核)
+    /// Agent 的待辦已移除：`agents.todos` 與其變形都是不認得的 op
     #[test]
-    fn agent_todos_are_read_only_and_cleaned() {
+    fn agent_todos_op_is_gone() {
         let (_t, c) = ctx();
-        let r = call(&c, r#"{"id":1,"op":"agents.todos","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"], json!({"todos": []}), "{r}");
-        let s = Store::open(&c.home).unwrap();
-        let task = s.add("t", "", "user").unwrap();
-        s.claim(task, "main").unwrap();
-        let a = s.todo_add("main", "write tests", Some(task)).unwrap();
-        let b = s.todo_add("main", "done one", None).unwrap();
-        s.todo_update("main", b, None, Some("done")).unwrap();
-        let d = s.todo_add("other", "x", None).unwrap();
-        s.todo_update("other", d, None, Some("doing")).unwrap();
-        // DB 裡的文字不經 clean_line (例如舊資料、直接寫入)：控制、bidi、零寬、tag 字元與秘密
-        s.conn_for_tests()
-            .execute(
-                "UPDATE todos SET text = ?1 WHERE id = ?2",
-                rusqlite::params![
-                    format!(
-                        "a\u{1b}[2J\u{202e}b\u{200b}c\u{e0041}\nd topsecretvalue {}",
-                        "x".repeat(600)
-                    ),
-                    d
-                ],
-            )
-            .unwrap();
-        let before = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
-        let r = call(&c, r#"{"id":2,"op":"agents.todos","actor":"uran","args":{}}"#);
-        assert_eq!(r["ok"], true, "{r}");
-        let todos = r["result"]["todos"].as_array().unwrap();
-        assert_eq!(todos.len(), 2, "done is hidden: {r}");
-        assert_eq!(todos[0]["todo_id"], a);
-        assert_eq!(todos[0]["status"], "open");
-        assert_eq!(todos[0]["task_id"], task);
-        assert_eq!(todos[0].as_object().unwrap().len(), 6, "{r}");
-        assert_eq!(todos[1]["status"], "doing");
-        let text = todos[1]["text"].as_str().unwrap();
-        assert!(text.starts_with("a\u{FFFD}[2J\u{FFFD}b\u{FFFD}c\u{FFFD}"), "{text:?}");
-        assert!(
-            !text.chars().any(|c| c != '\n' && uran_web_proto::text::is_hidden(c)),
-            "{text:?}"
-        );
-        assert!(
-            text.contains("[secret]") && !text.contains("topsecretvalue"),
-            "{text:?}"
-        );
-        assert_eq!(text.chars().count(), MAX_TODO_TEXT + 1, "truncated with …");
-        assert!(text.ends_with('…'));
-        let after = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
-        assert_eq!(before, after, "reading does not write the audit log");
-        // 繞過：未知參數、型別、名稱的變形
         for bad in [
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":[]}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{},"agent":"main"}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":4,"op":"Agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":4,"op":"todo.list","actor":"uran","args":{}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"other","args":{}}"#,
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");

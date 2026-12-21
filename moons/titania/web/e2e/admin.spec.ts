@@ -890,7 +890,7 @@ test.describe("截圖", () => {
     ["system", "#/system", null],
     ["system-log", "#/system", async (p) => p.getByRole("button", { name: "egress", exact: true }).click()],
     ["agents", "#/agents", null],
-    ["agents-todo", "#/agents/main", async (p) => p.getByRole("region", { name: "待辦" }).scrollIntoViewIfNeeded()],
+    ["agents-chats", "#/agents/main", async (p) => p.getByRole("region", { name: "對話" }).scrollIntoViewIfNeeded()],
     ["settings-gitlab", "#/settings/gitlab", async (p) => p.locator(".frow", { hasText: "相關 MR 上限" }).scrollIntoViewIfNeeded()],
     ["agents-cmd", "#/agents/main", async (p) => {
       await p.getByRole("region", { name: "程序" }).locator("tbody tr").first().getByRole("button").click();

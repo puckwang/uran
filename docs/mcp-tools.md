@@ -50,15 +50,6 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 你管理任務的方式見 [`uran task`](cli/tasks.md#uran-task)。
 
-## todo
-
-- `todo`：agent 自己的 todo，`action`：`list`、`add`、`update`、`delete`
-    - 只能看、改自己的
-    - 單行 ≤ 500 字元，每個 agent 未完成的 ≤ 200 筆
-    - done 的只保留最近的 200 筆
-
-你以 [`uran todo list`](cli/tasks.md#uran-todo) 查看。
-
 ## 協作
 
 - `list_agents`：所有 Agent、claim 中的任務、執行中的 session

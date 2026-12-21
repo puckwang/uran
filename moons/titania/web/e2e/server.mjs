@@ -467,16 +467,6 @@ const INITIAL = structuredClone({
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Agent 的 todo (文字是 agent 寫的：core 已把隱藏字元換成 �，前端只以純文字顯示)
-const agentTodos = () => ({
-  todos: [
-    { agent: "main", todo_id: 3, text: "更新 CHANGELOG", status: "open", task_id: null, updated: iso(-30) },
-    { agent: "main", todo_id: 4, text: "補上登入流程的整合測試", status: "doing", task_id: 12, updated: iso(-5) },
-    { agent: "main", todo_id: 7, text: "<img src=x onerror=alert(1)> �gnp.exe�尾", status: "open", task_id: null, updated: iso(-3) },
-    { agent: "reviewer", todo_id: 9, text: "看完 MR !34 的 review 意見", status: "open", task_id: 16, updated: iso(-60) },
-  ],
-});
-
 const autoActive = (a) => a.until !== null && a.until > Date.now();
 
 /** auto-1 執行中的任務 (開始 8 分鐘前、每個任務 15 分鐘：剩 7 分) */
@@ -1110,7 +1100,6 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/system") return send(res, 200, system());
   if (path === "/api/agents/usage") return send(res, 200, usage());
-  if (path === "/api/agents/todos" && method === "GET") return send(res, 200, agentTodos());
   m = /^\/api\/tasks\/(\d+)\/drafts(\/publish|\/delete)?$/.exec(path);
   if (m) {
     const t = state.tasks.find((x) => x.id === Number(m[1]));

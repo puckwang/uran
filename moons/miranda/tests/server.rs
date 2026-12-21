@@ -199,16 +199,13 @@ async fn clone_is_forwarded_with_the_session_agent() {
 }
 
 /// 送出一個 tool 呼叫，回傳 (轉送到 core 的內容，或 None：在 miranda 就被拒絕)
-/// 測試以 core 的 op 撰寫：合併的 tool (todo、checklist、gitlab_list) 換成 agent 呼叫的名稱與選擇參數
+/// 測試以 core 的 op 撰寫：合併的 tool (checklist、gitlab_list) 換成 agent 呼叫的名稱與選擇參數
 fn public(op: &str, args: &str) -> (String, String) {
     let pick = |tool: &str, key: &str, value: &str| {
         let rest = args.trim().strip_prefix('{').unwrap_or(args).trim_start();
         let sep = if rest.starts_with('}') { "" } else { "," };
         (tool.to_string(), format!(r#"{{"{key}":"{value}"{sep}{rest}"#))
     };
-    if let Some(a) = op.strip_prefix("todo_") {
-        return pick("todo", "action", a);
-    }
     if let Some(a) = op.strip_prefix("checklist_") {
         return pick("checklist", "action", a);
     }
@@ -231,23 +228,12 @@ async fn tool(port: u16, op: &str, args: &str) -> Option<Value> {
     Some(serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap())
 }
 
-/// todo、checklist、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
+/// checklist、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
 /// 冒用其他 agent (參數帶 agent、to)、未知欄位、型別混淆、release_clone (已移除) 都不轉送
 #[tokio::test]
 async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
     let port = start(true).await;
     for (name, args, want) in [
-        (
-            "todo_add",
-            r#"{"text":"check CI","task_id":3}"#,
-            json!({"text": "check CI", "task_id": 3}),
-        ),
-        (
-            "todo_update",
-            r#"{"todo_id":2,"status":"done"}"#,
-            json!({"todo_id": 2, "status": "done"}),
-        ),
-        ("todo_list", r#"{}"#, json!({})),
         (
             "checklist_gen",
             r#"{"repo":"work/app","base":"origin/main"}"#,
@@ -363,10 +349,6 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         assert_eq!(got, json!({"op": name, "agent": "reviewer", "args": want}), "{name}");
     }
     for (name, args) in [
-        ("todo_add", r#"{"text":"x","agent":"main"}"#),
-        ("todo_update", r#"{"todo_id":2,"status":"done","agent":"main"}"#),
-        ("todo_delete", r#"{"todo_id":2,"agent":"main"}"#),
-        ("todo_list", r#"{"agent":"main"}"#),
         ("checklist_gen", r#"{"repo":"a","base":"HEAD","agent":"main"}"#),
         ("checklist_tag", r#"{"checklist_id":1,"tag":"x","agent":"main"}"#),
         ("checklist_list", r#"{"agent":"main"}"#),
@@ -617,10 +599,9 @@ async fn quota_reports_are_forwarded_and_strict() {
 async fn merged_tool_ops_are_not_callable_by_name() {
     let port = start(true).await;
     for (name, args) in [
-        ("todo_add", r#"{"text":"x"}"#),
         ("checklist_list", r#"{}"#),
         ("list_mrs", r#"{"project":"7"}"#),
-        ("todo", r#"{"action":"todo_add","text":"x"}"#),
+        ("checklist", r#"{"action":"checklist_list"}"#),
         ("gitlab_list", r#"{"kind":"list_mrs","project":"7"}"#),
         ("gitlab_list", r#"{"kind":"issues","project":"7","reviewer":"bob"}"#),
     ] {

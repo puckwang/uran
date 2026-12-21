@@ -899,7 +899,6 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
     ["POST", "/api/approvals/3/approve"],
     ["POST", "/api/settings/network/remove"],
     ["GET", "/api/settings/config"],
-    ["GET", "/api/agents/todos"],
     ["GET", "/api/pending"],
     ["POST", "/api/settings/config"],
     ["POST", "/api/settings/config/cancel"],
@@ -1625,36 +1624,25 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await expectClean(page, w);
 });
 
-test("Agent：卡片的待辦數、面板的待辦 (進行中在前)，agent 寫的文字只以純文字顯示", async ({ page }) => {
+test("Agent 頁：有程序的 agent 有資源，沒有程序的沒有；沒有待辦與交接的區段", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/agents");
   const card = (name: string) => page.locator(".acard").filter({ has: page.getByRole("heading", { name, exact: true }) });
-  await expect(card("main").locator(".ag-todo-n")).toHaveText("3");
-  await expect(card("auto-1").locator(".ag-todo-n")).toHaveText("0");
-  await expect(card("reviewer").locator(".ag-todo-n")).toHaveText("1");
-  // 有程序的 agent：面板有待辦與資源
+  await expect(page.getByRole("navigation", { name: "檢視" })).toHaveCount(0);
+  // 有程序的 agent：面板有資源
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
   const blade = page.locator("main");
-  const todo = blade.getByRole("region", { name: "待辦" });
-  await expect(todo.getByRole("heading")).toHaveText("待辦 3");
-  await expect(todo.locator("li .chip")).toHaveText(["進行中", "待辦", "待辦"]);
-  await expect(todo.locator("li").first()).toContainText("補上登入流程的整合測試");
-  await expect(todo.locator("li").first().getByRole("link")).toHaveText("#12");
-  await expect(todo.locator("li").nth(2)).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
-  expect(await todo.locator("li").nth(2).innerText()).not.toMatch(/[‪-‮⁦-⁩​-‍⁠﻿]/);
+  await expect(blade.getByRole("region", { name: "待辦" })).toHaveCount(0);
   await expect(blade.getByRole("region", { name: "交接" })).toHaveCount(0);
   await expect(blade.locator("figure.ch-pie")).toHaveCount(2);
   expect(await page.locator("main img, aside img, main script").count()).toBe(0);
-  // 沒有程序 (容器沒在執行) 但有待辦的 agent：面板有設定與待辦，沒有資源
+  // 沒有程序 (容器沒在執行) 的 agent：面板有設定，沒有資源
   await page.goto("/#/agents/reviewer");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("reviewer");
-  await expect(blade.getByRole("region", { name: "待辦" }).locator("li")).toHaveCount(1);
   await expect(blade.locator("figure.ch-pie")).toHaveCount(0);
-  // 沒有待辦的 agent：仍有待辦區塊 (「沒有待辦」)
   await page.goto("/#/agents/auto-1");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("auto-1");
-  await expect(blade.getByRole("region", { name: "待辦" })).toContainText("沒有待辦");
   await expect(blade.getByRole("region", { name: "程序" }).locator("table tbody tr")).toHaveCount(1);
   await expectClean(page, w);
 });

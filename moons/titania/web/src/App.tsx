@@ -26,7 +26,7 @@ function PageFor({ route }: { route: Route }) {
     case "overview":
       return <Overview task={route.task ?? null} />;
     case "agents":
-      return <Agents todos={route.todos === true} />;
+      return <Agents />;
     case "agent":
       return <AgentPage key={route.name} name={route.name} />;
     case "chats":
