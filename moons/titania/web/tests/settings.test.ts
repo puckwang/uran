@@ -22,7 +22,7 @@ describe("設定表單", () => {
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
-    const row = (op: string) => rowsOf(FORMS.permissions).find((r) => r.key === `gitlab.perm.${op}`)!;
+    const row = (op: string) => rowsOf([...FORMS.permissions, ...FORMS.queue]).find((r) => r.key === `gitlab.perm.${op}`)!;
     const kind = row("push").kind as Extract<Kind, { t: "perm" }>;
     const at = (allow: unknown, approval: unknown) => permState(kind, (k) => (k === "gitlab.allow.push" ? allow : approval) as never);
     expect(at(true, "auto")).toBe("allow");
@@ -57,7 +57,7 @@ describe("設定表單", () => {
     expect(d["agent.telemetry"]).toBe(false);
     expect(d["agent.image_max_age_days"]).toBe("7");
     expect(d["agent.apt_packages"]).toBe("jq");
-    expect(draftOf(FORMS.gitlab, entries)["gitlab.mr.trusted_users"]).toBe("");
+    expect(draftOf(FORMS["gitlab-mr"], entries)["gitlab.mr.trusted_users"]).toBe("");
   });
 
   it("沒有修改時不能儲存；改回原值也不算；唯讀的鍵不算", () => {
@@ -67,9 +67,9 @@ describe("設定表單", () => {
     expect(changedRows(FORMS.agent, writable, base, { ...base, "agent.apt_packages": "jq curl" })).toEqual([]);
     const rows = changedRows(FORMS.agent, writable, base, { ...base, "agent.memory": "16g", "agent.telemetry": true });
     expect(rows.map((r) => r.key)).toEqual(["agent.memory", "agent.telemetry"]);
-    const gl = draftOf(FORMS.gitlab, entries);
+    const gl = draftOf(FORMS["gitlab-mr"], entries);
     // 清單只改分隔方式不算修改
-    expect(changedRows(FORMS.gitlab, writable, { ...gl, "gitlab.mr.trusted_users": "a, b" }, { ...gl, "gitlab.mr.trusted_users": "a,b " })).toEqual([]);
+    expect(changedRows(FORMS["gitlab-mr"], writable, { ...gl, "gitlab.mr.trusted_users": "a, b" }, { ...gl, "gitlab.mr.trusted_users": "a,b " })).toEqual([]);
   });
 
   it("送出的值：型別正確；清空文字為恢復預設 (null)；格式不對時回欄位錯誤", () => {
@@ -89,6 +89,17 @@ describe("設定表單", () => {
     });
   });
 
+  it("GitLab 的鍵分在 GitLab 的三個項目與任務佇列：每個鍵只出現一次，從 GitLab 建任務的在任務佇列", () => {
+    const keys = (["gitlab", "gitlab-mr", "gitlab-push", "queue", "permissions"] as const).flatMap((s) => rowsOf(FORMS[s]).map((r) => r.key));
+    expect(new Set(keys).size).toBe(keys.length);
+    const queue = rowsOf(FORMS.queue).map((r) => r.key);
+    for (const k of ["gitlab.allow.review_mr", "gitlab.allow.process_issue", "gitlab.mr.triggers", "gitlab.mr.label", "gitlab.issue.triggers", "gitlab.issue.label", "gitlab.trigger_users", "gitlab.mr.trigger_users", "gitlab.issue.trigger_users", "gitlab.mr.allow_untrusted_creators", "gitlab.issue.allow_untrusted_creators", "gitlab.poll_interval", "gitlab.perm.claim"]) expect(queue, k).toContain(k);
+    const gitlab = rowsOf(FORMS.gitlab).map((r) => r.key);
+    expect(gitlab).toContain("gitlab.trusted_users");
+    expect(gitlab).not.toContain("gitlab.trigger_users");
+    expect(rowsOf(FORMS.permissions).map((r) => r.key)).not.toContain("gitlab.perm.claim");
+  });
+
   it("各型別的轉換", () => {
     const int = { t: "int" } as const;
     expect(toValue(int, "0")).toEqual({ value: 0 });
@@ -102,12 +113,12 @@ describe("設定表單", () => {
     expect(toValue({ t: "list" }, " , ")).toEqual({ value: [] });
     expect(toValue({ t: "list", inherit: true }, " , ")).toEqual({ value: null });
     expect(toValue({ t: "list", inherit: true }, "a")).toEqual({ value: ["a"] });
-    const mr = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.mr.trusted_users")!;
+    const mr = rowsOf(FORMS["gitlab-mr"]).find((r) => r.key === "gitlab.mr.trusted_users")!;
     expect(toValue(mr.kind, "")).toEqual({ value: null });
     // 觸發者：全域清空為 [] (沒有人)；MR 的清空為沿用全域
-    const trig = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.trigger_users")!;
+    const trig = rowsOf(FORMS.queue).find((r) => r.key === "gitlab.trigger_users")!;
     expect(toValue(trig.kind, "")).toEqual({ value: [] });
-    const mrTrig = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.mr.trigger_users")!;
+    const mrTrig = rowsOf(FORMS.queue).find((r) => r.key === "gitlab.mr.trigger_users")!;
     expect(toValue(mrTrig.kind, "")).toEqual({ value: null });
     expect(toValue({ t: "list" }, "")).toEqual({ value: [] });
     expect("error" in toValue({ t: "text" }, "x".repeat(256))).toBe(true);

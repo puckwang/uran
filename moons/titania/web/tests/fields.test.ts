@@ -8,6 +8,7 @@ import { ApiError } from "../src/api/client";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
 import { agentDirty } from "../src/pages/Agents";
+import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
 
@@ -138,18 +139,21 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     permission_mode: "plan",
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", model: "opus", permission_mode: "plan", coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", disabled_tools: [] as string[] };
+  const modes = modeState(detail);
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", effort: "", disabled_tools: [] as string[] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
   it("Agent 設定：任一欄位不同就是修改", () => {
     expect(agentDirty(detail, { ...same, environment: "default" })).toBe(true);
     expect(agentDirty(detail, { ...same, icon: "rocket" })).toBe(true);
-    expect(agentDirty(detail, { ...same, parallel: "2" })).toBe(true);
+    expect(agentDirty(detail, { ...same, modes: { ...same.modes, parallel: 2 } })).toBe(true);
     expect(agentDirty(detail, { ...same, compact: "0" })).toBe(true);
     expect(agentDirty({ ...detail, compact: 70 }, { ...same, compact: "70" })).toBe(false);
     expect(agentDirty({ ...detail, compact: 0 }, { ...same, compact: "" })).toBe(true);
-    expect(agentDirty({ ...detail, parallel: 2 }, { ...same, parallel: "2" })).toBe(false);
+    expect(agentDirty({ ...detail, parallel: 2 }, { ...same, modes: { ...same.modes, parallel: 2 } })).toBe(false);
+    expect(agentDirty(detail, { ...same, effort: "high" })).toBe(true);
+    expect(agentDirty({ ...detail, effort: "high" }, { ...same, effort: "high" })).toBe(false);
     expect(agentDirty({ ...detail, icon: "rocket" }, { ...same, icon: "rocket" })).toBe(false);
     // 省用量的設定：選單的字串與伺服器的值相同時不算修改
     expect(agentDirty(detail, { ...same, compact_tokens: "150000" })).toBe(true);
@@ -169,7 +173,9 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentDirty({ ...detail, permission_mode: null }, { ...same, permission_mode: "bypassPermissions" })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "sonnet" })).toBe(true);
     // 指揮：順序不同不算修改
-    expect(agentDirty(detail, { ...same, coordinates: ["x"] })).toBe(true);
+    expect(agentDirty(detail, { ...same, modes: { ...same.modes, picked: ["x"] } })).toBe(true);
+    expect(agentDirty(detail, { ...same, modes: { ...same.modes, tasks: true } })).toBe(true);
+    expect(agentDirty(detail, { ...same, modes: { ...same.modes, depth: 2 } })).toBe(true);
     // 關掉的內建 tool：沒有欄位時為空，順序不同不算修改
     expect(agentDirty(detail, { ...same, disabled_tools: ["WebFetch"] })).toBe(true);
     expect(agentDirty({ ...detail, disabled_tools: ["WebFetch", "Agent"] }, { ...same, disabled_tools: ["Agent", "WebFetch"] })).toBe(false);

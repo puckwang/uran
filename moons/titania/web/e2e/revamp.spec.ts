@@ -77,19 +77,24 @@ test("GitLab：卡片檢視 (記住選擇)、批次選取 (有任務的不能選
 test("Agent：頭像的圖示、同時執行的任務", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/agents/main");
+  await page.goto("/#/agents/main?section=run");
   const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
   const icons = page.getByRole("radiogroup", { name: "頭像的圖示" });
   await expect(icons.getByRole("radio")).toHaveCount(17);
   await expect(icons.getByRole("radio", { name: "名稱的第一個字" })).toHaveAttribute("aria-checked", "true");
   await icons.getByRole("radio", { name: "rocket" }).click();
+  // 同時執行在模式的任務佇列卡片 (任務佇列開著才能改)
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "模式" }).click();
+  await form.getByRole("switch", { name: "任務佇列" }).click();
   await form.getByRole("combobox", { name: "同時執行的任務" }).click();
   await page.getByRole("option", { name: "3 個", exact: true }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
   const body = (await save).postDataJSON();
-  expect([body.icon, body.parallel]).toEqual(["rocket", 3]);
+  expect([body.icon, body.parallel, body.modes]).toEqual(["rocket", 3, ["coordinate", "tasks"]]);
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
+  await page.goto("/#/agents/main?section=run");
   await page.reload();
   await expect(icons.getByRole("radio", { name: "rocket" })).toHaveAttribute("aria-checked", "true");
   await done();

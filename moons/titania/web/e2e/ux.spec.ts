@@ -52,13 +52,20 @@ test("核准：篩選寫入網址、重新整理後保留；不合格的網址�
   await expect(page.getByRole("combobox", { name: "狀態", exact: true })).toContainText("待核准");
 });
 
-test("Agent 詳細：區段導覽移到對應區段", async ({ page }) => {
+test("Agent 詳細：左側選單切換區塊 (網址帶區塊；上一頁回到上一個區塊；沒有頁內的區段導覽)", async ({ page }) => {
   await login(page);
   await page.goto("/#/agents/main");
-  const nav = page.getByRole("navigation", { name: "區段" });
+  await expect(page.getByRole("navigation", { name: "區段" })).toHaveCount(0);
+  const nav = page.getByRole("navigation", { name: "Agent 的區塊" });
   await expect(nav).toBeVisible();
-  await nav.getByRole("button", { name: "設定" }).click();
-  await expect(page.locator("#ag-sec-settings")).toBeFocused();
+  await nav.getByRole("link", { name: "Context" }).click();
+  await expect(page).toHaveURL(/#\/agents\/main\?section=context$/);
+  await expect(page.getByRole("region", { name: "Context" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "模式" })).toBeHidden();
+  await nav.getByRole("link", { name: "對話" }).click();
+  await expect(page.getByRole("region", { name: "對話" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("region", { name: "Context" })).toBeVisible();
 });
 
 test("網路白名單：欄位標題可排序", async ({ page }) => {

@@ -41,6 +41,12 @@ export interface TaskView {
   result?: string | null;
   /** 等待回答的提問 (`ask_human`) */
   question?: QuestionView | null;
+  /** 執行它的對話 (Thread 的任務；之後的 core 才有) */
+  chat_id?: string | null;
+  /** 開這段 Thread 的對話標題 (來源為主對話時) */
+  chat_title?: string | null;
+  /** 父任務 (多層 Thread 時) */
+  parent?: number | null;
 }
 
 export interface QuestionView {
@@ -97,6 +103,8 @@ export interface AgentView {
   configured: boolean;
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
+  modes?: string[];
 }
 
 export interface AuditEntry {
@@ -437,8 +445,16 @@ export interface AgentDetail {
   model: string | null;
   /** permissions.defaultMode；null 為沿用 settings.json */
   permission_mode: string | null;
-  /** 這個 Agent 的對話能開 Thread 指揮的 Agent */
+  /** 這個 Agent 的對話能開 Thread 指揮的其他 Agent；`["*"]` 為全部 */
   coordinates: string[];
+  /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
+  modes?: string[];
+  /** Thread 最多幾層 (1 到 3)；省略為 1 */
+  thread_depth?: number;
+  /** 主對話可以代你核准的 Thread 請求；省略為預設 (comment、push、create_mr) */
+  approves?: string[];
+  /** Claude Code 的 effort (low、medium、high、xhigh、max)；null 或省略為 Claude Code 的預設 */
+  effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
   icon?: string | null;
   /** 同時執行的任務回合上限 (1 到 8) */
