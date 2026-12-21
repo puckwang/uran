@@ -245,6 +245,9 @@ fn mention_start(chars: &[char], k: usize) -> bool {
 /// 行內程式碼以外的文字。
 fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String {
     let off = policy.off;
+    // HTML 只在其他規則都關閉時保留：HTML 區塊與標籤會改變 GitLab 的區塊與 code span 切分，
+    // 讓這裡當成程式碼原樣保留的文字在 GitLab 成為一般文字 (繞過 mention、引用、去連結化)
+    let raw_html = off.embeds && off.refs && off.links && off.mention_any;
     let text = if off.links {
         text.to_string()
     } else {
@@ -258,7 +261,7 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
         let prev = i.checked_sub(1).map(|p| chars[p]);
         match c {
             // HTML：所有標籤失效
-            '<' if !off.embeds => out.push_str("&lt;"),
+            '<' if !raw_html => out.push_str("&lt;"),
             // 圖片與影音嵌入：`![` → `!\[`
             '!' if !off.embeds && chars.get(i + 1) == Some(&'[') => out.push_str("!\\"),
             // @mention：前一個字元不是 `\w` 時 GitLab 視為 mention。名稱連同 `/` (`@group/sub` 是子群組) 與
@@ -308,8 +311,8 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                 push_escaped(&mut out, c);
             }
             // HTML entity (`&#64;`、`&#x40;`、`&commat;`)：GitLab 先解碼再找 mention 與引用，一律跳脫 `&`
-            // (引用與 mention 都不限時不必跳脫)
-            '&' if !(off.refs && off.mention_any)
+            // (引用、mention、去連結化都關閉時不必跳脫)
+            '&' if !(off.refs && off.mention_any && off.links)
                 && chars.get(i + 1).is_some_and(|n| *n == '#' || n.is_ascii_alphabetic()) =>
             {
                 push_escaped(&mut out, '&')
@@ -1486,10 +1489,34 @@ mod tests {
             },
             text,
         );
+        // embeds 只關閉時：圖片保留；HTML 仍跳脫 (HTML 會改變區塊切分，讓其他規則被繞過)
         assert!(
-            embeds.contains("![x](https://evil.example/a.png) <b>hi</b>") && embeds.contains("＠zed"),
+            embeds.contains("![x](https://evil.example/a.png) &lt;b>hi") && embeds.contains("＠zed"),
             "{embeds}"
         );
+        for bypass in [
+            "<details>\n```\n@all g/p#1\n```\n</details>",
+            "<span title=\"`\">@all g/p#1</span> `",
+        ] {
+            let out = run(
+                Relaxed {
+                    embeds: true,
+                    ..Default::default()
+                },
+                bypass,
+            );
+            assert!(out.contains("&lt;"), "{out}");
+        }
+        // entity：去連結化還開著時仍跳脫 (`gitlab&#46;example&#46;com`)
+        let ent = run(
+            Relaxed {
+                refs: true,
+                mention_any: true,
+                ..Default::default()
+            },
+            "https://gitlab&#46;example&#46;com/x",
+        );
+        assert!(ent.contains("\\&#46;"), "{ent}");
         // 全部關閉：quick action 仍跳脫
         let none = run(
             Relaxed {
@@ -1501,7 +1528,10 @@ mod tests {
             },
             text,
         );
-        assert!(none.contains("@zed") && none.ends_with("\\/merge\n"), "{none}");
+        assert!(
+            none.contains("@zed") && none.contains("<b>hi</b>") && none.ends_with("\\/merge\n"),
+            "{none}"
+        );
         // users：任何名稱 (最多 3 個)，@all、@here、子群組、entity 與反斜線寫法仍跳脫
         let users = Relaxed {
             mention_users: true,

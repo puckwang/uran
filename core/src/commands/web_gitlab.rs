@@ -404,8 +404,10 @@ fn clean_body(
     if mask.leaks(body) {
         return Err("the text contains a uran secret or a key; remove it first".into());
     }
-    let cfg = &ctx.cfg.gitlab;
-    let policy = Policy::for_gitlab(cfg, kind);
+    // 清洗規則：啟動時與目前存檔的設定中較嚴格的一方 (同 daemon；收緊立即生效)。讀不到時不送出 (fail closed)
+    let saved = crate::config::Config::load(&ctx.home).map_err(|_| "cannot read settings.toml".to_string())?;
+    let mut policy = Policy::for_gitlab(&ctx.cfg.gitlab, kind);
+    policy.off = Policy::for_gitlab(&ctx.cfg.gitlab.stricter(&saved.gitlab), kind).off;
     let out = sanitize::sanitize_user(body, &policy);
     if !allow_empty && out.trim().is_empty() {
         return Err("the text is empty after cleaning".into());
