@@ -603,6 +603,14 @@ pub struct AgentSet<'a> {
     pub model: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
     pub coordinate: Option<&'a str>,
+    pub modes: Option<&'a str>,
+    pub thread_depth: Option<u8>,
+    pub effort: Option<&'a str>,
+}
+
+/// `--modes`：逗號分隔，`chat` 一律開 (略過)；其餘原樣交給設定的檢查 (大小寫、空白不同都拒絕)
+fn mode_list(s: &str) -> Vec<String> {
+    name_list(s).into_iter().filter(|m| m != "chat").collect()
 }
 
 /// 逗號分隔的 Agent 名稱 (空的略過；空字串為清除)
@@ -614,14 +622,18 @@ fn name_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…>`：
-/// 沒有設定的 Agent 以預設值建立；設定經 [`crate::config::Config::check`] (模型名稱、permission mode、
-/// 指揮的 Agent) 後才存檔，並寫稽核。多了可指揮的 Agent 記 `loosening`
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
+/// `--thread-depth <N>`、`--effort <值|default>`：沒有設定的 Agent 以預設值建立；設定經
+/// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
+/// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     let AgentSet {
         model,
         permission_mode,
         coordinate,
+        modes,
+        thread_depth,
+        effort,
     } = set;
     let name = parse_name(name)?.to_string();
     let _lock = super::policy::lock_and_reload(ctx)?;
@@ -640,12 +652,21 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     }
     let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
         > crate::agents::permission_mode_rank(mode_before.as_deref());
-    let mut loosening = loosening;
+    let before = entry.clone();
     if let Some(c) = coordinate {
-        let next = name_list(c);
-        loosening |= next.iter().any(|n| !entry.coordinates.contains(n));
-        entry.coordinates = next;
+        entry.coordinates = name_list(c);
     }
+    if let Some(m) = modes {
+        entry.modes = mode_list(m);
+    }
+    if let Some(d) = thread_depth {
+        entry.thread_depth = d;
+    }
+    if let Some(e) = effort {
+        entry.effort = (e != "default").then(|| e.to_string());
+    }
+    let loosening = loosening || before.modes_loosen(entry);
+    let after = entry.clone();
     let (m, p, c) = (
         entry.model.clone(),
         entry.permission_mode.clone(),
@@ -657,14 +678,21 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     super::policy::audit(
         ctx,
         serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
-                           "coordinates": c, "loosening": loosening}),
+                           "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
+                           "effort": after.effort, "loosening": loosening}),
     );
-    let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
+    let mut shown = vec!["chat".to_string()];
+    shown.extend(after.modes.iter().cloned());
     println!(
-        "agent {name}: model {}, permission mode {}, coordinates {} (applies to the next session)",
+        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {} \
+         (applies to the next session)",
+        shown.join(", "),
         m.as_deref().unwrap_or("default"),
+        after.effort.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
-        list(&c)
+        list(&c, "only itself"),
+        after.thread_depth
     );
     Ok(())
 }

@@ -57,9 +57,18 @@ pub enum Command {
         /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與任務回合都適用，下一個 session 生效
         #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         permission_mode: Option<String>,
-        /// 設定這個 Agent 的對話能開 Thread 指揮的 Agent (以逗號分隔；空字串清除)，見 docs/web/threads.md
+        /// 設定開了指揮時可指揮的其他 Agent (以逗號分隔；`*` 為全部；空字串為只有自己)，見 docs/web/threads.md
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         coordinate: Option<String>,
+        /// 設定工作模式 (以逗號分隔：chat、coordinate、tasks；chat 一律開，可省略)，見 docs/web/modes.md
+        #[arg(long, value_name = "MODES", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        modes: Option<String>,
+        /// 設定 Thread 最多幾層 (1 到 3)
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        thread_depth: Option<u8>,
+        /// 設定 effort (low、medium、high、xhigh、max)；`default` 清除 (Claude Code 的預設)。下一個 session 生效
+        #[arg(long, value_name = "EFFORT", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        effort: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -1094,6 +1103,9 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: vec![]
             }
         );
@@ -1109,6 +1121,9 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1124,6 +1139,9 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
@@ -1144,6 +1162,14 @@ mod tests {
             Command::Agent { coordinate: Some(c), .. } if c == "dev,reviewer"
         ));
         assert!(parse(&["agent", "--coordinate", "dev"]).is_err(), "needs a name");
+        assert!(matches!(
+            parse(&["agent", "lead", "--modes", "chat,coordinate", "--thread-depth", "2", "--effort", "high"]).unwrap(),
+            Command::Agent { modes: Some(m), thread_depth: Some(2), effort: Some(e), .. } if m == "chat,coordinate" && e == "high"
+        ));
+        assert!(parse(&["agent", "--modes", "tasks"]).is_err(), "needs a name");
+        assert!(parse(&["agent", "lead", "--thread-depth", "x"]).is_err());
+        assert!(parse(&["agent", "lead", "--thread-depth", "-1"]).is_err());
+        assert!(parse(&["agent", "lead", "--effort", "high", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--coordinate", "dev", "--remove"]).is_err());
         // `--` 之前的未知選項不會被當成 claude 參數
         assert!(parse(&["agent", "-p", "x"]).is_err());

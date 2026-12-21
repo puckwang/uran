@@ -75,6 +75,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .iter()
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
+            let entry = cfg.agents.get(name);
             // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務。
             // clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住
             let work = open.iter().find(|t| {
@@ -103,7 +104,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 sessions: mine as u32,
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
-                icon: cfg.agents.get(name).and_then(|a| a.icon.clone()),
+                icon: entry.and_then(|a| a.icon.clone()),
+                modes: entry.map(|a| a.modes.clone()).unwrap_or_default(),
+                coordinates: entry
+                    .map(|a| a.coordinates.iter().map(|n| mask.field(n)).collect())
+                    .unwrap_or_default(),
+                thread_depth: entry.map_or(1, |a| a.thread_depth),
+                effort: entry.and_then(|a| a.effort.clone()),
             }
         })
         .collect();
@@ -141,6 +148,9 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        modes: a.modes.clone(),
+        thread_depth: a.thread_depth,
+        effort: a.effort.clone(),
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
@@ -223,14 +233,17 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     entry.environment = a.environment.as_str().to_string();
     entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
     entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
-    let coordinates_before = cfg.agents.get(&name).map(|e| e.coordinates.clone()).unwrap_or_default();
+    let modes_before = cfg.agents.get(&name).cloned().unwrap_or_default();
     let disabled_before = cfg
         .agents
         .get(&name)
         .map(|e| e.disabled_tools.clone())
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
-        entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
+        entry.coordinates = a.coordinates.items().to_vec();
+        entry.modes = a.modes.items().to_vec();
+        entry.thread_depth = a.thread_depth.get();
+        entry.effort = a.effort.as_ref().map(|e| e.as_str().to_string());
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
@@ -240,13 +253,10 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.subagent_model = a.subagent_model.as_ref().map(|m| m.as_str().to_string());
         entry.read_gate = a.read_gate.map(|g| g.get());
     }
-    // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
-    // 重新打開關掉的內建 tool 也是放寬 (稽核記 loosening)
+    // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
+    // (docs/web/threads.md)。重新打開關掉的內建 tool 也是放寬 (稽核記 loosening)
     let loosening = loosening
-        || cfg.agents[&name]
-            .coordinates
-            .iter()
-            .any(|c| !coordinates_before.contains(c))
+        || modes_before.modes_loosen(&cfg.agents[&name])
         || disabled_before
             .iter()
             .any(|t| !cfg.agents[&name].disabled_tools.contains(t));

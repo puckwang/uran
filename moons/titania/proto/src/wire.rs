@@ -1177,6 +1177,22 @@ pub struct AgentView {
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 工作模式 (`agents::MODES`)；空為只有對話 (`configured: false` 時一律空)。工作模式總覽與「有沒有 Agent 開任務佇列」都看這個
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
+    #[serde(default)]
+    pub coordinates: Vec<String>,
+    /// Thread 最多幾層 (1..=3)
+    #[serde(default = "one_u8")]
+    pub thread_depth: u8,
+    /// effort (`agents::EFFORTS`)；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+fn one_u8() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

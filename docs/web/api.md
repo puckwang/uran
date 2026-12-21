@@ -18,10 +18,13 @@
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |
-| `GET /api/agents` | Agent |
-| `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、可指揮的 Agent (`coordinates`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
-| | `icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`) |
+| | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
+| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max` |
+| | `modes`、`thread_depth`、`icon`、`parallel` 省略時為空、`1`、無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大為放寬 (稽核記 `loosening`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |

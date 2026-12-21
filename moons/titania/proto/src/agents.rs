@@ -251,6 +251,141 @@ impl<'de> Deserialize<'de> for DisabledTools {
     }
 }
 
+/// 工作模式 (`agents.<名稱>.modes`)：`coordinate` (指揮)、`tasks` (任務佇列)。對話一律開，不列 (`docs/web/modes.md`)
+pub const MODES: &[&str] = &["coordinate", "tasks"];
+/// `agents.<名稱>.thread_depth` 的上限 (Thread 最多幾層；預設 1)
+pub const MAX_THREAD_DEPTH: u8 = 3;
+/// `agents.<名稱>.effort` 可用的值 (`CLAUDE_CODE_EFFORT_LEVEL`)
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// `agents.<名稱>.coordinates` 的「全部 Agent」(單獨一項時才有效)
+pub const COORDINATE_ALL: &str = "*";
+/// `coordinates` 列出的 Agent 上限
+pub const MAX_COORDINATES: usize = 16;
+
+/// 工作模式的清單：每項都在 [`MODES`] (位元組完全相等；大小寫、空白不同都拒絕)，不重複
+pub fn modes_ok(v: &[String]) -> bool {
+    v.len() <= MODES.len()
+        && v.iter()
+            .enumerate()
+            .all(|(i, m)| MODES.contains(&m.as_str()) && !v[..i].contains(m))
+}
+
+/// effort 的值 ([`EFFORTS`] 之一，位元組完全相等)
+pub fn effort_ok(s: &str) -> bool {
+    EFFORTS.contains(&s)
+}
+
+/// 可指揮的 Agent：`["*"]` (全部)，或最多 [`MAX_COORDINATES`] 個不重複的 Agent 名稱 (`*` 不可與名稱混用)
+pub fn coordinates_ok(v: &[String]) -> bool {
+    if v.len() == 1 && v[0] == COORDINATE_ALL {
+        return true;
+    }
+    v.len() <= MAX_COORDINATES
+        && v.iter()
+            .enumerate()
+            .all(|(i, n)| agent_name_ok(n) && !v[..i].contains(n))
+}
+
+/// 工作模式 ([`modes_ok`])
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Modes(Vec<String>);
+
+impl Modes {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Modes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if modes_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "modes must list coordinate or tasks, each once",
+            ))
+        }
+    }
+}
+
+/// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；省略為 1)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ThreadDepth(u8);
+
+impl ThreadDepth {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for ThreadDepth {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadDepth {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if (1..=MAX_THREAD_DEPTH).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("thread_depth must be between 1 and 3"))
+        }
+    }
+}
+
+/// effort ([`effort_ok`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Effort(String);
+
+impl Effort {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Effort {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if effort_ok(&s) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom(
+                "effort must be low, medium, high, xhigh or max",
+            ))
+        }
+    }
+}
+
+/// 可指揮的 Agent ([`coordinates_ok`])
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Coordinates(Vec<String>);
+
+impl Coordinates {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Coordinates {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if coordinates_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "coordinates must be [\"*\"] or at most 16 agent names, each once",
+            ))
+        }
+    }
+}
+
 /// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
 pub const AGENT_ICONS: &[&str] = &[
     "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
@@ -431,8 +566,17 @@ pub struct AgentSave {
     /// `permissions.defaultMode`；`null` 為 settings.json 的值
     #[serde(deserialize_with = "required_permission_mode")]
     pub permission_mode: Option<PermissionMode>,
-    /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
-    pub coordinates: Names<16>,
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
+    pub coordinates: Coordinates,
+    /// 工作模式 ([`MODES`])；省略為只有對話
+    #[serde(default)]
+    pub modes: Modes,
+    /// Thread 最多幾層；省略為 1
+    #[serde(default)]
+    pub thread_depth: ThreadDepth,
+    /// effort ([`EFFORTS`])；`null` 或省略為 Claude Code 的預設
+    #[serde(default)]
+    pub effort: Option<Effort>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
@@ -829,8 +973,17 @@ pub struct AgentDetail {
     pub model: Option<String>,
     /// `permissions.defaultMode`；`None` 為 settings.json 的值
     pub permission_mode: Option<String>,
-    /// 這個 Agent 的對話能開 Thread 指揮的 Agent
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
     pub coordinates: Vec<String>,
+    /// 工作模式 ([`MODES`])；空為只有對話
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// Thread 最多幾層 (1..=[`MAX_THREAD_DEPTH`])
+    #[serde(default = "one")]
+    pub thread_depth: u8,
+    /// effort ([`EFFORTS`])；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub effort: Option<String>,
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
@@ -1609,7 +1762,7 @@ mod tests {
             Some("acceptEdits")
         );
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
-        assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
+        assert_eq!(a.coordinates.items(), ["c"]);
         assert_eq!(a.parallel.get(), 1, "omitted parallel is 1");
         for good in [
             ok.replace("\"opus\"", "null"),
@@ -1643,8 +1796,75 @@ mod tests {
                 "\"coordinates\":[\"c\"],\"compact_tokens\":1000000,\"context_1m\":null,\"subagent_model\":null,\"read_gate\":10000",
             ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":null"),
+            // 工作模式、層數、effort、全部 Agent
+            ok.replace("[\"c\"]", "[\"*\"]"),
+            ok.replace("[\"c\"]", "[]"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"modes\":[\"coordinate\",\"tasks\"],\"thread_depth\":3,\"effort\":\"max\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"modes\":[],\"thread_depth\":1,\"effort\":null",
+            ),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
+        }
+        let full = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"*\"],\"modes\":[\"tasks\"],\"thread_depth\":2,\"effort\":\"xhigh\"",
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                full.coordinates.items(),
+                full.modes.items(),
+                full.thread_depth.get(),
+                full.effort.as_ref().map(Effort::as_str)
+            ),
+            (&["*".to_string()][..], &["tasks".to_string()][..], 2, Some("xhigh"))
+        );
+        let omitted = de::<AgentSave>(ok).unwrap();
+        assert_eq!(
+            (omitted.modes.items().len(), omitted.thread_depth.get(), omitted.effort),
+            (0, 1, None)
+        );
+        // 工作模式、層數、effort、全部 Agent 的繞過：大小寫、空白、重複、未知、`*` 混在清單、範圍外、型別混淆
+        for extra in [
+            "\"modes\":[\"Coordinate\"]",
+            "\"modes\":[\"coordinate \"]",
+            "\"modes\":[\" tasks\"]",
+            "\"modes\":[\"chat\"]",
+            "\"modes\":[\"tasks\",\"tasks\"]",
+            "\"modes\":[\"tasks\\u200b\"]",
+            "\"modes\":[\"*\"]",
+            "\"modes\":\"tasks\"",
+            "\"modes\":null",
+            "\"thread_depth\":0",
+            "\"thread_depth\":4",
+            "\"thread_depth\":-1",
+            "\"thread_depth\":1.5",
+            "\"thread_depth\":\"2\"",
+            "\"effort\":\"High\"",
+            "\"effort\":\"high \"",
+            "\"effort\":\"ultra\"",
+            "\"effort\":\"\"",
+            "\"effort\":[\"high\"]",
+        ] {
+            let bad = ok.replace("\"coordinates\":[\"c\"]", &format!("\"coordinates\":[\"c\"],{extra}"));
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
+        for list in [
+            "[\"*\",\"c\"]",
+            "[\"c\",\"*\"]",
+            "[\"*\",\"*\"]",
+            "[\"**\"]",
+            "[\" *\"]",
+            "[\"*\\u200b\"]",
+            "\"*\"",
+        ] {
+            let bad = ok.replace("[\"c\"]", list);
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
         }
         let sixteen: Vec<String> = (0..16).map(|i| format!("\"a{i}\"")).collect();
         let seventeen = format!("{},\"a16\"", sixteen.join(","));

@@ -3521,7 +3521,8 @@ mod tests {
         assert_eq!(
             r["result"],
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "sessions":1,"stuck_task":null,"configured":false,"icon":null}]),
+                    "sessions":1,"stuck_task":null,"configured":false,"icon":null,"modes":[],"coordinates":[],
+                    "thread_depth":1,"effort":null}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
@@ -4022,6 +4023,117 @@ mod tests {
         assert_eq!(save("boss", Value::Null)["ok"], true);
         let cfg = Config::load(&c.home).unwrap();
         assert!(cfg.agents["boss"].model.is_none() && cfg.agents["boss"].permission_mode.is_none());
+    }
+
+    /// 工作模式、指揮範圍、Thread 層數、effort：存檔與讀回；開模式、改成 `*`、層數變大記 loosening，關掉不記；
+    /// 不存在的 Agent、列自己、`*` 混在清單拒絕且不改設定
+    #[test]
+    fn agents_save_sets_modes() {
+        let (_t, c) = ctx();
+        let save = |name: &str, extra: Value| {
+            let mut args = json!({"name": name, "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosening = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        assert_eq!(save("dev", json!({}))["ok"], true);
+        assert!(!loosening(), "a new agent with only chat");
+        assert_eq!(save("lead", json!({"modes": ["coordinate"]}))["ok"], true);
+        assert!(loosening(), "coordinate on");
+        assert_eq!(
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["dev"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "one more agent");
+        assert_eq!(
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["*"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "all agents");
+        assert_eq!(
+            save(
+                "lead",
+                json!({"modes": ["coordinate"], "coordinates": ["*"], "thread_depth": 2})
+            )["ok"],
+            true
+        );
+        assert!(loosening(), "deeper");
+        assert_eq!(
+            save(
+                "lead",
+                json!({"modes": ["coordinate", "tasks"], "coordinates": ["*"], "thread_depth": 2,
+                                "effort": "high"})
+            )["ok"],
+            true
+        );
+        assert!(loosening(), "tasks on");
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+        );
+        let got = &r["result"];
+        assert_eq!(
+            (&got["modes"], &got["coordinates"], &got["thread_depth"], &got["effort"]),
+            (
+                &json!(["coordinate", "tasks"]),
+                &json!(["*"]),
+                &json!(2),
+                &json!("high")
+            ),
+            "{r}"
+        );
+        let list = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        let lead = list["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "lead")
+            .unwrap();
+        assert_eq!(
+            (
+                &lead["modes"],
+                &lead["coordinates"],
+                &lead["thread_depth"],
+                &lead["effort"]
+            ),
+            (
+                &json!(["coordinate", "tasks"]),
+                &json!(["*"]),
+                &json!(2),
+                &json!("high")
+            )
+        );
+        assert_eq!(
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["dev"]}))["ok"],
+            true
+        );
+        assert!(!loosening(), "narrower");
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for bad in [
+            json!({"coordinates": ["ghost"]}),
+            json!({"coordinates": ["lead"]}),
+            json!({"coordinates": ["*", "dev"]}),
+            json!({"modes": ["Tasks"]}),
+            json!({"modes": ["tasks", "tasks"]}),
+            json!({"thread_depth": 4}),
+            json!({"effort": "ultra"}),
+        ] {
+            assert!(save("lead", bad.clone())["error"].is_string(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
     }
 
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動

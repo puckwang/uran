@@ -233,16 +233,24 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--coordinate` 或 WebUI 的 Agent 頁 (含模型、permission mode、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
     - 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
     - session 與任務回合都帶，`uran agent -- --model …` 優先
     - 下一個 session 生效
-- `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
-    - 要已存在，不能是自己或重複
-    - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `modes` (預設 空)：[工作模式](web/modes.md)，可列 `coordinate` (指揮)、`tasks` (任務佇列)；對話一律開，不列
+    - 空為只有對話
+    - 大小寫完全相等、不重複；不認得的值拒絕
+    - 開 `coordinate`、`tasks` 屬於放寬
+- `coordinates` (預設 空)：開了 `coordinate` 時它的 WebUI 對話可以指揮 (開 [Thread](web/threads.md)) 的其他 Agent
+    - 空為只有自己；`["*"]` 為全部 Agent；自己一律可以，不列
+    - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
+    - 沒開 `coordinate` 時沒有作用
+    - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。變大屬於放寬
+- `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
 - `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉
     - 可列：`comment`、`push`、`create_mr`、`issue_update`、`mr_update`、`clone`、`claim`、`transfer`、`forward`
     - `push` 只限因 CI 檔要核准的 push；force push、推別人的分支、套件、範圍外的 MR、任意留言、MR 的 approve 與 review、以 bot 回覆一律由你核准
@@ -405,6 +413,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - `gitlab.trigger_users` 設為空 (沒有人能觸發，要用時以 `uran config set gitlab.trigger_users ... --yes` 設定)；`trusted_users` 保持原樣，之後只決定內容是否可信
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
+- `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
 

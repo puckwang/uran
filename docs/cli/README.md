@@ -63,11 +63,19 @@
     - `default` 清除
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
-- `uran agent <名稱> --coordinate <Agent,…>`：設定 Agent 的 [`coordinates`](../configuration.md#agents名稱)，空字串清除
-    - 可與 `--model` 一起用
-    - 稽核 `agents` `set`，新增可指揮的 Agent 時記 `loosening`
+- `uran agent <名稱> --modes <模式,…>`：設定 Agent 的[工作模式](../web/modes.md) ([`modes`](../configuration.md#agents名稱))：`chat`、`coordinate`、`tasks`
+    - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
+    - 稽核 `agents` `set`，開了新的模式時記 `loosening`
+- `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
+    - `*` 為全部 Agent；空字串為只有自己
+    - 稽核 `agents` `set`，新增可指揮的 Agent 或改成 `*` 時記 `loosening`
+- `uran agent <名稱> --thread-depth <N>`：設定 Thread 最多幾層 ([`thread_depth`](../configuration.md#agents名稱))，1..=3
+    - 稽核 `agents` `set`，變大時記 `loosening`
+- `uran agent <名稱> --effort <值>`：設定 [`effort`](../configuration.md#agents名稱)：`low`、`medium`、`high`、`xhigh`、`max`；`default` 清除
+    - 下一個 session 或回合生效；稽核 `agents` `set`
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort` 可一起用，沒有設定的名稱自動建立 Agent
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
-    - 不接受 `bypassPermissions`；可與 `--model`、`--coordinate` 一起；下一個 session 生效
+    - 不接受 `bypassPermissions`；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
 - `uran agent <名稱> --rename <新名稱>`：Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定
     - [說明](agents.md#改名)

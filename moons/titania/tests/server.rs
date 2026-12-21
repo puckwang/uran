@@ -2492,6 +2492,27 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         // 模型、已移除的監督欄位：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
         ("/api/agents/save", r#"{"name":"a","environment":"default"}"#),
+        // 工作模式、層數、effort、全部 Agent：大小寫、空白、未知、重複、`*` 混在清單、範圍外
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"modes":["Tasks"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"modes":["tasks","tasks"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":["*","b"]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"thread_depth":9}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"effort":"HIGH"}"#,
+        ),
         (
             "/api/agents/save",
             r#"{"name":"a","environment":"default","model":"--help","coordinates":[]}"#,
@@ -2814,16 +2835,18 @@ async fn auto_and_learn_writes_are_strict() {
             json!({"name": "rev", "environment": "web",
                    "model": "opus", "permission_mode": "acceptEdits", "coordinates": ["b"],
                    "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
-                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
+                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": [],
+                   "modes": [], "thread_depth": 1, "effort": null}),
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": null, "permission_mode": null, "coordinates": [],
+                   "model": null, "permission_mode": null, "coordinates": ["*"],
                    "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
-                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
+                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": [],
+                   "modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "max"}),
         ),
         (
             "/api/agents/file",
