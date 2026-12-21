@@ -2510,7 +2510,29 @@ async fn repo_files_are_fetched_by_sha_in_scope_only() {
     .mount(&s)
     .await;
     tree("empty", json!([])).mount(&s).await;
+    // 分頁：650 個項目 (超過一般清單的 500 筆) 照常取得；每頁都滿 (3000 筆) 時可能不完整，拒絕
+    let page_of = |dir: &str, page: usize, n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({"id": b1, "type": "blob", "path": format!("skills/{dir}/p{page}/f{i}.md"), "mode": "100644"}))
+            .collect()
+    };
+    for page in 1..=7 {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/repository/tree"))
+            .and(query_param("path", "skills/many"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page_of(
+                "many",
+                page,
+                if page == 7 { 50 } else { 100 },
+            )))
+            .mount(&s)
+            .await;
+    }
+    tree("skills/huge", page_of("huge", 1, 100)).mount(&s).await;
     for (p, status) in [
+        ("skills%2Fmany", 404),
+        ("skills%2Fhuge", 404),
         ("skills%2Freview", 404),
         ("skills%2Flink", 404),
         ("skills%2Fsub", 404),
@@ -2574,6 +2596,9 @@ async fn repo_files_are_fetched_by_sha_in_scope_only() {
         json!([{"path": "SKILL.md", "blob": b1}, {"path": "docs/x.sh", "blob": b2}])
     );
     assert_eq!(v["result"]["path"], "g/p");
+    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "skills/many")).await;
+    assert_eq!(v["result"]["files"].as_array().map(Vec::len), Some(650), "{v}");
+    assert_eq!(v["result"]["files"][649]["path"], "p7/f49.md");
     let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "rules/style.md")).await;
     assert_eq!(v["result"]["files"], json!([{"path": "", "blob": b1}]), "{v}");
     for (project, sha2, p, why) in [
@@ -2583,6 +2608,12 @@ async fn repo_files_are_fetched_by_sha_in_scope_only() {
         ("7", sha.as_str(), "skills/escape", "unexpected path"),
         ("7", sha.as_str(), "skills/dots", "unexpected path"),
         ("7", sha.as_str(), "empty", "no files"),
+        (
+            "7",
+            sha.as_str(),
+            "skills/huge",
+            "too many files and folders (max 2999)",
+        ),
         ("7", sha.as_str(), "../8", "invalid path"),
         ("7", sha.as_str(), "skills/./review", "invalid path"),
         ("7", sha.as_str(), "/etc", "invalid path"),

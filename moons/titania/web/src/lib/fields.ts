@@ -99,6 +99,7 @@ export function checkSettingsJson(text: string): string | null {
 const AGENT = "([a-z][a-z0-9-]{0,31})";
 /** core 的等待原因 (core 的 waiting_reason) → 中文；整句比對，不認得的照原樣 */
 const WAITING: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^held \(checking the item on GitLab; it starts after the check\)$/, () => "保留中 (正在向 GitLab 確認，之後開始)"],
   [/^held \(waiting for the user's approval\)$/, () => "保留中 (等待使用者回應)"],
   [/^held \(waiting for the user's answer: uran task questions\)$/, () => "保留中 (等待使用者回答)"],
   [new RegExp(`^(untrusted; )?assigned to ${AGENT}: start it, or tell ${AGENT} to take it in a chat$`), (m) => `${m[1] ? "不受信任；" : ""}已指派給 ${m[2]}：開始，或在對話中請它接手`],

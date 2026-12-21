@@ -114,6 +114,11 @@ pub fn restore_calls(calls: Vec<ApiCall>, dropped: u64) {
 /// 分頁讀取最多的筆數：達到時可能不完整
 pub const MAX_ITEMS: usize = PER_PAGE * MAX_PAGES;
 
+/// 檔案樹 ([`Gitlab::tree`]) 的頁數：項目含目錄，取得的檔案上限 (core 的 `uran claude add gitlab:` 為 1024) 加上目錄要放得下
+const TREE_PAGES: usize = 30;
+/// 檔案樹最多的筆數：達到時可能不完整
+pub const MAX_TREE_ITEMS: usize = PER_PAGE * TREE_PAGES;
+
 /// 分頁取得的清單是否完整：達到 [`MAX_ITEMS`] 時可能還有下一頁 (視為不完整)。
 pub fn listing_complete(len: usize) -> bool {
     len < MAX_ITEMS
@@ -908,9 +913,14 @@ impl GitLab {
     }
 
     async fn get_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, String> {
+        self.get_pages_up_to(path, MAX_PAGES).await
+    }
+
+    /// 最多 `max_pages` 頁 (筆數達 `max_pages * PER_PAGE` 時可能不完整)
+    async fn get_pages_up_to<T: DeserializeOwned>(&self, path: &str, max_pages: usize) -> Result<Vec<T>, String> {
         let sep = if path.contains('?') { '&' } else { '?' };
         let mut out = Vec::new();
-        for page in 1..=MAX_PAGES {
+        for page in 1..=max_pages {
             let items: Vec<T> = self.get(&format!("{path}{sep}per_page={PER_PAGE}&page={page}")).await?;
             let more = more_pages(items.len());
             out.extend(items);
@@ -1433,7 +1443,7 @@ impl GitLab {
         .await
     }
 
-    /// commit `sha` 底下 `path` 的所有項目 (遞迴)，最多 [`MAX_ITEMS`] 筆；`path` 不存在時為空
+    /// commit `sha` 底下 `path` 的所有項目 (遞迴，含目錄)，最多 [`MAX_TREE_ITEMS`] 筆；`path` 不存在時為空
     pub async fn tree(&self, project: u64, sha: &str, path: &str) -> Result<Vec<TreeEntry>, String> {
         if !crate::git::valid_sha(sha) {
             return Err("invalid commit".into());
@@ -1442,7 +1452,7 @@ impl GitLab {
         if !path.is_empty() {
             q.push_str(&format!("&path={}", encode(path)));
         }
-        match self.get_pages(&q).await {
+        match self.get_pages_up_to(&q, TREE_PAGES).await {
             Err(e) if e.ends_with("HTTP 404") => Ok(Vec::new()),
             r => r,
         }
@@ -1556,6 +1566,7 @@ mod bounds {
     #[test]
     fn paging_stops_and_marks_truncation_exactly() {
         assert_eq!((PER_PAGE, MAX_PAGES, MAX_ITEMS), (100, 5, 500));
+        assert_eq!(MAX_TREE_ITEMS, 3000);
         assert!(!more_pages(0));
         assert!(!more_pages(99), "short page is the last");
         assert!(more_pages(100), "full page: there may be more");

@@ -185,6 +185,7 @@ describe("等待中", () => {
     // 正常排隊 (名額都在用) 不顯示原因
     expect(waitReason("dev is busy (2/2)")).toEqual({ text: "", attention: false });
     expect(waitReason("auto-1 is busy (2/2 tasks)")).toEqual({ text: "", attention: false });
+    expect(waitReason("held (checking the item on GitLab; it starts after the check)")).toEqual({ text: "正在向 GitLab 確認，之後開始", attention: false });
     expect(waitReason("held (waiting for the user's approval)")).toEqual({ text: "保留中，等你確認", attention: true });
     expect(waitReason("untrusted: waiting for the user's approval")).toEqual({ text: "不受信任，等你核准", attention: true });
     expect(waitReason("no agent's rules match")).toEqual({ text: "沒有 Agent 的規則符合", attention: true });

@@ -1706,8 +1706,11 @@ impl Link {
                     return Ok(out);
                 }
                 let entries = r.gl.tree(p.id, &a.sha, path).await?;
-                if !listing_complete(entries.len()) {
-                    return Err(format!("too many entries (max {})", crate::gitlab::MAX_ITEMS - 1));
+                if entries.len() >= crate::gitlab::MAX_TREE_ITEMS {
+                    return Err(format!(
+                        "too many files and folders (max {})",
+                        crate::gitlab::MAX_TREE_ITEMS - 1
+                    ));
                 }
                 let prefix = if path.is_empty() {
                     String::new()

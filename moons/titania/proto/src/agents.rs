@@ -545,6 +545,9 @@ pub struct TaskMr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
+    /// 建立後立即開始：排入分派佇列 (同 `tasks.dispatch` 的 `start`)，daemon 向 GitLab 確認後開始；需要 `agent`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start: bool,
 }
 
 /// `tasks.dispatch` 一次最多的項目數
@@ -1508,7 +1511,9 @@ mod tests {
             (ItemKind::Mr, Some("dev"))
         );
         let t: TaskMr = de(r#"{"kind":"issue","project":"g/p","iid":3,"body":""}"#).unwrap();
-        assert_eq!((t.kind, t.agent), (ItemKind::Issue, None));
+        assert_eq!((t.kind, t.agent, t.start), (ItemKind::Issue, None, false));
+        let t: TaskMr = de(r#"{"project":"g/p","iid":3,"agent":"dev","body":"","start":true}"#).unwrap();
+        assert!(t.start);
         for bad in [
             r#"{"kind":"Issue","project":"g/p","iid":3,"body":""}"#, // 大小寫
             r#"{"kind":"repo","project":"g/p","iid":3,"body":""}"#,  // 其他類型
@@ -1516,6 +1521,8 @@ mod tests {
             r#"{"kind":"mr","kind":"issue","project":"g/p","iid":3,"body":""}"#, // 重複的 key
             r#"{"project":"g/p","iid":3,"agent":null,"x":1,"body":""}"#, // 未知欄位
             r#"{"project":"g/p","iid":3,"agent":"../a","body":""}"#, // agent 名稱
+            r#"{"project":"g/p","iid":3,"body":"","start":1}"#,      // start 的型別
+            r#"{"project":"g/p","iid":3,"body":"","start":"true"}"#,
         ] {
             assert!(de::<TaskMr>(bad).is_err(), "{bad}");
         }

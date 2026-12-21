@@ -59,8 +59,14 @@ pub fn task_kind(t: &Task) -> Option<&str> {
     }
 }
 
+/// 使用者指定的 MR、Issue 還在向 GitLab 確認 (保留中，daemon 確認後自動放行)
+pub const CHECKING_ITEM: &str = "held (checking the item on GitLab; it starts after the check)";
+
 /// 等待中的任務在等什麼 (總覽的看板)。`gitlab`：oberon 已連線 (GitLab 任務要它才能 checkout、留言)
 pub fn waiting_reason(store: &Store, t: &Task, gitlab: bool) -> String {
+    if t.held && t.is_unresolved_item() {
+        return CHECKING_ITEM.into();
+    }
     if t.held {
         // ask_human 的任務也是保留中：等的是使用者的回答，不是核准
         let asked = store

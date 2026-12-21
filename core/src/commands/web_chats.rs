@@ -546,8 +546,12 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
 /// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：不受信任的任務要使用者在確認對話框同意 (`untrusted_ok`)
 /// 或有已核准的舊核准；有多人可觸發而只能以 API key 執行時，Environment 的容器要載入 API key
 fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untrusted_ok: bool) -> Result<(), String> {
-    if t.status != Status::Queued || t.held {
+    if t.status != Status::Queued {
         return Err(format!("task {} is not waiting in the queue", t.id));
+    }
+    // 保留中：說明在等什麼 (向 GitLab 確認、使用者的回答或核准)，而不是「不在佇列」
+    if t.held {
+        return Err(format!("task {} is {}", t.id, task_run::waiting_reason(s, t, true)));
     }
     if task_run::task_kind(t).is_none() {
         return Err(format!("task {} cannot be started from the WebUI", t.id));
@@ -1576,5 +1580,44 @@ mod tests {
         );
         assert!(err(&v).contains("no agent"));
         assert!(audits(&c).contains("tasks.dispatch"));
+    }
+
+    /// `tasks.mr` 勾「建立後立即開始」：任務保留中 (向 GitLab 確認) 時不直接開始，排入分派佇列，確認後由 daemon 開始；
+    /// 沒有 Agent 時拒絕。保留中的任務按立即開始：說明在等什麼，而不是「不在佇列」
+    #[test]
+    fn task_mr_start_waits_for_the_check() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "issue", "project": "g/p", "iid": 5, "body": "", "start": true}),
+        );
+        assert!(err(&v).contains("choose an agent"), "{v}");
+        assert!(s.dispatch_list().unwrap().is_empty());
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "issue", "project": "g/p", "iid": 5, "agent": "main", "body": "", "start": true}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        let id = v["result"]["id"].as_i64().unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.is_unresolved_item());
+        assert_eq!(
+            s.dispatch_list().unwrap(),
+            vec![(id, "main".to_string(), "uran".to_string())]
+        );
+        assert!(audits(&c).contains("\"start\":true"));
+        let v = call(&c, "chats.start", json!({"agent": "main", "task_id": id}));
+        assert!(err(&v).contains("checking the item on GitLab"), "{v}");
+        // start 省略：只建立，不排隊
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "mr", "project": "g/p", "iid": 6, "agent": "main", "body": ""}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(s.dispatch_list().unwrap().len(), 1);
     }
 }
