@@ -18,7 +18,7 @@ export const WAIT_LIMIT = 12;
 /** 最近完成顯示的筆數 */
 export const DONE_LIMIT = 12;
 
-/** 上方的狀態列 */
+/** 狀態的計數 (頂列) */
 export interface Counts {
   /** Auto 等待中的任務 */
   waiting: number;
@@ -256,19 +256,23 @@ function byUrgency(x: Ticket, y: Ticket): number {
   return (y.timer?.elapsed ?? -1) - (x.timer?.elapsed ?? -1) || x.key.localeCompare(y.key);
 }
 
+/** 狀態的計數 (頂列與總覽共用)：等待中、處理中、今天完成與失敗由 Auto 狀態，待核准數另外給 */
+export function autoCounts(auto: AutoStatusView, approvals: number): Counts {
+  return {
+    waiting: Math.max(auto.waiting.length, auto.waiting_total),
+    running: auto.agents.reduce((n, a) => n + a.running.length, 0),
+    approvals,
+    done: auto.today_done,
+    failed: auto.today_failed,
+  };
+}
+
 export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
   const pending = approvals.filter((a) => a.status === "pending");
   const finished = auto.finished ?? [];
 
-  const running = auto.agents.flatMap((a) => a.running);
   const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
-  const counts: Counts = {
-    waiting: Math.max(auto.waiting.length, auto.waiting_total),
-    running: running.length,
-    approvals: pending.length,
-    done: auto.today_done,
-    failed: auto.today_failed,
-  };
+  const counts = autoCounts(auto, pending.length);
 
   // 任務卡：每個 Auto 執行一張
   const used = new Set<number>();

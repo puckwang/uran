@@ -1104,7 +1104,7 @@ export interface ChatView {
   model?: string | null;
 }
 
-/** 清單 (`/api/chats`、`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目 */
+/** 對話清單 (`/api/chats`) 與已封存的 Thread (`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目 */
 export interface PlanView {
   done: number;
   total: number;

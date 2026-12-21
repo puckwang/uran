@@ -2418,47 +2418,6 @@
   font-weight: 600;
 }
 
-/* 上方的狀態列：圓點表示狀態，0 的項目淡化 */
-.bd-states {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 28px;
-  /* ul 的預設縮排與項目符號 */
-  margin: 0;
-  padding: 0 0 12px;
-  list-style: none;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-}
-
-.bd-state,
-.bd-state a {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dim);
-  text-decoration: none;
-}
-
-.bd-state a:hover {
-  text-decoration: underline;
-}
-
-.bd-state b {
-  color: var(--fg);
-  font-size: 15px;
-  font-variant-numeric: tabular-nums;
-}
-
-.bd-state.zero .bd-dot {
-  opacity: 0.4;
-}
-
-.bd-state.zero b {
-  color: var(--dim);
-  font-weight: 400;
-}
-
 .bd-dot {
   width: 8px;
   height: 8px;
@@ -3027,32 +2986,6 @@ a.btn {
 
 a.btn:hover {
   text-decoration: none;
-}
-
-/* 頂端列 */
-.ovtop .bd-states {
-  margin: 0;
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-/* 狀態：在側邊欄開啟該狀態的任務 */
-.bd-state-b {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: var(--radius);
-}
-
-.bd-state-b:hover {
-  background: var(--hover);
 }
 
 .ov-quota {
@@ -5791,23 +5724,54 @@ button.ov-quota:hover {
   flex-direction: column;
   gap: 6px;
 }
+/* 卡片的外框在 li (連結與計畫在同一個框內；計畫的展開按鈕不在連結裡) */
 .co-card {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--bg);
   color: var(--fg);
   text-decoration: none;
 }
-.co-card:hover {
+.co-li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.co-li:hover {
   background: var(--row-hover);
 }
-.co-card.on {
+.co-li.on {
   border-color: var(--pri);
   background: var(--sel);
+}
+.co-card-n {
+  flex: none;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--run);
+}
+/* 面板卡片的計畫：進行中的那一項，與標題對齊 (頭像 24px + 間距) */
+.co-plan {
+  padding: 0 10px 8px 37px;
+}
+.co-plan-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.co-plan-more:hover {
+  color: var(--pri);
+  text-decoration: underline;
+}
+.plan-list.co-steps {
+  max-height: none;
+  padding: 0;
 }
 .co-card-c {
   flex: 1;
@@ -5911,6 +5875,72 @@ button.ov-quota:hover {
 .co-chip:hover {
   background: var(--row-hover);
   text-decoration: none;
+}
+
+/* 主對話裡開出的 Thread：標題、狀態、計畫的勾選清單 (執行中的預設展開) */
+.co-tc {
+  align-self: stretch;
+  max-width: 640px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2, var(--bg));
+}
+.co-tc-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.co-tc-a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+}
+.co-tc-a:hover .co-tc-t {
+  text-decoration: underline;
+}
+.co-tc-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.co-tc-m {
+  flex: none;
+  color: var(--mute);
+  font-size: 12px;
+}
+.co-tc-h .sp {
+  flex: 1;
+}
+.co-tc-n {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+}
+button.co-tc-n {
+  cursor: pointer;
+}
+button.co-tc-n:hover {
+  background: var(--hover);
+}
+.co-tc .plan-list.co-steps {
+  margin-top: 6px;
+  padding-left: 4px;
 }
 
 /* 對話標題列的「⋯」選單按鈕：與其他按鈕同高的方形 */
@@ -6150,6 +6180,26 @@ button.ov-quota:hover {
 .plan-s.in_progress .plan-i {
   border-color: var(--run);
   border-right-color: transparent;
+}
+
+/* 進行中的轉圈 (減少動態時靜止) */
+@media (prefers-reduced-motion: no-preference) {
+  .plan-s.in_progress .plan-i {
+    animation: plan-spin 1s linear infinite;
+  }
+}
+@keyframes plan-spin {
+  from {
+    transform: translateY(2px) rotate(0deg);
+  }
+  to {
+    transform: translateY(2px) rotate(360deg);
+  }
+}
+
+/* 完成的加刪除線 */
+.plan-s.completed .plan-x {
+  text-decoration: line-through;
 }
 
 .plan-s.in_progress {

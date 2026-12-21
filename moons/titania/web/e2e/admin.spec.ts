@@ -114,16 +114,13 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(page.getByRole("link", { name: "全部", exact: true })).toHaveCount(0);
   // 預設顯示的 widget，順序依定案
   await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "GitLab", "網路", "Logs"]);
-  // 頂端列 (不是 widget)：狀態、更新、時間範圍、自訂 (配額在頁首左邊)
+  // 頂端列 (不是 widget)：更新、時間範圍、自訂；狀態在頂列 (完成、失敗為今天的)，到任務頁的篩選或核准頁
   const top = page.locator(".ovtop");
-  // 已完成、已失敗為時間範圍內的合計 (任務趨勢)
-  await expect(top.locator(".bd-state")).toHaveText(["等待中 2", "處理中 1", "待核准 1", /^已完成 \d+$/, /^已失敗 \d+$/]);
-  // 點狀態：在側邊欄列出該狀態的任務
-  await top.getByRole("button", { name: /^待核准/ }).click();
-  const statusSide = page.getByRole("complementary", { name: "詳細" });
-  await expect(statusSide.getByRole("heading", { level: 2 })).toHaveText("待核准");
-  await expect(statusSide.getByRole("link", { name: /^#12/ })).toHaveAttribute("href", "#/?task=12");
-  await page.keyboard.press("Escape");
+  await expect(top.locator(".bd-state, .hdr-st")).toHaveCount(0);
+  const states = page.getByRole("banner").getByRole("list", { name: "狀態" }).getByRole("link");
+  await expect(states).toHaveCount(5);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["等待中 2", "處理中 1", "待核准 1", expect.stringMatching(/^今天完成 \d+$/), expect.stringMatching(/^今天失敗 \d+$/)]);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("href")))).toEqual(["#/tasks", "#/tasks", "#/approvals", "#/tasks?status=all", "#/tasks?status=all"]);
   await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveCount(2);
   await expect(page.getByRole("banner").locator(".hdr-quota").first()).toHaveAttribute("aria-label", "訂閱配額 5h 42%");
   await expect(page.getByRole("banner").locator(".hdr-quota").last()).toHaveAttribute("aria-label", "訂閱配額 7d 87%");

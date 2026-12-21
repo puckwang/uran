@@ -14,7 +14,7 @@ import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { planFraction, planText } from "../lib/plan";
-import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle } from "../components/ThreadBoard";
+import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
@@ -284,6 +284,19 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
         );
       })}
     </div>
+  );
+}
+
+/** 開出的 Thread：在主對話的 Thread 清單裡時為卡片 (狀態與計畫的勾選清單)，否則 (還沒讀到、清單截斷) 為連結 */
+function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: string }) {
+  const t = useContext(ThreadsOf).find((c) => c.id === id);
+  if (t) return <ThreadPlanCard c={t} link={link} />;
+  return (
+    <a className="co-chip" href={link}>
+      <Icon name="org" size={14} />
+      開了 Thread{agent !== "" && <> · <AgentName name={agent} /></>}
+      <Icon name="next" size={12} />
+    </a>
   );
 }
 
@@ -1008,13 +1021,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
           {it.result && <LongPre text={shown(it.result.text, it.result.truncated)} className={it.result.error ? "ch-err" : undefined} />}
         </details>
         )}
-        {spawned && (
-          <a className="co-chip" href={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })}>
-            <Icon name="org" size={14} />
-            開了 Thread{spawned.agent !== "" && <> · <AgentName name={spawned.agent} /></>}
-            <Icon name="next" size={12} />
-          </a>
-        )}
+        {spawned && <SpawnedThread id={spawned.id} agent={spawned.agent} link={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })} />}
         </>
       );
     }

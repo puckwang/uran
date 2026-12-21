@@ -1,5 +1,5 @@
 // 對話的計畫 (docs/web/chats.md#計畫)：agent 以 Task 工具列出的步驟，顯示完成數與進行中的項目
-import type { PlanView } from "../api/types";
+import type { PlanStep, PlanView } from "../api/types";
 
 export interface PlanProgress {
   done: number;
@@ -29,3 +29,32 @@ export function planText(plan: PlanView | null | undefined): string {
   const p = planProgress(plan);
   return p ? `計畫 ${p.done}/${p.total}` : "";
 }
+
+/** 一項的狀態 (勾選清單的圖示)：不認得的為未開始 */
+export type StepState = "completed" | "in_progress" | "pending";
+export const stepState = (status: string): StepState => (status === "completed" || status === "in_progress" ? status : "pending");
+
+/** 主對話裡 Thread 的卡片預設展開計畫：只有執行中的 Thread；其他收起，只顯示完成數 */
+export const cardOpen = (state: string): boolean => state === "running";
+
+/** Thread 面板的卡片：進行中的那一項 (沒有時為 null) 與其餘沒完成的項目數；可以展開時 `more` 之外另有完成的項目 */
+export interface PanelStep {
+  current: PlanStep | null;
+  /** 進行中以外沒完成的項目數 (「還有 n 項」) */
+  more: number;
+  /** 收起時有沒有顯示的項目 (可以展開) */
+  expandable: boolean;
+}
+
+/** 面板卡片的計畫摘要；沒有項目 (清單只帶進度、沒有計畫) 時為 null */
+export function panelStep(plan: PlanView | null | undefined): PanelStep | null {
+  const steps = plan?.steps ?? [];
+  if (steps.length === 0) return null;
+  const current = steps.find((s) => stepState(s.status) === "in_progress") ?? null;
+  const open = steps.filter((s) => stepState(s.status) !== "completed").length;
+  const more = open - (current ? 1 : 0);
+  return { current, more, expandable: steps.length > (current ? 1 : 0) };
+}
+
+/** 面板卡片的展開按鈕文字 */
+export const moreText = (p: PanelStep): string => (p.more > 0 ? `還有 ${p.more} 項 · 展開` : "展開");

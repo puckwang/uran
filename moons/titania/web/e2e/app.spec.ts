@@ -332,8 +332,8 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
 test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await expect(page.locator(".hdr-cnt")).toHaveText("1");
-  await page.getByRole("banner").getByRole("link", { name: /^核准/ }).click();
+  await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 1");
+  await page.getByRole("banner").getByRole("link", { name: /^待核准/ }).click();
   const card = page.getByRole("article", { name: "改 CI 的 push" });
   await expect(card).toContainText("main · 任務 #12");
   await expect(card).toHaveClass(/ap-high/);
@@ -783,11 +783,11 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
   expect(await pills()).toEqual([]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "收合導覽" }).click();
-  await expect(page.locator(".hdr-cnt")).toBeVisible();
+  await expect(page.locator(".hdr-st.hot")).toBeVisible();
   expect(await pills()).toEqual([]);
   // 共用的圓角變數
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--radius").trim())).toBe("6px");
-  expect(await page.locator(".hdr-cnt").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
+  expect(await page.locator(".hdr-st.hot").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   expect(await page.locator(".avatar").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   // 偵測器自我檢查：不排除狀態圓點時會抓到它 (排除的只有圓點與 ! / i 圖示)
   await page.goto("/#/");

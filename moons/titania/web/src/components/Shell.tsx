@@ -1,15 +1,17 @@
-// 頂列 (固定深色；左邊為配額用量，右邊為核准、通知、主題、使用者選單 (設定、系統、稽核紀錄)、請求進度條) + 可收合的左側導覽 + 主內容。
+// 頂列 (固定深色) + 可收合的左側導覽 + 主內容。
 // 左側導覽：上面為總覽、全部對話、任務、GitLab，下面為無限捲動的對話清單 (NavChats)。
-// 頂列右側：新增對話 (＋)、配額 (兩個圓餅圖)、核准、通知、主題、使用者選單。
+// 頂列右側：狀態 (等待中、處理中、待核准、今天完成、今天失敗；窄螢幕併成一顆)、配額 (兩個圓餅圖)、通知、主題、使用者選單 (設定、系統、稽核紀錄)；下緣為請求進度條。
 // 窄螢幕 (≤ 720px)：導覽預設隱藏，☰ 開成蓋在內容上的抽屜，點連結、背景或 Esc 關閉。
 
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { AgentView, PendingItem, QuotaView } from "../api/types";
+import type { AgentView, AutoStatusView, PendingItem, QuotaView } from "../api/types";
+import { autoCounts, type Counts } from "../lib/board";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
-import { href, navPage, SIDE_APPROVALS, type Page, type Route } from "../lib/router";
+import { href, navPage, type Page, type Route } from "../lib/router";
+import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
 import { usePendingAlerts } from "../lib/notify";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
@@ -123,13 +125,71 @@ function Quota() {
   );
 }
 
-/** 頂列右邊的核准：待核准數 */
-function ApprovalsButton({ pending, on, link }: { pending: number; on: boolean; link: string }) {
+/** 一個狀態的數字 (超過 99 寫 99+) */
+const num = (n: number) => (n > 99 ? "99+" : String(n));
+
+/** 一個狀態的按鈕：圓點、名稱、數字；待核准數大於 0 時醒目 (`hot`) */
+function StateLink({ s, n, link, on }: { s: TopState; n: number; link: string; on: boolean }) {
+  const hot = s.key === "approvals" && n > 0;
   return (
-    <a className={on ? "hdr-btn hdr-appr on" : "hdr-btn hdr-appr"} href={link} aria-current={on ? "page" : undefined} aria-label={pending > 0 ? `核准，${pending} 筆待核准` : "核准"} title="核准">
-      <Icon name="shield" />
-      {pending > 0 && <span className="hdr-cnt">{pending > 99 ? "99+" : pending}</span>}
+    <a
+      className={["hdr-st", hot ? "hot" : "", n === 0 ? "zero" : "", on ? "on" : ""].filter(Boolean).join(" ")}
+      href={link}
+      aria-current={on ? "page" : undefined}
+      aria-label={stateLabel(s, n)}
+      title={s.label}
+    >
+      {hot ? <Icon name="shield" size={14} /> : <i className={`bd-dot ${s.tone}`} aria-hidden="true" />}
+      <span className="hdr-st-l">{s.short}</span>
+      <span className="num">{num(n)}</span>
     </a>
+  );
+}
+
+/**
+ * 頂列右側的狀態：寬螢幕五個按鈕，窄螢幕併成一顆 (處理中與待核准數，點了展開選單)。
+ * counts 為 null (Auto 狀態還沒到) 時只顯示待核准
+ */
+function States({ counts, pending, route, narrow, approvalsOn }: { counts: Counts | null; pending: number; route: Route; narrow: boolean; approvalsOn: boolean }) {
+  const shown = TOP_STATES.filter((s) => counts !== null || s.key === "approvals");
+  const n = (s: TopState) => (counts === null ? pending : counts[s.key]);
+  if (narrow) {
+    const c: Counts = counts ?? { waiting: 0, running: 0, approvals: pending, done: 0, failed: 0 };
+    return (
+      <Menu
+        label={compactLabel(c)}
+        title="狀態"
+        buttonClass={c.approvals > 0 ? "hdr-st hdr-st-all hot" : "hdr-st hdr-st-all"}
+        button={
+          <>
+            <i className="bd-dot run" aria-hidden="true" />
+            <span className="num">{num(c.running)}</span>
+            {c.approvals > 0 ? <Icon name="shield" size={14} /> : <i className="bd-dot ask" aria-hidden="true" />}
+            <span className="num">{num(c.approvals)}</span>
+          </>
+        }
+      >
+        {({ close }) =>
+          shown.map((s) => (
+            <a key={s.key} role="menuitem" className="menu-item" href={stateLink(s.key, route, narrow)} onClick={() => close(false)}>
+              <i className={`bd-dot ${s.tone}`} aria-hidden="true" />
+              {s.label}
+              <span className="sp" />
+              <b className="num">{n(s)}</b>
+            </a>
+          ))
+        }
+      </Menu>
+    );
+  }
+  return (
+    <ul className="hdr-sts" aria-label="狀態">
+      {shown.map((s) => (
+        <li key={s.key}>
+          <StateLink s={s} n={n(s)} link={stateLink(s.key, route, narrow)} on={s.key === "approvals" && approvalsOn} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -253,14 +313,14 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const pending = data?.status.approvals_pending ?? 0;
   // 等待回答的權限詢問 (與鈴鐺同一個即時更新的 topic)
   const waiting = useApi<PendingItem[]>("/api/pending", POLL).data?.find((p) => p.kind === "chat_permit")?.count ?? 0;
+  // 頂列的狀態：等待中、處理中、今天完成與失敗由 Auto 狀態 (與總覽同一個即時更新的 topic)
+  const auto = useApi<AutoStatusView>("/api/auto", POLL).data;
+  const counts = useMemo(() => (auto ? autoCounts(auto, pending) : null), [auto, pending]);
   const page = navPage(route);
   // 「全部對話」只在清單頁亮起 (單一對話由下方的對話清單標出)
   const current = route.page === "chats" && route.id !== null ? null : page;
   // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
-  const sideChat = route.page === "chats" && !narrow ? route.id : null;
-  const sideApprovals = sideChat !== null && route.page === "chats" && route.side === SIDE_APPROVALS;
-  const approvalsLink =
-    sideChat === null ? href({ page: "approvals" }) : sideApprovals ? href({ page: "chats", id: sideChat }) : href({ page: "chats", id: sideChat, side: SIDE_APPROVALS });
+  const sideApprovals = sideApprovalsOpen(route, narrow);
   const icons = useAgentIcons();
   const pageName = PAGE_NAMES[route.page] ?? "";
   usePendingAlerts(data ? pending : null, pageName);
@@ -333,8 +393,9 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           </span>
         )}
         <span className="hdr-sp" />
+        <States counts={counts} pending={pending} route={route} narrow={narrow} approvalsOn={current === "approvals" || sideApprovals} />
+        <span className="hdr-vsep" aria-hidden="true" />
         <Quota />
-        <ApprovalsButton pending={pending} on={current === "approvals" || sideApprovals} link={approvalsLink} />
         <Bell />
         <ThemeMenu />
         <UserMenu name={name} onLogout={onLogout} />

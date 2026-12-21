@@ -77,7 +77,6 @@ export type BladeTarget =
   | { kind: "agent"; name: string }
   | { kind: "env"; name: string }
   | { kind: "row"; title: string; fields: readonly (readonly [string, string])[]; to?: string }
-  | { kind: "status"; key: "waiting" | "running" | "approvals" | "done" | "failed" }
   /** GitLab 的 MR 或 Issue (我的 GitLab、追蹤)；name 為標題 */
   | { kind: "gitlab"; name: string; ref: ItemRef };
 
@@ -1939,51 +1938,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
           <a className="btn" href={`#/agents/${encodeURIComponent(name)}`}>
             開啟 Agent 頁 <Icon name="next" size={12} />
           </a>
-        </p>
-      )}
-    </>
-  );
-}
-
-/** 頂端列的一個狀態 (側邊欄)：該狀態的任務；點任務在任務面板開啟 */
-export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "approvals" | "done" | "failed" }) {
-  const tickets = s.board.tickets.filter((t) =>
-    k === "waiting" ? t.wait && t.approvals.length === 0 && !t.stuck : k === "approvals" ? t.approvals.length > 0 : k === "running" ? !t.wait && t.approvals.length === 0 && !t.stuck : false,
-  );
-  const done = s.board.done.filter((d) => (k === "done" ? d.outcome === "done" : k === "failed" ? d.outcome === "failed" : false));
-  const empty = tickets.length === 0 && done.length === 0;
-  const task = (id: number | null, title: string | null) =>
-    id === null ? (
-      <Txt value={title ?? "—"} />
-    ) : (
-      <a href={`#/?task=${id}`}>
-        #{id} {title ? <Txt value={title} /> : null}
-      </a>
-    );
-  return (
-    <>
-      {empty && <p className="dim">沒有任務</p>}
-      <ul className="ov-tasks">
-        {tickets.map((t) => (
-          <li key={t.key}>
-            {task(t.taskId, t.title)} <span className="dim">{t.agent === null ? "未分派" : clean(t.agent)}</span>
-            {t.stuck && (
-              <>
-                {" "}
-                <Tip tone="bad" text="卡住：任務 claim 中，但這個 Agent 沒有執行中的 session" />
-              </>
-            )}
-          </li>
-        ))}
-        {done.map((d) => (
-          <li key={d.key}>
-            {task(d.taskId, d.title)} <span className="dim">{d.agent === null ? "—" : clean(d.agent)} · {ago(d.ago)}</span>
-          </li>
-        ))}
-      </ul>
-      {(k === "done" || k === "failed") && (
-        <p className="dim ov-note">
-          最近 12 筆 <Tip tone="info" text={`最近結束的 12 筆；數字為${RANGE_LABEL[s.range]}內的合計`} />
         </p>
       )}
     </>

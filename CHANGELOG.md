@@ -16,6 +16,8 @@
 - `gitlab.push_key_shapes`：push 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時可改為只通知 (照常推送，WebUI 通知與稽核)；預設照舊擋下，已設定的秘密一律擋下
 - `gitlab.comment_filters`：留言清洗的跨專案引用跳脫、GitLab 網址去連結化、mention 範圍、圖片與 HTML 可分項設定 (預設照舊)；quick action 與秘密一律處理
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
+- WebUI 頂列顯示等待、處理中、待核准、完成、失敗 (取代原本的核准按鈕；總覽頂端列不再重複)
+- WebUI 主對話與 Thread 面板中，Thread 的計畫以勾選清單顯示
 
 ### Changed
 - **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → GitLab)
