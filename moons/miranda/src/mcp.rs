@@ -132,6 +132,12 @@ struct SpawnThreadArgs {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -461,6 +467,21 @@ const MAX_THREAD_TEXT: usize = 64 * 1024;
 const MAX_THREAD_TITLE: usize = 60;
 /// `report` 的摘要 (字元)
 const MAX_REPORT: usize = 4000;
+/// spawn_thread 的 `target` 上限 (bytes：`group/project` 255 + `!` + iid 19)
+const MAX_THREAD_TARGET: usize = 275;
+/// spawn_thread 的 `model` 上限 (bytes，同 Agent 的 `model`；規則由 core 檢查)
+const MAX_THREAD_MODEL: usize = 64;
+/// spawn_thread 的 `effort` (同 core 的 `agents.<名稱>.effort`)
+const THREAD_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// `target`：`<project>!<iid>` 或 `<project>#<iid>` (只有 ASCII 英數與 `.`、`_`、`-`、`/` 加一個分隔字元)；
+/// 格式與範圍由 core 再檢查
+fn thread_target_ok(t: &str) -> bool {
+    (3..=MAX_THREAD_TARGET).contains(&t.len())
+        && t.bytes().filter(|b| matches!(b, b'!' | b'#')).count() == 1
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'!' | b'#'))
+}
 /// `report` 的狀態
 const REPORT_STATUSES: [&str; 3] = ["review_ready", "blocked", "note"];
 
@@ -956,13 +977,16 @@ pub fn tools() -> Value {
         },
         {
             "name": "spawn_thread",
-            "description": "For a coordinator chat (coordinate mode): hand work to yourself or another agent you may direct (agents.<you>.coordinates) as a thread, with your text (marked as from you) and a short title. It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. At most 20 open and 4 running threads per chat; threads cannot open threads.",
+            "description": "For a coordinator chat (coordinate mode): hand work to yourself or another agent you may direct (agents.<you>.coordinates) as a thread, with your text (marked as from you) and a short title. Every thread gets one task, claimed by the thread: target group/project!12 (merge request) or group/project#3 (issue) makes it a GitLab task under the same rules as creating a task from an MR or issue (scope, exclusions, creator trust), so the thread can review and comment on it; without target it is a custom task. The task ends when you close the thread. model and effort apply to every turn of the thread (default: the thread agent's settings). It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. At most 20 open and 4 running threads per chat, 8 running in the whole tree; a thread opens threads only within agents.<top coordinator>.thread_depth levels. Returns thread_id and task_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "minLength": 1, "maxLength": 32},
                     "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT},
-                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "A short title the user sees for this thread (at most 60 characters), e.g. \"Fix login timeout\". Without it the first line of text is used."}
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "A short title the user sees for this thread (at most 60 characters), e.g. \"Fix login timeout\". Without it the first line of text is used."},
+                    "target": {"type": "string", "minLength": 3, "maxLength": MAX_THREAD_TARGET, "description": "The task's GitLab item: group/project!<iid> for a merge request, group/project#<iid> for an issue. Omit for a custom task."},
+                    "model": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_MODEL, "description": "Model for every turn of this thread, e.g. opus or sonnet. Omit to use the agent's model."},
+                    "effort": {"type": "string", "enum": THREAD_EFFORTS, "description": "Effort for every turn of this thread. Omit to use the agent's effort."}
                 },
                 "required": ["agent", "text"],
                 "additionalProperties": false
@@ -1640,7 +1664,18 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 .title
                 .as_deref()
                 .is_some_and(|t| t.trim().is_empty() || t.trim().chars().count() > MAX_THREAD_TITLE);
-            if !crate::valid_agent(&a.agent) || a.text.trim().is_empty() || a.text.len() > MAX_THREAD_TEXT || bad_title
+            let bad_target = a.target.as_deref().is_some_and(|t| !thread_target_ok(t));
+            let bad_model = a.model.as_deref().is_some_and(|m| {
+                m.is_empty() || m.len() > MAX_THREAD_MODEL || !m.bytes().all(|b| b.is_ascii_graphic())
+            });
+            let bad_effort = a.effort.as_deref().is_some_and(|e| !THREAD_EFFORTS.contains(&e));
+            if !crate::valid_agent(&a.agent)
+                || a.text.trim().is_empty()
+                || a.text.len() > MAX_THREAD_TEXT
+                || bad_title
+                || bad_target
+                || bad_model
+                || bad_effort
             {
                 return Err("invalid arguments for spawn_thread".into());
             }
@@ -2774,6 +2809,38 @@ mod tests {
                 v("spawn_thread", json!({"agent": "dev", "text": "x", "title": bad})).is_err(),
                 "{bad}"
             );
+        }
+        // target、model、effort：合法的照送；格式不對的 (兩個分隔字元、沒有分隔字元、編碼、空白、超長) 拒絕
+        let ok = v(
+            "spawn_thread",
+            json!({"agent": "dev", "text": "x", "target": "g/p!12", "model": "opus", "effort": "max"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (ok.1["target"].as_str(), ok.1["effort"].as_str()),
+            (Some("g/p!12"), Some("max"))
+        );
+        assert!(v("spawn_thread", json!({"agent": "dev", "text": "x", "target": "g/p#3"})).is_ok());
+        for bad in [
+            json!({"target": "g/p!1#2"}),
+            json!({"target": "g/p"}),
+            json!({"target": "g%2Fp!1"}),
+            json!({"target": "g/p !1"}),
+            json!({"target": "g/p\n!1"}),
+            json!({"target": format!("{}!1", "g/".repeat(140))}),
+            json!({"target": 12}),
+            json!({"model": ""}),
+            json!({"model": "opus 4"}),
+            json!({"model": "m".repeat(65)}),
+            json!({"effort": "High"}),
+            json!({"effort": "ultra"}),
+            json!({"effort": ""}),
+        ] {
+            let mut a = json!({"agent": "dev", "text": "x"});
+            for (k, val) in bad.as_object().unwrap() {
+                a[k] = val.clone();
+            }
+            assert!(v("spawn_thread", a.clone()).is_err(), "{a}");
         }
         assert!(
             v(

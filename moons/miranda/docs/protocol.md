@@ -85,7 +85,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
-| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白 | `thread_id`、`agent`、`state` | |
+| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
