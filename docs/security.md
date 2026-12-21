@@ -328,6 +328,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預覽與 GitLab 的渲染可能不同，發出前仍經清洗
 - **秘密比對只是輔助檢查**：留言只比對已知秘密的原文、base64、hex 與 key 形狀
     - push 在每個位置比對指紋與 key 形狀
+    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案

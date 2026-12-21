@@ -170,6 +170,7 @@ const KEYS: &[&str] = &[
     "gitlab.approval.mr_update",
     "gitlab.approval.claim",
     "gitlab.push_foreign",
+    "gitlab.push_key_shapes",
     "gitlab.force_push",
     "gitlab.force_push_branches",
     "gitlab.exclude.projects",
@@ -268,6 +269,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.mr_update", Level::Direct),
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
+    ("gitlab.push_key_shapes", Level::Direct),
     ("gitlab.force_push", Level::Direct),
     ("gitlab.force_push_branches", Level::Direct),
     ("gitlab.exclude.projects", Level::Direct),
@@ -451,6 +453,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.comment_any) > policy_rank(&o.comment_any)
         // push 到別人的分支：deny → ask、ask → allow
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
+        // push 的 key 形狀從擋下改為只通知
+        || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
 }
 
 /// 改變 agent 可寫的範圍：workspace 移到預設以外的位置。
@@ -936,6 +940,12 @@ mod tests {
         let allow = apply_set(&cfg, "gitlab.push_foreign", Some("allow")).unwrap();
         assert!(loosening(&cfg, &allow));
         assert!(apply_set(&cfg, "gitlab.push_foreign", Some("Allow")).is_err());
+        // push 的 key 形狀：只通知是放寬
+        let notify = apply_set(&cfg, "gitlab.push_key_shapes", Some("notify")).unwrap();
+        assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
+        for bad in ["Notify", "off", "allow", "", " block"] {
+            assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
         let off = apply_set(&cfg, "gitlab.allow.claim", Some("false")).unwrap();
         assert!(!loosening(&cfg, &off) && loosening(&off, &cfg));
     }

@@ -109,6 +109,14 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                 ),
                 _ => {}
             },
+            // gitlab.push_key_shapes = notify：key 形狀照常 push，列為通知
+            "push_key_shape" => push(
+                "secret",
+                name(&format!("{} push {}", s("agent"), s("project"))),
+                "notified",
+                String::new(),
+                String::new(),
+            ),
             "web_login_failed" => push(
                 "login_failed",
                 name(s("user")),

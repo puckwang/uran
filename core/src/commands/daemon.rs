@@ -2334,6 +2334,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let link = oberon_link(env)?;
             // force push：`gitlab.force_push = "allow"` 時不需核准 (分支仍限 force_push_branches，oberon 檢查)
             let force_allowed = env.gitlab().force_push == "allow";
+            let shapes_notify = env.gitlab().push_key_shapes == "notify";
             // expect：(核准時的 commit, force push 時核准時覆蓋的 commit)；foreign：核准時就是推到別人的 MR
             // (沒看過「別人的 MR」提示的核准不能推到別人的 MR：核准後才有人從這個分支開 MR 時拒絕)
             // 每次 push 都要核准 (`gitlab.approval.push = "ask"`)：第一次呼叫帶 confirm，核准後的呼叫不帶
@@ -2344,6 +2345,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     "allow_force": (approved && expect.is_some_and(|(_, r)| r.is_some())) || force_allowed,
                     "allow_foreign": (approved && foreign) || foreign_policy == "allow",
                     "own_head": own_head, "confirm": !approved && perm == Permission::Ask});
+                // key 形狀只通知 (已設定的秘密照樣擋下)
+                if shapes_notify {
+                    v["notify_shapes"] = json!(true);
+                }
                 if let Some((h, replaces)) = expect {
                     v["expect_head"] = json!(h);
                     if let Some(r) = replaces {
@@ -4378,26 +4383,11 @@ fn unquote_git_path(p: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// oberon 的秘密掃描擋下 push (`secret_hits`)：不 push，回錯誤。
-/// agent 看到每處的位置 (commit、檔案:行) 與類別 (已設定的秘密或 key 形狀)，才能改；
-/// 管理者另看到是哪一個秘密 (WebUI 通知與稽核)。agent 不知道名稱：否則能以 push 逐行試出弱密碼
-#[allow(clippy::too_many_arguments)]
-fn refuse_secret_hits(
-    store: &Store,
-    env: &Env,
-    agent: &str,
-    task: i64,
-    project: &str,
-    branch: &str,
-    out: Value,
-) -> Result<Value> {
-    let Some(hits) = out.get("secret_hits") else {
-        return Ok(out);
-    };
+/// oberon 回報的掃描命中 → (位置, 類別, 秘密的名稱)。位置與類別給 agent，名稱只給管理者 (通知與稽核)
+fn describe_hits(env: &Env, hits: &[Value]) -> Result<Vec<(String, String, Option<String>)>> {
     let invalid = || Error::new("oberon: invalid push result");
-    let hits = hits.as_array().filter(|h| !h.is_empty()).ok_or_else(invalid)?;
     let secrets = env.secrets()?;
-    let (mut for_agent, mut for_admin, mut audit_hits) = (Vec::new(), Vec::new(), Vec::new());
+    let mut out = Vec::new();
     for h in hits.iter().take(MAX_SECRET_HITS) {
         let text = |k: &str| h.get(k).and_then(Value::as_str);
         let section = text("section")
@@ -4450,6 +4440,26 @@ fn refuse_secret_hits(
             })
             .and_then(|(i, _)| env.secret_names.get(i))
             .cloned();
+        out.push((at, kind, name));
+    }
+    Ok(out)
+}
+
+/// 命中通知管理者 (WebUI 核准頁；同樣的內容取代還沒看過的上一則) 並寫主機稽核；回傳給 agent 的每一行 (不含秘密的名稱)
+#[allow(clippy::too_many_arguments)]
+fn report_hits(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    task: i64,
+    project: &str,
+    branch: &str,
+    hits: &[Value],
+    (notice, event, verb): (&str, &str, &str),
+) -> Result<Vec<String>> {
+    let described = describe_hits(env, hits)?;
+    let (mut for_agent, mut for_admin, mut audit_hits) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, kind, name) in described {
         for_admin.push(match &name {
             Some(n) => format!("{at}: secret {n}"),
             None => format!("{at}: {kind}"),
@@ -4458,22 +4468,101 @@ fn refuse_secret_hits(
         for_agent.push(format!("- {at}: {kind}"));
     }
     let summary = format!(
-        "{agent} push {branch} to {project} refused, {} place(s): {}",
+        "{agent} push {branch} to {project} {verb}, {} place(s): {}",
         for_agent.len(),
         for_admin.join("; ")
     );
-    // 同樣的內容反覆擋下時取代還沒看過的上一則 (反覆 push 不會把其他通知擠掉)
-    if let Err(e) = store.notice_replace_unseen(agent, "secret", &summary) {
+    // 同樣的內容反覆出現時取代還沒看過的上一則 (反覆 push 不會把其他通知擠掉)
+    if let Err(e) = store.notice_replace_unseen(agent, notice, &summary) {
         dlog!("notice: {}", e.0);
     }
     if let Some(home) = env.home.as_ref()
         && let Ok(a) = crate::audit::Audit::open_host(&home.root)
     {
         a.record(
-            "push_secret",
+            event,
             json!({"agent": agent, "task_id": task, "project": project, "branch": branch, "hits": audit_hits}),
         );
     }
+    Ok(for_agent)
+}
+
+/// oberon 的秘密掃描擋下 push (`secret_hits`)：不 push，回錯誤。
+/// agent 看到每處的位置 (commit、檔案:行) 與類別 (已設定的秘密或 key 形狀)，才能改；
+/// 管理者另看到是哪一個秘密 (WebUI 通知與稽核)。agent 不知道名稱：否則能以 push 逐行試出弱密碼。
+/// `gitlab.push_key_shapes = "notify"` 時已 push、只有 key 形狀 (`shape_hits`)：通知管理者、寫稽核 (`push_key_shape`)，
+/// 結果告訴 agent 哪些地方像 key
+#[allow(clippy::too_many_arguments)]
+fn refuse_secret_hits(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    task: i64,
+    project: &str,
+    branch: &str,
+    mut out: Value,
+) -> Result<Value> {
+    let invalid = || Error::new("oberon: invalid push result");
+    if let Some(shapes) = out.as_object_mut().and_then(|o| o.remove("shape_hits")) {
+        // 只在已 push 的結果出現；其他 (需要核准等) 不應帶，當作 oberon 的結果錯誤
+        if out.get("needs_approval").is_some() || out.get("secret_hits").is_some() {
+            return Err(invalid());
+        }
+        let shapes = shapes.as_array().filter(|h| !h.is_empty()).ok_or_else(invalid)?;
+        // key 形狀以外 (已設定的秘密) 不可能只通知：照樣當作錯誤 (fail closed；push 已發生，管理者仍收到通知)
+        if shapes
+            .iter()
+            .any(|h| h.get("kind").and_then(Value::as_str) == Some("secret") || h.get("digest").is_some())
+        {
+            report_hits(
+                store,
+                env,
+                agent,
+                task,
+                project,
+                branch,
+                shapes,
+                ("secret", "push_secret", "pushed with a configured secret"),
+            )?;
+            return Err(invalid());
+        }
+        let lines = report_hits(
+            store,
+            env,
+            agent,
+            task,
+            project,
+            branch,
+            shapes,
+            (
+                "key_shape",
+                "push_key_shape",
+                "pushed with key-like text (gitlab.push_key_shapes = notify)",
+            ),
+        )?;
+        if let Some(o) = out.as_object_mut() {
+            o.insert("key_shapes".into(), json!(lines));
+            o.insert(
+                "note".into(),
+                json!("pushed, but these places look like keys; the user was notified. If any is a real credential, rotate it and remove it from the history"),
+            );
+        }
+        return Ok(out);
+    }
+    let Some(hits) = out.get("secret_hits") else {
+        return Ok(out);
+    };
+    let hits = hits.as_array().filter(|h| !h.is_empty()).ok_or_else(invalid)?;
+    let for_agent = report_hits(
+        store,
+        env,
+        agent,
+        task,
+        project,
+        branch,
+        hits,
+        ("secret", "push_secret", "refused"),
+    )?;
     Err(Error::new(format!(
         "{PUSH_SECRET_REFUSAL}. Nothing was pushed. Remove it from every place below by rewriting those commits \
          (git commit --amend or git rebase -i; a new commit that deletes it is not enough), then push again:\n{}",
@@ -6923,6 +7012,95 @@ mod tests {
 
     /// oberon 的秘密掃描擋下：agent 看到位置與類別 (不含秘密的名稱)，管理者的通知另有名稱；不記成已 push。
     /// 繞過：oberon 回報的欄位不合格式時拒絕 (不當成已 push)、未知的類別當成 key、含秘密的路徑不顯示、索引超出範圍不給名稱
+    /// gitlab.push_key_shapes：預設不帶 notify_shapes；notify 時帶上，已 push 的 key 形狀通知管理者 (kind key_shape)、
+    /// 結果告訴 agent 位置；oberon 回報已設定的秘密只通知、或與需要核准並存時當作錯誤 (fail closed)
+    #[test]
+    fn push_key_shapes_notify_reports_after_pushing() {
+        let (_t, s) = store();
+        let reply = Arc::new(Mutex::new(json!({})));
+        let sent = Arc::new(Mutex::new(json!({})));
+        let (r2, s2) = (reply.clone(), sent.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| match op {
+            "resolve_project" => Ok(json!({"project_id": 7, "path": "g/p"})),
+            "clone" => Ok(
+                json!({"repo": format!("/workspace/main/{}", args["repo"].as_str().unwrap()),
+                "head": "b".repeat(40), "created": true}),
+            ),
+            "push" => {
+                *s2.lock().unwrap() = args.clone();
+                Ok(r2.lock().unwrap().clone())
+            }
+            _ => Ok(json!({"ok": true})),
+        }));
+        env.gitlab.groups = vec!["g".into()];
+        env.secrets = vec!["db-pass-123".into()];
+        env.secret_names = vec!["db-password".into()];
+        let line = json!({"id": 1, "op": "clone", "agent": "main", "args": {"project": "g/p"}}).to_string();
+        handle_line(&s, &env, line.as_bytes()).unwrap();
+        let run = |env: &Env, out: Value| -> Value {
+            *reply.lock().unwrap() = out;
+            let args = json!({"repo": "gitlab/g/p/-/repo", "branch": "feat"});
+            let line = json!({"id": 1, "op": "push", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let ok = json!({"branch": "feat", "head": "a".repeat(40), "commits": 1, "new_branch": true,
+            "ci_files": [], "forced": false, "foreign": false});
+        run(&env, ok.clone());
+        assert!(
+            sent.lock().unwrap().get("notify_shapes").is_none(),
+            "block is the default"
+        );
+        env.gitlab.push_key_shapes = "notify".into();
+        let mut out = ok.clone();
+        out["shape_hits"] = json!([{"section": "diff", "file": "src/a.rs", "line": 3, "kind": "glpat-"}]);
+        let r = run(&env, out.clone());
+        assert_eq!(sent.lock().unwrap()["notify_shapes"], true);
+        let res = &r["result"];
+        assert_eq!(
+            res["key_shapes"],
+            json!(["- src/a.rs:3 (final changes): looks like glpat-"]),
+            "{r}"
+        );
+        assert!(res.get("shape_hits").is_none() && res["note"].as_str().unwrap().contains("notified"));
+        let notice = &s.notices(10).unwrap()[0];
+        assert_eq!(notice.kind, "key_shape");
+        assert!(
+            notice.text.contains("src/a.rs:3 (final changes): looks like glpat-"),
+            "{}",
+            notice.text
+        );
+        assert!(
+            s.events_since(0, 1000)
+                .unwrap()
+                .iter()
+                .any(|(_, _, _, ev)| ev.starts_with("push feat")),
+            "recorded as pushed"
+        );
+        // 異常：已設定的秘密只通知、與需要核准或擋下並存、空清單：錯誤 (秘密的通知照常給管理者)
+        let mut secret = out.clone();
+        secret["shape_hits"] = json!([{"section": "diff", "file": "b", "line": 1, "kind": "secret", "digest": 0}]);
+        let r = run(&env, secret);
+        assert!(r["error"].as_str().unwrap().contains("invalid push result"), "{r}");
+        assert_eq!(s.notices(10).unwrap()[0].kind, "secret");
+        assert!(s.notices(10).unwrap()[0].text.contains("secret db-password"));
+        let mut both = out.clone();
+        both["needs_approval"] = json!(true);
+        assert!(
+            run(&env, both)["error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid push result")
+        );
+        let mut empty = out.clone();
+        empty["shape_hits"] = json!([]);
+        assert!(
+            run(&env, empty)["error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid push result")
+        );
+    }
+
     #[test]
     fn push_secret_hits_show_where_to_agent_and_which_to_admin() {
         let (_t, s) = store();

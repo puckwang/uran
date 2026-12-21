@@ -101,6 +101,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.approval.mr_update", Kind::Choice(ASK_AUTO)),
     ("gitlab.approval.claim", Kind::Choice(ASK_AUTO)),
     ("gitlab.push_foreign", Kind::Choice(POLICY)),
+    ("gitlab.push_key_shapes", Kind::Choice(&["block", "notify"])),
     ("gitlab.force_push", Kind::Choice(POLICY)),
     ("gitlab.force_push_branches", Kind::List),
     ("gitlab.exclude.projects", Kind::List),

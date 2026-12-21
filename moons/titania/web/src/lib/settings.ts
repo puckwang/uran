@@ -221,6 +221,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "例外",
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
+        { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
@@ -282,6 +283,7 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.issue_update": "更新接手的 Issue (label、狀態)。預設允許。",
   "gitlab.perm.mr_update": "更新接手的 MR (reviewer 等)。預設詢問。",
   "gitlab.perm.approve": "approve 或 unapprove 接手的 MR。預設詢問。",
+  "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",

@@ -12,6 +12,7 @@
 - WebUI 對話中 Agent 回覆的 GitLab 參照 (`group/project!12`、`group/project#3`) 自動成為連結
 - WebUI 左側對話清單標出回合結束後還沒看過的對話 (標題加粗、綠點)；對話底部顯示「回合結束」
 - MCP tool `comment_on` 可留在 MR 的程式碼行上 (`file`、`line`、`side`、`sha`)：WebUI 的對話與 Thread 也能在程式碼行留言
+- `gitlab.push_key_shapes`：push 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時可改為只通知 (照常推送，WebUI 通知與稽核)；預設照舊擋下，已設定的秘密一律擋下
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 
 ### Changed

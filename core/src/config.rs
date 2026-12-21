@@ -408,6 +408,9 @@ pub struct GitlabConfig {
     pub comment_any: String,
     /// push 到已存在、不是 bot 前綴的分支 (別人開的 MR 的來源分支、別人的分支)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
     pub push_foreign: String,
+    /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
+    /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
+    pub push_key_shapes: String,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -729,6 +732,7 @@ impl Default for GitlabConfig {
             read_mr_out_of_scope: "ask".into(),
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
+            push_key_shapes: "block".into(),
         }
     }
 }
@@ -1010,6 +1014,7 @@ impl GitlabConfig {
             *mine = stricter_of(mine, other, &["ask", "auto"]);
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
+        g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
         g.read_mr_out_of_scope = stricter_of(&self.read_mr_out_of_scope, &now.read_mr_out_of_scope, &["deny", "ask"]);
         g.comment_any = stricter_of(&self.comment_any, &now.comment_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
@@ -1185,6 +1190,9 @@ impl GitlabConfig {
         }
         if !valid_policy(&self.push_foreign) {
             return bad("push_foreign must be deny, ask or allow");
+        }
+        if !matches!(self.push_key_shapes.as_str(), "block" | "notify") {
+            return bad("push_key_shapes must be block or notify");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
