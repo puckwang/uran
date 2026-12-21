@@ -1,4 +1,4 @@
-//! HTTP：`POST /mcp` (agent)、`POST /hook`、`POST /hook/guidance` (Claude Code 的 hook)、`POST /hook/quota` (statusLine) 與 `GET /healthz` (compose healthcheck)。
+//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine) 與 `GET /healthz` (compose healthcheck)。
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -24,7 +24,6 @@ pub fn router(relay: Arc<Relay>) -> Router {
     Router::new()
         .route("/mcp", post(mcp_post).get(not_allowed).delete(not_allowed))
         .route("/hook", post(hook_post))
-        .route("/hook/guidance", post(guidance_post))
         .route("/hook/quota", post(quota_post))
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -97,43 +96,6 @@ async fn hook_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: By
     let args = serde_json::to_value(&ev).unwrap_or_default();
     match relay.call("hook_event", agent, session, args).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
-    }
-}
-
-/// 確認送達的建議 id：1 到 5 個正整數 (與 core 一次給的上限相同)
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GuidanceAck {
-    ack: Vec<u64>,
-}
-
-/// hook (`/opt/uran/hooks/guidance`)：body `{}` 取得 supervisor 給這個 agent 的建議；交給 claude 後以
-/// `{"ack": [id, …]}` 確認送達 (沒確認的下次再給)。其他 body 回 400；core 斷線時回 503，hook 不輸出任何東西
-async fn guidance_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
-    let (agent, session) = match identity(&headers) {
-        Ok(id) => id,
-        Err((status, msg)) => return plain(status, msg),
-    };
-    // 直接以 struct 解析 (重複的 key、未知欄位都拒絕)；不是 ack 時必須是空的物件
-    let (op, args) = match serde_json::from_slice::<GuidanceAck>(&body) {
-        Ok(a) if (1..=5).contains(&a.ack.len()) && a.ack.iter().all(|i| *i > 0 && *i <= i64::MAX as u64) => {
-            ("guidance_ack", serde_json::json!({"ids": a.ack}))
-        }
-        Ok(_) => return plain(StatusCode::BAD_REQUEST, "ack must be 1 to 5 positive ids"),
-        Err(_) => {
-            let empty = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v.as_object().map(|o| o.is_empty()))
-                .unwrap_or(false);
-            if !empty {
-                return plain(StatusCode::BAD_REQUEST, "body must be {} or {\"ack\": [ids]}");
-            }
-            ("guidance_take", serde_json::json!({}))
-        }
-    };
-    match relay.call(op, agent, session, args).await {
-        Ok(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
         Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
     }
 }

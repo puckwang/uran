@@ -113,7 +113,7 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(page.locator("main a.more")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "全部", exact: true })).toHaveCount(0);
   // 預設顯示的 widget，順序依定案
-  await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "Supervisor", "GitLab", "網路", "Logs"]);
+  await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "GitLab", "網路", "Logs"]);
   // 頂端列 (不是 widget)：狀態、更新、時間範圍、自訂 (配額在頁首左邊)
   const top = page.locator(".ovtop");
   // 已完成、已失敗為時間範圍內的合計 (任務趨勢)
@@ -333,7 +333,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "web", exact: true }).click();
   const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await dlg.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: null, supervises: [], supervisors: [], coordinates: [] });
+  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: null, coordinates: [] });
   await expect(page.getByRole("status").filter({ hasText: "已新增 docs" })).toBeVisible();
   const card = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "docs", exact: true }) });
   // 建立後直接開 Agent 的頁面 (位置：設定 › Agent › docs)
@@ -359,7 +359,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null, disabled_tools: [] });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null, disabled_tools: [] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
@@ -410,40 +410,20 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await done();
 });
 
-test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agent 頁改模型、設定 Supervisor (兩層前端擋下、新增監督先確認)", async ({ page }) => {
+test("Agent 頁改模型 (格式不對時前端擋下)；新增 Agent 不能用已有的名稱", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/agents");
-  await page.getByRole("button", { name: "新增 Supervisor" }).click();
-  const dlg = page.getByRole("dialog", { name: "新增 Supervisor" });
+  await page.getByRole("button", { name: "新增 Agent" }).click();
+  const dlg = page.getByRole("dialog", { name: "新增 Agent" });
   // 已有同名的 Agent：前端擋下 (不覆蓋它的設定)
   await dlg.getByLabel("名稱", { exact: true }).fill("main");
-  await dlg.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").check();
   await dlg.getByRole("button", { name: "新增" }).click();
   await expect(dlg).toContainText("已有同名的 Agent");
-  await dlg.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").uncheck();
-  await dlg.getByLabel("名稱", { exact: true }).fill("lead");
-  // 沒有勾選：前端擋下
-  await dlg.getByRole("button", { name: "新增" }).click();
-  await expect(dlg).toContainText("至少勾選一個 Agent");
-  const checks = dlg.getByRole("group", { name: "監督的 Agent" });
-  await expect(checks.getByRole("checkbox")).toHaveCount(3);
-  await checks.getByLabel("main").check();
-  await checks.getByLabel("reviewer").check();
-  await dlg.getByRole("button", { name: "新增" }).click();
-  // 確認：列出新增的監督關係與 supervisor 能做的事
-  const confirm = page.getByRole("dialog", { name: "新增 Supervisor" }).last();
-  await expect(confirm).toContainText("lead → main");
-  await expect(confirm).toContainText("lead → reviewer");
-  await expect(confirm).toContainText("身分未認證");
-  const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
-  await confirm.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "lead", environment: "default", model: null, permission_mode: null, supervises: ["main", "reviewer"], supervisors: [], coordinates: [] });
-  await expect(page).toHaveURL(/#\/agents\/lead$/);
+  await dlg.getByRole("button", { name: "取消" }).click();
+  await page.goto("/#/agents/reviewer");
   const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
-  const sup = form.getByRole("region", { name: "監督" });
-  await expect(sup.getByRole("group", { name: "監督的 Agent" }).getByRole("checkbox", { checked: true })).toHaveCount(2);
-  // 模型：格式不對時前端擋下；清除監督不需要確認
+  await expect(form.getByRole("region", { name: "監督" })).toHaveCount(0);
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
   const modelSel = form.getByRole("combobox", { name: "模型", exact: true });
   await modelSel.click();
@@ -453,41 +433,13 @@ test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agen
   await saveAgent.click();
   await expect(form).toContainText("小寫英數開頭");
   await modelSel.click();
-  await page.getByRole("option", { name: "opus" }).click();
+  await page.getByRole("option", { name: "sonnet" }).click();
   await expect(form.getByLabel("Model ID")).toHaveCount(0);
-  await sup.getByRole("group", { name: "監督的 Agent" }).getByLabel("reviewer").uncheck();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toMatchObject({ name: "lead", model: "opus", supervises: ["main"], supervisors: [] });
+  expect((await save).postDataJSON()).toMatchObject({ name: "reviewer", model: "sonnet" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   await expect(saveAgent).toBeDisabled();
-  // 清單：lead 標 Supervisor
-  await page.goto("/#/agents");
-  const card = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "lead", exact: true }) });
-  await expect(card.locator(".tag", { hasText: "Supervisor" })).toHaveAttribute("title", "監督：main");
-  // reviewer 的頁面：選 lead 當 Supervisor (main 被監督，不在選項)；同時監督別人時前端擋下
-  await page.goto("/#/agents/reviewer");
-  const rform = page.locator("main").getByRole("form", { name: "Agent 設定" });
-  const rsup = rform.getByRole("region", { name: "監督" });
-  const sors = rsup.getByRole("group", { name: "Supervisor" });
-  await expect(sors.getByRole("checkbox")).toHaveCount(2);
-  await expect(sors.getByLabel("main")).toHaveCount(0);
-  await sors.getByLabel("lead").check();
-  await rsup.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").check();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await expect(rsup.getByRole("alert")).toContainText("只有兩層");
-  await rsup.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").uncheck();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  const rconfirm = page.getByRole("dialog", { name: "新增監督" });
-  await expect(rconfirm).toContainText("lead → reviewer");
-  // 取消時不送出
-  await rconfirm.getByRole("button", { name: "取消" }).click();
-  await expect(rconfirm).toBeHidden();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  const rsave = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
-  await rconfirm.getByRole("button", { name: "儲存" }).click();
-  expect((await rsave).postDataJSON()).toMatchObject({ name: "reviewer", supervises: [], supervisors: ["lead"] });
-  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });

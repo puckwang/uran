@@ -77,7 +77,7 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
-  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
+  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
     main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
@@ -483,12 +483,12 @@ const autoActive = (a) => a.until !== null && a.until > Date.now();
 const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null, origin: { kind: "mr", project: "team/app", iid: 34, url: "https://gitlab.example.com/team/app/-/merge_requests/34" }, usage: { tools: 12, failures: 1, input_tokens: 12_345, output_tokens: 2_100, last_tool: "Bash", last_ms: Date.now() - 2 * 60_000 } }];
 
 /** 已從設定移除、但還有 claim 中任務的 Agent (core 以 configured: false 回報) */
-const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false, supervises: [] }];
+const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false }];
 
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, supervises: a.supervises, icon: a.icon ?? null };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -1189,8 +1189,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1206,7 +1205,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     const keys = Object.keys(b).sort().join(",");
-    if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
+    if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 20000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
@@ -1219,21 +1218,13 @@ async function handleApi(req, res, url) {
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
-    if (!names(b.supervises, 16) || !names(b.supervisors, 64)) return send(res, 400, { error: "invalid value", field: "supervises" });
     if (!names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
-    // 同 core 的 check：存在、自己、兩層
+    // 同 core 的 check：存在、自己
     const exists = (n) => n in state.agents || n === b.name;
-    if (![...b.supervises, ...b.supervisors].every(exists)) return send(res, 409, { error: "no such agent" });
-    if (b.supervises.includes(b.name) || b.supervisors.includes(b.name)) return send(res, 409, { error: "itself" });
     if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
-    const next = Object.fromEntries(Object.entries(state.agents).map(([n, x]) => [n, { ...x, supervises: n === b.name ? x.supervises : x.supervises.filter((t) => t !== b.name).concat(b.supervisors.includes(n) ? [b.name] : []) }]));
-    next[b.name] = { ...(next[b.name] ?? {}), supervises: b.supervises };
-    const supervisedAll = new Set(Object.values(next).flatMap((x) => x.supervises));
-    if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
-    for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1678,7 +1669,6 @@ async function handleApi(req, res, url) {
       approvals: { requested: 1, decided: 3, avg_response_s: 240, expired: 0 },
       agents: [{ name: "reviewer", run_ms: 1_200_000, done: 4, failed: 1, tools: 21, tool_failures: 1, input_tokens: 18_200, output_tokens: 3_100, strip: Array.from({ length: n }, (_, i) => (i === n - 1 ? 3 : i > n - 5 ? 1 : 0)) }],
       reviews: [{ agent: "reviewer", name: "mr-34", repo: "team/app", items: 20, tagged: 14, tags: { security: 9, perf: 5 } }],
-      guidance: [{ from: "lead", to: "reviewer", text: "先跑完單元測試再 push", created_ms: now - 600_000, delivered: true }],
       decoys: state.decoys,
       agent_meta: agents()
         .filter((a) => a.configured)

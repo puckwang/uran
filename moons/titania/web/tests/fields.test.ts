@@ -136,11 +136,9 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     environment: "web",
     model: "opus",
     permission_mode: "plan",
-    supervises: ["a", "b"],
-    supervisors: [],
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
-  const same = { environment: "web", model: "opus", permission_mode: "plan", supervises: ["b", "a"], supervisors: [] as string[], coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", coordinates: ["y", "x"], icon: "", parallel: "1", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", disabled_tools: [] as string[] };
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -170,9 +168,6 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     // 清單外的值 (例：bypassPermissions) 當成沿用 settings.json
     expect(agentDirty({ ...detail, permission_mode: null }, { ...same, permission_mode: "bypassPermissions" })).toBe(false);
     expect(agentDirty(detail, { ...same, model: "sonnet" })).toBe(true);
-    // 監督：順序不同不算修改
-    expect(agentDirty(detail, { ...same, supervises: ["a"] })).toBe(true);
-    expect(agentDirty(detail, { ...same, supervisors: ["lead"] })).toBe(true);
     // 指揮：順序不同不算修改
     expect(agentDirty(detail, { ...same, coordinates: ["x"] })).toBe(true);
     // 關掉的內建 tool：沒有欄位時為空，順序不同不算修改

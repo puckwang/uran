@@ -39,7 +39,6 @@ import {
   ReposBody,
   ReviewBody,
   SecurityBody,
-  SupervisorBody,
   SystemAside,
   SystemBody,
   SystemSettings,
@@ -127,7 +126,6 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
   },
   repos: { src: "dash", name: "Repo", icon: "branch", to: "#/agents", info: "GitLab 專案的 bare mirror 與 agent 登記的 repo。", body: (s, full) => <ReposBody s={s} full={full} /> },
   review: { src: "dash", name: "Review 進度", icon: "checklist", to: "#/tasks", info: "agent 的 review checklist：已標記 tag 的項目 / 全部 (agent 回報，僅供參考)。", body: (s, full) => <ReviewBody s={s} full={full} /> },
-  supervisor: { src: "dash", name: "Supervisor", icon: "org", to: "#/agents", info: "supervisor agent 給被監督 Agent 的建議：agent 寫的文字，只是建議，不改權限。", body: (s, full) => <SupervisorBody s={s} full={full} /> },
   gitlab: { src: "dash", name: "GitLab", icon: "gitlab", to: "#/audit/host", info: "agent 經 oberon 的 GitLab 操作 (主機稽核)：Pull 為 clone、checkout、取得討論。", body: (s, full) => <GitlabBody s={s} full={full} /> },
   network: {
     name: "網路",
@@ -377,7 +375,7 @@ export function Overview({ task = null }: { task?: number | null }) {
   const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide).map((x) => x.id)), [layout]);
   const bladeWidget = target?.kind === "widget" ? target.id : null;
   const needs = (...ids: WidgetId[]) => ids.some((id) => visible.has(id) || id === bladeWidget) || target?.kind === "agent" || target?.kind === "env";
-  const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "supervisor", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
+  const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
   const sys = useApi<SystemView>(needs("system", "agents", "envs") ? "/api/system" : null, POLL);
   const usage = useApi<UsageView>(needs("system", "agents") ? "/api/agents/usage" : null, POLL);
   // 頂端列的配額：一律讀取

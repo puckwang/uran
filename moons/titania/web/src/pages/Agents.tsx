@@ -22,7 +22,7 @@ import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percen
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
 import { addedCoordinates, COORDINATE_FACTS, COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { addedPairs, checkSupervision, isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, SUPERVISE_FACTS, superviseOptions, supervisorOptions, toggle, usedModels } from "../lib/supervise";
+import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 /** 這個 agent 未完成的 todo：進行中在前、待辦在後 (同狀態依 id) */
@@ -176,7 +176,7 @@ function ProcSection({ agent, environment, sys }: { agent: AgentUsage; environme
   );
 }
 
-/** Agent 名稱的勾選清單 (監督的 Agent、Supervisor)；已勾選但不在選項內的也列出 */
+/** 名稱的勾選清單 (可指揮的 Agent、關掉的內建 tool)；已勾選但不在選項內的也列出 */
 function AgentChecks({ label, options, picked, onChange, empty }: { label: string; options: readonly string[]; picked: readonly string[]; onChange: (v: string[]) => void; empty: string }) {
   const all = [...options, ...picked.filter((n) => !options.includes(n))];
   return (
@@ -246,8 +246,6 @@ export interface AgentDraft {
   environment: string;
   model: string;
   permission_mode: string;
-  supervises: string[];
-  supervisors: string[];
   coordinates: string[];
   /** 頭像的圖示；空字串為名稱的第一個字 */
   icon: string;
@@ -275,8 +273,6 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
     x.environment !== detail.environment ||
     x.model.trim() !== (detail.model ?? "") ||
     parsePermissionMode(x.permission_mode) !== detail.permission_mode ||
-    set(x.supervises) !== set(detail.supervises) ||
-    set(x.supervisors) !== set(detail.supervisors) ||
     set(x.coordinates) !== set(detail.coordinates) ||
     x.icon !== (detail.icon ?? "") ||
     x.parallel !== String(detail.parallel ?? 1) ||
@@ -289,16 +285,14 @@ export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
   );
 }
 
-/** Agent 的設定：環境、模型、監督、指揮；由表單底部的「儲存 Agent 設定」送出。
- * 新增監督關係時先確認 */
+/** Agent 的設定：環境、模型、指揮；由表單底部的「儲存 Agent 設定」送出。
+ * 新增可指揮的 Agent 時先確認 */
 function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; agents: readonly AgentView[]; onSaved: () => void }) {
   const act = useAction();
   const [env, setEnv] = useState(detail.environment);
   const [model, setModel] = useState(detail.model ?? "");
   const [customModel, setCustomModel] = useState(() => isCustomModel(detail.model));
   const [mode, setMode] = useState<string>(detail.permission_mode ?? "");
-  const [supervises, setSupervises] = useState<string[]>(detail.supervises);
-  const [supervisors, setSupervisors] = useState<string[]>(detail.supervisors);
   const [coordinates, setCoordinates] = useState<string[]>(detail.coordinates);
   const [icon, setIcon] = useState(detail.icon ?? "");
   const [parallel, setParallel] = useState(String(detail.parallel ?? 1));
@@ -309,16 +303,14 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
   const [readGate, setReadGate] = useState(str(detail.read_gate));
   const [disabledTools, setDisabledTools] = useState<string[]>(detail.disabled_tools ?? []);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
-  const [confirm, setConfirm] = useState<{ pairs: string[]; directs: string[]; body: unknown } | null>(null);
+  const [confirm, setConfirm] = useState<{ directs: string[]; body: unknown } | null>(null);
   // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.supervises, detail.supervisors, detail.coordinates, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate, detail.disabled_tools]);
+  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.coordinates, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate, detail.disabled_tools]);
   useEffect(() => {
     setEnv(detail.environment);
     setModel(detail.model ?? "");
     setCustomModel(isCustomModel(detail.model));
     setMode(detail.permission_mode ?? "");
-    setSupervises(detail.supervises);
-    setSupervisors(detail.supervisors);
     setCoordinates(detail.coordinates);
     setIcon(detail.icon ?? "");
     setParallel(String(detail.parallel ?? 1));
@@ -329,7 +321,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     setReadGate(str(detail.read_gate));
     setDisabledTools(detail.disabled_tools ?? []);
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, supervises, supervisors, coordinates, icon, parallel, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, disabled_tools: disabledTools });
+  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, coordinates, icon, parallel, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, disabled_tools: disabledTools });
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
@@ -340,15 +332,13 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
     const m = parseModel(model);
     const local = {
       model: "error" in m ? m.error : null,
-      supervise: checkSupervision(supervises, supervisors),
       coordinate: coordinates.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
     };
     setErrors(local);
     if (Object.values(local).some(Boolean) || "error" in m) return;
-    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), supervises, supervisors, coordinates, icon: icon || null, parallel: Number(parallel), compact: compact === "" ? null : Number(compact), compact_tokens: compactTokens === "" ? null : Number(compactTokens), context_1m: context1m === "" ? null : context1m === "true", subagent_model: subagentModel || null, read_gate: readGate === "" ? null : Number(readGate), disabled_tools: BUILTIN_TOOLS.filter((t) => disabledTools.includes(t)) };
-    const pairs = addedPairs(detail.name, detail, { supervises, supervisors });
+    const body = { name: detail.name, environment: env, model: m.model, permission_mode: parsePermissionMode(mode), coordinates, icon: icon || null, parallel: Number(parallel), compact: compact === "" ? null : Number(compact), compact_tokens: compactTokens === "" ? null : Number(compactTokens), context_1m: context1m === "" ? null : context1m === "true", subagent_model: subagentModel || null, read_gate: readGate === "" ? null : Number(readGate), disabled_tools: BUILTIN_TOOLS.filter((t) => disabledTools.includes(t)) };
     const directs = addedCoordinates(detail.coordinates, coordinates);
-    if (pairs.length > 0 || directs.length > 0) setConfirm({ pairs, directs, body });
+    if (directs.length > 0) setConfirm({ directs, body });
     else await send(body);
   };
   return (
@@ -408,20 +398,6 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
         <h2 className="ag-h">頭像</h2>
         <IconPicker name={detail.name} value={icon} onChange={setIcon} />
       </section>
-      <section className="dsec" aria-label="監督">
-        <h2 className="ag-h">
-          監督 <InfoTip id="ag-sup-help" text={SUPERVISE_HELP} label="監督的說明" />
-        </h2>
-        <div className="ag-nums3">
-          <AgentChecks label="監督的 Agent" options={superviseOptions(agents, detail.name)} picked={supervises} onChange={setSupervises} empty="沒有可監督的 Agent" />
-          <AgentChecks label="Supervisor" options={supervisorOptions(agents, detail.name)} picked={supervisors} onChange={setSupervisors} empty="沒有可擔任 Supervisor 的 Agent" />
-        </div>
-        {errors.supervise && (
-          <span className="field-e" role="alert">
-            <Txt value={errors.supervise} />
-          </span>
-        )}
-      </section>
       <section className="dsec" aria-label="指揮">
         <h2 className="ag-h">
           指揮 <InfoTip id="ag-co-help" text={COORDINATE_HELP} label="指揮的說明" />
@@ -441,7 +417,7 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
         </h2>
         <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={setDisabledTools} empty="" />
       </section>
-      {/* 有未儲存的變更時固定在畫面底部 (設定、監督、指揮都由這裡儲存) */}
+      {/* 有未儲存的變更時固定在畫面底部 (設定、指揮都由這裡儲存) */}
       <div className={dirty ? "ag-actions ag-save dirty" : "ag-actions ag-save"}>
         {dirty && <span className="c-warn ag-dirty">有未儲存的變更</span>}
         <span className="sp" />
@@ -451,9 +427,9 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
       </div>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <Confirm
-        message={confirm ? [confirm.pairs.length > 0 ? `新增監督關係：${confirm.pairs.join("、")}` : "", confirm.directs.length > 0 ? `新增可指揮的 Agent：${confirm.directs.join("、")}` : ""].filter(Boolean).join("；") : null}
-        facts={confirm && confirm.pairs.length === 0 ? COORDINATE_FACTS : confirm && confirm.directs.length > 0 ? [...SUPERVISE_FACTS, ...COORDINATE_FACTS] : SUPERVISE_FACTS}
-        title={confirm && confirm.pairs.length === 0 ? "新增指揮" : "新增監督"}
+        message={confirm ? `新增可指揮的 Agent：${confirm.directs.join("、")}` : null}
+        facts={COORDINATE_FACTS}
+        title="新增指揮"
         confirmLabel="儲存"
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
@@ -779,17 +755,11 @@ const AGENT_RENAME_FACTS = [
 
 /** 新增時的預設值 (說明 icon) */
 const NEW_AGENT_HELP = "預設模型、沿用 settings.json 的 permission mode；建立後在 Agent 的頁面修改。";
-/** 監督的規則 (說明 icon) */
-const SUPERVISE_HELP = "supervisor 只能觀察與給建議。只有兩層：監督別人的 Agent 不能被監督；選項只列出設定中、符合兩層的 Agent。";
-
-/** 新增 Agent 或 Supervisor：名稱、環境；Supervisor 另勾選監督的 Agent (至少一個，建立前確認)。其他設定在 Agent 頁 */
-function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: { open: boolean; supervisor: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; onCreated: (name: string) => void }) {
+/** 新增 Agent：名稱、環境。其他設定在 Agent 頁 */
+function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; onCreated: (name: string) => void }) {
   const [name, setName] = useState("");
   const [env, setEnv] = useState("default");
-  const [picked, setPicked] = useState<string[]>([]);
-  const [confirming, setConfirming] = useState(false);
-  const [errors, setErrors] = useState<{ name?: string | null; supervise?: string | null; form?: string | null }>({});
-  const choices = superviseOptions(agents, name);
+  const [errors, setErrors] = useState<{ name?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
   const options = envs.length > 0 ? envs.map((e) => ({ value: e.name, label: e.name })) : [{ value: "default", label: "default" }];
   useEffect(() => {
@@ -797,17 +767,13 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
   }, [open, envs, env]);
   const close = () => {
     setName("");
-    setPicked([]);
-    setConfirming(false);
     setErrors({});
     onClose();
   };
   const create = async () => {
-    setConfirming(false);
-    const supervises = supervisor ? picked.filter((n) => n !== name) : [];
     await run(async () => {
       try {
-        await api("/api/agents/save", { method: "POST", body: { name, environment: env, model: null, permission_mode: null, supervises, supervisors: [], coordinates: [] } });
+        await api("/api/agents/save", { method: "POST", body: { name, environment: env, model: null, permission_mode: null, coordinates: [] } });
         onCreated(name);
         close();
       } catch (err) {
@@ -818,54 +784,30 @@ function NewAgentDialog({ open, supervisor, envs, agents, onClose, onCreated }: 
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const supervises = picked.filter((n) => n !== name);
-    const local = {
-      // 已有同名的 Agent：儲存會覆蓋它的設定 (含模型與監督關係)，改到它的 Agent 頁修改
-      name: checkName(name) ?? (agents.some((a) => a.configured && a.name === name) ? "已有同名的 Agent，請到它的頁面修改" : null),
-      supervise: !supervisor ? null : supervises.length === 0 ? "至少勾選一個 Agent" : checkSupervision(supervises, []),
-    };
+    // 已有同名的 Agent：儲存會覆蓋它的設定 (含模型)，改到它的 Agent 頁修改
+    const local = { name: checkName(name) ?? (agents.some((a) => a.configured && a.name === name) ? "已有同名的 Agent，請到它的頁面修改" : null) };
     setErrors(local);
-    if (local.name || local.supervise) return;
-    if (supervisor) setConfirming(true);
-    else void create();
+    if (local.name) return;
+    void create();
   };
-  const title = supervisor ? "新增 Supervisor" : "新增 Agent";
   return (
-    <Dialog open={open} title={title} onClose={close}>
+    <Dialog open={open} title="新增 Agent" onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">
         <Field label="名稱" error={errors.name ?? liveName(name)} help={NAME_RULE} htmlFor="ag-new-name">
           <input id="ag-new-name" name="name" className="mono" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
         <SelectField name="environment" label="環境" value={env} options={options} onChange={setEnv} />
-        {supervisor && (
-          <>
-            <AgentChecks label="監督的 Agent" options={choices} picked={picked.filter((n) => choices.includes(n))} onChange={setPicked} empty="沒有可監督的 Agent" />
-            {errors.supervise && (
-              <span className="field-e" role="alert">
-                <Txt value={errors.supervise} />
-              </span>
-            )}
-          </>
-        )}
         <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
-          <InfoTip id="ag-new-help" text={supervisor ? `${NEW_AGENT_HELP} ${SUPERVISE_HELP}` : NEW_AGENT_HELP} label="預設值的說明" />
-          <Btn type="submit" primary busy={busy} disabled={supervisor && choices.length === 0}>
+          <InfoTip id="ag-new-help" text={NEW_AGENT_HELP} label="預設值的說明" />
+          <Btn type="submit" primary busy={busy}>
             新增
           </Btn>
           <Btn onClick={close}>取消</Btn>
         </div>
       </form>
-      <Confirm
-        message={confirming ? `新增監督關係：${picked.filter((n) => n !== name).map((n) => `${name} → ${n}`).join("、")}` : null}
-        facts={SUPERVISE_FACTS}
-        title={title}
-        confirmLabel="新增"
-        onCancel={() => setConfirming(false)}
-        onConfirm={() => void create()}
-      />
     </Dialog>
   );
 }
@@ -880,7 +822,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
   const overview = useOverview();
   const action = useAction();
   useFlash(action.setNotice);
-  const [adding, setAdding] = useState<"agent" | "supervisor" | null>(null);
+  const [adding, setAdding] = useState(false);
   const usageOf = (name: string) => usage.data?.agents.find((a) => a.name === name);
   const runsOf = (name: string) => auto.data?.agents.find((a) => a.name === name);
   const refresh = () => {
@@ -908,11 +850,6 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
                       <h2 title={clean(a.name)}>
                         <Txt value={a.name} />
                       </h2>
-                      {a.supervises.length > 0 && (
-                        <span className="tag" title={`監督：${a.supervises.map(clean).join("、")}`}>
-                          Supervisor
-                        </span>
-                      )}
                       {a.sessions > 0 && <span className="tag">session {a.sessions}</span>}
                       {!a.configured && (
                         <span className="tag warn">已移除</span>
@@ -974,8 +911,7 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
         <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
         <SettingsSide current="agents">
         <CmdBar>
-          <Cmd icon="add" label="新增 Agent" onClick={() => setAdding("agent")} />
-          <Cmd icon="org" label="新增 Supervisor" onClick={() => setAdding("supervisor")} />
+          <Cmd icon="add" label="新增 Agent" onClick={() => setAdding(true)} />
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
@@ -1021,11 +957,10 @@ export function Agents({ todos: showTodos = false }: { todos?: boolean }) {
         </SettingsSide>
       </div>
       <NewAgentDialog
-        open={adding !== null}
-        supervisor={adding === "supervisor"}
+        open={adding}
         envs={envs.data ?? []}
         agents={data ?? []}
-        onClose={() => setAdding(null)}
+        onClose={() => setAdding(false)}
         onCreated={(name) => {
           setFlash(`已新增 ${name}`);
           overview.reload();

@@ -469,7 +469,6 @@ mod tests {
         for (k, v) in [
             ("permission_mode", json!("bypassPermissions")),
             ("environment", json!("open")),
-            ("supervises", json!(["x"])),
             ("coordinates", json!(["x"])),
             ("Model", json!("opus")),
             ("model ", json!("opus")),

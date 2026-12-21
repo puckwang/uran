@@ -1,11 +1,9 @@
-//! WebUI 總覽的彙總 (`dashboard.get`)：時間範圍內的任務趨勢、核准、每個 Agent 的活動、review checklist、
-//! supervisor 的指導。只讀。tool 次數與 token 由 hook 回報 (agent 可以偽造)，僅供參考。
+//! WebUI 總覽的彙總 (`dashboard.get`)：時間範圍內的任務趨勢、核准、每個 Agent 的活動、review checklist。只讀。tool 次數與 token 由 hook 回報 (agent 可以偽造)，僅供參考。
 //!
 //! 是 [`Store`] 的子模組 (共用連線)。
 
 use std::collections::BTreeMap;
 
-use rusqlite::params;
 use serde::Serialize;
 
 use super::Store;
@@ -16,9 +14,8 @@ pub const STRIP_NONE: u8 = 0;
 pub const STRIP_ACTIVE: u8 = 1;
 pub const STRIP_APPROVAL: u8 = 2;
 pub const STRIP_FAILURE: u8 = 3;
-/// 回傳的 checklist 與指導的筆數上限
+/// 回傳的 checklist 的筆數上限
 const MAX_REVIEWS: usize = 20;
-const MAX_GUIDANCE: usize = 20;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Bucket {
@@ -69,15 +66,6 @@ pub struct Review {
     pub tags: BTreeMap<String, i64>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct GuidanceRow {
-    pub from: String,
-    pub to: String,
-    pub text: String,
-    pub created_ms: i64,
-    pub delivered: bool,
-}
-
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Dashboard {
     pub from_ms: i64,
@@ -86,7 +74,6 @@ pub struct Dashboard {
     pub approvals: ApprovalStats,
     pub agents: Vec<AgentActivity>,
     pub reviews: Vec<Review>,
-    pub guidance: Vec<GuidanceRow>,
 }
 
 fn entry<'a>(agents: &'a mut BTreeMap<String, AgentActivity>, name: &str, n: usize) -> &'a mut AgentActivity {
@@ -312,7 +299,6 @@ impl Store {
             approvals,
             agents: agents.into_values().collect(),
             reviews: self.recent_reviews()?,
-            guidance: self.recent_guidance(from)?,
         })
     }
 
@@ -347,28 +333,6 @@ impl Store {
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
-
-    fn recent_guidance(&self, from: i64) -> Result<Vec<GuidanceRow>> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT from_agent, to_agent, text, created_ms, delivered_ms IS NOT NULL FROM guidance
-                 WHERE created_ms >= ?1 ORDER BY id DESC LIMIT ?2",
-            )
-            .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map(params![from, MAX_GUIDANCE as i64], |r| {
-                Ok(GuidanceRow {
-                    from: r.get(0)?,
-                    to: r.get(1)?,
-                    text: r.get(2)?,
-                    created_ms: r.get(3)?,
-                    delivered: r.get(4)?,
-                })
-            })
-            .map_err(|e| self.db(e))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
-    }
 }
 
 /// 依開始時間排序後合併重疊或相接的區間
@@ -387,6 +351,7 @@ fn merge_spans(mut list: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     const NOW: i64 = 10_000_000;
     const SPAN: i64 = 3_600_000;

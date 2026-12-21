@@ -12,7 +12,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
 | Agent | `#/agents`、`#/agents?view=todos` | Agent 清單、所有未完成的 todo (設定 → 管理 Agent) |
-| Agent 頁 | `#/agents/<名稱>` | 一個 Agent 的設定、監督、用量 |
+| Agent 頁 | `#/agents/<名稱>` | 一個 Agent 的設定、指揮、用量 |
 | 任務 | `#/tasks[?id=<id>&status=&q=]` | 任務清單與詳情 |
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
@@ -75,7 +75,6 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | | | agent repo 有沒有未提交、未推送的變更 |
 | | | core 只在主機上讀 `.git`，不執行 git，見 [Task List](../tasks.md#repo-的狀態與大小) |
 | Review 進度 | 顯示 | 最近 20 份 review checklist 的標記進度 |
-| Supervisor | 顯示 | 時間範圍內最近 20 筆指導 |
 | GitLab | 顯示 | agent 經 oberon 的操作，最新 200 筆 |
 | 我的 GitLab | 顯示 | 待我 Review、我的 MR、指派給我、提到我，見 [GitLab 頁](gitlab.md#我的-gitlab-總覽-widget) |
 | 追蹤 | 顯示 | 按 ☆ 追蹤的 MR、Issue 與新動態，見 [GitLab 頁](gitlab.md#追蹤-總覽-widget) |
@@ -105,7 +104,6 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 從「設定 → 管理 Agent」進入；麵包屑為「設定 › Agent」。
 - 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM、待辦數。
 - 新增 Agent：輸入名稱、Environment。
-- 新增 Supervisor：另勾選監督的 Agent，建立前確認。
 - 已從設定移除、但仍有 session、claim 中的任務或待核准的 Agent，標「已移除」，收在卡片下方的「已移除」(預設收合)。在任務面板「釋放任務」取消它 claim 的任務。
 - Agent 頁的設定有未儲存的變更時，儲存列固定在底部並顯示「有未儲存的變更」。
 - 數字以千分位顯示 (例 `12,345`)。
@@ -119,8 +117,6 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 設定：Environment、模型、permission mode、同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))、自動壓縮 (預設、關閉、10–90%，見 `compact`)、壓縮的 context 容量 (100k–500k)、1M context、Subagent 模型、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
-- 監督：勾選它監督的 Agent，或監督它的 Agent，只有兩層，見 [Supervisor](../tasks.md#supervisor)。
-- 新增監督關係先確認，稽核記 `loosening`。supervisor 可以看被監督 Agent 的任務、todo、tool 使用，並送建議給它。
 - 指揮：勾選它的對話可以開 Thread 的 Agent；新增先確認，稽核記 `loosening`，見 [Thread](threads.md#誰能指揮)。
 - 關掉的內建 tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。

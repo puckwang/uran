@@ -78,6 +78,8 @@ mod m2026121704;
 mod m2026121801;
 #[path = "2026122105_chat_model.rs"]
 mod m2026122105;
+#[path = "2026122110_drop_guidance.rs"]
+mod m2026122110;
 
 pub struct Migration {
     pub id: i64,
@@ -122,6 +124,7 @@ pub const ALL: &[Migration] = &[
     m2026121704::MIGRATION,
     m2026121801::MIGRATION,
     m2026122105::MIGRATION,
+    m2026122110::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -301,6 +304,23 @@ mod tests {
             std::fs::read_to_string(t.path().join(format!("t2.db.bak-{old}"))).unwrap(),
             "keep"
         );
+    }
+
+    /// 移除的功能的表 (Supervisor 的 guidance)：有資料的既有資料庫也刪除
+    #[test]
+    fn removed_tables_are_dropped() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "drop_guidance").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch("INSERT INTO guidance (from_agent, to_agent, text, created_ms) VALUES ('a', 'b', 'x', 1);")
+            .unwrap();
+        run(&c).unwrap();
+        for t in ["guidance"] {
+            let n: i64 = c
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
     }
 
     /// 遷移前已在執行、由 WebUI 開始 (對話的 origin 是 web) 的執行標為使用者開始；Auto 的與已結束的不變

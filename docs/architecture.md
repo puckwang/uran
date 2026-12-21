@@ -240,7 +240,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 
 ## Task List
 
-任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態與 Supervisor 的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
+任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
 
 ## GitLab connector (oberon)
 

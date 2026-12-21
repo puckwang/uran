@@ -95,8 +95,6 @@ export interface AgentView {
   stuck_task: number | null;
   /** false：已從設定移除，但還有 session、claim 中的任務或待核准 (不可進入詳情) */
   configured: boolean;
-  /** 這個 Agent 監督的 Agent (不是 supervisor 時為空) */
-  supervises: string[];
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
 }
@@ -454,10 +452,6 @@ export interface AgentDetail {
   model: string | null;
   /** permissions.defaultMode；null 為沿用 settings.json */
   permission_mode: string | null;
-  /** 這個 Agent 監督的 Agent */
-  supervises: string[];
-  /** 監督這個 Agent 的 Agent */
-  supervisors: string[];
   /** 這個 Agent 的對話能開 Thread 指揮的 Agent */
   coordinates: string[];
   /** 頭像的圖示；null 為名稱的第一個字 */
@@ -998,14 +992,6 @@ export interface ReviewView {
   tags: Record<string, number>;
 }
 
-export interface GuidanceView {
-  from: string;
-  to: string;
-  text: string;
-  created_ms: number;
-  delivered: boolean;
-}
-
 export interface DecoyLock {
   environment: string;
   path: string;
@@ -1021,7 +1007,6 @@ export interface DashboardView {
   approvals: { requested: number; decided: number; avg_response_s: number | null; expired: number };
   agents: DashboardAgent[];
   reviews: ReviewView[];
-  guidance: GuidanceView[];
   /** 鎖檔讀不到時為 null */
   decoys: DecoyLock[] | null;
   /** 設定中的 Agent */

@@ -2063,7 +2063,7 @@ fn admin_answer() -> Answer {
                 "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "finished": [], "today_done": 0, "today_failed": 0})
             }
             "agents.get" => {
-                json!({"name": "reviewer", "environment": "default", "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
+                json!({"name": "reviewer", "environment": "default", "model": "opus", "coordinates": [], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "settings_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
                 "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
@@ -2103,7 +2103,6 @@ fn admin_answer() -> Answer {
                 "agents": [{"name": "main", "run_ms": 1, "done": 1, "failed": 0, "tools": 3, "tool_failures": 1,
                 "input_tokens": 10, "output_tokens": 5, "strip": [0, 1, 2, 3]}], "reviews": [{"agent": "main",
                 "name": "mr-34", "repo": "team/app", "items": 4, "tagged": 2, "tags": {"security": 2}}],
-                "guidance": [{"from": "lead", "to": "main", "text": "run tests", "created_ms": 1, "delivered": true}],
                 "decoys": [{"environment": "default", "path": "/opt/backup/.env", "events": ["open"],
                 "at": "2026-12-07T00:00:00Z"}],
                 "agent_meta": [{"name": "main", "environment": "default", "model": "opus",
@@ -2504,7 +2503,7 @@ async fn dashboard_results_are_checked() {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 101, "resets_at": 2},
                 "seven_day": null}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 1, "trend": [], "approvals": {"requested": 0,
-                "decided": 0, "avg_response_s": null, "expired": 0}, "agents": [], "reviews": [], "guidance": [],
+                "decided": 0, "avg_response_s": null, "expired": 0}, "agents": [], "reviews": [],
                 "decoys": null, "agent_meta": [], "env_ips": [], "security": [], "gitlab": [],
                 "gitlab_polled_ms": null, "repos": [], "system": [], "secret": "x"}),
             _ => return default_answer()(req),
@@ -2528,83 +2527,83 @@ async fn auto_and_learn_writes_are_strict() {
     for (path, body) in [
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":[],"x":1}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":[],"x":1}"#,
         ),
-        // 模型、監督：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
+        // 模型、已移除的監督欄位：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
         ("/api/agents/save", r#"{"name":"a","environment":"default"}"#),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"--help","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"--help","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"Opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"Opus","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"opus\u202e","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"opus\u202e","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":["../b"],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":["b"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":["b","b"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervisors":["b"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"model":"opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"model":"opus","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":"b","supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"supervises":"b","coordinates":[]}"#,
         ),
         // permission mode：bypassPermissions (含大小寫變形) 與未知值
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"bypassPermissions","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"BYPASSPERMISSIONS","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","coordinates":[]}"#,
         ),
         // 指揮：路徑穿越、大小寫、重複、型別混淆、bidi、重複的 key、省略
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["../b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["../b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["B"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["B"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b","b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["b","b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":"b"}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":"b"}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b\u202e"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["b\u202e"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["a"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["a"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","model":null}"#,
         ),
         (
             "/api/agents/file",
@@ -2853,19 +2852,19 @@ async fn auto_and_learn_writes_are_strict() {
     for (path, body, op, args) in [
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
+            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","coordinates":["b"]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
+                   "model": "opus", "permission_mode": "acceptEdits", "coordinates": ["b"],
                    "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
                    "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
+                   "model": null, "permission_mode": null, "coordinates": [],
                    "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
                    "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
         ),

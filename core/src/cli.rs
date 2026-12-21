@@ -57,9 +57,6 @@ pub enum Command {
         /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與任務回合都適用，下一個 session 生效
         #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         permission_mode: Option<String>,
-        /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
-        #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
-        supervise: Option<String>,
         /// 設定這個 Agent 的對話能開 Thread 指揮的 Agent (以逗號分隔；空字串清除)，見 docs/web/threads.md
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         coordinate: Option<String>,
@@ -1122,7 +1119,6 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
                 args: vec![]
             }
@@ -1138,7 +1134,6 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
@@ -1154,15 +1149,14 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
-        // --model、--supervise 要有名稱，不能與 session 的選項一起
+        // --model 要有名稱，不能與 session 的選項一起
         assert!(matches!(
-            parse(&["agent", "lead", "--model", "opus", "--supervise", "a,b"]).unwrap(),
-            Command::Agent { model: Some(m), supervise: Some(s), .. } if m == "opus" && s == "a,b"
+            parse(&["agent", "lead", "--model", "opus"]).unwrap(),
+            Command::Agent { model: Some(m), .. } if m == "opus"
         ));
         assert!(parse(&["agent", "--model", "opus"]).is_err());
         assert!(parse(&["agent", "lead", "--permission-mode", "plan"]).is_ok());
@@ -1171,7 +1165,6 @@ mod tests {
         assert!(parse(&["agent", "lead", "--permission-mode", "plan", "--", "-p", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--", "-p", "x"]).is_err());
-        assert!(parse(&["agent", "lead", "--supervise", "a", "--remove"]).is_err());
         assert!(matches!(
             parse(&["agent", "lead", "--coordinate", "dev,reviewer"]).unwrap(),
             Command::Agent { coordinate: Some(c), .. } if c == "dev,reviewer"

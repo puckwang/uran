@@ -215,7 +215,7 @@
 
 ```mermaid
 flowchart LR
-  A1["Agent reviewer<br/>模型、監督"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
+  A1["Agent reviewer<br/>模型、指揮"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
   A2["Agent main"] --> E1
   A3["Agent web"] --> E2["Environment frontend<br/>uran-agent-frontend、10.231.0.11"]
   S1["Session：16 hex<br/>uran agent、對話或任務回合"] -.-> A1
@@ -233,16 +233,13 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode、監督、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--coordinate` 或 WebUI 的 Agent 頁 (含模型、permission mode、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
     - 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
     - session 與任務回合都帶，`uran agent -- --model …` 優先
     - 下一個 session 生效
-- `supervises` (預設 空)：監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor)
-    - 要已存在，不能是自己或重複
-    - 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督
 - `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
     - 要已存在，不能是自己或重複
     - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
@@ -405,6 +402,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - `2026121401_remove_auto`：移除 `[auto]` 與各 Agent 的 `auto` (規則、並行數、分鐘數)，自動套用
     - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
+- `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
 

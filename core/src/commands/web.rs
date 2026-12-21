@@ -3547,7 +3547,7 @@ mod tests {
         assert_eq!(
             r["result"],
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "sessions":1,"stuck_task":null,"configured":false,"supervises":[],"icon":null}]),
+                    "sessions":1,"stuck_task":null,"configured":false,"icon":null}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
@@ -3949,7 +3949,7 @@ mod tests {
         let save = |tools: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": "main", "environment": "default", "model": null, "permission_mode": null,
-                "supervises": [], "supervisors": [], "coordinates": [], "disabled_tools": tools}});
+                "coordinates": [], "disabled_tools": tools}});
             call(&c, &line.to_string())
         };
         let loosening = || {
@@ -3987,23 +3987,18 @@ mod tests {
         );
     }
 
-    /// Agent 的模型與監督：雙向設定 (supervises、supervisors)、清除；自己、三層、不存在、超過上限、
-    /// 非法模型 (選項、大小寫) 都拒絕且不改設定；新增監督關係時稽核記 loosening，只改模型時不記
+    /// Agent 的模型與 permission mode：存檔、清除；非法模型 (選項、大小寫)、bypassPermissions 與變形、
+    /// 已移除的監督欄位都拒絕且不改設定；permission mode 放寬時稽核記 loosening，只改模型時不記
     #[test]
-    fn agents_save_sets_model_and_supervision() {
+    fn agents_save_sets_model_and_permission_mode() {
         let (_t, c) = ctx();
-        let mut cfg = Config::load(&c.home).unwrap();
-        for n in ["a", "b", "lead"] {
-            cfg.agents.insert(n.into(), crate::agents::AgentEntry::default());
-        }
-        cfg.save(&c.home).unwrap();
-        let save_mode = |name: &str, model: Value, mode: Value, sup: Value, sors: Value| {
+        let save_mode = |name: &str, model: Value, mode: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": name, "environment": "default",
-                "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors, "coordinates": []}});
+                "model": model, "permission_mode": mode, "coordinates": []}});
             call(&c, &line.to_string())
         };
-        let save = |name: &str, model: Value, sup: Value, sors: Value| save_mode(name, model, Value::Null, sup, sors);
+        let save = |name: &str, model: Value| save_mode(name, model, Value::Null);
         let loosening = || {
             audit_lines(&c)
                 .lines()
@@ -4012,126 +4007,42 @@ mod tests {
                 .unwrap()
                 .contains(r#""loosening":true"#)
         };
-        // 新增 supervisor 並分派 Agent
-        assert_eq!(save("boss", json!("opus"), json!(["a", "b"]), json!([]))["ok"], true);
-        let cfg = Config::load(&c.home).unwrap();
-        assert_eq!(cfg.agents["boss"].supervises, ["a", "b"]);
-        assert_eq!(cfg.agents["boss"].model.as_deref(), Some("opus"));
-        assert!(loosening());
+        assert_eq!(save("boss", json!("opus"))["ok"], true);
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["boss"].model.as_deref(),
+            Some("opus")
+        );
         // 只改模型：不是放寬
-        assert_eq!(save("boss", json!("sonnet"), json!(["a", "b"]), json!([]))["ok"], true);
+        assert_eq!(save("boss", json!("sonnet"))["ok"], true);
         assert!(!loosening());
         // permission mode：plan 收緊、auto 放寬；bypassPermissions 與變形拒絕，設定不變
-        let sup = json!(["a", "b"]);
-        assert_eq!(
-            save_mode("boss", json!("sonnet"), json!("plan"), sup.clone(), json!([]))["ok"],
-            true
-        );
+        assert_eq!(save_mode("boss", json!("sonnet"), json!("plan"))["ok"], true);
         assert!(!loosening());
-        assert_eq!(
-            save_mode("boss", json!("sonnet"), json!("auto"), sup.clone(), json!([]))["ok"],
-            true
-        );
+        assert_eq!(save_mode("boss", json!("sonnet"), json!("auto"))["ok"], true);
         assert!(loosening());
-        assert_eq!(
-            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
-            Some("auto")
-        );
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits"] {
             assert!(
-                save_mode("boss", json!("sonnet"), json!(bad), sup.clone(), json!([]))["error"].is_string(),
+                save_mode("boss", json!("sonnet"), json!(bad))["error"].is_string(),
                 "{bad}"
             );
         }
-        assert_eq!(
-            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
-            Some("auto")
-        );
-        assert_eq!(save("boss", json!("sonnet"), sup, json!([]))["ok"], true);
-        assert!(Config::load(&c.home).unwrap().agents["boss"].permission_mode.is_none());
-        // Agent 這一側設定 supervisor：lead 加入、boss 移除
-        assert_eq!(save("a", Value::Null, json!([]), json!(["lead"]))["ok"], true);
-        let cfg = Config::load(&c.home).unwrap();
-        assert_eq!(cfg.agents["lead"].supervises, ["a"]);
-        assert_eq!(cfg.agents["boss"].supervises, ["b"]);
-        assert!(loosening());
-        assert_eq!(
-            super::super::web_agents::supervisors_of(&cfg, "a"),
-            ["lead"],
-            "agents.get lists who supervises it"
-        );
-        let list = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
-        let row = |n: &str| {
-            list["result"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["name"] == n)
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(row("boss")["supervises"], json!(["b"]));
-        assert_eq!(row("a")["supervises"], json!([]));
-        // 拒絕的情況：設定不變
-        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
-        for (name, model, sup, sors, why) in [
-            ("a", Value::Null, json!(["a"]), json!([]), "itself"),
-            ("a", Value::Null, json!([]), json!(["a"]), "supervised by itself"),
-            (
-                "lead",
-                Value::Null,
-                json!(["a"]),
-                json!(["boss"]),
-                "supervisor supervised (three levels)",
-            ),
-            (
-                "b",
-                Value::Null,
-                json!(["a"]),
-                json!(["boss"]),
-                "supervised agent supervising",
-            ),
-            ("x", Value::Null, json!(["ghost"]), json!([]), "no such agent"),
-            ("x", Value::Null, json!([]), json!(["ghost"]), "no such supervisor"),
-            (
-                "x",
-                json!("--dangerously-skip-permissions"),
-                json!([]),
-                json!([]),
-                "option as model",
-            ),
-            ("x", json!("Opus"), json!([]), json!([]), "upper case model"),
-            ("x", Value::Null, json!(["../a"]), json!([]), "path traversal"),
-            ("x", Value::Null, json!(["a", "a"]), json!([]), "duplicate"),
+        for (model, why) in [
+            (json!("--dangerously-skip-permissions"), "option as model"),
+            (json!("Opus"), "upper case model"),
         ] {
-            let r = save(name, model, sup, sors);
+            let r = save("x", model);
             assert!(r["ok"] != true && r["error"].is_string(), "{why}: {r}");
         }
+        let removed = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+            "name": "boss", "environment": "default", "model": null, "permission_mode": null,
+            "supervises": ["x"], "supervisors": [], "coordinates": []}});
+        assert!(call(&c, &removed.to_string())["error"].is_string(), "removed fields");
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
-        let mut cfg = Config::load(&c.home).unwrap();
-        for i in 0..17 {
-            cfg.agents.insert(format!("w{i}"), crate::agents::AgentEntry::default());
-        }
-        cfg.save(&c.home).unwrap();
-        let many: Vec<String> = (0..17).map(|i| format!("w{i}")).collect();
-        assert!(
-            save("boss", Value::Null, json!(many), json!([]))["error"].is_string(),
-            "17 agents"
-        );
-        assert_eq!(
-            save("boss", Value::Null, json!(many[..16]), json!([]))["ok"],
-            true,
-            "16 agents"
-        );
         // 清除
-        assert_eq!(save("boss", Value::Null, json!([]), json!([]))["ok"], true);
-        assert_eq!(save("a", Value::Null, json!([]), json!([]))["ok"], true);
+        assert_eq!(save("boss", Value::Null)["ok"], true);
         let cfg = Config::load(&c.home).unwrap();
-        assert!(
-            cfg.agents
-                .values()
-                .all(|a| a.supervises.is_empty() && a.model.is_none())
-        );
+        assert!(cfg.agents["boss"].model.is_none() && cfg.agents["boss"].permission_mode.is_none());
     }
 
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
@@ -4143,7 +4054,7 @@ mod tests {
         cfg.agents.insert(
             "y".into(),
             crate::agents::AgentEntry {
-                supervises: vec!["x".into()],
+                coordinates: vec!["x".into()],
                 ..Default::default()
             },
         );
@@ -4199,8 +4110,8 @@ mod tests {
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("y"));
         assert!(
-            cfg.agents["y"].supervises.is_empty(),
-            "the supervisor no longer lists it"
+            cfg.agents["y"].coordinates.is_empty(),
+            "the coordinator no longer lists it"
         );
         assert!(!c.home.path(crate::claude::AGENTS_DIR).join("x").exists());
         assert!(audit_lines(&c).contains(r#""op":"remove""#));
@@ -4228,7 +4139,7 @@ mod tests {
         cfg.agents.insert(
             "y".into(),
             crate::agents::AgentEntry {
-                supervises: vec!["x".into()],
+                coordinates: vec!["x".into()],
                 ..Default::default()
             },
         );
@@ -4275,7 +4186,6 @@ mod tests {
         }
         s.register_repo("x", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
         s.todo_add("x", "todo", None).unwrap();
-        s.guidance_add("y", "x", "advice", None).unwrap();
         let hunk = crate::tasks::checklists::Hunk {
             file: "a.rs".into(),
             start: 1,
@@ -4302,9 +4212,7 @@ mod tests {
         );
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("z"));
-        assert_eq!(cfg.agents["y"].supervises, ["z"], "the supervisor follows the rename");
-        assert_eq!(s.guidance_pending("z").unwrap(), 1);
-        assert_eq!(s.guidance_pending("x").unwrap(), 0);
+        assert_eq!(cfg.agents["y"].coordinates, ["z"], "the coordinator follows the rename");
         assert_eq!(s.checklists(Some("z")).unwrap().len(), 1);
         assert!(s.checklists(Some("x")).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(ws.join("z/CLAUDE.md")).unwrap(), "memory");
@@ -4752,7 +4660,7 @@ mod tests {
         assert_eq!(r["ok"], false, "{r}");
     }
 
-    /// dashboard.get：格數依範圍、誘餌鎖與指導文字都經遮蔽
+    /// dashboard.get：格數依範圍、誘餌鎖
     #[test]
     fn dashboard_get_aggregates_and_masks() {
         let (_t, c) = ctx();
@@ -4765,19 +4673,11 @@ mod tests {
             assert_eq!(r["result"]["trend"].as_array().unwrap().len(), n, "{range}");
             assert_eq!(r["result"]["decoys"], json!([]), "{r}");
         }
-        let store = Store::open(&c.home).unwrap();
-        store
-            .guidance_add("lead", "main", "token topsecretvalue\u{202e}x", None)
-            .unwrap();
-        drop(store);
         super::super::decoy::lock(&c.home, "web", "/opt/backup/.env", &["open".into()]).unwrap();
         let r = call(
             &c,
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
         );
-        let text = r["result"]["guidance"][0]["text"].as_str().unwrap();
-        assert!(!text.contains("topsecretvalue"), "{text}");
-        assert_eq!(r["result"]["guidance"][0]["from"], "lead");
         assert_eq!(r["result"]["decoys"][0]["environment"], "web");
         assert_eq!(r["result"]["decoys"][0]["events"], json!(["open"]));
         // 設定中的 Agent、Environment 的固定 IP、登記的 repo、系統趨勢 (與長條同格數)

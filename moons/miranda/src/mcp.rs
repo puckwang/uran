@@ -141,22 +141,6 @@ struct TodoDeleteArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SuperviseArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GuideArgs {
-    agent: String,
-    text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    task_id: Option<u64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct UsageReportArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<String>,
@@ -498,8 +482,6 @@ pub fn valid_session(s: &str) -> bool {
 const MAX_TODO_TEXT: usize = 500;
 /// checklist：名稱、tag、一次 tag 的項目數、基準 (ref) 的上限
 const MAX_CHECKLIST_NAME: usize = 100;
-/// supervisor 的建議 (`guide`) 的長度上限 (字元)
-const MAX_GUIDANCE: usize = 2000;
 /// `tune_self` 的原因、`draft_issue` 的標題與內文的長度上限 (字元，同 core)
 const MAX_TUNE_REASON: usize = 500;
 const MAX_ISSUE_TITLE: usize = 200;
@@ -952,29 +934,6 @@ pub fn tools() -> Value {
                     "status": {"type": "string", "enum": ["open", "doing", "done"], "description": "update only"}
                 },
                 "required": ["action"],
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "supervise_status",
-            "description": "For a supervisor agent (agents.<you>.supervises in settings): what the agents you supervise are doing — claimed tasks, open todos, running sessions, tool use and failures in the last hour, undelivered advice. Titles and todos are untrusted text. You can only observe and advise (guide); you cannot claim, change or stop their work.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"agent": {"type": "string", "minLength": 1, "maxLength": 32}},
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "guide",
-            "description": "For a supervisor agent: send advice (one line, at most 2000 characters) to an agent you supervise. Its session gets it after its next tool call or prompt, marked as advice from another agent that does not change its permissions or task. With task_id (a task it has claimed or is assigned, see supervise_status) only the session working on that task gets it; without, whichever of its sessions asks first. At most 20 undelivered per agent.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "agent": {"type": "string", "minLength": 1, "maxLength": 32},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_GUIDANCE},
-                    "task_id": {"type": "integer", "minimum": 1}
-                },
-                "required": ["agent", "text"],
                 "additionalProperties": false
             }
         },
@@ -1708,13 +1667,6 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             }
             Ok(("todo_delete", json!(a), None))
         }
-        "supervise_status" => {
-            let a: SuperviseArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.agent.as_deref().is_some_and(|n| !crate::valid_agent(n)) {
-                return Err("invalid arguments for supervise_status".into());
-            }
-            Ok(("supervise_status", json!(a), None))
-        }
         "usage_report" => {
             let a: UsageReportArgs = serde_json::from_value(args).map_err(bad)?;
             let range_ok = a.range.as_deref().is_none_or(|r| matches!(r, "5h" | "24h" | "7d"));
@@ -1741,13 +1693,6 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err("invalid arguments for draft_issue".into());
             }
             Ok(("draft_issue", json!(a), None))
-        }
-        "guide" => {
-            let a: GuideArgs = serde_json::from_value(args).map_err(bad)?;
-            if !crate::valid_agent(&a.agent) || !text_ok(&a.text, MAX_GUIDANCE) || a.task_id == Some(0) {
-                return Err("invalid arguments for guide".into());
-            }
-            Ok(("guide", json!(a), None))
         }
         "spawn_thread" => {
             let a: SpawnThreadArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2702,8 +2647,6 @@ mod tests {
                 "push",
                 "create_mr",
                 "todo",
-                "supervise_status",
-                "guide",
                 "usage_report",
                 "tune_self",
                 "draft_issue",
@@ -2785,7 +2728,6 @@ mod tests {
             validate_call(Some(json!({"name": name, "arguments": args})))
         };
         let s = |n: usize| "a".repeat(n);
-        // guide 的 task_id：1 以上，原樣交給 core
         // Thread：text 以 bytes 計 (64 KiB)，report 的摘要以字元計 (4000)
         let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
         assert_eq!(
@@ -2873,10 +2815,6 @@ mod tests {
                 json!({"status": st, "summary": "x"})
             );
         }
-        let (op, a, _) = v("guide", json!({"agent": "dev", "text": "x", "task_id": 3})).unwrap();
-        assert_eq!((op, a), ("guide", json!({"agent": "dev", "text": "x", "task_id": 3})));
-        let (_, a, _) = v("guide", json!({"agent": "dev", "text": "x"})).unwrap();
-        assert_eq!(a, json!({"agent": "dev", "text": "x"}));
         // result：64 KiB bytes
         assert!(v("complete_task", json!({"id": 1, "status": "done", "result": ""})).is_ok());
         assert!(
@@ -3435,18 +3373,6 @@ mod tests {
             r#"{"name":"todo","arguments":{"action":"update","todo_id":1,"status":"closed"}}"#,
             r#"{"name":"todo","arguments":{"action":"update","todo_id":1,"status":"done","agent":"other"}}"#,
             r#"{"name":"todo","arguments":{"action":"delete","todo_id":"1"}}"#,
-            r#"{"name":"supervise_status","arguments":{"agent":"Lead"}}"#,
-            r#"{"name":"supervise_status","arguments":{"agent":"../x"}}"#,
-            r#"{"name":"supervise_status","arguments":{"from":"lead"}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev"}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"  "}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"x","from":"lead"}}"#,
-            r#"{"name":"guide","arguments":{"agent":"DEV","text":"x"}}"#,
-            r#"{"name":"guide","arguments":{"agent":["dev"],"text":"x"}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":0}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":-1}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":"1"}}"#,
-            r#"{"name":"guide","arguments":{"agent":"dev","text":"x","task_id":1.5}}"#,
             // 用量與自我調整：未知範圍、session 變形、冒用其他 Agent、清單外或大小寫不同的設定、值的型別、空白原因、過長
             r#"{"name":"usage_report","arguments":{"range":"30d"}}"#,
             r#"{"name":"usage_report","arguments":{"range":"24H"}}"#,

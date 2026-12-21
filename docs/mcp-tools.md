@@ -66,19 +66,6 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 任務回到等待中並指定給對方，由對方 claim
     - 核准：對方沒有執行中的 session，且不能直接接手時
 
-## supervisor
-
-只限 [`supervises`](configuration.md#agents名稱) 列出的 Agent，設計見 [Supervisor](tasks.md#supervisor)。
-
-- `supervise_status`：被監督 Agent 的任務、todo、session
-    - 最近 1 小時的 tool 使用
-    - 開關：`supervises`
-- `guide`：送建議給被監督 Agent，單行 ≤ 2000 字元
-    - 帶 `task_id` 時只給處理那個任務的 session；任務要是對方 claim 中或指定給對方的
-    - 未取走的超過 20 則時拒絕
-    - 對方只在符合任務與規則時採用，不改權限
-    - 開關：`supervises`
-
 ## 用量與自我調整
 
 Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明與 `usage_report` 的結果中 (不另外放 skill，不佔每個 session 的 context)。
@@ -88,7 +75,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 目前的設定與可調範圍、今天還能調幾次
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
-    - 只有低風險的欄位；權限、網路、秘密、Environment、監督與指揮關係不能調
+    - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
     - 請求要來自自己的 Environment；每 24 小時 10 次
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue

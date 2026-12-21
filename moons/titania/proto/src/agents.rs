@@ -419,7 +419,7 @@ pub struct Rename {
     pub to: Name,
 }
 
-/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、監督與指揮)
+/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、指揮)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSave {
@@ -431,10 +431,6 @@ pub struct AgentSave {
     /// `permissions.defaultMode`；`null` 為 settings.json 的值
     #[serde(deserialize_with = "required_permission_mode")]
     pub permission_mode: Option<PermissionMode>,
-    /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
-    pub supervises: Names<16>,
-    /// 監督這個 Agent 的 Agent (Agent 上限 64)；存檔時更新它們的 `supervises`
-    pub supervisors: Names<64>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
     pub coordinates: Names<16>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
@@ -833,10 +829,6 @@ pub struct AgentDetail {
     pub model: Option<String>,
     /// `permissions.defaultMode`；`None` 為 settings.json 的值
     pub permission_mode: Option<String>,
-    /// 這個 Agent 監督的 Agent
-    pub supervises: Vec<String>,
-    /// 監督這個 Agent 的 Agent
-    pub supervisors: Vec<String>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent
     pub coordinates: Vec<String>,
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
@@ -1610,14 +1602,13 @@ mod tests {
             assert!(de::<ByName>(bad).is_err(), "{bad}");
         }
         let ok = r#"{"name":"rev","environment":"default",
-            "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[],"coordinates":["c"]}"#;
+            "model":"opus","permission_mode":"acceptEdits","coordinates":["c"]}"#;
         let a = de::<AgentSave>(ok).unwrap();
         assert_eq!(
             a.permission_mode.as_ref().map(PermissionMode::as_str),
             Some("acceptEdits")
         );
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
-        assert_eq!(a.supervises.items().len(), 2);
         assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
         assert_eq!(a.parallel.get(), 1, "omitted parallel is 1");
         for good in [
@@ -1629,10 +1620,6 @@ mod tests {
             ok.replace("\"acceptEdits\"", "\"plan\""),
             ok.replace("\"acceptEdits\"", "\"auto\""),
             ok.replace("\"acceptEdits\"", "\"dontAsk\""),
-            ok.replace(
-                "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
-                "\"supervises\":[],\"supervisors\":[\"lead\"]",
-            ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
@@ -1661,9 +1648,11 @@ mod tests {
         }
         let sixteen: Vec<String> = (0..16).map(|i| format!("\"a{i}\"")).collect();
         let seventeen = format!("{},\"a16\"", sixteen.join(","));
-        assert!(de::<AgentSave>(&ok.replace("\"a\",\"b\"", &sixteen.join(","))).is_ok());
+        assert!(de::<AgentSave>(&ok.replace("[\"c\"]", &format!("[{}]", sixteen.join(",")))).is_ok());
         for bad in [
-            // Auto 已移除：舊的欄位拒絕
+            // Auto、Supervisor 已移除：舊的欄位拒絕
+            ok.replace("\"coordinates\"", "\"supervises\":[],\"coordinates\""),
+            ok.replace("\"coordinates\"", "\"supervisors\":[],\"coordinates\""),
             ok.replace(
                 "\"environment\":\"default\",",
                 "\"environment\":\"default\",\"concurrency\":2,",
@@ -1701,16 +1690,6 @@ mod tests {
                 "\"permission_mode\":\"acceptEdits\"",
                 "\"permission_mode\":\"plan\",\"permission_mode\":\"bypassPermissions\"",
             ),
-            // 監督：名稱規則、路徑穿越、重複、超過上限、省略、未知欄位
-            ok.replace("[\"a\",\"b\"]", "[\"../a\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"A\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"a\",\"a\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"a \"]"),
-            ok.replace("[\"a\",\"b\"]", "\"a\""),
-            ok.replace("\"a\",\"b\"", &seventeen),
-            ok.replace("\"supervisors\":[]", "\"supervisors\":[\"x\",\"x\"]"),
-            ok.replace(",\"supervisors\":[]", ""),
-            ok.replace("\"supervisors\":[]", "\"supervisors\":[],\"supervised\":[]"),
             // 指揮：名稱規則、路徑穿越、大小寫、bidi、重複、超過上限、型別混淆、省略、重複的 key
             ok.replace("[\"c\"]", "[\"../c\"]"),
             ok.replace("[\"c\"]", "[\"C\"]"),

@@ -232,9 +232,6 @@ pub struct AgentEntry {
     /// 不可為 `bypassPermissions` ([`valid_permission_mode`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// 監督的 Agent (只觀察與給建議，見 docs/tasks.md)；被監督的 Agent 不能再監督別人 (兩層)
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub supervises: Vec<String>,
     /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
@@ -324,7 +321,6 @@ impl Default for AgentEntry {
             environment: DEFAULT_ENV.into(),
             model: None,
             permission_mode: None,
-            supervises: Vec::new(),
             coordinates: Vec::new(),
             approves: None,
             icon: None,
@@ -339,8 +335,6 @@ impl Default for AgentEntry {
     }
 }
 
-/// 一個 supervisor 最多監督幾個 Agent
-pub const MAX_SUPERVISES: usize = 16;
 /// `coordinates` 的上限
 pub const MAX_COORDINATES: usize = 16;
 
@@ -428,26 +422,6 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 uran_web_proto::admin::PERMISSION_MODES.join(", ")
             )));
         }
-        if a.supervises.len() > MAX_SUPERVISES {
-            return Err(Error::new(format!(
-                "agents.{name}.supervises: at most {MAX_SUPERVISES} agents"
-            )));
-        }
-        for (i, s) in a.supervises.iter().enumerate() {
-            let target = agents
-                .get(s)
-                .ok_or_else(|| Error::new(format!("agents.{name}.supervises: no agent {s:?}")))?;
-            if s == name || a.supervises[..i].contains(s) {
-                return Err(Error::new(format!(
-                    "agents.{name}.supervises: {s} is itself or listed twice"
-                )));
-            }
-            if !target.supervises.is_empty() {
-                return Err(Error::new(format!(
-                    "agents.{name}.supervises: {s} supervises other agents (only two levels)"
-                )));
-            }
-        }
         if let Some(i) = &a.icon
             && !uran_web_proto::agents::AGENT_ICONS.contains(&i.as_str())
         {
@@ -517,13 +491,6 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     crate::permits::APPROVABLE.join(", ")
                 )));
             }
-        }
-        if !a.supervises.is_empty()
-            && let Some((other, _)) = agents.iter().find(|(_, o)| o.supervises.contains(name))
-        {
-            return Err(Error::new(format!(
-                "agents.{name} is supervised by {other}, so it cannot supervise (only two levels)"
-            )));
         }
     }
     Ok(())
@@ -768,9 +735,9 @@ mod tests {
         );
     }
 
-    /// 模型名稱與兩層的監督：自己、重複、不存在、被監督者再監督、supervisor 被監督都拒絕
+    /// 模型名稱：別名與完整名稱可以；選項、大寫、空白、控制字元、太長都拒絕
     #[test]
-    fn models_and_supervisors_are_checked() {
+    fn models_are_checked() {
         for ok in ["opus", "sonnet", "claude-opus-5-5", "opus[1m]", "claude-haiku-5-5"] {
             assert!(valid_model(ok), "{ok}");
         }
@@ -787,32 +754,6 @@ mod tests {
             assert!(!valid_model(bad), "{bad}");
         }
         let envs = BTreeMap::new();
-        let with = |list: &[(&str, &[&str])]| {
-            let agents: BTreeMap<String, AgentEntry> = list
-                .iter()
-                .map(|(n, s)| {
-                    let a = AgentEntry {
-                        supervises: s.iter().map(|x| x.to_string()).collect(),
-                        ..Default::default()
-                    };
-                    (n.to_string(), a)
-                })
-                .collect();
-            check(&envs, &agents)
-        };
-        assert!(with(&[("lead", &["a", "b"]), ("a", &[]), ("b", &[])]).is_ok());
-        assert!(
-            with(&[("lead", &["a"]), ("lead2", &["a"]), ("a", &[])]).is_ok(),
-            "two supervisors"
-        );
-        assert!(with(&[("lead", &["lead"])]).is_err());
-        assert!(with(&[("lead", &["a", "a"]), ("a", &[])]).is_err());
-        assert!(with(&[("lead", &["ghost"])]).is_err());
-        assert!(
-            with(&[("top", &["lead"]), ("lead", &["a"]), ("a", &[])]).is_err(),
-            "three levels"
-        );
-        assert!(with(&[("a", &["b"]), ("b", &["a"])]).is_err(), "cycle");
         let mut bad_model = BTreeMap::new();
         bad_model.insert(
             "a".to_string(),

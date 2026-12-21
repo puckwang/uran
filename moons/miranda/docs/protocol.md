@@ -89,10 +89,6 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `text`、`status`，至少一個 | | |
 | | `status`：`open`、`doing`、`done` | | |
 | `todo_delete` | `todo_id` | | |
-| `supervise_status` | `agent`：選用，Agent 名稱；省略時為全部被監督的 | `{untrusted: true, note, agents}`：每個 Agent 的 `claimed_tasks`、`todos`、`sessions`、`tools_last_hour`、`last_activity`、`undelivered_guidance` | |
-| | | 不在自己的 `supervises` 時拒絕 | |
-| `guide` | `agent`：Agent 名稱；`task_id`：選用，≥ 1，只給處理那個任務的 session | `guidance_id`、`agent`、`task_id`、`pending` | |
-| | `text`：1..=2000 字元，不可只有空白 | 不在自己的 `supervises`、未取走的超過 20 則時拒絕 | |
 | `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
 | `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
@@ -228,14 +224,6 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | core 收下，含超過每分鐘上限而丟棄的 | 204 |
 | core 沒有連線或拒絕 | 503 |
 
-`POST /hook/guidance`：hook `/opt/uran/hooks/guidance` 取得 supervisor 給自己的建議 ([uran Task List](../../../docs/tasks.md#supervisor))，交給 claude 後確認送達。入口檢查同 `/mcp`。body 為 `{}` (取得還沒確認的建議，每則有 `id`) 或 `{"ack": [id, …]}` (確認送達：1 到 5 個正整數；重複的 key、其他欄位拒絕)；其他 body 回 400。
-
-| 結果 | 回應 |
-|---|---|
-| 格式不符 | 400 |
-| 成功 | 200，`{"guidance": [{id, from, text, created, task_id?}]}`，最多 5 則，確認送達後不再回傳；指定任務的只給處理那個任務的 session (`X-Uran-Session`) |
-| core 沒有連線或拒絕 | 503 |
-
 `POST /hook/quota`：statusLine `/opt/uran/hooks/statusline` 回報的訂閱配額 ([uran Task List](../../../docs/tasks.md#訂閱配額))。入口檢查同 `/mcp`。
 
 | 欄位 | 規則 |
@@ -259,7 +247,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
-`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/guidance` 以 op `guidance_take` (args 為 `{}`) 或 `guidance_ack` (args 為 `{"ids": […]}`) 轉送；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
 
 ## 結果格式
 

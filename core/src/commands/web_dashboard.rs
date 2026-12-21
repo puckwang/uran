@@ -7,7 +7,7 @@ use uran_web_proto::admin::Range;
 use uran_web_proto::agents::ByName;
 use uran_web_proto::dashboard::{
     AgentActivity, AgentMeta, AgentRepoView, ApprovalStats, DashboardView, DecoyLockView, EnvIp, GitlabCounts,
-    GitlabEvent, GuidanceView, QuotaView, QuotaWindowView, ReviewView, SecurityEvent, TrendBucket,
+    GitlabEvent, QuotaView, QuotaWindowView, ReviewView, SecurityEvent, TrendBucket,
 };
 
 use super::web::{Masker, OpResult, audit_first, internal, to_value};
@@ -349,17 +349,6 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
                 items: u32_of(r.items),
                 tagged: u32_of(r.tagged),
                 tags: r.tags.into_iter().map(|(k, v)| (name(&k), u32_of(v))).collect(),
-            })
-            .collect(),
-        guidance: d
-            .guidance
-            .into_iter()
-            .map(|g| GuidanceView {
-                from: name(&g.from),
-                to: name(&g.to),
-                text: mask.text(&g.text, TEXT_CHARS),
-                created_ms: u64_of(g.created_ms),
-                delivered: g.delivered,
             })
             .collect(),
         decoys,

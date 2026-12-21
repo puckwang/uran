@@ -63,14 +63,11 @@
     - `default` 清除
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
-- `uran agent <名稱> --supervise <Agent,…>`：設定 Agent 的 [`supervises`](../configuration.md#agents名稱)，空字串清除
-    - 不符合兩層的規則時拒絕
-    - 可與 `--model` 一起用
 - `uran agent <名稱> --coordinate <Agent,…>`：設定 Agent 的 [`coordinates`](../configuration.md#agents名稱)，空字串清除
-    - 可與 `--model`、`--supervise` 一起用
+    - 可與 `--model` 一起用
     - 稽核 `agents` `set`，新增可指揮的 Agent 時記 `loosening`
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
-    - 不接受 `bypassPermissions`；可與 `--model`、`--supervise` 一起；下一個 session 生效
+    - 不接受 `bypassPermissions`；可與 `--model`、`--coordinate` 一起；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
 - `uran agent <名稱> --rename <新名稱>`：Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定
     - [說明](agents.md#改名)

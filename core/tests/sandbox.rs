@@ -1968,10 +1968,10 @@ fn code_tools_step_is_pinned() {
     assert!(compose.contains("URAN_LSP: ${URAN_LSP:-}"));
 }
 
-/// managed-settings：statusLine 與 guidance hook 指向唯讀掛載的固定腳本 (`/opt/uran/hooks`)，以 sh 執行
-/// (不依賴執行權限)；PostToolUse 保留用量回報 (report)，UserPromptSubmit 只有 guidance
+/// managed-settings：statusLine 與 hook 指向唯讀掛載的固定腳本 (`/opt/uran/hooks`)，以 sh 執行
+/// (不依賴執行權限)；PostToolUse 為用量回報 (report)，沒有 UserPromptSubmit
 #[test]
-fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
+fn managed_status_line_and_hooks_are_fixed_scripts() {
     let v: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
     assert_eq!(
         v["statusLine"],
@@ -1990,10 +1990,8 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
             })
             .collect()
     };
-    let post = commands("PostToolUse");
-    assert!(post.contains(&"sh /opt/uran/hooks/report".to_string()), "{post:?}");
-    assert!(post.contains(&"sh /opt/uran/hooks/guidance".to_string()), "{post:?}");
-    assert_eq!(commands("UserPromptSubmit"), ["sh /opt/uran/hooks/guidance"]);
+    assert_eq!(commands("PostToolUse"), ["sh /opt/uran/hooks/report"]);
+    assert!(v["hooks"].get("UserPromptSubmit").is_none());
     assert_eq!(
         commands("PreToolUse"),
         [
@@ -2004,7 +2002,7 @@ fn managed_status_line_and_guidance_hooks_are_fixed_scripts() {
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Read");
     assert_eq!(v["hooks"]["PreToolUse"][1]["matcher"], "Bash");
     // uran 的 hook 腳本都在唯讀掛載的 /opt/uran/hooks，且隨 binary 內嵌 (runtime/config/hooks)
-    for c in ["statusline", "guidance", "report", "read-gate", "bash-rules.py"] {
+    for c in ["statusline", "report", "read-gate", "bash-rules.py"] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
     }
 }
@@ -2114,115 +2112,6 @@ fn read_gate_hook_blocks_whole_reads_of_large_files() {
 }
 
 /// 配額與 token 的「已送出」紀錄只在送達 (5xx 以外的 HTTP 狀態) 後更新：送不出去的下次再送。需要 sh、jq
-/// guidance hook：PostToolUse 每個 session 最多每 30 秒問 miranda 一次，UserPromptSubmit 每次都問；
-/// 紀錄的時間被改寫 (未來、非數字、溢位、八進位、空白) 時不能用來讓 hook 出錯或永久不問，session 名稱不能指到其他路徑
-#[test]
-fn guidance_hook_throttles_post_tool_use() {
-    if linux_only("guidance_hook_throttles_post_tool_use") {
-        return;
-    }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook scripts: jq missing; skipped");
-        return;
-    }
-    let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
-    let home = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let calls = bin.path().join("calls");
-    // 假的 curl：記下一次呼叫，回沒有建議
-    std::fs::write(
-        bin.path().join("curl"),
-        format!(
-            "#!/bin/sh\necho x >> '{}'\necho '{{\"guidance\":[]}}'\n",
-            calls.display()
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let run = |event: &str, session: &str| -> bool {
-        let mut c = Command::new("sh")
-            .arg(format!("{hooks}/guidance"))
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
-            .env("HOME", home.path())
-            .env("URAN_AGENT", "main")
-            .env("URAN_SESSION", session)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        use std::io::Write as _;
-        c.stdin
-            .take()
-            .unwrap()
-            .write_all(serde_json::json!({"hook_event_name": event}).to_string().as_bytes())
-            .unwrap();
-        c.wait().unwrap().success()
-    };
-    let count = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
-    let sid = "0123456789abcdef";
-    assert!(run("PostToolUse", sid));
-    assert_eq!(count(), 1);
-    for _ in 0..3 {
-        assert!(run("PostToolUse", sid));
-    }
-    assert_eq!(count(), 1, "within 30 s: not asked again");
-    assert!(run("UserPromptSubmit", sid));
-    assert_eq!(count(), 2, "a new prompt always asks");
-    // 另一個 session 各自計算
-    assert!(run("PostToolUse", "fedcba9876543210"));
-    assert_eq!(count(), 3);
-    // 30 秒前的紀錄：再問一次
-    let mark = home.path().join(".cache/uran-hook").join(format!("guidance-{sid}"));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    std::fs::write(&mark, format!("{}\n", now - 31)).unwrap();
-    assert!(run("PostToolUse", sid));
-    assert_eq!(count(), 4);
-    // 改寫的紀錄：照常問 (exit 0)，並重寫成現在的時間
-    for bad in [
-        format!("{}", now + 3600),
-        "abc".to_string(),
-        "99999999999999999999999".to_string(),
-        "09".to_string(),
-        "-5".to_string(),
-        String::new(),
-        "1 2".to_string(),
-    ] {
-        std::fs::write(&mark, &bad).unwrap();
-        let before = count();
-        assert!(run("PostToolUse", sid), "{bad:?}");
-        assert_eq!(count(), before + 1, "{bad:?}");
-        let saved: u64 = std::fs::read_to_string(&mark).unwrap().trim().parse().unwrap();
-        assert!(saved >= now, "{bad:?}");
-    }
-    // session 名稱含路徑字元：不寫紀錄 (每次都問)，不寫到 .cache 以外
-    for evil in ["../../x", "a/b", "x y", "$(id)"] {
-        let before = count();
-        assert!(run("PostToolUse", evil));
-        assert!(run("PostToolUse", evil));
-        assert_eq!(count(), before + 2, "{evil}");
-    }
-    assert!(!home.path().join("x").exists());
-    let names: Vec<String> = std::fs::read_dir(home.path().join(".cache/uran-hook"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(names.iter().all(|n| n.starts_with("guidance-")), "{names:?}");
-    assert_eq!(names.len(), 2, "{names:?}");
-}
-
 #[test]
 fn hook_scripts_mark_sent_only_after_delivery() {
     if linux_only("hook_scripts_mark_sent_only_after_delivery") {
@@ -2597,12 +2486,6 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
         let o = c.wait_with_output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    // guidance：miranda 連不上 (名稱解析失敗) 時不輸出；不認得的事件不呼叫
-    for event in ["PostToolUse", "UserPromptSubmit", "Stop", "\"; rm -rf / #"] {
-        let input = serde_json::json!({"hook_event_name": event}).to_string();
-        assert_eq!(run("guidance", &input), (true, String::new()), "{event}");
-    }
-    assert_eq!(run("guidance", "not json"), (true, String::new()));
     // statusLine：預設印出模型與配額 (配額送不出去也不影響)
     let status = serde_json::json!({
         "model": {"display_name": "Opus"},

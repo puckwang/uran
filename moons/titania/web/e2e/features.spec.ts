@@ -1043,7 +1043,6 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await page.getByRole("group", { name: "時間範圍" }).getByRole("button", { name: "7 天" }).click();
   await expect(page.getByRole("group", { name: "時間範圍" }).getByRole("button", { name: "7 天" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("region", { name: "Review 進度" })).toContainText("14/20");
-  await expect(page.getByRole("region", { name: "Supervisor" })).toContainText("先跑完單元測試再 push");
   // 自訂：隱藏 Logs、加回訂閱配額、把系統改成大
   await page.locator(".ovtop").getByRole("button", { name: "自訂" }).click();
   await page.getByRole("button", { name: "隱藏 Logs" }).click();

@@ -28,6 +28,9 @@
 - WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
 - WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
 
+### Removed
+- **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
+
 ## [0.4.0] - 2026-12-21
 
 ### Security

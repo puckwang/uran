@@ -456,7 +456,7 @@ pub enum Op {
     WebSuppressed(WebSuppressed),
     /// 訂閱配額 (agent 的 statusLine 回報的最新一筆；agent 可以偽造，僅供參考)
     QuotaGet(Empty),
-    /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、supervisor 的指導、誘餌檔的鎖
+    /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、誘餌檔的鎖
     DashboardGet(DashboardArgs),
     /// 用量分析：範圍內各 session、model、tool 的 token 與金額
     UsageGet(crate::usage::UsageArgs),
@@ -1179,9 +1179,6 @@ pub struct AgentView {
     /// 設定內的 Agent；`false` 是已從設定移除、但還有 session 或 claim 中任務的名稱 (不可進入詳情)
     #[serde(default)]
     pub configured: bool,
-    /// 這個 Agent 監督的 Agent (不是 supervisor 時為空)
-    #[serde(default)]
-    pub supervises: Vec<String>,
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,

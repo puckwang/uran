@@ -46,8 +46,6 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
-#[path = "guidance.rs"]
-pub mod guidance;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
@@ -1283,7 +1281,7 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// Agent 改名：它的 repo 登記、todo、checklist、guidance、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
+    /// Agent 改名：它的 repo 登記、todo、checklist、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
     /// (任務各寫一筆事件)；已結束的任務 (claimed_by) 與稽核維持舊名 (歷史)。舊名已核准未使用的核准失效
     /// (之後建立的同名 Agent 不能用掉)。呼叫端先確認沒有 claim 中的任務與待核准
     /// `name` 在 repos 或 todos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
@@ -1308,8 +1306,6 @@ impl Store {
             exec("UPDATE auto_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE todos SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
-            exec("UPDATE guidance SET from_agent = ?2 WHERE from_agent = ?1")?;
-            exec("UPDATE guidance SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn

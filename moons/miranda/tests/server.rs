@@ -157,13 +157,13 @@ async fn tool_calls_carry_the_connection_source_only() {
     assert!(out.contains("error") || out.contains(r#""isError":true"#), "{out}");
     let (status, _) = http_to(
         port,
-        "/hook/guidance",
+        "/hook/quota",
         "POST",
         &[JSON, ("X-Uran-Agent", "srcprobe"), ("X-Uran-Source", "10.231.0.11")],
-        b"{}",
+        br#"{"five_hour":{"used_percentage":42,"resets_at":1796700000}}"#,
     )
     .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 204);
     let seen: Vec<_> = SEEN
         .lock()
         .unwrap()
@@ -177,7 +177,7 @@ async fn tool_calls_carry_the_connection_source_only() {
     // hook 不帶來源 (core 只在 checklist_gen 使用)
     assert!(
         seen.iter()
-            .filter(|(_, op, _)| op == "guidance_take")
+            .filter(|(_, op, _)| op == "quota_report")
             .all(|(_, _, s)| s.is_null()),
         "{seen:?}"
     );
@@ -588,68 +588,6 @@ async fn hook_events_are_forwarded_and_strict() {
     assert_eq!(http_to(port, "/hook", "GET", &id, b"").await.0, 405);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook", "POST", &id, ok).await.0, 503);
-}
-
-/// supervisor 的建議：/hook/guidance 與 /hook 相同的入口檢查；body 只接受 `{}`；agent 名稱來自 header；core 斷線時 503
-#[tokio::test]
-async fn guidance_is_taken_and_acked_with_the_session_agent_and_strict() {
-    let port = start(true).await;
-    let id = [JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Session", "0123456789abcdef")];
-    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, b"{}").await;
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (v["op"].as_str(), v["agent"].as_str()),
-        (Some("guidance_take"), Some("dev"))
-    );
-    assert_eq!(v["args"], json!({}));
-    // 確認送達：只轉送 ids (agent 來自 header)
-    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, br#"{"ack":[3,4]}"#).await;
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (v["op"].as_str(), v["agent"].as_str()),
-        (Some("guidance_ack"), Some("dev"))
-    );
-    assert_eq!(v["args"], json!({"ids": [3, 4]}));
-    for body in [
-        &br#"{"agent":"lead"}"#[..],
-        b"",
-        b"[]",
-        b"null",
-        b"not json",
-        br#"{"ack":[]}"#,
-        br#"{"ack":[0]}"#,
-        br#"{"ack":[-1]}"#,
-        br#"{"ack":["1"]}"#,
-        br#"{"ack":[1.5]}"#,
-        br#"{"ack":[1,2,3,4,5,6]}"#,
-        br#"{"ack":[18446744073709551615]}"#,
-        br#"{"ack":[1],"agent":"lead"}"#,
-        br#"{"ack":[1],"ack":[2]}"#,
-        br#"{"ack":1}"#,
-        br#"{"ids":[1]}"#,
-    ] {
-        assert_eq!(
-            http_to(port, "/hook/guidance", "POST", &id, body).await.0,
-            400,
-            "{}",
-            String::from_utf8_lossy(body)
-        );
-    }
-    for bad in [
-        vec![JSON],
-        vec![JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Agent", "lead")],
-        vec![("Content-Type", "text/plain"), ("X-Uran-Agent", "dev")],
-    ] {
-        let status = http_to(port, "/hook/guidance", "POST", &bad, b"{}").await.0;
-        assert!(matches!(status, 400 | 415), "{bad:?}: {status}");
-    }
-    let origin = [JSON, ("X-Uran-Agent", "dev"), ("Origin", "http://x")];
-    assert_eq!(http_to(port, "/hook/guidance", "POST", &origin, b"{}").await.0, 403);
-    assert_eq!(http_to(port, "/hook/guidance", "GET", &id, b"").await.0, 405);
-    let port = start(false).await;
-    assert_eq!(http_to(port, "/hook/guidance", "POST", &id, b"{}").await.0, 503);
 }
 
 /// statusLine 的配額：/hook/quota 與 /hook 相同的入口檢查；嚴格 schema；core 斷線時 503

@@ -589,9 +589,8 @@ pub fn remove_agent(
     // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
     store.chats_close_agent(name)?;
     cfg.agents.remove(name);
-    // 監督它的 supervisor 不再監督它
+    // 指揮它的 Agent 不再指揮它
     for a in cfg.agents.values_mut() {
-        a.supervises.retain(|n| n != name);
         a.coordinates.retain(|n| n != name);
     }
     cfg.check()?;
@@ -603,7 +602,6 @@ pub fn remove_agent(
 pub struct AgentSet<'a> {
     pub model: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
-    pub supervise: Option<&'a str>,
     pub coordinate: Option<&'a str>,
 }
 
@@ -616,14 +614,13 @@ fn name_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--supervise <Agent,…>`、`--coordinate <Agent,…>`：
-/// 沒有設定的 Agent 以預設值建立；設定經 [`crate::config::Config::check`] (模型名稱、permission mode、兩層的監督、
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…>`：
+/// 沒有設定的 Agent 以預設值建立；設定經 [`crate::config::Config::check`] (模型名稱、permission mode、
 /// 指揮的 Agent) 後才存檔，並寫稽核。多了可指揮的 Agent 記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     let AgentSet {
         model,
         permission_mode,
-        supervise,
         coordinate,
     } = set;
     let name = parse_name(name)?.to_string();
@@ -643,19 +640,15 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     }
     let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
         > crate::agents::permission_mode_rank(mode_before.as_deref());
-    if let Some(s) = supervise {
-        entry.supervises = name_list(s);
-    }
     let mut loosening = loosening;
     if let Some(c) = coordinate {
         let next = name_list(c);
         loosening |= next.iter().any(|n| !entry.coordinates.contains(n));
         entry.coordinates = next;
     }
-    let (m, p, s, c) = (
+    let (m, p, c) = (
         entry.model.clone(),
         entry.permission_mode.clone(),
-        entry.supervises.clone(),
         entry.coordinates.clone(),
     );
     cfg.check()?;
@@ -663,15 +656,14 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     ctx.cfg = cfg;
     super::policy::audit(
         ctx,
-        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p, "supervises": s,
+        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
                            "coordinates": c, "loosening": loosening}),
     );
     let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
     println!(
-        "agent {name}: model {}, permission mode {}, supervises {}, coordinates {} (applies to the next session)",
+        "agent {name}: model {}, permission mode {}, coordinates {} (applies to the next session)",
         m.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
-        list(&s),
         list(&c)
     );
     Ok(())
@@ -801,7 +793,7 @@ pub fn rename_agent(
     for n in next
         .agents
         .values_mut()
-        .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut()))
+        .flat_map(|a| a.coordinates.iter_mut())
         .filter(|n| *n == old)
     {
         *n = new.to_string();
