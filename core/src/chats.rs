@@ -638,7 +638,7 @@ impl Store {
     /// 2. 刪除 `closed` 滿 [`KEEP_DAYS`] 天的
     /// 3. 合計超過 `max_total` 時依最後活動由舊到新刪除 `closed` 的；仍超過時再刪除 `idle`、`failed` 的 (回合進行中的不刪)
     ///
-    /// 刪除的對話，Auto 執行紀錄的 `chat_id` 一併清除。回傳刪除的 id (呼叫端刪除事件檔)
+    /// 刪除的對話，Auto 執行紀錄的 `chat_id` 一併清除；Thread 還沒結束的任務依封存的規則結束。回傳刪除的 id (呼叫端刪除事件檔)
     pub fn chats_prune(&self, now_ms: i64, max_total: u64) -> Result<Vec<String>> {
         let cutoff = now_ms - KEEP_DAYS * 86_400_000;
         self.immediate(|| {
@@ -672,6 +672,7 @@ impl Store {
                 gone.push(c.id);
             }
             for id in &gone {
+                self.thread_task_end_deleted(id)?;
                 self.conn
                     .execute("DELETE FROM chats WHERE id = ?1", [id])
                     .map_err(|e| self.db(e))?;
@@ -984,6 +985,30 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// 刪除 Thread 之前 ([`Store::chats_prune`] 的 transaction 內)：它還沒結束的任務依封存的規則結束
+    /// (`idle`、`review` 為 done，`failed` 為 failed；已封存的依封存前的狀態)，寫任務事件與稽核。
+    /// 只結束由那段 Thread 的 Agent claim 中的 (同 [`Store::thread_tasks_end`])
+    fn thread_task_end_deleted(&self, chat: &str) -> Result<()> {
+        let row: Option<(i64, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT t.id, t.claimed_by, CASE WHEN c.state = 'closed' THEN c.closed_from ELSE c.state END
+                 FROM tasks t JOIN chats c ON c.id = t.chat_id
+                 WHERE c.id = ?1 AND t.source = 'thread' AND t.status = 'claimed' AND t.claimed_by = c.agent",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        let Some((id, by, from)) = row else { return Ok(()) };
+        let status = if from.as_deref() == Some("failed") {
+            Status::Failed
+        } else {
+            Status::Done
+        };
+        self.complete(id, &by, status, "the thread was deleted by cleanup")
     }
 
     /// 任務被取消、Thread 的回合還在進行中：(Thread, 任務)。daemon 停止這些回合
@@ -2564,6 +2589,61 @@ mod tests {
             )
             .unwrap();
         assert!(s.chats_prune(now, 1000).unwrap().is_empty());
+    }
+
+    /// 刪除有任務的 Thread (合計超過上限、30 天清理)：還沒結束的任務依封存規則結束 (待審查、閒置為 done，
+    /// 失敗為 failed，已封存的依封存前的狀態)，事件記 "the thread was deleted by cleanup"；之後 Agent 不再持有任務
+    #[test]
+    fn pruned_threads_end_their_tasks() {
+        let (_d, s) = store();
+        let day = 86_400_000;
+        let now = 100 * day;
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let ids: Vec<String> = (1..=4).map(uuid).collect();
+        let th: Vec<Chat> = ids.iter().map(|id| spawn_with_task(&s, id, A, 1, None)).collect();
+        for id in &ids {
+            s.chat_transition(id, Transition::StartTurn).unwrap();
+        }
+        s.chat_transition(&ids[0], Transition::TurnReview).unwrap();
+        s.chat_transition(&ids[1], Transition::TurnFailed).unwrap();
+        s.chat_transition(&ids[2], Transition::TurnDone).unwrap();
+        s.chat_transition(&ids[3], Transition::TurnFailed).unwrap();
+        // 4：已封存 (封存前為失敗)，tick 還沒結束它的任務
+        s.chat_transition(&ids[3], Transition::Close).unwrap();
+        let set = |id: &str, updated: i64, bytes: i64| {
+            s.conn
+                .execute(
+                    "UPDATE chats SET updated_ms = ?2, bytes = ?3 WHERE id = ?1",
+                    params![id, updated, bytes],
+                )
+                .unwrap();
+        };
+        // 主對話留著 (最新)；4 已封存 31 天 → 刪；1、2、3 超過合計上限 → 依序刪
+        set(A, now, 10);
+        set(&ids[0], now - 3 * day, 100);
+        set(&ids[1], now - 2 * day, 100);
+        set(&ids[2], now - day, 100);
+        set(&ids[3], now - 31 * day, 100);
+        let gone = s.chats_prune(now, 10).unwrap();
+        assert_eq!(gone, [ids[3].clone(), ids[0].clone(), ids[1].clone(), ids[2].clone()]);
+        let task = |c: &Chat| s.get(c.task_id.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            th.iter().map(|c| task(c).status).collect::<Vec<_>>(),
+            [Status::Done, Status::Failed, Status::Done, Status::Failed]
+        );
+        for c in &th {
+            let t = task(c);
+            assert_eq!(t.result.as_deref(), Some("the thread was deleted by cleanup"));
+            assert!(
+                s.task_events(t.id, 50)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.2 == t.status.as_str())
+            );
+        }
+        assert!(s.claimed_by("dev").unwrap().is_empty(), "dev can be renamed or deleted");
+        // 主對話 (沒有任務) 照常留下
+        assert!(s.chat(A).unwrap().is_some());
     }
 
     /// 合計超過上限、已結束的刪完仍超過時：依最後活動由舊到新刪除 idle、failed (回合進行中的不刪)；
