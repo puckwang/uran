@@ -4303,6 +4303,91 @@ mod tests {
         assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
     }
 
+    /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
+    /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
+    #[test]
+    fn agents_save_sets_approves() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": [], "modes": ["coordinate"]});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let last_audit = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .to_string()
+        };
+        let get = || {
+            call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            )["result"]["approves"]
+                .clone()
+        };
+        assert_eq!(save(json!({}))["ok"], true);
+        assert_eq!(get(), json!(["comment", "push", "create_mr"]), "default");
+        // 收窄：不是放寬，稽核記前後
+        assert_eq!(save(json!({"approves": ["comment"]}))["ok"], true);
+        let a = last_audit();
+        assert!(
+            a.contains(r#""loosening":false"#) && a.contains(r#""approves":["comment"]"#),
+            "{a}"
+        );
+        assert_eq!(get(), json!(["comment"]));
+        // 省略：保留
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert_eq!(get(), json!(["comment"]));
+        // 多了：放寬
+        assert_eq!(save(json!({"approves": ["comment", "clone"]}))["ok"], true);
+        assert!(last_audit().contains(r#""loosening":true"#));
+        // 空清單：關閉 (不是放寬)
+        assert_eq!(save(json!({"approves": []}))["ok"], true);
+        assert!(last_audit().contains(r#""loosening":false"#));
+        assert_eq!(get(), json!([]));
+        assert_eq!(Config::load(&c.home).unwrap().agents["lead"].approves, Some(vec![]));
+        // 新建時多了預設以外的請求也是放寬
+        let new = call(
+            &c,
+            &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+                "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": [],
+                "approves": ["comment", "forward"]}})
+            .to_string(),
+        );
+        assert_eq!(new["ok"], true);
+        assert!(last_audit().contains(r#""loosening":true"#));
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for bad in [
+            json!(["Comment"]),
+            json!(["PUSH"]),
+            json!(["clone "]),
+            json!([" clone"]),
+            json!(["clone\u{200b}"]),
+            json!(["package"]),
+            json!(["approve"]),
+            json!(["force_push"]),
+            json!(["gitlab comment"]),
+            json!(["*"]),
+            json!(["clone", "clone"]),
+            json!("clone"),
+            json!(null),
+            json!([1]),
+        ] {
+            assert!(save(json!({"approves": bad.clone()}))["error"].is_string(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+        assert_eq!(get(), json!([]));
+    }
+
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
     #[test]
     fn agents_are_deleted_only_when_idle() {

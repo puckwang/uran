@@ -169,6 +169,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
+        approves: crate::permits::entry_approves(&a),
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
@@ -269,6 +270,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(e) = &a.effort {
             entry.effort = e.as_ref().map(|e| e.as_str().to_string());
         }
+        if let Some(l) = &a.approves {
+            entry.approves = Some(l.items().to_vec());
+        }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
@@ -279,9 +283,13 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.read_gate = a.read_gate.map(|g| g.get());
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
-    // (docs/web/threads.md)。重新打開關掉的內建 tool 也是放寬 (稽核記 loosening)
+    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求也是放寬 (稽核記 loosening)
+    let approves_before = crate::permits::entry_approves(&modes_before);
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
+        || crate::permits::entry_approves(&cfg.agents[&name])
+            .iter()
+            .any(|n| !approves_before.contains(n))
         || disabled_before
             .iter()
             .any(|t| !cfg.agents[&name].disabled_tools.contains(t));

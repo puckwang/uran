@@ -92,7 +92,7 @@ export function modeFields(before: ModeState, after: ModeState): Record<string, 
   return out;
 }
 
-/** 放寬的項目 (存檔前確認)：開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求 */
+/** 放寬的項目 (存檔前確認)：開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數 (指揮開著時)、多了代你核准的請求 */
 export function loosening(before: ModeState, after: ModeState): string[] {
   const out: string[] = [];
   if (after.coordinate && !before.coordinate) out.push("開啟指揮");
@@ -107,9 +107,10 @@ export function loosening(before: ModeState, after: ModeState): string[] {
     }
     const oldDepth = before.coordinate ? before.depth : 1;
     if (after.depth > oldDepth) out.push(`Thread 最多 ${after.depth} 層`);
-    const more = after.approves.filter((a) => !before.approves.includes(a));
-    if (more.length > 0) out.push(`代你核准 ${more.map(approveLabel).join("、")}`);
   }
+  // 代你核准：多了就是放寬 (core 不看指揮開關，一律記 loosening)
+  const more = after.approves.filter((a) => !before.approves.includes(a));
+  if (more.length > 0) out.push(`代你核准 ${more.map(approveLabel).join("、")}`);
   return out;
 }
 

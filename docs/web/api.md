@@ -20,11 +20,11 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`) |
 | | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
-| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`)、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
-| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max` |
-| | `modes`、`thread_depth`、`effort` 省略時保留原值 (新建時為空、`1`、預設；`modes`、`thread_depth` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
-| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大為放寬 (稽核記 `loosening`) |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`；`approves` 沒設時為預設的清單)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
+| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉 |
+| | `modes`、`thread_depth`、`effort`、`approves` 省略時保留原值 (新建時為空、`1`、預設、預設；`modes`、`thread_depth`、`approves` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求為放寬 (稽核記 `loosening`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |

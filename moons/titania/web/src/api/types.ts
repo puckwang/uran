@@ -451,7 +451,7 @@ export interface AgentDetail {
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
   thread_depth?: number;
-  /** 主對話可以代你核准的 Thread 請求；省略為預設 (comment、push、create_mr) */
+  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 comment、push、create_mr)；舊版 core 省略 */
   approves?: string[];
   /** Claude Code 的 effort (low、medium、high、xhigh、max)；null 或省略為 Claude Code 的預設 */
   effort?: string | null;

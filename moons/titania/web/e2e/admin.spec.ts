@@ -499,7 +499,7 @@ test("Agent：模式卡片 (對話固定開；指揮的範圍與層數、任務�
   await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
   const body = (await save).postDataJSON();
   expect(body).toMatchObject({ name: "main", coordinates: ["reviewer"], thread_depth: 2, parallel: 1 });
-  // 沒改的新欄位不送 (舊版 core 不認得)
+  // 沒改的欄位不送 (core 保留原值)
   expect(body).not.toHaveProperty("modes");
   expect(body).not.toHaveProperty("approves");
   expect(body).not.toHaveProperty("effort");
@@ -516,11 +516,13 @@ test("Agent：模式卡片 (對話固定開；指揮的範圍與層數、任務�
   await co.getByRole("switch", { name: "指揮" }).click();
   await co.getByRole("group", { name: "其他 Agent" }).getByRole("button", { name: "全部" }).click();
   await queue.getByRole("switch", { name: "任務佇列" }).click();
+  // 多了代你核准的請求也是放寬；送出的 approves 依 core 的順序
+  await co.getByLabel("Clone").check();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toContainText("開啟指揮、開啟任務佇列、指揮全部 Agent");
+  await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toContainText("開啟指揮、開啟任務佇列、指揮全部 Agent、Thread 最多 2 層、代你核准 Clone");
   const save3 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
-  expect((await save3).postDataJSON()).toMatchObject({ coordinates: ["*"], modes: ["coordinate", "tasks"] });
+  expect((await save3).postDataJSON()).toMatchObject({ coordinates: ["*"], modes: ["coordinate", "tasks"], approves: ["comment", "push", "create_mr", "clone"] });
   await page.request.get("/__e2e/reset");
   await done();
 });

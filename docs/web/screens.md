@@ -118,9 +118,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、CLAUDE.md 與 Tool 權限 (`files`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
 - 模式：三張卡片，各有開關、一句說明與「出現在」哪裡。
     - 對話：固定開，不能關；未封存的對話數。出現在新增對話、全部對話、左側的對話清單。
-    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
+    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選；顯示 core 回傳的實際清單)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do。
-    - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求) 儲存前先確認「放寬工作模式」，稽核記 `loosening`；收窄不必確認。
+    - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，稽核記 `loosening`；收窄不必確認。
     - `modes`、`thread_depth`、`approves`、`effort` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
 - 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、頭像。
   - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。

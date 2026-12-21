@@ -362,6 +362,51 @@ impl<'de> Deserialize<'de> for Effort {
     }
 }
 
+/// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)
+pub const APPROVABLE: [&str; 9] = [
+    "comment",
+    "push",
+    "create_mr",
+    "issue_update",
+    "mr_update",
+    "clone",
+    "claim",
+    "transfer",
+    "forward",
+];
+
+/// 代你核准的清單：每項都在 [`APPROVABLE`] (位元組完全相等；大小寫、空白不同都拒絕)，不重複；空為關閉
+pub fn approves_ok(v: &[String]) -> bool {
+    v.len() <= APPROVABLE.len()
+        && v.iter()
+            .enumerate()
+            .all(|(i, a)| APPROVABLE.contains(&a.as_str()) && !v[..i].contains(a))
+}
+
+/// 代你核准的請求 ([`approves_ok`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Approves(Vec<String>);
+
+impl Approves {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Approves {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if approves_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "approves must list comment, push, create_mr, issue_update, mr_update, clone, claim, transfer or forward, each once",
+            ))
+        }
+    }
+}
+
 /// 選填的欄位：省略為 `None` (保留原值)；有送時必須是值 (`null` 拒絕)
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
@@ -587,6 +632,9 @@ pub struct AgentSave {
     /// effort ([`EFFORTS`])：省略為保留原值，`null` 為 Claude Code 的預設
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub effort: Option<Option<Effort>>,
+    /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`])；省略為保留原值 (新建時為 core 的預設)，空為關閉
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub approves: Option<Approves>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
@@ -994,6 +1042,9 @@ pub struct AgentDetail {
     /// effort ([`EFFORTS`])；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub effort: Option<String>,
+    /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`]；省略設定時為 core 的預設)
+    #[serde(default)]
+    pub approves: Vec<String>,
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
@@ -1842,23 +1893,35 @@ mod tests {
         // 省略為保留原值 (None)；effort 的 null 為清除 (Some(None))，與省略不同
         let omitted = de::<AgentSave>(ok).unwrap();
         assert_eq!(
-            (&omitted.modes, &omitted.thread_depth, &omitted.effort),
-            (&None, &None, &None)
+            (
+                &omitted.modes,
+                &omitted.thread_depth,
+                &omitted.effort,
+                &omitted.approves
+            ),
+            (&None, &None, &None, &None)
         );
         let cleared = de::<AgentSave>(&ok.replace(
             "\"coordinates\":[\"c\"]",
-            "\"coordinates\":[\"c\"],\"effort\":null,\"modes\":[]",
+            "\"coordinates\":[\"c\"],\"effort\":null,\"modes\":[],\"approves\":[]",
         ))
         .unwrap();
         assert_eq!(cleared.effort, Some(None));
         assert_eq!(cleared.modes.as_ref().map(|m| m.items().len()), Some(0));
+        assert_eq!(cleared.approves.as_ref().map(|a| a.items().len()), Some(0));
         // 轉送 core 時省略的欄位仍是省略、null 仍是 null (titania 重新序列化)
         let wire = serde_json::to_value(&omitted).unwrap();
-        for k in ["modes", "thread_depth", "effort"] {
+        for k in ["modes", "thread_depth", "effort", "approves"] {
             assert!(wire.get(k).is_none(), "{k} must stay omitted");
         }
         let wire = serde_json::to_string(&cleared).unwrap();
         assert_eq!(de::<AgentSave>(&wire).unwrap(), cleared);
+        let approves = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"c\"],\"approves\":[\"comment\",\"push\",\"create_mr\",\"issue_update\",\"mr_update\",\"clone\",\"claim\",\"transfer\",\"forward\"]",
+        ))
+        .unwrap();
+        assert_eq!(approves.approves.unwrap().items(), APPROVABLE);
         // 工作模式、層數、effort、全部 Agent 的繞過：大小寫、空白、重複、未知、`*` 混在清單、範圍外、型別混淆
         for extra in [
             "\"modes\":[\"Coordinate\"]",
@@ -1881,6 +1944,19 @@ mod tests {
             "\"effort\":\"\"",
             "\"effort\":[\"high\"]",
             "\"thread_depth\":null",
+            // 代你核准：大小寫、空白、未知、重複、不可代核准的動作、型別混淆、null
+            "\"approves\":[\"Comment\"]",
+            "\"approves\":[\"PUSH\"]",
+            "\"approves\":[\"comment \"]",
+            "\"approves\":[\"comment\\u200b\"]",
+            "\"approves\":[\"package\"]",
+            "\"approves\":[\"approve\"]",
+            "\"approves\":[\"force_push\"]",
+            "\"approves\":[\"*\"]",
+            "\"approves\":[\"push\",\"push\"]",
+            "\"approves\":\"push\"",
+            "\"approves\":null",
+            "\"approves\":[1]",
         ] {
             let bad = ok.replace("\"coordinates\":[\"c\"]", &format!("\"coordinates\":[\"c\"],{extra}"));
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");

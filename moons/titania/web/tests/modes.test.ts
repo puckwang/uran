@@ -91,12 +91,14 @@ describe("放寬 (先確認)", () => {
     // 原本沒開指揮：原有的範圍不算 (重新開啟時整個都是放寬)
     expect(loosening({ ...off, scope: "picked", picked: ["web"] }, { ...base, scope: "picked", picked: ["web"] })).toEqual(["開啟指揮", "可指揮 web"]);
   });
-  it("加深層數、多了代你核准的請求；收窄不算；沒開指揮時這些不算", () => {
+  it("加深層數、多了代你核准的請求；收窄不算；沒開指揮時層數與範圍不算", () => {
     expect(loosening(base, { ...base, depth: 3 })).toEqual(["Thread 最多 3 層"]);
     expect(loosening({ ...base, depth: 3 }, { ...base, depth: 2 })).toEqual([]);
     expect(loosening(base, { ...base, approves: [...DEFAULT_APPROVES, "clone"] })).toEqual(["代你核准 Clone"]);
     expect(loosening(base, { ...base, approves: ["comment"] })).toEqual([]);
     expect(loosening(off, { ...off, depth: 3, scope: "all" })).toEqual([]);
+    // 代你核准多了：不論指揮開關都要確認 (core 記 loosening)
+    expect(loosening(base, { ...off, approves: [...DEFAULT_APPROVES, "clone"] })).toEqual(["代你核准 Clone"]);
     expect(loosening(base, { ...base, coordinate: false, tasks: false })).toEqual([]);
   });
 });
