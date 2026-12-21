@@ -490,6 +490,15 @@ struct CommentOnArgs {
     kind: String,
     iid: u64,
     body: String,
+    /// 程式碼行上的留言 (MR)：同 `comment`
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    line: Option<u64>,
+    #[serde(default)]
+    side: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
     approval_id: Option<i64>,
 }
 
@@ -1961,30 +1970,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let ext = own_item(store, env, positive(a.id)?, agent)?;
             env.gitlab().require(env.gitlab().allow.comment, "comment")?;
             let body = decorated(env, agent, &clean_comment(env, &ext.kind, &a.body)?, "")?;
-            let position = match (a.file, a.line) {
-                (None, None) if a.side.is_none() && a.sha.is_none() => Value::Null,
-                (Some(file), Some(line)) => {
-                    if ext.kind != "mr" {
-                        return Err(Error::new("line comments are only for merge requests"));
-                    }
-                    if !valid_file_path(&file) || line == 0 || line > 10_000_000 {
-                        return Err(Error::new("invalid file or line"));
-                    }
-                    let side = a.side.unwrap_or_else(|| "new".into());
-                    if side != "new" && side != "old" {
-                        return Err(Error::new("side must be new or old"));
-                    }
-                    let mut p = json!({"path": file, "line": line, "side": side});
-                    if let Some(sha) = a.sha {
-                        if !valid_sha(&sha) {
-                            return Err(Error::new("sha must be a full 40-character lowercase commit SHA"));
-                        }
-                        p["sha"] = json!(sha);
-                    }
-                    p
-                }
-                _ => return Err(Error::new("file and line must be given together")),
-            };
+            let position = line_position(&ext.kind, a.file, a.line, a.side, a.sha)?;
             let mut call = json!({"kind": ext.kind, "project_id": ext.project_id, "iid": ext.iid, "body": body});
             if let Some(n) = ext.note_id {
                 // 新的 thread 或行上留言：觸發的 thread 是 internal 時 oberon 一律發 internal
@@ -3467,6 +3453,40 @@ pub fn recover_replies(store: &Store) {
     }
 }
 
+/// `comment`、`comment_on` 的程式碼行 (MR)：`{path, line, side, sha?}`；都沒給時為 `Null` (一般留言)
+fn line_position(
+    kind: &str,
+    file: Option<String>,
+    line: Option<u64>,
+    side: Option<String>,
+    sha: Option<String>,
+) -> Result<Value> {
+    match (file, line) {
+        (None, None) if side.is_none() && sha.is_none() => Ok(Value::Null),
+        (Some(file), Some(line)) => {
+            if kind != "mr" {
+                return Err(Error::new("line comments are only for merge requests"));
+            }
+            if !valid_file_path(&file) || line == 0 || line > 10_000_000 {
+                return Err(Error::new("invalid file or line"));
+            }
+            let side = side.unwrap_or_else(|| "new".into());
+            if side != "new" && side != "old" {
+                return Err(Error::new("side must be new or old"));
+            }
+            let mut p = json!({"path": file, "line": line, "side": side});
+            if let Some(sha) = sha {
+                if !valid_sha(&sha) {
+                    return Err(Error::new("sha must be a full 40-character lowercase commit SHA"));
+                }
+                p["sha"] = json!(sha);
+            }
+            Ok(p)
+        }
+        _ => Err(Error::new("file and line must be given together")),
+    }
+}
+
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
 /// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
 fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
@@ -3478,6 +3498,8 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
             "give a project (numeric id or group/project) and an iid >= 1",
         ));
     }
+    // 程式碼行 (MR)：核准綁定行的位置
+    let position = line_position(&a.kind, a.file, a.line, a.side, a.sha)?;
     let gitlab = env.gitlab();
     let policy = gitlab.comment_any.as_str();
     if policy != "ask" && policy != "allow" {
@@ -3508,8 +3530,13 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         .and_then(Value::as_u64)
         .ok_or_else(|| Error::new("oberon: invalid info result"))?;
     let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
-    let hash = payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
-        "kind": a.kind, "iid": a.iid, "body": body}));
+    let hash = if position.is_null() {
+        payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
+            "kind": a.kind, "iid": a.iid, "body": body}))
+    } else {
+        payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
+            "kind": a.kind, "iid": a.iid, "body": body, "position": position}))
+    };
     if policy == "ask" {
         match a.approval_id {
             None => {
@@ -3519,8 +3546,15 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
                     )));
                 }
                 let sep = if a.kind == "mr" { "!" } else { "#" };
+                let at = match (position.get("path").and_then(Value::as_str), position.get("line")) {
+                    (Some(f), Some(l)) => {
+                        let old = if position["side"] == "old" { " (old)" } else { "" };
+                        format!(" at {}:{l}{old}", one_line(f, 255))
+                    }
+                    _ => String::new(),
+                };
                 let summary = format!(
-                    "{agent} wants to comment on {}{sep}{}: {}",
+                    "{agent} wants to comment on {}{sep}{}{at}: {}",
                     one_line(path, 255),
                     a.iid,
                     one_line(&body, MAX_ASK_COMMENT)
@@ -3537,6 +3571,9 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         }
     }
     let mut call = json!({"kind": a.kind, "project_id": project_id, "iid": a.iid, "body": body});
+    if !position.is_null() {
+        call["position"] = position;
+    }
     let draft = as_draft(env, &a.kind, &mut call);
     Ok(draft_note(link.call("comment", call, oberon::COMMENT_TIMEOUT)?, draft))
 }
@@ -7757,6 +7794,109 @@ mod tests {
         );
         assert!(last().1.get("keep_drafts").is_none());
         assert!(last().1["body"].as_str().unwrap().contains("summary"));
+    }
+
+    /// comment_on 的程式碼行：只限 MR、file 與 line 成對、路徑不可穿越或含控制字元、sha 為完整小寫；
+    /// 詢問時核准綁定行的位置 (換行、換邊、換 sha 都不能沿用)
+    #[test]
+    fn comment_on_line_comments() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "mr_info" | "issue_info" => json!({"project_id": 7, "path": "g/p"}),
+                _ => json!({"note_id": 1}),
+            })
+        }));
+        env.gitlab.comment_any = "allow".into();
+        let call = |env: &Env, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "comment_on", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let last = || calls.lock().unwrap().last().cloned().unwrap();
+        let sha = "a".repeat(40);
+        let r = call(
+            &env,
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "x", "file": "src/a.rs", "line": 7, "side": "old", "sha": sha}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let (op, args) = last();
+        assert_eq!(op, "comment");
+        assert_eq!(
+            args["position"],
+            json!({"path": "src/a.rs", "line": 7, "side": "old", "sha": sha})
+        );
+        assert!(args.get("reply_to").is_none());
+        call(
+            &env,
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "x", "file": "a.rs", "line": 1}),
+        );
+        assert_eq!(last().1["position"], json!({"path": "a.rs", "line": 1, "side": "new"}));
+        call(&env, json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "x"}));
+        assert!(last().1.get("position").is_none());
+        let n = calls.lock().unwrap().len();
+        for bad in [
+            json!({"kind": "issue", "file": "a.rs", "line": 1}),
+            json!({"kind": "mr", "file": "a.rs"}),
+            json!({"kind": "mr", "line": 1}),
+            json!({"kind": "mr", "side": "new"}),
+            json!({"kind": "mr", "sha": sha}),
+            json!({"kind": "mr", "file": "a.rs", "line": 0}),
+            json!({"kind": "mr", "file": "a.rs", "line": 10_000_001}),
+            json!({"kind": "mr", "file": "a.rs", "line": 1, "side": "NEW"}),
+            json!({"kind": "mr", "file": "a.rs", "line": 1, "sha": "A".repeat(40)}),
+            json!({"kind": "mr", "file": "a.rs", "line": 1, "sha": "a".repeat(39)}),
+            json!({"kind": "mr", "file": "../etc/passwd", "line": 1}),
+            json!({"kind": "mr", "file": "a/../../b", "line": 1}),
+            json!({"kind": "mr", "file": "/abs", "line": 1}),
+            json!({"kind": "mr", "file": "a//b", "line": 1}),
+            json!({"kind": "mr", "file": "a\nb", "line": 1}),
+            json!({"kind": "mr", "file": "a\u{202e}b", "line": 1}),
+        ] {
+            let mut a = bad.clone();
+            a["project"] = json!("g/p");
+            a["iid"] = json!(3);
+            a["body"] = json!("x");
+            assert_eq!(call(&env, a)["ok"], false, "{bad}");
+        }
+        assert_eq!(calls.lock().unwrap().len(), n, "rejected before calling oberon");
+        // 詢問：核准綁定位置
+        env.gitlab.comment_any = "ask".into();
+        let base = json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "x", "file": "a.rs", "line": 5});
+        let r = call(&env, base.clone());
+        let ap = r["result"]["pending_approval"].as_i64().expect("needs approval");
+        let summary = s.approval(ap).unwrap().unwrap().summary;
+        assert!(
+            summary.starts_with("main wants to comment on g/p!3 at a.rs:5: "),
+            "{summary}"
+        );
+        s.decide(ap, true).unwrap();
+        let n = calls.lock().unwrap().iter().filter(|(o, _)| o == "comment").count();
+        for (k, v) in [
+            ("line", json!(6)),
+            ("side", json!("old")),
+            ("sha", json!(sha)),
+            ("file", json!("b.rs")),
+        ] {
+            let mut a = base.clone();
+            a[k] = v;
+            a["approval_id"] = json!(ap);
+            assert_eq!(call(&env, a)["ok"], false, "{k}");
+        }
+        let mut a = base.clone();
+        a.as_object_mut().unwrap().remove("file");
+        a.as_object_mut().unwrap().remove("line");
+        a["approval_id"] = json!(ap);
+        assert_eq!(call(&env, a)["ok"], false, "a plain comment cannot use a line approval");
+        let mut a = base.clone();
+        a["approval_id"] = json!(ap);
+        assert_eq!(call(&env, a)["ok"], true);
+        assert_eq!(
+            calls.lock().unwrap().iter().filter(|(o, _)| o == "comment").count(),
+            n + 1
+        );
     }
 
     /// propose_reply：建立核准 (內容與 SHA-256 存在核准)，不呼叫 oberon；核准後 daemon 以核准的內容發出 (經清洗與前綴，
