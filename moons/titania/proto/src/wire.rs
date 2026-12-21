@@ -348,6 +348,8 @@ pub enum Op {
     TasksAdd(AddTask),
     TasksCancel(ById),
     TasksRequeue(ById),
+    /// 重新開啟結束的任務 (`done`、`failed`、`cancelled`)
+    TasksReopen(ById),
     ApprovalsList(ListArgs),
     /// 最近的通知 (權限模式 notify、主對話的核准、暫時允許)
     NoticesList(Empty),
@@ -521,6 +523,7 @@ impl Op {
             Op::TasksAdd(_) => "tasks.add",
             Op::TasksCancel(_) => "tasks.cancel",
             Op::TasksRequeue(_) => "tasks.requeue",
+            Op::TasksReopen(_) => "tasks.reopen",
             Op::ApprovalsList(_) => "approvals.list",
             Op::NoticesList(_) => "notices.list",
             Op::ApprovalsDecide(_) => "approvals.decide",
@@ -639,6 +642,7 @@ impl Op {
             Op::TasksAdd(_)
                 | Op::TasksCancel(_)
                 | Op::TasksRequeue(_)
+                | Op::TasksReopen(_)
                 | Op::ApprovalsDecide(_)
                 | Op::NetworkAllow(_)
                 | Op::NetworkRemove(_)
@@ -804,7 +808,7 @@ impl Op {
             Op::TasksList(a) => serde_json::to_value(a),
             Op::ApprovalsList(a) => serde_json::to_value(a),
             Op::TasksAdd(a) => serde_json::to_value(a),
-            Op::TasksCancel(a) | Op::TasksRequeue(a) => serde_json::to_value(a),
+            Op::TasksCancel(a) | Op::TasksRequeue(a) | Op::TasksReopen(a) => serde_json::to_value(a),
             Op::ApprovalsDecide(a) => serde_json::to_value(a),
             Op::AuditQuery(a) => serde_json::to_value(a),
             Op::NetworkAllow(a) => serde_json::to_value(a),
@@ -909,6 +913,7 @@ impl Request {
             "tasks.add" => Op::TasksAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.cancel" => Op::TasksCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.requeue" => Op::TasksRequeue(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.reopen" => Op::TasksReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.list" => Op::ApprovalsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "notices.list" => Op::NoticesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.decide" => Op::ApprovalsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1111,6 +1116,15 @@ pub struct TaskView {
     /// 等待回答的提問 (`ask_human`)
     #[serde(default)]
     pub question: Option<QuestionView>,
+    /// 執行它的對話 (Thread 的任務)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// 開這段 Thread 的對話 (主對話) 的標題 (已遮蔽)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    /// 父任務 (開這段 Thread 的對話也是 Thread 時，它的任務)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1343,6 +1357,7 @@ mod tests {
             r#"{"id":3,"op":"tasks.add","actor":"uran","args":{"title":"修 bug","body":"a\nb"}}"#,
             r#"{"id":4,"op":"tasks.cancel","actor":"uran","args":{"id":12}}"#,
             r#"{"id":4,"op":"tasks.requeue","actor":"uran","args":{"id":12}}"#,
+            r#"{"id":4,"op":"tasks.reopen","actor":"uran","args":{"id":12}}"#,
             r#"{"id":5,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":false}}"#,
             r#"{"id":6,"op":"audit.query","actor":"uran","args":{"source":"host","days":7,"q":"","page":1,"size":20}}"#,
             r#"{"id":7,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":false}}"#,

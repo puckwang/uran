@@ -69,10 +69,12 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 
 <!-- -->
 
+- **來源** (`tasks.source`)：`user` (`uran task add`、WebUI)、`gitlab` (oberon 的觸發)、`agent` (`clone`、`push` 自動建立的 repo 任務)、`thread` ([Thread 的任務](web/threads.md#任務)：`tasks.chat_id` 為執行它的 Thread，`parent_task` 為開它的 Thread 的任務)
 - **狀態**：`queued` → `claimed`：agent claim
-    - `claimed` → `done`／`failed`：同一個 agent
-    - `queued`、`claimed` → `cancelled`：使用者
+    - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束
+    - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
     - `failed`、`cancelled` → `queued`：使用者的 `requeue`
+    - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
     - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手
     - 同時 claim 只有一個成功
 - **claim**：指定給自己時直接 claim；未指派的依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md))：允許時直接 claim (不受信任的除外)，詢問時要核准，拒絕時不能接手
@@ -189,7 +191,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 | API key，2 人以上 | 照常 | agent 的 Environment 容器載入 API key 才可以 (互動 session、對話也可以) | 同左 | 同左 |
 
 - 只限 GitLab 的 MR、Issue 任務；一般任務與 agent `clone` 的 repo 任務不受影響；執行中的任務不中斷。
-- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的 (`source = user`) 沒有觸發者，視為本人：claim、checkout、留言、push 不檢查觸發者與建立者 (建立者不受信任時任務標為 untrusted)，範圍與類型開關照常檢查；其他來源的觸發者為空時拒絕。
+- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的 (`source = user`)、主對話開的 Thread 的任務 (`thread`) 沒有觸發者，視為本人：claim、checkout、留言、push 不檢查觸發者與建立者 (建立者不受信任時任務標為 untrusted)，範圍與類型開關照常檢查；其他來源的觸發者為空時拒絕。
 - 核准、`--yes`、`gitlab.approval = auto` 都不能繞過：判斷在核准之前。
 - 容器的 API key：以容器內的 root 執行 `test -n "$ANTHROPIC_API_KEY"`，值不離開容器；容器在 key 設定前建立 (session 未結束而沿用) 時不執行；結果保留 30 秒。
 - API key 多人時以 Environment 的容器為界：容器以 API key 執行，觸發者的請求不經個人訂閱，同一個容器的互動 session、對話、任務回合都可以處理。

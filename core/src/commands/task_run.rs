@@ -416,6 +416,8 @@ mod tests {
             }),
             held: false,
             assignee: None,
+            chat_id: None,
+            parent_task: None,
         }
     }
 
@@ -441,6 +443,9 @@ mod tests {
             review_pending: false,
             plan: None,
             model: None,
+            turn_model: None,
+            turn_effort: None,
+            depth: 0,
         }
     }
 

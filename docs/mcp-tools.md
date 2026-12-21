@@ -79,23 +79,27 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 指揮用的 tool (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
-- `spawn_thread`：`{agent, text, title?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
-    - `text` 1 到 64 KiB；回 `thread_id`
+- `spawn_thread`：`{agent, text, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
+    - `text` 1 到 64 KiB；回 `thread_id`、`task_id`
     - 開關：`modes` 含 `coordinate`
-    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示要它先以 Task 工具列出計畫再實作 (WebUI 顯示[計畫](web/chats.md#計畫))
+    - **任務**：每段 Thread 都有一個任務，由那段 Thread 的 Agent claim，見 [Thread 的任務](web/threads.md#任務)
+        - `target`：`group/proj!12` 為 MR、`group/proj#3` 為 Issue，照[由既有的 MR 或 Issue 建立任務](web/screens.md#任務)的規則 (範圍、排除、建立者信任、`allow_untrusted_creators`、類型開關、觸發者限制)；不能用時拒絕，不開 Thread
+        - 省略 `target`：自訂任務，標題是 Thread 的標題
+    - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
+    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
 - `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
 - `list_threads`：這段主對話的 Thread
-- `close_thread`：`{thread_id}` 封存回合已結束的 Thread
+- `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
-- `approve_request`：`{approval_id, approve}` 主對話代你決定自己開的 Thread 的核准
+- `approve_request`：`{approval_id, approve}` 最上層的主對話代你決定自己開的 Thread 的核准 (Thread 開的 Thread 不能用)
     - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到核准的 id 與內容 (標為 Thread 寫的資料)
     - 拒絕立即生效
     - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
     - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
     - 核准者記為 `agent:<名稱>`
-- 主對話只能操作自己開的 Thread；Thread 不能再開 Thread
+- 主對話只能操作自己開的 Thread；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 

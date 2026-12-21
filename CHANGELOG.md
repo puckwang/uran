@@ -21,6 +21,10 @@
 - MCP 的 tool 清單依工作模式：沒開指揮的 Agent 不列 `spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request` (省 context)
 - 一個 Agent 都沒有時，`uran start` 與 WebUI 自動建立 `default` Agent (對話＋指揮)，可改名、刪除
 - Agent 的工作模式 (`agents.<名稱>.modes`：對話一律開，另可開 `coordinate` 指揮、`tasks` 任務佇列)、Thread 層數 (`thread_depth`，1–3) 與 `effort` (`CLAUDE_CODE_EFFORT_LEVEL`)；CLI 為 `uran agent <名稱> --modes`、`--thread-depth`、`--effort`，WebUI 的 Agent API 一併提供
+- 每段 Thread 都有一個任務：`spawn_thread` 新增 `target` (`group/proj!12` 為 MR、`group/proj#3` 為 Issue，照「由 MR 或 Issue 建立任務」的規則檢查；省略為自訂任務)，任務由那段 Thread claim、回傳 `task_id`；Thread 內的 GitLab 任務 tool 用它，不帶任務的 `clone`、`push` 不另建 repo 任務。Thread 封存時任務依最後狀態結束 (待審查、閒置為完成，失敗為失敗)，任務被取消時停止 Thread 的回合
+- `spawn_thread` 新增 `model`、`effort`：存在 Thread 上，之後的每個回合都沿用 (省略時用 Thread Agent 的設定)
+- Thread 可以再開 Thread：層數依最上層主對話 Agent 的 `thread_depth`，喚醒通知送給上一層；整棵樹同時進行中最多 8 段；代你核准只有最上層的主對話能用；封存上層時回合已結束的下層 Thread 一併封存
+- WebUI 任務頁與任務面板可重新開啟 `done`、`failed`、`cancelled` 的任務 (`POST /api/tasks/{id}/reopen`)：Thread 的任務取消封存那段 Thread、回到由它處理，其他任務回到佇列；主對話的 Thread 卡片顯示「任務 #N · Agent · model · effort」
 
 ### Changed
 - **不相容**：只有開了任務佇列 (`modes` 含 `tasks`) 的 Agent 能接未指派的任務 (`list_tasks`、`claim_task`)，也只有它們能被指派任務 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始)；沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label (To-Do 不再被標為 done)

@@ -1607,14 +1607,41 @@ pub fn session_settings(
 
 /// 開 session 前產生 [`SESSION_SETTINGS`] (Agent 的 Tool 權限與目前設定合成的 managed 設定；見 [`session_settings`])
 pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &str) -> Result<()> {
+    write_session_settings_for(home, cfg, agent, None)
+}
+
+/// 回合的 session 設定檔名：Thread 指定了 effort ([`crate::agents::EFFORTS`]) 時另一個檔 (env 的
+/// `CLAUDE_CODE_EFFORT_LEVEL` 換成它，其他同 [`SESSION_SETTINGS`])；其他值與省略為 [`SESSION_SETTINGS`]
+pub fn session_settings_name(effort: Option<&str>) -> String {
+    match effort.filter(|e| crate::agents::EFFORTS.contains(e)) {
+        Some(e) => format!("session-effort-{e}.json"),
+        None => SESSION_SETTINGS.to_string(),
+    }
+}
+
+/// [`write_session_settings`]，`effort` 有值時寫成 [`session_settings_name`] 的檔 (Thread 的 effort 蓋過 Agent 的)
+pub fn write_session_settings_for(
+    home: &Home,
+    cfg: &crate::config::Config,
+    agent: &str,
+    effort: Option<&str>,
+) -> Result<()> {
     let path = ensure_agent_settings(home, agent)?;
+    let effort = effort.filter(|e| crate::agents::EFFORTS.contains(e));
+    let entry = cfg.agents.get(agent).map(|a| {
+        let mut a = a.clone();
+        if let Some(e) = effort {
+            a.effort = Some(e.to_string());
+        }
+        a
+    });
     let text = session_settings(
         &read_regular(&path, MAX_FILE_BYTES)?,
         &crate::assets::render_managed_settings_claude_edit(cfg)?,
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
-        cfg.agents.get(agent),
+        entry.as_ref(),
     )?;
-    let out = home.path(AGENTS_DIR).join(agent).join(SESSION_SETTINGS);
+    let out = home.path(AGENTS_DIR).join(agent).join(session_settings_name(effort));
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
     if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_file())
         && read_regular(&out, MAX_FILE_BYTES).is_ok_and(|old| old == text)

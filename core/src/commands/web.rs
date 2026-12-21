@@ -969,7 +969,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let open = s.open_questions().map_err(internal)?;
             to_value(fit(tasks.iter().map(|t| {
                 let q = open.iter().rev().find(|q| q.task_id == t.id);
-                task_view(t, q, mask)
+                task_view_in(&s, t, q, mask)
             })))
         }
         Op::TasksAnswer(a) => {
@@ -1033,6 +1033,29 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )?;
             s.requeue(id_i64(a.id), "web").map_err(|e| mask.field(&e.0))?;
             Ok(json!({}))
+        }
+        Op::TasksReopen(a) => {
+            let s = store()?;
+            // 不能重新開啟的 (不存在、還沒結束) 不寫稽核
+            match s.get(id_i64(a.id)).map_err(internal)? {
+                Some(t)
+                    if matches!(
+                        t.status,
+                        crate::tasks::Status::Done | crate::tasks::Status::Failed | crate::tasks::Status::Cancelled
+                    ) => {}
+                Some(t) => return Err(format!("task {} is {}", a.id.get(), t.status.as_str())),
+                None => return Err(format!("task {} does not exist", a.id.get())),
+            }
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "tasks.reopen", "task_id": a.id.get(), "loosening": true}),
+            )?;
+            let thread = s
+                .reopen(id_i64(a.id), &format!("web:{}", actor.as_str()))
+                .map_err(|e| mask.field(&e.0))?;
+            Ok(json!({"thread": thread}))
         }
         Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
@@ -1782,7 +1805,11 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
         title: mask.field(&t.title),
         body: mask.text(&t.body, MAX_LIST_BODY_CHARS),
         status: t.status.as_str().to_string(),
-        source: mask.field(t.ext.as_ref().map_or(t.source.as_str(), |e| e.kind.as_str())),
+        // Thread 的自訂任務綁上 clone 的專案 (`repo`) 後仍是 Thread 的任務 (repo 任務不列在任務頁)
+        source: mask.field(match t.ext.as_ref() {
+            Some(e) if !(e.kind == "repo" && t.source == "thread") => e.kind.as_str(),
+            _ => t.source.as_str(),
+        }),
         agent: t.claimed_by.as_deref().map(|a| mask.field(a)),
         untrusted: t.untrusted,
         created: t.created.clone(),
@@ -1794,7 +1821,23 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
             text: mask.text(&q.question, MAX_LIST_BODY_CHARS),
             asked: q.asked.clone(),
         }),
+        chat_id: t.chat_id.clone(),
+        chat_title: None,
+        parent: t.parent_task.map(|p| p.max(0) as u64),
     }
+}
+
+/// [`task_view`]，Thread 的任務另帶開它的主對話的標題 (已遮蔽)
+pub(super) fn task_view_in(store: &Store, t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
+    let mut v = task_view(t, q, mask);
+    v.chat_title = t
+        .chat_id
+        .as_deref()
+        .and_then(|id| store.chat(id).ok().flatten())
+        .and_then(|c| c.parent)
+        .and_then(|p| store.chat(&p).ok().flatten())
+        .map(|p| mask.field(&p.title));
+    v
 }
 
 pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
@@ -2586,6 +2629,20 @@ mod tests {
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(audit_lines(&c).matches(r#""op":"tasks.requeue""#).count(), 1);
         let r = call(&c, r#"{"id":13,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        // 重新開啟：結束的 (含 cancelled) 回到佇列；還沒結束的拒絕且不寫稽核；不存在的、id 格式不對的拒絕
+        let r = call(&c, r#"{"id":14,"op":"tasks.reopen","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        for bad in [
+            r#"{"id":15,"op":"tasks.reopen","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":16,"op":"tasks.reopen","actor":"uran","args":{"id":99}}"#,
+            r#"{"id":17,"op":"tasks.reopen","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":18,"op":"tasks.reopen","actor":"uran","args":{"id":"1"}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        assert_eq!(audit_lines(&c).matches(r#""op":"tasks.reopen""#).count(), 1);
+        let r = call(&c, r#"{"id":19,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
         assert_eq!(r["ok"], true, "{r}");
         let r = call(
             &c,

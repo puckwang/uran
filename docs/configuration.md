@@ -251,7 +251,7 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
-- `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。變大屬於放寬
+- `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
 - `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉
     - 可列：`comment`、`push`、`create_mr`、`issue_update`、`mr_update`、`clone`、`claim`、`transfer`、`forward`

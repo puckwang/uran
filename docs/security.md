@@ -219,6 +219,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
+    - 只有最上層的主對話能代核准；Thread 開的 Thread 的請求不通知中間層、`approve_request` 拒絕 (中間層不能互相核准)
     - 範圍只限 `approves` 列出的請求，高風險的 (套件、force push、推別人的分支、任意留言、MR 的 approve) 固定由你核准
     - `push` 只限因改 CI 檔而要核准的 push；核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
     - 只限 Opus、每回合 5 筆、核准後 30 秒才生效並通知你；30 秒內沒看到就會執行 (例如留言對 GitLab 上的人可見)
@@ -241,6 +242,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **主對話可被冒用**：同上，同一個容器內的程序可帶主對話回合的 `X-Uran-Session` 呼叫 [Thread](web/threads.md) 的 tool
     - 只能在主對話回合進行中、從那個 Environment 的 IP；主對話 Agent 要開了指揮，對象只限自己與它的 `coordinates` (`["*"]` 為全部 Agent)
     - Thread 用它自己 Agent 的權限，權限詢問只問使用者；被冒用時能做的事與主對話本身相同
+    - 層數以最上層主對話 Agent 的 `thread_depth` 為準 (上限 3)，整棵樹同時進行中最多 8 段
+- **Thread 的任務**：主對話以 `spawn_thread` 的 `target` 替 Thread 選範圍內的 MR、Issue，Thread 因此能用綁定 MR 的 tool (review、行內留言)
+    - 照「由既有的 MR 或 Issue 建立任務」的規則當場檢查：參照的格式 (路徑穿越、編碼、`!`、`#` 以外的格式在送到 oberon 前拒絕)、`gitlab.exclude` (不分大小寫)、oberon 回報的範圍、類型開關、建立者信任與 `allow_untrusted_creators`、觸發者限制；不受信任的建立者的任務與 Thread 標為不受信任，Thread 的權限詢問一律拒絕
+    - 不檢查觸發者 (主對話是你開的，同 WebUI 指定的 MR)；之後的 GitLab 操作照任務的權限與核准
+    - 檢查失敗時不建立 Thread 與任務
 - **工作模式靠 core 檢查**：miranda 依 `agent_modes` 不列指揮的 tool 只為省 context，不是邊界；沒開指揮或任務佇列時，core 在 `spawn_thread` 等與接單的路徑拒絕
     - 模式問不到時 tool 清單不列指揮的 tool；設定讀不到時不接未指派的任務、oberon 不輪詢 (fail closed)
     - Agent 名稱沒有認證：同容器的程序可冒用開了任務佇列的 Agent 接單 (同上)

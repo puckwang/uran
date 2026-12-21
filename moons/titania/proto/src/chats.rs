@@ -284,9 +284,12 @@ pub struct ChatView {
     /// agent 以 Task 工具 (TodoWrite、TaskCreate、TaskUpdate) 列出的計畫與進度
     #[serde(default)]
     pub plan: Option<PlanView>,
-    /// 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 None)
+    /// 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 None，Thread 為 `spawn_thread` 指定的)
     #[serde(default)]
     pub model: Option<String>,
+    /// Thread 的 effort (`spawn_thread` 指定的；省略時為 None，用 Agent 的設定)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// 計畫最多顯示的項目數 (多的不記錄)

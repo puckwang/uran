@@ -898,6 +898,55 @@ pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
     }
 }
 
+/// `spawn_thread` 的 `target` (`docs/web/threads.md`「任務」)：同使用者指定 MR、Issue 的規則 (`tasks.mr`) 但當場檢查：
+/// 參照的格式、`gitlab.exclude` (送到 oberon 之前)、類型開關、觸發者限制 (OAuth 多人時拒絕)、oberon 連線，
+/// oberon 讀到的範圍、開啟中、建立者信任與 `allow_untrusted_creators` (`mr_info`、`issue_info`)
+fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads::Resolved> {
+    if !valid_project_ref(&t.project) {
+        return Err(Error::new("project must be a numeric id or a group/project path"));
+    }
+    if excluded_ref(env, &t.project) {
+        return Err(Error::new("the project is excluded (gitlab.exclude)"));
+    }
+    env.gitlab()
+        .require(env.gitlab().handles(t.kind), kind_switch(t.kind))?;
+    env.terms().check_new()?;
+    let link = oberon_link(env)?;
+    let m = if t.kind == "issue" {
+        issue_info(env, link, &t.project, t.iid)?
+    } else {
+        mr_info(env, link, &t.project, t.iid)?
+    };
+    // oberon 已檢查，core 再檢查一次 (路徑大小寫不同、排除的群組)
+    if !env.gitlab().contains(m.project_id, &m.path) {
+        return Err(Error::new("project is not in the gitlab scope"));
+    }
+    let ext = crate::tasks::External {
+        kind: t.kind.to_string(),
+        project_id: m.project_id,
+        iid: m.iid,
+        note_id: None,
+        author: String::new(),
+        web_url: if m.web_url.is_empty() {
+            "-".into()
+        } else {
+            m.web_url.clone()
+        },
+        path: m.path.clone(),
+        creator: m.author.clone(),
+    };
+    let name = if t.kind == "issue" { "Issue #" } else { "MR !" };
+    let title: String = format!("GitLab {name}{}: {}", m.iid, m.title)
+        .chars()
+        .take(crate::tasks::MAX_TITLE)
+        .collect();
+    Ok(super::threads::Resolved {
+        ext,
+        title,
+        untrusted: m.untrusted,
+    })
+}
+
 /// 使用者指定的 Issue (`uran task add --issue`、WebUI)：範圍、未排除、開啟中、建立者的信任
 /// (`gitlab.issue.allow_untrusted_creators`)。機密 Issue 由 oberon 拒絕
 fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
@@ -977,7 +1026,7 @@ fn own_external(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate:
 /// GitLab 任務仍符合目前的設定 (存檔後收緊的設定立即生效，[`Env::gitlab`])：GitLab 啟用、專案在範圍內且未排除；
 /// MR、Issue 另需處理這個類型、觸發者仍受信任、建立者仍受信任或允許不受信任的建立者。
 /// `repo` 任務 (clone、link_repo 建立，觸發者是 agent) 只檢查範圍。
-/// 使用者指定的 MR、Issue (`source = user`：`uran task add --mr|--issue`、WebUI) 是本人的請求，沒有觸發者：
+/// 使用者指定的 MR、Issue (`source = user`：`uran task add --mr|--issue`、WebUI；`thread`：主對話開的 Thread) 是本人的請求，沒有觸發者：
 /// 不檢查觸發者與建立者 (內容是否可信已在解析時標記 `untrusted`)。其他來源的觸發者為空時拒絕 (fail closed)。
 pub(super) fn still_allowed(g: &GitlabConfig, source: &str, ext: &crate::tasks::External) -> Result<()> {
     if !g.enabled {
@@ -994,7 +1043,8 @@ pub(super) fn still_allowed(g: &GitlabConfig, source: &str, ext: &crate::tasks::
     }
     let (_, allow_untrusted_creators) = g.kind(&ext.kind).ok_or_else(|| Error::new("unknown task kind"))?;
     g.require(g.handles(&ext.kind), kind_switch(&ext.kind))?;
-    if source == "user" {
+    // Thread 的任務 (`thread`) 由你的主對話開：同使用者指定的
+    if source == "user" || source == "thread" {
         return Ok(());
     }
     if ext.author.trim().is_empty() || !g.can_trigger(&ext.kind, &ext.author) {
@@ -1088,7 +1138,7 @@ fn kind_switch(kind: &str) -> &'static str {
 }
 
 /// `clone` 的專案參照：數字 id 或 `group/project` (oberon 另以 GitLab 的回應與範圍再檢查)。
-fn valid_project_ref(p: &str) -> bool {
+pub(super) fn valid_project_ref(p: &str) -> bool {
     (1..=255).contains(&p.len())
         && p.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
@@ -1314,6 +1364,40 @@ fn new_repo_task(store: &Store, agent: &str, project_id: u64, path: &str, title:
     Ok(id)
 }
 
+/// Thread 內不帶任務的 `clone`：Thread 的任務是同一個專案 (仍符合設定) 時用它；自訂任務 (還沒有專案) 時綁上這個專案
+/// (`repo`，之後的 `push` 照 repo 任務的規則)；其他 (別的專案) 為 None，照舊建立 repo 任務
+fn clone_thread_task(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    project_id: u64,
+    path: &str,
+) -> Result<Option<i64>> {
+    let Some(t) = thread_task(store, agent, session) else {
+        return Ok(None);
+    };
+    match &t.ext {
+        Some(ext) if ext.project_id == project_id && still_allowed(&env.gitlab(), &t.source, ext).is_ok() => {
+            Ok(Some(t.id))
+        }
+        Some(_) => Ok(None),
+        None => {
+            let ext = crate::tasks::External {
+                kind: "repo".into(),
+                project_id,
+                iid: 0,
+                note_id: None,
+                author: agent.into(),
+                web_url: String::new(),
+                path: path.into(),
+                creator: agent.into(),
+            };
+            Ok(store.bind_project(t.id, agent, &ext)?.then_some(t.id))
+        }
+    }
+}
+
 /// 權限為「詢問」(`gitlab.approval.<op> = "ask"`) 的操作：第一次請求使用者核准 (綁定 agent、任務與參數)，
 /// 核准後帶 `approval_id` 重送才執行 (單次使用)。關閉 (`allow.<op>`) 為錯誤；允許時直接執行。
 /// 回傳 `Some` 時是要回給 agent 的「等待核准」
@@ -1400,9 +1484,31 @@ fn item_ref(ext: &crate::tasks::External) -> String {
     format!("{path}{sep}{}", ext.iid)
 }
 
-/// `push` 省略任務時：這個 agent claim 中、同一個專案且仍符合設定的任務 (最新的)；沒有時建立 `repo` 任務。
-fn push_task(store: &Store, env: &Env, agent: &str, project_id: u64, path: &str) -> Result<i64> {
+/// 呼叫的回合是 Thread、它的任務還由這個 agent claim 中時，那個任務 (`docs/web/threads.md`「任務」)：
+/// Thread 內不帶任務的 `clone`、`push` 用它
+pub(super) fn thread_task(store: &Store, agent: &str, session: &str) -> Option<Task> {
+    let (chat, _) = super::chat::live_turn(agent, session)?;
+    let c = store.chat(&chat).ok()??;
+    c.parent.as_ref()?;
+    let t = store.get(c.task_id?).ok()??;
+    (t.source == "thread"
+        && t.status == Status::Claimed
+        && t.claimed_by.as_deref() == Some(agent)
+        && t.chat_id.as_deref() == Some(c.id.as_str()))
+    .then_some(t)
+}
+
+/// `push` 省略任務時：在 Thread 內且 Thread 的任務是同一個專案時用它；否則為這個 agent claim 中、同一個專案且仍符合設定的
+/// 任務 (最新的)；沒有時建立 `repo` 任務。
+fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64, path: &str) -> Result<i64> {
     let g = env.gitlab();
+    if let Some(t) = thread_task(store, agent, session)
+        && let Some(ext) = &t.ext
+        && ext.project_id == project_id
+        && still_allowed(&g, &t.source, ext).is_ok()
+    {
+        return Ok(t.id);
+    }
     let mut ids = store.claimed_by(agent)?;
     ids.sort_unstable_by(|a, b| b.cmp(a));
     for id in ids {
@@ -1781,10 +1887,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let (task, created) = match bound {
                 Some(id) => (id, false),
-                None => (
-                    new_repo_task(store, agent, project_id, &path, &format!("clone {path}"), "clone")?,
-                    true,
-                ),
+                // Thread 內：Thread 的任務是同一個專案，或是還沒有專案的自訂任務 (綁上這個專案) 時用它
+                None => match clone_thread_task(store, env, agent, &req.session, project_id, &path)? {
+                    Some(id) => (id, false),
+                    None => (
+                        new_repo_task(store, agent, project_id, &path, &format!("clone {path}"), "clone")?,
+                        true,
+                    ),
+                },
             };
             let fail = |e: Error| {
                 if created {
@@ -2192,7 +2302,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                             "{project_name} is no longer in the gitlab scope (or is excluded)"
                         )));
                     }
-                    push_task(store, env, agent, project_id, &project_name)?
+                    push_task(store, env, agent, &req.session, project_id, &project_name)?
                 }
             };
             // 條款風險：沒有帶 id 時 session_gate 沒有檢查到，這裡以實際的任務再檢查一次
@@ -2503,8 +2613,17 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(super::chat::permit_poll(agent, &req.session, &a.request_id))
         }
         // Thread (docs/web/threads.md)：以 session 對到執行中的 WebUI 對話回合
-        "spawn_thread" | "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report"
-        | "set_title" => {
+        // spawn_thread 的 `target` 以 oberon 讀取並照「由既有的 MR 或 Issue 建立任務」的規則檢查
+        "spawn_thread" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::threads::spawn(store, home, &env.config(), &from, req.args, &|t| thread_target(env, t))
+        }
+        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
                 agent,
@@ -7286,6 +7405,99 @@ mod tests {
         // register_repo：同一個專案沿用，別的專案拒絕
         assert!(s.register_repo("main", "work/q", 8, "g/q").is_ok());
         assert!(s.register_repo("main", "Work/Q", 7, "g/p").is_err());
+    }
+
+    /// spawn_thread 的 `target` (Thread 的任務)：照「由既有的 MR 或 Issue 建立任務」的規則。繞過：範圍外、排除的群組
+    /// (大小寫不同、oberon 回報的路徑才是排除的)、路徑穿越與編碼 (不送到 oberon)、不受信任的建立者且沒開
+    /// allow_untrusted_creators、類型關閉、沒有 oberon、OAuth 多人
+    #[test]
+    fn thread_targets_follow_the_mr_and_issue_rules() {
+        use super::super::threads::Target;
+        use crate::terms::{Auth, Terms};
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            let project = args["project"].as_str().unwrap().to_string();
+            c2.lock().unwrap().push(project.clone());
+            let (pid, path) = match project.to_ascii_lowercase().as_str() {
+                "g/p" | "7" => (7, "g/p"),
+                "g/secret/x" | "9" => (9, "g/secret/x"),
+                "other/x" => (99, "other/x"),
+                _ => return Err("project was not found".into()),
+            };
+            let iid = args["iid"].as_u64().unwrap();
+            let author = if iid == 66 { "mallory" } else { "alice" };
+            let _ = op;
+            Ok(
+                json!({"project_id": pid, "path": path, "iid": iid, "state": "opened", "author": author,
+                "title": "fix it", "web_url": format!("https://gitlab.example.com/{path}/-/merge_requests/{iid}")}),
+            )
+        }));
+        env.gitlab.projects = vec![];
+        env.gitlab.groups = vec!["g".into()];
+        env.gitlab.exclude.groups = vec!["g/secret".into()];
+        env.gitlab.allow.review_mr = true;
+        env.gitlab.allow.process_issue = true;
+        env.terms_override = Some(Terms::new(Auth::Oauth, &env.gitlab.clone()));
+        let t = |kind: &'static str, project: &str, iid: u64| Target {
+            kind,
+            project: project.into(),
+            iid,
+        };
+        let ok = thread_target(&env, &t("mr", "g/p", 3)).unwrap();
+        assert_eq!(
+            (
+                ok.ext.kind.as_str(),
+                ok.ext.project_id,
+                ok.ext.path.as_str(),
+                ok.ext.iid,
+                ok.untrusted
+            ),
+            ("mr", 7, "g/p", 3, false)
+        );
+        assert!(ok.title.starts_with("GitLab MR !3"));
+        assert_eq!(thread_target(&env, &t("issue", "G/P", 4)).unwrap().ext.path, "g/p");
+        calls.lock().unwrap().clear();
+        // 格式、排除 (大小寫不同)：不送到 oberon
+        for p in [
+            "g/p/../secret/x",
+            "g%2Fp",
+            "g/./p",
+            "/g/p",
+            "g//p",
+            "G/Secret/x",
+            "g/SECRET/x",
+        ] {
+            assert!(thread_target(&env, &t("mr", p, 1)).is_err(), "{p}");
+        }
+        assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+        // oberon 回報的路徑在排除的群組或範圍外：拒絕
+        assert!(thread_target(&env, &t("mr", "9", 1)).is_err());
+        assert!(thread_target(&env, &t("mr", "other/x", 1)).is_err());
+        // 不受信任的建立者：沒開 allow_untrusted_creators 時拒絕，開了標為不受信任
+        assert!(thread_target(&env, &t("mr", "g/p", 66)).is_err());
+        env.gitlab.mr.allow_untrusted_creators = true;
+        assert!(thread_target(&env, &t("mr", "g/p", 66)).unwrap().untrusted);
+        assert!(
+            thread_target(&env, &t("issue", "g/p", 66)).is_err(),
+            "issue keeps its own switch"
+        );
+        // 類型關閉
+        env.gitlab.allow.process_issue = false;
+        assert!(thread_target(&env, &t("issue", "g/p", 4)).is_err());
+        // OAuth 多人：不建立新的 GitLab 任務
+        let mut two = env.gitlab.clone();
+        two.trigger_users = vec!["alice".into(), "bob".into()];
+        env.terms_override = Some(Terms::new(Auth::Oauth, &two));
+        assert!(thread_target(&env, &t("mr", "g/p", 3)).is_err());
+        env.terms_override = Some(Terms::new(Auth::Oauth, &env.gitlab.clone()));
+        // 沒有 oberon、GitLab 關閉
+        let mut none = gitlab_env(Oberon::fake(|_, _| Ok(json!({}))));
+        none.oberon = None;
+        none.gitlab.allow.review_mr = true;
+        assert!(thread_target(&none, &t("mr", "7", 3)).is_err());
+        env.gitlab.enabled = false;
+        assert!(thread_target(&env, &t("mr", "g/p", 3)).is_err());
     }
 
     /// 相關 MR 用的假 oberon：`mr_info` 依 `states` 回傳 (專案以 id 或路徑 (不分大小寫) 指定)

@@ -766,6 +766,10 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             write_op!(Op::TasksRequeue(ById { id }))
         }
+        Route::ReopenTask(id) => {
+            try_parse!(empty_body(body));
+            write_op!(Op::TasksReopen(ById { id }))
+        }
         Route::Decide(id, approve) => {
             // 拒絕：沒有參數；核准：可帶回覆 (propose_reply) 編輯後的內容 `text`
             let text = if approve && !body.is_empty() {

@@ -1386,6 +1386,7 @@ mod tests {
                 environment: crate::agents::DEFAULT_ENV,
                 parent: &main,
                 title: "t",
+                ..Default::default()
             };
             s.thread_spawn(&t, "go", "main").unwrap();
             s.chat_set_plan(&id, plan).unwrap();

@@ -332,6 +332,8 @@ mod tests {
             }),
             held: false,
             assignee: None,
+            chat_id: None,
+            parent_task: None,
         }
     }
 

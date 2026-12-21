@@ -264,7 +264,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 操作 | op |
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
-| 新增、取消任務、送回佇列、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
+| 新增、取消任務、送回佇列、重新開啟、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.reopen`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
@@ -306,7 +306,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。

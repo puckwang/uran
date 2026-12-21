@@ -519,7 +519,7 @@ pub fn turn_args(
             "{}/{}/{}",
             crate::claude::AGENTS_MOUNT,
             chat.agent,
-            crate::claude::SESSION_SETTINGS
+            crate::claude::session_settings_name(chat.turn_effort.as_deref())
         ),
     ];
     args.extend(agent::lsp_args(lsp));
@@ -612,7 +612,8 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
-    crate::claude::write_session_settings(&ctx.home, cfg, &chat.agent)?;
+    // Thread 指定的 effort：另一個 session 設定檔 (每個回合都沿用)
+    crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref())?;
     let session = spec.session.clone();
     let plugins = super::services::container_plugins(ctx, &chat.environment);
     let args = turn_args(
@@ -623,7 +624,8 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         &spec.prompt,
         &cfg.agent.lsp_languages(!spec.untrusted),
         &plugins,
-        a.model.as_deref(),
+        // Thread 指定的 model 優先 (每個回合都沿用)
+        chat.turn_model.as_deref().or(a.model.as_deref()),
     );
     let mut cmd = command(ctx, cfg, chat, &session, &args)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1390,7 +1392,8 @@ pub fn view(c: &Chat) -> ChatView {
         threads: 0,
         queued: Vec::new(),
         plan: chats::Plan::parse(c.plan.as_deref()).view(true),
-        model: c.model.clone(),
+        model: c.model.clone().or_else(|| c.turn_model.clone()),
+        effort: c.turn_effort.clone(),
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -1570,6 +1573,9 @@ mod tests {
             review_pending: false,
             plan: None,
             model: None,
+            turn_model: None,
+            turn_effort: None,
+            depth: 0,
         }
     }
 
@@ -2555,7 +2561,7 @@ exit 1"#,
     /// `dev` 的回合等 `$ARGS.go` 出現才正常結束；其他回合一直執行
     fn coordinator_fake() -> Fake {
         let mut f = fake(
-            r#"case "$*" in *" dev]"*) while [ ! -f "$ARGS.go" ]; do sleep 0.05; done
+            r#"case "$*" in *" dev]"*|*" dev task "*) while [ ! -f "$ARGS.go" ]; do sleep 0.05; done
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done: 2 issues"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":"ok"}' ;;
@@ -2571,6 +2577,177 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
 
     fn session_of(chat: &str) -> String {
         rt().live.iter().find(|l| l.chat == chat).unwrap().session.clone()
+    }
+
+    /// spawn_thread 建立 Thread 與它的任務 (Thread 的 Agent claim)：`target` 交給 daemon 檢查 (失敗時不留下 Thread)，
+    /// model、effort 存在 Thread 上、每個回合都帶；Thread 的層數依最上層主對話 Agent 的 thread_depth；第 2 層以下不能代核准。
+    /// 繞過：`!`、`#` 以外的格式、兩個分隔字元、編碼、路徑穿越、大小寫的 effort、不合規則的 model、沒開指揮、層數到上限
+    #[test]
+    fn spawned_threads_claim_their_task() {
+        use super::super::threads::{Resolved, Target};
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let seen = std::cell::RefCell::new(Vec::<Target>::new());
+        let resolve = |t: &Target| -> Result<Resolved> {
+            seen.borrow_mut().push(t.clone());
+            if t.iid == 66 {
+                return Err(Error::new("g/p!66: its author is not in the mr trusted users"));
+            }
+            Ok(Resolved {
+                ext: crate::tasks::External {
+                    kind: t.kind.into(),
+                    project_id: 7,
+                    iid: t.iid,
+                    note_id: None,
+                    author: String::new(),
+                    web_url: "-".into(),
+                    path: "g/p".into(),
+                    creator: "alice".into(),
+                },
+                title: format!("GitLab MR !{}: fix", t.iid),
+                untrusted: false,
+            })
+        };
+        let spawn = |cfg: &Config, agent: &str, sess: &str, args: Value| {
+            let from = super::super::threads::Origin {
+                agent,
+                session: sess,
+                source: Some(ip.as_str()),
+            };
+            super::super::threads::spawn(&s, &f.ctx.home, cfg, &from, args, &resolve)
+        };
+        let base = json!({"agent": "dev", "text": "review it"});
+        let with = |k: &str, v: Value| {
+            let mut a = base.clone();
+            a[k] = v;
+            a
+        };
+        for bad in [
+            with("target", json!("g/p")),
+            with("target", json!("g/p!1#2")),
+            with("target", json!("g/p!0")),
+            with("target", json!("g/p!01")),
+            with("target", json!("g/p!-1")),
+            with("target", json!("g/p!9223372036854775808")),
+            with("target", json!("g/../x!1")),
+            with("target", json!("g%2Fp!1")),
+            with("target", json!("g/p/-/merge_requests/1")),
+            with("target", json!("g/p@1")),
+            with("target", json!("g/p !1")),
+            with("effort", json!("High")),
+            with("effort", json!("ultra")),
+            with("model", json!("opus 4")),
+            with("model", json!("")),
+        ] {
+            assert!(spawn(&f.cfg, "main", &session, bad.clone()).is_err(), "{bad}");
+        }
+        assert!(seen.borrow().is_empty(), "bad targets never reach GitLab");
+        // GitLab 拒絕：不留下 Thread、任務
+        let err = spawn(&f.cfg, "main", &session, with("target", json!("g/p!66"))).unwrap_err();
+        assert!(err.0.contains("trusted users"), "{}", err.0);
+        assert!(s.threads(&main.id).unwrap().is_empty());
+        assert!(s.list(true).unwrap().is_empty());
+        // 沒開指揮
+        let mut off = f.cfg.clone();
+        off.agents.get_mut("main").unwrap().modes.clear();
+        assert!(spawn(&off, "main", &session, with("target", json!("g/p!3"))).is_err());
+        // MR：任務由 dev claim、記下 Thread；model、effort 存在 Thread 上
+        let mut a = with("target", json!("g/p!3"));
+        a["model"] = json!("opus");
+        a["effort"] = json!("max");
+        let r = spawn(&f.cfg, "main", &session, a).unwrap();
+        let (tid, task) = (
+            r["thread_id"].as_str().unwrap().to_string(),
+            r["task_id"].as_i64().unwrap(),
+        );
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (
+                t.source.as_str(),
+                t.status,
+                t.claimed_by.as_deref(),
+                t.chat_id.as_deref()
+            ),
+            ("thread", crate::tasks::Status::Claimed, Some("dev"), Some(tid.as_str()))
+        );
+        assert_eq!(t.ext.as_ref().map(|e| (e.kind.as_str(), e.iid)), Some(("mr", 3)));
+        let th = s.chat(&tid).unwrap().unwrap();
+        assert_eq!(
+            (
+                th.task_id,
+                th.turn_model.as_deref(),
+                th.turn_effort.as_deref(),
+                th.depth
+            ),
+            (Some(task), Some("opus"), Some("max"), 1)
+        );
+        // 自訂任務：標題是 Thread 的標題
+        let r = spawn(
+            &f.cfg,
+            "main",
+            &session,
+            json!({"agent": "main", "text": "write docs", "title": "Docs"}),
+        )
+        .unwrap();
+        let custom = s.get(r["task_id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!((custom.title.as_str(), custom.ext.is_none()), ("Docs", true));
+        drop(super::super::threads::take_queue(&s));
+        // Thread 的回合帶 model 與 effort (另一個 session 設定檔)；Thread 內不帶任務的 clone、push 用它的任務
+        let _ = std::fs::remove_file(&f.args);
+        turn(&f, &th, "review it").unwrap();
+        let ts = session_of(&tid);
+        let start = Instant::now();
+        while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
+            assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let args = std::fs::read_to_string(&f.args).unwrap();
+        assert!(args.contains("--model\nopus\n"), "{args}");
+        assert!(args.contains("/dev/session-effort-max.json"), "{args}");
+        assert!(
+            f.ctx
+                .home
+                .path(crate::claude::AGENTS_DIR)
+                .join("dev/session-effort-max.json")
+                .exists()
+        );
+        assert_eq!(
+            super::super::daemon::thread_task(&s, "dev", &ts).map(|t| t.id),
+            Some(task)
+        );
+        assert!(
+            super::super::daemon::thread_task(&s, "main", &session).is_none(),
+            "not a thread"
+        );
+        // 第 1 層的 Thread：thread_depth 為 1 時不能再開；為 2 且 dev 開了指揮時可以，第 2 層不能再開
+        assert!(spawn(&f.cfg, "dev", &ts, json!({"agent": "dev", "text": "x"})).is_err());
+        f.cfg.agents.get_mut("main").unwrap().thread_depth = 2;
+        f.cfg.agents.get_mut("dev").unwrap().modes = vec!["coordinate".into()];
+        let r = spawn(&f.cfg, "dev", &ts, json!({"agent": "dev", "text": "sub"})).unwrap();
+        let sub = s.chat(r["thread_id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(sub.depth, 2);
+        assert_eq!(s.get(sub.task_id.unwrap()).unwrap().unwrap().parent_task, Some(task));
+        // dev 不能指揮 main (範圍依開它的那段對話的 Agent)
+        assert!(spawn(&f.cfg, "dev", &ts, json!({"agent": "main", "text": "x"})).is_err());
+        // 第 2 層以下不能代核准
+        let o = super::super::threads::Origin {
+            agent: "dev",
+            session: &ts,
+            source: Some(ip.as_str()),
+        };
+        let e =
+            super::super::threads::approve(&s, &f.cfg, &o, json!({"approval_id": 1, "approve": false})).unwrap_err();
+        assert!(e.0.contains("top coordinator"), "{}", e.0);
+        std::fs::write(f.args.with_extension("go"), "").unwrap();
+        settle(&f, &tid);
+        let _ = std::fs::remove_file(f.args.with_extension("go"));
+        stop(&main.id, None);
+        settle(&f, &main.id);
     }
 
     /// 主對話代核准 (approve_request)：只限自己開的、執行中的 Thread 回合的核准，在 approves 內，主對話是 Opus；

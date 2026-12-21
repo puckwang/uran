@@ -655,7 +655,7 @@ mod tests {
         }
     }
 
-    /// coordinates：自己、重複、不存在、超過 16 個都拒絕；互相指揮可以 (只有兩層由執行時擋)
+    /// coordinates：自己、重複、不存在、超過 16 個都拒絕；互相指揮可以 (層數由執行時擋)
     #[test]
     fn coordinates_are_checked() {
         let envs = BTreeMap::new();

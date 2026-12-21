@@ -82,6 +82,8 @@ mod m2026122105;
 mod m2026122110;
 #[path = "2026122111_drop_todos.rs"]
 mod m2026122111;
+#[path = "2026122130_thread_tasks.rs"]
+mod m2026122130;
 
 pub struct Migration {
     pub id: i64,
@@ -128,6 +130,7 @@ pub const ALL: &[Migration] = &[
     m2026122105::MIGRATION,
     m2026122110::MIGRATION,
     m2026122111::MIGRATION,
+    m2026122130::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

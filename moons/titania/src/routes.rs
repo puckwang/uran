@@ -16,6 +16,7 @@ pub enum Route {
     AddTask,
     CancelTask(Id),
     RequeueTask(Id),
+    ReopenTask(Id),
     Approvals,
     Notices,
     Decide(Id, bool),
@@ -169,17 +170,17 @@ impl Route {
     pub fn method(self) -> Method {
         use Route::*;
         match self {
-            Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | Decide(..) | NetworkAllow | NetworkRemove
-            | NetworkPause | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave | ConfigCheck
-            | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete | AgentDelete
-            | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave
-            | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
-            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
-            | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
-            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
-            | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd | UpstreamsRemove
-            | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
-            | GitLabSeen => Method::POST,
+            Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | ReopenTask(_) | Decide(..) | NetworkAllow
+            | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave
+            | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
+            | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer
+            | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove
+            | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
+            | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
+            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
+            | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch
+            | GitLabUpdate | GitLabSeen => Method::POST,
             _ => Method::GET,
         }
     }
@@ -407,9 +408,10 @@ pub const FIXED: [(&str, Route); 100] = [
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 9] = [
+pub const WITH_ID: [&str; 10] = [
     "/api/tasks/{id}/cancel",
     "/api/tasks/{id}/requeue",
+    "/api/tasks/{id}/reopen",
     "/api/tasks/{id}/events",
     "/api/tasks/{id}/drafts",
     "/api/tasks/{id}/drafts/publish",
@@ -439,6 +441,7 @@ pub fn route(path: &str) -> Option<Route> {
     match seg.as_slice() {
         ["", "api", "tasks", n, "cancel"] => Some(CancelTask(id(n)?)),
         ["", "api", "tasks", n, "requeue"] => Some(RequeueTask(id(n)?)),
+        ["", "api", "tasks", n, "reopen"] => Some(ReopenTask(id(n)?)),
         ["", "api", "tasks", n, "events"] => Some(TaskEvents(id(n)?)),
         ["", "api", "tasks", n, "drafts"] => Some(TaskDrafts(id(n)?)),
         ["", "api", "tasks", n, "drafts", "publish"] => Some(TaskDraftPublish(id(n)?)),
@@ -480,6 +483,11 @@ mod tests {
             Some(Route::RequeueTask(Id::new(12).unwrap()))
         );
         assert_eq!(
+            route("/api/tasks/12/reopen"),
+            Some(Route::ReopenTask(Id::new(12).unwrap()))
+        );
+        assert_eq!(Route::ReopenTask(Id::new(1).unwrap()).method(), Method::POST);
+        assert_eq!(
             route("/api/approvals/9007199254740991/approve"),
             Some(Route::Decide(Id::new(9007199254740991).unwrap(), true))
         );
@@ -503,6 +511,11 @@ mod tests {
             "/api/tasks/0/requeue",
             "/api/tasks/1/requeue/",
             "/api/tasks/1/Requeue",
+            "/api/tasks/0/reopen",
+            "/api/tasks/1/reopen/",
+            "/api/tasks/1/REOPEN",
+            "/api/tasks/%31/reopen",
+            "/api/tasks/1/reopen%2F",
             "/api/tasks/1",
             "/api/approvals/1/APPROVE",
             "/api/settings/secrets/set",

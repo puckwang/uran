@@ -231,6 +231,12 @@ pub struct Task {
     /// 指定的 Agent：只有它能 claim，Auto 只交給它
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// 執行它的對話 (Thread 的任務，`docs/web/threads.md`「任務」)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// 父任務：開這段 Thread 的對話的任務 (多層 Thread 時)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task: Option<i64>,
 }
 
 impl Task {
@@ -466,6 +472,8 @@ struct RawRow {
     ext: Option<String>,
     held: bool,
     assignee: Option<String>,
+    chat_id: Option<String>,
+    parent_task: Option<i64>,
 }
 
 pub struct Store {
@@ -651,6 +659,8 @@ impl Store {
             ext: r.get(10)?,
             held: r.get(11)?,
             assignee: r.get(12)?,
+            chat_id: r.get(13)?,
+            parent_task: r.get(14)?,
         })
     }
 
@@ -690,6 +700,8 @@ impl Store {
                     untrusted: r.untrusted,
                     held: r.held,
                     assignee: r.assignee,
+                    chat_id: r.chat_id,
+                    parent_task: r.parent_task,
                     ext: match r.ext {
                         None => None,
                         Some(j) => {
@@ -703,8 +715,7 @@ impl Store {
         Ok(out)
     }
 
-    const COLUMNS: &'static str =
-        "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held, assignee";
+    const COLUMNS: &'static str = "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held, assignee, chat_id, parent_task";
 
     /// 使用者看的清單：預設只有未結束的任務。
     pub fn list(&self, all: bool) -> Result<Vec<Task>> {
@@ -1102,13 +1113,35 @@ impl Store {
     /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
     /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
+        self.requeue_from(id, actor, false)
+    }
+
+    /// 重新開啟 (`docs/tasks.md`「重新開啟」)：Thread 的任務 ([`Store::thread_task_reopen`]) 取消封存那段 Thread、
+    /// 回到由它 claim；其他任務同 [`Store::requeue`]，另外允許 `done`。回傳取消封存的 Thread
+    pub fn reopen(&self, id: i64, actor: &str) -> Result<Option<String>> {
         let t = self
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
-        if !matches!(t.status, Status::Failed | Status::Cancelled) {
+        if t.source == "thread" {
+            return self.thread_task_reopen(&t, actor).map(Some);
+        }
+        self.requeue_from(id, actor, true).map(|()| None)
+    }
+
+    fn requeue_from(&self, id: i64, actor: &str, done: bool) -> Result<()> {
+        let t = self
+            .get(id)?
+            .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+        let ended = matches!(t.status, Status::Failed | Status::Cancelled) || (done && t.status == Status::Done);
+        if !ended {
             return Err(Error::new(format!(
-                "task {id} is {} (only failed or cancelled tasks can be queued again)",
-                t.status.as_str()
+                "task {id} is {} (only {} tasks can be queued again)",
+                t.status.as_str(),
+                if done {
+                    "done, failed or cancelled"
+                } else {
+                    "failed or cancelled"
+                }
             )));
         }
         if let Some(e) = t.ext.as_ref().filter(|e| e.kind != "repo")
@@ -1140,13 +1173,14 @@ impl Store {
             return Err(Error::new(format!("task {id} changed; try again")));
         }
         let was = t.status.as_str();
+        let verb = if done { "reopen" } else { "requeue" };
         self.event(
             id,
             actor,
             &if previous.is_empty() {
-                format!("requeue (was {was})")
+                format!("{verb} (was {was})")
             } else {
-                format!("requeue (was {was}: {previous})")
+                format!("{verb} (was {was}: {previous})")
             },
         )?;
         if t.source == "gitlab" {
@@ -2331,6 +2365,24 @@ impl Store {
         self.event(id, "uran", &format!("{} request resolved", ext.kind))
     }
 
+    /// 還沒有專案的任務 (Thread 的自訂任務) 綁上 clone 的專案 (`repo`)：claim 中、由 `agent` claim、還沒有 `ext` 時才綁。
+    /// 回傳是否綁上
+    pub fn bind_project(&self, id: i64, agent: &str, ext: &External) -> Result<bool> {
+        let ext_json = serde_json::to_string(ext).map_err(|e| Error::new(e.to_string()))?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE tasks SET ext = ?3, updated_ms = ?4
+                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND ext IS NULL",
+                params![id, agent, ext_json, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        if n == 1 {
+            self.event(id, agent, &format!("bind project {}", ext.project_id))?;
+        }
+        Ok(n == 1)
+    }
+
     /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)：
     /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止
     pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
@@ -2447,21 +2499,23 @@ impl Store {
             ),
             &[&limit],
             |r| {
-                let run = match r.get::<_, Option<i64>>(13)? {
+                // COLUMNS 之後的欄位
+                let n = Self::COLUMNS.split(", ").count();
+                let run = match r.get::<_, Option<i64>>(n)? {
                     None => None,
                     Some(run_id) => Some(AutoRun {
                         run_id,
-                        agent: r.get(14)?,
-                        task_id: r.get(15)?,
-                        session: r.get(16)?,
-                        slot: r.get(17)?,
-                        started_ms: r.get(18)?,
-                        ended_ms: r.get(19)?,
-                        result: r.get(20)?,
-                        by_user: r.get::<_, i64>(21)? != 0,
+                        agent: r.get(n + 1)?,
+                        task_id: r.get(n + 2)?,
+                        session: r.get(n + 3)?,
+                        slot: r.get(n + 4)?,
+                        started_ms: r.get(n + 5)?,
+                        ended_ms: r.get(n + 6)?,
+                        result: r.get(n + 7)?,
+                        by_user: r.get::<_, i64>(n + 8)? != 0,
                     }),
                 };
-                Ok((r.get::<_, i64>(7)?, run, r.get::<_, bool>(22)?))
+                Ok((r.get::<_, i64>(7)?, run, r.get::<_, bool>(n + 9)?))
             },
         )
         .map(|v| {
