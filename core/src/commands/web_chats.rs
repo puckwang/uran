@@ -742,7 +742,9 @@ pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     Ok(json!({}))
 }
 
-/// 取消封存：Agent 要還在設定中 (Agent 被刪除而封存的不能取消)；主對話的 Thread 不跟著取消封存
+/// 取消封存：Agent 要還在設定中 (Agent 被刪除而封存的不能取消)；主對話的 Thread 不跟著取消封存。
+/// Thread 的任務已結束 (`done`、`failed`、`cancelled`) 時一併重新開啟 (同任務頁的重新開啟，同一個 transaction)，
+/// 回 `{task}`
 pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
@@ -753,9 +755,37 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
     if !cfg.agents.contains_key(&c.agent) {
         return Err(format!("agent {} does not exist", c.agent));
     }
-    audit_first(ctx, "chat", Some(actor), json!({"action": "reopen", "chat": c.id}))?;
-    s.chat_reopen(&c.id).map_err(|e| e.0)?;
-    Ok(json!({}))
+    let ended = ended_thread_task(&s, &c)?;
+    let mut fields = json!({"action": "reopen", "chat": c.id});
+    if let Some(t) = ended {
+        fields["task_id"] = json!(t);
+        // 任務頁的重新開啟同樣是放寬
+        fields["loosening"] = json!(true);
+    }
+    audit_first(ctx, "chat", Some(actor), fields)?;
+    match ended {
+        Some(t) => {
+            s.reopen(t, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
+        }
+        None => {
+            s.chat_reopen(&c.id).map_err(|e| e.0)?;
+        }
+    }
+    Ok(json!({"task": ended}))
+}
+
+/// Thread 的任務 (來源 `thread`、屬於這段 Thread) 已結束時回傳它的 id
+fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
+    let Some(id) = c.task_id.filter(|_| c.parent.is_some()) else {
+        return Ok(None);
+    };
+    let t = s.get(id).map_err(internal)?;
+    Ok(t.filter(|t| {
+        t.source == "thread"
+            && t.chat_id.as_deref() == Some(c.id.as_str())
+            && matches!(t.status, Status::Done | Status::Failed | Status::Cancelled)
+    })
+    .map(|t| t.id))
 }
 
 /// 改標題 (使用者改過的，agent 的 `set_title` 不再覆蓋)；秘密照樣遮蔽
@@ -1703,5 +1733,94 @@ mod tests {
         );
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(s.dispatch_list().unwrap().len(), 1);
+    }
+
+    /// 取消封存 Thread：因封存而結束 (done、failed) 或被取消 (cancelled) 的任務一併回到 claimed (由那段 Thread)，
+    /// 稽核帶任務；沒有任務的對話、任務回合的對話、還沒結束的任務不動；主對話已封存時兩者都不變
+    #[test]
+    fn reopening_a_thread_reopens_its_ended_task() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let lead = chat_in(&c, "idle");
+        let spawn = |title: &str| {
+            let id = chat::new_uuid().unwrap();
+            let t = store_chats::NewThread {
+                id: &id,
+                agent: "chatty",
+                environment: "default",
+                parent: &lead,
+                title,
+                model: None,
+                effort: None,
+                depth: 1,
+                task: Some(store_chats::ThreadTask {
+                    title,
+                    body: "do it",
+                    ..Default::default()
+                }),
+            };
+            let th = s.thread_spawn(&t, "do it", "main").unwrap();
+            for q in s.thread_queue().unwrap() {
+                s.thread_dequeue(q.id).unwrap();
+            }
+            (id, th.task_id.unwrap())
+        };
+        let task_of = |t: i64| {
+            let t = s.get(t).unwrap().unwrap();
+            (t.status, t.claimed_by)
+        };
+        // 封存而結束 (done)
+        let (a, ta) = spawn("a");
+        s.chat_transition(&a, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(ta).0, Status::Done);
+        let r = call(&c, "chats.reopen", json!({"id": a}));
+        assert_eq!(r["result"]["task"], ta, "{r}");
+        assert_eq!(task_of(ta), (Status::Claimed, Some("chatty".into())));
+        assert_eq!(s.chat(&a).unwrap().unwrap().state, State::Idle);
+        assert!(audits(&c).lines().any(|l| l.contains("\"action\":\"reopen\"")
+            && l.contains(&format!("\"chat\":\"{a}\""))
+            && l.contains(&format!("\"task_id\":{ta}"))));
+        // 失敗後封存 (failed)
+        let (b, tb) = spawn("b");
+        s.chat_transition(&b, store_chats::Transition::StartTurn).unwrap();
+        s.chat_transition(&b, store_chats::Transition::TurnFailed).unwrap();
+        s.chat_transition(&b, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(tb).0, Status::Failed);
+        assert_eq!(call(&c, "chats.reopen", json!({"id": b}))["result"]["task"], tb);
+        assert_eq!(task_of(tb), (Status::Claimed, Some("chatty".into())));
+        // 在任務頁取消、之後封存 (cancelled)
+        let (d, td) = spawn("d");
+        s.cancel(td).unwrap();
+        s.chat_transition(&d, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(td).0, Status::Cancelled);
+        assert_eq!(call(&c, "chats.reopen", json!({"id": d}))["result"]["task"], td);
+        assert_eq!(task_of(td), (Status::Claimed, Some("chatty".into())));
+        // 主對話已封存：拒絕，Thread 與任務都不變
+        s.chat_transition(&d, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        s.chat_transition(&lead, store_chats::Transition::Close).unwrap();
+        assert!(err(&call(&c, "chats.reopen", json!({"id": d}))).contains("coordinator is archived"));
+        assert_eq!(task_of(td).0, Status::Done);
+        assert_eq!(s.chat(&d).unwrap().unwrap().state, State::Closed);
+        // 主對話本身 (沒有任務) 照常取消封存
+        assert_eq!(
+            call(&c, "chats.reopen", json!({"id": lead}))["result"]["task"],
+            json!(null)
+        );
+        // 任務回合的對話：任務不是 Thread 的，不動
+        let user = s.add("x", "", "user").unwrap();
+        s.claim(user, "main").unwrap();
+        s.complete(user, "main", Status::Done, "ok").unwrap();
+        let run = chat::new_uuid().unwrap();
+        s.chat_create(&run, "main", "default", "task", Some(user), "x").unwrap();
+        s.chat_transition(&run, store_chats::Transition::Close).unwrap();
+        assert_eq!(
+            call(&c, "chats.reopen", json!({"id": run}))["result"]["task"],
+            json!(null)
+        );
+        assert_eq!(task_of(user).0, Status::Done);
     }
 }

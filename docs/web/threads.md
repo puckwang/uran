@@ -69,10 +69,9 @@ sequenceDiagram
 | 執行中、等你回答、待審查、閒置 | 維持 `claimed`；Agent 以 `complete_task` 結束時為 `done`／`failed` |
 | 失敗 (逾時、停止、daemon 重啟) | 維持 `claimed`，主對話可以 `message_thread` 重試 |
 | 封存 (你、主對話的 `close_thread`、連帶封存、daemon 封存) | 還沒結束的：封存前為待審查、閒置的為 `done`，失敗的為 `failed`；寫任務事件與稽核 |
-| 任務重新開啟 | Thread 已封存時取消封存 (回到閒置)，任務回到 `claimed`；主對話已封存、Agent 被刪除或改名、上限時拒絕 |
+| 任務重新開啟、你在對話頁取消封存 Thread | Thread 已封存時取消封存 (回到閒置)；任務已結束 (`done`、`failed`、`cancelled`) 時回到 `claimed`；主對話已封存、Agent 被刪除或改名、上限、同一個 MR、Issue 已有其他進行中的任務時拒絕，兩者都不變；稽核記 `loosening` |
 | 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗 |
 
-- 你在對話頁取消封存 Thread 不重新開啟任務；要繼續時在任務頁重新開啟
 - 遷移前已存在的 Thread 沒有任務
 
 ### Thread
@@ -126,7 +125,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 
 - 主對話 (`close_thread`) 或你可以封存 `idle`、`review`、`failed` 的 Thread；它的任務依上面的表結束
 - 封存主對話或 Thread 時，它 `idle`、`review`、`failed` 的 Thread 一併封存，下層也一樣 (遞迴)；回合進行中的 Thread 與它下面的留著；排入還沒開始的 Thread 回合不再開始
-- 你可以取消封存 Thread 或主對話 (回到 `idle`)；取消封存主對話時，它的 Thread 不跟著取消封存；主對話已封存時，它的 Thread 不能取消封存
+- 你可以取消封存 Thread 或主對話 (回到 `idle`)；取消封存 Thread 時，它已結束的任務一併重新開啟 (見上面的表)；取消封存主對話時，它的 Thread 不跟著取消封存；主對話已封存時，它的 Thread 不能取消封存
 
 ### 上限
 
