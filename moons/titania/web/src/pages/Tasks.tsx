@@ -596,22 +596,16 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
   return (
     <section className="tk-ov" aria-label="任務總覽">
-      <div className="tk-about">
-        <Icon name="list" />
-        <div>
-          <p>
-            每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)，各由一段對話執行：主對話開的 Thread、GitLab 自動接單、或手動新增。
-            <InfoTip id="tk-about-help" text="你在對話中 clone、push 的 repo 不列在這裡。點任務看它的對話。" label="任務的說明" />
-          </p>
-          <p className="dim tk-auto">
-            {modes.agents === null ? "—" : queue.length === 0 ? "自動接單：沒有 Agent 開著 (不輪詢 GitLab To-Do)" : `自動接單：${queue.map((a) => clean(a.name)).join("、")} 開著 · 輪詢 GitLab To-Do`}{" "}
-            <a href={href({ page: "settings", section: "queue" })}>
-              設定 <Icon name="next" size={12} />
-            </a>
-          </p>
-        </div>
-      </div>
       <ol className="tk-flow" aria-label="流程">
+        <li>
+          <span className="tk-flow-k">
+            自動接單
+            <InfoTip id="tk-about-help" text="每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)，各由一段對話執行：主對話開的 Thread、GitLab 自動接單、或手動新增。你在對話中 clone、push 的 repo 不列在這裡；點任務看它的對話。" label="任務的說明" />
+          </span>
+          <a className="tk-flow-src" href={href({ page: "settings", section: "queue" })} title="設定 → 任務佇列">
+            {modes.agents === null ? "—" : queue.length === 0 ? "關閉 (不輪詢 To-Do)" : queue.map((a) => clean(a.name)).join("、")}
+          </a>
+        </li>
         <li>
           <span className="tk-flow-k">來源 (24 小時)</span>
           <span className="tk-flow-src">{src ? `主對話 ${src.chat} · GitLab ${src.gitlab} · 手動 ${src.user}${src.other > 0 ? ` · 其他 ${src.other}` : ""}` : "—"}</span>

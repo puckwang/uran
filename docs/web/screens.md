@@ -116,7 +116,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### Agent 頁
 
 - 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、CLAUDE.md 與 Tool 權限 (`files`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
-- 模式：三張卡片，各有開關、一句說明與「出現在」哪裡。
+- 模式：三張卡片 (垂直排列)，各有開關、一句說明與「出現在」哪裡。
     - 對話：固定開，不能關；未封存的對話數。出現在新增對話、全部對話、左側的對話清單。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選；顯示 core 回傳的實際清單)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do。
@@ -158,8 +158,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 任務
 
-- 頂端一句說明 (每個任務是一件交給 Agent 的工作，各由一段對話執行：主對話開的 Thread、GitLab 自動接單、或手動新增)，ⓘ 寫明對話中 clone、push 的 repo 不列在這裡；下方為自動接單的狀態 (開著任務佇列的 Agent，沒有時寫明不輪詢 GitLab To-Do) 與到「設定 → 任務佇列」的連結。
-- 流程列：來源 (近 24 小時建立的任務依主對話、GitLab、手動計數) → 佇列中 (等你回答的數量) → 處理中 → 今天完成／失敗 (同頂列) → 執行中的 Agent (連到 Agent 頁)。
+- 頂端不放說明列 (說明一律收在 ⓘ，見[共用元件](components.md)的 Callout)。
+- 流程列：自動接單 (開著任務佇列的 Agent，沒有時為「關閉 (不輪詢 To-Do)」，連到「設定 → 任務佇列」；旁邊的 ⓘ 說明任務是什麼、對話中 clone、push 的 repo 不列在這裡) → 來源 (近 24 小時建立的任務依主對話、GitLab、手動計數) → 佇列中 (等你回答的數量) → 處理中 → 今天完成／失敗 (同頂列) → 執行中的 Agent (連到 Agent 頁)。
 - 清單的欄位：ID、標題、類型 (MR、Issue、自訂)、來源、狀態、Agent、對話、結果、建立時間。
     - 來源：主對話 (Thread 的任務，帶主對話的標題)、`Thread #<父任務>`、GitLab (含由 MR、Issue 建立的)、手動、Agent。
     - 對話：執行它的對話 (任務帶的對話優先，否則為 claim 它的對話)，Thread 標「Thread」；沒有對話、處理中的為「任務回合」。

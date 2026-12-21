@@ -6349,11 +6349,12 @@ button.co-tc-n:hover {
   color: var(--dim);
 }
 
+/* 模式卡片垂直排列 (三欄並排太擠) */
 .mode-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  align-items: start;
+  max-width: 760px;
 }
 
 .mode-card {
@@ -6401,7 +6402,7 @@ button.co-tc-n:hover {
 
 .mode-row {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: 140px minmax(0, 1fr);
   gap: 8px;
   align-items: center;
   min-height: 40px;
@@ -6516,33 +6517,9 @@ a.mode-chip:hover {
   padding: 0 20px 10px;
 }
 
-.tk-about {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 10px 14px;
-  border-radius: var(--radius);
-  background: var(--pri-bg);
-}
-
-.tk-about > .icon {
-  flex: none;
-  margin-top: 3px;
-  color: var(--pri);
-}
-
-.tk-about p {
-  margin: 0;
-}
-
-.tk-auto {
-  margin-top: 2px;
-  font-size: 13px;
-}
-
 .tk-flow {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   margin: 0;
   padding: 0;
   list-style: none;
