@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, askQuestions, foldRows, openQuestion, type Item } from "../src/lib/chat";
+import { answerText, askQuestions, foldRows, MAX_OTHER_CHARS, openQuestion, withOther, type Item } from "../src/lib/chat";
 
 const tool = (input: unknown, extra: Partial<Extract<Item, { kind: "tool" }>> = {}): Item => ({
   kind: "tool",
@@ -59,6 +59,18 @@ describe("選擇題 (AskUserQuestion)", () => {
     expect(answerText(qs, [["B"]])).toBe("用哪個？：B");
     expect(answerText(qs, [[]])).toBeNull();
     expect(answerText([...qs, { ...qs[0]!, question: "還有？", multiSelect: true }], [["A"], ["A", "B"]])).toBe("- 用哪個？：A\n- 還有？：A、B");
+  });
+  it("其他：自行輸入的回答", () => {
+    expect(withOther(["A"], false, null)).toEqual(["A"]);
+    expect(withOther(["A"], false, "  自己\n寫\t的  ")).toEqual(["自己 寫 的"]);
+    expect(withOther(["A"], true, "C")).toEqual(["A", "C"]);
+    expect(withOther(["A"], true, "A")).toEqual(["A"]);
+    expect(withOther(["A"], false, "   ")).toEqual([]);
+    expect(withOther([], false, "x".repeat(MAX_OTHER_CHARS))).toEqual(["x".repeat(MAX_OTHER_CHARS)]);
+    expect(withOther([], false, "x".repeat(MAX_OTHER_CHARS + 1))).toEqual([]);
+    const qs = askQuestions(tool(one))!;
+    expect(answerText(qs, [withOther([], false, "都不要")])).toBe("用哪個？：都不要");
+    expect(answerText(qs, [withOther([], false, "")])).toBeNull();
   });
   it("隱藏 tool 呼叫時選擇題仍顯示", () => {
     const rows = foldRows([tool(one), tool({}, { tool: "Bash", seq: 6 })], true, 0, true);

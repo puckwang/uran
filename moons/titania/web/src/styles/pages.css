@@ -4663,6 +4663,9 @@ button.ov-quota:hover {
   flex-wrap: wrap;
   gap: 8px;
 }
+.ch-q-other {
+  max-width: 480px;
+}
 .ch-q-desc {
   margin: 0;
   padding-left: 18px;

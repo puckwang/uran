@@ -31,6 +31,8 @@ import {
   askQuestions,
   answerText,
   openQuestion,
+  MAX_OTHER_CHARS,
+  withOther,
   type Question,
   foldRows,
   foldLabel,
@@ -804,11 +806,17 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
-/** Agent 的選擇題：等回答時可點選 (單選點了就送出；複選勾選後按「送出」)，也可以直接在下方輸入；之後只顯示題目 */
+/**
+ * Agent 的選擇題：等回答時可點選 (單選點了就送出；複選勾選後按「送出」)，每題另可選「其他」自行輸入；
+ * 也可以直接在下方輸入；之後只顯示題目
+ */
 function QuestionCard({ questions, active, busy, onAnswer }: { questions: Question[]; active: boolean; busy: boolean; onAnswer: (text: string) => void }) {
   const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
+  // 每題「其他」的輸入；null 表示沒選「其他」
+  const [others, setOthers] = useState<(string | null)[]>(() => questions.map(() => null));
   const single = questions.length === 1 && !questions[0]!.multiSelect;
-  const text = answerText(questions, picks);
+  const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
+  const text = answerText(questions, final);
   const pick = (qi: number, label: string, on: boolean) => {
     const q = questions[qi]!;
     const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));
@@ -818,6 +826,12 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
       return;
     }
     setPicks(next);
+    // 單選題 (radio) 選了選項就取消「其他」
+    if (!q.multiSelect) setOthers(others.map((o, i) => (i === qi ? null : o)));
+  };
+  const setOther = (qi: number, v: string | null) => {
+    setOthers(others.map((o, i) => (i === qi ? v : o)));
+    if (v !== null && !questions[qi]!.multiSelect) setPicks(picks.map((p, i) => (i === qi ? [] : p)));
   };
   return (
     <div className="ch-question" role="group" aria-label="Agent 的問題">
@@ -840,7 +854,34 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
                 </label>
               ),
             )}
+            {single ? (
+              <Btn aria-pressed={others[qi] !== null} onClick={() => setOther(qi, others[qi] === null ? "" : null)}>
+                其他…
+              </Btn>
+            ) : (
+              <label className="check">
+                <input type={q.multiSelect ? "checkbox" : "radio"} name={`q${qi}`} checked={others[qi] !== null} onChange={(e) => setOther(qi, e.target.checked ? (others[qi] ?? "") : null)} />
+                其他
+              </label>
+            )}
           </div>
+          {active && others[qi] !== null && (
+            <input
+              className="ch-q-other"
+              aria-label={`${q.question} 的其他回答`}
+              placeholder="輸入其他回答"
+              maxLength={MAX_OTHER_CHARS}
+              autoFocus
+              value={others[qi]!}
+              onChange={(e) => setOthers(others.map((o, i) => (i === qi ? e.target.value : o)))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && single && text !== null) {
+                  e.preventDefault();
+                  onAnswer(text);
+                }
+              }}
+            />
+          )}
           {q.options.some((o) => o.description !== "") && (
             <ul className="ch-q-desc dim">
               {q.options.filter((o) => o.description !== "").map((o) => (
@@ -852,7 +893,7 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
           )}
         </fieldset>
       ))}
-      {active && !single && (
+      {active && (!single || others[0] !== null) && (
         <div className="ch-q-send">
           <Btn primary busy={busy} disabled={text === null} onClick={() => text !== null && onAnswer(text)}>
             送出回答

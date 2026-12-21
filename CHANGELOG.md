@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- WebUI 對話中 Agent 的選擇題可選「其他」自行輸入回答
+
 ## [0.4.0] - 2026-12-21
 
 ### Security
