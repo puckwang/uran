@@ -119,3 +119,22 @@ describe("顯示", () => {
     expect(agentMenu("main", true).at(-1)).toEqual({ key: "procs", label: "程序", href: "#/agents/main?section=procs" });
   });
 });
+
+describe("設定 → 工作模式的表", () => {
+  it("切換一個模式：其他欄位維持原值，只送改過的 modes；開啟為放寬，關閉不是", async () => {
+    const { toggleMode } = await import("../src/pages/WorkModes");
+    const d = detail({ modes: ["coordinate"], coordinates: ["reviewer"], thread_depth: 2, model: "opus", parallel: 2 });
+    const on = toggleMode(d, "tasks", true);
+    expect(on.loosen).toEqual(["開啟任務佇列"]);
+    expect(on.body).toEqual({ ...baseBody(d), coordinates: ["reviewer"], parallel: 2, modes: ["coordinate", "tasks"] });
+    expect(on.body).not.toHaveProperty("thread_depth");
+    const off = toggleMode(d, "coordinate", false);
+    expect(off.loosen).toEqual([]);
+    expect(off.body).toMatchObject({ modes: [], coordinates: ["reviewer"], model: "opus" });
+    // 重新開啟指揮：原本勾選的 Agent 與層數都算放寬
+    const again = toggleMode(detail({ modes: [], coordinates: ["reviewer"], thread_depth: 2 }), "coordinate", true);
+    expect(again.loosen).toEqual(["開啟指揮", "可指揮 reviewer", "Thread 最多 2 層"]);
+    // 舊版 core (沒有 modes)：coordinates 有值即開著指揮
+    expect(toggleMode(detail({ coordinates: ["reviewer"] }), "tasks", true).body).toMatchObject({ modes: ["coordinate", "tasks"] });
+  });
+});

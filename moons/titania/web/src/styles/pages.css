@@ -6436,3 +6436,46 @@ button.co-tc-n:hover {
   font-size: 12px;
 }
 
+.subnav a.sub {
+  padding-left: 24px;
+  font-size: 13px;
+}
+
+/* 設定 → 工作模式、任務佇列 */
+.wm-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  flex: none;
+}
+
+.wm-table td {
+  vertical-align: middle;
+}
+
+.wm-agent,
+.wm-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wm-link {
+  text-align: right;
+}
+
+.wm-queue-b {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 12px 16px 14px;
+}
+
+.wm-queue-b .sp {
+  flex: 1;
+}
+
+a.mode-chip:hover {
+  text-decoration: none;
+}

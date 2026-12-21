@@ -1071,8 +1071,9 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   const done = await guard(page);
   await page.request.get("/__e2e/terms?live=1&key=0&missing=&triggers=alice");
   await login(page);
-  await page.goto("/#/settings/gitlab");
-  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("觸發者");
+  // 觸發者在「設定 → 任務佇列」
+  await page.goto("/#/settings/queue");
+  const trusted = page.getByLabel("觸發者", { exact: true });
   await expect(trusted).toHaveValue("alice");
   // C：OAuth 一人，觸發者 (全域、MR、Issue) 下方的灰色說明 (信任的使用者不算人數，下方沒有)
   const notes = page.locator(".callout-note");
@@ -1113,7 +1114,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await expect(bell.locator(".bell-cnt.bad")).toBeVisible();
   await bell.click();
   const row = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "已停止處理 GitLab 任務" });
-  await expect(row.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/gitlab");
+  await expect(row.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/queue");
   await expect(row.getByRole("link", { name: "條款說明" })).toHaveAttribute("target", "_blank");
   await expect(row.getByRole("button", { name: /^略過/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -1122,7 +1123,7 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await page.goto("/#/gitlab");
   const auto = page.locator(".callout-caution");
   await expect(auto).toContainText("有 2 人可觸發");
-  await expect(auto.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/gitlab");
+  await expect(auto.getByRole("link", { name: "前往設定" })).toHaveAttribute("href", "#/settings/queue");
   await expect(bell.locator(".bell-cnt.bad")).toBeVisible();
 
   // 設定 API key：A 消失；容器沒有載入 key：D (紅、不可略過)

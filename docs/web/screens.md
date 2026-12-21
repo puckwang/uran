@@ -119,7 +119,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 模式：三張卡片，各有開關、一句說明與「出現在」哪裡。
     - 對話：固定開，不能關；未封存的對話數。出現在新增對話、全部對話、左側的對話清單。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
-    - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 權限」的接手權限。開著才輪詢 GitLab To-Do。
+    - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do。
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求) 儲存前先確認「放寬工作模式」，稽核記 `loosening`；收窄不必確認。
     - `modes`、`thread_depth`、`approves`、`effort` 只在改過時送出 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
 - 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、頭像。
@@ -289,7 +289,11 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 設定
 
-從使用者選單進入。左側的分頁：一般、Agent、GitLab、權限、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、權限、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+
+- 工作模式：對話、指揮、任務佇列三張說明卡，與 Agent × 模式的表 (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。
+- 任務佇列：頂部列出開著任務佇列的 Agent (連到 Agent 頁)；沒有 Agent 開著時寫明不輪詢 GitLab To-Do (GitLab tool 照常可用)。下方為「從 GitLab 建任務」的設定 (鍵名同 `gitlab.*`，只是換位置)：MR 審查、Issue 處理的開關、觸發種類與觸發 label；可觸發的人 (`gitlab.trigger_users`，MR、Issue 各自的)；不受信任的建立者；輪詢間隔；接手未指派的任務 (`gitlab.perm.claim`)。
+- GitLab：連線、範圍與信任的使用者；MR、Issue 子項目為變更檔案上限、相關 MR 上限、留言先存 draft 與各自信任的使用者；Push 與留言子項目為分支前綴、force push 的分支、留言可見度、前後綴、狀態 label。
 
 - 一般：另有「這個瀏覽器」的核准通知 (存在這個瀏覽器，不寫進設定)。
 
@@ -298,9 +302,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 要 `uran start` 才生效的鍵，儲存後提示，包括所有 `gitlab.*` 與 Secret。
 - 儲存列顯示「N 項變更」或「沒有變更」。有未儲存的變更時，換分頁先確認「放棄 N 項未儲存的變更？」，關閉或重新整理頁面時由瀏覽器提醒。
 - 邊輸入邊檢查：記憶體 (數字加 k、m、g，至少 512m)、CPU (大於 0、最多 1024)、名稱、JSON (錯誤時標行號)。輸入框有長度上限。
-- GitLab 分頁上方有區段導覽。
-- GitLab 的觸發者 (全域、MR、Issue) 與信任的使用者分開設定，ⓘ 說明差別：觸發者可觸發任務、@bot 的留言是指示；信任的使用者只讓內容可信、只當參考。
-- GitLab 的三個觸發者下方顯示[條款提示](components.md#顯示與操作)。儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
+- 觸發者 (任務佇列) 與信任的使用者 (GitLab) 分開設定，ⓘ 說明差別：觸發者可觸發任務、@bot 的留言是指示；信任的使用者只讓內容可信、只當參考。
+- 任務佇列的三個觸發者下方顯示[條款提示](components.md#顯示與操作)；條款提示與待處理的「前往設定」連到任務佇列。GitLab 的三個項目與任務佇列儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
 - 資料庫：「轉送到主機」，主機 port 預設 15432，暫時 (選分鐘) 或永久 (確認)；轉送中的可停止，永久的先確認。資料庫未啟用時轉送區停用 (變淡)，標題旁的 `!` 說明要先啟用並 `uran start`；不顯示密碼。
 - `agent.lsp` 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true`。
 - 白名單：加入含子網域或 `*` 時先確認範圍。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
@@ -316,7 +319,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
 - WebUI：登出其他 session，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
-- 權限：每個 GitLab 操作一列，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)。放寬時確認，稽核記 `loosening`。
+- 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)。放寬時確認，稽核記 `loosening`。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。agent image 超過 `agent.image_max_age_days` 時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。
 

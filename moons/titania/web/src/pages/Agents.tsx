@@ -307,7 +307,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           <Select name="parallel" label="同時執行的任務" value={String(modes.parallel)} options={PARALLEL_OPTIONS} onChange={(v) => set({ parallel: Number(v) })} disabled={!modes.tasks} />
         </ModeRow>
         <ModeRow label="接未指派的">
-          <a href={href({ page: "settings", section: "permissions" })}>依「設定 → 權限」的接手權限</a>
+          <a href={href({ page: "settings", section: "queue" })}>依「設定 → 任務佇列」的接手權限</a>
         </ModeRow>
       </ModeCard>
     </div>

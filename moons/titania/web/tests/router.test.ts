@@ -31,6 +31,11 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings/packages")).toEqual({ page: "settings", section: "packages" });
     expect(parseRoute("#/settings/secrets")).toEqual({ page: "settings", section: "secrets" });
     expect(parseRoute("#/settings/registries")).toEqual({ page: "settings", section: "registries" });
+    expect(parseRoute("#/settings/modes")).toEqual({ page: "settings", section: "modes" });
+    expect(parseRoute("#/settings/queue")).toEqual({ page: "settings", section: "queue" });
+    expect(parseRoute("#/settings/gitlab-mr")).toEqual({ page: "settings", section: "gitlab-mr" });
+    expect(parseRoute("#/settings/gitlab-push")).toEqual({ page: "settings", section: "gitlab-push" });
+    for (const bad of ["#/settings/gitlab/mr", "#/settings/Modes", "#/settings/queue?x=1"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
     // Repo 的登記移到 Agent 頁：舊的分頁網址不再是設定的分頁
     expect(parseRoute("#/settings/repos")).toEqual({ page: "overview" });
   });

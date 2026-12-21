@@ -6,7 +6,7 @@ import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
-export type SettingsSection = "general" | "agent" | "gitlab" | "permissions" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
@@ -134,7 +134,7 @@ function taskSearch(id: number | null, f: TaskQuery | undefined): string {
 
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "agent", "gitlab", "permissions", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "permissions", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;

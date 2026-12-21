@@ -795,11 +795,13 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).focus();
   await expect(tip).toBeVisible();
   // 每一列都有說明
-  await page.goto("/#/settings/gitlab");
-  // 第一次載入的骨架消失後才數
-  await expect(page.locator(".frow-skel")).toHaveCount(0);
-  await expect(page.locator(".frow").first()).toBeVisible();
-  expect(await page.locator(".frow").count()).toBe(await page.locator(".frow .set-info").count());
+  for (const s of ["gitlab", "gitlab-mr", "gitlab-push", "queue"]) {
+    await page.goto(`/#/settings/${s}`);
+    // 第一次載入的骨架消失後才數
+    await expect(page.locator(".frow-skel")).toHaveCount(0);
+    await expect(page.locator(".frow").first()).toBeVisible();
+    expect(await page.locator(".frow").count()).toBe(await page.locator(".frow .set-info").count());
+  }
 
   await page.goto("/#/settings/packages");
   const learn = page.getByRole("region", { name: "學習模式" });
@@ -948,7 +950,9 @@ test.describe("截圖", () => {
     ["agents", "#/agents", null],
     ["agents-modes", "#/agents/main?section=modes", null],
     ["agents-chats", "#/agents/main?section=chats", async (p) => p.getByRole("region", { name: "對話" }).scrollIntoViewIfNeeded()],
-    ["settings-gitlab", "#/settings/gitlab", async (p) => p.locator(".frow", { hasText: "相關 MR 上限" }).scrollIntoViewIfNeeded()],
+    ["settings-gitlab", "#/settings/gitlab-mr", null],
+    ["settings-modes", "#/settings/modes", null],
+    ["settings-queue", "#/settings/queue", null],
     ["agents-cmd", "#/agents/main?section=procs", async (p) => {
       await p.getByRole("region", { name: "程序" }).locator("tbody tr").first().getByRole("button").click();
     }],

@@ -4,7 +4,7 @@
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "gitlab" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -133,6 +133,43 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
+  // 任務佇列：從 GitLab 建任務 (觸發、觸發者、不受信任的建立者、輪詢) 與誰能接任務；鍵名同 gitlab.*
+  queue: [
+    {
+      title: "從 GitLab 建任務",
+      rows: [
+        { key: "gitlab.allow.review_mr", label: "MR 審查", kind: BOOL },
+        { key: "gitlab.mr.triggers", label: "MR 的觸發", kind: { t: "subset", options: [{ value: "reviewer", label: "指定 reviewer" }, { value: "mention", label: "@bot" }] } },
+        { key: "gitlab.mr.label", label: "MR 的觸發 label", kind: MONO },
+        { key: "gitlab.allow.process_issue", label: "Issue 處理", kind: BOOL },
+        { key: "gitlab.issue.triggers", label: "Issue 的觸發", kind: { t: "subset", options: [{ value: "assignee", label: "指派" }, { value: "mention", label: "@bot" }] } },
+        { key: "gitlab.issue.label", label: "Issue 的觸發 label", kind: MONO },
+      ],
+    },
+    {
+      title: "可觸發的人",
+      rows: [
+        { key: "gitlab.trigger_users", label: "觸發者", kind: LIST },
+        { key: "gitlab.mr.trigger_users", label: "MR 的觸發者", kind: INHERIT_LIST },
+        { key: "gitlab.issue.trigger_users", label: "Issue 的觸發者", kind: INHERIT_LIST },
+      ],
+    },
+    {
+      title: "不受信任的建立者",
+      rows: [
+        { key: "gitlab.mr.allow_untrusted_creators", label: "MR：接受不信任的建立者", kind: BOOL },
+        { key: "gitlab.issue.allow_untrusted_creators", label: "Issue：接受不信任的建立者", kind: BOOL },
+      ],
+    },
+    {
+      title: "輪詢與接手",
+      rows: [
+        { key: "gitlab.poll_interval", label: "輪詢間隔 (秒)", kind: INT },
+        { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
+      ],
+    },
+  ],
+  // GitLab：連線、範圍、信任的使用者 (MR、Issue、push、留言在子項目)
   gitlab: [
     {
       title: "連線",
@@ -140,7 +177,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.enabled", label: "啟用", kind: BOOL },
         { key: "gitlab.url", label: "網址", kind: MONO },
         { key: "gitlab.bot_username", label: "Bot 帳號", kind: MONO },
-        { key: "gitlab.poll_interval", label: "輪詢間隔 (秒)", kind: INT },
         { key: "gitlab.mirror_retention_days", label: "mirror 保留天數", kind: INT },
       ],
     },
@@ -151,41 +187,27 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.groups", label: "群組", kind: LIST },
         { key: "gitlab.exclude.projects", label: "排除的專案", kind: LIST },
         { key: "gitlab.exclude.groups", label: "排除的群組", kind: LIST },
-        { key: "gitlab.trigger_users", label: "觸發者", kind: LIST },
         { key: "gitlab.trusted_users", label: "信任的使用者", kind: LIST },
       ],
     },
-    {
-      title: "建立任務",
-      rows: [
-        { key: "gitlab.allow.review_mr", label: "MR 建立任務", kind: BOOL },
-        { key: "gitlab.allow.process_issue", label: "Issue 建立任務", kind: BOOL },
-      ],
-    },
+  ],
+  "gitlab-mr": [
     {
       title: "MR",
       rows: [
-        { key: "gitlab.mr.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "reviewer", label: "指定 reviewer" }, { value: "mention", label: "@bot" }] } },
-        { key: "gitlab.mr.label", label: "觸發 label", kind: MONO },
-        { key: "gitlab.mr.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
         { key: "gitlab.mr.max_changed_files", label: "變更檔案上限", kind: INT },
         { key: "gitlab.mr.large_mr", label: "超過上限時", kind: choice(["skip", "略過"], ["ask", "詢問"], ["review", "審查"]) },
         { key: "gitlab.mr.max_related", label: "相關 MR 上限", kind: INT },
         { key: "gitlab.mr.comment_draft", label: "留言先存成 draft", kind: BOOL },
-        { key: "gitlab.mr.trigger_users", label: "觸發者", kind: INHERIT_LIST },
         { key: "gitlab.mr.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
       ],
     },
     {
       title: "Issue",
-      rows: [
-        { key: "gitlab.issue.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "assignee", label: "指派" }, { value: "mention", label: "@bot" }] } },
-        { key: "gitlab.issue.label", label: "觸發 label", kind: MONO },
-        { key: "gitlab.issue.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
-        { key: "gitlab.issue.trigger_users", label: "觸發者", kind: INHERIT_LIST },
-        { key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
-      ],
+      rows: [{ key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST }],
     },
+  ],
+  "gitlab-push": [
     {
       title: "Push 的分支",
       rows: [
@@ -195,7 +217,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "其他",
+      title: "留言與其他",
       rows: [
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
         { key: "gitlab.comment_prefix", label: "留言前綴", kind: MONO },
@@ -209,7 +231,6 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "GitLab 的操作",
       rows: [
-        { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
         { key: "gitlab.perm.clone", label: "Clone、Pull", kind: perm("clone") },
         { key: "gitlab.perm.push", label: "Push", kind: perm("push") },
         { key: "gitlab.perm.push_ci", label: "Push 改到 CI 設定", kind: perm("push_ci", false) },

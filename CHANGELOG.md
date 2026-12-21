@@ -20,11 +20,12 @@
 - WebUI 主對話與 Thread 面板中，Thread 的計畫以勾選清單顯示
 
 ### Changed
-- **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → GitLab)
+- **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → 任務佇列)
     - 觸發者：@bot、觸發 label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話；預設沒有人
     - 信任的使用者：只讓內容可信 (建立者、背景討論)，@bot 的留言也只當參考，不能觸發
     - Claude 訂閱的觸發者限制只算觸發者
 - WebUI 的 Agent 頁改以左側選單切換區塊 (模式、執行、Context、Tool、CLAUDE.md 與 Tool 權限、用量、對話、Repository、程序)，網址帶區塊 (`?section=`)；「模式」以對話、指揮、任務佇列三張卡片設定 (指揮的其他 Agent 為不行、勾選的或全部，最多幾層、代你核准；任務佇列的同時執行數)，放寬時先確認；「執行」新增 Effort
+- WebUI 的設定全部以左側選單切換：GitLab 拆成 GitLab (連線、範圍、信任的使用者)、MR、Issue、Push 與留言三個項目，不再有頁內的區段導覽；新增「工作模式」(三種模式的說明與 Agent × 模式的表，勾選直接儲存) 與「任務佇列」(開著的 Agent，以及從 GitLab 建任務的觸發、觸發者、不受信任的建立者、輪詢間隔、接手權限；設定鍵不變)
 - WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode
 - push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
 
