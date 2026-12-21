@@ -79,9 +79,9 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 function initialAgents() {
   const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
-    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
-    "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
-    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye" }),
+    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1, modes: ["coordinate"] }),
+    "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000, modes: ["tasks"], parallel: 2 }),
+    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye", modes: [] }),
   };
 }
 
@@ -481,7 +481,7 @@ const removedAgents = () => [{ name: "old-bot", environment: "default", auto_unt
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null, modes: a.modes ?? [] };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -1182,7 +1182,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1197,8 +1197,15 @@ async function handleApi(req, res, url) {
     b.subagent_model ??= null;
     b.read_gate ??= null;
     b.disabled_tools ??= [];
-    const keys = Object.keys(b).sort().join(",");
+    // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
+    const OPTIONAL = ["approves", "effort", "modes", "thread_depth"];
+    const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
+    if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
+    if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward"];
+    if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
+    if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
     if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 20000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
@@ -1211,13 +1218,14 @@ async function handleApi(req, res, url) {
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
-    if (!names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
-    // 同 core 的 check：存在、自己
-    const exists = (n) => n in state.agents || n === b.name;
+    const all = b.coordinates.length === 1 && b.coordinates[0] === "*";
+    if (!all && !names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
+    // 同 core 的 check：存在、自己 (「*」為全部)
+    const exists = (n) => n === "*" || n in state.agents || n === b.name;
     if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...Object.fromEntries(OPTIONAL.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])), ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined, modes: [] }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }

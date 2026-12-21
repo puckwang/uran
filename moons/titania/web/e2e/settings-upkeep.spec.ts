@@ -157,7 +157,7 @@ test("私有 registry：public 排到私有之前、移除私有前確認", asyn
 test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，刪除前確認，以清單上的路徑原樣送出", async ({ page, request }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/agents/reviewer");
+  await page.goto("/#/agents/reviewer?section=repos");
   const sec = page.getByRole("region", { name: "負責的 Repository" });
   await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
   await expect(sec.getByText(/push 只能推這些 repo/)).toBeVisible();

@@ -35,6 +35,17 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings/repos")).toEqual({ page: "overview" });
   });
 
+  it("Agent 頁的區塊 (?section=)：只認一個 section 參數與已知的區塊", () => {
+    expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
+    expect(parseRoute("#/agents/main?section=modes")).toEqual({ page: "agent", name: "main", section: "modes" });
+    expect(parseRoute("#/agents/main?section=procs")).toEqual({ page: "agent", name: "main", section: "procs" });
+    for (const q of ["section=Modes", "section=modes&section=run", "section=modes&x=1", "section=%6Dodes", "section=", "view=modes", "section=__proto__"]) expect(parseRoute(`#/agents/main?${q}`), q).toEqual({ page: "overview" });
+    expect(parseRoute("#/agents?section=modes")).toEqual({ page: "overview" });
+    expect(href({ page: "agent", name: "main", section: "context" })).toBe("#/agents/main?section=context");
+    expect(href({ page: "agent", name: "main" })).toBe("#/agents/main");
+    expect(parseRoute(href({ page: "agent", name: "auto-1", section: "repos" }))).toEqual({ page: "agent", name: "auto-1", section: "repos" });
+  });
+
   it("對話：清單與小寫的 UUID", () => {
     const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
     expect(parseRoute("#/chats")).toEqual({ page: "chats", id: null });

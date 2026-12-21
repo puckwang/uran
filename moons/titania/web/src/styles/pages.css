@@ -302,9 +302,9 @@
 
 .subnav a {
   display: block;
-  height: 32px;
-  line-height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  line-height: 20px;
+  padding: 6px 10px;
   border-radius: var(--radius);
   color: var(--fg);
   transition: background-color var(--ease);
@@ -6310,3 +6310,129 @@ button.co-tc-n:hover {
 .ap-notices .ap-line-a {
   overflow-wrap: anywhere;
 }
+
+/* Agent 頁的模式卡片 (對話、指揮、任務佇列) */
+.ag-sec {
+  margin-top: 16px;
+}
+
+.ag-h3 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.mode-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.mode-card {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.mode-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mode-h h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.mode-ic {
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.mode-card.on .mode-ic {
+  color: var(--pri);
+}
+
+.mode-d {
+  margin: 4px 0 8px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.mode-rows {
+  border-top: 1px solid var(--line);
+}
+
+.mode-rows.off {
+  opacity: 0.55;
+}
+
+.mode-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.mode-k {
+  color: var(--dim);
+}
+
+.mode-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.mode-v > .field {
+  margin: 0;
+  min-width: 120px;
+}
+
+.mode-chips {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.mode-chip.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+  color: var(--fg);
+}
+
+.mode-chip input {
+  margin: 0;
+}
+
+.mode-where {
+  margin: 8px 0 0;
+  color: var(--mute);
+  font-size: 12px;
+}
+

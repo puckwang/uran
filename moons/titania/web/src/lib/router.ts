@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -20,7 +20,8 @@ export type Route =
   /** 用量分析 (#/usage) */
   | { page: "usage" }
   | { page: "agents" }
-  | { page: "agent"; name: string }
+  /** section：左側選單的區塊 (省略為模式) */
+  | { page: "agent"; name: string; section?: AgentSection }
   /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`]) */
   | { page: "chats"; id: string | null; side?: string | null }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
@@ -40,6 +41,10 @@ export type Route =
   | { page: "gitlab"; query: GitLabQuery };
 
 export type ClaudeFile = ClaudeUserFile;
+
+/** Agent 頁左側選單的區塊 (`?section=`)：procs 只在有程序時出現 */
+export type AgentSection = "modes" | "run" | "context" | "tools" | "files" | "usage" | "chats" | "repos" | "procs";
+export const AGENT_SECTIONS: readonly AgentSection[] = ["modes", "run", "context", "tools", "files", "usage", "chats", "repos", "procs"];
 
 /** 核准頁的篩選 (寫進網址，重新整理或分享連結後還在) */
 export interface ApprovalQuery {
@@ -171,7 +176,7 @@ export function parseRoute(hash: string): Route {
     const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -193,9 +198,14 @@ export function parseRoute(hash: string): Route {
     }
     case "gitlab":
       return sub === "" ? { page, query: gitlabQuery(search) } : { page: "overview" };
-    case "agents":
-      if (sub === "") return { page };
-      return NAME_RE.test(sub) ? { page: "agent", name: sub } : { page: "overview" };
+    case "agents": {
+      if (sub === "") return search === "" ? { page } : { page: "overview" };
+      if (!NAME_RE.test(sub)) return { page: "overview" };
+      if (search === "") return { page: "agent", name: sub };
+      // 區塊：只認 `section=<區塊>` 一個參數；其他一律回到總覽
+      const section = AGENT_SECTIONS.find((x) => search === `section=${x}`);
+      return section ? { page: "agent", name: sub, section } : { page: "overview" };
+    }
     case "chats": {
       if (sub === "") return search === "" ? { page, id: null } : { page: "overview" };
       if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
@@ -246,7 +256,7 @@ export function href(route: Route): string {
     case "audit":
       return `#/audit/${route.tab}${route.q === "" ? "" : `?q=${encodeURIComponent(route.q)}`}`;
     case "agent":
-      return `#/agents/${encodeURIComponent(route.name)}`;
+      return `#/agents/${encodeURIComponent(route.name)}${route.section ? `?section=${route.section}` : ""}`;
     case "approvals":
       return `#/approvals${approvalSearch(route.filter)}`;
     case "tasks":

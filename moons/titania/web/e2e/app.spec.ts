@@ -1610,6 +1610,7 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   const card = (name: string) => page.locator(".acard").filter({ has: page.getByRole("heading", { name, exact: true }) });
   await card("reviewer").getByRole("link", { name: "reviewer 的詳細" }).click();
   const blade = page.locator("main");
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
   const usage = blade.getByRole("region", { name: "用量" });
   await expect(usage.getByRole("heading")).toContainText("近 7 天");
   await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9", "—"]);
@@ -1620,6 +1621,7 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await expect(usage.getByRole("alert")).toHaveCount(0);
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
   await expect(blade.getByRole("region", { name: "用量" }).getByRole("alert")).toContainText("hook 可能沒有作用");
   await expectClean(page, w);
 });
@@ -1635,13 +1637,19 @@ test("Agent 頁：有程序的 agent 有資源，沒有程序的沒有；沒有�
   const blade = page.locator("main");
   await expect(blade.getByRole("region", { name: "待辦" })).toHaveCount(0);
   await expect(blade.getByRole("region", { name: "交接" })).toHaveCount(0);
+  const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await menu.getByRole("link", { name: "程序" }).click();
   await expect(blade.locator("figure.ch-pie")).toHaveCount(2);
   expect(await page.locator("main img, aside img, main script").count()).toBe(0);
   // 沒有程序 (容器沒在執行) 的 agent：面板有設定，沒有資源
   await page.goto("/#/agents/reviewer");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("reviewer");
+  await expect(menu.getByRole("link", { name: "程序" })).toHaveCount(0);
   await expect(blade.locator("figure.ch-pie")).toHaveCount(0);
-  await page.goto("/#/agents/auto-1");
+  // 沒有程序時 ?section=procs 回到模式
+  await page.goto("/#/agents/reviewer?section=procs");
+  await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/#/agents/auto-1?section=procs");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("auto-1");
   await expect(blade.getByRole("region", { name: "程序" }).locator("table tbody tr")).toHaveCount(1);
   await expectClean(page, w);
