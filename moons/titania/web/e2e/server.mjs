@@ -256,6 +256,9 @@ const state = {
     { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300), question: { id: 3, agent: "main", text: "要放進 Q1 嗎？", asked: iso(-20) } },
     { id: 9, title: "已完成的任務", body: "", status: "done", source: "user", agent: "auto-1", untrusted: false, created: iso(-900), updated: iso(-600), result: "LGTM" },
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },
+    // clone、push 自動建的 repo 任務 (任務頁不列)；主對話開的 Thread 的任務 (父任務 #12)
+    { id: 30, title: "clone team/app", body: "", status: "done", source: "repo", agent: "main", untrusted: false, created: iso(-60), updated: iso(-60) },
+    { id: 31, title: "補登入流程的整合測試", body: "", status: "done", source: "user", agent: "main", untrusted: false, created: iso(-80), updated: iso(-40), parent: 12, chat_title: "修登入逾時", result: "done" },
     { id: 20, title: "MR !41 review: 新增匯出功能", body: "", status: "done", source: "gitlab", agent: "reviewer", untrusted: false, created: iso(-1200), updated: iso(-1100), result: "需要修改：\n- 匯出檔名要含日期\n- 補上測試" },
   ],
   /** 不在清單 (最新 200 筆) 內的舊任務：關鍵字符合時才在清單出現，詳情讀得到 */

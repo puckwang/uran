@@ -1152,3 +1152,36 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await page.request.get("/__e2e/terms?live=0&key=0&missing=&triggers=alice,bob");
   await done();
 });
+
+test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的任務縮排在父任務下；repo 任務不列", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks?status=all");
+  const ov = page.getByRole("region", { name: "任務總覽" });
+  await expect(ov).toContainText("每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)");
+  await ov.getByRole("button", { name: "任務的說明" }).focus();
+  await expect(page.getByRole("tooltip")).toContainText("你在對話中 clone、push 的 repo 不列在這裡");
+  await expect(ov).toContainText("自動接單：auto-1 開著 · 輪詢 GitLab To-Do");
+  await expect(ov.getByRole("link", { name: "設定" })).toHaveAttribute("href", "#/settings/queue");
+  const flow = ov.getByRole("list", { name: "流程" }).locator("> li");
+  await expect(flow).toHaveCount(5);
+  await expect(flow.nth(0)).toContainText("來源 (24 小時)");
+  await expect(flow.nth(1)).toContainText("佇列中 (1 個要你處理)");
+  await expect(flow.nth(3)).toContainText("今天完成／失敗");
+  await expect(flow.nth(4).getByRole("link", { name: /auto-1/ })).toHaveAttribute("href", "#/agents/auto-1");
+  const table = page.locator("main table.grid");
+  await expect(table.locator("thead th")).toHaveText(["", "ID", "標題", "類型", "來源", "狀態", "Agent", "對話", "結果", "建立時間"]);
+  // repo 任務 (#30) 不列；Thread 的任務 (#31) 接在父任務 #12 下方
+  await expect(table.locator("tbody tr", { hasText: "clone team/app" })).toHaveCount(0);
+  const ids = await table.locator("tbody tr td.tk-id").allTextContents();
+  expect(ids.indexOf("31")).toBe(ids.indexOf("12") + 1);
+  const child = table.locator("tbody tr", { hasText: "補登入流程的整合測試" });
+  await expect(child.locator(".tk-branch")).toBeVisible();
+  await expect(child.locator(".tk-src")).toHaveText("Thread #12");
+  await expect(table.locator("tbody tr", { hasText: "失敗的任務" }).locator("td").nth(3)).toHaveText("MR");
+  await expect(table.locator("tbody tr", { hasText: "整理 roadmap" }).locator(".tk-src")).toHaveText("手動");
+  // 依欄位排序時不縮排
+  await page.getByRole("button", { name: "ID" }).click();
+  await expect(child.locator(".tk-branch")).toHaveCount(0);
+  await done();
+});

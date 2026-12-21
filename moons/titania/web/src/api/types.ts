@@ -41,6 +41,12 @@ export interface TaskView {
   result?: string | null;
   /** 等待回答的提問 (`ask_human`) */
   question?: QuestionView | null;
+  /** 執行它的對話 (Thread 的任務；之後的 core 才有) */
+  chat_id?: string | null;
+  /** 開這段 Thread 的對話標題 (來源為主對話時) */
+  chat_title?: string | null;
+  /** 父任務 (多層 Thread 時) */
+  parent?: number | null;
 }
 
 export interface QuestionView {
