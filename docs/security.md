@@ -196,6 +196,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **白名單網域可外洩資料**：只能稽核，無法完全阻擋
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran restart` 或重建 egress
+- **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
+    - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
 - **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發
     - 以 API key hash 稽核偵測冒用
 - **agent 共用 workspace、home 與 db**：同一個 Environment 的 agent 共用容器，看得到彼此的程序

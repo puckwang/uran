@@ -27,7 +27,7 @@ Details and known risks: [Security](docs/security.md).
 
 ## Quick start
 
-Requires macOS on Apple Silicon and Podman or Docker. To install the binary, see [Installation](docs/installation.md).
+Requires macOS on Apple Silicon and Podman or Docker. Install with Homebrew (`brew tap puckwang/uran https://github.com/puckwang/uran && brew install uran`), or see [Installation](docs/installation.md).
 
 ```sh
 uran web passwd                          # set the WebUI password (user: uran)

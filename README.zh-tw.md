@@ -27,7 +27,7 @@
 
 ## 快速開始
 
-需要 macOS (Apple Silicon) 與 Podman 或 Docker。安裝 binary 見[安裝](docs/installation.md)。
+需要 macOS (Apple Silicon) 與 Podman 或 Docker。以 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran && brew install uran`)，或見[安裝](docs/installation.md)。
 
 ```sh
 uran web passwd                          # 設定 WebUI 密碼 (帳號 uran)

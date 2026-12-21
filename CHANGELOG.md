@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- 可用 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran`、`brew install uran`)；release workflow 釋出後自動更新 `Formula/uran.rb`
+
 ## [0.4.0] - 2026-12-21
 
 ### Security
