@@ -356,14 +356,20 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
 
 // ---------------------------------------------------------------- 新對話
 
-/** Agent 指定的 permission mode */
-function ModeTag({ agent }: { agent: string }) {
-  const d = useApi<AgentDetail>(agent === "" ? null : `/api/agents/detail${query({ name: agent })}`);
-  // 沒有指定時由 Agent 的 settings.json 決定，WebUI 看不到實際的模式：不顯示
-  if (!d.data || d.data.name !== agent || d.data.permission_mode === null) return null;
+/** 模型：最近一個回合實際使用的 (`used`)；還沒有回合時為 Agent 設定的，沒有設定時為「預設模型」 */
+function ModelTag({ agent, used }: { agent: string; used?: string | null }) {
+  const d = useApi<AgentDetail>(agent === "" || used ? null : `/api/agents/detail${query({ name: agent })}`);
+  if (used) {
+    return (
+      <span className="tag mono" title="模型 (最近一個回合實際使用)">
+        {clean(used)}
+      </span>
+    );
+  }
+  if (!d.data || d.data.name !== agent) return null;
   return (
-    <span className="tag" title="Permission mode">
-      {clean(d.data.permission_mode)}
+    <span className="tag mono" title="Agent 設定的模型">
+      {d.data.model === null ? "預設模型" : clean(d.data.model)}
     </span>
   );
 }
@@ -429,7 +435,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
               {names.length > 0 && (
                 <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && setPicked(v)} />
               )}
-              <ModeTag agent={agent} />
+              <ModelTag agent={agent} />
             </>
           }
         />
@@ -681,7 +687,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
         tools={
           <>
             <AgentName name={chat.agent} />
-            <ModeTag agent={chat.agent} />
+            <ModelTag agent={chat.agent} used={chat.model} />
           </>
         }
       />

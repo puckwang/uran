@@ -145,6 +145,8 @@ pub struct Chat {
     pub review_pending: bool,
     /// agent 的計畫 ([`Plan`] 的 JSON)
     pub plan: Option<String>,
+    /// 最近一個回合實際使用的模型 ([`init_model`])
+    pub model: Option<String>,
 }
 
 /// Thread 以 `report` 回報的內容
@@ -212,7 +214,7 @@ pub const MAX_WAKES_PER_HOUR: usize = 12;
 pub const MAX_PENDING_WAKES: usize = 50;
 
 const COLS: &str = "id, agent, environment, origin, state, task_id, title, turn, seq, bytes, created_ms, updated_ms, \
-                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan";
+                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan, model";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let state: String = r.get(4)?;
@@ -243,6 +245,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         },
         review_pending: r.get::<_, i64>(18)? != 0,
         plan: r.get(19)?,
+        model: r.get(20)?,
     })
 }
 
@@ -742,6 +745,14 @@ impl Store {
     pub fn chat_set_plan(&self, id: &str, plan: &str) -> Result<()> {
         self.conn
             .execute("UPDATE chats SET plan = ?2 WHERE id = ?1", params![id, plan])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 記下回合實際使用的模型 (不更新 `updated_ms`)
+    pub fn chat_set_model(&self, id: &str, model: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET model = ?2 WHERE id = ?1", params![id, model])
             .map(drop)
             .map_err(|e| self.db(e))
     }
@@ -1537,6 +1548,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn chat_keeps_the_last_turn_model() {
+        let (_d, s) = store();
+        s.chat_create(A, "main", "default", "web", None, "x").unwrap();
+        assert_eq!(s.chat(A).unwrap().unwrap().model, None);
+        let before = s.chat(A).unwrap().unwrap().updated_ms;
+        s.chat_set_model(A, "claude-sonnet-5-5").unwrap();
+        s.chat_set_model(A, "claude-opus-5-5").unwrap();
+        let c = s.chat(A).unwrap().unwrap();
+        assert_eq!(c.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(c.updated_ms, before);
     }
 
     #[test]

@@ -409,7 +409,13 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                 // claude 的 init：session 已建立，之後的回合用 --resume (在 init 之前就失敗的回合，下一回合仍建立新的)
                 if !seen && !cut && chats::is_init(&text) {
                     seen = true;
-                    set_turn_model(&session, chats::init_model(&text));
+                    let model = chats::init_model(&text);
+                    if let Some(m) = &model
+                        && let Err(e) = Store::open(&home).and_then(|s| s.chat_set_model(&chat, m))
+                    {
+                        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    }
+                    set_turn_model(&session, model);
                     if let Err(e) = Store::open(&home).and_then(|s| s.chat_session_started(&chat)) {
                         dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
                     }
@@ -1384,6 +1390,7 @@ pub fn view(c: &Chat) -> ChatView {
         threads: 0,
         queued: Vec::new(),
         plan: chats::Plan::parse(c.plan.as_deref()).view(true),
+        model: c.model.clone(),
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -1562,6 +1569,7 @@ mod tests {
             report: None,
             review_pending: false,
             plan: None,
+            model: None,
         }
     }
 

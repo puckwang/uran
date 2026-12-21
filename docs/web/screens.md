@@ -137,7 +137,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 行為見[對話](chats.md)。
 
 - **全部對話** (`#/chats`)：搜尋標題、依 Agent 篩選；分未封存與已封存 (預設收起) 兩群，狀態以頭像外框顏色表示 (同左側導覽)；主對話的 Thread 縮排在它底下。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
-- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent、顯示 permission mode。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。
+- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent、顯示 Agent 設定的模型 (沒有設定時為「預設模型」)。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。
 - **對話頁** (`#/chats/<id>`)：標題列為標題、狀態、任務、「停止」與「⋯」選單。
     - 頂列的核准 (寬螢幕)：開在右分割 (`?side=approvals`，同核准頁的待核准與篩選，篩選不寫進網址)，再按一次關閉；窄螢幕開核准頁。
     - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、封存 (先確認) 或取消封存。
