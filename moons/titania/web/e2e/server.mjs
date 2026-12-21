@@ -967,6 +967,9 @@ async function chatsApi(path, method, url, req, res) {
   }
   if (path === "/api/chats/reopen") {
     if (c.view.state !== "closed") return send(res, 409, { error: `chat ${c.view.id} is ${c.view.state}; it is not archived` });
+    // Thread 的任務已結束時一併重新開啟 (同任務頁的重新開啟)
+    const t = state.tasks.find((x) => x.chat_id === c.view.id && ["done", "failed", "cancelled"].includes(x.status));
+    if (t) Object.assign(t, { status: "claimed", result: null, updated: iso(0) });
     c.view.state = "idle";
     c.view.updated_ms = Date.now();
     return send(res, 200, {});
@@ -1067,6 +1070,22 @@ async function handleApi(req, res, url) {
     if (!t) return send(res, 404, { error: "not found" });
     if (t.status !== "failed" && t.status !== "cancelled") return send(res, 400, { error: `task ${t.id} is ${t.status}` });
     Object.assign(t, { status: "queued", agent: null, result: null });
+    return send(res, 200, {});
+  }
+  // 重新開啟 (core 的 tasks.reopen)：Thread 的任務取消封存那段 Thread、回到 claimed (主對話已封存時 409)；其他回到佇列
+  m = /^\/api\/tasks\/(\d+)\/reopen$/.exec(path);
+  if (m && method === "POST") {
+    const t = state.tasks.find((x) => x.id === Number(m[1]));
+    if (!t) return send(res, 409, { error: `task ${m[1]} does not exist` });
+    if (!["done", "failed", "cancelled"].includes(t.status)) return send(res, 409, { error: `task ${t.id} is ${t.status}` });
+    if (t.chat_id) {
+      const c = chatOf(t.chat_id);
+      if (!c) return send(res, 409, { error: `the thread of task ${t.id} no longer exists` });
+      const parent = c.view.parent ? chatOf(c.view.parent) : null;
+      if (c.view.state === "closed" && parent && parent.view.state === "closed") return send(res, 409, { error: `the thread of task ${t.id} cannot be unarchived: its coordinator is archived; unarchive it first` });
+      if (c.view.state === "closed") Object.assign(c.view, { state: "idle", updated_ms: Date.now() });
+      Object.assign(t, { status: "claimed", result: null, updated: iso(0) });
+    } else Object.assign(t, { status: "queued", agent: null, result: null, updated: iso(0) });
     return send(res, 200, {});
   }
   m = /^\/api\/tasks\/(\d+)\/cancel$/.exec(path);
@@ -1961,6 +1980,23 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
+    // Thread 的任務：封存的 Thread「調查 CI 變慢的原因」的任務 #40 (done)；Thread「審 MR !42」帶任務 #41、model、effort
+    if (url.pathname === "/__e2e/thread-tasks") {
+      if (url.searchParams.get("close_lead") === "1") {
+        state.chats[0].view.state = "closed";
+        return send(res, 200, {});
+      }
+      const ci = state.chats.find((c) => c.view.title === "調查 CI 變慢的原因");
+      const mr = state.chats.find((c) => c.view.title === "審 MR !42，重點看權限檢查");
+      const lead = chatOf(ci.view.parent);
+      state.tasks.unshift(
+        { id: 40, title: "調查 CI 變慢的原因", body: "", status: "done", source: "thread", agent: "main", untrusted: false, created: iso(-300), updated: iso(-200), chat_id: ci.view.id, chat_title: lead.view.title, result: "the thread was archived" },
+        { id: 41, title: "GitLab MR !42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
+      );
+      Object.assign(ci.view, { task_id: 40 });
+      Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
     if (url.pathname === "/__e2e/dispatched") return send(res, 200, state.dispatched);
     // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)

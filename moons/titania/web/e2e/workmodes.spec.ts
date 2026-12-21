@@ -1,0 +1,174 @@
+// 工作模式 (docs/web/modes.md) 的 E2E：設定 → 工作模式的表、Agent 頁的模式區塊、任務面板的重新開啟、
+// 任務頁不列 repo 任務、主對話的 Thread 卡片 (任務編號、model、effort)。假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
+
+import { expect, test, type Page } from "@playwright/test";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、alert；測試刻意觸發的 409 以外不可有 console 錯誤 */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if ((m.type() === "error" || m.type() === "warning") && !/status of 409/.test(m.text())) errors.push(m.text());
+  });
+  page.on("dialog", async (d) => {
+    errors.push(`dialog: ${d.message()}`);
+    await d.dismiss();
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      (window as unknown as { __v: string[] }).__v = [...((window as unknown as { __v?: string[] }).__v ?? []), e.effectiveDirective];
+    });
+  });
+  return async () => {
+    expect(await page.evaluate(() => (window as unknown as { __v?: string[] }).__v ?? [])).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await page.locator("main [style], aside [style], dialog [style]").count()).toBe(0);
+  };
+}
+
+test.afterEach(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
+test("設定 → 工作模式：勾選直接儲存該 Agent；放寬先確認 (取消不送出)，收窄不必確認；Agent 頁的連結帶區塊", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/modes");
+  const table = page.getByRole("region", { name: "Agent 的工作模式" });
+  await expect(table.locator("tbody tr")).toHaveCount(3);
+  // 對話一律開著，不能改
+  for (const name of ["main", "auto-1", "reviewer"]) {
+    await expect(table.getByRole("checkbox", { name: `${name} 的對話 (一律開著)` })).toBeChecked();
+    await expect(table.getByRole("checkbox", { name: `${name} 的對話 (一律開著)` })).toBeDisabled();
+  }
+  // 初始值：main 開指揮 (只有自己)、auto-1 開任務佇列 (同時 2)、reviewer 只有對話
+  await expect(table.getByRole("checkbox", { name: "main 的指揮" })).toBeChecked();
+  await expect(table.getByRole("checkbox", { name: "main 的任務佇列" })).not.toBeChecked();
+  await expect(table.getByRole("checkbox", { name: "auto-1 的任務佇列" })).toBeChecked();
+  await expect(table.locator("tr", { hasText: "auto-1" }).locator(".wm-cell").nth(1)).toHaveText("2");
+  await expect(table.getByRole("checkbox", { name: "reviewer 的指揮" })).not.toBeChecked();
+
+  // 放寬 (reviewer 開指揮)：先確認；取消時不送出、勾選回到原狀
+  const saves: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/agents/save")) saves.push(r.postDataJSON());
+  });
+  await table.getByRole("checkbox", { name: "reviewer 的指揮" }).click();
+  const confirm = page.getByRole("dialog", { name: "放寬工作模式" });
+  await expect(confirm).toContainText("放寬 reviewer 的工作模式：開啟指揮");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(table.getByRole("checkbox", { name: "reviewer 的指揮" })).not.toBeChecked();
+  expect(saves).toEqual([]);
+  // 確認後儲存：只改 reviewer 的模式，其他欄位維持原值
+  await table.getByRole("checkbox", { name: "reviewer 的指揮" }).click();
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
+  const body = (await save).postDataJSON();
+  expect(body).toMatchObject({ name: "reviewer", environment: "web", modes: ["coordinate"] });
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 reviewer 的工作模式" })).toBeVisible();
+  await expect(table.getByRole("checkbox", { name: "reviewer 的指揮" })).toBeChecked();
+
+  // 收窄 (auto-1 關任務佇列)：不確認，直接儲存
+  const save2 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await table.getByRole("checkbox", { name: "auto-1 的任務佇列" }).click();
+  expect((await save2).postDataJSON()).toMatchObject({ name: "auto-1", modes: [] });
+  await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toHaveCount(0);
+  await expect(table.getByRole("checkbox", { name: "auto-1 的任務佇列" })).not.toBeChecked();
+
+  // Agent 頁的連結帶「模式」區塊；那裡看到剛存的開關
+  await table.getByRole("link", { name: "reviewer 的 Agent 頁" }).click();
+  await expect(page).toHaveURL(/#\/agents\/reviewer\?section=modes$/);
+  const co = page.getByRole("region", { name: "模式" }).getByRole("region", { name: "指揮" });
+  await expect(co.getByRole("switch", { name: "指揮" })).toHaveAttribute("aria-checked", "true");
+  // 切換區塊：網址跟著改；上一頁回到模式
+  const nav = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await nav.getByRole("link", { name: "執行" }).click();
+  await expect(page).toHaveURL(/#\/agents\/reviewer\?section=run$/);
+  await expect(page.getByRole("region", { name: "模式" })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/agents\/reviewer\?section=modes$/);
+  await expect(page.getByRole("region", { name: "模式" })).toBeVisible();
+  // 不認得的區塊：不猜，回到總覽
+  await page.goto("/#/agents/reviewer?section=nope");
+  await expect(page.getByRole("navigation", { name: "Agent 的區塊" })).toHaveCount(0);
+  await done();
+});
+
+test("任務面板：Thread 的任務重新開啟 (取消封存 Thread、回到處理中)；其他 done 的任務回到佇列；任務頁不列 repo 任務", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator");
+  await request.get("/__e2e/thread-tasks");
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks?status=all");
+  const table = page.locator("main table.grid");
+  await expect(table.locator("tbody tr", { hasText: "調查 CI 變慢的原因" })).toHaveCount(1);
+  await expect(table.locator("tbody tr", { hasText: "clone team/app" })).toHaveCount(0);
+
+  // Thread 的任務 (#40，Thread 已封存)：下一步只有重新開啟，說明寫明取消封存 Thread
+  await page.goto("/#/tasks?id=40");
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  const steps = blade.getByRole("group", { name: "下一步" });
+  await expect(steps.getByRole("button")).toHaveText(["重新開啟"]);
+  await expect(steps.getByRole("button", { name: "重新排入" })).toHaveCount(0);
+  const reopen = page.waitForRequest((r) => r.url().endsWith("/api/tasks/40/reopen") && r.method() === "POST");
+  await steps.getByRole("button", { name: "重新開啟" }).click();
+  await reopen;
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已重新開啟任務 #40" })).toBeVisible();
+  await expect(blade).toContainText("處理中");
+  await expect(blade.getByRole("group", { name: "下一步" })).toHaveCount(0);
+  // Thread 取消封存，回到閒置
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000007");
+  await expect(page.locator(".ch-head .ch-tags")).toContainText("閒置");
+
+  // 一般的 done 任務 (#9)：重新開啟回到佇列
+  await page.goto("/#/tasks?id=9");
+  const steps9 = page.getByRole("complementary", { name: "詳細" }).getByRole("group", { name: "下一步" });
+  await expect(steps9.getByRole("button")).toHaveText(["重新開啟"]);
+  await steps9.getByRole("button", { name: "重新開啟" }).click();
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已重新開啟任務 #9" })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "詳細" })).toContainText("佇列中");
+  await done();
+});
+
+test("任務面板：主對話已封存時重新開啟 Thread 的任務失敗並顯示原因，任務不變", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator");
+  await request.get("/__e2e/thread-tasks");
+  // 主對話已封存
+  await request.get("/__e2e/thread-tasks?close_lead=1");
+  await login(page);
+  await page.goto("/#/tasks?id=40");
+  const blade = page.getByRole("complementary", { name: "詳細" });
+  await blade.getByRole("group", { name: "下一步" }).getByRole("button", { name: "重新開啟" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "coordinator is archived" })).toBeVisible();
+  await expect(blade).toContainText("· 完成");
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000007");
+  await expect(page.locator(".ch-head .ch-tags")).toContainText("已封存");
+});
+
+test("主對話的 Thread 卡片：任務編號、Agent、model、effort；沒有的省略", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator");
+  await request.get("/__e2e/thread-tasks");
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000001");
+  const mr = page.getByRole("group", { name: "Thread：審 MR !42，重點看權限檢查" }).first();
+  await expect(mr.locator(".co-tc-m")).toHaveText("任務 #41 · reviewer · opus · high");
+  await expect(mr.locator(".co-tc-m")).toHaveAttribute("title", "任務 #41 · reviewer · opus · high");
+  // 沒有任務、model、effort 的 Thread：只有 Agent
+  const csv = page.getByRole("group", { name: "Thread：在報表頁加上匯出 CSV" }).first();
+  await expect(csv.locator(".co-tc-m")).toHaveText("main");
+  // 開在右分割：標頭的任務連到任務頁
+  await mr.locator(".co-tc-a").click();
+  const side = page.getByRole("region", { name: "Thread" });
+  await expect(side.getByText("任務 #41")).toBeVisible();
+  await done();
+});
