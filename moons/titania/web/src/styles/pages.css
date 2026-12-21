@@ -4267,6 +4267,27 @@ button.ov-quota:hover {
   border: 1px solid var(--line);
   border-radius: 4px;
 }
+.md-pre {
+  position: relative;
+}
+.md-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  border-radius: var(--radius);
+  background: var(--surface2);
+  opacity: 0;
+  transition: opacity var(--ease);
+}
+.md-pre:hover > .md-copy,
+.md-copy:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .md-copy {
+    opacity: 1;
+  }
+}
 .md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;

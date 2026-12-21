@@ -1,12 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { GitLabMarkdown, Markdown, safeHref } from "../src/lib/markdown";
+import { chatGitlabBase, GitLabMarkdown, Markdown, safeHref } from "../src/lib/markdown";
 
 const html = (source: string) => renderToStaticMarkup(createElement(Markdown, { source }));
 
-/** 輸出中不可出現的 (可執行的 script、事件屬性、危險的 scheme、圖片) */
-function assertInert(out: string) {
+/** 程式碼區塊的複製按鈕 (固定的 markup，不含內容) */
+const COPY = /<span class="md-copy"><button type="button" class="icon-btn copy-btn" aria-label="複製程式碼" title="複製程式碼"><svg [^<]*>(?:<path d="[^"<]*"><\/path>)+<\/svg><span class="sr-only" aria-live="polite"><\/span><\/button><\/span>/g;
+
+/** 輸出中不可出現的 (可執行的 script、事件屬性、危險的 scheme、圖片)；程式碼區塊的複製按鈕除外 */
+function assertInert(raw: string) {
+  const out = raw.replace(COPY, "");
   expect(out).not.toMatch(/<script/i);
   expect(out).not.toMatch(/<img/i);
   expect(out).not.toMatch(/<iframe|<object|<embed|<svg|<style|<link|<meta|<form|<input/i);
@@ -21,7 +25,7 @@ describe("回覆的 markdown 預覽", () => {
     expect(html("# 標題\n\n**粗體** _斜體_ `code`\n\n- a\n- b")).toBe(
       '<div class="md"><h1>標題</h1><p><strong>粗體</strong> <em>斜體</em> <code>code</code></p><ul><li>a</li><li>b</li></ul></div>',
     );
-    expect(html("```js\nalert(1)\n```")).toBe('<div class="md"><pre><code>alert(1)\n</code></pre></div>');
+    expect(html("```js\nalert(1)\n```").replace(COPY, "<copy/>")).toBe('<div class="md"><div class="md-pre"><pre><code>alert(1)\n</code></pre><copy/></div></div>');
     expect(html("3. x\n4. y")).toBe('<div class="md"><ol start="3"><li>x</li><li>y</li></ol></div>');
     expect(html("> q\n\n---")).toBe('<div class="md"><blockquote><p>q</p></blockquote><hr/></div>');
   });
@@ -176,5 +180,39 @@ describe("GitLab 的內容", () => {
       assertInert(o);
       expect(o).not.toContain("evil.example.com\"");
     }
+  });
+});
+
+describe("對話中的 GitLab 參照與程式碼區塊", () => {
+  const chat = (source: string, gitlabUrl: string | null) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true, gitlabUrl }));
+  it("有專案路徑的參照換成 gitlab.url 之下的連結", () => {
+    const out = chat("修好 team/web!4 與 team/api#3", "https://gitlab.example.com/");
+    expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/merge_requests/4" rel="noopener noreferrer" target="_blank">team/web!4</a>');
+    expect(out).toContain('<a href="https://gitlab.example.com/team/api/-/issues/3" rel="noopener noreferrer" target="_blank">team/api#3</a>');
+    assertInert(out);
+  });
+  it("沒有專案路徑的 #3、!12 與 @user 不換 (不知道是哪個專案)；沒設定 gitlab.url 時都不換", () => {
+    expect(chat("見 !12、#3 與 @alice", "https://gitlab.example.com")).not.toContain("<a ");
+    expect(chat("team/web!4", null)).not.toContain("<a ");
+  });
+  it("程式碼與連結內不換", () => {
+    expect(chat("`team/web!4`", "https://gitlab.example.com")).not.toContain("<a ");
+    expect(chat("```\nteam/web!4\n```", "https://gitlab.example.com")).not.toContain("<a ");
+    const out = chat("[team/web!4](https://other.example/x)", "https://gitlab.example.com");
+    expect(out.match(/<a /g)?.length).toBe(1);
+    expect(out).toContain('href="https://other.example/x"');
+  });
+  it("對話中的相對連結不補成 gitlab.url (只接受 https)", () => {
+    const out = chat("[x](/team/web) [y](uploads/a.png) [z](javascript:alert(1))", "https://gitlab.example.com");
+    expect(out).not.toContain("<a ");
+  });
+  it("gitlab.url 的檢查", () => {
+    expect(chatGitlabBase("https://gitlab.example.com/")).toBe("https://gitlab.example.com");
+    expect(chatGitlabBase("http://10.0.0.5/gitlab")).toBe("http://10.0.0.5/gitlab");
+    for (const bad of [null, 1, "", "gitlab.example.com", "javascript:alert(1)", "https://u:p@gitlab.example.com", "https://gitlab.example.com/?a=1", "https://gitlab.example.com/#x", "ftp://gitlab.example.com", "https://gitlab.example.com/a b"]) expect(chatGitlabBase(bad)).toBeNull();
+  });
+  it("程式碼區塊附複製按鈕 (GitLab 的內容也有)", () => {
+    expect(chat("```sh\nls\n```", null).match(COPY)?.length).toBe(1);
+    expect(renderToStaticMarkup(createElement(GitLabMarkdown, { source: "    indented", gl: { base: null, path: null } })).match(COPY)?.length).toBe(1);
   });
 });

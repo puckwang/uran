@@ -216,8 +216,8 @@ export type Segment = string | { text: string; href: string };
 /** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
 const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
 
-/** 文字中的參照換成連結 (沒有 gitlab.url 時不換) */
-export function linkRefs(text: string, base: string | null, projectPath: string | null): Segment[] {
+/** 文字中的參照換成連結 (沒有 gitlab.url 時不換；`mentions` 為 false 時不換 `@user`) */
+export function linkRefs(text: string, base: string | null, projectPath: string | null, mentions = true): Segment[] {
   if (base === null) return [text];
   const out: Segment[] = [];
   let last = 0;
@@ -226,7 +226,7 @@ export function linkRefs(text: string, base: string | null, projectPath: string 
     const whole = m[0].slice(m[1]!.length);
     let href: string | null = null;
     if (m[5] !== undefined) {
-      href = `${base}/${m[5]}`;
+      if (mentions) href = `${base}/${m[5]}`;
     } else {
       const path = m[2] ?? projectPath;
       if (path !== null && path !== undefined) href = `${base}/${path}/-/${m[3] === "!" ? "merge_requests" : "issues"}/${m[4]}`;

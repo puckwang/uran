@@ -3,7 +3,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ChatList, ChatStarted, ChatView, PermitGrant, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -261,6 +261,8 @@ function AllChats() {
 
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
 const ThreadsOf = createContext<readonly ChatView[]>([]);
+/** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
+const GitlabUrl = createContext<string | null>(null);
 
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
 function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
@@ -691,6 +693,8 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 const STICK_PX = 80;
 
 function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+  // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
+  const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
   const items = groupEvents(ev.events);
   // 等回答的選擇題：回合結束、可以送出時才能點
   const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
@@ -739,6 +743,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項)
         </button>
       )}
+      <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <ol className="ch-items">
         {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
           const i = row.index;
@@ -770,6 +775,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           );
         })}
       </ol>
+      </GitlabUrl.Provider>
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
     </div>
   );
@@ -905,6 +911,11 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   );
 }
 
+/** Agent 的回覆：https 網址與 GitLab 參照成為連結 */
+function ReplyMarkdown({ text }: { text: string }) {
+  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} />;
+}
+
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
 function MsgCopy({ text }: { text: string }) {
   return (
@@ -948,7 +959,7 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
     case "text":
       return (
         <div className="ch-text">
-          <Markdown source={it.text} linkify />
+          <ReplyMarkdown text={it.text} />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
           <MsgCopy text={it.text} />
         </div>

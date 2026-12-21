@@ -9,6 +9,8 @@
 
 ### Added
 - WebUI 對話中 Agent 的選擇題可選「其他」自行輸入回答
+- WebUI 對話中 Agent 回覆的 GitLab 參照 (`group/project!12`、`group/project#3`) 自動成為連結
+- WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 
 ## [0.4.0] - 2026-12-21
 
