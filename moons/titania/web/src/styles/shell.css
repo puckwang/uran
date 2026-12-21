@@ -388,6 +388,16 @@ a.menu-item {
 .navc-dot.warn {
   background: var(--warn-dot);
 }
+.navc-dot.done {
+  background: #16a34a;
+}
+.navc-dot.bad {
+  background: var(--bad, #dc2626);
+}
+.navc-row.unread .navc-row-t {
+  font-weight: 600;
+  color: var(--fg);
+}
 .navc-dot.run {
   background: var(--pri);
 }

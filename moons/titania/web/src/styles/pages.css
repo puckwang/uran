@@ -4756,6 +4756,9 @@ button.ov-quota:hover {
   margin: 16px auto 0;
   font-size: 13px;
 }
+.ch-ended {
+  color: var(--ok);
+}
 .ch-permit {
   display: flex;
   flex-direction: column;

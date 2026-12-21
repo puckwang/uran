@@ -777,6 +777,11 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
       </ol>
       </GitlabUrl.Provider>
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
+      {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
+        <p className="ch-run ch-ended" role="status">
+          <Icon name="check" size={14} /> 回合結束，等你的下一句 · {formatMs(ev.chat.updated_ms)}
+        </p>
+      )}
     </div>
   );
 }
