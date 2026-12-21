@@ -115,7 +115,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Agent 頁
 
-- 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、CLAUDE.md 與 Tool 權限 (`files`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
+- 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
 - 模式：三張卡片 (垂直排列)，各有開關、一句說明與「出現在」哪裡。
     - 對話：固定開，不能關；未封存的對話數。出現在新增對話、全部對話、左側的對話清單。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選；顯示 core 回傳的實際清單)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。

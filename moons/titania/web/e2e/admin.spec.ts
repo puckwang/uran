@@ -353,9 +353,9 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
   // 沒有修改時停用
   await expect(saveAgent).toBeDisabled();
-  // 左側選單：模式、執行、Context、Tool、CLAUDE.md 與 Tool 權限、用量、對話、Repository (沒有程序時不列)；預設為模式
+  // 左側選單：模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository (沒有程序時不列)；預設為模式
   const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
-  await expect(menu.getByRole("link")).toHaveText(["模式", "執行", "Context", "Tool", "CLAUDE.md 與 Tool 權限", "用量", "對話", "Repository"]);
+  await expect(menu.getByRole("link")).toHaveText(["模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
   await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
   await expect(form.getByRole("region", { name: "模式" })).toBeVisible();
   await expect(form.getByRole("region", { name: "執行" })).toBeHidden();
@@ -372,7 +372,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
   // CLAUDE.md
-  await menu.getByRole("link", { name: "CLAUDE.md 與 Tool 權限" }).click();
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
   const memory = blade.getByRole("region", { name: "CLAUDE.md" });
   await expect(memory).toContainText("Agent 自己也可能修改");
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
@@ -393,6 +393,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
   // Tool 權限：前端檢查 JSON；伺服器拒絕 permissions 以外的欄位
   const perm = blade.getByRole("region", { name: "Tool 權限" });
   await expect(perm).toContainText("「ask」改為在對話中詢問你");
@@ -407,6 +408,8 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" })).toBeVisible();
   // 瀏覽器的上一頁回到上一個區塊；位置的連結回到清單；再開一次讀到儲存的值；直接開網址 (重新載入) 也可以
   await page.goBack();
+  await expect(page).toHaveURL(/#\/agents\/docs\?section=claude$/);
+  await page.goBack();
   await expect(page).toHaveURL(/#\/agents\/docs\?section=run$/);
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await expect(page).toHaveURL(/#\/agents$/);
@@ -414,7 +417,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await card.getByRole("link", { name: "docs 的詳細" }).click();
   await menu.getByRole("link", { name: "執行" }).click();
   await expect(blade.getByRole("combobox", { name: "Permission mode" })).toContainText("acceptEdits");
-  await page.goto("/#/agents/docs?section=files");
+  await page.goto("/#/agents/docs?section=claude");
   await page.reload();
   await expect(page.locator("main h1")).toHaveText("docs");
   await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件");

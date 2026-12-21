@@ -629,7 +629,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
   );
 }
 
-/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、CLAUDE.md 與 Tool 權限、用量、對話、Repository、程序) */
+/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
   const detail = useApi<AgentDetail>(`/api/agents/detail${query({ name })}`);
   const list = useApi<AgentView[]>("/api/agents", POLL);
@@ -714,10 +714,14 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 }}
               />
             )}
-            {d && section === "files" && (
-              <div id="ag-sec-files" tabIndex={-1} className="ag-files">
-                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
+            {d && section === "permissions" && (
+              <div id="ag-sec-permissions" tabIndex={-1} className="ag-files">
                 <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} onSaved={detail.reload} />
+              </div>
+            )}
+            {d && section === "claude" && (
+              <div id="ag-sec-claude" tabIndex={-1} className="ag-files">
+                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
               </div>
             )}
             {d && section === "usage" && <HookUsageSection usage={d.usage} />}
@@ -789,7 +793,8 @@ export const AGENT_SECTION_LABEL: Record<AgentSection, string> = {
   run: "執行",
   context: "Context",
   tools: "Tool",
-  files: "CLAUDE.md 與 Tool 權限",
+  permissions: "Tool 權限",
+  claude: "CLAUDE.md",
   usage: "用量",
   chats: "對話",
   repos: "Repository",

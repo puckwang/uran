@@ -156,8 +156,9 @@ test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (
   await page.goto("/#/environments/web");
   await check("CLAUDE.md 設定的層級", "設定的層級 · 第 3 層 (共 5 層)：環境", "~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md", 5);
   await check("settings.json 設定的層級", "設定的層級 · 第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分", "permissions 清單合併", 3);
-  await page.goto("/#/agents/main?section=files");
+  await page.goto("/#/agents/main?section=claude");
   await check("CLAUDE.md 設定的層級", "設定的層級 · 第 4 層 (共 5 層)：Agent", "/workspace/main/CLAUDE.md", 5);
+  await page.goto("/#/agents/main?section=permissions");
   await check("settings.json 設定的層級", "設定的層級 · 第 2 層 (共 3 層)：Agent 的 Tool 權限", "--settings，只有 permissions", 3);
   const s = page.getByRole("group", { name: "settings.json 設定的層級" });
   await s.getByRole("button", { name: "層級說明" }).click();

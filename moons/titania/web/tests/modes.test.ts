@@ -116,7 +116,7 @@ describe("顯示", () => {
 
   it("Agent 頁的左側選單：網址帶區塊，程序只在有資料時出現", () => {
     const menu = agentMenu("main", false);
-    expect(menu.map((m) => m.label)).toEqual(["模式", "執行", "Context", "Tool", "CLAUDE.md 與 Tool 權限", "用量", "對話", "Repository"]);
+    expect(menu.map((m) => m.label)).toEqual(["模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
     expect(menu[0]!.href).toBe("#/agents/main?section=modes");
     expect(agentMenu("main", true).at(-1)).toEqual({ key: "procs", label: "程序", href: "#/agents/main?section=procs" });
   });
