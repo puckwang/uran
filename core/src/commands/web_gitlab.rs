@@ -405,10 +405,7 @@ fn clean_body(
         return Err("the text contains a uran secret or a key; remove it first".into());
     }
     let cfg = &ctx.cfg.gitlab;
-    let policy = Policy {
-        mentions: cfg.trusted_list(kind).iter().map(|a| a.to_ascii_lowercase()).collect(),
-        gitlab_host: crate::config::gitlab_host(&cfg.url).unwrap_or_default().to_string(),
-    };
+    let policy = Policy::for_gitlab(cfg, kind);
     let out = sanitize::sanitize_user(body, &policy);
     if !allow_empty && out.trim().is_empty() {
         return Err("the text is empty after cleaning".into());

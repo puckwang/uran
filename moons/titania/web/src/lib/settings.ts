@@ -227,6 +227,15 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
       ],
     },
+    {
+      title: "留言清洗",
+      rows: [
+        { key: "gitlab.comment_filters.mentions", label: "@mention", kind: choice(["trusted", "只有信任名單"], ["users", "任何使用者"], ["any", "不限"]) },
+        { key: "gitlab.comment_filters.refs", label: "跳脫跨專案引用", kind: BOOL },
+        { key: "gitlab.comment_filters.links", label: "GitLab 網址去連結化", kind: BOOL },
+        { key: "gitlab.comment_filters.embeds", label: "擋圖片、HTML、PlantUML", kind: BOOL },
+      ],
+    },
   ],
   db: [{ title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] }],
   webui: [
@@ -283,6 +292,10 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.issue_update": "更新接手的 Issue (label、狀態)。預設允許。",
   "gitlab.perm.mr_update": "更新接手的 MR (reviewer 等)。預設詢問。",
   "gitlab.perm.approve": "approve 或 unapprove 接手的 MR。預設詢問。",
+  "gitlab.comment_filters.mentions": "代你或 Agent 發出的留言中的 @：只有信任名單 (預設，最多 3 個)、任何使用者 (@all、@here、子群組仍擋，最多 3 個) 或不限。往寬改會放寬。",
+  "gitlab.comment_filters.refs": "把 proj#1、group/proj!2 這類跨專案引用加上跳脫，避免在其他專案留下系統紀錄。關閉會放寬。",
+  "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬。",
+  "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。行首的 quick action (/merge 等) 與秘密一律處理。",
   "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",

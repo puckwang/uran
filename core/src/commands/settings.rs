@@ -171,6 +171,10 @@ const KEYS: &[&str] = &[
     "gitlab.approval.claim",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
+    "gitlab.comment_filters.refs",
+    "gitlab.comment_filters.links",
+    "gitlab.comment_filters.mentions",
+    "gitlab.comment_filters.embeds",
     "gitlab.force_push",
     "gitlab.force_push_branches",
     "gitlab.exclude.projects",
@@ -270,6 +274,10 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
+    ("gitlab.comment_filters.refs", Level::Direct),
+    ("gitlab.comment_filters.links", Level::Direct),
+    ("gitlab.comment_filters.mentions", Level::Direct),
+    ("gitlab.comment_filters.embeds", Level::Direct),
     ("gitlab.force_push", Level::Direct),
     ("gitlab.force_push_branches", Level::Direct),
     ("gitlab.exclude.projects", Level::Direct),
@@ -337,6 +345,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
     let list = || raw.split(',').map(str::trim).filter(|s| !s.is_empty());
     let field = key.rsplit('.').next().unwrap_or(key);
     let boolean = key.starts_with("gitlab.allow.")
+        || (key.starts_with("gitlab.comment_filters.") && field != "mentions")
         || matches!(
             field,
             "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys" | "comment_draft"
@@ -455,6 +464,19 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
+        // 留言的清洗規則關閉、mention 範圍變大
+        || (!n.comment_filters.refs && o.comment_filters.refs)
+        || (!n.comment_filters.links && o.comment_filters.links)
+        || (!n.comment_filters.embeds && o.comment_filters.embeds)
+        || mention_rank(&n.comment_filters.mentions) > mention_rank(&o.comment_filters.mentions)
+}
+
+/// `gitlab.comment_filters.mentions` 的寬鬆程度 (不認得的當最寬，fail closed)
+fn mention_rank(v: &str) -> usize {
+    crate::config::MENTION_MODES
+        .iter()
+        .position(|x| *x == v)
+        .unwrap_or(usize::MAX)
 }
 
 /// 改變 agent 可寫的範圍：workspace 移到預設以外的位置。
@@ -945,6 +967,22 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 留言的清洗規則：關閉、mention 變寬是放寬；收緊不用確認
+        for key in ["refs", "links", "embeds"] {
+            let k = format!("gitlab.comment_filters.{key}");
+            let off = apply_set(&cfg, &k, Some("false")).unwrap();
+            assert!(loosening(&cfg, &off) && !loosening(&off, &cfg), "{key}");
+            assert!(apply_set(&cfg, &k, Some("no")).is_err(), "{key}");
+        }
+        let users = apply_set(&cfg, "gitlab.comment_filters.mentions", Some("users")).unwrap();
+        let any = apply_set(&cfg, "gitlab.comment_filters.mentions", Some("any")).unwrap();
+        assert!(loosening(&cfg, &users) && loosening(&users, &any) && !loosening(&any, &users));
+        for bad in ["Users", "all", "", "none"] {
+            assert!(
+                apply_set(&cfg, "gitlab.comment_filters.mentions", Some(bad)).is_err(),
+                "{bad:?}"
+            );
         }
         let off = apply_set(&cfg, "gitlab.allow.claim", Some("false")).unwrap();
         assert!(!loosening(&cfg, &off) && loosening(&off, &cfg));

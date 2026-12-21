@@ -1576,18 +1576,14 @@ fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
     if sanitize::leaks_secret(text, env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
-    let policy = Policy {
-        // 可以 @ 的人：這個任務類型的信任名單
-        mentions: env
-            .gitlab
-            .trusted_list(kind)
-            .iter()
-            .map(|a| a.to_ascii_lowercase())
-            .collect(),
-        gitlab_host: crate::config::gitlab_host(&env.gitlab().url)
-            .unwrap_or_default()
-            .to_string(),
-    };
+    // 可以 @ 的人：這個任務類型的信任名單 (啟動時的設定)；可關閉的規則依目前的設定 (gitlab.comment_filters)
+    let mut policy = Policy::for_gitlab(&env.gitlab(), kind);
+    policy.mentions = env
+        .gitlab
+        .trusted_list(kind)
+        .iter()
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
     check_sanitized_len(sanitize::sanitize_comment(text, &policy))
 }
 

@@ -152,6 +152,12 @@
     - `deny`：拒絕；`ask`：每次核准；`allow`：直接推
     - 一律只能 fast-forward；force push 依 `force_push`
     - 放寬需 `--yes`
+- `gitlab.comment_filters`：代 agent 與你 (WebUI) 發出的留言、描述的清洗規則，預設都開；關閉或放寬需 `--yes`，寫稽核 (loosening)
+    - `mentions` (預設 `trusted`)：`trusted` 只有信任名單、`users` 任何名稱 (`@all`、`@here` 與子群組仍跳脫；頂層群組與使用者無法分辨，會通知群組)、`any` 不限；前兩者最多 3 個
+    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)
+    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+    - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
+    - 不受這些設定影響：行首的 quick action (`/merge` 等) 一律跳脫、含秘密的拒絕、看不見的字元移除
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
