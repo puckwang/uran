@@ -539,6 +539,50 @@ pub fn ensure_agent(ctx: &mut Context, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// 沒有任何 Agent 時建立的 Agent 名稱
+pub const DEFAULT_AGENT: &str = "default";
+
+/// 沒有任何 Agent 時加入 `default` (Environment `default`，模式：對話＋指揮 (只有自己)，其他為預設)。
+/// 呼叫端持有全域鎖並已重讀設定；有等待確認的遷移時不建立。回傳是否加入 (之後由呼叫端稽核、存檔)
+pub fn add_default_agent(cfg: &mut crate::config::Config) -> bool {
+    if !cfg.agents.is_empty() || cfg.pending_migration.is_some() {
+        return false;
+    }
+    cfg.agents.insert(
+        DEFAULT_AGENT.to_string(),
+        crate::agents::AgentEntry {
+            modes: vec![crate::agents::MODE_COORDINATE.to_string()],
+            ..Default::default()
+        },
+    );
+    true
+}
+
+/// `default` Agent 建立時的稽核欄位
+pub fn default_agent_audit() -> serde_json::Value {
+    serde_json::json!({"key": "agents", "op": "create", "agent": DEFAULT_AGENT,
+                       "modes": [crate::agents::MODE_COORDINATE], "reason": "no agents"})
+}
+
+/// `uran start`：沒有任何 Agent 時建立 `default` ([`add_default_agent`])，稽核 `agents` `create`
+pub fn ensure_default_agent(ctx: &mut Context) -> Result<()> {
+    if !ctx.cfg.agents.is_empty() || ctx.cfg.pending_migration.is_some() {
+        return Ok(());
+    }
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    let mut cfg = ctx.cfg.clone();
+    if !add_default_agent(&mut cfg) {
+        return Ok(());
+    }
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    crate::claude::ensure_agent_settings(&ctx.home, DEFAULT_AGENT)?;
+    super::policy::audit(ctx, default_agent_audit());
+    eprintln!("[uran] created agent {DEFAULT_AGENT} (no agents were set up; environment default, chat and coordinate)");
+    Ok(())
+}
+
 /// 刪除 Agent 前的檢查：有執行中的 session、Auto 開啟、claim 中或指定給它的任務時拒絕 (先結束、停止或轉移)
 pub fn check_removable(
     home: &crate::home::Home,
@@ -1117,6 +1161,35 @@ pub fn live_sessions(state: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// default Agent：沒有任何 Agent 時才加入 (對話＋指揮自己、Environment default)；等待確認的遷移時不加
+    #[test]
+    fn default_agent_only_when_there_is_none() {
+        let mut cfg = crate::config::Config::default();
+        assert!(super::add_default_agent(&mut cfg));
+        let a = &cfg.agents["default"];
+        assert_eq!(
+            (a.environment.as_str(), a.modes.clone()),
+            ("default", vec!["coordinate".to_string()])
+        );
+        assert!(a.may_coordinate("default", "default") && !a.tasks_on());
+        cfg.check().unwrap();
+        assert!(!super::add_default_agent(&mut cfg), "already has one");
+        let mut other = crate::config::Config::default();
+        other.agents.insert("solo".into(), Default::default());
+        assert!(!super::add_default_agent(&mut other));
+        assert_eq!(other.agents.len(), 1);
+        let mut pending = crate::config::Config {
+            pending_migration: Some(crate::migrations::Pending {
+                id: 1,
+                name: "x",
+                reason: "y".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(!super::add_default_agent(&mut pending));
+        assert!(pending.agents.is_empty());
+    }
+
     use super::*;
     use crate::engine::Kind;
 

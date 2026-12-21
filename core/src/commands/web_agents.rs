@@ -55,7 +55,10 @@ fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result
 /// Agent 的狀態：設定的 Agent，加上已從設定移除、但還有 session 或 claim 中任務的名稱 (`configured: false`)
 pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     store.expire().map_err(internal)?;
-    let cfg = load_cfg(ctx)?;
+    let mut cfg = load_cfg(ctx)?;
+    if cfg.agents.is_empty() && cfg.pending_migration.is_none() {
+        cfg = ensure_default_agent(ctx)?;
+    }
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
@@ -115,6 +118,19 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         })
         .collect();
     to_value(views)
+}
+
+/// 沒有任何 Agent 時建立 `default` ([`agent::add_default_agent`])：先寫稽核 (寫不進去就不建立)，回傳存檔後的設定
+fn ensure_default_agent(ctx: &Context) -> std::result::Result<Config, String> {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    if !agent::add_default_agent(&mut cfg) {
+        return Ok(cfg);
+    }
+    cfg.check().map_err(safe)?;
+    audit_first(ctx, "settings_changed", None, agent::default_agent_audit())?;
+    let fresh = save_config(ctx, cfg, false)?;
+    crate::claude::ensure_agent_settings(&ctx.home, agent::DEFAULT_AGENT).map_err(safe)?;
+    Ok(fresh.cfg)
 }
 
 /// 列表的名稱：設定的 Agent 加上還在使用中 (session、claim 中的任務、待核准) 的名稱；排序、不重複。

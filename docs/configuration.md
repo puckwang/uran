@@ -225,6 +225,8 @@ flowchart LR
 
 - **Agent**：名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Tool 權限
     - `uran agent <名稱>` 遇到沒有設定的名稱時以預設值加入，稽核 `agents` `create`
+    - 一個 Agent 都沒有時，`uran start` 與 WebUI 讀 Agent 清單時建立 `default` (Environment `default`，`modes = ["coordinate"]`，其他為預設)，稽核 `agents` `create`
+        - 可改名、刪除；刪到一個都不剩時下次再建立；等待確認的設定遷移時不建立
 - **Environment**：一個 agent 容器與它的網域、套件白名單，同一個 Environment 的 Agent 共用容器
     - `default` 一律存在，容器為 `uran-agent`，其他為 `uran-agent-<名稱>`
 - **Session**：Agent 的一次執行：`uran agent` 的互動 session、WebUI 的對話或任務回合 (任務面板的「開始」)

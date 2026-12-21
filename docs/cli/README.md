@@ -38,6 +38,7 @@
 ## 命令一覽
 
 - `uran start [--rebuild]`：啟動 egress、portia、稽核、miranda、agent 容器與背景的 core daemon
+    - 一個 Agent 都沒有時先建立 `default` (對話＋指揮)，見 [Agent 與 Environment](../configuration.md#agent-與-environment)
     - db 依設定啟動
     - GitLab 啟用且設了 token 時另啟動 oberon、egress-oberon
     - WebUI 啟用且設了密碼時另啟動 titania

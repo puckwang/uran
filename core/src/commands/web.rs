@@ -2613,8 +2613,10 @@ mod tests {
             .request_approval(task, "main", "push", "hash", "push 1 commit", "")
             .unwrap();
         let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"][0]["name"], "main");
-        assert_eq!(r["result"][0]["state"], "waiting");
+        // 設定沒有 Agent：先建立 default (排在前面)
+        assert_eq!(r["result"][0]["name"], "default");
+        assert_eq!(r["result"][1]["name"], "main");
+        assert_eq!(r["result"][1]["state"], "waiting");
         let r = call(
             &c,
             r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
@@ -3156,9 +3158,9 @@ mod tests {
         let r = call(&c, r#"{"id":2,"op":"status","actor":"uran","args":{}}"#);
         assert_eq!(r["result"]["approvals_pending"], 0, "{r}");
         let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
-        // claim 中但沒有執行中的 session：關閉，並標出卡住的任務
+        // claim 中但沒有執行中的 session：關閉，並標出卡住的任務 (0 是自動建立的 default)
         assert_eq!(
-            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&r["result"][1]["state"], &r["result"][1]["stuck_task"]),
             (&json!("off"), &json!(task)),
             "{r}"
         );
@@ -3183,7 +3185,7 @@ mod tests {
             .unwrap();
         let r = call(&c, r#"{"id":6,"op":"agents.list","actor":"uran","args":{}}"#);
         assert_eq!(
-            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&r["result"][1]["state"], &r["result"][1]["stuck_task"]),
             (&json!("off"), &json!(null)),
             "{r}"
         );
@@ -3518,8 +3520,15 @@ mod tests {
         // 程序不存在的紀錄、auto 與編輯容器的紀錄、不合規則的名稱：都不列
         std::fs::write(dir.join("4000000000"), "agent ghost").unwrap();
         let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
+        // 設定沒有 Agent：建立 default (對話＋指揮)，稽核 agents create
+        assert_eq!(r["result"][0]["name"], "default", "{r}");
+        assert_eq!(r["result"][0]["modes"], json!(["coordinate"]), "{r}");
+        assert!(audit_lines(&c).contains(r#""op":"create""#));
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(cfg.agents.keys().collect::<Vec<_>>(), ["default"]);
+        assert_eq!(cfg.agents["default"].environment, "default");
         assert_eq!(
-            r["result"],
+            json!(r["result"].as_array().unwrap()[1..]),
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
                     "sessions":1,"stuck_task":null,"configured":false,"icon":null,"modes":[],"coordinates":[],
                     "thread_depth":1,"effort":null}]),
@@ -3528,7 +3537,11 @@ mod tests {
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
             std::fs::write(dir.join(std::process::id().to_string()), content).unwrap();
             let r = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
-            assert_eq!(r["result"], json!([]), "{content:?}: {r}");
+            assert_eq!(
+                r["result"].as_array().unwrap().len(),
+                1,
+                "only default: {content:?}: {r}"
+            );
         }
         // 有處理中的任務時為 working
         std::fs::write(dir.join(std::process::id().to_string()), "agent test").unwrap();
@@ -3536,8 +3549,24 @@ mod tests {
         let t = s.add("t", "", "user").unwrap();
         s.claim(t, "test").unwrap();
         let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"][0]["state"], "working", "{r}");
-        assert_eq!(r["result"].as_array().unwrap().len(), 1);
+        assert_eq!(r["result"][1]["state"], "working", "{r}");
+        assert_eq!(r["result"].as_array().unwrap().len(), 2);
+        // 刪到一個都不剩：下次讀清單時再建立
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.clear();
+        cfg.save(&c.home).unwrap();
+        call(&c, r#"{"id":4,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert!(Config::load(&c.home).unwrap().agents.contains_key("default"));
+        // 已有 Agent：不建立
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.clear();
+        cfg.agents.insert("solo".into(), Default::default());
+        cfg.save(&c.home).unwrap();
+        call(&c, r#"{"id":5,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents.keys().collect::<Vec<_>>(),
+            ["solo"]
+        );
     }
 
     // ---- 設定頁

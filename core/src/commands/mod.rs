@@ -350,7 +350,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
         learn::notice(&ctx.home);
     }
     match command {
-        Command::Start { rebuild } => services::start(&ctx, rebuild),
+        Command::Start { rebuild } => {
+            agent::ensure_default_agent(&mut ctx)?;
+            services::start(&ctx, rebuild)
+        }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),
         Command::Agent {

@@ -18,6 +18,7 @@
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 - WebUI 頂列顯示等待、處理中、待核准、完成、失敗 (取代原本的核准按鈕；總覽頂端列不再重複)
 - WebUI 主對話與 Thread 面板中，Thread 的計畫以勾選清單顯示
+- 一個 Agent 都沒有時，`uran start` 與 WebUI 自動建立 `default` Agent (對話＋指揮)，可改名、刪除
 - Agent 的工作模式 (`agents.<名稱>.modes`：對話一律開，另可開 `coordinate` 指揮、`tasks` 任務佇列)、Thread 層數 (`thread_depth`，1–3) 與 `effort` (`CLAUDE_CODE_EFFORT_LEVEL`)；CLI 為 `uran agent <名稱> --modes`、`--thread-depth`、`--effort`，WebUI 的 Agent API 一併提供
 
 ### Changed
