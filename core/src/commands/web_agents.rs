@@ -1123,17 +1123,28 @@ pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskM
         return Err("invalid project".into());
     }
     let kind = a.kind.as_str();
+    if a.start && agent.is_none() {
+        return Err("choose an agent to start the task".into());
+    }
     // 條款風險：OAuth 多人時不建立新的 GitLab 任務
     crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
     audit_first(
         ctx,
         "web",
         Some(actor),
-        json!({"op": "tasks.mr", "kind": kind, "project": a.project, "iid": a.iid.get(), "agent": agent}),
+        json!({"op": "tasks.mr", "kind": kind, "project": a.project, "iid": a.iid.get(), "agent": agent,
+               "start": a.start, "loosening": a.start}),
     )?;
     let id = store
         .add_item_request(kind, &a.project, a.iid.get(), agent, a.body.as_str())
         .map_err(safe)?;
+    // 立即開始：任務先保留，等 daemon 向 GitLab 確認範圍與信任；排入分派佇列，確認後由 daemon 開始
+    // (直接開始會因保留中而失敗)
+    if let Some(agent) = agent.filter(|_| a.start) {
+        store
+            .dispatch_add(id, agent, actor.as_str())
+            .map_err(|e| format!("task {id} was created but could not be started: {}", safe(e)))?;
+    }
     Ok(json!({"id": id}))
 }
 

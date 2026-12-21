@@ -322,6 +322,7 @@ describe("貼上 MR 或 Issue 的網址", () => {
 
 describe("任務的等待原因", () => {
   it("core 的固定句子 → 中文", () => {
+    expect(waitingReason("held (checking the item on GitLab; it starts after the check)")).toBe("保留中 (正在向 GitLab 確認，之後開始)");
     expect(waitingReason("held (waiting for the user's approval)")).toBe("保留中 (等待使用者回應)");
     expect(waitingReason("held (waiting for the user's answer: uran task questions)")).toBe("保留中 (等待使用者回答)");
     expect(waitingReason("assigned to dev: start it, or tell dev to take it in a chat")).toBe("已指派給 dev：開始，或在對話中請它接手");

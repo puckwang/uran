@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
-import type { AgentView, ChatList, ChatStarted, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
+import type { AgentView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
@@ -188,19 +188,13 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
     if (Object.values(local).some(Boolean)) return;
     await run(async () => {
       try {
-        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: mrRequest({ ...d, agent }) });
+        // 立即開始：排入分派佇列，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中，不能直接開始)
+        const start = startable && startNow && agent !== BY_RULES;
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, agent }), ...(start ? { start: true } : {}) } });
         onCreated(r.id);
-        if (startable && startNow && agent !== BY_RULES) {
-          try {
-            const c = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, task_id: r.id } });
-            onClose();
-            go({ page: "chats", id: c.id });
-          } catch (x) {
-            setErrors({ form: `已建立任務 #${r.id}，但無法開始：${x instanceof ApiError ? x.message : "請求失敗"}` });
-          }
-          return;
-        }
         onClose();
+        // 開啟任務：看得到確認與開始的進度 (開始後任務面板有「繼續對話」)
+        if (start) go({ page: "tasks", id: r.id });
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
         const field = err instanceof ApiError ? err.field : undefined;

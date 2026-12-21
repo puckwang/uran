@@ -235,6 +235,17 @@ pub struct Task {
     pub assignee: Option<String>,
 }
 
+impl Task {
+    /// 使用者指定的 MR、Issue，還在等 daemon 向 GitLab 取得資訊 (範圍與信任的檢查，[`Store::add_item_request`])
+    pub fn is_unresolved_item(&self) -> bool {
+        self.source == "user"
+            && self
+                .ext
+                .as_ref()
+                .is_some_and(|e| matches!(e.kind.as_str(), "mr" | "issue") && e.web_url.is_empty())
+    }
+}
+
 /// agent 資料夾內登記的 repo (`repos`)：push 只能推這裡的 repo，推到登記的專案
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Repo {
@@ -1136,10 +1147,7 @@ impl Store {
             ));
         }
         let previous = t.result.as_deref().map(|r| clean_preview(r, 500)).unwrap_or_default();
-        let unresolved = t.source == "user"
-            && t.ext
-                .as_ref()
-                .is_some_and(|e| matches!(e.kind.as_str(), "mr" | "issue") && e.web_url.is_empty());
+        let unresolved = t.is_unresolved_item();
         let n = self
             .conn
             .execute(
@@ -2450,7 +2458,7 @@ impl Store {
         Ok(self
             .list(false)?
             .into_iter()
-            .filter(|t| t.source == "user" && t.held && t.ext.as_ref().is_some_and(|e| e.web_url.is_empty()))
+            .filter(|t| t.held && t.is_unresolved_item())
             .collect())
     }
 
