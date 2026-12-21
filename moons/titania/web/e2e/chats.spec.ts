@@ -56,7 +56,8 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
   // Agent 選單旁標出開著的模式 (main 開著指揮)
   await expect(pane.getByLabel("main 開著的模式")).toHaveText("指揮");
-  await expect(pane.locator(".cmp-tools .tag")).toHaveCount(0);
+  // 還沒有回合：顯示 Agent 設定的模型 (main 沒有設定 model，為預設模型)；不顯示 permission mode
+  await expect(pane.locator(".cmp-tools .tag")).toHaveText(["預設模型"]);
   const first = pane.getByRole("textbox", { name: "第一句" });
   await expect(first).toBeFocused();
   // 空白不能送出 (Enter 也一樣)
