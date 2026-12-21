@@ -147,6 +147,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
     - 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token
     - `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生，授權不在 `deny.toml` 白名單內就失敗
     - 發佈的 job 比對 SHA-256 後建立 tag 與 Release，附 build provenance attestation
+    - 最後由 `homebrew` job 更新 Homebrew formula，見 [Homebrew formula](#homebrew-formula)
     - 只有對 repo 有寫入權限的人能執行 workflow
 - **macOS VM 原生建置**：`cd core && cargo build --release --locked`，產出 `core/target/release/uran`
 
@@ -160,6 +161,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 - **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
     - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
 - **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
+    - `master` 多一個更新 `Formula/uran.rb` 的 commit
 
 release notes 取 `CHANGELOG.md` 中該版本的段落。
 
@@ -174,3 +176,15 @@ release notes 取 `CHANGELOG.md` 中該版本的段落。
 | | tag 已指向同一個 commit 就沿用，已有的 Release 會覆寫檔案與 notes |
 | 自行推送 tag `v*` | 不會觸發釋出 |
 | | 之後執行 Release 時，tag 不是指向該 commit 就失敗 |
+| 更新 Homebrew formula 失敗 | Release 已完成；修好後在該次執行按 Re-run failed jobs |
+| formula 已是同版或更新的版本 (例如重跑舊版本的釋出) | 不改 formula，避免 brew 降版 |
+| repo 為私有 | 不更新 formula (brew 下載不到私有 Release 的檔案) |
+
+### Homebrew formula
+
+`Formula/uran.rb` 放在本 repo，使用者以 `brew tap puckwang/uran https://github.com/puckwang/uran` 加入。
+
+- release workflow 的 `homebrew` job 只改 formula 的 `url`、`version`、`sha256` 三行，以 Contents API 直接 commit 到 `master` (`GITHUB_TOKEN` 的 `contents: write`，只給這個 job)
+- job 不 checkout，不執行 repo 或相依套件的程式
+- 其他內容 (說明、相依、`test`) 直接在 PR 修改
+- `master` 加上要求 PR 的保護後，這個 commit 會被拒絕，要改成開 PR
