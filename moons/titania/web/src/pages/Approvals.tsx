@@ -187,6 +187,8 @@ const NOTICE_KIND: Record<string, string> = {
   parent: "主對話核准",
   grant: "已允許",
   secret: "擋下秘密",
+  key_shape: "Push 含 key 形狀",
+  secret_pushed: "秘密已推送 (要換掉)",
 };
 /** 顯示的通知數 */
 const NOTICES_SHOWN = 8;

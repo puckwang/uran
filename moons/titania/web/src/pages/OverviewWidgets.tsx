@@ -700,7 +700,7 @@ export function TrendSettings({ s }: { s: Shared }) {
 // ---------------------------------------------------------------- 安全事件
 
 const SECURITY_KIND: Record<string, string> = { decoy: "讀取誘餌", watch_failed: "誘餌監看失敗", login_failed: "登入失敗", secret: "秘密掃描" };
-const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下" };
+const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下", notified: "已通知", pushed: "已推送 (要換掉)" };
 
 /** 安全事件的處置文字：停止時列出環境中被停的 Agent */
 function securityAction(e: SecurityEvent, agents: readonly AgentMeta[]): string {

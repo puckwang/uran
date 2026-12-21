@@ -408,6 +408,11 @@ pub struct GitlabConfig {
     pub comment_any: String,
     /// push 到已存在、不是 bot 前綴的分支 (別人開的 MR 的來源分支、別人的分支)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
     pub push_foreign: String,
+    /// 代 agent 發出的留言的清洗規則 (關閉是放寬)；quick action 與秘密一律處理
+    pub comment_filters: CommentFiltersConfig,
+    /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
+    /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
+    pub push_key_shapes: String,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -490,6 +495,35 @@ impl AllowConfig {
 /// `gitlab.mirror_retention_days` 的預設與上限 (天)
 pub const DEFAULT_MIRROR_RETENTION_DAYS: u32 = 30;
 pub const MAX_MIRROR_RETENTION_DAYS: u32 = 3650;
+
+/// `[gitlab.comment_filters]`：留言的清洗規則 (預設都開)。quick action (`/merge` 等) 與秘密不受這裡影響
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CommentFiltersConfig {
+    /// 跳脫跨專案引用 (`proj#1`、`group/proj!1`)：避免在其他專案留下系統紀錄
+    pub refs: bool,
+    /// GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+    pub links: bool,
+    /// @mention：`trusted` (預設，只有信任名單，最多 3 個)、`users` (任何名稱，`@all`、`@here` 與子群組除外，最多 3 個)、
+    /// `any` (不限)
+    pub mentions: String,
+    /// 圖片與影音嵌入、HTML、由伺服器渲染的區塊 (PlantUML、Kroki 等)：會向外部發出請求
+    pub embeds: bool,
+}
+
+impl Default for CommentFiltersConfig {
+    fn default() -> Self {
+        Self {
+            refs: true,
+            links: true,
+            mentions: "trusted".into(),
+            embeds: true,
+        }
+    }
+}
+
+/// `comment_filters.mentions` 由嚴到寬
+pub const MENTION_MODES: [&str; 3] = ["trusted", "users", "any"];
 
 /// repo 內 Claude 設定的四層
 pub const REPO_CLAUDE_LAYERS: [&str; 4] = ["claude_md", "claude_rules", "claude_dir", "mcp"];
@@ -729,6 +763,8 @@ impl Default for GitlabConfig {
             read_mr_out_of_scope: "ask".into(),
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
+            push_key_shapes: "block".into(),
+            comment_filters: CommentFiltersConfig::default(),
         }
     }
 }
@@ -1010,6 +1046,14 @@ impl GitlabConfig {
             *mine = stricter_of(mine, other, &["ask", "auto"]);
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
+        g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        let (a, b) = (&self.comment_filters, &now.comment_filters);
+        g.comment_filters = CommentFiltersConfig {
+            refs: a.refs || b.refs,
+            links: a.links || b.links,
+            mentions: stricter_of(&a.mentions, &b.mentions, &MENTION_MODES),
+            embeds: a.embeds || b.embeds,
+        };
         g.read_mr_out_of_scope = stricter_of(&self.read_mr_out_of_scope, &now.read_mr_out_of_scope, &["deny", "ask"]);
         g.comment_any = stricter_of(&self.comment_any, &now.comment_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
@@ -1185,6 +1229,12 @@ impl GitlabConfig {
         }
         if !valid_policy(&self.push_foreign) {
             return bad("push_foreign must be deny, ask or allow");
+        }
+        if !MENTION_MODES.contains(&self.comment_filters.mentions.as_str()) {
+            return bad("comment_filters.mentions must be trusted, users or any");
+        }
+        if !matches!(self.push_key_shapes.as_str(), "block" | "notify") {
+            return bad("push_key_shapes must be block or notify");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
