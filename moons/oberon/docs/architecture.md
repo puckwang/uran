@@ -31,11 +31,12 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 不在排除的專案與群組
     - 排除優先，所有 op 都適用
     - 該類型開啟：`allow.review_mr`、`process_issue`
-- **觸發者**：在 `trusted_users`，bot 本身也依名單判斷
-    - 該類型設定了自己的 `trusted_users` 時改用它，建立者與 `CONTEXT.md` 也一樣
+- **觸發者**：在 `trigger_users` (`trusted_users` 不算)，bot 本身也依名單判斷
+    - 該類型設定了自己的 `trigger_users` 時改用它；`trusted_users` 同樣以類型自己的取代全域的
+    - 只差 ASCII 大小寫的視為同一人
     - 在該專案是 Developer 以上，含繼承
     - 帳號與成員狀態為 active
-- **建立者**：在 `trusted_users`，或該類型 `allow_untrusted_creators`
+- **建立者**：在 `trigger_users` 或 `trusted_users` (內容可信)，或該類型 `allow_untrusted_creators`
     - 不符的 To-Do 記住，不再重查
 - **時間**：To-Do 建立時間晚於第一次啟用 `since`
 - **機密**：機密 Issue 不處理 (`confidential`)，不符的 To-Do 同樣記住
@@ -146,18 +147,18 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 含換行的路徑拒絕
     - checkout 後再刪一次工作目錄中殘留的：第二道防線
 - `CONTEXT.md`：網址、建立者、狀態、目標分支
-    - 標題與描述：建立者受信任，且沒有其他人改過
+    - 標題與描述：建立者可信 (觸發者或信任的使用者)，且沒有不可信的人改過
     - 依系統紀錄判斷，討論串超過分頁上限時視為改過
     - 系統紀錄只列類型
-    - trusted_users @bot 的留言，標示觸發的那則
+    - 觸發者 @bot 的留言，標示觸發的那則 (信任的使用者 @bot 的留言不放，在 `DISCUSSION.md`)
     - diff stat
     - repo 任何一層的 `.gitattributes` 有 `filter=lfs` 時，提示 LFS 的檔案只是 pointer、不要修改 (只是固定的提示，不含 repo 的內容)
     - commit 只列數量：message 的作者與 email 可偽造
     - repo 內仍可用 `git log` 查看
 - `DISCUSSION.md`、`CONTEXT-untrusted.md`：由 `fetch_discussion` 寫入
-    - `DISCUSSION.md`：trusted_users 沒有 @bot 的留言，是背景
+    - `DISCUSSION.md`：觸發者沒有 @bot 的留言與信任的使用者的留言 (含 @bot 的)，是背景、只當參考
     - `CONTEXT-untrusted.md`：只在 `include_untrusted` 時寫
-    - `CONTEXT-untrusted.md` 放不在 trusted_users 的人寫的內容，逐則標示
+    - `CONTEXT-untrusted.md` 放不是觸發者或信任的使用者寫的內容，逐則標示
     - 建立者不受信任時的標題與描述、commit message 也放在 `CONTEXT-untrusted.md`
     - `CONTEXT-untrusted.md` 開頭警告是不可信內容
 - **標記**：GitLab 使用者寫的內容以隨機標記包住

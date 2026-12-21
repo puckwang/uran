@@ -530,7 +530,7 @@ fn gitlab_cfg(url: &str) -> GitlabConfig {
     GitlabConfig {
         enabled: true,
         url: url.into(),
-        trusted_users: vec!["alice".into()],
+        trigger_users: vec!["alice".into()],
         bot_username: "uran-bot".into(),
         branch_prefix: "uran/".into(),
         poll_interval: 60,

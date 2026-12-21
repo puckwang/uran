@@ -68,4 +68,4 @@ podman compose --profile dev run --rm dev
 - 修改控制通道 (行長度、格式)、GitLab 請求 (網址、redirect、認證)、clone (git 參數、目的地路徑、symlink)、`CONTEXT.md`、`github.rs` (spec 解析、寫出的路徑、上限)、`Containerfile` 時，必須附上繞過攻擊的測試案例 (例如路徑穿越、symlink、redirect、其他協定、偽造的結尾標記、token 外洩、超過上限、未知欄位)，證明修改後仍無法繞過。
 - 修改 `push.rs` (agent repo 的讀取、分支與內容檢查) 時，另需附上惡意 agent repo 的測試 (`.git/config` 的 fsmonitor、hooksPath、packObjectsHook、alternates、gitfile、symlink)。
 - `insecure-test-transport` feature 只能用於測試：正式 image 的 `Containerfile` 不可啟用，也不可加入預設 feature。
-- 不可削弱 schema 檢查 (`deny_unknown_fields`)、範圍與 trusted_users 的檢查、https 限制、不跟隨 redirect、git 的隔離設定、push 的分支與 CI 限制、非 root、唯讀根檔案系統；任何放寬行為都需在 PR「待核准」段落列出。
+- 不可削弱 schema 檢查 (`deny_unknown_fields`)、範圍與 trigger_users、trusted_users 的檢查、https 限制、不跟隨 redirect、git 的隔離設定、push 的分支與 CI 限制、非 root、唯讀根檔案系統；任何放寬行為都需在 PR「待核准」段落列出。

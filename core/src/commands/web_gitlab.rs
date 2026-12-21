@@ -553,7 +553,7 @@ mod tests {
         cfg.gitlab.url = "https://gitlab.example.com".into();
         cfg.gitlab.groups = vec!["team".into()];
         cfg.gitlab.exclude.projects = vec![ProjectRef::Id(99)];
-        cfg.gitlab.trusted_users = vec!["alice".into()];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
         (tmp, Context::for_test(home, cfg))
     }
 

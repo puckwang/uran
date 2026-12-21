@@ -138,11 +138,11 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 
 ### 讀取
 
-- `checkout`：寫 `CONTEXT.md`：標題、描述、trusted_users @bot 的留言
+- `checkout`：寫 `CONTEXT.md`：標題、描述、觸發者 @bot 的留言
     - MR 另把 repo 放到 agent 資料夾
-    - 描述只在建立者受信任時寫入
+    - 描述只在建立者是觸發者或信任的使用者時寫入
     - 開關：`review_mr` 或 `process_issue`
-- `fetch_discussion`：trusted_users 沒有 @bot 的留言寫入 `DISCUSSION.md`
+- `fetch_discussion`：觸發者沒有 @bot 的留言、信任的使用者的留言 (含 @bot 的，只當參考) 寫入 `DISCUSSION.md`
     - 可另把不可信的內容逐則標示，寫入 `CONTEXT-untrusted.md`
     - 開關：同上
 - `read_threads`：任務的討論串：是否 bot 開的、是否已解決
@@ -249,7 +249,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
     - 開關：`issue_update`
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
-    - 只能指定 MR 信任名單內的人與 bot
+    - 只能指定 MR 的觸發者、信任的使用者與 bot
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
     - 開關：`mr_update`，預設關
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR

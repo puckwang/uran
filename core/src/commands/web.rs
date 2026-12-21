@@ -3583,7 +3583,7 @@ mod tests {
         };
         let terms = || call(&c, r#"{"id":2,"op":"terms.get","actor":"uran","args":{}}"#)["result"].clone();
         assert_eq!(terms()["level"], "none");
-        let r = cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice"]}]));
+        let r = cfg_set(&c, json!([{"key": "gitlab.trigger_users", "value": ["alice"]}]));
         assert_eq!(r["ok"], true, "{r}");
         let t = terms();
         assert_eq!(
@@ -3595,16 +3595,21 @@ mod tests {
         // 加人、類型名單換成別人：會停止；大小寫不同的同一人、加 bot：不會
         for (changes, want) in [
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob"]}]),
                 true,
             ),
-            (json!([{"key": "gitlab.mr.trusted_users", "value": ["carol"]}]), true),
+            (json!([{"key": "gitlab.mr.trigger_users", "value": ["carol"]}]), true),
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice", "ALICE"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice", "ALICE"]}]),
                 false,
             ),
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice"]}, {"key": "gitlab.issue.trusted_users", "value": ["Alice"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice"]}, {"key": "gitlab.issue.trigger_users", "value": ["Alice"]}]),
+                false,
+            ),
+            // 信任的使用者不能觸發，不算人數
+            (
+                json!([{"key": "gitlab.trusted_users", "value": ["bob", "carol"]}, {"key": "gitlab.mr.trusted_users", "value": ["dave"]}]),
                 false,
             ),
         ] {
@@ -3615,11 +3620,11 @@ mod tests {
         // 不寫入
         assert_eq!(terms()["level"], "single");
         // 格式錯誤、表外的鍵：拒絕
-        assert!(check(json!([{"key": "gitlab.trusted_users", "value": ["a<b"]}]))["error"].is_string());
+        assert!(check(json!([{"key": "gitlab.trigger_users", "value": ["a<b"]}]))["error"].is_string());
         assert!(check(json!([{"key": "web.port", "value": "1"}]))["ok"] != true);
         // 存成兩人：A (帳號以純文字放進訊息)
         assert_eq!(
-            cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]))["ok"],
+            cfg_set(&c, json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob"]}]))["ok"],
             true
         );
         let t = terms();
@@ -3637,7 +3642,7 @@ mod tests {
         assert!(!t.to_string().contains("sk-ant"));
         // API key 時加人不警告
         assert_eq!(
-            check(json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob", "carol"]}]))["result"]["would_block"],
+            check(json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob", "carol"]}]))["result"]["would_block"],
             false
         );
     }
@@ -3670,7 +3675,7 @@ mod tests {
         );
         assert_eq!(config_entry(&r, "engine")["value"], "auto");
         assert_eq!(config_entry(&r, "db.enabled")["value"], false);
-        assert_eq!(config_entry(&r, "gitlab.mr.trusted_users")["value"], Value::Null);
+        assert_eq!(config_entry(&r, "gitlab.mr.trigger_users")["value"], Value::Null);
         assert_eq!(
             config_entry(&r, "gitlab.repo_claude.keep")["value"],
             json!(["claude_md", "claude_rules"])
@@ -3698,7 +3703,7 @@ mod tests {
                 {"key": "gitlab.approval.push_ci", "value": "auto"},
                 {"key": "db.enabled", "value": true},
                 {"key": "engine", "value": "docker"},
-                {"key": "gitlab.trusted_users", "value": ["alice", "bob"]}
+                {"key": "gitlab.trigger_users", "value": ["alice", "bob"]}
             ]),
         );
         assert_eq!(r["result"], json!({"saved": 6, "proposed": 0}), "{r}");
@@ -3707,7 +3712,7 @@ mod tests {
         assert_eq!(cfg.agent.npm_min_age_days, 0);
         assert_eq!(cfg.gitlab.approval.push_ci, "auto");
         assert!(cfg.db.enabled);
-        assert_eq!(cfg.gitlab.trusted_users, ["alice", "bob"]);
+        assert_eq!(cfg.gitlab.trigger_users, ["alice", "bob"]);
         let log = audit_lines(&c);
         assert!(log.contains(r#""loosening":true"#), "{log}");
         assert!(
@@ -3935,7 +3940,7 @@ mod tests {
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.gitlab.enabled = true;
         cfg.gitlab.url = "https://gitlab.example.com".into();
-        cfg.gitlab.trusted_users = vec!["alice".into()];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
         cfg.gitlab.bot_username = "uran-bot".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Path("g/p".into())];
         cfg.save(&c.home).unwrap();

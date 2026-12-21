@@ -127,6 +127,7 @@ const KEYS: &[&str] = &[
     "agent.decoy_locations",
     "gitlab.enabled",
     "gitlab.url",
+    "gitlab.trigger_users",
     "gitlab.trusted_users",
     "gitlab.bot_username",
     "gitlab.branch_prefix",
@@ -155,10 +156,12 @@ const KEYS: &[&str] = &[
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
     "gitlab.mr.comment_draft",
+    "gitlab.mr.trigger_users",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
     "gitlab.issue.triggers",
     "gitlab.issue.allow_untrusted_creators",
+    "gitlab.issue.trigger_users",
     "gitlab.issue.trusted_users",
     "gitlab.approval.push_ci",
     "gitlab.approval.approve",
@@ -228,6 +231,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
+    ("gitlab.trigger_users", Level::Direct),
     ("gitlab.trusted_users", Level::Direct),
     ("gitlab.bot_username", Level::Direct),
     ("gitlab.branch_prefix", Level::Direct),
@@ -258,10 +262,12 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.comment_draft", Level::Direct),
+    ("gitlab.mr.trigger_users", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
     ("gitlab.issue.triggers", Level::Direct),
     ("gitlab.issue.allow_untrusted_creators", Level::Direct),
+    ("gitlab.issue.trigger_users", Level::Direct),
     ("gitlab.issue.trusted_users", Level::Direct),
     ("gitlab.approval.push_ci", Level::Direct),
     ("gitlab.approval.approve", Level::Direct),
@@ -378,7 +384,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
             }
             toml::Value::Array(names.into_iter().map(|n| toml::Value::String(n.to_string())).collect())
         }
-        "trusted_users" | "groups" | "keep" | "force_push_branches" | "extra_branch_prefixes" => {
+        "trigger_users" | "trusted_users" | "groups" | "keep" | "force_push_branches" | "extra_branch_prefixes" => {
             toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect())
         }
         "port" => toml::Value::Integer(
@@ -554,7 +560,7 @@ fn telemetry_enabled(old: &Config, new: &Config) -> bool {
 }
 
 /// 放寬的變更 (需 `--yes`)：workspace 移到預設以外的位置；agent image 加入套件、載入 C# LSP 或縮短 npm 冷卻期；GitLab 的啟用、改網址、bot 或分支前綴、
-/// 加入 trusted_users、擴大範圍、改為公開留言。
+/// 加入觸發者或信任的使用者、擴大範圍、改為公開留言。
 pub fn loosening(old: &Config, new: &Config) -> bool {
     let (o, n) = (&old.gitlab, &new.gitlab);
     workspace_moved(old, new)
@@ -585,13 +591,10 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || n.extra_branch_prefixes.iter().any(|p| !o.extra_branch_prefixes.contains(p))
         // 每一類實際使用的名單 (類型自己的或全域的) 多了人
         || ["mr", "issue"].iter().any(|k| {
-            n.trusted_list(k)
-                .iter()
-                .any(|a| !o.trusted_list(k).iter().any(|b| b.eq_ignore_ascii_case(a)))
+            added(n.trigger_list(k), o.trigger_list(k)) || added(n.trusted_list(k), o.trusted_list(k))
         })
-        || n.trusted_users
-            .iter()
-            .any(|a| !o.trusted_users.iter().any(|b| b.eq_ignore_ascii_case(a)))
+        || added(&n.trigger_users, &o.trigger_users)
+        || added(&n.trusted_users, &o.trusted_users)
         || gitlab_widened(o, n)
         || (n.comment_visibility == "public" && o.comment_visibility != "public")
         || n.approval
@@ -599,6 +602,11 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .iter()
             .zip(o.approval.entries())
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
+}
+
+/// `new` 有 `old` 沒有的名稱 (只差 ASCII 大小寫視為相同)
+fn added(new: &[String], old: &[String]) -> bool {
+    new.iter().any(|a| !old.iter().any(|b| b.eq_ignore_ascii_case(a)))
 }
 
 fn to_table(cfg: &Config) -> Result<toml::Table> {
@@ -1703,6 +1711,39 @@ mod tests {
             "empty = nobody"
         );
         assert!(apply_set(&on, "gitlab.issue.trusted_users", Some("a b")).is_err());
+        // 觸發者：規則同信任的使用者 (加人需要 --yes；縮小、空字串、只差大小寫不需要)
+        let trig = apply_set(&on, "gitlab.trigger_users", Some("alice")).unwrap();
+        assert!(loosening(&on, &trig), "first trigger");
+        assert!(trig.gitlab.can_trigger("mr", "Alice") && !trig.gitlab.can_trigger("mr", "bob"));
+        for (k, v) in [
+            ("gitlab.trigger_users", "ALICE"),
+            ("gitlab.trigger_users", ""),
+            ("gitlab.mr.trigger_users", "alice"),
+            ("gitlab.mr.trigger_users", ""),
+            ("gitlab.issue.trigger_users", ""),
+        ] {
+            assert!(!loosening(&trig, &apply_set(&trig, k, Some(v)).unwrap()), "{k}={v}");
+        }
+        for (k, v) in [
+            ("gitlab.trigger_users", "alice,Mallory"),
+            ("gitlab.mr.trigger_users", "mallory"),
+            ("gitlab.issue.trigger_users", "\u{0430}lice"),
+        ] {
+            match apply_set(&trig, k, Some(v)) {
+                Ok(c) => assert!(loosening(&trig, &c), "{k}={v}"),
+                Err(_) => assert!(!v.is_ascii(), "{k}={v}: only non-ASCII names are refused"),
+            }
+        }
+        let none = apply_set(&trig, "gitlab.mr.trigger_users", Some("")).unwrap();
+        assert!(!none.gitlab.can_trigger("mr", "alice") && none.gitlab.can_trigger("issue", "alice"));
+        assert!(
+            loosening(&none, &apply_set(&none, "gitlab.mr.trigger_users", None).unwrap()),
+            "unset widens back"
+        );
+        // 信任的使用者不是觸發者
+        let only_trusted = apply_set(&on, "gitlab.trusted_users", Some("alice,carol")).unwrap();
+        assert!(!only_trusted.gitlab.can_trigger("mr", "carol"));
+        assert!(apply_set(&on, "gitlab.mr.trigger_users", Some("a b")).is_err());
         // 核准設定：auto 需要 --yes，改回 ask 不需要；只接受 ask／auto
         for k in ["gitlab.approval.push_ci", "gitlab.approval.approve"] {
             let auto = apply_set(&on, k, Some("auto")).unwrap();

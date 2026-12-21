@@ -18,6 +18,10 @@
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 
 ### Changed
+- **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → GitLab)
+    - 觸發者：@bot、觸發 label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話；預設沒有人
+    - 信任的使用者：只讓內容可信 (建立者、背景討論)，@bot 的留言也只當參考，不能觸發
+    - Claude 訂閱的觸發者限制只算觸發者
 - WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode
 - push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
 

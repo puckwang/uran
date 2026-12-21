@@ -16,7 +16,7 @@ const TOKEN: &str = "glpat-integration-secret";
 
 fn cfg(url: &str) -> Init {
     serde_json::from_value(json!({
-        "url": url, "token": TOKEN, "trusted_users": ["alice", "bob"],
+        "url": url, "token": TOKEN, "trigger_users": ["alice", "bob"], "trusted_users": [],
         "bot_username": "uran-bot", "branch_prefix": "uran/",
         "scope": {"project_ids": [7], "project_paths": [], "groups": []},
         "allow": {"review_mr": true, "process_issue": true, "comment": true, "issue_update": true,
@@ -188,7 +188,9 @@ async fn server() -> MockServer {
 #[tokio::test]
 async fn poll_selects_allowed_developers_only() {
     let s = server().await;
-    let c = cfg(&s.uri());
+    let mut c = cfg(&s.uri());
+    // 信任的使用者 (內容可信) 不是觸發者：mallory 的 @bot 仍不成為任務
+    c.trusted_users = vec!["mallory".into(), "MALLORY".into()];
     let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
     let mut mem = poll::Memory::default();
     let out = poll::poll_once(&gl, &c, &mut mem).await.unwrap();
@@ -197,7 +199,7 @@ async fn poll_selects_allowed_developers_only() {
     assert_eq!((tasks[0].todo_id, tasks[0].kind, tasks[0].note_id), (1, "mr", Some(5)));
     assert_eq!((tasks[0].path.as_str(), tasks[0].creator.as_str()), ("g/p", "alice"));
     assert_eq!(out.todos, 3);
-    // 略過的原因：bob 只是 Reporter、mallory 不在 trusted_users (只回報代碼與已清除的欄位)
+    // 略過的原因：bob 只是 Reporter、mallory 不在 trigger_users (只回報代碼與已清除的欄位)
     let reasons: Vec<(u64, poll::Reason)> = out.skipped.iter().map(|k| (k.todo_id, k.reason)).collect();
     assert_eq!(reasons, [(2, poll::Reason::Role), (3, poll::Reason::UntrustedTrigger)]);
     // 確定不會成為任務的 (觸發者不受信任) 標為 done；角色可能改變，不標
@@ -1024,9 +1026,9 @@ trait TokenJson {
 impl TokenJson for Init {
     fn token_json(&self) -> Value {
         let a = &self.allow;
-        let kind = |k: &oberon::config::KindConfig| json!({"allow_untrusted_creators": k.allow_untrusted_creators, "label": k.label, "trusted_users": k.trusted_users});
+        let kind = |k: &oberon::config::KindConfig| json!({"allow_untrusted_creators": k.allow_untrusted_creators, "label": k.label, "trigger_users": k.trigger_users, "trusted_users": k.trusted_users});
         json!({
-            "url": self.url, "token": self.token, "trusted_users": self.trusted_users,
+            "url": self.url, "token": self.token, "trigger_users": self.trigger_users, "trusted_users": self.trusted_users,
             "bot_username": self.bot_username, "branch_prefix": self.branch_prefix,
             "scope": {"project_ids": self.scope.project_ids, "project_paths": self.scope.project_paths,
                       "groups": self.scope.groups},
@@ -1040,7 +1042,7 @@ impl TokenJson for Init {
     }
 }
 
-/// label 觸發：範圍內帶 `ai-review` 的 MR，由 trusted、Developer 以上的人加上 label 才成為任務；
+/// label 觸發：範圍內帶 `ai-review` 的 MR，由觸發者、Developer 以上的人加上 label 才成為任務 (信任的使用者不算)；
 /// 草稿、skip-ai、範圍外、不可信或權限不足的人加的、太大的、bot 自己加的、早於 since 的都略過並說明原因；
 /// MR 的 commit 穩定 10 分鐘後才審，同一個 commit 只審一次，新的 commit 再審一次
 #[tokio::test]
@@ -1134,6 +1136,7 @@ async fn label_triggered_merge_requests() {
     c.scope.groups = vec!["team".into()];
     c.scope.project_ids = vec![];
     c.mr.label = "ai-review".into();
+    c.trusted_users = vec!["mallory".into()];
     let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
     let mut mem = poll::Memory::default();
     let t0 = 1_800_000_000_000;
@@ -1195,6 +1198,22 @@ async fn label_triggered_merge_requests() {
         .await
         .unwrap();
     assert!(tasks.is_empty() && skipped.is_empty(), "{skipped:?}");
+    // MR 的觸發者名單覆寫為空：沒有人能以 label 觸發 (全域名單的 alice 也不行)
+    c.mr.trigger_users = Some(vec![]);
+    let mut mem = poll::Memory::default();
+    poll::poll_labels(&gl, &c, &mut mem, t0).await.unwrap();
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, t0 + poll::SETTLE_MS)
+        .await
+        .unwrap();
+    assert!(tasks.is_empty(), "{}", tasks.len());
+    let mut reasons: Vec<(u64, poll::Reason)> = skipped.iter().map(|k| (k.iid, k.reason)).collect();
+    reasons.sort_by_key(|r| r.0);
+    for iid in [3, 6, 7, 8, 10, 11] {
+        assert!(
+            reasons.contains(&(iid, poll::Reason::UntrustedTrigger)),
+            "{iid}: {reasons:?}"
+        );
+    }
 }
 
 /// label 觸發的 Issue：機密的略過；同一次加 label 只產生一個任務；每小時上限

@@ -1068,12 +1068,12 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
 
 test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (鈴鐺、設定、GitLab 頁)、條件解除後消失、帳號只顯示成文字", async ({ page }) => {
   const done = await guard(page);
-  await page.request.get("/__e2e/terms?live=1&key=0&missing=&trusted=alice");
+  await page.request.get("/__e2e/terms?live=1&key=0&missing=&triggers=alice");
   await login(page);
   await page.goto("/#/settings/gitlab");
-  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
+  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("觸發者");
   await expect(trusted).toHaveValue("alice");
-  // C：OAuth 一人，信任的使用者 (全域、MR、Issue) 下方的灰色說明
+  // C：OAuth 一人，觸發者 (全域、MR、Issue) 下方的灰色說明 (信任的使用者不算人數，下方沒有)
   const notes = page.locator(".callout-note");
   await expect(notes).toHaveCount(3);
   await expect(notes.first()).toContainText("說明");
@@ -1142,11 +1142,11 @@ test("條款風險：C 說明、B 儲存前警告、A 與 D 紅色不可略過 (
   await expect(page.locator(".callout")).toHaveCount(0);
 
   // 含 HTML 的帳號 (core 送來的訊息)：只顯示成文字，不執行
-  await page.request.get(`/__e2e/terms?key=0&trusted=${encodeURIComponent("alice,<img src=x onerror=alert(1)>")}`);
+  await page.request.get(`/__e2e/terms?key=0&triggers=${encodeURIComponent("alice,<img src=x onerror=alert(1)>")}`);
   await page.reload();
   await expect(page.locator(".callout-caution")).toContainText("alice、<img src=x onerror=alert(1)>");
   await expect(page.locator(".callout-caution img")).toHaveCount(0);
 
-  await page.request.get("/__e2e/terms?live=0&key=0&missing=&trusted=alice,bob");
+  await page.request.get("/__e2e/terms?live=0&key=0&missing=&triggers=alice,bob");
   await done();
 });

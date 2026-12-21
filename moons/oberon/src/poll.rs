@@ -6,8 +6,8 @@
 //! |---|---|
 //! | 類型 | MR：被指定為 reviewer、被 @；Issue：被指派、被 @ (`mode = "mention"`；`off` 不處理) |
 //! | 專案 | 在該類型的範圍內 (專案 id、路徑或群組) |
-//! | 觸發者 | 在 `trusted_users` 內，且在該專案是 Developer 以上 |
-//! | 建立者 | 在 `trusted_users` 內；`allow_untrusted_creators` 時不限 (任務標為 untrusted) |
+//! | 觸發者 | 在 `trigger_users` 內 (`trusted_users` 不算)，且在該專案是 Developer 以上 |
+//! | 建立者 | 在 `trigger_users` 或 `trusted_users` 內；`allow_untrusted_creators` 時不限 (任務標為 untrusted) |
 //! | 時間 | 晚於啟用時間 (`since`) |
 //! | 機密 | Issue 不是機密的 (clone 讀不到機密 Issue) |
 
@@ -73,13 +73,13 @@ pub enum Reason {
     TriggerOff,
     /// 專案不在範圍內
     Scope,
-    /// 觸發者不在 `trusted_users`
+    /// 觸發者不在 `trigger_users`
     UntrustedTrigger,
     /// 早於 `since` (或時間格式不明)
     BeforeSince,
     /// 觸發者在專案不是 Developer 以上 (或 token 讀不到成員)
     Role,
-    /// 建立者不在 `trusted_users` (且不允許不受信任的建立者)
+    /// 建立者不是觸發者或信任的使用者 (且不允許不受信任的建立者)
     UntrustedCreator,
     /// label 觸發：MR 是草稿 (轉為 ready 後才處理)
     Draft,
@@ -125,8 +125,8 @@ pub fn candidate(todo: &Todo, cfg: &Init) -> Result<Kind, Reason> {
     if !cfg.scope.contains(todo.project.id, &todo.project.path_with_namespace) || todo.target.iid == 0 {
         return Err(Reason::Scope);
     }
-    // bot 自己 (例如 bot 帳號與使用者是同一個) 也依信任名單判斷：在名單內才算
-    if !cfg.trusted(kind, &todo.author.username) {
+    // 只有觸發者 (trusted_users 不算)；bot 自己 (例如 bot 帳號與使用者是同一個) 也依名單判斷：在名單內才算
+    if !cfg.can_trigger(kind, &todo.author.username) {
         return Err(Reason::UntrustedTrigger);
     }
     match time::parse_rfc3339(&todo.created_at) {
@@ -198,7 +198,7 @@ pub async fn target(gl: &GitLab, kind: Kind, project: u64, iid: u64) -> Result<T
     })
 }
 
-/// 建立者在 `trusted_users` 內，或該類型允許不受信任的建立者。
+/// 建立者是觸發者或信任的使用者，或該類型允許不受信任的建立者。
 pub fn creator_allowed(cfg: &Init, kind: Kind, creator: &str) -> bool {
     cfg.trusted(kind, creator) || cfg.kind(kind).allow_untrusted_creators
 }
@@ -339,7 +339,7 @@ pub struct LabelTask {
 }
 
 /// label 觸發的一輪：範圍內開啟中、帶有觸發 label 的 MR 與 Issue。
-/// 觸發者為最後一次加上這個 label 的人 (須在 trusted_users、Developer 以上，且晚於 `since`)；
+/// 觸發者為最後一次加上這個 label 的人 (須在 trigger_users、Developer 以上，且晚於 `since`)；
 /// MR 依 commit、Issue 依加 label 的事件只產生一個任務。
 pub async fn poll_labels(
     gl: &GitLab,
@@ -497,7 +497,7 @@ async fn label_candidate(
     let Some(user) = ev.user.clone() else {
         return Ok(None);
     };
-    if !cfg.trusted(kind, &user.username) {
+    if !cfg.can_trigger(kind, &user.username) {
         return Err((key, Reason::UntrustedTrigger));
     }
     if !time::parse_rfc3339(&ev.created_at).is_some_and(|ms| ms >= cfg.since_ms()) {
@@ -774,7 +774,7 @@ mod tests {
             candidate(&todo("MergeRequest", "review_requested", 7, &bot, t), &cfg),
             Err(Reason::UntrustedTrigger)
         );
-        cfg.mr.trusted_users = Some(vec![bot.clone(), "alice".into()]);
+        cfg.mr.trigger_users = Some(vec![bot.clone(), "alice".into()]);
         assert_eq!(
             candidate(&todo("MergeRequest", "review_requested", 7, &bot, t), &cfg),
             Ok(Kind::Mr)
@@ -784,7 +784,7 @@ mod tests {
             candidate(&todo("Issue", "assigned", 7, &bot, t), &cfg),
             Err(Reason::UntrustedTrigger)
         );
-        cfg.issue.trusted_users = Some(vec!["mallory".into()]);
+        cfg.issue.trigger_users = Some(vec!["mallory".into()]);
         assert_eq!(
             candidate(&todo("Issue", "assigned", 7, "mallory", t), &cfg),
             Ok(Kind::Issue)
@@ -794,6 +794,46 @@ mod tests {
             Err(Reason::UntrustedTrigger)
         );
         assert!(creator_allowed(&cfg, Kind::Issue, "mallory") && !creator_allowed(&cfg, Kind::Issue, "alice"));
+    }
+
+    /// 信任的使用者 (內容可信) 不能觸發：@bot、directly_addressed、reviewer、指派都不成為任務；
+    /// 只差 ASCII 大小寫的觸發者仍是同一人，外觀相近的字元不是；類型的名單為空時這一類沒有人
+    #[test]
+    fn only_triggers_can_trigger() {
+        let mut cfg = sample();
+        let t = "2026-11-02T00:00:00Z";
+        cfg.trusted_users = vec!["carol".into()];
+        for (target, action) in [
+            ("MergeRequest", "mentioned"),
+            ("MergeRequest", "directly_addressed"),
+            ("MergeRequest", "review_requested"),
+            ("Issue", "assigned"),
+            ("Issue", "mentioned"),
+        ] {
+            assert_eq!(
+                candidate(&todo(target, action, 7, "carol", t), &cfg),
+                Err(Reason::UntrustedTrigger),
+                "{target} {action}"
+            );
+            assert!(
+                candidate(&todo(target, action, 7, "ALICE", t), &cfg).is_ok(),
+                "{target} {action}"
+            );
+            for fake in ["\u{0430}lice", "alice ", "a1ice", "alice\u{200b}"] {
+                assert_eq!(
+                    candidate(&todo(target, action, 7, fake, t), &cfg),
+                    Err(Reason::UntrustedTrigger),
+                    "{fake:?}"
+                );
+            }
+        }
+        assert!(creator_allowed(&cfg, Kind::Mr, "CAROL"), "trusted content");
+        cfg.mr.trigger_users = Some(vec![]);
+        assert_eq!(
+            candidate(&todo("MergeRequest", "mentioned", 7, "alice", t), &cfg),
+            Err(Reason::UntrustedTrigger)
+        );
+        assert!(candidate(&todo("Issue", "mentioned", 7, "alice", t), &cfg).is_ok());
     }
 
     #[test]

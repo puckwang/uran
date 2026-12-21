@@ -5,7 +5,8 @@
 ```
 uran secret set gitlab-bot-token                                  # bot 的 token，見「建立 bot token」
 uran config set gitlab.url https://gitlab.example.com --yes
-uran config set gitlab.trusted_users alice,bob --yes               # 可觸發任務、其文字會交給 agent 的 username
+uran config set gitlab.trigger_users alice --yes                   # 觸發者：可觸發任務、@bot 的留言是指示 (預設沒有人)
+uran config set gitlab.trusted_users bob --yes                     # 信任的使用者：內容可信，只當參考 (選用)
 uran config set gitlab.bot_username uran-bot --yes
 uran config set gitlab.groups team --yes                           # bot 管的群組 (含子群組)
 uran config set gitlab.projects team/app,34 --yes                  # bot 管的專案：路徑或 id
@@ -13,17 +14,27 @@ uran config set gitlab.enabled true --yes                          # 這之後�
 uran start
 ```
 
-設定鍵見 [configuration.md](configuration.md)：範圍、`gitlab.allow.*`、信任名單、觸發 label、狀態 label、建立者。
+設定鍵見 [configuration.md](configuration.md)：範圍、`gitlab.allow.*`、觸發者與信任的使用者、觸發 label、狀態 label、建立者。
 
 - **觸發**：MR：指定 bot 為 reviewer、留言 @bot
     - Issue：指派給 bot、留言 @bot
     - 加上觸發 label，預設 MR `ai-review`、Issue `ai-task`
-- **觸發者**：@ 的人、加 label 的人，含 bot 帳號本身
-    - 要在這一類的信任名單 `gitlab.<mr|issue>.trusted_users`
-    - 沒設定時用 `trusted_users`
+- **觸發者**：@ 的人、加 label 的人、指定 reviewer 或指派的人，含 bot 帳號本身
+    - 要在這一類的觸發者 `gitlab.<mr|issue>.trigger_users`
+    - 沒設定時用 `trigger_users`；預設空 (沒有人能觸發)
     - 且是 Developer 以上
     - bot 觸發的任務鏈超過 3 層時要核准
-- **對話**：只有 trusted_users @bot 的留言是對 agent 說的話
+- **觸發者與信任的使用者**：
+
+    | | 觸發者 (`trigger_users`) | 信任的使用者 (`trusted_users`) |
+    |---|---|---|
+    | 觸發建任務、併入既有任務 | 可以 | 不可以 |
+    | @bot 的留言 | 對 agent 說的話 (指示，`CONTEXT.md`) | 背景，只當參考 (`DISCUSSION.md`) |
+    | 寫的內容 (建立者、標題、描述、留言) | 可信 | 可信 |
+    | Claude 訂閱的觸發者人數 | 算 | 不算 |
+
+    - 不在兩份名單的人寫的內容標為不受信任
+- **對話**：只有觸發者 @bot 的留言是對 agent 說的話
     - agent 預設回在那則留言的 thread
     - 同一個 MR／Issue 處理中又被 @ 時併入原任務
     - agent 沒重新 `checkout` 看過併入的要求前，不能把任務標為 done
@@ -39,7 +50,7 @@ uran start
 - **任務**：寫入 Task List
     - 標題為 `GitLab MR !<iid> review: …` 或 `GitLab Issue #<iid>: …`
 - `--yes`：放寬時需要，見[各鍵](configuration.md)
-    - 放寬：啟用、改網址、bot 或分支前綴、信任名單多了人
+    - 放寬：啟用、改網址、bot 或分支前綴、觸發者或信任的使用者多了人
     - 擴大範圍或能力、改為公開留言、核准關卡改為 `auto`
 - **輪詢**：每 `gitlab.poll_interval` 秒
     - 處理後把 To-Do 標為 done
@@ -54,7 +65,7 @@ uran start
 - **沒有任務時**：`~/.uran/state/daemon.log` 列出每個被略過的 To-Do 與原因
     - 範圍外、類型或觸發關閉、觸發者或建立者不可信的 To-Do 會標為 done，之後改設定也不再處理，要重新 @ bot
     - 用自己的帳號當 bot 時，這些 To-Do 也會從你的 To-Do 清單消失
-    - 例如不在範圍、觸發者不在 trusted_users、不是 Developer
+    - 例如不在範圍、觸發者不在 trigger_users、不是 Developer
     - 或建立者不可信、早於啟用時間
     - 換了 token 或權限後，之前因權限略過的 To-Do 會重新檢查
 - **CI 變數**：push 會觸發 GitLab CI

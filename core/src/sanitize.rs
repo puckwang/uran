@@ -43,11 +43,15 @@ pub struct Relaxed {
 }
 
 impl Policy {
-    /// 依設定組成：`kind` 的信任名單、`gitlab.url` 的 host、`gitlab.comment_filters`
+    /// 依設定組成：`kind` 的觸發者與信任的使用者 (可以 @ 的人)、`gitlab.url` 的 host、`gitlab.comment_filters`
     pub fn for_gitlab(cfg: &crate::config::GitlabConfig, kind: &str) -> Self {
         let f = &cfg.comment_filters;
         Self {
-            mentions: cfg.trusted_list(kind).iter().map(|a| a.to_ascii_lowercase()).collect(),
+            mentions: cfg
+                .content_trusted(kind)
+                .iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect(),
             gitlab_host: crate::config::gitlab_host(&cfg.url).unwrap_or_default().to_string(),
             off: Relaxed {
                 refs: !f.refs,
