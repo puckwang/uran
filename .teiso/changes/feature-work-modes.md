@@ -18,3 +18,12 @@
 - [x] 採事後審查；今晚實作，push 與併入 PR 49 前先問 (Puck 2026-12-21「我認為處理得完」)
 
 ## 自行決定
+- [x] 觸發者的鍵名為 `gitlab.trigger_users` (含 `mr.`、`issue.`)：`gitlab.mr.triggers` 已用於觸發種類
+- [x] 代你核准只限主對話直接開的 Thread (最上層)；下層 Thread 的請求照常給你核准
+- [x] Thread 的任務不能重新排入、轉移或 `ask_human`；結束後以「重新開啟」跟著 Thread (取消封存)
+- [x] 樹內 8 段的上限不含最上層主對話
+- [x] `default` Agent 只在 `uran start` 與 WebUI 讀 Agent 清單時建立；`settings.toml` 有錯時不建立
+- [x] `coordinates` 不能列自己 (自己的 Thread 一律可以)
+- [x] miranda 依模式不列指揮的 tool 只為省 context，不是安全邊界 (core 檢查)
+- [x] GitLab 設定拆成左側選單的 GitLab、MR、Issue、Push 與留言；`gitlab.since` 不在 WebUI 顯示
+- [x] Thread 的任務只有那段 Thread 的回合能用 (同一個 Agent 的其他對話帶它的 id 拒絕)；省略任務的 `push` 不借用

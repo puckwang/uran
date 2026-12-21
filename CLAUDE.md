@@ -41,7 +41,7 @@
     - `db/init/`：PostgreSQL 首次初始化腳本
 - `docs/`：文件資料夾
     - `architecture.md`：Uran System 全貌與元件 (架構有變更時同步更新)
-    - `tasks.md`：Task List、核准、用量、誘餌檔與 Supervisor 的設計
+    - `tasks.md`：Task List、核准、用量、誘餌檔與任務佇列 (接單) 的設計
     - `security.md`：信任邊界、憑證、已知風險 (安全設計有變更時同步更新)
     - `installation.md`、`quickstart.md`：安裝與快速開始
     - `roadmap.md`：尚未實作的項目 (只有這份可以寫未來)
@@ -49,7 +49,7 @@
     - `configuration.md`、`development.md`
     - `claude-settings.md`：Claude 設定的層級
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
-    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`api.md` 前端 API 與控制通道)
+    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`api.md` 前端 API 與控制通道、`modes.md` 工作模式)
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
 - `README.md` (英文)、`README.zh-tw.md`：介紹與文件地圖，內容需一致
 - `Formula/uran.rb`：Homebrew formula (tap 即本 repo；`url`、`version`、`sha256` 由 release workflow 更新)

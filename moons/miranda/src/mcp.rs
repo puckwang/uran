@@ -1121,7 +1121,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "transfer_task",
-            "description": "Hand a task you hold to another agent. The other agent must have a running session or be allowed to claim the task directly; otherwise this asks the user to approve and returns pending_approval.",
+            "description": "Hand a task you hold to another agent. The other agent must have a running session or be allowed to claim the task directly; otherwise this asks the user to approve and returns pending_approval. A thread's own task cannot be handed over.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1286,7 +1286,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "ask_human",
-            "description": "Ask the user a question you need answered to continue your claimed task (free text, unlike request_approval). The task goes back to the queue, held for you, and waits for the answer; end your session after asking. Once answered it is queued for you again and claim_task returns the question and answer in `questions`. When no one is watching (a task run) use this instead of guessing.",
+            "description": "Ask the user a question you need answered to continue your claimed task (free text, unlike request_approval). The task goes back to the queue, held for you, and waits for the answer; end your session after asking. Once answered it is queued for you again and claim_task returns the question and answer in `questions`. When no one is watching (a task run) use this instead of guessing. Not for a thread's own task: report blocked to the coordinator chat instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
