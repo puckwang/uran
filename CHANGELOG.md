@@ -22,6 +22,9 @@
 - WebUI 對話狀態更好分辨：執行中藍色外框轉圈、等你回答琥珀色並標「等你」排在最上面、完成綠、失敗紅
 - WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode
 - push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
+- 自動壓縮預設在 context 接近 400k 時壓縮 (`agents.<名稱>.compact_tokens` 預設 `400000`，同 Claude Code 對 1M 模型的建議值)，並一律明確帶給 Claude Code，避免 resume 超過 400k 的對話時放大到 1M 才壓縮
+- `agents.<名稱>.compact` 只能設 `0` (關閉)，移除百分比 (1M 模型上百分比會把容量放大到 1M)；`compact_tokens` 最小改為 `100000` (Claude Code 的下限)。既有設定自動遷移：百分比刪除改用預設，低於 100000 的容量改為 100000
+- `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
 
 ### Fixed
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗

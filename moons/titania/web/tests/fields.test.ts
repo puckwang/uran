@@ -149,7 +149,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentDirty(detail, { ...same, icon: "rocket" })).toBe(true);
     expect(agentDirty(detail, { ...same, parallel: "2" })).toBe(true);
     expect(agentDirty(detail, { ...same, compact: "0" })).toBe(true);
-    expect(agentDirty({ ...detail, compact: 70 }, { ...same, compact: "70" })).toBe(false);
+    expect(agentDirty({ ...detail, compact: 0 }, { ...same, compact: "0" })).toBe(false);
     expect(agentDirty({ ...detail, compact: 0 }, { ...same, compact: "" })).toBe(true);
     expect(agentDirty({ ...detail, parallel: 2 }, { ...same, parallel: "2" })).toBe(false);
     expect(agentDirty({ ...detail, icon: "rocket" }, { ...same, icon: "rocket" })).toBe(false);

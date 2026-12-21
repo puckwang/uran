@@ -32,7 +32,7 @@ const REPORT_SESSIONS: usize = 10;
 
 /// Agent 可以自己調整的設定與範圍 (低風險：只影響自己的用量與速度)。權限、網路、秘密、Environment、
 /// 監督與指揮關係不在其中
-pub const TUNABLE: [(&str, &str); 7] = [
+pub const TUNABLE: [(&str, &str); 6] = [
     (
         "model",
         "model name or alias (e.g. opus, sonnet, haiku), or null for the default",
@@ -43,12 +43,8 @@ pub const TUNABLE: [(&str, &str); 7] = [
     ),
     ("parallel", "1 to 8 task turns at once"),
     (
-        "compact",
-        "10 to 90 (percent of context at which to auto-compact), or null",
-    ),
-    (
         "compact_tokens",
-        "60000 to 400000 (context size used for auto-compact), or null",
+        "100000 to 400000 (context size used for auto-compact), or null for 400000",
     ),
     ("context_1m", "true, false (no 1M context), or null"),
     (
@@ -56,8 +52,7 @@ pub const TUNABLE: [(&str, &str); 7] = [
         "10000 to 100000 bytes (Read without limit is refused above it), or null for 40000",
     ),
 ];
-const COMPACT: std::ops::RangeInclusive<u64> = 10..=90;
-const COMPACT_TOKENS: std::ops::RangeInclusive<u64> = 60_000..=400_000;
+const COMPACT_TOKENS: std::ops::RangeInclusive<u64> = 100_000..=400_000;
 const READ_GATE: std::ops::RangeInclusive<u64> = 10_000..=100_000;
 
 #[derive(Debug, Deserialize)]
@@ -99,7 +94,6 @@ pub fn current(e: &AgentEntry, setting: &str) -> Value {
         "model" => json!(e.model),
         "subagent_model" => json!(e.subagent_model),
         "parallel" => json!(e.parallel),
-        "compact" => json!(e.compact),
         "compact_tokens" => json!(e.compact_tokens),
         "context_1m" => json!(e.context_1m),
         "read_gate" => json!(e.read_gate),
@@ -134,12 +128,6 @@ pub fn apply(e: &mut AgentEntry, setting: &str, v: &Value) -> Result<()> {
         "parallel" => {
             let n = int_in(v, &(1..=u64::from(agents::MAX_PARALLEL))).ok_or_else(bad)?;
             e.parallel = n as u8;
-        }
-        "compact" => {
-            e.compact = match v {
-                Value::Null => None,
-                _ => Some(int_in(v, &COMPACT).ok_or_else(bad)? as u8),
-            };
         }
         "compact_tokens" => {
             e.compact_tokens = match v {
@@ -451,15 +439,14 @@ mod tests {
         apply(&mut e, "model", &json!("sonnet")).unwrap();
         apply(&mut e, "subagent_model", &json!("haiku")).unwrap();
         apply(&mut e, "parallel", &json!(3)).unwrap();
-        apply(&mut e, "compact", &json!(30)).unwrap();
         apply(&mut e, "compact_tokens", &json!(150_000)).unwrap();
         apply(&mut e, "context_1m", &json!(false)).unwrap();
         apply(&mut e, "read_gate", &json!(20_000)).unwrap();
         assert_eq!(e.model.as_deref(), Some("sonnet"));
         assert_eq!(e.subagent_model.as_deref(), Some("haiku"));
         assert_eq!(
-            (e.parallel, e.compact, e.compact_tokens, e.context_1m, e.read_gate),
-            (3, Some(30), Some(150_000), Some(false), Some(20_000))
+            (e.parallel, e.compact_tokens, e.context_1m, e.read_gate),
+            (3, Some(150_000), Some(false), Some(20_000))
         );
         apply(&mut e, "model", &Value::Null).unwrap();
         apply(&mut e, "read_gate", &Value::Null).unwrap();
@@ -483,10 +470,12 @@ mod tests {
             ("parallel", json!(2.5)),
             ("parallel", json!("2")),
             ("parallel", Value::Null),
+            // 自動壓縮的開關與百分比不開放 (關閉會增加用量)
             ("compact", json!(0)),
-            ("compact", json!(95)),
-            ("compact", json!(-1)),
-            ("compact_tokens", json!(59_999)),
+            ("compact", json!(30)),
+            ("compact", Value::Null),
+            ("compact_tokens", json!(99_999)),
+            ("compact_tokens", json!(60_000)),
             ("compact_tokens", json!(400_001)),
             ("compact_tokens", json!(1e6)),
             ("context_1m", json!("false")),

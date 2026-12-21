@@ -196,16 +196,16 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   );
 }
 
-/** 自動壓縮：空字串為 Claude Code 的預設，0 關閉，其他為開始壓縮的 context 百分比 */
+/** 自動壓縮：空字串為開啟，0 關閉 */
 const COMPACT_OPTIONS = [
-  { value: "", label: "預設" },
+  { value: "", label: "開啟" },
   { value: "0", label: "關閉" },
-  ...[10, 20, 30, 40, 50, 60, 70, 80, 90].map((n) => ({ value: String(n), label: `${n}% 時` })),
 ];
-/** 自動壓縮的 context 容量 (token)：空字串為模型的 context */
+/** 自動壓縮的 context 容量 (token)：空字串為預設 (400k) */
 const COMPACT_TOKENS_OPTIONS = [
-  { value: "", label: "模型的 context" },
+  { value: "", label: "預設 (400k)" },
   ...[100, 150, 200, 300, 500].map((k) => ({ value: String(k * 1000), label: `${k}k` })),
+  { value: "1000000", label: "1M" },
 ];
 /** 1M context：空字串為預設 */
 const CONTEXT_1M_OPTIONS = [
@@ -379,11 +379,11 @@ function AgentSettings({ detail, envs, agents, onSaved }: { detail: AgentDetail;
           </div>
           <div className="ag-mode">
             <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={setCompact} />
-            <InfoTip id="ag-compact-help" text="context 用到多少時自動壓縮對話 (Claude Code 的 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE；只能比預設早)。關閉時只能手動 /compact" label="自動壓縮的說明" />
+            <InfoTip id="ag-compact-help" text="context 接近容量時自動壓縮對話。關閉時只能手動 /compact，context 會一直長大" label="自動壓縮的說明" />
           </div>
           <div className="ag-mode">
             <SelectField name="compact_tokens" label="壓縮的 context 容量" value={compactTokens} options={withCurrent(COMPACT_TOKENS_OPTIONS, compactTokens)} onChange={setCompactTokens} />
-            <InfoTip id="ag-ctok-help" text="以 token 數計算自動壓縮的門檻 (Claude Code 的 CLAUDE_CODE_AUTO_COMPACT_WINDOW)：設 150k 時，context 接近 150k 就壓縮，不必等到 1M 的百分比。context 越大，每一輪重讀的 cache 越多" label="壓縮的 context 容量的說明" />
+            <InfoTip id="ag-ctok-help" text="context 接近這個 token 數就壓縮 (Claude Code 的 CLAUDE_CODE_AUTO_COMPACT_WINDOW)。預設 400k 同 Claude Code 對 1M 模型調的值；context 越大，每一輪重讀的 cache 越多。關閉 1M context 時最多 200k" label="壓縮的 context 容量的說明" />
           </div>
           <div className="ag-mode">
             <SelectField name="context_1m" label="1M context" value={context1m} options={withCurrent(CONTEXT_1M_OPTIONS, context1m)} onChange={setContext1m} />

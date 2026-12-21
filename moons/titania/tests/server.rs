@@ -2862,11 +2862,11 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
-                   "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
+                   "icon": "rocket", "parallel": 3, "compact": 0, "compact_tokens": 150000, "context_1m": false,
                    "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
         ),
         (

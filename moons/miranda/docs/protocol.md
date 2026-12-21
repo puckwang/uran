@@ -95,7 +95,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `text`：1..=2000 字元，不可只有空白 | 不在自己的 `supervises`、未取走的超過 20 則時拒絕 | |
 | `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
-| `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
+| `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |

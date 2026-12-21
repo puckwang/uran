@@ -252,13 +252,16 @@ flowchart LR
     - 不能重複；新增屬於放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
-- `compact` (省略為 Claude Code 的預設)：自動壓縮。`0` 關閉 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)，`1..=100` 為開始壓縮的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`，只能比預設早)；寫進 session.json 的 `env`
-- `compact_tokens` (省略為模型的 context)：自動壓縮以這個 token 數當 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`20000..=1000000`；`compact = 0` 時不帶。1M context 下百分比太粗 (50% = 500k) 時用這個，例：`150000`
+- `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
+- `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
+    - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶
+    - 預設同 Claude Code 對 1M 模型的 `auto` (約 367k 開始壓縮)；明確帶值，是因為 `auto` 在 resume 已超過 400k 的對話時會放大到 1M
+    - `context_1m = false` 時 Claude Code 最多用到 200k
 - `context_1m` (省略為 Claude Code 的預設)：`false` 關閉 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`，模型的 context 為 200k)
 - `subagent_model` (省略為 Claude Code 的預設)：Agent 自己開的 subagent 的模型 (`CLAUDE_CODE_SUBAGENT_MODEL`)，規則同 `model`；例：`sonnet`
 - `read_gate` (省略為 `40000`)：Read 不帶 `limit` 讀超過這個大小 (bytes) 的檔案時，hook (`read-gate`) 擋下並請 Agent 先 grep 再以 `offset`/`limit` 分段讀；`0` 關閉，否則 `10000..=1000000`。帶 `limit` 仍可讀整份，只用來省用量，不是安全邊界 (`URAN_READ_GATE`)
-- 以上與 `compact` 都寫進 session.json 的 `env`，下一個 session 或回合生效
-- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact` (10..=90)、`compact_tokens` (60000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
+- 以上都寫進 session.json 的 `env`，下一個 session 或回合生效；沒有 `agents.<名稱>` 的 Agent 也帶預設的 `compact_tokens`
+- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact_tokens` (100000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `disabled_tools` (預設 空)：關掉的 Claude Code 內建 tool，寫進 session.json 的 `permissions.deny` (只寫名稱，tool 從 context 拿掉，省下 tool 清單的 token)

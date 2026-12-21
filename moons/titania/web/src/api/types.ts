@@ -464,11 +464,11 @@ export interface AgentDetail {
   icon?: string | null;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
-  /** 自動壓縮：0 關閉、1–100 門檻；null 為預設 */
+  /** 自動壓縮：0 關閉；null 為開啟 */
   compact?: number | null;
   /** 關掉的內建 tool */
   disabled_tools?: string[];
-  /** 自動壓縮的 context 容量 (token)；null 為模型的 context */
+  /** 自動壓縮的 context 容量 (token，100000 以上)；null 為 400000 */
   compact_tokens?: number | null;
   /** false 關閉 1M context；null 為預設 */
   context_1m?: boolean | null;

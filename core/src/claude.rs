@@ -1590,15 +1590,15 @@ pub fn session_settings(
         "statusLine": status,
         "disableAllHooks": false,
     });
-    // Agent 的自動壓縮、1M context、subagent 的模型 (`agents.<名稱>`)
-    if let Some(e) = entry {
-        if e.compact.is_some_and(|c| c > 100) {
-            return Err(bad("compact"));
-        }
-        let env = e.session_env();
-        if !env.is_empty() {
-            v["env"] = serde_json::Value::Object(env);
-        }
+    // Agent 的自動壓縮、1M context、subagent 的模型 (`agents.<名稱>`；沒有設定時用預設，仍帶壓縮容量)
+    let default = crate::agents::AgentEntry::default();
+    let e = entry.unwrap_or(&default);
+    if e.compact.is_some_and(|c| c != 0) {
+        return Err(bad("compact"));
+    }
+    let env = e.session_env();
+    if !env.is_empty() {
+        v["env"] = serde_json::Value::Object(env);
     }
     let mut out = serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))?;
     out.push('\n');
@@ -1702,7 +1702,11 @@ mod agent_files {
             let out: serde_json::Value =
                 serde_json::from_str(&session_settings(agent, &managed_text, None, None).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys, ["disableAllHooks", "hooks", "permissions", "statusLine"]);
+            assert_eq!(keys, ["disableAllHooks", "env", "hooks", "permissions", "statusLine"]);
+            assert_eq!(
+                out["env"],
+                serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+            );
             assert_eq!(out["disableAllHooks"], false);
             assert_eq!(out["hooks"], managed["hooks"]);
             assert_eq!(out["statusLine"], managed["statusLine"]);
@@ -1747,9 +1751,13 @@ mod agent_files {
             serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None).unwrap()).unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
+        // 沒有 Agent 設定時也明確帶預設的壓縮容量
         let none: serde_json::Value =
             serde_json::from_str(&session_settings("{}", &managed, None, None).unwrap()).unwrap();
-        assert!(none.get("env").is_none());
+        assert_eq!(
+            none["env"],
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+        );
         let entry = |f: &dyn Fn(&mut crate::agents::AgentEntry)| {
             let mut e = crate::agents::AgentEntry::default();
             f(&mut e);
@@ -1760,14 +1768,13 @@ mod agent_files {
                 serde_json::from_str(&session_settings("{}", &managed, None, Some(e)).unwrap()).unwrap();
             v["env"].clone()
         };
-        assert_eq!(env(&entry(&|_| {})), serde_json::Value::Null);
+        assert_eq!(
+            env(&entry(&|_| {})),
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+        );
         assert_eq!(
             env(&entry(&|e| e.compact = Some(0))),
             serde_json::json!({"DISABLE_AUTO_COMPACT": "1"})
-        );
-        assert_eq!(
-            env(&entry(&|e| e.compact = Some(70))),
-            serde_json::json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"})
         );
         assert_eq!(
             env(&entry(&|e| {
@@ -1783,7 +1790,7 @@ mod agent_files {
                 "URAN_READ_GATE": "20000",
             })
         );
-        // 關閉自動壓縮時不帶容量；1M 開著時不帶；不合規則的值不帶 (即使沒經過 check)
+        // 關閉自動壓縮時不帶容量；1M 開著時不帶；不合規則的值不帶，容量退回預設 (即使沒經過 check)
         assert_eq!(
             env(&entry(&|e| {
                 e.compact = Some(0);
@@ -1795,13 +1802,19 @@ mod agent_files {
         );
         assert_eq!(
             env(&entry(&|e| {
-                e.compact_tokens = Some(1);
+                e.compact_tokens = Some(99_999);
                 e.subagent_model = Some("--help".into());
                 e.read_gate = Some(5);
             })),
-            serde_json::Value::Null
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
         );
-        assert!(session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(101)))).is_err());
+        // 百分比已移除：0 以外的 compact 拒絕 (不會變成 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
+        for c in [1, 70, 100, 101] {
+            assert!(
+                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c)))).is_err(),
+                "{c}"
+            );
+        }
         // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
         let tools = |list: &[&str]| entry(&|e| e.disabled_tools = list.iter().map(|t| t.to_string()).collect());
         let off_tools: serde_json::Value = serde_json::from_str(
