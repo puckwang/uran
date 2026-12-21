@@ -105,6 +105,8 @@ log "configure GitLab (fake at https://gitlab.test)"
 "$UR" config set gitlab.issue.label ""
 printf '%s\n' "$TOKEN" | "$UR" secret set gitlab-bot-token
 "$UR" config set gitlab.enabled true --yes
+# oberon 只在有 Agent 開了任務佇列時輪詢 To-Do；main 接手未指派的 GitLab 任務
+"$UR" agent main --modes tasks </dev/null
 
 log "uran start (builds every image)"
 "$UR" start
