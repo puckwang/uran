@@ -207,6 +207,11 @@ export function ChatAvatar({ agent, threads, ring, progress = null }: { agent: s
  * 主對話裡開出的 Thread 的卡片：頭像、標題 (link 開在右分割)、狀態、計畫的勾選清單。
  * 執行中的 Thread 預設展開計畫，其他收起只顯示「n/m」；你按過後依你的選擇
  */
+/** Thread 卡片的說明：`任務 #N · Agent · model · effort` (沒有的省略) */
+export function threadMeta(c: Pick<ChatView, "task_id" | "agent" | "model" | "effort">): string {
+  return [c.task_id != null ? `任務 #${c.task_id}` : null, clean(c.agent), c.model ? clean(c.model) : null, c.effort ? clean(c.effort) : null].filter((x) => x !== null && x !== "").join(" · ");
+}
+
 export function ThreadPlanCard({ c, link }: { c: ChatView; link: string }) {
   const [pref, setPref] = useState<boolean | null>(null);
   const p = planProgress(c.plan);
@@ -223,7 +228,9 @@ export function ThreadPlanCard({ c, link }: { c: ChatView; link: string }) {
             <Txt value={c.title} />
           </span>
         </a>
-        <span className="co-tc-m">{clean(c.agent)}</span>
+        <span className="co-tc-m" title={threadMeta(c)}>
+          {threadMeta(c)}
+        </span>
         <span className="sp" />
         <Dot tone={l.tone}>{l.text}</Dot>
         {p &&

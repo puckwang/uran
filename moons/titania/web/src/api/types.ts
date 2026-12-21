@@ -1116,8 +1116,10 @@ export interface ChatView {
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
-  /** 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 null) */
+  /** 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為開 Thread 時指定的模型或 null) */
   model?: string | null;
+  /** 開 Thread 時指定的 effort (沒指定為 null) */
+  effort?: string | null;
 }
 
 /** 對話清單 (`/api/chats`) 與已封存的 Thread (`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目 */

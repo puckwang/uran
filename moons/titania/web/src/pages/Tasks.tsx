@@ -21,7 +21,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
-import { isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskSort } from "../lib/taskList";
+import { canRequeueTask, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText } from "../lib/validate";
 
 type Scope = TaskQuery["status"];
@@ -375,15 +375,19 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
 }
 
 /** 失敗或取消的任務的下一步 (依失敗原因排序，第一個為主要按鈕) */
-/** `busy`：面板有動作進行中 (按鈕停用)；`requeueing`：按下的是重新排入 (只有它轉圈) */
-function NextSteps({ steps, task, chat, busy, requeueing, onRequeue, onHandoff }: { steps: NextStep[]; task: TaskView; chat: ChatView | null; busy: boolean; requeueing: boolean; onRequeue: () => void; onHandoff: () => void }) {
+/** `busy`：面板有動作進行中 (按鈕停用)；`doing`：按下的動作 (只有那顆按鈕轉圈) */
+function NextSteps({ steps, task, chat, busy, doing, onRequeue, onReopen, onHandoff }: { steps: NextStep[]; task: TaskView; chat: ChatView | null; busy: boolean; doing: PanelAction | null; onRequeue: () => void; onReopen: () => void; onHandoff: () => void }) {
   const logHref = chat ? href({ page: "chats", id: chat.id }) : href({ page: "audit", tab: "tasks", q: `task=${task.id} ` });
   return (
     <div className="tk-actions tk-next" role="group" aria-label="下一步">
       {steps.map((s, i) =>
         s === "requeue" ? (
-          <Btn key={s} primary={i === 0} disabled={busy} busy={requeueing} onClick={onRequeue}>
+          <Btn key={s} primary={i === 0} disabled={busy} busy={busy && doing === "requeue"} onClick={onRequeue}>
             重新排入
+          </Btn>
+        ) : s === "reopen" ? (
+          <Btn key={s} primary={i === 0 && task.status !== "done"} disabled={busy} busy={busy && doing === "reopen"} onClick={onReopen}>
+            重新開啟
           </Btn>
         ) : s === "handoff" ? (
           <Btn key={s} primary={i === 0} disabled={busy} onClick={onHandoff}>
@@ -397,7 +401,14 @@ function NextSteps({ steps, task, chat, busy, requeueing, onRequeue, onHandoff }
       )}
       <Tip
         tone="info"
-        text={`重新排入：同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)。${steps.includes("handoff") ? "交給其他 Agent：重新排入後由選的 Agent 立即開始 (開一段對話)。" : ""}看 log：${chat ? "這個任務的對話" : "稽核的任務事件"}。`}
+        text={[
+          steps.includes("requeue") && "重新排入：同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)。",
+          steps.includes("reopen") && (task.chat_id ? "重新開啟：取消封存這段 Thread，任務回到處理中 (由同一個 Agent)；主對話已封存時不行。" : "重新開啟：同一個任務回到佇列 (清除 Agent 與結果；舊的結果留在事件)。"),
+          steps.includes("handoff") && "交給其他 Agent：重新排入後由選的 Agent 立即開始 (開一段對話)。",
+          steps.includes("log") && `看 log：${chat ? "這個任務的對話" : "稽核的任務事件"}。`,
+        ]
+          .filter(Boolean)
+          .join("")}
       />
     </div>
   );
@@ -411,15 +422,16 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 }
 
 /** 面板上會轉圈的動作 */
-type PanelAction = "requeue" | "cancel";
+type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
   const shown = task;
   const amendable = shown.status === "done" && isMrTask(shown.title, detail.data?.url);
+  const steps = nextSteps(shown, agents.filter((a) => a !== shown.agent).length);
   return (
     <Blade
       title={<Txt value={shown.title} />}
@@ -477,7 +489,7 @@ function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue,
           {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
         </div>
       )}
-      {canRequeue(shown.status) && <NextSteps steps={nextSteps(shown, agents.filter((a) => a !== shown.agent).length)} task={shown} chat={chat} busy={busy} requeueing={busy && doing === "requeue"} onRequeue={onRequeue} onHandoff={onHandoff} />}
+      {steps.length > 0 && <NextSteps steps={steps} task={shown} chat={chat} busy={busy} doing={doing} onRequeue={onRequeue} onReopen={onReopen} onHandoff={onHandoff} />}
       {shown.status === "claimed" && shown.agent !== null && !agents.includes(shown.agent) && (
         <div className="tk-actions">
           <Btn disabled={busy} busy={busy && doing === "cancel"} onClick={onCancel}>
@@ -530,6 +542,10 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
     setDoing("requeue");
     if (await action.run(() => api(`/api/tasks/${t.id}/requeue`, { method: "POST" }))) changed(`已重新排入任務 #${t.id}`);
   };
+  const reopen = async (t: TaskView) => {
+    setDoing("reopen");
+    if (await action.run(() => api(`/api/tasks/${t.id}/reopen`, { method: "POST" }))) changed(`已重新開啟任務 #${t.id}`);
+  };
   const cancel = async (t: TaskView) => {
     setDoing("cancel");
     if (await action.run(() => api(`/api/tasks/${t.id}/cancel`, { method: "POST" }))) changed(`已取消任務 #${t.id}`);
@@ -538,7 +554,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
@@ -681,7 +697,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   const ids = useMemo(() => rows.map((t) => t.id), [rows]);
   const sel = useSelection(ids);
   const cancellable = rows.filter((t) => sel.selected.has(t.id) && isOpenTask(t.status));
-  const requeueable = rows.filter((t) => sel.selected.has(t.id) && canRequeue(t.status));
+  const requeueable = rows.filter((t) => sel.selected.has(t.id) && canRequeueTask(t));
 
   const refresh = () => {
     reload();

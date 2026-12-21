@@ -5922,7 +5922,11 @@ button.ov-quota:hover {
   white-space: nowrap;
 }
 .co-tc-m {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--mute);
   font-size: 12px;
 }
