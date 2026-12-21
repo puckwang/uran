@@ -376,6 +376,11 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   const memory = blade.getByRole("region", { name: "CLAUDE.md" });
   await expect(memory).toContainText("Agent 自己也可能修改");
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  // 切到 Tool 權限再回來，未儲存的草稿還在
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
+  await expect(memory).toBeHidden();
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件");
   const file = page.waitForRequest((r) => r.url().endsWith("/api/agents/file"));
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
   // 帶開頁時內容的 SHA-256 (空檔案)
@@ -407,10 +412,11 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" })).toBeVisible();
   // 瀏覽器的上一頁回到上一個區塊；位置的連結回到清單；再開一次讀到儲存的值；直接開網址 (重新載入) 也可以
-  await page.goBack();
-  await expect(page).toHaveURL(/#\/agents\/docs\?section=claude$/);
-  await page.goBack();
-  await expect(page).toHaveURL(/#\/agents\/docs\?section=run$/);
+  // 歷史：執行 → CLAUDE.md → Tool 權限 → CLAUDE.md → Tool 權限 (現在)
+  for (const back of ["claude", "permissions", "claude", "run"]) {
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`#/agents/docs\\?section=${back}$`));
+  }
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(card.locator(".ah .chip")).toHaveText("關閉");

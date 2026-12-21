@@ -9,6 +9,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { useOverview } from "../components/OverviewContext";
 import { Confirm, InfoTip, MessageBar, Txt } from "../components/ui";
 import { baseBody, coordinateSummary, loosening, LOOSEN_FACTS, MODE_LABEL, modeFields, modeState, type ModeState } from "../lib/modes";
+import { query } from "../lib/format";
 import { href } from "../lib/router";
 import { useAction } from "../lib/useApi";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -40,10 +41,28 @@ export function WorkModes() {
         overview.reload();
       }
     });
+  // 存檔前重讀這個 Agent 的詳細資料：agents.save 會寫入 body 的每個欄位，開頁之後別處 (CLI、tune_self、Agent 頁) 改過的值
+  // 若用開頁時的資料送出會被蓋回去
   const change = (d: AgentDetail, mode: "coordinate" | "tasks", on: boolean) => {
-    const { body, loosen } = toggleMode(d, mode, on);
-    if (loosen.length > 0) setAsk({ name: d.name, items: loosen, body });
-    else send(d.name, body);
+    let saved = false;
+    void act
+      .run(async () => {
+        const fresh = await api<AgentDetail>(`/api/agents/detail${query({ name: d.name })}`);
+        const { body, loosen } = toggleMode(fresh, mode, on);
+        if (loosen.length > 0) {
+          setAsk({ name: d.name, items: loosen, body });
+          return;
+        }
+        await api("/api/agents/save", { method: "POST", body });
+        saved = true;
+      })
+      .then((ok) => {
+        if (ok && saved) {
+          act.setNotice(`已儲存 ${d.name} 的工作模式`);
+          reload();
+          overview.reload();
+        }
+      });
   };
   return (
     <div className="form wm">

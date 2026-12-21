@@ -41,6 +41,8 @@ test.afterEach(async ({ request }) => {
 test("設定 → 工作模式：勾選直接儲存該 Agent；放寬先確認 (取消不送出)，收窄不必確認；Agent 頁的連結帶區塊", async ({ page }) => {
   const done = await guard(page);
   await login(page);
+  // 開頁時讀到的 auto-1 (之後模擬開頁後別處改了模型)
+  const auto1 = page.waitForResponse(/\/api\/agents\/detail\?name=auto-1$/);
   await page.goto("/#/settings/modes");
   const table = page.getByRole("region", { name: "Agent 的工作模式" });
   await expect(table.locator("tbody tr")).toHaveCount(3);
@@ -77,10 +79,13 @@ test("設定 → 工作模式：勾選直接儲存該 Agent；放寬先確認 (�
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 reviewer 的工作模式" })).toBeVisible();
   await expect(table.getByRole("checkbox", { name: "reviewer 的指揮" })).toBeChecked();
 
-  // 收窄 (auto-1 關任務佇列)：不確認，直接儲存
+  // 收窄 (auto-1 關任務佇列)：不確認，直接儲存。存檔前重讀詳細資料：開頁後別處改的模型不會被蓋回去
+  const original = (await (await auto1).json()) as Record<string, unknown>;
+  await page.route(/\/api\/agents\/detail\?name=auto-1$/, (route) => route.fulfill({ json: { ...original, model: "opus" } }));
   const save2 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await table.getByRole("checkbox", { name: "auto-1 的任務佇列" }).click();
-  expect((await save2).postDataJSON()).toMatchObject({ name: "auto-1", modes: [] });
+  expect((await save2).postDataJSON()).toMatchObject({ name: "auto-1", modes: [], model: "opus" });
+  await page.unroute(/\/api\/agents\/detail\?name=auto-1$/);
   await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toHaveCount(0);
   await expect(table.getByRole("checkbox", { name: "auto-1 的任務佇列" })).not.toBeChecked();
 

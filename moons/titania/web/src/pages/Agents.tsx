@@ -714,13 +714,14 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 }}
               />
             )}
-            {d && section === "permissions" && (
-              <div id="ag-sec-permissions" tabIndex={-1} className="ag-files">
+            {/* 兩個編輯器一直掛著、只隱藏另一個：切換區塊不丟掉未儲存的草稿 */}
+            {d && (
+              <div id="ag-sec-permissions" tabIndex={-1} className="ag-files" hidden={section !== "permissions"}>
                 <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} onSaved={detail.reload} />
               </div>
             )}
-            {d && section === "claude" && (
-              <div id="ag-sec-claude" tabIndex={-1} className="ag-files">
+            {d && (
+              <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
                 <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
               </div>
             )}

@@ -765,13 +765,21 @@ fn thread_prompt(from: &str, text: &str, task: Option<&crate::tasks::Task>) -> S
             } else {
                 ""
             };
+            // GitLab 的任務 tool 只接受 MR、Issue 的任務；自訂任務 (省略 target) 要留言時用 comment_on
+            let tools = if t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
+                format!(
+                    "Use id {} with the GitLab task tools (checkout, comment, review, create_mr); ",
+                    t.id
+                )
+            } else {
+                "It is not a merge request or issue task: to comment on GitLab use comment_on (project, kind, iid); "
+                    .to_string()
+            };
             format!(
-                "Your task is #{} ({what}, status {}).{untrusted} Use id {} with the GitLab task tools (checkout, comment, \
-                 review, create_mr); clone and push without id use it. The task ends when this thread is archived \
-                 (complete_task ends it earlier). ",
+                "Your task is #{} ({what}, status {}).{untrusted} {tools}clone and push without id use it. The task \
+                 ends when this thread is archived (complete_task ends it earlier). ",
                 t.id,
                 t.status.as_str(),
-                t.id
             )
         }
         None => String::new(),
@@ -1011,6 +1019,44 @@ pub(super) fn take_queue(store: &Store) -> Vec<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Thread 的提示：MR、Issue 的任務叫它帶 id 用 GitLab 任務 tool；自訂任務與 repo 任務改指向 comment_on
+    #[test]
+    fn thread_prompt_names_tools_that_fit_the_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = crate::tasks::Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let id = s.add("fix", "do it", "thread").unwrap();
+        let custom = s.get(id).unwrap().unwrap();
+        let p = thread_prompt("lead", "go", Some(&custom));
+        assert!(p.contains("a custom task") && p.contains("use comment_on"), "{p}");
+        assert!(!p.contains("with the GitLab task tools"), "{p}");
+        let ext = |kind: &str| crate::tasks::External {
+            kind: kind.into(),
+            project_id: 7,
+            iid: 12,
+            note_id: None,
+            author: "u".into(),
+            web_url: String::new(),
+            path: "g/p".into(),
+            creator: "u".into(),
+        };
+        for kind in ["mr", "issue"] {
+            let t = crate::tasks::Task {
+                ext: Some(ext(kind)),
+                ..custom.clone()
+            };
+            let p = thread_prompt("lead", "go", Some(&t));
+            assert!(
+                p.contains(&format!("Use id {id} with the GitLab task tools")),
+                "{kind}: {p}"
+            );
+        }
+        let repo = crate::tasks::Task {
+            ext: Some(ext("repo")),
+            ..custom.clone()
+        };
+        assert!(thread_prompt("lead", "go", Some(&repo)).contains("use comment_on"));
+    }
 
     #[test]
     fn notice_uses_the_shown_form_and_falls_back_to_the_text() {

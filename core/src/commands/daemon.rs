@@ -1076,7 +1076,16 @@ fn own_item(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate::tas
 
 /// `comment`、`review` 找不到自己 claim 的任務時 (例如 Thread 只是被要求 review 某個 MR)：指向不需任務的 `comment_on`
 fn use_comment_on(e: Error) -> Error {
-    if e.0.contains("is not claimed by") || e.0.contains("does not exist") {
+    // 沒有 claim、不存在、自訂任務 (Thread 沒有 target 時) 或 clone 建立的任務：都可改用 comment_on
+    if [
+        "is not claimed by",
+        "does not exist",
+        "is not from GitLab",
+        "is a clone",
+    ]
+    .iter()
+    .any(|m| e.0.contains(m))
+    {
         Error::new(format!(
             "{}; to comment without a claimed task (also on a diff line), use comment_on with project, kind, iid (and file, line, side, sha)",
             e.0
@@ -8382,7 +8391,12 @@ mod tests {
     /// 詢問時核准綁定行的位置 (換行、換邊、換 sha 都不能沿用)
     #[test]
     fn comment_without_a_task_points_to_comment_on() {
-        for e in ["task 9 is not claimed by a", "task 9 does not exist"] {
+        for e in [
+            "task 9 is not claimed by a",
+            "task 9 does not exist",
+            "task 9 is not from GitLab",
+            "task 9 is a clone; only push and create_mr apply to it",
+        ] {
             assert!(use_comment_on(Error::new(e)).0.contains("use comment_on"), "{e}");
         }
         assert_eq!(
