@@ -190,6 +190,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 含秘密或 key 形狀的內容拒絕
         - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處
         - 不說是哪一個秘密；管理者在 WebUI 通知與稽核 (`push_secret`) 看得到名稱
+        - [`gitlab.push_key_shapes`](gitlab/configuration.md) 為 `notify` 時，只有 key 形狀照常推送：結果的 `key_shapes` 列出位置，WebUI 通知與稽核 (`push_key_shape`)；已設定的秘密照樣拒絕
     - 核准後的絕對上限：5000 個 commit、500 MB
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
@@ -225,7 +226,9 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 同時最多 3 則等待審查
     - 開關：`comment`
     - 核准：每則
-- `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim
+- `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim (WebUI 的對話與 Thread 沒有 claim 的任務，用它留言)；`comment`、`review` 找不到自己 claim 的任務時，錯誤訊息指向 `comment_on`
+    - MR 可留在程式碼行上：同 `comment` 的 `file`、`line`、`side`、`sha`
+    - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`
     - 核准：依 `gitlab.comment_any`，預設每則核准
         - 清洗後超過 1500 字元的拒絕

@@ -440,6 +440,7 @@ mod tests {
             report: None,
             review_pending: false,
             plan: None,
+            model: None,
         }
     }
 

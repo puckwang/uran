@@ -216,8 +216,35 @@ export type Segment = string | { text: string; href: string };
 /** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
 const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
 
-/** 文字中的參照換成連結 (沒有 gitlab.url 時不換) */
-export function linkRefs(text: string, base: string | null, projectPath: string | null): Segment[] {
+/**
+ * 文字中最後提到的 GitLab 專案：`base` 之下的 MR、Issue 網址，或有專案路徑的參照 (`group/project!12`)。
+ * 對話以它補上 `!12`、`#3` 的專案；沒有時為 null
+ */
+export function lastProject(text: string, base: string | null): string | null {
+  if (base === null) return null;
+  const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const url = new RegExp(`${esc}/((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+)/-/(?:merge_requests|issues)/[1-9]`, "g");
+  let best: { at: number; path: string } | null = null;
+  for (const m of text.matchAll(url)) if (!best || m.index >= best.at) best = { at: m.index, path: m[1]! };
+  for (const m of text.matchAll(REF_RE)) {
+    if (m[2] !== undefined && (!best || m.index >= best.at)) best = { at: m.index, path: m[2] };
+  }
+  return best?.path ?? null;
+}
+
+/** 對話每一則 (seq) 的 `!12`、`#3` 用哪個專案：到這一則為止最後提到的 (含你的訊息) */
+export function projectsBySeq(items: readonly { seq: number; text?: string }[], base: string | null): Map<number, string | null> {
+  const out = new Map<number, string | null>();
+  let cur: string | null = null;
+  for (const it of items) {
+    if (typeof it.text === "string") cur = lastProject(it.text, base) ?? cur;
+    out.set(it.seq, cur);
+  }
+  return out;
+}
+
+/** 文字中的參照換成連結 (沒有 gitlab.url 時不換；`mentions` 為 false 時不換 `@user`) */
+export function linkRefs(text: string, base: string | null, projectPath: string | null, mentions = true): Segment[] {
   if (base === null) return [text];
   const out: Segment[] = [];
   let last = 0;
@@ -226,7 +253,7 @@ export function linkRefs(text: string, base: string | null, projectPath: string 
     const whole = m[0].slice(m[1]!.length);
     let href: string | null = null;
     if (m[5] !== undefined) {
-      href = `${base}/${m[5]}`;
+      if (mentions) href = `${base}/${m[5]}`;
     } else {
       const path = m[2] ?? projectPath;
       if (path !== null && path !== undefined) href = `${base}/${path}/-/${m[3] === "!" ? "merge_requests" : "issues"}/${m[4]}`;

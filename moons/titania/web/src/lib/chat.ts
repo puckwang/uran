@@ -470,6 +470,20 @@ export function openQuestion(items: readonly Item[]): number | null {
   return null;
 }
 
+/** 「其他」回答的字元上限 (同題目文字的上限) */
+export const MAX_OTHER_CHARS = MAX_QUESTION_CHARS;
+
+/**
+ * 一題的選擇加上「其他」：`other` 為 null 表示沒選「其他」；輸入的文字清除控制字元、空白 (含換行) 併成一個空格。
+ * 單選題選了「其他」只留它；文字是空的或超過上限時當作沒選
+ */
+export function withOther(picks: readonly string[], multiSelect: boolean, other: string | null): string[] {
+  if (other === null) return [...picks];
+  const t = clean(other.replace(/\s+/gu, " ")).trim();
+  if (t === "" || Array.from(t).length > MAX_OTHER_CHARS) return multiSelect ? [...picks] : [];
+  return multiSelect ? [...picks.filter((p) => p !== t), t] : [t];
+}
+
 /** 回答的訊息：每題一行「題目：選項」(複選以「、」連接)；有題目沒選的不送 (null) */
 export function answerText(questions: readonly Question[], picks: readonly (readonly string[])[]): string | null {
   if (questions.length === 0 || picks.length !== questions.length || picks.some((p) => p.length === 0)) return null;

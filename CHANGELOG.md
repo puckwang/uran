@@ -9,8 +9,16 @@
 
 ### Added
 - 可用 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran`、`brew install uran`)；release workflow 釋出後自動更新 `Formula/uran.rb`
+- WebUI 對話中 Agent 的選擇題可選「其他」自行輸入回答
+- WebUI 對話中 Agent 回覆的 GitLab 參照 (`group/project!12`、`group/project#3`，以及依對話中最近提到的專案的 `!12`、`#3`) 自動成為連結
+- WebUI 左側對話清單標出回合結束後還沒看過的對話 (標題加粗、綠點)；對話底部顯示「回合結束」
+- MCP tool `comment_on` 可留在 MR 的程式碼行上 (`file`、`line`、`side`、`sha`)：WebUI 的對話與 Thread 也能在程式碼行留言
+- `gitlab.push_key_shapes`：push 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時可改為只通知 (照常推送，WebUI 通知與稽核)；預設照舊擋下，已設定的秘密一律擋下
+- `gitlab.comment_filters`：留言清洗的跨專案引用跳脫、GitLab 網址去連結化、mention 範圍、圖片與 HTML 可分項設定 (預設照舊)；quick action 與秘密一律處理
+- WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 
 ### Changed
+- WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode
 - push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
 
 ### Fixed

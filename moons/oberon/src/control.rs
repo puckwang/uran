@@ -649,6 +649,9 @@ struct PushArgs {
     /// 每次 push 都要核准 (`gitlab.approval.push = "ask"`)
     #[serde(default)]
     confirm: bool,
+    /// key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
+    #[serde(default)]
+    notify_shapes: bool,
 }
 
 #[derive(Deserialize)]
@@ -2139,6 +2142,7 @@ impl Link {
                         allow_foreign: a.allow_foreign,
                         own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
                         confirm: a.confirm,
+                        notify_shapes: a.notify_shapes,
                     },
                 )
                 .await;

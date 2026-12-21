@@ -423,6 +423,14 @@ struct CommentOnArgs {
     iid: u64,
     body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_id: Option<u64>,
 }
 
@@ -571,6 +579,17 @@ struct CommentArgs {
     sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_id: Option<u64>,
+}
+
+/// `comment`、`comment_on` 的程式碼行：檔案 1..=MAX_SHORT bytes、行號 ≥ 1、sha 為 40 字元小寫 hex (core 另檢查路徑與成對)
+fn line_args_ok(file: Option<&str>, line: Option<u64>, sha: Option<&str>) -> Result<(), String> {
+    if file.is_some_and(|f| f.is_empty() || f.len() > MAX_SHORT) || line == Some(0) {
+        return Err("invalid file or line".into());
+    }
+    if sha.is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+        return Err("sha must be a full 40-character lowercase commit SHA".into());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -798,7 +817,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "comment",
-            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Approval: see the server instructions.",
+            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Without a claimed task (e.g. reviewing an MR you were asked about), use comment_on. Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -817,7 +836,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "review",
-            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Approval: see the server instructions.",
+            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1287,7 +1306,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "comment_on",
-            "description": "Comment on any merge request or issue in the bot's scope, without claiming a task (for your own claimed tasks use comment). Depending on the user's setting it is posted directly, needs the user's approval (the call waits up to 10 minutes and then posts; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused. The text is cleaned and checked for secrets like comment.",
+            "description": "Comment on any merge request or issue in the bot's scope, without claiming a task (for your own claimed tasks use comment). For a diff line of an MR give file, line (side old for removed lines) and optionally sha = the commit you reviewed. Depending on the user's setting it is posted directly, needs the user's approval (the call waits up to 10 minutes and then posts; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused. The text is cleaned and checked for secrets like comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1295,6 +1314,10 @@ pub fn tools() -> Value {
                     "kind": {"type": "string", "enum": ["mr", "issue"]},
                     "iid": {"type": "integer", "minimum": 1},
                     "body": {"type": "string", "minLength": 1, "maxLength": MAX_COMMENT / 4},
+                    "file": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT},
+                    "line": {"type": "integer", "minimum": 1},
+                    "side": {"type": "string", "enum": ["new", "old"]},
+                    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
                     "approval_id": {"type": "integer", "minimum": 1}
                 },
                 "required": ["project", "kind", "iid", "body"],
@@ -1571,15 +1594,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
                 return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
             }
-            if a.file.as_ref().is_some_and(|f| f.is_empty() || f.len() > MAX_SHORT) || a.line == Some(0) {
-                return Err("invalid file or line".into());
-            }
-            if a.sha
-                .as_ref()
-                .is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-            {
-                return Err("sha must be a full 40-character lowercase commit SHA".into());
-            }
+            line_args_ok(a.file.as_deref(), a.line, a.sha.as_deref())?;
             Ok(("comment", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "review" => {
@@ -1960,6 +1975,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
                 return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
             }
+            line_args_ok(a.file.as_deref(), a.line, a.sha.as_deref())?;
             Ok(("comment_on", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "ask_human" => {
@@ -3296,11 +3312,18 @@ mod tests {
         ] {
             assert!(v(tool, bad.clone()).is_err(), "{tool} {bad}");
         }
-        // comment_on：類型只接受 mr、issue；iid、approval_id 不可為 0；空白內容
+        // comment_on：類型只接受 mr、issue；iid、approval_id 不可為 0；空白內容；程式碼行同 comment
         assert!(
             v(
                 "comment_on",
                 json!({"project": "g/p", "kind": "issue", "iid": 3, "body": "hi"})
+            )
+            .is_ok()
+        );
+        assert!(
+            v(
+                "comment_on",
+                json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "src/a.rs", "line": 7, "side": "old", "sha": "a".repeat(40)})
             )
             .is_ok()
         );
@@ -3310,6 +3333,11 @@ mod tests {
             json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "  "}),
             json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "approval_id": 0}),
             json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "reply_to": 5}),
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "", "line": 1}),
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "a.rs", "line": 0}),
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "a.rs", "line": 1, "side": "NEW"}),
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "a.rs", "line": 1, "sha": "A".repeat(40)}),
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "hi", "file": "a.rs", "line": 1, "sha": "a".repeat(39)}),
         ] {
             assert!(v("comment_on", bad.clone()).is_err(), "{bad}");
         }

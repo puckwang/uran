@@ -14,6 +14,8 @@ import {
   isUpload,
   isBot,
   linkRefs,
+  lastProject,
+  projectsBySeq,
   listPath,
   mergeBlock,
   newsText,
@@ -199,5 +201,34 @@ describe("批次分派", () => {
     ];
     expect(dispatchedRows(rows, results)).toEqual([rows[0], rows[2]]);
     expect(dispatchedRows(rows, [])).toEqual([]);
+  });
+});
+
+describe("對話中最近提到的專案", () => {
+  const base = "https://gitlab.example.com";
+  it("網址或有專案路徑的參照，取最後一個", () => {
+    expect(lastProject("看 https://gitlab.example.com/team/web/-/merge_requests/4 與 team/api#3", base)).toBe("team/api");
+    expect(lastProject("team/api#3 後來 https://gitlab.example.com/g/sub/p/-/issues/9", base)).toBe("g/sub/p");
+    expect(lastProject("只有 !12 與 #3", base)).toBeNull();
+    expect(lastProject("https://other.example/team/web/-/issues/1", base)).toBeNull();
+    expect(lastProject("https://gitlab.example.com.evil/team/web/-/issues/1", base)).toBeNull();
+    expect(lastProject("team/api#3", null)).toBeNull();
+  });
+  it("每一則沿用之前最後提到的專案", () => {
+    const m = projectsBySeq(
+      [
+        { seq: 1, text: "修 team/web!4" },
+        { seq: 2 },
+        { seq: 3, text: "!4 已修" },
+        { seq: 4, text: "https://gitlab.example.com/team/api/-/issues/2" },
+      ],
+      base,
+    );
+    expect([...m.entries()]).toEqual([
+      [1, "team/web"],
+      [2, "team/web"],
+      [3, "team/web"],
+      [4, "team/api"],
+    ]);
   });
 });
