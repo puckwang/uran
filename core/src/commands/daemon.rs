@@ -1079,6 +1079,18 @@ fn own_item(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate::tas
     Ok(ext)
 }
 
+/// `comment`、`review` 找不到自己 claim 的任務時 (例如 Thread 只是被要求 review 某個 MR)：指向不需任務的 `comment_on`
+fn use_comment_on(e: Error) -> Error {
+    if e.0.contains("is not claimed by") || e.0.contains("does not exist") {
+        Error::new(format!(
+            "{}; to comment without a claimed task (also on a diff line), use comment_on with project, kind, iid (and file, line, side, sha)",
+            e.0
+        ))
+    } else {
+        e
+    }
+}
+
 /// 這個 agent claim 中的 MR 任務 (`gitlab.allow.review_mr` 開啟時)
 fn own_mr(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate::tasks::External> {
     let ext = own_item(store, env, id, agent)?;
@@ -1965,7 +1977,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "comment" => {
             let raw = req.args.clone();
             let a: CommentArgs = args(req.args)?;
-            let ext = own_item(store, env, positive(a.id)?, agent)?;
+            let ext = own_item(store, env, positive(a.id)?, agent).map_err(use_comment_on)?;
             env.gitlab().require(env.gitlab().allow.comment, "comment")?;
             let body = decorated(env, agent, &clean_comment(env, &ext.kind, &a.body)?, "")?;
             let position = line_position(&ext.kind, a.file, a.line, a.side, a.sha)?;
@@ -1998,7 +2010,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "review" => {
             let raw = req.args.clone();
             let a: ReviewArgs = args(req.args)?;
-            let ext = own_item(store, env, positive(a.id)?, agent)?;
+            let ext = own_item(store, env, positive(a.id)?, agent).map_err(use_comment_on)?;
             if ext.kind != "mr" {
                 return Err(Error::new("review is only for merge requests"));
             }
@@ -8274,6 +8286,17 @@ mod tests {
 
     /// comment_on 的程式碼行：只限 MR、file 與 line 成對、路徑不可穿越或含控制字元、sha 為完整小寫；
     /// 詢問時核准綁定行的位置 (換行、換邊、換 sha 都不能沿用)
+    #[test]
+    fn comment_without_a_task_points_to_comment_on() {
+        for e in ["task 9 is not claimed by a", "task 9 does not exist"] {
+            assert!(use_comment_on(Error::new(e)).0.contains("use comment_on"), "{e}");
+        }
+        assert_eq!(
+            use_comment_on(Error::new("GitLab is not enabled")).0,
+            "GitLab is not enabled"
+        );
+    }
+
     #[test]
     fn comment_on_line_comments() {
         let (_t, s) = store();

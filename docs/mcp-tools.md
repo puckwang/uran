@@ -226,7 +226,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 同時最多 3 則等待審查
     - 開關：`comment`
     - 核准：每則
-- `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim (WebUI 的對話與 Thread 沒有 claim 的任務，用它留言)
+- `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim (WebUI 的對話與 Thread 沒有 claim 的任務，用它留言)；`comment`、`review` 找不到自己 claim 的任務時，錯誤訊息指向 `comment_on`
     - MR 可留在程式碼行上：同 `comment` 的 `file`、`line`、`side`、`sha`
     - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`

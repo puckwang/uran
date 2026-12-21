@@ -817,7 +817,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "comment",
-            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Approval: see the server instructions.",
+            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Without a claimed task (e.g. reviewing an MR you were asked about), use comment_on. Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -836,7 +836,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "review",
-            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Approval: see the server instructions.",
+            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
