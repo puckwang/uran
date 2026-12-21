@@ -201,6 +201,41 @@ fn defang_host(line: &str, host: &str) -> String {
     out
 }
 
+/// GitLab 網址中不會成為引用的種類 (`/-/<種類>/`)：只有這些在 `links` 關閉、`refs` 開著時保留連結
+const NON_REF_PATHS: [&str; 7] = ["blob", "tree", "raw", "pipelines", "jobs", "tags", "branches"];
+
+/// 只把會成為引用的 GitLab 網址去連結化：網址 (到空白、`)`、`>`、`]` 為止) 不含 `/-/<NON_REF_PATHS>/` 的都算
+fn defang_refs_only(line: &str, host: &str) -> String {
+    if host.is_empty() {
+        return line.to_string();
+    }
+    let lower = line.to_ascii_lowercase();
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    for (idx, _) in lower.match_indices(host) {
+        let end = lower[idx..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
+            .map_or(lower.len(), |n| idx + n);
+        let rest = &lower[idx + host.len()..end];
+        let safe = rest
+            .find("/-/")
+            .map(|p| &rest[p + 3..])
+            .is_some_and(|k| NON_REF_PATHS.iter().any(|n| k.starts_with(&format!("{n}/"))))
+            && rest.matches("/-/").count() == 1
+            && !rest.contains("..")
+            && !rest.contains(['#', '!', '&', '%', '~', '$', '@', '?', '\\']);
+        out.push_str(&line[last..idx]);
+        if safe {
+            out.push_str(&line[idx..idx + host.len()]);
+        } else {
+            out.push_str(&line[idx..idx + host.len()].replace('.', "[.]"));
+        }
+        last = idx + host.len();
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
 /// 一般段落 (非程式碼區塊) 的一行。`spans`：這一行的行內程式碼 (byte 範圍，含反引號，見 [`code_spans`])，原樣輸出。
 fn sanitize_text_line(line: &str, spans: &[(usize, usize)], policy: &Policy, mentions: &mut usize) -> String {
     let mut out = String::with_capacity(line.len() + 8);
@@ -248,10 +283,12 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
     // HTML 只在其他規則都關閉時保留：HTML 區塊與標籤會改變 GitLab 的區塊與 code span 切分，
     // 讓這裡當成程式碼原樣保留的文字在 GitLab 成為一般文字 (繞過 mention、引用、去連結化)
     let raw_html = off.embeds && off.refs && off.links && off.mention_any;
-    let text = if off.links {
-        text.to_string()
-    } else {
-        defang_host(text, &policy.gitlab_host)
+    // 去連結化關閉、跨專案引用仍開：MR、Issue 等的完整網址 GitLab 也當成引用 (會在該專案留下紀錄)，仍去連結化；
+    // 只有檔案、目錄、pipeline 等不是引用的網址保留
+    let text = match (off.links, off.refs) {
+        (true, true) => text.to_string(),
+        (true, false) => defang_refs_only(text, &policy.gitlab_host),
+        (false, _) => defang_host(text, &policy.gitlab_host),
     };
     let mut out = String::with_capacity(text.len() + 8);
     let chars: Vec<char> = text.chars().collect();
@@ -1471,7 +1508,7 @@ mod tests {
             text,
         );
         assert!(
-            links.contains("https://gitlab.example.com/g/p/-/issues/1") && links.contains("g/p\\#2"),
+            links.contains("https://gitlab[.]example[.]com/g/p/-/issues/1") && links.contains("g/p\\#2"),
             "{links}"
         );
         let refs = run(
@@ -1517,6 +1554,40 @@ mod tests {
             "https://gitlab&#46;example&#46;com/x",
         );
         assert!(ent.contains("\\&#46;"), "{ent}");
+        // links 關閉、refs 開著：MR、Issue 的網址仍去連結化 (GitLab 當成引用)，檔案等保留
+        let mixed = run(
+            Relaxed {
+                links: true,
+                ..Default::default()
+            },
+            "a https://gitlab.example.com/o/p/-/issues/5 b https://GITLAB.example.com/o/p/-/blob/main/a.rs c https://gitlab.example.com/o/p/-/blob/x#L1 d https://gitlab.example.com/o/p/-/merge_requests/2/diffs e https://gitlab.example.com/o/p",
+        );
+        assert!(
+            mixed.contains("a https://gitlab[.]example[.]com/o/p/-/issues/5"),
+            "{mixed}"
+        );
+        assert!(
+            mixed.contains("b https://GITLAB.example.com/o/p/-/blob/main/a.rs"),
+            "{mixed}"
+        );
+        assert!(mixed.contains("c https://gitlab[.]example"), "{mixed}");
+        assert!(mixed.contains("d https://gitlab[.]example"), "{mixed}");
+        assert!(mixed.contains("e https://gitlab[.]example"), "{mixed}");
+        for bypass in [
+            "https://gitlab.example.com/o/p/-/blob/../issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x/-/issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x?y=/-/issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x%2F..%2Fissues/5",
+        ] {
+            let out = run(
+                Relaxed {
+                    links: true,
+                    ..Default::default()
+                },
+                bypass,
+            );
+            assert!(out.contains("gitlab[.]example[.]com"), "{out}");
+        }
         // 全部關閉：quick action 仍跳脫
         let none = run(
             Relaxed {

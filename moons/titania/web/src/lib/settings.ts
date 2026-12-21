@@ -294,7 +294,7 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.approve": "approve 或 unapprove 接手的 MR。預設詢問。",
   "gitlab.comment_filters.mentions": "代你或 Agent 發出的留言中的 @：只有信任名單 (預設，最多 3 個)、任何使用者 (@all、@here、子群組仍擋，最多 3 個) 或不限。往寬改會放寬。",
   "gitlab.comment_filters.refs": "把 proj#1、group/proj!2 這類跨專案引用加上跳脫，避免在其他專案留下系統紀錄。關閉會放寬。",
-  "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬。",
+  "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬；跨專案引用開著時，Issue、MR 網址仍會去連結化。",
   "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
   "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
