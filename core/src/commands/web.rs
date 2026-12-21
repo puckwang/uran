@@ -2699,6 +2699,15 @@ mod tests {
     #[test]
     fn approved_but_unapplied_approvals_can_be_retried() {
         let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.insert(
+            "other".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
         s.claim(task, "main").unwrap();
@@ -4222,7 +4231,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
     }
 
-    /// WebUI 的轉移：Thread 的任務拒絕並說明 (跟著 Thread)，任務不變、不寫稽核；其他任務照常轉移
+    /// WebUI 的轉移：Thread 的任務拒絕並說明 (跟著 Thread)，任務不變、不寫稽核；對方沒開任務佇列時拒絕；其他任務照常轉移
     #[test]
     fn tasks_transfer_keeps_thread_tasks() {
         let (_t, c) = ctx();
@@ -4281,6 +4290,18 @@ mod tests {
         assert_eq!(audit_lines(&c), audit, "nothing is audited");
         let other = s.add("x", "", "user").unwrap();
         s.claim(other, "dev").unwrap();
+        // 對方沒開任務佇列：拒絕、不寫稽核 (繞過接單的限制)；設定外的名稱、大小寫變形也拒絕
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.insert("idle".into(), crate::agents::AgentEntry::default());
+        cfg.save(&c.home).unwrap();
+        let audit = audit_lines(&c);
+        let r = transfer(other, "idle");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("task queue off")), "{r}");
+        for to in ["ghost", "Web", "web "] {
+            assert!(transfer(other, to)["error"].is_string(), "{to}");
+        }
+        assert_eq!(audit_lines(&c), audit);
+        assert_eq!(s.get(other).unwrap().unwrap().claimed_by.as_deref(), Some("dev"));
         assert_eq!(transfer(other, "web")["ok"], true);
         assert_eq!(s.get(other).unwrap().unwrap().assignee.as_deref(), Some("web"));
     }

@@ -246,7 +246,7 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
   );
 }
 
-/** claim 中的任務轉給另一個 Agent */
+/** claim 中的任務轉給另一個 Agent (開著任務佇列的) */
 function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[]; onDone: (msg: string) => void }) {
   const others = agents.filter((a) => a !== task.agent);
   const [to, setTo] = useState("");
@@ -425,7 +425,7 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -498,7 +498,7 @@ function TaskBlade({ task, agents, chat, busy, doing, error, onClose, onRequeue,
           <Tip tone="info" text="Agent 已從設定移除：取消這個任務，之後可以重新排入" />
         </div>
       )}
-      {shown.status === "claimed" && shown.source !== "thread" && <TransferBox task={shown} agents={agents} onDone={onTransferred} />}
+      {shown.status === "claimed" && shown.source !== "thread" && <TransferBox task={shown} agents={queueAgents} onDone={onTransferred} />}
       {amendable && (
         <div className="tk-actions">
           <Btn onClick={() => onAmend(amendDraft(shown, detail.data?.url))}>建立 amend 任務</Btn>
@@ -524,6 +524,8 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   const detail = useApi<TaskDetail>(old ? `/api/tasks/${id}/events` : null);
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  // 轉移的對象：開著任務佇列的 Agent (core 也檢查；舊版 core 沒有 modes 時列出全部)
+  const queueAgents = (agentList.data ?? []).filter((a) => a.configured && (a.modes === undefined || a.modes.includes("tasks"))).map((a) => a.name);
   const action = useAction();
   /** 按下的動作 (只有那顆按鈕轉圈) */
   const [doing, setDoing] = useState<PanelAction | null>(null);
@@ -554,7 +556,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}

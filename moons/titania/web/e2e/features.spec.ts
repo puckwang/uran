@@ -581,11 +581,11 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   await expect(page.getByRole("status")).toContainText(/已建立任務 #\d+/);
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "MR !3 amend (group/app)" })).toHaveCount(1);
 
-  // claim 中的任務：轉移給另一個 Agent
+  // claim 中的任務：轉移給另一個 Agent (只列開著任務佇列的：reviewer 沒開)
   await page.getByRole("link", { name: "MR !34 review: 修正登入流程" }).click();
   const blade = page.getByRole("complementary", { name: "詳細" });
   await page.getByRole("combobox", { name: "轉移給", exact: true }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["auto-1", "reviewer"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["auto-1"]);
   await page.getByRole("option", { name: "auto-1", exact: true }).click();
   const transfer = page.waitForRequest((r) => r.url().endsWith("/api/tasks/transfer"));
   await blade.getByRole("button", { name: "轉移", exact: true }).click();

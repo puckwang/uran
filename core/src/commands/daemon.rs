@@ -2738,6 +2738,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if !cfg.agents.contains_key(to) {
                 return Err(Error::new(format!("no agent {to}")));
             }
+            // 對方要開著任務佇列 (同指派；不能藉轉移繞過接單的限制)
+            require_task_queue(&cfg, to)?;
             // 條款風險：轉移後由對方處理 (對方的 Environment 容器)
             env.terms().check_run(&t, env.key_ok(&t, to))?;
             // 對方有執行中的 session 或可以直接接手：直接轉移；否則要使用者核准
@@ -9987,10 +9989,12 @@ mod tests {
         cfg.agents.insert("a".into(), agent_cfg());
         cfg.agents.insert("b".into(), agent_cfg());
         cfg.agents.insert("c".into(), agent_cfg());
-        let (sa, sb) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        // d：任務佇列關著 (有執行中的 session 也不能轉給它)
+        cfg.agents.insert("d".into(), crate::agents::AgentEntry::default());
+        let (sa, sb, sd) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "dddddddddddddddd");
         let env = Env {
-            cfg_override: Some(Arc::new(cfg)),
-            sessions_override: Some(vec![live("a", sa), live("b", sb)]),
+            cfg_override: Some(Arc::new(cfg.clone())),
+            sessions_override: Some(vec![live("a", sa), live("b", sb), live("d", sd)]),
             ..Default::default()
         };
         let call = |agent: &str, session: &str, op: &str, args: Value| -> Value {
@@ -9999,7 +10003,7 @@ mod tests {
         };
         let agents = call("a", sa, "list_agents", json!({}));
         let list = agents["result"].as_array().unwrap();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[1]["sessions"][0]["session"], sb);
         assert_eq!(list[2]["sessions"], json!([]), "c has no running session");
         // agent 之間的訊息 tool 已移除 (改用 Claude Code 官方的機制)
@@ -10010,6 +10014,12 @@ mod tests {
         let t = s.add("t", "", "user").unwrap();
         s.claim(t, "a").unwrap();
         assert!(call("b", sb, "transfer_task", json!({"id": t, "to": "b"}))["error"].is_string());
+        // 對方沒開任務佇列：拒絕 (不建立核准)，任務不變
+        let r = call("a", sa, "transfer_task", json!({"id": t, "to": "d"}));
+        let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
+        assert!(e.contains("task queue off"), "{e}");
+        assert_eq!(s.get(t).unwrap().unwrap().claimed_by.as_deref(), Some("a"));
+        assert!(s.approvals(true).unwrap().is_empty());
         let r = call("a", sa, "transfer_task", json!({"id": t, "to": "b"}));
         assert_eq!(
             r["result"],
@@ -10037,13 +10047,32 @@ mod tests {
         assert_eq!(s.get(t).unwrap().unwrap().claimed_by.as_deref(), Some("b"));
         assert!(call("b", sb, "transfer_task", json!({"id": t, "to": "nobody"}))["error"].is_string());
         s.decide(ap, true).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let ctx = super::super::Context::for_test(
-            crate::home::Home::open_at(&tempfile::tempdir().unwrap().path().join("u")).unwrap(),
+            crate::home::Home::open_at(&tmp.path().join("u")).unwrap(),
             crate::config::Config::default(),
         );
+        cfg.save(&ctx.home).unwrap();
         assert!(super::super::envs::after_approval(&ctx, &s, ap).unwrap().is_some());
         let moved = s.get(t).unwrap().unwrap();
         assert_eq!((moved.status, moved.assignee.as_deref()), (Status::Queued, Some("c")));
+        // 核准期間對方關掉任務佇列：核准後也不轉移，核准改為 denied
+        let t2 = s.add("t2", "", "user").unwrap();
+        s.claim(t2, "a").unwrap();
+        assert!(call("a", sa, "transfer_task", json!({"id": t2, "to": "b"}))["result"].is_object());
+        assert_eq!(call("b", sb, "claim_task", json!({"id": t2}))["ok"], true);
+        let r = call("b", sb, "transfer_task", json!({"id": t2, "to": "c"}));
+        let ap = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        s.decide(ap, true).unwrap();
+        cfg.agents.get_mut("c").unwrap().modes.clear();
+        cfg.save(&ctx.home).unwrap();
+        let e = super::super::envs::after_approval(&ctx, &s, ap).unwrap_err();
+        assert!(e.0.contains("task queue off"), "{}", e.0);
+        let kept = s.get(t2).unwrap().unwrap();
+        assert_eq!((kept.status, kept.claimed_by.as_deref()), (Status::Claimed, Some("b")));
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "denied");
     }
 
     /// 對話：checkout 帶觸發的留言；留言預設回在觸發的 thread (new_thread、行上留言除外)；

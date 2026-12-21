@@ -17,6 +17,6 @@
 |---|---|
 | 對話 | 對話頁 |
 | 指揮 | 主對話的 Thread 卡片與面板；MCP 的 `spawn_thread` 等指揮用 tool 只列給開了指揮的 Agent ([MCP tool](../mcp-tools.md#thread)) |
-| 任務佇列 | 設定的「任務佇列」(GitLab 自動接單的設定)；指派任務、批次分派、立即開始只能選開了任務佇列的 Agent |
+| 任務佇列 | 設定的「任務佇列」(GitLab 自動接單的設定)；指派任務、批次分派、立即開始、轉移只能選開了任務佇列的 Agent |
 
 工作模式總覽與「有沒有 Agent 開任務佇列」由 [`GET /api/agents`](api.md#前端-api) 的 `modes` 算出。

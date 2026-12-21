@@ -48,7 +48,7 @@
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |
 | `POST /api/tasks/dispatch` | [批次分派](gitlab.md#批次分派)：`{agent, items: [{kind, project, iid}], body, start}`，`items` 1 到 50 個、不重複；結果逐項列出 |
 | | `start` 為 `true` 時放寬 (排入分派佇列) |
-| `POST /api/tasks/transfer` | 轉移：`{id, to}` |
+| `POST /api/tasks/transfer` | 轉移：`{id, to}`；`to` 沒開任務佇列、任務是 Thread 的任務時拒絕 |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
 | | 回覆 (`reply`) 的核准可帶 `{text}`：編輯後的內容，body 上限 192 KiB；其他核准與拒絕的 body 只能是 `{}` |

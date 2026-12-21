@@ -1186,6 +1186,8 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
     if !cfg.agents.contains_key(to) {
         return Err(format!("no agent {to}"));
     }
+    // 對方要開著任務佇列 (同指派；不能藉轉移繞過接單的限制)
+    super::daemon::require_task_queue(&cfg, to).map_err(safe)?;
     let t = store
         .get(id_i64(a.id))
         .map_err(internal)?

@@ -56,7 +56,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - `list_agents`：所有 Agent、claim 中的任務、執行中的 session
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
-    - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)
+    - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)；對方沒開[任務佇列](web/modes.md)時拒絕
     - 核准：對方沒有執行中的 session，且不能直接接手時
 
 ## 用量與自我調整
