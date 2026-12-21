@@ -181,7 +181,13 @@ function DoneLine({ a }: { a: ApprovalView }) {
   );
 }
 
-const NOTICE_KIND: Record<string, string> = { action: "通知", rule: "通知", parent: "主對話核准", grant: "已允許" };
+const NOTICE_KIND: Record<string, string> = {
+  action: "通知",
+  rule: "通知",
+  parent: "主對話核准",
+  grant: "已允許",
+  secret: "擋下秘密",
+};
 /** 顯示的通知數 */
 const NOTICES_SHOWN = 8;
 

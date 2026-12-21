@@ -110,9 +110,11 @@ fn check_line_len(len: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// 逐批掃描的對象 (例如秘密掃描)：每批是完整的行，批次之間可保留狀態。找到時回傳 `true`
+/// 逐批掃描的對象 (例如秘密掃描)：每批是完整的行，批次之間可保留狀態。不必再讀時回傳 `true`
 pub trait Scan: Send + 'static {
     fn feed(&mut self, chunk: &[u8]) -> bool;
+    /// 找到了 (掃描結束後判斷)
+    fn found(&self) -> bool;
 }
 
 /// 每批交給 [`Scan`] 的大約大小
@@ -836,7 +838,7 @@ impl Git {
         Self::run(c, SHORT_TIMEOUT, "cat-file").await
     }
 
-    /// `base`..`head` 的最終差異 (`-U0`，二進位檔也以文字展開)，逐批交給 `scanner`；找到時回傳 `true`。
+    /// `base`..`head` 的最終差異 (`-U0`，二進位檔也以文字展開)，逐批交給 `scanner`，回傳掃描後的 `scanner`。
     pub async fn scan_diff<S: Scan>(
         &self,
         dir: &Path,
@@ -844,7 +846,7 @@ impl Git {
         head: &str,
         scanner: S,
         limits: ScanLimits,
-    ) -> Result<bool, String> {
+    ) -> Result<S, String> {
         let mut c = self.command(dir);
         c.args([
             "diff",
@@ -867,7 +869,7 @@ impl Git {
         range: &str,
         scanner: S,
         limits: ScanLimits,
-    ) -> Result<bool, String> {
+    ) -> Result<S, String> {
         let mut c = self.command(dir);
         c.args([
             "log",
@@ -886,20 +888,21 @@ impl Git {
         self.scan(c, "git log", scanner, limits).await
     }
 
-    /// `range` 中每個 commit 的作者、committer 與訊息 (`scanner` 要把每一行當作新增行)。
+    /// `range` 中每個 commit 的作者、committer 與訊息 (`scanner` 要把每一行當作新增行)；
+    /// 每個 commit 前是一行 `\0<sha>` (訊息不能含 NUL，用來標示位置)。
     pub async fn scan_messages<S: Scan>(
         &self,
         dir: &Path,
         range: &str,
         scanner: S,
         limits: ScanLimits,
-    ) -> Result<bool, String> {
+    ) -> Result<S, String> {
         let mut c = self.command(dir);
         // 作者與 committer 的名稱、email 也由 agent 決定：一併掃描
         c.args([
             "log",
             "--no-color",
-            "--format=%an <%ae>%n%cn <%ce>%n%B",
+            "--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B",
             "--end-of-options",
             range,
         ]);
@@ -907,8 +910,8 @@ impl Git {
     }
 
     /// 逐批讀取 stdout (每批是完整的行，約 [`SCAN_BATCH`] bytes)，在 blocking thread 交給 `scanner`：
-    /// 不把整段輸出放進記憶體。找到時停止並結束程序；單行或總量超過 `limits`、逾時、非 0 結束為錯誤
-    async fn scan<S: Scan>(&self, mut c: Command, what: &str, scanner: S, limits: ScanLimits) -> Result<bool, String> {
+    /// 不把整段輸出放進記憶體。`scanner` 不必再讀時停止並結束程序，回傳 `scanner`；單行或總量超過 `limits`、逾時、非 0 結束為錯誤
+    async fn scan<S: Scan>(&self, mut c: Command, what: &str, scanner: S, limits: ScanLimits) -> Result<S, String> {
         use tokio::io::AsyncReadExt;
         c.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
@@ -944,11 +947,11 @@ impl Git {
                         check_line_len(l.len(), limits.line)?;
                     }
                     let mut s = slot.take().ok_or("secret scan failed")?;
-                    let (hit, s) = tokio::task::spawn_blocking(move || (s.feed(&batch), s))
+                    let (stop, s) = tokio::task::spawn_blocking(move || (s.feed(&batch), s))
                         .await
                         .map_err(|_| "secret scan failed".to_string())?;
                     slot = Some(s);
-                    if hit {
+                    if stop {
                         return Ok(true);
                     }
                 }
@@ -957,18 +960,19 @@ impl Git {
                 }
             }
         };
-        let found = tokio::time::timeout(FETCH_TIMEOUT, work)
+        let stopped = tokio::time::timeout(FETCH_TIMEOUT, work)
             .await
             .map_err(|_| format!("{what}: timed out"))??;
-        if found {
+        let scanner = slot.ok_or("secret scan failed")?;
+        if stopped {
             let _ = child.kill().await;
-            return Ok(true);
+            return Ok(scanner);
         }
         let status = child.wait().await.map_err(|e| format!("{what}: {e}"))?;
         if !status.success() {
             return Err(format!("{what} failed"));
         }
-        Ok(false)
+        Ok(scanner)
     }
 
     /// push 一個 refspec (不帶 `+`：不允許 force)；認證以環境變數提供。

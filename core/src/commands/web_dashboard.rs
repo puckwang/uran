@@ -126,7 +126,10 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                     Some(Value::Number(n)) => n.to_string(),
                     _ => String::new(),
                 };
-                if result == "error" && s("reason") == super::daemon::SECRET_REFUSAL {
+                if result == "error"
+                    && (s("reason") == super::daemon::SECRET_REFUSAL
+                        || s("reason").starts_with(super::daemon::PUSH_SECRET_REFUSAL))
+                {
                     push(
                         "secret",
                         name(&format!("{} {op} {project}", s("agent"))),
@@ -367,6 +370,35 @@ pub(super) fn decoy_ack(ctx: &Context, actor: &Username, a: &ByName) -> OpResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// push 被秘密掃描擋下 (錯誤以 PUSH_SECRET_REFUSAL 開頭，後面是位置) 也是安全事件；只是相似的錯誤不算
+    #[test]
+    fn push_secret_refusals_are_security_events() {
+        let now = time::parse_rfc3339("2026-12-07T12:00:00Z").unwrap();
+        let mask = Masker::new(&[]);
+        let line = |reason: &str| {
+            json!({"ts": time::rfc3339(now - 1_000), "event": "gitlab", "agent": "main", "op": "push",
+                "project": "g/p", "result": "error", "reason": reason})
+            .to_string()
+        };
+        let refused = format!(
+            "{}. Nothing was pushed. ... - a.rs:3 (final changes): a configured secret",
+            super::super::daemon::PUSH_SECRET_REFUSAL
+        );
+        let ev = audit_events(&[line(&refused)], &mask, now, now - 3_600_000);
+        assert_eq!(ev.security.len(), 1);
+        assert_eq!(
+            (ev.security[0].kind.as_str(), ev.security[0].action.as_str()),
+            ("secret", "blocked")
+        );
+        let ev = audit_events(
+            &[line("not a fast-forward of the existing branch")],
+            &mask,
+            now,
+            now - 3_600_000,
+        );
+        assert!(ev.security.is_empty());
+    }
 
     /// 主機稽核 → 安全事件與 GitLab 操作：類型對應、時間範圍、遮蔽、筆數上限；格式不對與不認得的行略過
     #[test]

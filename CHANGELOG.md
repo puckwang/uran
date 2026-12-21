@@ -14,6 +14,9 @@
 - MCP tool `comment_on` 可留在 MR 的程式碼行上 (`file`、`line`、`side`、`sha`)：WebUI 的對話與 Thread 也能在程式碼行留言
 - WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
 
+### Changed
+- push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
+
 ## [0.4.0] - 2026-12-21
 
 ### Security

@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -321,11 +321,11 @@ pub(crate) fn sha_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// 常見 token 與私鑰的形狀 (不需知道秘密本身)。
-fn looks_like_key(t: &str) -> bool {
+/// 常見 token 與私鑰的形狀 (不需知道秘密本身)：命中時回傳形狀的前綴 (給 agent 與管理者看的類別)。
+fn key_shape(t: &str) -> Option<&'static str> {
     let run = |s: &str, ok: fn(u8) -> bool| s.bytes().take_while(|b| ok(*b)).count();
     let key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-    let shapes: [(&str, usize); 8] = [
+    const SHAPES: [(&str, usize); 8] = [
         ("sk-ant-", 20),
         ("glpat-", 20),
         ("ghp_", 30),
@@ -335,33 +335,74 @@ fn looks_like_key(t: &str) -> bool {
         ("github_pat_", 22),
         ("xoxb-", 20),
     ];
-    shapes
+    if t.contains("PRIVATE KEY-----") {
+        return Some("PRIVATE KEY");
+    }
+    SHAPES
         .iter()
-        .any(|(p, n)| t.match_indices(p).any(|(i, _)| run(&t[i + p.len()..], key) >= *n))
-        || t.match_indices("AKIA").any(|(i, _)| {
-            t[i + 4..]
-                .bytes()
-                .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                .count()
-                >= 16
+        .find(|(p, n)| t.match_indices(p).any(|(i, _)| run(&t[i + p.len()..], key) >= *n))
+        .map(|(p, _)| *p)
+        .or_else(|| {
+            t.match_indices("AKIA")
+                .any(|(i, _)| {
+                    t[i + 4..]
+                        .bytes()
+                        .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                        .count()
+                        >= 16
+                })
+                .then_some("AKIA")
         })
 }
 
 /// diff (`-U0`) 新增的行是否含秘密或 key 形狀 (整段文字；逐批讀取時用 [`LeakScanner`])。
 pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
-    LeakScanner::new(digests.to_vec(), false).feed(diff.as_bytes())
+    let mut s = LeakScanner::new(digests.to_vec(), false);
+    s.feed(diff.as_bytes());
+    git::Scan::found(&s)
+}
+
+/// 一次 push 最多回報的命中數 (三段掃描合計)：夠 agent 修正，也不讓回覆過大
+pub const MAX_HITS: usize = 20;
+
+/// 掃描到的一處秘密或 key 形狀。不含內容本身：agent 只看到位置與類別，
+/// `digest` (core 交付的指紋的索引) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息、作者、committer)
+    pub section: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// 新版本的路徑 (git 的寫法，特殊字元以引號跳脫)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 新版本的行號
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    /// `secret` (core 給的秘密) 或 key 形狀的前綴 (`glpat-`、`PRIVATE KEY` 等)
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<usize>,
 }
 
 /// 逐行掃描秘密與 key 形狀，可分批餵入 (每批是完整的行；批次之間保留 hunk 的狀態)。
 ///
 /// - 只看 hunk (`@@`) 之內以 `+` 開頭的行：檔頭的 `+++ b/path` 在 hunk 之外，內容是 `++x` 的新增行仍會檢查
 /// - 秘密：每一行每個長度相符的位置先比 rolling hash，相同時再比 sha256 (不切 token，秘密含 `:`、`=` 也找得到)
-/// - `all_added`：每一行都當作新增行 (commit 訊息、作者)
+/// - `all_added`：每一行都當作新增行 (commit 訊息、作者)；`\0<sha>` 開頭的行標示接下來是哪個 commit (仍會掃描)
+/// - 位置：`commit <sha>` (逐 commit 的差異)、`+++ b/<path>`、hunk 的新版本起始行號
+/// - 收集到 [`MAX_HITS`] 處 (或 [`LeakScanner::with_max`]) 時停止
+#[derive(Debug)]
 pub struct LeakScanner {
     digests: Vec<SecretDigest>,
     lengths: Vec<usize>,
     in_hunk: bool,
     all_added: bool,
+    commit: Option<String>,
+    file: Option<String>,
+    next_line: u64,
+    max: usize,
+    hits: Vec<Hit>,
 }
 
 impl LeakScanner {
@@ -374,35 +415,102 @@ impl LeakScanner {
             lengths,
             in_hunk: false,
             all_added,
+            commit: None,
+            file: None,
+            next_line: 0,
+            max: MAX_HITS,
+            hits: Vec::new(),
         }
     }
 
-    /// 一批完整的行 (最後一行可以沒有換行)：有秘密或 key 形狀時回傳 `true`
-    pub fn feed(&mut self, chunk: &[u8]) -> bool {
-        String::from_utf8_lossy(chunk).split('\n').any(|line| self.line(line))
+    /// 最多收集 `max` 處 (至少 1)
+    pub fn with_max(mut self, max: usize) -> Self {
+        self.max = max.max(1);
+        self
     }
 
-    fn line(&mut self, line: &str) -> bool {
-        let added = if self.all_added {
-            line
+    pub fn hits(&self) -> &[Hit] {
+        &self.hits
+    }
+
+    pub fn into_hits(self) -> Vec<Hit> {
+        self.hits
+    }
+
+    /// 一批完整的行 (最後一行可以沒有換行)：收集到上限時回傳 `true` (不必再讀)
+    pub fn feed(&mut self, chunk: &[u8]) -> bool {
+        for line in String::from_utf8_lossy(chunk).split('\n') {
+            self.line(line);
+            if self.hits.len() >= self.max {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn line(&mut self, line: &str) {
+        let (added, line_no) = if self.all_added {
+            if let Some(sha) = line.strip_prefix('\0').filter(|s| git::valid_sha(s)) {
+                self.commit = Some(sha.to_string());
+            }
+            (line, None)
         } else {
+            if let Some(sha) = line.strip_prefix("commit ").filter(|s| git::valid_sha(s)) {
+                self.commit = Some(sha.to_string());
+                self.file = None;
+                self.in_hunk = false;
+                return;
+            }
             if line.starts_with("diff --git ") {
                 self.in_hunk = false;
-                return false;
+                self.file = None;
+                return;
+            }
+            if !self.in_hunk
+                && let Some(path) = line.strip_prefix("+++ ")
+            {
+                self.file = new_path(path);
+                return;
             }
             if line.starts_with("@@") {
                 self.in_hunk = true;
-                return false;
+                self.next_line = hunk_start(line).unwrap_or(0);
+                return;
             }
             match line.strip_prefix('+').filter(|_| self.in_hunk) {
-                Some(a) => a,
-                None => return false,
+                Some(a) => {
+                    let n = self.next_line;
+                    self.next_line += 1;
+                    (a, (n > 0).then_some(n))
+                }
+                None => return,
             }
         };
-        if added.contains("PRIVATE KEY-----") || looks_like_key(added) {
-            return true;
-        }
-        let b = added.as_bytes();
+        // 已設定的秘密優先 (管理者要知道是哪一個，才能換掉)；同一行有多個時只報第一個
+        let (kind, digest) = match (self.secret_at(added.as_bytes()), key_shape(added)) {
+            (Some(i), _) => ("secret", Some(i)),
+            (None, Some(shape)) => (shape, None),
+            (None, None) => return,
+        };
+        let section = if self.all_added {
+            "message"
+        } else if self.commit.is_some() {
+            "commit"
+        } else {
+            "diff"
+        };
+        self.hits.push(Hit {
+            section,
+            commit: self.commit.clone(),
+            file: if self.all_added { None } else { self.file.clone() },
+            line: line_no,
+            kind,
+            digest,
+        });
+    }
+
+    /// 這一行含的秘密指紋的索引 (第一個)
+    fn secret_at(&self, b: &[u8]) -> Option<usize> {
         for &len in self.lengths.iter().filter(|l| **l <= b.len()) {
             let pow = (1..len).fold(1u32, |p, _| p.wrapping_mul(RK_BASE));
             let mut h = rolling(&b[..len]);
@@ -414,22 +522,51 @@ impl LeakScanner {
                         .wrapping_add(b[start + len - 1] as u32);
                 }
                 let w = &b[start..start + len];
-                if self
+                if let Some(i) = self
                     .digests
                     .iter()
-                    .any(|d| d.len == len && d.rk == h && sha_hex(w) == d.sha256)
+                    .position(|d| d.len == len && d.rk == h && sha_hex(w) == d.sha256)
                 {
-                    return true;
+                    return Some(i);
                 }
             }
         }
-        false
+        None
     }
+}
+
+/// 之後一段掃描的結果加進 `hits`。已有命中時，這段失敗 (超過上限、逾時) 不算錯誤：仍以秘密擋下回報 (管理者要知道)
+fn add_hits(r: Result<LeakScanner, String>, hits: &mut Vec<Hit>) -> Result<(), String> {
+    match r {
+        Ok(s) => hits.extend(s.into_hits()),
+        Err(e) if hits.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    Ok(())
+}
+
+/// `+++ ` 之後的新版本路徑：`b/x` 或加引號的 `"b/x"` (保留 git 的跳脫)；`/dev/null` 為 `None`
+fn new_path(p: &str) -> Option<String> {
+    let p = p.strip_suffix('\t').unwrap_or(p);
+    if let Some(q) = p.strip_prefix("\"b/") {
+        return Some(format!("\"{q}"));
+    }
+    p.strip_prefix("b/").map(String::from)
+}
+
+/// `@@ -a[,b] +c[,d] @@` 的 `c`
+fn hunk_start(line: &str) -> Option<u64> {
+    let plus = line.split(' ').find_map(|w| w.strip_prefix('+'))?;
+    plus.split(',').next()?.parse().ok()
 }
 
 impl git::Scan for LeakScanner {
     fn feed(&mut self, chunk: &[u8]) -> bool {
         LeakScanner::feed(self, chunk)
+    }
+
+    fn found(&self) -> bool {
+        !self.hits.is_empty()
     }
 }
 
@@ -618,12 +755,25 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
         // 最終的差異，加上逐 commit 的差異與訊息：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
-        let scanner = |all_added| LeakScanner::new(req.digests.to_vec(), all_added);
-        let leaked = git.scan_diff(&work, base, &head, scanner(false), SCAN_LIMITS).await?
-            || git.scan_log_patches(&work, &range, scanner(false), SCAN_LIMITS).await?
-            || git.scan_messages(&work, &range, scanner(true), SCAN_LIMITS).await?;
-        if leaked {
-            return Err("push refused: the changes look like they contain a secret or a key".into());
+        // 三段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
+        let scanner = |all_added, have: usize| {
+            LeakScanner::new(req.digests.to_vec(), all_added).with_max(MAX_HITS.saturating_sub(have))
+        };
+        let mut hits = git
+            .scan_diff(&work, base, &head, scanner(false, 0), SCAN_LIMITS)
+            .await?
+            .into_hits();
+        if hits.len() < MAX_HITS {
+            let r = git.scan_log_patches(&work, &range, scanner(false, hits.len()), SCAN_LIMITS).await;
+            add_hits(r, &mut hits)?;
+        }
+        if hits.len() < MAX_HITS {
+            let r = git.scan_messages(&work, &range, scanner(true, hits.len()), SCAN_LIMITS).await;
+            add_hits(r, &mut hits)?;
+        }
+        if !hits.is_empty() {
+            // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)
+            return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": hits, "head": head}));
         }
         // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限
         let mut reasons = Vec::new();
@@ -1050,6 +1200,104 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(!leaks(&hunk(&big), &digests));
         assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn hits_report_where_without_the_secret() {
+        let d = |s: &str| SecretDigest {
+            len: s.len(),
+            rk: rolling(s.as_bytes()),
+            sha256: sha_hex(s.as_bytes()),
+        };
+        let secret = "s3cr3t-value-123456";
+        let sha = "a".repeat(40);
+        let scan = |text: &str, all: bool, max: usize| {
+            let mut s = LeakScanner::new(vec![d("other-secret-1"), d(secret)], all).with_max(max);
+            s.feed(text.as_bytes());
+            s.into_hits()
+        };
+        // 逐 commit 的差異：commit、新版本的路徑與行號 (`-` 行不算行號)；多個檔案、多個 hunk
+        let log = format!(
+            "commit {sha}\n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,3 @@\n-old\n+ok\n+k={secret}\n\
+             diff --git a/\"s p\" b/\"s p\"\n--- /dev/null\n+++ \"b/s p\"\n@@ -0,0 +1 @@\n+t=glpat-{}\n\
+             @@ -9 +10,0 @@\n-gone\n@@ -20 +40 @@\n+-----BEGIN RSA PRIVATE KEY-----\n",
+            "a".repeat(20)
+        );
+        let hits = scan(&log, false, MAX_HITS);
+        let at = |h: &Hit| (h.section, h.commit.clone(), h.file.clone(), h.line, h.kind, h.digest);
+        assert_eq!(
+            hits.iter().map(at).collect::<Vec<_>>(),
+            [
+                (
+                    "commit",
+                    Some(sha.clone()),
+                    Some("x".into()),
+                    Some(4),
+                    "secret",
+                    Some(1)
+                ),
+                (
+                    "commit",
+                    Some(sha.clone()),
+                    Some("\"s p\"".into()),
+                    Some(1),
+                    "glpat-",
+                    None
+                ),
+                (
+                    "commit",
+                    Some(sha.clone()),
+                    Some("\"s p\"".into()),
+                    Some(40),
+                    "PRIVATE KEY",
+                    None
+                ),
+            ]
+        );
+        // 回給 core 的 JSON 不含秘密或該行的內容
+        let wire = serde_json::to_string(&hits).unwrap();
+        assert!(!wire.contains(secret) && !wire.contains("glpat-aaaa"), "{wire}");
+        // 最終差異：沒有 commit
+        let diff = format!("diff --git a/x b/x\n+++ b/x\n@@ -0,0 +7 @@\n+{secret}\n");
+        assert_eq!(scan(&diff, false, MAX_HITS)[0].section, "diff");
+        assert_eq!(scan(&diff, false, MAX_HITS)[0].commit, None);
+        // 訊息：`\0<sha>` 標示 commit；偽造的標示行 (不是 sha) 不改 commit，且仍掃描
+        let msg = format!("\0{sha}\nme <me@x>\nme <me@x>\nfix {secret}\n\0{secret}\n");
+        let hits = scan(&msg, true, MAX_HITS);
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .all(|h| h.section == "message" && h.commit.as_deref() == Some(sha.as_str()))
+        );
+        assert!(hits.iter().all(|h| h.file.is_none() && h.line.is_none()));
+        // 內容中的 `commit <x>`、`+++ b/<x>` (hunk 內) 是新增行，不改位置
+        let fake = format!("diff --git a/x b/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+++ b/evil {secret}\n+{secret}\n");
+        let hits = scan(&fake, false, MAX_HITS);
+        assert_eq!(
+            hits.iter().map(|h| (h.file.as_deref(), h.line)).collect::<Vec<_>>(),
+            [(Some("x"), Some(1)), (Some("x"), Some(2))]
+        );
+        // 同一行有 key 形狀與已設定的秘密：報秘密 (管理者才知道要換哪一個)
+        let both = format!(
+            "diff --git a/x b/x\n+++ b/x\n@@ -0,0 +1 @@\n+glpat-{} {secret}\n",
+            "a".repeat(20)
+        );
+        let h = &scan(&both, false, MAX_HITS)[0];
+        assert_eq!((h.kind, h.digest), ("secret", Some(1)));
+        // 之後一段掃描失敗：沒有命中時是錯誤；已有命中時保留命中 (仍以秘密擋下，不變成其他錯誤)
+        let failed = || Err::<LeakScanner, _>("git log: timed out".to_string());
+        let mut none = vec![];
+        assert!(add_hits(failed(), &mut none).is_err());
+        let mut some = scan(&diff, false, MAX_HITS);
+        assert!(add_hits(failed(), &mut some).is_ok());
+        assert_eq!(some.len(), 1);
+        // 上限：收集到就停
+        let many = format!(
+            "diff --git a/x b/x\n+++ b/x\n@@ -0,0 +1,30 @@\n{}",
+            format!("+{secret}\n").repeat(30)
+        );
+        assert_eq!(scan(&many, false, 3).len(), 3);
+        assert_eq!(scan(&many, false, MAX_HITS).len(), MAX_HITS);
     }
 
     #[test]

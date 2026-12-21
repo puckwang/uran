@@ -188,6 +188,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 容器內的 `git push` 經 `git-remote-uran` 轉成這個 tool，規則相同
     - 新分支與 uran 建立的分支直接推；別人建立的既有分支依 `gitlab.push_foreign` (預設核准，只限 fast-forward)；預設分支一律拒絕
     - 含秘密或 key 形狀的內容拒絕
+        - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處
+        - 不說是哪一個秘密；管理者在 WebUI 通知與稽核 (`push_secret`) 看得到名稱
     - 核准後的絕對上限：5000 個 commit、500 MB
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
