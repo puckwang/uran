@@ -82,6 +82,46 @@ export function mergeEvents(have: readonly ChatEvent[], incoming: readonly ChatE
   return out;
 }
 
+/** 留在記憶體的對話數 (最近開過的) */
+export const CACHED_CHATS = 8;
+/** 單一對話超過這個事件數時不留 (避免長對話佔用記憶體；再開時從頭讀) */
+export const CACHED_EVENTS = 5000;
+
+/**
+ * 最近開過的對話 (對話資訊與事件)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
+ * 事件只會附加 (seq 遞增)，再開時以最後一筆的 seq 讀之後的事件即可。
+ */
+export class ChatCache<C, E> {
+  private items = new Map<string, { chat: C; events: E[] }>();
+  constructor(
+    private readonly max = CACHED_CHATS,
+    private readonly maxEvents = CACHED_EVENTS,
+  ) {}
+  get(id: string): { chat: C; events: E[] } | undefined {
+    const v = this.items.get(id);
+    if (v === undefined) return undefined;
+    this.items.delete(id);
+    this.items.set(id, v);
+    return v;
+  }
+  put(id: string, v: { chat: C; events: E[] }): void {
+    this.items.delete(id);
+    if (v.events.length > this.maxEvents) return;
+    this.items.set(id, v);
+    while (this.items.size > this.max) {
+      const oldest = this.items.keys().next().value;
+      if (oldest === undefined) break;
+      this.items.delete(oldest);
+    }
+  }
+  clear(): void {
+    this.items.clear();
+  }
+  get size(): number {
+    return this.items.size;
+  }
+}
+
 export const lastSeq = (events: readonly ChatEvent[]): number => (events.length > 0 ? events[events.length - 1]!.seq : 0);
 
 /** 即時更新的起點最多落後最後一筆幾個序號 (之後才換成新的起點，見 streamBase) */

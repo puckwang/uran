@@ -532,3 +532,37 @@ test("左側對話清單的「⋯」選單：不被下一列蓋住；下方放�
   await page.request.get("/__e2e/reset");
   await done();
 });
+
+test("再開最近開過的對話：先顯示記住的內容，只讀之後的事件 (不從頭讀)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const ids: string[] = [];
+  for (const t of ["第一段", "第二段"]) {
+    await page.goto("/#/chats/new");
+    const first = page.getByRole("textbox", { name: "第一句" });
+    await first.fill(t);
+    await first.press("Enter");
+    await expect(page).not.toHaveURL(/#\/chats\/new$/);
+    ids.push(/#\/chats\/([^/?]+)/.exec(page.url())![1]!);
+  }
+  await expect(page.locator(".ch-body .empty")).toHaveCount(0);
+  const reads: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname === "/api/chats/events" && u.searchParams.get("id") === ids[0]) reads.push(u.searchParams.get("after") ?? "");
+  });
+  await page.goto(`/#/chats/${ids[0]}`);
+  await expect(page.locator("main h1")).toHaveText("第一段");
+  await page.goto(`/#/chats/${ids[1]}`);
+  await expect(page.locator("main h1")).toHaveText("第二段");
+  reads.length = 0;
+  await page.goto(`/#/chats/${ids[0]}`);
+  // 標題與內容立即出現 (沒有載入中的骨架)
+  await expect(page.locator("main h1")).toHaveText("第一段");
+  await expect(page.locator(".ch-body .skel")).toHaveCount(0);
+  await expect(page.locator(".ch-body")).not.toHaveAttribute("aria-busy", "true");
+  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  expect(reads.every((a) => Number(a) > 0)).toBe(true);
+  await page.request.get("/__e2e/reset");
+  await done();
+});

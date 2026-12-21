@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
+import { clearChatCache } from "./lib/useChat";
 import { OverviewProvider } from "./components/OverviewContext";
 import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
@@ -66,7 +67,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setAuth({ state: "out" }));
+    setUnauthorizedHandler(() => {
+      clearChatCache();
+      setAuth({ state: "out" });
+    });
     check();
   }, [check]);
 
@@ -74,7 +78,10 @@ export function App() {
     () =>
       logout()
         .catch(() => undefined)
-        .finally(() => setAuth({ state: "out" })),
+        .finally(() => {
+          clearChatCache();
+          setAuth({ state: "out" });
+        }),
     [],
   );
 
