@@ -32,7 +32,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 
 ## 請求
 
-- `init` (`url`、`token`、`trusted_users`、`bot_username`、`branch_prefix`、`extra_branch_prefixes` (選用，最多 10 個))
+- `init` (`url`、`token`、`trigger_users` (選用，省略時沒有人能觸發)、`trusted_users`、`bot_username`、`branch_prefix`、`extra_branch_prefixes` (選用，最多 10 個))
     - `scope`：`project_ids`、`project_paths`、`groups`，不可全空
         - 專案合計最多 100，群組最多 100
         - 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍
@@ -40,8 +40,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `allow`：`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕
         - `mr_update` 選用，預設 `false`
         - `create_mr` 需要 `push`
-    - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trusted_users`、`triggers` (省略時全部開啟)
-        - `trusted_users` 選用，設定時取代全域的名單
+    - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trigger_users`、`trusted_users`、`triggers` (省略時全部開啟)
+        - `trigger_users`、`trusted_users` 選用，設定時取代全域的名單 (空清單為這一類沒有人)
+    - 名單各最多 100 個 username，可以是空的
     - `keep_repo_claude`：`claude_md`、`claude_dir`、`mcp`
     - `poll_secs`：60..3600
     - `since`、`internal_notes`、`state_labels`
@@ -240,7 +241,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：`updated`
 - `mr_update` (`project_id`、`iid`)
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
-        - 加入的只能是 MR 的信任名單內的人或 bot，oberon 再檢查一次
+        - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次
         - 需要 `allow.mr_update`
     - `result`：`reviewers`：設定後的人數
         - 保留其他既有的 reviewer
@@ -326,9 +327,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | `project_id`、`iid`、`todo_id` | 數字 |
 | `path` | 專案路徑 `group/project`，core 依此檢查群組範圍 |
 | `note_id` | 被 @ 的留言，可省略 |
-| `author` | 觸發者的 username，在 `trusted_users` |
+| `author` | 觸發者的 username，在 `trigger_users` |
 | `creator` | MR 或 Issue 的建立者 |
-| | 不在 `trusted_users` 時，只在 `allow_untrusted_creators` 下送出 |
+| | 不在 `trigger_users`、`trusted_users` 時，只在 `allow_untrusted_creators` 下送出 |
 | `title` | 單行、最多 150 字元、已清除控制字元 |
 | `label_event` | label 觸發：加 label 的事件 id |
 | | `todo_id` 為 0 |
@@ -387,11 +388,11 @@ oberon 記錄每個 GitLab API 呼叫，每 5 秒送出一次，core 寫進主�
 | `disabled` | 該類型關閉：`allow.review_mr`、`process_issue` |
 | `trigger_off` | 這種 To-Do 觸發關閉：`mr.triggers`、`issue.triggers` |
 | `scope` | 專案不在範圍內 |
-| `untrusted_trigger` | 觸發者不在 `trusted_users`，bot 本身也依名單判斷 |
+| `untrusted_trigger` | 觸發者不在 `trigger_users` (`trusted_users` 不算)，bot 本身也依名單判斷 |
 | `before_since` | 早於 `since` |
 | `role` | 觸發者在專案不是 Developer 以上，或 token 讀不到成員 |
 | | 之後不再重查，直到下一次 `init` |
-| `untrusted_creator` | 建立者不在 `trusted_users`，且不允許不受信任的建立者 |
+| `untrusted_creator` | 建立者不在 `trigger_users`、`trusted_users`，且不允許不受信任的建立者 |
 | | 同上，不再重查 |
 | `draft` | 草稿 MR |
 | `excluded` | `skip-ai` |

@@ -89,7 +89,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 每個請求都重讀 Agent、Environment 設定與執行中的 session
 - **外部任務**：oberon 送來 MR review、Issue 回覆時，core 再檢查一次範圍：專案 id、路徑、群組
     - `gitlab.exclude` 的專案與群組優先排除
-    - 觸發者與建立者要在這一類的信任名單，規則見 [GitLab](gitlab/README.md)
+    - 觸發者要在這一類的觸發者名單 (`trigger_users`)，建立者要是觸發者或信任的使用者，規則見 [GitLab](gitlab/README.md)
     - 清除控制字元並截斷標題，以 To-Do id 去重
     - 建立者不受信任時要開 `allow_untrusted_creators`，任務標示 `untrusted`
     - bot 觸發的任務鏈超過 3 層時保留，等待核准
@@ -172,7 +172,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 以個人的 Claude 訂閱 (OAuth) 執行他人的請求，可能違反 Anthropic 條款 ([說明](https://code.claude.com/docs/en/legal-and-compliance))。判斷只在 core (`core/src/terms.rs`)，CLI、WebUI 的警告與下面的阻擋共用同一個結果；每次重讀 `settings.toml` 與 Secret，daemon 不必重啟。
 
 - **認證**：Secret `anthropic-api-key` 有值 (非空白)：API key；其他 (`claude-oauth-token`、容器內 `/login`、讀不到)：OAuth
-- **可觸發的人**：開啟的類型 (`allow.review_mr`、`allow.process_issue`) 實際使用的名單 (`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users`，沒設定時用 `gitlab.trusted_users`) 的聯集，去掉 `bot_username`
+- **可觸發的人**：開啟的類型 (`allow.review_mr`、`allow.process_issue`) 實際使用的觸發者 (`gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`，沒設定時用 `gitlab.trigger_users`) 的聯集，去掉 `bot_username`
+    - 信任的使用者 (`trusted_users`) 不能觸發，不算：OAuth 時觸發者 1 人，信任的使用者可以多人，他們的內容只當參考
     - 只有 ASCII 大小寫不同的算同一人；其他字元 (含外觀相近的) 算不同的人
     - `settings.toml` 讀不到：視為停止 (fail closed)
 
@@ -190,9 +191,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 
 | 警告 | 條件 | 顏色 | 位置 |
 |---|---|---|---|
-| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 鈴鐺、設定的信任的使用者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
+| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 鈴鐺、設定的觸發者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
 | B | 變更後會成為 A (加人、移除 API key、MR 或 Issue 名單換人或清空) | 黃，只警告 | WebUI 儲存前的確認；`uran config set\|unset`、`uran secret unset anthropic-api-key` |
-| C | OAuth，1 人 | 灰，說明 | 設定的信任的使用者下方 |
+| C | OAuth，1 人 | 灰，說明 | 設定的觸發者下方 |
 | D | API key，2 人以上，執行中的容器沒有 key | 紅，不可略過 | 同 A |
 
 - 文字的人數與名單不含 bot，帳號以純文字顯示；不含 token 或 key 的內容。

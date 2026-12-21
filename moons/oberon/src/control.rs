@@ -2074,7 +2074,7 @@ impl Link {
                 {
                     return Err("invalid arguments".into());
                 }
-                // 只能指定信任名單內的人或 bot 自己 (oberon 再檢查一次；不能 @ 或指派任意的人)
+                // 只能指定觸發者、信任的使用者或 bot 自己 (oberon 再檢查一次；不能 @ 或指派任意的人)
                 // 移除是安全的方向：只檢查格式
                 if !a.remove_reviewers.iter().all(|u| crate::config::valid_username(u)) {
                     return Err("invalid arguments".into());

@@ -433,7 +433,7 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
         value={String(value)}
         disabled={disabled}
         rows={Math.min(10, Math.max(3, lines + 1))}
-        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : "同 GitLab 信任的使用者") : "一行一項"}
+        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : row.key.endsWith(".trigger_users") ? "同 GitLab 的觸發者" : "同 GitLab 信任的使用者") : "一行一項"}
         spellCheck={false}
         autoCapitalize="none"
         autoComplete="off"
@@ -796,7 +796,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
   const [startItems, setStartItems] = useState<string[]>([]);
   const save = useAction();
   const cancel = useAction();
-  // 條款風險 (GitLab 分頁)：信任的使用者下方的警告；儲存前的檢查 (B)
+  // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
   const terms = useApi<TermsView>(section === "gitlab" ? "/api/terms" : null, POLL);
   const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
   // 讀取 (含儲存後重新讀取) 時以伺服器的值為準：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)
@@ -900,7 +900,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
                   )}
                 </FormRow>
               );
-              return TRUSTED_KEYS.includes(r.key) ? (
+              return TRIGGER_KEYS.includes(r.key) ? (
                 <Fragment key={r.key}>
                   {row}
                   <TermsCallout view={terms.data} single settings={false} />
@@ -954,8 +954,8 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
   );
 }
 
-/** 可觸發 GitLab 任務的名單：下方顯示條款風險的警告 */
-const TRUSTED_KEYS = ["gitlab.trusted_users", "gitlab.mr.trusted_users", "gitlab.issue.trusted_users"];
+/** 可觸發 GitLab 任務的名單 (觸發者)：下方顯示條款風險的警告 */
+const TRIGGER_KEYS = ["gitlab.trigger_users", "gitlab.mr.trigger_users", "gitlab.issue.trigger_users"];
 
 /** db 轉送的預設主機 port (同 `uran db forward`) */
 export const DB_FORWARD_PORT = 15432;

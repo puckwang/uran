@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 81 個鍵相同 (三態權限一列兩個鍵)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 84 個鍵相同 (三態權限一列兩個鍵)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(81);
+    expect(keys.length).toBe(84);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -104,6 +104,11 @@ describe("設定表單", () => {
     expect(toValue({ t: "list", inherit: true }, "a")).toEqual({ value: ["a"] });
     const mr = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.mr.trusted_users")!;
     expect(toValue(mr.kind, "")).toEqual({ value: null });
+    // 觸發者：全域清空為 [] (沒有人)；MR 的清空為沿用全域
+    const trig = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.trigger_users")!;
+    expect(toValue(trig.kind, "")).toEqual({ value: [] });
+    const mrTrig = rowsOf(FORMS.gitlab).find((r) => r.key === "gitlab.mr.trigger_users")!;
+    expect(toValue(mrTrig.kind, "")).toEqual({ value: null });
     expect(toValue({ t: "list" }, "")).toEqual({ value: [] });
     expect("error" in toValue({ t: "text" }, "x".repeat(256))).toBe(true);
     expect(toValue({ t: "text" }, "x".repeat(255))).toEqual({ value: "x".repeat(255) });

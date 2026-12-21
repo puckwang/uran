@@ -58,6 +58,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
+    ("gitlab.trigger_users", Kind::List),
     ("gitlab.trusted_users", Kind::List),
     ("gitlab.bot_username", Kind::Text),
     ("gitlab.branch_prefix", Kind::Text),
@@ -86,10 +87,12 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
     ("gitlab.mr.max_related", Kind::Int),
     ("gitlab.mr.comment_draft", Kind::Bool),
+    ("gitlab.mr.trigger_users", Kind::List),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),
     ("gitlab.issue.triggers", Kind::Subset(&["assignee", "mention"])),
     ("gitlab.issue.allow_untrusted_creators", Kind::Bool),
+    ("gitlab.issue.trigger_users", Kind::List),
     ("gitlab.issue.trusted_users", Kind::List),
     ("gitlab.approval.push_ci", Kind::Choice(ASK_AUTO)),
     ("gitlab.approval.approve", Kind::Choice(ASK_AUTO)),
@@ -400,7 +403,7 @@ fn migration_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 #[serde(deny_unknown_fields)]
 pub struct ConfigEntry {
     pub key: String,
-    /// 目前值；未設定 (例如沿用全域名單的 `gitlab.mr.trusted_users`) 為 `null`
+    /// 目前值；未設定 (例如沿用全域名單的 `gitlab.mr.trigger_users`) 為 `null`
     pub value: Option<SettingValue>,
     /// 網頁可以改 (直接改或待確認)
     pub writable: bool,
@@ -491,6 +494,9 @@ mod tests {
             r#"{"changes":[{"key":"engine","value":"docker"}]}"#,
             r#"{"changes":[{"key":"gitlab.trusted_users","value":["alice","bob"]}]}"#,
             r#"{"changes":[{"key":"gitlab.trusted_users","value":[]}]}"#,
+            r#"{"changes":[{"key":"gitlab.trigger_users","value":["alice"]}]}"#,
+            r#"{"changes":[{"key":"gitlab.mr.trigger_users","value":[]}]}"#,
+            r#"{"changes":[{"key":"gitlab.issue.trigger_users","value":null}]}"#,
             r#"{"changes":[{"key":"agent.memory","value":null}]}"#,
             r#"{"changes":[{"key":"workspace","value":"/Volumes/Work/中文"}]}"#,
             r#"{"changes":[{"key":"agent.lsp","value":["typescript","python","csharp"]}]}"#,
@@ -539,6 +545,12 @@ mod tests {
             r#"{"changes":[{"key":"gitlab.trusted_users","value":["a b"]}]}"#,
             r#"{"changes":[{"key":"gitlab.trusted_users","value":[""]}]}"#,
             r#"{"changes":[{"key":"gitlab.trusted_users","value":[1]}]}"#,
+            r#"{"changes":[{"key":"gitlab.trigger_users","value":"alice"}]}"#,
+            r#"{"changes":[{"key":"gitlab.trigger_users","value":["a,b"]}]}"#,
+            r#"{"changes":[{"key":"gitlab.mr.trigger_users","value":["a\u200bb"]}]}"#,
+            r#"{"changes":[{"key":"gitlab.issue.trigger_users","value":[""]}]}"#,
+            r#"{"changes":[{"key":"gitlab.triggers","value":["alice"]}]}"#,
+            r#"{"changes":[{"key":"gitlab.Trigger_users","value":["alice"]}]}"#,
             // 結構
             r#"{"changes":[{"key":"agent.memory"}]}"#,
             r#"{"changes":[{"value":"8g"}]}"#,

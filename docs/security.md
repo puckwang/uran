@@ -261,7 +261,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作
-- **外部內容進入有權限的 agent**：`CONTEXT.md` 只放 trusted_users 寫的文字
+- **外部內容進入有權限的 agent**：`CONTEXT.md` 只放觸發者與信任的使用者寫的文字，對話只有觸發者 @bot 的留言
+    - 信任的使用者寫的內容 (含 @bot 的留言) 只標為參考，仍會被 agent 讀到並可能影響判斷：「只是參考」靠提示詞標示，不是程式擋住
     - 但 repo 的程式碼、保留的 `CLAUDE.md` 與 `.claude/rules/`、`CONTEXT-untrusted.md`、`allow_untrusted_creators` 的任務都可能含 prompt injection
     - `CLAUDE.md`、`.claude/rules/` 依 `gitlab.repo_claude.keep` 保留，預設保留，managed 規則要求只當專案慣例參考
     - `CONTEXT-untrusted.md` 只在 `include_untrusted` 時提供
@@ -279,7 +280,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `uran agent` 的 session 處理不受信任的 MR 時也一樣
     - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
-- **bot 觸發自己**：`bot_username` 加入信任名單時，agent 的輸出會成為下一個 agent 的可信指示
+- **bot 觸發自己**：`bot_username` 加入觸發者 (`trigger_users`) 時，agent 的輸出會成為下一個 agent 的可信指示
     - 這些輸出包括留言、MR 描述、觸發 label
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
@@ -376,7 +377,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 確定沒送到：oberon 未連線，或 oberon 在回覆標示 `retry` (未初始化、限流、連不上 GitLab、送出前期限已到)
     - 逾時、連線中斷、GitLab 回 5xx (可能已貼出) 或被拒絕時改為 `denied`，任務事件記 `reply_failed` 與原因
     - daemon 在發送途中結束時，下次啟動同樣改為 `denied` 並記 `reply_failed`
-    - 發出前重查條款限制：停止處理 GitLab 任務時暫停 (保持核准到過期)，觸發者已不在信任名單時改為 `denied`
+    - 發出前重查條款限制：停止處理 GitLab 任務時暫停 (保持核准到過期)，觸發者已不在觸發者名單時改為 `denied`
     - 結果不明時可能其實已貼出，或其實沒有：請到討論串確認，不會重複貼出
 - **大 MR 是成本關卡**：GitLab 尚未計算檔案數時不算大
     - 核准後交付的是當下的 HEAD

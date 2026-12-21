@@ -15,7 +15,7 @@
 //! v0 沒有 ACL：agent 名稱來自 MCP 請求的 `X-Uran-Agent` header，沒有認證，agent 可以冒用其他名稱。
 //! 「只有 claim 它的 agent 能完成」防的是誤操作，不是惡意的 agent。
 //!
-//! 外部來源 (GitLab) 的任務：建立者不在 `trusted_users` 時標示 `untrusted`；`ext` 記錄對應的 MR 或 Issue
+//! 外部來源 (GitLab) 的任務：建立者不是觸發者或信任的使用者 (`trigger_users`、`trusted_users`) 時標示 `untrusted`；`ext` 記錄對應的 MR 或 Issue
 //! (GitLab 操作只用 `ext` 的數字欄位，不用標題或內文)。
 //!
 //! `approvals`：需要使用者核准的 agent 操作 (改 CI 設定的 push、approve)。agent 請求 → `pending`，

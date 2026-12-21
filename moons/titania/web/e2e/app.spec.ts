@@ -1391,7 +1391,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await sub.getByRole("link", { name: "GitLab" }).click();
   await expect(page.getByRole("region", { name: "範圍", exact: true })).toBeVisible();
   // 清單
-  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
+  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("觸發者");
   // 清單：多行輸入框 (一行一項；也接受空白或逗號分隔)
   await expect(trusted).toHaveValue("alice\nbob");
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
@@ -1399,7 +1399,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start
   await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 信任的使用者。");
+  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();

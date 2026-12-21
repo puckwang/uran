@@ -122,7 +122,8 @@ const CONFIG_DEFAULTS = {
   "agent.git_discard": "ask",
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
-  "gitlab.trusted_users": ["alice", "bob"],
+  "gitlab.trigger_users": ["alice", "bob"],
+  "gitlab.trusted_users": ["carol"],
   "gitlab.bot_username": "uran-bot",
   "gitlab.branch_prefix": "uran/",
   "gitlab.extra_branch_prefixes": "",
@@ -150,9 +151,11 @@ const CONFIG_DEFAULTS = {
   "gitlab.mr.max_changed_files": 200,
   "gitlab.mr.large_mr": "ask",
   "gitlab.mr.max_related": 5,
+  "gitlab.mr.trigger_users": null,
   "gitlab.mr.trusted_users": null,
   "gitlab.issue.label": "agent::todo",
   "gitlab.issue.allow_untrusted_creators": false,
+  "gitlab.issue.trigger_users": null,
   "gitlab.issue.trusted_users": null,
   "gitlab.approval.push_ci": "ask",
   "gitlab.approval.approve": "ask",
@@ -555,10 +558,11 @@ const isoNow = (offsetMin) => new Date(Date.now() + offsetMin * 60_000).toISOStr
 // ---- 條款風險 (同 core 的 crate::terms)
 const lower = (x) => x.replace(/[A-Z]/g, (c) => c.toLowerCase());
 function triggerers(cfg) {
-  const g = cfg.get("gitlab.trusted_users") ?? [];
+  // 只算觸發者 (信任的使用者不能觸發)
+  const g = cfg.get("gitlab.trigger_users") ?? [];
   const bot = lower(cfg.get("gitlab.bot_username") ?? "");
   const out = [];
-  for (const n of [...g, ...(cfg.get("gitlab.mr.trusted_users") ?? g), ...(cfg.get("gitlab.issue.trusted_users") ?? g)]) {
+  for (const n of [...g, ...(cfg.get("gitlab.mr.trigger_users") ?? g), ...(cfg.get("gitlab.issue.trigger_users") ?? g)]) {
     if (lower(n) !== bot && !out.some((x) => lower(x) === lower(n))) out.push(n);
   }
   return out;
@@ -2002,8 +2006,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/terms") {
       if (url.searchParams.has("live")) state.terms.live = url.searchParams.get("live") === "1";
       if (url.searchParams.has("missing")) state.terms.missing = (url.searchParams.get("missing") ?? "").split(",").filter(Boolean);
-      // ?trusted=a,b：直接改信任的使用者 (core 送來含 HTML 的帳號時的顯示)
-      if (url.searchParams.has("trusted")) state.config.set("gitlab.trusted_users", (url.searchParams.get("trusted") ?? "").split(",").filter(Boolean));
+      // ?triggers=a,b：直接改觸發者 (core 送來含 HTML 的帳號時的顯示)
+      if (url.searchParams.has("triggers")) state.config.set("gitlab.trigger_users", (url.searchParams.get("triggers") ?? "").split(",").filter(Boolean));
       if (url.searchParams.has("key")) {
         const k = state.secrets.find((x) => x.name === "anthropic-api-key");
         k.set = url.searchParams.get("key") === "1";

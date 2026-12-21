@@ -401,6 +401,8 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移
 - `2026121401_remove_auto`：移除 `[auto]` 與各 Agent 的 `auto` (規則、並行數、分鐘數)，自動套用
     - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
+- `2026122103_split_gitlab_triggers`：拆開觸發者與信任的使用者，自動套用
+    - `gitlab.trigger_users` 設為空 (沒有人能觸發，要用時以 `uran config set gitlab.trigger_users ... --yes` 設定)；`trusted_users` 保持原樣，之後只決定內容是否可信
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 

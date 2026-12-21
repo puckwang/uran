@@ -923,7 +923,7 @@ fn print_terms_warning(st: &crate::terms::Status) {
         eprintln!("[uran] warning: {}", crate::sanitize::terminal_safe(&msg));
         if st.level == crate::terms::Level::Blocked {
             eprintln!(
-                "[uran] see {}; change it with `uran config set gitlab.trusted_users ...`",
+                "[uran] see {}; change it with `uran config set gitlab.trigger_users ...`",
                 crate::terms::LEGAL_URL
             );
         }

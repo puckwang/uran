@@ -51,11 +51,14 @@ pub struct Allow {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KindConfig {
-    /// 建立者不在 `trusted_users` 也處理 (任務標為 untrusted)
+    /// 建立者不是觸發者或信任的使用者也處理 (任務標為 untrusted)
     pub allow_untrusted_creators: bool,
     /// 觸發用的 label (例如 `ai-review`)：範圍內開啟中、帶有這個 label 的 MR 或 Issue 成為任務；空字串為不用
     pub label: String,
-    /// 這個類型專用的信任名單：有設定時取代 `trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
+    /// 這個類型專用的觸發者：有設定時取代 `trigger_users` (空清單為這一類沒有人能觸發)
+    #[serde(default)]
+    pub trigger_users: Option<Vec<String>>,
+    /// 這個類型專用的信任的使用者：有設定時取代 `trusted_users` (建立者、`CONTEXT.md` 用它)
     #[serde(default)]
     pub trusted_users: Option<Vec<String>>,
     /// 開啟的 To-Do 觸發 ([`TRIGGERS`])：MR 為 `reviewer`、`mention`，Issue 為 `assignee`、`mention`。
@@ -76,6 +79,7 @@ impl Default for KindConfig {
         Self {
             allow_untrusted_creators: false,
             label: String::new(),
+            trigger_users: None,
             trusted_users: None,
             triggers: all_triggers(),
         }
@@ -101,7 +105,11 @@ pub struct Init {
     /// `https://host[:port]`：不含路徑、帳密、query
     pub url: String,
     pub token: String,
-    /// 可以觸發任務、其內容會放進 `CONTEXT.md` 的 GitLab username (小寫比對)
+    /// 觸發者：他們的 To-Do 觸發與 label 會交給 core，@bot 的留言是對 agent 說的話 (不分大小寫比對)。
+    /// 沒有這個欄位 (舊版 core) 時為空：沒有人能觸發 (fail closed)
+    #[serde(default)]
+    pub trigger_users: Vec<String>,
+    /// 信任的使用者：寫的內容可信 (建立者、`CONTEXT.md`)，但只當參考；不能觸發
     pub trusted_users: Vec<String>,
     pub bot_username: String,
     /// bot 可以 push 的分支前綴
@@ -133,6 +141,7 @@ impl std::fmt::Debug for Init {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Init")
             .field("url", &self.url)
+            .field("trigger_users", &self.trigger_users)
             .field("trusted_users", &self.trusted_users)
             .field("scope", &self.scope)
             .field("allow", &self.allow)
@@ -148,6 +157,11 @@ pub fn valid_username(s: &str) -> bool {
     (1..=255).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// 名單：最多 [`MAX_LIST`] 個 GitLab username (可以是空的)
+fn valid_names(list: &[String]) -> bool {
+    list.len() <= MAX_LIST && list.iter().all(|a| valid_username(a))
 }
 
 /// GitLab 的 namespace 路徑 (`group/sub/project`)：每段為英數與 `._-`，不可為 `.`、`..`，1..=255 字元。
@@ -283,12 +297,13 @@ impl KindConfig {
         if self.triggers.len() > TRIGGERS.len() || !self.triggers.iter().all(|t| TRIGGERS.contains(&t.as_str())) {
             return Err(format!("{name}: triggers must be a subset of {}", TRIGGERS.join(", ")));
         }
-        if let Some(l) = &self.trusted_users
-            && (l.len() > MAX_LIST || !l.iter().all(|a| valid_username(a)))
-        {
-            return Err(format!(
-                "{name}: trusted_users must be at most {MAX_LIST} GitLab usernames"
-            ));
+        for (field, list) in [
+            ("trigger_users", &self.trigger_users),
+            ("trusted_users", &self.trusted_users),
+        ] {
+            if list.as_ref().is_some_and(|l| !valid_names(l)) {
+                return Err(format!("{name}: {field} must be at most {MAX_LIST} GitLab usernames"));
+            }
         }
         Ok(())
     }
@@ -313,11 +328,11 @@ impl Init {
         if t.is_empty() || t.len() > 4095 || t.bytes().any(|b| !b.is_ascii_graphic()) {
             return Err("invalid token".into());
         }
-        if self.trusted_users.is_empty()
-            || self.trusted_users.len() > MAX_LIST
-            || !self.trusted_users.iter().all(|a| valid_username(a))
-        {
-            return Err(format!("trusted_users must be 1..={MAX_LIST} GitLab usernames"));
+        if !valid_names(&self.trigger_users) {
+            return Err(format!("trigger_users must be at most {MAX_LIST} GitLab usernames"));
+        }
+        if !valid_names(&self.trusted_users) {
+            return Err(format!("trusted_users must be at most {MAX_LIST} GitLab usernames"));
         }
         if !valid_username(&self.bot_username) {
             return Err("invalid bot_username".into());
@@ -366,14 +381,25 @@ impl Init {
         time::parse_rfc3339(&self.since).unwrap_or(i64::MAX)
     }
 
-    /// 這個類型實際使用的信任名單 (類型自己的有設定時取代全域的)。
+    /// 這個類型實際使用的觸發者 (類型自己的有設定時取代全域的)。
+    pub fn trigger_list(&self, kind: crate::gitlab::Kind) -> &[String] {
+        self.kind(kind).trigger_users.as_deref().unwrap_or(&self.trigger_users)
+    }
+
+    /// 這個類型實際使用的信任的使用者 (不含觸發者)。
     pub fn trusted_list(&self, kind: crate::gitlab::Kind) -> &[String] {
         self.kind(kind).trusted_users.as_deref().unwrap_or(&self.trusted_users)
     }
 
-    /// 在這個類型的信任名單內 (不分大小寫)。bot 自己也一樣：在名單內才算 (例如讓 agent 開的 MR 由另一個 agent 審查)。
+    /// 可以觸發這個類型的任務、@bot 的留言是指示 (只差 ASCII 大小寫視為同一人)。
+    /// bot 自己也一樣：在名單內才算 (例如讓 agent 開的 MR 由另一個 agent 審查)。
+    pub fn can_trigger(&self, kind: crate::gitlab::Kind, username: &str) -> bool {
+        self.trigger_list(kind).iter().any(|a| a.eq_ignore_ascii_case(username))
+    }
+
+    /// 寫的內容可信 (觸發者或信任的使用者；不分大小寫)。
     pub fn trusted(&self, kind: crate::gitlab::Kind, username: &str) -> bool {
-        self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(username))
+        self.can_trigger(kind, username) || self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(username))
     }
 
     pub fn kind(&self, kind: crate::gitlab::Kind) -> &KindConfig {
@@ -421,7 +447,8 @@ pub(crate) mod tests {
         Init {
             url: "https://gitlab.example.com".into(),
             token: "glpat-secret-token-value".into(),
-            trusted_users: vec!["alice".into()],
+            trigger_users: vec!["alice".into()],
+            trusted_users: Vec::new(),
             bot_username: "uran-bot".into(),
             branch_prefix: "uran/".into(),
             extra_branch_prefixes: Vec::new(),
@@ -508,10 +535,17 @@ pub(crate) mod tests {
     #[test]
     fn list_and_interval_bounds() {
         let names = |n: usize| (0..n).map(|i| format!("u{i}")).collect::<Vec<_>>();
-        for (n, ok) in [(0, false), (1, true), (100, true), (101, false)] {
+        // 觸發者、信任的使用者：各 0..=100 (空的觸發者為沒有人能觸發)
+        for (n, ok) in [(0, true), (1, true), (100, true), (101, false)] {
+            let mut c = sample();
+            c.trigger_users = names(n);
+            assert_eq!(c.validate().is_ok(), ok, "trigger_users {n}");
             let mut c = sample();
             c.trusted_users = names(n);
             assert_eq!(c.validate().is_ok(), ok, "trusted_users {n}");
+            let mut c = sample();
+            c.mr.trusted_users = Some(names(n));
+            assert_eq!(c.validate().is_ok(), ok, "mr.trusted_users {n}");
         }
         // 專案 id 與路徑合計 0..=100；群組 0..=100
         for (ids, paths, ok) in [(100, 0, true), (50, 50, true), (101, 0, false), (50, 51, false)] {
@@ -601,7 +635,7 @@ pub(crate) mod tests {
                 .contains("gitlab.allow.push is off")
         );
         let mut c = sample();
-        c.trusted_users = vec!["a b".into()];
+        c.trigger_users = vec!["a b".into()];
         assert!(c.validate().is_err());
         let mut c = sample();
         c.scope.project_paths = vec!["../x".into()];
@@ -717,25 +751,52 @@ pub(crate) mod tests {
         ] {
             assert!(!c.repo_url_allowed(bad), "{bad}");
         }
-        assert!(c.trusted(Kind::Mr, "Alice"));
-        assert!(!c.trusted(Kind::Mr, "mallory"));
-        // 類型自己的名單取代全域的 (另一類照用全域)；空名單表示這一類沒有人可信
-        c.issue.trusted_users = Some(vec!["Mallory".into()]);
-        assert!(c.trusted(Kind::Issue, "mallory") && !c.trusted(Kind::Issue, "alice"));
-        assert!(c.trusted(Kind::Mr, "alice") && !c.trusted(Kind::Mr, "mallory"));
-        c.mr.trusted_users = Some(vec![]);
-        assert!(!c.trusted(Kind::Mr, "alice"));
+        assert!(c.can_trigger(Kind::Mr, "Alice") && c.trusted(Kind::Mr, "Alice"));
+        assert!(!c.can_trigger(Kind::Mr, "mallory") && !c.trusted(Kind::Mr, "mallory"));
+        // 類型自己的名單取代全域的 (另一類照用全域)；空名單表示這一類沒有人能觸發
+        c.issue.trigger_users = Some(vec!["Mallory".into()]);
+        assert!(c.can_trigger(Kind::Issue, "mallory") && !c.can_trigger(Kind::Issue, "alice"));
+        assert!(c.can_trigger(Kind::Mr, "alice") && !c.can_trigger(Kind::Mr, "mallory"));
+        c.mr.trigger_users = Some(vec![]);
+        assert!(!c.can_trigger(Kind::Mr, "alice") && !c.trusted(Kind::Mr, "alice"));
         // bot 自己也只看名單
-        assert!(!c.trusted(Kind::Issue, &c.bot_username.clone()));
-        c.issue.trusted_users = Some(vec![c.bot_username.to_uppercase()]);
-        assert!(c.trusted(Kind::Issue, &c.bot_username.clone()));
+        assert!(!c.can_trigger(Kind::Issue, &c.bot_username.clone()));
+        c.issue.trigger_users = Some(vec![c.bot_username.to_uppercase()]);
+        assert!(c.can_trigger(Kind::Issue, &c.bot_username.clone()));
         // 名單的格式與上限
-        c.issue.trusted_users = Some(vec!["a b".into()]);
+        c.issue.trigger_users = Some(vec!["a b".into()]);
         assert!(c.validate().is_err());
-        c.issue.trusted_users = Some((0..=MAX_LIST).map(|i| format!("u{i}")).collect());
+        c.issue.trigger_users = Some((0..=MAX_LIST).map(|i| format!("u{i}")).collect());
         assert!(c.validate().is_err());
-        c.issue.trusted_users = Some((0..MAX_LIST).map(|i| format!("u{i}")).collect());
-        c.mr.trusted_users = None;
+        c.issue.trigger_users = Some((0..MAX_LIST).map(|i| format!("u{i}")).collect());
+        c.mr.trigger_users = None;
         assert!(c.validate().is_ok());
+    }
+
+    /// 信任的使用者只讓內容可信，不能觸發；只差 ASCII 大小寫視為同一人，外觀相近的字元不是
+    #[test]
+    fn trusted_users_cannot_trigger() {
+        let mut c = sample();
+        c.trusted_users = vec!["carol".into()];
+        c.mr.trusted_users = Some(vec!["dave".into()]);
+        assert!(c.trusted(Kind::Issue, "CAROL") && !c.can_trigger(Kind::Issue, "carol"));
+        assert!(c.trusted(Kind::Mr, "dave") && !c.can_trigger(Kind::Mr, "dave"));
+        assert!(!c.trusted(Kind::Mr, "carol"), "the MR list replaces the global one");
+        assert!(c.trusted(Kind::Mr, "alice"), "a trigger is trusted too");
+        for other in ["\u{0430}lice", "alice ", "a1ice", "alice\u{200b}", ""] {
+            assert!(
+                !c.can_trigger(Kind::Mr, other) && !c.trusted(Kind::Mr, other),
+                "{other:?}"
+            );
+        }
+        // 舊版 core 沒送 trigger_users：沒有人能觸發 (fail closed)
+        let v = serde_json::json!({"url":"https://gitlab.example.com","token":"t","trusted_users":["alice"],
+            "bot_username":"b","branch_prefix":"uran/",
+            "scope":{"project_ids":[1],"project_paths":[],"groups":[]},
+            "allow":{"review_mr":true,"process_issue":true,"comment":true,"issue_update":true,"clone":true,"push":true,"create_mr":true,"approve":false},
+            "mr":{"allow_untrusted_creators":false,"label":""},"issue":{"allow_untrusted_creators":false,"label":""},
+            "keep_repo_claude":[],"poll_secs":60,"since":"2026-01-01T00:00:00Z","internal_notes":true});
+        let old: Init = serde_json::from_value(v).unwrap();
+        assert!(old.trigger_users.is_empty() && !old.can_trigger(Kind::Mr, "alice") && old.trusted(Kind::Mr, "alice"));
     }
 }

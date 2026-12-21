@@ -207,7 +207,7 @@ uran secret list
 ```
 uran config get                                        # 所有設定的實際值
 uran config set agent.memory 16g
-uran config set gitlab.trusted_users alice,bob --yes   # 清單以 `,` 分隔 (agent.apt_packages 也可用空白)
+uran config set gitlab.trigger_users alice,bob --yes   # 清單以 `,` 分隔 (agent.apt_packages 也可用空白)
 uran config unset agent.memory                         # 恢復預設值
 ```
 
