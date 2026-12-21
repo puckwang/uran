@@ -130,10 +130,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");
   await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
   // 導覽：等你回答的數字與清單上的點
-  // 左側不顯示「N 個詢問等你回答」，只在對話列以點標示；頭像外框為執行中
+  // 左側不顯示「N 個詢問等你回答」，只在對話列以「等你」標籤標示；頭像外框為等你 (琥珀)
   await expect(nav.getByText(/詢問等你/)).toHaveCount(0);
-  await expect(nav.locator(".navc-row .navc-dot")).toHaveCount(1);
-  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/run/);
+  await expect(nav.locator(".navc-row .navc-wait")).toHaveText("等你");
+  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/av-ring-wait/);
   await card.getByRole("button", { name: "允許" }).click();
   await expect(card.locator(".ch-permit-r")).toContainText("已允許");
   await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
@@ -428,11 +428,19 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await page.setViewportSize({ width: 1400, height: 900 });
   const check = await guard(page);
   await request.get("/__e2e/coordinator");
+  // 其他測試可能已處理掉初始的待核准 (/__e2e/reset 不還原核准)
+  await request.get("/__e2e/approvals?reset=1");
   await login(page);
   const main = "00000000-0000-4000-8000-000000000001";
   await page.goto(`/#/chats/${main}`);
   const btn = page.getByRole("banner").getByRole("link", { name: /^待核准/ });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
+  // 有待核准：頂列按鈕醒目；這段對話的 Agent 的待核准列在輸入框上方，連到同一個右分割
+  await expect(btn).toHaveClass(/\bhot\b/);
+  const bar = page.locator(".ch-appr");
+  await expect(bar).toContainText("1 筆等你核准");
+  await expect(bar).toContainText("改 CI 的 push");
+  await expect(bar.getByRole("link", { name: "檢視並核准" })).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
   const side = page.getByRole("region", { name: "核准" });

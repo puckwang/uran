@@ -255,16 +255,16 @@ pub struct AgentEntry {
     /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
     #[serde(skip_serializing_if = "is_one")]
     pub parallel: u8,
-    /// 自動壓縮：0 關閉 (`DISABLE_AUTO_COMPACT`)，1–100 為開始的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)；
-    /// 省略時用 Claude Code 的預設。寫進 session.json 的 `env`
+    /// 自動壓縮：只有 0 (關閉，`DISABLE_AUTO_COMPACT`)；省略時開啟，以 `compact_tokens` 為容量。
+    /// 寫進 session.json 的 `env`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact: Option<u8>,
     /// 關掉的 Claude Code 內建 tool (`uran_web_proto::agents::BUILTIN_TOOLS`)：寫進 session.json 的 `permissions.deny`
     /// (只寫名稱，tool 從 context 拿掉)，session 與任務回合都套用
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
-    /// 以 token 數設定自動壓縮的 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`，[`COMPACT_TOKENS`] 範圍內)；
-    /// 1M context 下 `compact` 的百分比太粗時用這個。省略時用模型的 context
+    /// 自動壓縮的 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`，[`COMPACT_TOKENS`] 範圍內)；
+    /// 省略時為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     /// `false` 時關閉 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`)；省略為 Claude Code 的預設
@@ -281,6 +281,8 @@ pub struct AgentEntry {
 
 /// `compact_tokens` 的範圍
 pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = uran_web_proto::agents::COMPACT_TOKENS;
+/// `compact_tokens` 省略時的容量
+pub const DEFAULT_COMPACT_TOKENS: u32 = uran_web_proto::agents::DEFAULT_COMPACT_TOKENS;
 /// `read_gate` 的範圍 (0 另外允許)
 pub const READ_GATE: std::ops::RangeInclusive<u32> = uran_web_proto::agents::READ_GATE;
 /// `read_gate` 省略時的值 (bytes，約 1 萬 token)
@@ -294,15 +296,15 @@ impl AgentEntry {
         let mut set = |k: &str, v: String| {
             env.insert(k.into(), serde_json::Value::String(v));
         };
-        match self.compact {
-            Some(0) => set("DISABLE_AUTO_COMPACT", "1".into()),
-            Some(n @ 1..=100) => set("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", n.to_string()),
-            _ => {}
-        }
-        if self.compact != Some(0)
-            && let Some(t) = self.compact_tokens.filter(|t| COMPACT_TOKENS.contains(t))
-        {
-            set("CLAUDE_CODE_AUTO_COMPACT_WINDOW", t.to_string());
+        // 一律明確帶容量：Claude Code 的 `auto` 在 resume 已超過 400k 的對話時會放大到 1M
+        if self.compact == Some(0) {
+            set("DISABLE_AUTO_COMPACT", "1".into());
+        } else {
+            let t = self.compact_tokens.filter(|t| COMPACT_TOKENS.contains(t));
+            set(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                t.unwrap_or(DEFAULT_COMPACT_TOKENS).to_string(),
+            );
         }
         if self.context_1m == Some(false) {
             set("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1".into());
@@ -506,8 +508,8 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 uran_web_proto::agents::BUILTIN_TOOLS.join(", ")
             )));
         }
-        if a.compact.is_some_and(|c| c > 100) {
-            return Err(Error::new(format!("agents.{name}.compact must be between 0 and 100")));
+        if a.compact.is_some_and(|c| c != 0) {
+            return Err(Error::new(format!("agents.{name}.compact must be 0 (off)")));
         }
         if a.compact_tokens.is_some_and(|t| !COMPACT_TOKENS.contains(&t)) {
             return Err(Error::new(format!(
@@ -886,8 +888,8 @@ mod tests {
 
     #[test]
     fn compact_is_checked() {
-        let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 70").unwrap();
-        assert_eq!(parsed.compact, Some(70));
+        let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 0").unwrap();
+        assert_eq!(parsed.compact, Some(0));
         assert!(!toml::to_string(&AgentEntry::default()).unwrap().contains("compact"));
         assert!(toml::from_str::<AgentEntry>("compact = 300").is_err());
         assert!(toml::from_str::<AgentEntry>("compact = -1").is_err());
@@ -905,7 +907,18 @@ mod tests {
         );
         let one = |e: AgentEntry| check(&BTreeMap::new(), &BTreeMap::from([("a".to_string(), e)]));
         assert!(one(parsed).is_ok());
-        for t in [0, 19_999, 1_000_001, u32::MAX] {
+        // 百分比已移除：0 以外的 compact 拒絕
+        for c in [1, 70, 100] {
+            assert!(
+                one(AgentEntry {
+                    compact: Some(c),
+                    ..AgentEntry::default()
+                })
+                .is_err(),
+                "{c}"
+            );
+        }
+        for t in [0, 20_000, 99_999, 1_000_001, u32::MAX] {
             assert!(
                 one(AgentEntry {
                     compact_tokens: Some(t),

@@ -111,10 +111,12 @@ impl<'de> Deserialize<'de> for Parallel {
     }
 }
 
-/// `agents.<名稱>.compact_tokens` 的範圍 (自動壓縮的 context 容量，token)
-pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 20_000..=1_000_000;
+/// `agents.<名稱>.compact_tokens` 的範圍 (自動壓縮的 context 容量，token；Claude Code 的下限是 100k)
+pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
+/// `agents.<名稱>.compact_tokens` 省略時的容量 (Claude Code 在 1M 模型的 `auto`)
+pub const DEFAULT_COMPACT_TOKENS: u32 = 400_000;
 
-/// 自動壓縮：0 關閉，1–100 為開始壓縮的 context 百分比 (`agents.<名稱>.compact`)
+/// 自動壓縮：只有 0 (關閉；`agents.<名稱>.compact`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Compact(u8);
@@ -128,10 +130,10 @@ impl Compact {
 impl<'de> Deserialize<'de> for Compact {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let n = u8::deserialize(d)?;
-        if n <= 100 {
+        if n == 0 {
             Ok(Self(n))
         } else {
-            Err(serde::de::Error::custom("compact must be between 0 and 100"))
+            Err(serde::de::Error::custom("compact must be 0 (off)"))
         }
     }
 }
@@ -641,13 +643,13 @@ pub struct AgentSave {
     /// 同時執行的任務回合上限；省略為 1
     #[serde(default)]
     pub parallel: Parallel,
-    /// 自動壓縮 (0 關閉、1–100 門檻)；`null` 或省略為 Claude Code 的預設
+    /// 自動壓縮：0 關閉；`null` 或省略為開啟
     #[serde(default)]
     pub compact: Option<Compact>,
     /// 關掉的內建 tool；省略為不關
     #[serde(default)]
     pub disabled_tools: DisabledTools,
-    /// 自動壓縮的 context 容量 (token)；`null` 或省略為模型的 context
+    /// 自動壓縮的 context 容量 (token)；`null` 或省略為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(default)]
     pub compact_tokens: Option<CompactTokens>,
     /// `false` 關閉 1M context；`null` 或省略為 Claude Code 的預設
@@ -1051,13 +1053,13 @@ pub struct AgentDetail {
     /// 同時執行的任務回合上限
     #[serde(default = "one")]
     pub parallel: u8,
-    /// 自動壓縮 (0 關閉、1–100 門檻)；`None` 為 Claude Code 的預設
+    /// 自動壓縮：`Some(0)` 關閉；`None` 為開啟
     #[serde(default)]
     pub compact: Option<u8>,
     /// 關掉的內建 tool ([`BUILTIN_TOOLS`])
     #[serde(default)]
     pub disabled_tools: Vec<String>,
-    /// 自動壓縮的 context 容量 (token)；`None` 為模型的 context
+    /// 自動壓縮的 context 容量 (token)；`None` 為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(default)]
     pub compact_tokens: Option<u32>,
     /// `Some(false)` 關閉 1M context
@@ -1839,7 +1841,6 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
-            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"disabled_tools\":[]",
@@ -1850,7 +1851,7 @@ mod tests {
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
-                "\"coordinates\":[\"c\"],\"compact_tokens\":20000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":100000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
@@ -2053,6 +2054,10 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
+            // compact：百分比已移除，只接受 0 (關閉)
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":70"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":101"),
             // 關掉的 tool：不認得的名稱、大小寫與空白變形、萬用字元、帶規則、MCP、重複、null 都拒絕
             ok.replace(
@@ -2106,7 +2111,7 @@ mod tests {
             // compact_tokens：範圍外、負數、字串、小數；context_1m：非布林；subagent_model：選項注入、大小寫、空白、bidi
             ok.replace(
                 "\"coordinates\":[\"c\"]",
-                "\"coordinates\":[\"c\"],\"compact_tokens\":19999",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":99999",
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",

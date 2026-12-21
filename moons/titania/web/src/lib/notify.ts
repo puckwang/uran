@@ -61,7 +61,8 @@ function notify(pending: number): void {
  * 標題與通知 (筆數增加時才通知)。
  * 分頁隱藏時即時更新的串流關閉：開著通知時改以背景請求 (`X-Uran-Poll`，不延長 session) 每分鐘讀一次待核准數。
  */
-export function usePendingAlerts(pending: number | null, page = "") {
+/** `waiting`：等你回答的權限詢問數，只加進分頁標題的數字 (通知只看待核准) */
+export function usePendingAlerts(pending: number | null, page = "", waiting = 0) {
   const [pref] = useNotifyPref();
   const last = useRef<number | null>(null);
   const shown = useRef<number | null>(null);
@@ -72,8 +73,8 @@ export function usePendingAlerts(pending: number | null, page = "") {
   });
   useEffect(() => {
     if (pending !== null) shown.current = pending;
-    if (shown.current !== null) document.title = titleFor(shown.current, page);
-  }, [pending, page]);
+    if (shown.current !== null) document.title = titleFor(shown.current + waiting, page);
+  }, [pending, page, waiting]);
   useEffect(() => {
     if (pending !== null) observe.current(pending, pref === "on");
   }, [pending, pref]);

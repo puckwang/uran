@@ -1228,13 +1228,13 @@ async function handleApi(req, res, url) {
     const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward"];
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
-    if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 20000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
+    if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 100000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
     if (b.read_gate !== null && !(Number.isInteger(b.read_gate) && (b.read_gate === 0 || (b.read_gate >= 10000 && b.read_gate <= 1000000)))) return send(res, 400, { error: "invalid value", field: "read_gate" });
     // 同 proto 的 DisabledTools：內建 tool 名稱、不重複 (清單本身由 builtinTools.test.ts 與 proto 對照)
     if (!Array.isArray(b.disabled_tools) || b.disabled_tools.length > 30 || new Set(b.disabled_tools).size !== b.disabled_tools.length || !b.disabled_tools.every((t) => typeof t === "string" && /^[A-Z][A-Za-z]{1,31}$/.test(t))) return send(res, 400, { error: "invalid value", field: "disabled_tools" });
-    if (b.compact !== null && !(Number.isInteger(b.compact) && b.compact >= 0 && b.compact <= 100)) return send(res, 400, { error: "invalid value", field: "compact" });
+    if (b.compact !== null && b.compact !== 0) return send(res, 400, { error: "invalid value", field: "compact" });
     if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
     if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });

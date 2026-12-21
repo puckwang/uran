@@ -4744,48 +4744,61 @@ button.ov-quota:hover {
 .av-7 {
   background: #0f766e;
 }
-/* 狀態外框 (對話清單)：完成綠、執行中橘、閒置黑 (深色主題為淺灰)、封存灰、失敗紅 */
+/* 狀態外框 (對話清單、Thread)：顏色見 base.css 的 --st-*；執行中藍並轉圈、等你琥珀、完成綠、閒置黑 (深色主題為淺灰)、封存灰、失敗紅 */
 .av-ring {
   box-shadow: 0 0 0 1.5px var(--nav), 0 0 0 3px var(--av-ring);
 }
 .av-ring-done {
-  --av-ring: #16a34a;
+  --av-ring: var(--st-done);
 }
 .av-ring-run,
 .av-ring-live {
-  --av-ring: #ea580c;
+  --av-ring: var(--st-run);
 }
-/* 執行中：外框呼吸 (減少動態時不動) */
+.av-ring-wait {
+  --av-ring: var(--st-wait);
+}
+/* 執行中：外框上一段弧轉圈 (減少動態時不轉，只有藍色外框) */
+.av-ring-live {
+  position: relative;
+}
 @media (prefers-reduced-motion: no-preference) {
   .av-ring.av-ring-live {
-    animation: av-live 1.6s ease-in-out infinite;
+    box-shadow: 0 0 0 1.5px var(--nav), 0 0 0 3px color-mix(in srgb, var(--av-ring) 35%, transparent);
   }
-  .av-prog.av-ring-live svg {
-    animation: av-live-prog 1.6s ease-in-out infinite;
+  .av-ring.av-ring-live::after,
+  .av-prog.av-ring-live::after {
+    content: "";
+    position: absolute;
+    inset: -4.5px;
+    border-radius: 50%;
+    border: 3px solid transparent;
+    border-top-color: var(--av-ring);
+    border-right-color: var(--av-ring);
+    animation: av-spin 0.9s linear infinite;
+    pointer-events: none;
+  }
+  .av-prog.av-ring-live::after {
+    inset: -1px;
   }
 }
-@keyframes av-live {
-  50% {
-    box-shadow: 0 0 0 1.5px var(--nav), 0 0 0 3px var(--av-ring), 0 0 0 6px color-mix(in srgb, var(--av-ring) 30%, transparent);
-  }
-}
-@keyframes av-live-prog {
-  50% {
-    filter: drop-shadow(0 0 3px var(--av-ring));
+@keyframes av-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 .av-ring-idle {
   --av-ring: var(--fg);
 }
 .av-ring-off {
-  --av-ring: #9ca3af;
+  --av-ring: var(--st-off);
 }
 .av-ring-off.av {
   filter: grayscale(1);
   opacity: 0.7;
 }
 .av-ring-bad {
-  --av-ring: #dc2626;
+  --av-ring: var(--st-bad);
 }
 /* 計畫進度的外框：環的長度為完成比例，顏色為狀態 */
 .av-prog {
@@ -6641,4 +6654,53 @@ a.mode-chip:hover {
   .tk-flow > li + li::before {
     display: none;
   }
+}
+
+/* 對話輸入框上方的待核准 */
+.ch-appr {
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+.ch-appr-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--warn);
+}
+.ch-appr-head strong {
+  flex: 1;
+}
+.ch-appr-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.ch-appr-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ch-appr-act {
+  flex: none;
+  font-weight: 600;
+}
+.ch-appr-sum {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.ch-appr-more {
+  color: var(--dim);
 }

@@ -452,11 +452,10 @@ const MAX_TUNE_REASON: usize = 500;
 const MAX_ISSUE_TITLE: usize = 200;
 const MAX_ISSUE_BODY: usize = 6000;
 /// `tune_self` 可以調整的設定 (core 再檢查值的範圍)
-const TUNABLE: [&str; 7] = [
+const TUNABLE: [&str; 6] = [
     "model",
     "subagent_model",
     "parallel",
-    "compact",
     "compact_tokens",
     "context_1m",
     "read_gate",
@@ -950,11 +949,11 @@ pub fn tools() -> Value {
         },
         {
             "name": "tune_self",
-            "description": "Change one of your own low-risk settings to save usage (see usage_report for the allowed values): model, subagent_model, parallel, compact, compact_tokens, context_1m, read_gate; null restores the default. It applies from your next session. At most 10 changes in 24 hours. Permissions, network, secrets, environments and other agents cannot be changed here. Tell the user what you changed and why.",
+            "description": "Change one of your own low-risk settings to save usage (see usage_report for the allowed values): model, subagent_model, parallel, compact_tokens, context_1m, read_gate; null restores the default. It applies from your next session. At most 10 changes in 24 hours. Permissions, network, secrets, environments and other agents cannot be changed here. Tell the user what you changed and why.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "setting": {"type": "string", "enum": ["model", "subagent_model", "parallel", "compact", "compact_tokens", "context_1m", "read_gate"]},
+                    "setting": {"type": "string", "enum": ["model", "subagent_model", "parallel", "compact_tokens", "context_1m", "read_gate"]},
                     "value": {"description": "the new value, or null for the default"},
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_TUNE_REASON}
                 },
@@ -3436,6 +3435,8 @@ mod tests {
             r#"{"name":"usage_report","arguments":{"agent":"other"}}"#,
             r#"{"name":"tune_self","arguments":{"setting":"permission_mode","value":"auto","reason":"x"}}"#,
             r#"{"name":"tune_self","arguments":{"setting":"Model","value":"opus","reason":"x"}}"#,
+            // 自動壓縮的開關不開放 (只能調容量)
+            r#"{"name":"tune_self","arguments":{"setting":"compact","value":0,"reason":"x"}}"#,
             r#"{"name":"tune_self","arguments":{"setting":"environment","value":"open","reason":"x"}}"#,
             r#"{"name":"tune_self","arguments":{"setting":"model","value":"opus","reason":" "}}"#,
             r#"{"name":"tune_self","arguments":{"setting":"model","value":"opus"}}"#,
