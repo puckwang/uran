@@ -2561,7 +2561,9 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done: 2 i
 echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":"ok"}' ;;
 *) exec sleep 30 ;; esac"#,
         );
-        f.cfg.agents.get_mut("main").unwrap().coordinates = vec!["dev".into()];
+        let main = f.cfg.agents.get_mut("main").unwrap();
+        main.modes = vec!["coordinate".into()];
+        main.coordinates = vec!["dev".into()];
         f.cfg.agents.insert("dev".into(), Default::default());
         f.cfg.agents.insert("other".into(), Default::default());
         f
@@ -2793,6 +2795,85 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "我的");
     }
 
+    /// 指揮的範圍：沒開 coordinate 時所有指揮的 tool 都拒絕 (含自己)；開了時自己一律可以、清單內的可以、
+    /// `*` 為全部；清單外、不存在的 Agent、`*` 當名稱都拒絕
+    #[test]
+    fn coordinate_mode_and_scope_are_enforced() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let spawn = |f: &Fake, to: &str| {
+            let s = Store::open(&f.ctx.home).unwrap();
+            let from = super::super::threads::Origin {
+                agent: "main",
+                session: &session,
+                source: Some(&ip),
+            };
+            super::super::threads::op(
+                &s,
+                &f.ctx.home,
+                &f.cfg,
+                &from,
+                "spawn_thread",
+                json!({"agent": to, "text": "x"}),
+            )
+        };
+        let set = |f: &mut Fake, modes: &[&str], coordinates: &[&str]| {
+            let a = f.cfg.agents.get_mut("main").unwrap();
+            a.modes = modes.iter().map(|m| m.to_string()).collect();
+            a.coordinates = coordinates.iter().map(|m| m.to_string()).collect();
+            f.cfg.check().unwrap();
+        };
+        // 沒開 coordinate：清單有人也不行，自己也不行；其他指揮的 tool 也拒絕
+        set(&mut f, &[], &["dev"]);
+        for to in ["dev", "main"] {
+            let e = spawn(&f, to).unwrap_err();
+            assert!(e.0.contains("coordinate"), "{e:?}");
+        }
+        set(&mut f, &["tasks"], &["*"]);
+        assert!(spawn(&f, "dev").is_err(), "tasks is not coordinate");
+        {
+            let s = Store::open(&f.ctx.home).unwrap();
+            let from = super::super::threads::Origin {
+                agent: "main",
+                session: &session,
+                source: Some(&ip),
+            };
+            for name in ["list_threads", "read_thread", "message_thread", "close_thread"] {
+                let args = match name {
+                    "list_threads" => json!({}),
+                    "message_thread" => json!({"thread_id": main.id, "text": "x"}),
+                    _ => json!({"thread_id": main.id}),
+                };
+                let e = super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, name, args).unwrap_err();
+                assert!(e.0.contains("coordinate"), "{name}: {e:?}");
+            }
+            let e = super::super::threads::approve(&s, &f.cfg, &from, json!({"approval_id": 1, "approve": false}))
+                .unwrap_err();
+            assert!(e.0.contains("coordinate"), "{e:?}");
+        }
+        // 開了、清單空：只有自己
+        set(&mut f, &["coordinate"], &[]);
+        assert!(spawn(&f, "main").is_ok(), "itself");
+        assert!(spawn(&f, "dev").is_err());
+        // 清單內的
+        set(&mut f, &["coordinate"], &["dev"]);
+        assert!(spawn(&f, "dev").is_ok());
+        assert!(spawn(&f, "other").is_err());
+        // 全部
+        set(&mut f, &["coordinate"], &["*"]);
+        assert!(spawn(&f, "other").is_ok());
+        for bad in ["nobody", "*", "Other", "other "] {
+            assert!(spawn(&f, bad).is_err(), "{bad}");
+        }
+        drop(super::super::threads::take_queue(&Store::open(&f.ctx.home).unwrap()));
+        stop(&main.id, None);
+        settle(&f, &main.id);
+    }
+
     #[test]
     fn thread_tools_are_bound_to_the_coordinator_turn() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2821,8 +2902,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         }
         for bad in [
             json!({"agent": "other", "text": "x"}),
-            json!({"agent": "main", "text": "x"}),
             json!({"agent": "DEV", "text": "x"}),
+            json!({"agent": "Main", "text": "x"}),
+            json!({"agent": "*", "text": "x"}),
             json!({"agent": "nobody", "text": "x"}),
             json!({"agent": "dev", "text": "  \n"}),
             json!({"agent": "dev", "text": "x", "parent": "y"}),

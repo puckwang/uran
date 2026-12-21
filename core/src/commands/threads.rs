@@ -64,8 +64,14 @@ fn untrusted(store: &Store, c: &Chat) -> Result<bool> {
     super::web_chats::continues_untrusted(store, c)
 }
 
-/// 主對話：WebUI 開始、不是 Thread、不受信任時拒絕
-fn coordinator(store: &Store, c: &Caller) -> Result<()> {
+/// 主對話：Agent 開了指揮 (`modes` 含 `coordinate`)、WebUI 開始、不是 Thread、不受信任時拒絕
+fn coordinator(store: &Store, cfg: &Config, c: &Caller) -> Result<()> {
+    if !cfg.agents.get(&c.agent).is_some_and(|a| a.coordinates_on()) {
+        return Err(Error::new(format!(
+            "{} does not coordinate (agents.{}.modes has no coordinate)",
+            c.agent, c.agent
+        )));
+    }
     if c.chat.origin != "web" {
         return Err(Error::new("only a chat started in the WebUI can coordinate threads"));
     }
@@ -80,12 +86,10 @@ fn coordinator(store: &Store, c: &Caller) -> Result<()> {
     Ok(())
 }
 
-/// `coordinates` 列出的 Agent
+/// 可以指揮 `to`：自己、`coordinates` 列出的或 `coordinates = ["*"]` ([`crate::agents::AgentEntry::may_coordinate`])；
+/// `to` 要是設定內的 Agent
 fn may_direct(cfg: &Config, from: &str, to: &str) -> Result<()> {
-    let ok = cfg
-        .agents
-        .get(from)
-        .is_some_and(|a| a.coordinates.iter().any(|c| c == to));
+    let ok = cfg.agents.get(from).is_some_and(|a| a.may_coordinate(from, to));
     if !ok || !cfg.agents.contains_key(to) {
         return Err(Error::new(format!(
             "{from} may not direct {to} (agents.{from}.coordinates)"
@@ -179,7 +183,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
     match name {
         "spawn_thread" => {
             let a: SpawnArgs = args(a)?;
-            coordinator(store, &c)?;
+            coordinator(store, cfg, &c)?;
             let to = agent::parse_name(&a.agent)?;
             may_direct(cfg, &c.agent, to)?;
             let environment = cfg.agents[to].environment.clone();
@@ -210,7 +214,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
         }
         "message_thread" => {
             let a: MessageArgs = args(a)?;
-            coordinator(store, &c)?;
+            coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             may_direct(cfg, &c.agent, &t.agent)?;
             if !t.state.resting() || store.thread_is_queued(&t.id)? {
@@ -242,13 +246,13 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
         }
         "read_thread" => {
             let a: ThreadArgs = args(a)?;
-            coordinator(store, &c)?;
+            coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             read(store, home, &t)
         }
         "list_threads" => {
             let _: NoArgs = args(a)?;
-            coordinator(store, &c)?;
+            coordinator(store, cfg, &c)?;
             let list: Vec<Value> = store
                 .threads(&c.chat.id)?
                 .iter()
@@ -258,7 +262,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
         }
         "close_thread" => {
             let a: ThreadArgs = args(a)?;
-            coordinator(store, &c)?;
+            coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             may_direct(cfg, &c.agent, &t.agent)?;
             if !t.state.resting() || store.thread_is_queued(&t.id)? {
@@ -495,7 +499,7 @@ struct DecideArgs {
 /// 每回合最多 [`PARENT_PER_TURN`] 筆，[`PARENT_DELAY_MS`] 後才核准 (期間通知你，可取消)
 pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
-    coordinator(store, &c)?;
+    coordinator(store, cfg, &c)?;
     let a: DecideArgs = args(a)?;
     let id = a.approval_id;
     let refused = |why: &str| Error::new(format!("approval {id}: {why}; the user decides it"));

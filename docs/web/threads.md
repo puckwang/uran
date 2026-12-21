@@ -33,7 +33,11 @@ sequenceDiagram
 
 ### 誰能指揮
 
-- Agent 設定 [`coordinates`](../configuration.md#agentsname) 列出的 Agent 才能被它的對話指揮
+- Agent 開了[指揮](modes.md) ([`modes`](../configuration.md#agents名稱) 含 `coordinate`) 時，它的主對話可以指揮：
+    - 自己 (一律可以)
+    - [`coordinates`](../configuration.md#agents名稱) 列出的 Agent；`["*"]` 為全部 Agent
+- 每個 Agent 另設 Thread 最多幾層 ([`thread_depth`](../configuration.md#agents名稱))，目前仍只有兩層 (見下)
+- 沒開指揮時，指揮用的 tool (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 一律拒絕，也不列在 tool 清單
 - 主對話：這個 Agent 在 WebUI 開始的對話 (來源 `web`)
     - 任務回合的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
     - Thread 不能再開 Thread (只有兩層)

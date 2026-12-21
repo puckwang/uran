@@ -239,7 +239,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - session id 由 `list_agents` 列出，可冒用別的 session 回報用量
     - 「只有 claim 的 agent 能完成」、「`claim` 權限為詢問時要核准」只防誤操作，不防惡意 agent
 - **主對話可被冒用**：同上，同一個容器內的程序可帶主對話回合的 `X-Uran-Session` 呼叫 [Thread](web/threads.md) 的 tool
-    - 只能在主對話回合進行中、從那個 Environment 的 IP；對象只限主對話 Agent 的 `coordinates`
+    - 只能在主對話回合進行中、從那個 Environment 的 IP；主對話 Agent 要開了指揮，對象只限自己與它的 `coordinates` (`["*"]` 為全部 Agent)
     - Thread 用它自己 Agent 的權限，權限詢問只問使用者；被冒用時能做的事與主對話本身相同
     - `read_thread` 回的 Thread 文字可能含 Thread 讀到的不可信內容，主對話要當成資料
 - **誘餌檔可被察覺**：agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開
