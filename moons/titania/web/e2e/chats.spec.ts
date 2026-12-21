@@ -54,6 +54,8 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(pane.locator(".ch-hello")).toHaveText("M要 main 做什麼？");
   await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
+  // Agent 選單旁標出開著的模式 (main 開著指揮)
+  await expect(pane.getByLabel("main 開著的模式")).toHaveText("指揮");
   await expect(pane.locator(".cmp-tools .tag")).toHaveCount(0);
   const first = pane.getByRole("textbox", { name: "第一句" });
   await expect(first).toBeFocused();

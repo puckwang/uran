@@ -67,6 +67,8 @@ import { Approvals } from "./Approvals";
 import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
 import { useSeen } from "../lib/unread";
+import { modeTags } from "../lib/modes";
+import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration } from "../lib/usage";
@@ -387,6 +389,23 @@ function ModelTag({ agent, used }: { agent: string; used?: string | null }) {
   );
 }
 
+/** 新對話：Agent 開著的工作模式 (對話以外的；例「指揮」) */
+function AgentModeMarks({ agent }: { agent: string }) {
+  const m = useAgentModes("auto");
+  const on = agent === "" ? null : m.modesOf(agent);
+  const tags = on ? modeTags(on) : [];
+  if (tags.length === 0) return null;
+  return (
+    <span className="cmp-modes" aria-label={`${clean(agent)} 開著的模式`}>
+      {tags.map((t) => (
+        <span key={t} className="cmp-mode">
+          {t}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   const loaded = useAgentList();
@@ -448,6 +467,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
               {names.length > 0 && (
                 <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && setPicked(v)} />
               )}
+              <AgentModeMarks agent={agent} />
               <ModelTag agent={agent} />
             </>
           }

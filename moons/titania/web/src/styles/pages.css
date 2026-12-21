@@ -4884,6 +4884,16 @@ button.ov-quota:hover {
 .cmp-agent {
   min-width: 140px;
 }
+.cmp-modes {
+  display: inline-flex;
+  gap: 4px;
+}
+.cmp-mode {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--dim);
+}
 .cmp-send {
   flex: none;
   width: 32px;
