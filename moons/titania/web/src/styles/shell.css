@@ -391,20 +391,31 @@ a.menu-item {
   background: var(--dim);
 }
 .navc-dot.warn {
-  background: var(--warn-dot);
+  background: var(--st-wait);
 }
 .navc-dot.done {
-  background: #16a34a;
+  background: var(--st-done);
 }
 .navc-dot.bad {
-  background: var(--bad, #dc2626);
+  background: var(--st-bad);
+}
+/* 等你處理 (權限詢問)：琥珀色標籤，不動但醒目 */
+.navc-wait {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 700;
+  background: var(--st-wait);
+  color: #1b2130;
 }
 .navc-row.unread .navc-row-t {
   font-weight: 600;
   color: var(--fg);
 }
 .navc-dot.run {
-  background: var(--pri);
+  background: var(--st-run);
 }
 .navc-empty {
   padding: 6px 16px;

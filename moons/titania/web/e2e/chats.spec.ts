@@ -128,10 +128,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");
   await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
   // 導覽：等你回答的數字與清單上的點
-  // 左側不顯示「N 個詢問等你回答」，只在對話列以點標示；頭像外框為執行中
+  // 左側不顯示「N 個詢問等你回答」，只在對話列以「等你」標籤標示；頭像外框為等你 (琥珀)
   await expect(nav.getByText(/詢問等你/)).toHaveCount(0);
-  await expect(nav.locator(".navc-row .navc-dot")).toHaveCount(1);
-  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/run/);
+  await expect(nav.locator(".navc-row .navc-wait")).toHaveText("等你");
+  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/av-ring-wait/);
   await card.getByRole("button", { name: "允許" }).click();
   await expect(card.locator(".ch-permit-r")).toContainText("已允許");
   await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");

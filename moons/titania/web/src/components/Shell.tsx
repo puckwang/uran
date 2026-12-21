@@ -263,7 +263,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     sideChat === null ? href({ page: "approvals" }) : sideApprovals ? href({ page: "chats", id: sideChat }) : href({ page: "chats", id: sideChat, side: SIDE_APPROVALS });
   const icons = useAgentIcons();
   const pageName = PAGE_NAMES[route.page] ?? "";
-  usePendingAlerts(data ? pending : null, pageName);
+  usePendingAlerts(data ? pending : null, pageName, waiting);
   const name = clean(user);
   // 換頁、變寬時關閉抽屜
   useEffect(() => setDrawer(false), [route, narrow]);

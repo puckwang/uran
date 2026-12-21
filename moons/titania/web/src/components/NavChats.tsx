@@ -32,7 +32,7 @@ export function chatRing(state: string): AvatarRing {
     case "running":
       return "live";
     case "waiting":
-      return "run";
+      return "wait";
     case "failed":
       return "bad";
     case "closed":
@@ -45,7 +45,9 @@ export function chatRing(state: string): AvatarRing {
 /** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的 */
 export function navChats<T extends { parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = ""): { open: T[]; archived: T[] } {
   const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
-  return { open: shown.filter((c) => c.state !== "closed"), archived: shown.filter((c) => c.state === "closed") };
+  // 等你處理的排在最上面 (其餘維持原本的順序)
+  const open = shown.filter((c) => c.state !== "closed");
+  return { open: [...open.filter((c) => c.state === "waiting"), ...open.filter((c) => c.state !== "waiting")], archived: shown.filter((c) => c.state === "closed") };
 }
 
 function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
@@ -60,7 +62,7 @@ function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: C
           {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        {c.state === "waiting" && <span className="navc-dot warn" aria-hidden="true" />}
+        {c.state === "waiting" && <span className="navc-wait">等你</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
       <ChatRowMenu c={c} onRename={() => onRename(c)} onChanged={onChanged} />
