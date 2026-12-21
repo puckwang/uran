@@ -124,6 +124,10 @@ pub struct Init {
     /// 保留的 repo Claude 設定層 (其餘以 sparse-checkout 排除)：`claude_md`、`claude_rules`、`claude_dir`、`mcp`
     pub keep_repo_claude: Vec<String>,
     pub poll_secs: u64,
+    /// 輪詢 To-Do 與觸發 label (有 Agent 開了任務佇列時 core 才設 `true`；之後以 `set_poll` 切換)。
+    /// 沒有這個欄位時為 `false`：不輪詢 (fail closed)
+    #[serde(default)]
+    pub poll: bool,
     /// 啟用時間 (RFC 3339)：之前建立的 To-Do 不處理
     pub since: String,
     /// 留言為 internal note (預設)
@@ -472,6 +476,7 @@ pub(crate) mod tests {
             issue: KindConfig::default(),
             keep_repo_claude: vec!["claude_md".into()],
             poll_secs: 60,
+            poll: true,
             since: "2026-11-01T00:00:00Z".into(),
             internal_notes: true,
             state_labels: false,
@@ -675,6 +680,16 @@ pub(crate) mod tests {
             "keep_repo_claude":["claude_md"],
             "poll_secs":60,"since":"s","internal_notes":true});
         assert!(serde_json::from_value::<Init>(v.clone()).is_ok());
+        // poll：省略為不輪詢；型別不符拒絕
+        assert!(!serde_json::from_value::<Init>(v.clone()).unwrap().poll);
+        let mut on = v.clone();
+        on["poll"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Init>(on).unwrap().poll);
+        for bad in [serde_json::json!("true"), serde_json::json!(1), serde_json::Value::Null] {
+            let mut b = v.clone();
+            b["poll"] = bad.clone();
+            assert!(serde_json::from_value::<Init>(b).is_err(), "{bad}");
+        }
         // 未知欄位 (頂層、allow、類型設定)：拒絕
         for ptr in ["", "/allow", "/mr"] {
             let mut bad = v.clone();

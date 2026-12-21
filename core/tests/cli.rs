@@ -1060,6 +1060,24 @@ fn tasks_are_managed_without_the_daemon() {
         run(&e, &e.home, &["task", "add", "t"], Some(&big)).status.code(),
         Some(2)
     );
+    // 指定給 Agent：只限開了任務佇列的 (--modes 的 chat 可寫可不寫；大小寫不同的模式拒絕)
+    ok(&["agent", "chatty", "--effort", "high"], None);
+    ok(&["agent", "queue", "--modes", "chat,tasks"], None);
+    let out = run(&e, &e.home, &["agent", "queue", "--modes", "Tasks"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let out = run(&e, &e.home, &["task", "add", "t", "--agent", "chatty"], Some(""));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("chatty has the task queue off"),
+        "{}",
+        stderr(&out)
+    );
+    ok(&["task", "add", "t", "--agent", "queue"], Some(""));
+    let settings = std::fs::read_to_string(e.uran.join("settings.toml")).unwrap();
+    assert!(
+        settings.contains("modes = [\"tasks\"]") && settings.contains("effort = \"high\""),
+        "{settings}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

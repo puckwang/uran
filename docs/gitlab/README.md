@@ -52,13 +52,14 @@ uran start
 - `--yes`：放寬時需要，見[各鍵](configuration.md)
     - 放寬：啟用、改網址、bot 或分支前綴、觸發者或信任的使用者多了人
     - 擴大範圍或能力、改為公開留言、核准關卡改為 `auto`
-- **輪詢**：每 `gitlab.poll_interval` 秒
+- **輪詢**：每 `gitlab.poll_interval` 秒；只在有 Agent 開了[任務佇列](../web/modes.md)時進行
     - 處理後把 To-Do 標為 done
+    - 沒有 Agent 開任務佇列時不輪詢，To-Do 留在 GitLab；開關後 10 秒內生效
 - **套用**：改 `gitlab.*` 或秘密後執行 `uran start` 或 `uran agent`
     - 重建 oberon 與 egress-oberon，並重啟 core daemon
 - **bot 帳號**：用**獨立的使用者帳號**，見[建立 bot token](#建立-bot-token)
     - 用自己的帳號時，自己對自己的 @ 或指派不會產生 To-Do
-- `uran status`：`gitlab poll:` 一行：最後一次輪詢的時間與結果
+- `uran status`：`gitlab poll:` 一行：最後一次輪詢的時間與結果 (沒有 Agent 開任務佇列時為 `gitlab polling: off`)
     - 待處理的 To-Do 數與新任務數
     - 失敗時附原因
     - 超過 3 個間隔沒有回報時標示 STALE

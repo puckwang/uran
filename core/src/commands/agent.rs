@@ -636,8 +636,9 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         effort,
     } = set;
     let name = parse_name(name)?.to_string();
-    let _lock = super::policy::lock_and_reload(ctx)?;
+    // ensure_agent 自己取全域鎖 (不可重入)：先建立，再取鎖重讀
     ensure_agent(ctx, &name)?;
+    let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
     let entry = cfg
         .agents

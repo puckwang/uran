@@ -1001,6 +1001,8 @@ pub struct Link {
     inflight: Mutex<std::collections::HashSet<String>>,
     /// 測試以 http 的假 GitLab 執行
     pub insecure_for_tests: bool,
+    /// 輪詢 To-Do 與觸發 label (`init` 的 `poll`、`set_poll`)；預設與連線中斷時為否
+    polling: std::sync::atomic::AtomicBool,
 }
 
 /// 進行中的工作中 repo 的 key：路徑以小寫正規化 (workspace 可能在不分大小寫的 APFS 上，`App` 與 `app` 是同一個
@@ -1041,6 +1043,7 @@ impl Link {
             git,
             inflight: Mutex::new(Default::default()),
             insecure_for_tests,
+            polling: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1076,6 +1079,11 @@ impl Link {
 
     pub async fn ready(&self) -> Option<Arc<Ready>> {
         self.ready.read().await.clone()
+    }
+
+    /// core 要求輪詢 To-Do 與觸發 label (有 Agent 開了任務佇列)
+    pub fn polling(&self) -> bool {
+        self.polling.load(Ordering::SeqCst)
     }
 
     /// 一次輪詢的結果交給 core (`uran status`、daemon.log)；不需確認，連線中斷時丟棄。
@@ -1163,8 +1171,24 @@ impl Link {
                         cfg.bot_username
                     ));
                 }
+                self.polling.store(cfg.poll, Ordering::SeqCst);
                 *self.ready.write().await = Some(Arc::new(Ready { cfg, gl }));
                 Ok(json!({}))
+            }
+            // 有沒有 Agent 開任務佇列 (core 在設定改變時送)：關閉時不輪詢 To-Do 與觸發 label
+            "set_poll" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct SetPoll {
+                    enabled: bool,
+                }
+                // object 以外 (serde 也接受的 `[false]` 等) 拒絕
+                let a: SetPoll = Some(req.args)
+                    .filter(Value::is_object)
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .ok_or_else(|| "invalid set_poll arguments".to_string())?;
+                self.polling.store(a.enabled, Ordering::SeqCst);
+                Ok(json!({"enabled": a.enabled}))
             }
             "checkout" | "fetch_discussion" => {
                 let a: CheckoutArgs =
@@ -2296,7 +2320,8 @@ impl Link {
             c.tx = None;
             c.acks.clear();
             drop(c);
-            // 設定與 token 只在連線期間有效
+            // 設定與 token、輪詢與否只在連線期間有效
+            self.polling.store(false, Ordering::SeqCst);
             *self.ready.write().await = None;
         }
         true
@@ -2325,6 +2350,36 @@ mod bounds {
         assert!(link.claim(&["push/main/7/uran/x".to_string()]).await);
         link.release(&checkout).await;
         assert!(link.claim(&[repo_key("main", "gitlab/APP")]).await);
+    }
+
+    /// 輪詢只在 core 要求時進行：預設不輪詢；`set_poll` 切換，參數不合 (型別、未知欄位、缺少) 時拒絕且不變
+    #[tokio::test]
+    async fn polling_follows_set_poll() {
+        let link = Link::new("/w".into(), "/s".into(), "/m".into(), Git::FILE_FOR_TESTS, false);
+        assert!(!link.polling(), "off until core asks");
+        let set = |args: Value| Request {
+            _id: 1,
+            op: "set_poll".into(),
+            args,
+        };
+        assert_eq!(
+            link.handle(set(json!({"enabled": true}))).await,
+            Ok(json!({"enabled": true}))
+        );
+        assert!(link.polling());
+        for bad in [
+            json!({"enabled": "false"}),
+            json!({"enabled": 0}),
+            json!({"enabled": null}),
+            json!({}),
+            json!({"enabled": false, "x": 1}),
+            json!([false]),
+        ] {
+            assert!(link.handle(set(bad.clone())).await.is_err(), "{bad}");
+            assert!(link.polling(), "{bad}: unchanged");
+        }
+        link.handle(set(json!({"enabled": false}))).await.unwrap();
+        assert!(!link.polling());
     }
 
     #[test]

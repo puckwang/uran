@@ -1493,7 +1493,11 @@ pub fn status(ctx: &Context) -> Result<()> {
         Err(_) => println!("core daemon: starting"),
     }
     let gitlab = &ctx.cfg.gitlab;
-    if gitlab.enabled {
+    if gitlab.enabled && !crate::agents::any_tasks(&ctx.cfg.agents) {
+        println!(
+            "gitlab polling: off (no agent has the task queue on: uran agent <name> --modes tasks); GitLab tools still work"
+        );
+    } else if gitlab.enabled {
         println!(
             "{}",
             poll_status(

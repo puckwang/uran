@@ -28,11 +28,11 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | tool | 參數 | 結果 | 等 core |
 |---|---|---|---|
 | `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務；自己 claim 中的任務有 `ask_human` 的問答時帶 `questions` (任務回合由 daemon 直接 claim，從這裡拿到回答) | |
-| | | 前者不含指定給別的 agent 的 | |
+| | | 前者不含指定給別的 agent 的；未指派的只列給開了任務佇列的 agent | |
 | | | `new_triggers`：處理中又被 @ 或再次觸發的次數 | |
 | `claim_task` | `id` | 完整任務，含內文 | |
 | | `approval_id`：選用 | 只能 claim 等待中的任務 | |
-| | | 未指派的依 `claim` 權限：詢問或不受信任時第一次回傳 `pending_approval`，拒絕時錯誤 | |
+| | | 未指派的只限開了任務佇列的 agent，再依 `claim` 權限：詢問或不受信任時第一次回傳 `pending_approval`，拒絕時錯誤 | |
 | `complete_task` | `id` | 只能完成自己 claim 的任務 | |
 | | `status`：`done`、`failed` | agent 名稱可偽造，見 [Task List](../../../docs/tasks.md) | |
 | | `result`：UTF-8 ≤ 64 KiB | | |

@@ -21,6 +21,7 @@
 - Agent 的工作模式 (`agents.<名稱>.modes`：對話一律開，另可開 `coordinate` 指揮、`tasks` 任務佇列)、Thread 層數 (`thread_depth`，1–3) 與 `effort` (`CLAUDE_CODE_EFFORT_LEVEL`)；CLI 為 `uran agent <名稱> --modes`、`--thread-depth`、`--effort`，WebUI 的 Agent API 一併提供
 
 ### Changed
+- **不相容**：只有開了任務佇列 (`modes` 含 `tasks`) 的 Agent 能接未指派的任務 (`list_tasks`、`claim_task`)，也只有它們能被指派任務 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始)；沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label (To-Do 不再被標為 done)
 - **不相容**：Thread 的指揮改由工作模式開關：Agent 開了指揮 (`modes` 含 `coordinate`) 才能開 Thread，自己一律可以，`coordinates` 為可指揮的其他 Agent (`["*"]` 為全部)；遷移 `2026122120_work_modes` 讓 `coordinates` 有值的 Agent 開指揮，其他 Agent 只有對話
 - **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → GitLab)
     - 觸發者：@bot、觸發 label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話；預設沒有人

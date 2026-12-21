@@ -45,6 +45,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 名單各最多 100 個 username，可以是空的
     - `keep_repo_claude`：`claude_md`、`claude_dir`、`mcp`
     - `poll_secs`：60..3600
+    - `poll`：選用，輪詢 To-Do 與觸發 label；省略為 `false` (不輪詢，GitLab 的請求照常)
     - `since`、`internal_notes`、`state_labels`
     - `force_push_branches`：選用，可以 force push 的分支 pattern
         - `*` 萬用字元，最多 100
@@ -53,6 +54,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 先以 `GET /user` 確認 token 的擁有者等於 `bot_username`，大小寫不分
         - 不同或讀不到時拒絕
         - 驗證失敗時，core 中斷連線並重試
+- `set_poll` (`enabled`：布林)：開關 To-Do 與觸發 label 的輪詢；core 在有沒有 Agent 開任務佇列改變時送
+    - 不是 object、型別不符、未知欄位時拒絕，開關不變
+    - 連線中斷時回到不輪詢；`result`：`{enabled}`
 - `checkout` (`agent`、`project_id`、`iid`)
     - `kind`：`mr`、`issue`
     - `note_id`：選用，觸發的留言

@@ -1579,10 +1579,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 等待中的任務：指定給自己的，與沒有指定、可以接手的 (接手的權限不是拒絕)；
             // 要核准才能接手的 (claim_task 的 may_take 為否) 標 needs_approval
             let g = env.gitlab();
-            let known = env.config().agents.contains_key(agent);
+            let cfg = env.config();
+            let known = cfg.agents.contains_key(agent);
+            // 沒開任務佇列的 Agent 不列未指派的任務 (指定給自己的、自己 claim 的照列)
+            let queue = takes_unassigned(&cfg, agent);
             let open = g.permission("claim") != crate::config::Permission::Deny;
             let direct = |t: &Task| may_take(&g, agent, t) && (known || t.assignee.as_deref() == Some(agent));
-            for t in store.list_for(agent, |t| direct(t) || (open && t.assignee.is_none()))? {
+            let listed = |t: &Task| (queue || t.assignee.is_some()) && (direct(t) || (open && t.assignee.is_none()));
+            for t in store.list_for(agent, listed)? {
                 if a.kind.as_deref().is_some_and(|k| k != task_kind(&t)) {
                     continue;
                 }
@@ -1614,6 +1618,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
             if t.assignee.as_deref().is_some_and(|x| x != agent) {
                 return Err(Error::new(format!("task {id} is assigned to another agent")));
+            }
+            // 接單：未指派的任務只有開了任務佇列的 Agent 能 claim (core 直接 claim 的任務回合、指定給自己的不受限)
+            if t.assignee.is_none() && !takes_unassigned(&env.config(), agent) {
+                return Err(Error::new(format!(
+                    "task {id} is not assigned to you and {agent} has the task queue off (agents.{agent}.modes has no tasks); ask the user to assign it"
+                )));
             }
             if let Some(ext) = &t.ext {
                 still_allowed(&env.gitlab(), &t.source, ext)?;
@@ -2817,6 +2827,21 @@ pub const ASK_ACTION: &str = "ask";
 const MAX_PENDING_ASKS: i64 = 3;
 /// 相關 MR、套件請求的原因、提問的字元數上限
 const MAX_REASON: usize = 1000;
+
+/// 從佇列接未指派的任務：Agent 開了任務佇列 (`modes` 含 `tasks`)。設定外的名稱、讀不到設定 (預設的空設定) 時為否
+pub(super) fn takes_unassigned(cfg: &crate::config::Config, agent: &str) -> bool {
+    cfg.agents.get(agent).is_some_and(crate::agents::AgentEntry::tasks_on)
+}
+
+/// Agent 沒開任務佇列時拒絕把任務指定或交給它 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始、轉移)
+pub(super) fn require_task_queue(cfg: &crate::config::Config, agent: &str) -> Result<()> {
+    if takes_unassigned(cfg, agent) {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "{agent} has the task queue off; turn it on first (uran agent {agent} --modes …,tasks or the Agent page)"
+    )))
+}
 
 /// agent 可以直接接手 (不經核准)：任務指定給它；或沒有指定給別人、接手的權限 (`gitlab.allow.claim`、`gitlab.approval.claim`)
 /// 為允許、而且任務不是不受信任的 (不受信任的任務一律經使用者核准)
@@ -4619,9 +4644,10 @@ pub fn miranda_channel(
     res
 }
 
-/// oberon 的 `init`：GitLab 設定與 bot token。
-pub fn oberon_init(gitlab: &GitlabConfig, token: &str) -> Value {
+/// oberon 的 `init`：GitLab 設定與 bot token；`poll`：輪詢 To-Do 與觸發 label ([`poll_wanted`])。
+pub fn oberon_init(gitlab: &GitlabConfig, token: &str, poll: bool) -> Value {
     let mut v = json!({
+        "poll": poll,
         "url": gitlab.url,
         "token": token,
         "trigger_users": gitlab.trigger_users,
@@ -4643,24 +4669,57 @@ pub fn oberon_init(gitlab: &GitlabConfig, token: &str) -> Value {
 fn oberon_session(ctx: &Context, link: &Oberon, token: &str) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     let child = spawn_control(ctx, oberon::CONTAINER, "/oberon")?;
-    oberon_channel(child, link, &store, &ctx.cfg.gitlab, token)
+    oberon_channel(child, link, &store, &ctx.cfg.gitlab, token, poll_wanted(&ctx.home))
 }
 
+/// oberon 要不要輪詢 To-Do 與觸發 label：有任何 Agent 開了任務佇列。每次重讀設定；讀不到時不輪詢 (fail closed)
+pub fn poll_wanted(home: &crate::home::Home) -> bool {
+    crate::config::Config::load_readonly(home).is_ok_and(|c| crate::agents::any_tasks(&c.agents))
+}
+
+/// 輪詢的開關與設定對齊 ([`POLL_SYNC`] 一次)：連線時 `init` 已帶當時的值；之後每次重讀設定送 `set_poll`
+/// (重送同樣的值沒有作用；不比對上次的值，重新連線的空檔也不會留下舊值)。`sent` 只用來在值改變時寫 log
+pub fn sync_poll(home: &crate::home::Home, link: &Oberon, sent: &mut Option<bool>) {
+    if !link.connected_now() {
+        return;
+    }
+    let want = poll_wanted(home);
+    match link.call("set_poll", json!({"enabled": want}), oberon::COMMENT_TIMEOUT) {
+        Ok(_) if *sent != Some(want) => {
+            dlog!(
+                "gitlab: polling {}",
+                if want {
+                    "on"
+                } else {
+                    "off (no agent has the task queue on)"
+                }
+            );
+            *sent = Some(want);
+        }
+        Ok(_) => {}
+        Err(e) => dlog!("gitlab: set_poll: {}", sanitize::terminal_safe(&e.0)),
+    }
+}
+
+/// 輪詢開關對齊設定的間隔 (Agent 的任務佇列開關最晚這麼久後生效)
+pub const POLL_SYNC: Duration = Duration::from_secs(10);
+
 /// 一條 oberon 控制通道：`child` 是已啟動的 `oberon control` (正式為 `exec -i uran-oberon`)。
-/// 先送 `init` (設定與 token)，之後處理請求的回覆與事件；結束時停止 `child`。
+/// 先送 `init` (設定、token 與要不要輪詢)，之後處理請求的回覆與事件；結束時停止 `child`。
 pub fn oberon_channel(
     mut child: std::process::Child,
     link: &Oberon,
     store: &Store,
     cfg: &GitlabConfig,
     token: &str,
+    poll: bool,
 ) -> Result<()> {
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(Error::new("oberon control: no stdio"));
     };
-    let res = link.serve(store, cfg, oberon_init(cfg, token), stdout, Box::new(stdin));
+    let res = link.serve(store, cfg, oberon_init(cfg, token, poll), stdout, Box::new(stdin));
     let _ = child.kill();
     let _ = child.wait();
     res
@@ -4872,6 +4931,14 @@ pub fn run(ctx: &Context) -> Result<()> {
         });
         if let (Some(link), Some(token)) = (&link, &token) {
             scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, link, token)));
+            // To-Do 與觸發 label 的輪詢：有 Agent 開了任務佇列才進行 (設定改變後最晚 POLL_SYNC 生效)
+            scope.spawn(move || {
+                let mut sent = None;
+                loop {
+                    std::thread::sleep(POLL_SYNC);
+                    sync_poll(&ctx.home, link, &mut sent);
+                }
+            });
             // `gitlab:` 來源的 skill、plugin：WebUI 直接用這條連線，CLI 經 `~/.uran/gitlab-fetch/` 的請求
             super::gitlab_src::set_link(link.clone());
             scope.spawn(move || {
@@ -5771,6 +5838,7 @@ mod tests {
         cfg.gitlab.bot_username = "uran-bot".into();
         cfg.gitlab.groups = vec!["g".into()];
         cfg.gitlab.mr.allow_untrusted_creators = true;
+        cfg.agents.insert("main".into(), agent_cfg());
         cfg.save(&home).unwrap();
         let calls = Arc::new(Mutex::new(vec![]));
         let env = Env {
@@ -8905,8 +8973,116 @@ mod tests {
         }
     }
 
+    /// 測試用的 Agent：開了任務佇列 (可接未指派的任務)
     fn agent_cfg() -> crate::agents::AgentEntry {
-        crate::agents::AgentEntry::default()
+        crate::agents::AgentEntry {
+            modes: vec!["tasks".into()],
+            ..Default::default()
+        }
+    }
+
+    /// oberon 的輪詢：有 Agent 開了任務佇列才輪詢；設定讀不到 (壞掉、權限) 時不輪詢；init 帶這個值
+    #[test]
+    fn polling_follows_the_task_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        assert!(!poll_wanted(&home), "no settings: no agents");
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert(
+            "lead".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["coordinate".into()],
+                ..Default::default()
+            },
+        );
+        cfg.save(&home).unwrap();
+        assert!(!poll_wanted(&home), "coordinate only");
+        cfg.agents.insert("queue".into(), agent_cfg());
+        cfg.save(&home).unwrap();
+        assert!(poll_wanted(&home));
+        // 手動改壞 (大小寫不同的模式、無法解析)：讀不到設定，不輪詢
+        let path = home.path("settings.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("\"tasks\"", "\"Tasks\"")).unwrap();
+        assert!(!poll_wanted(&home), "invalid mode");
+        std::fs::write(&path, "agents = [").unwrap();
+        assert!(!poll_wanted(&home), "unreadable");
+        let g = GitlabConfig::default();
+        assert_eq!(oberon_init(&g, "t", true)["poll"], true);
+        assert_eq!(oberon_init(&g, "t", false)["poll"], false);
+    }
+
+    /// 沒開任務佇列的 Agent：不列、不能 claim 未指派的任務 (大小寫、空白的 modes、設定外的名稱也一樣)；
+    /// 指定給自己的照常 claim 與完成
+    #[test]
+    fn agents_without_the_task_queue_take_only_assigned_tasks() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("chatty".into(), crate::agents::AgentEntry::default());
+        cfg.agents.insert(
+            "lead".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["coordinate".into()],
+                ..Default::default()
+            },
+        );
+        // 不合規則的 modes (設定的檢查之前就存在的值) 也不算開
+        for (n, m) in [("upper", "Tasks"), ("spaced", "tasks ")] {
+            cfg.agents.insert(
+                n.into(),
+                crate::agents::AgentEntry {
+                    modes: vec![m.into()],
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.agents.insert("queue".into(), agent_cfg());
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |agent: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let open = s.add("open", "", "user").unwrap();
+        let mine = s.add_for("mine", "", "user", Some("chatty")).unwrap();
+        for agent in ["chatty", "lead", "upper", "spaced", "ghost"] {
+            let listed = call(agent, "list_tasks", json!({}));
+            assert!(
+                !listed["result"].as_array().unwrap().iter().any(|t| t["id"] == open),
+                "{agent}: {listed}"
+            );
+            let r = call(agent, "claim_task", json!({"id": open}));
+            assert_eq!(r["ok"], false, "{agent}: {r}");
+            assert_eq!(s.get(open).unwrap().unwrap().status, Status::Queued, "{agent}");
+        }
+        assert!(
+            call("chatty", "claim_task", json!({"id": open}))["error"]
+                .as_str()
+                .unwrap()
+                .contains("task queue off")
+        );
+        // 指定給自己的：列出、claim、完成
+        let listed = call("chatty", "list_tasks", json!({}));
+        assert!(
+            listed["result"].as_array().unwrap().iter().any(|t| t["id"] == mine),
+            "{listed}"
+        );
+        assert_eq!(call("chatty", "claim_task", json!({"id": mine}))["ok"], true);
+        let r = call(
+            "chatty",
+            "complete_task",
+            json!({"id": mine, "status": "done", "result": "ok"}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        // 開了任務佇列的：列出並 claim
+        let listed = call("queue", "list_tasks", json!({}));
+        assert!(
+            listed["result"].as_array().unwrap().iter().any(|t| t["id"] == open),
+            "{listed}"
+        );
+        assert_eq!(call("queue", "claim_task", json!({"id": open}))["ok"], true);
     }
 
     fn live(agent: &str, id: &str) -> agent::LiveSession {
@@ -9076,9 +9252,14 @@ mod tests {
         s.assign(t3, Some("other"), "user").unwrap();
         assert!(call(&allow, "worker", json!({"id": t3}))["error"].is_string());
         assert_eq!(call(&ask, "other", json!({"id": t3}))["ok"], true);
-        // 設定裡沒有的 Agent：允許時也要核准
+        // 設定裡沒有的 Agent：沒有任務佇列，未指派的任務不能接
         let t4 = s.add("d", "", "user").unwrap();
-        assert!(call(&allow, "ghost", json!({"id": t4}))["result"]["pending_approval"].is_i64());
+        assert!(
+            call(&allow, "ghost", json!({"id": t4}))["error"]
+                .as_str()
+                .unwrap()
+                .contains("task queue off")
+        );
         // 大小寫不同的 Agent 名稱不是同一個
         assert!(call(&allow, "Worker", json!({"id": t4}))["ok"] != true);
     }

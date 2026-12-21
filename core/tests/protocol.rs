@@ -603,9 +603,34 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         std::thread::spawn(move || {
             let h = Home::open_at(&home).unwrap();
             let store = Store::open(&h).unwrap();
-            let _ = daemon::oberon_channel(control, &link, &store, &cfg, TOKEN);
+            // 沒有 Agent 開任務佇列：init 帶 poll: false
+            let _ = daemon::oberon_channel(control, &link, &store, &cfg, TOKEN, false);
         });
     }
+
+    // 輪詢關閉時：不讀 To-Do、不標 done、不建立任務 (GitLab tool 照常可用)
+    wait_for("oberon init", Duration::from_secs(10), || link.connected_now());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !fake_log(&gl_addr)
+            .iter()
+            .any(|e| e["path"].as_str().unwrap_or("").contains("/todos")),
+        "no To-Do polling while no agent has the task queue on"
+    );
+    assert!(
+        Store::open(&Home::open_at(&home).unwrap())
+            .unwrap()
+            .list(true)
+            .unwrap()
+            .is_empty()
+    );
+    // set_poll：型別不符拒絕；開啟後開始輪詢
+    assert!(
+        link.call("set_poll", json!({"enabled": "true"}), Duration::from_secs(10))
+            .is_err()
+    );
+    link.call("set_poll", json!({"enabled": true}), Duration::from_secs(10))
+        .unwrap();
 
     // 輪詢：只有 trusted 的人觸發、建立者也 trusted 的任務會進 Task List；To-Do 在 core 確認後才標為 done
     let h = Home::open_at(&home).unwrap();

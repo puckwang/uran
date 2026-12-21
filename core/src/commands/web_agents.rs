@@ -1061,6 +1061,9 @@ pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskM
     {
         return Err(format!("no agent {agent}"));
     }
+    if let Some(agent) = agent {
+        super::daemon::require_task_queue(&cfg, agent).map_err(safe)?;
+    }
     if a.project.len() > 255 {
         return Err("invalid project".into());
     }
@@ -1098,6 +1101,7 @@ pub(super) fn tasks_dispatch(ctx: &Context, store: &Store, actor: &Username, a: 
     if !cfg.agents.contains_key(agent) {
         return Err(format!("no agent {agent}"));
     }
+    super::daemon::require_task_queue(&cfg, agent).map_err(safe)?;
     // 條款風險：OAuth 多人時不建立新的 GitLab 任務
     crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
     let items: Vec<Value> = a

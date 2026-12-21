@@ -148,6 +148,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
     - daemon 不在時，由容器內的 `timeout` 保證停止
+- <a id="任務佇列"></a>**任務佇列 (接單)**：Agent 的[工作模式](web/modes.md)開了 `tasks` 才從佇列接單
+    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task` 拒絕未指派的任務；設定外的名稱同樣不能接
+    - 沒開的 Agent 不能被指派新任務：`uran task add --agent`、WebUI 由 MR／Issue 建立並指定、批次分派、立即開始都拒絕，說明「沒開任務佇列」
+    - 已指定給它、它已 claim 的任務照常 claim、完成 (檢查只在接單的路徑，不在 claim 的底層)
+    - 沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label，GitLab tool 照常 ([GitLab 架構](gitlab/architecture.md))
 - **同時執行數**：一個 Agent 同時執行的任務回合不超過 [`agents.<名稱>.parallel`](configuration.md#agents名稱) (預設 1)；開始時已達上限則拒絕
 - <a id="批次分派"></a>**批次分派**：WebUI 的 [GitLab 頁](web/gitlab.md#批次分派)一次把多個 MR、Issue 指派給一個 Agent (最多 50 個)
     - 每個項目照「由既有的 MR 或 Issue 建立任務」的規則建立並指定給 Agent

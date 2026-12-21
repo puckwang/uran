@@ -339,6 +339,8 @@ fn start_task(
         .get(task_id)
         .map_err(internal)?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
+    // 立即開始：只交給開了任務佇列的 Agent
+    super::daemon::require_task_queue(cfg, name).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     check_task(ctx, cfg, &s, &t, name, untrusted_ok)?;
     if let Some(id) = chat_id {
         let c = get(&s, id)?;
@@ -890,9 +892,50 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
         let mut cfg = Config::default();
-        cfg.agents.insert("main".into(), Default::default());
+        // main 開了任務佇列 (可以被指派、分派、立即開始)；chatty 只有對話
+        cfg.agents.insert(
+            "main".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.agents.insert("chatty".into(), Default::default());
         cfg.save(&home).unwrap();
         (tmp, Context::for_test(home, cfg))
+    }
+
+    /// 沒開任務佇列的 Agent：由 MR 建立並指定、批次分派、立即開始都拒絕並說明，不建立任務、不 claim
+    #[test]
+    fn agents_without_the_task_queue_get_no_tasks() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let before = s.list(true).unwrap().len();
+        for (op, args) in [
+            (
+                "tasks.mr",
+                json!({"project": "g/p", "iid": 1, "agent": "chatty", "body": "x"}),
+            ),
+            (
+                "tasks.mr",
+                json!({"project": "g/p", "iid": 1, "agent": "chatty", "body": "x", "start": true}),
+            ),
+            (
+                "tasks.dispatch",
+                json!({"agent": "chatty", "items": [{"kind": "mr", "project": "g/p", "iid": 1}], "body": "x", "start": false}),
+            ),
+        ] {
+            let r = call(&c, op, args.clone());
+            assert!(err(&r).contains("chatty has the task queue off"), "{op} {args}: {r}");
+        }
+        assert_eq!(s.list(true).unwrap().len(), before, "no task created");
+        let t = s.add("t", "body", "user").unwrap();
+        let r = call(&c, "chats.start", json!({"agent": "chatty", "task_id": t}));
+        assert!(err(&r).contains("task queue off"), "{r}");
+        assert_eq!(s.get(t).unwrap().unwrap().status, Status::Queued);
+        // 名稱的大小寫不同是別的 (不存在的) Agent
+        let r = call(&c, "chats.start", json!({"agent": "Main", "task_id": t}));
+        assert_eq!(r["ok"], false, "{r}");
     }
 
     fn call_with(ctx: &Context, limiter: &Limiter, op: &str, args: Value) -> Value {

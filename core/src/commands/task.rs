@@ -80,6 +80,9 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
             {
                 return Err(Error::new(format!("no agent {a} (it is created by `uran agent {a}`)")));
             }
+            if let Some(a) = agent {
+                super::daemon::require_task_queue(&ctx.cfg, a)?;
+            }
             let body = read_body(body_file.as_deref())?;
             let item = match (mr, issue) {
                 (Some(r), _) => Some(("mr", '!', r)),
