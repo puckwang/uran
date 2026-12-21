@@ -218,9 +218,10 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
     - 每回合的 token 與最後的 model
+    - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - 不送 tool 參數、prompt 或回應內容
-- **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
+- **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code；Stop、SubagentStop 以 `setsid` 脫離 Claude Code 的程序群組 (`claude -p` 回合結束後就退出，不脫離會來不及送出)
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：只用於統計
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據

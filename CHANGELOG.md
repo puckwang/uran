@@ -9,6 +9,7 @@
 
 ### Fixed
 - 用量分析頁：Safari 等瀏覽器按「匯出 JSON」沒有下載檔案
+- 用量統計：WebUI 對話與任務 (`claude -p`) 主對話的 token 沒有記錄；resume 的 subagent 重複計算
 
 ## [0.4.0] - 2026-12-21
 
