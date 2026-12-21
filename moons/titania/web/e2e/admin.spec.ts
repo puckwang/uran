@@ -427,6 +427,24 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.reload();
   await expect(page.locator("main h1")).toHaveText("docs");
   await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件");
+  // 有 CLAUDE.md 草稿時存 Tool 權限 (重新讀取 Agent)：草稿不被蓋掉，檔案沒被改過所以不提示
+  await blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox").fill("# docs\n\n- 草稿");
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
+  await perm.getByRole("textbox").fill('{ "permissions": { "deny": ["Bash(rm:*)", "Bash(curl:*)"] } }');
+  await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" }).last()).toBeVisible();
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
+  await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# docs\n\n- 草稿");
+  await expect(blade.getByRole("region", { name: "CLAUDE.md" })).not.toContainText("檔案在你編輯時被改過");
+  // Agent 在你編輯時改了 CLAUDE.md，之後重新讀取：草稿保留並提示；讀入最新內容才換成 Agent 的版本
+  await page.request.get(`/__e2e/agent-file?name=docs&file=memory&text=${encodeURIComponent("# agent 又改了")}`);
+  await page.getByRole("button", { name: "重新整理" }).click();
+  const mem = blade.getByRole("region", { name: "CLAUDE.md" });
+  await expect(mem).toContainText("檔案在你編輯時被改過");
+  await expect(mem.getByRole("textbox")).toHaveValue("# docs\n\n- 草稿");
+  await mem.getByRole("button", { name: "讀入最新內容" }).click();
+  await expect(mem.getByRole("textbox")).toHaveValue("# agent 又改了");
+  await expect(mem).not.toContainText("檔案在你編輯時被改過");
   expect(await page.locator("main [style], aside [style]").count()).toBe(0);
   await page.request.get("/__e2e/reset");
   await done();

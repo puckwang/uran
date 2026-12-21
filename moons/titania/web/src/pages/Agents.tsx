@@ -500,7 +500,19 @@ const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: st
 /** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案) */
 function AgentFile({ name, file, text, base, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
-  useEffect(() => setDraft(text), [text]);
+  // 草稿的起點 (內容與 SHA-256)：沒有未儲存的修改時跟著重新讀到的檔案；有草稿時保留草稿與原本的基準，
+  // 存檔時以原本的基準送出，檔案已被改過 (例如 Agent 自己改了) 時由伺服器拒絕，不蓋掉別人的修改
+  const [from, setFrom] = useState({ text, base });
+  const [stale, setStale] = useState(false);
+  if (from.text !== text || from.base !== base) {
+    if (draft === from.text) {
+      setDraft(text);
+      setFrom({ text, base });
+      setStale(false);
+    } else if (!stale) {
+      setStale(true);
+    }
+  }
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
   const t = FILE_TEXT[file];
@@ -517,17 +529,38 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
             <Txt value={err} />
           </span>
         )}
+        {stale && (
+          <span className="field-e">
+            檔案在你編輯時被改過 (Agent 自己也可能修改)；草稿保留，但儲存會被拒絕。先複製草稿，再{" "}
+            <Btn
+              onClick={() => {
+                setDraft(text);
+                setFrom({ text, base });
+                setStale(false);
+              }}
+            >
+              讀入最新內容
+            </Btn>
+          </span>
+        )}
       </div>
       <div className="ag-actions">
         <span className="sp" />
         <Btn
           primary
           busy={act.busy}
-          disabled={draft === text}
+          disabled={draft === from.text}
           onClick={() => {
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
-            if (local === null) void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft, base } }), `已儲存 ${t.title}`).then((ok) => ok && onSaved());
+            if (local === null)
+              void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft, base: from.base } }), `已儲存 ${t.title}`).then((ok) => {
+                if (!ok) return;
+                // 存好的內容成為新的起點 (之後重新讀到同樣的內容時不算檔案被改過)
+                setFrom({ text: draft, base: from.base });
+                setStale(false);
+                onSaved();
+              });
           }}
         >
           {t.button}

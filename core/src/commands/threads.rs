@@ -772,8 +772,11 @@ fn thread_prompt(from: &str, text: &str, task: Option<&crate::tasks::Task>) -> S
                     t.id
                 )
             } else {
-                "It is not a merge request or issue task: to comment on GitLab use comment_on (project, kind, iid); "
-                    .to_string()
+                format!(
+                    "Use id {} with create_mr after you push. It is not a merge request or issue task, so checkout, \
+                     comment and review do not take it: to comment on GitLab use comment_on (project, kind, iid); ",
+                    t.id
+                )
             };
             format!(
                 "Your task is #{} ({what}, status {}).{untrusted} {tools}clone and push without id use it. The task \
@@ -1029,6 +1032,7 @@ mod tests {
         let custom = s.get(id).unwrap().unwrap();
         let p = thread_prompt("lead", "go", Some(&custom));
         assert!(p.contains("a custom task") && p.contains("use comment_on"), "{p}");
+        assert!(p.contains(&format!("Use id {id} with create_mr")), "{p}");
         assert!(!p.contains("with the GitLab task tools"), "{p}");
         let ext = |kind: &str| crate::tasks::External {
             kind: kind.into(),
@@ -1055,7 +1059,11 @@ mod tests {
             ext: Some(ext("repo")),
             ..custom.clone()
         };
-        assert!(thread_prompt("lead", "go", Some(&repo)).contains("use comment_on"));
+        let p = thread_prompt("lead", "go", Some(&repo));
+        assert!(
+            p.contains("use comment_on") && p.contains(&format!("Use id {id} with create_mr")),
+            "{p}"
+        );
     }
 
     #[test]
