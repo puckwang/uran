@@ -13,7 +13,7 @@ describe("format", () => {
 
   it("formatTime：非 ISO 的值清洗後原樣顯示", () => {
     expect(formatTime(null)).toBe("—");
-    expect(formatTime("yesterday‮")).toBe("yesterday�");
+    expect(formatTime("yesterday\u202e")).toBe("yesterday�");
     expect(formatTime("2026-12-01T14:20:05Z")).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 

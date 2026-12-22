@@ -35,7 +35,7 @@ describe("relTime", () => {
     const iso = new Date(NOW - 5 * 60 * S).toISOString();
     expect(relTime(iso, NOW)).toEqual(relTime(NOW - 5 * 60 * S, NOW));
     expect(relTime(iso, NOW).text).toBe("5 分前");
-    expect(relTime("yesterday‮", NOW)).toEqual({ text: "yesterday�", full: "yesterday�" });
+    expect(relTime("yesterday\u202e", NOW)).toEqual({ text: "yesterday�", full: "yesterday�" });
     expect(relTime(null, NOW)).toEqual({ text: "—", full: "" });
     expect(relTime(undefined, NOW)).toEqual({ text: "—", full: "" });
     expect(relTime("", NOW)).toEqual({ text: "—", full: "" });
@@ -114,8 +114,8 @@ describe("轉送的等待原因", () => {
     const used = forwardWait(false, "127.0.0.1:5173: Address already in use (os error 48)");
     expect(used.label).toBe("port 被占用");
     expect(used.why).toContain("5173");
-    expect(forwardWait(true, "bad‮").label).toBe("開始失敗");
-    expect(forwardWait(true, "bad‮").why).toContain("bad�");
+    expect(forwardWait(true, "bad\u202e").label).toBe("開始失敗");
+    expect(forwardWait(true, "bad\u202e").why).toContain("bad�");
   });
 });
 

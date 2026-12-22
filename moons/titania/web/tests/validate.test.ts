@@ -57,7 +57,7 @@ describe("任務", () => {
   });
 
   it("標題拒絕換行、控制、bidi、零寬字元與非 NFC", () => {
-    for (const s of ["a\nb", "a\rb", "a\tb", "a‮b", "a⁦b", "a‎b", "a؜b", "a​b", "a﻿b", "a⁠b", "é"]) {
+    for (const s of ["a\nb", "a\rb", "a\tb", "a\u202eb", "a\u2066b", "a\u200eb", "a\u061cb", "a\u200bb", "a\ufeffb", "a\u2060b", "é"]) {
       bad(checkTaskTitle(s));
     }
     ok(checkTaskTitle("é"));
@@ -73,7 +73,7 @@ describe("任務", () => {
     bad(checkTaskBody("字".repeat(21846)));
     bad(checkTaskBody("a\r\nb"));
     bad(checkTaskBody("a\tb"));
-    bad(checkTaskBody("a‮b"));
+    bad(checkTaskBody("a\u202eb"));
   });
 
   it("稽核關鍵字 0 到 100 個字元", () => {

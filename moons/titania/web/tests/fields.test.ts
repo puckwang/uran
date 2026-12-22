@@ -63,7 +63,7 @@ describe("Agent 與任務", () => {
     expect(amendDraft({ ...t, result: null }, "https://g/a/b/-/merge_requests/9").body).toBe("");
     expect(checkProject("group/app")).toBeNull();
     expect(checkProject("42")).toBeNull();
-    for (const bad of ["", "a b", "a‮b", "x".repeat(256)]) expect(checkProject(bad), bad).not.toBeNull();
+    for (const bad of ["", "a b", "a\u202eb", "x".repeat(256)]) expect(checkProject(bad), bad).not.toBeNull();
     expect(checkIid("1")).toBeNull();
     for (const bad of ["0", "-1", "01", "1.5", "", "12345678901"]) expect(checkIid(bad), bad).not.toBeNull();
   });
@@ -80,7 +80,7 @@ describe("Agent 與任務", () => {
     expect(agentLabel("off")).toEqual({ text: "關閉", tone: "off" });
     expect(agentLabel("idle")).toEqual({ text: "閒置", tone: "ok" });
     expect(envContainerLabel("stopped").text).toBe("已停止");
-    expect(envContainerLabel("x‮").text).toBe("x�");
+    expect(envContainerLabel("x\u202e").text).toBe("x�");
     expect(modeText("append")).toBe("全域加上自己的");
     expect(modeText("inherit")).toBe("繼承全域");
     expect(modeText("ignore")).toBe("只用自己的");
@@ -110,10 +110,10 @@ describe("Environment", () => {
     expect(errs({ name: "Web" })).toEqual(["name"]);
     expect(errs({ idle_minutes: "4" })).toEqual(["idle_minutes"]);
     expect(errs({ idle_minutes: "1441" })).toEqual(["idle_minutes"]);
-    expect(errs({ domains: "a​.example.com" })).toEqual(["domains"]);
+    expect(errs({ domains: "a\u200b.example.com" })).toEqual(["domains"]);
     expect(errs({ npm: "x".repeat(215) })).toEqual(["npm"]);
     expect(errs({ pypi: Array.from({ length: 501 }, (_, i) => `p${i}`).join(" ") })).toEqual(["pypi"]);
-    expect(errs({ memory: "a‮b" })).toEqual(["memory"]);
+    expect(errs({ memory: "a\u202eb" })).toEqual(["memory"]);
   });
   it("停用的欄位不檢查：不是閒置停止時的分鐘數、繼承全域的清單", () => {
     const env = (d: Partial<typeof base>) => {
@@ -125,7 +125,7 @@ describe("Environment", () => {
     expect(env({ lifecycle: "always", idle_minutes: "45" })).toMatchObject({ idle_minutes: 45 });
     expect(env({ lifecycle: "idle", idle_minutes: "" })).toEqual({ idle_minutes: "5 到 1440 分鐘" });
     // 繼承全域：不合格的清單不擋儲存、也不送出；合格的保留
-    expect(env({ domains_mode: "inherit", domains: "a​.example.com" })).toMatchObject({ domains_mode: "inherit", domains: [] });
+    expect(env({ domains_mode: "inherit", domains: "a\u200b.example.com" })).toMatchObject({ domains_mode: "inherit", domains: [] });
     expect(env({ domains_mode: "inherit" })).toMatchObject({ domains: ["a.example.com", ".b.example.com"] });
     expect(env({ packages_mode: "inherit", npm: "x".repeat(215), pypi: "requests" })).toMatchObject({ npm: [], pypi: ["requests"] });
     expect(Object.keys(env({ packages_mode: "append", npm: "x".repeat(215) }))).toEqual(["npm"]);
@@ -286,7 +286,7 @@ describe("稽核的 GitLab 操作", () => {
     expect(["detail", "reason", "task_id"].some((k) => g.has(k))).toBe(false);
     expect(gitlabFields("").size).toBe(0);
     expect(gitlabEventText("gitlab_api")).toBe("GitLab API");
-    expect(gitlabEventText("x‮")).toBe("x�");
+    expect(gitlabEventText("x\u202e")).toBe("x�");
     expect(gitlabResultLabel("error")).toEqual({ text: "錯誤", tone: "bad" });
     expect(gitlabResultLabel("pending").text).toBe("待核准");
     expect(isBadStatus("200")).toBe(false);

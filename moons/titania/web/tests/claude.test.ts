@@ -146,6 +146,6 @@ describe("系統：套用的結果", () => {
     expect(failedText({ applied: ["web"] })).toBeNull();
     expect(appliedText({ applied: "web" as unknown as string[], waiting: [1 as unknown as string] })).toBe("已送出套用");
     // 伺服器的文字經 clean (隱藏字元換掉)
-    expect(appliedText({ applied: ["a‮b"] })).toBe("已重建 a�b");
+    expect(appliedText({ applied: ["a\u202eb"] })).toBe("已重建 a�b");
   });
 });
