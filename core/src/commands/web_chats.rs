@@ -877,6 +877,13 @@ pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     if !c.state.resting() {
         return Err(format!("chat {} is {}; stop it first", c.id, c.state.as_str()));
     }
+    // 主對話排入的一句還沒開始 (容器啟動中)：同 close_thread，封存後那一句不會執行
+    if s.thread_is_queued(&c.id).map_err(internal)? {
+        return Err(format!(
+            "chat {} is starting; wait for its turn to end, or stop it once it runs",
+            c.id
+        ));
+    }
     audit_first(ctx, "chat", Some(actor), json!({"action": "close", "chat": c.id}))?;
     s.chat_transition(&c.id, store_chats::Transition::Close)
         .map_err(|e| e.0)?;
@@ -1399,6 +1406,13 @@ mod tests {
         assert_eq!(s.chat(&failed).unwrap().unwrap().state, State::Closed);
         assert!(err(&call(&c, "chats.send", json!({"id": failed, "text": "x"}))).contains("closed"));
         assert!(audits(&c).contains("\"action\":\"close\""));
+        // 主對話排入的一句還沒開始：不能封存 (那一句不會執行)
+        let (main, thread) = (chat_in(&c, "idle"), chat_in(&c, "idle"));
+        let sql = |q: &str| s.conn_for_tests().execute(q, [&main, &thread]).unwrap();
+        sql("UPDATE chats SET parent = ?1 WHERE id = ?2");
+        s.thread_enqueue(&thread, "next", "main").unwrap();
+        assert!(err(&call(&c, "chats.close", json!({"id": thread}))).contains("is starting"));
+        assert_eq!(s.chat(&thread).unwrap().unwrap().state, State::Idle);
         // 取消封存：回到 idle；不是封存的、Agent 已不在設定中的拒絕
         assert!(err(&call(&c, "chats.reopen", json!({"id": running}))).contains("not archived"));
         assert_eq!(call(&c, "chats.reopen", json!({"id": failed}))["ok"], true);
