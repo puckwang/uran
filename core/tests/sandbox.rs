@@ -2257,10 +2257,37 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     let marks: Vec<String> = std::fs::read_dir(&state)
         .unwrap()
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with("quota"))
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(['q', '.']))
         .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
         .collect();
-    assert_eq!(marks, ["4\n"], "{marks:?}");
+    assert_eq!(marks, [format!("4\n{}\n", tp.display())], "{marks:?}");
+    // 一天一次刪除 transcript 已不在的已讀行數；transcript 還在的、沒有記路徑的 (舊格式) 留著
+    let old = |name: &str, text: &str| {
+        std::fs::write(state.join(name), text).unwrap();
+        let touched = Command::new("touch")
+            .args(["-d", "3 days ago"])
+            .arg(state.join(name))
+            .status()
+            .unwrap();
+        assert!(touched.success());
+    };
+    old("gone", "3\n/nonexistent/t.jsonl\n");
+    old("kept", &format!("3\n{}\n", tp.display()));
+    old("legacy", "3\n");
+    run("report", &stop);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(state.join("gone").exists(), "cleaned within a day");
+    old(".cleaned", "");
+    run("report", &stop);
+    for _ in 0..100 {
+        if !state.join("gone").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!state.join("gone").exists());
+    assert!(state.join("kept").exists() && state.join("legacy").exists());
+    assert!(state.join("quota-main").exists());
     // statusLine：送出中再觸發 (不同的內容) 不同時送；送完後再送新的內容
     std::fs::remove_file(&sent).unwrap();
     let quota2 = r#"{"rate_limits":{"five_hour":{"used_percentage":60,"resets_at":1796700000}}}"#;

@@ -53,6 +53,8 @@
 - `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
+- `uran-bg stop`：啟動的程式先結束、子程序還在時照樣結束整個 process group，不再留下佔用 port 又停不掉的程式
+- 用量回報的 hook：transcript 刪除後，記錄已讀行數的小檔一併清理，不再無限累積
 - 用量回報：一回合用了多個 model 時 token 各記到自己的 model，不再全部算最後一個；同一則訊息跨兩次回報不再重複計；tool 輸入或回應超過 1 MiB 時不再漏計
 - 權限模式「通知」：hook 送出的指令與路徑被誤換成空白，通知比對不到規則
 - 稽核的 hook：tool 輸入或回應超過 1 MiB 時不再漏記或誤記成拒絕

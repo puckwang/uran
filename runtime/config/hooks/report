@@ -42,7 +42,17 @@ unstale() {
 	return $rc
 }
 
-# 一個回合的 token：transcript (`$1`) 中已讀行數 (存在 `$2`) 之後的部分。每個 transcript 以 mkdir 鎖序列化：
+# 一天一次：刪除 transcript 已不在的已讀行數。transcript 還在的要留 (繼續舊對話時才不會重複計)
+clean() {
+	[ -z "$(find "$1/.cleaned" -mtime -1 2>/dev/null)" ] || return 0
+	: >"$1/.cleaned"
+	find "$1" -maxdepth 1 -type f -mtime +1 ! -name 'quota-*' ! -name .cleaned 2>/dev/null | while read -r f; do
+		path=$(sed -n 2p "$f")
+		[ -z "$path" ] || [ -e "$path" ] || rm -f -- "$f"
+	done
+}
+
+# 一個回合的 token：transcript (`$1`) 中已讀行數 (存在 `$2` 的第一行；第二行是 transcript 的路徑) 之後的部分。每個 transcript 以 mkdir 鎖序列化：
 # 重疊的觸發不會重送同一段，慢的也不會以較小的行數蓋掉。已讀行數在送達後才更新 (鎖內讀、鎖內寫，只會變大)；
 # 送不出去時下一回合連同這回合一起送。拿不到鎖時最多等 10 秒；持有者異常結束留下的鎖 (超過 1 分鐘) 由 unstale 接手
 turn() {
@@ -54,7 +64,7 @@ turn() {
 		sleep 0.1
 	done
 	trap 'rmdir "$lock" 2>/dev/null' EXIT
-	seen=$(cat "$mark" 2>/dev/null || echo 0)
+	seen=$(head -n 1 "$mark" 2>/dev/null || echo 0)
 	case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
 	total=$(wc -l <"$tp" 2>/dev/null) || return 0
 	[ "$total" -gt "$seen" ] || return 0
@@ -92,12 +102,12 @@ turn() {
 	while IFS="$(printf '\t')" read -r upto body; do
 		[ -n "$body" ] || continue
 		post "$body" || return 0
-		echo "$upto" >"$mark"
+		printf '%s\n' "$upto" "$tp" >"$mark"
 	done <<EOT
 $runs
 EOT
 	# 沒有 token 的行直接記為已讀
-	echo "$total" >"$mark"
+	printf '%s\n' "$total" "$tp" >"$mark"
 }
 
 case "$event" in
@@ -128,7 +138,7 @@ Stop | SubagentStop)
 	mkdir -p "$state" 2>/dev/null || exit 0
 	key=$(printf '%s' "$tp" | sha256sum | cut -c1-32)
 	# 背景計算與送出，不拖慢 Claude Code
-	(turn "$tp" "$state/$key") </dev/null >/dev/null 2>&1 &
+	(clean "$state"; turn "$tp" "$state/$key") </dev/null >/dev/null 2>&1 &
 	;;
 esac
 exit 0
