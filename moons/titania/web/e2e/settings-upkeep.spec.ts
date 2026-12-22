@@ -160,7 +160,7 @@ test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，�
   await page.goto("/#/agents/reviewer?section=repos");
   const sec = page.getByRole("region", { name: "負責的 Repository" });
   await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
-  await expect(sec.getByText(/push 只能推這些 repo/)).toBeVisible();
+  await expect(page.locator(".tip-layer")).toContainText("push 只能推這些 repo");
   const rows = sec.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(1);
   await expect(rows.nth(0)).not.toContainText("gitlab/group/app/1/repo");

@@ -1286,7 +1286,7 @@
   color: var(--dim);
 }
 
-/* 設定的說明 (set-)：hover 或 focus 時顯示 */
+/* 設定的說明 (set-)：內容由 TipLayer 顯示 */
 .frow-k {
   display: inline-flex;
   align-items: center;
@@ -1318,42 +1318,11 @@
   background: var(--pri-bg);
 }
 
-.set-info-tip {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  top: calc(100% + 6px);
-  width: min(300px, calc(100vw - 48px));
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--menu-shadow);
-  color: var(--fg);
-  font-size: 12.5px;
-  line-height: 19px;
-  visibility: hidden;
-  opacity: 0;
-  transition: opacity var(--ease);
-}
-
-.set-info-tip {
-  white-space: normal;
-  text-align: left;
-  font-weight: 400;
-}
-
 /* 系統：服務名稱與說明 */
 .sys-name {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.set-info:hover .set-info-tip,
-.set-info:focus-within .set-info-tip {
-  visibility: visible;
-  opacity: 1;
 }
 
 .grid.set-logins td {
@@ -1494,7 +1463,7 @@
 .tip-layer.wide {
   white-space: normal;
   width: max-content;
-  max-width: min(280px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px));
   text-align: left;
 }
 
@@ -4032,12 +4001,6 @@ button.ov-quota:hover {
   flex: 1;
 }
 
-/* 說明按鈕在欄位右端：提示往左展開 (往右會超出欄寬，隱藏時也讓頁面出現水平捲軸) */
-.ag-mode .set-info-tip {
-  left: auto;
-  right: 0;
-}
-
 /* 檔案編輯區 (FileEditor)：上方的格式整理與放大，放大時為全畫面的對話框 */
 .fe {
   display: flex;
@@ -4677,13 +4640,6 @@ button.ov-quota:hover {
 }
 .ch-permit-a .btn {
   white-space: nowrap;
-}
-/* 說明按鈕在右端：提示往左上展開 (往右會撐出橫向捲軸) */
-.ch-permit-a .set-info-tip {
-  left: auto;
-  right: 0;
-  top: auto;
-  bottom: calc(100% + 6px);
 }
 .ch-permit .pre {
   background: var(--surface);

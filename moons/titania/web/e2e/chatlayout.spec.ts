@@ -67,13 +67,14 @@ for (const [name, width, path] of [
     }
     const body = page.locator(".ch-body").last();
     expect(await body.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
-    // ⓘ 的說明完整顯示在對話區內
+    // ⓘ 的說明完整顯示在畫面內
     await ask.locator(".set-info-btn").focus();
-    const tip = (await ask.locator(".set-info-tip").boundingBox())!;
-    const box = (await body.boundingBox())!;
-    expect(tip.x).toBeGreaterThanOrEqual(box.x);
-    expect(tip.x + tip.width).toBeLessThanOrEqual(box.x + box.width);
-    expect(tip.y).toBeGreaterThanOrEqual(box.y);
+    const tip = (await page.locator(".tip-layer").boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(tip.x).toBeGreaterThanOrEqual(0);
+    expect(tip.x + tip.width).toBeLessThanOrEqual(view.width);
+    expect(tip.y).toBeGreaterThanOrEqual(0);
+    expect(tip.y + tip.height).toBeLessThanOrEqual(view.height);
   });
 }
 

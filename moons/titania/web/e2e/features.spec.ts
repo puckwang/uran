@@ -1180,8 +1180,8 @@ test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的�
   // 說明收在 ⓘ (不另佔一列)；自動接單是流程的第一格，連到設定
   await expect(ov.locator(".callout, .msgbar")).toHaveCount(0);
   await ov.getByRole("button", { name: "任務的說明" }).focus();
-  await expect(page.getByRole("tooltip")).toContainText("每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)");
-  await expect(page.getByRole("tooltip")).toContainText("你在對話中 clone、push 的 repo 不列在這裡");
+  await expect(page.locator(".tip-layer")).toContainText("每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)");
+  await expect(page.locator(".tip-layer")).toContainText("你在對話中 clone、push 的 repo 不列在這裡");
   const flow = ov.getByRole("list", { name: "流程" }).locator("> li");
   await expect(flow).toHaveCount(6);
   await expect(flow.nth(0)).toContainText("自動接單");

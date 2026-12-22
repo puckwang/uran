@@ -1685,7 +1685,7 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const input = page.getByLabel("相關 MR 上限");
   await expect(input).toHaveValue("5");
   await row.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("每次請求都要核准");
+  await expect(page.locator(".tip-layer")).toContainText("每次請求都要核准");
   await expect(page.locator("main")).not.toContainText("--yes");
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await input.fill("21");
@@ -1719,7 +1719,7 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
   await card.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("uran db url");
+  await expect(page.locator(".tip-layer")).toContainText("uran db url");
   await expect(card).not.toContainText("password");
   // 啟用 db
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });

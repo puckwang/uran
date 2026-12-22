@@ -22,9 +22,9 @@ test("對話框內的 ⓘ：第一次 Esc 只收提示，第二次才關閉對�
   const domain = dialog.getByRole("textbox", { name: "網域" });
   await domain.fill("example.org");
   await dialog.getByRole("button", { name: "符合的網域" }).focus();
-  await expect(dialog.getByRole("tooltip")).toBeVisible();
+  await expect(page.locator(".tip-layer")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(dialog.getByRole("tooltip")).toBeHidden();
+  await expect(page.locator(".tip-layer")).toBeHidden();
   await expect(domain).toHaveValue("example.org");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

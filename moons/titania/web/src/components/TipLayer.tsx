@@ -38,7 +38,7 @@ export function TipLayer() {
       if (text === "") return hide();
       host = h;
       el.textContent = text;
-      el.className = h.classList.contains("tipb") ? "tip-layer wide" : h.classList.contains("tipl") ? "tip-layer lines" : "tip-layer";
+      el.className = h.matches(".tipb, .set-info-btn") ? "tip-layer wide" : h.classList.contains("tipl") ? "tip-layer lines" : "tip-layer";
       // 已開啟時重新開啟：移到 top layer 最上層 (開啟的對話框之上)
       if (isOpen()) el.hidePopover();
       el.showPopover();
@@ -57,8 +57,20 @@ export function TipLayer() {
     };
     const focusIn = (e: Event) => {
       const h = hostOf(e.target);
-      // 只有鍵盤 focus 顯示 (同 :focus-visible)
-      if (h && e.target instanceof Element && e.target.matches(":focus-visible")) show(h);
+      // 只有鍵盤 focus 顯示 (同 :focus-visible)；ⓘ 只有說明一個用途，focus 就顯示
+      if (h && e.target instanceof Element && e.target.matches(":focus-visible, .set-info-btn")) show(h);
+    };
+    // ⓘ 按一下也顯示：觸控時焦點離開原本的欄位 (focusout) 會把剛顯示的收起
+    const click = (e: Event) => {
+      const h = hostOf(e.target);
+      if (h?.matches(".set-info-btn")) show(h);
+    };
+    // 捲動後位置已不對：焦點或滑鼠還在上面的跟著移動 (移到焦點時瀏覽器會先捲動)，其他與捲出視窗的收起
+    const moved = () => {
+      if (!host) return;
+      const r = host.getBoundingClientRect();
+      if ((host === document.activeElement || host.matches(":hover")) && r.bottom > 0 && r.top < document.documentElement.clientHeight) show(host);
+      else hide();
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || !host) return;
@@ -69,16 +81,17 @@ export function TipLayer() {
     document.addEventListener("pointerover", over);
     document.addEventListener("focusin", focusIn);
     document.addEventListener("focusout", hide);
+    document.addEventListener("click", click);
     document.addEventListener("keydown", key);
-    // 捲動或改變大小時位置已不對：收起
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", moved, true);
     window.addEventListener("resize", hide);
     return () => {
       document.removeEventListener("pointerover", over);
       document.removeEventListener("focusin", focusIn);
       document.removeEventListener("focusout", hide);
+      document.removeEventListener("click", click);
       document.removeEventListener("keydown", key);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", moved, true);
       window.removeEventListener("resize", hide);
       hide();
     };
