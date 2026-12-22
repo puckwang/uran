@@ -2257,10 +2257,55 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     let marks: Vec<String> = std::fs::read_dir(&state)
         .unwrap()
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with("quota"))
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.starts_with("quota") && !n.starts_with("ids-")
+        })
         .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
         .collect();
     assert_eq!(marks, ["4\n"], "{marks:?}");
+    // 已讀行數遺失 (或 transcript 被重寫、複製) 時：已送過的 API 回應 (message.id) 不重送
+    let mark = std::fs::read_dir(&state)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            !n.starts_with("quota") && !n.starts_with("ids-")
+        })
+        .unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::remove_file(&sent).unwrap();
+    std::fs::write(&delay, "0").unwrap();
+    // 同一個 id 拆成多行、兩個模型、沒有 token 的 <synthetic>
+    let msg = |id: &str, model: &str, n: u64| {
+        serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n, "output_tokens": 0}}})
+            .to_string()
+            + "\n"
+    };
+    for l in [
+        msg("e", "claude-opus-5-5", 4),
+        msg("e", "claude-opus-5-5", 4),
+        msg("f", "claude-sonnet-5-5", 2),
+        msg("g", "<synthetic>", 0),
+    ] {
+        f.write_all(l.as_bytes()).unwrap();
+    }
+    run("report", &stop);
+    wait_sent(1);
+    let all = std::fs::read_to_string(&sent).unwrap();
+    let v: serde_json::Value = serde_json::from_str(all.trim()).unwrap();
+    // 4 (e 只算一次) + 2；model 是最後一個認得的
+    assert_eq!(
+        (v["input_tokens"].as_u64(), v["model"].as_str()),
+        (Some(6), Some("claude-sonnet-5-5")),
+        "{all}"
+    );
+    // 再觸發：全部已送過
+    std::fs::remove_file(&mark).unwrap();
+    run("report", &stop);
+    wait_sent(1);
+    std::fs::write(&delay, "1").unwrap();
     // statusLine：送出中再觸發 (不同的內容) 不同時送；送完後再送新的內容
     std::fs::remove_file(&sent).unwrap();
     let quota2 = r#"{"rate_limits":{"five_hour":{"used_percentage":60,"resets_at":1796700000}}}"#;
@@ -2393,8 +2438,20 @@ fn stale_hook_locks_are_taken_over_atomically() {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| !p.to_string_lossy().contains("quota"))
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            !n.contains("quota") && !n.starts_with("ids-")
+        })
         .unwrap();
+    // 已送出的 id 清單也清掉，才會再送同一段
+    let forget = || {
+        for e in std::fs::read_dir(&state).unwrap().flatten() {
+            if e.file_name().to_string_lossy().starts_with("ids-") {
+                std::fs::remove_file(e.path()).unwrap();
+            }
+        }
+    };
+    forget();
     std::fs::write(&mark, "0\n").unwrap();
     let lock = std::path::PathBuf::from(format!("{}.lock", mark.display()));
     std::fs::create_dir(&lock).unwrap();
@@ -2407,6 +2464,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
     assert_eq!(lines(), 2, "sent once after the takeover");
     assert!(leftovers().is_empty(), "{:?}", leftovers());
     // 持有中 (新的) 鎖：不被接手，持有者放開後才送
+    forget();
     std::fs::write(&mark, "0\n").unwrap();
     std::fs::create_dir(&lock).unwrap();
     spawn("report", &stop).wait().unwrap();
