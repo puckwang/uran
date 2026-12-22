@@ -1483,6 +1483,7 @@ fn chats_are_listed_shown_and_refused_from_the_cli() {
                 ev(2, "text", "line one\nline \u{202e}two\u{200b}"),
                 ev(3, "turn_end", "done"),
             ],
+            |_| Ok(()),
         )
         .unwrap();
     }

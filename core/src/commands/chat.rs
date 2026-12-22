@@ -308,9 +308,9 @@ fn push_sized(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Res
     if events.is_empty() {
         return Ok(before);
     }
-    let size = chats::append(&chats::event_path(home, chat)?, &events)?;
-    store.chat_appended(chat, seq as i64, size as i64)?;
-    Ok(size)
+    chats::append(&chats::event_path(home, chat)?, &events, |size| {
+        store.chat_appended(chat, seq as i64, size as i64)
+    })
 }
 
 /// 回合以外的失敗 (例如核准後無法自動接續)：顯示同失敗的回合結果

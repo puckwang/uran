@@ -96,7 +96,7 @@ Thread 的狀態沿用[對話的狀態](chats.md#狀態)，另加 `review`。
 
 | 狀態 | 何時進入 | 可以做 |
 |---|---|---|
-| `review` 待審查 | 回合中以 `report` 回報 `review_ready`，回合正常結束時 | 同 `idle`：送出下一句、封存 |
+| `review` 待審查 | 回合中以 `report` 回報 `review_ready` (之後沒有再回報 `blocked`)，回合正常結束時 | 同 `idle`：送出下一句、封存 |
 
 - 送出下一句後回到 `running`；回合沒有正常結束 (停止、逾時、失敗) 時照一般規則
 - 任何對話都可以進入 `review`，只是只有 Thread 有 `report`
@@ -127,7 +127,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 ### 封存
 
 - 主對話 (`close_thread`) 或你可以封存 `idle`、`review`、`failed` 的 Thread；它的任務依上面的表結束
-- 封存主對話或 Thread 時，它 `idle`、`review`、`failed` 的 Thread 一併封存，下層也一樣 (遞迴)；回合進行中的 Thread 與它下面的留著；排入還沒開始的 Thread 回合不再開始
+- 封存主對話或 Thread 時，它 `idle`、`review`、`failed` 的 Thread 一併封存，下層也一樣 (遞迴)；回合進行中的 Thread 與它下面的留著，回合結束後由每小時的清理封存；排入還沒開始的 Thread 回合不再開始
 - 你可以取消封存 Thread 或主對話 (回到 `idle`)；取消封存 Thread 時，它已結束的任務一併重新開啟 (見上面的表)；取消封存主對話時，它的 Thread 不跟著取消封存；主對話已封存時，它的 Thread 不能取消封存
 
 ### 上限
