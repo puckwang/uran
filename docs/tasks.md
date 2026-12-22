@@ -176,6 +176,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)
+    - Remote Control 的紀錄 `state/remote/<session id>`：uran 執行期間持有它的檔案鎖；鎖已釋放而紀錄還在時，daemon 每 10 秒停止容器內留下的 server，確認停止且超過 60 秒才刪除紀錄
     - 只有 binary 改變而任務回合仍在執行時不重啟，改為警告
     - 寫進 log 的衛星 stderr 與錯誤訊息，先清除控制字元與 bidi
     - 回給 agent 的錯誤含資料目錄、`$HOME` 或 workspace 的路徑時，只回通用訊息，細節只在 log
@@ -201,6 +202,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - 核准、`--yes`、`gitlab.approval = auto` 都不能繞過：判斷在核准之前。
 - 容器的 API key：以容器內的 root 執行 `test -n "$ANTHROPIC_API_KEY"`，值不離開容器；容器在 key 設定前建立 (session 未結束而沿用) 時不執行；結果保留 30 秒。
 - API key 多人時以 Environment 的容器為界：容器以 API key 執行，觸發者的請求不經個人訂閱，同一個容器的互動 session、對話、任務回合都可以處理。
+    - 例外：`uran agent --remote` 以 `/login` 的訂閱執行，設定了 API key 也依 OAuth 的規則：2 人以上可觸發時拒絕，1 人時觸發者要在現在的名單。由其他 session claim 的任務，之後的操作也一樣
+    - 該 Agent 有 `--remote` 的 server 時 (含終端機已關、還沒停止的)，session id 不是它其他執行中的 session 的請求也比照 `--remote`
 
 | 警告 | 條件 | 顏色 | 位置 |
 |---|---|---|---|

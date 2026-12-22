@@ -38,6 +38,10 @@ pub enum Command {
         /// 開 bash 而不是 claude
         #[arg(long)]
         shell: bool,
+        /// 啟動 Remote Control 的 server (`claude remote-control`)：以手機的 Claude app 或 claude.ai/code 開 session。
+        /// 需要終端機與容器內的 claude.ai `/login`；`--` 之後的參數交給 remote-control，見 docs/cli/agents.md
+        #[arg(long, conflicts_with_all = ["shell", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action", "yes"])]
+        remote: bool,
         /// 在專用的編輯容器內修改使用者層級的 Claude 設定 (~/.uran/claude)：結束後檢查、顯示差異，確認才套用
         #[arg(long, conflicts_with_all = ["name", "shell", "args"])]
         edit_claude: bool,
@@ -1160,6 +1164,7 @@ mod tests {
             Command::Agent {
                 name: None,
                 shell: false,
+                remote: false,
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
@@ -1184,6 +1189,7 @@ mod tests {
             Command::Agent {
                 name: Some("reviewer".into()),
                 shell: false,
+                remote: false,
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
@@ -1208,6 +1214,7 @@ mod tests {
             Command::Agent {
                 name: None,
                 shell: true,
+                remote: false,
                 edit_claude: false,
                 no_ask: false,
                 remove: false,
@@ -1227,6 +1234,32 @@ mod tests {
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
+        // --remote：參數交給 remote-control；不能與 shell、設定的選項一起
+        assert!(matches!(
+            parse(&["agent", "lead", "--remote", "--", "--capacity", "8"]).unwrap(),
+            Command::Agent { name: Some(n), remote: true, shell: false, args, .. } if n == "lead" && args.len() == 2
+        ));
+        assert!(matches!(
+            parse(&["agent", "--remote"]).unwrap(),
+            Command::Agent {
+                name: None,
+                remote: true,
+                ..
+            }
+        ));
+        for other in [
+            &["--shell"][..],
+            &["--edit-claude"],
+            &["--remove"],
+            &["--rename", "x"],
+            &["--model", "opus"],
+            &["--permission-mode", "plan"],
+            &["--parallel", "2"],
+            &["--yes"],
+        ] {
+            let all = [&["agent", "lead", "--remote"][..], other].concat();
+            assert!(parse(&all).is_err(), "{all:?}");
+        }
         // --model 要有名稱，不能與 session 的選項一起
         assert!(matches!(
             parse(&["agent", "lead", "--model", "opus"]).unwrap(),

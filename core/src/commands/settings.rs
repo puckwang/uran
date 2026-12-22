@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Write};
 
 use serde_json::json;
 
-use super::{Context, agent, daemon};
+use super::{Context, agent};
 use crate::audit::Audit;
 use crate::cli::{ConfigCmd, DbCmd, EditTarget, SecretCmd, Service};
 use crate::config::Config;
@@ -872,7 +872,7 @@ fn migrate(ctx: &mut Context, yes: bool) -> Result<()> {
         json!({"op": "migrate", "migration": p.id, "name": p.name, "loosening": true}),
     );
     // GitLab 等設定改變：daemon 以新的設定重新啟動
-    daemon::stop(ctx)?;
+    agent::stop_daemon_until_start(ctx)?;
     println!("applied {} {}; applies on the next `uran start`", p.id, p.name);
     Ok(())
 }
@@ -1019,7 +1019,7 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
     warn_would_block(&before, &after);
     println!("{}", set_effect(key));
     if moved {
-        daemon::stop(ctx)?;
+        agent::stop_daemon_until_start(ctx)?;
         let ws = agent::workspace_path(&ctx.cfg)?;
         println!("workspace: {}", ws.display());
         if let Some(old) = old_ws.filter(|o| *o != ws) {

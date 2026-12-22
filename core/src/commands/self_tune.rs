@@ -236,6 +236,7 @@ pub fn usage_report(
     cfg: &Config,
     agent: &str,
     session: &str,
+    remote: bool,
     a: ReportArgs,
 ) -> Result<Value> {
     let span = range_ms(a.range.as_deref())?;
@@ -269,6 +270,8 @@ pub fn usage_report(
             }
             Some(s)
         }
+        // 同一個 `--remote` 的多段對話共用 uran 的 session id，分不出是哪一段：不猜
+        None if remote => None,
         None => match (!session.is_empty())
             .then(|| store.usage_claude_session(agent, session))
             .transpose()?
@@ -279,7 +282,11 @@ pub fn usage_report(
             None => own.first().map(|s| s.session.clone()),
         },
     };
-    let mut diagnosis = Value::Null;
+    let mut diagnosis = if pick.is_none() && remote {
+        json!({"note": "several remote conversations share this session; pass session (from the sessions list) to diagnose one"})
+    } else {
+        Value::Null
+    };
     if let (Some(s), Some(home)) = (&pick, home) {
         let state = super::agent::agent_claude_path(home);
         if let Some(path) = transcript::find_session(&state, s)? {

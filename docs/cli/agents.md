@@ -9,6 +9,7 @@ uran agent                         # agent「main」，工作目錄 <workspace>/
 uran agent reviewer                # 另一個 agent，工作目錄 <workspace>/reviewer/
 uran agent reviewer -- -p "修 bug"  # `--` 之後的參數原樣交給 claude
 uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
+uran agent main --remote           # 用手機的 Claude app 開 session，見 Remote Control
 ```
 
 - **名稱**：小寫英數與 `-`，英文字母開頭，最長 32 字元
@@ -25,8 +26,7 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
     - agent 的資料夾被換成 symlink 時拒絕
 - **home**：`~/.uran/agent/home`，所有 session 共用
 - **對外流量**：關閉自動更新、使用統計、錯誤回報
-    - 以 claude.ai 帳號 `/login` 時可用 Remote Control：`/remote-control`
-    - 只限帳號擁有者本人，不要共用 Claude 帳號；沙箱限制不變
+    - 可用 Remote Control：session 內的 `/remote-control`，或 [`--remote`](#remote-control)
 
 網路見 [architecture.md](../architecture.md#網路)，容器重建條件見 [architecture.md](../architecture.md#agent-容器)。撤銷 token 時要同時在 GitHub 或 Anthropic Console 端撤銷。
 
@@ -37,6 +37,36 @@ uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 - 執行 `Makefile`、scripts。
 
 要在 `uran agent --shell` 內檢查，或 push 到 GitHub 後在別處 review。
+
+### Remote Control
+
+用手機的 Claude app 或 [claude.ai/code](https://claude.ai/code) 對 Agent 開 session、送訊息、回答 Tool 權限的詢問。
+
+```
+uran agent main                    # 第一次：在裡面以 claude.ai 帳號 /login，再離開
+uran agent main --remote           # 啟動 server；第一次要回答信任資料夾與啟用 Remote Control
+uran agent main --remote -- --capacity 8 --permission-mode plan
+```
+
+啟動後在 Claude app 的 Code 分頁選這台裝置。程式在前景執行，按 Ctrl+C 停止；關掉終端機時，daemon 在 10 秒左右停止它 (daemon 沒有執行時，下次 `uran start` 才停止)。`uran-bg` 的背景程式留著；更新 uran 後還沒重建的容器除外。4 小時內再執行一次會接回原本的 session。
+
+| 情況 | 結果 |
+|---|---|
+| Tool 權限 | 與 `uran agent` 相同；`-- --settings` 拒絕 |
+| 執行期間 Agent 的 Tool 權限改變 | server 沿用啟動時的設定；改變後又開過這個 Agent 的其他 session 時，不再開新的遠端 session。要重新執行 |
+| 登入 | 只用容器內 `/login` 的 claude.ai 帳號，不用 `anthropic-api-key`、`claude-oauth-token` |
+| 同時的 session | 預設 4 個，共用 Agent 的資料夾；以 `-- --capacity <N>` 修改 |
+| 沒有終端機 | 拒絕 |
+| 更新 uran 後 daemon 仍是舊版 (還有回合在執行) | 拒絕，等回合結束再執行 |
+| GitLab 任務 | `anthropic-api-key` 已設定且 2 人以上可觸發時拒絕，見[觸發者限制](../tasks.md#claude-訂閱的觸發者限制) |
+| 回合中斷 (斷線、[誘餌檔](../tasks.md#誘餌檔)停止容器) | 啟動時要求 Claude Code 接回後不自動重跑，並保留被中斷的 tool 呼叫；要繼續就再送一句 |
+| Mac 睡眠、斷網約 10 分鐘 | server 結束，要重新執行 |
+
+- **做不到**：遠端 session 不在 WebUI 的對話中，`usage_report` 要指定 session 才有診斷，不能指揮 [Thread](../web/threads.md)；uran 的核准要在 WebUI 或 `uran approval` 決定
+- **資料**：對話與 tool 結果存在 Anthropic 的伺服器，見[已知風險](../security.md#已知風險)
+- **帳號**：只限帳號擁有者本人，不要共用 Claude 帳號；Team 與 Enterprise 要由 Owner 開啟 Remote Control
+- **版本**：Claude Code 要 2.1.321 以上，較舊時以 `uran start --rebuild` 更新
+- **容器**：執行期間容器不因閒置停止，`uran stop`、`uran down` 拒絕，與其他 session 相同
 
 ### 改名
 

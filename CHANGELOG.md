@@ -43,6 +43,7 @@
 - 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
 
 ### Added
+- `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 - `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；分支自己改過的 CI 在併入時被換回預設分支的版本仍要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
 - `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`

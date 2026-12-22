@@ -730,7 +730,7 @@ fn command(
             agent: &chat.agent,
             session,
             interactive: false,
-            shell: true,
+            program: agent::Program::Shell,
             telemetry: cfg.agent.telemetry,
             lsp: &[],
             plugins: &[],

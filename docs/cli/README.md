@@ -53,7 +53,7 @@
     - 保留 image、volume、workspace、Task List 與設定
     - 下次 `uran start` 重建
     - 有 session 時拒絕
-- `uran agent [名稱] [--shell] [-- 參數]`：在 Agent 所屬 Environment 的容器內開 session
+- `uran agent [名稱] [--shell | --remote] [-- 參數]`：在 Agent 所屬 Environment 的容器內開 session；`--remote` 啟動 [Remote Control](agents.md#remote-control)
     - 系統沒啟動時自動 `start`
     - [說明](agents.md#uran-agent)
 - `uran agent <名稱> --remove`：刪除設定 `[agents.<名稱>]`

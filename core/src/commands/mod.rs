@@ -458,7 +458,20 @@ pub fn run(command: Command) -> Result<ExitCode> {
                 },
             )
         }
-        Command::Agent { name, shell, args, .. } => return agent::run(&mut ctx, name.as_deref(), shell, &args),
+        Command::Agent {
+            name,
+            remote: true,
+            args,
+            ..
+        } => return agent::run(&mut ctx, name.as_deref(), agent::Program::Remote, &args),
+        Command::Agent { name, shell, args, .. } => {
+            let program = if shell {
+                agent::Program::Shell
+            } else {
+                agent::Program::Claude
+            };
+            return agent::run(&mut ctx, name.as_deref(), program, &args);
+        }
         Command::Forward {
             container_port,
             host_port,

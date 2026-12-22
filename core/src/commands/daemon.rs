@@ -642,9 +642,10 @@ impl Env {
 
     /// 條款風險的容器檢查 ([`crate::terms::Terms::needs_key`])，可能要等容器引擎數秒：任務與權限在它之後才判斷。
     /// 不需要時不查、為 `false` (途中改成需要時拒絕)；需要時為這個 agent 的 Environment 容器
-    /// 載入了 API key (在容器內以 `test -n` 檢查，值不離開容器)。查不到 (沒有 Agent、容器引擎、容器沒有執行) 為 `false` (fail closed)
-    fn key_ok(&self, task: &Task, agent: &str) -> bool {
-        if !self.terms().needs_key(task) {
+    /// 載入了 API key (在容器內以 `test -n` 檢查，值不離開容器)。查不到 (沒有 Agent、容器引擎、容器沒有執行) 為 `false` (fail closed)。
+    /// `session` 為提出請求的 session：`uran agent --remote` 的以訂閱執行，不論容器有沒有 key 都是 `false`
+    fn key_ok(&self, task: &Task, agent: &str, session: Option<&str>) -> bool {
+        if !self.terms().needs_key(task) || session.is_some_and(|s| self.maybe_remote(agent, s)) {
             return false;
         }
         let cfg = self.config();
@@ -653,6 +654,57 @@ impl Env {
         };
         let argv: Vec<String> = crate::terms::KEY_PROBE.iter().map(|s| s.to_string()).collect();
         crate::terms::key_probe_ok(exec(&crate::agents::container(&a.environment), &argv).as_deref())
+    }
+
+    /// 開始處理任務之前的條款風險 ([`crate::terms::Terms::check_run`])：`uran agent --remote` 以訂閱執行，
+    /// 設定了 API key 時另依 OAuth 的規則檢查 (人數與觸發者名單)
+    fn check_run(&self, task: &Task, agent: &str, session: &str, key: bool) -> Result<()> {
+        self.terms().check_run(task, key)?;
+        if self.maybe_remote(agent, session) {
+            self.check_remote_run(task)?;
+        }
+        Ok(())
+    }
+
+    /// 以訂閱執行的 session 能不能處理這個任務
+    fn check_remote_run(&self, task: &Task) -> Result<()> {
+        let mut terms = self.terms();
+        terms.auth = crate::terms::Auth::Oauth;
+        terms.check_run(task, false)
+    }
+
+    /// claim 之後的每個操作 ([`crate::terms::Terms::check_session`])：任務可能由同一個 Agent 以 API key 執行的 session claim，
+    /// `--remote` 接著操作時同 [`Env::check_run`]。沒有 API key 時大家都以訂閱執行，照常不中斷
+    fn check_session(&self, task: &Task, agent: &str, session: &str, key: bool) -> Result<()> {
+        let terms = self.terms();
+        terms.check_session(task, key)?;
+        if terms.auth == crate::terms::Auth::ApiKey {
+            return self.check_run(task, agent, session, key);
+        }
+        Ok(())
+    }
+
+    /// `session` 是執行中的 `uran agent --remote`
+    fn is_remote(&self, agent: &str, session: &str) -> bool {
+        let kind = agent::SessionKind::Remote.as_str();
+        self.sessions()
+            .iter()
+            .any(|s| s.kind == kind && s.agent == agent && s.id == session)
+    }
+
+    /// 同 [`Env::is_remote`]，但 agent 有 `--remote` 的 server (含終端機已關、還沒停止的)、而 `session` 不是它其他執行中的
+    /// session 時也算 (fail closed)
+    fn maybe_remote(&self, agent: &str, session: &str) -> bool {
+        let kind = agent::SessionKind::Remote.as_str();
+        let (remote, other): (Vec<_>, Vec<_>) = self
+            .sessions()
+            .into_iter()
+            .filter(|s| s.agent == agent)
+            .partition(|s| s.kind == kind);
+        let leftover = self.home.as_ref().is_some_and(|h| {
+            agent::remote_servers(&h.path(crate::home::STATE)).map_or(true, |all| all.iter().any(|s| s.agent == agent))
+        });
+        (leftover || !remote.is_empty()) && !other.iter().any(|s| !s.id.is_empty() && s.id == session)
     }
 
     /// 請求所屬的 Environment：來源 IP 是某個 Environment 的固定 IP 時，必須是這個 agent 設定的 Environment，
@@ -2028,7 +2080,8 @@ fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<
     if t.claimed_by.as_deref() != Some(agent) || !t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
         return Ok(());
     }
-    env.terms().check_session(&t, env.key_ok(&t, agent))
+    let key = env.key_ok(&t, agent, Some(&req.session));
+    env.check_session(&t, agent, &req.session, key)
 }
 
 /// Thread 的任務只有那段 Thread 的回合能用
@@ -2131,7 +2184,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     .ok_or_else(|| Error::new(format!("task {id} does not exist")))
             };
             // 容器檢查較慢，先做；之後才讀任務與設定，途中的轉移、取消與收緊才擋得到
-            let key = env.key_ok(&task()?, agent);
+            let key = env.key_ok(&task()?, agent, Some(&req.session));
             let t = task()?;
             if t.assignee.as_deref().is_some_and(|x| x != agent) {
                 return Err(Error::new(format!("task {id} is assigned to another agent")));
@@ -2146,7 +2199,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 still_allowed(&env.gitlab(), &t.source, ext)?;
             }
             // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時容器要載入 API key
-            env.terms().check_run(&t, key)?;
+            env.check_run(&t, agent, &req.session, key)?;
             // 指定給自己、或接手的權限為允許：直接接手；其他的 (含設定裡沒有的 Agent) 要使用者核准 (核准綁定任務與 agent)
             let hash = payload_hash(&json!({"op": "claim_task", "task": id, "agent": agent}));
             let known = env.config().agents.contains_key(agent);
@@ -2766,7 +2819,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 (None, Some(ap)) => store.approval(ap)?.filter(|x| x.agent == agent).map(|x| x.task_id),
                 (None, None) => push_task(store, env, agent, &req.session, project_id)?,
             }
-            .map_or(Ok(false), |id| related_key(store, env, id, agent))?;
+            .map_or(Ok(false), |id| related_key(store, env, id, agent, &req.session))?;
             let g = env.gitlab();
             let perm = g.permission("push");
             g.require(perm != Permission::Deny, "push")?;
@@ -2805,7 +2858,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             {
                 own_thread_only(store, &t, agent, &req.session)?;
                 if t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
-                    env.terms().check_session(&t, key)?;
+                    env.check_session(&t, agent, &req.session, key)?;
                 }
             }
             let own_head = store.branch_head(project_id, &a.branch)?;
@@ -3188,6 +3241,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             &env.config(),
             agent,
             &req.session,
+            env.is_remote(agent, &req.session),
             args(req.args)?,
         ),
         "tune_self" => {
@@ -3254,7 +3308,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
             }
         }
-        "request_related_mrs" => related_mrs(store, env, agent, args(req.args)?),
+        "request_related_mrs" => related_mrs(store, env, agent, &req.session, args(req.args)?),
         // miranda 的 tools/list：Agent 的工作模式 (沒開 coordinate 時不列指揮的 tool)。設定外的名稱、讀不到設定時為空
         "agent_modes" => {
             let _: NoArgs = args(req.args)?;
@@ -3281,7 +3335,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     .ok_or_else(|| Error::new(format!("task {id} is not claimed by you")))
             };
             // 容器檢查 (對方的 Environment) 較慢，先做；之後才讀任務與設定 (同 claim_task)
-            let key = env.key_ok(&task()?, to);
+            let key = env.key_ok(&task()?, to, None);
             let t = task()?;
             // Thread 的任務跟著 Thread (封存時結束)：不轉移，也不建立核准
             if t.source == "thread" {
@@ -3296,7 +3350,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 條款風險：轉移後由對方處理 (對方的 Environment 容器)
             env.terms().check_run(&t, key)?;
             // 對方有執行中的 session 或可以直接接手：直接轉移；否則要使用者核准
-            let running = env.sessions().iter().any(|s| s.agent == to);
+            // (`--remote` 不能處理這個任務時不算)
+            let remote = agent::SessionKind::Remote.as_str();
+            let running = env
+                .sessions()
+                .iter()
+                .any(|s| s.agent == to && (s.kind != remote || env.check_remote_run(&t).is_ok()));
             let hash = payload_hash(&json!({"op": "transfer_task", "task": id, "from": agent, "to": to}));
             if !running && !may_take(&env.gitlab(), to, &t) {
                 let summary = format!(
@@ -4603,19 +4662,25 @@ fn quoted_title(title: &str, max: usize) -> String {
         .unwrap_or_default()
 }
 
-/// 任務 `id` 在 agent 的容器是否載入了 API key ([`Env::key_ok`])
-fn related_key(store: &Store, env: &Env, id: i64, agent: &str) -> Result<bool> {
-    Ok(store.get(id)?.is_some_and(|t| env.key_ok(&t, agent)))
+/// 任務 `id` 在 agent 的容器是否載入了 API key，且 `session` 不是以訂閱執行的 ([`Env::key_ok`])
+fn related_key(store: &Store, env: &Env, id: i64, agent: &str, session: &str) -> Result<bool> {
+    Ok(store.get(id)?.is_some_and(|t| env.key_ok(&t, agent, Some(session))))
 }
 
 /// 現在可以由任務 `id` 接手相關 MR：條款風險 (相關 MR 是新的 GitLab 任務：與 claim 相同，以發起任務的觸發者判斷，
 /// `key` 為先查好的 [`related_key`])、agent 仍持有發起的任務且它仍符合設定。每次都以當下的設定判斷，讀不到時拒絕
-fn related_source(store: &Store, env: &Env, id: i64, agent: &str, key: bool) -> Result<crate::tasks::External> {
+fn related_source(
+    store: &Store,
+    env: &Env,
+    id: i64,
+    (agent, session): (&str, &str),
+    key: bool,
+) -> Result<crate::tasks::External> {
     let own = own_item(store, env, id, agent)?;
     let from = store
         .get(id)?
         .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
-    env.terms().check_run(&from, key)?;
+    env.check_run(&from, agent, session, key)?;
     Ok(own)
 }
 
@@ -4654,9 +4719,15 @@ fn related_approved(p: crate::config::Permission, ap: i64) -> Result<()> {
 
 /// `request_related_mrs`：發起的 MR 任務的 agent 請求一併處理其他 MR。
 /// 每個都能直接接手 ([`related_permission`]，且受信任、沒超過檔案數上限) 時直接處理，否則整份清單要使用者核准。
-fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<Value> {
+fn related_mrs(store: &Store, env: &Env, agent: &str, session: &str, a: RelatedArgs) -> Result<Value> {
     let id = positive(a.id)?;
-    let own = related_source(store, env, id, agent, related_key(store, env, id, agent)?)?;
+    let own = related_source(
+        store,
+        env,
+        id,
+        (agent, session),
+        related_key(store, env, id, agent, session)?,
+    )?;
     if own.kind != "mr" {
         return Err(Error::new("request_related_mrs is only for merge request tasks"));
     }
@@ -4701,11 +4772,11 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
         if direct {
             notify_claimed(store, env, id);
             let chain = store.chain(id)?;
-            let held = |key| related_source(store, env, id, agent, key).map(drop);
+            let held = |key| related_source(store, env, id, (agent, session), key).map(drop);
             let mut out = Vec::new();
             for m in &mrs {
                 let mut v = json!({"project_id": m.project_id, "path": m.path, "iid": m.iid});
-                match take_over(store, env, link, agent, (id, &own, 0, chain), m, &held) {
+                match take_over(store, env, link, (agent, session), (id, &own, 0, chain), m, &held) {
                     Ok(Value::Object(r)) => {
                         if let Some(o) = v.as_object_mut() {
                             o.extend(r);
@@ -4750,7 +4821,7 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
     notify_claimed(store, env, id);
     let chain = store.chain(id)?;
     let held = |key| {
-        related_source(store, env, id, agent, key)?;
+        related_source(store, env, id, (agent, session), key)?;
         store.check_approved(ap, id, agent, RELATED_ACTION, &hash)
     };
     let mut out = Vec::new();
@@ -4763,7 +4834,7 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
             .and_then(|r| serde_json::from_str::<Value>(&r).ok());
         let res = match done {
             Some(r) => Ok(r),
-            None => take_over(store, env, link, agent, (id, &own, ap, chain), m, &held).and_then(|r| {
+            None => take_over(store, env, link, (agent, session), (id, &own, ap, chain), m, &held).and_then(|r| {
                 store.record_approval_item(ap, &item, &r.to_string())?;
                 Ok(r)
             }),
@@ -4816,12 +4887,12 @@ fn take_over(
     store: &Store,
     env: &Env,
     link: &Oberon,
-    agent: &str,
+    (agent, session): (&str, &str),
     (from, own, ap, chain): (i64, &crate::tasks::External, i64, i64),
     m: &RelatedMr,
     held: &dyn Fn(bool) -> Result<()>,
 ) -> Result<Value> {
-    let key = related_key(store, env, from, agent)?;
+    let key = related_key(store, env, from, agent, session)?;
     let ready = || {
         held(key)?;
         related_approved(related_permission(store, env, agent, m)?, ap)
@@ -4847,14 +4918,14 @@ fn take_over(
             env.gitlab().mr.max_changed_files
         )));
     }
-    take_open(store, env, agent, (from, own, ap, chain), m, &cur, key)
+    take_open(store, env, (agent, session), (from, own, ap, chain), m, &cur, key)
 }
 
 /// [`take_over`] 檢查後的接手，以這個 MR 現在的任務判斷。`cur`：剛查到的 MR，`key`：[`related_key`]
 fn take_open(
     store: &Store,
     env: &Env,
-    agent: &str,
+    (agent, session): (&str, &str),
     (from, own, ap, chain): (i64, &crate::tasks::External, i64, i64),
     m: &RelatedMr,
     cur: &RelatedMr,
@@ -4927,7 +4998,7 @@ fn take_open(
             (Status::Queued, _) => {
                 // 既有的任務：它自己的觸發者也要重查 (不能藉相關 MR 接手已不在名單的人的任務)。
                 // 是否需要 API key 與容器都和發起的任務相同，沿用 `key`
-                env.terms().check_run(&t, key)?;
+                env.check_run(&t, agent, session, key)?;
                 if let Some(ext) = &t.ext {
                     still_allowed(&env.gitlab(), &t.source, ext)?;
                 }
@@ -6086,6 +6157,19 @@ pub fn run(ctx: &Context) -> Result<()> {
     std::thread::scope(|scope| {
         // 誘餌檔：執行中的 agent 容器內建立並監看
         scope.spawn(move || super::decoy::watch_loop(ctx));
+        // `uran agent --remote` 的終端機關掉後，停止留在容器內的 server
+        scope.spawn(move || {
+            let mut logged = Vec::new();
+            loop {
+                // 同一個原因只記一次 (每 10 秒重試)
+                let failed = super::agent::sweep_remote_servers(ctx);
+                for f in failed.iter().filter(|f| !logged.contains(*f)) {
+                    dlog!("remote: {}", sanitize::terminal_safe(f));
+                }
+                logged = failed;
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
         // 閒置的 Environment 容器：每分鐘檢查一次
         scope.spawn(move || {
             let mut last_used = std::collections::HashMap::new();
@@ -8252,6 +8336,54 @@ mod tests {
             ..Default::default()
         };
         env.terms_override = Some(Terms::new(Auth::ApiKey, &two));
+        // 容器有 key，但 `uran agent --remote` 以訂閱執行：它的 session、沒有或冒充不存在的 session 都拒絕 (帶不帶 id 都一樣)，
+        // 同一個 agent 的其他 session 照常
+        let live = |id: &str, agent: &str, kind: &'static str| agent::LiveSession {
+            pid: 1,
+            id: id.into(),
+            agent: agent.into(),
+            environment: "default".into(),
+            kind,
+            task: None,
+        };
+        let (remote, normal, other) = ("0123456789abcdef", "1111111111111111", "2222222222222222");
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("main".into(), agent_cfg());
+        env.cfg_override = Some(Arc::new(cfg));
+        env.exec = Some(Arc::new(|_: &str, _: &[String]| {
+            Some(
+                b"y
+"
+                .to_vec(),
+            )
+        }));
+        env.sessions_override = Some(vec![
+            live(remote, "main", "remote"),
+            live(normal, "main", "agent"),
+            live(other, "other", "agent"),
+        ]);
+        let from = |session: &str, args: Value| -> Value {
+            let mut line = json!({"id": 1, "op": "push", "agent": "main", "args": args});
+            if !session.is_empty() {
+                line["session"] = json!(session);
+            }
+            serde_json::from_str(&handle_line(&s, &env, line.to_string().as_bytes()).unwrap()).unwrap()
+        };
+        for args in [
+            json!({"repo": repo, "branch": "feat"}),
+            json!({"id": mr, "repo": repo, "branch": "feat"}),
+        ] {
+            for bad in [remote, "", "3333333333333333", other] {
+                let out = from(bad, args.clone());
+                assert!(
+                    out["error"].as_str().unwrap_or_default().contains("--remote"),
+                    "{bad}: {out}"
+                );
+            }
+            assert_eq!(from(normal, args)["result"]["id"], mr);
+        }
+        env.sessions_override = None;
+        env.exec = None;
         let out = run(&env, json!({"repo": repo, "branch": "feat"}));
         assert!(
             out["error"].as_str().unwrap_or_default().contains("ANTHROPIC_API_KEY"),
@@ -10989,6 +11121,16 @@ mod tests {
         assert_eq!(r["result"]["tunes_left_today"], 0);
         assert!(call("dev", None, "usage_report", json!({"range": "1y"}))["error"].is_string());
         assert!(call("dev", None, "usage_report", json!({"session": "0123456789abcdef"}))["error"].is_string());
+        // `--remote` 的多段對話共用一個 session：不猜要診斷哪一段；其他 session 照常
+        let id = "0123456789abcdef";
+        let label = agent::session_label(agent::SessionKind::Remote, "dev", id, "default", None);
+        agent::Session::record(&home.path(crate::home::STATE), std::process::id(), &label).unwrap();
+        for (session, note) in [(id, true), ("1111111111111111", false)] {
+            let line =
+                json!({"id": 1, "op": "usage_report", "agent": "dev", "session": session, "args": {}}).to_string();
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            assert_eq!(r["result"]["diagnosis"]["note"].is_string(), note, "{r}");
+        }
         // draft_issue
         let r = call("dev", None, "draft_issue", json!({"title": "t", "body": "b"}));
         assert!(
@@ -11390,6 +11532,7 @@ mod tests {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert("worker".into(), agent_cfg());
+        cfg.agents.insert("other".into(), agent_cfg());
         let mut two = GitlabConfig {
             trigger_users: vec!["alice".into(), "bob".into()],
             ..Default::default()
@@ -11481,6 +11624,57 @@ mod tests {
             .unwrap();
         let r = claim(&env_of(Terms::new(Auth::Oauth, &one), false), old);
         assert!(r["error"].as_str().unwrap().contains("觸發者 bob"), "{r}");
+        // API key 但請求來自 `--remote` (以訂閱執行)：同 OAuth，只剩一人時仍查名單，兩人時不 claim。
+        // 終端機已關、session 紀錄已不在，但 server 還沒停止時也一樣；別的 Agent 的 server 不影響
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let state = home.path(crate::home::STATE);
+        *key_out.lock().unwrap() = Some(b"y\n".to_vec());
+        let mut ext = mr_ext(7, 6);
+        ext.author = "bob".into();
+        let (claimed, _) = s.add_external("MR", "", "gitlab", "k-terms-6", &ext, false).unwrap();
+        s.claim(claimed, "worker").unwrap();
+        for (server, blocked) in [("other", false), ("worker", true)] {
+            agent::record_remote_server(&state, "0123456789abcdef", "default", server).unwrap();
+            for (g, why) in [(&one, "觸發者 bob"), (&two, "--remote")] {
+                let mut env = env_of(Terms::new(Auth::ApiKey, g), true);
+                env.home = Some(home.clone());
+                let t = s.get(old).unwrap().unwrap();
+                let key = env.key_ok(&t, "worker", Some("0123456789abcdef"));
+                let r = env.check_run(&t, "worker", "0123456789abcdef", key);
+                assert_eq!(r.is_err(), blocked, "{server} {why}: {r:?}");
+                if blocked {
+                    let r = claim(&env, old);
+                    assert!(r["error"].as_str().unwrap().contains(why), "{r}");
+                }
+                // 已由同一個 Agent 的其他 session claim 的任務，操作時也一樣
+                let r = env.check_session(&t, "worker", "0123456789abcdef", key);
+                assert_eq!(r.is_err(), blocked, "{server} {why}: {r:?}");
+                if blocked {
+                    let line = json!({"id": 1, "op": "read_threads", "agent": "worker", "session": "0123456789abcdef", "args": {"id": claimed}});
+                    let r = handle_line(&s, &env, line.to_string().as_bytes()).unwrap();
+                    assert!(r.contains(why), "{r}");
+                }
+            }
+        }
+        // 轉移：對方只有 `--remote` 的 session，而它不能處理這個任務時，不算有 session 可以接手 (不能藉此略過核准)
+        for (kind, direct) in [("agent", true), ("remote", false)] {
+            let mut ext = mr_ext(7, if direct { 7 } else { 8 });
+            ext.author = "alice".into();
+            let (id, _) = s
+                .add_external("MR", "", "gitlab", &format!("k-to-{kind}"), &ext, true)
+                .unwrap();
+            s.claim(id, "worker").unwrap();
+            let mut env = env_of(Terms::new(Auth::ApiKey, &two), true);
+            let mut to = live("other", "0123456789abcdef");
+            to.kind = kind;
+            env.sessions_override = Some(vec![to]);
+            let line = json!({"id": 1, "op": "transfer_task", "agent": "worker", "args": {"id": id, "to": "other"}})
+                .to_string();
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            assert_eq!(r["result"]["status"] == "queued", direct, "{kind}: {r}");
+            assert_eq!(r["result"]["pending_approval"].is_i64(), !direct, "{kind}: {r}");
+        }
         let (mine, _) = s
             .add_external("MR", "", "gitlab", "k-terms-3", &mr_ext(7, 5), false)
             .unwrap();
@@ -13512,7 +13706,7 @@ mod tests {
                 "{ctx}"
             );
             s.cancel(queued).unwrap();
-            let r = take_open(&s, &env, "main", (from, &mr_ext(7, 3), ap, 0), &m, &m, false);
+            let r = take_open(&s, &env, ("main", ""), (from, &mr_ext(7, 3), ap, 0), &m, &m, false);
             match want {
                 Ok(()) => assert_eq!(r.unwrap()["status"], "claimed", "{ctx}"),
                 Err(e) => assert!(r.unwrap_err().0.contains(e), "{ctx}"),

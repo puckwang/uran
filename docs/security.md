@@ -236,6 +236,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **Tool 權限不是安全邊界**：Agent 的 Tool 權限以 `claude --settings` 帶入 session
     - agent 可在容器內不帶它另開 claude
     - 安全規則在唯讀的 managed-settings 與 core 的檢查
+- **Remote Control**：[`uran agent --remote`](cli/agents.md#remote-control) 或 session 內的 `/remote-control` 讓 claude.ai 帳號從別的裝置操作 Agent
+    - 帳號被盜的人可以對 Agent 下指令、回答 Tool 權限的詢問；沙箱、白名單、managed 的 deny 規則與 uran 的核准不變
+    - 對話、Agent 的回覆與 tool 結果存在 Anthropic 的伺服器，不經過 uran 的秘密遮蔽
+    - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
+    - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
+    - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
     - session id 由 `list_agents` 列出，可冒用別的 session 回報用量
