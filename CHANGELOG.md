@@ -24,6 +24,7 @@
 - WebUI 已封存的對話在輸入框位置顯示「取消封存」；任務面板的來源與事件改為中文
 - WebUI「核准」與「拒絕」的順序各處統一 (含對話的權限詢問)，拒絕在前
 - WebUI 平板開著左側導覽時，對話不再左右分割，點 Thread 開成整頁
+- WebUI 用量分析可勾選多個 session 比較，沒有符合時可清除篩選
 - WebUI 用詞統一為「環境」與「不受信任」
 - WebUI 的瀏覽器分頁標題加上目前的設定區、Agent、Environment 或對話
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)

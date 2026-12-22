@@ -138,3 +138,23 @@ test("對話：按送出鈕後焦點回到輸入框", async ({ page }) => {
   await expect(area).toHaveValue("");
   await expect(area).toBeFocused();
 });
+
+test("用量分析：可勾選多個 session，合計只算勾選的；沒有符合時可清除篩選", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  const boxes = page.getByRole("checkbox", { name: /^只看 / });
+  const tile = page.locator(".us-tile").filter({ hasText: "Sessions" });
+  await expect(boxes.first()).toBeVisible();
+  const n = await boxes.count();
+  expect(n).toBeGreaterThan(1);
+  await boxes.nth(0).check();
+  await expect(boxes).toHaveCount(n);
+  await expect(tile).toContainText("1");
+  await boxes.nth(1).check();
+  await expect(tile).toContainText("2");
+  await page.getByRole("button", { name: "清除", exact: true }).click();
+  await page.getByRole("searchbox", { name: "搜尋 session 或標題" }).or(page.getByLabel("搜尋 session 或標題")).first().fill("zzzz");
+  await expect(page.getByText("沒有符合的 session")).toHaveCount(2);
+  await page.getByRole("button", { name: "清除篩選" }).last().click();
+  await expect(boxes).toHaveCount(n);
+});

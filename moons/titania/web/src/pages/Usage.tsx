@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TokenCounts, TraceView, UsageSessionView, UsageStatsView } from "../api/types";
 import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
 import { formatUsd } from "../lib/board";
@@ -232,6 +232,19 @@ function Tile({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** 表格沒有資料的一列 */
+function UsEmpty({ cols, children }: { cols: number; children: ReactNode }) {
+  return (
+    <tr>
+      <td colSpan={cols} className="dim">
+        {children}
+      </td>
+    </tr>
+  );
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
 export function Usage() {
   const [range, setRange] = useState<Range>("5h");
   const [pickedAgent, setAgent] = useState("");
@@ -246,7 +259,21 @@ export function Usage() {
   // 換期間後選的不在新資料：當成全部 (同下拉顯示的)
   const agent = agents.includes(pickedAgent) ? pickedAgent : "";
   const model = models.includes(pickedModel) ? pickedModel : "";
-  const sessions = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected }), sort) : []), [data, agent, model, q, selected, sort]);
+  // 清單列出符合篩選的全部 (勾了一個還能再勾其他)；合計與圖表只算勾選的
+  const listed = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected: NONE }), sort) : []), [data, agent, model, q, sort]);
+  const sessions = useMemo(() => filterSessions(listed, { agent: "", model: "", q: "", selected }), [listed, selected]);
+  const clear = () => {
+    setAgent("");
+    setModel("");
+    setQ("");
+  };
+  const none = data === null || listed.length > 0 ? null : data.sessions.length === 0 ? (
+    "這段期間沒有 session"
+  ) : (
+    <>
+      沒有符合的 session <Btn onClick={clear}>清除篩選</Btn>
+    </>
+  );
   const sum = useMemo(() => sessions.reduce((t, s) => addTokens(t, s.tokens), ZERO), [sessions]);
   const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
   // 伺服器的趨勢與 tool 沒有依 session 分：有篩選時標示是全部的，不匯出
@@ -352,6 +379,7 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
+                  {byModel.length === 0 && <UsEmpty cols={4}>{listed.length === 0 ? none : "沒有資料"}</UsEmpty>}
                   {byModel.map((m) => (
                     <tr key={m.model}>
                       <td className="mono">{clean(m.model) || "—"}</td>
@@ -385,7 +413,8 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sessions.map((s) => {
+                  {none && <UsEmpty cols={10}>{none}</UsEmpty>}
+                  {listed.map((s) => {
                     const hit = cacheHit(s.tokens);
                     return (
                       <tr key={`${s.agent}/${s.session}`} className={selected.has(s.session) ? "picked" : ""}>
