@@ -100,3 +100,54 @@ test("未儲存的修改：從導覽、上一頁離開都先確認；換 Agent �
   await page.reload();
   expect(asked).toBe("beforeunload");
 });
+
+test("設定：取消待確認的變更時，其他未儲存的修改留著", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/general");
+  const ws = page.locator(".frow", { hasText: "Workspace" });
+  const engine = page.getByRole("combobox", { name: "容器引擎" });
+  await expect(ws.locator(".pend")).toBeVisible();
+  await engine.click();
+  await page.getByRole("option", { name: "docker" }).click();
+  await expect(page.locator(".savebar-n")).toHaveText("1 項變更");
+  await ws.getByRole("button", { name: "取消" }).click();
+  await expect(ws.locator(".pend")).toHaveCount(0);
+  await expect(engine).toHaveText("docker");
+  await expect(page.locator(".savebar-n")).toHaveText("1 項變更");
+});
+
+test("套件白名單：生態系選了就收起；學習模式的剩餘時間與狀態自動更新", async ({ page, request }) => {
+  await login(page);
+  await page.goto("/#/settings/packages");
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新增套件" });
+  const eco = dialog.getByRole("combobox", { name: "生態系" });
+  await eco.click();
+  await page.getByRole("option", { name: "pypi" }).click();
+  await expect(eco).toContainText("pypi");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await request.get("/__e2e/learn?seconds=6");
+  const learn = page.getByRole("region", { name: "學習模式" });
+  await expect(learn).toContainText("進行中", { timeout: 10_000 });
+  await expect(learn).toContainText("剩餘 3 秒", { timeout: 10_000 });
+  await expect(learn).toContainText("已結束，待勾選", { timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "檢視學到的套件" })).toBeVisible();
+  await request.get("/__e2e/learn?seconds=0");
+});
+
+test("設定 → WebUI：session 與登入紀錄讀取失敗時顯示錯誤，不是「沒有資料」", async ({ page }) => {
+  await login(page);
+  let fail = true;
+  await page.route(/\/api\/(sessions|audit\/host\?)/, (r) => (fail ? r.fulfill({ status: 503, json: { error: "busy" } }) : r.continue()));
+  await page.goto("/#/settings/webui");
+  for (const name of ["Session", "登入紀錄"]) {
+    const card = page.getByRole("region", { name, exact: true });
+    await expect(card.getByRole("alert")).toContainText("busy");
+    await expect(card).not.toContainText("沒有資料");
+  }
+  fail = false;
+  const card = page.getByRole("region", { name: "Session", exact: true });
+  await card.getByRole("button", { name: "重試" }).click();
+  await expect(card).toContainText("這個瀏覽器");
+});

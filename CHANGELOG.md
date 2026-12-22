@@ -63,6 +63,7 @@
 - WebUI 多個視窗的未讀標記不同步，後存的視窗會蓋掉另一個的已讀紀錄
 - WebUI 左側對話清單篩選的 Agent 刪除或改名後，清單一直是空的
 - WebUI Agent 頁在其他區塊儲存時，看不到區塊外的欄位錯誤 (改為切到出錯的區塊)；儲存 CLAUDE.md 後接著打字會誤報檔案被改過而無法儲存
+- WebUI 設定：取消待確認的變更會清掉同頁其他未儲存的修改；新增套件的生態系下拉選了又打開；登入紀錄與 session 讀取失敗顯示成沒有資料；學習模式的剩餘時間與狀態不更新
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

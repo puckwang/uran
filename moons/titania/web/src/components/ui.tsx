@@ -919,7 +919,7 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
 /**
  * 下拉的欄位：外框不用 <label> (點選項時 label 會把點擊轉給下拉按鈕，又把它打開)；名稱由 Select 的 label 提供
  */
-export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
+export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled, error }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean; error?: string | null }) {
   return (
     <div className="field">
       <div className="field-c">
@@ -928,6 +928,11 @@ export function SelectField<V extends string | number>({ label, name, value, opt
         </span>
         <Select name={name} label={label} value={value} options={options} onChange={onChange} disabled={disabled} />
       </div>
+      {error && (
+        <span className="field-e" role="alert">
+          <Txt value={error} />
+        </span>
+      )}
     </div>
   );
 }

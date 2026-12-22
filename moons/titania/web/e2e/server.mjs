@@ -2020,6 +2020,13 @@ const server = createServer(async (req, res) => {
       Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
       return send(res, 200, {});
     }
+    // 測試用：學習模式 seconds 秒後結束 (0：關閉)
+    if (url.pathname === "/__e2e/learn") {
+      const ms = Number(url.searchParams.get("seconds")) * 1000;
+      state.learn = ms > 0 ? { state: "active", started: Date.now(), until: Date.now() + ms } : { state: "off", started: null, until: null };
+      if (ms > 0) setTimeout(() => (state.learn = { ...state.learn, state: "review" }), ms);
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
     if (url.pathname === "/__e2e/dispatched") return send(res, 200, state.dispatched);
     // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)

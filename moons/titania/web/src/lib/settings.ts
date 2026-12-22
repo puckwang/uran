@@ -504,6 +504,13 @@ export function changedRows(groups: Group[], writable: (key: string) => boolean,
   return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
 }
 
+/** 重新讀到設定後的草稿：沒改過 (與 from 相同) 的鍵採用新值，改過的保留 */
+export function rebaseDraft(from: Draft, base: Draft, draft: Draft): Draft {
+  const out: Draft = { ...base };
+  for (const k of Object.keys(base)) if (k in draft && draft[k] !== from[k]) out[k] = draft[k]!;
+  return out;
+}
+
 /** 要送出的變更；有欄位不合格時回各欄位的錯誤 */
 export function buildChanges(rows: Row[], draft: Draft): { changes: ConfigChange[] } | { errors: Record<string, string> } {
   const changes: ConfigChange[] = [];
