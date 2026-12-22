@@ -334,6 +334,7 @@
 - 批次分派：稽核寫不進去時任務留在佇列再試，不再離開佇列；佇列暫停的通知說明怎麼恢復，任務的事件記下暫停到幾點
 - WebUI 改 `agent.git_discard`、`agent.audit_source` 後，系統頁列出要套用的環境，套用後生效；以前要到主機執行 uran 指令
 - 改 `engine` 後 `uran start` 會重啟 daemon，不再繼續操作舊的容器引擎
+- 一個 agent 同時 clone、push 多個 repo 時，不再讓其他 agent 的留言、讀取、`claim_task` 立即失敗；clone、push 與其他請求分開計數，每個 agent 也有上限
 
 ## [0.5.0] - 2026-12-22
 

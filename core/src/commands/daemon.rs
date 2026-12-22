@@ -5171,74 +5171,86 @@ fn write_reply<W: Write>(writer: &std::sync::Mutex<W>, reply: &str) -> Result<()
 
 /// 清洗後的留言上限 (與 oberon 的 `MAX_COMMENT` 相同)
 const MAX_SANITIZED_COMMENT: usize = 512 * 1024;
-/// 同時進行的慢請求 (checkout、comment) 上限：超過時立即拒絕，避免一個 agent 耗盡 thread 與 SQLite 連線
-pub const MAX_SLOW: usize = 4;
+/// 同時進行的慢請求上限 (全部, 每個 agent)：超過時立即拒絕，避免耗盡 thread 與 SQLite 連線。
+/// 一個 agent 不能占滿；數分鐘的 clone、push 另計，不擋住數秒的讀取、留言與 `claim_task`
+const TRANSFER_SLOTS: (usize, usize) = (6, 3);
+const SLOW_SLOTS: (usize, usize) = (8, 4);
+
+/// 可能數分鐘的 op (oberon 傳輸 repo 的內容)
+const TRANSFER_OPS: &[&str] = &["checkout", "clone", "fetch_repo", "push"];
 
 /// 需要等 oberon 的請求 (clone 可能數分鐘)：另開 thread 與 SQLite 連線處理，不阻塞其他 agent。
-fn is_slow(line: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(line)
-        .ok()
-        .and_then(|v| {
-            v.get("op").and_then(Value::as_str).map(|op| {
-                // 帶 target 的 spawn_thread 向 oberon 讀取 MR、Issue
-                (op == "spawn_thread" && v.pointer("/args/target").is_some_and(|t| !t.is_null()))
-                    || matches!(
-                        op,
-                        "checkout"
-                        // 讀整份 transcript
-                        | "usage_report"
-                        | "fetch_discussion"
-                        | "clone"
-                        | "fetch_repo"
-                        | "comment"
-                        | "review"
-                        | "issue_update"
-                        | "mr_update"
-                        | "link_repo"
-                        | "push"
-                        | "create_mr"
-                        | "request_related_mrs"
-                        | "read_mr"
-                        | "read_threads"
-                        | "resolve_thread"
-                        | "mr_versions"
-                        | "read_issue"
-                        | "read_reports"
-                        | "search_code"
-                        | "list_projects"
-                        | "list_mrs"
-                        | "list_issues"
-                        | "list_branches"
-                        | "list_pipelines"
-                        | "comment_on"
-                        // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
-                        | "checklist_gen"
-                        // 可能在容器內確認載入了 API key (Env::key_ok)
-                        | "claim_task"
-                        | "transfer_task"
-                    )
-            })
-        })
-        .unwrap_or(false)
+/// 回傳 (是否為 [`TRANSFER_OPS`], 請求的 agent)；不用等的請求為 `None`
+fn slow_request(line: &[u8]) -> Option<(bool, String)> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let op = v.get("op")?.as_str()?;
+    // 帶 target 的 spawn_thread 向 oberon 讀取 MR、Issue
+    let slow = (op == "spawn_thread" && v.pointer("/args/target").is_some_and(|t| !t.is_null()))
+        || TRANSFER_OPS.contains(&op)
+        || matches!(
+            op,
+            // 讀整份 transcript
+            "usage_report"
+            | "fetch_discussion"
+            | "comment"
+            | "review"
+            | "issue_update"
+            | "mr_update"
+            | "link_repo"
+            | "create_mr"
+            | "request_related_mrs"
+            | "read_mr"
+            | "read_threads"
+            | "resolve_thread"
+            | "mr_versions"
+            | "read_issue"
+            | "read_reports"
+            | "search_code"
+            | "list_projects"
+            | "list_mrs"
+            | "list_issues"
+            | "list_branches"
+            | "list_pipelines"
+            | "comment_on"
+            // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
+            | "checklist_gen"
+            // 可能在容器內確認載入了 API key (Env::key_ok)
+            | "claim_task"
+            | "transfer_task"
+        );
+    slow.then(|| {
+        let agent = v.get("agent").and_then(Value::as_str).unwrap_or_default();
+        (TRANSFER_OPS.contains(&op), agent.to_string())
+    })
 }
 
-/// 慢請求 (checkout、comment、push…) 的名額：同時最多 [`MAX_SLOW`] 個。
-/// 名額在 [`Slot`] drop 時歸還 (處理途中 panic 也會歸還)。
-struct Slot<'a>(&'a std::sync::atomic::AtomicUsize);
+/// 進行中的慢請求 (同 [`slow_request`] 的回傳)
+#[derive(Default)]
+struct Slots(std::sync::Mutex<Vec<(bool, String)>>);
+
+/// 慢請求的名額；drop 時歸還 (處理途中 panic 也會歸還)
+struct Slot<'a>(&'a Slots, (bool, String));
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = g.iter().position(|x| *x == self.1) {
+            g.swap_remove(i);
+        }
     }
 }
 
-fn try_acquire(slow: &std::sync::atomic::AtomicUsize) -> Option<Slot<'_>> {
-    use std::sync::atomic::Ordering;
-    if slow.fetch_add(1, Ordering::SeqCst) >= MAX_SLOW {
-        slow.fetch_sub(1, Ordering::SeqCst);
-        return None;
+impl Slots {
+    /// 名額已滿 (全部或這個 agent 的) 時為 `None`
+    fn acquire(&self, want: (bool, String)) -> Option<Slot<'_>> {
+        let (all, each) = if want.0 { TRANSFER_SLOTS } else { SLOW_SLOTS };
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.iter().filter(|x| x.0 == want.0).count() >= all || g.iter().filter(|x| **x == want).count() >= each {
+            return None;
+        }
+        g.push(want.clone());
+        Some(Slot(self, want))
     }
-    Some(Slot(slow))
 }
 
 /// 處理一條控制連線直到結束；讀到超過上限的行即中斷 (fail closed)。
@@ -5251,19 +5263,31 @@ pub fn serve<R: Read, W: Write + Send>(
     writer: W,
 ) -> Result<()> {
     let writer = std::sync::Mutex::new(writer);
-    let slow = std::sync::atomic::AtomicUsize::new(0);
+    let slow = Slots::default();
     let mut reader = BufReader::new(reader);
     std::thread::scope(|scope| {
         loop {
             match read_line(&mut reader, MAX_LINE) {
                 Ok(None) => return Ok(()),
-                Ok(Some(line)) if is_slow(&line) => {
-                    let Some(slot) = try_acquire(&slow) else {
+                Ok(Some(line)) => {
+                    let Some(want) = slow_request(&line) else {
+                        if let Some(reply) = handle_line(store, env, &line) {
+                            write_reply(&writer, &reply)?;
+                        }
+                        continue;
+                    };
+                    let what = if want.0 {
+                        "checkout, clone or push"
+                    } else {
+                        "GitLab or task"
+                    };
+                    let Some(slot) = slow.acquire(want) else {
                         if let Some(id) = serde_json::from_slice::<Value>(&line)
                             .ok()
                             .and_then(|v| v.get("id")?.as_u64())
                         {
-                            let busy = json!({"id": id, "ok": false, "error": "too many checkout/comment requests in progress; retry later"});
+                            let busy = json!({"id": id, "ok": false,
+                                "error": format!("too many {what} requests in progress (yours or in total); wait for one to finish, then retry")});
                             write_reply(&writer, &busy.to_string())?;
                         }
                         continue;
@@ -5286,11 +5310,6 @@ pub fn serve<R: Read, W: Write + Send>(
                             let _ = write_reply(writer, &r);
                         }
                     });
-                }
-                Ok(Some(line)) => {
-                    if let Some(reply) = handle_line(store, env, &line) {
-                        write_reply(&writer, &reply)?;
-                    }
                 }
                 Err(e) => return Err(Error::io("control channel", e)),
             }
@@ -6192,7 +6211,9 @@ mod bounds {
     /// 會等 oberon 或容器的 op 不佔控制通道的 thread
     #[test]
     fn requests_that_wait_are_slow() {
-        let slow = |op: &str, args: Value| is_slow(json!({"id": 1, "op": op, "args": args}).to_string().as_bytes());
+        let slow = |op: &str, args: Value| {
+            slow_request(json!({"id": 1, "op": op, "args": args}).to_string().as_bytes()).is_some()
+        };
         assert!(slow(
             "spawn_thread",
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
@@ -6212,30 +6233,42 @@ mod bounds {
         }
     }
 
+    /// 一個 agent 占滿自己的名額時，其他 agent 與它自己的另一類請求照常；全部的上限不能以不同的 agent 名稱繞過
     #[test]
-    fn slow_requests_are_capped_at_four() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let slow = AtomicUsize::new(0);
-        let mut held: Vec<_> = (0..MAX_SLOW)
-            .map(|i| try_acquire(&slow).unwrap_or_else(|| panic!("slot {i}")))
+    fn slow_requests_are_capped_per_agent_and_in_total() {
+        let want = |op: &str, agent: &str| {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": {}}).to_string();
+            slow_request(line.as_bytes()).unwrap()
+        };
+        let slots = Slots::default();
+        let get = |op: &str, agent: &str| slots.acquire(want(op, agent));
+        let mut held: Vec<_> = ["push", "clone", "checkout"]
+            .iter()
+            .map(|op| get(op, "a").unwrap())
             .collect();
-        assert!(try_acquire(&slow).is_none(), "fifth is refused");
-        assert_eq!(slow.load(Ordering::SeqCst), MAX_SLOW, "refusal does not leak a slot");
+        assert!(get("fetch_repo", "a").is_none(), "one agent has at most 3 transfers");
+        assert!(get("comment", "a").is_some() && get("claim_task", "a").is_some());
+        for op in ["push", "claim_task", "comment", "read_mr", "usage_report"] {
+            assert!(get(op, "b").is_some(), "{op}: another agent is not blocked");
+        }
+        held.extend((0..3).map(|_| get("clone", "b").unwrap()));
+        assert!(get("clone", "c").is_none(), "6 transfers in total");
         held.pop();
-        assert!(
-            try_acquire(&slow).is_some(),
-            "a released slot can be reused (and is released again)"
-        );
+        assert!(get("clone", "c").is_some(), "a released slot can be reused");
         drop(held);
-        assert_eq!(slow.load(Ordering::SeqCst), 0);
-        assert_eq!(MAX_SLOW, 4);
+        let held: Vec<_> = (0..8)
+            .map(|i| get("comment", if i < 4 { "a" } else { "b" }).unwrap())
+            .collect();
+        assert!(get("comment", "c").is_none(), "8 others in total");
+        assert!(get("push", "a").is_some());
+        drop(held);
         // 處理途中 panic 也會歸還名額
         let r = std::panic::catch_unwind(|| {
-            let _s = try_acquire(&slow).unwrap();
+            let _s = get("push", "a").unwrap();
             panic!("handler failed");
         });
         assert!(r.is_err());
-        assert_eq!(slow.load(Ordering::SeqCst), 0, "slot returned after a panic");
+        assert!(slots.0.lock().unwrap().is_empty());
     }
 
     #[test]

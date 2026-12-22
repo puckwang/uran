@@ -31,6 +31,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **重送**：`comment`、`create_mr` 送出的內容相同時，30 分鐘內不再送出 (`review`、`issue_update`、`mr_update` 重送的結果相同，照常送出)
     - 成功過的回傳上次的結果並標 `replayed`；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
     - core 沒有及時回答時，agent 以同樣的參數重試即可取得結果，不會重複留言
+    - 你在 WebUI 刪除 draft 後，同樣的留言可以再建立一次
+- **同時進行**：clone、checkout、fetch、push 每個 agent 最多 3 個、全部 6 個；其他要等 GitLab 的 tool 與 `claim_task` 等另計，每個 agent 最多 4 個、全部 8 個。超過時立即回錯誤，稍後重試
 
 沒有列出「開關」或「權限」表示不需要，沒有列出「核准」表示不需要核准。開關、權限見 [GitLab 設定](gitlab/configuration.md)。
 
