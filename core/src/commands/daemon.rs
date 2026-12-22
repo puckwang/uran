@@ -854,25 +854,35 @@ pub fn holds_once(store: &Store, cfg: &GitlabConfig, link: &Oberon) -> Result<()
     })
 }
 
+/// 讀不到 GitLab 的項目：任務 → (失敗次數, 第一次失敗的時間)
+type ItemRetry = std::collections::HashMap<i64, (u32, Instant)>;
+/// 一直讀不到時多久後放棄 (同批次分派暫時失敗的約 30 分鐘)
+const ITEM_GIVE_UP: Duration = Duration::from_secs(30 * 60);
+/// 一輪最多幾個讀取失敗
+const ITEM_FAILURES_PER_ROUND: usize = 3;
+
 /// 使用者指定給 Agent 的 MR (`uran task add --mr`、WebUI)：以 oberon 取得資訊並檢查範圍、狀態與信任後放行；
-/// 不在範圍、不是開啟中或讀不到時取消 (原因寫在結果)
-pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
-    let Ok(list) = store.unresolved_item_requests() else {
+/// 不在範圍、不是開啟中時取消 (原因寫在結果)。暫時讀不到時留著，下一輪再讀，從第一次失敗起超過 `give_up` 才取消並通知
+fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon, retry: &mut ItemRetry, give_up: Duration) {
+    let Ok(mut list) = store.unresolved_item_requests() else {
         return;
     };
+    retry.retain(|id, _| list.iter().any(|t| t.id == *id));
+    // 失敗次數少的先讀：一直讀不到的項目不擋住其他的
+    list.sort_by_key(|t| retry.get(&t.id).map_or(0, |r| r.0));
+    let mut failed = 0;
     for t in list {
+        // GitLab 停住時每次讀取都要等逾時：一輪讀幾個就好，不拖住同一個 thread 的狀態更新
+        if failed >= ITEM_FAILURES_PER_ROUND {
+            break;
+        }
         let Some(e) = t.ext.clone() else { continue };
         let project = if e.project_id > 0 {
             e.project_id.to_string()
         } else {
             e.path.clone()
         };
-        let info = if e.kind == "issue" {
-            issue_info(env, link, &project, e.iid)
-        } else {
-            mr_info(env, link, &project, e.iid)
-        };
-        match info {
+        match read_item(env, link, &e.kind, &project, e.iid) {
             Ok(m) => {
                 let ext = crate::tasks::External {
                     kind: e.kind.clone(),
@@ -899,7 +909,29 @@ pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
             }
             Err(err) => {
                 let what = if e.kind == "issue" { "issue" } else { "merge request" };
-                let why = sanitize::terminal_safe(&err.0);
+                let temporary = err.temporary();
+                let why = sanitize::terminal_safe(&err.into_error().0);
+                if temporary {
+                    failed += 1;
+                    let r = retry.entry(t.id).or_insert((0, Instant::now()));
+                    r.0 += 1;
+                    if r.1.elapsed() < give_up {
+                        if r.0 == 1 {
+                            let _ =
+                                store.event(t.id, "uran", &format!("cannot read the {what} yet, will retry: {why}"));
+                        }
+                        continue;
+                    }
+                    // 同一批的內容相同，合併成一則
+                    let agent = t.assignee.as_deref().unwrap_or("uran");
+                    let _ = store.notice_replace_unseen(
+                        agent,
+                        "dispatch",
+                        &format!(
+                            "{agent}: GitLab could not be read for about 30 minutes, so tasks waiting for that check were cancelled (reasons in their results); reopen them in the Task List when GitLab is back"
+                        ),
+                    );
+                }
                 let _ = store.close(t.id, "uran", &format!("{what} not usable: {why}"));
                 dlog!("task {}: {what} not usable: {why}", t.id);
             }
@@ -959,13 +991,38 @@ fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads
 /// 使用者指定的 Issue (`uran task add --issue`、WebUI)：範圍、未排除、開啟中、建立者的信任
 /// (`gitlab.issue.allow_untrusted_creators`)。機密 Issue 由 oberon 拒絕
 fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
-    env.gitlab()
-        .require(env.gitlab().handles("issue"), kind_switch("issue"))?;
-    let v = link.call(
-        "issue_info",
+    read_item(env, link, "issue", project, iid).map_err(oberon::CallError::into_error)
+}
+
+/// [`mr_info`]、[`issue_info`]：錯誤分得出讀取暫時失敗 ([`oberon::CallError::temporary`]) 與確定不能用
+fn read_item(
+    env: &Env,
+    link: &Oberon,
+    kind: &str,
+    project: &str,
+    iid: u64,
+) -> std::result::Result<RelatedMr, oberon::CallError> {
+    let issue = kind == "issue";
+    if issue {
+        env.gitlab()
+            .require(env.gitlab().handles("issue"), kind_switch("issue"))
+            .map_err(oberon::CallError::Failed)?;
+    }
+    let v = link.call_checked(
+        if issue { "issue_info" } else { "mr_info" },
         json!({"project": project, "iid": iid}),
         oberon::COMMENT_TIMEOUT,
     )?;
+    if issue {
+        check_issue(env, iid, &v)
+    } else {
+        check_mr(env, project, iid, &v)
+    }
+    .map_err(oberon::CallError::Failed)
+}
+
+/// oberon `issue_info` 的結果 (檢查見 [`issue_info`])
+fn check_issue(env: &Env, iid: u64, v: &Value) -> Result<RelatedMr> {
     let invalid = || Error::new("oberon: invalid issue_info result");
     let project_id = v
         .get("project_id")
@@ -976,7 +1033,7 @@ fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<Relat
     if v.get("iid").and_then(Value::as_u64) != Some(iid) {
         return Err(invalid());
     }
-    in_scope(env, &v)?;
+    in_scope(env, v)?;
     if v.get("state").and_then(Value::as_str) != Some("opened") {
         return Err(Error::new(format!("{}#{iid} is not open", one_line(path, 255))));
     }
@@ -999,7 +1056,7 @@ fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<Relat
         title: one_line(v.get("title").and_then(Value::as_str).unwrap_or_default(), 150),
         author: author.to_string(),
         untrusted,
-        web_url: safe_web_url(env, &v),
+        web_url: safe_web_url(env, v),
         large: false,
         changes: None,
     })
@@ -4225,11 +4282,11 @@ fn one_line(s: &str, max: usize) -> String {
 /// oberon `mr_info` 的結果：core 再檢查一次範圍、`state == opened`、建立者信任 (不在名單且未允許時拒絕)、
 /// 檔案數 (超過上限且 `gitlab.mr.large_mr = "skip"` 時拒絕)。
 fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
-    let v = link.call(
-        "mr_info",
-        json!({"project": project, "iid": iid}),
-        oberon::COMMENT_TIMEOUT,
-    )?;
+    read_item(env, link, "mr", project, iid).map_err(oberon::CallError::into_error)
+}
+
+/// oberon `mr_info` 的結果 (檢查見 [`mr_info`])
+fn check_mr(env: &Env, project: &str, iid: u64, v: &Value) -> Result<RelatedMr> {
     let invalid = || Error::new("oberon: invalid mr_info result");
     let project_id = v
         .get("project_id")
@@ -4266,7 +4323,7 @@ fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedM
             "{path}!{iid}: its author is not in the mr trusted users (gitlab.mr.allow_untrusted_creators is off)"
         )));
     }
-    let web_url = safe_web_url(env, &v);
+    let web_url = safe_web_url(env, v);
     // 檔案數：沒有值 (GitLab 尚未計算) 時不算超過；不是字串時視為錯誤 (fail closed)
     let changes = match v.get("changes") {
         None | Some(Value::Null) => None,
@@ -5755,13 +5812,14 @@ pub fn run(ctx: &Context) -> Result<()> {
             });
             // 大 MR 的確認結果、使用者取消的任務：每 30 秒處理一次
             scope.spawn(move || {
+                let mut retry = ItemRetry::new();
                 loop {
                     std::thread::sleep(Duration::from_secs(30));
                     if !link.connected_now() {
                         continue;
                     }
                     let res = Store::open(&ctx.home).and_then(|s| {
-                        resolve_item_requests(&s, env_ref, link);
+                        resolve_item_requests(&s, env_ref, link, &mut retry, ITEM_GIVE_UP);
                         holds_once(&s, &env_ref.gitlab(), link)
                     });
                     if let Err(e) = res {
@@ -9221,6 +9279,74 @@ mod tests {
             assert_eq!(draft_event("comment", &out, true), "comment (draft)", "{out}");
         }
         assert_eq!(draft_event("comment", &json!({"draft_id": 9}), false), "comment");
+    }
+
+    /// 使用者指定的 MR、Issue：GitLab 暫時讀不到時留著重試 (事件只記一次)，超過期限才取消並通知一次；
+    /// 確定不能用的 (不在範圍、404、已關閉) 立即取消
+    #[test]
+    fn item_requests_survive_temporary_gitlab_errors() {
+        let (_t, s) = store();
+        let reply: Arc<Mutex<std::result::Result<Value, String>>> = Arc::new(Mutex::new(Ok(Value::Null)));
+        let r2 = reply.clone();
+        let env = gitlab_env(Oberon::fake(move |_, _| r2.lock().unwrap().clone()));
+        let link = env.oberon.as_deref().unwrap();
+        let mut retry = ItemRetry::new();
+        let long = ITEM_GIVE_UP;
+        let set = |r: std::result::Result<Value, &str>| *reply.lock().unwrap() = r.map_err(str::to_string);
+        let status = |id: i64| s.get(id).unwrap().unwrap().status;
+        let add = |iid: u64| s.add_item_request("mr", "7", iid, Some("main"), "").unwrap();
+        let id = add(3);
+        for e in [
+            "not sent: GET /projects/7: HTTP 502 (retryable)",
+            "not sent: GET /projects/7: HTTP 429 (retryable, retry after 3s)",
+            "not sent: GET /projects/7: out of time (retryable)",
+            "not initialized",
+        ] {
+            set(Err(e));
+            resolve_item_requests(&s, &env, link, &mut retry, long);
+            let t = s.get(id).unwrap().unwrap();
+            assert!(t.status == Status::Queued && t.held, "{e}");
+        }
+        let events = s.task_events(id, 50).unwrap();
+        let waits = events.iter().filter(|e| e.2.contains("will retry")).count();
+        assert_eq!((retry[&id].0, waits), (4, 1));
+        // GitLab 恢復：照常放行
+        set(Ok(
+            json!({"project_id": 7, "path": "g/p", "iid": 3, "state": "opened", "author": "alice", "title": "t"}),
+        ));
+        resolve_item_requests(&s, &env, link, &mut retry, long);
+        assert!(!s.get(id).unwrap().unwrap().held);
+        // 確定不能用的：立即取消，不重試。訊息中段含同樣的字也不算暫時的
+        for (iid, r) in [
+            (4, Err("GET /projects/7/merge_requests/4: HTTP 404")),
+            (5, Err("GET /x: HTTP 403 not sent: ")),
+            (
+                6,
+                Ok(json!({"project_id": 8, "path": "g/q", "iid": 6, "state": "opened", "author": "alice"})),
+            ),
+            (
+                7,
+                Ok(json!({"project_id": 7, "path": "g/p", "iid": 7, "state": "merged", "author": "alice"})),
+            ),
+        ] {
+            let id = add(iid);
+            set(r);
+            resolve_item_requests(&s, &env, link, &mut retry, long);
+            assert_eq!(status(id), Status::Cancelled, "{iid}");
+        }
+        assert!(s.notices(10).unwrap().is_empty());
+        // 超過期限：取消並通知，同一批只有一則；一輪只讀幾個，其餘的下一輪
+        set(Err("not sent: GET /projects/7: HTTP 503 (retryable)"));
+        let ids: Vec<i64> = (10..15).map(add).collect();
+        let open = || ids.iter().filter(|i| status(**i) == Status::Queued).count();
+        resolve_item_requests(&s, &env, link, &mut retry, Duration::ZERO);
+        assert_eq!(open(), 2);
+        resolve_item_requests(&s, &env, link, &mut retry, Duration::ZERO);
+        assert_eq!(open(), 0);
+        assert!(s.get(ids[0]).unwrap().unwrap().result.unwrap().contains("HTTP 503"));
+        let notes = s.notices(10).unwrap();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].text.contains("GitLab could not be read"));
     }
 
     /// request_changes：同一個 HEAD 重送時不再貼出、不重複記事件並告訴 agent；有新的 commit 後同樣的文字照常貼出

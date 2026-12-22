@@ -55,6 +55,15 @@ impl CallError {
             CallError::NotSent(e) | CallError::NotApplied(e) | CallError::Unknown(e) | CallError::Failed(e) => e,
         }
     }
+
+    /// 讀取的 op 失敗是不是暫時的 (未連線、逾時、限流、5xx、oberon 還沒初始化)：稍後再讀可能成功。
+    /// 讀取的這類 GitLab 錯誤，oberon 以 `not sent: ` 開頭 (`moons/oberon/src/gitlab.rs` 的 `NOT_SENT`)；404、403 等沒有
+    pub fn temporary(&self) -> bool {
+        match self {
+            CallError::NotSent(_) | CallError::NotApplied(_) | CallError::Unknown(_) => true,
+            CallError::Failed(e) => e.0.starts_with("oberon: not sent: ") || e.0 == "oberon: not initialized",
+        }
+    }
 }
 type Writer = Box<dyn Write + Send>;
 

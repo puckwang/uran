@@ -335,6 +335,7 @@
 - WebUI 改 `agent.git_discard`、`agent.audit_source` 後，系統頁列出要套用的環境，套用後生效；以前要到主機執行 uran 指令
 - 改 `engine` 後 `uran start` 會重啟 daemon，不再繼續操作舊的容器引擎
 - 一個 agent 同時 clone、push 多個 repo 時，不再讓其他 agent 的留言、讀取、`claim_task` 立即失敗；clone、push 與其他請求分開計數，每個 agent 也有上限
+- 指派或批次分派的 MR、Issue 遇到 GitLab 暫時讀不到 (限流、逾時、5xx、oberon 斷線) 時每 30 秒重試，約 30 分鐘後才取消並通知；以前立即取消
 - MR 有新的 commit 後，再次以同樣的文字 `request_changes` 會貼出；30 分鐘內重送而沒有貼出時告訴 agent，也不重複記錄
 - 使用者刪除 draft 留言後，agent 可以再留同樣的內容；以前回報已存成 draft 但實際不存在
 - agent 的 `review` approve、unapprove 帶說明時拒絕並提示改用 `comment`，不再默默丟掉；`create_mr` 的標題上限改為 255 個字元，超過時拒絕，不再截斷
