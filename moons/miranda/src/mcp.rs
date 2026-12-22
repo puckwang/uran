@@ -846,7 +846,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "review",
-            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
+            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval; no body: post text with comment), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -942,7 +942,7 @@ pub fn tools() -> Value {
                     "id": {"type": "integer", "minimum": 1},
                     "branch": {"type": "string", "minLength": 1, "maxLength": 255},
                     "target_branch": {"type": "string", "minLength": 1, "maxLength": 255},
-                    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "title": {"type": "string", "minLength": 1, "maxLength": 255},
                     "description": {"type": "string", "maxLength": MAX_COMMENT / 4}
                 },
                 "required": ["id", "branch", "title", "description"],

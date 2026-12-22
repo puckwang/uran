@@ -130,8 +130,9 @@ impl Replay {
     }
 }
 
-fn replay_key(op: &str, args: &Value) -> [u8; 32] {
-    sha2::Sha256::digest(json!({"op": op, "args": args}).to_string()).into()
+/// `round`：同樣的參數在不同輪次是不同的請求 (例如 MR 有新的 commit 後再次要求修改)；不送給 oberon
+fn replay_key(op: &str, args: &Value, round: &str) -> [u8; 32] {
+    sha2::Sha256::digest(json!({"op": op, "args": args, "round": round}).to_string()).into()
 }
 
 impl Replays {
@@ -139,12 +140,13 @@ impl Replays {
         &self,
         op: &str,
         args: &Value,
+        round: &str,
         f: impl FnOnce() -> std::result::Result<Value, CallError>,
     ) -> std::result::Result<Value, CallError> {
         if !REPLAYED_OPS.contains(&op) {
             return f();
         }
-        let key = replay_key(op, args);
+        let key = replay_key(op, args, round);
         {
             let mut g = self
                 .map
@@ -816,13 +818,32 @@ impl Oberon {
     /// 同 [`Oberon::call`]，錯誤分成確定沒送出 (可以重試)、結果不明與 oberon 回覆的錯誤
     /// 寫入 GitLab 的 op 經過重送保護 (見 [`REPLAYED_OPS`])
     pub fn call_checked(&self, op: &str, args: Value, timeout: Duration) -> std::result::Result<Value, CallError> {
-        self.replays.run(op, &args, || self.send_and_wait(op, &args, timeout))
+        self.call_round(op, args, timeout, "")
+    }
+
+    /// 同 [`Oberon::call_checked`]；`round` 不同時不當成重送 (見 [`replay_key`])
+    pub fn call_round(
+        &self,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+        round: &str,
+    ) -> std::result::Result<Value, CallError> {
+        self.replays
+            .run(op, &args, round, || self.send_and_wait(op, &args, timeout))
+    }
+
+    /// draft note 已刪除：建立它的請求不再當成重送 (同樣的內容可以再建立一次)
+    pub fn forget_draft(&self, draft_id: u64) {
+        if let Ok(mut g) = self.replays.map.lock() {
+            g.retain(|_, r| !matches!(r, Replay::Done(_, v) if v["draft_id"].as_u64() == Some(draft_id)));
+        }
     }
 
     /// 之前送過的同樣請求的結果 (只查重送保護的紀錄，不送出)；沒有紀錄時為 None
-    pub fn recorded(&self, op: &str, args: &Value) -> Option<Result<Value>> {
+    pub fn recorded(&self, op: &str, args: &Value, round: &str) -> Option<Result<Value>> {
         let g = self.replays.map.lock().ok()?;
-        let r = g.get(&replay_key(op, args)).filter(|r| r.fresh())?;
+        let r = g.get(&replay_key(op, args, round)).filter(|r| r.fresh())?;
         Some(r.answer().map_err(CallError::into_error))
     }
 
@@ -1139,26 +1160,28 @@ mod tests {
             .0;
         assert!(e.contains("may already have been applied"), "{e}");
         let r = Replays::default();
-        let out = r.run("comment", &args, || {
-            let e = r.run("comment", &args, || panic!("must not run twice")).unwrap_err();
+        let out = r.run("comment", &args, "", || {
+            let e = r
+                .run("comment", &args, "", || panic!("must not run twice"))
+                .unwrap_err();
             assert!(e.into_error().0.contains("still being processed"));
-            assert!(r.run("comment", &json!({"body": "y"}), || Ok(json!({}))).is_ok());
+            assert!(r.run("comment", &json!({"body": "y"}), "", || Ok(json!({}))).is_ok());
             Ok(json!({"note_id": 1}))
         });
         assert!(out.is_ok());
         // panic 後不留下執行中的紀錄
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = r.run("create_mr", &args, || panic!("boom"));
+            let _ = r.run("create_mr", &args, "", || panic!("boom"));
         }));
         assert!(caught.is_err());
-        assert!(r.run("create_mr", &args, || Ok(json!({}))).is_ok());
+        assert!(r.run("create_mr", &args, "", || Ok(json!({}))).is_ok());
         // 重送結果相同的 op 不攔截：approve、unapprove 後再 approve 要真的送出
         let approve = json!({"project_id": 7, "iid": 3, "action": "approve"});
         let sent = std::cell::Cell::new(0);
         for _ in 0..2 {
             for op in ["review", "issue_update", "mr_update"] {
                 let v = r
-                    .run(op, &approve, || {
+                    .run(op, &approve, "", || {
                         sent.set(sent.get() + 1);
                         Ok(json!({}))
                     })
