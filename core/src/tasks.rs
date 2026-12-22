@@ -103,6 +103,10 @@ impl Status {
     }
 }
 
+/// MR／Issue 的任務 (`tasks` 的條件)：由 GitLab 觸發的，與使用者指定而已確認的
+const ITEM_TASK: &str =
+    "(source = 'gitlab' OR (source = 'user' AND COALESCE(json_extract(ext, '$.web_url'), '') != ''))";
+
 /// 會建立 bot draft note 的任務事件 (`gitlab.mr.comment_draft`)：留言與要求修改
 pub const DRAFT_SOURCES: [&str; 2] = ["comment", "review request_changes"];
 
@@ -1610,10 +1614,11 @@ impl Store {
     pub fn open_external(&self, kind: &str, project_id: u64, iid: u64) -> Result<Option<i64>> {
         self.conn
             .query_row(
-                "SELECT id FROM tasks WHERE status IN ('queued','claimed')
-                 AND (source = 'gitlab' OR (source = 'user' AND COALESCE(json_extract(ext, '$.web_url'), '') != ''))
-                 AND json_extract(ext, '$.kind') = ?1 AND json_extract(ext, '$.project_id') = ?2
-                 AND json_extract(ext, '$.iid') = ?3 ORDER BY id LIMIT 1",
+                &format!(
+                    "SELECT id FROM tasks WHERE status IN ('queued','claimed') AND {ITEM_TASK}
+                     AND json_extract(ext, '$.kind') = ?1 AND json_extract(ext, '$.project_id') = ?2
+                     AND json_extract(ext, '$.iid') = ?3 ORDER BY id LIMIT 1"
+                ),
                 params![kind, project_id as i64, iid as i64],
                 |r| r.get(0),
             )

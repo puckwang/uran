@@ -26,6 +26,7 @@
 - Bash 規則的指令解析：`command -v bash`、`bash --version` 與 `git add src/{a,b}.ts` 這類沒有規則的子指令不再詢問或拒絕
 - 主機稽核：daemon 與 CLI 同時寫入時，兩筆不再接在同一行而無法解析
 - WebUI 總覽：任務取消或 Agent 刪除而撤銷的核准，不再一直標「等待核准」、也不算逾期；核准後沒用到的仍算已處理
+- WebUI GitLab 頁：由 WebUI 或 `uran task add --mr`、`--issue` 指派的任務也顯示在清單、追蹤與 uran 分頁，進行中時不能重複勾選；任務很多時清單載入較快
 - `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
