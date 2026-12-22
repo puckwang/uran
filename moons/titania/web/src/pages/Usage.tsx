@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TokenCounts, TraceView, UsageSessionView, UsageView } from "../api/types";
-import { Btn, InfoTip, PageTitle, Spinner } from "../components/ui";
+import { Btn, InfoTip, PageTitle, Spinner, Tip } from "../components/ui";
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
-import { addTokens, cacheHit, diagnose, filterSessions, percent, shortTokens, sortSessions, totalTokens, ZERO, type SessionSort } from "../lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, shortTokens, sortSessions, totalTokens, ZERO, type SessionSort } from "../lib/usageStats";
 import { useApi } from "../lib/useApi";
 
 type Range = "1h" | "5h" | "24h" | "7d" | "30d";
@@ -215,6 +215,22 @@ export function Usage() {
   const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
   const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
   const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
+  // 伺服器的趨勢與 tool 沒有依 session 分：有篩選時標示是全部的，不匯出
+  const filtered = agent !== "" || model !== "" || q.trim() !== "" || selected.size > 0;
+  const byModel = filtered ? modelTotals(sessions) : (data?.models ?? []);
+  const wide = filtered && <span className="tag us-all">全部 session (不受篩選影響)</span>;
+  // 詳細在頁尾：開啟後捲過去並移動焦點，關閉後回到那一列
+  const detail = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    detail.current?.scrollIntoView({ block: "start" });
+    detail.current?.focus({ preventScroll: true });
+  }, [open]);
+  const closeDetail = () => {
+    setOpen(null);
+    opener.current?.focus();
+  };
   const toggle = (id: string) => {
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
@@ -222,7 +238,7 @@ export function Usage() {
     setSelected(next);
   };
   const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ range, sessions, models: data?.models ?? [], tools: data?.tools ?? [] }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ range, sessions, models: byModel, ...(filtered ? {} : { tools: data?.tools ?? [] }) }, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `uran-usage-${range}.json`;
@@ -255,7 +271,7 @@ export function Usage() {
         <Btn onClick={exportJson} disabled={!data}>
           匯出 JSON
         </Btn>
-        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata" label="用量分析的說明" />
+        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata；有篩選時不含 tool (無法依 session 分)" label="用量分析的說明" />
       </div>
       {selected.size > 0 && (
         <div className="us-chips">
@@ -283,7 +299,7 @@ export function Usage() {
             <Tile label="output" value={shortTokens(sum.output)} />
           </div>
           <section className="us-card">
-            <h2>趨勢</h2>
+            <h2>趨勢 {wide}</h2>
             <Trend view={data} />
           </section>
           <div className="us-grid2">
@@ -301,7 +317,9 @@ export function Usage() {
               </ul>
             </section>
             <section className="us-card">
-              <h2>依模型</h2>
+              <h2>
+                依模型 {filtered && <Tip tone="info" text="篩選後以 session 彙總：用過多個模型的 session 整段算在最後用的模型" />}
+              </h2>
               <table className="us-table">
                 <thead>
                   <tr>
@@ -312,7 +330,7 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.models.map((m) => (
+                  {byModel.map((m) => (
                     <tr key={m.model}>
                       <td className="mono">{clean(m.model) || "—"}</td>
                       <td className="num">{shortTokens(totalTokens(m.tokens))}</td>
@@ -353,7 +371,10 @@ export function Usage() {
                           <input type="checkbox" checked={selected.has(s.session)} onChange={() => toggle(s.session)} aria-label={`只看 ${s.session}`} />
                         </td>
                         <td>
-                          <button type="button" className="us-link" onClick={() => setOpen({ agent: s.agent, session: s.session })}>
+                          <button type="button" className="us-link" aria-expanded={open?.agent === s.agent && open.session === s.session} onClick={(e) => {
+                            opener.current = e.currentTarget;
+                            setOpen({ agent: s.agent, session: s.session });
+                          }}>
                             {clean(s.title ?? s.session.slice(0, 8))}
                           </button>{" "}
                           <span className="dim mono">{s.session.slice(0, 8)}</span>
@@ -377,7 +398,7 @@ export function Usage() {
             </div>
           </section>
           <section className="us-card">
-            <h2>依 tool</h2>
+            <h2>依 tool {wide}</h2>
             <table className="us-table">
               <thead>
                 <tr>
@@ -398,10 +419,10 @@ export function Usage() {
             </table>
           </section>
           {open && (
-            <section className="us-card">
+            <section ref={detail} tabIndex={-1} className="us-card" aria-label="Session 詳細">
               <h2>
                 Session 詳細：{clean(data.sessions.find((s) => s.session === open.session)?.title ?? open.session)}
-                <Btn onClick={() => setOpen(null)}>關閉</Btn>
+                <Btn onClick={closeDetail}>關閉</Btn>
               </h2>
               <SessionDetail key={`${open.agent}/${open.session}`} agent={open.agent} session={open.session} />
             </section>

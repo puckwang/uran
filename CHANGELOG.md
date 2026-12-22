@@ -114,6 +114,7 @@
 - WebUI 按 Esc 一次關掉好幾層：收起 ⓘ 提示時不再關閉所在的對話框或側邊面板，關閉抽屜內的選單時抽屜留著；側邊面板內正在輸入時 Esc 不關閉面板
 - WebUI 稽核的 GitLab 操作：沒有值的欄位不再顯示 `null` (例如成功的操作寫「原因：null」)，Issue 改用 `#` 編號；清空關鍵字或事件時立即取消篩選，不必再按 Enter
 - WebUI 深色主題的紅色按鈕、對話送出鈕與待處理的標記對比不足；審查回覆看不出目前是預覽或編輯
+- WebUI 用量分析：篩選後「依模型」與匯出仍是全部的資料；趨勢與依 tool 標示不受篩選影響。點 session 標題後捲到頁尾的詳細
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
