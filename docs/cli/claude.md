@@ -66,6 +66,7 @@ uran claude marketplace remove acme
     - 每個檔案 256 KiB 以內，`~/.uran/claude/` 合計 1024 個檔案
     - `#!` 開頭的檔案寫入後可直接執行 (0700)，其他為 0600；不沿用來源的權限
 - **套用**：列出內容，確認後整個取代，同名的取代
+    - 和既有項目只差大小寫時拒絕：macOS 上是同一個位置，會混在一起
     - 會在 agent 容器內執行程式的內容，要完整輸入來源的 repo
     - `github:` 為 `owner/repo`
     - `gitlab:` 為 oberon 回報的專案路徑，以數字 ID 指定也一樣

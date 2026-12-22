@@ -278,6 +278,13 @@ pub fn prepare(
         )));
     }
     let (base, add) = plan(src, kind, name.as_deref())?;
+    if let Some(other) = case_variant(current, &base) {
+        return Err(Error::new(format!(
+            "{} differs from the installed {} only in upper and lower case, and macOS stores both in the same place; use the same name to replace it, or another name (--name)",
+            terminal_safe(&base),
+            terminal_safe(&other)
+        )));
+    }
     let replacing = count_under(current, &base) > 0;
     let risky = runs_code(&base, &add);
     Ok(Prepared {
@@ -408,7 +415,7 @@ fn audit(ctx: &Context, event: &str, fields: serde_json::Value) {
 pub fn apply(ctx: &Context, mut p: Prepared) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
     let current = claude::check(&dir)?;
-    if (count_under(&current, &p.base) > 0) != p.replacing {
+    if (count_under(&current, &p.base) > 0) != p.replacing || case_variant(&current, &p.base).is_some() {
         return Err(Error::new(format!(
             "{} changed after the preview; preview it again",
             terminal_safe(&p.base)
@@ -515,6 +522,14 @@ fn unchanged(current: &[(String, Vec<u8>)], p: &Prepared) -> bool {
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
     !new.is_empty() && new == old
+}
+
+/// 只和 `base` 差在大小寫的既有項目 (主機預設的 APFS 不分大小寫：寫入後會和它混在同一個位置)
+fn case_variant(files: &[(String, Vec<u8>)], base: &str) -> Option<String> {
+    files.iter().find_map(|(rel, _)| {
+        let item = rel.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
+        (item != base && item.eq_ignore_ascii_case(base)).then_some(item)
+    })
 }
 
 fn count_under(files: &[(String, Vec<u8>)], base: &str) -> usize {
@@ -761,6 +776,35 @@ mod tests {
                 "skills/ab/SKILL.md"
             ]
         );
+    }
+
+    /// 只差大小寫的項目 (APFS 上是同一個位置)：預覽與寫入都拒絕，不會混進既有的項目；同名的照常取代
+    #[test]
+    fn items_that_differ_only_in_case_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let current = vec![("skills/pdf/SKILL.md".to_string(), b"old".to_vec())];
+        let add = |name: &str| {
+            let src = tmp.path().join("src").join(name);
+            put(&src, "SKILL.md", "new");
+            prepare(
+                &ctx,
+                &current,
+                &src.to_string_lossy(),
+                None,
+                None,
+                true,
+                &|_| unreachable!(),
+            )
+        };
+        for name in ["PDF", "Pdf"] {
+            let e = add(name).err().unwrap().0;
+            assert!(e.contains("only in upper and lower case"), "{e}");
+        }
+        assert!(add("pdf").unwrap().replacing);
+        assert!(!add("pdf2").unwrap().replacing);
+        assert_eq!(case_variant(&current, "rules/PDF"), None);
     }
 
     /// 內容完全相同才算沒有更新：多一個、少一個、內容不同的檔案，或名稱只有開頭相同的項目都不算

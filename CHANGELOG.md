@@ -416,6 +416,7 @@
 - 任務回合因配額用完、逾時等原因結束時，不再偶爾記成 `lost the agent process`
 - Thread 的下一句已排入、還在啟動時不能封存，以前那一句不會執行
 - 升級後 daemon 因回合進行中延後重啟時，`uran start`、`uran status` 不再說 WebUI 沒有回報
+- `uran claude add` 拒絕和既有項目只差大小寫的名稱，以前在 macOS 上會混進既有項目
 
 ## [0.5.0] - 2026-12-22
 
