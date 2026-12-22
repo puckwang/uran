@@ -4932,7 +4932,7 @@ fn describe_hits(env: &Env, hits: &[Value]) -> Result<Vec<(String, String, Optio
     for h in hits.iter().take(MAX_SECRET_HITS) {
         let text = |k: &str| h.get(k).and_then(Value::as_str);
         let section = text("section")
-            .filter(|s| matches!(*s, "diff" | "commit" | "message"))
+            .filter(|s| matches!(*s, "diff" | "commit" | "message" | "branch"))
             .ok_or_else(invalid)?;
         let commit = text("commit").filter(|c| valid_sha(c)).map(|c| &c[..12]);
         // 路徑由 agent 決定：去掉控制字元、截斷；含秘密 (含 git 加引號跳脫的寫法) 或主機路徑的不顯示
@@ -4964,6 +4964,7 @@ fn describe_hits(env: &Env, hits: &[Value]) -> Result<Vec<(String, String, Optio
             (Some(f), Some(l)) => format!("{f}:{l}"),
             (Some(f), None) => f,
             (None, _) if section == "message" => "message or author".to_string(),
+            (None, _) if section == "branch" => "branch name (rename the branch)".to_string(),
             (None, _) => "(unknown file)".to_string(),
         };
         match (section, commit) {
@@ -5003,6 +5004,12 @@ fn report_hits(
     (notice, event, verb): (&str, &str, &str),
 ) -> Result<Vec<String>> {
     let described = describe_hits(env, hits)?;
+    // 分支名稱含秘密時不寫進通知與稽核
+    let branch = if sanitize::leaks_secret(branch, env.secrets()?) {
+        "(a branch name that contains a secret)"
+    } else {
+        branch
+    };
     let (mut for_agent, mut for_admin, mut audit_hits) = (Vec::new(), Vec::new(), Vec::new());
     for (at, kind, name) in described {
         for_admin.push(match &name {
@@ -8181,6 +8188,29 @@ mod tests {
         );
         assert!(!notice.text.contains("web-pass-456") && !notice.text.contains("db-pass-123"));
         assert!(!e.contains("merge"), "{e}");
+        // 分支名稱
+        let e = run(json!([{"section": "branch", "kind": "secret", "digest": 4}]));
+        assert!(
+            e.contains("- branch name (rename the branch): a configured secret"),
+            "{e}"
+        );
+        assert!(s.notices(10).unwrap()[0].text.contains(": secret web-password"));
+        let named = report_hits(
+            &s,
+            &env,
+            "main",
+            1,
+            "g/p",
+            "uran/web-pass-456",
+            &[json!({"section": "branch", "kind": "secret", "digest": 4})],
+            ("secret", "push_secret", "refused"),
+        );
+        assert!(named.is_ok());
+        let text = &s.notices(10).unwrap()[0].text;
+        assert!(
+            text.contains("(a branch name that contains a secret)") && !text.contains("web-pass-456"),
+            "{text}"
+        );
         // merge commit 帶來的內容：標示並說明下一步；仍然擋下、通知
         let e = run(json!([
             {"section": "commit", "commit": c, "file": "t/key.pem", "line": 1, "kind": "PRIVATE KEY", "merge": true},

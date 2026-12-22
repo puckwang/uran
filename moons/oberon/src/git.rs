@@ -115,11 +115,45 @@ fn check_line_len(len: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn too_much_to_scan(what: &str, max: u64) -> String {
+    format!("{what}: more than {max} bytes of changes to scan for secrets; push fewer or smaller commits")
+}
+
+/// 在 blocking thread 交給 `scanner` 一批
+async fn feed<S: Scan>(mut scanner: S, batch: Vec<u8>) -> Result<(bool, S), String> {
+    tokio::task::spawn_blocking(move || (scanner.feed(&batch), scanner))
+        .await
+        .map_err(|_| "secret scan failed".to_string())
+}
+
+/// commit 物件的 header 都讀得懂、沒有宣告 UTF-8 以外的 `encoding`：其他 encoding 的內容 (例如 UTF-16 在 NUL 截斷、
+/// git 不認得的名稱) 不保證掃得到。每行為 `<key> <value>` 或空白開頭的接續行 (`gpgsig`、`mergetag`)
+pub fn commit_readable(body: &[u8]) -> bool {
+    let mut lines = body.split(|b| *b == b'\n').take_while(|l| !l.is_empty()).peekable();
+    if lines.peek().is_none_or(|l| l[0] == b' ') {
+        return false;
+    }
+    lines.filter(|l| l[0] != b' ').all(|l| {
+        let Some(sp) = l.iter().position(|b| *b == b' ') else {
+            return false;
+        };
+        let (key, value) = (&l[..sp], &l[sp + 1..]);
+        key.iter().all(u8::is_ascii_graphic)
+            && (!key.eq_ignore_ascii_case(b"encoding")
+                || value.eq_ignore_ascii_case(b"utf-8")
+                || value.eq_ignore_ascii_case(b"utf8"))
+    })
+}
+
 /// 逐批掃描的對象 (例如秘密掃描)：每批是完整的行，批次之間可保留狀態。不必再讀時回傳 `true`
 pub trait Scan: Send + 'static {
     fn feed(&mut self, chunk: &[u8]) -> bool;
     /// 找到了 (掃描結束後判斷)
     fn found(&self) -> bool;
+    /// 一行的結尾 (`-z` 的輸出為 NUL)
+    fn separator(&self) -> u8 {
+        b'\n'
+    }
 }
 
 /// 每批交給 [`Scan`] 的大約大小
@@ -901,8 +935,106 @@ impl Git {
         self.scan(c, "git log", scanner, limits).await
     }
 
-    /// `range` 中每個 commit 的作者、committer 與訊息 (`scanner` 要把每一行當作新增行)；
-    /// 每個 commit 前是一行 `\0<sha>` (訊息不能含 NUL，用來標示位置)。
+    /// `range` 中每個 commit 新增的路徑 (含目錄：空目錄在差異中看不到；merge 以第一個 parent 為準)，以 NUL 分隔：
+    /// 每個 commit 是一個空的項目、`<sha>`、路徑 (`scanner` 用 [`crate::push::LeakScanner::paths`])
+    pub async fn scan_new_paths<S: Scan>(
+        &self,
+        dir: &Path,
+        range: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<S, String> {
+        let mut c = self.command(dir);
+        c.args([
+            "log",
+            "-z",
+            "-r",
+            "-t",
+            "--name-only",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--diff-filter=A",
+            "--diff-merges=first-parent",
+            "--no-color",
+            "--format=%x00%H",
+            "--end-of-options",
+            range,
+        ]);
+        self.scan(c, "git log", scanner, limits).await
+    }
+
+    /// `commits` 的原始物件 (header 與訊息)：實際推上去的 bytes，不經 git 依 `encoding` header 的轉換，也不在 NUL 截斷。
+    /// 每個 commit 前是一行 `\0<sha>` (內容的 NUL 換成空白，不能偽造這一行)。
+    /// 另回傳第一個無法確定掃得完的 commit ([`commit_readable`])：呼叫端要拒絕
+    pub async fn scan_commits<S: Scan>(
+        &self,
+        dir: &Path,
+        commits: &[String],
+        mut scanner: S,
+        limits: ScanLimits,
+    ) -> Result<(S, Option<String>), String> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let err = |e: std::io::Error| format!("git cat-file: {e}");
+        let mut c = self.command(dir);
+        c.args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(err)?;
+        let mut input = child.stdin.take().ok_or("git cat-file: no stdin")?;
+        let mut output = BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout")?);
+        let work = async {
+            let mut unreadable = None;
+            let mut batch: Vec<u8> = Vec::new();
+            let mut header = String::new();
+            let mut total: u64 = 0;
+            for (i, id) in commits.iter().enumerate() {
+                input.write_all(format!("{id}\n").as_bytes()).await.map_err(err)?;
+                input.flush().await.map_err(err)?;
+                header.clear();
+                output.read_line(&mut header).await.map_err(err)?;
+                let size: usize = match header.trim_end().split(' ').collect::<Vec<_>>()[..] {
+                    [got, "commit", size] if got == id => size.parse().ok(),
+                    _ => None,
+                }
+                .ok_or("git cat-file: not a commit")?;
+                // 先看大小再配置記憶體
+                check_line_len(size, limits.line)?;
+                total += size as u64;
+                if total > limits.total {
+                    return Err(too_much_to_scan("git cat-file", limits.total));
+                }
+                let mut body = vec![0u8; size + 1];
+                output.read_exact(&mut body).await.map_err(err)?;
+                if body.pop() != Some(b'\n') {
+                    return Err("git cat-file: malformed output".to_string());
+                }
+                if unreadable.is_none() && !commit_readable(&body) {
+                    unreadable = Some(id.clone());
+                }
+                batch.extend_from_slice(format!("\0{id}\n").as_bytes());
+                batch.extend(body.iter().map(|b| if *b == 0 { b' ' } else { *b }));
+                batch.push(b'\n');
+                if batch.len() >= SCAN_BATCH || i + 1 == commits.len() {
+                    let (stop, s) = feed(scanner, std::mem::take(&mut batch)).await?;
+                    scanner = s;
+                    if stop {
+                        break;
+                    }
+                }
+            }
+            Ok((scanner, unreadable))
+        };
+        // child 在 drop 時結束 (kill_on_drop)
+        tokio::time::timeout(FETCH_TIMEOUT, work)
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?
+    }
+
+    /// `range` 中每個 commit 的作者、committer 與訊息，依 commit 的 `encoding` 轉成 UTF-8 後的文字
+    /// (原始 bytes 另以 [`Git::scan_commits`] 掃描)；`scanner` 要把每一行當作新增行。
+    /// 每個 commit 前是一行 `\0<sha>` (git 輸出的訊息不含 NUL，用來標示位置)。
     pub async fn scan_messages<S: Scan>(
         &self,
         dir: &Path,
@@ -930,6 +1062,7 @@ impl Git {
             .stderr(std::process::Stdio::null());
         let mut child = c.spawn().map_err(|e| format!("{what}: {e}"))?;
         let mut out = child.stdout.take().ok_or_else(|| format!("{what}: no output"))?;
+        let sep = scanner.separator();
         let mut slot = Some(scanner);
         let work = async {
             let mut buf: Vec<u8> = Vec::new();
@@ -939,30 +1072,25 @@ impl Git {
                 let n = out.read(&mut chunk).await.map_err(|e| format!("{what}: {e}"))?;
                 total += n as u64;
                 if total > limits.total {
-                    return Err(format!(
-                        "{what}: more than {} bytes of changes to scan for secrets; push fewer or smaller commits",
-                        limits.total
-                    ));
+                    return Err(too_much_to_scan(what, limits.total));
                 }
                 buf.extend_from_slice(&chunk[..n]);
                 let eof = n == 0;
                 let cut = if eof {
                     buf.len()
                 } else {
-                    buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)
+                    buf.iter().rposition(|b| *b == sep).map_or(0, |i| i + 1)
                 };
                 // 尚未讀到換行的部分 (一行) 超過上限
                 check_line_len(buf.len() - cut, limits.line)?;
                 if cut > 0 && (eof || cut >= SCAN_BATCH) {
                     let rest = buf.split_off(cut);
                     let batch = std::mem::replace(&mut buf, rest);
-                    for l in batch.split(|b| *b == b'\n') {
+                    for l in batch.split(|b| *b == sep) {
                         check_line_len(l.len(), limits.line)?;
                     }
-                    let mut s = slot.take().ok_or("secret scan failed")?;
-                    let (stop, s) = tokio::task::spawn_blocking(move || (s.feed(&batch), s))
-                        .await
-                        .map_err(|_| "secret scan failed".to_string())?;
+                    let s = slot.take().ok_or("secret scan failed")?;
+                    let (stop, s) = feed(s, batch).await?;
                     slot = Some(s);
                     if stop {
                         return Ok(true);
