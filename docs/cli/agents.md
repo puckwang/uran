@@ -112,7 +112,7 @@ uran logs tasks -f        # 每次任務回合的開始與結束；輸出用 ura
 ```
 
 - **開始**：WebUI 任務面板的「開始」，以指定的 Agent (未指定時選一個) 在它的 Environment 的容器內以新的 session 執行 `claude -p`
-    - 帶 Agent 的 Tool 權限與 [`permission_mode`](../configuration.md#agents名稱)；`ask` 規則一律拒絕
+    - 帶 Agent 的 Tool 權限與 [`permission_mode`](../configuration.md#agents名稱)；`ask` 規則在 WebUI 詢問你，10 分鐘沒回答視為拒絕；不受信任的任務一律拒絕
     - 提示只含任務 id 與類型，不含 GitLab 上的文字
     - `untrusted` 的 MR、Issue 開始前要你在 WebUI 確認
     - 時間上限為 `web.chat_minutes`
@@ -120,7 +120,7 @@ uran logs tasks -f        # 每次任務回合的開始與結束；輸出用 ura
 - **結束**：agent 沒有 `complete_task` 就結束時，任務標為 failed，GitLab 任務標 `agent::needs-human`
     - 逾時、停止、daemon 重啟中斷都算，不自動重跑
     - 任務被取消、轉移或交給別人時，10 秒內停止
-- **核准**：照常等你核准；agent 不等待，在回覆中說明後結束
+- **核准**：照常等你核准，agent 最多等 10 分鐘；還沒決定時回合結束，之後你決定了自動接續 (見[對話](../web/chats.md#回合))
 - **條款風險**：[Claude 訂閱的觸發者限制](../tasks.md#claude-訂閱的觸發者限制)：OAuth 多人時不開始 GitLab 任務；API key 多人時容器要有 key
     - `uran start`、`uran status` 在停止處理 GitLab 任務時 (警告 A、D) 印到 stderr
     - `uran status` 另印 `claude auth: subscription (oauth)|api key (<n> can trigger GitLab tasks)`

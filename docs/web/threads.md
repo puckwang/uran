@@ -197,7 +197,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - 主對話能讓 Thread 在 Thread 自己的權限內做任何事，包含 push；也能替 Thread 選範圍內任何 MR、Issue 當任務，Thread 因此能用綁定 MR 的 tool (review、行內留言)，仍受 GitLab 權限設定與核准限制
 - `read_thread` 只回 Agent 的文字與 `report`；Thread 讀到的網頁、repo 內容可能出現在它的文字裡，主對話要當成資料
 - 喚醒回合耗用訂閱用量
-- 處理過不受信任任務的 Thread (例如以「立即開始」接續它)：`read_thread`、`list_threads` 與通知都不給它的 `report` 與文字
+- 處理過不受信任任務的 Thread (例如 `target` 的建立者不受信任)：`read_thread`、`list_threads` 與通知都不給它的 `report` 與文字
 
 ## 實作位置
 

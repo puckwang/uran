@@ -690,7 +690,7 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
             thread: t.id.clone(),
         });
     }
-    store.notice_add(
+    let notified = store.notice_add(
         &ap.agent,
         "parent",
         &format!(
@@ -698,7 +698,19 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
             c.agent, ap.action, ap.summary
         ),
         Some(id),
-    )?;
+    );
+    // 通知寫不進去：你看不到也無法取消，收回排程 (fail closed)
+    if let Err(e) = notified {
+        SCHEDULED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| x.id != id);
+        let mut n = PER_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = n.iter_mut().find(|(_, s, _)| s == from.session) {
+            x.2 = x.2.saturating_sub(1);
+        }
+        return Err(e);
+    }
     Ok(json!({"approval_id": id, "status": "scheduled", "runs_in_seconds": PARENT_DELAY_MS / 1000}))
 }
 

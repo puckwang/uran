@@ -285,8 +285,8 @@ describe("操作與輸入", () => {
     expect(checkChatText("字".repeat(21846))).not.toBeNull();
   });
 
-  it("接續的對話：同一個 Agent 的 idle 對話，新的在前；任務的對話取最近的", () => {
-    const list = [chat({ id: "1", updated_ms: 1 }), chat({ id: "2", updated_ms: 3 }), chat({ id: "3", state: "running" }), chat({ id: "4", agent: "other" })];
+  it("接續的對話：同一個 Agent 的 idle 主對話 (不含 Thread)，新的在前；任務的對話取最近的", () => {
+    const list = [chat({ id: "1", updated_ms: 1 }), chat({ id: "2", updated_ms: 3 }), chat({ id: "3", state: "running" }), chat({ id: "4", agent: "other" }), chat({ id: "5", updated_ms: 9, parent: "1" })];
     expect(resumable(list, "main").map((c) => c.id)).toEqual(["2", "1"]);
     const tasks = [chat({ id: "x", task_id: 7, updated_ms: 1 }), chat({ id: "y", task_id: 7, updated_ms: 2 }), chat({ id: "z", task_id: 8 })];
     expect(chatOfTask(tasks, 7)?.id).toBe("y");
