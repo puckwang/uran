@@ -1049,13 +1049,7 @@ pub fn existing_repo(dir: &Path, mirrors: &Mirrors, id: u64, keep: &[String]) ->
     if crate::push::mirror_alternate(&alternates, mirrors.root()) != Some(id) {
         return Err(not_ours());
     }
-    if !sparse_intact(dir, keep) {
-        return Err(
-            "sparse-checkout of the existing repository was disabled or excluded Claude settings are present; use a new path"
-                .into(),
-        );
-    }
-    Ok(())
+    sparse_intact(dir, keep)
 }
 
 /// `[remote "origin"]` 的 `url` (恰好一個)；看不懂的寫法 (引號、跳脫、續行) 為 `None`。
@@ -1247,22 +1241,22 @@ const MAX_SPARSE_CHECK: usize = 500_000;
 /// agent 的 repo 仍以 oberon 設定的 sparse-checkout 排除 Claude 設定：只讀取、解析檔案，不執行 git。
 /// - `.git/config`：`core.sparseCheckout` 為 true、沒有 cone 模式、沒有 `include`／`includeIf`、
 ///   沒有 `extensions.worktreeConfig` (另有 `config.worktree` 也不行)
-/// - 工作目錄 (不含 `.git`) 沒有不保留的 Claude 設定 (例如以 `git show` 還原的)
-pub fn sparse_intact(repo: &Path, keep: &[String]) -> bool {
+/// - 工作目錄 (不含 `.git`) 沒有不保留的 Claude 設定 (例如以 `git show` 還原的、套件附的)
+///
+/// 不符時回傳給 agent 看的原因 (哪個檔案或設定被改)
+pub fn sparse_intact(repo: &Path, keep: &[String]) -> Result<(), String> {
+    let changed = || "sparse-checkout of the existing repository was disabled or changed; use a new path".to_string();
     let git = repo.join(".git");
     let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
     let cfg = git.join("config");
     if !regular(&cfg) || std::fs::symlink_metadata(git.join("config.worktree")).is_ok() {
-        return false;
+        return Err(changed());
     }
-    let Ok(text) = std::fs::read(&cfg) else {
-        return false;
-    };
+    let text = std::fs::read(&cfg).map_err(|_| changed())?;
     if text.len() > 64 * 1024 || !git_config_sparse(&String::from_utf8_lossy(&text)) {
-        return false;
+        return Err(changed());
     }
-    let mut seen = 0;
-    no_claude_files(repo, keep, Ctx::Top, &mut seen)
+    no_claude_files(repo, repo, keep, Ctx::Top, &mut 0)
 }
 
 /// 最小的 git config 解析：section 與 key 不分大小寫，同一個 key 以最後一個為準。
@@ -1313,17 +1307,24 @@ fn git_config_sparse(text: &str) -> bool {
     sparse && cone == Some(false)
 }
 
-fn no_claude_files(dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+/// `dir` (在 `repo` 內) 之下沒有要排除的 Claude 設定；讀不到或項目太多時也是錯誤 (fail closed)
+fn no_claude_files(repo: &Path, dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> Result<(), String> {
+    // 名稱由 agent 或套件決定：清除控制字元、限長
+    let shown = |p: &Path| clean(&p.strip_prefix(repo).unwrap_or(p).to_string_lossy(), 512, true);
+    let unreadable = |_| {
+        format!(
+            "cannot check `{}` in the existing repository for Claude settings; use a new path",
+            shown(dir)
+        )
     };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
+    for entry in std::fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
         *seen += 1;
         if *seen > MAX_SPARSE_CHECK {
-            return false;
+            return Err(format!(
+                "the existing repository has more than {MAX_SPARSE_CHECK} files, too many to check for Claude settings; \
+                 remove generated files (such as node_modules) or use a new path"
+            ));
         }
         let name = entry.file_name();
         if name == ".git" {
@@ -1331,16 +1332,16 @@ fn no_claude_files(dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> b
         }
         let verdict = judge(keep, &name.to_string_lossy(), ctx);
         if verdict == Verdict::Drop {
-            return false;
+            return Err(format!(
+                "the existing repository contains excluded Claude settings: `{}`; remove it or use a new path",
+                shown(&entry.path())
+            ));
         }
-        let Ok(ty) = entry.file_type() else {
-            return false;
-        };
-        if ty.is_dir() && !no_claude_files(&entry.path(), keep, child(ctx, verdict), seen) {
-            return false;
+        if entry.file_type().map_err(unreadable)?.is_dir() {
+            no_claude_files(repo, &entry.path(), keep, child(ctx, verdict), seen)?;
         }
     }
-    true
+    Ok(())
 }
 
 /// 已存在的 repo 的 `.git/info/sparse-checkout`：從持有的上層 fd 逐層開啟 (`<name>/.git/info`，不跟隨 symlink；
