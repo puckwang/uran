@@ -170,7 +170,7 @@ function Network() {
                 <input type="checkbox" aria-label="全選" checked={sel.all} onChange={sel.toggleAll} />
               </th>
               <SortTh k="domain" label="網域" sort={sort} onSort={onSort} />
-              <SortTh k="scope" label="範圍" sort={sort} onSort={onSort} />
+              <SortTh k="scope" label="範圍" className="t-opt-s" sort={sort} onSort={onSort} />
               <th>
                 狀態 <InfoTip id="net-pause-help" text={PAUSE_HELP} label="暫停的說明" />
               </th>
@@ -178,15 +178,18 @@ function Network() {
           </thead>
           <tbody>
             {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
-            {rows.map((r) => (
+            {rows.map((r) => {
+              const scope = r.include_subdomains ? "含子網域" : "精確";
+              return (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
                   <input type="checkbox" aria-label={`選取 ${r.domain}`} title={REQUIRED_DOMAINS.includes(r.domain) ? "Claude Code 必要的網域，不能移除" : undefined} disabled={REQUIRED_DOMAINS.includes(r.domain)} checked={sel.selected.has(r.domain)} onChange={() => sel.toggle(r.domain)} />
                 </td>
-                <td className="mono">
+                <td className="mono t-main">
                   <Txt value={r.domain} />
+                  <span className="t-more-s t-sub">{scope}</span>
                 </td>
-                <td>{r.include_subdomains ? "含子網域" : "精確"}</td>
+                <td className="t-opt-s">{scope}</td>
                 <td className="net-state">
                   {r.paused ? <span className="c-warn">已暫停</span> : <span className="dim">允許</span>}
                   {r.paused ? (
@@ -202,7 +205,8 @@ function Network() {
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

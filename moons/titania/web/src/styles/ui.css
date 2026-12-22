@@ -393,17 +393,23 @@
 /* 分段切換 (稽核的來源) */
 .seg {
   display: inline-flex;
-  height: 32px;
+  flex-wrap: wrap;
+  gap: 1px;
+  min-height: 32px;
+  max-width: 100%;
   border: 1px solid var(--input-line);
   border-radius: var(--radius);
+  background: var(--input-line);
   overflow: hidden;
 }
 
 .seg button {
+  flex: 1 0 auto;
+  min-height: 30px;
   border: 0;
-  border-right: 1px solid var(--input-line);
   border-radius: 0;
   padding: 0 12px;
+  white-space: nowrap;
   background: var(--input);
   color: var(--dim);
   font-size: 13px;
@@ -422,10 +428,6 @@
   background: var(--active);
 }
 
-.seg button:last-child {
-  border-right: 0;
-}
-
 .seg button.on {
   background: var(--pri-bg);
   color: var(--pri);
@@ -437,6 +439,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* 表格的版面依容器 (不是視窗) 的寬度切換：左側導覽、側邊面板會占掉寬度 */
+.tablewrap,
+.tw {
+  container: tw / inline-size;
 }
 
 table {

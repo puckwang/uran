@@ -100,7 +100,9 @@ export function LogPanel({ source, onClose }: { source: LogSource; onClose: () =
 /** log 的表格 (新的在上)；Agent、Auto 的執行紀錄共用 */
 export function LogTable({ rows, loading, error, onRetry }: { rows: readonly LogEntry[]; loading: boolean; error?: string | null; onRetry?: () => void }) {
   return (
-    <table className="grid sys-log">
+    // 自己是寬度的容器：放在面板或整頁都依實際寬度改成卡片
+    <div className="tw">
+    <table className="grid sys-log t-cards">
       <thead>
         <tr>
           <th className="col-time">時間</th>
@@ -116,13 +118,14 @@ export function LogTable({ rows, loading, error, onRetry }: { rows: readonly Log
             <td className="mono nowrap" title={clean(e.source)}>
               <Txt value={e.source} />
             </td>
-            <td className="mono sys-msg">
+            <td className="mono sys-msg t-full">
               <Txt value={e.message} />
             </td>
           </tr>
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 
@@ -174,14 +177,14 @@ export function System() {
         <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
         {outdated.length > 0 && <OutdatedBanner list={outdated} busy={act.busy} onApply={() => void apply()} />}
         <LoadBar on={refreshing && !initial} />
-        <div className="tablewrap sys-wrap">
+        <div className="tablewrap">
           <table className="grid sys-grid">
             <thead>
               <tr>
                 <th>服務</th>
                 <th>狀態</th>
-                <th className="sys-col-bar sys-cpu">CPU</th>
-                <th className="sys-col-bar sys-ram">RAM</th>
+                <th className="sys-col-bar sys-cpu t-opt-s">CPU</th>
+                <th className="sys-col-bar sys-ram t-opt-s">RAM</th>
                 <th className="sys-opt">Swap</th>
                 <th className="sys-opt">網路 收 / 送</th>
                 <th className="num sys-opt">PIDs</th>
@@ -196,6 +199,7 @@ export function System() {
                 const role = serviceRole(c.name);
                 const ports = c.ports.split(",").map((p) => clean(p).trim()).filter(Boolean);
                 const swap = c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`;
+                const ram = c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`;
                 const net = c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`;
                 return (
                   <tr key={c.name} className={log === c.name ? "picked" : undefined}>
@@ -209,6 +213,9 @@ export function System() {
                       </span>
                       {/* 放不下右側的次要欄位時 (CSS 依寬度切換) */}
                       <span className="sys-more dim">
+                        <span className="t-more-s">
+                          CPU {formatCpu(c.cpu_x10, data?.cpus)} · RAM {ram} ·{" "}
+                        </span>
                         Swap {swap} · 網路 {net} · PIDs {c.pids ?? "—"}
                         {ports.length > 0 && <> · Port <Ports list={ports} /></>}
                       </span>
@@ -216,14 +223,14 @@ export function System() {
                     <td>
                       <Dot tone={st.tone}>{st.text}</Dot>
                     </td>
-                    <td className="sys-col-bar sys-cpu">
+                    <td className="sys-col-bar sys-cpu t-opt-s">
                       <BarCell compact percent={cpuShare(c.cpu_x10, data?.cpus)} text={formatCpu(c.cpu_x10, data?.cpus)} label={`${c.name} CPU`} />
                     </td>
-                    <td className="sys-col-bar sys-ram">
+                    <td className="sys-col-bar sys-ram t-opt-s">
                       <BarCell
                         compact
                         percent={percentOf(c.mem_used, c.mem_limit)}
-                        text={c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`}
+                        text={ram}
                         label={`${c.name} RAM`}
                       />
                     </td>

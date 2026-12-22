@@ -612,7 +612,11 @@ test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分�
   await login(page);
   await page.goto("/#/tasks?id=12&status=all");
   expect((await page.locator(".blade-sub").boundingBox())!.height).toBeLessThan(40);
+  // 開著面板時清單窄：標題兩行，超過的省略
+  expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).webkitLineClamp)).toBe("2");
   // 省略號只畫在 block 容器 (flex 只會切斷)
+  await page.goto("/#/tasks?status=all");
+  await expect(page.locator(".blade")).toHaveCount(0);
   expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).display)).toBe("inline-block");
   await page.goto("/#/gitlab");
   const main = (await page.locator("#main").boundingBox())!;

@@ -89,7 +89,7 @@ export function WorkModes() {
           Agent 的工作模式 <InfoTip id="wm-help" text="對話一律開著。勾選後直接儲存；開啟指揮、任務佇列或放寬範圍時先確認，稽核記為放寬 (loosening)。層數、其他 Agent、同時執行數在 Agent 頁的「模式」修改。" label="工作模式的說明" />
         </h3>
         <div className="tablewrap">
-          <table className="grid wm-table">
+          <table className="grid wm-table t-cards">
             <thead>
               <tr>
                 <th>Agent</th>
@@ -122,7 +122,7 @@ export function WorkModes() {
                 const unknown = why === undefined ? <span className="skel skel-line" aria-hidden="true" /> : <span className="dim">—</span>;
                 return (
                   <tr key={a.name}>
-                    <td>
+                    <td className="wm-name">
                       <span className="wm-agent">
                         <AgentAvatar name={a.name} icon={a.icon ?? null} />
                         <Txt value={a.name} />
@@ -136,10 +136,10 @@ export function WorkModes() {
                         )}
                       </span>
                     </td>
-                    <td>
+                    <td data-label={MODE_LABEL.chat}>
                       <input type="checkbox" checked disabled aria-label={`${a.name} 的對話 (一律開著)`} />
                     </td>
-                    <td>
+                    <td data-label={MODE_LABEL.coordinate}>
                       {d && s ? (
                         <label className="wm-cell">
                           <input type="checkbox" checked={s.coordinate} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的指揮`} onChange={(e) => change(d, "coordinate", e.target.checked)} />
@@ -149,7 +149,7 @@ export function WorkModes() {
                         unknown
                       )}
                     </td>
-                    <td>
+                    <td data-label={MODE_LABEL.tasks}>
                       {d && s ? (
                         <label className="wm-cell">
                           <input type="checkbox" checked={s.tasks} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的任務佇列`} onChange={(e) => change(d, "tasks", e.target.checked)} />

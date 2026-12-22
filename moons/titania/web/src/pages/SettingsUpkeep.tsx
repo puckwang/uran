@@ -155,7 +155,7 @@ export function Registries() {
       </CmdBar>
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !initial} />
-      <div className="tablewrap up-wrap">
+      <div className="tablewrap">
         <table className="grid up-t">
           <thead>
             <tr>

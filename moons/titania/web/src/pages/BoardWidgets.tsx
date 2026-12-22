@@ -398,13 +398,13 @@ function DoneRow({ d }: { d: DoneItem }) {
         <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <Txt value={d.title ?? ""} />
       </td>
       <td>
-        <Txt value={d.agent ?? "—"} /> <span className="dim">· {SOURCE_TEXT[d.source] ?? d.source}</span>
+        <Txt className="t-name" value={d.agent ?? "—"} /> <span className="dim t-opt-s">· {SOURCE_TEXT[d.source] ?? d.source}</span>
       </td>
-      <td className="dim">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
+      <td className="dim t-opt-s">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
       <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
       <td className="num dim">{ago(d.ago)}</td>
-      <td className="num">{u ? compactCount(u.tools) : "—"}</td>
-      <td className="num" title={u ? usageTip(u) : undefined}>
+      <td className="num t-opt">{u ? compactCount(u.tools) : "—"}</td>
+      <td className="num t-opt" title={u ? usageTip(u) : undefined}>
         {u ? `${compactCount(u.input_tokens)} / ${compactCount(u.output_tokens)}${formatUsd(u.cost_micro_usd) ? ` · ${formatUsd(u.cost_micro_usd)}` : ""}` : "—"}
       </td>
     </tr>
@@ -561,17 +561,18 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
           </ul>
         )}
         {rest.length > 0 && mode.recent === "list" && (
-          <table className="mini ov-fit bd-donelist" aria-label="更早完成的任務">
+          <div className="tw bd-donelist">
+          <table className="mini ov-fit" aria-label="更早完成的任務">
             <thead>
               <tr>
                 <th aria-label="結果" />
                 <th>任務</th>
                 <th>Agent</th>
-                <th>來源</th>
+                <th className="t-opt-s">來源</th>
                 <th className="num">用時</th>
                 <th className="num">結束</th>
-                <th className="num">tool</th>
-                <th className="num">token (入 / 出)</th>
+                <th className="num t-opt">tool</th>
+                <th className="num t-opt">token (入 / 出)</th>
               </tr>
             </thead>
             <tbody>
@@ -580,6 +581,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </>
     );

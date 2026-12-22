@@ -461,11 +461,11 @@ export function Mirrors() {
         <table className="grid">
           <thead>
             <tr>
-              <SortTh k="id" label="專案 ID" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="id" label="專案 ID" className="num t-opt-s" sort={sort} onSort={onSort} />
               <SortTh k="project" label="專案" sort={sort} onSort={onSort} />
               <SortTh k="bytes" label="大小" className="num" sort={sort} onSort={onSort} />
-              <SortTh k="fetched" label="最後 fetch" sort={sort} onSort={onSort} />
-              <SortTh k="repos" label="Repo" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="fetched" label="最後 fetch" className="t-opt-s" sort={sort} onSort={onSort} />
+              <SortTh k="repos" label="Repo" className="num t-opt-s" sort={sort} onSort={onSort} />
               <th className="up-acts-h">操作</th>
             </tr>
           </thead>
@@ -473,11 +473,16 @@ export function Mirrors() {
             {rows.length === 0 && <Empty cols={6} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((m) => (
               <tr key={m.project_id}>
-                <td className="num">{m.project_id}</td>
-                <td className="mono">{m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}</td>
+                <td className="num t-opt-s">{m.project_id}</td>
+                <td className="mono t-main">
+                  {m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}
+                  <span className="t-more-s t-sub">
+                    #{m.project_id} · fetch <When ts={m.fetched_ms} /> · {m.repos} 個 repo
+                  </span>
+                </td>
                 <td className="num">{formatBytes(m.bytes)}</td>
-                <td className="dim"><When ts={m.fetched_ms} /></td>
-                <td className="num">{m.repos}</td>
+                <td className="dim t-opt-s"><When ts={m.fetched_ms} /></td>
+                <td className="num t-opt-s">{m.repos}</td>
                 <td>
                   <button
                     type="button"
