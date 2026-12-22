@@ -385,6 +385,7 @@ fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std:
     loop {
         std::thread::sleep(HONEY_TICK);
         if !watching.load(std::sync::atomic::Ordering::Relaxed) {
+            skip_unwatched(ctx, &mut since);
             continue;
         }
         if let Some(what) = honey_check(ctx, &mut since)
@@ -394,6 +395,13 @@ fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std:
         {
             return;
         }
+    }
+}
+
+/// 停用誘餌期間的連線不算命中：之後重新啟用時從現在看起。啟用中只是 watcher 還沒就緒 (或設定讀不到) 時不略過
+fn skip_unwatched(ctx: &Context, since: &mut i64) {
+    if crate::config::Config::load_readonly(&ctx.home).is_ok_and(|c| !c.agent.decoys) {
+        *since = crate::time::now_ms();
     }
 }
 
@@ -823,6 +831,27 @@ mod tests {
         assert_eq!(l.len(), 20, "{:?}", l.keys().collect::<Vec<_>>());
         assert!(l.keys().all(|k| k.starts_with('b')));
     }
+
+    /// 停用期間的連線之後不算命中；啟用中 (watcher 還沒就緒) 或設定讀不到時保留，不漏掉
+    #[test]
+    fn records_from_the_disabled_time_are_skipped() {
+        let t = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        let ctx = Context::for_test(home, cfg.clone());
+        for (on, moved) in [(false, true), (true, false)] {
+            cfg.agent.decoys = on;
+            cfg.save(&ctx.home).unwrap();
+            let mut since = 1;
+            skip_unwatched(&ctx, &mut since);
+            assert_eq!(since > 1, moved, "decoys {on}");
+        }
+        std::fs::write(ctx.home.path(crate::home::SETTINGS), "not toml [").unwrap();
+        let mut since = 1;
+        skip_unwatched(&ctx, &mut since);
+        assert_eq!(since, 1, "unreadable settings");
+    }
+
     /// 連到誘餌的假主機：大小寫、結尾的點、port、URL 形式都算；其他 .internal (Docker、Podman 的主機名稱)、
     /// 之前的紀錄、格式不對的不算
     #[test]

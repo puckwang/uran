@@ -616,6 +616,8 @@ struct MrUpdateArgs {
     id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     #[serde(default)]
     add_reviewers: Vec<String>,
     #[serde(default)]
@@ -888,6 +890,7 @@ pub fn tools() -> Value {
                     "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
                     "id": {"type": "integer", "minimum": 1},
                     "mr": {"type": "integer", "minimum": 1},
+                    "project": {"type": "string", "minLength": 1, "maxLength": 255, "description": "id or path of mr's project; only needed when this task created MRs with the same iid in several projects"},
                     "add_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS},
                     "remove_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS}
                 },
@@ -1590,6 +1593,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             if a.id == 0
                 || a.approval_id == Some(0)
                 || a.mr == Some(0)
+                || a.project.as_ref().is_some_and(|p| p.is_empty() || p.len() > 255)
                 || n == 0
                 || n > MAX_REVIEWERS
                 || !a.add_reviewers.iter().chain(&a.remove_reviewers).all(name_ok)

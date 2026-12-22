@@ -115,7 +115,7 @@
 | `GET /api/learn` | 學習模式的狀態 |
 | `POST /api/learn/start` | 開始：`{minutes}` |
 | `POST /api/learn/stop` | 結束 |
-| `GET /api/learn/review` | 學到的套件 |
+| `GET /api/learn/review` | 學到的套件、是否可能不完整 (`truncated`)、名稱不合法而略過的 (`skipped`) |
 | `POST /api/learn/apply` | 加入勾選的套件：`{packages}` |
 | `POST /api/stream` | [即時更新](README.md#即時更新)：`{topics}`，回 `text/event-stream` |
 | `GET /api/sessions` | 這個帳號的 session，不含 id 與 token |

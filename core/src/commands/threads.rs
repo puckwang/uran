@@ -616,7 +616,8 @@ pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: 
         c.agent,
         c.title,
         a.action,
-        a.summary.chars().take(1500).collect::<String>()
+        // 整則附上 (上限 MAX_SUMMARY)：主對話依它決定，不能少一段
+        a.summary
     );
     if let Err(e) = store.wake_add_shown(parent, &text, Some(&shown(&c.id, "approval"))) {
         dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));

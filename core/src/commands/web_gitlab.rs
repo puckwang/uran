@@ -121,9 +121,14 @@ fn cached_state(it: &Item) -> Option<Value> {
         })
 }
 
+/// 啟動時與目前存檔的設定中較嚴格的一方 (同 daemon 處理 agent 的請求)：排除專案、縮小範圍、停用立即生效
+fn saved_scope(ctx: &Context) -> GitLabConfig {
+    ctx.cfg.gitlab.current(&ctx.home)
+}
+
 /// GitLab 啟用且 oberon 已連線
 pub(super) fn link(ctx: &Context) -> std::result::Result<Arc<Oberon>, String> {
-    if !ctx.cfg.gitlab.enabled {
+    if !saved_scope(ctx).enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
     super::web_review::link()
@@ -185,7 +190,7 @@ fn decorate(
     rows: &[Value],
     with_news: bool,
 ) -> std::result::Result<Vec<Value>, String> {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let rows: Vec<(Item, Value)> = rows
         .iter()
         .filter(|r| in_scope(cfg, r))
@@ -255,7 +260,7 @@ pub(super) fn list(
 
 /// `gitlab.item`：`uran` 分頁由 core (這個項目的任務與等待中的核准)，其餘經 oberon
 pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a: &GitLabItem) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     if a.section == Section::Uran {
         // 範圍以 oberon 的概要確認 (快取)：範圍外的項目不回任務
@@ -316,7 +321,7 @@ pub(super) fn mine(
 
 /// `gitlab.watch_list`：追蹤的項目 (有新動態的在前)；GitLab 沒有連線時也回保存的狀態
 pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Username) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     if !cfg.enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
@@ -387,7 +392,7 @@ pub(super) fn watch(
         store.watch_remove(user, &it).map_err(internal)?;
         return Ok(json!({}));
     }
-    let state = current(link, &ctx.cfg.gitlab, &it, TIMEOUT)
+    let state = current(link, &saved_scope(ctx), &it, TIMEOUT)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     // 滿了的不寫稽核
@@ -463,7 +468,7 @@ pub(super) fn update(
     actor: &Username,
     a: &GitLabUpdate,
 ) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let kind = a.kind.as_str();
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let until = Instant::now() + UPDATE_WITHIN;
@@ -615,6 +620,8 @@ mod tests {
         cfg.gitlab.groups = vec!["team".into()];
         cfg.gitlab.exclude.projects = vec![ProjectRef::Id(99)];
         cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         (tmp, Context::for_test(home, cfg))
     }
 
@@ -654,6 +661,61 @@ mod tests {
         for r in &out {
             serde_json::from_value::<uran_web_proto::gitlab_view::Row>(r.clone()).unwrap();
         }
+    }
+
+    /// 啟動後存檔的收緊立即生效 (繞過)：排除的專案 (路徑大小寫變形) 不列出、讀不到、也不能寫入；停用時整頁關閉；
+    /// 啟動後放寬的不生效
+    #[test]
+    fn saved_tightening_applies_without_restart() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        let log: Log = Default::default();
+        let link = fake(log.clone(), |op, a| match op {
+            "web_watch" => {
+                let mut r = row(41, "team/late", a["items"][0]["iid"].as_u64().unwrap(), "alice");
+                r["gone"] = json!(false);
+                json!({"items": [r]})
+            }
+            "web_item" => row(41, "team/late", a["iid"].as_u64().unwrap(), "alice"),
+            _ => json!({}),
+        });
+        let rows = [row(41, "team/late", 1, "alice"), row(1, "team/api", 2, "alice")];
+        let listed = || decorate(&c, &s, &m, "admin", &rows, false).unwrap().len();
+        let get = |iid: u64| {
+            let a = serde_json::from_value(json!({"kind": "mr", "project": 41, "iid": iid, "section": "overview"}))
+                .unwrap();
+            item(&c, &link, &s, &m, &a)
+        };
+        let comment = || {
+            let a = update_of(json!({"kind": "mr", "project": 41, "iid": 1, "action": "comment", "body": "hi"}));
+            update(&c, &link, &s, &m, &actor(), &a)
+        };
+        assert_eq!(listed(), 2);
+        get(9001).unwrap();
+        comment().unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.gitlab.exclude.projects.push(ProjectRef::Path("Team/LATE".into()));
+        cfg.gitlab.groups.push("other".into());
+        cfg.save(&c.home).unwrap();
+        assert_eq!(listed(), 1);
+        assert_eq!(
+            decorate(&c, &s, &m, "admin", &[row(5, "other/x", 1, "alice")], false)
+                .unwrap()
+                .len(),
+            0,
+            "loosening waits for a restart"
+        );
+        // 快取的內容與沒讀過的都一樣
+        assert!(get(9001).unwrap_err().contains("not in the gitlab scope"));
+        assert!(get(9002).unwrap_err().contains("not in the gitlab scope"));
+        log.lock().unwrap().clear();
+        assert!(comment().unwrap_err().contains("not in the gitlab scope"));
+        assert!(log.lock().unwrap().iter().all(|(op, _)| op != "web_update"));
+        cfg.gitlab.enabled = false;
+        cfg.save(&c.home).unwrap();
+        assert!(super::link(&c).err().unwrap().contains("not enabled"));
+        assert!(watch_list(&c, &s, &m, &actor()).is_err());
     }
 
     #[test]

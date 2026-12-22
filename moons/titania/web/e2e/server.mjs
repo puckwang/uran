@@ -1772,7 +1772,7 @@ async function handleApi(req, res, url) {
     state.learn = { ...state.learn, state: "review", until: Date.now() };
     return send(res, 200, {});
   }
-  if (path === "/api/learn/review" && method === "GET") return send(res, 200, state.learned);
+  if (path === "/api/learn/review" && method === "GET") return send(res, 200, { items: state.learned, truncated: false, skipped: [] });
   if (path === "/api/learn/apply" && method === "POST") {
     const b = await readBody(req);
     for (const p of b.packages) state.packages.push(p);

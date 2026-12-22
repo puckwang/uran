@@ -2142,7 +2142,8 @@ fn admin_answer() -> Answer {
             "logs.get" => json!({"entries": [{"ts_ms": 1, "source": "egress-1", "message": "a"}]}),
             "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
             "learn.review" => {
-                json!([{"ecosystem": "npm", "name": "left-pad", "versions": ["1.3.0"], "count": 2, "first_ms": 1, "last_ms": 2, "clients": ["default"], "similar_to": null}])
+                json!({"items": [{"ecosystem": "npm", "name": "left-pad", "versions": ["1.3.0"], "count": 2, "first_ms": 1, "last_ms": 2, "clients": ["default"], "similar_to": null}],
+                    "truncated": true, "skipped": ["npm \"evil*\""]})
             }
             "auto.start"
             | "auto.stop"

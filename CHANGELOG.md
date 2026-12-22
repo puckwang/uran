@@ -34,6 +34,7 @@
 - WebUI 的 GitLab 標題 (改標題、由 Issue 開 MR) 上限改為 255 個字元，同 GitLab
 - push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
+- 每個 agent 最多 20 筆等待中的核准，超過時拒絕；WebUI 一定列出所有等待中的核准，放不下時縮短摘要並標示
 
 ### Fixed
 - `uran-map` 的 manifest 清單列出 `.slnx` 與 `.vbproj`
@@ -245,6 +246,22 @@
 - 在終端機輸入 registry 憑證時，不再擋住 WebUI 存檔與其他 uran 指令
 - 第一次查 CPU 數失敗後，系統頁與趨勢的 CPU 用量不再一直空白
 - 有 Environment 沒有回應時，轉送頁仍列出其他 Environment 的 port
+- `create_mr` 的核准綁定專案：核准後把同名的分支推到別的專案，不能沿用核准開 MR
+- 留言等待核准期間有新的觸發時，核准後仍回在原本的討論串
+- 主對話代核准時收到完整的請求內容，不再少掉結尾；重複送出同一個請求不再重複通知
+- `resolve_thread` 的核准摘要寫出是哪一個討論串
+- `gitlab.read_mr_out_of_scope` 改為 `deny` 後，已核准的範圍外 MR 也不能再讀
+- 沒開任務佇列的 Agent 不能再以 `request_related_mrs` 接手未指派的任務；其他對話不能以 Thread 的任務提問
+- 申請套件後改了 Environment 的 `packages_mode` 時，核准不再套用到不同的範圍 (例如變成全域)
+- 任務在不同專案開了相同編號的 MR 時，`mr_update` 要求指定 `project`，不再改到先開的那個
+- 主機稽核：`push`、`create_mr`、`mr_update` 記實際操作的專案，不再記成任務的專案
+- WebUI 的 GitLab 頁與由 GitLab 加入 skill：排除專案、縮小範圍、停用 GitLab 存檔後立即生效，不必重啟
+- agent 查詢用量時，其他 agent 的請求不再跟著等待
+- 套件學習模式：CLI 審查等待確認時，不再清掉 WebUI 重新開始的學習；WebUI 審查時提示紀錄截斷與略過的名稱
+- 停用誘餌期間的連線，重新啟用後不再鎖住 Environment
+- marketplace 登錄檔或項目來源的紀錄讀不了 (例如較新版本寫的) 時，加入項目不再清掉既有的紀錄
+- `uran claude add gitlab:`：daemon 正在處理另一個取得時繼續等待，不再誤報沒有回應
+- 建置前的 base image 鎖定檢查：拆成兩行的關鍵字、旗標中的引號與反斜線不能再繞過
 
 ## [0.5.0] - 2026-12-22
 

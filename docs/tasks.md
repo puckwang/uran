@@ -136,6 +136,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次
+    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，超過時拒絕
     - 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時
     - 已核准的大 MR 確認、提問 (`ask`) 與舊版的不受信任任務核准 (`auto untrusted`) 不過期
     - 任務取消時，它等待中與已核准未使用的核准失效
@@ -152,7 +153,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
     - daemon 不在時，由容器內的 `timeout` 保證停止
 - <a id="任務佇列"></a>**任務佇列 (接單)**：Agent 的[工作模式](web/modes.md)開了 `tasks` 才從佇列接單
-    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task` 拒絕未指派的任務；設定外的名稱同樣不能接
+    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task`、不經核准的 `request_related_mrs` 拒絕未指派的任務；設定外的名稱同樣不能接
     - 沒開的 Agent 不能被指派新任務：`uran task add --agent`、WebUI 由 MR／Issue 建立並指定、批次分派、立即開始、轉移 (`transfer_task`、WebUI；核准後套用時再檢查一次) 都拒絕，說明「沒開任務佇列」
     - 已指定給它、它已 claim 的任務照常 claim、完成 (檢查只在接單的路徑，不在 claim 的底層)
     - 沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label，GitLab tool 照常 ([GitLab 架構](gitlab/architecture.md))

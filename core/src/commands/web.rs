@@ -1099,7 +1099,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let s = store()?;
             s.expire().map_err(internal)?;
             let list = s.approvals(a.all).map_err(internal)?;
-            to_value(fit(list.iter().rev().take(LIST_MAX).map(|a| approval_view(a, mask))))
+            to_value(approval_list(&list, mask, LIST_BYTES))
         }
         Op::NoticesList(_) => {
             let s = store()?;
@@ -1863,6 +1863,49 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         expires: a.expires.clone(),
         decided_by: a.decided_by.clone(),
     }
+}
+
+/// 摘要縮短時留下的字元數
+const SHORT_SUMMARY: usize = 200;
+
+/// 核准清單 (新到舊)：等待中的全部列出，其餘 (已決定的) 補到 [`LIST_MAX`] 筆。
+/// 放不下 `limit` bytes 時縮短等待中的摘要並標示 (不少列任何一筆)：各 agent 輪流分配空間，一個 agent 的長摘要不會用掉別人的
+fn approval_list(list: &[Approval], mask: &Masker, limit: usize) -> Vec<ApprovalView> {
+    let size = |v: &ApprovalView| serde_json::to_string(v).map_or(usize::MAX / 4, |s| s.len() + 1);
+    // 等待中的：(agent 內第幾筆, 完整的, 縮短的)
+    let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+    let mut pending: Vec<(usize, ApprovalView, ApprovalView)> = Vec::new();
+    for a in list.iter().rev().filter(|a| a.status == "pending") {
+        let n = seen.entry(&a.agent).or_default();
+        *n += 1;
+        let full = approval_view(a, mask);
+        let mut short = full.clone();
+        let total = full.summary.chars().count();
+        if total > SHORT_SUMMARY {
+            let head: String = full.summary.chars().take(SHORT_SUMMARY).collect();
+            short.summary =
+                format!("ONLY the first {SHORT_SUMMARY} of {total} characters (all: uran approval list): {head}");
+        }
+        pending.push((*n, full, short));
+    }
+    pending.sort_by_key(|(n, ..)| *n);
+    // 先為每一筆保留縮短後的大小，剩下的依序放完整的
+    let mut left = limit.saturating_sub(pending.iter().map(|(_, _, s)| size(s)).sum());
+    let mut out: Vec<ApprovalView> = Vec::new();
+    for (_, full, short) in pending {
+        let more = size(&full).saturating_sub(size(&short));
+        if more <= left {
+            left -= more;
+            out.push(full);
+        } else {
+            out.push(short);
+        }
+    }
+    let rest = LIST_MAX.saturating_sub(out.len());
+    let decided = list.iter().rev().filter(|a| a.status != "pending");
+    out.extend(fit_within(decided.take(rest).map(|a| approval_view(a, mask)), left));
+    out.sort_by_key(|v| std::cmp::Reverse(v.id));
+    fit_within(out.into_iter(), limit)
 }
 
 /// WebUI 一次顯示的通知數
@@ -3578,21 +3621,54 @@ mod tests {
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
         s.claim(task, "main").unwrap();
-        // agent 寫的 2000 字 CJK 摘要 × 200 筆：遠超過一行 1 MiB
-        for i in 0..200 {
-            s.request_approval(task, "main", "push", &format!("h{i}"), &"摘".repeat(2000), "")
-                .unwrap();
+        // 每個 agent 額度用滿、2000 字 CJK 摘要，共 400 筆：遠超過一行 1 MiB
+        let max = crate::tasks::MAX_PENDING_PER_AGENT;
+        let quiet = s
+            .request_approval(task, "quiet", "push", "q", &"問".repeat(2000), "")
+            .unwrap();
+        for a in 0..20 {
+            for i in 0..max {
+                s.request_approval(task, &format!("a{a}"), "push", &format!("h{i}"), &"摘".repeat(2000), "")
+                    .unwrap();
+            }
         }
         let r = call(
             &c,
             r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
         );
         assert_eq!(r["ok"], true, "{}", r["error"]);
-        let n = r["result"].as_array().unwrap().len();
-        assert!((100..200).contains(&n), "{n}");
+        // 等待中的一筆都不少 (使用者才能決定每一筆)；放不下的摘要縮短並標示
+        let list = r["result"].as_array().unwrap();
+        assert_eq!(list.len() as i64, 20 * max + 1);
         assert!(r.to_string().len() < wire::MAX_LINE);
+        let full = |v: &Value| v["summary"].as_str().unwrap().chars().count() == 2000;
+        let cut = |v: &Value| {
+            v["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("ONLY the first 200 of 2000 characters")
+        };
+        assert!(list.iter().all(|v| full(v) || cut(v)));
+        assert!(list.iter().any(cut));
+        // 最舊、只有一筆的 agent 不受別人的數量影響：摘要是完整的
+        let q = list.iter().find(|v| v["id"] == quiet).unwrap();
+        assert!(full(q), "{q}");
         // 新到舊：最新的一筆在最前面
-        assert_eq!(r["result"][0]["id"], 200);
+        assert_eq!(list[0]["id"], quiet + 20 * max);
+        // 含已決定的清單：等待中的仍全部列出
+        for i in 0..300 {
+            let id = s
+                .request_approval(task, "done", "push", &format!("d{i}"), "x", "")
+                .unwrap();
+            s.decide(id, false).unwrap();
+        }
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"approvals.list","actor":"uran","args":{"all":true}}"#,
+        );
+        let list = r["result"].as_array().unwrap();
+        let pending = list.iter().filter(|v| v["status"] == "pending").count();
+        assert_eq!(pending as i64, 20 * max + 1);
     }
 
     #[test]

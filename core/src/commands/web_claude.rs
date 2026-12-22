@@ -287,6 +287,9 @@ mod tests {
         cfg.gitlab.enabled = true;
         cfg.gitlab.url = "https://gitlab.example.com".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         let blobs: std::collections::HashMap<&str, &str> = [
             ("s1", "# review"),

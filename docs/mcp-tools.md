@@ -199,6 +199,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - agent 不能 merge
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
     - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
+    - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
     - 權限：`create_mr`、`push`
 
 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
@@ -243,11 +244,13 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
             - 核准綁定當時的 MR commit，有新 push 就要重新核准
     - `comment`、`comment_on`、`request_changes`、公開的 `reviewed` 與 `create_mr` 的描述加上 [`gitlab.comment_prefix`、`comment_suffix`](gitlab/configuration.md)
 - `resolve_thread`：解決或重新開啟 bot 自己開的 thread
+    - 核准的摘要寫出 thread 的 id
     - 開關：`comment`
     - 核准：`comment` 為詢問時每次
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
     - 開關：`issue_update`
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
+    - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
     - 開關：`mr_update`，預設關
@@ -255,15 +258,19 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 一次最多 `gitlab.mr.max_related` 個，預設 5
     - 別的 agent 持有的 MR 回報持有者；指定給別的 agent 的回報是誰，不接手
     - 由你指定的 MR 延伸的，新的任務同樣算你指定的 (沒有觸發者)
+    - 直接接手時，沒開[任務佇列](tasks.md#任務佇列)的 Agent 不能接已在佇列、未指派的任務
     - 開關：`review_mr`
     - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要
 
 ## 請求與核准
 
+每個 agent 同時最多 20 筆等待中的核准 (所有 tool 合計，各 agent 分開計算)，超過時拒絕，等你決定或過期後再請求；相同的請求沿用同一筆，不另外計。
+
 - `request_approval`：請你同意或不同意一件事，≤ 1000 字元
     - 核准不執行任何操作
     - 每個 agent 最多 3 個等待中
+    - `task_id` 要是自己 claim 中的任務；Thread 的任務只有那段 Thread 能用
     - 核准：每次
 - `approval_status`：查核准的結果：`approved`、`denied`、`expired` 等
     - `request_approval` 24 小時內沒有回覆為 `expired`
@@ -276,6 +283,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - Agent 移到別的 Environment 後，舊容器裡的 session 仍申請原本的 Environment
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
+    - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
 - `request_forward`：把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>`
     - port 1024..=65535，WebUI 的 `web.port` 拒絕
     - 別的 Environment 已轉送時拒絕

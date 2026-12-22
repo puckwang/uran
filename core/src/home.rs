@@ -309,11 +309,28 @@ fn open_nofollow_write(path: &Path) -> Result<std::fs::File> {
 
 /// `state/<file>` 的 TOML 狀態檔 (只有主機可寫)：不是一般檔案 (symlink 等)、讀不到或格式錯誤時為 `None` (fail closed)。
 pub fn read_state<T: serde::de::DeserializeOwned>(home: &Home, file: &str) -> Option<T> {
+    read_state_for_update(home, file).ok()?
+}
+
+/// 同 [`read_state`]，但要以內容為基礎再寫回時用：不存在為 `None`，讀不到或格式錯誤為錯誤 (不能當成空的覆寫掉)
+pub fn read_state_for_update<T: serde::de::DeserializeOwned>(home: &Home, file: &str) -> Result<Option<T>> {
     let path = home.path(STATE).join(file);
-    if !std::fs::symlink_metadata(&path).ok()?.file_type().is_file() {
-        return None;
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(path.display(), e)),
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(Error::new(format!("{} is not a regular file", path.display())));
+        }
+        Ok(_) => {}
     }
-    toml::from_str(&std::fs::read_to_string(&path).ok()?).ok()
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
+    toml::from_str(&text).map(Some).map_err(|e| {
+        Error::new(format!(
+            "{}: cannot be read ({}); it was not changed (made by a newer uran, or damaged: update uran, or move the file away to start over)",
+            path.display(),
+            e.message()
+        ))
+    })
 }
 
 pub fn write_state<T: serde::Serialize>(home: &Home, file: &str, value: &T) -> Result<()> {

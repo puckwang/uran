@@ -136,7 +136,8 @@
     - `ts_ms` 讀不出時間時為 `null`
 - `GET /api/learn`：`{state, started_ms, until_ms}`
     - `state` 為 `off`、`active`、`review`
-- `GET /api/learn/review`：`[{ecosystem, name, versions, count, first_ms, last_ms, clients, similar_to}]`
+- `GET /api/learn/review`：`{items: [{ecosystem, name, versions, count, first_ms, last_ms, clients, similar_to}], truncated, skipped}`
+    - `truncated`：下載紀錄達到報表的上限，可能有套件沒有列出；`skipped`：名稱不合法而略過的 (最多 50 個)
     - `versions` 最多 20 個
     - `clients` 為來源 Environment
     - `similar_to` 為疑似 typosquat 的比對對象，沒有時為 `null`

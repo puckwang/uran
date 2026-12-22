@@ -1261,6 +1261,17 @@ pub struct LearnCandidate {
     pub similar_to: Option<String>,
 }
 
+/// `learn.review` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnReview {
+    pub items: Vec<LearnCandidate>,
+    /// 下載紀錄達到報表的上限：可能有套件沒有列出
+    pub truncated: bool,
+    /// 名稱不合法而略過的 (`<ecosystem> "<名稱>"`，最多 50 個)
+    pub skipped: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VersionView {

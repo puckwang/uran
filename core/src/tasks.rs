@@ -62,6 +62,8 @@ pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
 /// 核准記下的參數上限 (位元組)
+/// 每個 agent 同時等待中的核准上限：使用者看得完，一個 agent 也不能把別人的擠出清單
+pub const MAX_PENDING_PER_AGENT: i64 = 20;
 pub const MAX_APPROVAL_ARGS: usize = 64 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024;
@@ -1435,8 +1437,8 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 這個任務開的 MR (`created mr <專案>!<iid>`) 的專案。
-    pub fn created_mr(&self, task_id: i64, iid: u64) -> Result<Option<u64>> {
+    /// 這個任務開的編號為 `iid` 的 MR (`created mr <專案>!<iid>`) 的專案；在不同專案各開一個時有多個
+    pub fn created_mrs(&self, task_id: i64, iid: u64) -> Result<Vec<u64>> {
         let mut stmt = self
             .conn
             .prepare("SELECT event FROM events WHERE task_id = ?1 AND actor = 'uran' AND event LIKE 'created mr %'")
@@ -1446,10 +1448,16 @@ impl Store {
             .map_err(|e| self.db(e))?
             .collect::<rusqlite::Result<_>>()
             .map_err(|e| self.db(e))?;
-        Ok(rows.iter().find_map(|e| {
-            let (p, i) = e.strip_prefix("created mr ")?.split_once('!')?;
-            (i.parse::<u64>().ok()? == iid).then(|| p.parse::<u64>().ok()).flatten()
-        }))
+        let mut out: Vec<u64> = rows
+            .iter()
+            .filter_map(|e| {
+                let (p, i) = e.strip_prefix("created mr ")?.split_once('!')?;
+                (i.parse::<u64>().ok()? == iid).then(|| p.parse::<u64>().ok()).flatten()
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
     }
 
     /// 這個 agent 目前 claim 中的任務裡最深的任務鏈 (clone 建立的任務沿用：不能藉新任務把深度歸零)。
@@ -1975,6 +1983,7 @@ impl Store {
     }
 
     /// agent 請求核准；同樣的請求 (任務、agent、操作、內容 hash) 已在等待或已核准時回傳既有的 id。
+    /// 每個 agent 最多 [`MAX_PENDING_PER_AGENT`] 筆等待中的 (各自計算；uran 自己的不限)，超過時拒絕。
     /// 提問 (`ask`) 只沿用等待中的：已回答的再問一次是新的提問 (已核准的提問不過期，不可永遠沿用舊的同意)。
     pub fn request_approval(
         &self,
@@ -2005,13 +2014,31 @@ impl Store {
             .filter(|c| !crate::sanitize::is_unsafe(*c))
             .take(MAX_SUMMARY)
             .collect();
-        self.conn
+        // 數量與寫入在同一個 statement：平行的請求不會一起超過
+        let added = self
+            .conn
             .execute(
                 "INSERT INTO approvals (task_id, agent, action, payload_hash, summary, detail, status, created_ms, expires_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
-                params![task_id, agent, action, hash, summary, detail, now, now + APPROVAL_TTL_MS],
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8
+                 WHERE ?2 = 'uran' OR (SELECT COUNT(*) FROM approvals WHERE agent = ?2 AND status = 'pending') < ?9",
+                params![
+                    task_id,
+                    agent,
+                    action,
+                    hash,
+                    summary,
+                    detail,
+                    now,
+                    now + APPROVAL_TTL_MS,
+                    MAX_PENDING_PER_AGENT
+                ],
             )
             .map_err(|e| self.db(e))?;
+        if added == 0 {
+            return Err(Error::new(format!(
+                "you already have {MAX_PENDING_PER_AGENT} requests waiting for the user's approval; wait for them (approval_status) before asking for more"
+            )));
+        }
         let id = self.conn.last_insert_rowid();
         self.event(task_id, agent, &format!("approval_requested {id} {action}"))?;
         Ok(id)

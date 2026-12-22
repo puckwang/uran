@@ -337,7 +337,11 @@ pub fn infos(home: &crate::home::Home) -> BTreeMap<String, Info> {
 }
 
 fn read_sources(home: &crate::home::Home) -> Sources {
-    let mut s = crate::home::read_state::<Sources>(home, SOURCES).unwrap_or_default();
+    valid_sources(crate::home::read_state(home, SOURCES))
+}
+
+fn valid_sources(s: Option<Sources>) -> Sources {
+    let mut s = s.unwrap_or_default();
     let key_ok = |k: &String| check_item(k).is_ok_and(|b| b == *k);
     s.items.retain(|k, v| key_ok(k) && is_remote(v));
     s.tracks.retain(|k, v| key_ok(k) && is_remote(v));
@@ -362,7 +366,8 @@ fn is_remote(source: &str) -> bool {
 /// CLI 與 WebUI (daemon) 可能同時寫入：以 lock 檔序列化讀取與寫入
 fn set_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) -> Result<()> {
     let _lock = crate::lock::Lock::wait_at(&home.path(SOURCES_LOCK), "another uran is recording a source", 10)?;
-    let mut s = read_sources(home);
+    // 讀不了 (例如較新版本寫的) 時拒絕：不能以空的清單覆寫
+    let mut s = valid_sources(crate::home::read_state_for_update(home, SOURCES)?);
     s.items.remove(base);
     s.tracks.remove(base);
     s.plugins.remove(base);
@@ -944,6 +949,11 @@ mod tests {
         assert!(infos(&home).is_empty());
 
         let state = home.path("state").join(SOURCES);
+        // 讀不了的檔案 (較新版本的欄位) 不覆寫
+        let newer = "future = 1\n[items]\n";
+        std::fs::write(&state, newer).unwrap();
+        assert!(set_source(&home, "skills/a", None).is_err());
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), newer);
         let write = |text: String| std::fs::write(&state, text).unwrap();
         write(format!(
             "[items]\n\"skills/ok\" = \"gitlab:g/p@{sha}\"\n\"skills/../x\" = \"github:o/r@{sha}\"\n\

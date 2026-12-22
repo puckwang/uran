@@ -406,7 +406,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 - Tool 頁的 Task、Agent 只顯示 `description`、`subagent_type`，不含給 subagent 的 prompt。
 - `logs.get` 的 `daemon` log 含主機路徑，只遮蔽秘密。
 - 其他回給 titania 的錯誤不含主機路徑。
-- 清單只回最新 200 筆，合計約 768 KiB 內。
+- 清單只回最新 200 筆，合計約 768 KiB 內。等待中的核准全部列出，放不下時縮短摘要並標示，全文以 `uran approval list` 看。
 - 清單中的內文截到 1000 個字元。
 - Agent 的用量來自 hook 的回報，agent 可以偽造或不送，見[用量回報](../tasks.md#用量回報-hook)。
 - 學習模式的審查沒有相依關係的分組，因為 Portia 不記錄 metadata 中的相依。

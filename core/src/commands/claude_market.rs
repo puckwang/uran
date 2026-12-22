@@ -36,16 +36,19 @@ struct Stored {
 
 /// 登錄的 marketplace (名稱 → 來源)；讀不到時為空
 pub fn list(home: &crate::home::Home) -> BTreeMap<String, String> {
-    let mut m = crate::home::read_state::<Stored>(home, FILE)
-        .unwrap_or_default()
-        .marketplaces;
+    valid(crate::home::read_state(home, FILE))
+}
+
+fn valid(s: Option<Stored>) -> BTreeMap<String, String> {
+    let mut m = s.unwrap_or_default().marketplaces;
     m.retain(|k, v| valid_name(k) && is_repo_source(v));
     m
 }
 
 fn save(home: &crate::home::Home, f: impl FnOnce(&mut BTreeMap<String, String>) -> Result<()>) -> Result<()> {
     let _lock = crate::lock::Lock::wait_at(&home.path(LOCK), "another uran is changing the marketplaces", 10)?;
-    let mut m = list(home);
+    // 讀不了 (例如較新版本寫的) 時拒絕：不能以空的清單覆寫
+    let mut m = valid(crate::home::read_state_for_update(home, FILE)?);
     f(&mut m)?;
     crate::home::write_state(home, FILE, &Stored { marketplaces: m })
 }
@@ -428,6 +431,34 @@ mod tests {
         assert_eq!(join("github:o/r:", MANIFEST), format!("github:o/r:HEAD/{MANIFEST}"));
         assert_eq!(join("github:o/r:main", "a"), "github:o/r:main/a");
         assert_eq!(join(&format!("gitlab:g/p@{SHA}"), "a"), format!("gitlab:g/p@{SHA}/a"));
+    }
+
+    /// 登錄檔讀不了 (較新版本的欄位、損壞、symlink) 時拒絕加入，原內容不變
+    #[test]
+    fn an_unreadable_registry_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let add = |n: &str| {
+            save(&home, |m| {
+                m.insert(n.to_string(), "github:o/r:".to_string());
+                Ok(())
+            })
+        };
+        add("first").unwrap();
+        let file = home.path("state").join(FILE);
+        for text in [
+            "future = 1\n[marketplaces]\nkeep = \"github:o/r:\"\n",
+            "[marketplaces\n",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let e = add("second").unwrap_err().0;
+            assert!(e.contains("was not changed"), "{e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+        let real = tmp.path().join("real.toml");
+        std::fs::rename(&file, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert!(add("second").is_err());
     }
 
     #[test]
