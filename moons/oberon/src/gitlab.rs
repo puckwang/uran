@@ -169,11 +169,6 @@ pub fn restore_calls(calls: Vec<ApiCall>, dropped: u64) {
 /// 分頁讀取最多的筆數：達到時可能不完整
 pub const MAX_ITEMS: usize = PER_PAGE * MAX_PAGES;
 
-/// 檔案樹 ([`Gitlab::tree`]) 的頁數：項目含目錄，取得的檔案上限 (core 的 `uran claude add gitlab:` 為 1024) 加上目錄要放得下
-const TREE_PAGES: usize = 30;
-/// 檔案樹最多的筆數：達到時可能不完整
-pub const MAX_TREE_ITEMS: usize = PER_PAGE * TREE_PAGES;
-
 /// 分頁取得的清單是否完整：達到 [`MAX_ITEMS`] 時可能還有下一頁 (視為不完整)。
 pub fn listing_complete(len: usize) -> bool {
     len < MAX_ITEMS
@@ -413,26 +408,6 @@ pub struct TestCase {
     pub file: Option<String>,
     #[serde(default)]
     pub system_output: Option<String>,
-}
-
-/// repo tree 的一個項目 (`recursive=true`：只有 blob、submodule (`commit`) 與目錄)
-#[derive(Debug, Clone, Deserialize)]
-pub struct TreeEntry {
-    #[serde(default)]
-    pub id: String,
-    #[serde(rename = "type", default)]
-    pub kind: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub mode: String,
-}
-
-/// `repository/files/:path` 的 header
-#[derive(Debug, Clone)]
-pub struct FileInfo {
-    pub blob_id: String,
-    pub size: u64,
 }
 
 /// 程式碼搜尋的一筆結果
@@ -1116,14 +1091,9 @@ impl GitLab {
     }
 
     async fn get_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, String> {
-        self.get_pages_up_to(path, MAX_PAGES).await
-    }
-
-    /// 最多 `max_pages` 頁 (筆數達 `max_pages * PER_PAGE` 時可能不完整)
-    async fn get_pages_up_to<T: DeserializeOwned>(&self, path: &str, max_pages: usize) -> Result<Vec<T>, String> {
         let sep = if path.contains('?') { '&' } else { '?' };
         let mut out = Vec::new();
-        for page in 1..=max_pages {
+        for page in 1..=MAX_PAGES {
             let items: Vec<T> = self.get(&format!("{path}{sep}per_page={PER_PAGE}&page={page}")).await?;
             let more = more_pages(items.len());
             out.extend(items);
@@ -1745,59 +1715,6 @@ impl GitLab {
         .await
     }
 
-    /// commit `sha` 底下 `path` 的所有項目 (遞迴，含目錄)，最多 [`MAX_TREE_ITEMS`] 筆；`path` 不存在時為空
-    pub async fn tree(&self, project: u64, sha: &str, path: &str) -> Result<Vec<TreeEntry>, String> {
-        if !crate::git::valid_sha(sha) {
-            return Err("invalid commit".into());
-        }
-        let mut q = format!("/projects/{project}/repository/tree?ref={sha}&recursive=true");
-        if !path.is_empty() {
-            q.push_str(&format!("&path={}", encode(path)));
-        }
-        match self.get_pages_up_to(&q, TREE_PAGES).await {
-            Err(e) if e.ends_with("HTTP 404") => Ok(Vec::new()),
-            r => r,
-        }
-    }
-
-    /// commit `sha` 的檔案 `path`；不是檔案 (目錄或不存在) 時為 `None`。
-    /// 以 HEAD 只讀 header (`X-Gitlab-Blob-Id`、`X-Gitlab-Size`)：GET 會連內容 (base64) 一起回傳
-    pub async fn file_info(&self, project: u64, sha: &str, path: &str) -> Result<Option<FileInfo>, String> {
-        if !crate::git::valid_sha(sha) {
-            return Err("invalid commit".into());
-        }
-        let api_path = format!("/projects/{project}/repository/files/{}?ref={sha}", encode(path));
-        let resp = match self.request(&Method::HEAD, &api_path, None, Retry::Idempotent).await {
-            Ok(r) => r,
-            Err(e) if e.ends_with("HTTP 404") => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let header = |name: &str| {
-            resp.headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        };
-        let blob_id = header("x-gitlab-blob-id").unwrap_or_default();
-        let size = header("x-gitlab-size")
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or_else(|| format!("HEAD {api_path}: missing X-Gitlab-Size"))?;
-        Ok(Some(FileInfo { blob_id, size }))
-    }
-
-    /// blob 的內容 (超過 `max` bytes 時錯誤，不讀完)
-    pub async fn blob(&self, project: u64, blob: &str, max: usize) -> Result<Vec<u8>, String> {
-        if !crate::git::valid_sha(blob) {
-            return Err("invalid blob".into());
-        }
-        let path = format!("/projects/{project}/repository/blobs/{blob}/raw");
-        let resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
-        read_body(resp, max).await.map_err(|e| match e {
-            BodyError::TooLarge(_) => format!("a file is larger than {} KiB", max / 1024),
-            e => format!("GET {path}: {e}"),
-        })
-    }
-
     /// 回覆在既有的 discussion (thread)；`discussion` 為 GitLab 回傳的 hex id。
     pub async fn reply_note(
         &self,
@@ -1832,7 +1749,6 @@ mod bounds {
     #[test]
     fn paging_stops_and_marks_truncation_exactly() {
         assert_eq!((PER_PAGE, MAX_PAGES, MAX_ITEMS), (100, 5, 500));
-        assert_eq!(MAX_TREE_ITEMS, 3000);
         assert!(!more_pages(0));
         assert!(!more_pages(99), "short page is the last");
         assert!(more_pages(100), "full page: there may be more");

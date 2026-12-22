@@ -1593,7 +1593,7 @@ fn claude_user_file(f: ClaudeUserFile) -> &'static str {
 }
 
 /// 寫入後的內容 ([`crate::claude::check`] 的格式)：status line 腳本空白 (只有空白字元) 時移除；
-/// 新增的檔案不可超過檔案數上限
+/// 檔案數與總大小不可超過上限 (寫入之後才發現的話，之後的每次檢查都會失敗)
 fn claude_user_tree(
     old: &[(String, Vec<u8>)],
     f: ClaudeUserFile,
@@ -1608,16 +1608,11 @@ fn claude_user_tree(
         }
         (Some(i), false) => new[i].1 = text.as_bytes().to_vec(),
         (None, true) => {}
-        (None, false) => {
-            // settings.json、CLAUDE.md 以外的檔案數 (check 的上限)
-            if new.len().saturating_sub(2) >= crate::claude::MAX_FILES {
-                return Err(format!(
-                    "at most {} files under ~/.uran/claude/",
-                    crate::claude::MAX_FILES
-                ));
-            }
-            new.push((file.to_string(), text.as_bytes().to_vec()));
-        }
+        (None, false) => new.push((file.to_string(), text.as_bytes().to_vec())),
+    }
+    // 縮小或移除一律可以 (已經超過時才降得下來)
+    if crate::claude::tree_size(&new) > crate::claude::tree_size(old) {
+        crate::claude::check_size(crate::claude::tree_size(&new)).map_err(safe)?;
     }
     new.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(new)

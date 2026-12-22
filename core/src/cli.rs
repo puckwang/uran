@@ -591,7 +591,8 @@ pub enum ClaudeCmd {
     List,
     /// 加入主機上的檔案或資料夾、GitHub 或 GitLab 的網址 (分支或 tag 解析成當下的 commit)、
     /// github:<owner>/<repo>@<commit SHA>[/<path>]，或 <plugin>@<marketplace> (有 .claude-plugin/plugin.json 的
-    /// 資料夾自動視為 plugin，有 SKILL.md 的視為 skill)；列出內容，確認才寫入 (含 hook 或 MCP 時要輸入來源的 repo)
+    /// 資料夾自動視為 plugin，有 SKILL.md 的視為 skill，放了多個 skill 的資料夾一次全部加入)；列出內容，確認才寫入
+    /// (含 hook、MCP 或二進位檔時要輸入來源的 repo)
     Add {
         path: String,
         /// 種類 (單一檔案時必填)

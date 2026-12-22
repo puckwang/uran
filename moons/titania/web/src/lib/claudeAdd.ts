@@ -5,7 +5,7 @@ import type { ClaudeAddKind, ClaudeAddPreview, ClaudeItem } from "../api/types";
 /** 種類的選項 (空字串 = 依內容判斷) */
 export const KIND_OPTIONS: readonly { value: ClaudeAddKind | ""; label: string }[] = [
   { value: "", label: "依內容判斷 (Skill、Plugin)" },
-  { value: "skill", label: "Skill" },
+  { value: "skill", label: "Skill (或放了多個 Skill 的資料夾)" },
   { value: "plugin", label: "Plugin" },
   { value: "rule", label: "Rule" },
   { value: "command", label: "Command" },
@@ -66,9 +66,22 @@ export function nameError(name: string): string | null {
   return NAME.test(name) ? null : "名稱只能有英數與 . _ -，不以 . 或 - 開頭，最多 64 字元";
 }
 
-/** 確認時要輸入的字 (內容會在每個 agent 容器內執行程式時為來源的 repo)；不需要輸入時為 null */
-export function confirmWord(p: ClaudeAddPreview): string | null {
-  return p.runs_code.length > 0 ? (p.confirm ?? "yes") : null;
+/** 確認時要輸入的字 (會執行程式或有無法顯示的二進位檔時為來源的 repo)；不需要輸入時為 null */
+export function confirmWord(p: Pick<ClaudeAddPreview, "runs_code" | "binaries" | "confirm">): string | null {
+  return p.runs_code.length > 0 || p.binaries > 0 ? (p.confirm ?? "yes") : null;
+}
+
+/** 項目的簡稱：一個時為 `<種類>/<名稱>`，多個時加上總數 */
+export function itemsLabel(items: ClaudeAddPreview["items"]): string {
+  const first = items[0]?.item ?? "";
+  return items.length > 1 ? `${first} 等 ${items.length} 個項目` : first;
+}
+
+/** 會新增與取代的項目數 */
+export function itemsAction(items: ClaudeAddPreview["items"]): string {
+  const replacing = items.filter((i) => i.replacing).length;
+  if (items.length === 1) return replacing ? "取代同名的項目" : "新增";
+  return [items.length > replacing ? `新增 ${items.length - replacing} 個` : null, replacing ? `取代同名的 ${replacing} 個` : null].filter(Boolean).join("、");
 }
 
 /** core 的英文提醒與原因 → 中文 (不認得的保留原文) */
@@ -78,6 +91,14 @@ const PHRASES: readonly [string, string][] = [
     "commit SHA 只固定內容，不保證是誰寫的 (GitHub 也提供只在 fork 裡的 commit)；信任這個 SHA 才加入。",
   ],
   ["hooks run commands inside the agent container; settings.json must reference them", "hook 會在 agent 容器內執行指令；要在 settings.json 引用才會執行。"],
+  [
+    "a skill is in a folder whose name has other characters than letters, digits, . _ -; its source is not recorded, so it cannot be updated, only added again",
+    "有 Skill 的上層資料夾名稱含英數與 . _ - 以外的字元：不記錄來源，之後不能「更新」，要重新加入。",
+  ],
+  [
+    "some files are stored in Git LFS; only small pointer files are added, not their contents (commit the files without LFS, or add a local folder after `git lfs pull`)",
+    "有些檔案存在 Git LFS：只會加入小小的 pointer 檔，沒有內容。請改為不用 LFS 提交，或先 `git lfs pull` 再以 CLI 加入本機資料夾。",
+  ],
   ["a hook script", "hook 腳本"],
   ["plugin hooks (hooks/hooks.json)", "plugin 的 hook (hooks/hooks.json)"],
   ["MCP servers (.mcp.json)", "MCP server (.mcp.json)"],
@@ -99,6 +120,8 @@ const PHRASES: readonly [string, string][] = [
 export function zh(text: string): string {
   let out = text;
   for (const [en, tw] of PHRASES) out = out.split(en).join(tw);
+  out = out.replace(/^and (\d+) more$/, "另外 $1 項");
+  out = out.replace(/^(\d+) files that run code are not listed below; read them in the source$/, "$1 個會執行程式的檔案沒有列在下方，請到來源查看");
   return out.replace(/hooks or MCP servers in the frontmatter of (\S+)/g, "$1 的 frontmatter 有 hook 或 MCP server");
 }
 

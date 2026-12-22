@@ -51,6 +51,8 @@
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 - `permissions.redefine`、`permissions.package_source`：以 `uran config set` 或 WebUI 的「設定 → 權限」一次設定一組 Bash 規則的模式
+- `uran claude add` 與 WebUI 可指定放了多個 Skill 的資料夾 (例如整個 repo 或 `skills/`)：預覽列出每個 Skill，一次全部加入，之後各自更新
+- Skill 與 plugin 可帶圖片、PDF、字型等二進位檔；uran 無法顯示內容，加入前要輸入來源的 repo
 - `uran-sinks` 新增 Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)，並列出沒有規則、因此沒有掃描的語言 (例如 Go、Java) 與檔案數
 - WebUI 的 GitLab 詳細與 Pipelines 分頁可重新整理，GitLab 還在檢查能不能 merge 時自動更新；分頁寫進網址，重新整理與分享連結後保留
 - WebUI 的 GitLab 卡片可點專案、label、作者篩選，卡片與詳細可用 ☆ 追蹤；由 Issue 建立 MR 後附上 MR 的連結
@@ -75,6 +77,7 @@
 - `uran claude update` 在來源沒有變更時直接結束；`uran approval approve`、`deny` 說明核准為何不能決定 (已決定、已用掉、逾期、任務已取消)
 - 允許網域與套件、放寬權限模式、改 registry 上游等放寬在稽核都記 `loosening`，CLI 與 WebUI 一致；`uran claude add`、`update`、`remove` 也寫入稽核
 - 各服務的容器 log 有大小上限 (每個檔案 10 MB，保留 3 個)
+- Claude 設定的上限提高：目錄 8 層改為 16 層，1024 個檔案改為 4096 個，`skills/`、`plugins/` 單檔 256 KiB 改為 8 MiB；新增總計 64 MiB 的上限
 
 #### 任務、核准與 GitLab
 - **不相容**：需要核准的留言超過 1500 字元時拒絕，不再截斷後送核准；程式碼行的留言在核准摘要列出 `檔案:行`
@@ -196,6 +199,8 @@
 - 「讓 Agent 修改 Claude 設定」：環境刻意設定、和全域相同的值不再消失，期間改過的全域設定不再寫回舊值；一個環境失敗時不影響其他環境，也不遺失提案；`uran env claude <名稱> review` 保留換行
 - 儲存 Claude 設定時，同時開啟設定頁或啟動 session 不再使儲存失敗或遺失設定；`uran agent --edit-claude` 沒有套用成功時保留修改後的複本
 - `uran claude add`、`--edit-claude` 帶入的 `#!` 腳本可直接執行；拒絕和既有項目只差大小寫的名稱；SKILL.md 的 frontmatter 用不縮排的清單時不再誤標為含 hooks
+- `uran claude add`：skill 之前的上層資料夾不再算進層數上限；GitLab 的檔名可以有中文與空白，太深時不再誤報成檔名不支援
+- 加入 GitLab 的 skill、plugin 改用 git 取得，不再逐檔呼叫 API：檔案很多時不再逾時或被限流；有 Git LFS 的檔案時預覽會提示只有 pointer
 - 加入 GitLab 的 skill、plugin 遇到限流或另一個取得進行中時，會等待與重試；marketplace 的紀錄讀不了時不再清掉既有的紀錄
 - 給 agent 的規則改正：GitLab 的 repo 用 `uran/` 前綴的分支、`git fetch` 會先從 GitLab 更新，並說明 install script 已停用；auto mode 分類器的環境說明與新安裝的 `~/.uran/claude/CLAUDE.md` 一併更正
 - agent 的 tool 參數錯誤時指出欄位與規則；權限模式「通知」的指令與路徑不再被換成空白；`uran-map` 列出 `.slnx` 與 `.vbproj`

@@ -53,12 +53,14 @@
     - `source`：`github:`、`gitlab:` 加入時固定的來源 (秘密遮蔽)，前端「換 commit」的預設值；本機路徑加入的沒有
     - `track`：以分支、tag 或 marketplace 加入時追蹤的來源，有它的項目可 `/update`
     - `marketplaces`：登錄的 marketplace，`source` 為登錄時的來源
-- `POST /api/settings/claude/add` `{source, kind?, name?}`：`{token, item, source, replacing, files: [{path, bytes, text?}], runs_code, note, expires_in, confirm?}`
+- `POST /api/settings/claude/add` `{source, kind?, name?}`：`{token, items: [{item, replacing}], source, files: [{path, bytes, binary?, text?}], files_total, bytes_total, binaries, ignored, runs_code, note, expires_in, confirm?}`
+    - `items`：要加入的項目；來源是放了多個 skill 的資料夾時有多個，確認時一起寫入。`ignored` 為不屬於任何 skill、沒有加入的檔案數
+    - `files`：會執行程式的在前，再來是 `binary` (不是 UTF-8 或含 NUL) 的；不含 `text` 合計 128 KiB 內，超過時只有一部分，總數見 `files_total`、`bytes_total`；`runs_code` 最多 100 項
     - `text` 只在會執行程式的檔案：內容 (秘密遮蔽後，每個 16 KiB、合計 128 KiB 內；超過時截斷並在結尾標示 `… (truncated; read the rest in the source)`)
     - 請求的 `source`：`https://` 網址 (可見的 ASCII，最多 2040 bytes；host 與路徑由 core 檢查)、`github:`、`gitlab:` (`@<SHA>` 或 `:<分支或 tag>`，恰好一個) 或 `<plugin>@<marketplace>`；回覆的 `source` 為解析後固定到 commit SHA 的來源；`kind` 為 `skill`、`rule`、`command`、`agent`、`output-style`、`hook`、`plugin`
     - 不寫入；`token` 一次性，`expires_in` 秒內有效
-- `POST /api/settings/claude/add/confirm` `{token, typed}`：`{item}`
-    - `runs_code` 不為空時 `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes
+- `POST /api/settings/claude/add/confirm` `{token, typed}`：`{item}` (多個項目以 `, ` 分隔)
+    - 有 `confirm` 時 (`runs_code` 不為空，或有二進位檔) `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes
 - `POST /api/settings/claude/remove` `{item}`：`{item}`；`item` 為 `<種類>/<名稱>`
 - `POST /api/settings/claude/update` `{item}`：與 `/add` 相同的預覽；以 `/add/confirm` 寫入
 - `POST /api/settings/claude/marketplaces/add` `{source, name?}`：`{item}` (登錄的名稱)；`source` 規則同 `/add`

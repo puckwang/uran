@@ -1552,17 +1552,22 @@ async function handleApi(req, res, url) {
     if (rel.includes("not-found")) return send(res, 409, { error: "no files at this path and commit" });
     const last = b.name ?? rel.split("/").pop() ?? "x";
     const plugin = rel.startsWith("plugins/") || b.kind === "plugin";
-    const item = `${plugin ? "plugins" : "skills"}/${last}`;
+    // skills 資料夾本身：放了兩個 skill (一個帶圖片)，一次全部加入
+    const many = rel === "skills" && !b.name;
+    const items = many ? ["skills/pdf-kit", "skills/diag"] : [`${plugin ? "plugins" : "skills"}/${last}`];
+    const item = items[0];
     const token = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
     const files = plugin
       ? [{ path: `${item}/.claude-plugin/plugin.json`, bytes: 40 }, ...(rel.includes("hooked") ? [{ path: `${item}/hooks/hooks.json`, bytes: 80, text: '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"./lint.sh"}]}]}}' }] : [])]
-      : [{ path: `${item}/SKILL.md`, bytes: 1200 }];
+      : [...(many ? [{ path: "skills/diag/assets/圖 1.png", bytes: 2048, binary: true }] : []), ...items.map((i) => ({ path: `${i}/SKILL.md`, bytes: 1200 }))];
     const repo = source.slice(7).split("@")[0];
-    state.claudeAdds[token] = { item, files, repo, source, track };
+    const strict = rel.includes("hooked") || many;
+    state.claudeAdds[token] = { items, files, repo, source, track, strict };
     return send(res, 200, {
-      token, item, source, replacing: state.claude.items.some((i) => i.key === item), files,
+      token, items: items.map((i) => ({ item: i, replacing: state.claude.items.some((x) => x.key === i) })), source, files,
+      files_total: files.length, bytes_total: files.reduce((n, f) => n + f.bytes, 0), binaries: files.filter((f) => f.binary).length, ignored: many ? 1 : 0,
       runs_code: rel.includes("hooked") ? ["plugin hooks (hooks/hooks.json)"] : [],
-      confirm: rel.includes("hooked") ? repo : undefined,
+      confirm: strict ? repo : undefined,
       note: m[1] === "github" ? "the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA" : null, expires_in: 600,
     });
   };
@@ -1607,10 +1612,15 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     const p = state.claudeAdds[b.token];
     if (!p) return send(res, 409, { error: "this preview has expired; add it again" });
-    if (p.files.some((f) => f.path.includes("hooks/")) && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
+    if (p.strict && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
     delete state.claudeAdds[b.token];
-    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source, ...(p.track ? { track: p.track } : {}) }].sort((a, c) => a.key.localeCompare(c.key));
-    return send(res, 200, { item: p.item });
+    const added = p.items.map((key) => {
+      const own = p.files.filter((f) => f.path.startsWith(`${key}/`));
+      const sub = p.items.length > 1 ? key.replace("skills", "") : "";
+      return { key, files: own.length, bytes: own.reduce((n, f) => n + f.bytes, 0), source: p.source + sub, ...(p.track ? { track: p.track + sub } : {}) };
+    });
+    state.claude.items = [...state.claude.items.filter((i) => !p.items.includes(i.key)), ...added].sort((a, c) => a.key.localeCompare(c.key));
+    return send(res, 200, { item: p.items.join(", ") });
   }
   if (path === "/api/settings/claude/remove" && method === "POST") {
     const b = await readBody(req);

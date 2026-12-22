@@ -460,7 +460,7 @@ struct ResolveRefArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RepoTreeArgs {
+struct RepoFilesArgs {
     /// 數字 id 或 `group/project`
     project: String,
     sha: String,
@@ -471,14 +471,25 @@ struct RepoTreeArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RepoBlobArgs {
-    project_id: u64,
-    blob: String,
+struct RepoDataArgs {
+    /// `repo_files` 的結果中的 id
+    id: String,
+    /// 從第幾個 byte 開始 (一次最多 [`REPO_PART`])
+    offset: usize,
 }
 
-/// `repo_tree`、`repo_blob` (加入 Claude 的 skill、plugin)：檔案數與每個檔案的上限 (同 core 的 `~/.uran/claude/`)
-const REPO_FILES: usize = 1024;
-const REPO_BLOB: usize = 256 * 1024;
+/// `repo_data` 一次回傳的 bytes (hex 後加倍，仍在一行 [`MAX_LINE`] 以內)
+const REPO_PART: usize = 256 * 1024;
+/// 同時保留幾個取得的結果 (WebUI 與 CLI 可能同時加入)；超過時丟掉最舊的
+const MAX_FETCHED: usize = 3;
+
+/// `repo_files` 取得、等 core 以 `repo_data` 分段讀完的內容 (所有檔案依清單的順序接在一起)
+struct FetchedFiles {
+    id: String,
+    project_id: u64,
+    path: String,
+    data: Arc<Vec<u8>>,
+}
 
 /// repo 內的路徑：`valid_file_path` 且沒有 `.` 段
 fn valid_repo_path(p: &str) -> bool {
@@ -1046,6 +1057,8 @@ pub struct Link {
     pub git: Git,
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
+    /// 等 core 讀完的檔案內容 (最多 [`MAX_FETCHED`] 份)；讀完或斷線即清除
+    fetched: Mutex<std::collections::VecDeque<FetchedFiles>>,
     /// 測試以 http 的假 GitLab 執行
     pub insecure_for_tests: bool,
     /// 輪詢 To-Do 與觸發 label (`init` 的 `poll`、`set_poll`)；預設與連線中斷時為否
@@ -1089,6 +1102,7 @@ impl Link {
             mirrors: Mirrors::new(mirrors),
             git,
             inflight: Mutex::new(Default::default()),
+            fetched: Mutex::new(Default::default()),
             insecure_for_tests,
             polling: std::sync::atomic::AtomicBool::new(false),
         })
@@ -1776,8 +1790,8 @@ impl Link {
                 }
                 Err("no such branch or tag (or use a full commit SHA)".into())
             }
-            "repo_tree" => {
-                let a: RepoTreeArgs =
+            "repo_files" => {
+                let a: RepoFilesArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
@@ -1789,78 +1803,65 @@ impl Link {
                     return Err("invalid path".into());
                 }
                 let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
-                let head = json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true)});
-                // 路徑是檔案：只有這個檔案
-                if !path.is_empty()
-                    && let Some(f) = r.gl.file_info(p.id, &a.sha, path).await?
-                {
-                    if !git::valid_sha(&f.blob_id) {
-                        return Err("invalid blob".into());
-                    }
-                    if f.size > REPO_BLOB as u64 {
-                        return Err(format!("{path} is larger than {} KiB", REPO_BLOB / 1024));
-                    }
-                    let mut out = head;
-                    out["single_file"] = json!(true);
-                    out["files"] = json!([{"path": "", "blob": f.blob_id}]);
-                    return Ok(out);
+                let auth = git::auth_header(&r.cfg.token);
+                let got = crate::files::fetch(&self.git, &p.http_url_to_repo, Some(&auth), &a.sha, path, &self.stage)
+                    .await
+                    .map_err(|e| clean(&e, 1024, true))?;
+                let id = checkout::nonce();
+                let list: Vec<Value> = got
+                    .files
+                    .iter()
+                    .map(|(rel, d)| json!({"path": rel, "size": d.len()}))
+                    .collect();
+                let out = json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true),
+                                 "single_file": got.single, "files": list, "id": id});
+                // 清單要放得進控制通道的一行 (留 1 KiB 給外層)
+                if out.to_string().len() > MAX_LINE - 1024 {
+                    return Err("the file paths in this folder are too long to list together; add a subfolder".into());
                 }
-                let entries = r.gl.tree(p.id, &a.sha, path).await?;
-                if entries.len() >= crate::gitlab::MAX_TREE_ITEMS {
-                    return Err(format!(
-                        "too many files and folders (max {})",
-                        crate::gitlab::MAX_TREE_ITEMS - 1
-                    ));
+                let mut data = Vec::with_capacity(got.files.iter().map(|(_, d)| d.len()).sum());
+                for (_, d) in got.files {
+                    data.extend_from_slice(&d);
                 }
-                let prefix = if path.is_empty() {
-                    String::new()
-                } else {
-                    format!("{path}/")
-                };
-                let mut files = Vec::new();
-                for e in &entries {
-                    let rel = e
-                        .path
-                        .strip_prefix(&prefix)
-                        .filter(|r| !r.is_empty() && valid_repo_path(r));
-                    let rel =
-                        rel.ok_or_else(|| format!("unexpected path {:?} in the tree", clean(&e.path, 200, true)))?;
-                    match (e.kind.as_str(), e.mode.as_str()) {
-                        ("tree", _) => continue,
-                        ("blob", "100644" | "100755") if git::valid_sha(&e.id) => {
-                            files.push(json!({"path": rel, "blob": e.id}));
-                        }
-                        // symlink、submodule 與其他：不交付 (與本機來源相同，拒絕)
-                        _ => {
-                            return Err(format!(
-                                "{} is not a regular file (symlink or submodule)",
-                                clean(rel, 200, true)
-                            ));
-                        }
+                if !data.is_empty() {
+                    let mut kept = self.fetched.lock().await;
+                    while kept.len() >= MAX_FETCHED {
+                        kept.pop_front();
                     }
-                    if files.len() > REPO_FILES {
-                        return Err(format!("too many files (max {REPO_FILES})"));
-                    }
+                    kept.push_back(FetchedFiles {
+                        id,
+                        project_id: p.id,
+                        path: p.path_with_namespace,
+                        data: Arc::new(data),
+                    });
                 }
-                if files.is_empty() {
-                    return Err("no files at this path and commit".into());
-                }
-                let mut out = head;
-                out["single_file"] = json!(false);
-                out["files"] = json!(files);
                 Ok(out)
             }
-            "repo_blob" => {
-                let a: RepoBlobArgs =
+            "repo_data" => {
+                let a: RepoDataArgs =
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
-                if !git::valid_sha(&a.blob) {
-                    return Err("invalid blob".into());
+                let mut kept = self.fetched.lock().await;
+                let i = kept
+                    .iter()
+                    .position(|f| f.id == a.id)
+                    .ok_or("the fetched files are gone (another add replaced them); try again")?;
+                // 取得之後範圍可能收緊
+                if !r.cfg.scope.contains(kept[i].project_id, &kept[i].path) {
+                    kept.remove(i);
+                    return Err("the project is not in the gitlab scope".into());
                 }
-                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let data = r.gl.blob(a.project_id, &a.blob, REPO_BLOB).await?;
-                Ok(json!({"hex": hex(&data)}))
+                let data = kept[i].data.clone();
+                if a.offset >= data.len() {
+                    return Err("the offset is past the end of the files".into());
+                }
+                let end = data.len().min(a.offset + REPO_PART);
+                if end == data.len() {
+                    kept.remove(i);
+                }
+                drop(kept);
+                Ok(json!({"hex": hex(&data[a.offset..end])}))
             }
             "issue_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -2423,6 +2424,7 @@ impl Link {
             // 設定與 token、輪詢與否只在連線期間有效
             self.polling.store(false, Ordering::SeqCst);
             *self.ready.write().await = None;
+            self.fetched.lock().await.clear();
         }
         true
     }

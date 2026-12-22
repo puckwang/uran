@@ -944,6 +944,9 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
             Err(e) => Err(Error::io(path.display(), e)),
         })
         .map_err(&keep)?;
+        // 取代後整個目錄仍在總大小內 (取代後才檢查的話，超過時之後都不能啟動)
+        let (files, bytes) = claude::tree_size(&claude::check(&dir).map_err(&keep)?);
+        claude::check_size((files, bytes - before.len() as u64 + after.len() as u64)).map_err(&keep)?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(path.display(), e))?;
         claude::check(&dir)?;
         Ok(true)

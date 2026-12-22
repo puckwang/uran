@@ -25,6 +25,7 @@
     - label 觸發、狀態 label、reviewer 限制、留言的可見度
     - mirror 與 agent repo 的交付：建立、已存在、拒絕其他 repo
     - wiremock 以 dumb HTTP 提供上游
+- `tests/files.rs`：本機上游：讀取 skill 的檔案，只下載需要的內容、上限、拒絕 symlink 與 submodule
 - `tests/git.rs`：本機上游：憑證不寫入 `.git/config`
     - repo 內的 symlink 不會變成 symlink
     - 只允許指定協定

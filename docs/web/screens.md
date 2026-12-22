@@ -359,11 +359,15 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
     - `github:`、`gitlab:` 加 `@<commit SHA>` 或 `:<分支或 tag>`
     - `<plugin>@<marketplace>`
     - 分支與 tag 先解析成 commit SHA
+- **放了多個 Skill 的資料夾**：預覽列出每個項目，一次全部加入，規則見 [`uran claude add`](../cli/claude.md#uran-claude)
 - **預覽**：先列出檔案，再按「加入」或「取代」
     - hook、MCP server 等會執行程式的內容，直接顯示檔案內容
     - 每個檔案顯示 16 KiB、合計 128 KiB，超過的截斷並標示
     - 10 分鐘內有效，只能用一次
-- **確認**：要輸入來源的 repo 才能加入，例如 `acme/kit`
+    - 二進位檔標示「二進位」；會執行程式的仍顯示內容，看不懂的 byte 以替代字元顯示
+    - 最多列出 50 個檔案 (會執行程式的都列)，其他只顯示數量；清單超過 128 KiB 時，列不下的會執行程式的檔案數寫在最前面
+    - 預覽最多保留 4 筆、內容合計 96 MiB，超過時捨棄較舊的
+- **確認**：會執行程式或有二進位檔時，要輸入來源的 repo 才能加入，例如 `acme/kit`
     - 大小寫、空白都要相同
 - **更新**：以分支、tag、marketplace 加入的可「更新」
     - 以固定 commit 加入的可「換 commit」

@@ -752,18 +752,22 @@ export type ClaudeAddKind = "skill" | "rule" | "command" | "agent" | "output-sty
 /** POST /api/settings/claude/add：取得來源並預覽 (不寫入)；token 10 分鐘內以 /add/confirm 寫入 */
 export interface ClaudeAddPreview {
   token: string;
-  /** `<種類>/<名稱>` */
-  item: string;
+  /** 要加入的項目 (`item` 為 `<種類>/<名稱>`)；來源是放了多個 skill 的資料夾時有多個，確認時一起寫入 */
+  items: { item: string; replacing: boolean }[];
   /** 解析後的來源 (分支與 tag 已換成 commit SHA；記錄的就是它) */
   source?: string;
-  replacing: boolean;
-  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽) */
-  files: { path: string; bytes: number; text?: string | null }[];
-  /** 會執行程式的原因 (非空時確認要輸入 yes) */
+  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽)；`binary`：無法顯示內容。太長時只有一部分，總數見 files_total */
+  files: { path: string; bytes: number; binary?: boolean; text?: string | null }[];
+  files_total: number;
+  bytes_total: number;
+  binaries: number;
+  /** 來源中不屬於任何 skill、沒有加入的檔案數 */
+  ignored: number;
+  /** 會執行程式的原因 */
   runs_code: string[];
   note?: string | null;
   expires_in: number;
-  /** runs_code 非空時要輸入的字 (來源的 repo，例 `acme/kit`) */
+  /** 會執行程式或有二進位檔時要輸入的字 (來源的 repo，例 `acme/kit`)；沒有時不必輸入 */
   confirm?: string | null;
 }
 

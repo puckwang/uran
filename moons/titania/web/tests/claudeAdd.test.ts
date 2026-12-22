@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codeText, MARKET_STATUS, marketSourceError, confirmWord, SHOWN_FILES, shownFiles, KIND_OPTIONS, nameError, shaRange, shortSource, sourceError, updateDraft, zh } from "../src/lib/claudeAdd";
+import { codeText, MARKET_STATUS, marketSourceError, confirmWord, itemsAction, itemsLabel, SHOWN_FILES, shownFiles, KIND_OPTIONS, nameError, shaRange, shortSource, sourceError, updateDraft, zh } from "../src/lib/claudeAdd";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -55,10 +55,23 @@ describe("新增 Skill、Plugin 的來源", () => {
   });
 
   it("會執行程式的內容要輸入來源的 repo", () => {
-    const p = { token: "t", item: "plugins/kit", replacing: false, files: [], runs_code: [], expires_in: 600 };
+    const p = { runs_code: [], binaries: 0 };
     expect(confirmWord(p)).toBe(null);
     expect(confirmWord({ ...p, runs_code: ["hooks.json"], confirm: "acme/kit" })).toBe("acme/kit");
     expect(confirmWord({ ...p, runs_code: ["hooks.json"] })).toBe("yes");
+    expect(confirmWord({ ...p, binaries: 1, confirm: "acme/kit" })).toBe("acme/kit");
+  });
+
+  it("多個項目：名稱加總數，新增與取代分開算", () => {
+    const one = { item: "skills/a", replacing: false };
+    const two = { item: "skills/b", replacing: true };
+    expect(itemsLabel([one])).toBe("skills/a");
+    expect(itemsLabel([one, two])).toBe("skills/a 等 2 個項目");
+    expect(itemsAction([one])).toBe("新增");
+    expect(itemsAction([two])).toBe("取代同名的項目");
+    expect(itemsAction([one, two])).toBe("新增 1 個、取代同名的 1 個");
+    expect(itemsAction([two, two])).toBe("取代同名的 2 個");
+    expect(itemsAction([one, one])).toBe("新增 2 個");
   });
 });
 
@@ -71,6 +84,8 @@ describe("zh", () => {
     expect(zh("commands added to PATH (bin/)")).toBe("加入 PATH 的指令 (bin/)");
     expect(zh("monitors in plugin.json")).toBe("plugin.json 的 monitors (背景執行的 monitor)");
     expect(zh("experimental.monitors in plugin.json")).toBe("plugin.json 的 experimental.monitors (背景執行的 monitor)");
+    expect(zh("and 12 more")).toBe("另外 12 項");
+    expect(zh("3 files that run code are not listed below; read them in the source")).toBe("3 個會執行程式的檔案沒有列在下方，請到來源查看");
     expect(zh("something new")).toBe("something new");
   });
 });

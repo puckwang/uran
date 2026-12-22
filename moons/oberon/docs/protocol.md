@@ -182,16 +182,19 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `rest` 為 `<分支或 tag>[/<路徑>]`：空字串或 `HEAD` 為預設分支；第一段是 40 位小寫 hex 時直接使用；第一段是 7..=39 位小寫 hex 且不是分支或 tag 時，以 `GET /repository/commits/:ref` 解析，回傳的 commit 必須以它開頭，否則要求完整的 SHA；否則由長到短以 `GET /repository/commits/:ref` 嘗試 (分支名稱可含 `/`)，都沒有時錯誤
     - `result`：`project_id`、`path` (專案路徑)、`sha`、`file_path` (repo 內的路徑)
         - 範圍內的專案；需要 `allow.clone`
-- `repo_tree` (`project`、`sha`、`path`)：加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI)
+- `repo_files` (`project`、`sha`、`path`)：加入 Claude 的 skill、plugin 等 (`uran claude add gitlab:`、WebUI)
     - 範圍內的專案；`sha` 為 40 位小寫 hex；`path` 為 repo 內的相對路徑，空字串為整個 repo
-    - `result`：`project_id`、`path`、`single_file`、`files` (`path`、`blob`)
-        - `path` 是檔案時 `single_file: true`，`files` 只有一筆、`path` 為空字串
-        - 資料夾：`path` 之下的一般檔案 (100644、100755)，路徑相對於 `path`；symlink、submodule 或不安全的路徑整個拒絕
-        - 最多 1024 個檔案，單檔 256 KiB
+    - 以 git 取得，見 [讀取 skill 的檔案](architecture.md#讀取-skill-的檔案)；最久 570 秒
+    - `result`：`project_id`、`path`、`single_file`、`files` (`path`、`size`)、`id`
+        - `path` 是檔案時 `single_file: true`，`files` 只有一筆、`path` 為檔名
+        - 資料夾：`path` 之下的一般檔案 (100644、100755)，路徑相對於 `path`；symlink、submodule、不安全或只差大小寫的路徑整個拒絕
+        - 最多 4096 個檔案，單檔 8 MiB，總計 64 MiB；清單放不進一行 (1 MiB) 時拒絕
         - 需要 `allow.clone`
-- `repo_blob` (`project_id`、`blob`)：範圍內的專案；`blob` 為 40 位小寫 hex
-    - `result`：`hex`：檔案內容，超過 256 KiB 拒絕
-        - 需要 `allow.clone`
+- `repo_data` (`id`、`offset`)：分段讀 `repo_files` 取得的內容，所有檔案依 `files` 的順序接在一起
+    - `result`：`hex`：從 `offset` 起最多 256 KiB
+        - core 以已收到的長度為下一個 `offset`，直到等於 `size` 的合計；`offset` 超出時拒絕
+        - oberon 在記憶體中保留最近 3 份，讀到結尾或斷線時清除；已清除的 `id` 為錯誤
+        - 需要 `allow.clone`，專案仍要在範圍內
 - `comment` (`kind`、`project_id`、`iid`)
     - `body`：core 已清洗，≤ 512 KiB
     - `position`：選用，只限 MR：`path`、`line`、`side` `new`|`old`

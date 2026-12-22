@@ -847,6 +847,25 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await expect(page.getByRole("status").filter({ hasText: "已加入 skills/review" })).toBeVisible();
   await expect(rows).toHaveCount(3);
 
+  // 放了多個 Skill 的資料夾：一次全部加入；有二進位檔時要輸入來源的 repo
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill("github:acme/kit:main/skills");
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("有 1 個二進位檔，uran 無法顯示內容");
+  await expect(dialog).toContainText("新增 2 個");
+  await expect(dialog).toContainText("1 個不屬於任何 Skill 的檔案");
+  await expect(dialog.getByLabel("檔案")).toContainText("skills/diag/assets/圖 1.png");
+  await expect(dialog.getByRole("button", { name: "加入", exact: true })).toBeDisabled();
+  await dialog.getByLabel("輸入 acme/kit 確認").fill("acme/kit");
+  await dialog.getByRole("button", { name: "加入", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "已加入 skills/pdf-kit 等 2 個項目" })).toBeVisible();
+  await expect(rows).toHaveCount(5);
+  for (const n of ["diag", "pdf-kit"]) {
+    await rows.filter({ hasText: n }).getByRole("button", { name: /移除/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "移除", exact: true }).click();
+  }
+  await expect(rows).toHaveCount(3);
+
   // 帶 hook 的 plugin：輸入來源的 repo 才能加入 (yes、大小寫不同都不行)
   await card.getByRole("button", { name: "新增" }).click();
   await dialog.getByLabel("來源").fill(`github:acme/kit@${sha}/plugins/hooked`);

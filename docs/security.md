@@ -440,6 +440,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 寫入前列出內容，含這些時要完整輸入來源的 repo，本機路徑則輸入 `yes`
     - `uran agent --edit-claude` 與 WebUI 的修改以字面比對引用的路徑，見[設定](claude-settings.md#uran-agent---edit-claude)：以變數、指令替換或編碼組出的路徑偵測不到，被執行的 `.md` 改了也只要輸入 `y`
     - uran 不審查程式內容
+    - 二進位檔看不到內容，寫入前同樣要輸入來源的 repo；寫入時不加執行權限，但 agent 仍可複製後執行，界線是沙箱
     - GitHub 的來源以 commit SHA 固定，確認過的內容不會被之後的 push 改變
     - commit SHA 不保證出處
     - GitHub 的 fork 共用物件，上游 repo 的網址也取得到只在 fork 裡的 commit

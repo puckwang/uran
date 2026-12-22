@@ -598,6 +598,83 @@ fn gitlab_cfg(url: &str) -> GitlabConfig {
     }
 }
 
+/// `uran claude add gitlab:` 從 CLI、佇列、oberon 到 git smart HTTP。回報過裝不起來的三種資料夾都要能裝完：
+/// 很深的路徑 (「unsupported file name」與「nested deeper than 8 levels」)、超過 499 個項目 (「too many entries」)
+fn skill_folders_are_added_with_git(dir: &Path, home: &Path, cfg: &GitlabConfig, link: &Oberon, gl_addr: &str) {
+    let src = dir.join("agent-skills");
+    let bare = dir.join("gitlab/repos/g/p.git");
+    std::fs::create_dir(&src).unwrap();
+    sh(&src, &["init", "-q", "-b", "skills"]);
+    let put = |rel: &str, data: &[u8]| {
+        let p = src.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    let deep = "references/offline/cmm/basic/cai-deployment-architecture.md";
+    put("README.md", b"outside the skills");
+    put("dist/codex/skills/cai-diag/SKILL.md", b"diag");
+    put(&format!("dist/codex/skills/cai-diag/{deep}"), b"deep");
+    put("dist/codex/skills/many/SKILL.md", b"many");
+    for i in 0..700 {
+        put(
+            &format!("dist/codex/skills/many/d{}/f{i}.md", i % 9),
+            format!("{i}").as_bytes(),
+        );
+    }
+    // 跨過控制通道的分段 (256 KiB)
+    let big: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    put("dist/codex/skills/many/big.bin", &big);
+    sh(&src, &["add", "."]);
+    sh(&src, &["commit", "-q", "-m", "skills"]);
+    let head = sh(&src, &["rev-parse", "HEAD"]);
+    // Gitaly 的 upload-pack 設定
+    sh(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    sh(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    sh(&src, &["push", "-q", bare.to_str().unwrap(), "skills"]);
+    let before = fake_log(gl_addr).len();
+    let add = |path: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_uran"))
+            .args(["claude", "add", "--yes"])
+            .arg(format!("gitlab:g/p@{head}{path}"))
+            .env("URAN_HOME", home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let h = Home::open_at(home).unwrap();
+        wait_for("uran claude add", Duration::from_secs(60), || {
+            uran::commands::serve_gitlab_adds(&h, cfg, link);
+            child.try_wait().unwrap().is_some()
+        });
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert!(!text.contains(TOKEN));
+        (out.status.success(), text)
+    };
+    let (ok, text) = add("");
+    assert!(ok, "{text}");
+    let skills = home.join("claude/skills");
+    assert_eq!(std::fs::read(skills.join("cai-diag").join(deep)).unwrap(), b"deep");
+    assert_eq!(std::fs::read(skills.join("many/big.bin")).unwrap(), big);
+    for i in 0..700 {
+        let f = skills.join(format!("many/d{}/f{i}.md", i % 9));
+        assert_eq!(std::fs::read_to_string(f).unwrap(), i.to_string());
+    }
+    // API 只查專案，檔案都走 git
+    let api: Vec<String> = fake_log(gl_addr)[before..]
+        .iter()
+        .filter_map(|e| e["path"].as_str())
+        .filter(|p| p.starts_with("/api/"))
+        .map(str::to_string)
+        .collect();
+    assert!(api.len() <= 3, "{api:?}");
+    let (ok, text) = add("/missing");
+    assert!(!ok && text.contains("no files at that path"), "{text}");
+    assert_eq!(std::fs::read_dir(dir.join("stage")).unwrap().count(), 0);
+    sh(&bare, &["update-ref", "-d", "refs/heads/skills"]);
+    std::fs::remove_dir_all(home.join("claude")).unwrap();
+}
+
 fn fake_log(addr: &str) -> Vec<Value> {
     let (status, body) = http(addr, "GET", "/__log", &[], b"");
     assert_eq!(status, 200);
@@ -676,6 +753,7 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
 
     // 輪詢關閉時：不讀 To-Do、不標 done、不建立任務 (GitLab tool 照常可用)
     wait_for("oberon init", Duration::from_secs(10), || link.connected_now());
+    skill_folders_are_added_with_git(&dir, &home, &cfg, &link, &gl_addr);
     std::thread::sleep(Duration::from_secs(3));
     assert!(
         !fake_log(&gl_addr)

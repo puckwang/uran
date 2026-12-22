@@ -267,6 +267,21 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 
 oberon 把每個 API 請求記在記憶體的佇列，含失敗與分頁，每 5 秒以 [`api` 事件](protocol.md#gitlab-api-呼叫-api) 交給 core。欄位與上限見該節。不記 body、header 與 token。
 
+## 讀取 skill 的檔案
+
+`repo_files` (`src/files.rs`)：加入 GitLab 的 skill、plugin 時，讀出一個 commit 底下某個路徑的檔案。
+
+1. 在 `OBERON_STAGE` 建立暫存的 bare repo，沿用[隔離的 git 設定](#checkout)；token 只在環境變數，不寫入 `.git/config`
+2. `git fetch --depth 1 --filter=blob:none` 指定的 commit：只有 tree，沒有檔案內容
+3. `ls-tree` 列出路徑底下的檔案，以與 [github-fetch](#github-fetch) 相同的規則檢查；不符時不下載內容
+4. 一次 `git fetch` 取得這些檔案的內容，再檢查大小，讀進記憶體後刪除暫存的 repo
+
+- **請求數與檔案數無關**：不受 GitLab API 的限流
+- **GitLab 不支援 filter 時**：第 2 步會取得整個 commit 的內容，結果相同
+- **暫存空間**：第 2 步最多 768 MiB，第 4 步最多 72 MiB，超過時中止下載
+- **重試**：GitLab 回 429、502、503、504 時，等 2、10、30、60 秒後再試
+- **期限**：合計 570 秒，含重試
+
 ## github-fetch
 
 oberon-github 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` 或 `<owner>/<repo>:<分支或 tag>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
@@ -282,12 +297,12 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
     - repo：英數與 `._-`，1..=100 字元，不以 `.` 開頭
     - `@`：完整的 40 位小寫 hex commit
     - `:`：分支或 tag (與路徑同一串，空白或 `HEAD` 為預設分支)；`git ls-remote -- <url> HEAD refs/heads/* refs/tags/*` (最多 100,000 筆) 後由長到短比對，分支優先於 tag，annotated tag 取 `^{}`；第一段是 40 位小寫 hex 時直接使用，之後同 `@`
-    - 路徑：每段非空、不是 `.`、`..`，不含 `\`、控制、bidi、零寬字元，最多 1024 bytes、16 層
+    - 路徑：每段非空、不是 `.`、`..`，不含 `\`、控制、bidi、零寬字元，最多 1024 bytes、32 層
 - **取得**：`git init` 後以 `https://github.com/<owner>/<repo>.git` `fetch --depth 1` 指定的 commit，沿用 [隔離的 git 設定](#checkout)
     - `ls-tree -r -l -z` 列出全部項目，先全部檢查再寫出：任何一項不符就什麼都不寫
 - **拒絕**：symlink、submodule、其他非一般檔案
     - 非 UTF-8 或不安全的路徑、只差大小寫的路徑 (APFS 不分大小寫)、檔案與資料夾同名
-    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層；路徑底下沒有檔案
+    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層；路徑底下沒有檔案
 - **寫出**：`/out` 必須是已存在的空目錄、不是 symlink
     - 只建立新檔 (`O_NOFOLLOW`、`create_new`)，途中每一層都必須是自己建立的目錄
     - 保留可執行位元 (0755)，其他 0644

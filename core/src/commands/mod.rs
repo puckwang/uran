@@ -47,6 +47,9 @@ mod web_review;
 mod web_upkeep;
 mod web_usage;
 
+/// 處理 `uran claude add gitlab:` 的佇列 (公開供整合測試以真的 oberon 執行)
+pub use gitlab_src::serve_queue as serve_gitlab_adds;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;

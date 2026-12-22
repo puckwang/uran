@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { api, ApiError } from "../api/client";
 import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/types";
 import { announce } from "../lib/announce";
-import { codeText, confirmWord, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
+import { codeText, confirmWord, itemsAction, itemsLabel, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
 import { formatBytes } from "../lib/usage";
 import { useBusy } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, RiskNote, SelectField, Txt } from "./ui";
@@ -100,8 +100,8 @@ export function ClaudeAddDialog({
     await run(async () => {
       const { signal } = opened.current;
       try {
-        const done = await api<ClaudeChanged>("/api/settings/claude/add/confirm", { method: "POST", body: { token: preview.token, typed } });
-        onAdded(done.item);
+        await api<ClaudeChanged>("/api/settings/claude/add/confirm", { method: "POST", body: { token: preview.token, typed } });
+        onAdded(itemsLabel(preview.items));
         if (!signal.aborted) close();
       } catch (err) {
         // 確認送出後關閉：對話框已經不在，錯誤改用通知
@@ -112,6 +112,7 @@ export function ClaudeAddDialog({
   };
   const word = preview === null ? null : confirmWord(preview);
   const yes = word !== null;
+  const replacing = preview !== null && preview.items.every((i) => i.replacing);
   const shown = preview === null ? [] : shownFiles(preview.files);
   return (
     <Dialog open={open} title={request ? request.title : update ? `換 commit：${update.item}` : "新增 Skill、Rule 或 Plugin"} onClose={close} wide>
@@ -158,6 +159,7 @@ export function ClaudeAddDialog({
                 ["生效", "下次 uran start (沒有 session 時重建 agent)"],
               ] : [
                 ["網址", "GitHub (只連公開 repo) 或 GitLab 範圍內專案的 repo、tree、blob 網址"],
+                ["資料夾", "一個 Skill，或放了多個 Skill 的資料夾 (一次全部加入)"],
                 ["簡寫", "github:<owner>/<repo>:<分支>[/<路徑>]、@<commit SHA>；gitlab: 相同"],
                 ["Marketplace", "<plugin>@<已登錄的 marketplace>"],
                 ["commit", "分支與 tag 先解析成 commit SHA，預覽確認的就是它；「更新」再重新解析"],
@@ -180,29 +182,35 @@ export function ClaudeAddDialog({
             <RiskNote
               tone={yes ? "warn" : "plain"}
               headline={
-                yes ? (
+                preview.runs_code.length > 0 ? (
                   <>
                     會在每個 agent 容器內執行程式：<Txt value={preview.runs_code.map(zh).join("、")} />
                   </>
+                ) : yes ? (
+                  <>有 {preview.binaries} 個二進位檔，uran 無法顯示內容。</>
                 ) : (
                   <>
-                    {preview.replacing ? "取代" : "加入"} <Txt className="mono" value={preview.item} />：所有 Agent 讀得到。
+                    {replacing ? "取代" : "加入"} <Txt className="mono" value={itemsLabel(preview.items)} />：所有 Agent 讀得到。
                   </>
                 )
               }
               facts={[
-                ["項目", <Txt key="i" className="mono" value={preview.item} />],
+                ["項目", <Txt key="i" className="mono" value={preview.items.map((i) => (i.replacing && !replacing ? `${i.item} (取代)` : i.item)).join("、")} />],
                 ...(preview.source ? [["來源", <Txt key="s" className="mono" value={preview.source} />] as [string, ReactNode]] : []),
-                ["動作", preview.replacing ? "取代同名的項目" : "新增"],
-                ["檔案", `${preview.files.length} 個 · ${formatBytes(preview.files.reduce((n, f) => n + f.bytes, 0))}`],
+                ["動作", itemsAction(preview.items)],
+                ["檔案", `${preview.files_total} 個 · ${formatBytes(preview.bytes_total)}${preview.binaries > 0 ? ` · 二進位 ${preview.binaries} 個` : ""}`],
+                ...(preview.ignored > 0 ? [["不加入", `${preview.ignored} 個不屬於任何 Skill 的檔案`] as [string, ReactNode]] : []),
               ]}
-              notes={[preview.note ? zh(preview.note) : null, yes ? `確認前先看下方標示「會執行」的檔案內容 (設定檔呼叫的腳本不一定在其中，請到來源查看)；信任來源 ${word} 才輸入它 (大小寫、空白都要相同)。` : null]}
+              notes={[preview.note ? zh(preview.note) : null, yes ? `確認前先看下方標示「會執行」的檔案內容 (設定檔呼叫的腳本與二進位檔請到來源查看)；信任來源 ${word} 才輸入它 (大小寫、空白都要相同)。` : null]}
             />
             <ul className="cl-files" aria-label="檔案">
               {shown.map((f) => (
                 <li key={f.path}>
                   <Txt className="mono" value={f.path} />
-                  <span className="mute">{formatBytes(f.bytes)}</span>
+                  <span className="mute">
+                    {formatBytes(f.bytes)}
+                    {f.binary && " · 二進位"}
+                  </span>
                   {typeof f.text === "string" && (
                     <details className="cl-code" open>
                       <summary>會執行：內容</summary>
@@ -211,7 +219,7 @@ export function ClaudeAddDialog({
                   )}
                 </li>
               ))}
-              {preview.files.length > shown.length && <li className="mute">… 另有 {preview.files.length - shown.length} 個檔案</li>}
+              {preview.files_total > shown.length && <li className="mute">… 另有 {preview.files_total - shown.length} 個檔案</li>}
             </ul>
             {yes && (
               <Field label={`輸入 ${word} 確認`}>
@@ -222,7 +230,7 @@ export function ClaudeAddDialog({
           </div>
           <div className="dialog-f">
             <Btn type="submit" primary={!yes} className={yes ? "danger" : undefined} busy={busy} disabled={yes && typed !== word}>
-              {preview.replacing ? "取代" : "加入"}
+              {replacing ? "取代" : "加入"}
             </Btn>
             {request ? (
               <Btn onClick={close}>取消</Btn>

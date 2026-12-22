@@ -1637,7 +1637,7 @@ pub struct ClaudeAdd {
     pub name: Option<ClaudeName>,
 }
 
-/// `claude.add_confirm`：寫入預覽的內容。會執行程式的內容 (`runs_code` 非空) 要 `typed` 與預覽的 `confirm` (來源的 repo) 完全相同
+/// `claude.add_confirm`：寫入預覽的內容。預覽有 `confirm` (會執行程式或有二進位檔) 時要 `typed` 與預覽的 `confirm` (來源的 repo) 完全相同
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeAddConfirm {
@@ -1682,24 +1682,38 @@ pub struct MarketName {
 #[serde(deny_unknown_fields)]
 pub struct ClaudeAddPreview {
     pub token: String,
-    /// `<種類>/<名稱>`
-    pub item: String,
+    /// 要加入的項目 (來源是放了多個 skill 的資料夾時有多個，確認時一起寫入)
+    pub items: Vec<ClaudeAddItem>,
     /// 固定 commit 的來源 (分支、tag 與 marketplace 解析後的結果；寫入與記錄的就是它)
     #[serde(default)]
     pub source: String,
-    /// 取代同名的項目
-    pub replacing: bool,
+    /// 檔案清單 (會執行程式的、二進位的在前)：太長時只有一部分，總數見 `files_total`
     pub files: Vec<ClaudeFile>,
-    /// 會執行程式的原因 (非空時確認要輸入 `yes`)
+    pub files_total: u64,
+    pub bytes_total: u64,
+    /// uran 無法顯示內容的檔案數 (不是 UTF-8 或含 NUL)
+    pub binaries: u64,
+    /// 來源中不屬於任何 skill、沒有加入的檔案數
+    pub ignored: u64,
+    /// 會執行程式的原因
     pub runs_code: Vec<String>,
     /// 給使用者的提醒 (GitHub 的 fork、hook)
     #[serde(default)]
     pub note: Option<String>,
     /// 預覽的有效時間 (秒)
     pub expires_in: u32,
-    /// `runs_code` 非空時要輸入的字 (來源的 repo，例 `acme/kit`)
+    /// 會執行程式或有二進位檔時要輸入的字 (來源的 repo，例 `acme/kit`)；`None` 時不必輸入
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeAddItem {
+    /// `<種類>/<名稱>`
+    pub item: String,
+    /// 取代同名的項目
+    pub replacing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1707,6 +1721,9 @@ pub struct ClaudeAddPreview {
 pub struct ClaudeFile {
     pub path: String,
     pub bytes: u64,
+    /// 不是 UTF-8 或含 NUL：無法顯示內容
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
     /// 會執行程式的檔案的內容 (確認前給使用者看；超過 [`CLAUDE_CODE_TEXT`] bytes 時截斷，秘密遮蔽)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -1717,7 +1734,10 @@ pub const CLAUDE_CODE_TEXT: usize = 16 * 1024;
 /// 預覽中會執行程式的檔案內容合計上限 (bytes)：JSON 跳脫後最多約 6 倍，整個回覆仍在 [`crate::wire::MAX_LINE`] 以內
 pub const CLAUDE_CODE_TOTAL: usize = 128 * 1024;
 
-/// `claude.add_confirm`、`claude.remove` 的結果
+/// 預覽的檔案清單 (不含內容) 序列化後的上限 (bytes)
+pub const CLAUDE_FILES_TOTAL: usize = 128 * 1024;
+
+/// `claude.add_confirm`、`claude.remove` 的結果 (多個項目以 `, ` 分隔)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeChanged {

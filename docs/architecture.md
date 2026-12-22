@@ -274,7 +274,7 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
     - 同名時分支優先於 tag
 - **取得**：只取指定 commit，先檢查全部項目再寫出
     - 有 symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突時整個拒絕
-    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時也整個拒絕
+    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層時也整個拒絕
 - **寫入 Claude 設定**：之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/`
     - 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo`
 - **稽核**：主機稽核 `claude_github_fetch`：`source`、`ok`
@@ -292,10 +292,13 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - **條件**：`gitlab.enabled`、`gitlab.allow.clone`
     - oberon 與 core 各檢查一次範圍，扣除排除的專案與群組
 - **分支與 tag**：先解析成 commit SHA，規則同 GitHub
-- **取得**：oberon 以 bot token 依 commit SHA 讀取
+- **取得**：oberon 以 bot token 用 git 讀取指定的 commit，不逐檔呼叫 API
+    - 先取檔案清單並檢查，再一次下載路徑底下的內容；不抓歷史，也不下載其他資料夾
+    - 不經 mirror：mirror 含全部歷史，而且 agent 讀得到
+    - Git LFS 的檔案只有 pointer，預覽會提示
     - 只接受一般檔案，拒絕 symlink、submodule
-    - 上限單檔 256 KiB、1024 個檔案
-    - core 再檢查路徑與大小
+    - 上限單檔 8 MiB、4096 個檔案、總計 64 MiB；內容分段傳給 core，每段 256 KiB
+    - core 再檢查路徑、每個檔案的大小與總大小
 - **寫入 Claude 設定**：同 `github:`：core 檢查、列出內容，確認才寫入
     - 含 hook 或 MCP server 時要完整輸入 oberon 回報的專案路徑，不是數字 ID
 - **WebUI**：來源只接受網址、`github:`、`gitlab:` 與 marketplace 的 plugin，不能讀主機上的路徑

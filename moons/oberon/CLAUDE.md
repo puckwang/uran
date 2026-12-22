@@ -26,6 +26,7 @@
     - `push.rs`：從 agent 的 repo 安全地取出分支並推送 (分支、fast-forward、上限、秘密、CI 檢查)
     - `git.rs`：隔離的 git 指令 (不讀設定、不執行 hook 與 filter、只允許 https)
     - `github.rs`：oberon-github 模式 (依 commit SHA 取得 github.com 公開 repo 的子目錄，只寫出一般檔案、檢查路徑與上限)
+    - `files.rs`：以 git 讀出一個 commit 底下的檔案 (加入 GitLab 的 skill、plugin；partial clone，不經 mirror)
     - `time.rs`：RFC 3339
 - `tests/`：整合測試 (wiremock 模擬 GitLab、本機 git 上游)
 - `examples/fake_gitlab.rs`：跨程序與端到端測試用的假 GitLab (不進正式 image)；`Cargo.toml` 的 feature `insecure-test-transport` 只給測試 (預設關閉)
