@@ -15,6 +15,15 @@ pub fn check_pinned_bases(containerfile: &str) -> std::result::Result<(), String
         let mut words = line.split_whitespace();
         let Some(first) = words.next() else { continue };
         let words: Vec<&str> = words.collect();
+        // 指令開頭的旗標：BuildKit 會去掉引號與反斜線 (`--"from"=x`、`--fr\om=x` 都是 `--from=x`)，這裡一律拒絕
+        if let Some(w) = words
+            .iter()
+            .skip(usize::from(first.eq_ignore_ascii_case("ONBUILD")))
+            .take_while(|w| w.starts_with("--"))
+            .find(|w| w.contains(['"', '\'', '\\']))
+        {
+            return Err(format!("quotes and backslashes are not allowed in flags: {first} {w}"));
+        }
         // `--from=` 與 `--mount=...,from=...` 的來源 (第一個 token 也檢查：解析結果與引擎不同時仍 fail closed)
         for w in std::iter::once(&first)
             .chain(words.iter())
@@ -61,7 +70,8 @@ fn allowed_image(image: &str, stages: &[String], index_ok: bool) -> bool {
 }
 
 /// 與 BuildKit 相同的順序：先丟掉註解行 (不算續行)，再合併行尾 `\` 的續行；續行中的空行 (只有空白) 也略過，
-/// 不會結束指令 (BuildKit、Buildah 都把下一行接到同一個指令)。
+/// 不會結束指令 (BuildKit、Buildah 都把下一行接到同一個指令)。續行直接相接 (不補空白，下一行的縮排保留)：
+/// 關鍵字與旗標可以被拆成兩行。`\` 之後只容許空白與 tab；`\\` 結尾在兩種引擎的解讀不同，拒絕。
 fn logical_lines(text: &str) -> std::result::Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -79,11 +89,11 @@ fn logical_lines(text: &str) -> std::result::Result<Vec<String>, String> {
         if trimmed.is_empty() && !cur.is_empty() {
             continue;
         }
-        match trimmed.strip_suffix('\\') {
-            Some(head) => {
-                cur.push_str(head);
-                cur.push(' ');
+        match line.trim_end_matches([' ', '\t']).strip_suffix('\\') {
+            Some(head) if head.ends_with('\\') => {
+                return Err(format!("a line may not end with two backslashes: {trimmed}"));
             }
+            Some(head) => cur.push_str(head),
             None => {
                 cur.push_str(line);
                 out.push(std::mem::take(&mut cur));
@@ -232,6 +242,19 @@ mod tests {
             format!("FROM alpine@sha256:{D}\nCOPY \\\r\n\r\n--from=evil:latest /a /a"),
             format!("FROM alpine@sha256:{D}\nRUN \\\n\n--mount=type=bind,from=evil,target=/x true"),
             "FROM \\\n\nalpine:3.20".into(),
+            // 續行直接相接：關鍵字與旗標拆成兩行也認得
+            "FRO\\\nM alpine:3.20".into(),
+            format!("FROM alpine@sha256:{D}\nCOPY --fr\\\nom=evil:latest /a /a"),
+            format!("FROM alpine@sha256:{D}\nCOPY --fr\\ \t\n# c\n\nom=evil:latest /a /a"),
+            // 旗標中的引號、反斜線：BuildKit 去掉後就是 from
+            format!("FROM alpine@sha256:{D}\nRUN --mount=type=bind,\"from=evil:latest\",target=/x true"),
+            format!("FROM alpine@sha256:{D}\nRUN --mount=\"type=bind, from=evil\",target=/x true"),
+            format!("FROM alpine@sha256:{D}\nCOPY --'from'=evil:latest /a /a"),
+            format!("FROM alpine@sha256:{D}\nCOPY --chown=0 --fr\\om=evil:latest /a /a"),
+            format!("FROM alpine@sha256:{D} AS a\nONBUILD COPY --\"from\"=evil:latest /a /a\nFROM a"),
+            // `\\\\` 結尾、`\\` 後接其他空白：在 BuildKit 不是續行，下一行是新的指令
+            format!("FROM alpine@sha256:{D}\nRUN echo \\\\\nFROM evil:latest"),
+            format!("FROM alpine@sha256:{D}\nRUN echo \\\u{a0}\nFROM evil:latest"),
             // 第一個 token 就是旗標 (解析結果與引擎不同時也拒絕)
             format!("FROM alpine@sha256:{D}\n--from=evil:latest /a /a"),
         ] {
