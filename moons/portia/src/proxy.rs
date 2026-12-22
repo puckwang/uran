@@ -3,6 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -170,20 +171,24 @@ impl AppState {
     }
 
     /// 以請求的基本資訊建立稽核紀錄。
-    fn event(&self, parts: &Parts) -> Event {
+    fn event(&self, parts: &Parts) -> Pending {
         let user_agent = parts
             .headers
             .get(USER_AGENT)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-        Event::new(
+        let event = Event::new(
             request_id(),
             self.client_ip(parts),
             user_agent,
             parts.method.as_str(),
             path,
-        )
+        );
+        Pending {
+            event: Some(event),
+            audit: self.audit.clone(),
+        }
     }
 
     /// TCP 連線的來源位址 (不看 header)
@@ -353,20 +358,20 @@ async fn healthz(State(st): State<Arc<AppState>>) -> (StatusCode, &'static str) 
     }
 }
 
-/// 轉發流程：准入 → 請求上游 → 回應。每條路徑都會留下一筆稽核紀錄。
+/// 轉發流程：准入 → 請求上游 → 回應。每條路徑 (含中途斷線) 都會留下一筆稽核紀錄。
 async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let mut ev = st.event(&parts);
     let (entry, rest) = match enter(&st, &parts, &mut ev) {
         Ok(entered) => entered,
-        Err((status, reason)) => return deny(&st.audit, ev, status, reason),
+        Err((status, reason)) => return deny(ev, status, reason),
     };
     if !entry.upstreams.is_empty() {
         return proxy_ordered(&st, entry, &parts, rest, ev).await;
     }
     let url = match admit(entry, rest, &parts, &mut ev) {
         Ok(url) => url,
-        Err((status, reason)) => return deny(&st.audit, ev, status, reason),
+        Err((status, reason)) => return deny(ev, status, reason),
     };
 
     let mut req = st.client.request(parts.method.clone(), url.clone());
@@ -379,7 +384,7 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, ev).await,
         Err(e) => {
             tracing::warn!(%url, "upstream request failed: {e}");
-            finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
+            finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
         }
     }
 }
@@ -392,18 +397,18 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
 /// - 無法辨識套件的請求不分 `mode` 一律拒絕；索引 (npm 的 `-/` API) 只允許 [`ORDERED_INDEX_ALLOW`]，
 ///   只問第一個上游且不附憑證。
 /// - 客戶端的 query 不轉送；上游回 5xx 時回 502，不轉送它的 body。
-async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Event) -> Response {
+async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Pending) -> Response {
     let eco = entry.adapter.ecosystem();
     if eco == Ecosystem::Nuget && rest == nuget::INDEX_ROUTE {
         return service_index(st, parts, ev);
     }
     let Some(route) = entry.route(rest) else {
-        return deny(&st.audit, ev, StatusCode::NOT_FOUND, "no-upstream-route");
+        return deny(ev, StatusCode::NOT_FOUND, "no-upstream-route");
     };
     ev.kind = route.target.kind;
     // 索引請求不經白名單：只放行固定的最小集合，以原始路徑比對 (編碼與大小寫變形都不相等)
     if route.is_index && !ORDERED_INDEX_ALLOW.contains(&rest) {
-        return deny(&st.audit, ev, StatusCode::FORBIDDEN, "index-not-allowed");
+        return deny(ev, StatusCode::FORBIDDEN, "index-not-allowed");
     }
     let package = route.target.package.as_deref().map(|p| entry.adapter.normalize(p));
     let (decision, reason) = entry.policy_for(AppState::peer_ip(parts), &mut ev).decide(
@@ -415,12 +420,12 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
     ev.version = route.target.version.clone();
     ev.reason = reason;
     if decision == Decision::Deny || (route.probe.is_none() && !route.is_index) {
-        return deny(&st.audit, ev, StatusCode::FORBIDDEN, reason);
+        return deny(ev, StatusCode::FORBIDDEN, reason);
     }
 
-    let fail = |mut ev: Event, f: Fail| {
+    let fail = |mut ev: Pending, f: Fail| {
         ev.upstream_status = f.status;
-        finish(&st.audit, ev, StatusCode::BAD_GATEWAY, f.reason)
+        finish(ev, StatusCode::BAD_GATEWAY, f.reason)
     };
     // 索引請求沒有 probe：只問第一個上游
     let candidates = match route.probe {
@@ -459,7 +464,7 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
             Ok(resp) => resp,
             Err(e) => {
                 tracing::warn!(upstream = %up.name, "upstream request failed: {}", e.without_url());
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable");
+                return finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable");
             }
         };
         let status = resp.status();
@@ -469,12 +474,12 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         // 不把上游的驗證失敗 (與它的 body) 轉給客戶端
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             ev.upstream_status = Some(status.as_u16());
-            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-auth-failed");
+            return finish(ev, StatusCode::BAD_GATEWAY, "upstream-auth-failed");
         }
         // 上游的錯誤內容 (可能含內部資訊) 不轉給客戶端
         if status.is_server_error() {
             ev.upstream_status = Some(status.as_u16());
-            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-error");
+            return finish(ev, StatusCode::BAD_GATEWAY, "upstream-error");
         }
         let mut rewrites = up.rewrites().await;
         rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
@@ -483,12 +488,12 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
     // 沒有任何上游有這個套件
     ev.upstream = None;
     ev.upstream_name = None;
-    finish(&st.audit, ev, StatusCode::NOT_FOUND, "package-not-found")
+    finish(ev, StatusCode::NOT_FOUND, "package-not-found")
 }
 
 /// 多個上游時 Portia 自己的 NuGet service index：只提供 restore 需要的 flat container 與 registration，
 /// 兩者都指回 Portia，由 [`proxy_ordered`] 依序查詢各上游。
-fn service_index(st: &AppState, parts: &Parts, mut ev: Event) -> Response {
+fn service_index(st: &AppState, parts: &Parts, mut ev: Pending) -> Response {
     let public = format!("{}/nuget/", st.public_base(&parts.headers));
     let registration = format!("{public}{}", nuget::REGISTRATION_ROUTE);
     let mut resources = vec![serde_json::json!({
@@ -508,7 +513,7 @@ fn service_index(st: &AppState, parts: &Parts, mut ev: Event) -> Response {
     ev.bytes = body.len() as u64;
     ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
     ev.complete = true;
-    st.audit.emit(ev);
+    ev.emit();
     let body = if parts.method == Method::HEAD {
         Body::empty()
     } else {
@@ -582,7 +587,7 @@ async fn respond(
     parts: &Parts,
     url: &Url,
     resp: reqwest::Response,
-    mut ev: Event,
+    mut ev: Pending,
 ) -> Response {
     let status = resp.status();
     ev.upstream_status = Some(status.as_u16());
@@ -618,7 +623,7 @@ async fn respond(
             Some(v) => {
                 headers.insert(LOCATION, v);
             }
-            None => return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "redirect-outside-proxy"),
+            None => return finish(ev, StatusCode::BAD_GATEWAY, "redirect-outside-proxy"),
         }
     }
 
@@ -636,7 +641,7 @@ async fn respond(
 
     if parts.method == Method::HEAD {
         ev.complete = true;
-        st.audit.emit(ev);
+        ev.emit();
         return build(out, Body::empty());
     }
 
@@ -646,7 +651,7 @@ async fn respond(
             Ok(b) => b,
             Err(reason) => {
                 tracing::warn!(%url, "upstream metadata rejected: {reason}");
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, reason);
+                return finish(ev, StatusCode::BAD_GATEWAY, reason);
             }
         };
         let body = match std::str::from_utf8(&buf) {
@@ -655,7 +660,7 @@ async fn respond(
             Ok(s) => Bytes::from(rewrite(s, &rules)),
             // 無法改寫，內含的上游網址會讓客戶端直連；enforce 模式下拒絕
             Err(_) if entry.policy.mode() == Mode::Enforce => {
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "metadata-not-utf8");
+                return finish(ev, StatusCode::BAD_GATEWAY, "metadata-not-utf8");
             }
             Err(_) => Bytes::from(buf),
         };
@@ -665,7 +670,7 @@ async fn respond(
         ev.bytes = body.len() as u64;
         ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
         ev.complete = true;
-        st.audit.emit(ev);
+        ev.emit();
         return build(out, Body::from(body));
     }
 
@@ -675,7 +680,6 @@ async fn respond(
         hasher: Sha256::new(),
         bytes: 0,
         event: Some(ev),
-        audit: st.audit.clone(),
     };
     build(out, Body::from_stream(stream))
 }
@@ -721,19 +725,60 @@ fn build(builder: axum::http::response::Builder, body: Body) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// 還沒寫入的稽核紀錄。handler 在客戶端斷線時會被丟掉 (等上游回應、讀 metadata 期間)：
+/// 請求可能已送到上游，沒有 [`Pending::emit`] 就 drop 時仍留下一筆 `client-disconnected`。
+struct Pending {
+    event: Option<Event>,
+    audit: Audit,
+}
+
+impl Pending {
+    fn emit(mut self) {
+        if let Some(event) = self.event.take() {
+            self.audit.emit(event);
+        }
+    }
+}
+
+impl Deref for Pending {
+    type Target = Event;
+
+    fn deref(&self) -> &Event {
+        self.event.as_ref().expect("event is present until emit")
+    }
+}
+
+impl DerefMut for Pending {
+    fn deref_mut(&mut self) -> &mut Event {
+        self.event.as_mut().expect("event is present until emit")
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(mut event) = self.event.take() {
+            // 沒有回應送到客戶端
+            event.status = 0;
+            event.reason = "client-disconnected";
+            event.complete = false;
+            self.audit.emit(event);
+        }
+    }
+}
+
 /// 被拒絕的請求
-fn deny(audit: &Audit, mut ev: Event, status: StatusCode, reason: &'static str) -> Response {
+fn deny(mut ev: Pending, status: StatusCode, reason: &'static str) -> Response {
     ev.decision = Decision::Deny;
-    finish(audit, ev, status, reason)
+    finish(ev, status, reason)
 }
 
 /// 以錯誤結束並記錄
-fn finish(audit: &Audit, mut ev: Event, status: StatusCode, reason: &'static str) -> Response {
+fn finish(mut ev: Pending, status: StatusCode, reason: &'static str) -> Response {
     let body = serde_json::json!({ "error": reason, "package": ev.package }).to_string();
     ev.status = status.as_u16();
     ev.reason = reason;
     ev.complete = true;
-    audit.emit(ev);
+    ev.emit();
     (status, [(CONTENT_TYPE, "application/json")], body).into_response()
 }
 
@@ -750,8 +795,7 @@ struct Tracked {
     inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
     hasher: Sha256,
     bytes: u64,
-    event: Option<Event>,
-    audit: Audit,
+    event: Option<Pending>,
 }
 
 impl Tracked {
@@ -764,7 +808,7 @@ impl Tracked {
             } else {
                 ev.reason = "stream-interrupted";
             }
-            self.audit.emit(ev);
+            ev.emit();
         }
     }
 }

@@ -746,3 +746,53 @@ async fn empty_forwarded_for_falls_back_to_peer() {
         .unwrap();
     assert_eq!(p.event().await.client_ip, "127.0.0.1");
 }
+
+/// 繞過：不等回應就斷線 (上游已收到請求) 仍留下紀錄，不能藉此查詢上游而不留痕跡
+#[tokio::test]
+async fn requests_abandoned_before_the_response_are_audited() {
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({}))
+                .set_delay(std::time::Duration::from_secs(30)),
+        )
+        .mount(&up)
+        .await;
+    let single = format!("[npm]\nupstream = \"{0}/\"\nhosts = [\"{0}/\"]", up.uri());
+    let ordered = format!(
+        "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{0}/\"\nallow_http = true\n[[npm.upstreams]]\nname = \"pub\"\nurl = \"{0}/\"\nallow_http = true",
+        up.uri()
+    );
+    for (config, path, package) in [
+        (&single, "/npm/-/v1/search?text=EXFIL", None),
+        (&single, "/npm/react", Some("react")),
+        (&single, "/npm/react/-/react-19.0.0.tgz", Some("react")),
+        (&ordered, "/npm/react", Some("react")),
+        // 還在查擁有者時斷線
+        (&ordered, "/npm/react/-/react-19.0.0.tgz", Some("react")),
+    ] {
+        let mut p = Proxy::start(config).await;
+        let before = up.received_requests().await.unwrap().len();
+        let url = format!("{}{path}", p.base);
+        let request = tokio::spawn(p.http.get(url).send());
+        for _ in 0..100 {
+            if up.received_requests().await.unwrap().len() > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            up.received_requests().await.unwrap().len() > before,
+            "{path}: reached the upstream"
+        );
+        request.abort();
+        let _ = request.await;
+        p.http = reqwest::Client::new();
+        let ev = p.event().await;
+        assert_eq!(ev.path, path);
+        assert_eq!(ev.package.as_deref(), package, "{path}");
+        assert_eq!((ev.reason, ev.status, ev.complete), ("client-disconnected", 0, false));
+        assert!(p.events.try_recv().is_err(), "{path}: only one record");
+    }
+}

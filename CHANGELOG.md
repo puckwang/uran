@@ -154,6 +154,7 @@
 - 送出審查 (`review`) 與 `comment_on` 等 GitLab 較久時不再提早逾時
 - `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
 - miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
+- 套件請求的稽核：客戶端不等回應就斷線的請求也留下紀錄 (`client-disconnected`)
 
 ## [0.5.0] - 2026-12-22
 

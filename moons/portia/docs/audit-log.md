@@ -1,6 +1,6 @@
 # 稽核紀錄
 
-每個打到 `/{eco}/...` 的請求都留下一筆紀錄，包括被拒絕、找不到路由、上游失敗的請求。`/healthz` 不記錄。
+每個打到 `/{eco}/...` 的請求都留下一筆紀錄，包括被拒絕、找不到路由、上游失敗，以及客戶端沒等到回應就斷線的請求。`/healthz` 不記錄。
 
 ## 輸出
 
@@ -37,7 +37,7 @@
 | `decision` | string | `allow`、`deny` | |
 | `reason` | string | 決策原因 | 見下表 |
 | `upstream_status` | number? | 上游狀態碼 | 未請求上游時為 null |
-| `status` | number | 回給客戶端的狀態碼 | |
+| `status` | number | 回給客戶端的狀態碼 | 回應前就斷線時為 0 |
 | `bytes` | number | 回給客戶端的 body 大小 | |
 | `sha256` | string? | 回給客戶端的 body 的 sha256 | 套件檔即為檔案 hash |
 | `complete` | bool | 回應是否完整送出 | |
@@ -52,6 +52,7 @@
 | `learn-mode` | allow | 上游 | 不在白名單，但在 `learn.until_unix` 之前的學習模式期間 |
 | `not-package-scoped` | allow | 上游 | 非特定套件的請求 |
 | `stream-interrupted` | allow | 上游 | 套件檔傳送中斷，含 Portia 停止時還沒傳完的 |
+| `client-disconnected` | allow | 0 | 客戶端在 Portia 回應前斷線；請求可能已送到上游，`complete` 為 false |
 | `upstream-unreachable` | allow | 502 | 上游連線失敗 |
 | `upstream-body-error` | allow | 502 | 讀取上游 metadata 失敗 |
 | `metadata-too-large` | allow | 502 | 上游 metadata 超過 64 MB |
