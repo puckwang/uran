@@ -1604,6 +1604,9 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             json!({"key": "config", "op": "set", "changes": changes, "loosening": loose}),
         )?;
         new.save(&ctx.home).map_err(internal)?;
+        // managed-settings 等由設定產生的檔案：系統頁才看得出哪些環境需要套用
+        assets::write_build_dir(&ctx.home.build_dir(), &new, super::learn::portia_until(&ctx.home))
+            .map_err(internal)?;
     }
     // 提案綁定存檔後的 settings.toml
     let proposed = propose.len();
@@ -3820,6 +3823,32 @@ mod tests {
     fn cfg_set(c: &Context, changes: Value) -> Value {
         let line = json!({"id": 1, "op": "config.set", "actor": "uran", "args": {"changes": changes}}).to_string();
         call(c, &line)
+    }
+
+    /// 只影響 managed-settings 的設定存檔後立即寫出：系統頁據此列出要套用的環境，之後重建的容器用新的設定
+    #[test]
+    fn saved_settings_reach_the_managed_settings() {
+        let (_t, c) = ctx();
+        let managed = || {
+            let p = c.home.build_dir().join("config/managed-settings.json");
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+            v["permissions"].clone()
+        };
+        let set = |v: &str| {
+            let r = cfg_set(&c, json!([{"key": "agent.git_discard", "value": v}]));
+            assert_eq!(r["ok"], true, "{r}");
+        };
+        set("deny");
+        let denied = managed();
+        set("ask");
+        let asked = managed();
+        assert_ne!(denied, asked);
+        let has = |v: &Value, list: &str| v[list].to_string().contains("git reset --hard");
+        assert!(has(&denied, "deny") && !has(&denied, "ask"), "{denied}");
+        assert!(!has(&asked, "deny") && has(&asked, "ask"), "{asked}");
+        // 收緊同樣立即寫出
+        set("deny");
+        assert_eq!(managed(), denied);
     }
 
     /// 條款風險：儲存前的檢查 (B) 與狀態 (A、C)，不寫入；判斷與 CLI 相同 (crate::terms)

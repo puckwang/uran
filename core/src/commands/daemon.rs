@@ -854,25 +854,35 @@ pub fn holds_once(store: &Store, cfg: &GitlabConfig, link: &Oberon) -> Result<()
     })
 }
 
+/// 讀不到 GitLab 的項目：任務 → (失敗次數, 第一次失敗的時間)
+type ItemRetry = std::collections::HashMap<i64, (u32, Instant)>;
+/// 一直讀不到時多久後放棄 (同批次分派暫時失敗的約 30 分鐘)
+const ITEM_GIVE_UP: Duration = Duration::from_secs(30 * 60);
+/// 一輪最多幾個讀取失敗
+const ITEM_FAILURES_PER_ROUND: usize = 3;
+
 /// 使用者指定給 Agent 的 MR (`uran task add --mr`、WebUI)：以 oberon 取得資訊並檢查範圍、狀態與信任後放行；
-/// 不在範圍、不是開啟中或讀不到時取消 (原因寫在結果)
-pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
-    let Ok(list) = store.unresolved_item_requests() else {
+/// 不在範圍、不是開啟中時取消 (原因寫在結果)。暫時讀不到時留著，下一輪再讀，從第一次失敗起超過 `give_up` 才取消並通知
+fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon, retry: &mut ItemRetry, give_up: Duration) {
+    let Ok(mut list) = store.unresolved_item_requests() else {
         return;
     };
+    retry.retain(|id, _| list.iter().any(|t| t.id == *id));
+    // 失敗次數少的先讀：一直讀不到的項目不擋住其他的
+    list.sort_by_key(|t| retry.get(&t.id).map_or(0, |r| r.0));
+    let mut failed = 0;
     for t in list {
+        // GitLab 停住時每次讀取都要等逾時：一輪讀幾個就好，不拖住同一個 thread 的狀態更新
+        if failed >= ITEM_FAILURES_PER_ROUND {
+            break;
+        }
         let Some(e) = t.ext.clone() else { continue };
         let project = if e.project_id > 0 {
             e.project_id.to_string()
         } else {
             e.path.clone()
         };
-        let info = if e.kind == "issue" {
-            issue_info(env, link, &project, e.iid)
-        } else {
-            mr_info(env, link, &project, e.iid)
-        };
-        match info {
+        match read_item(env, link, &e.kind, &project, e.iid) {
             Ok(m) => {
                 let ext = crate::tasks::External {
                     kind: e.kind.clone(),
@@ -899,7 +909,29 @@ pub(super) fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon) {
             }
             Err(err) => {
                 let what = if e.kind == "issue" { "issue" } else { "merge request" };
-                let why = sanitize::terminal_safe(&err.0);
+                let temporary = err.temporary();
+                let why = sanitize::terminal_safe(&err.into_error().0);
+                if temporary {
+                    failed += 1;
+                    let r = retry.entry(t.id).or_insert((0, Instant::now()));
+                    r.0 += 1;
+                    if r.1.elapsed() < give_up {
+                        if r.0 == 1 {
+                            let _ =
+                                store.event(t.id, "uran", &format!("cannot read the {what} yet, will retry: {why}"));
+                        }
+                        continue;
+                    }
+                    // 同一批的內容相同，合併成一則
+                    let agent = t.assignee.as_deref().unwrap_or("uran");
+                    let _ = store.notice_replace_unseen(
+                        agent,
+                        "dispatch",
+                        &format!(
+                            "{agent}: GitLab could not be read for about 30 minutes, so tasks waiting for that check were cancelled (reasons in their results); reopen them in the Task List when GitLab is back"
+                        ),
+                    );
+                }
                 let _ = store.close(t.id, "uran", &format!("{what} not usable: {why}"));
                 dlog!("task {}: {what} not usable: {why}", t.id);
             }
@@ -959,13 +991,38 @@ fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads
 /// 使用者指定的 Issue (`uran task add --issue`、WebUI)：範圍、未排除、開啟中、建立者的信任
 /// (`gitlab.issue.allow_untrusted_creators`)。機密 Issue 由 oberon 拒絕
 fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
-    env.gitlab()
-        .require(env.gitlab().handles("issue"), kind_switch("issue"))?;
-    let v = link.call(
-        "issue_info",
+    read_item(env, link, "issue", project, iid).map_err(oberon::CallError::into_error)
+}
+
+/// [`mr_info`]、[`issue_info`]：錯誤分得出讀取暫時失敗 ([`oberon::CallError::temporary`]) 與確定不能用
+fn read_item(
+    env: &Env,
+    link: &Oberon,
+    kind: &str,
+    project: &str,
+    iid: u64,
+) -> std::result::Result<RelatedMr, oberon::CallError> {
+    let issue = kind == "issue";
+    if issue {
+        env.gitlab()
+            .require(env.gitlab().handles("issue"), kind_switch("issue"))
+            .map_err(oberon::CallError::Failed)?;
+    }
+    let v = link.call_checked(
+        if issue { "issue_info" } else { "mr_info" },
         json!({"project": project, "iid": iid}),
         oberon::COMMENT_TIMEOUT,
     )?;
+    if issue {
+        check_issue(env, iid, &v)
+    } else {
+        check_mr(env, project, iid, &v)
+    }
+    .map_err(oberon::CallError::Failed)
+}
+
+/// oberon `issue_info` 的結果 (檢查見 [`issue_info`])
+fn check_issue(env: &Env, iid: u64, v: &Value) -> Result<RelatedMr> {
     let invalid = || Error::new("oberon: invalid issue_info result");
     let project_id = v
         .get("project_id")
@@ -976,7 +1033,7 @@ fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<Relat
     if v.get("iid").and_then(Value::as_u64) != Some(iid) {
         return Err(invalid());
     }
-    in_scope(env, &v)?;
+    in_scope(env, v)?;
     if v.get("state").and_then(Value::as_str) != Some("opened") {
         return Err(Error::new(format!("{}#{iid} is not open", one_line(path, 255))));
     }
@@ -999,7 +1056,7 @@ fn issue_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<Relat
         title: one_line(v.get("title").and_then(Value::as_str).unwrap_or_default(), 150),
         author: author.to_string(),
         untrusted,
-        web_url: safe_web_url(env, &v),
+        web_url: safe_web_url(env, v),
         large: false,
         changes: None,
     })
@@ -1478,9 +1535,22 @@ fn already_used(ap: i64) -> Error {
 /// 送出經過核准關卡的 op：確定沒有送到或沒有改動 GitLab 時把這次用掉的核准還回去 (agent 以同一個 `approval_id` 重試)；
 /// 核准之前就用掉時不送出，錯誤說明上次的結果
 fn send_spent(store: &Store, env: &Env, spent: Spent, op: &str, args: Value, timeout: Duration) -> Result<Value> {
+    send_spent_round(store, env, spent, op, args, timeout, "")
+}
+
+/// 同 [`send_spent`]；`round` 見 [`Oberon::call_round`]
+fn send_spent_round(
+    store: &Store,
+    env: &Env,
+    spent: Spent,
+    op: &str,
+    args: Value,
+    timeout: Duration,
+    round: &str,
+) -> Result<Value> {
     let link = oberon_link(env);
     if let Spent::Before(id) = spent {
-        return Err(match link?.recorded(op, &args) {
+        return Err(match link?.recorded(op, &args, round) {
             Some(Ok(v)) => Error::new(format!(
                 "approval {id} was already used: this same request was sent and succeeded, so it was not sent again. Its result: {v}"
             )),
@@ -1489,7 +1559,7 @@ fn send_spent(store: &Store, env: &Env, spent: Spent, op: &str, args: Value, tim
         });
     }
     link.map_err(oberon::CallError::NotSent)
-        .and_then(|l| l.call_checked(op, args, timeout))
+        .and_then(|l| l.call_round(op, args, timeout, round))
         .map_err(|e| restore_spent(store, spent, e))
 }
 
@@ -1791,6 +1861,9 @@ fn at_line(position: &Value) -> String {
         _ => String::new(),
     }
 }
+
+/// MR 標題的字元數上限 (GitLab 的上限；miranda 的 schema 相同)
+const MAX_MR_TITLE: usize = 255;
 
 /// `create_mr` 的核准摘要：專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
 fn create_mr_summary(
@@ -2256,7 +2329,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             let draft = as_draft(env, &ext.kind, &mut call);
             let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
-            store.event(a.id, agent, &draft_event("comment", &out, draft))?;
+            // 重送的結果：第一次送出時已記過事件
+            if !replayed(&out) {
+                store.event(a.id, agent, &draft_event("comment", &out, draft))?;
+            }
             Ok(draft_note(out, draft))
         }
         "review" => {
@@ -2267,6 +2343,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 return Err(Error::new("review is only for merge requests"));
             }
             let link = oberon_link(env)?;
+            if matches!(a.action.as_str(), "approve" | "unapprove")
+                && a.body.as_deref().is_some_and(|b| !b.trim().is_empty())
+            {
+                return Err(Error::new(format!(
+                    "{} takes no body (it would not be posted): post it with comment, then call review again without body",
+                    a.action
+                )));
+            }
             match a.action.as_str() {
                 "request_changes" => {
                     env.gitlab().require(env.gitlab().allow.comment, "comment")?;
@@ -2285,8 +2369,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     };
                     let mut call = json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "body": body});
                     let draft = as_draft(env, "mr", &mut call);
-                    let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
-                    let event = draft_event("review request_changes", &out, draft);
+                    // MR 有新的 commit 後以同樣的文字再要求修改是新的一輪，不當成重送。讀不到 HEAD 時只比對內容
+                    let head = link
+                        .call(
+                            "mr_info",
+                            json!({"project": ext.project_id.to_string(), "iid": ext.iid}),
+                            oberon::COMMENT_TIMEOUT,
+                        )
+                        .ok()
+                        .and_then(|v| v["sha"].as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    let out = send_spent_round(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT, &head)?;
+                    let event = (!replayed(&out)).then(|| draft_event("review request_changes", &out, draft));
                     let mut out = draft_note(out, draft);
                     // 撤回 bot 先前的 approve (減少核准是安全的方向，不需核准)
                     let undone = if env.gitlab().allow.approve {
@@ -2299,7 +2393,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     } else {
                         Ok(())
                     };
-                    store.event(a.id, agent, &event)?;
+                    if let Some(event) = event {
+                        store.event(a.id, agent, &event)?;
+                    }
                     // 沒有 approve 可以撤回時 GitLab 回 404；其他的失敗：先前的 approve 可能還在
                     if let Err(e) = undone.or_else(|e| {
                         if e.0.contains("/unapprove: HTTP 404") {
@@ -2387,17 +2483,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         Some(a.approval_id)
                     };
                     let Some(approval_id) = approval_id else {
-                        let head = link.call(
-                            "mr_head",
-                            json!({"project_id": ext.project_id, "iid": ext.iid}),
-                            oberon::COMMENT_TIMEOUT,
-                        )?;
-                        let sha = head
-                            .get("sha")
-                            .and_then(Value::as_str)
-                            .filter(|h| valid_sha(h))
-                            .ok_or_else(|| Error::new("oberon: invalid mr_head result"))?
-                            .to_string();
+                        let sha = mr_head(link, &ext)?;
                         let out = link.call(
                             "review",
                             json!({"project_id": ext.project_id, "iid": ext.iid, "action": action,
@@ -2410,23 +2496,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     };
                     match approval_id {
                         None => {
-                            let head = link.call(
-                                "mr_head",
-                                json!({"project_id": ext.project_id, "iid": ext.iid}),
-                                oberon::COMMENT_TIMEOUT,
-                            )?;
-                            let sha = head
-                                .get("sha")
-                                .and_then(Value::as_str)
-                                .filter(|h| valid_sha(h))
-                                .ok_or_else(|| Error::new("oberon: invalid mr_head result"))?;
+                            let sha = mr_head(link, &ext)?;
                             let id = store.request_approval(
                                 a.id,
                                 agent,
                                 &gate,
-                                &review_hash(sha),
+                                &review_hash(&sha),
                                 &format!("{action} MR !{} ({sha}) in {}", ext.iid, ext.path),
-                                sha,
+                                &sha,
                             )?;
                             notify_state(store, env, a.id, "awaiting-approval");
                             Ok(pending(id))
@@ -2873,8 +2950,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .chars()
                 .filter(|c| !crate::sanitize::is_unsafe(*c))
                 .map(|c| if c.is_whitespace() { ' ' } else { c })
-                .take(200)
                 .collect();
+            if title.trim().chars().count() > MAX_MR_TITLE {
+                return Err(Error::new(format!(
+                    "title is longer than {MAX_MR_TITLE} characters (the GitLab limit); shorten it"
+                )));
+            }
             if title.trim().is_empty() || sanitize::leaks_secret(&title, env.secrets()?) {
                 return Err(Error::new("invalid title"));
             }
@@ -3967,7 +4048,7 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
     let draft = as_draft(env, &a.kind, &mut call);
     let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
     // 沒有任務可以列出這則 draft：以通知告訴使用者去審查、發布 (留言已建立：通知寫不進去只記 log)
-    if draft {
+    if draft && !replayed(&out) {
         let text = format!(
             "{agent} saved a draft comment on {item}; review and publish it on GitLab {}",
             safe_web_url(env, &info)
@@ -4006,9 +4087,32 @@ fn draft_event(source: &str, out: &Value, draft: bool) -> String {
     }
 }
 
-/// draft 時告訴 agent：留言還沒發出，由使用者送出 (agent 沒有送出的 tool)
+/// 30 分鐘內重送的同樣請求：沒有再送出，`out` 是上次的結果
+fn replayed(out: &Value) -> bool {
+    out.get("replayed") == Some(&Value::Bool(true))
+}
+
+/// MR 目前的 HEAD (完整的 commit SHA)
+fn mr_head(link: &Oberon, ext: &crate::tasks::External) -> Result<String> {
+    link.call(
+        "mr_head",
+        json!({"project_id": ext.project_id, "iid": ext.iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?
+    .get("sha")
+    .and_then(Value::as_str)
+    .filter(|h| valid_sha(h))
+    .map(str::to_string)
+    .ok_or_else(|| Error::new("oberon: invalid mr_head result"))
+}
+
+/// 告訴 agent：重送的沒有再貼出；draft 的留言還沒發出，由使用者送出 (agent 沒有送出的 tool)
 fn draft_note(mut out: Value, draft: bool) -> Value {
-    if draft && let Some(o) = out.as_object_mut() {
+    if replayed(&out) {
+        out["note"] = json!(
+            "not posted again: the same request already succeeded in the last 30 minutes, and this is its result; change the text to post another"
+        );
+    } else if draft && let Some(o) = out.as_object_mut() {
         o.insert(
             "note".into(),
             json!("saved as a draft note (gitlab.mr.comment_draft): the user reviews and publishes it"),
@@ -4178,11 +4282,11 @@ fn one_line(s: &str, max: usize) -> String {
 /// oberon `mr_info` 的結果：core 再檢查一次範圍、`state == opened`、建立者信任 (不在名單且未允許時拒絕)、
 /// 檔案數 (超過上限且 `gitlab.mr.large_mr = "skip"` 時拒絕)。
 fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedMr> {
-    let v = link.call(
-        "mr_info",
-        json!({"project": project, "iid": iid}),
-        oberon::COMMENT_TIMEOUT,
-    )?;
+    read_item(env, link, "mr", project, iid).map_err(oberon::CallError::into_error)
+}
+
+/// oberon `mr_info` 的結果 (檢查見 [`mr_info`])
+fn check_mr(env: &Env, project: &str, iid: u64, v: &Value) -> Result<RelatedMr> {
     let invalid = || Error::new("oberon: invalid mr_info result");
     let project_id = v
         .get("project_id")
@@ -4219,7 +4323,7 @@ fn mr_info(env: &Env, link: &Oberon, project: &str, iid: u64) -> Result<RelatedM
             "{path}!{iid}: its author is not in the mr trusted users (gitlab.mr.allow_untrusted_creators is off)"
         )));
     }
-    let web_url = safe_web_url(env, &v);
+    let web_url = safe_web_url(env, v);
     // 檔案數：沒有值 (GitLab 尚未計算) 時不算超過；不是字串時視為錯誤 (fail closed)
     let changes = match v.get("changes") {
         None | Some(Value::Null) => None,
@@ -5171,74 +5275,86 @@ fn write_reply<W: Write>(writer: &std::sync::Mutex<W>, reply: &str) -> Result<()
 
 /// 清洗後的留言上限 (與 oberon 的 `MAX_COMMENT` 相同)
 const MAX_SANITIZED_COMMENT: usize = 512 * 1024;
-/// 同時進行的慢請求 (checkout、comment) 上限：超過時立即拒絕，避免一個 agent 耗盡 thread 與 SQLite 連線
-pub const MAX_SLOW: usize = 4;
+/// 同時進行的慢請求上限 (全部, 每個 agent)：超過時立即拒絕，避免耗盡 thread 與 SQLite 連線。
+/// 一個 agent 不能占滿；數分鐘的 clone、push 另計，不擋住數秒的讀取、留言與 `claim_task`
+const TRANSFER_SLOTS: (usize, usize) = (6, 3);
+const SLOW_SLOTS: (usize, usize) = (8, 4);
+
+/// 可能數分鐘的 op (oberon 傳輸 repo 的內容)
+const TRANSFER_OPS: &[&str] = &["checkout", "clone", "fetch_repo", "push"];
 
 /// 需要等 oberon 的請求 (clone 可能數分鐘)：另開 thread 與 SQLite 連線處理，不阻塞其他 agent。
-fn is_slow(line: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(line)
-        .ok()
-        .and_then(|v| {
-            v.get("op").and_then(Value::as_str).map(|op| {
-                // 帶 target 的 spawn_thread 向 oberon 讀取 MR、Issue
-                (op == "spawn_thread" && v.pointer("/args/target").is_some_and(|t| !t.is_null()))
-                    || matches!(
-                        op,
-                        "checkout"
-                        // 讀整份 transcript
-                        | "usage_report"
-                        | "fetch_discussion"
-                        | "clone"
-                        | "fetch_repo"
-                        | "comment"
-                        | "review"
-                        | "issue_update"
-                        | "mr_update"
-                        | "link_repo"
-                        | "push"
-                        | "create_mr"
-                        | "request_related_mrs"
-                        | "read_mr"
-                        | "read_threads"
-                        | "resolve_thread"
-                        | "mr_versions"
-                        | "read_issue"
-                        | "read_reports"
-                        | "search_code"
-                        | "list_projects"
-                        | "list_mrs"
-                        | "list_issues"
-                        | "list_branches"
-                        | "list_pipelines"
-                        | "comment_on"
-                        // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
-                        | "checklist_gen"
-                        // 可能在容器內確認載入了 API key (Env::key_ok)
-                        | "claim_task"
-                        | "transfer_task"
-                    )
-            })
-        })
-        .unwrap_or(false)
+/// 回傳 (是否為 [`TRANSFER_OPS`], 請求的 agent)；不用等的請求為 `None`
+fn slow_request(line: &[u8]) -> Option<(bool, String)> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let op = v.get("op")?.as_str()?;
+    // 帶 target 的 spawn_thread 向 oberon 讀取 MR、Issue
+    let slow = (op == "spawn_thread" && v.pointer("/args/target").is_some_and(|t| !t.is_null()))
+        || TRANSFER_OPS.contains(&op)
+        || matches!(
+            op,
+            // 讀整份 transcript
+            "usage_report"
+            | "fetch_discussion"
+            | "comment"
+            | "review"
+            | "issue_update"
+            | "mr_update"
+            | "link_repo"
+            | "create_mr"
+            | "request_related_mrs"
+            | "read_mr"
+            | "read_threads"
+            | "resolve_thread"
+            | "mr_versions"
+            | "read_issue"
+            | "read_reports"
+            | "search_code"
+            | "list_projects"
+            | "list_mrs"
+            | "list_issues"
+            | "list_branches"
+            | "list_pipelines"
+            | "comment_on"
+            // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
+            | "checklist_gen"
+            // 可能在容器內確認載入了 API key (Env::key_ok)
+            | "claim_task"
+            | "transfer_task"
+        );
+    slow.then(|| {
+        let agent = v.get("agent").and_then(Value::as_str).unwrap_or_default();
+        (TRANSFER_OPS.contains(&op), agent.to_string())
+    })
 }
 
-/// 慢請求 (checkout、comment、push…) 的名額：同時最多 [`MAX_SLOW`] 個。
-/// 名額在 [`Slot`] drop 時歸還 (處理途中 panic 也會歸還)。
-struct Slot<'a>(&'a std::sync::atomic::AtomicUsize);
+/// 進行中的慢請求 (同 [`slow_request`] 的回傳)
+#[derive(Default)]
+struct Slots(std::sync::Mutex<Vec<(bool, String)>>);
+
+/// 慢請求的名額；drop 時歸還 (處理途中 panic 也會歸還)
+struct Slot<'a>(&'a Slots, (bool, String));
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = g.iter().position(|x| *x == self.1) {
+            g.swap_remove(i);
+        }
     }
 }
 
-fn try_acquire(slow: &std::sync::atomic::AtomicUsize) -> Option<Slot<'_>> {
-    use std::sync::atomic::Ordering;
-    if slow.fetch_add(1, Ordering::SeqCst) >= MAX_SLOW {
-        slow.fetch_sub(1, Ordering::SeqCst);
-        return None;
+impl Slots {
+    /// 名額已滿 (全部或這個 agent 的) 時為 `None`
+    fn acquire(&self, want: (bool, String)) -> Option<Slot<'_>> {
+        let (all, each) = if want.0 { TRANSFER_SLOTS } else { SLOW_SLOTS };
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.iter().filter(|x| x.0 == want.0).count() >= all || g.iter().filter(|x| **x == want).count() >= each {
+            return None;
+        }
+        g.push(want.clone());
+        Some(Slot(self, want))
     }
-    Some(Slot(slow))
 }
 
 /// 處理一條控制連線直到結束；讀到超過上限的行即中斷 (fail closed)。
@@ -5251,19 +5367,31 @@ pub fn serve<R: Read, W: Write + Send>(
     writer: W,
 ) -> Result<()> {
     let writer = std::sync::Mutex::new(writer);
-    let slow = std::sync::atomic::AtomicUsize::new(0);
+    let slow = Slots::default();
     let mut reader = BufReader::new(reader);
     std::thread::scope(|scope| {
         loop {
             match read_line(&mut reader, MAX_LINE) {
                 Ok(None) => return Ok(()),
-                Ok(Some(line)) if is_slow(&line) => {
-                    let Some(slot) = try_acquire(&slow) else {
+                Ok(Some(line)) => {
+                    let Some(want) = slow_request(&line) else {
+                        if let Some(reply) = handle_line(store, env, &line) {
+                            write_reply(&writer, &reply)?;
+                        }
+                        continue;
+                    };
+                    let what = if want.0 {
+                        "checkout, clone or push"
+                    } else {
+                        "GitLab or task"
+                    };
+                    let Some(slot) = slow.acquire(want) else {
                         if let Some(id) = serde_json::from_slice::<Value>(&line)
                             .ok()
                             .and_then(|v| v.get("id")?.as_u64())
                         {
-                            let busy = json!({"id": id, "ok": false, "error": "too many checkout/comment requests in progress; retry later"});
+                            let busy = json!({"id": id, "ok": false,
+                                "error": format!("too many {what} requests in progress (yours or in total); wait for one to finish, then retry")});
                             write_reply(&writer, &busy.to_string())?;
                         }
                         continue;
@@ -5286,11 +5414,6 @@ pub fn serve<R: Read, W: Write + Send>(
                             let _ = write_reply(writer, &r);
                         }
                     });
-                }
-                Ok(Some(line)) => {
-                    if let Some(reply) = handle_line(store, env, &line) {
-                        write_reply(&writer, &reply)?;
-                    }
                 }
                 Err(e) => return Err(Error::io("control channel", e)),
             }
@@ -5689,13 +5812,14 @@ pub fn run(ctx: &Context) -> Result<()> {
             });
             // 大 MR 的確認結果、使用者取消的任務：每 30 秒處理一次
             scope.spawn(move || {
+                let mut retry = ItemRetry::new();
                 loop {
                     std::thread::sleep(Duration::from_secs(30));
                     if !link.connected_now() {
                         continue;
                     }
                     let res = Store::open(&ctx.home).and_then(|s| {
-                        resolve_item_requests(&s, env_ref, link);
+                        resolve_item_requests(&s, env_ref, link, &mut retry, ITEM_GIVE_UP);
                         holds_once(&s, &env_ref.gitlab(), link)
                     });
                     if let Err(e) = res {
@@ -6058,7 +6182,7 @@ fn binary_id_from(assets: &str, exe: Option<(u64, u128)>) -> String {
 }
 
 /// daemon 讀入的設定 (GitLab 與 WebUI 設定、已設定的秘密、workspace 的位置、agent 容器的 compose 變數、
-/// `db.enabled`) 的 hash
+/// `db.enabled`、`engine`) 的 hash
 pub fn config_stamp(ctx: &Context) -> Result<String> {
     config_stamp_of(&ctx.home, &ctx.cfg)
 }
@@ -6084,6 +6208,8 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     }
     buf.push(0);
     buf.push(u8::from(cfg.db.enabled));
+    // daemon 啟動時偵測一次容器引擎：改了要重啟，否則繼續操作舊的
+    buf.extend_from_slice(format!("engine={:?}", cfg.engine).as_bytes());
     let (found, unreadable) = known_secrets(home, cfg);
     for s in found {
         buf.push(0);
@@ -6190,7 +6316,9 @@ mod bounds {
     /// 會等 oberon 或容器的 op 不佔控制通道的 thread
     #[test]
     fn requests_that_wait_are_slow() {
-        let slow = |op: &str, args: Value| is_slow(json!({"id": 1, "op": op, "args": args}).to_string().as_bytes());
+        let slow = |op: &str, args: Value| {
+            slow_request(json!({"id": 1, "op": op, "args": args}).to_string().as_bytes()).is_some()
+        };
         assert!(slow(
             "spawn_thread",
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
@@ -6210,30 +6338,42 @@ mod bounds {
         }
     }
 
+    /// 一個 agent 占滿自己的名額時，其他 agent 與它自己的另一類請求照常；全部的上限不能以不同的 agent 名稱繞過
     #[test]
-    fn slow_requests_are_capped_at_four() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let slow = AtomicUsize::new(0);
-        let mut held: Vec<_> = (0..MAX_SLOW)
-            .map(|i| try_acquire(&slow).unwrap_or_else(|| panic!("slot {i}")))
+    fn slow_requests_are_capped_per_agent_and_in_total() {
+        let want = |op: &str, agent: &str| {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": {}}).to_string();
+            slow_request(line.as_bytes()).unwrap()
+        };
+        let slots = Slots::default();
+        let get = |op: &str, agent: &str| slots.acquire(want(op, agent));
+        let mut held: Vec<_> = ["push", "clone", "checkout"]
+            .iter()
+            .map(|op| get(op, "a").unwrap())
             .collect();
-        assert!(try_acquire(&slow).is_none(), "fifth is refused");
-        assert_eq!(slow.load(Ordering::SeqCst), MAX_SLOW, "refusal does not leak a slot");
+        assert!(get("fetch_repo", "a").is_none(), "one agent has at most 3 transfers");
+        assert!(get("comment", "a").is_some() && get("claim_task", "a").is_some());
+        for op in ["push", "claim_task", "comment", "read_mr", "usage_report"] {
+            assert!(get(op, "b").is_some(), "{op}: another agent is not blocked");
+        }
+        held.extend((0..3).map(|_| get("clone", "b").unwrap()));
+        assert!(get("clone", "c").is_none(), "6 transfers in total");
         held.pop();
-        assert!(
-            try_acquire(&slow).is_some(),
-            "a released slot can be reused (and is released again)"
-        );
+        assert!(get("clone", "c").is_some(), "a released slot can be reused");
         drop(held);
-        assert_eq!(slow.load(Ordering::SeqCst), 0);
-        assert_eq!(MAX_SLOW, 4);
+        let held: Vec<_> = (0..8)
+            .map(|i| get("comment", if i < 4 { "a" } else { "b" }).unwrap())
+            .collect();
+        assert!(get("comment", "c").is_none(), "8 others in total");
+        assert!(get("push", "a").is_some());
+        drop(held);
         // 處理途中 panic 也會歸還名額
         let r = std::panic::catch_unwind(|| {
-            let _s = try_acquire(&slow).unwrap();
+            let _s = get("push", "a").unwrap();
             panic!("handler failed");
         });
         assert!(r.is_err());
-        assert_eq!(slow.load(Ordering::SeqCst), 0, "slot returned after a panic");
+        assert!(slots.0.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -9141,6 +9281,156 @@ mod tests {
         assert_eq!(draft_event("comment", &json!({"draft_id": 9}), false), "comment");
     }
 
+    /// 使用者指定的 MR、Issue：GitLab 暫時讀不到時留著重試 (事件只記一次)，超過期限才取消並通知一次；
+    /// 確定不能用的 (不在範圍、404、已關閉) 立即取消
+    #[test]
+    fn item_requests_survive_temporary_gitlab_errors() {
+        let (_t, s) = store();
+        let reply: Arc<Mutex<std::result::Result<Value, String>>> = Arc::new(Mutex::new(Ok(Value::Null)));
+        let r2 = reply.clone();
+        let env = gitlab_env(Oberon::fake(move |_, _| r2.lock().unwrap().clone()));
+        let link = env.oberon.as_deref().unwrap();
+        let mut retry = ItemRetry::new();
+        let long = ITEM_GIVE_UP;
+        let set = |r: std::result::Result<Value, &str>| *reply.lock().unwrap() = r.map_err(str::to_string);
+        let status = |id: i64| s.get(id).unwrap().unwrap().status;
+        let add = |iid: u64| s.add_item_request("mr", "7", iid, Some("main"), "").unwrap();
+        let id = add(3);
+        for e in [
+            "not sent: GET /projects/7: HTTP 502 (retryable)",
+            "not sent: GET /projects/7: HTTP 429 (retryable, retry after 3s)",
+            "not sent: GET /projects/7: out of time (retryable)",
+            "not initialized",
+        ] {
+            set(Err(e));
+            resolve_item_requests(&s, &env, link, &mut retry, long);
+            let t = s.get(id).unwrap().unwrap();
+            assert!(t.status == Status::Queued && t.held, "{e}");
+        }
+        let events = s.task_events(id, 50).unwrap();
+        let waits = events.iter().filter(|e| e.2.contains("will retry")).count();
+        assert_eq!((retry[&id].0, waits), (4, 1));
+        // GitLab 恢復：照常放行
+        set(Ok(
+            json!({"project_id": 7, "path": "g/p", "iid": 3, "state": "opened", "author": "alice", "title": "t"}),
+        ));
+        resolve_item_requests(&s, &env, link, &mut retry, long);
+        assert!(!s.get(id).unwrap().unwrap().held);
+        // 確定不能用的：立即取消，不重試。訊息中段含同樣的字也不算暫時的
+        for (iid, r) in [
+            (4, Err("GET /projects/7/merge_requests/4: HTTP 404")),
+            (5, Err("GET /x: HTTP 403 not sent: ")),
+            (
+                6,
+                Ok(json!({"project_id": 8, "path": "g/q", "iid": 6, "state": "opened", "author": "alice"})),
+            ),
+            (
+                7,
+                Ok(json!({"project_id": 7, "path": "g/p", "iid": 7, "state": "merged", "author": "alice"})),
+            ),
+        ] {
+            let id = add(iid);
+            set(r);
+            resolve_item_requests(&s, &env, link, &mut retry, long);
+            assert_eq!(status(id), Status::Cancelled, "{iid}");
+        }
+        assert!(s.notices(10).unwrap().is_empty());
+        // 超過期限：取消並通知，同一批只有一則；一輪只讀幾個，其餘的下一輪
+        set(Err("not sent: GET /projects/7: HTTP 503 (retryable)"));
+        let ids: Vec<i64> = (10..15).map(add).collect();
+        let open = || ids.iter().filter(|i| status(**i) == Status::Queued).count();
+        resolve_item_requests(&s, &env, link, &mut retry, Duration::ZERO);
+        assert_eq!(open(), 2);
+        resolve_item_requests(&s, &env, link, &mut retry, Duration::ZERO);
+        assert_eq!(open(), 0);
+        assert!(s.get(ids[0]).unwrap().unwrap().result.unwrap().contains("HTTP 503"));
+        let notes = s.notices(10).unwrap();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].text.contains("GitLab could not be read"));
+    }
+
+    /// request_changes：同一個 HEAD 重送時不再貼出、不重複記事件並告訴 agent；有新的 commit 後同樣的文字照常貼出
+    #[test]
+    fn request_changes_is_posted_again_after_new_commits() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let sha = Arc::new(Mutex::new("a".repeat(40)));
+        let posted = Arc::new(Mutex::new(0));
+        let (h, p) = (sha.clone(), posted.clone());
+        let env = gitlab_env(Oberon::fake(move |op, _| {
+            Ok(match op {
+                "mr_info" => json!({"project_id": 7, "path": "g/p", "sha": *h.lock().unwrap()}),
+                "comment" => {
+                    *p.lock().unwrap() += 1;
+                    json!({"note_id": 1})
+                }
+                _ => json!({}),
+            })
+        }));
+        let call = || call_op(&s, &env, "review", json!({"id": mr, "action": "request_changes"}));
+        let events = || {
+            let e = s.task_events(mr, 50).unwrap();
+            e.iter().filter(|e| e.2 == "review request_changes").count()
+        };
+        assert_eq!(call()["ok"], true);
+        let again = call();
+        assert_eq!(again["result"]["replayed"], true, "{again}");
+        assert!(again["result"]["note"].as_str().unwrap().contains("not posted again"));
+        assert_eq!((*posted.lock().unwrap(), events()), (1, 1));
+        *sha.lock().unwrap() = "b".repeat(40);
+        assert!(call()["result"].get("replayed").is_none());
+        assert_eq!((*posted.lock().unwrap(), events()), (2, 2));
+    }
+
+    /// 使用者刪除 draft 後，agent 重送同樣的留言會再建立一則；沒刪除時不重複建立，也不重複記事件
+    #[test]
+    fn deleted_drafts_can_be_created_again() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let next = Arc::new(Mutex::new(8));
+        let mut env = gitlab_env(Oberon::fake(move |_, _| {
+            let mut n = next.lock().unwrap();
+            *n += 1;
+            Ok(json!({"draft_id": *n, "draft": true}))
+        }));
+        env.gitlab.mr.comment_draft = true;
+        let comment = || call_op(&s, &env, "comment", json!({"id": mr, "body": "fix this"}))["result"].clone();
+        assert_eq!(comment()["draft_id"], 9);
+        let link = env.oberon.as_ref().unwrap();
+        link.forget_draft(8);
+        s.event(mr, "web:alice", "draft deleted 9").unwrap();
+        // 重送的結果不讓已刪除的 draft 再列為待處理
+        let again = comment();
+        assert_eq!((&again["draft_id"], &again["replayed"]), (&json!(9), &json!(true)));
+        assert!(s.open_drafts().unwrap().is_empty());
+        link.forget_draft(9);
+        let new = comment();
+        assert_eq!(new["draft_id"], 10);
+        assert!(new.get("replayed").is_none(), "{new}");
+        assert_eq!(s.open_drafts().unwrap().len(), 1);
+    }
+
+    /// approve、unapprove 帶說明時拒絕 (不會貼出)，不請求核准
+    #[test]
+    fn approve_refuses_text_that_would_be_dropped() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let env = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));
+        for action in ["approve", "unapprove"] {
+            let r = call_op(
+                &s,
+                &env,
+                "review",
+                json!({"id": mr, "action": action, "body": "checked"}),
+            );
+            assert!(r["error"].as_str().unwrap().contains("takes no body"), "{r}");
+        }
+        assert!(calls.lock().unwrap().is_empty() && s.approvals(true).unwrap().is_empty());
+        let r = call_op(&s, &env, "review", json!({"id": mr, "action": "approve"}));
+        assert!(r["result"]["pending_approval"].is_i64(), "{r}");
+    }
+
     /// gitlab.mr.comment_draft：MR 的 comment、request_changes、comment_on 帶 `draft` (清洗與前後綴照舊)，Issue 不帶；
     /// reviewed 不送 agent 的內容、帶 keep_drafts；關閉時都不帶
     #[test]
@@ -11968,6 +12258,14 @@ mod tests {
         let r = call_op(&s, &env, "create_mr", args);
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(sent_ops(&calls, "create_mr")[0]["project_id"], 7);
+        // 標題最多 255 個字元 (GitLab 的上限)：剛好時完整送出，超過時拒絕而不是截斷
+        env.gitlab.approval.create_mr = "auto".into();
+        let title = |n: usize| json!({"id": id, "branch": "feat", "title": "題".repeat(n), "description": "d"});
+        assert_eq!(call_op(&s, &env, "create_mr", title(255))["ok"], true);
+        assert_eq!(sent_ops(&calls, "create_mr")[1]["title"], "題".repeat(255));
+        let r = call_op(&s, &env, "create_mr", title(256));
+        assert!(r["error"].as_str().unwrap().contains("longer than 255"), "{r}");
+        assert_eq!(sent_ops(&calls, "create_mr").len(), 2);
     }
 
     /// 等待核准期間有別的討論串觸發併入時，核准的留言仍回在請求當時的那一串
@@ -13174,6 +13472,10 @@ mod tests {
             config_stamp(&ctx("/Volumes/Other/agents")).unwrap()
         );
         assert!(config_stamp(&ctx("relative")).is_err(), "invalid value fails closed");
+        // 換了容器引擎：daemon 啟動時偵測一次，也要重新啟動
+        let mut docker = a.cfg.clone();
+        docker.engine = crate::config::EnginePref::Docker;
+        assert_ne!(config_stamp(&a).unwrap(), config_stamp_of(&a.home, &docker).unwrap());
     }
 
     /// binary 換了 (版號、內嵌資源或執行檔不同) 時 stamp 不同，daemon 重新啟動；相同時不重啟

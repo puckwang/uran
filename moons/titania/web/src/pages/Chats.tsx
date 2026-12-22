@@ -298,10 +298,20 @@ const GitlabUrl = createContext<{ url: string | null; projects: ReadonlyMap<numb
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
 function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
   const threads = useContext(ThreadsOf);
+  const lines = noticeLines(text);
+  if (lines[0]?.kind === "unsent") {
+    return (
+      <div className="ch-bubble">
+        <span className="ch-from">沒有送出</span>
+        {lines[0].text}
+        <MsgCopy text={lines[0].text} />
+      </div>
+    );
+  }
   return (
     <div className="ch-notice">
-      {noticeLines(text).map((l, i) => {
-        if (l.kind === "text") return <p key={i}>{l.text}</p>;
+      {lines.map((l, i) => {
+        if (l.kind !== "thread") return <p key={i}>{l.text}</p>;
         const t = threads.find((c) => c.id === l.id);
         const label = WAKE_TEXT[l.state];
         return (
@@ -1360,9 +1370,15 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
   return (
     <section ref={card} tabIndex={-1} className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label={st === "ask" ? "權限詢問" : `權限詢問：${PERMIT_TEXT[st].text}`}>
       <div className="ch-permit-h">
-        <span>
-          要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？
-        </span>
+        {it.auto === undefined ? (
+          <span>
+            要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？
+          </span>
+        ) : (
+          <span>
+            <strong>{it.tool}</strong> 依先前的允許執行
+          </span>
+        )}
         <span className="sp" />
         {st === "ask" && permit && (
           <span className="ch-left num" title={formatMs(permit.expires_ms)}>
@@ -1417,7 +1433,13 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       ) : (
         st !== "ask" && (
           <p className="ch-permit-r">
-            <Dot tone={PERMIT_TEXT[st].tone}>{PERMIT_TEXT[st].text}</Dot>
+            <Dot tone={PERMIT_TEXT[st].tone}>{it.auto === undefined ? PERMIT_TEXT[st].text : "已自動允許"}</Dot>
+            {it.auto !== undefined && (
+              <span className="dim">
+                {" "}
+                · 規則 <span className="mono">{it.auto}</span>
+              </span>
+            )}
             {it.answeredMs !== null && <span className="dim"> · {shortTime(it.answeredMs)}</span>}
           </p>
         )

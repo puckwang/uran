@@ -36,7 +36,7 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - core daemon 確認範圍、開啟中與建立者信任後才放行
     - 建立者信任依 `allow_untrusted_creators`
     - Issue 另要 `gitlab.allow.process_issue`，機密 Issue 拒絕
-    - 不符或讀不到時關閉並寫明原因
+    - 不符時關閉並寫明原因；GitLab 暫時讀不到 (斷線、逾時、限流、5xx) 時每 30 秒重試，約 30 分鐘後才關閉，並在 WebUI 通知
     - 同一個 MR 已有進行中的任務時拒絕
 - `questions`、`answer`：agent 以 `ask_human` 提問時，任務回到 `queued`，等回答後只交給它
     - 回答 ≤ 4000 字元，只能回答一次

@@ -164,12 +164,12 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - WebUI 的開始與分派以同一把鎖確認空位到記錄執行，不會同時佔用同一個空位
     - 不受信任的任務不自動開始：開始前檢查，移出佇列
     - 任務被保留 (`held`，例如還在確認範圍與信任) 時留在佇列；Agent 或使用者不存在、任務已不是等待這個 Agent、不能從 WebUI 開始時移出佇列，任務事件記原因
-    - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
-    - 同一個 Agent 連續 2 次在 5 分鐘內以錯誤結束 (配額用完、API 過載等) 時，暫停它的佇列 15 分鐘並通知你；之後每再失敗一次加倍，最多 2 小時
+    - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入、稽核寫不進去) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
+    - 同一個 Agent 連續 2 次在 5 分鐘內以錯誤結束 (配額用完、API 過載等) 時，暫停它的佇列 15 分鐘並通知你；之後每再失敗一次加倍，最多 2 小時。排隊中的任務在事件記下暫停到幾點；修好原因後手動開始其中一個，成功後佇列就繼續
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器
-    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
+    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)

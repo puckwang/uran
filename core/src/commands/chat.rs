@@ -267,6 +267,15 @@ pub fn cleaned(s: &str) -> String {
     chats::clean(s, &mask_fn).0
 }
 
+/// `user`、`notice` 事件：文字同 [`cleaned`]，超過長度上限時標示 `truncated`
+pub fn cleaned_event(kind: &str, text: &str) -> ChatEvent {
+    let (text, truncated) = chats::clean(text, &mask_fn);
+    ChatEvent {
+        truncated,
+        ..chats::event(kind, Some(text))
+    }
+}
+
 /// 新的對話 id、權限詢問 id：UUID v4 (小寫)。讀不到亂數時拒絕
 pub fn new_uuid() -> Result<String> {
     let mut b = [0u8; 16];
@@ -590,12 +599,12 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     // 開始之後的錯誤一律把回合記為失敗 (不留下沒有程序的 `running`)
     let mut first = Vec::new();
     if let Some(n) = spec.notice {
-        first.push(chats::event("notice", Some(chats::clean(n, &mask_fn).0)));
+        first.push(cleaned_event("notice", n));
     }
     if let Some(t) = spec.user_text {
         first.push(ChatEvent {
             from: spec.from.map(str::to_string),
-            ..chats::event("user", Some(chats::clean(t, &mask_fn).0))
+            ..cleaned_event("user", t)
         });
     }
     let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec));
@@ -1363,9 +1372,12 @@ pub fn permit_ask(
             let a = l.ask.as_ref().ok_or_else(refused)?;
             let (rid, rule) = (a.request_id.clone(), a.grantable.clone().unwrap_or_default());
             let target = target_of(&a.input).unwrap_or_default();
+            // 沒有詢問過：帶目標路徑 (`input`) 與規則 (`text`)，畫面上看得出改了什麼、為何允許
             let ev = ChatEvent {
                 tool: Some(a.tool.clone()),
                 allow: Some(true),
+                input: Some(cleaned(&target)),
+                text: Some(rule.clone()),
                 ..chats::event("permit", None)
             };
             let (chat, turn) = (l.chat.clone(), l.turn);
@@ -1683,7 +1695,9 @@ fn show_event(e: &ChatEvent, clock: &time::Clock) -> String {
                 Some(false) => "denied",
                 None => "asking",
             };
-            format!("{head} {tool} {answer} {text}")
+            // 自動允許的帶目標路徑 (`input`)；詢問的完整輸入不列
+            let target = e.input.as_deref().filter(|_| e.allow.is_some()).map(clean);
+            format!("{head} {tool} {answer} {} {text}", target.unwrap_or_default())
         }
         "user" if e.from.is_some() => format!(
             "{head} (from {}) {text}",
@@ -2642,6 +2656,11 @@ exit 1"#,
                 .iter()
                 .any(|n| n.kind == "grant" && n.text.contains("/workspace/q/CLAUDE.md"))
         );
+        // 對話的事件：看得出改了哪個檔案、依哪條規則
+        let e = events(&f, &c.id).pop().unwrap();
+        assert_eq!((e.kind.as_str(), e.allow), ("permit", Some(true)));
+        assert_eq!(e.input.as_deref(), Some("/workspace/q/CLAUDE.md"));
+        assert_eq!(e.text.as_deref(), Some(rule));
         // .claude/ 是另一條規則，仍要詢問
         let rid = edit(&f.cfg, "/workspace/q/.claude/settings.json").unwrap();
         assert_eq!(permit_poll("main", &session, &rid), json!({"pending": true}));
@@ -3345,6 +3364,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         narrower.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into()]);
         super::super::threads::approve_due(&s, &narrower, now + 100_000);
         assert_eq!(s.approval(ci).unwrap().unwrap().status, "pending");
+        // 先前的通知說會自動執行：另外通知你要自己決定
+        let n = s.notices(1).unwrap().remove(0);
+        assert_eq!((n.kind.as_str(), n.approval_id), ("parent", None));
+        assert!(
+            n.text
+                .contains(&format!("approval {ci} (push ci) was not approved automatically")),
+            "{}",
+            n.text
+        );
         // 你在 30 秒內拒絕：到期後仍是拒絕
         let c2 = ask("gitlab comment", "", "h2", &ts);
         from(&session, Some(&ip), yes(c2)).unwrap();

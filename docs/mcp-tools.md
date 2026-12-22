@@ -28,9 +28,11 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁
     - `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁
     - `read_threads`：留言過多的 thread 有 `next_note_offset` 時，以 `offset` (該 thread) 加 `note_offset` 讀其餘留言
-- **重送**：`comment`、`create_mr` 送出的內容相同時，30 分鐘內不再送出 (`review`、`issue_update`、`mr_update` 重送的結果相同，照常送出)
-    - 成功過的回傳上次的結果並標 `replayed`；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
+- **重送**：`comment`、`create_mr` 送出的內容相同時，30 分鐘內不再送出 (`review`、`issue_update`、`mr_update` 重送的結果相同，照常送出；`review` 的 `request_changes` 是留言，同 `comment`，但 MR 有新的 commit 後照常送出)
+    - 成功過的回傳上次的結果並標 `replayed`，`note` 說明沒有再貼出；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
     - core 沒有及時回答時，agent 以同樣的參數重試即可取得結果，不會重複留言
+    - 你在 WebUI 刪除 draft 後，同樣的留言可以再建立一次
+- **同時進行**：clone、checkout、fetch、push 每個 agent 最多 3 個、全部 6 個；其他要等 GitLab 的 tool 與 `claim_task` 等另計，每個 agent 最多 4 個、全部 8 個。超過時立即回錯誤，稍後重試
 
 沒有列出「開關」或「權限」表示不需要，沒有列出「核准」表示不需要核准。開關、權限見 [GitLab 設定](gitlab/configuration.md)。
 
@@ -105,6 +107,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - 拒絕立即生效
     - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
     - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
+    - 到期時不再符合條件 (例如 Thread 的回合已結束、設定改了) 就不核准，並通知你自己決定
     - 核准者記為 `agent:<名稱>`
 - 主對話只能操作自己開的 Thread；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
@@ -196,6 +199,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR
+    - 標題最多 255 個字元 (GitLab 的上限)，超過時拒絕
     - agent 不能 merge
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
     - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
@@ -238,7 +242,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
         - 開關：`comment`
     - `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除)
     - 這時只送出自己那一則，不設 Reviewed 狀態
-    - `approve`、`unapprove` MR
+    - `approve`、`unapprove` MR：不接受 `body` (不會貼出)，說明以 `comment` 留言
         - 開關：`approve`，預設關
         - 核准：每次，`gitlab.approval.approve = auto` 時免
             - 核准綁定當時的 MR commit，有新 push 就要重新核准

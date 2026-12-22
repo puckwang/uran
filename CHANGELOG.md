@@ -328,6 +328,17 @@
 - WebUI 任務面板換任務後不再顯示上一個任務的錯誤；舊任務的「稽核」連結預設查 90 天
 - WebUI 用量分析換期間後，勾選的 session 不在資料中時合計不再是 0
 - WebUI 的 session 到期時，輸入中的 Secret 與私有 registry 憑證立即從頁面與記憶體清掉
+- 主對話代核准後到期卻沒有生效時 (例如 Thread 已結束、daemon 重啟)，WebUI 通知你自己決定，不再一直顯示「30 秒後執行」與取消鈕
+- WebUI 對話：排入的訊息沒送出時以中文說明並保留空行、可以複製；太長而截斷的訊息與通知標示已截斷
+- WebUI 對話：暫時或永久允許後自動允許的編輯，顯示檔案與依據的規則
+- 批次分派：稽核寫不進去時任務留在佇列再試，不再離開佇列；佇列暫停的通知說明怎麼恢復，任務的事件記下暫停到幾點
+- WebUI 改 `agent.git_discard`、`agent.audit_source` 後，系統頁列出要套用的環境，套用後生效；以前要到主機執行 uran 指令
+- 改 `engine` 後 `uran start` 會重啟 daemon，不再繼續操作舊的容器引擎
+- 一個 agent 同時 clone、push 多個 repo 時，不再讓其他 agent 的留言、讀取、`claim_task` 立即失敗；clone、push 與其他請求分開計數，每個 agent 也有上限
+- 指派或批次分派的 MR、Issue 遇到 GitLab 暫時讀不到 (限流、逾時、5xx、oberon 斷線) 時每 30 秒重試，約 30 分鐘後才取消並通知；以前立即取消
+- MR 有新的 commit 後，再次以同樣的文字 `request_changes` 會貼出；30 分鐘內重送而沒有貼出時告訴 agent，也不重複記錄
+- 使用者刪除 draft 留言後，agent 可以再留同樣的內容；以前回報已存成 draft 但實際不存在
+- agent 的 `review` approve、unapprove 帶說明時拒絕並提示改用 `comment`，不再默默丟掉；`create_mr` 的標題上限改為 255 個字元，超過時拒絕，不再截斷
 
 ## [0.5.0] - 2026-12-22
 

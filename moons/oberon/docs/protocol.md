@@ -21,6 +21,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
     - `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
+    - `mr_info`、`issue_info` 失敗時，core 以錯誤為 `not initialized` 或以 `not sent: ` 開頭判斷是暫時的，稍後再讀
     - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
     - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`

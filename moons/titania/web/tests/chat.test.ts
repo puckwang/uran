@@ -223,6 +223,16 @@ describe("權限詢問", () => {
     expect(items[0]).toMatchObject({ kind: "permit", tool: "Bash", allow: true, answeredMs: 4242, reason: "" });
   });
 
+  it("自動允許的 (沒有詢問過)：帶目標路徑與規則", () => {
+    const [it0] = groupEvents([ev(1, "permit", { tool: "Edit", allow: true, input: "/workspace/a/CLAUDE.md", text: "Edit(//workspace/**/CLAUDE.md)" })]);
+    expect(it0).toMatchObject({ kind: "permit", allow: true, input: "/workspace/a/CLAUDE.md", auto: "Edit(//workspace/**/CLAUDE.md)" });
+  });
+
+  it("截斷的通知標示已截斷", () => {
+    const [n] = groupEvents([ev(1, "notice", { text: "a", truncated: true })]);
+    expect(n).toMatchObject({ kind: "notice", text: shown("a", true) });
+  });
+
   it("狀態：可回答、已允許、已拒絕、逾時、回合已結束", () => {
     const [open] = groupEvents([ask]) as [Extract<Item, { kind: "permit" }>];
     expect(permitState(open, true, 0, 600_000)).toBe("ask");
@@ -385,6 +395,10 @@ describe("noticeLines", () => {
       { kind: "text", text: "old note\nsecond line" },
       { kind: "thread", id, state: "waiting" },
     ]);
+  });
+  it("排入後沒送出的訊息：中文說明；原文保留空行", () => {
+    expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
+    expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
   });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);

@@ -1,7 +1,8 @@
 // 核准的風險分級 (依 core 的動作名稱) 與摘要的折疊
 
-import type { ApprovalView } from "../api/types";
+import type { ApprovalView, NoticeView } from "../api/types";
 import type { IconName } from "../components/Icon";
+import { parseIso } from "./format";
 
 export type Risk = "high" | "medium" | "low";
 
@@ -114,3 +115,14 @@ export function groupByTask<T extends { id: number; task_id: number }>(rows: rea
 export function chatApprovals(list: readonly ApprovalView[] | null | undefined, agent: string): ApprovalView[] {
   return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
 }
+
+/** 主對話代核准的通知：core 在 30 秒後執行，超過這個時間仍待核准就是沒有自動核准 (含 daemon 重啟；加上輪詢與時鐘的誤差) */
+const PARENT_WAIT_MS = 60_000;
+
+const parentPending = (n: NoticeView) => n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined;
+const waited = (n: NoticeView, now: number) => now - (parseIso(n.created) ?? now) > PARENT_WAIT_MS;
+
+/** 還能取消主對話的核准 */
+export const noticeCancelable = (n: NoticeView, now: number): boolean => parentPending(n) && !waited(n, now);
+/** 主對話核准了但沒有生效：留給使用者決定 */
+export const noticeStale = (n: NoticeView, now: number): boolean => parentPending(n) && waited(n, now);
