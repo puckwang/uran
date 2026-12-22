@@ -256,17 +256,103 @@ fn irregular_files_are_never_opened() {
             let err = String::from_utf8_lossy(&o.stderr);
             assert!(o.status.success(), "{file} {i}: {err}");
             assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{file} {i}");
-            let link = path.is_symlink();
-            if file.ends_with("_global") {
-                // symlink 一律不寫 (使用者自己管理的檔案)
-                assert!(link || err.contains("warn: cannot write"), "{file} {i}: {err}");
-            } else {
-                let moved = format!("{file} is not a regular file; moved to");
-                assert!(err.contains(&moved), "{file} {i}: {err}");
-                assert!(!link, "{file} {i}");
-            }
+            let moved = format!("{file} is not a regular file; moved to");
+            assert!(err.contains(&moved), "{file} {i}: {err}");
+            assert!(!path.is_symlink(), "{file} {i}");
             assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{file} {i}");
         }
+    }
+}
+
+/// 繞過：`core.excludesFile`、`core.attributesFile` 指向 FIFO (預設檔案、自訂的路徑、以 symlink 指向)：啟動後 git 與
+/// 變更 (checklist) 的指令在期限內完成；自訂的路徑不移動。使用者自訂的一般檔案、目錄與 `/dev/null` 不改設定
+#[test]
+fn global_git_files_never_block_git() {
+    let repo = |home: &Path| {
+        let repo = home.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let mut argv = vec!["sh".to_string(), "-ec".into()];
+        argv.push(
+            "git init -q; echo a >a; git add a; git -c user.name=t -c user.email=t@example.invalid commit -qm x; \
+             echo b >a; echo n >new"
+                .into(),
+        );
+        (repo, argv)
+    };
+    let run = |home: &Path, repo: &Path, argv: &[String]| {
+        let o = Command::new("timeout")
+            .arg("10")
+            .args(argv)
+            .current_dir(repo)
+            .env("HOME", home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{argv:?}: {:?} {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let keys = [
+        ("core.excludesFile", ".gitignore_global"),
+        ("core.attributesFile", ".gitattributes_global"),
+    ];
+    for (key, default) in keys {
+        // (設定的值，FIFO 或指向 FIFO 的 symlink)
+        for (value, file, link) in [
+            ("", default, false),
+            ("~/custom", "custom", false),
+            ("~/custom", "custom", true),
+        ] {
+            let t = home();
+            let (repo, setup) = repo(t.path());
+            run(t.path(), &repo, &setup);
+            if !value.is_empty() {
+                let o = Command::new("git")
+                    .args(["config", "--global", key, value])
+                    .env("HOME", t.path())
+                    .status();
+                assert!(o.unwrap().success());
+            }
+            let path = t.path().join(file);
+            if link {
+                mkfifo(&t.path().join("pipe"));
+                std::os::unix::fs::symlink("pipe", &path).unwrap();
+            } else {
+                mkfifo(&path);
+            }
+            check(start(t.path()));
+            let want = t.path().join(default);
+            assert_eq!(git_config(t.path(), key), [want.display().to_string()], "{key} {file}");
+            assert!(want.is_file(), "{key} {file}");
+            assert!(path.exists(), "{key} {file}");
+            let git = |args: &[&str]| {
+                let argv: Vec<String> = ["git"].iter().chain(args).map(|s| s.to_string()).collect();
+                run(t.path(), &repo, &argv)
+            };
+            assert!(git(&["status"]).contains("new"), "{key} {file}");
+            assert!(git(&["diff"]).contains("+b"), "{key} {file}");
+            let mut argv = uran::tasks::checklists::git_args("main", "x", "HEAD");
+            argv[4] = repo.display().to_string();
+            assert!(run(t.path(), &repo, &argv).contains("+n"), "{key} {file}");
+        }
+        // 使用者自訂的：不改
+        let t = home();
+        std::fs::write(t.path().join("mine"), "x\n").unwrap();
+        std::fs::create_dir(t.path().join("dir")).unwrap();
+        for value in ["~/mine", "~/dir", "/dev/null"] {
+            std::fs::write(
+                t.path().join(".gitconfig"),
+                format!("[core]\n\t{} = {value}\n", &key["core.".len()..]),
+            )
+            .unwrap();
+            check(start(t.path()));
+            assert_eq!(git_config(t.path(), key), [value], "{key}");
+        }
+        assert!(t.path().join("dir").is_dir());
     }
 }
 

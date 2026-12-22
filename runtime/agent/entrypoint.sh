@@ -109,25 +109,32 @@ append() {
   } 2>/dev/null || echo "[entrypoint] warn: cannot write $1" >&2
 }
 
+# git 設定指向的全域檔案 (路徑放在 REPLY)：global_file <鍵> <預設檔案>。沒有設定時設為預設檔案。
+# 指向 FIFO 等時所有 Environment 的 git 都會卡住：預設檔案改名移開；別的路徑不移動 (可能是別的用途)，改用預設檔案。
+# 目錄 git 只警告、不會卡住，照舊
+global_file() {
+  local cur
+  cur="$(ggit --type=path --get "$1" 2>/dev/null)" || cur=""
+  REPLY="${cur:-$2}"
+  if [[ "$REPLY" != "$2" && "$REPLY" != /dev/null && ! -d "$REPLY" ]] && odd "$REPLY"; then
+    echo "[entrypoint] warn: $1 is $REPLY, which is not a regular file; using $2" >&2
+    REPLY="$2"
+  fi
+  [[ "$REPLY" != "$2" ]] || usable "$2" || true
+  [[ "$REPLY" == "$cur" ]] || gset "$1" "$REPLY"
+}
+
 # 全域 .gitignore：~/.gitignore_global (已設其他 core.excludesFile 時加到那個檔案)，預設排除 .DS_Store
-ignore="$(ggit --get core.excludesFile 2>/dev/null)" || ignore=""
-if [[ -z "$ignore" ]]; then
-  ignore="$HOME/.gitignore_global"
-  gset core.excludesFile "$ignore"
-fi
-ignore="${ignore/#\~/$HOME}"
+global_file core.excludesFile "$HOME/.gitignore_global"
+ignore="$REPLY"
 if [[ "$ignore" == "$HOME"/* && ! -L "$ignore" ]] && { odd "$ignore" || ! limit grep -qxF '.DS_Store' "$ignore" 2>/dev/null; }; then
   append "$ignore" .DS_Store
 fi
 
 # 全域 .gitattributes：~/.gitattributes_global (已設其他 core.attributesFile 時加到那個檔案)。
 # lock 檔與產生的檔案 (minify、source map) 不列 diff (省 agent 的用量)；要看時 `git diff --text -- <檔案>`
-attrs="$(ggit --get core.attributesFile 2>/dev/null)" || attrs=""
-if [[ -z "$attrs" ]]; then
-  attrs="$HOME/.gitattributes_global"
-  gset core.attributesFile "$attrs"
-fi
-attrs="${attrs/#\~/$HOME}"
+global_file core.attributesFile "$HOME/.gitattributes_global"
+attrs="$REPLY"
 if [[ "$attrs" == "$HOME"/* && ! -L "$attrs" ]] && { odd "$attrs" || ! limit grep -qF '# uran: no diff for lock files' "$attrs" 2>/dev/null; }; then
   append "$attrs" '# uran: no diff for lock files' \
     'package-lock.json -diff' 'npm-shrinkwrap.json -diff' 'yarn.lock -diff' 'pnpm-lock.yaml -diff' 'bun.lock -diff' \

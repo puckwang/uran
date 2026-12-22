@@ -170,7 +170,7 @@
 - 閒置的環境停止前重新確認，不再中斷剛開始的對話、任務回合、`uran agent` 或 `uran forward`
 - 環境改名後，它的轉送不再連到舊名稱的容器；改名或刪除中途失敗時還原 CLAUDE.md 與 settings.json；不能改名或刪除時列出要執行的指令
 - 把 `uran agent` 的輸出導到檔案或 pipe 時不再混入 stderr 與 CRLF；`uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent；macOS 終端機貼上超過 1024 bytes 的秘密時不再卡住
-- agent home 的 `~/.gitconfig`、`~/.cache`、`~/.nuget`、`~/.claude.json`、自訂的 ignore 檔壞掉、被換成 FIFO 等特殊檔案或有殘留的 lock，或多個環境同時啟動時，agent 容器不再起不來或卡住
+- agent home 的 `~/.gitconfig`、`~/.cache`、`~/.nuget`、`~/.claude.json`、自訂的 ignore 檔壞掉、被換成 FIFO 等特殊檔案或有殘留的 lock，或多個環境同時啟動時，agent 容器與其中的 git 不再起不來或卡住
 - `uran-bg`：不同環境的同名工作不再互相覆蓋，`stop` 結束整個 process group，不再誤停 pid 相同的別的程式；升級前的紀錄不再列出
 - `tasks.db` 升級前的備份中途被中斷時，下次重新備份才升級；錯誤訊息不再要你執行已移除的 `uran auto stop`
 
