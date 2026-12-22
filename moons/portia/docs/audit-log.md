@@ -11,7 +11,9 @@
 | stdout | 只有稽核紀錄，程式 log 走 stderr |
 | 寫入 | 背景寫入，佇列上限 10 萬筆 |
 | | 關閉時等所有紀錄寫完 |
-| 佇列滿或寫入失敗 | `/healthz` 回 503，要重啟才恢復 |
+| 稽核檔寫不進去 | 保留那一筆，每秒重試；補寫成功後自動恢復 |
+| 紀錄遺失 (佇列滿、stdout 寫入失敗) | 要重啟才恢復 |
+| 上面兩種情形恢復前 | `/healthz` 回 503 |
 | | `enforce` 模式的請求一律回 503，reason 為 `audit-unavailable` |
 
 ## 欄位
@@ -49,7 +51,7 @@
 | `record-mode` | allow | 上游 | 不在白名單，但為 `record` 模式 |
 | `learn-mode` | allow | 上游 | 不在白名單，但在 `learn.until_unix` 之前的學習模式期間 |
 | `not-package-scoped` | allow | 上游 | 非特定套件的請求 |
-| `stream-interrupted` | allow | 上游 | 套件檔傳送中斷 |
+| `stream-interrupted` | allow | 上游 | 套件檔傳送中斷，含 Portia 停止時還沒傳完的 |
 | `upstream-unreachable` | allow | 502 | 上游連線失敗 |
 | `upstream-body-error` | allow | 502 | 讀取上游 metadata 失敗 |
 | `metadata-too-large` | allow | 502 | 上游 metadata 超過 64 MB |

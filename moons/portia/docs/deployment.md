@@ -48,10 +48,12 @@ allow = ["react", "@company/*"]
 | | 實際位置用 `podman volume inspect portia-audit` 查 |
 | Log 等級 | `RUST_LOG=debug` |
 | 健康檢查 | `GET /healthz` 正常回 200 `ok` |
-| | 稽核無法完整寫入時回 503 `audit-degraded`，要重啟 |
+| | 稽核無法完整寫入時回 503 `audit-degraded`，[恢復的條件](audit-log.md#輸出) |
+| | image 內執行 `/portia health` (給 compose 的 healthcheck)，不健康時結束碼不是 0 |
 | 企業內部 CA | 掛載 CA bundle，並設 `SSL_CERT_FILE` 指向它 |
 | 對外 proxy | 支援 `HTTPS_PROXY`、`NO_PROXY` |
-| 停止 | SIGTERM 後等進行中的請求與稽核紀錄寫完 |
+| 停止 | SIGTERM 後最多等進行中的請求 8 秒，之後中斷連線 |
+| | 再等稽核紀錄寫完，最多 1.5 秒 |
 | 除錯 | 只能看 log |
 | | 沒有 shell，`exec` 進不去 |
 
@@ -64,4 +66,4 @@ allow = ["react", "@company/*"]
 | 設定 [`public_url`](configuration.md#server) | `enforce` 模式必填 |
 | `trust_forwarded` 只在有 reverse proxy 時開 | 否則來源 IP 可被偽造 |
 | Nexus、Artifactory 的 `hosts` 寫到 repository 路徑 | 見[私有來源](configuration.md#npmnugetpypi) |
-| 監控 `/healthz` | 503 代表稽核紀錄已不完整 |
+| 監控 `/healthz` | 503 代表稽核紀錄寫不進去或已不完整 |

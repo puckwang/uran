@@ -15,7 +15,7 @@
 ## Project Structure
 
 - `src/`：原始碼資料夾
-    - `main.rs`：讀設定、啟動 server、graceful shutdown
+    - `main.rs`：讀設定、啟動 server、停止 (有期限)、`health`
     - `config.rs`：TOML 設定
     - `proxy.rs`：共通轉發流程、路由、網址改寫、host 轉發
     - `policy.rs`：白名單與 `*` 比對
