@@ -10,7 +10,7 @@
 ## [0.5.0] - 2026-12-22
 
 ### 升級注意
-- GitLab 的觸發者與信任的使用者拆開，升級後觸發者是空的：在設定好之前，GitLab 上 @bot、觸發 label、指派都不會建立任務。用 `uran config set gitlab.trigger_users <你> --yes` 或 WebUI 的「設定 → 任務佇列」設定
+- GitLab 的觸發者與信任的使用者拆開，升級後觸發者是空的：在設定好之前，GitLab 上 `@bot`、觸發 label、指派都不會建立任務。用 `uran config set gitlab.trigger_users <你> --yes` 或 WebUI 的「設定 → 任務佇列」設定
 - 任務佇列升級後是關的：要接 GitLab 任務的 Agent 需在 `modes` 加上 `tasks` (`uran agent <名稱> --modes …,tasks`，或 WebUI 的「設定 → 工作模式」)；沒開之前 oberon 不輪詢 GitLab
 - Supervisor 和 Agent 的待辦已移除：`supervises` 由遷移自動刪除，`tasks.db` 裡的建議和待辦也會刪除
 - `settings.toml` 與 `tasks.db` 都有遷移，不支援降回 0.4.0
@@ -38,8 +38,8 @@
 - **不相容**：只有開了任務佇列 (`modes` 含 `tasks`) 的 Agent 能接未指派的任務 (`list_tasks`、`claim_task`)，也只有它們能被指派或轉移任務 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始、`transfer_task` 與 WebUI 的轉移)；沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label (To-Do 不再被標為 done)
 - **不相容**：Thread 的指揮改由工作模式開關：Agent 開了指揮 (`modes` 含 `coordinate`) 才能開 Thread，自己一律可以，`coordinates` 為可指揮的其他 Agent (`["*"]` 為全部)；遷移 `2026122120_work_modes` 讓 `coordinates` 有值的 Agent 開指揮，其他 Agent 只有對話
 - **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → 任務佇列)
-    - 觸發者：@bot、觸發 label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話；預設沒有人
-    - 信任的使用者：只讓內容可信 (建立者、背景討論)，@bot 的留言也只當參考，不能觸發
+    - 觸發者：`@bot`、觸發 label、指定 reviewer、指派會建任務，`@bot` 的留言是對 agent 說的話；預設沒有人
+    - 信任的使用者：只讓內容可信 (建立者、背景討論)，`@bot` 的留言也只當參考，不能觸發
     - Claude 訂閱的觸發者限制只算觸發者
 - WebUI 的 Agent 頁改以左側選單切換區塊 (模式、執行、Context、Tool、CLAUDE.md 與 Tool 權限、用量、對話、Repository、程序)，網址帶區塊 (`?section=`)；「模式」以對話、指揮、任務佇列三張卡片設定 (指揮的其他 Agent 為不行、勾選的或全部，最多幾層、代你核准；任務佇列的同時執行數)，放寬時先確認；「執行」新增 Effort
 - WebUI 的設定全部以左側選單切換：GitLab 拆成 GitLab (連線、範圍、信任的使用者)、MR、Issue、Push 與留言三個項目，不再有頁內的區段導覽；新增「工作模式」(三種模式的說明與 Agent × 模式的表，勾選直接儲存) 與「任務佇列」(開著的 Agent，以及從 GitLab 建任務的觸發、觸發者、不受信任的建立者、輪詢間隔、接手權限；設定鍵不變)
@@ -190,7 +190,7 @@
 - `gitlab.mr.comment_draft` 開啟時，`review reviewed` 只送出自己那一則 (不設 Reviewed 狀態)，agent 同時新增的 draft 留給你
 - 核准的回覆 (`propose_reply`) 逾時、GitLab 可能已套用或被拒絕時不再重試 (改為 denied 並記下原因)，避免重複貼出；確定沒送到 GitLab 時 (oberon 未連線或未初始化、限流、連不上 GitLab) 稍後重試
 - `uran agent --edit-claude` 與 WebUI 的 Claude 設定：宣告了 hook 或 MCP server 的 plugin、skill 資料夾 (`commands/`、`agents/` 等為整個目錄) 內任何檔案的變更、hook 與 `settings.json` 引用的路徑 (`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`)、`.md` 以外的任何檔案，都要輸入 `yes`
-- **不相容**：`agent.memory` 需要單位 (k、m、g) 且至少 512m；`gitlab.comment_prefix`、`comment_suffix` 不可有 @mention、`&`、圖片，HTML 只限 sub、sup、b、i、em、strong、small、br。不符合時所有指令拒絕執行，需手動修改設定
+- **不相容**：`agent.memory` 需要單位 (k、m、g) 且至少 512m；`gitlab.comment_prefix`、`comment_suffix` 不可有 `@mention`、`&`、圖片，HTML 只限 sub、sup、b、i、em、strong、small、br。不符合時所有指令拒絕執行，需手動修改設定
 - 依設定或名單略過的 To-Do (動作、觸發者、範圍等) 標為 done，不在 bot 的清單累積；之後改設定也不會再處理，需重新 @ bot
 - 已核准的不受信任任務在排隊超過一天時不再過期 (仍綁定任務內容與 MR 的 HEAD)
 - WebUI 的手機版 (390px)：導覽改為抽屜、篩選收成按鈕、稽核紀錄改為卡片並依日期分組、設定與稽核的分頁改為下拉、按鈕至少 44px、對話的清單與內容分開顯示
