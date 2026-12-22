@@ -115,6 +115,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
 | 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
 | ast-grep 略過的檔案 (例如超過 3 MB 且 20 萬行) | 最後逐一列出 `not scanned`，由 agent 自己讀；`--diff` 時只列有變更的 |
+| 沒有規則的語言 (例如 Go、Java、PHP、shell) | 最後一行列出副檔名與檔案數，由 agent 自己讀；`--diff` 時只算有變更的 |
 | 沒有符合的呼叫 | 只有數量那一行 |
 | 選項錯誤、`<ref>` 不存在 | 錯誤訊息，exit code 2 |
 | ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
@@ -139,6 +140,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 專案自己包裝的函式 | `HttpHelper.Get(url)` 不列出 |
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
 | 只看單一呼叫的寫法，不追資料流 | 組好的 SQL 字串存進變數再傳入，`sql` 不列出 |
+| 只有 TypeScript／JavaScript、Python、C#、Rust 有規則 | `.go`、`.java`、`.php` 不掃描，只列出檔案數 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
 
 ## 專案地圖骨架 `uran-map`

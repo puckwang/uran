@@ -63,6 +63,7 @@
 - `uran agent` 省略名稱時，沒有 `main` 而有 `default` 就用 `default`，不再另外建立 `main`
 - `uran status` 顯示 WebUI 的網址或沒有啟動的原因、待核准的數量，並標示 daemon 需要再執行 `uran start`；沒有啟用 GitLab 時也列出等你回答的提問
 - `uran config set` 對 `db`、`network`、`package` 等鍵說明該用的指令；`uran config get` 對打錯的鍵回 unknown key
+- `uran-sinks` 列出沒有規則、因此沒有掃描的語言 (例如 Go、Java) 與檔案數，不再只顯示全部為 0
 - 任務完成或失敗時，還沒執行的 GitLab 操作、轉移等核准一併失效，不再等你核准了卻不會執行
 
 ### Fixed

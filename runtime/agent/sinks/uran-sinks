@@ -4,6 +4,8 @@
 set -euo pipefail
 
 CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory)
+# 沒有規則的程式語言與樣板的副檔名 (規則在 rules/)
+NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
 MAX_HITS=500
 MAX_SNIPPET=120
 CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}
@@ -153,6 +155,22 @@ if ((n)); then
 fi
 touch "$tmp/names"
 
+# 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過 (--diff 時只算有變更的檔案)。
+# 依 .gitignore 略過未追蹤的檔案；不在 git repo 時算全部 (node_modules 除外)
+files() {
+	if ((diff)); then
+		jq -j 'keys[] | . + "\u0000"' "$changed"
+	elif [[ ! -d $path ]]; then
+		printf '%s\0' "$path"
+	elif ! git -C "$path" ls-files -coz --exclude-standard 2>/dev/null; then
+		find "$path" \( -name .git -o -name node_modules \) -prune -o -type f -print0
+	fi
+}
+norules=$(files | tr '\0' '\n' | awk -v exts="$NO_RULES" '
+	BEGIN { n = split(exts, e, " "); for (i = 1; i <= n; i++) known[e[i]] = 1 }
+	{ sub(/.*\//, ""); if (sub(/.*\./, "")) { x = tolower($0); if (x in known) count[x]++ } }
+	END { for (i = 1; i <= n; i++) if (e[i] in count) { printf "%s%s %d", sep, e[i], count[e[i]]; sep = ", " } }')
+
 jq -rn \
 		--slurpfile changed "$changed" \
 		--rawfile names "$tmp/names" \
@@ -183,3 +201,4 @@ jq -rn \
 		  ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique
 			| .[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
 		' "${cats[@]}" <"$tmp/hits"
+[[ -z $norules ]] || echo "uran-sinks: no rules for these files (not scanned; review them yourself): $norules"
