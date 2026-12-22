@@ -128,6 +128,17 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("任務的回答：換到別的任務再回來還在", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/tasks?id=18");
+  const box = page.getByRole("region", { name: "等待回答" }).getByLabel("回答");
+  await box.fill("打到一半的回答");
+  await page.goto("/#/tasks?id=16");
+  await expect(page.getByRole("region", { name: "等待回答" })).toHaveCount(0);
+  await page.goto("/#/tasks?id=18");
+  await expect(box).toHaveValue("打到一半的回答");
+});
+
 test("對話：按送出鈕後焦點回到輸入框", async ({ page }) => {
   await login(page);
   const id = await lead(page);

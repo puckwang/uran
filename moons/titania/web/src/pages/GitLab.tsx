@@ -60,10 +60,12 @@ import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
 import { APPROVAL_QUERY, go, href } from "../lib/router";
 import { clean } from "../lib/text";
+import { useUnsaved } from "../lib/unsaved";
 import { useRowGuard } from "../lib/useRowGuard";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
+import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { gitlabView } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -125,7 +127,7 @@ export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boole
       aria-pressed={watched}
       aria-label={watched ? "取消追蹤" : "追蹤"}
       title={watched ? "取消追蹤" : "追蹤"}
-      disabled={busy}
+      busy={busy}
       onClick={() =>
         void run(async () => {
           try {
@@ -632,8 +634,6 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
   /** 重新執行 pipeline 後加 1：Pipelines 分頁重讀 */
   const [pipelineRev, setPipelineRev] = useState(0);
   const panel = useId();
-  /** 打到一半的留言 */
-  const [comment, setComment] = useState("");
   // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
   const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
   useEffect(() => {
@@ -771,7 +771,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
                   )}
                 </section>
               )}
-              <Activity o={o} gl={gl} isMr={isMr} bot={typeof bot === "string" ? bot : null} send={send} busy={action.busy} on={on} askDelete={(id) => setConfirm({ title: "刪除留言", message: "刪除 bot 的這則留言？", label: "刪除", danger: true, body: { action: "delete_note", note_id: id }, done: "已刪除" })} />
+              <Activity r={r} o={o} gl={gl} isMr={isMr} bot={typeof bot === "string" ? bot : null} send={send} busy={action.busy} on={on} askDelete={(id) => setConfirm({ title: "刪除留言", message: "刪除 bot 的這則留言？", label: "刪除", danger: true, body: { action: "delete_note", note_id: id }, done: "已刪除" })} />
               {ov.data === null && <InlineError error={ov.error} onRetry={ov.reload} />}
               {o.next_page !== null && (ov.data !== null || ov.error === null) && (
                 <Btn className="sm" busy={ov.loading && page !== o.page} onClick={() => setPage(o.next_page ?? 1)}>
@@ -783,7 +783,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
                   回到第一頁
                 </Btn>
               )}
-              <Composer text={comment} onText={setComment} onSend={(body, internal) => send(internal ? { action: "comment", body, internal: true } : { action: "comment", body }, "已留言")} busy={on("comment")} locked={action.busy} />
+              <Composer draft={draftKey(r)} onSend={(body, internal) => send(internal ? { action: "comment", body, internal: true } : { action: "comment", body }, "已留言")} busy={on("comment")} locked={action.busy} />
           </div>
           {section === "commits" && <Commits r={r} />}
           {section === "pipelines" && <Pipelines r={r} rev={pipelineRev} busy={action.busy} retrying={on("retry_pipeline")} onRetry={(id) => void send({ action: "retry_pipeline", pipeline_id: id }, "已重新執行 pipeline")} />}
@@ -925,11 +925,9 @@ function LinkBtn({ className, busy, disabled, onClick, children }: { className?:
 }
 
 /** 活動：討論串依時間排序；已解決的收合 */
-function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOverview; gl: GitLabContext; isMr: boolean; bot: string | null; send: Send; busy: boolean; on: (key: string) => boolean; askDelete: (id: number) => void }) {
+function Activity({ r, o, gl, isMr, bot, send, busy, on, askDelete }: { r: ItemRef; o: GitLabOverview; gl: GitLabContext; isMr: boolean; bot: string | null; send: Send; busy: boolean; on: (key: string) => boolean; askDelete: (id: number) => void }) {
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const [reply, setReply] = useState<string | null>(null);
-  /** 各串打到一半的回覆：換到別串再回來還在 */
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const items: GitLabDiscussion[] = o.discussions;
   const idOf = (d: GitLabDiscussion, i: number) => d.discussion_id ?? `n${i}`;
   const { box } = useRowGuard(items.map(idOf));
@@ -994,11 +992,11 @@ function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOv
               <Composer
                 key={id}
                 reply
-                text={drafts[id] ?? ""}
-                onText={(t) => setDrafts((x) => ({ ...x, [id]: t }))}
+                draft={draftKey(r, id)}
                 onSend={async (body) => {
                   const ok = await send({ action: "comment", body, discussion_id: d.discussion_id }, "已回覆", `reply:${id}`);
-                  if (ok) setReply(null);
+                  // 送出期間又打了字時不收起；已改開別串的也不動
+                  if (ok && chatDraft(draftKey(r, id)) === "") setReply((x) => (x === id ? null : x));
                   return ok;
                 }}
                 busy={on(`reply:${id}`)}
@@ -1012,22 +1010,26 @@ function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOv
   );
 }
 
-/** 留言 (預覽為 markdown；送出的內容由 core 清洗)。`locked`：有其他操作送出中，先不能送出 */
-function Composer({ text, onText, onSend, busy, locked, reply = false }: { text: string; onText: (t: string) => void; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
+/** 打到一半的留言 (`thread`：回覆的討論) 的草稿：換項目、換頁再回來還在 (lib/chatDrafts) */
+const draftKey = (r: ItemRef, thread = "") => `gitlab ${r.kind} ${r.project} ${r.iid} ${thread}`;
+
+/** 留言 (預覽為 markdown；送出的內容由 core 清洗)。`draft`：草稿的 key；`locked`：有其他操作送出中，先不能送出 */
+function Composer({ draft, onSend, busy, locked, reply = false }: { draft: string; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
+  const [text, onText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
   const [internal, setInternal] = useState(false);
   const [preview, setPreview] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (text.trim() === "") return;
+    if (locked || text.trim() === "") return;
     const body = nfc(text);
     const bad = checkNoteBody(body);
     setError(bad);
     if (bad) return;
-    if (await onSend(body, internal)) {
-      onText("");
-      setPreview(false);
-    }
+    // 先清空，等待期間可以接著打；失敗時還原 (同對話的輸入框)
+    const restore = takeChatDraft(draft);
+    setPreview(false);
+    if (!(await onSend(body, internal))) restore();
   };
   return (
     <form className="gl-compose" onSubmit={(e) => void submit(e)} noValidate>
@@ -1303,24 +1305,30 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
 
 const USER_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$/;
 
-/** 編輯項目的一個屬性：Enter 送出，成功才關閉 */
-function EditForm({ title, label = "儲存", wide, busy, disabled, onSave, onClose, children }: { title: string; label?: string; wide?: boolean; busy: boolean; disabled: boolean; onSave: () => Promise<boolean>; onClose: () => void; children: ReactNode }) {
+/** 編輯項目的一個屬性：Enter 送出，成功才關閉。`dirty`：改過內容，關閉與換頁前先問 */
+function EditForm({ title, label = "儲存", wide, busy, disabled, dirty = false, onSave, onClose, children }: { title: string; label?: string; wide?: boolean; busy: boolean; disabled: boolean; dirty?: boolean; onSave: () => Promise<boolean>; onClose: () => void; children: ReactNode }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!busy && !disabled) void onSave().then((ok) => ok && onClose());
   };
+  useUnsaved(dirty ? 1 : 0);
+  const [leaving, setLeaving] = useState(false);
+  const close = () => (dirty ? setLeaving(true) : onClose());
   return (
-    <Dialog open wide={wide} title={title} onClose={onClose}>
+    <>
+    <Dialog open wide={wide} title={title} onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">{children}</div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy} disabled={disabled}>
             {label}
           </Btn>
-          <Btn onClick={onClose}>取消</Btn>
+          <Btn onClick={close}>取消</Btn>
         </div>
       </form>
     </Dialog>
+    <Confirm message={leaving ? "放棄這次的修改？" : null} title={title} confirmLabel="放棄修改" danger onCancel={() => setLeaving(false)} onConfirm={onClose} />
+    </>
   );
 }
 
@@ -1332,7 +1340,7 @@ function PeopleDialog({ busy, title, current, onClose, onSave }: { busy: boolean
   const remove = current.filter((n) => !names.includes(n));
   const n = add.length + remove.length;
   return (
-    <EditForm title={title} busy={busy} disabled={bad.length > 0 || n === 0 || n > 10} onSave={() => onSave(add, remove)} onClose={onClose}>
+    <EditForm title={title} busy={busy} disabled={bad.length > 0 || n === 0 || n > 10} dirty={text !== current.join(", ")} onSave={() => onSave(add, remove)} onClose={onClose}>
       <Field label="GitLab username (以逗號或空白分隔)" error={bad.length > 0 ? `不合格：${bad.map(clean).join("、")}` : n > 10 ? "一次最多改 10 個" : null}>
         <input name="people" className="mono" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
       </Field>
@@ -1350,7 +1358,7 @@ function EditDialog({ busy, o, onClose, onSave }: { busy: boolean; o: GitLabOver
   const titleBad = body.title === undefined ? null : checkGitlabTitle(body.title);
   const descBad = body.description === undefined ? null : checkNoteBody(body.description);
   return (
-    <EditForm title="編輯標題與描述" wide busy={busy} disabled={Object.keys(body).length === 0 || o.description_truncated || titleBad !== null || descBad !== null} onSave={() => onSave(body)} onClose={onClose}>
+    <EditForm title="編輯標題與描述" wide busy={busy} disabled={Object.keys(body).length === 0 || o.description_truncated || titleBad !== null || descBad !== null} dirty={title !== o.title || desc !== o.description} onSave={() => onSave(body)} onClose={onClose}>
       {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
       {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
       <Field label="標題" error={titleBad}>
@@ -1395,12 +1403,13 @@ function DueDialog({ busy, current, onClose, onSave }: { busy: boolean; current:
 }
 
 function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boolean; prefix: string; iid: number; title: string; onClose: () => void; onSave: (branch: string, title: string) => Promise<boolean> }) {
-  const [branch, setBranch] = useState(defaultBranch(prefix, iid, title));
-  const [mrTitle, setMrTitle] = useState(`Draft: ${title}`.slice(0, 255));
+  const [first] = useState({ branch: defaultBranch(prefix, iid, title), title: `Draft: ${title}`.slice(0, 255) });
+  const [branch, setBranch] = useState(first.branch);
+  const [mrTitle, setMrTitle] = useState(first.title);
   const branchBad = checkBranch(branch, prefix);
   const titleBad = checkGitlabTitle(nfc(mrTitle));
   return (
-    <EditForm title="由 Issue 建立分支與 MR" label="建立" busy={busy} disabled={branchBad !== null || titleBad !== null} onSave={() => onSave(branch, nfc(mrTitle))} onClose={onClose}>
+    <EditForm title="由 Issue 建立分支與 MR" label="建立" busy={busy} disabled={branchBad !== null || titleBad !== null} dirty={branch !== first.branch || mrTitle !== first.title} onSave={() => onSave(branch, nfc(mrTitle))} onClose={onClose}>
       <Field label={`分支 (以 ${clean(prefix)} 開頭)`} error={branchBad}>
         <input name="branch" className="mono" value={branch} maxLength={255} onChange={(e) => setBranch(e.target.value)} spellCheck={false} autoCapitalize="none" />
       </Field>

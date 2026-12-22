@@ -397,3 +397,63 @@ test("手機的詳細：分頁名稱在同一行，不折成直排", async ({ pa
   for (const t of await tabs.all()) expect((await t.boundingBox())!.height).toBeLessThan(48);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+test("草稿：換到別的項目或換頁再回來，留言與回覆還在", async ({ page }) => {
+  await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const note = page.getByRole("textbox", { name: "留言", exact: true });
+  await note.fill("打到一半的留言");
+  await page.getByRole("button", { name: "回覆", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "回覆內容" }).fill("打到一半的回覆");
+  await page.goto("/#/gitlab?item=7!2");
+  await expect(note).toHaveValue("");
+  await page.goto("/#/tasks");
+  await expect(note).toHaveCount(0);
+  await page.goto("/#/gitlab?item=7!1");
+  await expect(note).toHaveValue("打到一半的留言");
+  await page.getByRole("button", { name: "回覆", exact: true }).first().click();
+  await expect(page.getByRole("textbox", { name: "回覆內容" })).toHaveValue("打到一半的回覆");
+});
+
+test("留言：送出期間接著打的字不清掉；失敗時還原送出的內容", async ({ page }) => {
+  const s = await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const note = page.getByRole("textbox", { name: "留言", exact: true });
+  const send = page.getByRole("button", { name: "留言", exact: true });
+  let open = () => {};
+  s.gate = new Promise((r) => (open = r));
+  await note.fill("第一則");
+  await send.click();
+  await expect(note).toHaveValue("");
+  await note.pressSequentially("接著打的字");
+  open();
+  await expect(page.locator(".toast-t")).toHaveText("已留言");
+  await expect(note).toHaveValue("接著打的字");
+  expect(s.updates.map((u) => u.body)).toEqual(["第一則"]);
+  await page.route("**/api/gitlab/update", (r) => json(r, { error: "oberon is not connected" }, 502));
+  await send.click();
+  await expect(page.locator(".gl-detail").getByRole("alert").or(page.locator("#toasts [role=alert]")).first()).toBeVisible();
+  await expect(note).toHaveValue("接著打的字");
+});
+
+test("編輯標題與描述：改過後按 Esc 或取消先問，沒改直接關閉", async ({ page }) => {
+  await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const edit = page.getByRole("button", { name: "編輯標題與描述" });
+  const dialog = page.getByRole("dialog", { name: "編輯標題與描述" }).first();
+  await edit.click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await edit.click();
+  await dialog.getByLabel("描述").fill("改到一半");
+  await page.keyboard.press("Escape");
+  const ask = page.getByRole("dialog").filter({ hasText: "放棄這次的修改？" });
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(dialog.getByLabel("描述")).toHaveValue("改到一半");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await ask.getByRole("button", { name: "放棄修改" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

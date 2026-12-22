@@ -185,7 +185,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 寬度不足時依序隱藏次要欄位，標題欄保留最小寬度。
 - 由 MR 或 Issue 建立：類型、專案、iid、Agent、內容。不指定 Agent 時任何 Agent 依 `claim` 權限接手。
 - 專案欄貼上 MR、Issue 的網址時自動填入類型、專案與 iid。只接受 `gitlab.url` 之下的網址 (前綴位元組完全相等)；其他主機、未設定 `gitlab.url`、`.`、`..`、編碼過的路徑一律拒絕。
-- 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。
+- 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。打到一半的回答換任務、換頁後仍在，登出或重新整理時清除。
 - 「需要人接手」：agent 以 `request_human_takeover` 交給人。任務為 `failed`，結果以 `needs a human: ` 開頭。
 - 點任務開[任務面板](components.md#共用元件)：內容、結果、事件時間軸、GitLab 連結、跳到稽核。
 - 任務面板可重新排入，claim 中的任務可轉移給開著任務佇列的其他 Agent (Thread 的任務不行，跟著 Thread)。

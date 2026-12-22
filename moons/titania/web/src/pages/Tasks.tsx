@@ -6,6 +6,7 @@ import { autoCounts } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { canReopen, chatOfTask } from "../lib/chat";
+import { useChatDraft } from "../lib/chatDrafts";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
@@ -282,7 +283,8 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
 
 /** agent 的提問 (`ask_human`)：回答後任務重新排隊給提問的 agent */
 function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg: string) => void }) {
-  const [text, setText] = useState("");
+  // 換任務、換頁再回來還在
+  const [text, setText] = useChatDraft(`answer ${question.id}`);
   const [error, setError] = useState<string | null>(null);
   const act = useAction();
   const submit = async (e: FormEvent) => {
