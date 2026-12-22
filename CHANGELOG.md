@@ -57,6 +57,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- GitLab 的留言、MR 標題與描述也拒絕 push 會擋的 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等)，以前只有 `sk-ant-`；`gitlab.push_key_shapes = notify` 時一樣拒絕
 - WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
 - `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent
 - 套件學習模式不再列出 Environment 自己已允許的套件，避免確認後放寬到所有 Environment；`packages_mode = ignore` 的 Environment 另外提示
