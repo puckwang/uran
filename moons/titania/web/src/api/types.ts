@@ -482,6 +482,9 @@ export interface AgentDetail {
   subagent_model?: string | null;
   /** 不帶 limit 讀整份時擋下的檔案大小 (bytes，0 關閉)；null 為預設 (40000) */
   read_gate?: number | null;
+  /** 等待中的核准上限；沒有時為預設 (全部 20、同一種操作 3) */
+  pending_approvals?: number | null;
+  pending_per_action?: number | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

@@ -637,6 +637,10 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || web_session_longer(old, new)
         || git_loosened(old, new)
         || crate::permits::loosened(old, new)
+        || new
+            .agents
+            .iter()
+            .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))

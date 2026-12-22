@@ -79,7 +79,9 @@
 - `uran agent <名稱> --parallel <N>`：設定同時執行的任務回合上限 ([`parallel`](../configuration.md#agents名稱))，1..=8
 - `uran agent <名稱> --subagent-model <模型>`：設定 Agent 自己開的 subagent 的 [`subagent_model`](../configuration.md#agents名稱)；`default` 清除
 - `uran agent <名稱> --compact on|off`：自動壓縮 context ([`compact`](../configuration.md#agents名稱))
-- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact` 可一起用，沒有設定的名稱自動建立 Agent
+- `uran agent <名稱> --pending-approvals <N>`、`--pending-per-action <N>`：設定等待中的核准上限 ([`pending_approvals`](../configuration.md#agents名稱) 1..=100，預設 20；同一種操作 `pending_per_action` 1..=20，預設 3)
+    - 調高時需 `--yes`；稽核 `agents` `set`，調高時記 `loosening`
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
     - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效

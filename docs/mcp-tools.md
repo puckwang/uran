@@ -274,11 +274,11 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 
 ## 請求與核准
 
-每個 agent 同時最多 20 筆等待中的核准 (所有 tool 合計，各 agent 分開計算)，超過時拒絕，等你決定或過期後再請求；同一種操作 (留言、回覆、提問、每種 GitLab 操作；不含 push、接任務與套件等) 另外最多 3 筆。相同的請求沿用同一筆，不另外計。
+每個 agent 同時最多 20 筆等待中的核准 (所有 tool 合計，各 agent 分開計算)，超過時拒絕，等你決定或過期後再請求；同一種操作 (留言、回覆、提問、每種 GitLab 操作；不含 push、接任務與套件等) 另外最多 3 筆。兩個上限可由你依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))，Agent 不能自己改。相同的請求沿用同一筆，不另外計。
 
 - `request_approval`：請你同意或不同意一件事，≤ 1000 字元
     - 核准不執行任何操作
-    - 每個 agent 最多 3 個等待中
+    - 每個 agent 最多 3 個等待中 (預設)
     - `task_id` 要是自己 claim 中的任務；Thread 的任務只有那段 Thread 能用
     - 核准：每次
 - `approval_status`：查核准的結果：`approved`、`denied`、`expired` 等

@@ -264,6 +264,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 用量分析頁的 Session 詳細由 core 讀 agent 可寫的 transcript (`~/.uran/agent/claude/projects/`)：每一層都不跟隨 symlink、限制大小與行長，只取 metadata (token、tool 名稱、結果大小)，不讀內容；只讀用量表中這個 Agent 有紀錄的 session；一個 session 合計最多讀 256 MiB，回覆超過上限時減少時間軸的點數
     - `usage_report` 的 session 要屬於呼叫的 Agent (同 id 的 WebUI 對話的 Agent，沒有時為最早回報它的)；agent 容器共用 Claude 狀態目錄，本來就讀得到其他 Agent 的 transcript，這裡只防誤用
 - **Agent 可調整自己的設定**：`tune_self` 只開放低風險的欄位與窄範圍 (模型、subagent 模型、parallel、壓縮、1M context、read_gate)，每 24 小時 10 次，寫稽核
+    - 等待中的核准上限 (`pending_approvals`、`pending_per_action`) 不開放：調高後 Agent 可以塞滿核准清單，讓重要的請求難以看到
     - 請求要來自 Agent 的 Environment；同一個 Environment 的其他 Agent 仍可冒用名稱調它的設定 (同 agent 身分可偽造)
     - 換成較大的模型、提高 parallel 會增加用量，Agent 要在回覆中告訴使用者
 - **Issue 草稿**：`draft_issue` 只回預填的 `github.com` 網址，uran 不連線、不持有 token；含秘密、主機路徑、GitLab 主機名稱時拒絕

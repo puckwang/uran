@@ -67,7 +67,11 @@ pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
 /// 每個 agent 同時等待中的核准上限：使用者看得完，一個 agent 也不能把別人的擠出清單
-pub const MAX_PENDING_PER_AGENT: i64 = 20;
+pub const MAX_PENDING_PER_AGENT: i64 = uran_web_proto::agents::DEFAULT_PENDING_APPROVALS as i64;
+/// 等待中的核准已滿時附在錯誤後：上限由使用者調整 (agent 自己不能改)
+pub(crate) fn raise_hint(agent: &str, flag: &str) -> String {
+    format!("Only the user can raise it: Agent settings in the WebUI, or `uran agent {agent} {flag} <N> --yes`")
+}
 /// 核准記下的參數上限 (位元組)
 pub const MAX_APPROVAL_ARGS: usize = 64 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
@@ -2078,7 +2082,8 @@ impl Store {
     }
 
     /// agent 請求核准；同樣的請求 (任務、agent、操作、內容 hash) 已在等待或已核准時回傳既有的 id。
-    /// 每個 agent 最多 [`MAX_PENDING_PER_AGENT`] 筆等待中的 (各自計算；uran 自己的不限)，超過時拒絕。
+    /// 每個 agent 最多 [`MAX_PENDING_PER_AGENT`] 筆等待中的 (各自計算；uran 自己的不限)，超過時拒絕；
+    /// agent 的請求一律經 [`Store::request_approval_within`] (依 Agent 的設定)。
     /// 提問 (`ask`) 只沿用等待中的：已回答的再問一次是新的提問 (已核准的提問不過期，不可永遠沿用舊的同意)。
     pub fn request_approval(
         &self,
@@ -2088,6 +2093,21 @@ impl Store {
         hash: &str,
         summary: &str,
         detail: &str,
+    ) -> Result<i64> {
+        self.request_approval_within(task_id, agent, action, hash, summary, detail, MAX_PENDING_PER_AGENT)
+    }
+
+    /// 同 [`Store::request_approval`]，等待中的上限為 `max` (`agents.<名稱>.pending_approvals`)
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_approval_within(
+        &self,
+        task_id: i64,
+        agent: &str,
+        action: &str,
+        hash: &str,
+        summary: &str,
+        detail: &str,
+        max: i64,
     ) -> Result<i64> {
         self.expire()?;
         if let Some(id) = self
@@ -2125,13 +2145,14 @@ impl Store {
                     detail,
                     now,
                     now + APPROVAL_TTL_MS,
-                    MAX_PENDING_PER_AGENT
+                    max
                 ],
             )
             .map_err(|e| self.db(e))?;
         if added == 0 {
             return Err(Error::new(format!(
-                "you already have {MAX_PENDING_PER_AGENT} requests waiting for the user's approval; wait for them (approval_status) before asking for more"
+                "you already have {max} or more requests waiting for the user's approval, which is your limit; wait for them (approval_status) before asking for more. {}",
+                raise_hint(agent, "--pending-approvals")
             )));
         }
         let id = self.conn.last_insert_rowid();

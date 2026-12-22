@@ -240,7 +240,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort`／`--parallel`／`--subagent-model`／`--compact` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort`／`--parallel`／`--subagent-model`／`--compact`／`--pending-approvals`／`--pending-per-action` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
@@ -266,6 +266,10 @@ flowchart LR
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
+- `pending_approvals` (省略為 `20`)：這個 Agent 等待中的核准上限 (所有對話、Thread 與 tool 合計)，1..=100；超過時拒絕新的請求，錯誤說明目前的上限與在哪裡調
+- `pending_per_action` (省略為 `3`)：其中同一種操作 (留言、回覆、提問、每種 GitLab 操作；push、接任務與套件等只算總數) 的上限，1..=20
+    - 兩者都立即生效；調高是放寬：CLI 需 `--yes`，WebUI 先確認，稽核記 `loosening`
+    - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶

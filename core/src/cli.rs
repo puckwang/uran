@@ -78,6 +78,15 @@ pub enum Command {
         /// 自動壓縮 context：`on` (預設) 或 `off`。下一個 session 生效
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"], requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         compact: Option<String>,
+        /// 設定等待中的核准上限 (1 到 100，預設 20)；提高時要加 `--yes`
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        pending_approvals: Option<u8>,
+        /// 設定其中同一種操作的上限 (1 到 20，預設 3)；提高時要加 `--yes`
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        pending_per_action: Option<u8>,
+        /// 確認提高 `--pending-approvals` 或 `--pending-per-action`
+        #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        yes: bool,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -1150,6 +1159,9 @@ mod tests {
                 parallel: None,
                 subagent_model: None,
                 compact: None,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
                 args: vec![]
             }
         );
@@ -1171,6 +1183,9 @@ mod tests {
                 parallel: None,
                 subagent_model: None,
                 compact: None,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1192,6 +1207,9 @@ mod tests {
                 parallel: None,
                 subagent_model: None,
                 compact: None,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
@@ -1223,6 +1241,27 @@ mod tests {
         ));
         assert!(parse(&["agent", "lead", "--compact", "50"]).is_err());
         assert!(parse(&["agent", "--parallel", "2"]).is_err(), "needs a name");
+        assert!(matches!(
+            parse(&[
+                "agent",
+                "lead",
+                "--pending-approvals",
+                "50",
+                "--pending-per-action",
+                "10",
+                "--yes"
+            ])
+            .unwrap(),
+            Command::Agent {
+                pending_approvals: Some(50),
+                pending_per_action: Some(10),
+                yes: true,
+                ..
+            }
+        ));
+        for bad in ["256", "-1", "x"] {
+            assert!(parse(&["agent", "lead", "--pending-approvals", bad]).is_err(), "{bad}");
+        }
         assert!(matches!(
             parse(&["forward", "3000", "--env", "web"]).unwrap(),
             Command::Forward { env, .. } if env == "web"

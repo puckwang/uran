@@ -136,7 +136,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次
-    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕
+    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕；上限可依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))
     - 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時
     - 已核准的大 MR 確認、提問 (`ask`) 與舊版的不受信任任務核准 (`auto untrusted`) 不過期
     - 任務取消時，它等待中與已核准未使用的核准失效

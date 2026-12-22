@@ -23,7 +23,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, splitNames, type AgentForm } from "../lib/agentForm";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -122,6 +122,9 @@ const CONTEXT_1M_OPTIONS = [
   { value: "false", label: "關閉 (200k)" },
 ];
 /** 大檔 Read 的關卡 (bytes)：空字串為預設 (40000) */
+const pendingOptions = (def: number, values: readonly number[]) => [{ value: "", label: `預設 (${def} 筆)` }, ...values.map((n) => ({ value: String(n), label: `${n} 筆` }))];
+const PENDING_APPROVALS_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_approvals, [5, 10, 30, 50, 100]);
+const PENDING_PER_ACTION_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_per_action, [1, 5, 10, 20]);
 const READ_GATE_OPTIONS = [
   { value: "", label: "預設 (40k)" },
   { value: "0", label: "關閉" },
@@ -302,7 +305,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; pending: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -343,6 +346,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
       const x = {
         clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
         loosen: loosening(modeState(fresh), formModes(merged.form)),
+        pending: pendingLoosening(server, merged.form),
         // 換到較寬的環境 (同 uran env assign 的 --yes)
         wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
         body: agentBody(fresh, merged.form),
@@ -350,7 +354,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         form: merged.form,
       };
       if (x.clash.length > 0) onSaved();
-      if (x.clash.length > 0 || x.loosen.length > 0 || x.wider.length > 0) setAsk(x);
+      if (x.clash.length > 0 || loosens(x)) setAsk(x);
       else await send(x);
     });
   };
@@ -395,6 +399,14 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           <div className="ag-mode">
             <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} />
             <InfoTip id="ag-sub-help" text="Agent 自己開的 subagent (Task/Agent tool) 用的模型 (Claude Code 的 CLAUDE_CODE_SUBAGENT_MODEL)。分析專案、讀大量程式的 subagent 用 sonnet 或 haiku 可省大半用量" label="Subagent 模型的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="pending_approvals" label={agentFieldLabel("pending_approvals")} value={f.pending_approvals} options={withCurrent(PENDING_APPROVALS_OPTIONS, f.pending_approvals)} onChange={set("pending_approvals")} />
+            <InfoTip id="ag-pend-help" text="這個 Agent 同時最多幾筆請求等你核准 (所有對話與 Thread 合計)。到上限時新的請求被拒絕，等你決定或過期後才能再送。同時開很多 Thread 時可以調高；調高算放寬。Agent 不能自己改" label="等待核准上限的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
+            <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
           </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
@@ -445,18 +457,19 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           if (!ask) return;
-          if (ask.loosen.length > 0 || ask.wider.length > 0) return setAsk({ ...ask, clash: [] });
+          if (loosens(ask)) return setAsk({ ...ask, clash: [] });
           setAsk(null);
           void act.run(() => send(ask));
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`].filter(Boolean).join("；") : null}
         facts={[
-          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ...(ask.loosen.length === 0 ? [["稽核", "記為放寬 (loosening)"] as const] : [])] : []),
-          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : []),
+          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ] : []),
+          ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
+          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
         ]}
-        title={ask && ask.loosen.length === 0 ? "換到較寬的環境" : "放寬工作模式"}
+        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : "提高等待中的核准上限"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
@@ -467,6 +480,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
     </form>
   );
 }
+
+/** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限) */
+const loosens = (x: { loosen: string[]; wider: string[]; pending: string[] }) => x.loosen.length + x.wider.length + x.pending.length > 0;
 
 /** effort 的選項：空字串為 Claude Code 的預設 */
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];

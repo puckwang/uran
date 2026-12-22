@@ -684,6 +684,10 @@ pub struct AgentSet<'a> {
     pub subagent_model: Option<&'a str>,
     /// 自動壓縮開著
     pub compact: Option<bool>,
+    pub pending_approvals: Option<u8>,
+    pub pending_per_action: Option<u8>,
+    /// 確認提高等待中的核准上限
+    pub yes: bool,
 }
 
 /// `--modes`：逗號分隔，`chat` 一律開 (略過)；其餘原樣交給設定的檢查 (大小寫、空白不同都拒絕)
@@ -701,7 +705,8 @@ fn name_list(s: &str) -> Vec<String> {
 }
 
 /// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
-/// `--thread-depth <N>`、`--effort <值|default>`、`--parallel <N>`、`--subagent-model <模型|default>`、`--compact <on|off>`：沒有設定的 Agent 以預設值建立；設定經
+/// `--thread-depth <N>`、`--effort <值|default>`、`--parallel <N>`、`--subagent-model <模型|default>`、`--compact <on|off>`、
+/// `--pending-approvals <N>`、`--pending-per-action <N>` (提高時要 `--yes`)：沒有設定的 Agent 以預設值建立；設定經
 /// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
 /// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
@@ -715,7 +720,15 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         parallel,
         subagent_model,
         compact,
+        pending_approvals,
+        pending_per_action,
+        yes,
     } = set;
+    if yes && pending_approvals.is_none() && pending_per_action.is_none() {
+        return Err(Error::new(
+            "--yes only confirms --pending-approvals and --pending-per-action",
+        ));
+    }
     let name = parse_name(name)?.to_string();
     let apply = |cfg: &mut crate::config::Config| -> Result<bool> {
         let entry = cfg
@@ -753,8 +766,20 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         if let Some(on) = compact {
             entry.compact = (!on).then_some(0);
         }
-        let loosening = loosening || before.modes_loosen(entry);
+        if let Some(n) = pending_approvals {
+            entry.pending_approvals = Some(n);
+        }
+        if let Some(n) = pending_per_action {
+            entry.pending_per_action = Some(n);
+        }
+        let more_pending = before.pending_loosens(entry);
+        let loosening = loosening || before.modes_loosen(entry) || more_pending;
         cfg.check()?;
+        if more_pending && !yes {
+            return Err(Error::new(format!(
+                "raising the limit on waiting approvals of {name} loosens its restrictions (more requests can pile up and hide important ones); add --yes to confirm"
+            )));
+        }
         Ok(loosening)
     };
     // 新的 Agent：值不合格時不建立 (先套用在複製的設定上檢查)
@@ -781,14 +806,16 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
                            "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
                            "effort": after.effort, "parallel": after.parallel,
-                           "subagent_model": after.subagent_model, "compact": after.compact, "loosening": loosening}),
+                           "subagent_model": after.subagent_model, "compact": after.compact,
+                           "pending_approvals": after.pending_approvals, "pending_per_action": after.pending_per_action,
+                           "loosening": loosening}),
     );
     let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
     let mut shown = vec!["chat".to_string()];
     shown.extend(after.modes.iter().cloned());
     println!(
         "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {}, \
-         parallel tasks {}, subagent model {}, auto compact {} \
+         parallel tasks {}, subagent model {}, auto compact {}, waiting approvals {} ({} per operation) \
          (applies to the next session)",
         shown.join(", "),
         m.as_deref().unwrap_or("default"),
@@ -798,7 +825,9 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         after.thread_depth,
         after.parallel,
         after.subagent_model.as_deref().unwrap_or("default"),
-        if after.compact == Some(0) { "off" } else { "on" }
+        if after.compact == Some(0) { "off" } else { "on" },
+        after.pending_limits().0,
+        after.pending_limits().1
     );
     Ok(())
 }
@@ -1285,6 +1314,9 @@ mod tests {
                 parallel,
                 subagent_model,
                 compact,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
             };
             let r = super::set_cli(&mut ctx, "dev", set);
             let a = crate::config::Config::load(&ctx.home).unwrap().agents["dev"].clone();
@@ -1296,6 +1328,62 @@ mod tests {
         assert_eq!(set(Some(9), None, None), (false, 3, sonnet(), Some(0)));
         assert_eq!(set(None, Some("a b"), None), (false, 3, sonnet(), Some(0)));
         assert_eq!(set(None, Some("default"), Some(true)), (true, 3, None, None));
+    }
+
+    /// `--pending-approvals`、`--pending-per-action`：提高要 `--yes` (新的 Agent 與預設比)，調低不用；
+    /// 稽核記 loosening；範圍外、單獨的 `--yes` 拒絕且不改設定
+    #[test]
+    fn cli_raises_pending_limits_only_with_yes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config {
+            workspace: Some(tmp.path().join("ws").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |pending_approvals, pending_per_action, yes| {
+            let set = super::AgentSet {
+                model: None,
+                permission_mode: None,
+                coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
+                pending_approvals,
+                pending_per_action,
+                yes,
+            };
+            let r = super::set_cli(&mut ctx, "dev", set).map_err(|e| e.0);
+            let cfg = crate::config::Config::load(&ctx.home).unwrap();
+            let log: String = std::fs::read_dir(ctx.home.root.join(crate::audit::HOST_DIR))
+                .into_iter()
+                .flatten()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+                .collect();
+            let loosening = log
+                .lines()
+                .rfind(|l| l.contains("pending_per_action"))
+                .is_some_and(|l| l.contains(r#""loosening":true"#));
+            (r, cfg.agents.get("dev").map(|a| a.pending_limits()), loosening)
+        };
+        let (r, a, _) = set(Some(50), None, false);
+        assert!(r.unwrap_err().contains("--yes") && a.is_none(), "not created");
+        assert_eq!(set(Some(50), None, true), (Ok(()), Some((50, 3)), true));
+        assert_eq!(set(Some(10), Some(2), false), (Ok(()), Some((10, 2)), false));
+        for bad in [
+            (Some(11), None, false),
+            (None, Some(3), false),
+            (Some(101), None, true),
+            (None, Some(0), true),
+            (None, None, true),
+        ] {
+            let (r, a, _) = set(bad.0, bad.1, bad.2);
+            assert!(r.is_err() && a == Some((10, 2)), "{bad:?}");
+        }
     }
 
     /// 值不合格時不留下新建立的 Agent (設定、Tool 權限與稽核都沒有)
@@ -1317,6 +1405,9 @@ mod tests {
                 parallel: None,
                 subagent_model: None,
                 compact: None,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
             };
             let ok = super::set_cli(&mut ctx, "foo", set).is_ok();
             let cfg = crate::config::Config::load(&ctx.home).unwrap();
