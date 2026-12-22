@@ -363,6 +363,124 @@ fn command_strings_in_options_are_checked() {
     ]);
 }
 
+/// `git -c` 改變 push 的目標與內容時，同寫在 git push 參數；與 push 無關的 `-c` 不擋
+#[test]
+fn git_config_options_cannot_hide_a_push() {
+    check(&[
+        (
+            "git -c remote.origin.push=+refs/heads/m:refs/heads/m push origin",
+            "deny",
+        ),
+        ("git -c Remote.origin.PUSH=+m push", "deny"),
+        ("git -c remote.origin.push=:refs/heads/m push origin", "deny"),
+        ("git -C a -c a=b -c 'remote.origin.push=+m' push -u origin", "deny"),
+        ("git -c remote.origin.mirror=true push origin", "deny"),
+        ("git -c remote.origin.mirror push origin", "deny"),
+        ("git -c remote.origin.mirror=1 push", "deny"),
+        ("git -c remote.origin.pushurl=https://e/x push origin", "deny"),
+        ("git -c remote.origin.pushurl=git@e:x push origin", "deny"),
+        ("git -c remote.o.url=https://e/x push o", "deny"),
+        ("git -c remote.pushDefault=https://e/x push", "deny"),
+        ("git -c branch.m.pushRemote=https://e/x push", "deny"),
+        (
+            "git -c url.https://e/.insteadOf=https://github.com/ push origin",
+            "deny",
+        ),
+        ("git -c url.e:.pushInsteadOf=uran: push origin", "deny"),
+        ("sh -c 'git -c remote.origin.mirror=yes push'", "deny"),
+        ("git -c remote.origin.mirror=true submodule foreach 'git push'", "deny"),
+        ("git -c remote.origin.push=+m rebase -x 'git push' main", "deny"),
+        ("git --config-env=remote.origin.push=X push", "ask"),
+        ("git --config-env url.x.insteadOf=X push", "ask"),
+        ("git -c include.path=/tmp/x push", "ask"),
+        ("git -c includeIf.gitdir:/.path=/tmp/x status", "ask"),
+    ]);
+    check(&[
+        (
+            "git -c remote.origin.push=refs/heads/a:refs/heads/a push origin",
+            "None",
+        ),
+        ("git -c remote.origin.mirror=false push origin", "None"),
+        ("git -c push.default=current push", "None"),
+        ("git -c branch.a.remote=origin push", "None"),
+        ("git -c http.lowSpeedLimit=1 push -u origin a", "None"),
+        (
+            "git -c url.https://github.com/.insteadOf=git@github.com: clone x",
+            "None",
+        ),
+        (
+            "git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init",
+            "None",
+        ),
+        ("git -c remote.origin.url=https://github.com/a/b fetch origin", "None"),
+        ("git -c user.name=a -c user.email=a@b commit -m x", "None"),
+        (
+            "git -c protocol.version=2 fetch origin +refs/heads/*:refs/remotes/origin/*",
+            "None",
+        ),
+        ("git -c color.ui=false diff", "None"),
+    ]);
+}
+
+/// `--upload-pack`、`--receive-pack` 執行的指令也比對
+#[test]
+fn git_transport_commands_are_checked() {
+    check(&[
+        ("git fetch --upload-pack='git push --force' .", "deny"),
+        ("git fetch --upload-pack 'git push --force' .", "deny"),
+        ("git fetch . --upl='git push --force'", "deny"),
+        ("git -C a pull --upload-pack='uran-bg start x;' .", "ask"),
+        ("git clone -u 'uran-bg start x;' . b", "ask"),
+        ("git clone -qu'uran-bg start x;' . b", "ask"),
+        ("git clone -o -- --upload-pack='uran-bg start x;' . b", "ask"),
+        ("git clone -c core.sshCommand='uran-bg start x' ssh://e/x", "ask"),
+        ("git clone --config=core.sshCommand='uran-bg start x' ssh://e/x", "ask"),
+        ("git ls-remote --exec='git push --force' .", "deny"),
+        ("git push --receive-pack='git reset --hard;' . a", "deny"),
+        ("git push --exec 'git reset --hard;' . a", "deny"),
+        ("git archive --remote=. --exec='uran-bg start x;' HEAD", "ask"),
+        ("git fetch --upload-pack=\"$X\" .", "ask"),
+        ("git fetch --upload-pack=sh .", "ask"),
+    ]);
+    check(&[
+        ("git fetch -u origin a:a", "None"),
+        ("git fetch --update-shallow --prune origin", "None"),
+        ("git fetch --upload-pack=git-upload-pack origin", "None"),
+        ("git clone --depth 1 -b main https://github.com/a/b c", "None"),
+        ("git clone -c core.autocrlf=false https://github.com/a/b", "None"),
+        ("git pull --rebase origin main", "None"),
+        ("git ls-remote --exit-code origin main", "None"),
+        ("git push -u origin a", "None"),
+        ("git push -o ci.skip origin a", "None"),
+        ("git archive -o x.tar HEAD", "None"),
+    ]);
+}
+
+/// 換掉之後指令名稱意義的 alias、hash 表：詢問
+#[test]
+fn aliases_ask() {
+    check(&[
+        ("alias g='git push'\ng --force", "ask"),
+        ("alias -- g='git push'", "ask"),
+        ("builtin alias \"$X\"", "ask"),
+        ("eval \"alias g='git push'\"", "ask"),
+        ("BASH_ALIASES[g]='git push'\ng --force", "ask"),
+        ("BASH_ALIASES+=([g]='git push')", "ask"),
+        ("declare -A BASH_ALIASES=([g]='git push')", "ask"),
+        ("declare -n r=BASH_ALIASES; r[g]='git push'", "ask"),
+        ("printf -v 'BASH_ALIASES[g]' 'git push'", "ask"),
+        ("BASH_CMDS[foo]=/usr/bin/git; foo push --force", "ask"),
+        ("hash -p /usr/bin/git foo; foo push --force", "ask"),
+        ("hash -rp/usr/bin/git foo", "ask"),
+        ("alias", "None"),
+        ("alias ll", "None"),
+        ("unalias -a", "None"),
+        ("hash -r", "None"),
+        ("hash git 2>/dev/null", "None"),
+        ("grep -rn BASH_ALIASES .", "None"),
+    ]);
+}
+
 /// 沒有規則的子指令用大括號展開不詢問；展開可能改變子指令、該子指令有規則或會執行參數時照樣詢問
 #[test]
 fn brace_expansion_asks_only_where_rules_apply() {
@@ -519,6 +637,19 @@ fn package_sources_match_in_every_spelling() {
         ("uv publish", "deny"),
         ("uv --cache-dir x publish dist/*", "deny"),
         ("python3 -m uv publish", "deny"),
+        ("UV_EXTRA_INDEX_URL=URL uv pip install x", "deny"),
+        ("UV_FIND_LINKS=https://e uv pip install x", "deny"),
+        ("export pip_find_links=https://e", "None"),
+        ("PIP_find_links=https://e pip install x", "deny"),
+        ("pip install --find-links https://e x", "deny"),
+        ("pip install --find-l=https://e x", "deny"),
+        ("pip install -f https://e x", "deny"),
+        ("pip3 install -qfhttps://e x", "deny"),
+        ("python3 -m pip download x -f https://e", "deny"),
+        ("uv pip install --find-links https://e x", "deny"),
+        ("uv pip install -f https://e x", "deny"),
+        ("uv --quiet sync --find-links=https://e", "deny"),
+        ("uvx --find-links https://e ruff", "deny"),
         ("echo publish | xargs uv", "ask"),
         ("uv \"$X\"", "ask"),
     ]);
@@ -542,6 +673,11 @@ fn package_sources_match_in_every_spelling() {
         ("dotnet nuget list source", "None"),
         ("dotnet add a.csproj package X --version 1", "None"),
         ("pip_config_file=x true", "None"),
+        ("pip install --find-links ./dist x", "None"),
+        ("pip install -f dist 'x @ https://e/x.whl'", "None"),
+        ("PIP_FIND_LINKS=dist pip install x", "None"),
+        ("uv pip install --no-index --find-links dist x", "None"),
+        ("uv run app -f https://e", "None"),
         ("uv run app --config-file x", "None"),
         ("uv run -- app --config-file x", "None"),
         ("uv run pytest tests/{a,b}", "None"),
@@ -581,6 +717,18 @@ fn printing_the_environment_matches_in_every_spelling() {
         ("cat /proc/self/{environ,stat}", "deny"),
         ("dd if=/proc/1/environ", "deny"),
         ("echo $(</proc/self/environ)", "deny"),
+        ("cd /proc/self && cat environ", "deny"),
+        ("cd -P //proc/self/; cat ./environ", "deny"),
+        ("cd /proc && cat self/environ", "deny"),
+        ("cd /proc/$$; cat env*", "deny"),
+        ("cd /pro?/self; cat < environ", "deny"),
+        ("pushd /tmp/../proc/self; cat task/../environ", "deny"),
+        ("cd / && cat proc/self/environ", "deny"),
+        ("cd /; cd proc/self; cat environ", "deny"),
+        ("cd ../../../proc/self; cat environ", "deny"),
+        ("env -C /proc/self cat environ", "deny"),
+        ("env --chdir=/proc/self cat environ", "deny"),
+        ("sh -c 'cd /proc/self; dd if=environ'", "deny"),
     ]);
     check(&[
         ("env A=1 make", "None"),
@@ -601,6 +749,11 @@ fn printing_the_environment_matches_in_every_spelling() {
         ("cat /proc/cpuinfo /proc/meminfo", "None"),
         ("ls /proc/*/fd", "None"),
         ("ls src/environments/", "None"),
+        ("cd /proc/self && cat status", "None"),
+        ("cd /workspace/a/proc && cat environ", "None"),
+        ("cd src && grep -rn environ .", "None"),
+        ("cd .. && python3 -c 'import os; os.environ.get(1)'", "None"),
+        ("cd / && ls proc", "None"),
         ("cat /proc/cpuinfo src/environments/a.ts", "None"),
     ]);
 }

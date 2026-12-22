@@ -243,7 +243,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除)
     - 這時只送出自己那一則，不設 Reviewed 狀態
     - `approve`、`unapprove` MR：不接受 `body` (不會貼出)，說明以 `comment` 留言
-        - 開關：`approve`，預設關
+        - 開關：`approve`，預設詢問
         - 核准：每次，`gitlab.approval.approve = auto` 時免
             - 核准綁定當時的 MR commit，有新 push 就要重新核准
     - `comment`、`comment_on`、`request_changes`、公開的 `reviewed` 與 `create_mr` 的描述加上 [`gitlab.comment_prefix`、`comment_suffix`](gitlab/configuration.md)
@@ -257,7 +257,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
-    - 開關：`mr_update`，預設關
+    - 開關：`mr_update`，預設詢問
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR
     - 一次最多 `gitlab.mr.max_related` 個，預設 5
     - 別的 agent 持有的 MR 回報持有者；指定給別的 agent 的回報是誰，不接手

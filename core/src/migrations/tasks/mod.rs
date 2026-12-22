@@ -94,6 +94,8 @@ mod m2026122130;
 mod m2026122201;
 #[path = "2026122202_pending_notices.rs"]
 mod m2026122202;
+#[path = "2026122203_revoked_approval_expiry.rs"]
+mod m2026122203;
 
 pub struct Migration {
     pub id: i64,
@@ -143,6 +145,7 @@ pub const ALL: &[Migration] = &[
     m2026122130::MIGRATION,
     m2026122201::MIGRATION,
     m2026122202::MIGRATION,
+    m2026122203::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -456,6 +459,31 @@ mod tests {
     }
 
     /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除
+    #[test]
+    fn approvals_revoked_by_older_versions_expire_now() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "revoked_approval_expiry").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        let later = crate::time::now_ms() + 86_400_000;
+        c.execute_batch(&format!(
+            "INSERT INTO approvals (id, agent, task_id, action, payload_hash, summary, status, created_ms, expires_ms) VALUES
+               (1, 'a', 1, 'x', '', '', 'expired', 1, {later}),
+               (2, 'a', 1, 'x', '', '', 'expired', 1, 5),
+               (3, 'a', 1, 'x', '', '', 'pending', 1, {later}),
+               (4, 'a', 1, 'x', '', '', 'approved', 1, {later});"
+        ))
+        .unwrap();
+        run(&c).unwrap();
+        let expires = |id: i64| -> i64 {
+            c.query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        let now = crate::time::now_ms();
+        // 升級後才寫的通知一定不早於期限
+        assert!(expires(1) <= now && expires(1) > now - 60_000);
+        assert_eq!((expires(2), expires(3), expires(4)), (5, later, later));
+    }
+
     #[test]
     fn removed_tables_are_dropped() {
         let c = Connection::open_in_memory().unwrap();

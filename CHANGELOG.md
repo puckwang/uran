@@ -394,6 +394,9 @@
 - WebUI 儲存 GitLab 設定後寫明收緊的立即生效，不再說全部都要 `uran start`
 - WebUI 任務頁的流程列把失敗而要你處理的任務移到「今天完成／失敗」，只算最近 7 天
 - WebUI 版面：ⓘ 與標題對齊、主機稽核的「原文」不撐高列、開著任務面板時指令列維持一行
+- 從 0.5.0 升級後，升級前撤銷的核准不再讓 daemon 每 30 秒重送一次 GitLab 的 label
+- Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
+- 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
 
 ## [0.5.0] - 2026-12-22
 

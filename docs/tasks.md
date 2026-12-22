@@ -283,13 +283,13 @@ daemon ─exec -u 0─▶ agent 容器的 watcher：建立誘餌、監看
     - 監看開啟、讀取、修改、屬性、刪除、搬移
     - 位置改變時 daemon 在 20 秒內重啟 watcher
 - **觸發**：任何程式碰到誘餌就觸發，不分是哪個 agent
-- **假主機**：誘餌內容的主機 (`db.internal`、`api.internal` 等，見 `core/src/commands/decoy.rs` 的 `HONEY_HOSTS`) 不存在，egress 一律拒絕
-    - daemon 每 60 秒查 egress 稽核，有連到假主機的紀錄 (讀了誘餌並拿去用) 時停止並鎖住所有監看中的 Environment (egress 紀錄只有來源 IP)
-    - 其他 `.internal` (例如 `host.docker.internal`) 不算
     - 稽核 `decoy`：Environment、路徑、事件
     - 立即停止整個 Environment 的容器，其中所有 session 與任務回合一起結束
     - 鎖住：`uran agent`、對話、任務回合、`uran start`、WebUI 都不啟動這個 Environment，直到 `uran decoy ack` 或 WebUI 確認
     - 鎖檔讀不到時一律拒絕啟動
+- **假主機**：誘餌內容的主機 (`db.internal`、`api.internal` 等，見 `core/src/commands/decoy.rs` 的 `HONEY_HOSTS`) 不存在，egress 一律拒絕
+    - daemon 每 60 秒查 egress 稽核，有連到假主機的紀錄 (讀了誘餌並拿去用) 時停止並鎖住所有監看中的 Environment (egress 紀錄只有來源 IP)
+    - 其他 `.internal` (例如 `host.docker.internal`) 不算
 - **失效**：watcher 啟動或建立誘餌失敗：稽核 `decoy` 的 `watch_failed` 並記 log，不停止 agent
     - 之後重試，間隔上限 2 分鐘
 

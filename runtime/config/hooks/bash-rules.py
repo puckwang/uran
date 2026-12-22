@@ -79,6 +79,27 @@ GIT_EXEC_CONFIG = re.compile(
     r"|gpg\.(.+\.)?program|remote\..+\.(uploadpack|receivepack)",
     re.I | re.S,
 )
+# 改變 git push 推到哪裡、推什麼的 git 設定 (`git -c 名稱=值 push`)
+GIT_PUSH_CONFIG = re.compile(
+    r"remote\..+\.(push|mirror|pushurl|url)|remote\.pushdefault|branch\..+\.(remote|pushremote)|url\..+\.(push)?insteadof",
+    re.I | re.S,
+)
+# 另讀一個檔案的設定 (可含 alias 與要執行的指令)
+GIT_INCLUDE = re.compile(r"include(if\..+)?\.path", re.I | re.S)
+# 值是遠端執行的指令的選項 (本機的 remote 就在本機執行)：git 子指令 → (短選項, 長選項)
+GIT_PACK = {
+    "clone": ("u", ("upload-pack",)),
+    "fetch": ("", ("upload-pack",)),
+    "pull": ("", ("upload-pack",)),
+    "fetch-pack": ("", ("upload-pack", "exec")),
+    "ls-remote": ("", ("upload-pack", "exec")),
+    "push": ("", ("receive-pack", "exec")),
+    "send-pack": ("", ("receive-pack", "exec")),
+    "archive": ("", ("exec",)),
+}
+# 能設定 bash 的 alias、hash 表 (之後的指令名稱代表別的指令) 的陣列與可寫入它們的 builtin
+BASH_NAMES = re.compile(r"BASH_(ALIASES|CMDS)")
+BASH_SETS = {"declare", "typeset", "local", "readonly", "export", "read", "printf", "mapfile", "readarray", ":"}
 # 代表 xargs 由 stdin 或檔案補上的參數
 FED = "${URAN_XARGS}"
 # npm 接受子指令不會混淆的縮寫：有規則的 (與 exec) 最短的縮寫。`c`、`set`、`add-user` 是別名
@@ -890,6 +911,21 @@ def ruled_options(words, spec, abbrev=True):
     return out
 
 
+def find_links(words, abbrev=True):
+    """pip、uv 的 `--find-links` 的值 (`-fURL`、`-qf URL`、`--find-l=URL`)；同 [`ruled_options`] 每個字詞都看"""
+    out = []
+    for w, after in zip(words, [*words[1:], ""]):
+        if w.startswith("--"):
+            name, eq, value = w[2:].partition("=")
+            if name == "find-links" or abbrev and len(name) > 1 and "find-links".startswith(name):
+                out.append(value if eq else after)
+        elif w.startswith("-"):
+            n = next((n for n, c in enumerate(w) if c in PIP_INDEX[0] + PIP_INDEX[1]), 0)
+            if n and w[n] == "f":
+                out.append(w[n + 1 :] or after)
+    return out
+
+
 def before_dashes(words):
     return words[: words.index("--")] if "--" in words else words
 
@@ -950,6 +986,35 @@ def reads_environ(text):
         if any(c in last for c in "*?[") and re.search("[a-z]", last) and fnmatch.fnmatchcase("environ", last):
             return True
     return False
+
+
+def names_environ(word):
+    """相對路徑的最後一段是 `environ`，含萬用字元與大括號展開"""
+    last = word.rsplit("/", 1)[-1]
+    if re.search(r"(^|[^A-Za-z0-9_.])environ(?![A-Za-z0-9_.])", last):
+        return True
+    return any(c in last for c in "*?[") and bool(re.search("[a-z]", last)) and fnmatch.fnmatchcase("environ", last)
+
+
+def reads_environ_after_cd(cands):
+    """先 `cd /proc/<pid>` (或 `env -C`、`cd /`) 再以相對路徑讀 environ"""
+    proc = root = False
+    relative = []
+    for words in map(str.split, cands):
+        for w in words[1:] if words and words[0] in ("cd", "pushd", "env") else []:
+            if words[0] == "env":
+                w = re.sub(r"^(-[^-]*C|--c[a-z]*=)", "", w)
+            path = posixpath.normpath(w)
+            # `../..` 可能到 `/`
+            up = path.startswith(("/", ".."))
+            first = next((c for c in path.split("/") if c not in ("", "..")), "")
+            root |= up and not first
+            if fnmatch.fnmatchcase("proc", first):
+                proc |= up
+                relative.append(w)
+    proc |= root and bool(relative)
+    words = [w for c in cands for w in c.split() if not w.startswith("/")]
+    return proc and any(map(names_environ, words)) or root and any(reads_environ("/" + w) for w in words)
 
 
 def source_env(m):
@@ -1041,6 +1106,8 @@ class Check:
         """一個簡單指令 → 實際執行的指令 (去包裝)"""
         if depth > MAX_DEPTH:
             raise Unclear("the command is wrapped too deeply")
+        if any(BASH_NAMES.match(a) for a in assigns):
+            raise Unclear("BASH_ALIASES or BASH_CMDS hides the command")
         if not words:
             if assigns:
                 self.cands.append(" ".join(assigns))
@@ -1118,7 +1185,7 @@ class Check:
         elif base in ("su", "runuser", "script", "sg"):
             self.session(base, rest, script, again)
         elif base == "git":
-            self.git(rest, script, again)
+            self.git(rest, assigns, script, again)
         elif base == "uran-bg":
             # `uran-bg start 名稱 [--cwd 目錄] -- 指令` (選項的位置固定，其他寫法 uran-bg 不執行)
             i = 4 if rest[2:3] == ["--cwd"] else 2
@@ -1159,6 +1226,12 @@ class Check:
             module = opts[-1][1].partition(".")[0] if opts and opts[-1][0] == "m" else ""
             if module in ("pip", "twine", "uv"):
                 again([module, *r])
+        elif base == "alias" and any("=" in w or getattr(w, "dynamic", False) for w in rest):
+            raise Unclear("an alias hides the command")
+        elif base == "hash" and any(o == "p" for o, _ in options(rest, "p")[0]):
+            raise Unclear("hash -p hides the command")
+        elif base in BASH_SETS and any(BASH_NAMES.search(w) for w in rest):
+            raise Unclear("BASH_ALIASES or BASH_CMDS hides the command")
         elif base in ("mapfile", "readarray"):
             for o, v in options(rest, "dnOsuCc")[0]:
                 if o == "C":
@@ -1215,6 +1288,8 @@ class Check:
             self.cand(assigns, ["uv", "--config-file", *rest])
         for o in ruled_options(rest[: len(rest) - len(cmd)], UV_INDEX, abbrev=False):
             self.cand(assigns, ["uv", sub, "--index-url" if o == "-i" else o, *rest])
+        for v in find_links(rest[: len(rest) - len(cmd)], abbrev=False):
+            self.cand(assigns, ["uv", sub, "--find-links", v])
         if cmd and sub == "x" and not getattr(cmd[0], "dynamic", False):
             # `uvx twine@latest`
             cmd = [cmd[0].partition("@")[0], *cmd[1:]]
@@ -1234,6 +1309,8 @@ class Check:
                 self.cand(assigns, argv)
             for o in ruled_options(argv[1:], PIP_INDEX):
                 self.cand(assigns, ["pip", *argv[1:2], "--index-url" if o == "--pypi-url" else o, *argv[2:]])
+            for v in find_links(argv[1:]):
+                self.cand(assigns, ["pip", *argv[1:2], "--find-links", v])
         elif argv[0] in ("npm", "pnpm"):
             for o in {npm_source(w) for w in before_dashes(argv[1:])} - {None}:
                 self.cand(assigns, [argv[0], *argv[1:2], o, *argv[2:]])
@@ -1327,21 +1404,36 @@ class Check:
         if not texts and not any(o in ("h", "V", "help", "version") for o, _ in opts):
             raise Unclear("the shell reads its commands from stdin")
 
-    @staticmethod
-    def git(rest, script, again):
+    def git(self, rest, assigns, script, again):
         n = leading(["git", *rest]) - 1
+        sub, args = next(iter(rest[n:]), ""), rest[n + 1 :]
+        # GIT_EXEC 執行的 git 指令沿用 `-c` 的設定
+        pushes = sub == "push" or sub in GIT_EXEC and (sub != "submodule" or "foreach" in args)
         for i, w in enumerate(rest[:n]):
             env = w.startswith("--config-env")
             if not env and w != "-c":
                 continue
             config = w.partition("=")[2] if "=" in w else next(iter(rest[i + 1 : i + 2]), "")
-            name, _, value = config.partition("=")
-            # alias 可以是任何子指令或 shell 指令；--config-env 的值在環境變數
-            if name.lower().startswith("alias.") or env and GIT_EXEC_CONFIG.fullmatch(name):
-                raise Unclear("git -c alias.* or --config-env hides the command")
+            name, eq, value = config.partition("=")
+            # alias 可以是任何子指令或 shell 指令；--config-env 的值在環境變數，include 的在檔案
+            if name.lower().startswith("alias.") or GIT_INCLUDE.fullmatch(name) or env and GIT_EXEC_CONFIG.fullmatch(name):
+                raise Unclear("git -c alias.*, include.path or --config-env hides the command")
             if GIT_EXEC_CONFIG.fullmatch(name):
                 script(value.removeprefix("!"))
-        sub, args = next(iter(rest[n:]), ""), rest[n + 1 :]
+            if pushes and GIT_PUSH_CONFIG.fullmatch(name):
+                if env:
+                    raise Unclear("git --config-env hides where git push goes")
+                self.push_config(assigns, name, value if eq else "true", args if sub == "push" else [])
+        if sub in GIT_PACK:
+            short, long = GIT_PACK[sub]
+            # clone 的 `-c` 設定立即生效；`--` 之後的也看
+            valued = ("bocj", ("config",)) if sub == "clone" else ("", ())
+            words = ["" if w == "--" else w for w in args]
+            for o, v in options(words, short + valued[0], (*long, *valued[1]), permute=True)[0]:
+                if o in long or o and o in short:
+                    script(v)
+                elif sub == "clone" and o in ("c", "config") and GIT_EXEC_CONFIG.fullmatch(v.partition("=")[0]):
+                    script(v.partition("=")[2].removeprefix("!"))
         if sub == "submodule":
             r = options(args)[1]
             if r[:1] == ["foreach"]:
@@ -1363,6 +1455,18 @@ class Check:
                     script(v)
 
 
+    def push_config(self, assigns, name, value, args):
+        """`git -c 名稱=值 push` 換成把值寫在 git push 參數的寫法 (`remote.*.push=+a` → `git push origin +a`)"""
+        key = name.lower().rsplit(".", 1)[-1]
+        if key == "mirror":
+            if value.lower() not in ("", "false", "no", "off", "0"):
+                self.cand(assigns, ["git", "push", "--mirror", *args])
+        elif key in ("insteadof", "pushinsteadof"):
+            self.cand(assigns, ["git", "config", name, value])
+        else:
+            self.cand(assigns, ["git", "push", name, value, *args])
+
+
 def heads(rs):
     """規則開頭的字面指令名稱 (引號沒有結尾時的後備比對)"""
     out = set()
@@ -1381,7 +1485,7 @@ def decide(cmd, rs):
     # git 的設定名稱不分大小寫
     check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
     check.cands += [SOURCE_ENV.sub(source_env, c) for c in check.cands if SOURCE_ENV.search(c)]
-    if any(reads_environ(c) for c in check.cands):
+    if any(reads_environ(c) for c in check.cands) or reads_environ_after_cd(check.cands):
         check.cands.append("cat /proc/self/environ")
     if len(cmd) - parsed.skipped > MAX_COMMAND:
         check.unclear = "the command is too long to check its rules"

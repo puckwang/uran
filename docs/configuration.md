@@ -173,8 +173,9 @@
 - **Claude Code 對外流量**：容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER`
     - 在使用者層級 settings 的 `env` 設 `"0"` 無效
     - 使用統計的 host 不在 egress 白名單時仍會被擋
-- **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔、改套件來源、發佈套件
+- **權限規則**：managed deny：網路工具、環境變數列印、憑證檔、改套件來源、發佈套件
     - managed ask：修改 Claude 設定
+    - 預設 notify (執行並通知)：刪除遠端分支與 `git push --mirror`，見[權限模式](#權限模式)
     - force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除
     - 其他規則依[權限模式](#權限模式)放進 deny、ask 或移除
     - managed 設定改變時重建 agent 容器
@@ -284,7 +285,7 @@ flowchart LR
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
     - 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"`
     - 任務回合：需要詢問的操作在[對話中詢問](web/chats.md#權限詢問)；不受信任的任務一律拒絕
-    - `plan`：`uran agent --permission-mode plan` 警告，WebUI 以 `!` 提示
+    - `plan`：任務回合只會產生計畫，WebUI 以 `!` 提示
     - 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計)
     - 下一個 session 生效
 <!-- -->
