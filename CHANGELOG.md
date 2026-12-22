@@ -57,6 +57,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
 - `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent
 - 套件學習模式不再列出 Environment 自己已允許的套件，避免確認後放寬到所有 Environment；`packages_mode = ignore` 的 Environment 另外提示
 - `uran package upstream add`、`remove` 中途失敗時不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新

@@ -1544,10 +1544,20 @@ pub fn result_costs(line: &str) -> Vec<(Option<String>, f64)> {
 }
 
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
-/// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`
+/// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
+/// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
 pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatEvent>> {
     let v: Value = serde_json::from_str(line).ok()?;
     let ev = |kind: &str| event(kind, None);
+    let subagent = v.get("parent_tool_use_id").is_some_and(|p| !p.is_null());
+    // 只當成比對用的代號：格式不同的不記 (前端改用先後)
+    let tool_id = |id: Option<&Value>| {
+        id.and_then(Value::as_str)
+            .filter(|s| {
+                (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+            .map(str::to_string)
+    };
     let content = || {
         v.get("message")
             .and_then(|m| m.get("content"))
@@ -1560,6 +1570,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         Some("assistant") => {
             for c in content() {
                 match c.get("type").and_then(Value::as_str) {
+                    Some("text") if subagent => {}
                     Some("text") => {
                         let (text, cut) = clean(c.get("text").and_then(Value::as_str).unwrap_or(""), mask);
                         if !text.trim().is_empty() {
@@ -1577,6 +1588,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                         out.push(ChatEvent {
                             tool: Some(tool.chars().take(200).collect()),
                             input: Some(input),
+                            tool_use_id: tool_id(c.get("id")),
                             truncated: cut,
                             ..ev("tool_use")
                         });
@@ -1606,6 +1618,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                 let (text, cut) = clean(&text, mask);
                 out.push(ChatEvent {
                     text: Some(text),
+                    tool_use_id: tool_id(c.get("tool_use_id")),
                     error: c.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                     truncated: cut,
                     ..ev("tool_result")
@@ -1870,6 +1883,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         text,
         tool: None,
         input: None,
+        tool_use_id: None,
         error: false,
         allow: None,
         duration_ms: None,
@@ -3149,6 +3163,36 @@ mod tests {
         assert!(evs[5].error, "non-success subtype");
         assert!(parse_line("not json", &no_mask).is_none());
         assert!(parse_line(r#"{"no":"type"}"#, &no_mask).is_none());
+    }
+
+    /// subagent (`parent_tool_use_id`，Claude Code 2.1 的 stream-json) 的文字不當成回覆；它的 tool 呼叫與結果
+    /// 帶 id，主對話的 Task 還沒完成時不會接錯
+    #[test]
+    fn subagent_text_is_not_a_reply_and_results_keep_their_call() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_task","name":"Task","input":{"description":"d"}}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"content":[{"type":"text","text":"internal note"},{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":"toolu_task","message":{"content":[{"type":"text","text":"prompt"},{"type":"tool_result","tool_use_id":"toolu_bash","content":"a.txt"}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_task","content":"done"}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"reply"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a b\u001b","content":"x"}]}}"#,
+        ];
+        let evs: Vec<ChatEvent> = lines.iter().flat_map(|l| parse_line(l, &no_mask).unwrap()).collect();
+        let got: Vec<(&str, Option<&str>, Option<&str>)> = evs
+            .iter()
+            .map(|e| (e.kind.as_str(), e.tool_use_id.as_deref(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("tool_use", Some("toolu_task"), None),
+                ("tool_use", Some("toolu_bash"), None),
+                ("tool_result", Some("toolu_bash"), Some("a.txt")),
+                ("tool_result", Some("toolu_task"), Some("done")),
+                ("text", None, Some("reply")),
+                ("tool_result", None, Some("x")),
+            ]
+        );
     }
 
     #[test]
