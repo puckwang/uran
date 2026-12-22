@@ -137,6 +137,8 @@ pub struct UsageView {
     pub trend: Vec<TokenCounts>,
     /// token 多的在前，最多 200 個
     pub sessions: Vec<UsageSession>,
+    /// 期間內所有 session 的數量 (`trend`、`models`、`tools` 含沒有列在 `sessions` 的)
+    pub session_count: u32,
     pub models: Vec<UsageModel>,
     /// 次數多的在前，最多 50 個
     pub tools: Vec<UsageTool>,

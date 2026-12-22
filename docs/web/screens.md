@@ -301,6 +301,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
 - 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
 - 篩選 Agent、模型、關鍵字或勾選 session 時：依模型改由篩選後的 session 彙總 (用過多個模型的 session 整段算在最後用的模型)；趨勢與依 tool 無法依 session 分，標示「全部 session (不受篩選影響)」。
+- Session 超過 200 個時只列 token 最多的 200 個，標示「前 200 個，共 N 個」：沒有篩選時合計含全部 (同趨勢與依模型)，篩選後只算列出的並註明。不同 Agent 的同一個 session id 分開列、分開勾選。
 - 匯出 JSON：目前篩選的資料，只含 metadata；有篩選時不含 tool。
 - Session 詳細 (點 session 標題，捲到頁尾的詳細)：由 transcript 讀出每次 API 呼叫
     - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)

@@ -4,7 +4,7 @@ import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError,
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, shortTokens, sortSessions, totalTokens, ZERO, type SessionSort } from "../lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, sessionKey, shortTokens, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
 import { useApi } from "../lib/useApi";
 
 type Range = "1h" | "5h" | "24h" | "7d" | "30d";
@@ -260,7 +260,7 @@ export function Usage() {
   const agent = agents.includes(pickedAgent) ? pickedAgent : "";
   const model = models.includes(pickedModel) ? pickedModel : "";
   // 勾選的同樣只算在新資料中的；換回原本的期間時還在
-  const selected = useMemo(() => new Set((data?.sessions ?? []).map((s) => s.session).filter((id) => picked.has(id))), [data, picked]);
+  const selected = useMemo(() => new Set((data?.sessions ?? []).map(sessionKey).filter((k) => picked.has(k))), [data, picked]);
   // 清單列出符合篩選的全部 (勾了一個還能再勾其他)；合計與圖表只算勾選的
   const listed = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected: NONE }), sort) : []), [data, agent, model, q, sort]);
   const sessions = useMemo(() => filterSessions(listed, { agent: "", model: "", q: "", selected }), [listed, selected]);
@@ -276,10 +276,10 @@ export function Usage() {
       沒有符合的 session <Btn onClick={clear}>清除篩選</Btn>
     </>
   );
-  const sum = useMemo(() => sessions.reduce((t, s) => addTokens(t, s.tokens), ZERO), [sessions]);
-  const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
   // 伺服器的趨勢與 tool 沒有依 session 分：有篩選時標示是全部的，不匯出
   const filtered = agent !== "" || model !== "" || q.trim() !== "" || selected.size > 0;
+  const { count, tokens: sum, cost } = data ? usageTotals(data, sessions, filtered) : { count: 0, tokens: ZERO, cost: 0 };
+  const listedMax = data && data.session_count > data.sessions.length ? data.sessions.length : null;
   const byModel = filtered ? modelTotals(sessions) : (data?.models ?? []);
   const wide = filtered && <span className="tag us-all">全部 session (不受篩選影響)</span>;
   // 詳細在頁尾：開啟後捲過去並移動焦點，關閉後回到那一列
@@ -294,10 +294,10 @@ export function Usage() {
     setOpen(null);
     opener.current?.focus();
   };
-  const toggle = (id: string) => {
+  const toggle = (key: string) => {
     const next = new Set(picked);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
     setPicked(next);
   };
   const exportJson = () => {
@@ -327,9 +327,9 @@ export function Usage() {
       {selected.size > 0 && (
         <div className="us-chips">
           只看：
-          {[...selected].map((id) => (
-            <button key={id} type="button" className="us-chip" onClick={() => toggle(id)} aria-label={`移除 ${id}`}>
-              {clean(data?.sessions.find((s) => s.session === id)?.title ?? id.slice(0, 8))} ✕
+          {(data?.sessions ?? []).filter((s) => selected.has(sessionKey(s))).map((s) => (
+            <button key={sessionKey(s)} type="button" className="us-chip" onClick={() => toggle(sessionKey(s))} aria-label={`移除 ${clean(s.session)} (${clean(s.agent)})`}>
+              {clean(s.title ?? s.session.slice(0, 8))} ✕
             </button>
           ))}
           <button type="button" className="us-chip" onClick={() => setPicked(new Set())}>
@@ -342,8 +342,9 @@ export function Usage() {
         <Spinner />
       ) : data ? (
         <>
+          {filtered && listedMax !== null && <p className="dim us-legend-line">篩選只含 token 最多的 {listedMax} 個 session (共 {data.session_count} 個)</p>}
           <div className="us-tiles">
-            <Tile label="Sessions" value={String(sessions.length)} />
+            <Tile label="Sessions" value={String(count)} />
             <Tile label="Total tokens" value={shortTokens(totalTokens(sum))} />
             <Tile label="Cache hit" value={percent(cacheHit(sum))} />
             <Tile label="金額 (估)" value={usd(cost)} />
@@ -396,7 +397,7 @@ export function Usage() {
           </div>
           <section className="us-card">
             <h2>
-              Sessions <Seg label="排序" value={sort} onChange={setSort} options={[{ value: "tokens", label: "依 token" }, { value: "cost", label: "依金額" }, { value: "hit", label: "Cache hit 低的在前" }]} />
+              Sessions {listedMax !== null && <span className="tag">前 {listedMax} 個，共 {data.session_count} 個</span>} <Seg label="排序" value={sort} onChange={setSort} options={[{ value: "tokens", label: "依 token" }, { value: "cost", label: "依金額" }, { value: "hit", label: "Cache hit 低的在前" }]} />
             </h2>
             <div className="us-scroll">
               <table className="us-table">
@@ -419,9 +420,9 @@ export function Usage() {
                   {listed.map((s) => {
                     const hit = cacheHit(s.tokens);
                     return (
-                      <tr key={`${s.agent}/${s.session}`} className={selected.has(s.session) ? "picked" : ""}>
+                      <tr key={sessionKey(s)} className={selected.has(sessionKey(s)) ? "picked" : ""}>
                         <td>
-                          <input type="checkbox" checked={selected.has(s.session)} onChange={() => toggle(s.session)} aria-label={`只看 ${s.session}`} />
+                          <input type="checkbox" checked={selected.has(sessionKey(s))} onChange={() => toggle(sessionKey(s))} aria-label={`只看 ${clean(s.session)} (${clean(s.agent)})`} />
                         </td>
                         <td>
                           <button type="button" className="us-link" aria-expanded={open?.agent === s.agent && open.session === s.session} onClick={(e) => {
@@ -474,7 +475,7 @@ export function Usage() {
           {open && (
             <section ref={detail} tabIndex={-1} className="us-card" aria-label="Session 詳細">
               <h2>
-                Session 詳細：{clean(data.sessions.find((s) => s.session === open.session)?.title ?? open.session)}
+                Session 詳細：{clean(data.sessions.find((s) => sessionKey(s) === sessionKey(open))?.title ?? open.session)}
                 <Btn onClick={closeDetail}>關閉</Btn>
               </h2>
               <SessionDetail key={`${open.agent}/${open.session}`} agent={open.agent} session={open.session} />

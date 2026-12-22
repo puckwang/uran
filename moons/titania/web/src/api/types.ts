@@ -1481,7 +1481,10 @@ export interface UsageStatsView {
   from_ms: number;
   bucket_ms: number;
   trend: TokenCounts[];
+  /** token 多的在前，最多 200 個 */
   sessions: UsageSession[];
+  /** 期間內所有 session 的數量；trend、models、tools 含沒有列在 sessions 的 */
+  session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
   tools: { tool: string; count: number; failures: number }[];
 }

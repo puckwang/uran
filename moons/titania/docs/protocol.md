@@ -27,7 +27,7 @@
     - `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}`
 - `GET /api/quota`：`QuotaView`：`{agent, updated, five_hour, seven_day}`，沒有回報時全部為 `null`
     - `five_hour`、`seven_day` 為 `{used, resets_at}` 或 `null`：`used` 為 0..=100 的整數，`resets_at` 為 epoch 秒
-- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, models, tools}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
+- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, session_count, models, tools}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
     - token 為 `{input, output, cache_read, cache_creation, cache_creation_1h}`；金額為 `cost_micro_usd` (整數)
     - `sessions` 每筆 `{agent, session, title, model, first_ms, last_ms, tokens, cost_micro_usd, turns, tools, tool_failures}`，最多 200 筆
     - `models` 每筆 `{model, tokens, cost_micro_usd}`；`tools` 每筆 `{tool, count, failures}`，最多 50 筆
