@@ -300,6 +300,12 @@ fn push_sized(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Res
     let full = before >= chats::MAX_CHAT_BYTES;
     let now = time::now_ms();
     let mut seq = c.seq.max(0) as u64;
+    // 大小和資料庫記的不同 (還原過 tasks.db、寫入後還沒記下就中斷)：接在檔案的最後一個序號之後，讀取時才不會被略過
+    let path = chats::event_path(home, chat)?;
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.len() != before) {
+        let (newer, _) = chats::read_after(&path, seq, usize::MAX)?;
+        seq = newer.iter().map(|e| e.seq).max().unwrap_or(seq);
+    }
     let events: Vec<ChatEvent> = events
         .into_iter()
         .filter(|e| !full || e.kind == "turn_end")
@@ -314,7 +320,7 @@ fn push_sized(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Res
     if events.is_empty() {
         return Ok(before);
     }
-    chats::append(&chats::event_path(home, chat)?, &events, |size| {
+    chats::append(&path, &events, |size| {
         store.chat_appended(chat, seq as i64, size as i64)
     })
 }
@@ -877,8 +883,44 @@ pub(super) fn recover(ctx: &Context) -> Result<()> {
 fn prune(home: &Home) -> Result<()> {
     let store = Store::open(home)?;
     for id in store.chats_prune(time::now_ms(), chats::MAX_TOTAL_BYTES)? {
-        if let Ok(p) = chats::event_path(home, &id) {
-            let _ = std::fs::remove_file(p);
+        remove_event_file(&chats::event_path(home, &id)?);
+    }
+    prune_orphans(home, &store, std::time::SystemTime::now())
+}
+
+fn remove_event_file(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        dlog!("chat: {}", sanitize::terminal_safe(&Error::io(path.display(), e).0));
+    }
+}
+
+/// 資料庫已沒有的對話留下的事件檔 (清理中斷或刪檔失敗)：[`chats::KEEP_DAYS`] 天沒有修改的刪除
+/// (不立即刪：`tasks.db` 剛還原為舊的備份時，較新的對話還可以救回)
+fn prune_orphans(home: &Home, store: &Store, now: std::time::SystemTime) -> Result<()> {
+    let keep = Duration::from_secs(chats::KEEP_DAYS as u64 * 86_400);
+    // 目錄以任一個合法的 id 取得 (不跟隨 symlink)
+    let any = chats::event_path(home, "0")?;
+    let Some(dir) = any.parent() else { return Ok(()) };
+    let io = |e| Error::io(dir.display(), e);
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        let old = entry.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= keep))
+        });
+        if old && store.chat(id)?.is_none() {
+            remove_event_file(&path);
         }
     }
     Ok(())
@@ -1967,6 +2009,51 @@ exit 1"#,
         let end = evs.last().unwrap();
         assert_eq!((end.text.as_deref(), end.error), (Some(FULL_REASON), true));
         assert_eq!(take_outcome(&c.id, 1).unwrap().error.as_deref(), Some(FULL_REASON));
+    }
+
+    /// tasks.db 還原成舊的備份 (事件檔的序號比較新)：接在檔案的最後一個序號之後，已讀到最後的人看得到新的事件
+    #[test]
+    fn events_continue_after_the_last_one_in_the_file() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exit 0");
+        let c = new_chat(&f);
+        let text = |s: &str| vec![chats::event("text", Some(s.into()))];
+        for t in ["a", "b", "c"] {
+            push(&f.ctx.home, &c.id, 1, text(t)).unwrap();
+        }
+        let s = Store::open(&f.ctx.home).unwrap();
+        s.chat_appended(&c.id, 1, 10).unwrap();
+        push(&f.ctx.home, &c.id, 1, text("d")).unwrap();
+        push(&f.ctx.home, &c.id, 1, text("e")).unwrap();
+        let path = chats::event_path(&f.ctx.home, &c.id).unwrap();
+        let (got, _) = chats::read_after(&path, 3, 10).unwrap();
+        let got: Vec<_> = got.iter().map(|e| (e.seq, e.text.as_deref().unwrap())).collect();
+        assert_eq!(got, [(4, "d"), (5, "e")]);
+        assert_eq!(s.chat(&c.id).unwrap().unwrap().seq, 5);
+    }
+
+    /// 資料庫沒有的對話留下的事件檔：30 天沒有修改才刪除；還有資料列的、其他檔案與資料夾不動
+    #[test]
+    fn orphaned_event_files_are_removed_after_the_retention() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exit 0");
+        let c = new_chat(&f);
+        push(&f.ctx.home, &c.id, 1, vec![chats::event("text", Some("a".into()))]).unwrap();
+        let kept = chats::event_path(&f.ctx.home, &c.id).unwrap();
+        let orphan = chats::event_path(&f.ctx.home, "0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
+        home::write_new_private(&orphan, b"x\n").unwrap();
+        let note = orphan.with_file_name("notes.txt");
+        home::write_new_private(&note, b"x\n").unwrap();
+        let dir = orphan.with_file_name("d.jsonl");
+        std::fs::create_dir(&dir).unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let day = Duration::from_secs(86_400);
+        let now = std::time::SystemTime::now();
+        prune_orphans(&f.ctx.home, &s, now + day * 29).unwrap();
+        assert!(orphan.exists());
+        prune_orphans(&f.ctx.home, &s, now + day * 31).unwrap();
+        assert!(!orphan.exists());
+        assert!(kept.exists() && note.exists() && dir.exists());
     }
 
     #[test]
