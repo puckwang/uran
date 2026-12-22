@@ -12,6 +12,8 @@
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
+- WebUI 任務頁的狀態篩選加「要我處理」「處理中」「失敗」，流程列各自連到對應的篩選
+- WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
@@ -37,6 +39,11 @@
 - push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 - 每個 agent 最多 20 筆等待中的核准，超過時拒絕；WebUI 一定列出所有等待中的核准，放不下時縮短摘要並標示
+- WebUI 的「指派給 Agent」預設立即開始並記住上次選的 Agent；新增任務、指派的對話框填過內容時關閉先確認
+- WebUI 儲存 Agent、環境的設定與 GitLab 的標題、描述時，同一欄位已在別處改過就先列出兩邊的值再確認
+- WebUI 有未儲存的修改時登出先確認；改名時說明會捨棄
+- WebUI 的 GitLab「變更」分頁用整個面板的寬度；Issue 設為機密後關閉面板並通知
+- WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
@@ -285,6 +292,15 @@
 - 私有 registry 把 `.tgz` 標成 `Content-Encoding: gzip` 時，套件檔不再被解壓而使 integrity 不符
 - miranda：有等待中的核准時 `uran down` 與重建不再等到強制終止；連線數與記憶體 (1 GB) 有上限，core 停住時 tool 會逾時而不是一直等
 - WebUI：寫入逾時但之後完成時，畫面在完成時立即更新，不再等到下一次定時更新；總覽讀取變慢時，核准與取消任務不再跟著變慢
+- WebUI 儲存 Agent 設定時不再把別處剛改的其他欄位改回舊值
+- WebUI 登入後恢復其他停在登入畫面的分頁；重新登入後焦點回到原本的欄位，因到期失敗的讀取自動重讀
+- WebUI 的程式例外不再讓整個畫面空白
+- WebUI 的設定、Secret、版本讀取失敗時不再顯示成沒有設定，可重試
+- WebUI 編輯 GitLab 標題與描述時，別人只是留言不再擋住儲存；有更新時自動重讀並保留草稿
+- WebUI 批次移除網域中途失敗時說明已移除幾個、哪個失敗；必要的網域不能勾選
+- WebUI 任務面板換任務後不再顯示上一個任務的錯誤；舊任務的「稽核」連結預設查 90 天
+- WebUI 用量分析換期間後，勾選的 session 不在資料中時合計不再是 0
+- WebUI 的 session 到期時，輸入中的 Secret 與私有 registry 憑證立即從頁面與記憶體清掉
 
 ## [0.5.0] - 2026-12-22
 
