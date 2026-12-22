@@ -15,7 +15,7 @@
 
 use serde_json::{Value, json};
 
-use crate::report::{Report, Section, escape_json_output, is_unsafe, sanitize};
+use crate::report::{Report, Section, escape_json_output, has_unsafe, sanitize};
 use crate::source::Data;
 use crate::time::Range;
 
@@ -162,7 +162,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--kind" => kind = Some(Kind::parse(v).ok_or_else(bad)?),
             "--days" => days = Some(number(v, 1, 90).ok_or_else(bad)?),
             "--q" => {
-                if v.chars().count() > MAX_Q || v.chars().any(is_unsafe) {
+                if v.chars().count() > MAX_Q || has_unsafe(v) {
                     return Err(bad());
                 }
                 r.q = v.clone();
@@ -337,6 +337,7 @@ pub fn render(d: &Data, a: &Args, secrets: &Secrets, range: Range) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::is_unsafe;
     use crate::source::{Egress, Package, ToolCall};
 
     const NONE: Secrets = Secrets(Vec::new());
@@ -471,6 +472,8 @@ mod tests {
             &["--kind", "tools", "--days", "7", "--q", "a\u{202e}b"],
             &["--kind", "tools", "--days", "7", "--q", "a\u{200b}b"],
             &["--kind", "tools", "--days", "7", "--q", "a\nb"],
+            &["--kind", "tools", "--days", "7", "--q", "a\u{fe0f}"],
+            &["--kind", "tools", "--days", "7", "--q", "\u{26a0}\u{fe0f}\u{fe0f}"],
             &["--kind", "tools", "--days", "7", "--agent", "Main"],
             &["--kind", "tools", "--days", "7", "--agent", "../etc"],
             &["--kind", "tools", "--days", "7", "--agent", ""],
@@ -605,6 +608,17 @@ mod tests {
         assert_eq!(s["summary"]["tool_calls"], 3);
         assert_eq!(s["summary"]["egress_blocked"], 15);
         assert!(s.get("prompts").is_none());
+    }
+
+    /// emoji (含 U+FE0F) 可以當關鍵字，結果原樣顯示
+    #[test]
+    fn emoji_can_be_searched_and_shown() {
+        let mut d = data();
+        d.tools[0].input = Some("echo \u{26a0}\u{fe0f} done".into());
+        let a = args(&["--kind", "tools", "--days", "1", "--q", "\u{26a0}\u{fe0f}"]).unwrap();
+        let v: Value = serde_json::from_str(&render(&d, &a, &NONE, ALL)).unwrap();
+        assert_eq!(v["total"], 1, "{v}");
+        assert_eq!(v["entries"][0]["detail"], "echo \u{26a0}\u{fe0f} done");
     }
 
     #[test]

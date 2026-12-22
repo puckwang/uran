@@ -63,6 +63,7 @@
 - WebUI：diff 或留言很大的 MR 不再中斷與 oberon 的連線；討論截斷時仍可讀下一頁
 - daemon 重新啟動後，已處理過的 label 項目不再佔用每小時 20 個的額度
 - `@bot.xxx` 這類別人的帳號不再被當成提到 bot
+- 稽核頁可以搜尋與顯示 `⚠️` 等 emoji
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

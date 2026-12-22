@@ -25,7 +25,7 @@
 - **偽造網站紀錄**：Squid log 接收端只接 egress 所在的 network，agent 連不到
 - **關閉 Claude Code telemetry**：設定寫在 uran 提供的唯讀 managed-settings `env`
     - 實測 shell `export` 與專案 `.claude/settings.json` 都無法關閉或改送他處
-- **終端機注入**：輸出前清除 C0、DEL、C1 控制字元、零寬字元與行分隔
+- **終端機注入**：輸出前清除 C0、DEL、C1 控制字元、零寬字元與行分隔 (emoji 的 variation selector 只保留一個)
     - 輸出前清除 bidi 控制：U+202A–U+202E、U+2066–U+2069
     - Markdown 跳脫 `\` 與 `|`
     - JSON 改寫為 `\uXXXX`
