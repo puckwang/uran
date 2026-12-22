@@ -83,7 +83,8 @@ test("任務：欄位排序、篩選寫進網址 (重新整理、開面板後保
   await expect(page.getByRole("combobox", { name: "狀態", exact: true })).toContainText("未結束");
 });
 
-test("失敗任務：依原因的下一步；交給其他 Agent 先重新排入再立即開始", async ({ page }) => {
+test("失敗任務：依原因的下一步；交給其他 Agent 先重新排入再立即開始", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=main");
   await login(page);
   await page.goto("/#/tasks?id=7");
   const steps = page.getByRole("group", { name: "下一步" });
@@ -218,6 +219,7 @@ test("開始對話期間離開或取消：不被拉回，以通知附對話連�
     await page.goto("/#/tasks?id=16");
     await page.locator(".blade").getByRole("button", { name: "立即開始" }).click();
     const dialog = page.getByRole("dialog", { name: /^立即開始/ });
+    await dialog.getByRole("checkbox", { name: "我看過來源與內容，仍要開始" }).check();
     await dialog.getByRole("button", { name: "開始", exact: true }).click();
     await dialog.getByRole("button", { name: "取消" }).click();
     await expect(page.getByRole("status").getByRole("link", { name: "開啟對話" })).toBeVisible();

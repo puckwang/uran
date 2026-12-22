@@ -78,6 +78,8 @@ import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/cha
 import { gitlabView, lastAssigned } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
+import { NoQueueAgent } from "../components/ChatDialogs";
+import { queueNames } from "../lib/modes";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
   { value: "mr", label: "Merge requests" },
@@ -566,7 +568,7 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
 /** 批次分派：選取的 MR、Issue 各建立一個指定給 Agent 的任務；可選立即開始 (依 Agent 的同時執行數，超過的排隊) */
 function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabRow[]; onClose: () => void; onDispatched: (done: GitLabRow[]) => void; onDone: (msg: string) => void }) {
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const agents = queueNames(agentList.data ?? []);
   const [agent, setAgent] = useState("");
   const [body, setBody] = useState("");
   const [start, setStart] = useState(true);
@@ -621,7 +623,7 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
           </ul>
           <SelectField name="agent" label="Agent" value={pick} options={agents.map((a) => ({ value: a, label: a }))} onChange={setAgent} />
           <InlineError error={agentList.error && `讀不到 Agent 清單：${agentList.error}`} onRetry={agentList.reload} />
-          {agentList.data !== null && agents.length === 0 && <InlineError error="沒有設定好的 Agent" />}
+          {agentList.data !== null && agents.length === 0 && <NoQueueAgent />}
           <Field label="給 Agent 的說明 (每個任務共用，可留空)" error={null}>
             <textarea name="body" rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
           </Field>
@@ -1578,7 +1580,7 @@ function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boo
 /** 指派給 Agent：沿用「由 MR 或 Issue 建立任務」；讀取 Agent 清單時也先開啟 */
 export function AssignDialog({ draft, onClose, onCreated, onLate }: { draft: MrDraft; onClose: () => void; onCreated: (id: number) => void; onLate: (msg: string) => void }) {
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = agentList.data?.filter((a) => a.configured).map((a) => a.name) ?? null;
+  const agents = agentList.data ? queueNames(agentList.data) : null;
   return <MrDialog initial={draft} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={onClose} onCreated={onCreated} onLate={onLate} assign />;
 }
 

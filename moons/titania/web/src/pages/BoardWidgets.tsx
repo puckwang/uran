@@ -18,7 +18,7 @@ import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approv
 import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
-import { safeLink } from "./Tasks";
+import { safeLink } from "../lib/taskList";
 import { formatHm, formatTime } from "../lib/format";
 import { formatDuration } from "../lib/usage";
 import { clean } from "../lib/text";

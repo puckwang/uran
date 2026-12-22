@@ -1,6 +1,6 @@
 // 任務清單的排序與失敗任務的下一步 (docs/web/screens.md「任務」)
 
-import type { ChatView, TaskView } from "../api/types";
+import type { ChatView, TaskDetail, TaskView } from "../api/types";
 import { isOpenTask } from "./labels";
 import type { SortValue } from "./sort";
 
@@ -256,4 +256,26 @@ export function eventText(event: string): string {
     if (rest === "" || rest[0] === " " || rest[0] === ":") return text + rest;
   }
   return event;
+}
+
+// ---------------------------------------------------------------- 來源的連結
+
+/** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
+export function safeLink(url: string | null | undefined): string | null {
+  return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
+}
+
+/** 來源的外部連結：MR、Issue 與專案 (新分頁)；只用伺服器檢查過的網址 */
+export function originLinks(d: TaskDetail | null | undefined): { label: string; href: string }[] {
+  if (!d) return [];
+  const out: { label: string; href: string }[] = [];
+  const url = safeLink(d.url);
+  const iid = typeof d.iid === "number" ? d.iid : null;
+  if (url && d.kind === "mr") out.push({ label: iid !== null ? `MR !${iid}` : "MR", href: url });
+  else if (url && d.kind === "issue") out.push({ label: iid !== null ? `Issue #${iid}` : "Issue", href: url });
+  // 舊版 core 沒有 kind：只有一個 GitLab 連結
+  else if (url && d.kind !== "repo") out.push({ label: "GitLab", href: url });
+  const repo = safeLink(d.repo_url) ?? (d.kind === "repo" ? url : null);
+  if (repo) out.push({ label: "Repo", href: repo });
+  return out;
 }

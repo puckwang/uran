@@ -258,7 +258,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           </div>
         </ModeRow>
       </ModeCard>
-      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建任務並開始執行；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
+      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
         <ModeRow
           label={
             <>

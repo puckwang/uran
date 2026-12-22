@@ -4,7 +4,8 @@ import type { AgentView, AutoStatusView, ChatList, ChatView, ConfigView, Created
 import { AgentAvatar } from "../components/AgentAvatar";
 import { autoCounts } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
-import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
+import { HandoffDialog, NoQueueAgent, StartTaskDialog } from "../components/ChatDialogs";
+import { queueNames } from "../lib/modes";
 import { canReopen, chatOfTask } from "../lib/chat";
 import { useChatDraft } from "../lib/chatDrafts";
 import { useDirtyClose } from "../components/DirtyClose";
@@ -16,7 +17,7 @@ import { go, href, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/rou
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
 import { eachInOrder, partialError } from "../lib/batch";
-import { errorText, openTaskOf, reasonText } from "../lib/coreText";
+import { errorText, openTaskOf, reasonText, resultText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/paging";
@@ -26,7 +27,7 @@ import { useAction, useApi, useBusy, useLeft, useReloadOn } from "../lib/useApi"
 import { useSelection } from "../lib/useSelection";
 import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
-import { canRequeueTask, eventText, humanCounts, isInternalEvent, isRepoTask, needsHuman, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
+import { canRequeueTask, eventText, humanCounts, isInternalEvent, isRepoTask, needsHuman, nextSteps, originLinks, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 const SCOPES = [
@@ -281,6 +282,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
         </div>
         <SelectField name="agent" label="Agent" value={agent} options={agents === null && agentsError === null ? [{ value: BY_RULES, label: "讀取中…" }] : [{ value: BY_RULES, label: "不指定 (由 Agent 在對話中接手)" }, ...names.map((a) => ({ value: a, label: a }))]} onChange={setPicked} />
         <InlineError error={agentsError && `讀不到 Agent 清單：${agentsError}`} onRetry={onAgentsRetry} />
+        {agents !== null && names.length === 0 && <NoQueueAgent />}
         {errors.agent && (
           <span className="field-e" role="alert">
             <Txt value={errors.agent} />
@@ -378,26 +380,6 @@ export function checkAnswer(s: string): string | null {
   if (s.trim() === "") return "請輸入回答";
   if ([...s].length > 4000) return "最多 4000 字元";
   return checkText(s.replace(/\t/g, " "), true);
-}
-
-/** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
-export function safeLink(url: string | null | undefined): string | null {
-  return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
-}
-
-/** 來源的外部連結：MR、Issue 與專案 (新分頁)；只用伺服器檢查過的網址 */
-export function originLinks(d: TaskDetail | null | undefined): { label: string; href: string }[] {
-  if (!d) return [];
-  const out: { label: string; href: string }[] = [];
-  const url = safeLink(d.url);
-  const iid = typeof d.iid === "number" ? d.iid : null;
-  if (url && d.kind === "mr") out.push({ label: iid !== null ? `MR !${iid}` : "MR", href: url });
-  else if (url && d.kind === "issue") out.push({ label: iid !== null ? `Issue #${iid}` : "Issue", href: url });
-  // 舊版 core 沒有 kind：只有一個 GitLab 連結
-  else if (url && d.kind !== "repo") out.push({ label: "GitLab", href: url });
-  const repo = safeLink(d.repo_url) ?? (d.kind === "repo" ? url : null);
-  if (repo) out.push({ label: "Repo", href: repo });
-  return out;
 }
 
 /** 任務詳情：事件時間軸、來源的外部連結、跳到稽核 (帶入篩選) */
@@ -541,7 +523,9 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
       {shown.result && (
         <section aria-label={shown.status === "failed" ? "失敗原因" : "結果"}>
           <h3 className="tk-h">{shown.status === "failed" ? "失敗原因" : "結果"}</h3>
-          <pre className={shown.status === "failed" ? "pre tk-fail" : "pre"}>{clean(shown.result)}</pre>
+          <pre className={shown.status === "failed" ? "pre tk-fail" : "pre"} title={resultText(shown.result) === shown.result ? undefined : clean(shown.result)}>
+            {clean(resultText(shown.result))}
+          </pre>
         </section>
       )}
       {shown.question && <AnswerBox question={shown.question} onDone={onTransferred} />}
@@ -592,8 +576,8 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   const detail = useApi<TaskDetail>(old ? `/api/tasks/${id}/events` : null);
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
-  // 轉移的對象：開著任務佇列的 Agent (core 也檢查；舊版 core 沒有 modes 時列出全部)
-  const queueAgents = (agentList.data ?? []).filter((a) => a.configured && (a.modes === undefined || a.modes.includes("tasks"))).map((a) => a.name);
+  // 指定、轉移的對象
+  const queueAgents = queueNames(agentList.data ?? []);
   const action = useAction();
   /** 按下的動作 (只有那顆按鈕轉圈) */
   const [doing, setDoing] = useState<{ id: number; what: PanelAction } | null>(null);
@@ -634,7 +618,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
         </Blade>
       )}
-      {mr && <MrDialog initial={mr} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} onLate={(msg) => (setDoing(null), setError(msg))} />}
+      {mr && <MrDialog initial={mr} agents={agentList.data ? queueAgents : null} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} onLate={(msg) => (setDoing(null), setError(msg))} />}
       <StartTaskDialog task={startingTask} onClose={() => setStartingTask(null)} />
       <HandoffDialog task={handoff} onClose={() => setHandoff(null)} onFailed={() => changed(handoff ? `已重新排入任務 #${handoff.id}` : "")} />
       <Confirm
@@ -773,7 +757,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   const overview = useOverview();
   const action = useAction();
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const agents = agentList.data ? queueNames(agentList.data) : null;
   const [mr, setMr] = useState<MrDraft | null>(null);
   /** 確認中的批次取消 (按下時的選取) */
   const [cancelling, setCancelling] = useState<TaskView[] | null>(null);

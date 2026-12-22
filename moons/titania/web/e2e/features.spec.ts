@@ -565,6 +565,7 @@ test("任務：agent 的提問顯示在清單與詳細，回答後消失；由 I
 
 test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim 中的任務轉移、完成的 MR review 建立 amend 任務 (帶入專案、iid 與結果)", async ({ page }) => {
   const done = await guard(page);
+  await page.request.get("/__e2e/queue?agents=reviewer");
   await login(page);
   await page.goto("/#/tasks");
   await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
@@ -588,6 +589,8 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "MR !3 amend (group/app)" })).toHaveCount(1);
 
   // claim 中的任務：轉移給另一個 Agent (只列開著任務佇列的：reviewer 沒開)
+  await page.request.get("/__e2e/queue?agents=reviewer&off=1");
+  await page.reload();
   await page.getByRole("link", { name: "MR !34 review: 修正登入流程" }).click();
   const blade = page.getByRole("complementary", { name: "詳細" });
   await page.getByRole("combobox", { name: "轉移給", exact: true }).click();

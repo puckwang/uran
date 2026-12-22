@@ -76,6 +76,10 @@ const now = Date.now();
 const iso = (offsetMin) => new Date(now + offsetMin * 60_000).toISOString();
 export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
+/** 開著任務佇列 (同 core 的 require_task_queue) */
+const hasQueue = (name) => (state.agents[name]?.modes ?? []).includes("tasks");
+const queueOff = (name) => `${name} has the task queue off; turn it on first (uran agent ${name} --modes …,tasks or the Agent page)`;
+
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
   const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
@@ -232,6 +236,7 @@ const state = {
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
   dispatched: [],
+  started: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
@@ -946,7 +951,10 @@ async function chatsApi(path, method, url, req, res) {
       const t = state.tasks.find((x) => x.id === b.task_id);
       if (!t || t.status !== "queued") return send(res, 409, { error: `task ${b.task_id} is not waiting in the queue` });
       const owner = t.agent ?? t.assignee ?? null;
+      if (!hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
       if (owner !== null && owner !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${owner}` });
+      if (t.untrusted && b.untrusted_ok !== true) return send(res, 409, { error: `task ${t.id} is untrusted: confirm that you want to start it` });
+      state.started.push({ task_id: t.id, agent: b.agent, untrusted_ok: b.untrusted_ok ?? null });
       Object.assign(t, { status: "claimed", agent: b.agent });
       if (b.chat_id) {
         const c = chatOf(b.chat_id);
@@ -1319,7 +1327,7 @@ async function handleApi(req, res, url) {
     if ((a.sessions ?? 0) > 0) return send(res, 409, { error: `agent ${b.name} has ${a.sessions} session(s); end them first` });
     const claimed = state.tasks.find((t) => t.agent === b.name && t.status === "claimed");
     if (claimed) return send(res, 409, { error: `agent ${b.name} holds task ${claimed.id}` });
-    const assigned = state.tasks.find((t) => t.agent === b.name && t.status === "queued");
+    const assigned = state.tasks.find((t) => (t.agent ?? t.assignee) === b.name && t.status === "queued");
     if (assigned) return send(res, 409, { error: `task ${assigned.id} is assigned to agent ${b.name}` });
     delete state.agents[b.name];
     state.auto.order = state.auto.order.filter((n) => n !== b.name);
@@ -1350,6 +1358,8 @@ async function handleApi(req, res, url) {
     if (!Number.isInteger(b.idle_minutes) || b.idle_minutes < 5 || b.idle_minutes > 1440) return send(res, 400, { error: "invalid value", field: "idle_minutes" });
     const { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes } = b;
     const prev = state.environments.find((e) => e.name === name);
+    if (b.create !== undefined && typeof b.create !== "boolean") return send(res, 400, { error: "invalid value", field: "create" });
+    if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
     const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [] };
@@ -1436,6 +1446,7 @@ async function handleApi(req, res, url) {
     if (!Number.isInteger(b.iid) || b.iid < 1) return send(res, 400, { error: "invalid value", field: "iid" });
     if (b.kind !== undefined && b.kind !== "mr" && b.kind !== "issue") return send(res, 400, { error: "invalid value", field: "kind" });
     if (b.agent !== undefined && !(b.agent in state.agents)) return send(res, 400, { error: "invalid value", field: "agent" });
+    if (b.agent !== undefined && !hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
     if (b.project === "missing/project") return send(res, 409, { error: "MR !" + b.iid + " not found in missing/project" });
     const id = state.nextTask++;
     state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: null, assignee: b.agent ?? null, waiting: "checking", untrusted: false, created: iso(0), updated: iso(0) });
@@ -1445,6 +1456,7 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     if (Object.keys(b).sort().join(",") !== "agent,body,items,start" || typeof b.start !== "boolean" || typeof b.body !== "string") return send(res, 400, { error: "invalid arguments" });
     if (!(b.agent in state.agents)) return send(res, 409, { error: `no agent ${b.agent}` });
+    if (!hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
     if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 50) return send(res, 400, { error: "invalid value", field: "items" });
     const keys = b.items.map((i) => `${i.kind}:${i.project}:${i.iid}`);
     if (new Set(keys).size !== keys.length || !b.items.every((i) => (i.kind === "mr" || i.kind === "issue") && typeof i.project === "string" && Number.isInteger(i.iid) && i.iid > 0)) return send(res, 400, { error: "invalid value", field: "items" });
@@ -1883,7 +1895,8 @@ async function handleApi(req, res, url) {
   if (path === "/api/settings/network/remove" && method === "POST") {
     const b = await readBody(req);
     state.network = state.network.filter((n) => n.domain !== b.domain);
-    return send(res, 200, {});
+    const by = state.network.find((n) => !n.paused && n.include_subdomains && (b.domain === n.domain.slice(1) || b.domain.endsWith(n.domain)));
+    return send(res, 200, by ? { covered_by: by.domain } : {});
   }
   if (path === "/api/settings/packages" && method === "GET") return send(res, 200, state.packages);
   if (path === "/api/settings/packages" && method === "POST") {
@@ -1995,6 +2008,7 @@ const server = createServer(async (req, res) => {
       state.learn = structuredClone(INITIAL.learn);
       for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
+      state.started = [];
       state.mirrorsGone = [];
       state.chats = [];
       state.notices = [];
@@ -2006,6 +2020,15 @@ const server = createServer(async (req, res) => {
       state.upkeep = { added: [], removedRepos: [], applied: [] };
       return send(res, 200, {});
     }
+    // 測試用：開啟這些 Agent 的任務佇列；?off=1 關掉
+    if (url.pathname === "/__e2e/queue") {
+      for (const n of (url.searchParams.get("agents") ?? "").split(",")) {
+        const modes = state.agents[n].modes.filter((m) => m !== "tasks");
+        state.agents[n].modes = url.searchParams.get("off") ? modes : [...modes, "tasks"];
+      }
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/started") return send(res, 200, state.started);
     // prototype：指揮頁的假資料 (一段主對話與各狀態的 Thread)
     // 測試用：目前開著的串流數、開過的次數與最近一次訂閱的 topic
     if (url.pathname === "/__e2e/streams") return send(res, 200, { open: state.openStreams, count: state.streams.length, last: state.streams.at(-1) ?? [] });

@@ -215,7 +215,8 @@ test("對話：拒絕權限詢問 (失敗的回合結束仍顯示)；沒有變�
   await done();
 });
 
-test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話)，之後可繼續對話", async ({ page }) => {
+test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話)，之後可繼續對話", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=main");
   const done = await guard(page);
   await login(page);
   // 先有一段 main 的 idle 對話 (權限詢問時停止回合)
