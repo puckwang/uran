@@ -268,7 +268,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 直接接手時，沒開[任務佇列](tasks.md#任務佇列)的 Agent 不能接已在佇列、未指派的任務
     - 直接接手時，已在佇列而不受信任的任務要改用 `claim_task` 請求核准
     - 每接手一個都以當下的設定重新判斷：處理途中任務被轉移、取消，或設定收緊而不再允許時停止，其餘的 MR 標為 `failed`
-    - 開關：`review_mr`；`claim` 權限為拒絕時不能用
+    - 開關：`review_mr`；`claim` 權限為拒絕時只能接手指派給自己的 MR 任務 (同 `claim_task`)
     - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要
 

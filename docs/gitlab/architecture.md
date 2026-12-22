@@ -42,7 +42,8 @@
     - 建立者不在名單且未開 `allow_untrusted_creators` 時拒絕
     - 超過 `max_changed_files` 而 `large_mr = skip` 時拒絕
     - 重複的 MR 與自己的 MR 拒絕
-    - 都能由 agent 直接接手 (`claim` 權限為允許)、受信任、沒超過檔案數上限時直接處理
+    - 都能由 agent 直接接手 (指派給它，或 `claim` 權限為允許)、受信任、沒超過檔案數上限時直接處理
+    - `claim` 權限為拒絕時，有任何一個不是指派給它的就拒絕
     - 否則要核准，不受 `gitlab.approval` 影響
     - 核准綁定任務、agent、MR 清單 (含不受信任與超過上限的標示) 與原因
     - 摘要完整列出每個 `路徑!iid`、原因、不受信任與超過上限的標示
