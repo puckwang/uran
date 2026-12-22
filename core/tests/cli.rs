@@ -1293,6 +1293,18 @@ fn config_edit_claude_validates_before_saving() {
     let out = edit("claude", r#"printf '\377\376' > "$1""#);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(read("CLAUDE.md"), "# Puck 個人層級指示\n");
+    // 編輯期間原檔被別人 (WebUI、uran claude add) 改過：不蓋掉，編輯的內容留在 .rejected
+    let out = edit(
+        "claude",
+        &format!(
+            r#"printf 'mine\n' > "$1"; printf 'theirs\n' > '{}'"#,
+            dir.join("CLAUDE.md").display()
+        ),
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("while you were editing"), "{}", stderr(&out));
+    assert_eq!(read("CLAUDE.md"), "theirs\n");
+    assert_eq!(read("CLAUDE.md.rejected"), "mine\n");
     // 暫存檔不留下
     assert!(!dir.join(".CLAUDE.md.edit").exists() && !dir.join(".settings.json.edit").exists());
     // settings.json 被換成 symlink：開編輯器前就拒絕 (不會讀或寫到連結指向的檔案)
