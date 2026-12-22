@@ -21,6 +21,7 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
 - WebUI 的 GitLab 標題 (改標題、由 Issue 開 MR) 上限改為 255 個字元，同 GitLab
+- push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
@@ -159,6 +160,7 @@
 - 套件請求的稽核：客戶端不等回應就斷線的請求也留下紀錄 (`client-disconnected`)
 - `uran audit` 與套件學習模式不再把失敗的下載 (404、502、傳送中斷) 算成已下載，改列在「套件下載 (失敗)」
 - `uran audit` 讀取期間稽核檔輪替或過期刪除時，不再漏掉最新的紀錄或整份失敗
+- GitLab mirror 的 fetch 中斷後留下的暫存檔與 lock 在下次使用前刪除，不再一直占用磁碟或讓之後的 fetch 失敗
 
 ## [0.5.0] - 2026-12-22
 

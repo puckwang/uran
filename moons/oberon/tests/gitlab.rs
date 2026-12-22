@@ -5297,6 +5297,100 @@ async fn up_to_date_branches_need_no_approval() {
     }
 }
 
+/// push 借用專案的 mirror：mirror 已有的物件不再下載。檢查不變：秘密的 commit 已在 mirror 裡 (分支後來從 GitLab 刪除)
+/// 仍擋下；mirror 被換成帶 alternates 的、不是 oberon 建立的時不借用
+#[cfg(unix)]
+#[tokio::test]
+async fn pushes_reuse_the_mirror_without_skipping_checks() {
+    use oberon::checkout::{CloneRequest, clone_project};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    for i in 0..5 {
+        commit_files(&up, &[&format!("src/{i}.rs")], &format!("c{i}"));
+    }
+    // GitLab 上曾有、之後刪除的分支含秘密
+    sh(&up, &["checkout", "-q", "-b", "leaked"]);
+    let leaked = commit_files(&up, &["key.txt"], "glpat-abcdefghijklmnopqrst");
+    let bare = tmp.path().join("bare.git");
+    let serve = async || {
+        serve_upstream(&s, &up, &bare, vec![]).await;
+        mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+    };
+    serve().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let d = Delivery::new(tmp.path());
+    let clone = CloneRequest {
+        agent: "main",
+        project: 7,
+        repo: "a",
+    };
+    clone_project(&gl, &c, &d.env(), &clone).await.unwrap();
+    sh(&up, &["checkout", "-q", "main"]);
+    sh(&up, &["branch", "-q", "-D", "leaked"]);
+    commit_files(&up, &["src/new.rs"], "only on GitLab");
+    serve().await;
+
+    let repo = d.ws.join("main/a");
+    sh(&repo, &["checkout", "-q", "-b", "uran/leak", &leaked]);
+    sh(&repo, &["checkout", "-q", "-b", "uran/ok", "origin/main"]);
+    let head = commit_files(&repo, &["work.txt"], "work");
+    let push = async |branch: &str| {
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests: &[],
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign: false,
+            own_head: None,
+            confirm: true,
+            notify_shapes: false,
+        };
+        let before = s.received_requests().await.unwrap().len();
+        let out = oberon::push::run(&gl, &c, &d.env(), &req).await;
+        let requests = s.received_requests().await.unwrap();
+        // 物件的檔名為 objects/<2 hex>/<38 hex>
+        let objects = requests[before..]
+            .iter()
+            .filter(|r| r.url.path().rsplit('/').next().is_some_and(|n| n.len() == 38))
+            .count();
+        (out, objects)
+    };
+    let (out, objects) = push("uran/ok").await;
+    let out = out.unwrap();
+    assert_eq!((&out["head"], &out["commits"]), (&json!(head), &json!(1)), "{out}");
+    assert_eq!(objects, 4, "only the new commit, its two trees and the new blob");
+    let (out, _) = push("uran/leak").await;
+    let out = out.unwrap();
+    assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+    assert_eq!(out["secret_hits"][0]["file"], "key.txt");
+
+    // 不可信的 mirror：不借用 (agent repo 沒有 alternates 時照樣可以 push，只是全部下載)
+    sh(&repo, &["repack", "-q", "-a", "-d"]);
+    std::fs::remove_file(repo.join(".git/objects/info/alternates")).unwrap();
+    let mirror = tmp.path().join("mirrors/7.git");
+    let alternates = mirror.join("objects/info/alternates");
+    std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
+    std::fs::write(&alternates, format!("{}\n", up.join(".git/objects").display())).unwrap();
+    assert!(push("uran/ok").await.1 > 10, "a mirror with alternates is not used");
+    std::fs::remove_file(&alternates).unwrap();
+    assert_eq!(push("uran/ok").await.1, 4);
+    std::fs::remove_file(mirror.join("config")).unwrap();
+    assert!(
+        push("uran/ok").await.1 > 10,
+        "a mirror without oberon's settings is not used"
+    );
+}
+
 /// core 之前就有的任務 (oberon 重建後重送的) 不佔每小時的額度；新的照算
 #[test]
 fn resent_label_tasks_do_not_use_the_hourly_quota() {

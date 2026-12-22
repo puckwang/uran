@@ -74,12 +74,13 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 建立時另寫 `fetch.prune=true`，不檢查：fetch 一律明確帶 `--prune`
     - agent 的 repo 以 alternates 借用物件，mirror 不刪除任何物件
 - **刪除**：先改名為 `.gone-<id>` 再刪；中途停止留下的，重試或下次啟動時清掉
-- **更新**：只在 MR 的 `checkout` 與 `clone` 時 fetch
+- **更新**：在 MR 的 `checkout`、`clone` 時與 [push 成功後](#push) fetch
     - 以[隔離的 git 設定](#checkout)、token 帶在環境變數
     - `+refs/heads/*:refs/heads/*`，MR 另加 `refs/merge-requests/<iid>/head`
     - 帶 `--prune`：上游已刪除的分支 ref 先刪除，只刪 ref，物件保留
     - 上游刪除 `feature` 後再推 `feature/x`，不會因 ref 的目錄、檔案衝突而失敗
     - 同一個 mirror 以 mutex 序列化，不同專案可同時
+- **中斷後的清理**：每次使用前 (持有同一個 mutex) 刪除上次中斷的 git 留下的 `objects/pack/tmp_*`、`.tmp-*`、`tmp_obj_*`、`*.lock`、`packed-refs.new`，不跟隨 symlink
 - **整理**：MR 的 fetch 後刪除已不是開啟中的 MR 的 `refs/merge-requests/<iid>/head` (只刪 ref；清單取得失敗或超過上限時不刪)
     - loose object ≥ 5000 或 pack ≥ 30 時，交付後在背景 `repack -a -d --keep-unreachable`，持有同一個 mutex；物件不刪除
 - **驗證**：fetch 後，MR 的 `refs/merge-requests/<iid>/head` 或 clone 的 `refs/heads/<預設分支>` 必須等於 GitLab 回報的 SHA
@@ -187,6 +188,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 對方只執行 `git-upload-pack`，不跑 hook
     - 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor
     - 不帶 token
+    - 新 repo 以 alternates 借用專案的 mirror (要是 oberon 建立的、沒有自己的 alternates)，從 GitLab 只下載 mirror 沒有的物件；基準的 ref 照樣從 GitLab 取得，檢查的範圍不變
+    - 沒有可借用的 mirror 時下載預設分支的整個歷史，要放得進 tmpfs (2 GB)
 - **分支**：合法的 ref、不是預設分支；新分支不限名稱
     - 以 `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)，或 GitLab 上仍是 uran 最後推上的 commit 的既有分支，視為 uran 的，直接推
     - 其他既有分支是別人的：core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`

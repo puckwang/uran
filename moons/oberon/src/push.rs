@@ -701,6 +701,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     let res = async {
         let header = git::auth_header(gl.token());
         git.init(&work).await?;
+        borrow_mirror(&work, env.mirrors, req.project)?;
         let mut refs = Vec::new();
         if !empty {
             refs.push(format!("+refs/heads/{default}:refs/remotes/origin/default"));
@@ -710,7 +711,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         if !refs.is_empty() {
             git.fetch(&work, &project.http_url_to_repo, Some(&header), &refs)
-                .await?;
+                .await
+                .map_err(too_large)?;
         }
         let url = format!("file://{}", src.display());
         git.fetch_local(&work, &url, &format!("+refs/heads/{}:refs/agent/head", req.branch))
@@ -870,6 +872,31 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     .await;
     let _ = std::fs::remove_dir_all(&work);
     res
+}
+
+/// 私有的 `work` 以 alternates 借用專案的 mirror：fetch 只下載 mirror 沒有的物件，不必每次把整個歷史下載到 tmpfs。
+/// 只省下載：基準的 ref 照樣從 GitLab 取得，檢查的範圍不變。mirror 不存在或不是 oberon 的時不借用 (全部下載)
+fn borrow_mirror(work: &Path, mirrors: &crate::mirror::Mirrors, project: u64) -> Result<(), String> {
+    if mirror_objects_ok(mirrors.root(), project).is_err()
+        || crate::mirror::made_by_oberon(&mirrors.path(project)).is_err()
+    {
+        return Ok(());
+    }
+    let info = work.join(".git/objects/info");
+    std::fs::create_dir_all(&info)
+        .and_then(|_| std::fs::write(info.join("alternates"), format!("{}\n", mirrors.alternate(project))))
+        .map_err(|e| format!("stage: {e}"))
+}
+
+/// 暫存區放不下 GitLab 上的歷史：說明原因與下一步
+fn too_large(e: String) -> String {
+    if e.contains("No space left on device") {
+        return format!(
+            "{e}; the history of this project does not fit in oberon's temporary storage (2 GB): \
+             run git fetch origin (or clone the project with uran) so that push can reuse the local mirror, then retry"
+        );
+    }
+    e
 }
 
 /// Git LFS 的 pointer 檔 (spec v1) 的大小上限
