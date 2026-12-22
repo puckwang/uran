@@ -120,6 +120,22 @@ export function LogTable({ rows, loading, error, onRetry }: { rows: readonly Log
   );
 }
 
+/** 容器的 port：只寫第一個，其他為 `+N` (滑過或聚焦看全部) */
+function Ports({ list }: { list: readonly string[] }) {
+  const all = list.join("、");
+  return (
+    <>
+      {list[0]}
+      {list.length > 1 && (
+        <span className="tip sys-ports-n" tabIndex={0} role="img" aria-label={`全部的 port：${all}`} data-tip={all}>
+          {" "}
+          +{list.length - 1}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function System() {
   const { data, error, initial, refreshing, reload } = useApi<SystemView>("/api/system", POLL);
   const [log, setLog] = useState<LogSource | null>(null);
@@ -147,7 +163,7 @@ export function System() {
         <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
         {outdated.length > 0 && <OutdatedBanner list={outdated} busy={act.busy} onApply={() => void apply()} />}
         <LoadBar on={refreshing && !initial} />
-        <div className="tablewrap">
+        <div className="tablewrap sys-wrap">
           <table className="grid sys-grid">
             <thead>
               <tr>
@@ -167,7 +183,9 @@ export function System() {
                 const st = containerLabel(c.state);
                 const about = serviceAbout(c.name);
                 const role = serviceRole(c.name);
-                const ports = clean(c.ports);
+                const ports = c.ports.split(",").map((p) => clean(p).trim()).filter(Boolean);
+                const swap = c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`;
+                const net = c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`;
                 return (
                   <tr key={c.name} className={log === c.name ? "picked" : undefined}>
                     <td>
@@ -177,6 +195,11 @@ export function System() {
                         </button>
                         {role && <span className="dim sys-role">{role}</span>}
                         {about && <InfoTip id={`sys-about-${i}`} text={about} label={`${clean(c.name)} 的說明`} />}
+                      </span>
+                      {/* 放不下右側的次要欄位時 (CSS 依寬度切換) */}
+                      <span className="sys-more dim">
+                        Swap {swap} · 網路 {net} · PIDs {c.pids ?? "—"}
+                        {ports.length > 0 && <> · Port <Ports list={ports} /></>}
                       </span>
                     </td>
                     <td>
@@ -193,12 +216,10 @@ export function System() {
                         label={`${c.name} RAM`}
                       />
                     </td>
-                    <td className="dim sys-opt">{c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`}</td>
-                    <td className="dim sys-opt">{c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`}</td>
+                    <td className="dim sys-opt">{swap}</td>
+                    <td className="dim sys-opt">{net}</td>
                     <td className="num sys-opt">{c.pids ?? "—"}</td>
-                    <td className="mono dim sys-opt sys-ports" title={ports || undefined}>
-                      {ports || "—"}
-                    </td>
+                    <td className="mono dim sys-opt sys-ports" title={ports.join(", ") || undefined}>{ports.length > 0 ? <Ports list={ports} /> : "—"}</td>
                   </tr>
                 );
               })}

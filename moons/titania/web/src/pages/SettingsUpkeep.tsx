@@ -152,7 +152,7 @@ export function Registries() {
       </CmdBar>
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !initial} />
-      <div className="tablewrap">
+      <div className="tablewrap up-wrap">
         <table className="grid up-t">
           <thead>
             <tr>
@@ -187,21 +187,21 @@ export function Registries() {
                     return (
                       <tr key={`${eco}:${u.name}`}>
                         <td className="num">{u.position}</td>
-                        <td className="mono">
+                        <td className="mono up-name">
                           <Txt value={u.name} />
                           {u.name === PUBLIC && <span className="tag up-tag">公有</span>}
                         </td>
                         <td className="mono up-url" title={clean(u.url)}>
                           <Txt value={u.url} />
                         </td>
-                        <td>
+                        <td className="up-cred">
                           <Credential u={u} />
                         </td>
-                        <td>
+                        <td className="up-opts">
                           {u.ca && <span className="tag up-tag">私有 CA</span>}
                           {u.allow_http && <span className="tag warn up-tag">http</span>}
                         </td>
-                        <td>
+                        <td className="up-act">
                           <span className="up-acts">
                             {btn(`上移 ${name}`, "up", u.default || i === 0, () => move(eco, i, -1))}
                             {btn(`下移 ${name}`, "down", u.default || i === rows.length - 1, () => move(eco, i, 1))}

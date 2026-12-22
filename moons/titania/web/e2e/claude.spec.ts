@@ -48,7 +48,7 @@ test.afterEach(async ({ request }) => {
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 完整顯示", async ({ page }) => {
+test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 只寫第一個", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   // 鈴鐺的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
@@ -76,11 +76,13 @@ test("系統：待重建的 Environment (有 session 的等結束)、套用 (結
     expect(a.bar).toBe(120);
     expect(b.left).toBe(a.left);
   }
-  // Port：完整顯示 (不截斷，長的在格內換行)
+  // Port：寫第一個與其他的數量，全部在提示；1280 px 時移到服務名稱下方，表格不超出
   const titania = rows.filter({ has: page.getByRole("button", { name: "titania", exact: true }) });
   const port = titania.locator("td.sys-ports");
-  await expect(port).toHaveText("127.0.0.1:1781->1781/tcp, [::1]:1781->1781/tcp");
-  expect(await port.evaluate((td) => td.scrollWidth <= td.clientWidth + 1)).toBe(true);
+  await expect(port).toHaveText("127.0.0.1:1781->1781/tcp +1");
+  await expect(port).toHaveAttribute("title", "127.0.0.1:1781->1781/tcp, [::1]:1781->1781/tcp");
+  await expect(port).toBeHidden();
+  await expect(titania.locator(".sys-more .sys-ports-n")).toHaveAttribute("data-tip", "127.0.0.1:1781->1781/tcp、[::1]:1781->1781/tcp");
   expect(await page.locator(".tablewrap").evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
   // 套用：web 立即重建，default 等 session 結束
   const req = page.waitForRequest((r) => r.url().endsWith("/api/system/apply"));
