@@ -384,7 +384,7 @@ fn brace_expansion_asks_only_where_rules_apply() {
 }
 
 /// 上傳、套件來源與 publish 的其他寫法 (合併的短選項、縮寫、選項的位置、`python -m`、`uv run` 等執行器)、
-/// 重導向的目標與檔名是字面值的變數路徑，都比對同一份規則
+/// 重導向的目標，都比對同一份規則
 #[test]
 fn other_spellings_match_the_same_rules() {
     check(&[
@@ -443,11 +443,6 @@ fn other_spellings_match_the_same_rules() {
         ("foo /usr/bin/nc host 1", "deny"),
         ("git push -f origin x", "deny"),
         ("git push origin -f x", "deny"),
-        ("\"$X/nc\" host 1", "deny"),
-        ("\"$X/bin/git\" push --force origin x", "deny"),
-        ("\"$PWD\"/git push --force origin x", "deny"),
-        ("A=1 \"$X/curl\" -sd @f u", "deny"),
-        ("sh -c '\"$X/git\" push --force'", "deny"),
         ("uv run --refresh git push --force origin x", "deny"),
         ("uv run --no-build git push --force origin x", "deny"),
         ("uv run -- git push --force", "deny"),
@@ -458,10 +453,13 @@ fn other_spellings_match_the_same_rules() {
     ]);
 }
 
-/// 變數路徑仍可能是別的指令：沒加引號、會分成幾個字詞、檔名也來自變數
+/// 指令名稱含變數時一律詢問，檔名是字面值也一樣
 #[test]
-fn variable_paths_ask_unless_the_file_name_is_literal() {
+fn variable_paths_ask() {
     check(&[
+        ("\"$VIRTUAL_ENV/bin/pytest\"", "ask"),
+        ("\"$PWD\"/gradlew build", "ask"),
+        ("sh -c '\"$X/git\" push --force'", "ask"),
         ("$X/nc a", "ask"),
         ("\"$X\" a", "ask"),
         ("\"$X/\" a", "ask"),
@@ -484,21 +482,10 @@ fn variable_paths_ask_unless_the_file_name_is_literal() {
     ]);
 }
 
-/// 一般的指令不因上面的規則被擋：目錄是變數的執行檔、參數中的 `PARSE`、`src/host`、`x-f`，以及 uv、pip、curl 的常用寫法
+/// 一般的指令不因上面的規則被擋：uv、pip、curl 的常用寫法
 #[test]
 fn common_commands_are_not_caught_by_the_spelling_rules() {
     let cases = [
-        ("\"$VIRTUAL_ENV/bin/pytest\"", "None"),
-        ("\"$HOME/venv/bin/python\" -m pytest", "None"),
-        ("\"$PWD\"/gradlew build", "None"),
-        ("\"$(git rev-parse --show-toplevel)/scripts/run.sh\" x", "None"),
-        ("\"${HOME}/.venv/bin/pytest\" -q", "None"),
-        ("grep -rn PARSE_ERROR src", "None"),
-        ("git commit -m \"fix PARSE bug\"", "None"),
-        ("ls -la src/host lib", "None"),
-        ("cat src/ssh src/x", "None"),
-        ("git log -- moons/host src", "None"),
-        ("git push -u origin agent/x-f main", "None"),
         ("curl -fsSL -o out URL", "None"),
         ("curl -H 'Accept: x' -o data URL", "None"),
         ("curl -sSf URL", "None"),
@@ -530,8 +517,6 @@ fn common_commands_are_not_caught_by_the_spelling_rules() {
         ("echo x > out.txt", "None"),
         ("cat < in 2>&1", "None"),
         ("echo x > \"$F\"", "None"),
-        ("declare -A m; \"$X/pytest\"", "None"),
-        ("\"$X/uran-bg\" status", "None"),
         ("diff \"$A/x\" \"$B/y\"", "None"),
         ("python3 -c 'print(1)' -m pip -iX", "None"),
         ("python3 x.py -m pip -iX", "None"),

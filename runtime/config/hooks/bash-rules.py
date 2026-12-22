@@ -151,7 +151,6 @@ class Word(str):
     dynamic = False  # 含變數或命令替換
     procsub = False  # 含 process substitution
     bare = ""  # 同 self，引號內與展開的部分換成 NUL
-    base = ""  # 含展開時，最後一個 `/` 之後的字面檔名 (展開都在引號內、不會分成幾個字詞時才有)
 
 
 def rules(settings):
@@ -377,7 +376,7 @@ class Parser:
             text.append(c)
         text = "".join(text)
         Parser(text, self.emit, self.posix, inner=True).run()
-        out.expansion("`" + text + "`", dquote)
+        out.expansion("`" + text + "`")
 
     def dollar(self, out, dquote):
         start, two = self.i, self.peek(2)
@@ -387,7 +386,7 @@ class Parser:
                 self.skip(3)
                 back = self.i
                 if self.arithmetic():
-                    out.expansion(self.s[start : self.i], dquote)
+                    out.expansion(self.s[start : self.i])
                     return
                 if self.posix:
                     raise Unclear("$(( differs between shells")
@@ -395,13 +394,11 @@ class Parser:
             else:
                 self.skip(2)
             self.substitution()
-            out.expansion(self.s[start : self.i], dquote)
+            out.expansion(self.s[start : self.i])
         elif n == "{":
             self.skip(2)
             self.parameter(dquote)
-            # `"${a[@]}"`、`"${!x}"` 加了引號仍可能分成幾個字詞
-            text = self.s[start : self.i]
-            out.expansion(text, dquote and "@" not in text and "!" not in text)
+            out.expansion(self.s[start : self.i])
         elif n == "[":
             raise Unclear("$[...] is not supported")
         elif n == "'" and not dquote:
@@ -413,7 +410,7 @@ class Parser:
             self.skip()
             if n and (n.isalnum() or n in "_@*#?$!-"):
                 self.skip()
-                out.expansion("$" + n, dquote and n != "@")
+                out.expansion("$" + n)
             else:
                 out.add("$", dquote)
 
@@ -774,8 +771,7 @@ class Out:
 
     def __init__(self):
         self.value, self.bare = [], []
-        self.quoted = self.dynamic = self.procsub = self.special = self.split = False
-        self.tail = 0  # 最後一個展開之後的位置
+        self.quoted = self.dynamic = self.procsub = self.special = False
 
     def add(self, text, quoted):
         self.value.append(text)
@@ -784,12 +780,9 @@ class Out:
     def quote(self):
         self.quoted = True
 
-    def expansion(self, text, whole=False):
-        """whole：展開的結果一定留在同一個字詞"""
+    def expansion(self, text):
         self.dynamic = True
-        self.split = self.split or not whole
         self.add(text, True)
-        self.tail = len(self.value)
 
     def pattern(self, text):
         self.special = True
@@ -802,9 +795,6 @@ class Out:
         w.bare = "".join(self.bare)
         w.quoted, w.dynamic, w.procsub = self.quoted, self.dynamic, self.procsub
         w.plain = not (self.quoted or self.dynamic or self.special)
-        if self.dynamic and not self.split:
-            tail = "".join(self.value[self.tail :])
-            w.base = tail.rpartition("/")[2] if "/" in tail else ""
         return w
 
 
@@ -927,7 +917,6 @@ class Check:
 
     def __init__(self, rs):
         self.cands, self.unclear, self.broken = [], None, False
-        self.var_path = self.nameref = False
         # 規則限定子指令的指令 (`git push`、`uran-bg start`)
         self.subcommands = {
             m[1]
@@ -974,10 +963,7 @@ class Check:
         name, rest = words[0], words[1:]
         bare = getattr(name, "bare", "")
         if getattr(name, "dynamic", False):
-            # `"$VIRTUAL_ENV/bin/pytest"`：目錄是變數，檔名是字面值時照檔名比對
-            if not getattr(name, "base", ""):
-                raise Unclear("the command name is not literal")
-            self.var_path = True
+            raise Unclear("the command name is not literal")
         # 萬用字元、大括號展開 (`{uran-bg,start}`、`uran-b?`)：shell 展開後的名稱看不出來
         if name != "[" and any(c in bare for c in "*?[{"):
             raise Unclear("the command name uses glob or brace expansion")
@@ -990,8 +976,6 @@ class Check:
         def script(text, posix=posix):
             self.script(text, depth + 1, posix, assigns)
 
-        if base in ("declare", "typeset", "local") and any(re.match(r"-\w*n|[$`]", w) for w in rest):
-            self.nameref = True
         if base in SHELLS:
             if base == "busybox":
                 return again(rest)
@@ -1287,9 +1271,6 @@ def decide(cmd, rs):
     """回傳 (deny|ask|None, 理由)"""
     check = Check(rs)
     parsed = check.script(cmd)
-    if check.var_path and check.nameref:
-        # `declare -n r='a[@]'; "$r/x"` 會分成幾個字詞
-        check.unclear = check.unclear or "the command name is not literal"
     # git 的設定名稱不分大小寫
     check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
     if len(cmd) - parsed.skipped > MAX_COMMAND:

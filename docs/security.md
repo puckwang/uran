@@ -311,10 +311,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
     - 重導向的目標去掉引號後也比對 (`> .git/'config'`)；`sparse-checkout` 的規則不分大小寫
-    - 指令的目錄是引號內的變數、檔名是字面值時 (`"$VIRTUAL_ENV/bin/pytest"`) 照檔名比對，不詢問；可能分成幾個字詞的 (沒加引號、`"${a[@]}/x"`、`declare -n` 的變數) 照樣詢問
     - 參數內的指令字串也檢查：`git submodule foreach`、`filter-branch` 的 `--*-filter`、`difftool -x`、`git -c core.pager=…` 等設定、`npx -c`、`npm exec`、`mapfile -C`、`compgen -C`
     - 註解、引號內的文字、加引號的 heredoc (`<<'EOF'`) 與算術的 `<<` 不當成指令；沒加引號的 heredoc 只檢查其中的命令替換
-    - 改為詢問：指令的檔名或子指令 (`git`、`uran-bg` 等) 來自變數、有規則的子指令用大括號展開 (`git add {a,b}` 這類沒有規則的不問；npm、pip 有涵蓋所有子指令的規則)、`xargs` 補上子指令或有規則的子指令的參數、shell 或 `source` 由 stdin 讀指令、`git -c alias.*`、以 `git --config-env` 設定要執行的指令、`sh -c` 中各 shell 解讀不同的寫法、語法看不懂、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯；引號沒有結尾而含規則的指令名稱時也詢問
+    - 改為詢問：指令名稱或子指令 (`git`、`uran-bg` 等) 來自變數、有規則的子指令用大括號展開 (`git add {a,b}` 這類沒有規則的不問；npm、pip 有涵蓋所有子指令的規則)、`xargs` 補上子指令或有規則的子指令的參數、shell 或 `source` 由 stdin 讀指令、`git -c alias.*`、以 `git --config-env` 設定要執行的指令、`sh -c` 中各 shell 解讀不同的寫法、語法看不懂、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯；引號沒有結尾而含規則的指令名稱時也詢問
     - 擋不住：先寫成腳本檔再執行、其他直譯器 (`python -c` 等) 內呼叫、子指令以外的參數來自變數 (`F=--force; git push origin a $F`)、由環境變數指定的程式 (`GIT_PAGER` 等)、python 無法啟動 (Claude Code 照原本的判斷)
     - repo 的 `.claude/settings.json` 無法放寬：deny、ask 規則不受其他層的 allow 或 hook 的 allow 影響，也停不掉 managed hook (`disableAllHooks` 只在 managed 層有效)
     - notify 的通知仍以原文比對 (只是通知)
