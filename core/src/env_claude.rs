@@ -32,6 +32,8 @@ pub const GLOBAL_MEMORY_MOUNT: &str = "/etc/uran/claude/CLAUDE.md";
 pub const STATE_FILE: &str = "claude-edit.toml";
 /// 檢視中的提案 (`state/claude-edit/<名稱>/`)
 pub const PROPOSAL_DIR: &str = "claude-edit";
+/// 開始修改時的全域 settings.json (同 [`PROPOSAL_DIR`]；主機端，容器看不到)：收回時以它分出 agent 改的部分
+const BASE_FILE: &str = "global.json";
 /// 開關的期間上限 (分鐘)
 pub const MAX_EDIT_MINUTES: u64 = 480;
 /// settings.json 的大小上限
@@ -286,16 +288,8 @@ pub fn editing(home: &Home, env: &str) -> bool {
 
 /// 開啟：`minutes` 分鐘 (1..=480)。已在修改或檢視中時拒絕
 pub fn request_on(home: &Home, env: &str, minutes: u64, actor: &str) -> Result<()> {
-    if !(1..=MAX_EDIT_MINUTES).contains(&minutes) {
-        return Err(Error::new(format!("minutes must be 1..={MAX_EDIT_MINUTES}")));
-    }
+    check_on(home, env, minutes)?;
     let mut s = load(home);
-    if let Some(e) = s.envs.get(env) {
-        return Err(Error::new(match e.phase {
-            Phase::Review => format!("review the pending changes of {env} first"),
-            _ => format!("agents can already change the Claude settings of {env} (or will once its sessions end)"),
-        }));
-    }
     s.envs.insert(
         env.to_string(),
         EnvEdit {
@@ -308,8 +302,23 @@ pub fn request_on(home: &Home, env: &str, minutes: u64, actor: &str) -> Result<(
     save(home, &s)
 }
 
+/// [`request_on`] 的檢查 (稽核之前：不留下沒發生的開啟)
+pub fn check_on(home: &Home, env: &str, minutes: u64) -> Result<()> {
+    if !(1..=MAX_EDIT_MINUTES).contains(&minutes) {
+        return Err(Error::new(format!("minutes must be 1..={MAX_EDIT_MINUTES}")));
+    }
+    if let Some(e) = load(home).envs.get(env) {
+        return Err(Error::new(match e.phase {
+            Phase::Review => format!("review the pending changes of {env} first"),
+            _ => format!("agents can already change the Claude settings of {env} (or will once its sessions end)"),
+        }));
+    }
+    Ok(())
+}
+
 /// 關閉：還沒生效的直接取消；生效中的改為等待關閉
 pub fn request_off(home: &Home, env: &str) -> Result<()> {
+    check_off(home, env)?;
     let mut s = load(home);
     match s.envs.get(env).map(|e| e.phase) {
         Some(Phase::PendingOn) => {
@@ -320,11 +329,18 @@ pub fn request_off(home: &Home, env: &str) -> Result<()> {
                 e.phase = Phase::PendingOff;
             }
         }
-        Some(Phase::PendingOff) => return Ok(()),
-        Some(Phase::Review) => return Err(Error::new(format!("{env} is waiting for review"))),
-        None => return Err(Error::new(format!("agents cannot change the Claude settings of {env}"))),
+        _ => return Ok(()),
     }
     save(home, &s)
+}
+
+/// [`request_off`] 的檢查 (稽核之前)
+pub fn check_off(home: &Home, env: &str) -> Result<()> {
+    match load(home).envs.get(env).map(|e| e.phase) {
+        Some(Phase::Review) => Err(Error::new(format!("{env} is waiting for review"))),
+        None => Err(Error::new(format!("agents cannot change the Claude settings of {env}"))),
+        _ => Ok(()),
+    }
 }
 
 /// 「讓 Agent 修改」的複本與提案的位置
@@ -361,7 +377,7 @@ fn write_proposal(home: &Home, env: &str, p: &Proposal) -> Result<()> {
 /// 必須是 JSON object；讀不到時提案為「沒有變更」並記下原因
 pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     let dir = edit_dir(&home.build_dir(), env);
-    let global = read_global(home)?;
+    let global = read_base(home, env)?;
     let old_settings = read_settings(home, env)?;
     let old_memory = crate::claude::read_environment_memory(home, env)?;
     let mut lost = Vec::new();
@@ -393,12 +409,31 @@ pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     Ok(p)
 }
 
-/// 檢視的結果：套用 (寫回 Environment 的正本) 或捨棄；兩者都結束這一輪
-pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
-    let mut s = load(home);
-    if s.envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
+/// 開始修改時的全域設定；沒有紀錄 (舊版開始的) 時以現在的為準
+fn read_base(home: &Home, env: &str) -> Result<Value> {
+    let path = proposal_dir(home, env).join(BASE_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => read_global(home),
+        Err(e) => Err(Error::io(path.display(), e)),
+        Ok(_) => parse(&read_text(&path, 4 * MAX_SETTINGS_BYTES)?),
+    }
+}
+
+/// [`decide`] 的檢查 (稽核之前)：有提案等檢視；套用時提案讀得到
+pub fn check_decide(home: &Home, env: &str, apply: bool) -> Result<()> {
+    if load(home).envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
         return Err(Error::new(format!("{env} has no changes to review")));
     }
+    if apply {
+        read_proposal(home, env)?;
+    }
+    Ok(())
+}
+
+/// 檢視的結果：套用 (寫回 Environment 的正本) 或捨棄；兩者都結束這一輪
+pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
+    check_decide(home, env, apply)?;
+    let mut s = load(home);
     if apply {
         let p = read_proposal(home, env)?;
         write_settings(home, env, &p.settings)?;
@@ -477,7 +512,10 @@ fn prepare_copies(home: &Home, env: &str) -> Result<()> {
     let rel = Path::new(BUILD_DIR).join(env).join(EDIT_DIR);
     let _ = crate::assets::remove_tree(&build.join(&rel));
     let dir = home::create_dirs_nofollow(&build, &rel)?;
+    let global = read_global(home)?;
     home::write_atomic(&dir.join(crate::claude::SETTINGS), merged_text(home, env)?.as_bytes())?;
+    let state = home::create_dirs_nofollow(&home.path(crate::home::STATE), &Path::new(PROPOSAL_DIR).join(env))?;
+    home::write_atomic(&state.join(BASE_FILE), global.to_string().as_bytes())?;
     home::write_atomic(
         &dir.join(crate::claude::MEMORY),
         crate::claude::read_environment_memory(home, env)?.as_bytes(),
@@ -559,7 +597,7 @@ mod tests {
         steps
     }
 
-    /// 一個 Environment 失敗 (settings.json 不是 JSON) 時，其他的照常到期收回；全域設定壞掉時收不回的留在
+    /// 一個 Environment 失敗 (settings.json 不是 JSON) 時，其他的照常到期收回；收不回的 (開始時的全域設定壞掉) 留在
     /// PendingOff 重試，不會變成沒有提案的 Review；修好後照常完成
     #[test]
     fn one_failure_does_not_keep_others_writable() {
@@ -582,9 +620,9 @@ mod tests {
 
         write_settings(&home, "api", "{}").unwrap();
         step(&home, 1000, false);
-        let global = crate::claude::dir(&home).join(crate::claude::SETTINGS);
-        let old = std::fs::read(&global).unwrap();
-        std::fs::write(&global, "{").unwrap();
+        let base = proposal_dir(&home, "api").join(BASE_FILE);
+        let old = std::fs::read(&base).unwrap();
+        std::fs::write(&base, "{").unwrap();
         let (steps, failed) = advance(&home, 1601, &|_| false, &|_| true).unwrap();
         assert!(steps.is_empty());
         assert_eq!(failed.len(), 1);
@@ -593,7 +631,7 @@ mod tests {
             Phase::PendingOff,
             "not a review without a proposal"
         );
-        std::fs::write(&global, old).unwrap();
+        std::fs::write(&base, old).unwrap();
         assert_eq!(step(&home, 1602, false).len(), 1);
         assert!(read_proposal(&home, "api").is_ok());
     }
@@ -664,6 +702,35 @@ mod tests {
         );
         assert!(load(&home).envs.is_empty());
         assert!(decide(&home, "web", true).is_err(), "nothing to review");
+    }
+
+    /// 修改期間使用者改了全域設定 (換 model、收回一條 allow)：提案只含 agent 改的，不把舊的全域值寫進 Environment 層
+    #[test]
+    fn global_changes_during_the_edit_are_not_proposed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let global = crate::claude::dir(&home).join(crate::claude::SETTINGS);
+        let set_global = |v: Value| home::write_atomic(&global, v.to_string().as_bytes()).unwrap();
+        set_global(json!({"model": "a", "permissions": {"allow": ["Read", "Bash(curl *)"]}}));
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        let copy = edit_dir(&home.build_dir(), "web").join("settings.json");
+        let mut edited = parse(&read_text(&copy, MAX_SETTINGS_BYTES).unwrap()).unwrap();
+        edited["theme"] = json!("dark");
+        std::fs::write(&copy, edited.to_string()).unwrap();
+        set_global(json!({"model": "b", "permissions": {"allow": ["Read"]}}));
+        request_off(&home, "web").unwrap();
+        step(&home, 1, false);
+        let p = read_proposal(&home, "web").unwrap();
+        assert_eq!(parse(&p.settings).unwrap(), json!({"theme": "dark"}));
+        assert!(p.lost.is_empty(), "{:?}", p.lost);
+        decide(&home, "web", true).unwrap();
+        assert_eq!(
+            parse(&merged_text(&home, "web").unwrap()).unwrap(),
+            json!({"model": "b", "permissions": {"allow": ["Read"]}, "theme": "dark"})
+        );
+        assert!(!proposal_dir(&home, "web").exists());
     }
 
     /// 繞過：agent 把複本換成 symlink (指向主機上的其他檔案)、寫入非 JSON：讀回失敗，提案保留原本的內容並說明

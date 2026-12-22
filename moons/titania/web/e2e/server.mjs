@@ -1337,8 +1337,9 @@ async function handleApi(req, res, url) {
     if (b.domains.includes("evil.test")) return send(res, 409, { error: "domains: evil.test is not allowed" });
     if (!["approve", "deny"].includes(b.package_requests) || !["idle", "always"].includes(b.lifecycle)) return send(res, 400, { error: "invalid value", field: "lifecycle" });
     if (!Number.isInteger(b.idle_minutes) || b.idle_minutes < 5 || b.idle_minutes > 1440) return send(res, 400, { error: "invalid value", field: "idle_minutes" });
-    const { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory } = b;
+    const { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes } = b;
     const prev = state.environments.find((e) => e.name === name);
+    const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
     const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [] };
     if (prev) Object.assign(prev, next);

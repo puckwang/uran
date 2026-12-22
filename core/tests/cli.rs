@@ -507,6 +507,66 @@ fn package_upstreams_are_managed_through_commands() {
     );
 }
 
+/// 主機稽核的全部內容
+fn audit_text(e: &Env) -> String {
+    std::fs::read_dir(e.uran.join("state/audit"))
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect()
+}
+
+/// CLI 的放寬記 `loosening: true`，不是放寬的為 `false`
+#[test]
+fn cli_loosenings_are_audited() {
+    let e = env();
+    let last = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        audit_text(&e).lines().last().unwrap().to_string()
+    };
+    last(&["env", "add", "web"]);
+    let l = last(&["env", "set", "web", "forwards", "3000", "--yes"]);
+    assert!(l.contains("\"loosening\":true"), "{l}");
+    let l = last(&["env", "set", "web", "idle_minutes", "45"]);
+    assert!(l.contains("\"loosening\":false"), "{l}");
+    let l = last(&["config", "set", "agent.decoys", "false", "--yes"]);
+    assert!(l.contains("\"loosening\":true"), "{l}");
+    let l = last(&["config", "set", "agent.decoys", "true"]);
+    assert!(l.contains("\"loosening\":false"), "{l}");
+}
+
+/// `uran claude add`、`remove`：與 WebUI 相同的稽核 (含本機路徑的來源)；別的程序持有全域鎖時等它放開才寫入
+#[test]
+fn claude_changes_are_audited_and_wait_for_the_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let skill = e.home.join("review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# review").unwrap();
+    std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        out
+    };
+    ok(&["claude", "list"]);
+    let lock = uran::lock::Lock::acquire_at(&e.uran.join(uran::lock::START_FILE), "busy").unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(lock);
+    });
+    let out = ok(&["claude", "add", skill.to_str().unwrap(), "--yes"]);
+    held.join().unwrap();
+    assert!(stderr(&out).contains("waiting"), "{}", stderr(&out));
+    let text = audit_text(&e);
+    assert!(
+        text.contains("\"claude_added\"") && text.contains("skills/review"),
+        "{text}"
+    );
+    ok(&["claude", "remove", "skills/review", "--yes"]);
+    assert!(audit_text(&e).contains("\"claude_removed\""));
+}
+
 #[test]
 fn package_learn_needs_confirmation_and_is_bounded() {
     let e = env();
@@ -529,6 +589,7 @@ fn package_learn_needs_confirmation_and_is_bounded() {
         None,
     );
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(audit_text(&e).contains("\"loosening\":true"));
     let text = portia();
     let until: u64 = text
         .lines()

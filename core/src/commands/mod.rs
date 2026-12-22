@@ -88,6 +88,19 @@ impl Context {
         })
     }
 
+    /// 取得全域鎖之後重讀設定 (等鎖期間其他指令或 WebUI 可能改過)；改變時重寫 `build/`，容器引擎的變數也重新產生。
+    /// 回傳設定是否改變
+    pub(crate) fn reload(&mut self) -> Result<bool> {
+        let cfg = Config::load(&self.home)?;
+        if cfg == self.cfg {
+            return Ok(false);
+        }
+        assets::write_build_dir(&self.home.build_dir(), &cfg, learn::portia_until(&self.home))?;
+        self.cfg = cfg;
+        self.engine = OnceLock::new();
+        Ok(true)
+    }
+
     pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
         self.home.path(rel)
     }
@@ -346,13 +359,13 @@ pub fn run(command: Command) -> Result<ExitCode> {
             cmd: crate::cli::PackageCmd::Learn { .. }
         }
     ) {
-        learn::expire(&ctx);
+        learn::expire(&mut ctx);
         learn::notice(&ctx.home);
     }
     match command {
         Command::Start { rebuild } => {
             agent::ensure_default_agent(&mut ctx)?;
-            services::start(&ctx, rebuild)
+            services::start(&mut ctx, rebuild)
         }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),

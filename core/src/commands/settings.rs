@@ -844,7 +844,7 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
 
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
-pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields: serde_json::Value) -> Result<()> {
+pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
         return Err(Error::new(format!(
@@ -852,7 +852,8 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
             p.id, p.name
         )));
     }
-    if loosening(&ctx.cfg, &new) && !yes {
+    let loosens = loosening(&ctx.cfg, &new);
+    if loosens && !yes {
         let what = loosening_what(&ctx.cfg, &new);
         return Err(Error::new(format!("{key} {what}; add --yes to confirm")));
     }
@@ -873,6 +874,7 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
         crate::terms::Terms::new(auth, &ctx.cfg.gitlab),
         crate::terms::Terms::new(auth, &new.gitlab),
     );
+    fields["loosening"] = json!(loosens);
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);

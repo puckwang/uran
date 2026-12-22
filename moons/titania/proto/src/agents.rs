@@ -737,7 +737,9 @@ pub struct EnvironmentSave {
     pub lifecycle: String,
     #[serde(deserialize_with = "bounded::<_, 5, 1440>")]
     pub idle_minutes: u16,
-    pub memory: Document<MAX_DOCUMENT>,
+    /// Environment 的 CLAUDE.md；省略時不變
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Document<MAX_DOCUMENT>>,
 }
 
 /// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)

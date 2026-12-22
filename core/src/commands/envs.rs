@@ -85,7 +85,8 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 .ok_or_else(|| Error::new(format!("no environment {name}")))?;
             let new = set_field(&old, &key, &value)?;
             new.check(&name)?;
-            if loosened(&ctx.cfg, &old, &new) && !yes {
+            let loosening = loosened(&ctx.cfg, &old, &new);
+            if loosening && !yes {
                 let what = if key == "forwards" {
                     format!("this forwards more ports of {name} to 127.0.0.1 on this host, permanently")
                 } else {
@@ -97,7 +98,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             save(
                 ctx,
                 cfg,
-                json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value}),
+                json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value, "loosening": loosening}),
             )?;
             println!("saved");
             Ok(())

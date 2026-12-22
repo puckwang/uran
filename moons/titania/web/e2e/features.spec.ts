@@ -166,7 +166,7 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await saveEnv.click();
   await expect(form).toContainText("5 到 1440 分鐘");
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("60");
-  // CLAUDE.md 在下方的 Claude 設定編輯 (另外儲存)；表單送伺服器目前的內容
+  // CLAUDE.md 在下方的 Claude 設定編輯 (另外儲存)；表單不送
   await expect(form.getByRole("textbox", { name: /CLAUDE\.md/ })).toHaveCount(0);
   const save = page.waitForRequest((r) => r.url().endsWith("/api/environments/save"));
   await saveEnv.click();
@@ -181,7 +181,6 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
     package_requests: "approve",
     lifecycle: "idle",
     idle_minutes: 60,
-    memory: "",
   });
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存 default");
   await expect(page).toHaveURL(/#\/environments\/default$/);

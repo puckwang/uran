@@ -147,7 +147,7 @@ uran env remove frontend
     - `edit` 不可用
     - 建立空的 `~/.uran/environments/<名稱>/CLAUDE.md`
     - 容器在第一次使用時建立
-- `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`
+- `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`，稽核記 `loosening`
 - `assign <agent> <Environment> [--yes]`：改 Agent 的 `environment`，下一個 session 生效
     - 沒有設定的 Agent 以預設值加入
     - 新的 Environment 的網域或套件比原本的多時為放寬，要 `--yes`，稽核記 `loosening`

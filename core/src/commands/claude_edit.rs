@@ -157,7 +157,8 @@ fn review(ctx: &Context, before: &[(String, Vec<u8>)]) -> Result<()> {
             println!("discarded; ~/.uran/claude is unchanged");
             return Ok(());
         }
-        // 編輯期間有其他程序 (`uran config edit`) 改過時不覆蓋
+        // 編輯期間有其他程序 (`uran config edit`、WebUI) 改過時不覆蓋：比對與取代在同一把鎖內
+        let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
         let dir = claude::dir(&ctx.home);
         if claude::check(&dir)? != before {
             return Err(Error::new(format!(

@@ -35,6 +35,12 @@ const CACHE_MAX: usize = 200;
 pub const POLL_EVERY: Duration = Duration::from_secs(120);
 /// oberon 的讀寫逾時 (GitLab 的 API 呼叫，merge 也在這之內)
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// `gitlab.update` 的三次查詢與寫入合計的上限：titania 等寫入類 90 秒，回覆要在這之前 (否則寫入已生效卻顯示逾時，
+/// 使用者重送就重複留言)
+const UPDATE_WITHIN: Duration = Duration::from_secs(80);
+const _: () = assert!(UPDATE_WITHIN.as_secs() < 90);
+/// 其中寫入前查詢的上限
+const CHECK_WITHIN: Duration = Duration::from_secs(25);
 
 #[derive(Default)]
 struct CacheState {
@@ -344,12 +350,17 @@ pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Us
 }
 
 /// 一個項目目前的狀態 (oberon `web_watch`)：不存在、範圍外或機密時 `None`
-fn current(link: &Oberon, cfg: &GitLabConfig, it: &Item) -> std::result::Result<Option<Value>, String> {
+fn current(
+    link: &Oberon,
+    cfg: &GitLabConfig,
+    it: &Item,
+    within: Duration,
+) -> std::result::Result<Option<Value>, String> {
     let v = link
         .call(
             "web_watch",
             json!({"items": [{"kind": it.kind, "project_id": it.project_id, "iid": it.iid}]}),
-            TIMEOUT,
+            within,
         )
         .map_err(|e| e.0)?;
     let row = v
@@ -376,7 +387,7 @@ pub(super) fn watch(
         store.watch_remove(user, &it).map_err(internal)?;
         return Ok(json!({}));
     }
-    let state = current(link, &ctx.cfg.gitlab, &it)
+    let state = current(link, &ctx.cfg.gitlab, &it, TIMEOUT)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     // 滿了的不寫稽核
@@ -455,8 +466,10 @@ pub(super) fn update(
     let cfg = &ctx.cfg.gitlab;
     let kind = a.kind.as_str();
     let it = item_of(a.kind, a.project.get(), a.iid.get());
+    let until = Instant::now() + UPDATE_WITHIN;
+    let left = || until.saturating_duration_since(Instant::now());
     // core 的範圍檢查 (oberon 回報的路徑)：不存在、範圍外、機密的不送出
-    current(link, cfg, &it)
+    current(link, cfg, &it, CHECK_WITHIN)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     let mut action = serde_json::to_value(&a.action).map_err(|e| e.to_string())?;
@@ -515,14 +528,14 @@ pub(super) fn update(
     action["kind"] = json!(kind);
     action["project_id"] = json!(a.project.get());
     action["iid"] = json!(a.iid.get());
-    let res = link.call("web_update", action, TIMEOUT);
+    let res = link.call("web_update", action, left().min(TIMEOUT));
     clear_cache();
     match res {
         Ok(v) => {
             fields["result"] = json!("ok");
             let _ = audit_first(ctx, "gitlab_web", Some(actor), fields);
-            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)
-            if let Ok(Some(after)) = current(link, cfg, &it) {
+            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)；只用剩下的時間，來不及就不記
+            if let Ok(Some(after)) = current(link, cfg, &it, left()) {
                 let _ = store.seen_set(actor.as_str(), &it, &after);
             }
             let mut v = v;

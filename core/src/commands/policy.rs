@@ -43,9 +43,14 @@ pub(super) fn audit(ctx: &Context, fields: serde_json::Value) {
     }
 }
 
+/// 只取得全域鎖 (不讀 `settings.toml` 的變更，例如 `~/.uran/claude/`)
+pub(super) fn lock_only(ctx: &Context) -> Result<Lock> {
+    Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)
+}
+
 /// 白名單的變更與 WebUI (core daemon) 互斥：取得全域鎖後重讀 `settings.toml`，再修改 (不蓋掉對方剛存的變更)。
 pub(super) fn lock_and_reload(ctx: &mut Context) -> Result<Lock> {
-    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)?;
+    let lock = lock_only(ctx)?;
     ctx.cfg = crate::config::Config::load(&ctx.home)?;
     Ok(lock)
 }

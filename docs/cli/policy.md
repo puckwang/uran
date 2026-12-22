@@ -46,7 +46,7 @@ uran agent                                 # 讓 agent 安裝套件
 uran package learn stop                    # 提早結束並審查；到期則用 review
 ```
 
-- **start**：要 `--yes`
+- **start**：要 `--yes`，稽核記 `loosening`
     - Portia 對不在白名單的套件只記錄不阻擋，稽核 reason `learn-mode`
     - 待審查時不能再 start
     - 其他指令會提示學習中或待審查

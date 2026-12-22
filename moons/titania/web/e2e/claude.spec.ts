@@ -216,10 +216,10 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
   expect((await req).postDataJSON()).toEqual({ name: "web", file: "memory", text: "# web\n\n- 用 pnpm" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
   await expect(form.getByRole("textbox", { name: "網域", exact: true })).toHaveValue("a.example.com");
-  // 表單儲存時送伺服器目前的 CLAUDE.md
+  // 表單儲存時不送 CLAUDE.md (不蓋掉)
   const save = page.waitForRequest((r) => r.url().endsWith("/api/environments/save"));
   await form.getByRole("button", { name: "儲存環境設定" }).click();
-  expect((await save).postDataJSON().memory).toBe("# web\n\n- 用 pnpm");
+  expect((await save).postDataJSON()).not.toHaveProperty("memory");
   // settings.json：格式錯誤、高風險的欄位要確認
   const settings = sec.getByRole("textbox", { name: "環境的 settings.json" });
   await settings.fill("{");

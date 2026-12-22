@@ -19,6 +19,20 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
+- WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
+- 刪除 Agent 時設定存檔失敗，不再把它的對話全部封存
+- 核准後自動接續的回合不再重新命名對話
+- 閒置的 Environment 停止前重新確認，不再中斷剛開始的對話、任務回合或 `uran agent`
+- `uran forward` 執行期間，default Environment 不再因閒置被停止
+- WebUI 改名 Environment 後，它的轉送不再連到舊名稱的容器而失敗
+- `uran status`：「讓 Agent 修改 Claude 設定」開啟時不再顯示 mounted read-only
+- `uran claude add`、`update`、`remove`、`uran agent --edit-claude` 與套件學習模式不再蓋掉 WebUI 同時存的設定
+- `uran agent`、`uran start` 等其他 uran 指令結束後以最新的設定啟動，不再用等待前的設定
+- `uran claude add`、`update`、`remove` 寫入主機稽核；`uran env set`、`uran config set`、`uran package learn start` 的放寬在稽核記 `loosening`
+- 「讓 Agent 修改 Claude 設定」期間改了全域設定 (例如收回一條 allow) 時，提案不再把舊的全域值寫進 Environment
+- 「讓 Agent 修改 Claude 設定」的開啟、結束、檢視被拒絕時不再留下稽核
+- WebUI 儲存 Environment 的網域、套件等設定時，不再以頁面載入時的內容蓋掉 CLAUDE.md
+- WebUI 主機稽核：agent 取的分支名稱含 `result=ok` 等文字時，不再蓋掉 GitLab 操作的真正結果、op 與任務編號
 - WebUI Agent 頁存完 CLAUDE.md 或 Tool 權限後馬上接著編輯，不再誤報檔案被改過，下一次存檔也不再被拒絕
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - Bash 規則的指令解析改依 bash 的語法：heredoc 的結束標記、`$((1<<2))`、`$'a\''`、`script`／`taskset` 等包裝指令、由 stdin 讀指令的 `source` 不再繞過 deny、ask 規則；加引號的 heredoc 內文、commit 訊息的 `1)`、跳脫的反引號與算術不再造成不必要的拒絕或詢問

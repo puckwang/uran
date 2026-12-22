@@ -77,6 +77,7 @@ uran claude marketplace remove acme
     - 解析不了的也算，檔名不分大小寫
     - `--yes` 略過確認，非終端機時沒有 `--yes` 拒絕
     - 下次 `uran start` 重建 agent 容器
+    - 稽核 `claude_added`，含來源、是否取代與會執行程式的內容
 - **來源紀錄**：只有主機可寫，不掛進容器
     - `list` 在項目後顯示 `from <來源>` 與 `(uran claude update follows <追蹤的來源>)`
 - `update <種類>/<名稱>`：以分支、tag 或 marketplace 加入的：重新解析成最新的 commit
@@ -94,5 +95,6 @@ uran claude marketplace remove acme
     - 已加入的 plugin 保留，但不能再以 `update` 從 marketplace 更新
 - **plugin**：唯讀掛進 agent 容器，`uran agent`、對話與任務回合都載入
 - `remove <種類>/<名稱>`：種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins`
+    - 稽核 `claude_removed`
 
 WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏覽 marketplace，見 [WebUI](../web/README.md)。主機上的路徑只能用 CLI。
