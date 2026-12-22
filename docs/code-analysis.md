@@ -67,7 +67,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 選項 | 行為 |
 |---|---|
 | `[路徑]` | 掃描的檔案或資料夾，預設 `.` |
-| `--diff <ref>` | 只列和 `<ref>` 相比新增或修改的行，包括還沒 commit 的修改 |
+| `--diff <ref>` | 只列和 `<ref>` 的分歧點 (`git merge-base`) 相比新增或修改的行，包括還沒 commit 的修改 |
 | `--category <類別>` | 只列這個類別，可以重複 |
 | `--help` | 印出用法與類別，exit code 0 |
 
@@ -119,14 +119,15 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
 | `--diff` 時有檔名含控制字元、引號或反斜線 | 錯誤訊息，exit code 2 |
 | | 不加 `--diff` 時照常掃描 |
-| `--diff` 時路徑是絕對路徑 | 錯誤訊息，exit code 2 |
+| `--diff` 時路徑是絕對路徑，或在目前目錄以外 | 錯誤訊息，exit code 2 |
 
 有沒有符合的呼叫，exit code 都是 0。
 
 ### 範圍與限制
 
 - 只解析原始碼，不執行 repo 的程式。規則是 uran 內建的，repo 加不了規則。
-- 依 `.gitignore` 略過檔案。
+- 依 `.gitignore` 略過沒有追蹤的檔案。
+- repo 的內容不能讓結果消失：`ast-grep-ignore` 註解、`.ignore`、`.gitattributes`、`.` 開頭的檔名、列在 `.gitignore` 的已追蹤檔案都照樣掃描；不是 UTF-8 的檔案轉換後再掃描。
 - 底層的 ast-grep 也在 PATH 上，agent 可以直接用它做結構化搜尋。
 
 | 限制 | 例 |

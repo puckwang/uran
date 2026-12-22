@@ -50,6 +50,7 @@
 ### Fixed
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - Bash 規則的指令解析改依 bash 的語法：heredoc 的結束標記、`$((1<<2))`、`$'a\''`、`script`／`taskset` 等包裝指令、由 stdin 讀指令的 `source` 不再繞過 deny、ask 規則；加引號的 heredoc 內文、commit 訊息的 `1)`、跳脫的反引號與算術不再造成不必要的拒絕或詢問
+- `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
 - 用量回報：一回合用了多個 model 時 token 各記到自己的 model，不再全部算最後一個；同一則訊息跨兩次回報不再重複計；tool 輸入或回應超過 1 MiB 時不再漏計
