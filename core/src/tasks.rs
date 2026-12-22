@@ -66,9 +66,9 @@ const NEEDS_CLAIM: &str = "(action LIKE 'gitlab %' OR action IN ('related mrs', 
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
-/// 核准記下的參數上限 (位元組)
 /// 每個 agent 同時等待中的核准上限：使用者看得完，一個 agent 也不能把別人的擠出清單
 pub const MAX_PENDING_PER_AGENT: i64 = 20;
+/// 核准記下的參數上限 (位元組)
 pub const MAX_APPROVAL_ARGS: usize = 64 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024;
@@ -1168,20 +1168,25 @@ impl Store {
         self.revoked_event("user", revoked)
     }
 
-    /// 等待中與已核准未使用的核准標為 expired，期限收到現在 (`filter` 是 `approvals` 的條件，參數為 `?1`)；回傳失效的 id
+    /// 等待中與已核准未使用的核准標為 expired，期限收到現在 (`filter` 是 `approvals` 的條件，參數為 `?1`)；回傳失效的 id。
+    /// 已取用的也收期限 (狀態不變)：正在送出的之後確定沒送到時，[`Store::untake_approval`] 不放回
     fn revoke_rows(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Result<Vec<(i64, i64)>> {
         let mut st = self
             .conn
             .prepare(&format!(
-                "UPDATE approvals SET status = 'expired', expires_ms = MIN(expires_ms, ?2)
-                 WHERE status IN ('pending', 'approved') AND ({filter})
-                 RETURNING id, task_id"
+                "UPDATE approvals SET status = CASE status WHEN 'used' THEN 'used' ELSE 'expired' END,
+                   expires_ms = MIN(expires_ms, ?2)
+                 WHERE status IN ('pending', 'approved', 'used') AND ({filter})
+                 RETURNING id, task_id, status = 'expired'"
             ))
             .map_err(|e| self.db(e))?;
         let rows = st
-            .query_map(params![arg, time::now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map(params![arg, time::now_ms()], |r| {
+                Ok((r.get(2)?, (r.get(0)?, r.get(1)?)))
+            })
             .map_err(|e| self.db(e))?;
-        let mut out: Vec<(i64, i64)> = rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))?;
+        let all: Vec<(bool, (i64, i64))> = rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))?;
+        let mut out: Vec<(i64, i64)> = all.into_iter().filter_map(|(gone, r)| gone.then_some(r)).collect();
         out.sort_unstable();
         Ok(out)
     }
@@ -1592,15 +1597,26 @@ impl Store {
         )
     }
 
-    /// 取用後執行失敗：放回 approved (之後重試；有效期不變，過期後不再重試)
-    pub fn untake_approval(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute(
-                "UPDATE approvals SET status = 'approved' WHERE id = ?1 AND status = 'used'",
-                [id],
+    /// 取用後執行失敗：放回 approved (之後重試；有效期不變，過期後不再重試)，回傳是否放回。
+    /// 執行期間已撤銷 ([`Store::revoke_rows`]：任務取消、結束、轉移，或 Agent 刪除、改名) 或過期的改為 expired
+    pub fn untake_approval(&self, id: i64) -> Result<bool> {
+        let row: Option<(bool, i64)> = self
+            .conn
+            .query_row(
+                &format!(
+                    "UPDATE approvals SET status = CASE WHEN expires_ms > ?2 AND {LIVE_APPROVAL_TASK} THEN 'approved' ELSE 'expired' END
+                     WHERE id = ?1 AND status = 'used' RETURNING status = 'approved', task_id"
+                ),
+                params![id, time::now_ms()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .map(drop)
-            .map_err(|e| self.db(e))
+            .optional()
+            .map_err(|e| self.db(e))?;
+        match row {
+            Some((true, _)) => Ok(true),
+            Some((false, task)) => self.revoked_event("uran", vec![(id, task)]).map(|()| false),
+            None => Ok(false),
+        }
     }
 
     /// 取用後確定不能執行 (例如內容與核准的不符)：改為 denied (agent 以 approval_status 得知沒有執行，不再重試)
@@ -2634,14 +2650,15 @@ impl Store {
     }
 
     /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)：
-    /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止
+    /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止。
+    /// 要 claim 中才能執行的核准 ([`NEEDS_CLAIM`]) 同時失效：`from` 不再持有任務，核准了也不會執行
     /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_TRANSFER`])
     pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
         if from == to {
             return Err(Error::new("the task is already yours"));
         }
         self.not_thread_task(id, THREAD_TASK_TRANSFER)?;
-        self.immediate(|| {
+        let revoked = self.immediate(|| {
             let n = self
                 .conn
                 .execute(
@@ -2657,8 +2674,9 @@ impl Store {
             if self.get(id)?.is_some_and(|t| t.source == "gitlab") {
                 self.event(id, "uran", "notice queued")?;
             }
-            Ok(())
-        })
+            self.revoke_rows(&format!("task_id = ?1 AND {NEEDS_CLAIM}"), &id)
+        })?;
+        self.revoked_event("uran", revoked)
     }
 
     /// Auto 的一次執行開始
@@ -4383,6 +4401,99 @@ mod tests {
             assert!(s.consume(gone[1], id, "main", "gitlab push", "h").is_err());
             s.cancel(id).unwrap();
         }
+    }
+
+    /// 正在送出 (已取用) 時任務結束、取消、轉移或 Agent 刪除，之後確定沒送到：核准不放回，
+    /// 重新排入給同一個 agent 也不能用 (繞過)；回覆在任務完成後仍有效，照樣放回；沒有撤銷時放回
+    #[test]
+    fn approvals_revoked_while_being_sent_are_not_given_back() {
+        use crate::commands::daemon::REPLY_ACTION;
+        type End = fn(&Store, i64);
+        let ends: [(End, &str); 5] = [
+            (|s, id| s.complete(id, "main", Status::Failed, "").unwrap(), "approved"),
+            (|s, id| s.cancel(id).unwrap(), "expired"),
+            (|s, id| s.close(id, "uran", "x").unwrap(), "expired"),
+            (|s, id| s.transfer(id, "main", "b", "main").unwrap(), "approved"),
+            (
+                |s, _| assert_eq!(s.revoke_agent_approvals("MAIN", "user").unwrap(), 0),
+                "expired",
+            ),
+        ];
+        for (i, (end, reply_after)) in ends.into_iter().enumerate() {
+            let (_t, s) = store();
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let sending = |action: &str| {
+                let ap = s.request_approval(id, "main", action, "h", "x", "").unwrap();
+                s.decide(ap, true).unwrap();
+                s.consume(ap, id, "main", action, "h").unwrap();
+                ap
+            };
+            let (back, push, reply) = (sending("gitlab comment"), sending("gitlab push"), sending(REPLY_ACTION));
+            assert!(s.untake_approval(back).unwrap(), "{i}: nothing was revoked");
+            s.consume(back, id, "main", "gitlab comment", "h").unwrap();
+            end(&s, id);
+            assert_eq!(status(&s, push), "used", "{i}: history is kept");
+            // 任務重新排入、又由同一個 agent claim
+            match s.get(id).unwrap().unwrap().status.as_str() {
+                "queued" => {
+                    s.claim(id, "b").unwrap();
+                    s.transfer(id, "b", "main", "b").unwrap();
+                    s.claim(id, "main").unwrap();
+                }
+                "claimed" => {}
+                _ => {
+                    s.requeue(id, "user").unwrap();
+                    s.claim(id, "main").unwrap();
+                }
+            }
+            assert!(!s.untake_approval(push).unwrap(), "{i}");
+            assert_eq!(status(&s, push), "expired", "{i}");
+            assert!(s.consume(push, id, "main", "gitlab push", "h").is_err(), "{i}");
+            let events = s.task_events(id, 100).unwrap();
+            assert!(events.iter().any(|e| e.2 == format!("approval_revoked {push}")), "{i}");
+            s.untake_approval(reply).unwrap();
+            assert_eq!(status(&s, reply), reply_after, "{i}");
+            // 已經不是取用中的：不動
+            assert!(!s.untake_approval(push).unwrap());
+        }
+    }
+
+    /// 轉移後原 Agent 要持有任務才能用的核准失效 (不再列在待核准)；套件、回覆等照舊，其他任務的不動
+    #[test]
+    fn transferring_a_task_revokes_the_approvals_that_need_it() {
+        use crate::commands::daemon::{PACKAGE_ACTION, REPLY_ACTION, TRANSFER_ACTION};
+        let (_t, s) = store();
+        let (id, other) = (s.add("t", "", "user").unwrap(), s.add("o", "", "user").unwrap());
+        s.claim(id, "a").unwrap();
+        let ask = |task: i64, action: &str| s.request_approval(task, "a", action, "h", "x", "").unwrap();
+        let gone = [ask(id, "gitlab comment"), ask(id, "gitlab push")];
+        let kept = [
+            ask(id, PACKAGE_ACTION),
+            ask(id, REPLY_ACTION),
+            ask(other, "gitlab comment"),
+        ];
+        s.decide(gone[1], true).unwrap();
+        // 不是持有者：不轉移，也不撤銷
+        assert!(s.transfer(id, "thief", "b", "thief").is_err());
+        assert_eq!(status(&s, gone[0]), "pending");
+        // 核准轉移時，套用中的這一筆維持 used
+        let by = ask(id, TRANSFER_ACTION);
+        s.decide(by, true).unwrap();
+        assert!(s.take_approval(by).unwrap());
+        s.transfer(id, "a", "b", "user").unwrap();
+        assert_eq!(status(&s, by), "used");
+        for ap in gone {
+            assert_eq!(status(&s, ap), "expired");
+            assert!(s.decide(ap, true).is_err());
+        }
+        for ap in kept {
+            assert_eq!(status(&s, ap), "pending");
+        }
+        s.claim(id, "b").unwrap();
+        s.transfer(id, "b", "a", "b").unwrap();
+        s.claim(id, "a").unwrap();
+        assert!(s.consume(gone[1], id, "a", "gitlab push", "h").is_err(), "back to a");
     }
 
     /// 任務取消或結束 (close)：等待中與已核准未使用的核准失效 (繞過：取消後核准、取消後使用、送回佇列後使用)

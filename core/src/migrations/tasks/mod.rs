@@ -458,7 +458,6 @@ mod tests {
         }
     }
 
-    /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除
     #[test]
     fn approvals_revoked_by_older_versions_expire_now() {
         let c = Connection::open_in_memory().unwrap();
@@ -484,6 +483,7 @@ mod tests {
         assert_eq!((expires(2), expires(3), expires(4)), (5, later, later));
     }
 
+    /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除
     #[test]
     fn removed_tables_are_dropped() {
         let c = Connection::open_in_memory().unwrap();
