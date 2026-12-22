@@ -34,6 +34,18 @@ fn pid(home: &Path, environment: &str, name: &str) -> i32 {
     f.split(' ').next().unwrap().parse().unwrap()
 }
 
+/// process group 還在執行的程序數 (zombie 已經結束，不算)
+fn members(pid: i32) -> usize {
+    let o = Command::new("ps").args(["-eo", "pgid=,stat="]).output().unwrap();
+    text(&o)
+        .lines()
+        .filter(|l| {
+            let mut f = l.split_whitespace();
+            f.next() == Some(&pid.to_string()) && !f.next().unwrap().starts_with('Z')
+        })
+        .count()
+}
+
 /// agent home 由所有 Environment 共用：同名的工作互不影響；不合格式的名稱不會寫到狀態目錄外
 #[test]
 fn environments_do_not_share_jobs() {
@@ -96,12 +108,29 @@ fn jobs_outlive_the_caller_and_stop_kills_the_group() {
     let o = bg(home, &["stop", "web"]);
     assert_eq!(text(&o), "stopped web\n");
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let ps = Command::new("ps")
-        .args(["-o", "pid=", "-g", &pid.to_string()])
-        .output()
-        .unwrap();
-    assert!(text(&ps).trim().is_empty(), "group still alive: {}", text(&ps));
+    assert_eq!(members(pid), 0);
     assert!(text(&bg(home, &["list"])).contains("web\texited"));
+}
+
+/// leader 先結束而子程序忽略 TERM：stop 仍以 KILL 結束整個 group；leader 自己結束後也停得掉
+#[test]
+fn stop_kills_children_that_outlive_the_leader() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let child = "(trap '' TERM; sleep 300; sleep 300) &";
+    for script in [format!("{child} wait"), format!("{child} sleep 0.2")] {
+        assert!(
+            bg(home, &["start", "web", "--", "bash", "-c", &script])
+                .status
+                .success()
+        );
+        let pid = pid(home, "default", "web");
+        assert!(members(pid) > 0);
+        assert!(text(&bg(home, &["list"])).contains("running pid"), "{script}");
+        assert_eq!(text(&bg(home, &["stop", "web"])), "stopped web\n", "{script}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(members(pid), 0, "{script}");
+    }
 }
 
 #[test]
