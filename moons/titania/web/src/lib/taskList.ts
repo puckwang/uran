@@ -1,6 +1,7 @@
 // 任務清單的排序與失敗任務的下一步 (docs/web/screens.md「任務」)
 
 import type { ChatView, TaskView } from "../api/types";
+import { isOpenTask } from "./labels";
 import type { SortValue } from "./sort";
 
 export type TaskSort = "id" | "status" | "agent" | "created";
@@ -146,6 +147,26 @@ export function sourceCounts(tasks: readonly TaskView[], chats: readonly ChatVie
     out[sourceGroup(t, taskChat(t, chats))] += 1;
   }
   return out;
+}
+
+/** agent 以 request_human_takeover 交給人的任務 (core 的結果前綴，見 docs/web/screens.md) */
+export function needsHuman(t: { status: string; result?: string | null }): boolean {
+  return t.status === "failed" && typeof t.result === "string" && t.result.startsWith("needs a human: ");
+}
+
+/** 流程列：失敗而要你處理的只算最近幾天 (更早的在「要我處理」篩選中；重新排入以外沒有辦法清掉) */
+const HUMAN_DAYS = 7;
+
+/** 要你處理的任務 (流程列)：未結束而在等你回答的、最近 7 天失敗而交給人處理的 */
+export function humanCounts(tasks: readonly TaskView[], now: number): { asking: number; failed: number } {
+  let asking = 0;
+  let failed = 0;
+  for (const t of tasks) {
+    if (isRepoTask(t)) continue;
+    if (isOpenTask(t.status) && t.question != null) asking += 1;
+    else if (needsHuman(t) && now - Date.parse(t.updated) <= HUMAN_DAYS * 86_400_000) failed += 1;
+  }
+  return { asking, failed };
 }
 
 /** 任務事件 (core 的固定寫法 `<動作> <對象>`) 的動作 → 中文；較長的在前 */

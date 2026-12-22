@@ -1,5 +1,7 @@
-// core 的代碼與英文訊息 → 中文：主機稽核的事件、MCP tool、Auto 執行的結果、操作失敗的訊息。
+// core 的代碼與英文訊息 → 中文：主機稽核的事件、MCP tool、任務回合的結果、操作失敗的訊息。
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
+
+import { actionLabel } from "./approvals";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -71,12 +73,13 @@ const TOOL: Record<string, string> = {
   message_thread: "傳訊息給 Thread",
   read_thread: "讀取 Thread",
   list_threads: "Thread 清單",
-  close_thread: "關閉 Thread",
-  report: "回報給協調者",
-  approve_request: "決定 Thread 的核准",
-  set_title: "命名對話",
+  close_thread: "封存 Thread",
+  report: "回報進度",
+  approve_request: "代為核准",
+  set_title: "改標題",
   tune_self: "調整自己的設定",
   usage_report: "用量報告",
+  permission_prompt: "權限詢問",
 };
 
 /** tool 名稱 → 中文短名 (uran 的 MCP tool，可帶 `mcp__uran__`)；其他 tool (Bash、Edit…) 為 null */
@@ -85,27 +88,33 @@ export function toolLabel(name: string): string | null {
   return lookup(TOOL, short);
 }
 
-// ---------------------------------------------------------------- Auto 執行的結果
+// ---------------------------------------------------------------- 任務回合的結果
 
 const AGENT = "([a-z][a-z0-9-]{0,31})";
+/** 對象是去掉 `task: ` (舊紀錄為 `auto: `) 前綴後的整句；字串在 core 的 task_run.rs、chat.rs、web_chats.rs、threads.rs (tests/coreText.test.ts 直接比對) */
 const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^(?:auto: )?timed out after ([0-9]{1,6}) minutes$/, (m) => `逾時 (${m[1]} 分)`],
-  [/^auto: the core daemon restarted$/, () => "core daemon 重新啟動"],
-  [/^auto: lost the agent process$/, () => "agent 的程序不見了"],
-  [/^auto: the agent finished$/, () => "agent 結束但沒有完成任務"],
-  [/^auto: stopped$/, () => "Auto 已停止"],
-  [/^auto: the task no longer exists$/, () => "任務已不存在"],
-  [/^auto: the task was cancelled$/, () => "任務已取消"],
-  [new RegExp(`^auto: the task is no longer claimed by ${AGENT}$`), (m) => `任務已不由 ${m[1]} 處理`],
-  [/^auto: could not record the start$/, () => "無法記錄開始"],
-  [/^auto: could not start the agent: (.+)$/, (m) => `無法啟動 agent：${m[1]}`],
+  [/^timed out after ([0-9]{1,6}) minutes$/, (m) => `逾時 (${m[1]} 分)`],
+  [/^the core daemon restarted(?: during this turn)?$/, () => "core daemon 重新啟動"],
+  [/^lost the agent process$/, () => "agent 的程序不見了"],
+  [/^the agent finished$/, () => "agent 結束但沒有完成任務"],
+  [/^the agent reported an error(?:: (.+))?$/s, (m) => `agent 回報錯誤${m[1] ? `：${m[1]}` : ""}`],
+  [/^the agent exited \((.+?)\)(?:: (.+))?$/s, (m) => `agent 異常結束 (${m[1]})${m[2] ? `：${m[2]}` : ""}`],
+  [/^stopped by the user$/, () => "已由你停止"],
+  [/^the chat reached its ([0-9]+) MiB limit, so the rest of the output is not recorded; the turn was stopped$/, (m) => `對話到達 ${m[1]} MiB 上限，之後的輸出不記錄，回合已停止`],
+  [/^stopped$/, () => "Auto 已停止"],
+  [/^the task no longer exists$/, () => "任務已不存在"],
+  [/^the task was cancelled$/, () => "任務已取消"],
+  [/^task ([0-9]+) was cancelled$/, (m) => `任務 #${m[1]} 已取消`],
+  [new RegExp(`^the task is no longer claimed by ${AGENT}$`), (m) => `任務已不由 ${m[1]} 處理`],
+  [/^could not record the start$/, () => "無法記錄開始"],
+  [/^could not start the agent: (.+)$/s, (m) => `無法啟動 agent：${m[1]}`],
 ];
 
 /** core 的停止原因 → 中文 (結尾的 ` without completing the task` 為「，未完成任務」)；不認得的照原文 */
 export function reasonText(reason: string): string {
   const tail = " without completing the task";
   const cut = reason.endsWith(tail);
-  const body = cut ? reason.slice(0, -tail.length) : reason;
+  const body = (cut ? reason.slice(0, -tail.length) : reason).replace(/^(?:auto|task): /, "");
   for (const [re, f] of REASON) {
     const m = re.exec(body);
     if (m) return cut ? `${f(m)}，未完成任務` : f(m);
@@ -113,13 +122,28 @@ export function reasonText(reason: string): string {
   return reason;
 }
 
-/** 執行的結果 (`done: …`、`failed: …`、`cancelled: …`，取第一行) → 中文：完成、失敗、已取消與原因；不認得的照原文 */
-export function runResultText(result: string): string {
-  const line = result.split("\n", 1)[0]!;
-  const m = /^(done|failed|cancelled)\s*(?::\s*(.*))?$/.exec(line);
-  if (!m) return reasonText(line);
-  const head = m[1] === "done" ? "完成" : m[1] === "failed" ? "失敗" : "已取消";
-  return m[2] ? `${head}：${reasonText(m[2])}` : head;
+// ---------------------------------------------------------------- 通知 (核准頁)
+
+const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*) — runs in 30 s unless you cancel$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
+  [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
+  [
+    new RegExp(`^${AGENT}: its task turns keep failing right away, so ([0-9]+) dispatched task\\(s\\) wait until (.+) \\(see the last failed task for the reason\\); after fixing it, start one of them yourself: when its turn succeeds, the queue continues$`),
+    (m) => `${m[1]} 的任務一開始就失敗，佇列中的 ${m[2]} 個任務等到 ${m[3]} 再開始 (原因見最近失敗的任務)；修好後自己開始其中一個，成功後佇列就繼續`,
+  ],
+  [
+    new RegExp(`^${AGENT}: gave up starting ([0-9]+) dispatched task\\(s\\) \\((.+?)\\) after about 30 minutes: (.*); they stay in the Task List, start them again when it is fixed$`, "s"),
+    (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
+  ],
+];
+
+/** core 的通知 → 中文；不認得的照原文 */
+export function noticeText(text: string): string {
+  for (const [re, f] of NOTICE) {
+    const m = re.exec(text);
+    if (m) return f(m);
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------- 操作失敗的訊息
@@ -170,6 +194,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be ([0-9]+)-([0-9]+) characters$/, (m) => `需為 ${m[1]}–${m[2]} 個字元`],
   [/^must be a positive integer$/, () => "需為正整數"],
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
+  [/^not found$/, () => "找不到 (可能已刪除)"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],
   [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],

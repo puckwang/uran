@@ -44,7 +44,10 @@ export function sortSessions(list: readonly UsageSession[], by: SessionSort): Us
   return [...list].sort((a, b) => key(b) - key(a));
 }
 
-/** 篩選：Agent、model、關鍵字 (session id 或標題)；selected 不為空時只留選取的 */
+/** 一列 session 的鍵 (不同 Agent 可以回報同一個 session id) */
+export const sessionKey = (s: Pick<UsageSession, "agent" | "session">): string => `${s.agent}/${s.session}`;
+
+/** 篩選：Agent、model、關鍵字 (session id 或標題)；selected (sessionKey) 不為空時只留選取的 */
 export function filterSessions(list: readonly UsageSession[], f: { agent: string; model: string; q: string; selected: ReadonlySet<string> }): UsageSession[] {
   const q = f.q.trim().toLowerCase();
   return list.filter(
@@ -52,7 +55,7 @@ export function filterSessions(list: readonly UsageSession[], f: { agent: string
       (f.agent === "" || s.agent === f.agent) &&
       (f.model === "" || s.model === f.model) &&
       (q === "" || s.session.includes(q) || (s.title ?? "").toLowerCase().includes(q)) &&
-      (f.selected.size === 0 || f.selected.has(s.session)),
+      (f.selected.size === 0 || f.selected.has(sessionKey(s))),
   );
 }
 
@@ -65,6 +68,16 @@ export function modelTotals(list: readonly UsageSession[]): UsageStatsView["mode
     by.set(model, { model, tokens: addTokens(m.tokens, s.tokens), cost_micro_usd: m.cost_micro_usd + s.cost_micro_usd });
   }
   return [...by.values()].sort((a, b) => b.cost_micro_usd - a.cost_micro_usd || totalTokens(b.tokens) - totalTokens(a.tokens));
+}
+
+/** 合計：沒有篩選時由各模型加總 (含超過列出上限的 session，與趨勢一致)，篩選後由列出的 session 加總 */
+export function usageTotals(view: UsageStatsView, sessions: readonly UsageSession[], filtered: boolean): { count: number; tokens: TokenCounts; cost: number } {
+  const from: readonly { tokens: TokenCounts; cost_micro_usd: number }[] = filtered ? sessions : view.models;
+  return {
+    count: filtered ? sessions.length : view.session_count,
+    tokens: from.reduce((t, x) => addTokens(t, x.tokens), ZERO),
+    cost: from.reduce((n, x) => n + x.cost_micro_usd, 0),
+  };
 }
 
 /** 一個診斷：代碼、說明、建議 */

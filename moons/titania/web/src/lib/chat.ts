@@ -350,8 +350,33 @@ const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
 
-/** 不顯示的項目：正常的「回合結束」(失敗的回合照常顯示) */
-export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error;
+/** core 記的使用者停止 (chat.rs 的 `STOPPED_BY_USER`)；claude 自己寫的回合結束一定有時間，不會誤認 */
+export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && it.text === "stopped by the user";
+
+/** 不顯示的項目：正常的「回合結束」(失敗與你停止的回合照常顯示) */
+export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error && !stoppedItem(it);
+
+/** 停止這個回合要先確認：有任務 (任務可能標為失敗)，或有排入的訊息 (會一併清除) */
+export const confirmStop = (c: Pick<ChatView, "task_id" | "queued">): boolean => c.task_id !== null || (c.queued?.length ?? 0) > 0;
+
+/**
+ * 停止回合的後果。`status`：任務目前的狀態 (讀到之前為 null)。Thread 的任務維持 claimed (主對話可以再送一句)；
+ * 其他由任務回合 claim 中的標為 failed；已結束或已送回佇列的不變
+ */
+export function stopFacts(c: Pick<ChatView, "task_id" | "queued" | "parent">, status: string | null): [string, string][] {
+  const out: [string, string][] = [];
+  if (c.task_id !== null && (status === null || status === "claimed")) {
+    out.push(["任務", (c.parent ?? null) !== null ? `#${c.task_id} 維持進行中` : status === null ? `#${c.task_id} 還沒結束時標為失敗` : `#${c.task_id} 標為失敗`]);
+  }
+  const queued = c.queued?.length ?? 0;
+  if (queued > 0) out.push(["排入的訊息", `${queued} 則一併清除，不會送出`]);
+  out.push(["對話", "回到閒置，可以再送出"]);
+  return out;
+}
+
+/** 封存 Thread 時它還沒結束的任務一併結束 (core 的 `thread_tasks_end`：失敗的 Thread 標為 failed，其他 done)；不是 Thread 或沒有任務時為空 */
+export const archiveTaskFacts = (c: Pick<ChatView, "task_id" | "parent" | "state"> | null): [string, string][] =>
+  c && c.task_id !== null && (c.parent ?? null) !== null ? [["任務", `#${c.task_id} 還沒結束時一併標為${c.state === "failed" ? "失敗" : "完成"}`]] : [];
 
 export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fold"; items: Item[]; index: number };
 
@@ -517,16 +542,6 @@ export function checkChatText(s: string): Check {
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */
 export const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 未封存的對話中，最早到期的權限詢問 (鈴鐺「回答」開這段)；沒有時為 null */
-export function firstWaiting(chats: readonly ChatView[]): ChatView | null {
-  let best: ChatView | null = null;
-  for (const c of chats) {
-    if (c.state !== "waiting" || !c.permit) continue;
-    if (!best || c.permit.expires_ms < best.permit!.expires_ms) best = c;
-  }
-  return best;
-}
-
 /** 「立即開始」可以接續的對話：這個 Agent 的 idle 主對話 (新的在前)；Thread 有自己的任務，不能接續 */
 export function resumable(chats: readonly ChatView[], agent: string): ChatView[] {
   return chats.filter((c) => c.agent === agent && c.state === "idle" && !c.parent).sort((a, b) => b.updated_ms - a.updated_ms);
@@ -598,11 +613,14 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
   return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
 }
 
+/** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */
+export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
+
 /** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
-export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: "waiting" | "review" | "idle" | "failed" } | { kind: "text"; text: string };
+export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: WakeState } | { kind: "text"; text: string };
 
-const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed)$/;
+const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
 
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
@@ -614,7 +632,7 @@ export function noticeLines(text: string): NoticeLine[] {
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
     const m = WAKE_LINE.exec(line);
-    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as "waiting" | "review" | "idle" | "failed" });
+    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];
       if (last?.kind === "text") last.text += `\n${line}`;
@@ -625,7 +643,7 @@ export function noticeLines(text: string): NoticeLine[] {
 }
 
 /** Thread 通知的狀態文字 */
-export const WAKE_TEXT: Record<"waiting" | "review" | "idle" | "failed", string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗" };
+export const WAKE_TEXT: Record<WakeState, string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗", approval: "請求核准" };
 
 /** 權限詢問分段顯示的欄位 (其餘欄位另外逐一列出) */
 const SHOWN_KEYS = new Set(["file_path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits", "command", "description"]);

@@ -89,7 +89,7 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   const all = [...options, ...picked.filter((n) => !options.includes(n))];
   return (
     <fieldset className="ag-checks" aria-label={label}>
-      <legend className="ag-checks-l">{label}</legend>
+      <legend className="sr-only">{label}</legend>
       {all.length === 0 ? (
         <span className="dim">{empty}</span>
       ) : (

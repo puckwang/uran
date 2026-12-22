@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TraceView, UsageSession } from "../src/api/types";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, shortTokens, sortSessions, totalTokens, ZERO } from "../src/lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, sessionKey, shortTokens, sortSessions, totalTokens, usageTotals, ZERO } from "../src/lib/usageStats";
 
 const tok = (input: number, output: number, cache_read: number, cache_creation: number, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
@@ -25,7 +25,10 @@ describe("用量分析的計算", () => {
     expect(filterSessions(list, { ...all, agent: "dev" }).map((x) => x.session)).toEqual(["bbbb2222"]);
     expect(filterSessions(list, { ...all, q: "repo" }).map((x) => x.session)).toEqual(["aaaa1111"]);
     expect(filterSessions(list, { ...all, q: "BBBB" }).map((x) => x.session)).toEqual(["bbbb2222"]);
-    expect(filterSessions(list, { ...all, selected: new Set(["aaaa1111"]) }).length).toBe(1);
+    expect(filterSessions(list, { ...all, selected: new Set([sessionKey(list[0]!)]) }).length).toBe(1);
+    // 不同 Agent 的同一個 session id 分開選
+    const twin = [...list, { ...list[0]!, agent: "dev" }];
+    expect(filterSessions(twin, { ...all, selected: new Set([sessionKey(list[0]!)]) }).map((x) => x.agent)).toEqual(["fps"]);
     expect(sortSessions(list, "tokens").map((x) => x.session)).toEqual(["aaaa1111", "bbbb2222"]);
     expect(sortSessions(list, "cost").map((x) => x.session)).toEqual(["bbbb2222", "aaaa1111"]);
     // Cache hit 低的在前：b 為 10%，a 為 100%
@@ -39,6 +42,14 @@ describe("用量分析的計算", () => {
       { model: "", tokens: tok(0, 0, 0, 7), cost_micro_usd: 0 },
     ]);
     expect(modelTotals([])).toEqual([]);
+  });
+  it("合計：沒有篩選時含沒有列出的 session，篩選後只算列出的", () => {
+    const view = { from_ms: 0, bucket_ms: 1, trend: [], sessions: list, session_count: 203, tools: [], models: [
+      { model: "claude-opus-5-5", tokens: tok(0, 20, 200, 0), cost_micro_usd: 50 },
+      { model: "claude-sonnet-5-5", tokens: tok(1, 1, 10, 90), cost_micro_usd: 9 },
+    ] };
+    expect(usageTotals(view, list, false)).toEqual({ count: 203, tokens: tok(1, 21, 210, 90), cost: 59 });
+    expect(usageTotals(view, list, true)).toEqual({ count: 2, tokens: tok(0, 11, 110, 90), cost: 14 });
   });
   it("診斷", () => {
     const call = (ts: number, context: number, cw = 0, model = "claude-opus-5-5") => ({ ts_ms: ts, model, tokens: tok(0, 1, context - cw, cw), context, tools: [] });

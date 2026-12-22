@@ -29,8 +29,10 @@ pub struct SessionStat {
 pub struct UsageStats {
     /// 每格的 token
     pub trend: Vec<Tokens>,
-    /// token 多的在前
+    /// token 多的在前，最多 [`MAX_SESSIONS`] 個
     pub sessions: Vec<SessionStat>,
+    /// 截斷前的 session 數 (`trend`、`models`、`tools` 含所有 session)
+    pub session_count: usize,
     /// (model, token, 金額)，金額多的在前
     pub models: Vec<(String, Tokens, f64)>,
     /// (tool, 次數, 失敗)，次數多的在前
@@ -228,6 +230,7 @@ impl Store {
                 _ => {}
             }
         }
+        out.session_count = sessions.len();
         out.sessions = sessions.into_values().collect();
         out.sessions
             .sort_by(|a, b| total(&b.tokens).cmp(&total(&a.tokens)).then(b.last_ms.cmp(&a.last_ms)));
@@ -305,6 +308,28 @@ mod tests {
             [("claude-opus-5-5", 2000), ("claude-sonnet-5-5", 410), ("mystery", 0)]
         );
         assert_eq!(st.tools, [("Read".to_string(), 2, 1)]);
+    }
+
+    /// 超過上限時只列 token 最多的，總數與各 model 的合計仍含全部
+    #[test]
+    fn totals_include_the_sessions_beyond_the_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&d.path().join("t.db"), None).unwrap();
+        for i in 0..MAX_SESSIONS + 3 {
+            s.conn
+                .execute(
+                    "INSERT INTO usage (ts_ms, agent, session, kind, model, input_tokens, output_tokens)
+                     VALUES (1, 'dev', ?1, 'turn', 'claude-opus-5-5', 0, ?2)",
+                    params![format!("{i:016x}"), i as i64 + 1],
+                )
+                .unwrap();
+        }
+        let st = s.usage_stats(0, 10, 10, None).unwrap();
+        assert_eq!((st.sessions.len(), st.session_count), (200, 203));
+        // 1 + 2 + … + 203
+        assert_eq!(st.models[0].1.output, 20_706);
+        // 不含最小的三個 (1、2、3)
+        assert_eq!(st.sessions.iter().map(|x| x.tokens.output).sum::<u64>(), 20_700);
     }
 
     /// 同一段 Claude 對話的多個回合 (每回合一個 uran session) 合併成一個 session，標題為同 id 的對話；

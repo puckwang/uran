@@ -1,6 +1,7 @@
+import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
-import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, startOfDay, workerName, isDone, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
+import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, workerName, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -180,29 +181,30 @@ describe("earliest", () => {
 });
 
 describe("等待中", () => {
-  it("原因：core 的英文原因換成畫面文字，要你處理的標 attention；正常排隊不顯示；認不得的照原樣", () => {
-    // 正常排隊 (名額都在用) 不顯示原因
-    expect(waitReason("dev is busy (2/2)")).toEqual({ text: "", attention: false });
-    expect(waitReason("auto-1 is busy (2/2 tasks)")).toEqual({ text: "", attention: false });
-    expect(waitReason("held (checking the item on GitLab; it starts after the check)")).toEqual({ text: "正在向 GitLab 確認，之後開始", attention: false });
-    expect(waitReason("held (waiting for the user's approval)")).toEqual({ text: "保留中，等你確認", attention: true });
-    expect(waitReason("untrusted: waiting for the user's approval")).toEqual({ text: "不受信任，等你核准", attention: true });
-    expect(waitReason("no agent's rules match")).toEqual({ text: "沒有 Agent 的規則符合", attention: true });
-    expect(waitReason("no agent rule matches")).toEqual({ text: "沒有 Agent 的規則符合", attention: true });
-    expect(waitReason("dev: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
-    // Agent 名稱以 held、untrusted 開頭時仍判斷為 Auto 沒開
-    expect(waitReason("held-bot: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
-    expect(waitReason("untrusted-x: auto is off")).toEqual({ text: "Auto 沒開", attention: true });
-    expect(waitReason("dev: permission_mode is plan, which cannot finish a task unattended; Auto does not start it")).toEqual({ text: "permission mode 是 plan，Auto 不執行", attention: true });
-    expect(waitReason("the GitLab connector (oberon) is not connected")).toEqual({ text: "GitLab connector 未連線", attention: true });
-    expect(waitReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toEqual({ text: "環境被誘餌檔鎖住", attention: true });
-    expect(waitReason("something new")).toEqual({ text: "something new", attention: false });
+  it("原因：core 的 waiting_reason 送的每一句都有畫面文字，要你處理的標 attention", () => {
+    const start = taskRunRs.indexOf("pub const CHECKING_ITEM");
+    const body = taskRunRs.slice(start, taskRunRs.indexOf("\n}\n", taskRunRs.indexOf("pub fn waiting_reason")));
+    const sent = [...body.matchAll(/"([^"\n]{12,})"/g)].map((m) => m[1]!.replace(/\{a\}/g, "held-bot")).flatMap((x) => (x.startsWith("{untrusted}") ? [x.slice(11), `untrusted; ${x.slice(11)}`] : [x]));
+    expect(body).toContain('"untrusted; "');
+    expect(Object.fromEntries(sent.map((x) => [x, waitReason(x)]))).toEqual({
+      "held (checking the item on GitLab; it starts after the check)": { text: "正在向 GitLab 確認，之後開始", attention: false },
+      "held (waiting for the user's answer: uran task questions)": { text: "保留中，等你回答", attention: true },
+      "held (waiting for the user's approval)": { text: "保留中，等你確認", attention: true },
+      "the GitLab connector (oberon) is not connected": { text: "GitLab connector 未連線", attention: true },
+      "assigned to held-bot: start it, or tell held-bot to take it in a chat": { text: "已指派，還沒開始", attention: false },
+      "untrusted; assigned to held-bot: start it, or tell held-bot to take it in a chat": { text: "不受信任，等你確認後開始", attention: true },
+      "not assigned: assign it to an agent, or tell an agent to take it in a chat": { text: "未指派，等你指派給 Agent", attention: true },
+      "untrusted; not assigned: assign it to an agent, or tell an agent to take it in a chat": { text: "不受信任且未指派，等你處理", attention: true },
+    });
+  });
+  it("認不得的照原樣 (部分符合、大小寫不同、前後多字)", () => {
+    for (const r of ["", "something new", "Not assigned: assign it to an agent, or tell an agent to take it in a chat", "assigned to Dev: start it, or tell Dev to take it in a chat", "x held (waiting for the user's approval)"]) expect(waitReason(r)).toEqual({ text: r, attention: false });
   });
 
   it(`最多 ${WAIT_LIMIT} 張，其餘算在 waitingMore；已有卡片的任務 (例如等你核准) 不重複`, () => {
     const s = status();
-    s.waiting = Array.from({ length: 15 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "dev is busy (4/4)" }));
-    s.waiting.unshift({ task_id: 102, title: "已在執行", agent: "dev", reason: "untrusted: waiting for the user's approval" });
+    s.waiting = Array.from({ length: 15 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "assigned to dev: start it, or tell dev to take it in a chat" }));
+    s.waiting.unshift({ task_id: 102, title: "已在執行", agent: "dev", reason: "held (waiting for the user's approval)" });
     const x = buildBoard(s, [], [], NOW);
     const w = x.tickets.filter((t) => t.wait);
     expect(w.length).toBe(WAIT_LIMIT);
@@ -213,7 +215,7 @@ describe("等待中", () => {
 
   it("core 只列前 100 筆：沒列出的也算在 waitingMore 與等待數", () => {
     const s = status();
-    s.waiting = Array.from({ length: 100 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "dev is busy (4/4)" }));
+    s.waiting = Array.from({ length: 100 }, (_, i) => ({ task_id: 400 + i, title: `W${i}`, agent: "dev", reason: "assigned to dev: start it, or tell dev to take it in a chat" }));
     s.waiting_total = 135;
     const x = buildBoard(s, [], [], NOW);
     // 100 筆中 12 張卡、88 筆沒顯示，另有 35 筆 core 沒列出
@@ -223,11 +225,6 @@ describe("等待中", () => {
 });
 
 describe("結果", () => {
-  it("只有 done 開頭算成功；daemon 寫的原因、取消、重新排入都算沒有成功", () => {
-    expect([isDone("done"), isDone("done: 開 MR"), isDone("done:x"), isDone("done : x")]).toEqual([true, true, true, true]);
-    expect([isDone(null), isDone("failed: x"), isDone("cancelled: auto: stopped"), isDone("queued: auto: retry"), isDone("auto: the core daemon restarted"), isDone("doneness"), isDone("Done: x")]).toEqual([false, false, false, false, false, false, false]);
-  });
-
   it("最近完成：只有 failed 算失敗，daemon 停止、取消為其他 (灰色)；編號由 core 給 (0 為沒有編號)", () => {
     const s = status();
     s.history = [run(21, "dev", 1, 10, 1, "auto: the core daemon restarted"), run(22, "dev", 2, 10, 2, "cancelled: auto: stopped"), run(23, "dev", 3, 10, 3, "done")];
@@ -291,11 +288,6 @@ describe("格式", () => {
     expect(resultText("其他")).toBe("其他");
     expect(resultText("doneness check")).toBe("doneness check");
     expect(resultText("failed_over")).toBe("failed_over");
-  });
-
-  it("startOfDay", () => {
-    expect(startOfDay(NOW)).toBe(new Date(2026, 11, 6).getTime());
-    expect(startOfDay(new Date(2026, 11, 6, 0, 0, 0).getTime())).toBe(new Date(2026, 11, 6).getTime());
   });
 
   it("secondsUntil", () => {

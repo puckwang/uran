@@ -26,7 +26,7 @@ import { useAction, useApi, useBusy, useLeft, useReloadOn } from "../lib/useApi"
 import { useSelection } from "../lib/useSelection";
 import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
-import { canRequeueTask, eventText, isInternalEvent, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
+import { canRequeueTask, eventText, humanCounts, isInternalEvent, isRepoTask, needsHuman, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 const SCOPES = [
@@ -380,11 +380,6 @@ export function checkAnswer(s: string): string | null {
   return checkText(s.replace(/\t/g, " "), true);
 }
 
-/** agent 以 request_human_takeover 交給人的任務 (core 的結果前綴，見 docs/web/screens.md) */
-export function needsHuman(t: { status: string; result?: string | null }): boolean {
-  return t.status === "failed" && typeof t.result === "string" && t.result.startsWith("needs a human: ");
-}
-
 /** 只開 https 的 GitLab 網址 (伺服器只在 gitlab.url 之下時提供) */
 export function safeLink(url: string | null | undefined): string | null {
   return typeof url === "string" && /^https:\/\/[^\s/?#@\\]+\/[^\s\\]*$/.test(url) ? url : null;
@@ -669,7 +664,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
   const queue = (modes.agents ?? []).filter((a) => a.configured && modes.modesOf(a.name)?.tasks);
   const running = (auto.data?.agents ?? []).filter((a) => a.running.length > 0);
-  const asking = (all.data ?? []).filter((t) => !isRepoTask(t) && inScope(t, "human")).length;
+  const human = humanCounts(all.data ?? [], Date.now());
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
   // 窄螢幕：收成一行摘要，清單才有位置
   const narrow = useNarrow();
@@ -704,9 +699,9 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
             <span className="tk-flow-n c-warn">{n(counts?.waiting)}</span>
             <span className="tk-flow-k">佇列中</span>
           </a>
-          {asking > 0 && (
+          {human.asking > 0 && (
             <a className="c-warn" href={scopeHref("human")}>
-              {asking} 個要你處理
+              {human.asking} 個等你回答
             </a>
           )}
         </li>
@@ -727,6 +722,11 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
             </a>
           </span>
           <span className="tk-flow-k">今天完成／失敗</span>
+          {human.failed > 0 && (
+            <a className="c-warn" href={scopeHref("human")}>
+              近 7 天 {human.failed} 個要你處理
+            </a>
+          )}
         </li>
         <li>
           <span className="tk-flow-k">執行中的 Agent</span>

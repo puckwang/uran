@@ -126,3 +126,10 @@ const waited = (n: NoticeView, now: number) => now - (parseIso(n.created) ?? now
 export const noticeCancelable = (n: NoticeView, now: number): boolean => parentPending(n) && !waited(n, now);
 /** 主對話核准了但沒有生效：留給使用者決定 */
 export const noticeStale = (n: NoticeView, now: number): boolean => parentPending(n) && waited(n, now);
+
+/** 左右並排的主對話與 Thread 是同一個 Agent 時各顯示各的：Thread 的任務的核准在 Thread，其他在主對話 (不重複顯示同一筆) */
+export function paneApprovals(rows: readonly ApprovalView[], agent: string, side: boolean, beside: { agent: string; task_id: number | null } | null, own: number | null): ApprovalView[] {
+  if (beside === null || beside.agent !== agent) return [...rows];
+  const thread = side ? own : beside.task_id;
+  return rows.filter((a) => (approvalTask(a.task_id) !== null && a.task_id === thread) === side);
+}

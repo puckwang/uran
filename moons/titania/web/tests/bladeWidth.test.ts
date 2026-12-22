@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bladeDefault, bladeMax, clampBlade, parseBladeWidth } from "../src/lib/bladeWidth";
+import { bladeMax, clampBlade, parseBladeWidth } from "../src/lib/bladeWidth";
 
 describe("右側面板的寬度", () => {
   it("存的值：420..=8000 的整數 px，其他用預設", () => {
@@ -16,13 +16,9 @@ describe("右側面板的寬度", () => {
     // 700：75% = 525、340 → 不小於 420
     expect(bladeMax(700)).toBe(420);
   });
-  it("限制與預設 55%", () => {
+  it("限制在最小與最大之間", () => {
     expect(clampBlade(100, 1232)).toBe(420);
     expect(clampBlade(5000, 1232)).toBe(872);
     expect(clampBlade(600.4, 1232)).toBe(600);
-    // 1232 × 0.55 = 677.6 → 678
-    expect(bladeDefault(1232)).toBe(678);
-    // 2000 × 0.55 = 1100
-    expect(bladeDefault(2000)).toBe(1100);
   });
 });

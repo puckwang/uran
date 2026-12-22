@@ -1,9 +1,10 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnReviewView, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnReviewView, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
+import { ClashConfirm, type Clash } from "../components/Conflict";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -20,7 +21,8 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rebaseDraft, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, configClash, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
 import { useSecret, useUnsavedDraft } from "../lib/unsaved";
@@ -30,7 +32,7 @@ import { QueueAgents, WorkModes } from "./WorkModes";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
-import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
+import { checkDomain, checkPackage, isEcosystem } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
@@ -513,11 +515,6 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
 
 const LEARN_MAX = 60;
 
-/** 學習分鐘數：1..=60 的整數 */
-export function checkLearnMinutes(s: string): string | null {
-  return checkMinutes(s, LEARN_MAX);
-}
-
 /** 學習模式的狀態與操作 (操作在工具列，狀態與審查在工具列下方) */
 function useLearn(onApplied: () => void) {
   const { data, reload } = useApi<LearnView>("/api/learn", POLL);
@@ -865,6 +862,9 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
+/** GitLab 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
+const gitlabKey = (item: string) => item.startsWith("GitLab ");
+
 /** 設定讀取失敗：原因與重試，取代整個表單 */
 function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
@@ -880,22 +880,22 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
   const entries = useMemo(() => new Map((data?.entries ?? []).map((e) => [e.key, e])), [data]);
   const base = useMemo(() => draftOf(groups, data?.entries ?? []), [groups, data]);
-  const [draft, setDraft] = useState<Draft>(base);
+  // base：各欄位的起點 (上次採用的伺服器值)；儲存後為送出的草稿 (送出的值一律以伺服器的為準，例如放寬的留在待確認)
+  const [form, setForm] = useState<ServerDraft<Draft>>({ base, draft: base });
+  const draft = form.draft;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [startItems, setStartItems] = useState<string[]>([]);
   const save = useAction();
   const cancel = useAction();
   // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
   const terms = useApi<TermsView>(section === "queue" ? "/api/terms" : null, POLL);
+  const [clash, setClash] = useState<Clash[]>([]);
   const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
   // 重新讀取時沒改過的鍵採用伺服器的值，改過的保留：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)。
-  // origin：草稿的起點；儲存後為送出的草稿 (送出的值一律以伺服器的為準，例如放寬的留在待確認)
   const [lastBase, setLastBase] = useState(base);
-  const [origin, setOrigin] = useState(base);
   if (base !== lastBase) {
     setLastBase(base);
-    setOrigin(base);
-    setDraft(rebaseDraft(origin, base, draft));
+    setForm(rebase(form, base));
     setErrors({});
   }
 
@@ -914,12 +914,25 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
       return;
     }
     setErrors({});
+    // 先重讀：讀取之後在別處 (CLI、其他分頁) 改過的同一個設定，列出兩邊的值再決定
+    let rows: Clash[] = [];
+    if (!(await save.run(async () => {
+      rows = configClash(changed, form, draftOf(groups, (await api<ConfigView>("/api/settings/config")).entries));
+    }))) return;
+    if (rows.length > 0) {
+      reload();
+      setClash(rows);
+      return;
+    }
+    await write(built.changes);
+  };
+  const write = async (changes: ConfigChange[]) => {
     const need = startNeeded(changed);
     const commit = async () => {
-      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
+      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他在終端機執行 uran start 後生效" : "已儲存；需要在終端機執行 uran start 才會生效");
       if (ok) {
         stored();
-        setOrigin(draft);
+        setForm((f) => ({ ...f, base: draft }));
         setStartItems(need);
         reload();
         terms.reload();
@@ -929,7 +942,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
     if (GITLAB_FORMS.includes(section)) {
       let check: ConfigCheck | null = null;
       const ok = await save.run(async () => {
-        check = await api<ConfigCheck>("/api/settings/config/check", { method: "POST", body: { changes: built.changes } });
+        check = await api<ConfigCheck>("/api/settings/config/check", { method: "POST", body: { changes } });
       });
       if (!ok) return;
       const c = check as ConfigCheck | null;
@@ -966,7 +979,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
-        {startItems.length > 0 && <StartHint items={startItems} />}
+        {startItems.length > 0 && <StartHint items={startItems} partly={startItems.some(gitlabKey)} />}
         {failed !== null && <FormFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
@@ -977,7 +990,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
               const e = entryOf(r, entries);
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
-                  <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setDraft((d) => ({ ...d, [r.key]: v }))} />
+                  <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
                   {r.key === "gitlab.bot_username" && (
                     <span className="frow-t">
                       <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
@@ -1013,6 +1026,15 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
         {webui && <SessionCards />}
         {section === "db" && data && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
       </div>
+      <ClashConfirm
+        rows={clash}
+        onCancel={() => setClash([])}
+        onConfirm={() => {
+          setClash([]);
+          const built = buildChanges(changed, draft);
+          if ("changes" in built) void write(built.changes);
+        }}
+      />
       <Dialog open={stopWarn !== null} title="停止處理 GitLab 任務" onClose={() => setStopWarn(null)}>
         <div className="dialog-b">
           <Callout kind="warning" actions={<LegalLink />}>
@@ -1042,7 +1064,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
           busy={save.busy}
           onSave={() => void onSave()}
           onReset={() => {
-            setDraft(base);
+            setForm({ base, draft: base });
             setErrors({});
           }}
         />

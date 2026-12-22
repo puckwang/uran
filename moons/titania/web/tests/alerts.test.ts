@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource } from "../src/lib/alerts";
+import type { PendingItem } from "../src/api/types";
+import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource, noticesShown } from "../src/lib/alerts";
 
 const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
 const now = Date.parse("2026-12-08T03:00:00Z");
@@ -127,5 +128,23 @@ describe("略過的 key 含項目", () => {
 
   it("image 過舊的按鈕是「查看」(WebUI 不能重建)", () => {
     expect(pendingText({ kind: "image_stale", count: 9 }).to).toBe("#/settings/version");
+  });
+});
+
+describe("要注意的通知", () => {
+  const p = (count: number, at_ms: number): PendingItem => ({ kind: "notices", count, at_ms });
+  it("列在鈴鐺並連到核准頁；舊的過期、數量變少時不算新的一項", () => {
+    const [a] = allAlerts({ pending: [p(2, 1000)], outdated: 0, quota: null });
+    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、批次分派暫停等)", go: { label: "查看", to: "#/approvals" } });
+    expect(alertKey(p(1, 1000))).toBe(alertKey(p(2, 1000)));
+    expect(alertKey(p(2, 2000))).not.toBe(alertKey(p(2, 1000)));
+  });
+  it("清單已經顯示到最新的一則才算看過", () => {
+    const n = (ms: number) => ({ created: new Date(ms).toISOString() });
+    expect(noticesShown([p(1, 1000)], [n(1000)])).toBe("notices:1000");
+    expect(noticesShown([p(1, 1000)], [n(999)])).toBeNull();
+    expect(noticesShown([p(1, 1000)], null)).toBeNull();
+    expect(noticesShown([], [n(1000)])).toBeNull();
+    expect(noticesShown(null, [n(1000)])).toBeNull();
   });
 });

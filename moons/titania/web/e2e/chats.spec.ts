@@ -227,7 +227,7 @@ test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話
   await main.getByRole("button", { name: "停止" }).click();
   await expect(main.getByRole("region", { name: "權限詢問" }).locator(".ch-permit-r")).toContainText("已拒絕");
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", /^回覆 /);
-  await expect(main.locator(".ch-end")).toHaveCount(0);
+  await expect(main.locator(".ch-end")).toHaveText("已由你停止");
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
 
   await page.goto("/#/tasks?id=18");

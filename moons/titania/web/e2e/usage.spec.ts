@@ -112,3 +112,28 @@ test("用量分析：讀取失敗時以中文顯示並可重試", async ({ page 
   await expect(page.locator(".us-tile").first()).toBeVisible();
   await expect(err).toHaveCount(0);
 });
+
+test("用量分析：session 超過列出的上限時，合計與依模型一致，篩選後標示只含列出的", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  const tile = (name: string) => page.locator(".us-tile").filter({ hasText: name }).locator(".us-v");
+  await page.getByRole("button", { name: "30 天", exact: true }).click();
+  await expect(tile("Sessions")).toHaveText("203");
+  // 模型的合計：(21.731832 + 20) + 0.707
+  await expect(tile("金額")).toHaveText("$42.44");
+  await expect(page.getByText("前 2 個，共 203 個")).toBeVisible();
+  await expect(page.getByText(/篩選只含/)).toHaveCount(0);
+  await choose(page, "Agent", "dev");
+  await expect(tile("Sessions")).toHaveText("1");
+  await expect(page.getByText("篩選只含 token 最多的 2 個 session (共 203 個)")).toBeVisible();
+});
+
+test("用量分析：兩個 Agent 回報同一個 session id 時分開勾選", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  await page.getByRole("button", { name: "7 天", exact: true }).click();
+  await page.getByRole("checkbox", { name: `只看 ${SID} (dev)` }).check();
+  await expect(page.getByRole("checkbox", { name: `只看 ${SID} (fps)` })).not.toBeChecked();
+  await expect(page.locator(".us-tile").filter({ hasText: "Sessions" }).locator(".us-v")).toHaveText("1");
+  await expect(page.locator(".us-chips .us-chip")).toHaveCount(2);
+});

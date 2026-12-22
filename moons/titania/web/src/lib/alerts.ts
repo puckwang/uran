@@ -65,10 +65,14 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
   // 對話頁沒有指定對話時開最早到期的那段
   chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
+  notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、批次分派暫停等)`, label: "查看", to: "#/approvals" }),
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
   // bot 在 MR 上的 draft note 等待送出 (任務取消或失敗也保留)：連到最早的 draft 所屬的任務 (面板可檢視、送出或刪除)
   drafts: (n, task) => ({ text: `MR 上有 ${n} 則 bot 的 draft note 待送出`, label: "查看", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
 };
+
+/** 要注意的通知 (秘密已推送、批次分派暫停等)：core 列最近 24 小時的；看過核准頁的通知後略過 (lib 的 alertKey) */
+const NOTICES = "notices";
 
 const DECOY_TO = "#/audit/host?q=decoy";
 
@@ -148,6 +152,8 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
  */
 export function alertKey(p: PendingItem): string {
   if (p.kind === "image_stale") return p.kind;
+  // 舊的通知逐則過期 (數量變少) 不算新的一項
+  if (p.kind === NOTICES) return `${p.kind}:${p.at_ms ?? ""}`;
   const id = [p.task_id, p.at_ms].filter((v) => v !== undefined && v !== null).join(":");
   return id === "" ? `${p.kind}:${p.count}` : `${p.kind}:${p.count}:${id}`;
 }
@@ -200,6 +206,13 @@ export function isDismissed(d: Dismissed, key: string, now: number = Date.now())
 export function setDismissed(d: Dismissed, key: string, at: number | null): Dismissed {
   const { [key]: _, ...rest } = d;
   return at === null ? rest : { ...rest, [key]: at };
+}
+
+/** 通知清單已經顯示到最新的一則：待處理的通知項目不再列 */
+export function noticesShown(pending: readonly PendingItem[] | null, notices: readonly { created: string }[] | null): string | null {
+  const p = pending?.find((x) => x.kind === NOTICES);
+  const at = p?.at_ms;
+  return p && at && notices?.some((n) => Date.parse(n.created) >= at) ? alertKey(p) : null;
 }
 
 export function useDismissed(): [Dismissed, (d: Dismissed) => void] {

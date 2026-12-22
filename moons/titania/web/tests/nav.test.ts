@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
-import { chatRing, navAgent, navChats } from "../src/components/NavChats";
+import { chatRing, navAgent, navChats, threadsWaiting } from "../src/components/NavChats";
 import { quotaText } from "../src/components/Shell";
 
 describe("左側導覽的對話清單", () => {
@@ -16,6 +16,12 @@ describe("左側導覽的對話清單", () => {
     expect(ids(navChats(rows, false))).toEqual([["a", "c"], ["d"]]);
     // 等你處理的排在最上面
     expect(ids(navChats(rows, true))).toEqual([["b", "a", "c"], ["d", "e"]]);
+  });
+  it("Thread (含下層) 等你時標在最上層的主對話並排前面", () => {
+    const deep = [{ id: "x", state: "idle" }, ...rows, { id: "t1", parent: "c", state: "idle" }, { id: "t2", parent: "t1", state: "waiting" }, { id: "loop", parent: "loop", state: "waiting" }, { id: "gone", parent: "zz", state: "waiting" }];
+    const w = threadsWaiting(deep);
+    expect([...w].sort()).toEqual(["a", "c"]);
+    expect(navChats(deep, false, "", w).open.map((c) => c.id)).toEqual(["a", "c", "x"]);
   });
   it("依 Agent 篩選", () => {
     expect(ids(navChats(rows, true, "dev"))).toEqual([["b", "c"], ["e"]]);

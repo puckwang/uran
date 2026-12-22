@@ -166,6 +166,11 @@
   margin: 0 6px;
 }
 
+/* 開著右側面板時清單變窄：不留分隔線，指令維持一行 */
+.has-blade > .page > .cmdbar .cmd-sep {
+  display: none;
+}
+
 /* 篩選列：窄螢幕換行 */
 .filters {
   flex: none;

@@ -1,7 +1,12 @@
+import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
   noticeLines,
+  WAKE_TEXT,
+  archiveTaskFacts,
+  confirmStop,
+  stopFacts,
   ChatCache,
   clampSideWidth,
   sideRoom,
@@ -17,7 +22,6 @@ import {
   checkChatText,
   cleanBlock,
   countdown,
-  firstWaiting,
   groupEvents,
   mergeEvents,
   REBASE,
@@ -276,13 +280,6 @@ describe("權限詢問", () => {
     expect(countdown(1, 0)).toBe("0:01");
     expect(countdown(0, 5)).toBe("0:00");
   });
-
-  it("最早到期的詢問 (鈴鐺的「回答」開這段)", () => {
-    const a = chat({ id: "a", state: "waiting", permit: { ...permit, expires_ms: 9 } });
-    const b = chat({ id: "b", state: "waiting", permit: { ...permit, expires_ms: 5 } });
-    expect(firstWaiting([chat(), a, b])?.id).toBe("b");
-    expect(firstWaiting([chat()])).toBeNull();
-  });
 });
 
 describe("操作與輸入", () => {
@@ -414,6 +411,14 @@ describe("noticeLines", () => {
     expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
     expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
   });
+  it("請求代為核准的通知也是 Thread 的一列", () => {
+    expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
+    expect(WAKE_TEXT.approval).toBe("請求核准");
+    // core 送出的每種狀態都認得
+    const states = [...threadsRs.split("#[cfg(test)]")[0]!.matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
+    expect(states).toContain("approval");
+    for (const s of states) expect(noticeLines(`thread:${id}:${s}`)[0], s).toMatchObject({ kind: "thread", state: s });
+  });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
   });
@@ -504,5 +509,28 @@ describe("sameItem (內容沒變的項目不重畫)", () => {
     expect(sameItem(items("a")[1]!, items("b")[1]!)).toBe(false);
     const user = groupEvents([ev(1, "user", { text: "改" }), ev(2, "text", { text: "👍" })])[0]!;
     expect(sameItem(items()[0]!, user)).toBe(false);
+  });
+});
+
+describe("停止與封存的後果", () => {
+  const c = (x: Partial<ChatView>) => ({ task_id: null, parent: null, state: "running", queued: [], ...x }) as ChatView;
+  const q = [{ id: 1, text: "a", created_ms: 0 }, { id: 2, text: "b", created_ms: 0 }];
+  it("有任務或排入的訊息時先確認", () => {
+    expect([c({}), c({ task_id: 3 }), c({ queued: q }), c({ queued: undefined })].map(confirmStop)).toEqual([false, true, true, false]);
+  });
+  it("停止：任務回合標為失敗，Thread 維持進行中，已結束或送回佇列的任務不提", () => {
+    const task = (x: Partial<ChatView>, status: string | null) => Object.fromEntries(stopFacts(c({ task_id: 3, ...x }), status))["任務"];
+    expect(task({}, "claimed")).toBe("#3 標為失敗");
+    expect(task({}, null)).toBe("#3 還沒結束時標為失敗");
+    expect(task({ parent: "p" }, "claimed")).toBe("#3 維持進行中");
+    for (const s of ["done", "failed", "cancelled", "queued"]) expect(task({}, s), s).toBeUndefined();
+  });
+  it("停止：列出會清除的排入訊息", () => {
+    expect(stopFacts(c({ queued: q }), null)).toEqual([["排入的訊息", "2 則一併清除，不會送出"], ["對話", "回到閒置，可以再送出"]]);
+  });
+  it("封存 Thread：還沒結束的任務依 Thread 的狀態結束；主對話與沒有任務的不提", () => {
+    expect(archiveTaskFacts(c({ task_id: 3, parent: "p", state: "idle" }))).toEqual([["任務", "#3 還沒結束時一併標為完成"]]);
+    expect(archiveTaskFacts(c({ task_id: 3, parent: "p", state: "failed" }))).toEqual([["任務", "#3 還沒結束時一併標為失敗"]]);
+    for (const x of [null, c({ task_id: 3 }), c({ parent: "p" })]) expect(archiveTaskFacts(x)).toEqual([]);
   });
 });

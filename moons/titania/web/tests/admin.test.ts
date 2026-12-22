@@ -3,7 +3,6 @@ import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost, eventCode } from "../src/pages/Audit";
 import { pendingText } from "../src/lib/alerts";
-import { checkLearnMinutes } from "../src/pages/Settings";
 import { originLinks, safeLink } from "../src/pages/Tasks";
 
 describe("設定說明", () => {
@@ -35,11 +34,6 @@ describe("待核准提醒", () => {
 });
 
 describe("輸入檢查", () => {
-  it("分鐘數", () => {
-    expect(checkLearnMinutes("60")).toBeNull();
-    for (const bad of ["0", "61", "", "100"]) expect(checkLearnMinutes(bad)).not.toBeNull();
-  });
-
   it("事件與 agent 篩選", () => {
     expect(eventCode("登入失敗")).toBe("web_login_failed");
     expect(eventCode(" 設定變更 ")).toBe("settings_changed");

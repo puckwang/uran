@@ -1244,6 +1244,7 @@
 .set-info {
   position: relative;
   display: inline-flex;
+  vertical-align: middle;
 }
 
 .set-info-btn {
@@ -1491,12 +1492,6 @@
   min-width: 0;
 }
 
-.ag-checks-l {
-  width: 100%;
-  padding: 0;
-  font-size: 12px;
-}
-
 .ag-actions {
   display: flex;
   align-items: center;
@@ -1604,6 +1599,17 @@
   margin: 4px 0 8px;
   color: var(--dim);
   font-size: 13px;
+}
+
+.ap-sched {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--warn-dot);
+  border-radius: var(--radius);
+  font-weight: 600;
 }
 
 .ap-sum {
@@ -4850,7 +4856,6 @@ a.ov-plain:hover {
 /* 設定：私有 registry、Repo、設定遷移 */
 .field-l .set-info {
   margin-left: 4px;
-  vertical-align: middle;
 }
 
 .up-acts {
@@ -5201,6 +5206,7 @@ a.ov-plain:hover {
 
 /* 主機稽核：「原文」鈕在內容後面，展開列為 key=value 原文 */
 .au-raw-btn {
+  height: 20px;
   margin-left: 12px;
   font-size: 12px;
   word-spacing: normal;
