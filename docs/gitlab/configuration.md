@@ -12,6 +12,7 @@
 | 設定讀不到 | 停止處理 GitLab |
 
 - `gitlab.enabled` (預設 `false`)：為 `true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon
+    - 停用或移除 token 後，下次 `uran start` 移除這兩個容器
     - 開啟需 `--yes`
 - `gitlab.url` (預設 無)：`https://host[:port]`，host 小寫
     - 不含路徑、帳密、query

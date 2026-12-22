@@ -54,6 +54,13 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- `uran start --rebuild` 後，default 以外的 Environment 也改用新的 agent image，不再沿用舊的 Claude Code
+- 只改 Environment 的網域、閒置時間等設定時不再重建 portia，其他 Environment 正在下載的套件不中斷
+- 系統頁的「套用」與「讓 Agent 修改 Claude 設定」重建容器時，不再和 `uran start`、`uran agent` 同時重建同一個容器
+- 停用 GitLab 或移除 bot token 後，`uran start` 移除還在執行的 oberon 與 egress-oberon
+- 一個常駐的 Environment 啟動失敗時，`uran start` 照常啟動其他 Environment 與 core daemon，最後回報失敗的名稱
+- `uran status` 檢查每個執行中 Environment 的唯讀掛載，不再只看 default
+- 常駐 Environment 的 `uran env set lifecycle always` 與改名的說明，不再叫人等待不會發生的啟動或閒置停止
 - 套件 proxy (portia)：一個 Environment 開著下載不讀，不再讓其他 Environment 對同一個 registry 的下載停住；大量並行安裝時，排隊的套件資訊請求不再逾時回 502
 - 一個 Environment 開大量連線時，portia 與 miranda 不再先用完 fd 而讓其他 Environment 連不上
 - 取得 submodule 途中中斷或失敗後，再次 `checkout`、`clone` 會補上仍是空目錄的 submodule；也可以直接 clone 到那個空目錄

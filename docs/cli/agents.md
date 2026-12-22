@@ -162,7 +162,7 @@ uran env remove frontend
     - 刪除 `~/.uran/environments/<名稱>/`，之後同名的 Environment 不繼承
     - 暫時轉送：WebUI 刪除時立即停止，CLI 刪除時由 daemon 在 30 秒內停止
 - `rename <名稱> <新名稱>`：`default` 不能改名，新名稱規則同 `add`
-    - 容器在執行或有 session 時拒絕
+    - 容器在執行或有 session 時拒絕：`lifecycle = always` 的不會閒置停止，先 `uran stop` 或改成 `idle`
     - 被誘餌鎖住、或新名稱留有之前的誘餌鎖時拒絕，先 `uran decoy ack`
     - 正在「讓 Agent 修改」或有未檢視的修改時拒絕
     - 有待核准的套件或轉送請求時拒絕
@@ -185,6 +185,7 @@ uran env remove frontend
     - 有風險的變更 (`hooks`、`permissions`、`env` 等，判定同 [`--edit-claude`](../claude-settings.md#uran-agent---edit-claude)) 要加 `--yes` 才套用；稽核 `review_apply` 的 `risky` 記下有哪些
 - **套用**：寫入主機稽核 `settings_changed`
     - `set` 印出何時生效：永久轉送在 30 秒內、`lifecycle` 與 `idle_minutes` 在 1 分鐘內由 core daemon 套用，daemon 沒在執行時為 `uran start` 之後
+    - `lifecycle` 改為 `always` 只是不再閒置停止：已停止的容器由 `uran start` 或下一個 session 啟動
     - 立即套用到執行中的 egress (重新載入) 與 portia (重建)，見 [architecture.md](../architecture.md#白名單的套用)
 
 `set` 的欄位：

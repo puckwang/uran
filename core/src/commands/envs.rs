@@ -101,7 +101,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value, "loosening": loosening}),
             )?;
             let daemon = super::daemon::running(ctx).is_ok_and(|p| p.is_some());
-            println!("{}", set_effect(&key, daemon));
+            println!("{}", set_effect(&key, &value, daemon));
             Ok(())
         }
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
@@ -141,8 +141,12 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
 }
 
 /// `uran env set` 存檔後的說明：何時生效 (`daemon`：core daemon 執行中)
-fn set_effect(key: &str, daemon: bool) -> &'static str {
+fn set_effect(key: &str, value: &str, daemon: bool) -> &'static str {
     match key {
+        // daemon 只負責閒置停止，不啟動容器
+        "lifecycle" if value == "always" => {
+            "saved; it no longer stops when idle; if it is stopped now, `uran start` or its next session starts it"
+        }
         "forwards" | "lifecycle" | "idle_minutes" if !daemon => {
             "saved; the core daemon is not running, so it applies after `uran start`"
         }
@@ -386,13 +390,24 @@ fn move_environment_dir(home: &crate::home::Home, old: &str, new: &str) -> Resul
         .inspect_err(|_| revert_rename(home, old, new))
 }
 
+/// 容器在執行時不能改名的說明：`always` 的不會閒置停止
+fn rename_running(env: &str, always: bool) -> String {
+    let how = if always {
+        format!(
+            "its lifecycle is always, so it never stops by itself: uran stop, or uran env set {env} lifecycle idle and wait for its idle stop"
+        )
+    } else {
+        "uran stop, or wait for its idle stop".to_string()
+    };
+    format!("the container of {env} is running; stop it first ({how})")
+}
+
 fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
     check_environment_changeable(ctx, store, old)?;
     check_no_stale_lock(&ctx.home, new)?;
     if services::environment_running(ctx, old)? {
-        return Err(Error::new(format!(
-            "the container of {old} is running; stop it first (uran stop, or wait for its idle stop)"
-        )));
+        let always = cfg.environments.get(old).is_some_and(|e| e.lifecycle == "always");
+        return Err(Error::new(rename_running(old, always)));
     }
     let to = ctx.home.path(crate::claude::ENVIRONMENTS_DIR).join(new);
     if std::fs::symlink_metadata(&to).is_ok() {
@@ -667,6 +682,15 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
         let built = crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home));
         (cfg, built)
     };
+    // 重建與移除容器時也持有全域鎖 (不和 `uran start`、`uran agent` 同時重建)；其他 uran 持有時下一輪再做
+    let _lock =
+        match crate::lock::Lock::acquire_at(&ctx.path(crate::lock::START_FILE), "another uran is starting services") {
+            Ok(l) => l,
+            Err(e) => {
+                errors.push(e.0);
+                return joined(errors);
+            }
+        };
     let fresh = super::web::fresh(ctx, cfg);
     let ready = built.and_then(|()| match fresh.engine() {
         Ok(_) => services::running_services(&fresh).map(Some),
@@ -1481,5 +1505,14 @@ mod tests {
             t.join().unwrap().unwrap();
         });
         assert_eq!(phase(), crate::env_claude::Phase::On);
+    }
+
+    #[test]
+    fn always_environments_get_their_own_advice() {
+        let e = set_effect("lifecycle", "always", true);
+        assert!(e.contains("uran start") && !e.contains("within a minute"), "{e}");
+        assert!(set_effect("lifecycle", "idle", true).contains("within a minute"));
+        assert!(rename_running("web", true).contains("uran env set web lifecycle idle"));
+        assert!(!rename_running("web", false).contains("always"));
     }
 }

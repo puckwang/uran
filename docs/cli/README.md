@@ -148,7 +148,8 @@
     - Chromium 隨 Playwright
     - base image 以 digest 固定
     - 實際版本見 `uran status`
-- `--rebuild`：agent image 不用快取重建，並重建 agent 容器
+- `--rebuild`：agent image 不用快取重建，並重建 default 與常駐 (`lifecycle = always`) 的 agent 容器
+    - 其他執行中的 Environment 在下次開 session 或系統頁的「套用」時重建
     - 其他 image 缺少或過期才建置
     - 有 session 時拒絕
     - 建置失敗時沿用舊 image 與容器
