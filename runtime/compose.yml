@@ -97,6 +97,7 @@ services:
     image: localhost/uran-portia:latest
     networks: [outbound, agents]
     read_only: true
+    mem_limit: 4g                    # metadata 需整份讀入 (最多 48 份)；正常用量遠低於此
     volumes:
       - ./config/portia.toml:/etc/portia/portia.toml:ro
       # HTTPS 的憑證與私鑰 (uran 產生；CA 私鑰不在 build 目錄)

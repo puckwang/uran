@@ -1,21 +1,21 @@
-//! HTTPS：以 rustls 包裝 TCP 連線，給 `axum::serve` 使用。
+//! HTTPS：以 rustls 包裝 [`crate::conn`] 的連線 (上限與逾時)，給 `axum::serve` 使用。
 //!
 //! TLS 握手在背景各自進行 (慢或惡意的連線不會擋住其他連線)，完成的連線才交給 axum；
 //! 握手逾時或失敗的連線直接丟棄。
 
 use std::io;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, ServerConfig};
 use tokio_rustls::server::TlsStream;
+
+use crate::conn::{self, Conn, Peer};
 
 /// 握手的時間上限
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,37 +40,26 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, Strin
     Ok(Arc::new(cfg))
 }
 
-/// TLS 連線的來源位址 (稽核的 client 欄位)：`ConnectInfo<TlsPeer>`。
-#[derive(Clone, Copy, Debug)]
-pub struct TlsPeer(pub SocketAddr);
-
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsListener>> for TlsPeer {
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsListener>> for Peer {
     fn connect_info(stream: axum::serve::IncomingStream<'_, TlsListener>) -> Self {
-        Self(*stream.remote_addr())
+        stream.remote_addr().clone()
     }
 }
 
 /// TLS 的 listener：`axum::serve(TlsListener::new(..), app)`。
 pub struct TlsListener {
-    rx: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
-    addr: SocketAddr,
+    rx: mpsc::Receiver<(TlsStream<Conn>, Peer)>,
+    addr: Peer,
 }
 
 impl TlsListener {
-    pub fn new(tcp: TcpListener, cfg: Arc<ServerConfig>) -> io::Result<Self> {
-        let addr = tcp.local_addr()?;
+    pub fn new(tcp: conn::Listener, cfg: Arc<ServerConfig>) -> io::Result<Self> {
+        let addr = axum::serve::Listener::local_addr(&tcp)?;
         let acceptor = TlsAcceptor::from(cfg);
         let (tx, rx) = mpsc::channel(BACKLOG);
         tokio::spawn(async move {
             loop {
-                let (stream, peer) = match tcp.accept().await {
-                    Ok(x) => x,
-                    Err(_) => {
-                        // 例如 fd 用完：稍等再試
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
-                };
+                let (stream, peer) = tcp.accept_conn().await;
                 let acceptor = acceptor.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
@@ -85,8 +74,8 @@ impl TlsListener {
 }
 
 impl axum::serve::Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
+    type Io = TlsStream<Conn>;
+    type Addr = Peer;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         match self.rx.recv().await {
@@ -97,6 +86,6 @@ impl axum::serve::Listener for TlsListener {
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        Ok(self.addr)
+        Ok(self.addr.clone())
     }
 }

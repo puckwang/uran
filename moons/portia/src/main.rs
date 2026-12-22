@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use portia::audit::Audit;
 use portia::config::Config;
+use portia::conn::{Limits, Listener, Peer};
 use portia::{AppState, app};
 use tracing_subscriber::EnvFilter;
 
@@ -88,7 +89,10 @@ async fn serve(
         shutdown().await;
         let _ = stopping.send(());
     };
-    let listener = tokio::net::TcpListener::bind(&cfg.server.listen).await?;
+    let listener = Listener::new(
+        tokio::net::TcpListener::bind(&cfg.server.listen).await?,
+        Limits::default(),
+    );
     match (&cfg.server.tls_cert, &cfg.server.tls_key) {
         (Some(cert), Some(key)) => {
             let tls = portia::tls::server_config(cert, key)?;
@@ -99,7 +103,7 @@ async fn serve(
             );
             axum::serve(
                 portia::tls::TlsListener::new(listener, tls)?,
-                app(state).into_make_service_with_connect_info::<portia::tls::TlsPeer>(),
+                app(state).into_make_service_with_connect_info::<Peer>(),
             )
             .with_graceful_shutdown(shutdown)
             .await?;
@@ -110,7 +114,7 @@ async fn serve(
                 env!("CARGO_PKG_VERSION"),
                 cfg.server.listen
             );
-            axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
+            axum::serve(listener, app(state).into_make_service_with_connect_info::<Peer>())
                 .with_graceful_shutdown(shutdown)
                 .await?;
         }

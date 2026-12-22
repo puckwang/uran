@@ -62,7 +62,7 @@ allow = ["react", "@company/*"]
 | 項目 | 原因 |
 |---|---|
 | 設定 [`tls_cert`、`tls_key`](configuration.md#server) 或前面放 TLS reverse proxy | 加密傳輸 |
-| 前面放 reverse proxy | 補上 portia 本身沒有的 header 讀取逾時 |
+| 前面放 reverse proxy 時，留意連線與 metadata 的上限以 proxy 的 IP 計算 | 所有客戶端共用[一個來源的份](architecture.md) |
 | 設定 [`public_url`](configuration.md#server) | `enforce` 模式必填 |
 | `trust_forwarded` 只在有 reverse proxy 時開 | 否則來源 IP 可被偽造 |
 | Nexus、Artifactory 的 `hosts` 寫到 repository 路徑 | 見[私有來源](configuration.md#npmnugetpypi) |

@@ -14,8 +14,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{
-    ACCEPT, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, IF_MODIFIED_SINCE,
-    IF_NONE_MATCH, LAST_MODIFIED, LOCATION, USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, LOCATION, USER_AGENT,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, request::Parts};
 use axum::response::{IntoResponse, Response};
@@ -28,7 +28,9 @@ use url::Url;
 use crate::adapters::{Adapter, Ecosystem, Hosts, Kind, Target, decode, npm::Npm, nuget, nuget::Nuget, pypi::Pypi};
 use crate::audit::{Audit, Event};
 use crate::config::{Config, EcoConfig};
+use crate::conn::Peer;
 use crate::policy::{Decision, Mode, Policy};
+use crate::slots::{Slot, Slots};
 use crate::upstream::{Fail, Res, Upstream};
 
 /// 上游連線逾時
@@ -37,8 +39,8 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// metadata 需整份讀入改寫，設上限防止記憶體耗盡
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
-/// 同時讀入記憶體的 metadata 數量上限；最壞情況約 32 × 64 MB
-const MAX_CONCURRENT_METADATA: usize = 32;
+/// 讀完一份 metadata 的期限 (同 npm 預設的 fetch-timeout)：上游一直慢慢送也不會無限期佔住名額
+const METADATA_DEADLINE: Duration = Duration::from_secs(300);
 
 /// 轉發給上游的請求 header
 pub(crate) static FORWARD_REQUEST: [axum::http::HeaderName; 4] = [ACCEPT, USER_AGENT, IF_NONE_MATCH, IF_MODIFIED_SINCE];
@@ -82,7 +84,9 @@ pub struct AppState {
     entries: Vec<Entry>,
     client: reqwest::Client,
     audit: Audit,
-    metadata_slots: tokio::sync::Semaphore,
+    /// 不解壓的 client (套件檔)
+    raw: reqwest::Client,
+    metadata_slots: Slots,
     public_url: Option<String>,
     trust_forwarded: bool,
 }
@@ -102,13 +106,16 @@ impl AppState {
         }
 
         // DNS 解析剔除本機與 metadata 的位址 (見 `resolve`)
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(std::sync::Arc::new(crate::resolve::Guarded))
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .build()
-            .map_err(|e| format!("cannot build http client: {e}"))?;
+        let client = |gzip: bool| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(std::sync::Arc::new(crate::resolve::Guarded))
+                .connect_timeout(CONNECT_TIMEOUT)
+                .read_timeout(READ_TIMEOUT)
+                .gzip(gzip)
+                .build()
+                .map_err(|e| format!("cannot build http client: {e}"))
+        };
 
         let mut entries = Vec::new();
         for (eco, c) in [
@@ -137,9 +144,10 @@ impl AppState {
 
         Ok(Self {
             entries,
-            client,
+            client: client(true)?,
+            raw: client(false)?,
             audit,
-            metadata_slots: metadata_slots(),
+            metadata_slots: Slots::default(),
             public_url: cfg
                 .server
                 .public_url
@@ -197,12 +205,7 @@ impl AppState {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0)
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<ConnectInfo<crate::tls::TlsPeer>>()
-                    .map(|c| c.0.0)
-            })
+            .or_else(|| parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0.addr))
             .map(|a| a.ip())
     }
 
@@ -219,17 +222,8 @@ impl AppState {
         {
             return ip.to_string();
         }
-        parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0)
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<ConnectInfo<crate::tls::TlsPeer>>()
-                    .map(|c| c.0.0)
-            })
-            .map(|a| a.ip().to_string())
+        Self::peer_ip(parts)
+            .map(|ip| ip.to_string())
             .unwrap_or_else(|| "unknown".into())
     }
 }
@@ -361,6 +355,7 @@ async fn healthz(State(st): State<Arc<AppState>>) -> (StatusCode, &'static str) 
 /// 轉發流程：准入 → 請求上游 → 回應。每條路徑 (含中途斷線) 都會留下一筆稽核紀錄。
 async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
+    let _busy = parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0.begin());
     let mut ev = st.event(&parts);
     let (entry, rest) = match enter(&st, &parts, &mut ev) {
         Ok(entered) => entered,
@@ -374,7 +369,14 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         Err((status, reason)) => return deny(ev, status, reason),
     };
 
-    let mut req = st.client.request(parts.method.clone(), url.clone());
+    let mut req = if ev.kind == Kind::Download {
+        // 上游把 .tgz 標成 `Content-Encoding: gzip` 時也不解壓：內容必須與上游的檔案相同
+        st.raw
+            .request(parts.method.clone(), url.clone())
+            .header(ACCEPT_ENCODING, "identity")
+    } else {
+        st.client.request(parts.method.clone(), url.clone())
+    };
     for name in &FORWARD_REQUEST {
         if let Some(v) = parts.headers.get(name) {
             req = req.header(name, v.clone());
@@ -452,9 +454,9 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         };
         ev.upstream = Some(url.to_string());
         let built = if route.is_index {
-            up.request_anonymous(parts.method.clone(), &url, &parts.headers)
+            up.request_anonymous(parts.method.clone(), &url, &parts.headers, false)
         } else {
-            up.request(parts.method.clone(), &url, &parts.headers)
+            up.request(parts.method.clone(), &url, &parts.headers, ev.kind == Kind::Download)
         };
         let sent = match built {
             Ok(req) => req.send().await,
@@ -646,8 +648,12 @@ async fn respond(
     }
 
     if textual {
-        let _slot = st.metadata_slots.acquire().await;
-        let buf = match read_limited(resp, MAX_METADATA_BYTES).await {
+        let client = AppState::peer_ip(parts).map_or_else(|| "unknown".to_string(), |ip| ip.to_canonical().to_string());
+        let Some(slot) = st.metadata_slots.acquire(&client, url.authority()).await else {
+            tracing::warn!(%url, "too many metadata requests are waiting");
+            return finish(ev, StatusCode::SERVICE_UNAVAILABLE, "metadata-busy");
+        };
+        let buf = match read_limited(resp, MAX_METADATA_BYTES, METADATA_DEADLINE).await {
             Ok(b) => b,
             Err(reason) => {
                 tracing::warn!(%url, "upstream metadata rejected: {reason}");
@@ -671,7 +677,8 @@ async fn respond(
         ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
         ev.complete = true;
         ev.emit();
-        return build(out, Body::from(body));
+        // 名額跟著內容：送完或斷線、內容真的釋放時才歸還
+        return build(out, Body::from(Bytes::from_owner(Held { body, _slot: slot })));
     }
 
     let stream = Tracked {
@@ -684,8 +691,30 @@ async fn respond(
     build(out, Body::from_stream(stream))
 }
 
-/// 讀取上游 body，超過 `max` 位元組即放棄。
-pub(crate) async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
+/// 還在送出的 metadata 與它佔用的名額
+struct Held {
+    body: Bytes,
+    _slot: Slot,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// 讀取上游 body，超過 `max` 位元組或 `deadline` 即放棄。
+pub(crate) async fn read_limited(
+    resp: reqwest::Response,
+    max: usize,
+    deadline: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    tokio::time::timeout(deadline, read_all(resp, max))
+        .await
+        .unwrap_or(Err("metadata-timeout"))
+}
+
+async fn read_all(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err("metadata-too-large");
     }
@@ -702,11 +731,6 @@ pub(crate) async fn read_limited(mut resp: reqwest::Response, max: usize) -> Res
 /// 目前 `have` bytes 再加 `add` bytes 是否仍在上限 `max` (含) 之內。
 fn fits(have: usize, add: usize, max: usize) -> bool {
     have.checked_add(add).is_some_and(|n| n <= max)
-}
-
-/// 同時處理 metadata (需整份讀進記憶體改寫) 的請求數上限。
-fn metadata_slots() -> tokio::sync::Semaphore {
-    tokio::sync::Semaphore::new(MAX_CONCURRENT_METADATA)
 }
 
 fn rewrite(text: &str, rules: &[(&str, String)]) -> String {
@@ -917,6 +941,35 @@ mod bounds {
         assert!(!nuget.route("v3/registration/corp.lib/index.json").unwrap().is_probe);
     }
 
+    /// 上游每隔一下送一點：每次讀取都沒有逾時，總期限到了仍放棄
+    #[tokio::test]
+    async fn trickled_metadata_hits_the_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n").await;
+            while s.write_all(b"x").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        let read = read_limited(resp, MAX_METADATA_BYTES, Duration::from_millis(300));
+        let r = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("no deadline");
+        assert_eq!(r, Err("metadata-timeout"));
+    }
+
     #[test]
     fn metadata_size_limit_is_inclusive() {
         assert_eq!(MAX_METADATA_BYTES, 67_108_864);
@@ -932,16 +985,5 @@ mod bounds {
         assert!(!fits(MAX_METADATA_BYTES, 1, MAX_METADATA_BYTES));
         assert!(!fits(0, MAX_METADATA_BYTES + 1, MAX_METADATA_BYTES));
         assert!(!fits(usize::MAX, 1, MAX_METADATA_BYTES), "no overflow");
-    }
-
-    #[test]
-    fn metadata_concurrency_is_32() {
-        let slots = metadata_slots();
-        let held: Vec<_> = (0..32)
-            .map(|i| slots.try_acquire().unwrap_or_else(|_| panic!("slot {i}")))
-            .collect();
-        assert!(slots.try_acquire().is_err(), "33rd waits");
-        drop(held);
-        assert_eq!(slots.available_permits(), MAX_CONCURRENT_METADATA);
     }
 }

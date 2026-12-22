@@ -130,6 +130,8 @@ pub struct Upstream {
     scope: String,
     auth: Auth,
     client: reqwest::Client,
+    /// 不解壓的 client (套件檔)
+    raw: reqwest::Client,
     /// NuGet 才有：service index 的快取
     index: Option<tokio::sync::Mutex<IndexCache>>,
     /// 確認過有的套件 (metadata 路徑) 與確認的時間
@@ -141,12 +143,13 @@ type IndexCache = Option<(Instant, Result<Arc<Resources>, Fail>)>;
 
 /// 上游用的 HTTP client：不跟隨 redirect；DNS 解析剔除本機與 metadata 的位址 ([`crate::resolve`])；
 /// `ca_file` 有設定時只信任其中的 CA。
-pub(crate) fn client(ca_file: Option<&Path>) -> Result<reqwest::Client, String> {
+pub(crate) fn client(ca_file: Option<&Path>, gzip: bool) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(crate::resolve::Guarded))
         .connect_timeout(crate::proxy::CONNECT_TIMEOUT)
-        .read_timeout(crate::proxy::READ_TIMEOUT);
+        .read_timeout(crate::proxy::READ_TIMEOUT)
+        .gzip(gzip);
     if let Some(file) = ca_file {
         let at = file.display();
         let pem = std::fs::read(file).map_err(|e| format!("cannot read ca_file {at}: {e}"))?;
@@ -186,7 +189,8 @@ impl Upstream {
             root,
             scope,
             auth: Auth::load(c.auth, c.credential_file.as_deref()).map_err(err)?,
-            client: client(c.ca_file.as_deref()).map_err(err)?,
+            client: client(c.ca_file.as_deref(), true).map_err(err)?,
+            raw: client(c.ca_file.as_deref(), false).map_err(err)?,
             index: (eco == Ecosystem::Nuget).then(Default::default),
             owned: Mutex::default(),
         })
@@ -226,8 +230,15 @@ impl Upstream {
 
     /// 建立上游請求並附上這個上游的憑證。網址不在 `scope` 之下時拒絕：憑證不會送到其他位置。
     /// 只轉送 [`crate::proxy::FORWARD_REQUEST`] 列出的 header，客戶端的 `Authorization` 等不會送到上游。
-    pub fn request(&self, method: Method, url: &Url, headers: &HeaderMap) -> Result<reqwest::RequestBuilder, Fail> {
-        let req = self.request_anonymous(method, url, headers)?;
+    /// `raw`：套件檔，不解壓 (上游把 .tgz 標成 `Content-Encoding: gzip` 時內容也不變)。
+    pub fn request(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: &HeaderMap,
+        raw: bool,
+    ) -> Result<reqwest::RequestBuilder, Fail> {
+        let req = self.request_anonymous(method, url, headers, raw)?;
         Ok(match &self.auth {
             Auth::None => req,
             Auth::Basic { user, password } => req.basic_auth(user, Some(password)),
@@ -247,11 +258,18 @@ impl Upstream {
         method: Method,
         url: &Url,
         headers: &HeaderMap,
+        raw: bool,
     ) -> Result<reqwest::RequestBuilder, Fail> {
         if !url.as_str().starts_with(&self.scope) || !url.username().is_empty() || url.password().is_some() {
             return Err(Fail::new("outside-upstream-scope"));
         }
-        let mut req = self.client.request(method, url.clone());
+        let mut req = if raw {
+            self.raw
+                .request(method, url.clone())
+                .header(axum::http::header::ACCEPT_ENCODING, "identity")
+        } else {
+            self.client.request(method, url.clone())
+        };
         for name in &crate::proxy::FORWARD_REQUEST {
             if let Some(v) = headers.get(name) {
                 req = req.header(name, v.clone());
@@ -271,10 +289,14 @@ impl Upstream {
         let url = self.url(res, tail).await?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, axum::http::HeaderValue::from_static(PROBE_ACCEPT));
-        let resp = self.request(Method::GET, &url, &headers)?.send().await.map_err(|e| {
-            tracing::warn!(upstream = %self.name, "upstream probe failed: {}", e.without_url());
-            Fail::new("upstream-unreachable")
-        })?;
+        let resp = self
+            .request(Method::GET, &url, &headers, false)?
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::warn!(upstream = %self.name, "upstream probe failed: {}", e.without_url());
+                Fail::new("upstream-unreachable")
+            })?;
         match resp.status() {
             s if s.is_success() => {
                 let mut owned = owned();
@@ -312,7 +334,7 @@ impl Upstream {
 
     async fn read_index(&self) -> Result<Arc<Resources>, Fail> {
         let resp = self
-            .request(Method::GET, &self.root, &HeaderMap::new())?
+            .request(Method::GET, &self.root, &HeaderMap::new(), false)?
             .send()
             .await
             .map_err(|e| {
@@ -325,7 +347,7 @@ impl Upstream {
                 reason: "upstream-index-failed",
             });
         }
-        let body = crate::proxy::read_limited(resp, MAX_INDEX_BYTES)
+        let body = crate::proxy::read_limited(resp, MAX_INDEX_BYTES, crate::proxy::READ_TIMEOUT)
             .await
             .map_err(|_| Fail::new("upstream-index-failed"))?;
         let doc: serde_json::Value = serde_json::from_slice(&body).map_err(|_| Fail::new("upstream-index-failed"))?;
@@ -418,7 +440,7 @@ mod tests {
         c.auth = AuthKind::Bearer;
         c.credential_file = Some(file.clone());
         let up = Upstream::new(Ecosystem::Npm, &c).unwrap();
-        let req = |u: &str| up.request(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new());
+        let req = |u: &str| up.request(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new(), false);
         let ok = req("https://nexus.corp/repository/npm/react").unwrap().build().unwrap();
         assert_eq!(ok.headers()["authorization"], "Bearer s3cret-token");
         for bad in [
@@ -440,7 +462,7 @@ mod tests {
             );
         }
         // 不附憑證的請求：範圍限制相同，且沒有 Authorization
-        let anon = |u: &str| up.request_anonymous(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new());
+        let anon = |u: &str| up.request_anonymous(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new(), true);
         let ping = anon("https://nexus.corp/repository/npm/-/ping")
             .unwrap()
             .build()
@@ -480,7 +502,7 @@ mod tests {
         let mut built = |kind| {
             c.auth = kind;
             let up = Upstream::new(Ecosystem::Nuget, &c).unwrap();
-            up.request(Method::GET, &url, &client).unwrap().build().unwrap()
+            up.request(Method::GET, &url, &client, true).unwrap().build().unwrap()
         };
         let basic = built(AuthKind::Basic);
         // base64("alice:p:w")：密碼可含 `:`，只在第一個 `:` 分割
