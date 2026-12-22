@@ -194,7 +194,7 @@ test("詳細：pipeline 重新執行後重讀，可手動重新整理；沒有�
   await expect.poll(reads).toBeGreaterThan(before);
   await expect(d.locator(".gl-pl")).toHaveClass(/gl-pl-running/);
   const again = reads();
-  await d.getByRole("button", { name: "重新整理" }).last().click();
+  await d.getByRole("button", { name: "重新整理" }).click();
   await expect.poll(reads).toBeGreaterThan(again);
   await d.getByRole("tab", { name: "Commits" }).click();
   await expect(d.getByText("沒有 commit")).toBeVisible();
@@ -547,8 +547,13 @@ test("指派給 Agent：讀取清單時就開啟，焦點在 Agent，預設立�
   await page.getByRole("button", { name: "取消" }).last().click();
   const sent = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));
   await dlg.getByRole("button", { name: "指派", exact: true }).click();
-  expect((await sent).postDataJSON()).toMatchObject({ agent: "reviewer", start: true, body: "看一下" });
+  expect((await sent).postDataJSON()).toMatchObject({ project: "7", agent: "reviewer", start: true, body: "看一下" });
   await expect(page).toHaveURL(/#\/tasks\?id=/);
+  // 確認中的任務：看得到指派給誰，還不能開始
+  const task = page.locator(".blade");
+  await expect(task.getByText("指派給 reviewer")).toBeVisible();
+  await expect(task.getByRole("button", { name: "立即開始" })).toBeDisabled();
+  await expect(task.getByText("正在向 GitLab 確認這個項目，確認後才能開始")).toBeVisible();
 
   await open(page);
   await assign.click();
@@ -652,4 +657,151 @@ test("Issue 設為機密後關閉面板、重讀清單並通知", async ({ page 
   await expect(page).toHaveURL(/#\/gitlab\?kind=issue$/);
   await expect.poll(() => lists).toBeGreaterThan(before);
   expect(s.gets.length).toBe(gets);
+});
+
+test("指派給 Agent：已有進行中的任務時說明並附連結，不另建立", async ({ page }) => {
+  await login(page);
+  await item(page);
+  await page.route("**/api/tasks/mr", (r) => json(r, { error: "task 12 is already open for this merge request" }, 409));
+  await open(page);
+  await page.getByRole("button", { name: "指派給 Agent" }).click();
+  const dlg = page.getByRole("dialog", { name: "指派給 Agent" });
+  await dlg.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: "reviewer" }).click();
+  await dlg.getByRole("button", { name: "指派", exact: true }).click();
+  await expect(dlg.getByText("這個 MR 已有進行中的任務 #12，沒有另外建立")).toBeVisible();
+  await expect(dlg.getByRole("link", { name: "查看任務 #12" })).toHaveAttribute("href", "#/tasks?id=12");
+});
+
+test("留言的結果不明時說明可能已送出，並重讀這個項目", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const d = await open(page);
+  await page.route("**/api/gitlab/update", (r) => json(r, { error: "oberon: POST /projects/7/merge_requests/1/notes: HTTP 502 (temporary, not retried: may have been applied)" }, 409));
+  const reads = () => s.gets.filter((x) => x === "overview").length;
+  const before = reads();
+  s.sections.overview = () => overview({ discussions: [{ discussion_id: "d9", resolvable: false, resolved: false, notes: [note(9, "其實送出了")] }] });
+  await d.getByRole("textbox", { name: "留言" }).fill("其實送出了");
+  await d.getByRole("button", { name: "留言", exact: true }).click();
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("操作可能已生效");
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(d.locator(".gl-note, .gl-disc").getByText("其實送出了").first()).toBeVisible();
+});
+
+test("GitLab 還在檢查能不能 merge：自動重讀，結果出來後可以 Merge", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  let status = "checking";
+  s.sections.overview = () => overview({ detailed_merge_status: status });
+  const d = await open(page);
+  const merge = d.getByRole("button", { name: /^Merge/ });
+  await expect(merge).toBeDisabled();
+  await expect(d.getByText("GitLab 檢查中")).toBeVisible();
+  status = "mergeable";
+  await expect(merge).toBeEnabled({ timeout: 9000 });
+});
+
+test("由 Issue 建立分支與 MR：完成後附 MR 的連結", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.sections.overview = () => overview({ kind: "issue", discussions: [] });
+  const d = await open(page, "issue");
+  await page.route("**/api/gitlab/update", (r) => json(r, { ok: true, iid: 45, web_url: "https://gitlab.example.com/group/app/-/merge_requests/45" }));
+  await d.getByRole("button", { name: "建立分支與 MR" }).click();
+  const dlg = page.getByRole("dialog", { name: /建立分支/ });
+  await dlg.getByRole("button", { name: /^建立/ }).click();
+  await expect(page.getByText("已建立分支與 MR !45")).toBeVisible();
+  await expect(page.getByRole("link", { name: "查看 !45" })).toHaveAttribute("href", /item=7(!|%21)45/);
+});
+
+test("變更：GitLab 沒有提供 diff 的檔案說明原因並附連結", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const file = (name: string, over: object) => ({ old_path: name, new_path: name, new_file: false, deleted_file: false, renamed_file: false, diff: "", collapsed: false, truncated: false, ...over });
+  s.sections.changes = () => ({ items: [file("big.json", { collapsed: true }), file("logo.png", {})], next_page: null });
+  const d = await open(page);
+  await d.getByRole("tab", { name: "變更" }).click();
+  await d.getByText("big.json").click();
+  await expect(d.getByText("內容過大，GitLab 沒有提供")).toBeVisible();
+  await expect(d.getByRole("link", { name: "在 GitLab 看 ↗" }).first()).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/1/diffs");
+});
+
+test("描述過長被截斷時仍可只改標題", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.sections.overview = () => overview({ description_truncated: true });
+  const d = await open(page);
+  await d.getByRole("button", { name: "編輯標題與描述" }).click();
+  const dlg = page.getByRole("dialog", { name: "編輯標題與描述" });
+  await expect(dlg.getByLabel("描述")).toHaveAttribute("readonly", "");
+  await dlg.getByLabel("標題").fill("新的標題");
+  await dlg.getByRole("button", { name: "儲存" }).click();
+  await expect(dlg).toHaveCount(0);
+  expect(s.updates[0]).toMatchObject({ action: "edit", title: "新的標題" });
+  expect(s.updates[0]).not.toHaveProperty("description");
+});
+
+test("清單：整頁在範圍外時說明，下一頁照伺服器給的頁碼，上一頁回到走過的頁", async ({ page }) => {
+  await login(page);
+  const pages: string[] = [];
+  await page.route(/\/api\/gitlab\/list\?/, (r) => {
+    const p = new URL(r.request().url()).searchParams.get("page") || "1";
+    pages.push(p);
+    return json(r, p === "1" ? { items: [], page: 1, next_page: 6 } : { items: [row(2)], page: Number(p), next_page: null });
+  });
+  await page.goto("/#/gitlab?kind=mr");
+  await expect(page.getByText("這頁沒有範圍內的項目，下一頁可能有")).toBeVisible();
+  await page.getByRole("button", { name: "下一頁" }).click();
+  await expect(page.getByText("項目 2")).toBeVisible();
+  await expect(page.getByText("第 2 頁")).toBeVisible();
+  expect(pages.at(-1)).toBe("6");
+  await page.getByRole("button", { name: "上一頁" }).click();
+  await expect(page.getByText("這頁沒有範圍內的項目，下一頁可能有")).toBeVisible();
+  await expect(page.getByText("第 1 頁")).toBeVisible();
+});
+
+test("卡片：點專案、label、作者可篩選；專案篩選顯示名稱", async ({ page }) => {
+  await login(page);
+  await page.addInitScript(() => localStorage.setItem("uran.gitlab.view", "cards"));
+  const last = { q: new URLSearchParams() };
+  await page.route(/\/api\/gitlab\/list\?/, (r) => {
+    last.q = new URL(r.request().url()).searchParams;
+    return json(r, { items: [row(1, { labels: ["bug"] })], page: 1, next_page: null });
+  });
+  await page.goto("/#/gitlab?kind=mr");
+  await page.reload();
+  const card = page.locator(".gl-cards article").first();
+  await card.getByRole("button", { name: "bug" }).click();
+  await expect.poll(() => last.q.get("labels")).toBe("bug");
+  await card.getByRole("button", { name: "alice" }).click();
+  await expect.poll(() => last.q.get("author")).toBe("alice");
+  await card.getByRole("button", { name: "group/app" }).click();
+  await expect.poll(() => last.q.get("project")).toBe("7");
+  await expect(page.getByRole("button", { name: /專案 group\/app/ })).toBeVisible();
+});
+
+test("總覽的 widget：任務與項目狀態以中文顯示", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.watched = [{ kind: "mr", project_id: 7, path: "group/app", iid: 1, title: "修正登入", web_url: "", added_ms: 1, state: { state: "merged" }, news: null, news_ms: null, task: { id: 12, status: "claimed" } }];
+  await page.route(/\/api\/gitlab\/mine/, (r) => json(r, { items: [row(2, { task: { id: 13, status: "queued" } })] }));
+  await page.route("**/api/stream", (r) => r.abort());
+  await page.goto("/#/overview");
+  await page.reload();
+  await expect(page.getByRole("link", { name: /#12 處理中/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /#13 佇列中/ })).toBeVisible();
+  await expect(page.locator("main").getByText("claimed", { exact: true })).toHaveCount(0);
+});
+
+test("排隊中的任務已指派：開始時固定為那個 Agent", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/stream", (r) => r.abort());
+  await page.route(/\/api\/tasks\?/, (r) => json(r, [{ id: 90, title: "已指派的任務", body: "", status: "queued", source: "user", agent: null, assignee: "reviewer", untrusted: false, created: AT, updated: AT }]));
+  await page.goto("/#/tasks?id=90");
+  const blade = page.locator(".blade");
+  await expect(blade.getByText("指派給 reviewer")).toBeVisible();
+  await blade.getByRole("button", { name: "立即開始" }).click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toContainText("reviewer");
+  await expect(dlg.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
 });

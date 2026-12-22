@@ -5,6 +5,7 @@ import {
   defaultBranch,
   dispatchedRows,
   dispatchItems,
+  emptyDiff,
   GITLAB_QUERY,
   gitlabBase,
   gitlabHref,
@@ -18,6 +19,8 @@ import {
   projectsBySeq,
   listPath,
   mergeBlock,
+  mergePending,
+  pipelineText,
   newsText,
   scopedLabel,
 } from "../src/lib/gitlab";
@@ -247,5 +250,26 @@ describe("對話中最近提到的專案", () => {
       [3, "team/web"],
       [4, "team/api"],
     ]);
+  });
+});
+
+describe("詳細的狀態", () => {
+  it("GitLab 還在算能不能 merge 時才自動重讀", () => {
+    const o = { kind: "mr" as const, state: "opened", draft: false, detailed_merge_status: "checking" };
+    expect(mergePending(o)).toBe(true);
+    expect(mergePending({ ...o, detailed_merge_status: "preparing" })).toBe(true);
+    expect(mergePending({ ...o, detailed_merge_status: "mergeable" })).toBe(false);
+    expect(mergePending({ ...o, draft: true })).toBe(false);
+    expect(mergePending({ ...o, state: "merged" })).toBe(false);
+  });
+
+  it("沒有 diff：過大與沒有內容差異分開", () => {
+    expect(emptyDiff({ diff: "+a", truncated: true })).toBeNull();
+    expect(emptyDiff({ diff: "", collapsed: true })).toContain("內容過大");
+    expect(emptyDiff({ diff: "" })).toContain("沒有內容差異");
+  });
+
+  it("pipeline 的每種狀態都有中文", () => {
+    for (const s of ["created", "waiting_for_resource", "preparing", "pending", "running", "success", "failed", "canceling", "canceled", "skipped", "manual", "scheduled"]) expect(pipelineText(s), s).toMatch(/[一-鿿]/);
   });
 });

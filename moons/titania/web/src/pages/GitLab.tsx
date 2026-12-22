@@ -18,6 +18,7 @@ import type {
   GitLabOverview,
   GitLabPipeline,
   GitLabRow,
+  GitLabUpdated,
   GitLabUranView,
   GitLabWatchItem,
   Dispatched,
@@ -28,7 +29,7 @@ import { useDirtyClose } from "../components/DirtyClose";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { TermsCallout } from "../components/Terms";
-import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, PlainBtn, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, When, type Fact } from "../components/ui";
+import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, PlainBtn, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, When, type Fact, type ToastLink } from "../components/ui";
 import {
   checkBranch,
   canDispatch,
@@ -36,6 +37,8 @@ import {
   dispatchedRows,
   dispatchItems,
   dispatchSummary,
+  emptyDiff,
+  GITLAB_QUERY,
   MAX_DISPATCH,
   rowKey,
   gitlabBase,
@@ -44,6 +47,7 @@ import {
   listPath,
   MAX_SEARCH,
   mergeBlock,
+  mergePending,
   newsText,
   pipelineText,
   refText,
@@ -59,6 +63,7 @@ import {
   type Tab,
 } from "../lib/gitlab";
 import { actionLabel } from "../lib/approvals";
+import { maybeApplied } from "../lib/coreText";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
 import { APPROVAL_QUERY, go, href } from "../lib/router";
@@ -148,12 +153,16 @@ export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boole
   );
 }
 
-function TaskChip({ task }: { task: { id: number; status: string } | null }) {
+/** 任務的連結；`text`：另寫出狀態 (總覽的 widget) */
+export function TaskChip({ task, text = false }: { task: { id: number; status: string } | null; text?: boolean }) {
   if (task === null) return null;
   const l = taskLabel(task.status);
   return (
-    <a className="gl-task" href={href({ page: "tasks", id: task.id })} title={`任務 #${task.id}`}>
-      <Dot tone={l.tone}>#{task.id}</Dot>
+    <a className="gl-task" href={href({ page: "tasks", id: task.id })} title={`任務 #${task.id}：${l.text}`}>
+      <Dot tone={l.tone}>
+        #{task.id}
+        {text && ` ${l.text}`}
+      </Dot>
     </a>
   );
 }
@@ -170,6 +179,12 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   // 相對時間 (更新) 每分鐘前進
   useTick(TICK_MS);
   const [page, setPage] = useState(1);
+  /** 列表模式走過的頁 (上一頁)：伺服器會略過整頁都在範圍外的，頁碼不一定連續 */
+  const [prevs, setPrevs] = useState<number[]>([]);
+  const firstPage = () => {
+    setPage(1);
+    setPrevs([]);
+  };
   const [search, setSearch] = useState(query.q);
   // label 與作者的篩選 (點列上的 label、作者加入；不寫進網址)
   const [labels, setLabels] = useState<string[]>([]);
@@ -181,7 +196,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   const keyRef = useRef(key);
   if (keyRef.current !== key) {
     keyRef.current = key;
-    if (page !== 1) setPage(1);
+    if (page !== 1) firstPage();
   }
   // 搜尋：停止輸入後才寫進網址 (換網址就會查一次)；網址由別處換掉時以網址為準
   const setLatest = useRef(set);
@@ -221,6 +236,11 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   const cards = view === "cards";
   const rows = cards ? accRows(acc, key) : (list.data?.items ?? []);
   const nextPage = list.data?.next_page ?? null;
+  // 專案篩選的名稱：由看過的列得知 (網址只有 id)
+  const paths = useRef(new Map<number, string>());
+  for (const r of rows) paths.current.set(r.project_id, r.path);
+  const projectName = query.project === null ? null : paths.current.get(query.project);
+  const none = nextPage === null ? null : "這頁沒有範圍內的項目，下一頁可能有";
   const more = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = more.current;
@@ -273,7 +293,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           <CmdSep />
           <Cmd icon={view === "cards" ? "list" : "grid"} label={view === "cards" ? "列表" : "卡片"} onClick={() => {
             setView(view === "cards" ? "list" : "cards");
-            setPage(1);
+            firstPage();
           }} />
           {picked.size > 0 && (
             <>
@@ -307,7 +327,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           />
           {query.project !== null && (
             <Btn className="sm" onClick={() => set({ project: null })}>
-              專案 {query.project} <Icon name="x" size={12} />
+              專案 {projectName ? clean(projectName) : query.project} <Icon name="x" size={12} />
             </Btn>
           )}
           {labels.map((l) => (
@@ -323,7 +343,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
         </Filters>
         <LoadBar on={list.refreshing && !list.initial} />
         {view === "cards" ? (
-          <GitLabCards rows={rows} loading={list.initial} error={failed ? list.error : null} onRetry={list.reload} current={query.item} picked={picked} full={full} onPick={toggle} onWatched={watched} hrefOf={(r) => href({ page: "gitlab", query: { ...query, item: refOf(r), tab: undefined } })} />
+          <GitLabCards rows={rows} loading={list.initial} error={failed ? list.error : null} onRetry={list.reload} current={query.item} picked={picked} full={full} onPick={toggle} onWatched={watched} onProject={(id) => set({ project: id })} onLabel={addLabel} onAuthor={setAuthor} none={none} hrefOf={(r) => href({ page: "gitlab", query: { ...query, item: refOf(r), tab: undefined } })} />
         ) : (
         <div className="tablewrap">
           <table className="grid gl-list">
@@ -342,7 +362,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={8} loading={list.initial} error={failed ? list.error : null} onRetry={list.reload} />}
+              {rows.length === 0 && <Empty cols={8} loading={list.initial} error={failed ? list.error : null} onRetry={list.reload}>{none}</Empty>}
               {rows.map((r) => {
                 const ref = refOf(r);
                 return (
@@ -365,19 +385,11 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                         {r.draft && <span className="tag">Draft</span>} {clean(r.title)}
                       </a>
                       {r.labels.map((l) => (
-                        <button key={l} type="button" className="gl-chipbtn" title="只看這個 label" onClick={() => addLabel(l)}>
-                          <LabelChip name={l} />
-                        </button>
+                        <LabelBtn key={l} name={l} onPick={addLabel} />
                       ))}
                     </td>
                     <td className="tk-opt">
-                      {r.author === "" ? (
-                        <Author name="" untrusted={false} />
-                      ) : (
-                        <button type="button" className="gl-chipbtn" title="只看這個作者" onClick={() => setAuthor(r.author)}>
-                          <Author name={r.author} untrusted={r.untrusted} />
-                        </button>
-                      )}
+                      <AuthorBtn r={r} onPick={setAuthor} />
                     </td>
                     <td>
                       <TaskChip task={r.task} />
@@ -408,11 +420,18 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           </div>
         ) : (
         <div className="gl-pager">
-          <Btn className="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+          <Btn className="sm" disabled={prevs.length === 0} onClick={() => {
+            setPage(prevs.at(-1) ?? 1);
+            setPrevs(prevs.slice(0, -1));
+          }}>
             <Icon name="prev" size={12} /> 上一頁
           </Btn>
-          <span className="dim">第 {page} 頁</span>
-          <Btn className="sm" disabled={list.data?.next_page == null} onClick={() => setPage((p) => p + 1)}>
+          <span className="dim">第 {prevs.length + 1} 頁</span>
+          <Btn className="sm" disabled={nextPage === null || list.loading} onClick={() => {
+            if (nextPage === null) return;
+            setPrevs([...prevs, page]);
+            setPage(nextPage);
+          }}>
             下一頁 <Icon name="next" size={12} />
           </Btn>
           <span className="dim">{rows.length} 筆</span>
@@ -463,11 +482,30 @@ function PickBox({ r, on, full, onChange }: { r: GitLabRow; on: boolean; full: b
   );
 }
 
+/** 列上的 label：點了只看這個 label */
+function LabelBtn({ name, onPick }: { name: string; onPick: (name: string) => void }) {
+  return (
+    <button type="button" className="gl-chipbtn" title="只看這個 label" onClick={() => onPick(name)}>
+      <LabelChip name={name} />
+    </button>
+  );
+}
+
+/** 列上的作者：點了只看這個作者 */
+function AuthorBtn({ r, onPick }: { r: GitLabRow; onPick: (name: string) => void }) {
+  if (r.author === "") return <Author name="" untrusted={false} />;
+  return (
+    <button type="button" className="gl-chipbtn" title="只看這個作者" onClick={() => onPick(r.author)}>
+      <Author name={r.author} untrusted={r.untrusted} />
+    </button>
+  );
+}
+
 /** 卡片檢視 (同總覽的處理序列)：專案與編號、狀態、標題、作者與 label、uran 任務、留言數與更新時間 */
-function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onPick, onWatched, hrefOf }: { rows: GitLabRow[]; loading: boolean; error: string | null; onRetry: () => void; current: ItemRef | null; picked: ReadonlyMap<string, GitLabRow>; full: boolean; onWatched: (r: GitLabRow, msg: string | null, err?: string) => void; onPick: (r: GitLabRow, on: boolean) => void; hrefOf: (r: GitLabRow) => string }) {
+function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onPick, onWatched, onProject, onLabel, onAuthor, none, hrefOf }: { rows: GitLabRow[]; loading: boolean; error: string | null; onRetry: () => void; current: ItemRef | null; picked: ReadonlyMap<string, GitLabRow>; full: boolean; onWatched: (r: GitLabRow, msg: string | null, err?: string) => void; onPick: (r: GitLabRow, on: boolean) => void; onProject: (id: number) => void; onLabel: (name: string) => void; onAuthor: (name: string) => void; none: string | null; hrefOf: (r: GitLabRow) => string }) {
   if (rows.length === 0) {
     if (loading) return <span className="skel skel-line" aria-hidden="true" />;
-    return <div className="empty">{error !== null ? <LoadFailed error={error} onRetry={onRetry} /> : "沒有符合的項目"}</div>;
+    return <div className="empty">{error !== null ? <LoadFailed error={error} onRetry={onRetry} /> : (none ?? "沒有符合的項目")}</div>;
   }
   return (
     <div className="bd-tks gl-cards">
@@ -479,7 +517,10 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
             <header>
               <PickBox r={r} on={on} full={full} onChange={(v) => onPick(r, v)} />
               <span className="mono gl-card-ref">
-                <Txt value={refText(r.kind, r.path, r.iid)} />
+                <button type="button" className="lnk" title="只看這個專案" onClick={() => onProject(r.project_id)}>
+                  {clean(r.path)}
+                </button>
+                {refText(r.kind, "", r.iid)}
               </span>
               <span className="sp" />
               {r.draft && <span className="tag">Draft</span>}
@@ -494,13 +535,13 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
             {r.labels.length > 0 && (
               <div className="bd-meta gl-card-l">
                 {r.labels.slice(0, 6).map((l) => (
-                  <LabelChip key={l} name={l} />
+                  <LabelBtn key={l} name={l} onPick={onLabel} />
                 ))}
                 {r.labels.length > 6 && <span className="dim">+{r.labels.length - 6}</span>}
               </div>
             )}
             <div className="bd-meta dim">
-              <Author name={r.author} untrusted={r.untrusted} />
+              <AuthorBtn r={r} onPick={onAuthor} />
               <span>
                 <Icon name="chat" size={12} /> {r.user_notes_count}
               </span>
@@ -612,8 +653,19 @@ const sections = (kind: GitLabKind): { key: Tab | "overview"; label: string }[] 
 /** 送出失敗的原因是 GitLab 上已有更新 (oberon)：重讀後才能再送 */
 const STALE = /(?:changed on GitLab since it was opened|new commits were pushed); reload/;
 
-/** 送出一個更新；成功時顯示 `done` 並重讀。`key`：轉圈的按鈕 */
-type Send = (body: Record<string, unknown>, done: string, key?: string) => Promise<boolean>;
+/** GitLab 還在算能不能 merge 時的自動重讀：間隔與次數 */
+const MERGE_POLL_MS = 5000;
+const MERGE_POLLS = 6;
+
+/** 由 Issue 建立 MR 後的訊息與它的連結 */
+const mrCreatedText = (iid: number) => `已建立分支與 MR !${iid}`;
+function mrCreatedLink(notice: string | null, project: number): ToastLink | null {
+  const iid = /^已建立分支與 MR !([1-9][0-9]*)$/.exec(notice ?? "")?.[1];
+  return iid === undefined ? null : { href: href({ page: "gitlab", query: { ...GITLAB_QUERY, item: { kind: "mr", project, iid: Number(iid) } } }), label: `查看 !${iid}` };
+}
+
+/** 送出一個更新；成功時顯示 `done` (可由結果組成) 並重讀。`key`：轉圈的按鈕 */
+type Send = (body: Record<string, unknown>, done: string | ((r: GitLabUpdated) => string), key?: string) => Promise<boolean>;
 
 type Pending = { title: string; message: string; label: string; danger?: boolean; facts?: readonly Fact[]; body: Record<string, unknown>; done: string };
 
@@ -642,8 +694,8 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   /** 追蹤：清單以外的入口 (總覽、連結) 沒有列的資料，由追蹤清單判斷 */
   const watch = useApi<{ items: GitLabWatchItem[] }>(WATCH_PATH);
   const isWatched = (watch.data?.items ?? []).some((w) => sameItem({ kind: w.kind, project: w.project_id, iid: w.iid }, r));
-  /** 重新執行 pipeline 後加 1：Pipelines 分頁重讀 */
-  const [pipelineRev, setPipelineRev] = useState(0);
+  /** 按「重新整理」、送出成功後加 1：開著的分頁重讀 */
+  const [rev, setRev] = useState(0);
   const panel = useId();
   // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
   const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
@@ -654,6 +706,28 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   useEffect(() => {
     if (o?.squash_on_merge !== undefined) setSquash(o.squash_on_merge);
   }, [o?.squash_on_merge]);
+  // GitLab 還在算能不能 merge：每幾秒重讀，數次後停止 (之後可按「重新整理」)
+  const pending = o !== null && o !== undefined && mergePending(o) && dialog === null;
+  const polls = useRef(0);
+  const { reload: readAgain } = ov;
+  useEffect(() => {
+    if (!pending) {
+      if (dialog === null) polls.current = 0;
+      return;
+    }
+    if (ov.loading || polls.current >= MERGE_POLLS) return;
+    const id = window.setTimeout(() => {
+      polls.current += 1;
+      readAgain();
+    }, MERGE_POLL_MS);
+    return () => window.clearTimeout(id);
+  }, [pending, dialog, ov.loading, readAgain]);
+  const refresh = () => {
+    polls.current = 0;
+    ov.reload();
+    watch.reload();
+    setRev((n) => n + 1);
+  };
   const gl: GitLabContext = useMemo(() => ({ base: o ? gitlabBase(o.web_url, o.path) : null, path: o?.path ?? null }), [o]);
 
   /** 送出中的操作 (只有按下的那顆轉圈，其他停用)；`key` 預設為 action，同一種操作有多個按鈕時另外指定 */
@@ -663,21 +737,25 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
     if (action.busy) return false;
     setDoing(key);
     const gone = body.action === "confidential";
+    let result: GitLabUpdated = { ok: true };
     const ok = await action.run(async () => {
       try {
-        await api("/api/gitlab/update", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid, ...body } });
+        result = await api<GitLabUpdated>("/api/gitlab/update", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid, ...body } });
       } catch (e) {
-        if (e instanceof ApiError && STALE.test(e.message)) ov.reload();
+        // 內容已過時，或結果不明 (可能已生效)：重讀，看得到現況再決定
+        if (e instanceof ApiError && (STALE.test(e.message) || maybeApplied(e.message))) ov.reload();
         throw e;
       }
-    }, gone ? undefined : done);
+    }, gone || typeof done !== "string" ? undefined : done);
+    const text = typeof done === "string" ? done : done(result);
     if (ok && gone) {
       onChanged?.();
-      onGone(done);
+      onGone(text);
     } else if (ok) {
+      if (typeof done !== "string") action.setNotice(text);
       ov.reload();
       onChanged?.();
-      if (body.action === "retry_pipeline") setPipelineRev((n) => n + 1);
+      setRev((n) => n + 1);
     }
     return ok;
   };
@@ -721,12 +799,15 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
           <a className="btn sm" href={o.web_url} target="_blank" rel="noopener noreferrer">
             在 GitLab 看 <Icon name="external" size={12} />
           </a>
+          <Btn className="sm" busy={ov.refreshing} onClick={refresh}>
+            <Icon name="refresh" size={12} /> 重新整理
+          </Btn>
           <Btn className="sm" onClick={() => setDialog("assign")}>
             <Icon name="bot" size={12} /> 指派給 Agent
           </Btn>
         </div>
       </header>
-      <MessageBar error={action.error} notice={action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error} notice={action.notice} link={createdLink(action.notice) ?? mrCreatedLink(action.notice, r.project)} onClose={action.error ? () => action.setError(null) : undefined} />
       {ov.data && <InlineError error={ov.error && `重新讀取失敗，顯示的可能不是最新：${ov.error}`} onRetry={ov.reload} />}
       <TabList label="分頁" items={sections(r.kind)} current={section} onPick={setSection} panel={panel} className="tabs gl-tabs" tabClass={(on) => (on ? "tab on" : "tab")} />
       {/* 變更的 diff 用整個寬度：屬性欄收起 */}
@@ -808,10 +889,10 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
               )}
               <Composer draft={draftKey(r)} onSend={(body, internal) => send(internal ? { action: "comment", body, internal: true } : { action: "comment", body }, "已留言")} busy={on("comment")} locked={action.busy} />
           </div>
-          {section === "commits" && <Commits r={r} />}
-          {section === "pipelines" && <Pipelines r={r} rev={pipelineRev} busy={action.busy} retrying={on("retry_pipeline")} onRetry={(id) => void send({ action: "retry_pipeline", pipeline_id: id }, "已重新執行 pipeline")} />}
-          {section === "changes" && <Changes r={r} />}
-          {section === "uran" && <UranSection r={r} />}
+          {section === "commits" && <Commits r={r} rev={rev} />}
+          {section === "pipelines" && <Pipelines r={r} rev={rev} busy={action.busy} retrying={on("retry_pipeline")} onRetry={(id) => void send({ action: "retry_pipeline", pipeline_id: id }, "已重新執行 pipeline")} />}
+          {section === "changes" && <Changes r={r} rev={rev} url={o.web_url} />}
+          {section === "uran" && <UranSection r={r} rev={rev} />}
         </div>
         <aside className="gl-side" aria-label="屬性" hidden={section === "changes"}>
           <Attr label="Assignee" onEdit={() => setDialog("people-assignees")}>
@@ -906,9 +987,9 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
       {dialog === "milestone" && <MilestoneDialog busy={action.busy} project={r.project} current={o.milestone ?? null} onClose={() => setDialog(null)} onSave={(id) => send({ action: "milestone", milestone_id: id }, "已更新 milestone")} />}
       {dialog === "due" && <DueDialog busy={action.busy} current={o.due_date ?? ""} onClose={() => setDialog(null)} onSave={(d) => send({ action: "due_date", due_date: d }, "已更新到期日")} />}
       {dialog === "branch" && typeof prefix === "string" && (
-        <BranchDialog busy={action.busy} prefix={prefix} iid={o.iid} title={o.title} onClose={() => setDialog(null)} onSave={(branch, title) => send({ action: "create_mr", branch, title }, "已建立分支與 MR")} />
+        <BranchDialog busy={action.busy} prefix={prefix} iid={o.iid} title={o.title} onClose={() => setDialog(null)} onSave={(branch, title) => send({ action: "create_mr", branch, title }, (x) => (x.iid ? mrCreatedText(x.iid) : "已建立分支與 MR"))} />
       )}
-      {dialog === "assign" && <AssignDialog draft={{ kind: r.kind, project: o.path, iid: String(o.iid), agent: "", body: "" }} onClose={() => setDialog(null)} onCreated={(id) => (action.setNotice(createdText(id)), onChanged?.())} onLate={action.setError} />}
+      {dialog === "assign" && <AssignDialog draft={{ kind: r.kind, project: o.path, projectId: r.project, iid: String(o.iid), agent: "", body: "" }} onClose={() => setDialog(null)} onCreated={(id) => (action.setNotice(createdText(id)), setRev((n) => n + 1), onChanged?.())} onLate={action.setError} />}
     </div>
   );
 }
@@ -1097,9 +1178,10 @@ function SectionState({ v, n, none }: { v: ApiState<unknown>; n: number; none: s
   return n === 0 ? <p className="mute">{none}</p> : null;
 }
 
-function Commits({ r }: { r: ItemRef }) {
+function Commits({ r, rev }: { r: ItemRef; rev: number }) {
   const [page, setPage] = useState(1);
   const v = useApi<{ items: GitLabCommit[]; next_page: number | null }>(itemPath(r, "commits", page), { keep: true });
+  useReloadOn(rev, v.reload);
   const items = v.data?.items ?? [];
   return (
     <>
@@ -1139,11 +1221,6 @@ function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: numbe
   const items = v.data?.items ?? [];
   return (
     <>
-      <div className="tk-actions">
-        <Btn className="sm" busy={v.refreshing && v.data !== null} disabled={v.loading} onClick={v.reload}>
-          重新整理
-        </Btn>
-      </div>
       <SectionState v={v} n={items.length} none="沒有 pipeline" />
       <ul className="gl-rows">
         {items.map((p, i) => (
@@ -1200,38 +1277,58 @@ function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: numbe
   );
 }
 
-/** 每個檔案的 diff：大檔案 (GitLab 收合或截斷) 預設收合 */
-function Changes({ r }: { r: ItemRef }) {
+/** 每個檔案的 diff：大檔案 (GitLab 收合或截斷) 預設收合；`url`：MR 的網址 */
+function Changes({ r, rev, url }: { r: ItemRef; rev: number; url: string }) {
   const [page, setPage] = useState(1);
   const v = useApi<{ items: GitLabChange[]; next_page: number | null }>(itemPath(r, "changes", page), { keep: true });
+  useReloadOn(rev, v.reload);
   const items = v.data?.items ?? [];
   return (
     <>
       <SectionState v={v} n={items.length} none="沒有變更" />
-      {items.map((c) => (
+      {items.map((c) => {
+        const empty = emptyDiff(c);
+        return (
         <details key={`${c.old_path}>${c.new_path}`} className="gl-file" open={!c.collapsed && !c.truncated}>
           <summary className="mono">
             {c.new_file ? "新增 " : c.deleted_file ? "刪除 " : c.renamed_file ? `${clean(c.old_path)} → ` : ""}
             {clean(c.new_path)}
             {c.truncated && <span className="tag warn">已截斷</span>}
           </summary>
-          <pre className="pre gl-diff">
-            {c.diff.split("\n").map((l, i) => (
-              <span key={i} className={l.startsWith("+") ? "d-add" : l.startsWith("-") ? "d-del" : l.startsWith("@@") ? "d-hunk" : undefined}>
-                {l}
-                {"\n"}
-              </span>
-            ))}
-          </pre>
+          {empty !== null || c.truncated ? (
+            <p className="dim">
+              {empty ?? "內容過長已截斷"}
+              {url !== "" && (
+                <>
+                  ，
+                  <a href={`${url}/diffs`} target="_blank" rel="noopener noreferrer">
+                    在 GitLab 看 ↗
+                  </a>
+                </>
+              )}
+            </p>
+          ) : null}
+          {empty === null && (
+            <pre className="pre gl-diff">
+              {c.diff.split("\n").map((l, i) => (
+                <span key={i} className={l.startsWith("+") ? "d-add" : l.startsWith("-") ? "d-del" : l.startsWith("@@") ? "d-hunk" : undefined}>
+                  {l}
+                  {"\n"}
+                </span>
+              ))}
+            </pre>
+          )}
         </details>
-      ))}
+        );
+      })}
       <PageBtns page={page} next={v.data?.next_page ?? null} onPage={setPage} />
     </>
   );
 }
 
-function UranSection({ r }: { r: ItemRef }) {
+function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
   const v = useApi<GitLabUranView>(itemPath(r, "uran"));
+  useReloadOn(rev, v.reload);
   if (v.error) return <InlineError error={v.error} onRetry={v.reload} />;
   const d = v.data;
   if (d === null) return <p className="dim">讀取中…</p>;
@@ -1242,10 +1339,11 @@ function UranSection({ r }: { r: ItemRef }) {
       <ul className="gl-rows">
         {d.tasks.map((t) => {
           const l = taskLabel(t.status);
+          const agent = t.agent ?? t.assignee;
           return (
             <li key={t.id}>
               <a href={href({ page: "tasks", id: t.id })}>#{t.id}</a> <Dot tone={l.tone}>{l.text}</Dot> {clean(t.title)}
-              {t.agent && <span className="dim"> · {clean(t.agent)}</span>}
+              {agent && <span className="dim"> · {clean(agent)}</span>}
             </li>
           );
         })}
@@ -1380,7 +1478,7 @@ const EDIT_LABEL = { title: "標題", description: "描述" };
 
 /** 草稿逐欄對照 GitLab 的內容：開啟之後別處改了標題或描述才要處理衝突，其他更新 (例如留言) 重讀後可直接儲存 */
 function EditDialog({ busy, reading, o, at, onClose, onSave }: { busy: boolean; reading: boolean; o: GitLabOverview; at: number; onClose: () => void; onSave: (b: { title?: string; description?: string }) => Promise<boolean> }) {
-  const form = useServerDraft({ title: o.title, description: o.description }, at);
+  const form = useServerDraft({ title: o.title, description: o.description }, at, false);
   const { title, description: desc } = form.draft;
   const [clash, setClash] = useState<Clash[]>([]);
   const body: { title?: string; description?: string } = {};
@@ -1396,14 +1494,14 @@ function EditDialog({ busy, reading, o, at, onClose, onSave }: { busy: boolean; 
   };
   return (
     <>
-    <EditForm title="編輯標題與描述" wide busy={busy} disabled={reading || Object.keys(body).length === 0 || o.description_truncated || titleBad !== null || descBad !== null} dirty={form.dirty} onSave={save} onClose={onClose}>
-      {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
+    <EditForm title="編輯標題與描述" wide busy={busy} disabled={reading || Object.keys(body).length === 0 || (body.description !== undefined && o.description_truncated === true) || titleBad !== null || descBad !== null} dirty={form.dirty} onSave={save} onClose={onClose}>
+      {o.description_truncated && <InlineError error="描述過長已截斷，這裡只能改標題：描述在 GitLab 編輯" />}
       {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
       <Field label="標題" error={titleBad}>
         <input name="title" value={title} maxLength={255} onChange={(e) => form.edit({ title: e.target.value })} />
       </Field>
       <Field label="描述" error={descBad}>
-        <textarea name="description" rows={12} value={desc} onChange={(e) => form.edit({ description: e.target.value })} />
+        <textarea name="description" rows={12} value={desc} readOnly={o.description_truncated} onChange={(e) => form.edit({ description: e.target.value })} />
       </Field>
       {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => EDIT_LABEL[k]).join("、")} onReset={form.reset} />}
     </EditForm>

@@ -8,6 +8,8 @@
 ## [Unreleased]
 
 ### Added
+- WebUI 的 GitLab 詳細可重新整理；GitLab 還在檢查能不能 merge 時自動更新
+- WebUI 的 GitLab 卡片可點專案、label、作者篩選；由 Issue 建立 MR 後附 MR 的連結
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
@@ -54,6 +56,9 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- WebUI 的 GitLab 留言等操作結果不明時說明可能已生效並重讀，避免重複送出
+- WebUI 的 GitLab 清單整頁在範圍外時不再顯示沒有資料；專案篩選顯示名稱而不是 id
+- WebUI 的 GitLab 變更分頁說明沒有提供的 diff；描述過長被截斷時仍可改標題；補上狀態的中文
 - WebUI 任務頁顯示排隊中的任務指派給誰、在等什麼；「立即開始」不再預選會失敗的 Agent
 - 在 WebUI 的 GitLab 詳細或總覽指派已有進行中任務的項目時，不再另開一個隨後被取消的任務
 - WebUI 任務的時間軸補上 GitLab 狀態通知、Review、draft 與分派等事件的中文
