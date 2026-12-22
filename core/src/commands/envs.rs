@@ -694,10 +694,12 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     let still_approved = || -> Result<bool> { Ok(store.approval(id)?.is_some_and(|a| a.status == "approved")) };
     match ap.action.as_str() {
         super::daemon::PACKAGE_ACTION => {
-            let mut parts = ap.detail.splitn(3, ' ');
+            // `<Environment> <ecosystem> <套件> <global|own>`；升級前建立的沒有最後一項
+            let mut parts = ap.detail.split(' ');
             let (Some(env), Some(eco), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
                 return refuse_approved(store, &ap, "invalid package approval");
             };
+            let list = parts.next();
             let eco = match eco {
                 "npm" => uran_web_proto::Ecosystem::Npm,
                 "nuget" => uran_web_proto::Ecosystem::Nuget,
@@ -714,6 +716,15 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
+            // 使用者核准的是當時的範圍：之後改了 packages_mode 就不套用 (不會從單一 Environment 變成全域)
+            let now = agents::environment(&cfg.environments, env).map(|e| package_list(e.packages_mode));
+            if list.is_some() && now.is_some() && list != now {
+                return refuse_approved(
+                    store,
+                    &ap,
+                    &format!("packages_mode of {env} changed after the request; request the package again"),
+                );
+            }
             if let Err(e) = add_package(&mut cfg, env, eco, name).and_then(|_| cfg.check()) {
                 return refuse_approved(store, &ap, &e.0);
             }
@@ -866,13 +877,21 @@ fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
         .map_err(|_| Error::new("the audit log cannot be written, so the change was refused"))
 }
 
+/// 全域的套件白名單 ([`package_list`])
+pub const GLOBAL_LIST: &str = "global";
+
+/// 套件核准加進哪一份白名單：繼承全域的 Environment 為 [`GLOBAL_LIST`]，其他為自己的
+pub fn package_list(mode: Inherit) -> &'static str {
+    if mode == Inherit::Inherit { GLOBAL_LIST } else { "own" }
+}
+
 /// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
 pub fn add_package(cfg: &mut Config, env: &str, eco: uran_web_proto::Ecosystem, name: &str) -> Result<()> {
     uran_web_proto::parse_package(eco, name).map_err(|why| Error::new(format!("invalid package: {why}")))?;
     let mode = agents::environment(&cfg.environments, env)
         .ok_or_else(|| Error::new(format!("no environment {env}")))?
         .packages_mode;
-    let list = if mode == Inherit::Inherit {
+    let list = if package_list(mode) == GLOBAL_LIST {
         match eco {
             uran_web_proto::Ecosystem::Npm => &mut cfg.package.npm,
             uran_web_proto::Ecosystem::Nuget => &mut cfg.package.nuget,
@@ -1067,6 +1086,31 @@ mod tests {
                 .unwrap()
                 != fwd
         );
+        // 核准的範圍是當時的：等待期間 packages_mode 改變 (自己的 → 全域、全域 → 自己的) 時不套用
+        for (was, now) in [(Inherit::Append, Inherit::Inherit), (Inherit::Inherit, Inherit::Ignore)] {
+            let mut cfg = Config::load(&ctx.home).unwrap();
+            cfg.environments.entry("web".into()).or_default().packages_mode = now;
+            cfg.save(&ctx.home).unwrap();
+            let before = Config::load(&ctx.home).unwrap();
+            let list = package_list(was);
+            let ap = store
+                .request_approval(0, "a", PACKAGE_ACTION, list, "s", &format!("web npm moved {list}"))
+                .unwrap();
+            store.decide(ap, true).unwrap();
+            let e = after_approval(&ctx, &store, ap).unwrap_err().0;
+            assert!(e.contains("packages_mode of web changed"), "{e}");
+            assert_eq!(store.approval(ap).unwrap().unwrap().status, "denied");
+            assert_eq!(Config::load(&ctx.home).unwrap(), before, "nothing was added");
+        }
+        // 沒有改變時照常套用到自己的清單
+        let ap = store
+            .request_approval(0, "a", PACKAGE_ACTION, "same", "s", "web npm moved own")
+            .unwrap();
+        store.decide(ap, true).unwrap();
+        assert!(after_approval(&ctx, &store, ap).unwrap().is_some());
+        let cfg = Config::load(&ctx.home).unwrap();
+        assert_eq!(cfg.environments["web"].npm, ["moved"]);
+        assert!(!cfg.package.npm.iter().any(|p| p == "moved"));
         // 繞過：Environment 名稱的大小寫變形不是同一個
         let bad = store
             .request_approval(0, "a", PACKAGE_ACTION, "h3", "s", "WEB npm x")

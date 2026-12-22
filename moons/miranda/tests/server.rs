@@ -402,9 +402,13 @@ async fn mr_update_is_forwarded_and_strict() {
         text,
         json!({"op": "mr_update", "agent": "reviewer", "args": {"id": 3, "add_reviewers": ["uran-bot"], "remove_reviewers": []}})
     );
+    let body = br#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"mr_update","arguments":{"id":3,"mr":5,"project":"g/q","add_reviewers":["a"]}}}"#;
+    let (_, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body).await;
+    assert!(out.contains("g/q"), "{out}");
     for args in [
         r#"{"id":3}"#,
         r#"{"id":3,"add_reviewers":["a&b"]}"#,
+        r#"{"id":3,"mr":5,"project":"","add_reviewers":["a"]}"#,
         r#"{"id":3,"add_reviewers":["a"],"agent":"main"}"#,
     ] {
         let body = format!(

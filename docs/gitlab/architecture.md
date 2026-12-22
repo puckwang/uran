@@ -76,7 +76,7 @@
     - merge 只開放給 WebUI：oberon 只在 core 帶來的 `sha` 等於 MR HEAD、`detailed_merge_status` 為 `mergeable` 時送出
     - 留言照 agent 的規則清洗；稽核寫 `gitlab_web`
     - 追蹤的項目由 daemon 每 2 分鐘經 oberon 查一次
-- **稽核**：core 為 agent 的每個 GitLab tool 呼叫寫 `gitlab`，不含留言內容
+- **稽核**：core 為 agent 的每個 GitLab tool 呼叫寫 `gitlab`，不含留言內容；`push`、`create_mr`、`mr_update` 記實際操作的專案，不一定是任務的專案
     - oberon 記錄每個 GitLab API 呼叫：method、不含 query 的路徑、狀態碼、耗時
     - 交給 core 寫 `gitlab_api`，見[欄位](../configuration.md#稽核)
     - 未送出的紀錄最多 2000 筆
